@@ -1,0 +1,547 @@
+# 04 API 规格
+
+> 版本：v0.1 · 2026-10-28
+> 上游：01 / 03 · 下游：08
+
+## 1. 约定
+
+- Base URL：`http://127.0.0.1:8000/api`
+- 前端开发地址：`http://localhost:5173`，Vite 将 `/api` 代理到后端。
+- 内容类型：`application/json`，上传除外。
+- 时间：ISO 8601，UTC。
+- ID：UUID 字符串。
+- 分页：`limit`（默认 50，最大 200）、`offset`（默认 0）。
+- 鉴权：MVP 为 local 模式，默认无登录；预留 `X-User-Id`。P1 接 JWT。
+- 错误格式：
+
+```json
+{
+  "error": {
+    "code": "WORKSPACE_PATH_OUTSIDE_ROOTS",
+    "message": "路径不在允许的工作区根目录内",
+    "details": { "path": "D:/Windows" }
+  }
+}
+```
+
+- 成功响应不包 `data` 外层，直接返回资源。
+
+## 2. 健康检查
+
+### GET /api/health
+
+```json
+{
+  "status": "ok",
+  "version": "0.1.0",
+  "env": "dev",
+  "database": "up",
+  "llm_configured": true,
+  "embedding_provider": "qwen",
+  "llm_model": "qwen3.7-plus",
+  "embedding_model": "qwen3.7-text-embedding"
+}
+```
+
+`database` 取值：`up` / `down`。`status` 在数据库异常时为 `degraded`。
+
+## 3. 文件系统浏览
+
+### GET /api/fs/roots
+
+返回允许浏览的根目录。
+
+```json
+[
+  { "name": "Code", "path": "D:/Code" },
+  { "name": "Projects", "path": "D:/Projects" }
+]
+```
+
+### GET /api/fs/list?path=D:/Code
+
+只列目录，供工作区选择器使用。`path` 为空时返回 roots。
+
+```json
+{
+  "path": "D:/Code",
+  "parent": "D:/",
+  "entries": [
+    {
+      "name": "shop-service",
+      "path": "D:/Code/shop-service",
+      "type": "directory",
+      "is_git": true,
+      "has_pyproject": false,
+      "has_pom": true,
+      "has_gradle": false,
+      "is_workspace": false
+    }
+  ],
+  "truncated": false
+}
+```
+
+错误：
+
+- `403 FS_PATH_OUTSIDE_ROOTS`
+- `404 FS_PATH_NOT_FOUND`
+- `400 FS_NOT_A_DIRECTORY`
+
+## 4. 工作区
+
+### GET /api/workspaces
+
+```json
+[
+  {
+    "id": "6f1c...",
+    "name": "shop-service",
+    "root_path": "D:/Code/shop-service",
+    "source_type": "local",
+    "git_url": null,
+    "git_branch": "main",
+    "status": "ready",
+    "primary_language": "java",
+    "languages": ["java"],
+    "active_index_job_id": "a1b2...",
+    "indexed": true,
+    "file_count": 386,
+    "symbol_count": 2140,
+    "last_opened_at": "2026-10-28T08:00:00Z"
+  }
+]
+```
+
+### POST /api/workspaces/local
+
+注册本地目录，不复制文件。
+
+```json
+{ "path": "D:/Code/shop-service", "name": "shop-service" }
+```
+
+响应 `201`，返回工作区对象。
+
+错误：
+
+- `403 WORKSPACE_PATH_OUTSIDE_ROOTS`
+- `409 WORKSPACE_ALREADY_EXISTS`
+- `400 WORKSPACE_NOT_A_DIRECTORY`
+
+### POST /api/workspaces/clone
+
+克隆公开 Git 仓库。异步执行，立即返回 `202`。
+
+```json
+{ "git_url": "https://github.com/owner/repo.git", "branch": "main", "name": "repo" }
+```
+
+```json
+{
+  "id": "6f1c...",
+  "status": "cloning",
+  "source_type": "git",
+  "git_url": "https://github.com/owner/repo.git",
+  "root_path": "D:/CodeHiveWorkspaces/clones/owner-repo-6f1c"
+}
+```
+
+错误：
+
+- `400 GIT_URL_INVALID`（非 https、带凭据、内网/localhost）
+- `409 WORKSPACE_ALREADY_EXISTS`
+
+### GET /api/workspaces/{workspace_id}
+
+返回工作区详情，含索引统计和语言分布。
+
+### DELETE /api/workspaces/{workspace_id}
+
+解除注册，**不删除磁盘文件**，级联删除 DB 记录。响应 `204`。
+
+### POST /api/workspaces/{workspace_id}/open
+
+更新 `last_opened_at`，用于最近打开排序。
+
+## 5. 索引
+
+### POST /api/workspaces/{workspace_id}/index
+
+启动索引。已有 running 任务时返回 `409 INDEX_ALREADY_RUNNING`。
+
+```json
+{
+  "id": "job-uuid",
+  "workspace_id": "ws-uuid",
+  "status": "pending",
+  "file_count": 0,
+  "symbol_count": 0,
+  "chunk_count": 0,
+  "relation_count": 0,
+  "created_at": "2026-10-28T08:00:00Z"
+}
+```
+
+### GET /api/workspaces/{workspace_id}/index/jobs?limit=10
+
+返回最近索引任务列表。
+
+### GET /api/index/jobs/{job_id}
+
+```json
+{
+  "id": "job-uuid",
+  "status": "completed",
+  "commit_sha": "abc123",
+  "file_count": 386,
+  "indexed_file_count": 371,
+  "symbol_count": 2140,
+  "chunk_count": 4032,
+  "relation_count": 5680,
+  "resolved_count": 4210,
+  "ambiguous_count": 410,
+  "unresolved_count": 1060,
+  "error_message": null,
+  "started_at": "...",
+  "finished_at": "...",
+  "stats": {
+    "languages": { "java": 371 },
+    "skipped": { "binary": 3, "too_large": 2, "ignored": 10 }
+  }
+}
+```
+
+### GET /api/workspaces/{workspace_id}/index/stats
+
+当前活动快照的统计，供 Code Explorer 和 Metrics 使用。
+
+```json
+{
+  "index_job_id": "...",
+  "files": 386,
+  "indexed_files": 371,
+  "symbols": 2140,
+  "chunks": 4032,
+  "relations": 5680,
+  "resolution": { "resolved": 4210, "ambiguous": 410, "unresolved": 1060 },
+  "languages": { "java": 371 }
+}
+```
+
+## 6. 文件与符号
+
+### GET /api/workspaces/{workspace_id}/tree?path=
+
+读取文件系统实时目录树，并合并活动索引的文件状态。
+
+```json
+{
+  "path": "src/main/java",
+  "entries": [
+    {
+      "name": "App.java",
+      "path": "src/main/java/App.java",
+      "type": "file",
+      "language": "java",
+      "size_bytes": 1204,
+      "indexed": true,
+      "skip_reason": null
+    },
+    {
+      "name": "node_modules",
+      "path": "node_modules",
+      "type": "directory",
+      "ignored": true
+    }
+  ]
+}
+```
+
+### GET /api/workspaces/{workspace_id}/file?path=src/main/java/App.java
+
+```json
+{
+  "path": "src/main/java/App.java",
+  "language": "java",
+  "content": "package com.example;\n...",
+  "line_count": 42,
+  "size_bytes": 1204,
+  "truncated": false,
+  "symbols": [
+    { "id": "...", "name": "App", "kind": "class", "start_line": 3, "end_line": 42 }
+  ]
+}
+```
+
+限制：单文件最大 1MB；超出返回 `413 FILE_TOO_LARGE`。二进制返回 `415 FILE_BINARY`。
+
+### GET /api/workspaces/{workspace_id}/symbols?q=&kind=&language=&limit=
+
+```json
+[
+  {
+    "id": "...",
+    "name": "login",
+    "qualified_name": "com.example.AuthService.login",
+    "kind": "method",
+    "file_path": "src/main/java/com/example/AuthService.java",
+    "start_line": 42,
+    "end_line": 78,
+    "signature": "public LoginResult login(LoginRequest req)"
+  }
+]
+```
+
+### GET /api/workspaces/{workspace_id}/symbols/{symbol_id}/references
+
+返回该符号的引用和依赖。
+
+```json
+{
+  "symbol": { "id": "...", "qualified_name": "..." },
+  "callers": [
+    { "symbol_id": "...", "file_path": "...", "start_line": 12, "resolution_status": "resolved" }
+  ],
+  "callees": [],
+  "coverage_note": "CALLS 基于静态名称解析，接口实现和反射可能未覆盖"
+}
+```
+
+## 7. 问答
+
+### POST /api/workspaces/{workspace_id}/chat
+
+```json
+{
+  "conversation_id": null,
+  "message": "用户登录逻辑在哪里实现？",
+  "top_k": 8
+}
+```
+
+```json
+{
+  "conversation_id": "...",
+  "message_id": "...",
+  "answer": "登录逻辑主要在 AuthService.login ...",
+  "citations": [
+    {
+      "file_path": "src/main/java/com/example/AuthService.java",
+      "start_line": 42,
+      "end_line": 78,
+      "symbol": "AuthService.login",
+      "supported": true
+    }
+  ],
+  "mode": "llm",
+  "usage": { "prompt_tokens": 1200, "completion_tokens": 180 }
+}
+```
+
+`mode`：`llm` / `retrieval_only`。LLM 未配置时返回 `retrieval_only` 和检索摘要；无证据时 `answer` 明确写“证据不足”。
+
+### GET /api/workspaces/{workspace_id}/conversations
+
+### GET /api/conversations/{conversation_id}/messages
+
+## 8. 多智能体
+
+### POST /api/workspaces/{workspace_id}/agent-runs
+
+```json
+{
+  "goal": "为 AuthService.login 生成单元测试并运行",
+  "mode": "multi",
+  "conversation_id": null
+}
+```
+
+```json
+{
+  "id": "run-uuid",
+  "status": "pending",
+  "task_type": "test_generation",
+  "goal": "...",
+  "created_at": "..."
+}
+```
+
+### GET /api/workspaces/{workspace_id}/agent-runs?limit=20
+
+### GET /api/agent-runs/{run_id}
+
+返回 run、plan、blackboard 摘要、steps、tool_calls、result。
+
+### POST /api/agent-runs/{run_id}/approve
+
+```json
+{ "gate": "plan", "decision": "approved", "comment": "按这个计划执行" }
+```
+
+`gate`：`plan` / `diff`。未审批的 diff 不会写入工作区。
+
+### GET /api/agent-runs/{run_id}/events（P1）
+
+SSE 事件：
+
+```text
+event: agent.step.started
+data: {"step_id":"...","agent":"retriever","index":1}
+
+event: agent.approval.required
+data: {"gate":"diff","diff":"..."}
+
+event: agent.completed
+data: {"status":"completed","result":{...}}
+```
+
+## 9. 测试与沙箱
+
+### POST /api/workspaces/{workspace_id}/tests/run
+
+```json
+{ "language": "python", "target": "app/service.py::test_login" }
+```
+
+后端根据语言和 manifest 选择固定命令，不接受任意命令。
+
+```json
+{
+  "id": "test-run-uuid",
+  "status": "passed",
+  "language": "python",
+  "command": "python -m pytest -q",
+  "exit_code": 0,
+  "stdout": "....\n3 passed in 1.2s",
+  "stderr": "",
+  "duration_ms": 1400
+}
+```
+
+状态：`passed` / `failed` / `error` / `timeout`。
+
+### GET /api/workspaces/{workspace_id}/tests/runs
+
+### GET /api/test-runs/{test_run_id}
+
+## 10. 指标
+
+### GET /api/metrics/overview
+
+```json
+{
+  "workspaces": 3,
+  "indexed_workspaces": 2,
+  "files": 1200,
+  "symbols": 8000,
+  "chunks": 15000,
+  "agent_runs": 24,
+  "agent_success_rate": 0.62,
+  "test_runs": 18,
+  "test_pass_rate": 0.55,
+  "tokens": 320000,
+  "estimated_cost_usd": 1.84
+}
+```
+
+### GET /api/workspaces/{workspace_id}/metrics
+
+返回该工作区的索引统计、检索指标、运行统计、语言分布。
+
+### GET /api/benchmarks?suite=A
+
+返回 benchmark run 列表和指标，供论文表格。
+
+## 11. AI 模型配置
+
+运行时配置保存在 `ai_settings` 单行表，优先于 `.env`；保存后立即对问答、Agent 与新索引生效，无需重启。API Key 只以掩码形式返回。
+
+### GET /api/ai/config
+
+```json
+{
+  "llm": {
+    "provider": "qwen",
+    "base_url": "https://maas.qianwenaiapi.com/compatible-mode/v1",
+    "model": "qwen3.7-plus",
+    "api_key_set": true,
+    "api_key_hint": "••••X4Fw",
+    "temperature": 0.1,
+    "max_tokens": 2048,
+    "configured": true
+  },
+  "embedding": {
+    "provider": "qwen",
+    "base_url": "https://maas.qianwenaiapi.com/compatible-mode/v1",
+    "model": "qwen3.7-text-embedding",
+    "api_key_set": true,
+    "api_key_hint": "••••X4Fw",
+    "dim": 1024,
+    "configured": true
+  },
+  "catalog": {
+    "llm": [{ "id": "qwen", "label": "通义千问 · 千问 MaaS", "models": [], "requires_key": true, "custom": false }],
+    "embedding": [{ "id": "qwen", "label": "通义千问 · 千问 MaaS", "models": [], "requires_key": true, "custom": false }]
+  }
+}
+```
+
+`catalog` 返回全部预设供应商与模型建议，前端据此渲染下拉框；所有字段仍可手动修改，`custom` 表示自定义端点。
+
+### PUT /api/ai/config
+
+```json
+{
+  "llm": { "provider": "qwen", "base_url": "...", "model": "qwen3.7-plus", "api_key": "sk-..." },
+  "embedding": { "provider": "qwen", "model": "qwen3.7-text-embedding" }
+}
+```
+
+- 两个字段都可选；`api_key` 省略表示保留已保存的 Key，传空串表示清除。
+- `provider` 必须是 `catalog` 中的 id；`base_url` 仅接受 http(s) 且不得内嵌凭据。
+- 向量维度固定为建表时的 `EMBEDDING_DIM`，请求里不接受修改。
+- 更换向量模型后需重建索引，旧快照仍保留旧向量。
+
+### POST /api/ai/test
+
+```json
+{ "target": "llm" }
+```
+
+用当前（或请求体中携带的草稿）配置发起一次最小调用，不落库。返回：
+
+```json
+{ "ok": true, "target": "llm", "latency_ms": 3560, "model": "qwen3.7-plus", "detail": "ok", "dim": null }
+```
+
+`target` 取 `llm` / `embedding`；`embedding` 会校验返回维度与索引列一致。
+
+### GET /api/health
+
+额外返回 `llm_model` 与 `embedding_model`，便于前端显示当前生效的模型。
+
+## 12. 状态码与错误码
+
+| HTTP | 场景 |
+|---|---|
+| 200 | 查询成功 |
+| 201 | 创建成功 |
+| 202 | 异步任务已接受 |
+| 204 | 删除成功 |
+| 400 | 参数错误 |
+| 403 | 路径 / 权限拒绝 |
+| 404 | 资源不存在 |
+| 409 | 冲突（重复工作区、索引运行中） |
+| 413 | 文件过大 |
+| 415 | 二进制 / 不支持的类型 |
+| 422 | Pydantic 校验失败 |
+| 500 | 未处理异常 |
+
+错误码前缀：`FS_`、`WORKSPACE_`、`GIT_`、`INDEX_`、`FILE_`、`CHAT_`、`AGENT_`、`TEST_`、`SANDBOX_`。
+
+## 13. 兼容性
+
+- API 版本前缀暂不加入 URL；破坏性变更时加 `/api/v2`。
+- 前端类型定义与本文档同步；字段新增必须可选，删除必须走版本。
+- SSE 为 P1；Phase 0 前端使用轮询（索引任务 1s，克隆任务 2s）。

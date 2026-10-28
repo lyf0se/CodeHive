@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(".env", "../.env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls,
+        init_settings,
+        env_settings,
+        dotenv_settings,
+        file_secret_settings,
+    ):
+        """Prefer the project .env over ambient shell variables.
+
+        A local-first app should not silently inherit another project's
+        DATABASE_URL from the user's shell profile.
+        """
+
+        return (init_settings, dotenv_settings, env_settings, file_secret_settings)
+
+    app_name: str = "CodeHive"
+    app_version: str = "0.1.0"
+    env: str = "dev"
+    api_prefix: str = "/api"
+
+    database_url: str = (
+        "postgresql+asyncpg://codehive:codehive@localhost:5433/codehive"
+    )
+    redis_url: str = "redis://localhost:6380/0"
+
+    # 分号分隔的允许根目录；浏览器只能浏览这些目录。
+    workspace_roots: str = "D:/Develop;D:/Code;D:/Projects"
+    workspace_mode: str = "local"  # local | server
+    clone_root: Path = Path("D:/CodeHiveWorkspaces/clones")
+    max_file_bytes: int = 1_000_000
+    max_workspace_files: int = 50_000
+
+    supported_languages: str = "python,java"
+
+    embedding_provider: str = "hash"  # hash | openai | local
+    embedding_model: str = "hash-1024"
+    embedding_dim: int = 1024
+    openai_base_url: str = "https://api.deepseek.com/v1"
+    openai_api_key: str = ""
+
+    llm_base_url: str = "https://api.deepseek.com/v1"
+    llm_api_key: str = ""
+    llm_model: str = "deepseek-chat"
+    llm_temperature: float = 0.1
+    llm_max_tokens: int = 2048
+
+    sandbox_mode: str = "subprocess"  # subprocess | docker
+    sandbox_python_image: str = "codehive/sandbox-python:0.1"
+    sandbox_java_image: str = "codehive/sandbox-java:0.1"
+    sandbox_java_cache_volume: str = "codehive-m2"
+    sandbox_timeout_python: int = 120
+    sandbox_timeout_java: int = 300
+    sandbox_memory_python: str = "512m"
+    sandbox_memory_java: str = "1g"
+
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+
+    @property
+    def workspace_root_paths(self) -> list[Path]:
+        paths: list[Path] = []
+        for raw in self.workspace_roots.split(";"):
+            value = raw.strip()
+            if value:
+                paths.append(Path(value).expanduser())
+
+        # Ship the bundled examples as an always-available demo root.
+        examples = Path(__file__).resolve().parents[3] / "examples"
+        if examples.is_dir() and examples not in paths:
+            paths.append(examples)
+        return paths
+
+    @property
+    def supported_language_list(self) -> list[str]:
+        return [item.strip().lower() for item in self.supported_languages.split(",") if item.strip()]
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+
+    def ensure_dirs(self) -> None:
+        self.clone_root.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def llm_configured(self) -> bool:
+        return bool(self.llm_api_key.strip())
+
+    @property
+    def embedding_configured(self) -> bool:
+        return self.embedding_provider == "hash" or bool(self.openai_api_key.strip())
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

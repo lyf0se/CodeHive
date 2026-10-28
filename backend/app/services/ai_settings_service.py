@@ -1,0 +1,289 @@
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import replace
+from urllib.parse import urlparse
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai.catalog import (
+    EMBEDDING_PROVIDERS,
+    LLM_PROVIDERS,
+    ProviderPreset,
+    get_embedding_provider,
+    get_llm_provider,
+)
+from app.ai.runtime import AIConfig, current, env_config, set_config
+from app.core.config import settings
+from app.core.errors import AppError
+from app.kb.embeddings import get_embedder, reset_embedder_cache
+from app.models.ai_settings import SINGLETON_ID, AISettings
+from app.schemas.ai import (
+    AIConfigUpdate,
+    AIConfigView,
+    AIProviderModel,
+    AIProviderView,
+    AITestRequest,
+    AITestResult,
+    EmbeddingConfigIn,
+    EmbeddingConfigView,
+    LLMConfigIn,
+    LLMConfigView,
+)
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------- persistence
+
+
+def config_from_row(row: AISettings) -> AIConfig:
+    return AIConfig(
+        llm_provider=row.llm_provider,
+        llm_base_url=row.llm_base_url,
+        llm_model=row.llm_model,
+        llm_api_key=row.llm_api_key,
+        llm_temperature=row.llm_temperature,
+        llm_max_tokens=row.llm_max_tokens,
+        embedding_provider=row.embedding_provider,
+        embedding_base_url=row.embedding_base_url,
+        embedding_model=row.embedding_model,
+        embedding_api_key=row.embedding_api_key,
+        embedding_dim=row.embedding_dim,
+    )
+
+
+def _write_row(row: AISettings, config: AIConfig) -> None:
+    row.llm_provider = config.llm_provider
+    row.llm_base_url = config.llm_base_url
+    row.llm_model = config.llm_model
+    row.llm_api_key = config.llm_api_key
+    row.llm_temperature = config.llm_temperature
+    row.llm_max_tokens = config.llm_max_tokens
+    row.embedding_provider = config.embedding_provider
+    row.embedding_base_url = config.embedding_base_url
+    row.embedding_model = config.embedding_model
+    row.embedding_api_key = config.embedding_api_key
+    row.embedding_dim = config.embedding_dim
+
+
+async def load_into_runtime(session: AsyncSession) -> AIConfig:
+    """Called once at startup; falls back to `.env` when nothing is stored."""
+    row = await session.get(AISettings, SINGLETON_ID)
+    config = config_from_row(row) if row else env_config()
+    config = replace(config, embedding_dim=settings.embedding_dim)
+    set_config(config)
+    reset_embedder_cache()
+    return config
+
+
+# ------------------------------------------------------------------ validation
+
+
+def _validate_base_url(value: str, *, allow_empty: bool) -> str:
+    value = value.strip().rstrip("/")
+    if not value:
+        if allow_empty:
+            return ""
+        raise AppError(400, "invalid_base_url", "Base URL is required for this provider")
+    parsed = urlparse(value)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise AppError(400, "invalid_base_url", "Base URL must be an http(s) address")
+    if parsed.username or parsed.password:
+        raise AppError(400, "invalid_base_url", "Base URL must not embed credentials")
+    return value
+
+
+def _provider_or_400(preset: ProviderPreset | None, provider_id: str) -> ProviderPreset:
+    if preset is None:
+        raise AppError(400, "unknown_provider", f"Unknown provider: {provider_id}")
+    return preset
+
+
+def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
+    preset = _provider_or_400(get_llm_provider(data.provider), data.provider)
+    base_url = _validate_base_url(
+        data.base_url if data.base_url is not None else preset.base_url or config.llm_base_url,
+        allow_empty=False,
+    )
+    model = (data.model or preset.default_model or config.llm_model).strip()
+    if not model:
+        raise AppError(400, "invalid_model", "Model id is required")
+    key = config.llm_api_key if data.api_key is None else data.api_key.strip()
+    temperature = config.llm_temperature
+    if data.temperature is not None:
+        temperature = min(2.0, max(0.0, float(data.temperature)))
+    max_tokens = config.llm_max_tokens
+    if data.max_tokens is not None:
+        max_tokens = min(32768, max(64, int(data.max_tokens)))
+    return replace(
+        config,
+        llm_provider=preset.id,
+        llm_base_url=base_url,
+        llm_model=model,
+        llm_api_key=key,
+        llm_temperature=temperature,
+        llm_max_tokens=max_tokens,
+    )
+
+
+def _apply_embedding(config: AIConfig, data: EmbeddingConfigIn) -> AIConfig:
+    preset = _provider_or_400(get_embedding_provider(data.provider), data.provider)
+    allow_empty = preset.id in {"hash", "local"}
+    base_url = _validate_base_url(
+        data.base_url if data.base_url is not None else preset.base_url or config.embedding_base_url,
+        allow_empty=allow_empty,
+    )
+    model = (data.model or preset.default_model or config.embedding_model).strip()
+    if not model:
+        raise AppError(400, "invalid_model", "Embedding model id is required")
+    key = config.embedding_api_key if data.api_key is None else data.api_key.strip()
+    return replace(
+        config,
+        embedding_provider=preset.id,
+        embedding_base_url=base_url,
+        embedding_model=model,
+        embedding_api_key=key,
+        # The vector column is created with the dimension from `.env`; runtime
+        # changes would need a schema migration, so the value is pinned here.
+        embedding_dim=settings.embedding_dim,
+    )
+
+
+def build_draft(config: AIConfig, payload: AIConfigUpdate) -> AIConfig:
+    if payload.llm is not None:
+        config = _apply_llm(config, payload.llm)
+    if payload.embedding is not None:
+        config = _apply_embedding(config, payload.embedding)
+    return config
+
+
+async def update(session: AsyncSession, payload: AIConfigUpdate) -> AIConfig:
+    row = await session.get(AISettings, SINGLETON_ID)
+    base = config_from_row(row) if row else current()
+    config = build_draft(base, payload)
+    if row is None:
+        row = AISettings(id=SINGLETON_ID)
+        session.add(row)
+    _write_row(row, config)
+    await session.commit()
+    set_config(config)
+    reset_embedder_cache()
+    return config
+
+
+# ---------------------------------------------------------------------- views
+
+
+def _mask(key: str) -> str | None:
+    if not key:
+        return None
+    return f"••••{key[-4:]}" if len(key) >= 8 else "••••"
+
+
+def _provider_view(preset: ProviderPreset) -> AIProviderView:
+    return AIProviderView(
+        id=preset.id,
+        label=preset.label,
+        description=preset.description,
+        base_url=preset.base_url,
+        docs_url=preset.docs_url,
+        requires_key=preset.requires_key,
+        models=[AIProviderModel(id=model.id, label=model.label) for model in preset.models],
+        default_model=preset.default_model,
+        supports_dimensions=preset.supports_dimensions,
+        custom=preset.custom,
+    )
+
+
+def view_of(config: AIConfig) -> AIConfigView:
+    return AIConfigView(
+        llm=LLMConfigView(
+            provider=config.llm_provider,
+            base_url=config.llm_base_url,
+            model=config.llm_model,
+            api_key_set=bool(config.llm_api_key),
+            api_key_hint=_mask(config.llm_api_key),
+            temperature=config.llm_temperature,
+            max_tokens=config.llm_max_tokens,
+            configured=config.llm_configured,
+        ),
+        embedding=EmbeddingConfigView(
+            provider=config.embedding_provider,
+            base_url=config.embedding_base_url,
+            model=config.embedding_model,
+            api_key_set=bool(config.embedding_api_key),
+            api_key_hint=_mask(config.embedding_api_key),
+            dim=config.embedding_dim,
+            configured=config.embedding_configured,
+        ),
+        catalog={
+            "llm": [_provider_view(item) for item in LLM_PROVIDERS],
+            "embedding": [_provider_view(item) for item in EMBEDDING_PROVIDERS],
+        },
+    )
+
+
+# ------------------------------------------------------------------ test calls
+
+
+async def test_connection(payload: AITestRequest) -> AITestResult:
+    config = build_draft(current(), payload)
+    started = time.perf_counter()
+    try:
+        if payload.target == "llm":
+            from app.agents.gateway import LLMGateway
+
+            result = await LLMGateway(config).complete(
+                [{"role": "user", "content": "Reply with the single word: ok"}],
+                temperature=0,
+                max_tokens=512,
+            )
+            elapsed = int((time.perf_counter() - started) * 1000)
+            return AITestResult(
+                ok=True,
+                target="llm",
+                latency_ms=elapsed,
+                model=result.model,
+                detail=(result.content or "").strip()[:160] or "connected",
+            )
+
+        embedder = get_embedder(config)
+        vectors = await embedder.embed(["order service create order", "订单服务创建订单"])
+        elapsed = int((time.perf_counter() - started) * 1000)
+        dim = len(vectors[0]) if vectors else config.embedding_dim
+        if dim != config.embedding_dim:
+            return AITestResult(
+                ok=False,
+                target="embedding",
+                latency_ms=elapsed,
+                model=config.embedding_model,
+                dim=dim,
+                detail=f"dimension {dim} does not match the index column {config.embedding_dim}",
+            )
+        return AITestResult(
+            ok=True,
+            target="embedding",
+            latency_ms=elapsed,
+            model=config.embedding_model,
+            dim=dim,
+            detail=f"{len(vectors)} vectors · {dim} dims",
+        )
+    except AppError as exc:
+        return AITestResult(
+            ok=False,
+            target=payload.target,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            model=config.llm_model if payload.target == "llm" else config.embedding_model,
+            detail=exc.message,
+        )
+    except Exception as exc:  # network, auth, wrong model id
+        logger.warning("AI connection test failed: %s", exc)
+        return AITestResult(
+            ok=False,
+            target=payload.target,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            model=config.llm_model if payload.target == "llm" else config.embedding_model,
+            detail=str(exc)[:300],
+        )

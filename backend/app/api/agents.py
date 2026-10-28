@@ -1,0 +1,185 @@
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, BackgroundTasks, Depends
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agents.orchestrator import launch_run, resume_run
+from app.core.db import get_db
+from app.core.errors import ConflictError, NotFoundError
+from app.models.agent import AgentRun, AgentStep, ToolCall
+from app.models.enums import RunStatus
+from app.schemas.agent import (
+    AgentRunCreate,
+    AgentRunOut,
+    AgentStepDetail,
+    AgentStepOut,
+    ApprovalRequest,
+    RunDetail,
+    RunEvent,
+    ToolCallOut,
+)
+from app.services import workspace_service
+
+router = APIRouter(tags=["agents"])
+
+
+async def _load_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
+    run = await db.get(AgentRun, run_id)
+    if run is None:
+        raise NotFoundError("agent_run_not_found", f"agent run {run_id} not found")
+    return run
+
+
+@router.post(
+    "/workspaces/{workspace_id}/agent-runs",
+    response_model=AgentRunOut,
+    status_code=202,
+)
+async def create_run(
+    workspace_id: uuid.UUID,
+    payload: AgentRunCreate,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+) -> AgentRunOut:
+    await workspace_service.get_workspace(db, workspace_id)
+    run = AgentRun(
+        workspace_id=workspace_id,
+        conversation_id=payload.conversation_id,
+        task_type="analysis" if payload.dry_run else payload.task_type,
+        status=RunStatus.PENDING.value,
+        goal=payload.goal,
+        plan=[],
+        blackboard={},
+        result={},
+        budget={"max_steps": 12, "max_tokens": 20000},
+    )
+    db.add(run)
+    await db.commit()
+    await db.refresh(run)
+    background_tasks.add_task(launch_run, run.id)
+    return AgentRunOut.model_validate(run)
+
+
+@router.get("/workspaces/{workspace_id}/agent-runs", response_model=list[AgentRunOut])
+async def list_runs(
+    workspace_id: uuid.UUID,
+    limit: int = 30,
+    db: AsyncSession = Depends(get_db),
+) -> list[AgentRunOut]:
+    await workspace_service.get_workspace(db, workspace_id)
+    rows = (
+        await db.execute(
+            select(AgentRun)
+            .where(AgentRun.workspace_id == workspace_id)
+            .order_by(AgentRun.created_at.desc())
+            .limit(min(limit, 100))
+        )
+    ).scalars()
+    return [AgentRunOut.model_validate(run) for run in rows]
+
+
+@router.get("/agent-runs/{run_id}", response_model=RunDetail)
+async def get_run(run_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> RunDetail:
+    run = await _load_run(db, run_id)
+    steps = list(
+        (
+            await db.execute(
+                select(AgentStep)
+                .where(AgentStep.run_id == run_id)
+                .order_by(AgentStep.step_index)
+            )
+        ).scalars()
+    )
+    step_ids = [step.id for step in steps]
+    tool_calls: dict[uuid.UUID, list[ToolCallOut]] = {step_id: [] for step_id in step_ids}
+    if step_ids:
+        rows = (
+            await db.execute(
+                select(ToolCall).where(ToolCall.step_id.in_(step_ids)).order_by(ToolCall.created_at)
+            )
+        ).scalars()
+        for call in rows:
+            tool_calls.setdefault(call.step_id, []).append(ToolCallOut.model_validate(call))
+
+    base = AgentRunOut.model_validate(run)
+    return RunDetail(
+        **base.model_dump(),
+        steps=[
+            AgentStepDetail(
+                **AgentStepOut.model_validate(step).model_dump(),
+                tool_calls=tool_calls.get(step.id, []),
+            )
+            for step in steps
+        ],
+        blackboard=run.blackboard or {},
+    )
+
+
+@router.post("/agent-runs/{run_id}/approve", response_model=AgentRunOut)
+async def approve_run(
+    run_id: uuid.UUID,
+    payload: ApprovalRequest,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+) -> AgentRunOut:
+    run = await _load_run(db, run_id)
+    if run.status != RunStatus.WAITING_APPROVAL.value:
+        raise ConflictError(
+            "invalid_run_state", "run is not waiting for approval"
+        )
+    background_tasks.add_task(resume_run, run.id, payload.approve, payload.comment)
+    return AgentRunOut.model_validate(run)
+
+
+@router.get("/agent-runs/{run_id}/events", response_model=list[RunEvent])
+async def run_events(run_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> list[RunEvent]:
+    run = await _load_run(db, run_id)
+    steps = list(
+        (
+            await db.execute(
+                select(AgentStep)
+                .where(AgentStep.run_id == run_id)
+                .order_by(AgentStep.step_index)
+            )
+        ).scalars()
+    )
+    events: list[RunEvent] = [
+        RunEvent(
+            seq=1,
+            type="run.created",
+            run_id=run.id,
+            payload={"status": RunStatus.PENDING.value, "goal": run.goal},
+            at=run.created_at,
+        )
+    ]
+    seq = 2
+    for step in steps:
+        events.append(
+            RunEvent(
+                seq=seq,
+                type="step.completed" if step.status == "completed" else f"step.{step.status}",
+                run_id=run.id,
+                payload={
+                    "agent": step.agent,
+                    "step_index": step.step_index,
+                    "status": step.status,
+                    "output": step.output,
+                },
+                at=step.finished_at or step.created_at,
+            )
+        )
+        seq += 1
+    events.append(
+        RunEvent(
+            seq=seq,
+            type="run.status",
+            run_id=run.id,
+            payload={"status": run.status},
+            at=run.finished_at or datetime.now(timezone.utc),
+        )
+    )
+    return events

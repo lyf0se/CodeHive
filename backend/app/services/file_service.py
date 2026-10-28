@@ -1,0 +1,248 @@
+from __future__ import annotations
+
+import os
+import uuid
+from pathlib import Path
+
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.errors import AppError, NotFoundError
+from app.core.security import PathEscapeError, is_binary_bytes, resolve_within, should_ignore_path
+from app.kb.registry import detect_language
+from app.models.index import Chunk, Relation, RepoFile, Symbol
+from app.models.workspace import Workspace
+from app.schemas.file import FileContent, ReferenceOut, SymbolOut, TreeNode
+
+MAX_EDITOR_CHARS = 400_000
+
+
+def _guard(workspace: Workspace, relative: str) -> Path:
+    try:
+        path = resolve_within(Path(workspace.root_path), relative)
+    except PathEscapeError as exc:
+        raise AppError(400, "path_escape", str(exc)) from exc
+    parts = path.relative_to(Path(workspace.root_path).resolve()).parts
+    if any(part in {".git", ".svn", ".hg"} for part in parts):
+        raise AppError(403, "path_forbidden", "version control metadata is not accessible")
+    if parts and parts[-1].startswith(".env"):
+        raise AppError(403, "path_forbidden", "environment files are not accessible")
+    return path
+
+
+def _node_for(path: Path, relative: str) -> TreeNode:
+    is_dir = path.is_dir()
+    size = 0
+    if not is_dir:
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+    return TreeNode(
+        name=path.name or relative,
+        path=relative,
+        type="dir" if is_dir else "file",
+        language=None if is_dir else detect_language(relative),
+        size_bytes=size,
+        children=[] if is_dir else None,
+    )
+
+
+def _list_children(directory: Path, root: Path, depth: int, counter: list[int], max_entries: int) -> list[TreeNode]:
+    entries: list[TreeNode] = []
+    try:
+        children = sorted(
+            os.scandir(directory),
+            key=lambda item: (not item.is_dir(), item.name.lower()),
+        )
+    except OSError as exc:
+        raise AppError(400, "directory_unreadable", str(exc)) from exc
+
+    for entry in children:
+        if counter[0] >= max_entries:
+            break
+        relative = str(Path(entry.path).relative_to(root)).replace(os.sep, "/")
+        if should_ignore_path(relative, is_dir=entry.is_dir()):
+            continue
+        node = _node_for(Path(entry.path), relative)
+        counter[0] += 1
+        if entry.is_dir() and depth > 0:
+            node.children = _list_children(Path(entry.path), root, depth - 1, counter, max_entries)
+        elif entry.is_dir():
+            node.children = None
+        entries.append(node)
+    return entries
+
+
+async def build_tree(
+    workspace: Workspace,
+    relative: str = "",
+    depth: int = 2,
+    max_entries: int = 3000,
+) -> TreeNode:
+    root = Path(workspace.root_path).resolve()
+    base = _guard(workspace, relative)
+    if not base.is_dir():
+        raise AppError(400, "not_a_directory", f"{relative or '.'} is not a directory")
+    normalized = str(base.relative_to(root)).replace(os.sep, "/")
+    node = TreeNode(
+        name=base.name or workspace.name,
+        path="" if normalized == "." else normalized,
+        type="dir",
+        children=[],
+    )
+    node.children = _list_children(base, root, max(depth, 0), [0], max_entries)
+    return node
+
+
+async def read_file(workspace: Workspace, relative: str) -> FileContent:
+    path = _guard(workspace, relative)
+    if not path.is_file():
+        raise NotFoundError("file_not_found", f"file not found: {relative}")
+    try:
+        size = path.stat().st_size
+        data = path.read_bytes()
+    except OSError as exc:
+        raise AppError(400, "file_unreadable", str(exc)) from exc
+
+    if is_binary_bytes(data):
+        return FileContent(
+            path=relative,
+            language=detect_language(relative),
+            content="",
+            size_bytes=size,
+            line_count=0,
+            truncated=False,
+            is_binary=True,
+        )
+
+    truncated = False
+    if len(data) > settings.max_file_bytes:
+        data = data[: settings.max_file_bytes]
+        truncated = True
+    text = data.decode("utf-8", "replace")
+    if len(text) > MAX_EDITOR_CHARS:
+        text = text[:MAX_EDITOR_CHARS]
+        truncated = True
+    return FileContent(
+        path=relative.replace(os.sep, "/"),
+        language=detect_language(relative),
+        content=text,
+        size_bytes=size,
+        line_count=text.count("\n") + 1,
+        truncated=truncated,
+    )
+
+
+async def file_symbols(
+    db: AsyncSession, index_job_id: uuid.UUID, path: str
+) -> list[SymbolOut]:
+    rows = (
+        await db.execute(
+            select(Symbol, RepoFile.path)
+            .join(RepoFile, RepoFile.id == Symbol.file_id)
+            .where(Symbol.index_job_id == index_job_id, RepoFile.path == path)
+            .order_by(Symbol.start_line)
+        )
+    ).all()
+    return [
+        SymbolOut(
+            id=symbol.id,
+            name=symbol.name,
+            qualified_name=symbol.qualified_name,
+            kind=symbol.kind,
+            language=symbol.language,
+            path=file_path,
+            start_line=symbol.start_line,
+            end_line=symbol.end_line,
+            signature=symbol.signature,
+            docstring=symbol.docstring,
+        )
+        for symbol, file_path in rows
+    ]
+
+
+async def symbol_chunks(
+    db: AsyncSession, index_job_id: uuid.UUID, symbol_id: uuid.UUID
+) -> list[dict[str, object]]:
+    rows = (
+        await db.execute(
+            select(Chunk, RepoFile.path)
+            .join(RepoFile, RepoFile.id == Chunk.file_id)
+            .where(Chunk.index_job_id == index_job_id, Chunk.symbol_id == symbol_id)
+            .order_by(Chunk.start_line)
+        )
+    ).all()
+    return [
+        {
+            "id": chunk.id,
+            "path": path,
+            "start_line": chunk.start_line,
+            "end_line": chunk.end_line,
+            "content": chunk.content,
+        }
+        for chunk, path in rows
+    ]
+
+
+async def references_for(
+    db: AsyncSession, index_job_id: uuid.UUID, symbol_id: uuid.UUID, direction: str = "in"
+) -> list[ReferenceOut]:
+    filter_column = Relation.target_symbol_id if direction == "in" else Relation.source_symbol_id
+    other_column = Relation.source_symbol_id if direction == "in" else Relation.target_symbol_id
+
+    rows = (
+        await db.execute(
+            select(Relation, Symbol, RepoFile.path)
+            .join(Symbol, Symbol.id == other_column)
+            .join(RepoFile, RepoFile.id == Symbol.file_id)
+            .where(Relation.index_job_id == index_job_id, filter_column == symbol_id)
+            .limit(200)
+        )
+    ).all()
+    return [
+        ReferenceOut(
+            relation_type=relation.type,
+            resolution_status=relation.resolution_status,
+            path=path,
+            symbol_name=symbol.name,
+            qualified_name=symbol.qualified_name,
+            start_line=symbol.start_line,
+            end_line=symbol.end_line,
+        )
+        for relation, symbol, path in rows
+    ]
+
+
+async def search_symbols(
+    db: AsyncSession, index_job_id: uuid.UUID, query: str, limit: int = 30
+) -> list[SymbolOut]:
+    pattern = f"%{query}%"
+    rows = (
+        await db.execute(
+            select(Symbol, RepoFile.path)
+            .join(RepoFile, RepoFile.id == Symbol.file_id)
+            .where(
+                Symbol.index_job_id == index_job_id,
+                or_(Symbol.name.ilike(pattern), Symbol.qualified_name.ilike(pattern)),
+            )
+            .order_by(Symbol.name)
+            .limit(limit)
+        )
+    ).all()
+    return [
+        SymbolOut(
+            id=symbol.id,
+            name=symbol.name,
+            qualified_name=symbol.qualified_name,
+            kind=symbol.kind,
+            language=symbol.language,
+            path=path,
+            start_line=symbol.start_line,
+            end_line=symbol.end_line,
+            signature=symbol.signature,
+            docstring=symbol.docstring,
+        )
+        for symbol, path in rows
+    ]

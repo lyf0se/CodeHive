@@ -1,0 +1,42 @@
+from __future__ import annotations
+
+import uuid
+
+from pydantic import BaseModel, Field
+
+
+class Citation(BaseModel):
+    path: str
+    start_line: int
+    end_line: int
+    score: float = 0.0
+    symbol_name: str | None = None
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=8000)
+    conversation_id: uuid.UUID | None = None
+    top_k: int = Field(default=8, ge=1, le=30)
+
+
+class ChatResponse(BaseModel):
+    conversation_id: uuid.UUID
+    message_id: uuid.UUID
+    content: str
+    citations: list[Citation] = Field(default_factory=list)
+    agent_run_id: uuid.UUID | None = None
+
+
+class ConversationOut(BaseModel):
+    id: uuid.UUID
+    title: str
+    created_at: str
+    updated_at: str
+
+
+class MessageOut(BaseModel):
+    id: uuid.UUID
+    role: str
+    content: str
+    citations: list[Citation] = Field(default_factory=list)
+    created_at: str

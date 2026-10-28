@@ -1,0 +1,127 @@
+import { useMemo } from "react";
+import {
+  Background,
+  BackgroundVariant,
+  ReactFlow,
+  type Edge,
+  type Node,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+
+import { useI18n } from "@/i18n";
+import type { AgentStep } from "@/lib/types";
+import { useThemeStore } from "@/store/theme";
+
+const ROLES = [
+  { key: "planner", label: "Planner", subKey: "agent.planner" },
+  { key: "retriever", label: "Retriever", subKey: "agent.retriever" },
+  { key: "analyzer", label: "Analyzer", subKey: "agent.analyzer" },
+  { key: "reviewer", label: "Reviewer", subKey: "agent.reviewer" },
+];
+
+const FLOW_COLORS = {
+  dark: {
+    completed: "#3fb950",
+    running: "#58a6ff",
+    failed: "#f85149",
+    skipped: "#8b949e",
+    pending: "#30363d",
+    nodeBg: "#1c2128",
+    edge: "#30363d",
+    dots: "#30363d",
+  },
+  light: {
+    completed: "#1a7f37",
+    running: "#0969da",
+    failed: "#cf222e",
+    skipped: "#656d76",
+    pending: "#d0d7de",
+    nodeBg: "#ffffff",
+    edge: "#d0d7de",
+    dots: "#d0d7de",
+  },
+} as const;
+
+export function AgentFlow({ steps, status }: { steps: AgentStep[]; status: string }) {
+  const resolvedTheme = useThemeStore((state) => state.resolved);
+  const colors = FLOW_COLORS[resolvedTheme];
+  const { t } = useI18n();
+
+  const { nodes, edges } = useMemo(() => {
+    const lastStep: Record<string, AgentStep> = {};
+    steps.forEach((step) => {
+      lastStep[step.agent] = step;
+    });
+
+    const nodes: Node[] = ROLES.map((role, index) => {
+      const step = lastStep[role.key];
+      const stepStatus =
+        step?.status ?? (status === "running" && index <= steps.length ? "running" : "pending");
+      const color = colors[stepStatus as keyof typeof colors] ?? colors.pending;
+      return {
+        id: role.key,
+        position: { x: index * 210, y: 0 },
+        data: {
+          label: (
+            <div className="flex flex-col items-start gap-0.5 px-1 py-0.5 text-left">
+              <div className="flex w-full items-center gap-1.5">
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: color }}
+                />
+                <span className="text-[11px] font-medium text-slate-200">{role.label}</span>
+                <span className="ml-auto font-mono text-[8px] uppercase tracking-wide text-slate-500">
+                  {stepStatus}
+                </span>
+              </div>
+              <span className="font-mono text-[9px] text-slate-500">{t(role.subKey)}</span>
+            </div>
+          ),
+        },
+        style: {
+          width: 168,
+          borderRadius: 10,
+          border: `1px solid color-mix(in srgb, ${color} 33%, transparent)`,
+          background: colors.nodeBg,
+          boxShadow:
+            stepStatus === "running"
+              ? `0 0 22px -6px color-mix(in srgb, ${color} 53%, transparent)`
+              : "none",
+          padding: "6px 4px",
+        },
+      };
+    });
+
+    const edges: Edge[] = ROLES.slice(0, -1).map((role, index) => ({
+      id: `${role.key}-${ROLES[index + 1].key}`,
+      source: role.key,
+      target: ROLES[index + 1].key,
+      animated: status === "running",
+      style: { stroke: colors.edge, strokeWidth: 1.2 },
+    }));
+
+    return { nodes, edges };
+  }, [steps, status, colors, t]);
+
+  return (
+    <div className="h-[168px] w-full overflow-hidden rounded-xl border border-line bg-ink-950/40">
+      <ReactFlow
+        nodes={nodes}
+        edges={edges}
+        fitView
+        fitViewOptions={{ padding: 0.18 }}
+        nodesDraggable={false}
+        nodesConnectable={false}
+        elementsSelectable={false}
+        panOnDrag={false}
+        zoomOnScroll={false}
+        zoomOnPinch={false}
+        zoomOnDoubleClick={false}
+        preventScrolling={false}
+        proOptions={{ hideAttribution: true }}
+      >
+        <Background variant={BackgroundVariant.Dots} gap={18} size={1} color={colors.dots} />
+      </ReactFlow>
+    </div>
+  );
+}

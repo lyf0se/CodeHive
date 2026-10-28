@@ -1,0 +1,414 @@
+import { useEffect, useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, ChevronDown, ExternalLink, RefreshCw, Sparkles, X } from "lucide-react";
+import { toast } from "sonner";
+
+import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
+import { Input, Label } from "@/components/ui/Field";
+import { useI18n } from "@/i18n";
+import { api } from "@/lib/api";
+import type { AIConfig, AIProvider, AITestResult } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+type Kind = "llm" | "embedding";
+
+interface Draft {
+  provider: string;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  temperature: string;
+  maxTokens: string;
+}
+
+function draftFrom(config: AIConfig, kind: Kind): Draft {
+  const current = config[kind];
+  return {
+    provider: current.provider,
+    baseUrl: current.base_url,
+    model: current.model,
+    apiKey: "",
+    temperature: kind === "llm" ? String(config.llm.temperature) : "",
+    maxTokens: kind === "llm" ? String(config.llm.max_tokens) : "",
+  };
+}
+
+function providerOf(config: AIConfig, kind: Kind, id: string): AIProvider | undefined {
+  return config.catalog[kind].find((item) => item.id === id);
+}
+
+/** Dictionary copy wins; the backend catalog is the fallback. */
+function localize(t: (key: string) => string, key: string, fallback: string): string {
+  const value = t(key);
+  return value === key ? fallback : value;
+}
+
+export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
+  const { t } = useI18n();
+  const queryClient = useQueryClient();
+  const [llm, setLlm] = useState<Draft | null>(null);
+  const [embedding, setEmbedding] = useState<Draft | null>(null);
+  const [embeddingDirty, setEmbeddingDirty] = useState(false);
+  const [results, setResults] = useState<Partial<Record<Kind, AITestResult>>>({});
+
+  const config = useQuery({ queryKey: ["ai-config"], queryFn: api.aiConfig });
+
+  useEffect(() => {
+    if (!config.data) return;
+    setLlm((value) => value ?? draftFrom(config.data, "llm"));
+    setEmbedding((value) => value ?? draftFrom(config.data, "embedding"));
+  }, [config.data]);
+
+  const save = useMutation({
+    mutationFn: () => {
+      if (!llm || !embedding) throw new Error("not ready");
+      return api.updateAIConfig({
+        llm: {
+          provider: llm.provider,
+          base_url: llm.baseUrl,
+          model: llm.model,
+          api_key: llm.apiKey ? llm.apiKey : undefined,
+          temperature: Number(llm.temperature) || 0,
+          max_tokens: Number(llm.maxTokens) || 2048,
+        },
+        embedding: {
+          provider: embedding.provider,
+          base_url: embedding.baseUrl,
+          model: embedding.model,
+          api_key: embedding.apiKey ? embedding.apiKey : undefined,
+        },
+      });
+    },
+    onSuccess: (data) => {
+      setLlm(draftFrom(data, "llm"));
+      setEmbedding(draftFrom(data, "embedding"));
+      queryClient.setQueryData(["ai-config"], data);
+      queryClient.invalidateQueries({ queryKey: ["health"] });
+      toast.success(t("ai.saved"));
+    },
+    onError: (error: Error) => toast.error(t("ai.saveFailed"), { description: error.message }),
+  });
+
+  const test = useMutation({
+    mutationFn: (kind: Kind) => {
+      const draft = kind === "llm" ? llm : embedding;
+      if (!draft) throw new Error("not ready");
+      return api.testAIConfig({
+        target: kind,
+        [kind]: {
+          provider: draft.provider,
+          base_url: draft.baseUrl,
+          model: draft.model,
+          api_key: draft.apiKey ? draft.apiKey : undefined,
+          ...(kind === "llm"
+            ? {
+                temperature: Number(draft.temperature) || 0,
+                max_tokens: Number(draft.maxTokens) || 2048,
+              }
+            : {}),
+        },
+      });
+    },
+    onSuccess: (result, kind) => setResults((prev) => ({ ...prev, [kind]: result })),
+    onError: (error: Error, kind) =>
+      setResults((prev) => ({
+        ...prev,
+        [kind]: { ok: false, target: kind, latency_ms: 0, model: "", detail: error.message },
+      })),
+  });
+
+  const reindex = useMutation({
+    mutationFn: () => api.startIndex(workspaceId!),
+    onSuccess: () => {
+      toast.success(t("ws.toastIndexStarted"));
+      queryClient.invalidateQueries({ queryKey: ["index-jobs", workspaceId] });
+    },
+    onError: (error: Error) => toast.error(t("ws.toastIndexFailed"), { description: error.message }),
+  });
+
+  const catalog = config.data;
+
+  if (config.isLoading || !catalog || !llm || !embedding) {
+    return (
+      <section className="panel p-5">
+        <div className="mono-label">{t("ai.title")}</div>
+        <div className="mt-3 h-24 animate-pulse rounded-lg bg-white/[0.03]" />
+      </section>
+    );
+  }
+
+  const applyProvider = (kind: Kind, providerId: string) => {
+    const preset = providerOf(catalog, kind, providerId);
+    const update: Draft = {
+      provider: providerId,
+      baseUrl: preset?.base_url ?? "",
+      model: preset?.default_model ?? "",
+      apiKey: kind === "llm" ? llm.apiKey : embedding.apiKey,
+      temperature: kind === "llm" ? llm.temperature : "",
+      maxTokens: kind === "llm" ? llm.maxTokens : "",
+    };
+    if (kind === "llm") setLlm(update);
+    else {
+      setEmbedding(update);
+      setEmbeddingDirty(true);
+    }
+    setResults((prev) => ({ ...prev, [kind]: undefined }));
+  };
+
+  return (
+    <section className="panel p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="mono-label flex items-center gap-1.5">
+            <Sparkles className="h-3 w-3 text-accent" />
+            {t("ai.title")}
+          </div>
+          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-500">{t("ai.hint")}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Badge tone={catalog.llm.configured ? "border-mint/25 bg-mint/10 text-mint" : "border-amber/25 bg-amber/10 text-amber"}>
+            {t("ai.llm")} · {catalog.llm.configured ? t("common.configured") : t("common.notConfigured")}
+          </Badge>
+          <Badge tone={catalog.embedding.configured ? "border-mint/25 bg-mint/10 text-mint" : "border-amber/25 bg-amber/10 text-amber"}>
+            {t("ai.embedding")} · {catalog.embedding.configured ? t("common.configured") : t("common.notConfigured")}
+          </Badge>
+        </div>
+      </div>
+
+      <div className="mt-4 grid gap-4 lg:grid-cols-2">
+        <ProviderCard
+          kind="llm"
+          title={t("ai.llm")}
+          draft={llm}
+          preset={providerOf(catalog, "llm", llm.provider)}
+          providers={catalog.catalog.llm}
+          result={results.llm}
+          testing={test.isPending && test.variables === "llm"}
+          onChange={setLlm}
+          onProvider={(id) => applyProvider("llm", id)}
+          onTest={() => test.mutate("llm")}
+          keySet={catalog.llm.api_key_set}
+          keyHint={catalog.llm.api_key_hint}
+        />
+        <ProviderCard
+          kind="embedding"
+          title={t("ai.embedding")}
+          draft={embedding}
+          preset={providerOf(catalog, "embedding", embedding.provider)}
+          providers={catalog.catalog.embedding}
+          result={results.embedding}
+          testing={test.isPending && test.variables === "embedding"}
+          onChange={(value) => {
+            setEmbedding(value);
+            setEmbeddingDirty(true);
+          }}
+          onProvider={(id) => applyProvider("embedding", id)}
+          onTest={() => test.mutate("embedding")}
+          keySet={catalog.embedding.api_key_set}
+          keyHint={catalog.embedding.api_key_hint}
+          extra={
+            <p className="text-[10.5px] leading-relaxed text-slate-600">
+              {t("ai.embeddingHint")} · {t("ai.dims", { dim: catalog.embedding.dim })}
+            </p>
+          }
+        />
+      </div>
+
+      <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-4">
+        <Button variant="primary" onClick={() => save.mutate()} loading={save.isPending}>
+          <Check className="h-3.5 w-3.5" />
+          {t("ai.save")}
+        </Button>
+        {embeddingDirty && workspaceId ? (
+          <Button variant="secondary" onClick={() => reindex.mutate()} loading={reindex.isPending}>
+            <RefreshCw className="h-3.5 w-3.5" />
+            {t("ai.reindex")}
+          </Button>
+        ) : null}
+        <span className="ml-auto font-mono text-[9.5px] uppercase tracking-[0.1em] text-slate-600">
+          {t("ai.active")}: {catalog.llm.provider} / {catalog.embedding.provider}
+        </span>
+      </div>
+    </section>
+  );
+}
+
+function ProviderCard({
+  kind,
+  title,
+  draft,
+  preset,
+  providers,
+  result,
+  testing,
+  onChange,
+  onProvider,
+  onTest,
+  keySet,
+  keyHint,
+  extra,
+}: {
+  kind: Kind;
+  title: string;
+  draft: Draft;
+  preset?: AIProvider;
+  providers: AIProvider[];
+  result?: AITestResult;
+  testing: boolean;
+  onChange: (draft: Draft) => void;
+  onProvider: (id: string) => void;
+  onTest: () => void;
+  keySet: boolean;
+  keyHint: string | null;
+  extra?: React.ReactNode;
+}) {
+  const { t } = useI18n();
+  const isCustom = preset?.custom ?? false;
+  const showKey = preset?.requires_key ?? true;
+  const models = preset?.models ?? [];
+
+  const datalistId = useMemo(() => `ai-models-${kind}`, [kind]);
+
+  return (
+    <div className="rounded-xl border border-line bg-white/[0.02] p-4">
+      <div className="flex items-center justify-between">
+        <span className="text-[12px] font-medium text-slate-200">{title}</span>
+        {preset?.docs_url ? (
+          <a
+            href={preset.docs_url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 font-mono text-[9px] uppercase tracking-[0.08em] text-slate-600 transition hover:text-accent"
+          >
+            {t("ai.docs")}
+            <ExternalLink className="h-2.5 w-2.5" />
+          </a>
+        ) : null}
+      </div>
+
+      <div className="mt-3 space-y-2.5">
+        <div>
+          <Label>{t("ai.provider")}</Label>
+          <div className="relative">
+            <select
+              value={draft.provider}
+              onChange={(event) => onProvider(event.target.value)}
+              className="w-full appearance-none rounded-lg border border-line bg-white/[0.03] py-2 pl-2.5 pr-8 text-[12px] text-slate-200 outline-none transition hover:border-line-strong focus:border-accent/40"
+            >
+              {providers.map((provider) => (
+                <option key={provider.id} value={provider.id} className="bg-ink-850">
+                  {localize(t, `prov.${provider.id}.label`, provider.label)}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+          </div>
+          {preset?.description ? (
+            <p className="mt-1.5 text-[10.5px] leading-relaxed text-slate-600">
+              {localize(t, `prov.${preset.id}.desc`, preset.description)}
+            </p>
+          ) : null}
+        </div>
+
+        <div>
+          <Label>{t("ai.model")}</Label>
+          <Input
+            value={draft.model}
+            list={datalistId}
+            onChange={(event) => onChange({ ...draft, model: event.target.value })}
+            placeholder={t("ai.modelPlaceholder")}
+            className="h-8 font-mono text-[11px]"
+            spellCheck={false}
+          />
+          <datalist id={datalistId}>
+            {models.map((model) => (
+              <option key={model.id} value={model.id}>
+                {model.label}
+              </option>
+            ))}
+          </datalist>
+        </div>
+
+        <div>
+          <Label>{t("ai.baseUrl")}</Label>
+          <Input
+            value={draft.baseUrl}
+            onChange={(event) => onChange({ ...draft, baseUrl: event.target.value })}
+            placeholder={t("ai.basePlaceholder")}
+            className="h-8 font-mono text-[11px]"
+            spellCheck={false}
+          />
+        </div>
+
+        {showKey ? (
+          <div>
+            <Label hint={keySet && keyHint ? t("ai.keySaved", { hint: keyHint }) : undefined}>
+              {t("ai.apiKey")}
+            </Label>
+            <Input
+              type="password"
+              value={draft.apiKey}
+              onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
+              placeholder={keySet ? "••••••••" : t("ai.keyPlaceholder")}
+              className="h-8 font-mono text-[11px]"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </div>
+        ) : (
+          <p className="text-[10.5px] text-slate-600">{t("ai.keyOptional")}</p>
+        )}
+
+        {kind === "llm" ? (
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <Label>{t("ai.temperature")}</Label>
+              <Input
+                value={draft.temperature}
+                onChange={(event) => onChange({ ...draft, temperature: event.target.value })}
+                className="h-8 font-mono text-[11px]"
+                inputMode="decimal"
+              />
+            </div>
+            <div>
+              <Label>{t("ai.maxTokens")}</Label>
+              <Input
+                value={draft.maxTokens}
+                onChange={(event) => onChange({ ...draft, maxTokens: event.target.value })}
+                className="h-8 font-mono text-[11px]"
+                inputMode="numeric"
+              />
+            </div>
+          </div>
+        ) : null}
+
+        {isCustom ? (
+          <p className="text-[10.5px] leading-relaxed text-slate-600">{t("ai.customHint")}</p>
+        ) : null}
+        {extra}
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <Button size="sm" variant="secondary" onClick={onTest} loading={testing}>
+            <Sparkles className="h-3 w-3" />
+            {testing ? t("ai.testing") : t("ai.test")}
+          </Button>
+          {result ? (
+            <span
+              className={cn(
+                "inline-flex min-w-0 items-center gap-1 truncate font-mono text-[10px]",
+                result.ok ? "text-mint" : "text-rose",
+              )}
+              title={result.detail}
+            >
+              {result.ok ? <Check className="h-3 w-3" /> : <X className="h-3 w-3" />}
+              {result.ok
+                ? t("ai.testOk", { ms: result.latency_ms, detail: result.detail })
+                : `${t("ai.testFailed")} · ${result.detail}`}
+            </span>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}

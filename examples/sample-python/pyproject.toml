@@ -1,0 +1,9 @@
+[project]
+name = "sample-order-service"
+version = "0.1.0"
+description = "CodeHive demo project: a tiny Python order service"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

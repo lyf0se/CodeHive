@@ -1,0 +1,118 @@
+"""Process-wide effective AI configuration.
+
+The database row (edited from the Settings page) wins over `.env`, and `.env`
+is the bootstrap so a fresh checkout still runs. The active config is kept in
+a module global because every agent step and every embedder call needs it
+without a database round trip; the settings service refreshes it on write and
+the lifespan hook loads it once at startup.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from app.ai.catalog import get_embedding_provider, get_llm_provider
+from app.core.config import settings
+
+
+@dataclass(frozen=True)
+class AIConfig:
+    llm_provider: str
+    llm_base_url: str
+    llm_model: str
+    llm_api_key: str
+    llm_temperature: float
+    llm_max_tokens: int
+    embedding_provider: str
+    embedding_base_url: str
+    embedding_model: str
+    embedding_api_key: str
+    embedding_dim: int
+
+    @property
+    def llm_requires_key(self) -> bool:
+        preset = get_llm_provider(self.llm_provider)
+        return preset.requires_key if preset else True
+
+    @property
+    def llm_configured(self) -> bool:
+        return bool(self.llm_api_key.strip()) or not self.llm_requires_key
+
+    @property
+    def embedding_engine(self) -> str:
+        """Which client implementation serves the configured embedding provider."""
+        if self.embedding_provider in {"hash", "local"}:
+            return self.embedding_provider
+        return "openai"
+
+    @property
+    def embedding_requires_key(self) -> bool:
+        preset = get_embedding_provider(self.embedding_provider)
+        return preset.requires_key if preset else True
+
+    @property
+    def embedding_configured(self) -> bool:
+        if self.embedding_engine in {"hash", "local"}:
+            return True
+        return bool(self.embedding_api_key.strip()) or not self.embedding_requires_key
+
+
+def _infer_provider(base_url: str) -> str:
+    url = (base_url or "").lower()
+    if "qianwenaiapi" in url:
+        return "qwen"
+    if "dashscope" in url:
+        return "qwen-dashscope"
+    if "deepseek" in url:
+        return "deepseek"
+    if "moonshot" in url:
+        return "moonshot"
+    if "bigmodel" in url:
+        return "zhipu"
+    if "openai.com" in url:
+        return "openai"
+    if "siliconflow" in url:
+        return "siliconflow"
+    if "127.0.0.1" in url or "localhost" in url:
+        return "ollama"
+    return "custom"
+
+
+def env_config() -> AIConfig:
+    llm_base = settings.llm_base_url.rstrip("/")
+    embedding_base = (
+        settings.openai_base_url.rstrip("/") if settings.embedding_provider != "hash" else ""
+    )
+    return AIConfig(
+        llm_provider=_infer_provider(llm_base),
+        llm_base_url=llm_base,
+        llm_model=settings.llm_model,
+        llm_api_key=settings.llm_api_key,
+        llm_temperature=settings.llm_temperature,
+        llm_max_tokens=settings.llm_max_tokens,
+        embedding_provider=settings.embedding_provider,
+        embedding_base_url=embedding_base,
+        embedding_model=settings.embedding_model,
+        embedding_api_key=settings.openai_api_key,
+        embedding_dim=settings.embedding_dim,
+    )
+
+
+_current: AIConfig | None = None
+
+
+def current() -> AIConfig:
+    global _current
+    if _current is None:
+        _current = env_config()
+    return _current
+
+
+def set_config(config: AIConfig) -> None:
+    global _current
+    _current = config
+
+
+def reset() -> None:
+    global _current
+    _current = None

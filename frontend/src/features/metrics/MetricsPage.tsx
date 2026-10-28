@@ -1,0 +1,281 @@
+import { useQuery } from "@tanstack/react-query";
+import { Activity, FlaskConical, Workflow } from "lucide-react";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { Link } from "react-router-dom";
+
+import { useWorkspaceContext } from "@/app/context";
+import { StatusBadge } from "@/components/ui/Badge";
+import { PageLoading } from "@/components/ui/Spinner";
+import { StatCard } from "@/components/ui/StatCard";
+import { useI18n } from "@/i18n";
+import { api } from "@/lib/api";
+import { formatDuration, formatNumber, languageLabel, timeAgo } from "@/lib/utils";
+import { CHART_PALETTE, useThemeStore } from "@/store/theme";
+
+const BENCHMARKS = [
+  { key: "A", nameKey: "me.a", metric: "Recall@k · MRR", status: "ready" },
+  { key: "B", nameKey: "me.b", metric: "Precision · Recall", status: "ready" },
+  { key: "C", nameKey: "me.c", metric: "Precision · adoption", status: "p1" },
+  { key: "D", nameKey: "me.d", metric: "Pass@1 · coverage", status: "p1" },
+  { key: "E", nameKey: "me.e", metric: "completion · interventions", status: "planned" },
+];
+
+const ABLATION_KEYS = ["me.ab1", "me.ab2", "me.ab3", "me.ab4", "me.ab5", "me.ab6"];
+
+export default function MetricsPage() {
+  const { t } = useI18n();
+  const { workspace } = useWorkspaceContext();
+  const workspaceId = workspace?.id;
+  const resolvedTheme = useThemeStore((state) => state.resolved);
+  const palette = CHART_PALETTE[resolvedTheme];
+
+  const overview = useQuery({
+    queryKey: ["overview", workspaceId],
+    queryFn: () => api.overview(workspaceId),
+    enabled: Boolean(workspaceId),
+  });
+
+  if (!workspace) return <PageLoading label={t("common.loading")} />;
+  const data = overview.data;
+
+  const runData = [
+    { name: t("runs.completed"), value: data?.runs.completed ?? 0, fill: palette.mint },
+    { name: t("runs.awaiting"), value: data?.runs.waiting ?? 0, fill: palette.amber },
+    { name: t("me.failed"), value: data?.runs.failed ?? 0, fill: palette.rose },
+  ];
+
+  const pieColors = [palette.accent, palette.amber, palette.violet, palette.mint, palette.muted];
+  const languageData = Object.entries(data?.languages ?? {}).map(([name, value], index) => ({
+    name: languageLabel(name),
+    value,
+    fill: pieColors[index % pieColors.length],
+  }));
+
+  const successRate = data?.runs.total ? data.runs.completed / data.runs.total : 0;
+
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-[1280px] space-y-4 p-4 sm:p-6">
+        <div>
+          <div className="mono-label">{t("me.cockpit")}</div>
+          <h1 className="mt-1 text-xl font-semibold tracking-tight text-slate-100">
+            {t("nav.metrics")}
+          </h1>
+          <p className="mt-1 text-xs text-slate-500">{t("me.subtitle")}</p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <StatCard
+            label={t("me.agentRuns")}
+            value={formatNumber(data?.runs.total)}
+            hint={t("me.completedHint", { count: data?.runs.completed ?? 0 })}
+            icon={Workflow}
+          />
+          <StatCard
+            label={t("me.successRate")}
+            value={`${Math.round(successRate * 100)}%`}
+            hint={t("me.successHint")}
+            icon={Activity}
+            accent="text-mint"
+          />
+          <StatCard
+            label={t("me.testPass")}
+            value={`${Math.round((data?.tests.pass_rate ?? 0) * 100)}%`}
+            hint={t("me.runsCount", {
+              passed: data?.tests.passed ?? 0,
+              total: data?.tests.total ?? 0,
+            })}
+            icon={FlaskConical}
+            accent="text-violet"
+          />
+          <StatCard
+            label={t("me.avgTestTime")}
+            value={formatDuration(data?.tests.avg_duration_ms ?? 0)}
+            hint={t("me.sandboxDuration")}
+            icon={Activity}
+            accent="text-amber"
+          />
+        </div>
+
+        <div className="grid gap-4 lg:grid-cols-3">
+          <section className="panel p-5 lg:col-span-2">
+            <div className="mono-label">{t("me.runOutcomes")}</div>
+            <div className="mt-1 text-sm text-slate-200">{t("me.runDist")}</div>
+            <div className="mt-4 h-56">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={runData} barSize={42}>
+                  <CartesianGrid stroke={palette.grid} vertical={false} />
+                  <XAxis
+                    dataKey="name"
+                    tick={{ fill: palette.tick, fontSize: 10, fontFamily: "JetBrains Mono" }}
+                    axisLine={{ stroke: palette.grid }}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    allowDecimals={false}
+                    tick={{ fill: palette.tick, fontSize: 10 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip
+                    cursor={{ fill: palette.cursor }}
+                    contentStyle={{
+                      background: palette.tooltip,
+                      border: `1px solid ${palette.border}`,
+                      borderRadius: 8,
+                      fontSize: 11,
+                      color: palette.tick,
+                    }}
+                  />
+                  <Bar dataKey="value" radius={[5, 5, 0, 0]}>
+                    {runData.map((entry) => (
+                      <Cell key={entry.name} fill={entry.fill} fillOpacity={0.85} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </section>
+
+          <section className="panel p-5">
+            <div className="mono-label">{t("ov.languageMix")}</div>
+            <div className="mt-1 text-sm text-slate-200">{t("me.langDist")}</div>
+            {languageData.length ? (
+              <>
+                <div className="mt-2 h-40">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={languageData}
+                        dataKey="value"
+                        nameKey="name"
+                        innerRadius={44}
+                        outerRadius={66}
+                        paddingAngle={3}
+                        stroke="none"
+                      >
+                        {languageData.map((entry) => (
+                          <Cell key={entry.name} fill={entry.fill} fillOpacity={0.85} />
+                        ))}
+                      </Pie>
+                      <Tooltip
+                        contentStyle={{
+                          background: palette.tooltip,
+                          border: `1px solid ${palette.border}`,
+                          borderRadius: 8,
+                          fontSize: 11,
+                          color: palette.tick,
+                        }}
+                      />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="mt-1 space-y-1.5">
+                  {languageData.map((entry) => (
+                    <div key={entry.name} className="flex items-center gap-2 text-[11px]">
+                      <span className="h-1.5 w-1.5 rounded-full" style={{ background: entry.fill }} />
+                      <span className="text-slate-400">{entry.name}</span>
+                      <span className="ml-auto font-mono text-slate-600">{entry.value}</span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <div className="flex h-56 items-center justify-center text-[11px] text-slate-600">
+                {t("me.noData")}
+              </div>
+            )}
+          </section>
+        </div>
+
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
+          <section className="panel overflow-hidden">
+            <div className="flex items-center justify-between border-b border-line px-4 py-3">
+              <span className="mono-label">{t("me.recentRuns")}</span>
+              <Link
+                to={`/w/${workspace.id}/runs`}
+                className="text-[10.5px] text-slate-500 transition hover:text-accent"
+              >
+                {t("common.viewAll")} →
+              </Link>
+            </div>
+            <div className="divide-y divide-line">
+              {(data?.recent_runs ?? []).map((run) => (
+                <Link
+                  key={run.id}
+                  to={`/w/${workspace.id}/runs/${run.id}`}
+                  className="flex items-center gap-3 px-4 py-3 transition hover:bg-white/[0.025]"
+                >
+                  <StatusBadge status={run.status} />
+                  <span className="min-w-0 flex-1 truncate text-[12px] text-slate-300">
+                    {run.goal}
+                  </span>
+                  <span className="font-mono text-[9.5px] text-slate-600">
+                    {timeAgo(run.created_at)}
+                  </span>
+                </Link>
+              ))}
+              {!data?.recent_runs?.length ? (
+                <div className="px-4 py-8 text-center text-[11px] text-slate-600">
+                  {t("me.noRuns")}
+                </div>
+              ) : null}
+            </div>
+          </section>
+
+          <section className="panel p-5">
+            <div className="mono-label">{t("me.paper")}</div>
+            <div className="mt-1 text-sm text-slate-200">{t("me.benchmark")}</div>
+            <div className="mt-3 space-y-1.5">
+              {BENCHMARKS.map((benchmark) => (
+                <div
+                  key={benchmark.key}
+                  className="flex items-center gap-2 rounded-lg border border-line bg-white/[0.02] px-2.5 py-2"
+                >
+                  <span className="flex h-5 w-5 items-center justify-center rounded border border-line font-mono text-[9px] text-accent/80">
+                    {benchmark.key}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[11px] text-slate-300">{t(benchmark.nameKey)}</div>
+                    <div className="truncate font-mono text-[9px] text-slate-600">
+                      {benchmark.metric}
+                    </div>
+                  </div>
+                  <span className="font-mono text-[8.5px] uppercase tracking-wide text-slate-500">
+                    {benchmark.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+
+        <section className="panel p-5">
+          <div className="mono-label">Ablation matrix</div>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {ABLATION_KEYS.map((item) => (
+              <span
+                key={item}
+                className="rounded-md border border-line bg-white/[0.025] px-2 py-1 font-mono text-[10px] text-slate-500"
+              >
+                {t(item)}
+              </span>
+            ))}
+          </div>
+          <p className="mt-3 text-[11px] leading-relaxed text-slate-600">{t("me.note")}</p>
+        </section>
+      </div>
+    </div>
+  );
+}

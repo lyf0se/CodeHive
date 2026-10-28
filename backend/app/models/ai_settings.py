@@ -1,0 +1,36 @@
+from __future__ import annotations
+
+from sqlalchemy import Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.db import Base
+from app.models.base import TimestampMixin
+
+SINGLETON_ID = 1
+
+
+class AISettings(Base, TimestampMixin):
+    """Single-row override for the `.env` AI defaults.
+
+    Keys are stored as plain text in the local PostgreSQL instance: this is a
+    local-first app, the database never leaves the machine, and the API only
+    ever returns a masked hint. A hosted deployment would need encryption at
+    rest and per-user scoping instead.
+    """
+
+    __tablename__ = "ai_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=SINGLETON_ID)
+
+    llm_provider: Mapped[str] = mapped_column(String(48), nullable=False, default="qwen")
+    llm_base_url: Mapped[str] = mapped_column(String(400), nullable=False, default="")
+    llm_model: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    llm_api_key: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    llm_temperature: Mapped[float] = mapped_column(nullable=False, default=0.1)
+    llm_max_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=2048)
+
+    embedding_provider: Mapped[str] = mapped_column(String(48), nullable=False, default="hash")
+    embedding_base_url: Mapped[str] = mapped_column(String(400), nullable=False, default="")
+    embedding_model: Mapped[str] = mapped_column(String(160), nullable=False, default="hash-1024")
+    embedding_api_key: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    embedding_dim: Mapped[int] = mapped_column(Integer, nullable=False, default=1024)

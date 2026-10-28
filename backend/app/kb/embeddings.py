@@ -1,0 +1,195 @@
+from __future__ import annotations
+
+import hashlib
+import logging
+import math
+import re
+from functools import lru_cache
+from typing import Any, Sequence
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[一-鿿]")
+_CAMEL_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
+
+
+def tokenize(text: str) -> list[str]:
+    tokens: list[str] = []
+    for raw in _TOKEN_RE.findall(text):
+        if raw.isascii():
+            parts = _CAMEL_RE.findall(raw) or [raw]
+            for part in parts:
+                tokens.extend(_normalize(part))
+        else:
+            tokens.append(raw)
+    return tokens
+
+
+def _normalize(token: str) -> list[str]:
+    token = token.lower()
+    if len(token) <= 3:
+        return [token]
+    forms = [token]
+    for suffix in ("ing", "ed", "es", "s"):
+        if token.endswith(suffix) and len(token) - len(suffix) >= 3:
+            forms.append(token[: -len(suffix)])
+            break
+    return forms
+
+
+class HashEmbedder:
+    """Deterministic offline embedder based on feature hashing.
+
+    It is not semantically deep, but it keeps the whole pipeline runnable
+    without network access and gives stable results for tests and demos.
+    """
+
+    def __init__(self, dimension: int = 1024, model: str = "hash-v1") -> None:
+        self.dimension = dimension
+        self.name = model
+
+    def _embed_one(self, text: str) -> list[float]:
+        vector = [0.0] * self.dimension
+        tokens = tokenize(text)
+        if not tokens:
+            return vector
+        counts: dict[str, float] = {}
+        for token in tokens:
+            counts[token] = counts.get(token, 0.0) + 1.0
+        for token, count in counts.items():
+            digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
+            index = int.from_bytes(digest[:4], "little") % self.dimension
+            sign = 1.0 if digest[4] & 1 else -1.0
+            vector[index] += sign * (1.0 + math.log(count))
+        norm = math.sqrt(sum(value * value for value in vector))
+        if norm > 0:
+            vector = [value / norm for value in vector]
+        return vector
+
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        return [self._embed_one(text) for text in texts]
+
+
+class OpenAIEmbedder:
+    """Any OpenAI-compatible /embeddings endpoint."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        model: str,
+        dimension: int,
+        supports_dimensions: bool = False,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.name = model
+        self.dimension = dimension
+        self.supports_dimensions = supports_dimensions
+        # Qwen-compatible gateways cap `input` at 20 items per request; 16 keeps
+        # a margin and stays under every provider's batch limit we target.
+        self.batch_size = 16
+
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        if not self.api_key:
+            raise RuntimeError("the embedding provider has no API key configured")
+        results: list[list[float]] = []
+        headers = {"Authorization": f"Bearer {self.api_key}"}
+        async with httpx.AsyncClient(timeout=90.0) as client:
+            for start in range(0, len(texts), self.batch_size):
+                batch = list(texts[start : start + self.batch_size])
+                body: dict[str, Any] = {"model": self.name, "input": batch}
+                if self.supports_dimensions:
+                    # Ask for the index column's width so a 1536/3072-dim model
+                    # still fits; providers that cannot resize simply omit it.
+                    body["dimensions"] = self.dimension
+                response = await client.post(
+                    f"{self.base_url}/embeddings",
+                    headers=headers,
+                    json=body,
+                )
+                if response.status_code >= 400:
+                    raise RuntimeError(
+                        f"embedding request failed ({response.status_code}): "
+                        f"{response.text[:300]}"
+                    )
+                payload = response.json()
+                ordered = sorted(payload["data"], key=lambda item: item["index"])
+                for item in ordered:
+                    vector = item["embedding"]
+                    if len(vector) != self.dimension:
+                        raise RuntimeError(
+                            f"embedding model {self.name} returned {len(vector)} dims, "
+                            f"but the index column is {self.dimension}"
+                        )
+                    results.append(vector)
+        return results
+
+
+class LocalEmbedder:
+    """sentence-transformers on the local machine."""
+
+    def __init__(self, model: str, dimension: int) -> None:
+        from sentence_transformers import SentenceTransformer  # type: ignore
+
+        self.name = model
+        self.dimension = dimension
+        self._model = SentenceTransformer(model)
+
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        vectors = self._model.encode(list(texts), normalize_embeddings=True)
+        return [list(map(float, row)) for row in vectors]
+
+
+@lru_cache(maxsize=8)
+def _build_embedder(
+    provider: str,
+    base_url: str,
+    api_key: str,
+    model: str,
+    dimension: int,
+    supports_dimensions: bool,
+) -> Any:
+    if provider == "hash":
+        return HashEmbedder(dimension, model)
+    if provider == "local":
+        try:
+            return LocalEmbedder(model, dimension)
+        except Exception as exc:  # missing package or weights
+            logger.warning("local embedder unavailable (%s); using hash embeddings", exc)
+            return HashEmbedder(dimension, model)
+    if not api_key:
+        logger.warning("embedding key missing for %s; using hash embeddings", provider)
+        return HashEmbedder(dimension, model)
+    return OpenAIEmbedder(
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        dimension=dimension,
+        supports_dimensions=supports_dimensions,
+    )
+
+
+def get_embedder(config: Any | None = None) -> Any:
+    """Embedder for the active configuration (database override or `.env`)."""
+    from app.ai.catalog import get_embedding_provider
+    from app.ai.runtime import current
+
+    cfg = config or current()
+    preset = get_embedding_provider(cfg.embedding_provider)
+    return _build_embedder(
+        cfg.embedding_engine,
+        cfg.embedding_base_url,
+        cfg.embedding_api_key,
+        cfg.embedding_model,
+        cfg.embedding_dim,
+        preset.supports_dimensions if preset else False,
+    )
+
+
+def reset_embedder_cache() -> None:
+    _build_embedder.cache_clear()
+

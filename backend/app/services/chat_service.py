@@ -1,0 +1,174 @@
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agents.gateway import LLMGateway
+from app.core.errors import ConflictError, NotFoundError
+from app.kb.retrieval import hybrid_search, pack_context
+from app.models.chat import Conversation, Message
+from app.models.enums import MessageRole
+from app.models.workspace import Workspace
+from app.schemas.chat import ChatRequest, ChatResponse, Citation, ConversationOut, MessageOut
+
+SYSTEM_PROMPT = """你是 CodeHive 的代码问答助手。只根据提供的代码上下文回答。
+引用代码位置时必须使用 `path:start-end` 格式。上下文不足时直接说明，不要编造。"""
+
+
+async def _conversation_for(
+    db: AsyncSession, workspace: Workspace, payload: ChatRequest
+) -> Conversation:
+    if payload.conversation_id is not None:
+        conversation = await db.get(Conversation, payload.conversation_id)
+        if conversation is None or conversation.workspace_id != workspace.id:
+            raise NotFoundError(
+                "conversation_not_found",
+                f"conversation {payload.conversation_id} not found",
+            )
+        return conversation
+    conversation = Conversation(
+        workspace_id=workspace.id,
+        title=payload.message.strip()[:60] or "新会话",
+    )
+    db.add(conversation)
+    await db.flush()
+    return conversation
+
+
+def _fallback_answer(hits) -> str:
+    if not hits:
+        return "没有在当前索引中检索到相关代码。可以尝试补充关键词，或重新建立索引。"
+    lines = ["当前未配置 LLM，下面是知识库检索到的相关代码位置："]
+    for hit in hits[:8]:
+        label = f"`{hit.path}:{hit.start_line}-{hit.end_line}`"
+        if hit.symbol_name:
+            label += f"（{hit.symbol_name}）"
+        lines.append(f"- {label} · 融合得分 {hit.score:.4f} · 来源 {'/'.join(hit.sources)}")
+    lines.append("\n配置 `LLM_API_KEY` 后可获得生成式回答。")
+    return "\n".join(lines)
+
+
+async def answer_question(
+    db: AsyncSession, workspace: Workspace, payload: ChatRequest
+) -> ChatResponse:
+    if workspace.active_index_job_id is None:
+        raise ConflictError(
+            "index_missing", "workspace has no active index; build an index first"
+        )
+
+    conversation = await _conversation_for(db, workspace, payload)
+    user_message = Message(
+        conversation_id=conversation.id,
+        role=MessageRole.USER.value,
+        content=payload.message,
+    )
+    db.add(user_message)
+    await db.flush()
+
+    hits = await hybrid_search(
+        db,
+        workspace.active_index_job_id,
+        payload.message,
+        top_k=payload.top_k,
+    )
+    citations = [
+        Citation(
+            path=hit.path,
+            start_line=hit.start_line,
+            end_line=hit.end_line,
+            score=round(hit.score, 4),
+            symbol_name=hit.symbol_name,
+        )
+        for hit in hits
+    ]
+
+    gateway = LLMGateway()
+    content = ""
+    if gateway.configured and hits:
+        context = pack_context(hits)
+        try:
+            result = await gateway.complete(
+                [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {
+                        "role": "user",
+                        "content": f"问题：{payload.message}\n\n代码上下文：\n{context}",
+                    },
+                ]
+            )
+            content = result.content
+        except Exception:
+            content = ""
+    if not content:
+        content = _fallback_answer(hits)
+
+    assistant_message = Message(
+        conversation_id=conversation.id,
+        role=MessageRole.ASSISTANT.value,
+        content=content,
+        citations=[citation.model_dump() for citation in citations],
+    )
+    db.add(assistant_message)
+    conversation.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(assistant_message)
+
+    return ChatResponse(
+        conversation_id=conversation.id,
+        message_id=assistant_message.id,
+        content=content,
+        citations=citations,
+    )
+
+
+async def list_conversations(
+    db: AsyncSession, workspace_id: uuid.UUID
+) -> list[ConversationOut]:
+    rows = (
+        await db.execute(
+            select(Conversation)
+            .where(Conversation.workspace_id == workspace_id)
+            .order_by(Conversation.updated_at.desc())
+            .limit(50)
+        )
+    ).scalars()
+    return [
+        ConversationOut(
+            id=item.id,
+            title=item.title,
+            created_at=item.created_at.isoformat(),
+            updated_at=item.updated_at.isoformat(),
+        )
+        for item in rows
+    ]
+
+
+async def list_messages(
+    db: AsyncSession, workspace_id: uuid.UUID, conversation_id: uuid.UUID
+) -> list[MessageOut]:
+    conversation = await db.get(Conversation, conversation_id)
+    if conversation is None or conversation.workspace_id != workspace_id:
+        raise NotFoundError(
+            "conversation_not_found", f"conversation {conversation_id} not found"
+        )
+    rows = (
+        await db.execute(
+            select(Message)
+            .where(Message.conversation_id == conversation_id)
+            .order_by(Message.created_at)
+            .limit(200)
+        )
+    ).scalars()
+    return [
+        MessageOut(
+            id=item.id,
+            role=item.role,
+            content=item.content,
+            citations=[Citation(**citation) for citation in item.citations or []],
+            created_at=item.created_at.isoformat(),
+        )
+        for item in rows
+    ]

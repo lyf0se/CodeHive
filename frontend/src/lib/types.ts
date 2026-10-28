@@ -1,0 +1,309 @@
+export type WorkspaceSource = "local" | "git" | "zip";
+export type RunState =
+  | "pending"
+  | "running"
+  | "waiting_approval"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface Workspace {
+  id: string;
+  name: string;
+  root_path: string;
+  source_type: WorkspaceSource;
+  git_url: string | null;
+  git_branch: string | null;
+  status: string;
+  primary_language: string | null;
+  languages: string[];
+  active_index_job_id: string | null;
+  error_message: string | null;
+  last_opened_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface IndexJob {
+  id: string;
+  workspace_id: string;
+  status: string;
+  commit_sha: string | null;
+  file_count: number;
+  indexed_file_count: number;
+  symbol_count: number;
+  chunk_count: number;
+  relation_count: number;
+  resolved_count: number;
+  ambiguous_count: number;
+  unresolved_count: number;
+  error_message: string | null;
+  stats: Record<string, unknown>;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+}
+
+export interface IndexStats {
+  index_job_id: string | null;
+  status: string;
+  files: number;
+  symbols: number;
+  chunks: number;
+  relations: number;
+  resolved: number;
+  ambiguous: number;
+  unresolved: number;
+  languages: Record<string, number>;
+  finished_at: string | null;
+}
+
+export interface FileNode {
+  name: string;
+  path: string;
+  type: "file" | "dir";
+  language: string | null;
+  size_bytes: number;
+  children: FileNode[] | null;
+}
+
+export interface FileContent {
+  path: string;
+  language: string | null;
+  content: string;
+  size_bytes: number;
+  line_count: number;
+  truncated: boolean;
+  is_binary: boolean;
+}
+
+export interface CodeSymbol {
+  id: string;
+  name: string;
+  qualified_name: string;
+  kind: string;
+  language: string;
+  path: string;
+  start_line: number;
+  end_line: number;
+  signature: string | null;
+  docstring: string | null;
+}
+
+export interface Reference {
+  relation_type: string;
+  resolution_status: string;
+  path: string;
+  symbol_name: string;
+  qualified_name: string;
+  start_line: number;
+  end_line: number;
+}
+
+export interface SearchHit {
+  chunk_id: string;
+  path: string;
+  start_line: number;
+  end_line: number;
+  score: number;
+  sources: string[];
+  symbol_name: string | null;
+  preview: string;
+}
+
+export interface Citation {
+  path: string;
+  start_line: number;
+  end_line: number;
+  score: number;
+  symbol_name: string | null;
+}
+
+export interface ChatResponse {
+  conversation_id: string;
+  message_id: string;
+  content: string;
+  citations: Citation[];
+  agent_run_id: string | null;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  citations: Citation[];
+  created_at: string;
+}
+
+export interface AgentRun {
+  id: string;
+  workspace_id: string;
+  conversation_id: string | null;
+  task_type: string;
+  status: RunState;
+  goal: string;
+  plan: Array<Record<string, unknown>>;
+  result: Record<string, unknown>;
+  budget: Record<string, unknown>;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+}
+
+export interface ToolCall {
+  id: string;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  result: Record<string, unknown>;
+  status: string;
+  duration_ms: number;
+}
+
+export interface AgentStep {
+  id: string;
+  agent: string;
+  step_index: number;
+  status: string;
+  input_summary: string;
+  output: Record<string, unknown>;
+  tokens_in: number;
+  tokens_out: number;
+  cost_usd: number;
+  started_at: string | null;
+  finished_at: string | null;
+  tool_calls?: ToolCall[];
+}
+
+export interface RunDetail extends AgentRun {
+  steps: AgentStep[];
+  blackboard: Record<string, unknown>;
+}
+
+export interface RunEvent {
+  seq: number;
+  type: string;
+  run_id: string;
+  payload: Record<string, unknown>;
+  at: string;
+}
+
+export interface TestRun {
+  id: string;
+  workspace_id: string;
+  language: string;
+  command: string;
+  status: "passed" | "failed" | "error" | "timeout";
+  exit_code: number | null;
+  stdout: string;
+  stderr: string;
+  duration_ms: number;
+  summary: Record<string, number>;
+  created_at: string;
+}
+
+export interface Health {
+  status: string;
+  version: string;
+  env: string;
+  database: string;
+  llm_configured: boolean;
+  embedding_provider: string;
+  llm_model: string;
+  embedding_model: string;
+}
+
+export interface AIProviderModel {
+  id: string;
+  label: string;
+}
+
+export interface AIProvider {
+  id: string;
+  label: string;
+  description: string;
+  base_url: string;
+  docs_url: string;
+  requires_key: boolean;
+  models: AIProviderModel[];
+  default_model: string;
+  supports_dimensions: boolean;
+  custom: boolean;
+}
+
+export interface LLMConfigView {
+  provider: string;
+  base_url: string;
+  model: string;
+  api_key_set: boolean;
+  api_key_hint: string | null;
+  temperature: number;
+  max_tokens: number;
+  configured: boolean;
+}
+
+export interface EmbeddingConfigView {
+  provider: string;
+  base_url: string;
+  model: string;
+  api_key_set: boolean;
+  api_key_hint: string | null;
+  dim: number;
+  configured: boolean;
+}
+
+export interface AIConfig {
+  llm: LLMConfigView;
+  embedding: EmbeddingConfigView;
+  catalog: { llm: AIProvider[]; embedding: AIProvider[] };
+}
+
+export interface AITestResult {
+  ok: boolean;
+  target: string;
+  latency_ms: number;
+  model: string;
+  detail: string;
+  dim?: number | null;
+}
+
+export interface FsRoot {
+  path: string;
+  label: string;
+}
+
+export interface FsEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size_bytes: number;
+  language: string | null;
+  has_children: boolean;
+}
+
+export interface FsList {
+  path: string;
+  parent: string | null;
+  entries: FsEntry[];
+  truncated: boolean;
+}
+
+export interface Overview {
+  workspaces: { total: number; indexed: number };
+  runs: { total: number; completed: number; failed: number; waiting: number };
+  tests: {
+    total: number;
+    passed: number;
+    failed: number;
+    pass_rate: number;
+    avg_duration_ms: number;
+  };
+  languages: Record<string, number>;
+  recent_runs: AgentRun[];
+}

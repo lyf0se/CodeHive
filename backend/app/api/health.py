@@ -1,0 +1,26 @@
+from __future__ import annotations
+
+from fastapi import APIRouter
+
+from app.ai.runtime import current
+from app.core.config import settings
+from app.core.db import check_db
+from app.schemas.common import HealthResponse
+
+router = APIRouter(tags=["health"])
+
+
+@router.get("/health", response_model=HealthResponse)
+async def health() -> HealthResponse:
+    database_up, _detail = await check_db()
+    config = current()
+    return HealthResponse(
+        status="ok" if database_up else "degraded",
+        version=settings.app_version,
+        env=settings.env,
+        database="up" if database_up else "down",
+        llm_configured=config.llm_configured,
+        embedding_provider=config.embedding_provider,
+        llm_model=config.llm_model,
+        embedding_model=config.embedding_model,
+    )

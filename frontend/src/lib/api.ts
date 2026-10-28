@@ -1,0 +1,195 @@
+import type {
+  AIConfig,
+  AITestResult,
+  AgentRun,
+  ChatMessage,
+  ChatResponse,
+  CodeSymbol,
+  Conversation,
+  FileContent,
+  FileNode,
+  FsList,
+  FsRoot,
+  Health,
+  IndexJob,
+  IndexStats,
+  Overview,
+  Reference,
+  RunDetail,
+  RunEvent,
+  SearchHit,
+  TestRun,
+  Workspace,
+} from "@/lib/types";
+
+const API_BASE = import.meta.env.VITE_API_BASE ?? "/api";
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, {
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+    ...init,
+  });
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  const text = await response.text();
+  const payload = text ? JSON.parse(text) : null;
+
+  if (!response.ok) {
+    const detail = payload?.detail;
+    const error = payload?.error;
+    const message =
+      error?.message ??
+      (typeof detail === "string" ? detail : Array.isArray(detail) ? detail[0]?.msg : null) ??
+      `Request failed with ${response.status}`;
+    throw new ApiError(response.status, error?.code ?? "request_failed", message);
+  }
+  return payload as T;
+}
+
+function query(params: Record<string, string | number | undefined>): string {
+  const search = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== "") search.set(key, String(value));
+  });
+  const value = search.toString();
+  return value ? `?${value}` : "";
+}
+
+export const api = {
+  health: () => request<Health>("/health"),
+
+  aiConfig: () => request<AIConfig>("/ai/config"),
+  updateAIConfig: (body: {
+    llm?: {
+      provider: string;
+      base_url?: string;
+      model?: string;
+      api_key?: string;
+      temperature?: number;
+      max_tokens?: number;
+    };
+    embedding?: { provider: string; base_url?: string; model?: string; api_key?: string };
+  }) =>
+    request<AIConfig>("/ai/config", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  testAIConfig: (body: {
+    target: "llm" | "embedding";
+    llm?: {
+      provider: string;
+      base_url?: string;
+      model?: string;
+      api_key?: string;
+      temperature?: number;
+      max_tokens?: number;
+    };
+    embedding?: { provider: string; base_url?: string; model?: string; api_key?: string };
+  }) =>
+    request<AITestResult>("/ai/test", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  fsRoots: () => request<FsRoot[]>("/fs/roots"),
+  fsList: (path?: string) => request<FsList>(`/fs/list${query({ path })}`),
+
+  listWorkspaces: () => request<Workspace[]>("/workspaces"),
+  getWorkspace: (id: string) => request<Workspace>(`/workspaces/${id}`),
+  createLocalWorkspace: (body: { path: string; name?: string }) =>
+    request<Workspace>("/workspaces/local", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  cloneWorkspace: (body: { git_url: string; name?: string; branch?: string }) =>
+    request<Workspace>("/workspaces/clone", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  renameWorkspace: (id: string, name: string) =>
+    request<Workspace>(`/workspaces/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
+    }),
+  deleteWorkspace: (id: string) =>
+    request<void>(`/workspaces/${id}`, { method: "DELETE" }),
+
+  startIndex: (id: string, force = false) =>
+    request<IndexJob>(`/workspaces/${id}/index`, {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    }),
+  indexStats: (id: string) => request<IndexStats>(`/workspaces/${id}/index`),
+  indexJobs: (id: string) => request<IndexJob[]>(`/workspaces/${id}/index/jobs`),
+  indexJob: (id: string, jobId: string) =>
+    request<IndexJob>(`/workspaces/${id}/index/jobs/${jobId}`),
+
+  tree: (id: string, path = "", depth = 1) =>
+    request<FileNode>(`/workspaces/${id}/tree${query({ path, depth })}`),
+  file: (id: string, path: string) =>
+    request<FileContent>(`/workspaces/${id}/file${query({ path })}`),
+  symbols: (id: string, path: string) =>
+    request<CodeSymbol[]>(`/workspaces/${id}/symbols${query({ path })}`),
+  searchSymbols: (id: string, q: string) =>
+    request<CodeSymbol[]>(`/workspaces/${id}/symbols/search${query({ q })}`),
+  references: (id: string, symbolId: string, direction: "in" | "out" = "in") =>
+    request<Reference[]>(
+      `/workspaces/${id}/symbols/${symbolId}/references${query({ direction })}`,
+    ),
+  searchCode: (id: string, q: string, topK = 8) =>
+    request<SearchHit[]>(`/workspaces/${id}/search${query({ q, top_k: topK })}`),
+
+  chat: (id: string, body: { message: string; conversation_id?: string; top_k?: number }) =>
+    request<ChatResponse>(`/workspaces/${id}/chat`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  conversations: (id: string) =>
+    request<Conversation[]>(`/workspaces/${id}/conversations`),
+  messages: (id: string, conversationId: string) =>
+    request<ChatMessage[]>(
+      `/workspaces/${id}/conversations/${conversationId}/messages`,
+    ),
+
+  createRun: (id: string, body: { goal: string; task_type?: string; dry_run?: boolean }) =>
+    request<AgentRun>(`/workspaces/${id}/agent-runs`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  listRuns: (id: string) => request<AgentRun[]>(`/workspaces/${id}/agent-runs`),
+  getRun: (runId: string) => request<RunDetail>(`/agent-runs/${runId}`),
+  approveRun: (runId: string, approve: boolean, comment?: string) =>
+    request<AgentRun>(`/agent-runs/${runId}/approve`, {
+      method: "POST",
+      body: JSON.stringify({ approve, comment }),
+    }),
+  runEvents: (runId: string) => request<RunEvent[]>(`/agent-runs/${runId}/events`),
+
+  runTests: (id: string, body: { target?: string; timeout_seconds?: number }) =>
+    request<TestRun>(`/workspaces/${id}/tests/run`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  listTests: (id: string) => request<TestRun[]>(`/workspaces/${id}/tests`),
+
+  overview: (workspaceId?: string) =>
+    request<Overview>(`/metrics/overview${query({ workspace_id: workspaceId })}`),
+};

@@ -1,0 +1,242 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme {
+  --color-ink-950: #0d1117;
+  --color-ink-900: #161b22;
+  --color-ink-850: #1c2128;
+  --color-ink-800: #21262d;
+  --color-ink-750: #262c36;
+  --color-ink-700: #30363d;
+  --color-ink-600: #484f58;
+  /* Output/log surfaces: deepest in dark, a faint gray block in light. */
+  --color-terminal: #0d1117;
+  --color-line: rgba(240, 246, 252, 0.1);
+  --color-line-strong: rgba(240, 246, 252, 0.18);
+  --color-accent: #58a6ff;
+  --color-accent-soft: #79c0ff;
+  --color-mint: #3fb950;
+  --color-amber: #d29922;
+  --color-rose: #f85149;
+  --color-violet: #bc8cff;
+  --font-sans: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+}
+
+/*
+ * GitHub Primer-inspired palettes. Dark is the default; the inline bootstrap
+ * script in index.html sets data-theme before first paint, and the theme store
+ * keeps it in sync with the OS preference when the user chooses "system".
+ */
+:root {
+  color-scheme: dark;
+  --sidebar-width: 244px;
+  --text: #e6edf3;
+  --muted: #8b949e;
+  --panel-from: rgba(22, 27, 34, 0.9);
+  --panel-to: rgba(13, 17, 23, 0.94);
+  --grid-line: rgba(240, 246, 252, 0.035);
+  --chart-grid: rgba(240, 246, 252, 0.08);
+  --chart-cursor: rgba(240, 246, 252, 0.04);
+  --chart-tick: #8b949e;
+  --chart-tooltip: #161b22;
+  --chart-border: #30363d;
+  --scrollbar: rgba(139, 148, 158, 0.25);
+  --scrollbar-hover: rgba(139, 148, 158, 0.42);
+  --shadow-accent: 0 0 24px -8px rgba(88, 166, 255, 0.65);
+  --shadow-panel: 0 40px 120px -30px rgba(0, 0, 0, 0.9);
+  --color-slate-50: #ffffff;
+  --color-slate-100: #e6edf3;
+  --color-slate-200: #e6edf3;
+  --color-slate-300: #c9d1d9;
+  --color-slate-400: #8b949e;
+  --color-slate-500: #8b949e;
+  --color-slate-600: #6e7681;
+  --color-slate-700: #484f58;
+  --color-cyan-300: #79c0ff;
+  --color-cyan-400: #58a6ff;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --color-ink-950: #ffffff;
+  --color-ink-900: #f6f8fa;
+  --color-ink-850: #ffffff;
+  --color-ink-800: #f6f8fa;
+  --color-ink-750: #eef1f4;
+  --color-ink-700: #d0d7de;
+  --color-ink-600: #afb8c1;
+  --color-terminal: #f6f8fa;
+  --color-line: #d0d7de;
+  --color-line-strong: #afb8c1;
+  --color-accent: #0969da;
+  --color-accent-soft: #218bff;
+  --color-mint: #1a7f37;
+  --color-amber: #9a6700;
+  --color-rose: #cf222e;
+  --color-violet: #8250df;
+  /* bg-white/5 is the codebase's "subtle neutral fill" idiom. In light mode
+     the neutral ink is dark, so those translucent fills stay visible. */
+  --color-white: #1f2328;
+  --color-slate-50: #1f2328;
+  --color-slate-100: #1f2328;
+  --color-slate-200: #1f2328;
+  --color-slate-300: #24292f;
+  --color-slate-400: #57606a;
+  --color-slate-500: #656d76;
+  --color-slate-600: #6e7781;
+  --color-slate-700: #8c959f;
+  --color-cyan-300: #0550ae;
+  --color-cyan-400: #0969da;
+  --text: #1f2328;
+  --muted: #656d76;
+  --panel-from: rgba(255, 255, 255, 0.94);
+  --panel-to: rgba(246, 248, 250, 0.97);
+  --grid-line: rgba(31, 35, 40, 0.05);
+  --chart-grid: rgba(31, 35, 40, 0.09);
+  --chart-cursor: rgba(31, 35, 40, 0.04);
+  --chart-tick: #656d76;
+  --chart-tooltip: #ffffff;
+  --chart-border: #d0d7de;
+  --scrollbar: rgba(31, 35, 40, 0.25);
+  --scrollbar-hover: rgba(31, 35, 40, 0.45);
+  --shadow-accent: 0 0 24px -8px rgba(9, 105, 218, 0.45);
+  --shadow-panel: 0 30px 90px -35px rgba(31, 35, 40, 0.35);
+}
+
+* {
+  border-color: var(--color-line);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background-color: var(--color-ink-950);
+  color: var(--text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--color-accent) 28%, transparent);
+  color: var(--text);
+}
+
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-hover);
+  background-clip: padding-box;
+  border: 2px solid transparent;
+}
+
+@utility panel {
+  border-radius: 14px;
+  border: 1px solid var(--color-line);
+  background: linear-gradient(180deg, var(--panel-from), var(--panel-to));
+  backdrop-filter: blur(14px);
+}
+
+@utility panel-hover {
+  transition: border-color 160ms ease, transform 160ms ease, background 160ms ease;
+}
+
+@utility mono-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+@utility grid-bg {
+  background-image:
+    linear-gradient(var(--grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+@utility glow-accent {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--color-accent) 24%, transparent),
+    0 0 32px -8px color-mix(in srgb, var(--color-accent) 42%, transparent);
+}
+
+@utility text-balance {
+  text-wrap: balance;
+}
+
+@keyframes pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-accent) 35%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--color-accent) 0%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-accent) 0%, transparent);
+  }
+}
+
+@keyframes shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.live-dot {
+  animation: pulse-ring 2.2s infinite;
+}
+
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--muted) 10%, transparent);
+}
+
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--muted) 14%, transparent),
+    transparent
+  );
+  animation: shimmer 1.7s infinite;
+}
+
+.monaco-editor,
+.monaco-editor-background,
+.monaco-editor .margin {
+  background-color: var(--color-ink-950) !important;
+}
+
+.monaco-editor .cursors-layer > .cursor {
+  background-color: var(--color-accent) !important;
+}

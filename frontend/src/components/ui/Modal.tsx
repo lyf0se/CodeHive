@@ -1,0 +1,59 @@
+import type { ReactNode } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
+import { X } from "lucide-react";
+
+import { cn } from "@/lib/utils";
+
+export function Modal({
+  open,
+  onOpenChange,
+  title,
+  description,
+  children,
+  footer,
+  className,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: ReactNode;
+  description?: ReactNode;
+  children: ReactNode;
+  footer?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm" />
+        <Dialog.Content
+          className={cn(
+            "fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] max-w-xl -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-2xl border border-line-strong bg-ink-850 shadow-[0_40px_120px_-30px_rgba(0,0,0,0.9)] outline-none",
+            className,
+          )}
+        >
+          <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
+            <div>
+              <Dialog.Title className="text-[15px] font-semibold text-slate-100">
+                {title}
+              </Dialog.Title>
+              {description ? (
+                <Dialog.Description className="mt-1 text-xs leading-relaxed text-slate-500">
+                  {description}
+                </Dialog.Description>
+              ) : null}
+            </div>
+            <Dialog.Close className="rounded-md p-1 text-slate-500 transition hover:bg-white/5 hover:text-slate-200">
+              <X className="h-4 w-4" />
+            </Dialog.Close>
+          </div>
+          <div className="max-h-[70vh] overflow-y-auto px-5 py-4">{children}</div>
+          {footer ? (
+            <div className="flex items-center justify-end gap-2 border-t border-line bg-ink-900/60 px-5 py-3">
+              {footer}
+            </div>
+          ) : null}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}

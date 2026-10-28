@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
+
+from app.api.router import api_router
+from app.core.config import settings
+from app.core.db import dispose_db, init_db
+from app.core.errors import AppError, app_error_handler, unhandled_error_handler
+from app.core.logging import configure_logging
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    configure_logging()
+    settings.ensure_dirs()
+    try:
+        await init_db()
+        logger.info("database initialized")
+    except Exception:
+        logger.exception("database initialization failed; API starts in degraded mode")
+
+    try:
+        from app.core.db import SessionLocal
+        from app.services.ai_settings_service import load_into_runtime
+
+        async with SessionLocal() as session:
+            config = await load_into_runtime(session)
+        logger.info(
+            "ai config loaded: llm=%s/%s embedding=%s/%s",
+            config.llm_provider,
+            config.llm_model,
+            config.embedding_provider,
+            config.embedding_model,
+        )
+    except Exception:
+        logger.exception("could not load the stored AI settings; falling back to .env")
+    yield
+    await dispose_db()
+
+
+app = FastAPI(
+    title=f"{settings.app_name} API",
+    version=settings.app_version,
+    description="Local-first multi-agent software engineering platform with a code knowledge base.",
+    lifespan=lifespan,
+    docs_url=f"{settings.api_prefix}/docs",
+    redoc_url=None,
+    openapi_url=f"{settings.api_prefix}/openapi.json",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.add_exception_handler(AppError, app_error_handler)
+app.add_exception_handler(Exception, unhandled_error_handler)
+
+app.include_router(api_router, prefix=settings.api_prefix)
+
+
+@app.get("/", include_in_schema=False)
+async def root() -> RedirectResponse:
+    return RedirectResponse(url=f"{settings.api_prefix}/docs")
