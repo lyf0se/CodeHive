@@ -68,6 +68,9 @@ SUMMARY_FIELDS = [
     "avg_interventions",
     "avg_diff_lines",
     "test_pass_rate",
+    "reviewer_rejections",
+    "test_failures",
+    "reviewer_unstable_tasks",
     "index_job_id",
     "model",
     "created_at",
@@ -959,6 +962,24 @@ def cmd_agent(args: argparse.Namespace) -> int:
         if not error:
             error = str(result.get("error") or "")
 
+        rework_history = result.get("rework_history") or []
+        review_history = result.get("review_history") or []
+        reviewer_rejections = sum(
+            1 for item in review_history if item.get("blocking_issues")
+        )
+        test_failures = sum(
+            1
+            for item in rework_history
+            if str(item.get("source") or "") in {"tests", "both"}
+        )
+        rework_sources = "+".join(
+            sorted({str(item.get("source") or "") for item in rework_history} - {""})
+        )
+        reviewer_unstable = int(
+            bool(result.get("reviewer_unstable"))
+            or any(item.get("reviewer_unstable") for item in rework_history)
+        )
+
         test_after: dict[str, Any] = {}
         if status == "completed" and applied:
             try:
@@ -998,6 +1019,10 @@ def cmd_agent(args: argparse.Namespace) -> int:
                     str(test_after.get("status") or "") == "passed"
                 ),
                 "review_verdict": review.get("verdict", ""),
+                "reviewer_rejections": reviewer_rejections,
+                "test_failures": test_failures,
+                "rework_sources": rework_sources,
+                "reviewer_unstable": reviewer_unstable,
                 "run_id": run_id,
                 "error": error,
             }
@@ -1032,6 +1057,9 @@ def cmd_agent(args: argparse.Namespace) -> int:
         "test_pass_rate": _mean(
             1.0 if row["test_after"] == "passed" else 0.0 for row in rows
         ),
+        "reviewer_rejections": sum(int(row["reviewer_rejections"]) for row in rows),
+        "test_failures": sum(int(row["test_failures"]) for row in rows),
+        "reviewer_unstable_tasks": sum(int(row["reviewer_unstable"]) for row in rows),
     }
     scope = _scope(selected)
     unique_index_jobs = sorted(set(index_jobs.values()))
@@ -1064,6 +1092,10 @@ def cmd_agent(args: argparse.Namespace) -> int:
         "test_after",
         "test_passed_after_apply",
         "review_verdict",
+        "reviewer_rejections",
+        "test_failures",
+        "rework_sources",
+        "reviewer_unstable",
         "run_id",
         "error",
     ]
@@ -1108,6 +1140,9 @@ def cmd_agent(args: argparse.Namespace) -> int:
         "avg_interventions": f"{summary['avg_interventions']:.2f}",
         "avg_diff_lines": f"{summary['avg_diff_lines']:.2f}",
         "test_pass_rate": _fmt(summary["test_pass_rate"]),
+        "reviewer_rejections": summary["reviewer_rejections"],
+        "test_failures": summary["test_failures"],
+        "reviewer_unstable_tasks": summary["reviewer_unstable_tasks"],
         "reviewer": reviewer_label,
         "index_job_id": index_job_id or "",
         "model": ai["llm_model"],
@@ -1140,6 +1175,9 @@ def cmd_agent(args: argparse.Namespace) -> int:
         "avg_interventions": round(summary["avg_interventions"], 2),
         "avg_diff_lines": round(summary["avg_diff_lines"], 2),
         "test_pass_rate": round(summary["test_pass_rate"], 4),
+        "reviewer_rejections": summary["reviewer_rejections"],
+        "test_failures": summary["test_failures"],
+        "reviewer_unstable_tasks": summary["reviewer_unstable_tasks"],
         "run_ids": run_ids,
     }
     run_id = _record_run(
@@ -1224,6 +1262,9 @@ def _agent_markdown(
         f"| 平均人工介入 | {summary['avg_interventions']:.2f} |",
         f"| 平均 diff 行数 | {summary['avg_diff_lines']:.2f} |",
         f"| 落盘后测试通过率 | {_fmt(summary['test_pass_rate'])} |",
+        f"| Reviewer 驳回次数 | {summary['reviewer_rejections']} |",
+        f"| 测试失败次数 | {summary['test_failures']} |",
+        f"| Reviewer 振荡任务数 | {summary['reviewer_unstable_tasks']} |",
         f"| 平均引用数 | {summary['avg_citations']:.2f} |",
         f"| 平均步骤数 | {summary['avg_steps']:.2f} |",
         "",
@@ -1231,13 +1272,14 @@ def _agent_markdown(
         "",
         "## 逐任务",
         "",
-        "| ID | 类别 | 状态 | 落盘 | 成功 | 返工 | 介入 | diff 行 | 耗时 (s) | tokens | 落盘前测试 | 落盘后测试 |",
-        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|",
+        "| ID | 类别 | 状态 | 落盘 | 成功 | 返工 | Reviewer 驳回 | 测试失败 | 来源 | 介入 | diff 行 | 耗时 (s) | tokens | 落盘前测试 | 落盘后测试 |",
+        "|---|---|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---|---|",
     ]
     for row in rows:
         lines.append(
             f"| {row['id']} | {row['category']} | {row['status']} | {row['applied']} | "
-            f"{row['success']} | {row['iterations']} | {row['interventions']} | "
+            f"{row['success']} | {row['iterations']} | {row['reviewer_rejections']} | "
+            f"{row['test_failures']} | {row['rework_sources'] or '-'} | {row['interventions']} | "
             f"{row['diff_lines']} | {row['duration_s']} | {row['tokens_total']} | "
             f"{row['test_before'] or '-'} | {row['test_after'] or '-'} |"
         )
@@ -1267,11 +1309,12 @@ def _agent_summary_table(label: str, summary: dict[str, Any], arm: str) -> str:
         [
             f"## E · {arm} · `{label}`",
             "",
-            "| 臂 | 题数 | 成功率 | 平均返工 | tokens | 时延 (s) | 人工介入 |",
-            "|---|---:|---:|---:|---:|---:|---:|",
+            "| 臂 | 题数 | 成功率 | 平均返工 | tokens | 时延 (s) | 人工介入 | Reviewer 驳回 | 测试失败 |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
             f"| {arm} | {summary['tasks']} | {_fmt(summary['success_rate'])} | "
             f"{summary['avg_rework']:.2f} | {summary['total_tokens']} | "
-            f"{summary['avg_duration_s']:.2f} | {summary['avg_interventions']:.2f} |",
+            f"{summary['avg_duration_s']:.2f} | {summary['avg_interventions']:.2f} | "
+            f"{summary['reviewer_rejections']} | {summary['test_failures']} |",
         ]
     )
 

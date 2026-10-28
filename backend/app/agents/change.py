@@ -61,9 +61,19 @@ CODER_PROMPT = """你是 CodeHive 的编码智能体。根据目标、代码上�
 6. diff 的上下文行必须与文件原文逐字一致；不要包含检索结果里的 `# file:` / `// file:` 头注释。
 7. 每条 hunk 的 `@@ -旧起始,旧行数 +新起始,新行数 @@` 必须与下面给出的文件原文行号一致。"""
 
-PATCH_REVIEW_PROMPT = """你是 CodeHive 的评审智能体。请审查下面这次代码修改是否满足目标。
-只返回 JSON：{"verdict": "pass|revise", "issues": ["..."], "suggestions": ["..."]}
-审查要点：是否解决了目标、是否引入回归、diff 是否最小、测试结果是否支持结论。
+PATCH_REVIEW_PROMPT = """你是 CodeHive 的评审智能体。只返回 JSON：
+{"verdict": "pass|revise", "blocking_issues": ["..."], "suggestions": ["..."]}
+
+规则：
+1. 只有满足以下任一条，才允许写 blocking_issues 并给 revise：
+   - 测试失败；
+   - patch 明确没有实现 goal 里写明的某条要求；
+   - 引入正确性缺陷（循环导入、语法错误、明显的空指针/未定义符号）。
+2. 性能、代码风格、最佳实践、"可以更好"、改动不够最小等，只能写进 suggestions，
+   不得写进 blocking_issues，也不得因此给 revise。
+3. 测试通过且没有上述阻塞问题时，verdict 必须是 pass。
+4. 不得推翻自己在上一轮提出的要求，除非本轮测试结果提供了新证据。
+5. 每条 blocking_issues 都要能指向 diff 的具体位置或测试输出。
 不要输出 Markdown。"""
 
 
@@ -213,18 +223,87 @@ async def _run_tests_in_temp(workspace: Workspace, diff: str) -> dict[str, Any]:
         shutil.rmtree(temp_root, ignore_errors=True)
 
 
+SOFT_MARKERS = (
+    "性能",
+    "performance",
+    "风格",
+    "style",
+    "最佳实践",
+    "best practice",
+    "可以更好",
+    "更优",
+    "不够最小",
+    "改动不最小",
+    "minimal",
+    "重构",
+    "refactor",
+    "命名",
+    "naming",
+    "注释",
+    "comment",
+)
+CORRECTNESS_MARKERS = (
+    "测试失败",
+    "test failed",
+    "tests failed",
+    "循环导入",
+    "circular",
+    "语法",
+    "syntax",
+    "空指针",
+    "null",
+    "未定义",
+    "undefined",
+    "未实现",
+    "没有实现",
+    "missing",
+    "缺少",
+    "不满足",
+)
+
+
+def _normalize_issue(value: Any) -> str:
+    text = str(value).lower()
+    return "".join(ch for ch in text if ch.isalnum() or "\u4e00" <= ch <= "\u9fff")
+
+
+def _issue_sets_overlap(left: list[Any], right: list[Any]) -> bool:
+    left_set = {_normalize_issue(item) for item in left if _normalize_issue(item)}
+    right_set = {_normalize_issue(item) for item in right if _normalize_issue(item)}
+    return bool(left_set & right_set)
+
+
+def _split_soft_issues(blocking: list[str]) -> tuple[list[str], list[str]]:
+    """把性能/风格类 blocking 降级为 suggestion；正确性关键词优先保留。"""
+    kept: list[str] = []
+    demoted: list[str] = []
+    for issue in blocking:
+        text = str(issue).strip()
+        if not text:
+            continue
+        low = text.lower()
+        soft = any(marker in low for marker in SOFT_MARKERS)
+        correctness = any(marker in low for marker in CORRECTNESS_MARKERS)
+        if soft and not correctness:
+            demoted.append(text)
+        else:
+            kept.append(text)
+    return kept, demoted
+
+
 async def _review_patch(
     gateway: LLMGateway,
     run: AgentRun,
     patch: dict[str, Any],
     test_report: dict[str, Any],
+    previous_review: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not gateway.configured:
         passed = bool(test_report.get("passed"))
         return {
             "verdict": "pass" if passed else "revise",
-            "issues": [] if passed else ["tests failed"],
-            "suggestions": [] if passed else ["fix the failing tests"],
+            "blocking_issues": [] if passed else ["tests failed"],
+            "suggestions": [],
             "mode": "test_only",
         }
     user = json.dumps(
@@ -234,6 +313,10 @@ async def _review_patch(
             "test_report": {
                 key: test_report.get(key)
                 for key in ("status", "passed", "summary", "stdout", "stderr")
+            },
+            "previous_review": {
+                "blocking_issues": (previous_review or {}).get("blocking_issues") or [],
+                "suggestions": (previous_review or {}).get("suggestions") or [],
             },
         },
         ensure_ascii=False,
@@ -247,12 +330,28 @@ async def _review_patch(
         max_tokens=800,
     )
     payload = _parse_json_object(result.content)
-    issues = payload.get("issues")
-    suggestions = payload.get("suggestions")
+    raw_blocking = payload.get("blocking_issues")
+    if raw_blocking is None:
+        # 兼容旧版输出字段。
+        raw_blocking = payload.get("issues")
+    raw_suggestions = payload.get("suggestions")
+    blocking = (
+        [str(item) for item in raw_blocking if str(item).strip()]
+        if isinstance(raw_blocking, list)
+        else []
+    )
+    suggestions = (
+        [str(item) for item in raw_suggestions if str(item).strip()]
+        if isinstance(raw_suggestions, list)
+        else []
+    )
+    kept, demoted = _split_soft_issues(blocking)
+    suggestions.extend(demoted)
     return {
         "verdict": "pass" if payload.get("verdict") == "pass" else "revise",
-        "issues": issues if isinstance(issues, list) else [],
-        "suggestions": suggestions if isinstance(suggestions, list) else [],
+        "blocking_issues": kept,
+        "suggestions": suggestions,
+        "demoted_issues": demoted,
         "tokens_in": result.tokens_in,
         "tokens_out": result.tokens_out,
     }
@@ -293,6 +392,9 @@ async def execute_change(db: AsyncSession, run: AgentRun, workspace: Workspace) 
     last_patch: dict[str, Any] = {}
     last_report: dict[str, Any] = {}
     last_review: dict[str, Any] = {}
+    previous_review: dict[str, Any] | None = None
+    review_history: list[dict[str, Any]] = []
+    rework_history: list[dict[str, Any]] = []
 
     for iteration in range(MAX_REWORK + 1):
         try:
@@ -312,6 +414,8 @@ async def execute_change(db: AsyncSession, run: AgentRun, workspace: Workspace) 
                 "patch": last_patch,
                 "test_report": last_report,
                 "review": last_review,
+                "review_history": review_history,
+                "rework_history": rework_history,
                 "iterations": iteration,
                 "applied": False,
                 "error": f"coder_failed: {exc}"[:4000],
@@ -374,14 +478,48 @@ async def execute_change(db: AsyncSession, run: AgentRun, workspace: Workspace) 
 
         if reviewer_enabled:
             try:
-                review = await _review_patch(gateway, run, patch, report)
+                review = await _review_patch(
+                    gateway, run, patch, report, previous_review
+                )
             except Exception as exc:
                 logger.warning("patch reviewer failed on iteration %s: %s", iteration, exc)
                 review = {
                     "verdict": "revise",
-                    "issues": [f"reviewer failed: {exc}"],
+                    "blocking_issues": [f"reviewer failed: {exc}"],
                     "suggestions": [],
                 }
+            blocking = list(review.get("blocking_issues") or [])
+
+            # 振荡熔断：连续两轮驳回但 issue 集合不重叠 → 强制 pass。
+            unstable = False
+            if (
+                previous_review
+                and previous_review.get("verdict") == "revise"
+                and previous_review.get("blocking_issues")
+                and blocking
+                and not _issue_sets_overlap(
+                    previous_review["blocking_issues"], blocking
+                )
+            ):
+                unstable = True
+                review["reviewer_unstable"] = True
+                review["suggestions"] = list(review.get("suggestions") or []) + blocking
+                review["blocking_issues"] = []
+                review["verdict"] = "pass"
+                logger.warning(
+                    "reviewer oscillating on run %s; forcing pass", run.id
+                )
+
+            review_history.append(
+                {
+                    "iteration": iteration,
+                    "verdict": review.get("verdict"),
+                    "blocking_issues": list(review.get("blocking_issues") or []),
+                    "suggestions": list(review.get("suggestions") or []),
+                    "demoted_issues": list(review.get("demoted_issues") or []),
+                    "reviewer_unstable": unstable,
+                }
+            )
             await _add_step(
                 db,
                 run,
@@ -396,11 +534,17 @@ async def execute_change(db: AsyncSession, run: AgentRun, workspace: Workspace) 
             await db.commit()
         else:
             # AB-3：无 Reviewer 臂，测试是唯一闸门。
-            review = {"verdict": "skipped", "reason": "reviewer disabled"}
+            review = {
+                "verdict": "skipped",
+                "blocking_issues": [],
+                "suggestions": [],
+                "reason": "reviewer disabled",
+            }
         last_review = review
 
-        review_passed = (not reviewer_enabled) or review.get("verdict") == "pass"
-        if review_passed and report.get("passed"):
+        tests_passed = bool(report.get("passed"))
+        review_blocked = bool(review.get("blocking_issues"))
+        if tests_passed and not review_blocked:
             blackboard.review = review
             run.blackboard = blackboard.to_dict()
             run.result = {
@@ -409,6 +553,11 @@ async def execute_change(db: AsyncSession, run: AgentRun, workspace: Workspace) 
                 "patch": last_patch,
                 "test_report": last_report,
                 "review": last_review,
+                "review_history": review_history,
+                "rework_history": rework_history,
+                "reviewer_unstable": any(
+                    item.get("reviewer_unstable") for item in review_history
+                ),
                 "iterations": iteration,
                 "approval_gate": "diff",
                 "applied": False,
@@ -417,9 +566,27 @@ async def execute_change(db: AsyncSession, run: AgentRun, workspace: Workspace) 
             await db.commit()
             return
 
+        if tests_passed and review_blocked:
+            source = "reviewer"
+        elif not tests_passed and review_blocked:
+            source = "both"
+        else:
+            source = "tests"
+        rework_history.append(
+            {
+                "iteration": iteration,
+                "source": source,
+                "test_status": report.get("status"),
+                "reviewer_verdict": review.get("verdict"),
+                "blocking_issues": list(review.get("blocking_issues") or []),
+                "suggestions": list(review.get("suggestions") or []),
+                "reviewer_unstable": bool(review.get("reviewer_unstable")),
+            }
+        )
         if iteration >= MAX_REWORK:
             break
         feedback = {"review": review, "test_report": report}
+        previous_review = review
 
     blackboard.review = last_review
     run.blackboard = blackboard.to_dict()
@@ -429,6 +596,11 @@ async def execute_change(db: AsyncSession, run: AgentRun, workspace: Workspace) 
         "patch": last_patch,
         "test_report": last_report,
         "review": last_review,
+        "review_history": review_history,
+        "rework_history": rework_history,
+        "reviewer_unstable": any(
+            item.get("reviewer_unstable") for item in review_history
+        ),
         "iterations": MAX_REWORK,
         "applied": False,
         "error": "review_or_tests_not_passed",
@@ -531,6 +703,8 @@ async def execute_single_change(
         "patch": patch,
         "test_report": report,
         "review": {"verdict": "skipped", "reason": "single agent"},
+        "review_history": [],
+        "rework_history": [],
         "iterations": 0,
         "applied": False,
     }

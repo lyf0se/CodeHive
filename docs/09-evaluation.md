@@ -146,12 +146,13 @@ top_k            固定
 
 | 组 | 成功率 | 平均返工 | token | 时延 | 人工介入 |
 |---|---:|---:|---:|---:|---:|
-| 单 Agent | 0.9091 | 0.00 | 48575 | 14.37s | 0.91 |
-| 多 Agent（无 Reviewer） | 1.0000 | 0.27 | 67522 | 25.87s | 2.00 |
-| 多 Agent（有 Reviewer） | 0.8182 | 0.64 | 107311 | 37.96s | 1.82 |
+| 单 Agent | 0.9091 | 0.00 | 48896 | 14.62s | 0.91 |
+| 多 Agent（无 Reviewer） | 1.0000 | 0.18 | 62214 | 25.33s | 2.00 |
+| 多 Agent（有 Reviewer） | 1.0000 | 0.09 | 70559 | 28.28s | 2.00 |
 
-> v0.3，11 题，`--approve auto`；成功率为「落盘且落盘后测试通过」。
-> 人工 rubric 四维单独报告，见 14.4。
+> v0.3，11 题，`--approve auto`，label 为 `2026-10-29-E-*-v04`；
+> 成功率为「落盘且落盘后测试通过」。人工 rubric 四维单独报告，见 14.5。
+> 上一版（v03，Reviewer 不稳定）的 multi 成功率为 0.8182，仅作对照。
 
 ### 6.3 测试（D）
 
@@ -303,7 +304,8 @@ python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json -
 
 - 论文口径（12.5、13、14 节）：`2026-10-28-A-{hybrid,vector,keyword}-v02`、
   `2026-10-28-A-vector-rerank-v02`，以及 E 的三臂
-  `2026-10-29-E-{single,multi-noreview,multi}-v03`，`status=final`。
+  `2026-10-29-E-{single,multi-noreview,multi}-v04`，`status=final`。
+  E 的 v03 三臂保留为 `audit`（Reviewer 稳定性修复前的对照）。
   E 的只读分析运行（`2026-10-28-E-*-v02b`、`-tiebreak` 等）全部标为 `audit`：
   那是 E-analysis，不是 §2.5 定义的 E。
   `-tiebreak` 组是 v0.1 的 20 题结果，`-r2` / `-review` / per-workspace 是更早的口径，
@@ -515,58 +517,85 @@ python benchmarks/runner.py retrieval --variant vector --rerank --label 2026-10-
 
 1. 断言 `git status --porcelain <workspace>` 为空；
 2. 创建 change run，`--approve auto` 自动批准 plan 与 diff 两个 gate；
-3. 落盘后**再跑一次仓库自带测试**，记录 `test_after`；
+3. 落盘后再跑一次仓库自带测试，记录 `test_passed_after_apply`；
 4. `git checkout -- <workspace>` 还原并再次断言干净；
 5. 整批结束后断言 `examples/` 干净。
 
-成功判定（本轮量化口径）：`status=completed` 且 `applied=true` 且
-`test_after=passed`。人工 rubric 另算，不混入这列。
+成功判定（量化口径）：`status=completed` 且 `applied=true` 且 `test_after=passed`。
+人工 rubric 另算，不混入这列。
 
-### 14.2 结果
+### 14.2 Reviewer 稳定性修复（v04 与 v03 的唯一差别）
 
-| 臂 | 题数 | 成功率 | 平均返工 | tokens 总数 | 平均时延 | 平均人工介入 | 落盘后测试通过 | 平均 diff 行数 |
+v03 的 multi 失败不是“审得不严”，而是“审得不稳”：同一条 `jv-feat-001` 先要求加
+`countByCustomerId`，下一轮又要求撤回；`py-feat-002` 为满足评审引入循环导入，
+之后两轮都在收拾新问题。v04 做了结构性修改，不是只改 prompt 措辞：
+
+1. **blocking / suggestions 分离**：Reviewer 只返回
+   `verdict / blocking_issues / suggestions`。只有 `blocking_issues` 触发返工；
+   `suggestions` 只记录。允许 blocking 的情形限定为：测试失败、patch 明确没有实现
+   goal 中写明的要求、引入正确性缺陷（循环导入/语法错误/明显空指针）。
+2. **软理由降级**：性能、风格、最佳实践、“不够最小”等含软关键词的 blocking，
+   若不含正确性关键词，程序会移到 suggestions（`demoted_issues`），不阻断。
+3. **防自相矛盾**：上一轮的 `blocking_issues` 与 `suggestions` 一起回灌给 Reviewer，
+   prompt 明确不得推翻自己上一轮的要求，除非有新测试证据。
+4. **振荡熔断**：连续两轮 Reviewer 都驳回但 blocking issue 集合归一化后不重叠，
+   直接强制 pass，并记录 `reviewer_unstable`，不让 Coder 被拖死。
+5. **测试通过 + 无 blocking 即 pass**：即使模型给 `revise`，只要
+   `blocking_issues` 为空且测试通过，也直接进入 diff 审批。
+6. **来源记录**：每次返工记录 `source`（`tests` / `reviewer` / `both`）、
+   blocking issue 文本与 suggestions，runner CSV 分开统计
+   `reviewer_rejections` 与 `test_failures`。
+
+### 14.3 结果（v04，11 题）
+
+| 臂 | 题数 | 成功率 | 平均返工 | tokens 总数 | 平均时延 | 平均人工介入 | Reviewer 驳回 | 测试失败 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| single | 11 | 0.9091 | 0.00 | 48575 | 14.37s | 0.91 | 0.9091 | 22.64 |
-| multi-noreview | 11 | 1.0000 | 0.27 | 67522 | 25.87s | 2.00 | 1.0000 | 22.55 |
-| multi | 11 | 0.8182 | 0.64 | 107311 | 37.96s | 1.82 | 0.8182 | 28.64 |
+| single | 11 | 0.9091 | 0.00 | 48896 | 14.62s | 0.91 | 0 | 0 |
+| multi-noreview | 11 | 1.0000 | 0.18 | 62214 | 25.33s | 2.00 | 0 | 2 |
+| multi | 11 | 1.0000 | 0.09 | 70559 | 28.28s | 2.00 | 1 | 1 |
 
-label：`2026-10-29-E-{single,multi-noreview,multi}-v03`。
+label：`2026-10-29-E-{single,multi-noreview,multi}-v04`。
 
 相对成本（以 single 为 1）：
 
 | 臂 | tokens | 时延 | 返工 |
 |---|---:|---:|---:|
 | single | 1.00 | 1.00 | 0.00 |
-| multi-noreview | 1.39 | 1.80 | 0.27 |
-| multi | 2.21 | 2.64 | 0.64 |
+| multi-noreview | 1.27 | 1.73 | 0.18 |
+| multi | 1.44 | 1.93 | 0.09 |
 
-### 14.3 返工与失败案例
+**multi 的成功率回到了 1.0000，与 multi-noreview 持平**；相比 v03 的 0.8182，
+tokens 从 107311 降到 70559，返工从 0.64 降到 0.09。v03 的两条自相矛盾轨迹不再出现：
+`jv-feat-001` 的“性能/最小性”被降级为 suggestion，一次通过；`py-feat-002` 一次通过。
 
-- **multi**：
-  - `py-bug-002`、`py-feat-001`、`jv-test-001` 各返工 1 轮后通过（Reviewer 或测试驳回）。
-  - `py-feat-002` 三轮都没收敛：第 1 轮 Reviewer 要求补充“订单不存在”的异常覆盖（这条
-    本身合理），Coder 为满足它引入了 `repository → service` 的循环导入，第 2 轮因此被驳；
-    第 3 轮生成的 diff 上下文与文件不匹配、无法应用，最终 `failed`。这说明返工回路会
-    放大错误，不只是修正错误。
-  - `jv-feat-001` 测试通过，但 Reviewer 两轮驳回的理由互相矛盾：第 1 轮要求“新增
-    `countByCustomerId` 避免全量加载”，Coder 照做后又以“目标只要求改 OrderService、
-    改动不最小”要求撤回，第 2 轮撤回后又回到性能问题。Coder 在两套要求之间来回改，
-    最终 `failed`。这是 Reviewer 反馈不稳定、缺少验收终止条件的案例，不是测试失败。
-- **multi-noreview**：`py-test-001` 前两轮测试失败，第三轮通过；其余一次通过。
-- **single**：`jv-test-001` 生成的 patch 应用失败，单 Agent 没有返工回路，直接 `failed`。
+### 14.4 返工与驳回来源
 
-这证明返工回路确实在工作；同时也说明“有 Reviewer”不等于“成功率更高”：
-multi 的 Reviewer 在 `jv-feat-001` 上阻止了一个测试通过的 patch，导致成功率反而低于
-multi-noreview。Reviewer 是否提升了改动质量，需要 14.4 的人工 rubric 才能回答。
+- **multi**：`jv-test-001` 返工 1 轮，`source=both`。第一轮 patch 目标文件不存在
+  （`OrderItemTest.java`），测试失败 + Reviewer 以“测试失败”驳回；第二轮通过。
+  这是本轮唯一的 Reviewer 驳回，驳回理由有测试证据，符合新规则。
+- **multi-noreview**：`py-feat-002`、`jv-test-001` 各返工 1 轮，`source=tests`，
+  都是 patch 目标文件不存在导致的测试失败，重做后通过。
+- **single**：`jv-test-001` patch 应用失败，单 Agent 无返工，直接 `failed`。
 
-### 14.4 人工 rubric（pending）
+统计口径：`reviewer_rejections` 来自 `review_history` 中带 `blocking_issues` 的评审；
+`test_failures` 来自 `rework_history` 中 `source` 含 `tests` 的返工。两者可以同时发生
+（`source=both`），CSV 的 `rework_sources` 列可区分。
+
+**需要如实写进论文的一点**：v04 里 Reviewer 唯一一次驳回与测试失败同源（`source=both`，
+patch 目标文件不存在），它没有独立发现任何测试没覆盖的问题。也就是说，修复稳定性之后，
+Reviewer 不再拖后腿，但也**没有在成功率上带来可测量的增益**，却让 multi 比
+multi-noreview 多花约 13% tokens（70559 vs 62214）。它是否值得这个成本，只能由
+14.5 的人工 rubric 回答——如果人工评分显示 multi 的改动更小、更符合需求，那 Reviewer
+的价值在质量而非通过率；如果没有差异，就应如实写成“本数据集上 Reviewer 无显著收益”。
+
+### 14.5 人工 rubric（pending）
 
 评分标准：`benchmarks/rubrics/agent_rubric.md`（correctness / minimality /
 test_result / hallucination）。待填：
 
-- `benchmarks/results/2026-10-29-E-single-v03/agent_review.csv`
-- `benchmarks/results/2026-10-29-E-multi-noreview-v03/agent_review.csv`
-- `benchmarks/results/2026-10-29-E-multi-v03/agent_review.csv`
+- `benchmarks/results/2026-10-29-E-single-v04/agent_review.csv`
+- `benchmarks/results/2026-10-29-E-multi-noreview-v04/agent_review.csv`
+- `benchmarks/results/2026-10-29-E-multi-v04/agent_review.csv`
 
 汇总：`python benchmarks/score.py benchmarks/results/<run_label>`。
 成功定义：`correctness=2` 且 `test_result=2` 且 `hallucination=1`。
@@ -577,15 +606,15 @@ test_result / hallucination）。待填：
 | multi-noreview | pending | pending | pending | pending | pending |
 | multi | pending | pending | pending | pending | pending |
 
-### 14.5 解读边界
+### 14.6 解读边界
 
-- 本轮成功率只看“落盘 + 落盘后测试通过”，不判断是否真正实现需求；`jv-feat-001`
-  这类测试通过但被 Reviewer 拦下的题，不能简单算成 multi 的失败。
-- multi 的 tokens 是 single 的 2.21 倍、时延 2.64 倍；在 rubric 证明质量增益前，
-  只能说明“更贵”，不能说明“更好”。
-- single 没有返工回路，patch 失败即失败；AB-1 的差异同时包含“有没有 Planner/Reviewer”
-  和“有没有返工”，这是本轮设计的已知混杂因素。
-- 11 题规模仍然偏小，且每个任务只跑一次；LLM 采样噪声会让单题结果波动。
+- v04 的 multi 与 multi-noreview 成功率持平，但 multi 多花约 13% tokens、12% 时延；
+  在 rubric 证明质量增益前，只能说“成本更高”，不能说明“质量更好”。
+- 本轮唯一 Reviewer 驳回是测试失败驱动的，说明软理由降级和“测试通过即 pass”生效；
+  但样本里没有自然触发振荡熔断的案例，熔断逻辑由单测覆盖。
+- 每个任务只跑一次，LLM 采样噪声存在；v03→v04 的差异同时包含
+  Reviewer 修复和采样波动，不能把全部提升都归因于修复。
+- 11 题规模偏小，结论仍需更大任务集复核。
 
 ## 15. 复现清单
 

@@ -10,6 +10,7 @@ from app.sandbox.base import SandboxResult
 
 
 class FakeRun:
+    id = "run-id"
     goal = "修复订单取消逻辑"
     task_type = "change"
     agent_mode = "multi"
@@ -112,7 +113,7 @@ async def test_change_waits_for_diff_approval_without_writing(
         assert Path(workspace_arg.root_path, "app", "service.py").read_text().startswith("line one\nold value")
         return {"status": "passed", "passed": True, "summary": {"passed": 3}, "stdout": "", "stderr": "", "duration_ms": 5}
 
-    async def fake_review(gateway, run, patch, report):
+    async def fake_review(gateway, run, patch, report, previous_review=None):
         return {"verdict": "pass", "issues": [], "suggestions": []}
 
     monkeypatch.setattr(change, "_propose_patch", fake_propose)
@@ -183,7 +184,7 @@ async def test_rework_stops_after_two_rounds(
     async def fake_tests(workspace_arg, diff):
         return {"status": "failed", "passed": False, "summary": {"failed": 1}, "stdout": "boom", "stderr": "", "duration_ms": 5}
 
-    async def fake_review(gateway, run, patch, report):
+    async def fake_review(gateway, run, patch, report, previous_review=None):
         return {"verdict": "revise", "issues": ["still broken"], "suggestions": []}
 
     monkeypatch.setattr(change, "_propose_patch", fake_propose)
@@ -305,3 +306,136 @@ async def test_single_change_test_failure_marks_failed(
 
     assert run.status == "failed"
     assert run.result["error"] == "tests_failed_single"
+
+
+def test_soft_issues_are_demoted_to_suggestions() -> None:
+    kept, demoted = change._split_soft_issues(
+        [
+            "改动不够最小，只应该改 OrderService",
+            "countByCustomerId 性能不佳，会全量加载",
+            "如果 status 为空会抛空指针",
+            "测试失败：test_create_order 报错",
+        ]
+    )
+    assert any("空指针" in item for item in kept)
+    assert any("测试失败" in item for item in kept)
+    assert any("最小" in item for item in demoted)
+    assert any("性能" in item for item in demoted)
+
+
+@pytest.mark.asyncio
+async def test_suggestions_do_not_trigger_rework(
+    monkeypatch: pytest.MonkeyPatch, run: FakeRun, workspace: FakeWorkspace, recorded_steps
+) -> None:
+    async def fake_propose(gateway, run, context, feedback, files_context=""):
+        return _patch_payload()
+
+    async def fake_tests(workspace_arg, diff):
+        return {"status": "passed", "passed": True, "summary": {"passed": 3}, "stdout": "", "stderr": "", "duration_ms": 5}
+
+    async def fake_review(gateway, run, patch, report, previous_review=None):
+        return {
+            "verdict": "revise",
+            "blocking_issues": [],
+            "suggestions": ["可以考虑抽个 helper，但不影响正确性"],
+        }
+
+    monkeypatch.setattr(change, "_propose_patch", fake_propose)
+    monkeypatch.setattr(change, "_run_tests_in_temp", fake_tests)
+    monkeypatch.setattr(change, "_review_patch", fake_review)
+
+    await change.execute_change(FakeDB(), run, workspace)
+
+    assert recorded_steps.count("coder") == 1
+    assert run.status == "waiting_approval"
+    assert run.result["iterations"] == 0
+    assert run.result["rework_history"] == []
+
+
+@pytest.mark.asyncio
+async def test_no_blocking_issues_passes_even_if_verdict_revise(
+    monkeypatch: pytest.MonkeyPatch, run: FakeRun, workspace: FakeWorkspace, recorded_steps
+) -> None:
+    async def fake_propose(gateway, run, context, feedback, files_context=""):
+        return _patch_payload()
+
+    async def fake_tests(workspace_arg, diff):
+        return {"status": "passed", "passed": True, "summary": {"passed": 3}, "stdout": "", "stderr": "", "duration_ms": 5}
+
+    async def fake_review(gateway, run, patch, report, previous_review=None):
+        return {"verdict": "revise", "blocking_issues": [], "suggestions": []}
+
+    monkeypatch.setattr(change, "_propose_patch", fake_propose)
+    monkeypatch.setattr(change, "_run_tests_in_temp", fake_tests)
+    monkeypatch.setattr(change, "_review_patch", fake_review)
+
+    await change.execute_change(FakeDB(), run, workspace)
+
+    assert recorded_steps.count("coder") == 1
+    assert run.status == "waiting_approval"
+
+
+@pytest.mark.asyncio
+async def test_oscillation_fuse_forces_pass(
+    monkeypatch: pytest.MonkeyPatch, run: FakeRun, workspace: FakeWorkspace, recorded_steps
+) -> None:
+    reviews = iter(
+        [
+            {
+                "verdict": "revise",
+                "blocking_issues": ["countByCustomerId 缺失"],
+                "suggestions": [],
+            },
+            {
+                "verdict": "revise",
+                "blocking_issues": ["改动不够最小，只该改 OrderService"],
+                "suggestions": [],
+            },
+        ]
+    )
+
+    async def fake_propose(gateway, run, context, feedback, files_context=""):
+        return _patch_payload()
+
+    async def fake_tests(workspace_arg, diff):
+        return {"status": "passed", "passed": True, "summary": {"passed": 3}, "stdout": "", "stderr": "", "duration_ms": 5}
+
+    async def fake_review(gateway, run, patch, report, previous_review=None):
+        return next(reviews)
+
+    monkeypatch.setattr(change, "_propose_patch", fake_propose)
+    monkeypatch.setattr(change, "_run_tests_in_temp", fake_tests)
+    monkeypatch.setattr(change, "_review_patch", fake_review)
+
+    await change.execute_change(FakeDB(), run, workspace)
+
+    assert recorded_steps.count("coder") == 2
+    assert run.status == "waiting_approval"
+    assert run.result["reviewer_unstable"] is True
+    assert len(run.result["review_history"]) == 2
+    assert run.result["review_history"][1]["reviewer_unstable"] is True
+    assert run.result["rework_history"][0]["source"] == "reviewer"
+
+
+@pytest.mark.asyncio
+async def test_tests_failure_source_is_recorded(
+    monkeypatch: pytest.MonkeyPatch, run: FakeRun, workspace: FakeWorkspace, recorded_steps
+) -> None:
+    async def fake_propose(gateway, run, context, feedback, files_context=""):
+        return _patch_payload()
+
+    async def fake_tests(workspace_arg, diff):
+        return {"status": "failed", "passed": False, "summary": {"failed": 1}, "stdout": "boom", "stderr": "", "duration_ms": 5}
+
+    async def fake_review(gateway, run, patch, report, previous_review=None):
+        return {"verdict": "pass", "blocking_issues": [], "suggestions": []}
+
+    monkeypatch.setattr(change, "_propose_patch", fake_propose)
+    monkeypatch.setattr(change, "_run_tests_in_temp", fake_tests)
+    monkeypatch.setattr(change, "_review_patch", fake_review)
+
+    await change.execute_change(FakeDB(), run, workspace)
+
+    assert run.status == "failed"
+    assert run.result["rework_history"][0]["source"] == "tests"
+    assert len(run.result["rework_history"]) == 3  # 初始 + 2 轮返工

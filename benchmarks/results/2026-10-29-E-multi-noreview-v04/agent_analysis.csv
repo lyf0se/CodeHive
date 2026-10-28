@@ -1,0 +1,12 @@
+﻿id,workspace,category,task_type,agent_mode,reviewer,approve,status,applied,success,iterations,interventions,diff_lines,duration_s,tokens_in,tokens_out,tokens_total,citations,steps,test_before,test_after,test_passed_after_apply,review_verdict,reviewer_rejections,test_failures,rework_sources,reviewer_unstable,run_id,error
+py-bug-001,examples/sample-python,bugfix,change,multi,off,auto,completed,1,1,0,2,30,26.49,4179,566,4745,8,4,passed,passed,1,skipped,0,0,,0,b9f9fa0b-5633-4907-8ccf-c3393b1e2624,
+py-bug-002,examples/sample-python,bugfix,change,multi,off,auto,completed,1,1,0,2,28,24.45,3800,665,4465,8,4,passed,passed,1,skipped,0,0,,0,647ec789-cb40-4ccc-843d-e3439949faac,
+py-feat-001,examples/sample-python,feature,change,multi,off,auto,completed,1,1,0,2,12,16.36,4306,448,4754,8,4,passed,passed,1,skipped,0,0,,0,6fb400fd-6b17-4f04-b551-a381020b3bae,
+py-feat-002,examples/sample-python,feature,change,multi,off,auto,completed,1,1,1,2,26,28.41,7973,885,8858,8,6,passed,passed,1,skipped,0,1,tests,0,ded73b47-e756-4c2b-8ef3-adf8eac9367d,
+py-ref-001,examples/sample-python,refactor,change,multi,off,auto,completed,1,1,0,2,38,28.39,4581,677,5258,8,4,passed,passed,1,skipped,0,0,,0,edd24baf-9598-4f05-a6c6-243f8b35aff5,
+py-test-001,examples/sample-python,test,change,multi,off,auto,completed,1,1,0,2,26,22.30,4130,707,4837,8,4,passed,passed,1,skipped,0,0,,0,7f41fb36-1482-43c0-a76f-342629313d4b,
+jv-bug-001,examples/sample-java,bugfix,change,multi,off,auto,completed,1,1,0,2,30,24.41,3797,561,4358,8,4,passed,passed,1,skipped,0,0,,0,b5ffa463-e58f-4aa3-8d76-8518f858492d,
+jv-bug-002,examples/sample-java,bugfix,change,multi,off,auto,completed,1,1,0,2,12,24.38,5056,454,5510,8,4,passed,passed,1,skipped,0,0,,0,1fb61453-4318-460f-bd8b-4795e217cdb9,
+jv-feat-001,examples/sample-java,feature,change,multi,off,auto,completed,1,1,0,2,14,24.42,4590,450,5040,8,4,passed,passed,1,skipped,0,0,,0,f86416a9-37f2-4d26-9508-eeea56700d00,
+jv-ref-001,examples/sample-java,refactor,change,multi,off,auto,completed,1,1,0,2,21,24.41,3748,538,4286,8,4,passed,passed,1,skipped,0,0,,0,a9da9018-733b-45c2-96bd-b89dd27e7f05,
+jv-test-001,examples/sample-java,test,change,multi,off,auto,completed,1,1,1,2,21,34.62,9178,925,10103,8,6,passed,passed,1,skipped,0,1,tests,0,ee7b8f0d-f011-4e9e-8a1b-77011ab36e6b,
