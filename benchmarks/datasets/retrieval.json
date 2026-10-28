@@ -1,0 +1,436 @@
+{
+  "version": "v0.2",
+  "description": "CodeHive A 检索定位评测集：Python 10 题 + Java 10 题 + CodeHive 自身 10 题，共 30 题。query 为中英文自然语言，gold 均对应仓库真实代码；workspace='.' 表示 CodeHive 仓库根目录。",
+  "items": [
+    {
+      "id": "py-001",
+      "query": "OrderService.create_order 如何校验参数、预留库存并保存订单？",
+      "language": "python",
+      "workspace": "examples/sample-python",
+      "gold_files": [
+        "app/service.py"
+      ],
+      "gold_symbols": [
+        "app.service.OrderService.create_order",
+        "app.service.InvalidOrderError",
+        "app.service.InventoryClient.reserve"
+      ],
+      "notes": "核心实现位于 create_order；InventoryClient 是库存端口。tests/test_order_service.py 中的测试不作为 gold。"
+    },
+    {
+      "id": "py-002",
+      "query": "取消订单 cancel_order 如何判断订单状态并处理不存在的订单？",
+      "language": "python",
+      "workspace": "examples/sample-python",
+      "gold_files": [
+        "app/service.py"
+      ],
+      "gold_symbols": [
+        "app.service.OrderService.cancel_order",
+        "app.service.OrderNotFoundError",
+        "app.service.InvalidOrderError"
+      ],
+      "notes": "已发货订单抛 InvalidOrderError；未知订单抛 OrderNotFoundError。"
+    },
+    {
+      "id": "py-003",
+      "query": "报价 quote 如何计算折后价格，为什么它不会占用库存？",
+      "language": "python",
+      "workspace": "examples/sample-python",
+      "gold_files": [
+        "app/service.py",
+        "app/discount.py"
+      ],
+      "gold_symbols": [
+        "app.service.OrderService.quote",
+        "app.discount.best_discount"
+      ],
+      "notes": "quote 只做定价；best_discount 在 discount.py。两个文件都算 gold。"
+    },
+    {
+      "id": "py-004",
+      "query": "BulkDiscount 的折扣触发条件是什么？如何按总数量计算折扣？",
+      "language": "python",
+      "workspace": "examples/sample-python",
+      "gold_files": [
+        "app/discount.py"
+      ],
+      "gold_symbols": [
+        "app.discount.BulkDiscount.__init__",
+        "app.discount.BulkDiscount.discount_for"
+      ],
+      "notes": "阈值由 threshold 控制，按 quantity 总和判断是否达到门槛。"
+    },
+    {
+      "id": "py-005",
+      "query": "PercentageDiscount 如何校验折扣率并计算折扣金额？",
+      "language": "python",
+      "workspace": "examples/sample-python",
+      "gold_files": [
+        "app/discount.py"
+      ],
+      "gold_symbols": [
+        "app.discount.PercentageDiscount.__init__",
+        "app.discount.PercentageDiscount.discount_for"
+      ],
+      "notes": "费率必须在 0 到 1 之间；折扣金额按小计乘费率后保留两位。"
+    },
+    {
+      "id": "py-006",
+      "query": "订单 Order 的 subtotal 和 total 分别如何计算？",
+      "language": "python",
+      "workspace": "examples/sample-python",
+      "gold_files": [
+        "app/models.py"
+      ],
+      "gold_symbols": [
+        "app.models.Order.subtotal",
+        "app.models.Order.total",
+        "app.models.OrderItem.subtotal"
+      ],
+      "notes": "total 会扣除 discount，并以 0 为下限。"
+    },
+    {
+      "id": "py-007",
+      "query": "OrderItem 在初始化时校验哪些字段？数量必须满足什么条件？",
+      "language": "python",
+      "workspace": "examples/sample-python",
+      "gold_files": [
+        "app/models.py"
+      ],
+      "gold_symbols": [
+        "app.models.OrderItem.__post_init__",
+        "app.models.OrderItem"
+      ],
+      "notes": "sku 非空、单价非负、数量为正；校验写在 __post_init__。"
+    },
+    {
+      "id": "py-008",
+      "query": "OrderRepository.next_id 的并发安全问题是什么？",
+      "language": "python",
+      "workspace": "examples/sample-python",
+      "gold_files": [
+        "app/repository.py"
+      ],
+      "gold_symbols": [
+        "app.repository.OrderRepository.next_id"
+      ],
+      "notes": "先读后自增不是原子操作，注释中已标注为演示缺陷。"
+    },
+    {
+      "id": "py-009",
+      "query": "list_by_customer 如何按客户筛选订单？",
+      "language": "python",
+      "workspace": "examples/sample-python",
+      "gold_files": [
+        "app/repository.py"
+      ],
+      "gold_symbols": [
+        "app.repository.OrderRepository.list_by_customer"
+      ],
+      "notes": "仓储层按 customer_id 过滤；OrderService.list_orders 只是转发。"
+    },
+    {
+      "id": "py-010",
+      "query": "订单服务的测试如何验证库存不足和空商品列表这两种失败场景？",
+      "language": "python",
+      "workspace": "examples/sample-python",
+      "gold_files": [
+        "tests/test_order_service.py"
+      ],
+      "gold_symbols": [
+        "tests.test_order_service.test_create_order_fails_when_inventory_is_short",
+        "tests.test_order_service.test_create_order_rejects_empty_items"
+      ],
+      "notes": "两个测试分别覆盖库存不足与空 items，均断言不写入仓储。"
+    },
+    {
+      "id": "jv-001",
+      "query": "OrderService.createOrder 如何校验客户与商品，并向库存服务预留库存？",
+      "language": "java",
+      "workspace": "examples/sample-java",
+      "gold_files": [
+        "src/main/java/com/codehive/sample/order/OrderService.java"
+      ],
+      "gold_symbols": [
+        "com.codehive.sample.order.OrderService.createOrder"
+      ],
+      "notes": "逐个 item 调用 inventory.reserve，再构造 Order 并写入 repository；异常与库存端口定义在相邻文件。"
+    },
+    {
+      "id": "jv-002",
+      "query": "cancelOrder 对已发货订单和不存在订单分别如何处理？",
+      "language": "java",
+      "workspace": "examples/sample-java",
+      "gold_files": [
+        "src/main/java/com/codehive/sample/order/OrderService.java",
+        "src/main/java/com/codehive/sample/order/Order.java"
+      ],
+      "gold_symbols": [
+        "com.codehive.sample.order.OrderService.cancelOrder",
+        "com.codehive.sample.order.Order.ship",
+        "com.codehive.sample.order.Order.cancel"
+      ],
+      "notes": "已发货抛 InvalidOrderException；不存在由 orElseThrow 抛 OrderNotFoundException。"
+    },
+    {
+      "id": "jv-003",
+      "query": "BulkDiscount 的触发阈值和折扣计算逻辑是什么？",
+      "language": "java",
+      "workspace": "examples/sample-java",
+      "gold_files": [
+        "src/main/java/com/codehive/sample/order/BulkDiscount.java"
+      ],
+      "gold_symbols": [
+        "com.codehive.sample.order.BulkDiscount.discountFor",
+        "com.codehive.sample.order.BulkDiscount.BulkDiscount"
+      ],
+      "notes": "按总数量判断 threshold，再用 BigDecimal 计算折扣；构造函数也是答案的一部分。"
+    },
+    {
+      "id": "jv-004",
+      "query": "PercentageDiscount 如何校验费率并用 BigDecimal 计算折扣？",
+      "language": "java",
+      "workspace": "examples/sample-java",
+      "gold_files": [
+        "src/main/java/com/codehive/sample/order/PercentageDiscount.java"
+      ],
+      "gold_symbols": [
+        "com.codehive.sample.order.PercentageDiscount.discountFor",
+        "com.codehive.sample.order.PercentageDiscount.PercentageDiscount"
+      ],
+      "notes": "构造函数校验 0 到 1；discountFor 按小计乘费率并四舍五入两位。"
+    },
+    {
+      "id": "jv-005",
+      "query": "Order.total 如何保证总价不会小于零？",
+      "language": "java",
+      "workspace": "examples/sample-java",
+      "gold_files": [
+        "src/main/java/com/codehive/sample/order/Order.java"
+      ],
+      "gold_symbols": [
+        "com.codehive.sample.order.Order.total",
+        "com.codehive.sample.order.Order.subtotal"
+      ],
+      "notes": "total 用 signum 判断后归零，并保留两位小数。"
+    },
+    {
+      "id": "jv-006",
+      "query": "OrderItem 的 subtotal 如何计算？构造时校验了哪些字段？",
+      "language": "java",
+      "workspace": "examples/sample-java",
+      "gold_files": [
+        "src/main/java/com/codehive/sample/order/OrderItem.java"
+      ],
+      "gold_symbols": [
+        "com.codehive.sample.order.OrderItem.subtotal",
+        "com.codehive.sample.order.OrderItem"
+      ],
+      "notes": "compact constructor 校验 sku、unitPrice、quantity；subtotal 用 HALF_UP 保留两位。"
+    },
+    {
+      "id": "jv-007",
+      "query": "OrderRepository.nextId 的并发缺陷在哪里？",
+      "language": "java",
+      "workspace": "examples/sample-java",
+      "gold_files": [
+        "src/main/java/com/codehive/sample/order/OrderRepository.java"
+      ],
+      "gold_symbols": [
+        "com.codehive.sample.order.OrderRepository.nextId"
+      ],
+      "notes": "先读后自增非原子；注释明确说明并发调用可能拿到相同 id。"
+    },
+    {
+      "id": "jv-008",
+      "query": "findByCustomer 如何按客户过滤订单集合？",
+      "language": "java",
+      "workspace": "examples/sample-java",
+      "gold_files": [
+        "src/main/java/com/codehive/sample/order/OrderRepository.java"
+      ],
+      "gold_symbols": [
+        "com.codehive.sample.order.OrderRepository.findByCustomer"
+      ],
+      "notes": "遍历 HashMap，比较 customerId 后收集结果。"
+    },
+    {
+      "id": "jv-009",
+      "query": "订单服务如何从多个折扣策略中选择最优折扣？",
+      "language": "java",
+      "workspace": "examples/sample-java",
+      "gold_files": [
+        "src/main/java/com/codehive/sample/order/OrderService.java",
+        "src/main/java/com/codehive/sample/order/DiscountPolicy.java"
+      ],
+      "gold_symbols": [
+        "com.codehive.sample.order.OrderService.bestDiscount",
+        "com.codehive.sample.order.DiscountPolicy.discountFor"
+      ],
+      "notes": "bestDiscount 对策略调用 discountFor 后取最大值；DiscountPolicy 是策略接口。"
+    },
+    {
+      "id": "jv-010",
+      "query": "订单服务测试如何验证库存不足时不会写入仓储？",
+      "language": "java",
+      "workspace": "examples/sample-java",
+      "gold_files": [
+        "src/test/java/com/codehive/sample/order/OrderServiceTest.java"
+      ],
+      "gold_symbols": [
+        "com.codehive.sample.order.OrderServiceTest.createOrderFailsWhenInventoryIsShort",
+        "com.codehive.sample.order.OrderServiceTest.RecordingInventory"
+      ],
+      "notes": "RecordingInventory 返回 false，断言抛 InvalidOrderException 且 repository.count() 为 0。"
+    },
+    {
+      "id": "ch-001",
+      "query": "混合检索的 RRF 融合在哪个文件里实现？常数 k 取的是多少？",
+      "language": "python",
+      "workspace": ".",
+      "gold_files": [
+        "backend/app/kb/retrieval.py"
+      ],
+      "gold_symbols": [
+        "backend.app.kb.retrieval._fuse",
+        "backend.app.kb.retrieval.hybrid_search"
+      ],
+      "notes": "RRF_K = 60 定义在模块顶部；融合本身在 _fuse，由 hybrid_search 调用。"
+    },
+    {
+      "id": "ch-002",
+      "query": "如果一次索引任务中途失败，系统怎么保证用户继续用的是上一版快照？",
+      "language": "python",
+      "workspace": ".",
+      "gold_files": [
+        "backend/app/services/index_service.py"
+      ],
+      "gold_symbols": [
+        "backend.app.services.index_service.run_index_job",
+        "backend.app.services.index_service._index_workspace"
+      ],
+      "notes": "run_index_job 捕获异常只写 FAILED，只有 _index_workspace 成功到底才会改 workspace.active_index_job_id。"
+    },
+    {
+      "id": "ch-003",
+      "query": "有人用 ../../ 之类的工作区相对路径想越界读文件，代码里是在哪里挡住的？",
+      "language": "python",
+      "workspace": ".",
+      "gold_files": [
+        "backend/app/core/security.py",
+        "backend/app/services/file_service.py"
+      ],
+      "gold_symbols": [
+        "backend.app.core.security.resolve_within",
+        "backend.app.core.security.validate_workspace_path",
+        "backend.app.services.file_service._guard"
+      ],
+      "notes": "security.resolve_within 做 root 归属校验，file_service._guard 负责把异常转成 400/403。"
+    },
+    {
+      "id": "ch-004",
+      "query": "文件浏览接口为什么不让看 .env？判断逻辑写在哪一层？",
+      "language": "python",
+      "workspace": ".",
+      "gold_files": [
+        "backend/app/services/file_service.py",
+        "backend/app/core/security.py"
+      ],
+      "gold_symbols": [
+        "backend.app.services.file_service._guard",
+        "backend.app.core.security.should_ignore_path"
+      ],
+      "notes": "_guard 对 .env* 直接抛 403；索引与文件树扫描阶段由 should_ignore_path 过滤。"
+    },
+    {
+      "id": "ch-005",
+      "query": "切块时每个 chunk 开头那几行 file/symbol/signature 注释是怎么拼出来的？",
+      "language": "python",
+      "workspace": ".",
+      "gold_files": [
+        "backend/app/kb/chunking.py"
+      ],
+      "gold_symbols": [
+        "backend.app.kb.chunking._header",
+        "backend.app.kb.chunking.build_chunks"
+      ],
+      "notes": "注释前缀按语言插件决定，Java 用 //，Python 用 #。"
+    },
+    {
+      "id": "ch-006",
+      "query": "Python 解析器是怎么从函数体里提取调用关系、并确定被调用方名字的？",
+      "language": "python",
+      "workspace": ".",
+      "gold_files": [
+        "backend/app/kb/languages/python_lang.py"
+      ],
+      "gold_symbols": [
+        "backend.app.kb.languages.python_lang._collect_calls",
+        "backend.app.kb.languages.python_lang._call_target"
+      ],
+      "notes": "_collect_calls 用访问者遍历 AST；_call_target 负责把属性调用规约成名字。"
+    },
+    {
+      "id": "ch-007",
+      "query": "Java 那边 extends 和 implements 关系是怎么识别出来的？",
+      "language": "python",
+      "workspace": ".",
+      "gold_files": [
+        "backend/app/kb/languages/java_lang.py"
+      ],
+      "gold_symbols": [
+        "backend.app.kb.languages.java_lang.JavaLanguage._extends",
+        "backend.app.kb.languages.java_lang.JavaLanguage._implements",
+        "backend.app.kb.languages.java_lang.JavaLanguage._handle_type"
+      ],
+      "notes": "_handle_type 遍历类型声明时分别调用 _extends 与 _implements。"
+    },
+    {
+      "id": "ch-008",
+      "query": "测试沙箱的 subprocess 和 Docker 两种模式是怎么选的？执行入口在哪？",
+      "language": "python",
+      "workspace": ".",
+      "gold_files": [
+        "backend/app/sandbox/runner.py",
+        "backend/app/sandbox/subprocess_runner.py",
+        "backend/app/sandbox/docker_runner.py"
+      ],
+      "gold_symbols": [
+        "backend.app.sandbox.runner.get_runner",
+        "backend.app.sandbox.subprocess_runner.SubprocessRunner.run",
+        "backend.app.sandbox.docker_runner.DockerRunner.run"
+      ],
+      "notes": "get_runner 依据 sandbox_mode 返回不同实现，两个实现都遵循 SandboxRunner 接口。"
+    },
+    {
+      "id": "ch-009",
+      "query": "多智能体里的规划步骤是怎么生成的？如果模型不可用会退化成什么？",
+      "language": "python",
+      "workspace": ".",
+      "gold_files": [
+        "backend/app/agents/orchestrator.py"
+      ],
+      "gold_symbols": [
+        "backend.app.agents.orchestrator._plan",
+        "backend.app.agents.orchestrator._heuristic_plan"
+      ],
+      "notes": "_plan 先尝试 LLM JSON 计划，失败或无 Key 时回退到 _heuristic_plan 的三步固定计划。"
+    },
+    {
+      "id": "ch-010",
+      "query": "向量模型不可用时检索会怎么降级？在哪里决定的？",
+      "language": "python",
+      "workspace": ".",
+      "gold_files": [
+        "backend/app/kb/embeddings.py"
+      ],
+      "gold_symbols": [
+        "backend.app.kb.embeddings._build_embedder",
+        "backend.app.kb.embeddings.get_embedder",
+        "backend.app.kb.embeddings.HashEmbedder"
+      ],
+      "notes": "_build_embedder 在缺 Key 或本地模型加载失败时回退到 HashEmbedder。"
+    }
+  ]
+}

@@ -11,7 +11,7 @@ import { api } from "@/lib/api";
 import type { AIConfig, AIProvider, AITestResult } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type Kind = "llm" | "embedding";
+type Kind = "llm" | "embedding" | "rerank";
 
 interface Draft {
   provider: string;
@@ -20,10 +20,24 @@ interface Draft {
   apiKey: string;
   temperature: string;
   maxTokens: string;
+  enabled: boolean;
 }
 
 function draftFrom(config: AIConfig, kind: Kind): Draft {
   const current = config[kind];
+  if (kind === "rerank" && !current.provider) {
+    // 首次进入时给一个可用的默认供应商，开关仍保持关闭。
+    const preset = config.catalog.rerank[0];
+    return {
+      provider: preset?.id ?? "",
+      baseUrl: preset?.base_url ?? "",
+      model: preset?.default_model ?? "",
+      apiKey: "",
+      temperature: "",
+      maxTokens: "",
+      enabled: false,
+    };
+  }
   return {
     provider: current.provider,
     baseUrl: current.base_url,
@@ -31,6 +45,7 @@ function draftFrom(config: AIConfig, kind: Kind): Draft {
     apiKey: "",
     temperature: kind === "llm" ? String(config.llm.temperature) : "",
     maxTokens: kind === "llm" ? String(config.llm.max_tokens) : "",
+    enabled: kind === "rerank" ? config.rerank.enabled : false,
   };
 }
 
@@ -49,6 +64,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
   const queryClient = useQueryClient();
   const [llm, setLlm] = useState<Draft | null>(null);
   const [embedding, setEmbedding] = useState<Draft | null>(null);
+  const [rerank, setRerank] = useState<Draft | null>(null);
   const [embeddingDirty, setEmbeddingDirty] = useState(false);
   const [results, setResults] = useState<Partial<Record<Kind, AITestResult>>>({});
 
@@ -58,11 +74,12 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
     if (!config.data) return;
     setLlm((value) => value ?? draftFrom(config.data, "llm"));
     setEmbedding((value) => value ?? draftFrom(config.data, "embedding"));
+    setRerank((value) => value ?? draftFrom(config.data, "rerank"));
   }, [config.data]);
 
   const save = useMutation({
     mutationFn: () => {
-      if (!llm || !embedding) throw new Error("not ready");
+      if (!llm || !embedding || !rerank) throw new Error("not ready");
       return api.updateAIConfig({
         llm: {
           provider: llm.provider,
@@ -78,11 +95,22 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
           model: embedding.model,
           api_key: embedding.apiKey ? embedding.apiKey : undefined,
         },
+        // 重排序未配置时不写这段，避免把空 provider 存进库。
+        rerank: rerank.provider
+          ? {
+              provider: rerank.provider,
+              base_url: rerank.baseUrl,
+              model: rerank.model,
+              api_key: rerank.apiKey ? rerank.apiKey : undefined,
+              enabled: rerank.enabled,
+            }
+          : undefined,
       });
     },
     onSuccess: (data) => {
       setLlm(draftFrom(data, "llm"));
       setEmbedding(draftFrom(data, "embedding"));
+      setRerank(draftFrom(data, "rerank"));
       queryClient.setQueryData(["ai-config"], data);
       queryClient.invalidateQueries({ queryKey: ["health"] });
       toast.success(t("ai.saved"));
@@ -92,7 +120,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
 
   const test = useMutation({
     mutationFn: (kind: Kind) => {
-      const draft = kind === "llm" ? llm : embedding;
+      const draft = kind === "llm" ? llm : kind === "embedding" ? embedding : rerank;
       if (!draft) throw new Error("not ready");
       return api.testAIConfig({
         target: kind,
@@ -107,6 +135,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                 max_tokens: Number(draft.maxTokens) || 2048,
               }
             : {}),
+          ...(kind === "rerank" ? { enabled: draft.enabled } : {}),
         },
       });
     },
@@ -129,7 +158,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
 
   const catalog = config.data;
 
-  if (config.isLoading || !catalog || !llm || !embedding) {
+  if (config.isLoading || !catalog || !llm || !embedding || !rerank) {
     return (
       <section className="panel p-5">
         <div className="mono-label">{t("ai.title")}</div>
@@ -140,18 +169,22 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
 
   const applyProvider = (kind: Kind, providerId: string) => {
     const preset = providerOf(catalog, kind, providerId);
+    const previous = kind === "llm" ? llm : kind === "embedding" ? embedding : rerank;
     const update: Draft = {
       provider: providerId,
       baseUrl: preset?.base_url ?? "",
       model: preset?.default_model ?? "",
-      apiKey: kind === "llm" ? llm.apiKey : embedding.apiKey,
+      apiKey: previous?.apiKey ?? "",
       temperature: kind === "llm" ? llm.temperature : "",
       maxTokens: kind === "llm" ? llm.maxTokens : "",
+      enabled: kind === "rerank" ? (previous?.enabled ?? true) : false,
     };
     if (kind === "llm") setLlm(update);
-    else {
+    else if (kind === "embedding") {
       setEmbedding(update);
       setEmbeddingDirty(true);
+    } else {
+      setRerank(update);
     }
     setResults((prev) => ({ ...prev, [kind]: undefined }));
   };
@@ -172,6 +205,14 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
           </Badge>
           <Badge tone={catalog.embedding.configured ? "border-mint/25 bg-mint/10 text-mint" : "border-amber/25 bg-amber/10 text-amber"}>
             {t("ai.embedding")} · {catalog.embedding.configured ? t("common.configured") : t("common.notConfigured")}
+          </Badge>
+          <Badge tone={catalog.rerank.configured && catalog.rerank.enabled ? "border-mint/25 bg-mint/10 text-mint" : "border-amber/25 bg-amber/10 text-amber"}>
+            {t("ai.rerank")} ·{" "}
+            {catalog.rerank.configured
+              ? catalog.rerank.enabled
+                ? t("common.configured")
+                : t("ai.rerankOff")
+              : t("common.notConfigured")}
           </Badge>
         </div>
       </div>
@@ -213,6 +254,36 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
             </p>
           }
         />
+        <ProviderCard
+          kind="rerank"
+          title={t("ai.rerank")}
+          draft={rerank}
+          preset={providerOf(catalog, "rerank", rerank.provider)}
+          providers={catalog.catalog.rerank}
+          result={results.rerank}
+          testing={test.isPending && test.variables === "rerank"}
+          onChange={setRerank}
+          onProvider={(id) => applyProvider("rerank", id)}
+          onTest={() => test.mutate("rerank")}
+          keySet={catalog.rerank.api_key_set}
+          keyHint={catalog.rerank.api_key_hint}
+          extra={
+            <>
+              <label className="flex cursor-pointer items-center gap-2 pt-1">
+                <input
+                  type="checkbox"
+                  checked={rerank.enabled}
+                  onChange={(event) => setRerank({ ...rerank, enabled: event.target.checked })}
+                  className="h-3.5 w-3.5 accent-accent"
+                />
+                <span className="text-[11px] text-slate-300">{t("ai.rerankEnabled")}</span>
+              </label>
+              <p className="text-[10.5px] leading-relaxed text-slate-600">
+                {t("ai.rerankHint")}
+              </p>
+            </>
+          }
+        />
       </div>
 
       <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-4">
@@ -228,6 +299,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
         ) : null}
         <span className="ml-auto font-mono text-[9.5px] uppercase tracking-[0.1em] text-slate-600">
           {t("ai.active")}: {catalog.llm.provider} / {catalog.embedding.provider}
+          {catalog.rerank.provider ? ` / ${catalog.rerank.provider}` : ""}
         </span>
       </div>
     </section>

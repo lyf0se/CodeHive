@@ -10,9 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai.catalog import (
     EMBEDDING_PROVIDERS,
     LLM_PROVIDERS,
+    RERANK_PROVIDERS,
     ProviderPreset,
     get_embedding_provider,
     get_llm_provider,
+    get_rerank_provider,
 )
 from app.ai.runtime import AIConfig, current, env_config, set_config
 from app.core.config import settings
@@ -30,6 +32,8 @@ from app.schemas.ai import (
     EmbeddingConfigView,
     LLMConfigIn,
     LLMConfigView,
+    RerankConfigIn,
+    RerankConfigView,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,6 +55,11 @@ def config_from_row(row: AISettings) -> AIConfig:
         embedding_model=row.embedding_model,
         embedding_api_key=row.embedding_api_key,
         embedding_dim=row.embedding_dim,
+        rerank_provider=row.rerank_provider,
+        rerank_base_url=row.rerank_base_url,
+        rerank_model=row.rerank_model,
+        rerank_api_key=row.rerank_api_key,
+        rerank_enabled=row.rerank_enabled,
     )
 
 
@@ -66,6 +75,11 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
     row.embedding_model = config.embedding_model
     row.embedding_api_key = config.embedding_api_key
     row.embedding_dim = config.embedding_dim
+    row.rerank_provider = config.rerank_provider
+    row.rerank_base_url = config.rerank_base_url
+    row.rerank_model = config.rerank_model
+    row.rerank_api_key = config.rerank_api_key
+    row.rerank_enabled = config.rerank_enabled
 
 
 async def load_into_runtime(session: AsyncSession) -> AIConfig:
@@ -151,11 +165,31 @@ def _apply_embedding(config: AIConfig, data: EmbeddingConfigIn) -> AIConfig:
     )
 
 
+def _apply_rerank(config: AIConfig, data: RerankConfigIn) -> AIConfig:
+    preset = _provider_or_400(get_rerank_provider(data.provider), data.provider)
+    base_url = _validate_base_url(
+        data.base_url if data.base_url is not None else preset.base_url or config.rerank_base_url,
+        allow_empty=True,
+    )
+    model = (data.model or preset.default_model or config.rerank_model).strip()
+    key = config.rerank_api_key if data.api_key is None else data.api_key.strip()
+    return replace(
+        config,
+        rerank_provider=preset.id,
+        rerank_base_url=base_url,
+        rerank_model=model,
+        rerank_api_key=key,
+        rerank_enabled=config.rerank_enabled if data.enabled is None else data.enabled,
+    )
+
+
 def build_draft(config: AIConfig, payload: AIConfigUpdate) -> AIConfig:
     if payload.llm is not None:
         config = _apply_llm(config, payload.llm)
     if payload.embedding is not None:
         config = _apply_embedding(config, payload.embedding)
+    if payload.rerank is not None:
+        config = _apply_rerank(config, payload.rerank)
     return config
 
 
@@ -218,9 +252,19 @@ def view_of(config: AIConfig) -> AIConfigView:
             dim=config.embedding_dim,
             configured=config.embedding_configured,
         ),
+        rerank=RerankConfigView(
+            provider=config.rerank_provider,
+            base_url=config.rerank_base_url,
+            model=config.rerank_model,
+            api_key_set=bool(config.rerank_api_key),
+            api_key_hint=_mask(config.rerank_api_key),
+            enabled=config.rerank_enabled,
+            configured=config.rerank_configured,
+        ),
         catalog={
             "llm": [_provider_view(item) for item in LLM_PROVIDERS],
             "embedding": [_provider_view(item) for item in EMBEDDING_PROVIDERS],
+            "rerank": [_provider_view(item) for item in RERANK_PROVIDERS],
         },
     )
 
@@ -249,6 +293,38 @@ async def test_connection(payload: AITestRequest) -> AITestResult:
                 detail=(result.content or "").strip()[:160] or "connected",
             )
 
+        if payload.target == "rerank":
+            from app.kb.rerank import Reranker
+
+            if not config.rerank_configured:
+                elapsed = int((time.perf_counter() - started) * 1000)
+                return AITestResult(
+                    ok=False,
+                    target="rerank",
+                    latency_ms=elapsed,
+                    model=config.rerank_model,
+                    detail="rerank provider, base URL and model are required",
+                )
+            reranker = Reranker(config)
+            scores = await reranker.rank(
+                "订单总价如何保证不小于零",
+                [
+                    "def total(self): return max(self.subtotal - self.discount, 0.0)",
+                    "def next_id(self): read then increment, not atomic",
+                    "class OrderStatus(StrEnum): CREATED / CANCELLED / SHIPPED",
+                ],
+                top_n=3,
+            )
+            elapsed = int((time.perf_counter() - started) * 1000)
+            top = max(scores, key=lambda item: item.score)
+            return AITestResult(
+                ok=True,
+                target="rerank",
+                latency_ms=elapsed,
+                model=config.rerank_model,
+                detail=f"{len(scores)} docs · top index {top.index} · score {top.score:.3f}",
+            )
+
         embedder = get_embedder(config)
         vectors = await embedder.embed(["order service create order", "订单服务创建订单"])
         elapsed = int((time.perf_counter() - started) * 1000)
@@ -275,7 +351,7 @@ async def test_connection(payload: AITestRequest) -> AITestResult:
             ok=False,
             target=payload.target,
             latency_ms=int((time.perf_counter() - started) * 1000),
-            model=config.llm_model if payload.target == "llm" else config.embedding_model,
+            model=_test_model(config, payload.target),
             detail=exc.message,
         )
     except Exception as exc:  # network, auth, wrong model id
@@ -284,6 +360,14 @@ async def test_connection(payload: AITestRequest) -> AITestResult:
             ok=False,
             target=payload.target,
             latency_ms=int((time.perf_counter() - started) * 1000),
-            model=config.llm_model if payload.target == "llm" else config.embedding_model,
+            model=_test_model(config, payload.target),
             detail=str(exc)[:300],
         )
+
+
+def _test_model(config: AIConfig, target: str) -> str:
+    if target == "llm":
+        return config.llm_model
+    if target == "rerank":
+        return config.rerank_model
+    return config.embedding_model

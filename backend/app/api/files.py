@@ -6,9 +6,10 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.runtime import current
 from app.core.db import get_db
 from app.core.errors import ConflictError
-from app.kb.retrieval import hybrid_search
+from app.kb.retrieval import SearchMode, hybrid_search
 from app.models.workspace import Workspace
 from app.schemas.file import FileContent, ReferenceOut, SearchHit, SymbolOut, TreeNode
 from app.services import file_service, workspace_service
@@ -83,10 +84,16 @@ async def search_code(
     workspace_id: uuid.UUID,
     q: str = Query(min_length=1, max_length=500),
     top_k: int = Query(default=8, ge=1, le=30),
+    mode: SearchMode = Query(default="vector"),
+    rerank: bool | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> list[SearchHit]:
     workspace = await workspace_service.get_workspace(db, workspace_id)
-    hits = await hybrid_search(db, _active_index(workspace), q, top_k=top_k)
+    # 不传 rerank 时跟随 Settings 里的开关；显式传 true/false 则覆盖开关。
+    use_rerank = current().rerank_enabled if rerank is None else rerank
+    hits = await hybrid_search(
+        db, _active_index(workspace), q, top_k=top_k, mode=mode, rerank=use_rerank
+    )
     return [
         SearchHit(
             chunk_id=hit.chunk_id,

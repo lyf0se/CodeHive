@@ -1,0 +1,2 @@
+﻿suite,run_label,variant,workspace_scope,items,errors,recall_at_5,recall_at_10,mrr,top1,hit_at_5,hit_at_10,symbol_hit_at_10,avg_latency_ms
+A,2026-10-28-A-vector-python,vector,examples/sample-python,10,0,1.0000,1.0000,0.8333,0.7000,1.0000,1.0000,1.0000,2353

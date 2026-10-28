@@ -31,6 +31,8 @@ class ProviderPreset:
     custom: bool = False
     default_dim: int = 1024
     extra_body: dict[str, Any] = field(default_factory=dict)
+    # 重排序专用：dashscope 走原生 /services/rerank 请求体，openai 走 /rerank 兼容体。
+    api_style: str = "openai"
 
 
 _QWEN_MODELS = (
@@ -250,9 +252,57 @@ EMBEDDING_PROVIDERS: tuple[ProviderPreset, ...] = (
 )
 
 
+RERANK_PROVIDERS: tuple[ProviderPreset, ...] = (
+    ProviderPreset(
+        id="dashscope-rerank",
+        label="阿里云 DashScope · 原生重排",
+        description="DashScope 原生 text-rerank 接口；MaaS 聚合网关没有 /rerank，必须直连百炼。",
+        base_url=(
+            "https://dashscope.aliyuncs.com/api/v1/services/rerank/"
+            "text-rerank/text-rerank"
+        ),
+        models=(
+            ModelPreset("qwen3-rerank", "qwen3-rerank"),
+            ModelPreset("gte-rerank-v2", "gte-rerank-v2"),
+        ),
+        default_model="qwen3-rerank",
+        docs_url="https://help.aliyun.com/zh/model-studio/",
+        api_style="dashscope",
+    ),
+    ProviderPreset(
+        id="siliconflow-rerank",
+        label="硅基流动 · BGE 重排",
+        description="OpenAI 兼容 /rerank 端点，BGE-M3 配套的重排模型。",
+        base_url="https://api.siliconflow.cn/v1",
+        models=(
+            ModelPreset("BAAI/bge-reranker-v2-m3", "BAAI/bge-reranker-v2-m3"),
+            ModelPreset("BAAI/bge-reranker-v2-gemma", "BAAI/bge-reranker-v2-gemma"),
+        ),
+        default_model="BAAI/bge-reranker-v2-m3",
+        docs_url="https://docs.siliconflow.cn/",
+        api_style="openai",
+    ),
+    ProviderPreset(
+        id="custom-rerank",
+        label="自定义 /rerank 接口",
+        description="任何 OpenAI 兼容的 /rerank 端点，Base URL 填到 /v1 为止。",
+        base_url="",
+        models=(ModelPreset("", "手动填写模型 ID"),),
+        default_model="",
+        requires_key=False,
+        custom=True,
+        api_style="openai",
+    ),
+)
+
+
 def get_llm_provider(provider_id: str) -> ProviderPreset | None:
     return next((item for item in LLM_PROVIDERS if item.id == provider_id), None)
 
 
 def get_embedding_provider(provider_id: str) -> ProviderPreset | None:
     return next((item for item in EMBEDDING_PROVIDERS if item.id == provider_id), None)
+
+
+def get_rerank_provider(provider_id: str) -> ProviderPreset | None:
+    return next((item for item in RERANK_PROVIDERS if item.id == provider_id), None)

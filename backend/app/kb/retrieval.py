@@ -5,9 +5,9 @@ import operator
 import uuid
 from dataclasses import dataclass, field
 from functools import reduce
-from typing import Any, Sequence
+from typing import Any, Literal, Sequence
 
-from sqlalchemy import case, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.kb.embeddings import get_embedder, tokenize
@@ -17,6 +17,10 @@ logger = logging.getLogger(__name__)
 
 RRF_K = 60
 MAX_CONTEXT_TOKENS = 6000
+SEARCH_MODES = ("hybrid", "vector", "keyword")
+SearchMode = Literal["hybrid", "vector", "keyword"]
+# 开启重排序时的候选窗口，至少是 top_k 的 4 倍。
+RERANK_CANDIDATES = 40
 
 
 @dataclass(slots=True)
@@ -112,8 +116,25 @@ async def hybrid_search(
     query: str,
     top_k: int = 8,
     embedder: Any | None = None,
+    mode: SearchMode = "vector",
+    rerank: bool = False,
+    reranker: Any | None = None,
 ) -> list[RetrievedChunk]:
-    embedder = embedder or get_embedder()
+    """在活动索引快照上检索。
+
+    ``mode`` 默认为 ``vector``：30 题 A 组评测（docs/09 12.5、12.7）里
+    纯向量在 MRR / Top-1 上稳定优于混合，因此默认关闭关键词与图扩展分支。
+
+    - ``vector``：仅向量召回（默认）
+    - ``hybrid``：向量 + 关键词 + 符号名 + 图扩展
+    - ``keyword``：仅关键词 + 符号名，不调用 embedding
+
+    ``rerank=True`` 时先取更宽的候选（``RERANK_CANDIDATES``），再交给
+    ``app.kb.rerank.Reranker`` 重排后截到 ``top_k``；重排失败自动降级。
+    """
+    if mode not in SEARCH_MODES:
+        raise ValueError(f"unsupported search mode: {mode}")
+
     fused: dict[uuid.UUID, dict[str, Any]] = {}
     terms = query_terms(query)
 
@@ -124,17 +145,23 @@ async def hybrid_search(
         .where(Chunk.index_job_id == index_job_id)
     )
 
-    try:
-        query_vector = (await embedder.embed([query]))[0]
-        distance = Chunk.embedding.cosine_distance(query_vector)
-        rows = await _fetch_all(
-            db, base.where(Chunk.embedding.is_not(None)).order_by(distance).limit(40)
-        )
-        _fuse(fused, rows, weight=1.0, source="vector")
-    except Exception as exc:  # missing pgvector / embedder failure
-        logger.warning("vector search failed: %s", exc)
+    if mode in ("hybrid", "vector"):
+        embedder = embedder or get_embedder()
+        try:
+            query_vector = (await embedder.embed([query]))[0]
+            distance = Chunk.embedding.cosine_distance(query_vector)
+            rows = await _fetch_all(
+                db,
+                base.where(Chunk.embedding.is_not(None))
+                # 同分时按内容哈希排序：稳定、可复现，且与文件路径无关。
+                .order_by(distance, func.md5(Chunk.content))
+                .limit(40),
+            )
+            _fuse(fused, rows, weight=1.0, source="vector")
+        except Exception as exc:  # missing pgvector / embedder failure
+            logger.warning("vector search failed: %s", exc)
 
-    if terms:
+    if mode in ("hybrid", "keyword") and terms:
         try:
             patterns = [f"%{term}%" for term in terms]
             match = or_(*[Chunk.content.ilike(pattern) for pattern in patterns])
@@ -146,14 +173,14 @@ async def hybrid_search(
                 db,
                 base.add_columns(score.label("kw_score"))
                 .where(match)
-                .order_by(score.desc())
+                .order_by(score.desc(), func.md5(Chunk.content))
                 .limit(40),
             )
             _fuse(fused, rows, weight=1.0, source="keyword")
         except Exception as exc:
             logger.warning("keyword search failed: %s", exc)
 
-    if terms:
+    if mode in ("hybrid", "keyword") and terms:
         try:
             name_match = or_(
                 *[
@@ -167,48 +194,57 @@ async def hybrid_search(
             )
             rows = await _fetch_all(
                 db,
-                base.where(name_match).order_by(Symbol.start_line).limit(30),
+                base.where(name_match)
+                .order_by(Symbol.start_line, func.md5(Chunk.content))
+                .limit(30),
             )
             _fuse(fused, rows, weight=1.2, source="symbol")
         except Exception as exc:
             logger.warning("symbol search failed: %s", exc)
 
-    symbol_ids = {
-        entry["row"][6]
-        for entry in fused.values()
-        if entry["row"][6] is not None
-    }
-    if symbol_ids:
-        try:
-            neighbor_rows = await _fetch_all(
-                db,
-                select(Relation.source_symbol_id, Relation.target_symbol_id)
-                .where(
-                    Relation.index_job_id == index_job_id,
-                    or_(
-                        Relation.source_symbol_id.in_(symbol_ids),
-                        Relation.target_symbol_id.in_(symbol_ids),
-                    ),
+    if mode == "hybrid":
+        symbol_ids = {
+            entry["row"][6]
+            for entry in fused.values()
+            if entry["row"][6] is not None
+        }
+        if symbol_ids:
+            try:
+                neighbor_rows = await _fetch_all(
+                    db,
+                    select(Relation.source_symbol_id, Relation.target_symbol_id)
+                    .where(
+                        Relation.index_job_id == index_job_id,
+                        or_(
+                            Relation.source_symbol_id.in_(symbol_ids),
+                            Relation.target_symbol_id.in_(symbol_ids),
+                        ),
+                    )
+                    .order_by(Relation.source_symbol_id, Relation.target_symbol_id)
+                    .limit(200),
                 )
-                .limit(200),
-            )
-            neighbor_ids = {
-                symbol_id
-                for source_id, target_id in neighbor_rows
-                for symbol_id in (source_id, target_id)
-                if symbol_id is not None
-            } - symbol_ids
-            if neighbor_ids:
-                rows = await _fetch_all(
-                    db, base.where(Chunk.symbol_id.in_(neighbor_ids)).limit(30)
-                )
-                _fuse(fused, rows, weight=0.5, source="graph")
-        except Exception as exc:
-            logger.warning("graph expansion failed: %s", exc)
+                neighbor_ids = {
+                    symbol_id
+                    for source_id, target_id in neighbor_rows
+                    for symbol_id in (source_id, target_id)
+                    if symbol_id is not None
+                } - symbol_ids
+                if neighbor_ids:
+                    rows = await _fetch_all(
+                        db,
+                        base.where(Chunk.symbol_id.in_(neighbor_ids))
+                        .order_by(func.md5(Chunk.content))
+                        .limit(30),
+                    )
+                    _fuse(fused, rows, weight=0.5, source="graph")
+            except Exception as exc:
+                logger.warning("graph expansion failed: %s", exc)
 
-    ranked = sorted(fused.values(), key=lambda item: item["score"], reverse=True)[:top_k]
+    ranked = sorted(fused.values(), key=lambda item: item["score"], reverse=True)
+    # 开启重排序时先多留候选，给 reranker 更大的重排空间。
+    candidates = ranked[: max(top_k, RERANK_CANDIDATES) if rerank else top_k]
     results: list[RetrievedChunk] = []
-    for entry in ranked:
+    for entry in candidates:
         row = entry["row"]
         results.append(
             RetrievedChunk(
@@ -223,7 +259,39 @@ async def hybrid_search(
                 content=row[1],
             )
         )
-    return results
+    if rerank and results:
+        results = await _rerank_hits(query, results, top_k, reranker)
+    return results[:top_k]
+
+
+async def _rerank_hits(
+    query: str,
+    hits: list[RetrievedChunk],
+    top_k: int,
+    reranker: Any | None = None,
+) -> list[RetrievedChunk]:
+    """对候选做重排；失败或未启用时原样返回（不中断检索）。"""
+    from app.kb.rerank import get_reranker
+
+    ranker = reranker or get_reranker()
+    if not getattr(ranker, "available", False):
+        return hits
+    documents = [_rerank_document(hit) for hit in hits]
+    order, scores, status = await ranker.reorder(query, documents, top_k)
+    if status != "ok":
+        return hits
+    reordered = [hits[idx] for idx in order]
+    for hit in reordered:
+        hit.sources = list(hit.sources) + ["rerank"]
+    return reordered
+
+
+def _rerank_document(hit: RetrievedChunk) -> str:
+    """送给 reranker 的文档：保留路径与符号名，正文截断以控制 token。"""
+    header = f"{hit.path}:{hit.start_line}-{hit.end_line}"
+    if hit.symbol_name:
+        header += f" ({hit.symbol_name})"
+    return f"{header}\n{hit.content[:1600]}"
 
 
 def pack_context(hits: Sequence[RetrievedChunk], max_tokens: int = MAX_CONTEXT_TOKENS) -> str:

@@ -1,0 +1,2 @@
+﻿suite,run_label,variant,tie_break,workspace_scope,items,errors,recall_at_5,recall_at_10,mrr,top1,hit_at_5,hit_at_10,symbol_hit_at_10,avg_latency_ms
+A,2026-10-28-A-hybrid-verify,hybrid,md5(content),examples/sample-java+examples/sample-python,20,0,0.9250,0.9250,0.7708,0.6500,0.9500,0.9500,1.0000,2236

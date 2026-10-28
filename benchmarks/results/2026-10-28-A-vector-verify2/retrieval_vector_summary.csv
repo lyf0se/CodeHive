@@ -1,0 +1,2 @@
+﻿suite,run_label,variant,tie_break,workspace_scope,items,errors,recall_at_5,recall_at_10,mrr,top1,hit_at_5,hit_at_10,symbol_hit_at_10,avg_latency_ms
+A,2026-10-28-A-vector-verify2,vector,md5(content),CodeHive+examples/sample-java+examples/sample-python,30,0,1.0000,1.0000,0.9278,0.8667,1.0000,1.0000,1.0000,1893

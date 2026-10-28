@@ -1,0 +1,27 @@
+{
+  "version": "v0.1",
+  "description": "CodeHive E 端到端分析任务集（首轮）：只读分析，不修改代码，用于验证 Planner → Retriever → Analyzer → Reviewer 链路。",
+  "items": [
+    {
+      "id": "ag-py-001",
+      "workspace": "examples/sample-python",
+      "task_type": "analysis",
+      "goal": "分析 OrderService.create_order 的库存预留与订单持久化流程，指出失败时的补偿缺口，并给出关键代码位置。",
+      "notes": "预期覆盖 app/service.py 的 create_order，以及 InventoryClient.reserve 的调用顺序。"
+    },
+    {
+      "id": "ag-py-002",
+      "workspace": "examples/sample-python",
+      "task_type": "analysis",
+      "goal": "分析 OrderService.cancel_order 的状态校验逻辑：哪些状态不能取消？订单不存在时会发生什么？请给出代码位置。",
+      "notes": "预期覆盖 cancel_order、OrderStatus.SHIPPED、OrderNotFoundError。"
+    },
+    {
+      "id": "ag-py-003",
+      "workspace": "examples/sample-python",
+      "task_type": "analysis",
+      "goal": "分析 best_discount 与 BulkDiscount、PercentageDiscount 的协作方式，说明系统如何选出最优惠折扣。",
+      "notes": "预期覆盖 app/discount.py 的策略接口与 best_discount 的 max 选择。"
+    }
+  ]
+}

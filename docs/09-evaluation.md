@@ -17,22 +17,37 @@
 
 ### 2.1 A：检索与代码定位
 
-- 规模：Python 15 题 + Java 15 题，共 30 题。
-- 来源：真实仓库的真实模块，人工标注。
-- 格式：
+- 规模：已标注 30 题（v0.2）：`examples/sample-python` 10 + `examples/sample-java` 10 +
+  CodeHive 自身 10，见 `benchmarks/datasets/retrieval.json`。
+- 来源：三个工作区的真实模块，gold 文件与符号逐条对照索引人工核对
+  （路径存在 + 文件已索引 + `qualified_name` 能在文件文本里 grep 到）。
+- 格式（顶层为对象，`items` 为题目数组）：
 
 ```json
 {
-  "id": "py-001",
-  "query": "用户登录逻辑在哪里实现？",
-  "language": "python",
-  "gold_files": ["app/auth/service.py"],
-  "gold_symbols": ["AuthService.login"],
-  "notes": "允许返回同文件的 login 辅助函数"
+  "version": "v0.2",
+  "items": [
+    {
+      "id": "py-001",
+      "query": "OrderService.create_order 如何校验参数、预留库存并保存订单？",
+      "language": "python",
+      "workspace": "examples/sample-python",
+      "gold_files": ["app/service.py"],
+      "gold_symbols": ["app.service.OrderService.create_order"],
+      "notes": "允许返回同文件的测试，但测试不计入 gold"
+    }
+  ]
 }
 ```
 
-- 指标：Recall@5、Recall@10、MRR、Top-1。
+- 字段说明：
+  - `workspace` 是相对仓库根目录的路径，`.` 表示 CodeHive 仓库自身；runner 用它解析
+    已注册工作区，也可用 `--workspace` 显式限定。
+  - `gold_files` 是相对工作区根目录的 POSIX 路径；一题多 gold 时，Recall@k 按 gold 覆盖率计算。
+  - `gold_symbols` 使用索引中的 `qualified_name`，只作辅助核对，不参与主指标。
+- 指标：Recall@5、Recall@10、MRR、Top-1；另报告 Hit@k 与符号命中@10。
+- 扩充语料的原因：v0.1 只有 111 个 chunk，`top_k=10` 等于返回语料的近十分之一，
+  Recall@5 没有区分度；v0.2 增加到 646 个 chunk（CodeHive 535 + Java 61 + Python 50）。
 
 ### 2.2 B：影响分析
 
@@ -171,6 +186,7 @@ top_k            固定
 - 汇总表：`benchmarks/results/summary.csv`
 - 截图 / 日志：同目录
 - 每个 run 保留：配置、输出、指标、失败案例
+- runner 为 A 写 `retrieval_<variant>_detail.csv` / `_summary.csv` / `.md`，为 E 写 `agent_analysis.csv` / `.md`
 - 论文提交前冻结 `benchmark_version = v1.0`
 
 ## 11. 最小可行实验计划
@@ -186,3 +202,313 @@ AB-1 / AB-3
 ```
 
 这五组能支撑论文的实验章节；C / B / AB-4 / AB-5 作为加分。
+
+## 12. 评测流水线（首轮已实现）
+
+### 12.1 组件
+
+| 文件 | 作用 |
+|---|---|
+| `benchmarks/datasets/retrieval.json` | A 数据集 v0.2：30 题（Python 10 + Java 10 + CodeHive 10） |
+| `benchmarks/datasets/agent_tasks.json` | E 任务集：3 个只读分析任务 |
+| `benchmarks/runner.py` | 标准库 runner，提供 `retrieval` / `agent` 两个子命令 |
+| `benchmarks/results/<run_label>/` | 单次运行的明细 CSV、汇总 CSV、Markdown |
+| `benchmarks/results/summary.csv` | 跨 run 汇总，按 `(suite, run_label)` 覆盖更新 |
+
+### 12.2 检索模式
+
+`GET /api/workspaces/{workspace_id}/search` 支持 `mode` 与 `rerank` 两个参数：
+
+| mode | 参与融合的分支 | 是否调用 embedding |
+|---|---|---|
+| `vector`（默认） | 仅向量 | 是 |
+| `hybrid` | 向量 + 关键词 + 符号名 + 图扩展 | 是 |
+| `keyword` | 关键词 + 符号名 | 否 |
+
+**默认值从 `hybrid` 改为 `vector`**，依据是 12.5 的 30 题结果：混合在 MRR
+（0.8056 vs 0.9278）和 Top-1（0.7000 vs 0.8667）上都输给纯向量，而 Recall@5/10 也落后。
+按 12.5 的判断规则，默认模式切到纯向量；混合保留为可选，`mode=hybrid` 仍可用。
+`chat_service` 与 `orchestrator` 调用 `hybrid_search` 时都不传 `mode`，因此一并跟随新默认。
+
+三种 mode 由 `backend/tests/test_retrieval_modes.py` 覆盖，其中 keyword 模式用会抛异常的
+embedder 证明不会触发 embedding，另一个用例断言默认走 vector 且只发一条向量查询，
+还有一个用例断言并列键不含 `files.path`。
+
+**并列（tie-break）规则**：向量距离、关键词分数、符号名匹配、图扩展四个分支都会在
+`ORDER BY` 末尾追加 `md5(Chunk.content)`。
+
+- 选它的原因：同一索引快照内稳定；chunk 内容哈希与文件路径、目录名无关，不会系统性地
+  偏向 `app/` 这类路径；重建索引后只要内容不变即可复现。
+- 为什么必须与路径无关：关键词分数是整数 `CASE` 累加，同分项极多，`LIMIT 40/30`
+  截断时取哪几条完全由并列键决定。早期版本用 `path, start_line` 排序，恰好把
+  `app/` 排在 `tests/` 前面，而数据集的 gold 大多在 `app/` 下，于是指标被目录名字典序
+  放大了（见 12.6）。这是评测偏差，不是检索质量。
+- 该排序只影响同分并列的先后与截断窗口，不改变 RRF 融合公式。
+
+### 12.2.1 重排序（rerank）
+
+`rerank=true`（或 Settings 开关打开且请求未显式传参）时检索分两段：先按 `mode` 取更宽的候选（`RERANK_CANDIDATES = 40`），
+再交给 `app/kb/rerank.py` 的 `Reranker` 重排，截到 `top_k`。命中项的 `sources`
+会多一个 `rerank`。
+
+| 项 | 说明 |
+|---|---|
+| 供应商 | `dashscope-rerank`（原生 text-rerank）、`siliconflow-rerank`（OpenAI 兼容 `/rerank`）、`custom-rerank` |
+| 请求体差异 | DashScope 用 `{"input": {...}, "parameters": {...}}`；OpenAI 兼容用扁平 `{"query", "documents", "top_n"}` |
+| 返回解析 | 兼容 `output.results[{index, relevance_score}]`、`results[{index, score}]`、`document_index` |
+| Key | 重排序 Key 留空时复用对话模型的 Key（本地部署通常是同一把 DashScope Key） |
+| 降级 | 未配置 / 网络失败 / 返回格式不对 → 保持原顺序并 `logger.warning`，**绝不抛异常中断检索** |
+| 配置存储 | `ai_settings` 新增 5 列；启动时用幂等 `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` 补齐，不引入 Alembic |
+
+**注意 MaaS 网关没有 rerank**：`/rerank`、`/v1/rerank`、
+`/rerank/text-rerank/text-rerank` 在千问 MaaS 网关上全部 404，重排序必须直连
+DashScope 原生地址，所以它的 base_url 与对话 / 向量模型不同。
+
+### 12.3 运行方式
+
+前置条件：
+
+1. PostgreSQL（5433）与后端（8000）已启动；
+2. 目标工作区已注册，且 `GET /api/workspaces/{id}/index` 的 `status` 为 `completed`；
+3. `GET /api/ai/config` 中向量模型已配置（首轮为 `qwen/qwen3.7-text-embedding`）；
+4. 跑 `--rerank` 前还要在 Settings → AI 模型 → 重排序模型 里选好供应商并打开开关。
+
+```bash
+# A：30 题，一次跑完 Python + Java + CodeHive 自身
+python benchmarks/runner.py retrieval --variant vector --label 2026-10-28-A-vector-demo --final
+python benchmarks/runner.py retrieval --variant hybrid --label 2026-10-28-A-hybrid-demo --final
+python benchmarks/runner.py retrieval --variant keyword --label 2026-10-28-A-keyword-demo --final
+
+# A：纯向量 + 重排序（论文新增对照）
+python benchmarks/runner.py retrieval --variant vector --rerank --label 2026-10-28-A-vector-rerank-demo --final
+
+# A：只跑单个工作区
+python benchmarks/runner.py retrieval --workspace examples/sample-python --variant vector --label 2026-10-28-A-vector-single-demo
+
+# E：只读分析任务
+python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json --label 2026-10-28-E-analysis-demo
+```
+
+- 论文口径（12.5、13 节）：`2026-10-28-A-{hybrid,vector,keyword}-v02`、
+  `2026-10-28-A-vector-rerank-v02` 与 `2026-10-28-E-analysis-python-v02`，`status=final`。
+  `-tiebreak` 组是 v0.1 的 20 题结果，`-r2` / `-review` / per-workspace 是更早的口径，
+  全部标为 `audit`，只作历史对照。
+- `--final` 会把 `summary.csv` 的 `status` 写成 `final`；不加则写 `audit`，只作对照。
+  `summary.csv` 另有 `tie_break` 列记录并列规则。复跑请用新 label，避免覆盖已有结果目录。
+- 旧口径（`-r2`、`-review`、per-workspace、`-tiebreak`）全部标为 `audit`，
+  保留用于 12.6 的对照。
+
+- `--top-k` 默认 10，且必须 ≥10，否则 Recall@10 没有意义。
+- `agent --timeout 600 --poll-interval 2` 控制单任务轮询；`--base-url` 默认 `http://127.0.0.1:8000`。
+- 每次运行按 `root_path` 解析工作区 id，写结果文件，更新 `summary.csv`，并通过
+  `POST /api/benchmarks/runs` 向 `benchmark_runs` 插入一行（suite=A/E，记录
+  `run_label`、`index_job_id`、模型与 `metrics`）。
+
+### 12.4 指标计算
+
+| 指标 | 计算方式 |
+|---|---|
+| Recall@k | 每题 `gold_files ∩ top-k / gold_files`，再对题取平均；多 gold 题按覆盖率计 |
+| MRR | 第一个 gold 文件排名的倒数，逐题平均；未命中记 0 |
+| Top-1 | 第一位是否为 gold 文件，逐题平均 |
+| Hit@k | 任一 gold 文件是否进入前 k，逐题平均 |
+| 符号命中@10 | `gold_symbols` 的简单名是否出现在前 10 个 chunk 的 `symbol_name`，仅作辅助 |
+
+### 12.5 实测结果（2026-10-28，数据集 v0.2，最终口径）
+
+A 组：30 题（`examples/sample-python` 10 + `examples/sample-java` 10 + CodeHive 自身 10），
+`top_k=10`，向量模型 `qwen3.7-text-embedding`，并列键 `md5(content)`。
+每个变体一次跑完三个工作区（runner 按 `workspace` 字段自动解析），按题数合并。
+label 为 `2026-10-28-A-{hybrid,vector,keyword}-v02`。
+
+| 组 | Recall@5 | Recall@10 | MRR | Top-1 | Hit@5 |
+|---|---:|---:|---:|---:|---:|
+| 纯向量 | 1.0000 | 1.0000 | 0.9278 | 0.8667 | 1.0000 |
+| 混合 | 0.9389 | 0.9500 | 0.8056 | 0.7000 | 0.9667 |
+| 关键词（无 embedding） | 0.5722 | 0.6667 | 0.4156 | 0.2667 | 0.6000 |
+
+分工作区：
+
+| 工作区 | 组 | Recall@5 | Recall@10 | MRR | Top-1 |
+|---|---|---:|---:|---:|---:|
+| CodeHive | 纯向量 | 1.0000 | 1.0000 | 1.0000 | 1.0000 |
+| CodeHive | 混合 | 0.9667 | 1.0000 | 0.8750 | 0.8000 |
+| CodeHive | 关键词 | 0.3667 | 0.5000 | 0.3111 | 0.2000 |
+| sample-java | 纯向量 | 1.0000 | 1.0000 | 0.9500 | 0.9000 |
+| sample-java | 混合 | 0.8500 | 0.8500 | 0.7583 | 0.7000 |
+| sample-java | 关键词 | 0.6000 | 0.6500 | 0.4458 | 0.3000 |
+| sample-python | 纯向量 | 1.0000 | 1.0000 | 0.8333 | 0.7000 |
+| sample-python | 混合 | 1.0000 | 1.0000 | 0.7833 | 0.6000 |
+| sample-python | 关键词 | 0.7500 | 0.8500 | 0.4900 | 0.3000 |
+
+**判断依据：混合仍然输给纯向量 → 默认模式改为 `vector`。**
+
+- Recall@5 0.9389 vs 1.0000（−0.0611），Recall@10 0.9500 vs 1.0000（−0.0500），
+  MRR 0.8056 vs 0.9278（−0.1222），Top-1 0.7000 vs 0.8667（−0.1667）。
+  四项指标全负，不是小样本波动。
+- 语料从 20 题 / 111 块扩到 30 题 / 646 块后，混合并没有像预期那样“随语料变大而回暖”：
+  在 CodeHive 自身（535 块）上，纯向量 MRR 1.0000 vs 混合 0.8750，差距反而最大。
+  说明瓶颈不是语料规模，而是关键词 / 符号分支本身的噪声。
+- 按本轮约定的判断规则（以 MRR 与 Top-1 为准），`hybrid_search` 默认参数与 `/search` 默认值都改为 `vector`；
+  混合保留为 `mode=hybrid` 可选。`chat_service` 与 `orchestrator` 不传 `mode`，
+  因此问答与 Agent 也一并切到纯向量。
+
+**失败分析（写进论文讨论）**：
+
+- AB-5（混合 vs 纯向量）在 30 题上 **仍然没有得到支持**。20 题（`-tiebreak`）与
+  30 题（`-v02`）两轮结论一致，可以排除“样本太小”这一解释。
+- 检索链路的失败集中在四类：
+  1. **测试文件淹没实现**：`py-004` 前两条是 `tests/test_discount.py`，gold 排第 3；
+     `py-006`、`py-007` gold 排第 2，纯向量在这三题都排第 1。
+  2. **子串误匹配**：`jv-005` 问 `Order.total`，`ILIKE '%total%'` 命中 `subtotal`，
+     gold `Order.java` **完全跌出前 10**（Recall@5 = 0），纯向量排第 1。
+  3. **符号名噪声**：`jv-002` 混合前两名是 `OrderStatus.java` 与
+     `OrderNotFoundException.java`，gold 排第 4；纯向量排第 1。
+  4. **中文提问命中不到关键词**：`ch-002`、`ch-003`、`ch-009` 等纯中文 query 在
+     keyword 模式下没有可用 term，直接返回空。
+- 扩到 30 题后，混合的 10 个失败里有 3 个来自 CodeHive 自身：
+  `ch-004`（`.env` 屏蔽）混合第 4、纯向量第 1；`ch-007`（Java extends/implements）
+  混合第 2、纯向量第 1。大仓库里同名字段（`runtime`、`security`、`path`）会让
+  关键词分支命中大量无关 chunk。
+- **必须写进论文的负面结论**：当前子串式关键词、简单名符号匹配、等权 RRF 在
+  111~646 块的语料上噪声大于收益，且噪声随仓库变大而增加。可行改进方向：精确 token
+  匹配替代 `ILIKE`、对测试文件降权、按分支调权或先做候选去重，然后在新语料上复测。
+  不能为了“让混合赢”修改 gold、并列键或指标定义。
+- 混合的四类失败：
+  1. **测试文件淹没实现**：`py-004` 前两条都是 `tests/test_discount.py`，gold
+     `app/discount.py` 排第 3；`py-006`、`py-007` 中测试与实现交替出现，
+     测试里重复的断言文本把实现挤到第 2。纯向量在这三题上有两题排第 1。
+  2. **子串误匹配**：`jv-005` 问 `Order.total`，关键词分支 `ILIKE '%total%'` 同时命中
+     `subtotal`，符号分支匹配 `OrderItem.subtotal`，gold `Order.java` **完全跌出前 10**
+     （Recall@5 = 0），而纯向量排第 1。
+  3. **符号名噪声**：`jv-002` 问 `cancelOrder`，混合第 1 是 `OrderStatus.java`、
+     第 2 是 `OrderNotFoundException.java`，gold 排第 4。
+  4. **等权 RRF 稀释**：纯向量独立的 0.8917 MRR 在融合后掉到 0.7708，说明关键词与
+     图扩展带进来的低质量候选压过了向量信号。
+- 关键词单路最弱（MRR 0.4679，Top-1 0.3000）。中文-only query 经 tokenizer 过滤后没有
+  可用 term，直接返回空（`py-010`、`jv-009`、`jv-010`）；`jv-002` 中 gold 被排到第 8，
+  `jv-005` 完全未召回。
+- **必须写进论文的负面结论**：当前子串式关键词、简单名符号匹配、等权 RRF 在小型仓库上
+  噪声大于收益。可行改进方向：精确 token 匹配替代 `ILIKE`、对测试文件降权、按分支调权
+  或先做候选去重，然后在更大数据集上复测。不能为了“让混合赢”修改 gold 或并列键。
+
+### 12.6 并列规则对照（审计数据，不用于论文表格）
+
+同一索引快照、同一 20 题子集（v0.1），只改并列键：
+
+| 组 | 并列键 | label | Recall@5 | Recall@10 | MRR | Top-1 |
+|---|---|---|---:|---:|---:|---:|
+| 混合 | `path, start_line` | `-r2`（审计） | 1.0000 | 1.0000 | 0.9417 | 0.9000 |
+| 混合 | `md5(content)` | `-tiebreak`（审计） | 0.9250 | 0.9250 | 0.7708 | 0.6500 |
+| 混合 | `md5(content)` | `-v02`（**最终**，30 题） | 0.9389 | 0.9500 | 0.8056 | 0.7000 |
+| 纯向量 | `path, start_line` | `-r2`（审计） | 1.0000 | 1.0000 | 0.8917 | 0.8000 |
+| 纯向量 | `md5(content)` | `-tiebreak`（审计） | 1.0000 | 1.0000 | 0.8917 | 0.8000 |
+| 纯向量 | `md5(content)` | `-v02`（**最终**，30 题） | 1.0000 | 1.0000 | 0.9278 | 0.8667 |
+| 关键词 | `path, start_line` | `-r2`（审计） | 0.7000 | 0.8250 | 0.5808 | 0.4500 |
+| 关键词 | `md5(content)` | `-tiebreak`（审计） | 0.6750 | 0.7500 | 0.4679 | 0.3000 |
+| 关键词 | `md5(content)` | `-v02`（**最终**，30 题） | 0.5722 | 0.6667 | 0.4156 | 0.2667 |
+
+说明：
+
+- 纯向量对并列键不敏感（MRR 0.8917 两轮完全一致），因为余弦距离几乎不产生并列；
+  混合与关键词的差距则主要来自并列键。
+- 用 `path` 作并列键时，`app/` 排在 `tests/` 前，而 gold 大多在 `app/` 下，指标被系统性抬高。
+  混合 MRR 因此虚高 0.9417 → 真实 0.7708，Top-1 虚高 0.9000 → 真实 0.6500。
+- 早期还有一组完全没有并列键的运行（`2026-10-28-A-hybrid` 等），同一 query 连续 8 次
+  会翻转第一名；那组只说明“必须有确定性并列键”，不提供任何指标结论。
+- 可复现性：`md5` 并列键下，同一 query 连续 8 次调用三种 mode 的 top-3 序列完全一致；
+  `-tiebreak-repeat` 与 `-tiebreak` 两轮 20 题逐题结果完全相同（逐字段比较 0 差异）。
+- `summary.csv` 中 `status=final` 的行是论文口径（v0.2 的 `-v02` 三组 + `vector+rerank-v02` + E `-v02`），
+  其余（含 v0.1 的 `-tiebreak` 与旧 E 组）为 `audit`。
+
+E 组：3 个分析任务，全部 `completed`（`2026-10-28-E-analysis-python-v02`，
+默认 `vector` + 并列键 `md5(content)`，与 12.5 的最终口径一致）。
+
+| 任务数 | 完成数 | 运行完成率 | 平均耗时 (s) | tokens 总数 | 平均引用数 | Reviewer 结论 |
+|---:|---:|---:|---:|---:|---:|---|
+| 3 | 3 | 1.0000 | 26.99 | 7452 | 8.00 | pass 1 / revise 2 |
+
+说明：
+
+- 这里的“运行完成率”是 `status == completed`，**不是** 6.2 节定义的“任务成功率”；后者还需要人工 rubric。
+- `benchmark_runs.metrics.success_rate` 当前也按 `status == completed` 计算，等价于运行完成率；
+  在人工 rubric 落地前，不要把它当作论文里的“任务成功率”。
+- Reviewer 对 2 个任务给出 `revise`，但当前编排器没有返工循环，因此“平均返工轮数”尚未产生有效数据。
+- **E 组数字不稳定**：不同次运行 tokens 在 7452~8437 之间，Reviewer 结论在
+  `pass 1 / revise 2`、`pass 0 / revise 3`、`pass 2 / revise 1` 之间变化，平均耗时 26.99~30.34s。
+  原因是 LLM 输出本身不确定，E 组不能像 A 组那样期望逐字段复现；论文中应报告多次运行的
+  均值与区间，或在固定 `temperature=0` 后重复 3 次。
+- 结果文件：`benchmarks/results/2026-10-28-E-analysis-python-v02/`。
+- 旧口径的 E 运行（`2026-10-28-E-analysis-python`、`-r2`、`-tiebreak`）保留为 `audit`，
+  它们是在默认 `hybrid` 或旧并列键下采集的，指标不可直接混用。
+
+## 13. 重排序（rerank）
+
+### 13.1 动机
+
+30 题上纯向量已经很强（Recall@5/10 = 1.0000，MRR 0.9278，Top-1 0.8667），
+剩下的错全在“排序”：测试文件被排到实现前面（`py-002`/`py-004`/`jv-003`）。
+向量召回本身没有漏掉 gold，缺的是更强的相关性判别，因此加一层重排序。
+
+### 13.2 实测对照（同一索引快照，`top_k=10`）
+
+| 组 | Recall@5 | Recall@10 | MRR | Top-1 | 平均耗时 (ms) |
+|---|---:|---:|---:|---:|---:|
+| 纯向量 | 1.0000 | 1.0000 | 0.9278 | 0.8667 | 1974 |
+| **纯向量 + 重排序** | 0.9556 | 1.0000 | **0.9542** | **0.9333** | 4364 |
+| 差值 | −0.0444 | 0 | **+0.0264** | **+0.0666** | +2390 |
+
+分工作区：
+
+| 工作区 | 组 | Recall@5 | MRR | Top-1 |
+|---|---|---:|---:|---:|
+| CodeHive | 纯向量 | 1.0000 | 1.0000 | 1.0000 |
+| CodeHive | 纯向量 + 重排序 | 0.8667 | 0.8625 | 0.8000 |
+| sample-java | 纯向量 | 1.0000 | 0.9500 | 0.9000 |
+| sample-java | 纯向量 + 重排序 | 1.0000 | 1.0000 | 1.0000 |
+| sample-python | 纯向量 | 1.0000 | 0.8333 | 0.7000 |
+| sample-python | 纯向量 + 重排序 | 1.0000 | 1.0000 | 1.0000 |
+
+模型：`dashscope-rerank / qwen3-rerank`，候选窗口 40，`top_k=10`。
+label：`2026-10-28-A-vector-rerank-v02`。
+
+**结论**：
+
+- 重排序在 MRR（+0.0264）和 Top-1（+0.0666）上带来稳定提升，样本仓库尤其明显：
+  sample-python 的 Top-1 从 0.7000 升到 1.0000（`py-002`/`py-004`/`py-009` 三题从
+  第 2–3 名升到第 1），sample-java 的 `jv-003` 也从第 2 升到第 1。
+- **代价与副作用**：CodeHive 自身的 MRR 从 1.0000 掉到 0.8625。逐题看是两个问题：
+  - `ch-007`（Java extends/implements）gold 从第 1 掉到第 2，`test_java_parser.py` 顶上来；
+  - `ch-010`（向量模型降级）gold 从第 1 掉到第 8——reranker 认为
+    `retrieval.py` 的 `hybrid_search`（0.63）比 `embeddings.py` 的 `_build_embedder`
+    （0.532）更相关，因为它把“检索如何降级”理解成了检索链路的降级。
+  - `ch-008`（沙箱两种模式）Recall@5 从 1.0000 掉到 0.6667：三个 gold 文件里
+    `subprocess_runner.py` 被挤出前 5。
+  这说明重排序会按字面语义重排，对“问抽象设计、答案分散在多文件”的题反而不利。
+- 净效果：总体 MRR / Top-1 上升，Recall@5 略降（1.0000 → 0.9556）。**这是一个真实的
+  权衡，不是全面胜利**，论文里应如实写成“重排序改善排序质量，但会牺牲少量召回覆盖率”。
+- 默认行为：`/search` 不传 `rerank` 时跟随 Settings 开关；显式 `rerank=false` 可强制关闭。
+  Agent 链路调用 `hybrid_search` 时未传 `rerank`，因此暂不受开关影响。
+
+### 13.3 复现
+
+```bash
+python benchmarks/runner.py retrieval --variant vector --rerank --label 2026-10-28-A-vector-rerank-v02 --final
+```
+
+结果：`benchmarks/results/2026-10-28-A-vector-rerank-v02/retrieval_vector+rerank_{detail,summary}.csv`
+与 `retrieval_vector+rerank.md`。
+
+## 14. 复现清单
+
+```text
+1. 启动 PostgreSQL 与后端（127.0.0.1:8000）
+2. 确认三个工作区已索引：两个 examples + CodeHive 自身
+   （GET /api/workspaces/{id}/index，status 必须为 completed）
+3. 跑 A：vector / hybrid / keyword 各一次，加 --final（命令见 12.3）
+4. 如需重排序：Settings → AI 模型 → 重排序模型 选 dashscope-rerank 并打开开关，
+   再跑 vector --rerank
+5. 跑 E：agent_tasks.json（默认 vector，命令见 12.3）
+6. 检查 benchmarks/results/summary.csv（status=final）与 benchmark_runs 表
+7. 冻结 run_label、index_job_id、模型名、并列键（tie_break）、数据集版本与重排序模型
+```

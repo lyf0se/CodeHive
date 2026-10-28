@@ -34,3 +34,9 @@ class AISettings(Base, TimestampMixin):
     embedding_model: Mapped[str] = mapped_column(String(160), nullable=False, default="hash-1024")
     embedding_api_key: Mapped[str] = mapped_column(Text, nullable=False, default="")
     embedding_dim: Mapped[int] = mapped_column(Integer, nullable=False, default=1024)
+
+    rerank_provider: Mapped[str] = mapped_column(String(48), nullable=False, default="")
+    rerank_base_url: Mapped[str] = mapped_column(String(400), nullable=False, default="")
+    rerank_model: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    rerank_api_key: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    rerank_enabled: Mapped[bool] = mapped_column(nullable=False, default=False)

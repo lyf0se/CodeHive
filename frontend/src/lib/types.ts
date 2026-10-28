@@ -258,10 +258,21 @@ export interface EmbeddingConfigView {
   configured: boolean;
 }
 
+export interface RerankConfigView {
+  provider: string;
+  base_url: string;
+  model: string;
+  api_key_set: boolean;
+  api_key_hint: string | null;
+  enabled: boolean;
+  configured: boolean;
+}
+
 export interface AIConfig {
   llm: LLMConfigView;
   embedding: EmbeddingConfigView;
-  catalog: { llm: AIProvider[]; embedding: AIProvider[] };
+  rerank: RerankConfigView;
+  catalog: { llm: AIProvider[]; embedding: AIProvider[]; rerank: AIProvider[] };
 }
 
 export interface AITestResult {

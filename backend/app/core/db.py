@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -48,6 +49,25 @@ async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await conn.run_sync(Base.metadata.create_all)
+        await _apply_light_migrations(conn)
+
+
+# 已存在的表不会由 create_all 补列；这里用幂等 ALTER 兜住新增字段。
+_LIGHT_MIGRATIONS: tuple[str, ...] = (
+    "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS rerank_provider VARCHAR(48) NOT NULL DEFAULT ''",
+    "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS rerank_base_url VARCHAR(400) NOT NULL DEFAULT ''",
+    "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS rerank_model VARCHAR(160) NOT NULL DEFAULT ''",
+    "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS rerank_api_key TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS rerank_enabled BOOLEAN NOT NULL DEFAULT FALSE",
+)
+
+
+async def _apply_light_migrations(conn: Any) -> None:
+    for statement in _LIGHT_MIGRATIONS:
+        try:
+            await conn.execute(text(statement))
+        except Exception as exc:  # pragma: no cover - depends on runtime schema
+            logger.warning("light migration skipped (%s): %s", statement[:60], exc)
 
 
 async def check_db() -> tuple[bool, str]:

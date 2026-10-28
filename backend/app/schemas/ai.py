@@ -44,9 +44,20 @@ class EmbeddingConfigView(BaseModel):
     configured: bool
 
 
+class RerankConfigView(BaseModel):
+    provider: str
+    base_url: str
+    model: str
+    api_key_set: bool
+    api_key_hint: str | None = None
+    enabled: bool
+    configured: bool
+
+
 class AIConfigView(BaseModel):
     llm: LLMConfigView
     embedding: EmbeddingConfigView
+    rerank: RerankConfigView
     catalog: dict[str, list[AIProviderView]]
 
 
@@ -69,13 +80,22 @@ class EmbeddingConfigIn(BaseModel):
     api_key: str | None = None
 
 
+class RerankConfigIn(BaseModel):
+    provider: str
+    base_url: str | None = None
+    model: str | None = None
+    api_key: str | None = None
+    enabled: bool | None = None
+
+
 class AIConfigUpdate(BaseModel):
     llm: LLMConfigIn | None = None
     embedding: EmbeddingConfigIn | None = None
+    rerank: RerankConfigIn | None = None
 
 
 class AITestRequest(AIConfigUpdate):
-    target: Literal["llm", "embedding"]
+    target: Literal["llm", "embedding", "rerank"]
 
 
 class AITestResult(BaseModel):

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from app.ai.catalog import get_embedding_provider, get_llm_provider
+from app.ai.catalog import get_embedding_provider, get_llm_provider, get_rerank_provider
 from app.core.config import settings
 
 
@@ -28,6 +28,11 @@ class AIConfig:
     embedding_model: str
     embedding_api_key: str
     embedding_dim: int
+    rerank_provider: str = ""
+    rerank_base_url: str = ""
+    rerank_model: str = ""
+    rerank_api_key: str = ""
+    rerank_enabled: bool = False
 
     @property
     def llm_requires_key(self) -> bool:
@@ -55,6 +60,23 @@ class AIConfig:
         if self.embedding_engine in {"hash", "local"}:
             return True
         return bool(self.embedding_api_key.strip()) or not self.embedding_requires_key
+
+    @property
+    def rerank_requires_key(self) -> bool:
+        preset = get_rerank_provider(self.rerank_provider)
+        return preset.requires_key if preset else True
+
+    @property
+    def rerank_configured(self) -> bool:
+        if not self.rerank_provider or not self.rerank_base_url or not self.rerank_model:
+            return False
+        # 重排序 Key 允许复用对话模型的 Key。
+        return bool(self.rerank_api_key.strip() or self.llm_api_key.strip()) or not self.rerank_requires_key
+
+    @property
+    def rerank_api_style(self) -> str:
+        preset = get_rerank_provider(self.rerank_provider)
+        return preset.api_style if preset else "openai"
 
 
 def _infer_provider(base_url: str) -> str:
@@ -95,6 +117,12 @@ def env_config() -> AIConfig:
         embedding_model=settings.embedding_model,
         embedding_api_key=settings.openai_api_key,
         embedding_dim=settings.embedding_dim,
+        # 重排序默认关闭，只在 Settings 里显式开启后才参与检索。
+        rerank_provider="",
+        rerank_base_url="",
+        rerank_model="",
+        rerank_api_key="",
+        rerank_enabled=False,
     )
 
 

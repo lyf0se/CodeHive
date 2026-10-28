@@ -1,0 +1,4 @@
+﻿id,workspace,task_type,goal,status,duration_s,tokens_in,tokens_out,tokens_total,citations,steps,review_verdict,run_id,error
+ag-py-001,examples/sample-python,analysis,分析 OrderService.create_order 的库存预留与订单持久化流程，指出失败时的补偿缺口，并给出关键代码位置。,completed,22.29,1610,612,2222,8,4,pass,8e9f2ef3-fbcf-45f8-9eb0-f26b98b1b5d1,
+ag-py-002,examples/sample-python,analysis,分析 OrderService.cancel_order 的状态校验逻辑：哪些状态不能取消？订单不存在时会发生什么？请给出代码位置。,completed,30.37,1381,987,2368,8,4,revise,460a336f-50b0-4058-a1f1-84d14af8674e,
+ag-py-003,examples/sample-python,analysis,分析 best_discount 与 BulkDiscount、PercentageDiscount 的协作方式，说明系统如何选出最优惠折扣。,completed,28.35,1768,1065,2833,8,4,revise,0e70d1da-2269-4def-9200-9cb0e383ecc3,

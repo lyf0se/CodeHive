@@ -87,13 +87,20 @@ export const api = {
       max_tokens?: number;
     };
     embedding?: { provider: string; base_url?: string; model?: string; api_key?: string };
+    rerank?: {
+      provider: string;
+      base_url?: string;
+      model?: string;
+      api_key?: string;
+      enabled?: boolean;
+    };
   }) =>
     request<AIConfig>("/ai/config", {
       method: "PUT",
       body: JSON.stringify(body),
     }),
   testAIConfig: (body: {
-    target: "llm" | "embedding";
+    target: "llm" | "embedding" | "rerank";
     llm?: {
       provider: string;
       base_url?: string;
@@ -103,6 +110,13 @@ export const api = {
       max_tokens?: number;
     };
     embedding?: { provider: string; base_url?: string; model?: string; api_key?: string };
+    rerank?: {
+      provider: string;
+      base_url?: string;
+      model?: string;
+      api_key?: string;
+      enabled?: boolean;
+    };
   }) =>
     request<AITestResult>("/ai/test", {
       method: "POST",

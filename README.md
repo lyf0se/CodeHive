@@ -7,7 +7,7 @@ CodeHive 是一个 **local-first** 的研发协同平台：接入本地项目或
 ## 核心能力
 
 - **工作区接入**：浏览本地目录、注册工作区、克隆公开 Git 仓库（HTTPS only）
-- **代码知识库**：tree-sitter AST 解析、符号图、函数级切块、pgvector 混合检索
+- **代码知识库**：tree-sitter AST 解析、符号图、函数级切块、pgvector 检索（默认纯向量，可选混合 / 重排序）
 - **Code Explorer**：文件树 + Monaco + 符号 / 引用面板，引用可跳转
 - **带引用问答**：所有结论落到 `file:line`
 - **多智能体**：Planner / Retriever / Analyzer / Reviewer + 共享黑板
@@ -52,7 +52,8 @@ bash scripts/dev-frontend.sh
 
 模型配置有两种方式，**Settings → AI 模型** 里保存的配置优先于 `.env`：
 
-1. 打开任意工作区的 Settings，选择「对话模型」与「向量模型」的供应商，填入 API Key，先点「测试连接」再保存。
+1. 打开任意工作区的 Settings，选择「对话模型」「向量模型」与可选的「重排序模型」的供应商，
+   填入 API Key，先点「测试连接」再保存。
 2. 或者直接编辑根目录 `.env`：
 
 ```bash
@@ -70,6 +71,10 @@ EMBEDDING_DIM=1024
 - 向量列按 `EMBEDDING_DIM` 建表（默认 1024）。换成非 1024 维的模型需要重建数据库表并重新索引。
 - 更换向量模型后要在 Settings 里点「重建索引」，否则检索仍使用旧快照的向量。
 - 未配置 Key 时系统自动回退到启发式回答与哈希向量，功能可演示但结论质量有限。
+- 重排序只在 Settings 里配置并打开开关后生效，Key 留空时复用对话模型的 Key。
+  **千问 MaaS 聚合网关没有 `/rerank` 端点**，重排序必须选 DashScope 原生地址
+  （`https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank`）
+  或硅基流动的 OpenAI 兼容 `/rerank`。重排失败会自动降级为原顺序，不会中断检索。
 
 ### 手动启动
 
@@ -93,6 +98,56 @@ npm run dev
 4. 打开 Code Explorer / AI Workspace / Agent Runs / Test Lab
 
 `WORKSPACE_ROOTS` 是后端允许浏览的根目录白名单，仓库内的 `examples/` 会自动加入。
+
+## 跑实验
+
+评测流水线在 `benchmarks/`，只依赖 Python 标准库，通过运行中的后端 HTTP API 执行；
+指标定义、数据集格式与首轮结果见 [docs/09-evaluation.md](docs/09-evaluation.md) 第 12 节。
+
+前置条件：
+
+1. PostgreSQL（5433）与后端（127.0.0.1:8000）已启动；
+2. 目标工作区已注册，且索引状态为 `completed`；
+3. 向量模型已配置（Settings → AI 模型，或 `.env`），可用
+   `curl http://127.0.0.1:8000/api/ai/config` 检查。
+
+A：检索与代码定位（`vector` / `hybrid` / `keyword` 三种模式，默认 `vector`）：
+
+```bash
+python benchmarks/runner.py retrieval --variant vector --label 2026-10-28-A-vector-demo --final
+```
+
+```bash
+python benchmarks/runner.py retrieval --workspace examples/sample-java --variant hybrid --label 2026-10-28-A-hybrid-single-demo
+```
+
+A + 重排序（需要先在 Settings → AI 模型 → 重排序模型 里配置并打开开关）：
+
+```bash
+python benchmarks/runner.py retrieval --variant vector --rerank --label 2026-10-28-A-vector-rerank-demo --final
+```
+
+`--workspace` 可以省略，runner 会按 `benchmarks/datasets/retrieval.json` 里的
+`workspace` 字段自动解析多个工作区（默认 30 题覆盖 sample-python / sample-java / CodeHive 自身）；
+`--top-k` 默认 10。检索 SQL 对同分结果统一按 `md5(chunk.content)` 稳定排序——
+这个并列键与文件路径无关，重复运行结果一致，也不会把 `app/` 排在 `tests/` 前面而抬高指标。
+`--final` 会把该 run 在 `benchmarks/results/summary.csv` 里标为论文口径（默认 `audit`）。
+
+论文口径的 label 是 `2026-10-28-A-{vector,hybrid,keyword}-v02`、
+`2026-10-28-A-vector-rerank-v02` 与 `2026-10-28-E-analysis-python-tiebreak`，
+见 docs/09 第 12.5、13 节；复跑请换新 label，避免覆盖已有结果。
+
+E：端到端分析任务：
+
+```bash
+python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json --label 2026-10-28-E-analysis-demo
+```
+
+产物：
+
+- `benchmarks/results/<run_label>/`：逐题 / 逐任务明细、汇总 CSV 与可直接贴进论文的 Markdown；
+- `benchmarks/results/summary.csv`：跨 run 汇总，按 `(suite, run_label)` 覆盖；
+- `benchmark_runs` 表新增一行（suite=`A`/`E`），记录 `run_label`、`index_job_id`、模型与指标。
 
 ## 目录结构
 
@@ -153,16 +208,18 @@ LLM_API_KEY=
 ## 当前状态
 
 已实现：工作区接入（本地 / Git 克隆）、Python / Java AST 索引、符号图与三态关系解析、
-混合检索、带引用问答、Planner → Retriever → Analyzer → Reviewer 分析链路、
-Trace 与审批、pytest / Maven 测试沙箱、完整前端（Workspaces / Explorer / Chat /
-Runs / Test Lab / Metrics / Settings）。界面提供 GitHub 风格的深色 / 浅色双主题，
-默认跟随系统外观，可在顶栏按钮或 Settings → Appearance 中切换。
+检索（默认纯向量，可切混合 / 关键词）与可选的 DashScope / BGE 重排序、带引用问答、
+Planner → Retriever → Analyzer → Reviewer 分析链路、
+Trace 与审批、pytest / Maven 测试沙箱、A/E 评测流水线（`benchmarks/runner.py`）、
+完整前端（Workspaces / Explorer / Chat / Runs / Test Lab / Metrics / Settings）。
+界面提供 GitHub 风格的深色 / 浅色双主题，默认跟随系统外观，可在顶栏按钮或
+Settings → Appearance 中切换。
 
 沙箱的 subprocess 与 Docker 两种模式均已验证：Python 示例 14 passed，Java 示例
 13 passed（Docker 内离线 Maven，复用预热命名卷）。本地开发默认 subprocess；答辩前在
 `.env` 设 `SANDBOX_MODE=docker` 即可切换到隔离模式。
 
-尚未实现：自动改码与 diff 审批、测试生成、Coder/Tester 返工闭环、benchmark 自动执行。
+尚未实现：自动改码与 diff 审批、测试生成、Coder/Tester 返工闭环。
 这些属于 Phase 2–3，界面中会明确标注，不会伪装成已完成。
 
 ## 许可
