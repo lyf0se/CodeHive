@@ -1,6 +1,6 @@
 {
-  "version": "v0.3",
-  "description": "CodeHive E 组 v0.3：11 个真实改码任务，覆盖 bug 修复 / 小功能 / 重构 / 测试补齐；只允许 examples/sample-python 与 examples/sample-java，禁止指向 CodeHive 自身。",
+  "version": "v0.4",
+  "description": "CodeHive E 组 v0.4：16 个真实改码任务（11 个 v0.3 基础题 + 5 个多文件难题），覆盖 bug 修复 / 小功能 / 重构 / 测试补齐；只允许 examples/sample-python 与 examples/sample-java。",
   "items": [
     {
       "id": "py-bug-001",
@@ -89,6 +89,51 @@
       "category": "test",
       "goal": "为 OrderItem 补测试：数量为 0 或负数时构造应抛 IllegalArgumentException，并验证合法数量时 subtotal 正确。",
       "notes": "验收：在现有测试类中新增测试方法；断言异常与金额；全部测试通过。相关文件 OrderItem.java、src/test/java/.../OrderServiceTest.java 或 DiscountTest.java。"
+    },
+    {
+      "id": "py-hard-001",
+      "workspace": "examples/sample-python",
+      "task_type": "change",
+      "category": "feature",
+      "difficulty": "hard",
+      "goal": "新增阶梯折扣策略 TieredDiscount：订单总数量 >=3 时打 9 折，>=5 时打 8 折，低于 3 不打折。在 discount.py 实现该策略，并在 service.py 增加 default_policies() 让 OrderService 在未传入 policies 时默认使用它；补测试。",
+      "notes": "验收：TieredDiscount 按总 quantity 分级；OrderService(policies=None) 使用 default_policies；原有显式传入 policies 的测试不变；新增边界测试（2/3/5 件）；14+ 测试通过。相关文件 app/discount.py、app/service.py、tests/test_discount.py。"
+    },
+    {
+      "id": "py-hard-002",
+      "workspace": "examples/sample-python",
+      "task_type": "change",
+      "category": "feature",
+      "difficulty": "hard",
+      "goal": "给订单增加退款流程：OrderStatus 增加 REFUNDED；OrderService.refund_order(order_id) 只允许已取消（CANCELLED）订单退款，退款后状态为 REFUNDED；订单不存在抛 OrderNotFoundError，未取消抛 InvalidOrderError；补测试。",
+      "notes": "验收：REFUNDED 状态存在；refund_order 状态校验正确；异常类型正确；原有取消/发货测试不受影响；新增退款成功与两类失败测试。相关文件 app/models.py、app/service.py、tests/test_order_service.py。"
+    },
+    {
+      "id": "py-hard-003",
+      "workspace": "examples/sample-python",
+      "task_type": "change",
+      "category": "feature",
+      "difficulty": "hard",
+      "goal": "下单时允许带备注：Order 增加 note 字段（默认空字符串），OrderService.create_order 增加可选 note 参数并写入订单，查询订单时备注仍可读；补测试。",
+      "notes": "验收：Order.note 默认 ''；create_order(..., note=...) 保存备注；不传 note 时行为不变；新增带备注/不带备注两条测试；14+ 测试通过。相关文件 app/models.py、app/service.py、tests/test_order_service.py。"
+    },
+    {
+      "id": "jv-hard-001",
+      "workspace": "examples/sample-java",
+      "task_type": "change",
+      "category": "feature",
+      "difficulty": "hard",
+      "goal": "给订单查询加状态过滤：OrderRepository 增加 findByStatus(OrderStatus)，Order 增加 isCancelled()，OrderService 增加 countByStatus(OrderStatus)，并补测试。",
+      "notes": "验收：findByStatus 只返回对应状态订单；isCancelled 判断 CANCELLED；countByStatus 复用仓储；不改变现有行为；新增测试覆盖三种状态计数。相关文件 OrderRepository.java、Order.java、OrderService.java、OrderServiceTest.java。"
+    },
+    {
+      "id": "jv-hard-002",
+      "workspace": "examples/sample-java",
+      "task_type": "change",
+      "category": "refactor",
+      "difficulty": "hard",
+      "goal": "把订单状态迁移收敛到 Order.transitionTo(OrderStatus)：只允许 CREATED→SHIPPED 或 CREATED→CANCELLED，已取消订单不能发货；Order.ship()/cancel() 改为调用它，OrderService 增加 shipOrder(long) 并抛 OrderNotFoundException；补测试。",
+      "notes": "验收：transitionTo 拒绝非法迁移；ship()/cancel() 行为不变；shipOrder 处理不存在订单；原有 13 个测试继续通过；新增非法迁移与 shipOrder 测试。相关文件 Order.java、OrderService.java、OrderServiceTest.java。"
     }
   ]
 }

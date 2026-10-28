@@ -9,6 +9,7 @@ import {
   FileCode2,
   FileDiff,
   FlaskConical,
+  Network,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -92,6 +93,12 @@ export default function RunDetailPage() {
     ? (detail.result.citations as ResultCitation[])
     : [];
   const approvalGate = detail.result.approval_gate === "diff" ? "diff" : "plan";
+  const delegations = detail.steps.filter(
+    (step) =>
+      step.output &&
+      typeof step.output === "object" &&
+      (step.output as Record<string, unknown>).kind === "delegation",
+  );
   const diffInfo = diff.data;
   const testInfo = tests.data;
   const review = (detail.result.review ?? {}) as {
@@ -173,6 +180,59 @@ export default function RunDetailPage() {
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
           <div className="min-w-0 space-y-4">
             <AgentFlow steps={detail.steps} status={detail.status} />
+
+            {delegations.length ? (
+              <section className="panel p-5">
+                <div className="flex items-center gap-2">
+                  <Network className="h-4 w-4 text-accent" />
+                  <span className="mono-label">{t("rd.delegations")}</span>
+                  <span className="ml-auto font-mono text-[9.5px] text-slate-600">
+                    {t("rd.delegationCount", { count: delegations.length })}
+                  </span>
+                </div>
+                <div className="mt-3 space-y-2">
+                  {delegations.map((step) => {
+                    const output = step.output as {
+                      arguments?: { role?: string; goal?: string };
+                      result?: { summary?: string; citations?: unknown[] };
+                      parent_step?: number;
+                    };
+                    const role = output.arguments?.role ?? step.agent;
+                    const citations = Array.isArray(output.result?.citations)
+                      ? output.result?.citations.length
+                      : 0;
+                    return (
+                      <div
+                        key={step.id}
+                        className="rounded-lg border border-line bg-white/[0.02] p-3"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge>{role}</Badge>
+                          <span className="font-mono text-[9.5px] text-slate-600">
+                            {t("rd.parentStep", {
+                              index: output.parent_step ?? step.step_index,
+                            })}
+                          </span>
+                          {citations ? (
+                            <span className="ml-auto font-mono text-[9.5px] text-slate-600">
+                              {t("rd.delegationCitations", { count: citations })}
+                            </span>
+                          ) : null}
+                        </div>
+                        {output.arguments?.goal ? (
+                          <div className="mt-1.5 text-[11.5px] leading-relaxed text-slate-300">
+                            {output.arguments.goal}
+                          </div>
+                        ) : null}
+                        <p className="mt-1 max-h-24 overflow-hidden whitespace-pre-wrap text-[11px] leading-relaxed text-slate-500">
+                          {output.result?.summary || "-"}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            ) : null}
 
             {diffInfo && diffInfo.status !== "none" ? (
               <section className="panel p-5">

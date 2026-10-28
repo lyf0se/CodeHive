@@ -1,0 +1,2 @@
+﻿id,workspace,category,task_type,agent_mode,reviewer,approve,status,applied,success,iterations,interventions,diff_lines,duration_s,tokens_in,tokens_out,tokens_total,citations,steps,test_before,test_after,test_passed_after_apply,review_verdict,reviewer_rejections,test_failures,rework_sources,reviewer_unstable,tool_calls,delegations,subagent_roles,budget_exhausted,run_id,error
+py-hard-001,examples/sample-python,feature,change,supervisor,n/a,auto,failed,0,0,0,0,0,30.77,21775,234,22009,0,16,,,0,,0,0,,0,8,0,{},1,541330dd-6bcb-4b42-8a57-0d58b5ed77c2,no_patch

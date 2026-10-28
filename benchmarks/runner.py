@@ -71,6 +71,9 @@ SUMMARY_FIELDS = [
     "reviewer_rejections",
     "test_failures",
     "reviewer_unstable_tasks",
+    "tool_calls",
+    "delegations",
+    "budget_exhausted_tasks",
     "index_job_id",
     "model",
     "created_at",
@@ -884,10 +887,16 @@ def cmd_agent(args: argparse.Namespace) -> int:
     arm = (
         "single"
         if agent_mode == "single"
+        else "supervisor"
+        if agent_mode == "supervisor"
         else ("multi" if reviewer_on else "multi-noreview")
     )
-    # single 模式没有 Reviewer，报告里不要写成 on。
-    reviewer_label = "n/a" if agent_mode == "single" else ("on" if reviewer_on else "off")
+    # single / supervisor 模式没有 multi 的 Reviewer，报告里不要写成 on。
+    reviewer_label = (
+        "n/a"
+        if agent_mode in {"single", "supervisor"}
+        else ("on" if reviewer_on else "off")
+    )
     label = _safe_label(
         args.label or f"{datetime.now().strftime('%Y-%m-%d-%H%M%S')}-E-{arm}"
     )
@@ -1023,6 +1032,12 @@ def cmd_agent(args: argparse.Namespace) -> int:
                 "test_failures": test_failures,
                 "rework_sources": rework_sources,
                 "reviewer_unstable": reviewer_unstable,
+                "tool_calls": int(result.get("tool_calls") or 0),
+                "delegations": int(result.get("delegations") or 0),
+                "subagent_roles": json.dumps(
+                    result.get("subagent_roles") or {}, ensure_ascii=False
+                ),
+                "budget_exhausted": int(bool(result.get("budget_exhausted"))),
                 "run_id": run_id,
                 "error": error,
             }
@@ -1060,6 +1075,9 @@ def cmd_agent(args: argparse.Namespace) -> int:
         "reviewer_rejections": sum(int(row["reviewer_rejections"]) for row in rows),
         "test_failures": sum(int(row["test_failures"]) for row in rows),
         "reviewer_unstable_tasks": sum(int(row["reviewer_unstable"]) for row in rows),
+        "tool_calls": sum(int(row["tool_calls"]) for row in rows),
+        "delegations": sum(int(row["delegations"]) for row in rows),
+        "budget_exhausted_tasks": sum(int(row["budget_exhausted"]) for row in rows),
     }
     scope = _scope(selected)
     unique_index_jobs = sorted(set(index_jobs.values()))
@@ -1096,6 +1114,10 @@ def cmd_agent(args: argparse.Namespace) -> int:
         "test_failures",
         "rework_sources",
         "reviewer_unstable",
+        "tool_calls",
+        "delegations",
+        "subagent_roles",
+        "budget_exhausted",
         "run_id",
         "error",
     ]
@@ -1143,6 +1165,9 @@ def cmd_agent(args: argparse.Namespace) -> int:
         "reviewer_rejections": summary["reviewer_rejections"],
         "test_failures": summary["test_failures"],
         "reviewer_unstable_tasks": summary["reviewer_unstable_tasks"],
+        "tool_calls": summary["tool_calls"],
+        "delegations": summary["delegations"],
+        "budget_exhausted_tasks": summary["budget_exhausted_tasks"],
         "reviewer": reviewer_label,
         "index_job_id": index_job_id or "",
         "model": ai["llm_model"],
@@ -1178,6 +1203,9 @@ def cmd_agent(args: argparse.Namespace) -> int:
         "reviewer_rejections": summary["reviewer_rejections"],
         "test_failures": summary["test_failures"],
         "reviewer_unstable_tasks": summary["reviewer_unstable_tasks"],
+        "tool_calls": summary["tool_calls"],
+        "delegations": summary["delegations"],
+        "budget_exhausted_tasks": summary["budget_exhausted_tasks"],
         "run_ids": run_ids,
     }
     run_id = _record_run(
@@ -1265,6 +1293,9 @@ def _agent_markdown(
         f"| Reviewer 驳回次数 | {summary['reviewer_rejections']} |",
         f"| 测试失败次数 | {summary['test_failures']} |",
         f"| Reviewer 振荡任务数 | {summary['reviewer_unstable_tasks']} |",
+        f"| 工具调用总数 | {summary['tool_calls']} |",
+        f"| 委派总数 | {summary['delegations']} |",
+        f"| 预算耗尽任务数 | {summary['budget_exhausted_tasks']} |",
         f"| 平均引用数 | {summary['avg_citations']:.2f} |",
         f"| 平均步骤数 | {summary['avg_steps']:.2f} |",
         "",
@@ -1272,14 +1303,15 @@ def _agent_markdown(
         "",
         "## 逐任务",
         "",
-        "| ID | 类别 | 状态 | 落盘 | 成功 | 返工 | Reviewer 驳回 | 测试失败 | 来源 | 介入 | diff 行 | 耗时 (s) | tokens | 落盘前测试 | 落盘后测试 |",
-        "|---|---|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---|---|",
+        "| ID | 类别 | 状态 | 落盘 | 成功 | 返工 | Reviewer 驳回 | 测试失败 | 工具 | 委派 | 预算耗尽 | 来源 | 介入 | diff 行 | 耗时 (s) | tokens | 落盘前测试 | 落盘后测试 |",
+        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---|---|",
     ]
     for row in rows:
         lines.append(
             f"| {row['id']} | {row['category']} | {row['status']} | {row['applied']} | "
             f"{row['success']} | {row['iterations']} | {row['reviewer_rejections']} | "
-            f"{row['test_failures']} | {row['rework_sources'] or '-'} | {row['interventions']} | "
+            f"{row['test_failures']} | {row['tool_calls']} | {row['delegations']} | "
+            f"{row['budget_exhausted']} | {row['rework_sources'] or '-'} | {row['interventions']} | "
             f"{row['diff_lines']} | {row['duration_s']} | {row['tokens_total']} | "
             f"{row['test_before'] or '-'} | {row['test_after'] or '-'} |"
         )
@@ -1309,12 +1341,13 @@ def _agent_summary_table(label: str, summary: dict[str, Any], arm: str) -> str:
         [
             f"## E · {arm} · `{label}`",
             "",
-            "| 臂 | 题数 | 成功率 | 平均返工 | tokens | 时延 (s) | 人工介入 | Reviewer 驳回 | 测试失败 |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| 臂 | 题数 | 成功率 | 平均返工 | tokens | 时延 (s) | 人工介入 | Reviewer 驳回 | 测试失败 | 工具调用 | 委派 |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
             f"| {arm} | {summary['tasks']} | {_fmt(summary['success_rate'])} | "
             f"{summary['avg_rework']:.2f} | {summary['total_tokens']} | "
             f"{summary['avg_duration_s']:.2f} | {summary['avg_interventions']:.2f} | "
-            f"{summary['reviewer_rejections']} | {summary['test_failures']} |",
+            f"{summary['reviewer_rejections']} | {summary['test_failures']} | "
+            f"{summary['tool_calls']} | {summary['delegations']} |",
         ]
     )
 
@@ -1353,7 +1386,11 @@ def build_parser() -> argparse.ArgumentParser:
     agent.add_argument("--workspace", help="工作区根路径；缺省时按任务 workspace 字段逐个解析")
     agent.add_argument("--tasks", default=str(DEFAULT_TASKS), help="任务集路径")
     agent.add_argument("--label", help="run_label，同时作为结果目录名")
-    agent.add_argument("--agent-mode", choices=["multi", "single"], default="multi")
+    agent.add_argument(
+        "--agent-mode",
+        choices=["multi", "single", "supervisor"],
+        default="multi",
+    )
     agent.add_argument("--reviewer", choices=["on", "off"], default="on")
     agent.add_argument("--approve", choices=["auto", "manual"], default="auto")
     agent.add_argument("--base-url", default=DEFAULT_BASE_URL)

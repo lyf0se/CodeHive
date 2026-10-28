@@ -19,6 +19,12 @@ const ROLES = [
   { key: "reviewer", label: "Reviewer", subKey: "agent.reviewer" },
 ];
 
+const SUPERVISOR_ROLE = {
+  key: "supervisor",
+  label: "Supervisor",
+  subKey: "agent.supervisor",
+};
+
 const FLOW_COLORS = {
   dark: {
     completed: "#3fb950",
@@ -53,7 +59,26 @@ export function AgentFlow({ steps, status }: { steps: AgentStep[]; status: strin
       lastStep[step.agent] = step;
     });
 
-    const nodes: Node[] = ROLES.map((role, index) => {
+    const hasSupervisor = steps.some((step) => step.agent === "supervisor");
+    const subagentKeys = Array.from(
+      new Set(
+        steps
+          .map((step) => step.agent)
+          .filter((agent) => agent.startsWith("subagent:")),
+      ),
+    );
+    const displayRoles = hasSupervisor
+      ? [
+          SUPERVISOR_ROLE,
+          ...subagentKeys.map((agent) => ({
+            key: agent,
+            label: agent.replace("subagent:", "Subagent · "),
+            subKey: `agent.${agent.split(":")[1]}`,
+          })),
+        ]
+      : ROLES;
+
+    const nodes: Node[] = displayRoles.map((role, index) => {
       const step = lastStep[role.key];
       const stepStatus =
         step?.status ?? (status === "running" && index <= steps.length ? "running" : "pending");
@@ -92,13 +117,21 @@ export function AgentFlow({ steps, status }: { steps: AgentStep[]; status: strin
       };
     });
 
-    const edges: Edge[] = ROLES.slice(0, -1).map((role, index) => ({
-      id: `${role.key}-${ROLES[index + 1].key}`,
-      source: role.key,
-      target: ROLES[index + 1].key,
-      animated: status === "running",
-      style: { stroke: colors.edge, strokeWidth: 1.2 },
-    }));
+    const edges: Edge[] = hasSupervisor
+      ? subagentKeys.map((target) => ({
+          id: `supervisor-${target}`,
+          source: "supervisor",
+          target,
+          animated: status === "running",
+          style: { stroke: colors.edge, strokeWidth: 1.2 },
+        }))
+      : ROLES.slice(0, -1).map((role, index) => ({
+          id: `${role.key}-${ROLES[index + 1].key}`,
+          source: role.key,
+          target: ROLES[index + 1].key,
+          animated: status === "running",
+          style: { stroke: colors.edge, strokeWidth: 1.2 },
+        }));
 
     return { nodes, edges };
   }, [steps, status, colors, t]);

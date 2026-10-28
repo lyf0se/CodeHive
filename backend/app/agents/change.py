@@ -59,7 +59,8 @@ CODER_PROMPT = """你是 CodeHive 的编码智能体。根据目标、代码上�
 4. 不要输出 Markdown 围栏或解释性文字。
 5. 不确定时给出最小改动，不要重写整个文件。
 6. diff 的上下文行必须与文件原文逐字一致；不要包含检索结果里的 `# file:` / `// file:` 头注释。
-7. 每条 hunk 的 `@@ -旧起始,旧行数 +新起始,新行数 @@` 必须与下面给出的文件原文行号一致。"""
+7. 每条 hunk 的 `@@ -旧起始,旧行数 +新起始,新行数 @@` 必须与下面给出的文件原文行号一致。
+8. 只修改下面“文件原文”中出现的文件；不要凭记忆改其他文件。"""
 
 PATCH_REVIEW_PROMPT = """你是 CodeHive 的评审智能体。只返回 JSON：
 {"verdict": "pass|revise", "blocking_issues": ["..."], "suggestions": ["..."]}
@@ -98,7 +99,7 @@ def _file_excerpts(workspace: Workspace, hits: list[Any]) -> str:
     for hit in hits:
         if hit.path not in paths:
             paths.append(hit.path)
-        if len(paths) >= 3:
+        if len(paths) >= 4:
             break
 
     blocks: list[str] = []
@@ -173,6 +174,18 @@ def _workspace_language(workspace: Workspace) -> str:
     if workspace.languages:
         return workspace.languages[0]
     raise RuntimeError("cannot determine the workspace language")
+
+
+def validate_patch(workspace: Workspace, diff: str) -> None:
+    """在临时副本上应用一次 patch，提前暴露上下文不匹配。"""
+    source = Path(workspace.root_path)
+    temp_root = Path(tempfile.mkdtemp(prefix="hive-patch-check-"))
+    checkout = temp_root / "repo"
+    try:
+        shutil.copytree(source, checkout, ignore=shutil.ignore_patterns(*COPIED_IGNORES))
+        apply_patch(checkout, diff)
+    finally:
+        shutil.rmtree(temp_root, ignore_errors=True)
 
 
 def _test_timeout(language: str) -> int:

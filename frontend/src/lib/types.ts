@@ -147,7 +147,7 @@ export interface AgentRun {
   workspace_id: string;
   conversation_id: string | null;
   task_type: string;
-  agent_mode: "multi" | "single";
+  agent_mode: "multi" | "single" | "supervisor";
   status: RunState;
   goal: string;
   plan: Array<Record<string, unknown>>;

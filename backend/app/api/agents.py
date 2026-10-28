@@ -58,7 +58,11 @@ async def create_run(
         plan=[],
         blackboard={},
         result={},
-        budget={"max_steps": 12, "max_tokens": 20000, "reviewer": payload.reviewer},
+        budget={
+            "max_steps": 12,
+            "max_tokens": 60000 if payload.agent_mode == "supervisor" else 20000,
+            "reviewer": payload.reviewer,
+        },
     )
     db.add(run)
     await db.commit()

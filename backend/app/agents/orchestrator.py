@@ -98,7 +98,11 @@ async def launch_run(run_id: uuid.UUID) -> None:
         await db.commit()
 
         try:
-            if run.agent_mode == "single":
+            if run.agent_mode == "supervisor":
+                from app.agents.supervisor import execute_supervisor
+
+                await execute_supervisor(db, run, workspace)
+            elif run.agent_mode == "single":
                 # 单 Agent：不做规划、不等待审批，检索一次后直接产出结论。
                 await _execute_single(db, run, workspace)
             else:

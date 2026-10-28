@@ -1,0 +1,3 @@
+﻿task_id,arm,correctness,minimality,test_result,hallucination,note
+py-hard-001,supervisor,,,,,
+py-hard-002,supervisor,,,,,

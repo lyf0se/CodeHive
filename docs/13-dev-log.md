@@ -1,0 +1,148 @@
+# 13 开发与运维日志（问题 / 根因 / 解决）
+
+> 记录开发过程中**踩过的坑和确定下来的解法**，供后续维护与论文「实现」章节引用。
+> 只记非显然的问题：现象是什么、根因在哪、怎么修的、怎么验证的。
+> 新条目追加在末尾，格式保持一致。
+
+## 记录格式
+
+```text
+### YYYY-MM-DD 标题
+- 现象：
+- 根因：
+- 解决：
+- 验证：
+- 相关文件：
+```
+
+---
+
+## 2026-10-28 Windows 下 Maven 测试启动失败
+
+- **现象**：Java 沙箱任务返回 `command_not_found` / `[WinError 2]`，pytest 正常。
+- **根因**：Windows 上 `mvn` 实际是 `mvn.cmd`，`asyncio.create_subprocess_exec` 走
+  CreateProcess，不能直接启动批处理文件。
+- **解决**：`shutil.which("mvn")` 解析真实路径，Windows 且后缀为 `.cmd/.bat` 时用
+  `cmd.exe /d /c <mvn>` 启动；没有用 `shell=True`，target 仍经过 `validate_target`
+  白名单校验。
+- **验证**：Java 示例 13 passed；新增 `test_maven_command_is_resolvable_on_windows`。
+- **相关文件**：`backend/app/sandbox/subprocess_runner.py`、`backend/app/sandbox/base.py`
+
+## 2026-10-28 测试 target 可注入命令
+
+- **现象**：最初 `target` 直接拼进 pytest / Maven 参数，`; rm -rf /` 这类输入会进入命令行。
+- **根因**：缺少输入白名单。
+- **解决**：`validate_target` 只允许 `[\w./:\\#\[\]-]`，拒绝绝对路径、盘符、`..`、
+  超长与 shell 元字符；API 层捕获后返回 400 `invalid_test_target`。
+- **验证**：参数化单测覆盖 `../outside.py`、`D:\x`、`; rm -rf /`、`$(whoami)` 等。
+- **相关文件**：`backend/app/sandbox/base.py`、`backend/app/services/test_service.py`
+
+## 2026-10-28 向量接口单批上限 20 条
+
+- **现象**：索引任务卡在 `phase=embedding` 不动，日志无异常。
+- **根因**：embedding 网关对 `input` 数组有 20 条上限，我们按 32 条分批，请求被拒
+  （400 `batch size is invalid`），后台任务在异常路径上表现成"卡住"。
+- **解决**：`OpenAIEmbedder.batch_size = 16`，留出余量；返回维度与 `EMBEDDING_DIM`
+  不一致时直接报错，不静默截断。
+- **验证**：三个工作区重建索引完成；`qwen3.7-text-embedding` 返回 1024 维。
+- **相关文件**：`backend/app/kb/embeddings.py`
+
+## 2026-10-28 向量列维度在建表时固定
+
+- **现象**：换用不同维度的 embedding 模型后检索报错。
+- **根因**：`Chunk.embedding` 用 `Vector(settings.embedding_dim)`，维度在 `create_all`
+  时就固定；PostgreSQL 不会自动改列。
+- **解决**：运行时配置里 `embedding_dim` 强制回落到建表时的值，前端不允许改；换维度
+  必须重建库并重新索引。文档写明这一限制。
+- **验证**：`ai_settings` 保存时忽略请求里的维度，始终用 `settings.embedding_dim`。
+- **相关文件**：`backend/app/models/index.py`、`backend/app/services/ai_settings_service.py`
+
+## 2026-10-28 已有表不会自动加列
+
+- **现象**：新增 `ai_settings` 字段后，老数据库启动报 `UndefinedColumn`。
+- **根因**：项目用 `Base.metadata.create_all`，它只建新表，不给已存在的表加列。
+- **解决**：`init_db` 里追加幂等 `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`（轻量迁移），
+  每条失败只记 warning，不影响启动。没有引入 Alembic，保持单机部署简单。
+- **验证**：旧库直接启动成功，新列默认值正确。
+- **相关文件**：`backend/app/core/db.py`
+
+## 2026-10-28 检索并列键把指标抬高了 0.17
+
+- **现象**：混合检索 MRR 0.9417，改成另一种并列规则后掉到 0.7708。
+- **根因**：关键词分支分数是整数，大量 chunk 同分；`LIMIT 40` 取哪些行由并列顺序决定。
+  当时用 `path` 作为并列键，`app/` 字典序排在 `tests/` 前，而评测集的 gold 大多在 `app/`。
+- **解决**：所有分支统一改用 `md5(chunk.content)` 作为并列键——与路径无关、同一快照内
+  稳定、重建索引后仍可复现。旧结果保留为 `audit`，论文只用新口径。
+- **验证**：同一查询连续 8 次结果完全一致；两轮完整评测逐字段相同。
+- **相关文件**：`backend/app/kb/retrieval.py`、`benchmarks/runner.py`
+
+## 2026-10-28 MaaS 网关没有 rerank 接口
+
+- **现象**：`/rerank`、`/v1/rerank`、`/rerank/text-rerank` 全部 404。
+- **根因**：千问 MaaS 网关只代理 chat / embeddings，不代理重排序。
+- **解决**：重排序单独配置 base URL，直连 DashScope 原生
+  `https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank`；
+  同一把 Key 可用（假 Key 会 401，已验证不是"接口不校验"）。请求体是
+  `{"model","input":{"query","documents"},"parameters":{"top_n"}}`。
+- **验证**：`qwen3-rerank` 对"订单总价如何避免为负"正确把 `total` 排到第一。
+- **相关文件**：`backend/app/kb/rerank.py`、`backend/app/ai/catalog.py`
+
+## 2026-10-29 Reviewer 自相矛盾把任务拖死
+
+- **现象**：AB-1 的 multi 臂成功率 9/11，低于无 Reviewer 臂的 11/11。
+- **根因**：Reviewer 每轮提出新要求且互相矛盾（先要求加 `countByCustomerId` 避免全量
+  加载，下一轮又要求撤回、说改动不最小），Coder 在两套要求之间来回改，两轮返工耗尽。
+  另一题里，为满足"补异常测试"的要求引入了循环导入，返工回路把错误放大。
+- **解决**：结构性约束，不改 prompt 措辞——
+  1. 输出拆成 `blocking_issues` / `suggestions`，只有 blocking 触发返工；
+  2. 性能、风格、最佳实践、"不够最小"等软理由由程序降级为 suggestion；
+  3. 上一轮评审回灌，禁止自相矛盾；
+  4. 连续两轮驳回但 issue 集合不重叠时强制 pass（振荡熔断）；
+  5. 测试通过 + 无 blocking 即 pass，不看模型给的 verdict。
+- **验证**：v04 三臂 10/11、11/11、11/11；multi 的 tokens 从 107k 降到 70.5k，返工 0.64→0.09。
+- **相关文件**：`backend/app/agents/change.py`
+
+## 2026-10-29 端到端测试把示例仓库改脏
+
+- **现象**：跑完一次 change 任务后，`examples/sample-python/app/repository.py` 多出
+  `threading.Lock`，示例里"故意留的并发缺陷"被修掉了。
+- **根因**：diff 审批通过后会真的写主工作区，测试脚本没有还原。
+- **解决**：runner 每道题开始前断言 `git status --porcelain <workspace>` 为空，结束后
+  `git checkout -- <workspace>` 还原并再次断言；整批结束再断言 `examples/` 干净。
+  runner 拒绝把 CodeHive 仓库自身当实验对象。
+- **验证**：四臂跑完 `git status -- examples/` 为空。
+- **相关文件**：`benchmarks/runner.py`
+
+## 2026-10-29 中文查询在关键词模式下召回为空
+
+- **现象**：`keyword` 模式对纯中文提问返回 0 条。
+- **根因**：`query_terms` 从中文里切出的 term 在英文代码里匹配不到；`ILIKE '%订单%'`
+  自然没有命中。
+- **解决**：不改代码，作为实验结论记录——纯关键词分支只适合标识符级查询，中文提问
+  必须依赖向量分支。论文的 A 组实验里 keyword 臂 MRR 只有 0.42，正是这个原因。
+- **验证**：`docs/09-evaluation.md` 12.5 节。
+- **相关文件**：`backend/app/kb/retrieval.py`、`benchmarks/datasets/retrieval.json`
+
+## 2026-10-29 supervisor 主 Agent 抢着写 diff
+
+- **现象**：supervisor 臂在 3 道多文件任务上 2/3，成本是 multi 的 3.5 倍；失败题
+  `no_patch`。
+- **根因**：`propose_patch` 直接暴露给主 Agent，主 Agent 自己手写 unified diff，
+  上下文行对不上被拒两次，12 次工具预算耗尽；同时反复 `list_dir`、整文件 `read_file`，
+  单次调用上下文涨到 5 万 token。职责没有切开：主 Agent 既规划又编码。
+- **解决**：主 Agent 不再拥有 `propose_patch`——要改代码必须 `spawn_subagent(coder)`
+  拿回候选 patch，再用 `apply_candidate` / `run_tests`；`read_file` 限 40 行；第一步
+  强制 `search_code` 或委派 retriever；旧工具结果折叠成摘要。
+- **验证**：见 `docs/09-evaluation.md` 第 15 节（本轮仍在调优，结果以文档为准）。
+- **相关文件**：`backend/app/agents/supervisor.py`
+
+---
+
+## 待办 / 已知限制
+
+- **E 组样本量小**：v0.3 只有 11 题，v0.4 加了 5 道多文件题；论文需要每臂重复 2~3 次。
+- **人工 rubric 未填**：`benchmarks/results/*/agent_review.csv` 33 行待人工评分，
+  在填完之前不要引用"任务成功率"。
+- **测试生成（T304）未实现**：D 组 benchmark 因此还没开始。
+- **索引 worker 为死代码**：`app/workers/index_worker.py` 未被任何脚本引用，索引实际走
+  FastAPI `BackgroundTasks`；保留是因为后续要拆成独立进程。

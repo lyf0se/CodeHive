@@ -1,0 +1,4 @@
+﻿id,workspace,category,task_type,agent_mode,reviewer,approve,status,applied,success,iterations,interventions,diff_lines,duration_s,tokens_in,tokens_out,tokens_total,citations,steps,test_before,test_after,test_passed_after_apply,review_verdict,reviewer_rejections,test_failures,rework_sources,reviewer_unstable,tool_calls,delegations,subagent_roles,budget_exhausted,run_id,error
+py-hard-001,examples/sample-python,feature,change,multi,on,auto,completed,1,1,0,2,129,44.41,6984,1660,8644,8,5,passed,passed,1,pass,0,0,,0,0,0,{},0,92dbd20b-e5af-4662-96db-a618c14032d6,
+py-hard-002,examples/sample-python,feature,change,multi,on,auto,completed,1,1,0,2,52,34.46,5401,800,6201,8,5,passed,passed,1,pass,0,0,,0,0,0,{},0,c75f5144-ef84-4c2a-963f-b3434d59d137,
+jv-hard-001,examples/sample-java,feature,change,multi,on,auto,completed,1,1,1,2,82,66.76,16159,2162,18321,8,8,passed,passed,1,pass,1,1,both,0,0,0,{},0,81a5cf91-406c-4679-88fa-5b1266780cc4,
