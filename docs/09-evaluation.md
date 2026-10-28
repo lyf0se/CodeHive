@@ -71,10 +71,18 @@
 
 ### 2.5 E：端到端研发任务
 
-- 规模：10~15 题。
-- 类型：bug 修复、小功能、重构、测试补齐。
-- 验证：仓库自带测试 + 人工 rubric。
-- 指标：任务成功率、平均返工轮数、token、时延、人工介入次数。
+- 规模：11 题（`benchmarks/datasets/agent_tasks.json` v0.3）。
+- 类型：bug 修复 4（Python 2 + Java 2）、小功能 3（Python 2 + Java 1）、
+  重构 2（Python 1 + Java 1）、测试补齐 2（Python 1 + Java 1）。
+- 工作区：只允许 `examples/sample-python` 与 `examples/sample-java`；
+  runner 会拒绝仓库根 `CodeHive`，避免实验改坏平台源码。
+- 格式：`id / workspace / task_type=change / category / goal / notes`；
+  `notes` 写验收点（行为怎么变、相关文件），供人工评分参考，不是精确 gold。
+- 验证：仓库自带测试 + 人工 rubric（`benchmarks/rubrics/agent_rubric.md`）。
+- 指标：任务成功率（落盘且落盘后测试通过）、平均返工轮数、token、时延、
+  人工介入次数、平均 diff 行数；人工 rubric 四维单独报告。
+- 运行协议：每题开始前 `git status --porcelain <workspace>` 必须为空；
+  跑完 `git checkout -- <workspace>` 还原并再次断言干净；整批结束后 `examples/` 必须干净。
 
 ## 3. 指标定义
 
@@ -138,9 +146,12 @@ top_k            固定
 
 | 组 | 成功率 | 平均返工 | token | 时延 | 人工介入 |
 |---|---:|---:|---:|---:|---:|
-| 单 Agent | | | | | |
-| 多 Agent（无 Reviewer） | | | | | |
-| 多 Agent（有 Reviewer） | | | | | |
+| 单 Agent | 0.9091 | 0.00 | 48575 | 14.37s | 0.91 |
+| 多 Agent（无 Reviewer） | 1.0000 | 0.27 | 67522 | 25.87s | 2.00 |
+| 多 Agent（有 Reviewer） | 0.8182 | 0.64 | 107311 | 37.96s | 1.82 |
+
+> v0.3，11 题，`--approve auto`；成功率为「落盘且落盘后测试通过」。
+> 人工 rubric 四维单独报告，见 14.4。
 
 ### 6.3 测试（D）
 
@@ -291,8 +302,10 @@ python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json -
 ```
 
 - 论文口径（12.5、13、14 节）：`2026-10-28-A-{hybrid,vector,keyword}-v02`、
-  `2026-10-28-A-vector-rerank-v02`、`2026-10-28-E-multi-v02b` 与
-  `2026-10-28-E-single-v02b`，`status=final`。
+  `2026-10-28-A-vector-rerank-v02`，以及 E 的三臂
+  `2026-10-29-E-{single,multi-noreview,multi}-v03`，`status=final`。
+  E 的只读分析运行（`2026-10-28-E-*-v02b`、`-tiebreak` 等）全部标为 `audit`：
+  那是 E-analysis，不是 §2.5 定义的 E。
   `-tiebreak` 组是 v0.1 的 20 题结果，`-r2` / `-review` / per-workspace 是更早的口径，
   全部标为 `audit`，只作历史对照。
 - `--final` 会把 `summary.csv` 的 `status` 写成 `final`；不加则写 `audit`，只作对照。
@@ -423,9 +436,10 @@ label 为 `2026-10-28-A-{hybrid,vector,keyword}-v02`。
 - `summary.csv` 中 `status=final` 的行是论文口径（v0.2 的 `-v02` 三组 + `vector+rerank-v02` + E `-v02`），
   其余（含 v0.1 的 `-tiebreak` 与旧 E 组）为 `audit`。
 
-E 组：数据集已扩到 10 题（v0.2），并拆成 multi / single 两组对照，见
-第 14 节「AB-1 单 Agent vs 多 Agent」。两组均 10/10 完成；人工 rubric 分数 pending。
-旧的三题 E 运行（`-v02`、`-tiebreak` 等）保留为 `audit`，不再作为论文口径。
+E 组已改为 §2.5 定义的真实改码任务（v0.3，11 题），并做成
+single / multi-noreview / multi 三臂对照，见第 14 节。
+旧的只读分析型 E 运行（`-v02b`、`-tiebreak` 等）标为 `audit`：那是 E-analysis，
+不是 §2.5 的 E，不能和 v0.3 的数字混用。
 
 ## 13. 重排序（rerank）
 
@@ -484,60 +498,94 @@ python benchmarks/runner.py retrieval --variant vector --rerank --label 2026-10-
 结果：`benchmarks/results/2026-10-28-A-vector-rerank-v02/retrieval_vector+rerank_{detail,summary}.csv`
 与 `retrieval_vector+rerank.md`。
 
-## 14. AB-1：单 Agent vs 多 Agent
+## 14. AB-1：单 Agent vs 多 Agent（真实改码任务，v0.3）
 
 ### 14.1 设计
 
-同一数据集、同一索引快照、同一模型，只改编排方式：
+同一数据集（`agent_tasks.json` v0.3，11 题）、同一批索引快照、同一模型
+（`qwen3.7-plus` + `qwen3.7-text-embedding`，检索默认 `vector`），只改编排：
 
-| 项 | multi（默认） | single |
+| 臂 | 配置 | 编排 |
 |---|---|---|
-| 规划 | Planner 先拆 3–5 步 | 无 |
-| 检索 | Retriever，`top_k=8` | Retriever，`top_k=8`（同一函数、同一深度） |
-| 分析 | Analyzer 一次 LLM 调用 | Analyzer 一次 LLM 调用（同一 `ANALYZE_PROMPT`） |
-| 评审 | Reviewer 再调用一次 LLM | 无 |
-| 审批 | `change` / `review` 进 waiting_approval | 不审批 |
-| steps | planner + retriever + analyzer + reviewer | retriever + analyzer |
+| single | `--agent-mode single` | Retriever → 一次 LLM 生成 patch → Tester，无 Planner / Reviewer |
+| multi-noreview | `--agent-mode multi --reviewer off` | Planner → Retriever → Coder → Tester，失败返工，无 Reviewer |
+| multi | `--agent-mode multi --reviewer on` | Planner → Retriever → Coder → Tester → Reviewer，失败返工 |
 
-控制变量：数据集 `agent_tasks.json` v0.2（10 题，覆盖三个工作区）、`qwen3.7-plus`、
-检索默认 `vector`、`top_k=8`、同一批 `index_job_id`。唯一变量是 `agent_mode`。
+每题流程（runner 自动执行）：
 
-### 14.2 可量化结果（2026-10-28）
+1. 断言 `git status --porcelain <workspace>` 为空；
+2. 创建 change run，`--approve auto` 自动批准 plan 与 diff 两个 gate；
+3. 落盘后**再跑一次仓库自带测试**，记录 `test_after`；
+4. `git checkout -- <workspace>` 还原并再次断言干净；
+5. 整批结束后断言 `examples/` 干净。
 
-| 模式 | 题数 | 完成数 | 运行完成率 | 平均耗时 (s) | tokens 总数 | 平均引用数 | 平均步骤数 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| multi | 10 | 10 | 1.0000 | 28.53 | 29670 | 8.00 | 4.00 |
-| single | 10 | 10 | 1.0000 | 12.96 | 17817 | 8.00 | 2.00 |
+成功判定（本轮量化口径）：`status=completed` 且 `applied=true` 且
+`test_after=passed`。人工 rubric 另算，不混入这列。
 
-- label：`2026-10-28-E-multi-v02b`、`2026-10-28-E-single-v02b`。
-- single 平均耗时约为 multi 的 45%，tokens 约为 60%，步骤数少一半；引用数相同（同一检索），
-  说明差异确实来自编排层，而不是检索。
-- 这里的“完成率”仍是 `status == completed`，**不是**任务成功率。
+### 14.2 结果
 
-### 14.3 人工 rubric（pending）
+| 臂 | 题数 | 成功率 | 平均返工 | tokens 总数 | 平均时延 | 平均人工介入 | 落盘后测试通过 | 平均 diff 行数 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| single | 11 | 0.9091 | 0.00 | 48575 | 14.37s | 0.91 | 0.9091 | 22.64 |
+| multi-noreview | 11 | 1.0000 | 0.27 | 67522 | 25.87s | 2.00 | 1.0000 | 22.55 |
+| multi | 11 | 0.8182 | 0.64 | 107311 | 37.96s | 1.82 | 0.8182 | 28.64 |
 
-质量维度尚未评分，不能从上面的数字推断“哪个模式更好”。评分材料：
+label：`2026-10-29-E-{single,multi-noreview,multi}-v03`。
 
-- 评分标准：`benchmarks/rubrics/agent_rubric.md`
-- 待填文件：`benchmarks/results/2026-10-28-E-{multi,single}-v02b/agent_review.csv`
-- 汇总命令：`python benchmarks/score.py benchmarks/results/2026-10-28-E-multi-v02b`
-  （分数未填完会直接报错，不会把空值当 0）
+相对成本（以 single 为 1）：
 
-| 模式 | correctness | citation_fidelity | actionability | hallucination_rate | 成功率 |
+| 臂 | tokens | 时延 | 返工 |
+|---|---:|---:|---:|
+| single | 1.00 | 1.00 | 0.00 |
+| multi-noreview | 1.39 | 1.80 | 0.27 |
+| multi | 2.21 | 2.64 | 0.64 |
+
+### 14.3 返工与失败案例
+
+- **multi**：
+  - `py-bug-002`、`py-feat-001`、`jv-test-001` 各返工 1 轮后通过（Reviewer 或测试驳回）。
+  - `py-feat-002` 三轮都没收敛：第 1 轮 Reviewer 要求补充“订单不存在”的异常覆盖（这条
+    本身合理），Coder 为满足它引入了 `repository → service` 的循环导入，第 2 轮因此被驳；
+    第 3 轮生成的 diff 上下文与文件不匹配、无法应用，最终 `failed`。这说明返工回路会
+    放大错误，不只是修正错误。
+  - `jv-feat-001` 测试通过，但 Reviewer 两轮驳回的理由互相矛盾：第 1 轮要求“新增
+    `countByCustomerId` 避免全量加载”，Coder 照做后又以“目标只要求改 OrderService、
+    改动不最小”要求撤回，第 2 轮撤回后又回到性能问题。Coder 在两套要求之间来回改，
+    最终 `failed`。这是 Reviewer 反馈不稳定、缺少验收终止条件的案例，不是测试失败。
+- **multi-noreview**：`py-test-001` 前两轮测试失败，第三轮通过；其余一次通过。
+- **single**：`jv-test-001` 生成的 patch 应用失败，单 Agent 没有返工回路，直接 `failed`。
+
+这证明返工回路确实在工作；同时也说明“有 Reviewer”不等于“成功率更高”：
+multi 的 Reviewer 在 `jv-feat-001` 上阻止了一个测试通过的 patch，导致成功率反而低于
+multi-noreview。Reviewer 是否提升了改动质量，需要 14.4 的人工 rubric 才能回答。
+
+### 14.4 人工 rubric（pending）
+
+评分标准：`benchmarks/rubrics/agent_rubric.md`（correctness / minimality /
+test_result / hallucination）。待填：
+
+- `benchmarks/results/2026-10-29-E-single-v03/agent_review.csv`
+- `benchmarks/results/2026-10-29-E-multi-noreview-v03/agent_review.csv`
+- `benchmarks/results/2026-10-29-E-multi-v03/agent_review.csv`
+
+汇总：`python benchmarks/score.py benchmarks/results/<run_label>`。
+成功定义：`correctness=2` 且 `test_result=2` 且 `hallucination=1`。
+
+| 臂 | correctness | minimality | test_result | hallucination_rate | 成功率 |
 |---|---:|---:|---:|---:|---:|
-| multi | pending | pending | pending | pending | pending |
 | single | pending | pending | pending | pending | pending |
+| multi-noreview | pending | pending | pending | pending | pending |
+| multi | pending | pending | pending | pending | pending |
 
-成功定义：`correctness == 2` 且 `hallucination == 1`。
+### 14.5 解读边界
 
-### 14.4 解读边界
-
-- multi 多花 1 次 Planner 与 1 次 Reviewer 调用，换来的质量增益必须由 rubric 证明；
-  在评分完成前，只能说“multi 更贵、更慢”，不能说“multi 更好”。
-- single 跳过 Planner 后检索目标仍是原始 goal，检索结果与 multi 完全一致（引用数都是 8），
-  因此两组差异可以归因到分析/评审环节，不是检索差异。
-- Reviewer 在 multi 里只给 verdict，没有返工回路（当前实现），所以它更像“二次检查”，
-  不是 docs 6.2 意义上的“返工轮数”。
+- 本轮成功率只看“落盘 + 落盘后测试通过”，不判断是否真正实现需求；`jv-feat-001`
+  这类测试通过但被 Reviewer 拦下的题，不能简单算成 multi 的失败。
+- multi 的 tokens 是 single 的 2.21 倍、时延 2.64 倍；在 rubric 证明质量增益前，
+  只能说明“更贵”，不能说明“更好”。
+- single 没有返工回路，patch 失败即失败；AB-1 的差异同时包含“有没有 Planner/Reviewer”
+  和“有没有返工”，这是本轮设计的已知混杂因素。
+- 11 题规模仍然偏小，且每个任务只跑一次；LLM 采样噪声会让单题结果波动。
 
 ## 15. 复现清单
 
@@ -548,8 +596,8 @@ python benchmarks/runner.py retrieval --variant vector --rerank --label 2026-10-
 3. 跑 A：vector / hybrid / keyword 各一次，加 --final（命令见 12.3）
 4. 如需重排序：Settings → AI 模型 → 重排序模型 选 dashscope-rerank 并打开开关，
    再跑 vector --rerank
-5. 跑 E：agent_tasks.json，分别用 --agent-mode multi / single（命令见 12.3）
-6. 人工填写两份 agent_review.csv，再跑 benchmarks/score.py
+5. 跑 E：agent_tasks.json，分别用 single / multi --reviewer off / multi（命令见 12.3）
+6. 人工填写三份 agent_review.csv，再跑 benchmarks/score.py
 7. 检查 benchmarks/results/summary.csv（status=final）与 benchmark_runs 表
 8. 冻结 run_label、index_job_id、模型名、并列键（tie_break）、数据集版本与重排序模型
 ```

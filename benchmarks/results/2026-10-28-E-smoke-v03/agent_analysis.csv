@@ -1,0 +1,2 @@
+﻿id,workspace,category,task_type,agent_mode,reviewer,approve,status,applied,success,iterations,interventions,diff_lines,duration_s,tokens_in,tokens_out,tokens_total,citations,steps,test_before,test_after,review_verdict,run_id,error
+py-bug-001,examples/sample-python,bugfix,change,multi,on,auto,error,0,0,0,0,0,8.34,0,0,0,0,0,,,,f99dfc7b-42e0-46a1-8479-d2f3888113e1,"POST /api/agent-runs/f99dfc7b-42e0-46a1-8479-d2f3888113e1/approve -> HTTP 409: {""error"":{""code"":""invalid_run_state"",""message"":""run is not waiting for approval"",""details"":{}}}"

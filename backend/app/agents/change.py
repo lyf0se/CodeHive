@@ -279,6 +279,7 @@ async def execute_change(db: AsyncSession, run: AgentRun, workspace: Workspace) 
 
     blackboard = Blackboard.from_dict(run.blackboard or {})
     gateway = LLMGateway()
+    reviewer_enabled = bool((run.budget or {}).get("reviewer", True))
     step_index = 2
 
     hits, citations, context, step_index = await _retrieve_context(
@@ -371,30 +372,35 @@ async def execute_change(db: AsyncSession, run: AgentRun, workspace: Workspace) 
         step_index += 1
         await db.commit()
 
-        try:
-            review = await _review_patch(gateway, run, patch, report)
-        except Exception as exc:
-            logger.warning("patch reviewer failed on iteration %s: %s", iteration, exc)
-            review = {
-                "verdict": "revise",
-                "issues": [f"reviewer failed: {exc}"],
-                "suggestions": [],
-            }
+        if reviewer_enabled:
+            try:
+                review = await _review_patch(gateway, run, patch, report)
+            except Exception as exc:
+                logger.warning("patch reviewer failed on iteration %s: %s", iteration, exc)
+                review = {
+                    "verdict": "revise",
+                    "issues": [f"reviewer failed: {exc}"],
+                    "suggestions": [],
+                }
+            await _add_step(
+                db,
+                run,
+                "reviewer",
+                step_index,
+                StepStatus.COMPLETED.value,
+                {"iteration": iteration, **review},
+                review.get("tokens_in", 0),
+                review.get("tokens_out", 0),
+            )
+            step_index += 1
+            await db.commit()
+        else:
+            # AB-3：无 Reviewer 臂，测试是唯一闸门。
+            review = {"verdict": "skipped", "reason": "reviewer disabled"}
         last_review = review
-        await _add_step(
-            db,
-            run,
-            "reviewer",
-            step_index,
-            StepStatus.COMPLETED.value,
-            {"iteration": iteration, **review},
-            review.get("tokens_in", 0),
-            review.get("tokens_out", 0),
-        )
-        step_index += 1
-        await db.commit()
 
-        if review.get("verdict") == "pass" and report.get("passed"):
+        review_passed = (not reviewer_enabled) or review.get("verdict") == "pass"
+        if review_passed and report.get("passed"):
             blackboard.review = review
             run.blackboard = blackboard.to_dict()
             run.result = {
@@ -429,4 +435,110 @@ async def execute_change(db: AsyncSession, run: AgentRun, workspace: Workspace) 
     }
     run.status = RunStatus.FAILED.value
     run.finished_at = _now()
+    await db.commit()
+
+
+async def execute_single_change(
+    db: AsyncSession, run: AgentRun, workspace: Workspace
+) -> None:
+    """单 Agent 变更基线：检索一次 + 一次生成 patch + 测试，没有 Planner / Reviewer。"""
+    from app.agents.orchestrator import _now, _retrieve_context
+
+    blackboard = Blackboard(goal=run.goal, task_type=run.task_type, plan=[])
+    gateway = LLMGateway()
+    hits, citations, context, step_index = await _retrieve_context(
+        db, run, workspace, blackboard, 1
+    )
+    files_context = _file_excerpts(workspace, hits)
+
+    try:
+        patch = await _propose_patch(gateway, run, context, None, files_context)
+    except Exception as exc:
+        logger.warning("single-agent coder failed: %s", exc)
+        await _add_step(
+            db,
+            run,
+            "coder",
+            step_index,
+            StepStatus.FAILED.value,
+            {"error": str(exc)[:1000]},
+        )
+        run.result = {
+            **(run.result or {}),
+            "citations": citations,
+            "patch": {},
+            "test_report": {},
+            "review": {"verdict": "skipped", "reason": "single agent"},
+            "iterations": 0,
+            "applied": False,
+            "error": f"coder_failed: {exc}"[:4000],
+        }
+        run.status = RunStatus.FAILED.value
+        run.finished_at = _now()
+        await db.commit()
+        return
+
+    await _add_step(
+        db,
+        run,
+        "coder",
+        step_index,
+        StepStatus.COMPLETED.value,
+        {
+            "summary": patch["summary"],
+            "files": patch["files"],
+            "diff": patch["diff"][:12000],
+        },
+        patch["tokens_in"],
+        patch["tokens_out"],
+    )
+    step_index += 1
+    await db.commit()
+
+    try:
+        report = await _run_tests_in_temp(workspace, patch["diff"])
+    except Exception as exc:
+        report = {
+            "status": "error",
+            "passed": False,
+            "summary": {},
+            "stdout": "",
+            "stderr": str(exc)[:TEST_OUTPUT_TAIL],
+            "duration_ms": 0,
+            "temp_cleaned": True,
+        }
+    await _add_step(
+        db,
+        run,
+        "tester",
+        step_index,
+        StepStatus.COMPLETED.value if report.get("passed") else StepStatus.FAILED.value,
+        {
+            "status": report.get("status"),
+            "passed": report.get("passed"),
+            "exit_code": report.get("exit_code"),
+            "summary": report.get("summary"),
+            "stderr": report.get("stderr", "")[:2000],
+        },
+    )
+    step_index += 1
+    await db.commit()
+
+    run.blackboard = blackboard.to_dict()
+    run.result = {
+        **(run.result or {}),
+        "citations": citations,
+        "patch": patch,
+        "test_report": report,
+        "review": {"verdict": "skipped", "reason": "single agent"},
+        "iterations": 0,
+        "applied": False,
+    }
+    if report.get("passed"):
+        run.result["approval_gate"] = "diff"
+        run.status = RunStatus.WAITING_APPROVAL.value
+    else:
+        run.result["error"] = "tests_failed_single"
+        run.status = RunStatus.FAILED.value
+        run.finished_at = _now()
     await db.commit()

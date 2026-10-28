@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""汇总 E 组人工 rubric 分数。
+"""汇总 E 组人工 rubric 分数（真实改码任务 v0.3）。
 
 用法：
 
-    python benchmarks/score.py benchmarks/results/2026-10-28-E-multi-v02b
+    python benchmarks/score.py benchmarks/results/2026-10-29-E-multi-v03
     python benchmarks/score.py <run_dir> --review path/to/agent_review.csv
 
 分数必须全部填完；缺分或格式不对会直接报错，**不会**把空值当 0 计算。
+成功定义：correctness == 2 且 test_result == 2 且 hallucination == 1。
 """
 
 from __future__ import annotations
@@ -21,14 +22,14 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
 
-SCORE_FIELDS = ("correctness", "citation_fidelity", "actionability", "hallucination")
+SCORE_FIELDS = ("correctness", "minimality", "test_result", "hallucination")
 RANGES = {
     "correctness": (0, 2),
-    "citation_fidelity": (0, 2),
-    "actionability": (0, 2),
+    "minimality": (0, 2),
+    "test_result": (0, 2),
     "hallucination": (0, 1),
 }
-REQUIRED_COLUMNS = {"task_id", "mode", *SCORE_FIELDS}
+REQUIRED_COLUMNS = {"task_id", "arm", *SCORE_FIELDS}
 
 
 class ScoreError(RuntimeError):
@@ -75,7 +76,7 @@ def load_review(path: Path) -> list[dict[str, Any]]:
             parsed.append(
                 {
                     "task_id": task_id,
-                    "mode": (row.get("mode") or "unknown").strip() or "unknown",
+                    "arm": (row.get("arm") or "unknown").strip() or "unknown",
                     **values,
                     "note": (row.get("note") or "").strip(),
                 }
@@ -94,40 +95,42 @@ def _mean(values: list[int]) -> float:
     return sum(values) / len(values) if values else 0.0
 
 
+def _is_success(row: dict[str, Any]) -> bool:
+    return (
+        row["correctness"] == 2
+        and row["test_result"] == 2
+        and row["hallucination"] == 1
+    )
+
+
 def summarize(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     groups: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
-        groups.setdefault(row["mode"], []).append(row)
+        groups.setdefault(row["arm"], []).append(row)
 
     summary: list[dict[str, Any]] = []
-    for mode, group in sorted(groups.items()):
-        successes = sum(
-            1
-            for row in group
-            if row["correctness"] == 2 and row["hallucination"] == 1
-        )
+    for arm, group in sorted(groups.items()):
+        successes = sum(1 for row in group if _is_success(row))
         summary.append(
             {
-                "mode": mode,
+                "arm": arm,
                 "tasks": len(group),
                 "correctness_mean": _mean([row["correctness"] for row in group]),
-                "citation_fidelity_mean": _mean([row["citation_fidelity"] for row in group]),
-                "actionability_mean": _mean([row["actionability"] for row in group]),
+                "minimality_mean": _mean([row["minimality"] for row in group]),
+                "test_result_mean": _mean([row["test_result"] for row in group]),
                 "hallucination_rate": _mean([1 - row["hallucination"] for row in group]),
                 "successes": successes,
                 "success_rate": successes / len(group),
             }
         )
-    overall_successes = sum(
-        1 for row in rows if row["correctness"] == 2 and row["hallucination"] == 1
-    )
+    overall_successes = sum(1 for row in rows if _is_success(row))
     summary.append(
         {
-            "mode": "ALL",
+            "arm": "ALL",
             "tasks": len(rows),
             "correctness_mean": _mean([row["correctness"] for row in rows]),
-            "citation_fidelity_mean": _mean([row["citation_fidelity"] for row in rows]),
-            "actionability_mean": _mean([row["actionability"] for row in rows]),
+            "minimality_mean": _mean([row["minimality"] for row in rows]),
+            "test_result_mean": _mean([row["test_result"] for row in rows]),
             "hallucination_rate": _mean([1 - row["hallucination"] for row in rows]),
             "successes": overall_successes,
             "success_rate": overall_successes / len(rows),
@@ -142,11 +145,11 @@ def _fmt(value: float) -> str:
 
 def write_csv(path: Path, summary: list[dict[str, Any]]) -> None:
     fields = [
-        "mode",
+        "arm",
         "tasks",
         "correctness_mean",
-        "citation_fidelity_mean",
-        "actionability_mean",
+        "minimality_mean",
+        "test_result_mean",
         "hallucination_rate",
         "successes",
         "success_rate",
@@ -157,11 +160,11 @@ def write_csv(path: Path, summary: list[dict[str, Any]]) -> None:
         for row in summary:
             writer.writerow(
                 {
-                    "mode": row["mode"],
+                    "arm": row["arm"],
                     "tasks": row["tasks"],
                     "correctness_mean": _fmt(row["correctness_mean"]),
-                    "citation_fidelity_mean": _fmt(row["citation_fidelity_mean"]),
-                    "actionability_mean": _fmt(row["actionability_mean"]),
+                    "minimality_mean": _fmt(row["minimality_mean"]),
+                    "test_result_mean": _fmt(row["test_result_mean"]),
                     "hallucination_rate": _fmt(row["hallucination_rate"]),
                     "successes": row["successes"],
                     "success_rate": _fmt(row["success_rate"]),
@@ -173,16 +176,16 @@ def markdown(summary: list[dict[str, Any]], run_label: str) -> str:
     lines = [
         f"# E 组人工评分 · `{run_label}`",
         "",
-        "> success = correctness=2 且 hallucination=1；"
+        "> success = correctness=2 且 test_result=2 且 hallucination=1；"
         "hallucination_rate = 出现编造的比例（越低越好）。",
         "",
-        "| 模式 | 题数 | correctness | citation_fidelity | actionability | hallucination_rate | 成功数 | 成功率 |",
+        "| 臂 | 题数 | correctness | minimality | test_result | hallucination_rate | 成功数 | 成功率 |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for row in summary:
         lines.append(
-            f"| {row['mode']} | {row['tasks']} | {_fmt(row['correctness_mean'])} | "
-            f"{_fmt(row['citation_fidelity_mean'])} | {_fmt(row['actionability_mean'])} | "
+            f"| {row['arm']} | {row['tasks']} | {_fmt(row['correctness_mean'])} | "
+            f"{_fmt(row['minimality_mean'])} | {_fmt(row['test_result_mean'])} | "
             f"{_fmt(row['hallucination_rate'])} | {row['successes']} | "
             f"{_fmt(row['success_rate'])} |"
         )

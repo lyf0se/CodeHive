@@ -140,9 +140,15 @@ python benchmarks/runner.py retrieval --variant vector --rerank --label 2026-10-
 E：端到端分析任务：
 
 ```bash
-python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json --agent-mode multi --label 2026-10-28-E-multi-demo
-python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json --agent-mode single --label 2026-10-28-E-single-demo
+# E v0.3：真实改码任务，三臂对照（auto 自动批准 plan/diff，跑完自动还原工作区）
+python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json --agent-mode single --label 2026-10-29-E-single-demo --final
+python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json --agent-mode multi --reviewer off --label 2026-10-29-E-multi-noreview-demo --final
+python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json --agent-mode multi --reviewer on --label 2026-10-29-E-multi-demo --final
 ```
+
+`--approve auto|manual` 控制是否自动批准 plan / diff gate；`--reviewer on|off` 对应
+AB-3 的「有/无 Reviewer」两臂。agent 实验只允许 `examples/*`，runner 会拒绝仓库根；
+每题开始与结束都会检查并还原工作区。
 
 跑完后在同目录 `agent_review.csv` 里按 [benchmarks/rubrics/agent_rubric.md](benchmarks/rubrics/agent_rubric.md)
 打分（四个维度，分数不能留空），再运行：

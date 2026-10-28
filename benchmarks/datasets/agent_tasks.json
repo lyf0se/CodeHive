@@ -1,76 +1,94 @@
 {
-  "version": "v0.2",
-  "description": "CodeHive E 端到端分析任务集 v0.2：覆盖 sample-python / sample-java / CodeHive 自身三个工作区，共 10 题，只读分析，不修改代码。",
+  "version": "v0.3",
+  "description": "CodeHive E 组 v0.3：11 个真实改码任务，覆盖 bug 修复 / 小功能 / 重构 / 测试补齐；只允许 examples/sample-python 与 examples/sample-java，禁止指向 CodeHive 自身。",
   "items": [
     {
-      "id": "ag-py-001",
+      "id": "py-bug-001",
       "workspace": "examples/sample-python",
-      "task_type": "analysis",
-      "goal": "分析 OrderService.create_order 的库存预留与订单持久化流程，指出失败时的补偿缺口，并给出关键代码位置。",
-      "notes": "期望覆盖 app/service.py 的 create_order 与 InventoryClient.reserve；评分时看是否指出 reserve 成功后无补偿。"
+      "task_type": "change",
+      "category": "bugfix",
+      "goal": "修复 OrderRepository.next_id 的并发缺陷：两个线程同时调用时可能拿到相同的订单 id。请用 threading.Lock 保护 read-then-increment，并保持现有测试全部通过。",
+      "notes": "验收：next_id 内部加锁；连续/并发调用 id 唯一；现有 14 个测试通过。相关文件 app/repository.py。"
     },
     {
-      "id": "ag-py-002",
+      "id": "py-bug-002",
       "workspace": "examples/sample-python",
-      "task_type": "analysis",
-      "goal": "分析 OrderService.cancel_order 的状态校验逻辑：哪些状态不能取消？订单不存在时会发生什么？请给出代码位置。",
-      "notes": "期望覆盖 cancel_order、OrderStatus.SHIPPED、OrderNotFoundError；不要求精确到行号。"
+      "task_type": "change",
+      "category": "bugfix",
+      "goal": "订单已经取消后再次调用 cancel_order 仍然会成功，这不符合状态机。请让重复取消抛出 InvalidOrderError，并补一条回归测试。",
+      "notes": "验收：已取消订单再取消抛 InvalidOrderError；SHIPPED 仍抛 InvalidOrderError；新增回归测试且全部测试通过。相关文件 app/service.py、tests/test_order_service.py。"
     },
     {
-      "id": "ag-py-003",
+      "id": "py-feat-001",
       "workspace": "examples/sample-python",
-      "task_type": "analysis",
-      "goal": "分析 best_discount 与 BulkDiscount、PercentageDiscount 的协作方式，说明系统如何选出最优惠折扣。",
-      "notes": "期望覆盖 app/discount.py 的策略接口与 best_discount 的 max 选择。"
+      "task_type": "change",
+      "category": "feature",
+      "goal": "给 OrderService 增加 list_active_orders(customer_id)，只返回未取消的订单，保持与仓储一致的返回顺序。",
+      "notes": "验收：新方法存在；过滤 status=CANCELLED；不改变现有方法；现有测试通过。相关文件 app/service.py。"
     },
     {
-      "id": "ag-py-004",
+      "id": "py-feat-002",
       "workspace": "examples/sample-python",
-      "task_type": "analysis",
-      "goal": "订单仓储的 next_id 为什么在并发下不安全？如果要修复，应该改哪些代码？请给出文件与行号。",
-      "notes": "期望覆盖 app/repository.py 的 next_id 与 app/service.py 的调用点；评分时看是否指出 read-then-increment 非原子。"
+      "task_type": "change",
+      "category": "feature",
+      "goal": "给 OrderRepository 增加 remove(order_id) 方法，并在 OrderService 增加 remove_order(order_id) 包装；订单不存在时抛 OrderNotFoundError。",
+      "notes": "验收：remove 后 get 返回 None、count 减少；未知 id 抛 OrderNotFoundError；现有测试通过。相关文件 app/repository.py、app/service.py。"
     },
     {
-      "id": "ag-jv-001",
+      "id": "py-ref-001",
+      "workspace": "examples/sample-python",
+      "task_type": "change",
+      "category": "refactor",
+      "goal": "OrderService.quote 和 create_order 都在重复计算 items 小计，请抽成一个私有方法 _subtotal(items)，行为保持不变，现有测试必须全绿。",
+      "notes": "验收：新增 _subtotal 并被 quote / create_order 复用；返回金额与原来一致；不修改无关文件；14 个测试通过。相关文件 app/service.py。"
+    },
+    {
+      "id": "py-test-001",
+      "workspace": "examples/sample-python",
+      "task_type": "change",
+      "category": "test",
+      "goal": "为 BulkDiscount 补两个边界测试：总数量正好等于 threshold 时触发折扣；总数量略低于 threshold 时不触发。",
+      "notes": "验收：tests/test_discount.py 新增 2 个测试；断言金额正确；全部测试通过。相关文件 app/discount.py、tests/test_discount.py。"
+    },
+    {
+      "id": "jv-bug-001",
       "workspace": "examples/sample-java",
-      "task_type": "analysis",
-      "goal": "分析 OrderService.createOrder 的库存预留与订单落库流程，指出失败时的补偿缺口，并给出关键代码位置。",
-      "notes": "期望覆盖 OrderService.java 的 createOrder 与 InventoryClient.reserve；Java 版同样没有补偿。"
+      "task_type": "change",
+      "category": "bugfix",
+      "goal": "OrderRepository.nextId 用普通 long 自增，并发下可能重复。请改用 AtomicLong，并保持现有测试全部通过。",
+      "notes": "验收：nextId 使用 AtomicLong（getAndIncrement）；id 不重复；现有 13 个测试通过。相关文件 src/main/java/.../OrderRepository.java。"
     },
     {
-      "id": "ag-jv-002",
+      "id": "jv-bug-002",
       "workspace": "examples/sample-java",
-      "task_type": "analysis",
-      "goal": "订单取消时如何校验状态？已发货订单和不存在订单分别会怎样？给出实现位置。",
-      "notes": "期望覆盖 OrderService.cancelOrder、Order.ship/cancel、OrderNotFoundException。"
+      "task_type": "change",
+      "category": "bugfix",
+      "goal": "Order.cancel() 对已经取消的订单仍然静默成功。请在 OrderService.cancelOrder 中让重复取消抛 InvalidOrderException，并保持现有测试通过。",
+      "notes": "验收：重复取消抛 InvalidOrderException；SHIPPED 仍抛 InvalidOrderException；现有测试通过。相关文件 OrderService.java、Order.java。"
     },
     {
-      "id": "ag-jv-003",
+      "id": "jv-feat-001",
       "workspace": "examples/sample-java",
-      "task_type": "analysis",
-      "goal": "BulkDiscount 与 PercentageDiscount 的折扣选择逻辑是什么？bestDiscount 如何选出最优策略？",
-      "notes": "期望覆盖 DiscountPolicy、两个实现类的 discountFor，以及 OrderService.bestDiscount。"
+      "task_type": "change",
+      "category": "feature",
+      "goal": "给 OrderService 增加 countOrders(String customerId)，返回该客户的订单数量，复用 OrderRepository.findByCustomer。",
+      "notes": "验收：新方法存在且返回 int；复用 findByCustomer；不改现有行为；现有测试通过。相关文件 OrderService.java。"
     },
     {
-      "id": "ag-jv-004",
+      "id": "jv-ref-001",
       "workspace": "examples/sample-java",
-      "task_type": "analysis",
-      "goal": "OrderRepository.nextId 的并发缺陷是什么？在 Java 版本里应该怎么修复？",
-      "notes": "期望覆盖 OrderRepository.nextId；修复建议可以是 AtomicLong 或数据库序列。"
+      "task_type": "change",
+      "category": "refactor",
+      "goal": "OrderService.quote 里直接 stream 计算小计，请抽出 private BigDecimal subtotal(List<OrderItem>)，让 quote 使用它，行为保持不变。",
+      "notes": "验收：新增私有 subtotal；quote 调用它；金额输出不变；不修改无关文件；13 个测试通过。相关文件 OrderService.java。"
     },
     {
-      "id": "ag-ch-001",
-      "workspace": ".",
-      "task_type": "analysis",
-      "goal": "混合检索的 RRF 融合在哪个文件实现？常数 k 是多少？请解释每个分支的权重来源。",
-      "notes": "期望覆盖 backend/app/kb/retrieval.py 的 _fuse、hybrid_search、RRF_K=60 与四个分支的 weight。"
-    },
-    {
-      "id": "ag-ch-002",
-      "workspace": ".",
-      "task_type": "analysis",
-      "goal": "一次索引任务失败时，系统如何保证旧快照仍然可用？请指出关键函数和赋值位置。",
-      "notes": "期望覆盖 backend/app/services/index_service.py 的 run_index_job 异常处理与 _index_workspace 末尾的 active_index_job_id 赋值。"
+      "id": "jv-test-001",
+      "workspace": "examples/sample-java",
+      "task_type": "change",
+      "category": "test",
+      "goal": "为 OrderItem 补测试：数量为 0 或负数时构造应抛 IllegalArgumentException，并验证合法数量时 subtotal 正确。",
+      "notes": "验收：在现有测试类中新增测试方法；断言异常与金额；全部测试通过。相关文件 OrderItem.java、src/test/java/.../OrderServiceTest.java 或 DiscountTest.java。"
     }
   ]
 }

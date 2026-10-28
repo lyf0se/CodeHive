@@ -16,6 +16,7 @@ import argparse
 import csv
 import json
 import os
+import subprocess
 import sys
 import time
 import urllib.error
@@ -44,6 +45,7 @@ SUMMARY_FIELDS = [
     "run_label",
     "variant",
     "agent_mode",
+    "reviewer",
     "status",
     "tie_break",
     "dataset_version",
@@ -62,6 +64,10 @@ SUMMARY_FIELDS = [
     "total_tokens",
     "avg_citations",
     "avg_steps",
+    "avg_rework",
+    "avg_interventions",
+    "avg_diff_lines",
+    "test_pass_rate",
     "index_job_id",
     "model",
     "created_at",
@@ -765,31 +771,151 @@ def _poll_run(base_url: str, run_id: str, timeout_s: float, interval_s: float) -
         time.sleep(interval_s)
 
 
+AGENT_TERMINAL = {"completed", "failed", "cancelled"}
+
+# agent 实验只允许改 examples/*，绝不允许指向仓库根（CodeHive 自身）。
+ALLOWED_AGENT_PREFIX = "examples/"
+
+
+def _workspace_rel(workspace: dict[str, Any]) -> str:
+    root = Path(workspace["root_path"]).resolve()
+    try:
+        return root.relative_to(REPO_ROOT.resolve()).as_posix()
+    except ValueError as exc:
+        raise SystemExit(
+            f"agent workspace must be inside the repository: {root}"
+        ) from exc
+
+
+def _assert_agent_workspace(workspace: dict[str, Any]) -> str:
+    rel = _workspace_rel(workspace)
+    if rel in {"", "."} or not rel.startswith(ALLOWED_AGENT_PREFIX):
+        raise SystemExit(
+            f"agent runs are restricted to {ALLOWED_AGENT_PREFIX}*; refusing {rel or '.'}"
+        )
+    return rel
+
+
+def _git_status(rel_path: str) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "status", "--porcelain", "--", rel_path],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SystemExit(f"git status failed: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def _git_restore(rel_path: str) -> None:
+    result = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "checkout", "--", rel_path],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SystemExit(f"git checkout -- {rel_path} failed: {result.stderr.strip()}")
+
+
+def _drive_run(
+    base_url: str,
+    run_id: str,
+    approve: str,
+    timeout_s: float,
+    interval_s: float,
+) -> tuple[dict[str, Any], int]:
+    """轮询运行；auto 模式自动批准 plan / diff 两个 gate。"""
+    interventions = 0
+    deadline = time.monotonic() + timeout_s
+    while True:
+        detail = api_request(base_url, "GET", f"/api/agent-runs/{run_id}")
+        status = detail.get("status")
+        if status == "waiting_approval":
+            gate = (detail.get("result") or {}).get("approval_gate", "plan")
+            if approve == "auto":
+                try:
+                    api_request(
+                        base_url,
+                        "POST",
+                        f"/api/agent-runs/{run_id}/approve",
+                        {"approve": True, "gate": gate, "comment": "runner auto-approve"},
+                    )
+                    interventions += 1
+                except ApiError as exc:
+                    # 状态刚被后台任务推进时可能撞上 409；继续轮询即可。
+                    if "HTTP 409" not in str(exc):
+                        raise
+                    time.sleep(interval_s)
+                continue
+            return detail, interventions
+        if status in AGENT_TERMINAL:
+            return detail, interventions
+        if time.monotonic() >= deadline:
+            detail["status"] = "timeout"
+            detail.setdefault("result", {})["error"] = (
+                f"polling timed out after {timeout_s:.0f}s"
+            )
+            return detail, interventions
+        time.sleep(interval_s)
+
+
+def _run_workspace_tests(base_url: str, workspace_id: str, timeout_s: int = 600) -> dict[str, Any]:
+    return api_request(
+        base_url,
+        "POST",
+        f"/api/workspaces/{workspace_id}/tests/run",
+        {"timeout_seconds": timeout_s},
+        timeout=float(timeout_s) + 60,
+    )
+
+
 def cmd_agent(args: argparse.Namespace) -> int:
     tasks_path = Path(args.tasks).expanduser()
     dataset = load_json(tasks_path)
     version = str(dataset.get("version") or "unknown")
     agent_mode = args.agent_mode
+    reviewer_on = args.reviewer == "on"
+    approve_mode = args.approve
+    arm = (
+        "single"
+        if agent_mode == "single"
+        else ("multi" if reviewer_on else "multi-noreview")
+    )
+    # single 模式没有 Reviewer，报告里不要写成 on。
+    reviewer_label = "n/a" if agent_mode == "single" else ("on" if reviewer_on else "off")
     label = _safe_label(
-        args.label or f"{datetime.now().strftime('%Y-%m-%d-%H%M%S')}-E-{agent_mode}"
+        args.label or f"{datetime.now().strftime('%Y-%m-%d-%H%M%S')}-E-{arm}"
     )
     base_url = args.base_url
 
     selected = select_items(dataset["items"], args.workspace, base_url)
     ai = _ai_view(base_url)
+    if any(str(task.get("task_type", "change")) != "change" for task, _ in selected):
+        raise SystemExit("E v0.3 requires every task to have task_type=change")
 
     rows: list[dict[str, Any]] = []
     index_jobs: dict[str, str] = {}
     run_ids: list[str] = []
     for task, workspace in selected:
+        rel_path = _assert_agent_workspace(workspace)
+        dirty = _git_status(rel_path)
+        if dirty:
+            raise SystemExit(
+                f"workspace {rel_path} is not clean before the task:\n{dirty}"
+            )
+
         index = _index_for(base_url, workspace["id"])
         if index.get("index_job_id"):
             index_jobs[_workspace_label(workspace)] = index["index_job_id"]
 
-        task_type = task.get("task_type", "analysis")
+        task_type = task.get("task_type", "change")
         started = time.perf_counter()
         error = ""
         detail: dict[str, Any] = {}
+        interventions = 0
+        run_id = ""
         try:
             created = api_request(
                 base_url,
@@ -798,57 +924,114 @@ def cmd_agent(args: argparse.Namespace) -> int:
                 {
                     "goal": task["goal"],
                     "task_type": task_type,
-                    "dry_run": task_type == "analysis",
+                    "dry_run": False,
                     "agent_mode": agent_mode,
+                    "reviewer": reviewer_on,
                 },
                 timeout=60.0,
             )
             run_id = str(created["id"])
             run_ids.append(run_id)
-            detail = _poll_run(base_url, run_id, args.timeout, args.poll_interval)
+            detail, interventions = _drive_run(
+                base_url, run_id, approve_mode, args.timeout, args.poll_interval
+            )
         except ApiError as exc:
             error = str(exc)
-            run_id = ""
         duration_s = time.perf_counter() - started
+
+        status = detail.get("status", "error")
+        if status == "timeout":
+            # 不还原：运行可能仍在执行，等下一次人工处理。
+            raise SystemExit(
+                f"task {task['id']} timed out; workspace {rel_path} was left untouched "
+                "for inspection"
+            )
 
         steps = detail.get("steps") or []
         result = detail.get("result") or {}
         review = result.get("review") or {}
+        test_before = result.get("test_report") or {}
         tokens_in = sum(int(step.get("tokens_in") or 0) for step in steps)
         tokens_out = sum(int(step.get("tokens_out") or 0) for step in steps)
         citations = len(result.get("citations") or [])
+        diff = (result.get("patch") or {}).get("diff") or ""
+        applied = bool(result.get("applied"))
         if not error:
             error = str(result.get("error") or "")
 
+        test_after: dict[str, Any] = {}
+        if status == "completed" and applied:
+            try:
+                test_after = _run_workspace_tests(base_url, workspace["id"])
+            except ApiError as exc:
+                error = f"post_apply_tests_failed: {exc}"[:1000]
+
+        success = (
+            status == "completed"
+            and applied
+            and str(test_after.get("status") or "") == "passed"
+        )
         rows.append(
             {
                 "id": task["id"],
                 "workspace": _workspace_label(workspace),
+                "category": task.get("category", ""),
                 "task_type": task_type,
                 "agent_mode": agent_mode,
-                "goal": task["goal"],
-                "status": detail.get("status", "error"),
+                "reviewer": reviewer_label,
+                "approve": approve_mode,
+                "status": status,
+                "applied": int(applied),
+                "success": int(success),
+                "iterations": int(result.get("iterations") or 0),
+                "interventions": interventions,
+                "diff_lines": len(diff.splitlines()),
                 "duration_s": f"{duration_s:.2f}",
                 "tokens_in": tokens_in,
                 "tokens_out": tokens_out,
                 "tokens_total": tokens_in + tokens_out,
                 "citations": citations,
                 "steps": len(steps),
+                "test_before": str(test_before.get("status") or ""),
+                "test_after": str(test_after.get("status") or ""),
+                "test_passed_after_apply": int(
+                    str(test_after.get("status") or "") == "passed"
+                ),
                 "review_verdict": review.get("verdict", ""),
                 "run_id": run_id,
                 "error": error,
             }
         )
 
+        _git_restore(rel_path)
+        remaining = _git_status(rel_path)
+        if remaining:
+            raise SystemExit(
+                f"workspace {rel_path} is still dirty after restore:\n{remaining}"
+            )
+
+    # 整批结束后再确认 examples/ 没有被留下改动。
+    leftover = _git_status("examples")
+    if leftover:
+        raise SystemExit(f"examples/ is dirty after the batch:\n{leftover}")
+
     completed = sum(1 for row in rows if row["status"] == "completed")
+    successes = sum(int(row["success"]) for row in rows)
     summary = {
         "tasks": len(rows),
         "completed": completed,
-        "success_rate": completed / len(rows) if rows else 0.0,
+        "successes": successes,
+        "success_rate": successes / len(rows) if rows else 0.0,
         "avg_duration_s": _mean(float(row["duration_s"]) for row in rows),
         "total_tokens": sum(int(row["tokens_total"]) for row in rows),
         "avg_citations": _mean(row["citations"] for row in rows),
         "avg_steps": _mean(int(row["steps"]) for row in rows),
+        "avg_rework": _mean(int(row["iterations"]) for row in rows),
+        "avg_interventions": _mean(int(row["interventions"]) for row in rows),
+        "avg_diff_lines": _mean(int(row["diff_lines"]) for row in rows),
+        "test_pass_rate": _mean(
+            1.0 if row["test_after"] == "passed" else 0.0 for row in rows
+        ),
     }
     scope = _scope(selected)
     unique_index_jobs = sorted(set(index_jobs.values()))
@@ -860,34 +1043,44 @@ def cmd_agent(args: argparse.Namespace) -> int:
     fields = [
         "id",
         "workspace",
+        "category",
         "task_type",
         "agent_mode",
-        "goal",
+        "reviewer",
+        "approve",
         "status",
+        "applied",
+        "success",
+        "iterations",
+        "interventions",
+        "diff_lines",
         "duration_s",
         "tokens_in",
         "tokens_out",
         "tokens_total",
         "citations",
         "steps",
+        "test_before",
+        "test_after",
+        "test_passed_after_apply",
         "review_verdict",
         "run_id",
         "error",
     ]
     write_csv(csv_path, fields, rows)
+
     review_path = run_dir / "agent_review.csv"
-    # 已存在时不要覆盖：人工分数比模板重要。
     if not review_path.exists():
         write_csv(
             review_path,
-            ["task_id", "mode", "correctness", "citation_fidelity", "actionability", "hallucination", "note"],
+            ["task_id", "arm", "correctness", "minimality", "test_result", "hallucination", "note"],
             [
                 {
                     "task_id": row["id"],
-                    "mode": agent_mode,
+                    "arm": arm,
                     "correctness": "",
-                    "citation_fidelity": "",
-                    "actionability": "",
+                    "minimality": "",
+                    "test_result": "",
                     "hallucination": "",
                     "note": "",
                 }
@@ -899,7 +1092,8 @@ def cmd_agent(args: argparse.Namespace) -> int:
     summary_row = {
         "suite": "E",
         "run_label": label,
-        "variant": f"{agent_mode}-agent",
+        "variant": f"{arm}-agent",
+        "agent_mode": agent_mode,
         "status": "final" if args.final else "audit",
         "tie_break": TIE_BREAK,
         "dataset_version": version,
@@ -910,8 +1104,12 @@ def cmd_agent(args: argparse.Namespace) -> int:
         "total_tokens": summary["total_tokens"],
         "avg_citations": f"{summary['avg_citations']:.2f}",
         "avg_steps": f"{summary['avg_steps']:.2f}",
+        "avg_rework": f"{summary['avg_rework']:.2f}",
+        "avg_interventions": f"{summary['avg_interventions']:.2f}",
+        "avg_diff_lines": f"{summary['avg_diff_lines']:.2f}",
+        "test_pass_rate": _fmt(summary["test_pass_rate"]),
+        "reviewer": reviewer_label,
         "index_job_id": index_job_id or "",
-        "agent_mode": agent_mode,
         "model": ai["llm_model"],
         "created_at": created_at,
     }
@@ -919,20 +1117,29 @@ def cmd_agent(args: argparse.Namespace) -> int:
 
     metrics = {
         "tie_break": TIE_BREAK,
-        "dataset": str(tasks_path.relative_to(REPO_ROOT)) if tasks_path.is_relative_to(REPO_ROOT) else str(tasks_path),
+        "agent_mode": agent_mode,
+        "reviewer": reviewer_label,
+        "approve": approve_mode,
+        "dataset": str(tasks_path.relative_to(REPO_ROOT))
+        if tasks_path.is_relative_to(REPO_ROOT)
+        else str(tasks_path),
         "dataset_version": version,
         "workspace_scope": scope,
         "index_jobs": index_jobs,
         "llm": {"provider": ai["llm_provider"], "model": ai["llm_model"]},
         "embedding_model": ai["embedding_model"],
-        "agent_mode": agent_mode,
         "tasks": summary["tasks"],
         "completed": summary["completed"],
+        "successes": summary["successes"],
         "success_rate": round(summary["success_rate"], 4),
         "avg_duration_s": round(summary["avg_duration_s"], 2),
         "total_tokens": summary["total_tokens"],
         "avg_citations": round(summary["avg_citations"], 2),
         "avg_steps": round(summary["avg_steps"], 2),
+        "avg_rework": round(summary["avg_rework"], 2),
+        "avg_interventions": round(summary["avg_interventions"], 2),
+        "avg_diff_lines": round(summary["avg_diff_lines"], 2),
+        "test_pass_rate": round(summary["test_pass_rate"], 4),
         "run_ids": run_ids,
     }
     run_id = _record_run(
@@ -956,17 +1163,20 @@ def cmd_agent(args: argparse.Namespace) -> int:
         summary=summary,
         rows=rows,
         agent_mode=agent_mode,
+        reviewer=reviewer_label,
+        approve=approve_mode,
+        arm=arm,
     )
     markdown_path.parent.mkdir(parents=True, exist_ok=True)
     markdown_path.write_text(markdown, encoding="utf-8")
 
-    print(_agent_summary_table(label, summary, agent_mode))
+    print(_agent_summary_table(label, summary, arm))
     print(f"\nbenchmark_runs id: {run_id}")
     print(f"CSV:      {csv_path}")
     print(f"review:   {review_path} (rubric scores pending)")
     print(f"markdown: {markdown_path}")
-    if any(row["status"] != "completed" for row in rows):
-        print("\n[warn] at least one task did not complete; see the status column", file=sys.stderr)
+    if any(not row["success"] for row in rows):
+        print("\n[warn] at least one task did not pass after apply; see the CSV", file=sys.stderr)
     return 0
 
 
@@ -981,14 +1191,20 @@ def _agent_markdown(
     summary: dict[str, Any],
     rows: list[dict[str, Any]],
     agent_mode: str,
+    reviewer: str,
+    approve: str,
+    arm: str,
 ) -> str:
     lines = [
-        "# 实验 E · 端到端分析任务",
+        "# 实验 E · 端到端研发任务",
         "",
         "| 配置 | 值 |",
         "|---|---|",
         f"| run_label | `{label}` |",
+        f"| arm | `{arm}` |",
         f"| agent_mode | `{agent_mode}` |",
+        f"| reviewer | `{reviewer}` |",
+        f"| approve | `{approve}` |",
         f"| workspace | `{workspace_scope}` |",
         f"| tasks | `{tasks_path.name}` ({version}) |",
         f"| 对话模型 | `{ai['llm_provider']}/{ai['llm_model']}` |",
@@ -1001,9 +1217,13 @@ def _agent_markdown(
         "|---|---:|",
         f"| 任务数 | {summary['tasks']} |",
         f"| 完成数 | {summary['completed']} |",
-        f"| 成功率 | {_fmt(summary['success_rate'])} |",
-        f"| 平均耗时 (s) | {summary['avg_duration_s']:.2f} |",
+        f"| 成功率（测试通过 + 已落盘） | {_fmt(summary['success_rate'])} |",
+        f"| 平均返工轮数 | {summary['avg_rework']:.2f} |",
         f"| tokens 总数 | {summary['total_tokens']} |",
+        f"| 平均耗时 (s) | {summary['avg_duration_s']:.2f} |",
+        f"| 平均人工介入 | {summary['avg_interventions']:.2f} |",
+        f"| 平均 diff 行数 | {summary['avg_diff_lines']:.2f} |",
+        f"| 落盘后测试通过率 | {_fmt(summary['test_pass_rate'])} |",
         f"| 平均引用数 | {summary['avg_citations']:.2f} |",
         f"| 平均步骤数 | {summary['avg_steps']:.2f} |",
         "",
@@ -1011,15 +1231,15 @@ def _agent_markdown(
         "",
         "## 逐任务",
         "",
-        "| ID | 模式 | 任务 | 状态 | 耗时 (s) | tokens | 引用数 | 步骤 | 评审 |",
-        "|---|---|---|---|---:|---:|---:|---:|---|",
+        "| ID | 类别 | 状态 | 落盘 | 成功 | 返工 | 介入 | diff 行 | 耗时 (s) | tokens | 落盘前测试 | 落盘后测试 |",
+        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|",
     ]
     for row in rows:
-        goal = row["goal"][:80] + ("..." if len(row["goal"]) > 80 else "")
         lines.append(
-            f"| {row['id']} | {row['agent_mode']} | {_md(goal)} | {row['status']} | "
-            f"{row['duration_s']} | {row['tokens_total']} | {row['citations']} | "
-            f"{row['steps']} | {row['review_verdict'] or '-'} |"
+            f"| {row['id']} | {row['category']} | {row['status']} | {row['applied']} | "
+            f"{row['success']} | {row['iterations']} | {row['interventions']} | "
+            f"{row['diff_lines']} | {row['duration_s']} | {row['tokens_total']} | "
+            f"{row['test_before'] or '-'} | {row['test_after'] or '-'} |"
         )
     errors = [row for row in rows if row["error"]]
     if errors:
@@ -1042,17 +1262,16 @@ def _agent_markdown(
     return "\n".join(lines)
 
 
-def _agent_summary_table(label: str, summary: dict[str, Any], agent_mode: str) -> str:
+def _agent_summary_table(label: str, summary: dict[str, Any], arm: str) -> str:
     return "\n".join(
         [
-            f"## E · {agent_mode}-agent · `{label}`",
+            f"## E · {arm} · `{label}`",
             "",
-            "| 模式 | 任务数 | 完成数 | 成功率 | 平均耗时 (s) | tokens 总数 | 平均引用数 | 平均步骤数 |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|",
-            f"| {agent_mode} | {summary['tasks']} | {summary['completed']} | "
-            f"{_fmt(summary['success_rate'])} | {summary['avg_duration_s']:.2f} | "
-            f"{summary['total_tokens']} | {summary['avg_citations']:.2f} | "
-            f"{summary['avg_steps']:.2f} |",
+            "| 臂 | 题数 | 成功率 | 平均返工 | tokens | 时延 (s) | 人工介入 |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+            f"| {arm} | {summary['tasks']} | {_fmt(summary['success_rate'])} | "
+            f"{summary['avg_rework']:.2f} | {summary['total_tokens']} | "
+            f"{summary['avg_duration_s']:.2f} | {summary['avg_interventions']:.2f} |",
         ]
     )
 
@@ -1092,6 +1311,8 @@ def build_parser() -> argparse.ArgumentParser:
     agent.add_argument("--tasks", default=str(DEFAULT_TASKS), help="任务集路径")
     agent.add_argument("--label", help="run_label，同时作为结果目录名")
     agent.add_argument("--agent-mode", choices=["multi", "single"], default="multi")
+    agent.add_argument("--reviewer", choices=["on", "off"], default="on")
+    agent.add_argument("--approve", choices=["auto", "manual"], default="auto")
     agent.add_argument("--base-url", default=DEFAULT_BASE_URL)
     agent.add_argument("--timeout", type=float, default=600.0, help="单个任务的轮询超时（秒）")
     agent.add_argument("--poll-interval", type=float, default=2.0, help="轮询间隔（秒）")

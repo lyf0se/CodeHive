@@ -1,0 +1,2 @@
+﻿id,workspace,category,task_type,agent_mode,reviewer,approve,status,applied,success,iterations,interventions,diff_lines,duration_s,tokens_in,tokens_out,tokens_total,citations,steps,test_before,test_after,review_verdict,run_id,error
+py-bug-001,examples/sample-python,bugfix,change,multi,on,auto,completed,1,1,0,2,30,24.49,4792,576,5368,8,5,passed,passed,pass,a9f0a05e-578f-4b5f-835f-14edf9ebbb12,

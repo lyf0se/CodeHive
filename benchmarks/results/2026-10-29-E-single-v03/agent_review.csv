@@ -1,0 +1,12 @@
+﻿task_id,arm,correctness,minimality,test_result,hallucination,note
+py-bug-001,single,,,,,
+py-bug-002,single,,,,,
+py-feat-001,single,,,,,
+py-feat-002,single,,,,,
+py-ref-001,single,,,,,
+py-test-001,single,,,,,
+jv-bug-001,single,,,,,
+jv-bug-002,single,,,,,
+jv-feat-001,single,,,,,
+jv-ref-001,single,,,,,
+jv-test-001,single,,,,,

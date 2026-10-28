@@ -14,7 +14,15 @@ SPEC.loader.exec_module(score)
 
 
 def _write(path: Path, rows: list[dict[str, str]]) -> None:
-    fields = ["task_id", "mode", "correctness", "citation_fidelity", "actionability", "hallucination", "note"]
+    fields = [
+        "task_id",
+        "arm",
+        "correctness",
+        "minimality",
+        "test_result",
+        "hallucination",
+        "note",
+    ]
     with path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
@@ -22,26 +30,32 @@ def _write(path: Path, rows: list[dict[str, str]]) -> None:
             writer.writerow({field: row.get(field, "") for field in fields})
 
 
-def _row(task_id: str, mode: str, scores: tuple[int, int, int, int]) -> dict[str, str]:
-    correctness, citation, actionability, hallucination = scores
+def _row(task_id: str, arm: str, scores: tuple[int, int, int, int]) -> dict[str, str]:
+    correctness, minimality, test_result, hallucination = scores
     return {
         "task_id": task_id,
-        "mode": mode,
+        "arm": arm,
         "correctness": str(correctness),
-        "citation_fidelity": str(citation),
-        "actionability": str(actionability),
+        "minimality": str(minimality),
+        "test_result": str(test_result),
         "hallucination": str(hallucination),
     }
 
 
 def test_missing_score_is_an_error(tmp_path: Path) -> None:
     path = tmp_path / "agent_review.csv"
-    _write(path, [_row("t1", "multi", (2, 2, 2, 1)), {**_row("t2", "multi", (1, 1, 1, 1)), "correctness": ""}])
+    _write(
+        path,
+        [
+            _row("t1", "multi", (2, 2, 2, 1)),
+            {**_row("t2", "multi", (1, 1, 1, 1)), "test_result": ""},
+        ],
+    )
 
     with pytest.raises(score.ScoreError) as excinfo:
         score.load_review(path)
 
-    assert "t2: correctness is empty" in str(excinfo.value)
+    assert "t2: test_result is empty" in str(excinfo.value)
 
 
 def test_out_of_range_is_an_error(tmp_path: Path) -> None:
@@ -59,19 +73,20 @@ def test_success_denominator_and_means(tmp_path: Path) -> None:
     _write(
         path,
         [
-            _row("t1", "multi", (2, 2, 2, 1)),
-            _row("t2", "multi", (1, 1, 0, 1)),
-            _row("t3", "single", (2, 2, 2, 0)),
+            _row("t1", "multi", (2, 2, 2, 1)),  # success
+            _row("t2", "multi", (1, 1, 2, 1)),  # not success (correctness)
+            _row("t3", "single", (2, 1, 1, 0)),  # not success (test + hallucination)
         ],
     )
 
     rows = score.load_review(path)
-    summary = {item["mode"]: item for item in score.summarize(rows)}
+    summary = {item["arm"]: item for item in score.summarize(rows)}
 
     assert summary["multi"]["tasks"] == 2
     assert summary["multi"]["successes"] == 1
     assert summary["multi"]["success_rate"] == 0.5
     assert summary["multi"]["correctness_mean"] == 1.5
+    assert summary["multi"]["test_result_mean"] == 2.0
     assert summary["multi"]["hallucination_rate"] == 0.0
 
     assert summary["single"]["successes"] == 0

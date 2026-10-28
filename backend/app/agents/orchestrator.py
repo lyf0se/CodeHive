@@ -331,7 +331,13 @@ def _fallback_answer(hits: list[Any]) -> str:
 
 
 async def _execute_single(db: AsyncSession, run: AgentRun, workspace: Workspace) -> None:
-    """单 Agent 基线：Retriever + 一次 Analyzer 调用，没有 Planner / Reviewer。"""
+    """单 Agent 基线：Retriever + 一次生成，没有 Planner / Reviewer。"""
+    if run.task_type in ("change", "review"):
+        from app.agents.change import execute_single_change
+
+        await execute_single_change(db, run, workspace)
+        return
+
     blackboard = Blackboard(goal=run.goal, task_type=run.task_type, plan=[])
     gateway = LLMGateway()
     hits, citations, context, step_index = await _retrieve_context(

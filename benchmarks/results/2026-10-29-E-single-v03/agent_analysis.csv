@@ -1,0 +1,12 @@
+﻿id,workspace,category,task_type,agent_mode,reviewer,approve,status,applied,success,iterations,interventions,diff_lines,duration_s,tokens_in,tokens_out,tokens_total,citations,steps,test_before,test_after,test_passed_after_apply,review_verdict,run_id,error
+py-bug-001,examples/sample-python,bugfix,change,single,n/a,auto,completed,1,1,0,1,30,12.18,4055,291,4346,8,3,passed,passed,1,skipped,bd444f3f-f6ff-4430-9d65-47b676d9b79d,
+py-bug-002,examples/sample-python,bugfix,change,single,n/a,auto,completed,1,1,0,1,28,14.20,3681,347,4028,8,3,passed,passed,1,skipped,967af817-f618-4c3b-936a-fd9d891e4bc9,
+py-feat-001,examples/sample-python,feature,change,single,n/a,auto,completed,1,1,0,1,9,12.15,4195,155,4350,8,3,passed,passed,1,skipped,c4fd052b-dc35-49cc-aad1-a3cd2873b762,
+py-feat-002,examples/sample-python,feature,change,single,n/a,auto,completed,1,1,0,1,25,12.23,3877,310,4187,8,3,passed,passed,1,skipped,f5e06386-5042-4104-8eee-816c1463bfd0,
+py-ref-001,examples/sample-python,refactor,change,single,n/a,auto,completed,1,1,0,1,19,14.20,4461,246,4707,8,3,passed,passed,1,skipped,1dab8b51-a5ba-4364-9409-f8489aaee837,
+py-test-001,examples/sample-python,test,change,single,n/a,auto,completed,1,1,0,1,23,16.16,4015,355,4370,8,3,passed,passed,1,skipped,59bc6379-0b70-4313-8755-c31cccb86288,
+jv-bug-001,examples/sample-java,bugfix,change,single,n/a,auto,completed,1,1,0,1,30,18.20,3683,311,3994,8,3,passed,passed,1,skipped,8b3dddfc-c2aa-4243-adcb-1299244b9355,
+jv-bug-002,examples/sample-java,bugfix,change,single,n/a,auto,completed,1,1,0,1,13,14.20,4936,204,5140,8,3,passed,passed,1,skipped,ce24800f-9c9c-4c49-a141-4207e602552e,
+jv-feat-001,examples/sample-java,feature,change,single,n/a,auto,completed,1,1,0,1,14,16.20,4482,193,4675,8,3,passed,passed,1,skipped,98f0298d-9c3f-4836-bc0e-8f4865b0bad9,
+jv-ref-001,examples/sample-java,refactor,change,single,n/a,auto,completed,1,1,0,1,26,16.14,3631,321,3952,8,3,passed,passed,1,skipped,1a9cf4f6-b6cb-4dd5-aea7-fcbd67d2cfac,
+jv-test-001,examples/sample-java,test,change,single,n/a,auto,failed,0,0,0,0,32,12.17,4477,349,4826,8,3,patch_failed,,0,skipped,026df8ad-3de5-4e1a-a2b6-dca5569576b3,tests_failed_single

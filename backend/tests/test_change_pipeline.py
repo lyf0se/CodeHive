@@ -18,6 +18,7 @@ class FakeRun:
     result: dict[str, Any] = {}
     status = "running"
     plan: list[dict[str, Any]] = []
+    budget: dict[str, Any] = {}
     finished_at = None
 
 
@@ -50,6 +51,7 @@ def run() -> FakeRun:
     instance.result = {}
     instance.plan = []
     instance.status = "running"
+    instance.budget = {}
     return instance
 
 
@@ -233,3 +235,73 @@ async def test_temp_workspace_is_cleaned(
     assert Path(workspace.root_path, "app", "service.py").read_text().startswith(
         "line one\nold value"
     )
+
+
+@pytest.mark.asyncio
+async def test_reviewer_off_skips_reviewer_step(
+    monkeypatch: pytest.MonkeyPatch, run: FakeRun, workspace: FakeWorkspace, recorded_steps
+) -> None:
+    run.budget = {"reviewer": False}
+
+    async def fake_propose(gateway, run, context, feedback, files_context=""):
+        return _patch_payload()
+
+    async def fake_tests(workspace_arg, diff):
+        return {"status": "passed", "passed": True, "summary": {"passed": 3}, "stdout": "", "stderr": "", "duration_ms": 5}
+
+    async def forbidden_review(*args, **kwargs):
+        raise AssertionError("reviewer must not run when reviewer=off")
+
+    monkeypatch.setattr(change, "_propose_patch", fake_propose)
+    monkeypatch.setattr(change, "_run_tests_in_temp", fake_tests)
+    monkeypatch.setattr(change, "_review_patch", forbidden_review)
+
+    await change.execute_change(FakeDB(), run, workspace)
+
+    assert recorded_steps == ["retriever", "coder", "tester"]
+    assert run.status == "waiting_approval"
+    assert run.result["review"]["verdict"] == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_single_change_is_one_generation_then_tests(
+    monkeypatch: pytest.MonkeyPatch, run: FakeRun, workspace: FakeWorkspace, recorded_steps
+) -> None:
+    run.agent_mode = "single"
+
+    async def fake_propose(gateway, run, context, feedback, files_context=""):
+        return _patch_payload()
+
+    async def fake_tests(workspace_arg, diff):
+        return {"status": "passed", "passed": True, "summary": {"passed": 3}, "stdout": "", "stderr": "", "duration_ms": 5}
+
+    monkeypatch.setattr(change, "_propose_patch", fake_propose)
+    monkeypatch.setattr(change, "_run_tests_in_temp", fake_tests)
+
+    await change.execute_single_change(FakeDB(), run, workspace)
+
+    assert recorded_steps == ["retriever", "coder", "tester"]
+    assert run.status == "waiting_approval"
+    assert run.result["approval_gate"] == "diff"
+    assert run.result["iterations"] == 0
+
+
+@pytest.mark.asyncio
+async def test_single_change_test_failure_marks_failed(
+    monkeypatch: pytest.MonkeyPatch, run: FakeRun, workspace: FakeWorkspace, recorded_steps
+) -> None:
+    run.agent_mode = "single"
+
+    async def fake_propose(gateway, run, context, feedback, files_context=""):
+        return _patch_payload()
+
+    async def fake_tests(workspace_arg, diff):
+        return {"status": "failed", "passed": False, "summary": {"failed": 1}, "stdout": "", "stderr": "boom", "duration_ms": 5}
+
+    monkeypatch.setattr(change, "_propose_patch", fake_propose)
+    monkeypatch.setattr(change, "_run_tests_in_temp", fake_tests)
+
+    await change.execute_single_change(FakeDB(), run, workspace)
+
+    assert run.status == "failed"
+    assert run.result["error"] == "tests_failed_single"

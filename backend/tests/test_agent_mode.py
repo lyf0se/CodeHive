@@ -59,6 +59,11 @@ def test_agent_mode_defaults_to_multi() -> None:
     assert AgentRun.__table__.c.agent_mode.default.arg == "multi"
 
 
+def test_reviewer_defaults_on() -> None:
+    assert AgentRunCreate(goal="x").reviewer is True
+    assert AgentRunCreate(goal="x", reviewer=False).reviewer is False
+
+
 def test_agent_mode_rejects_unknown_value() -> None:
     with pytest.raises(ValueError):
         AgentRunCreate(goal="x", agent_mode="duo")

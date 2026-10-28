@@ -1,0 +1,12 @@
+﻿id,workspace,category,task_type,agent_mode,reviewer,approve,status,applied,success,iterations,interventions,diff_lines,duration_s,tokens_in,tokens_out,tokens_total,citations,steps,test_before,test_after,test_passed_after_apply,review_verdict,run_id,error
+py-bug-001,examples/sample-python,bugfix,change,multi,on,auto,completed,1,1,0,2,30,22.34,4792,607,5399,8,5,passed,passed,1,pass,5cc531bc-8eb7-431d-bbf0-0e5082296450,
+py-bug-002,examples/sample-python,bugfix,change,multi,on,auto,completed,1,1,1,2,27,40.53,9258,1169,10427,8,8,passed,passed,1,pass,f8f0d85c-bf32-4a36-887c-6cedcbc5d8d8,
+py-feat-001,examples/sample-python,feature,change,multi,on,auto,completed,1,1,1,2,33,40.59,10101,1057,11158,8,8,passed,passed,1,pass,609ddc87-60b7-4a49-a7a3-762288ea8f34,
+py-feat-002,examples/sample-python,feature,change,multi,on,auto,failed,0,0,2,1,77,70.91,15729,2576,18305,8,11,patch_failed,,0,revise,a0d47bce-e549-46af-9dc1-e53c15b38847,review_or_tests_not_passed
+py-ref-001,examples/sample-python,refactor,change,multi,on,auto,completed,1,1,0,2,19,24.32,5146,508,5654,8,5,passed,passed,1,pass,d20c06fb-f249-41fb-ac1d-041e4e0d4895,
+py-test-001,examples/sample-python,test,change,multi,on,auto,completed,1,1,0,2,26,28.32,4871,708,5579,8,5,passed,passed,1,pass,41d6e4b2-d1c9-40c6-be59-21116ee6901c,
+jv-bug-001,examples/sample-java,bugfix,change,multi,on,auto,completed,1,1,0,2,30,30.54,5057,603,5660,8,5,passed,passed,1,pass,03a9e8f5-82e6-4bbe-9854-f82017539241,
+jv-bug-002,examples/sample-java,bugfix,change,multi,on,auto,completed,1,1,0,2,12,26.39,6218,467,6685,8,5,passed,passed,1,pass,b86fb1af-a723-4990-9546-24ea64982f57,
+jv-feat-001,examples/sample-java,feature,change,multi,on,auto,failed,0,0,2,1,14,60.67,19093,1510,20603,8,11,passed,,0,revise,6c92caf7-665c-45ad-8bab-efda03bd7e33,review_or_tests_not_passed
+jv-ref-001,examples/sample-java,refactor,change,multi,on,auto,completed,1,1,0,2,26,26.35,5024,591,5615,8,5,passed,passed,1,pass,640f2a4d-0d11-47fd-a9d4-8903581f4ad0,
+jv-test-001,examples/sample-java,test,change,multi,on,auto,completed,1,1,1,2,21,46.57,11077,1149,12226,8,8,passed,passed,1,pass,665f2899-33b5-4dd0-8def-66a4fb56c5ad,

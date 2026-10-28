@@ -1,0 +1,12 @@
+﻿id,workspace,category,task_type,agent_mode,reviewer,approve,status,applied,success,iterations,interventions,diff_lines,duration_s,tokens_in,tokens_out,tokens_total,citations,steps,test_before,test_after,test_passed_after_apply,review_verdict,run_id,error
+py-bug-001,examples/sample-python,bugfix,change,multi,off,auto,completed,1,1,0,2,30,20.37,4179,540,4719,8,4,passed,passed,1,skipped,c479836e-1768-4595-82c6-45a0fc262c79,
+py-bug-002,examples/sample-python,bugfix,change,multi,off,auto,completed,1,1,0,2,28,24.37,3800,577,4377,8,4,passed,passed,1,skipped,251938ad-190c-4c0b-be31-369174571809,
+py-feat-001,examples/sample-python,feature,change,multi,off,auto,completed,1,1,0,2,9,18.29,4306,466,4772,8,4,passed,passed,1,skipped,a17de6ff-2e95-4dfe-8b72-0bf957d30e2b,
+py-feat-002,examples/sample-python,feature,change,multi,off,auto,completed,1,1,0,2,26,20.38,3995,558,4553,8,4,passed,passed,1,skipped,473fc336-28e4-4460-bacc-bfa62f1a13c0,
+py-ref-001,examples/sample-python,refactor,change,multi,off,auto,completed,1,1,0,2,26,22.34,4581,545,5126,8,4,passed,passed,1,skipped,97a43c52-dde4-4e0f-a1cf-fff34af42c8e,
+py-test-001,examples/sample-python,test,change,multi,off,auto,completed,1,1,2,2,24,50.73,13202,1424,14626,8,8,passed,passed,1,skipped,da92ec33-61cd-40a3-aa60-31cf31310ae1,
+jv-bug-001,examples/sample-java,bugfix,change,multi,off,auto,completed,1,1,0,2,34,26.52,3797,606,4403,8,4,passed,passed,1,skipped,507d25c8-c40c-47b9-a3aa-d953e8ebb607,
+jv-bug-002,examples/sample-java,bugfix,change,multi,off,auto,completed,1,1,0,2,12,22.38,5056,486,5542,8,4,passed,passed,1,skipped,0d4347b4-c635-4263-981b-d207d1f4e07c,
+jv-feat-001,examples/sample-java,feature,change,multi,off,auto,completed,1,1,0,2,14,22.33,4590,356,4946,8,4,passed,passed,1,skipped,4b23d8c9-5da4-49b9-8ccc-6c94ed75442f,
+jv-ref-001,examples/sample-java,refactor,change,multi,off,auto,completed,1,1,0,2,24,22.43,3748,561,4309,8,4,passed,passed,1,skipped,b9070a9a-f622-4587-967e-40acdac43a98,
+jv-test-001,examples/sample-java,test,change,multi,off,auto,completed,1,1,1,2,21,34.48,9168,981,10149,8,6,passed,passed,1,skipped,7492d429-1a9a-4699-8656-6335b92340a7,

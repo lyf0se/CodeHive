@@ -13,6 +13,8 @@ class AgentRunCreate(BaseModel):
     conversation_id: uuid.UUID | None = None
     dry_run: bool = False
     agent_mode: Literal["multi", "single"] = "multi"
+    # AB-3：multi 模式下是否运行 Reviewer；single 模式始终没有 Reviewer。
+    reviewer: bool = True
 
 
 class AgentRunOut(BaseModel):
