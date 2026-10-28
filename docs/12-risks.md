@@ -94,16 +94,22 @@
 | 第 17 周 | 实验表不全 | 只保 A / D / E + AB-1 |
 | 第 19 周 | 论文未完成 | 停止写代码，全力写论文 |
 
-## 5. 开放问题
+## 5. 开放问题（多数已决）
 
-1. Java 关系解析是否需要引入 Eclipse JDT / JavaParser 提升准确率？
-2. 多智能体的返工轮数上限设多少最合适（1 / 2 / 3）？
-3. 是否需要在 Phase 1 就做增量索引？
+1. ~~Java 关系解析是否需要引入 JDT / JavaParser？~~ 已决定：首版用 tree-sitter +
+   三态标注，解析不到就标 UNRESOLVED，不猜；JDT 作为后续工作。
+2. ~~返工轮数上限设多少？~~ 已决定：**2 轮**（`MAX_REWORK`），超过标记 failed 并保留证据。
+3. ~~是否在 Phase 1 做增量索引？~~ 已决定：首版只做整库快照重建，增量索引列为后续工作。
 4. ~~前端是否需要支持浅色主题？~~ 已决定：GitHub Dark / Light 双主题，默认跟随系统。
-5. 演示仓库最终选 OceanVerse 还是自建示例？
-6. 是否把 Code Review 纳入 MVP？
+5. ~~演示仓库选 OceanVerse 还是自建示例？~~ 已决定：用仓库自带的
+   `examples/sample-python` 与 `examples/sample-java`，两者都带真实测试与预埋缺陷。
+6. ~~是否把 Code Review 纳入 MVP？~~ 已决定：不进 MVP。变更链路只到
+   Coder → Tester → Reviewer → diff 审批；独立的代码评审 benchmark 属后续实验。
 
-这些问题在 Phase 2 结束前必须给出决定，并写回对应文档。
+仍未决：
+
+7. **supervisor 模式是否作为默认**：取决于四臂实验结论，见 `docs/09-evaluation.md` 第 15 节。
+8. **E 组样本量**：v0.4 共 16 题，是否还需要扩到 30 题、每臂重复 2~3 次，视论文时间而定。
 
 ## 6. 每周复盘模板
 
