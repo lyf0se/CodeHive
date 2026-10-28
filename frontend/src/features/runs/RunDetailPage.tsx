@@ -7,6 +7,8 @@ import {
   Clock3,
   Coins,
   FileCode2,
+  FileDiff,
+  FlaskConical,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -41,12 +43,26 @@ export default function RunDetailPage() {
     },
   });
 
+  const diff = useQuery({
+    queryKey: ["run-diff", runId],
+    queryFn: () => api.getRunDiff(runId!),
+    enabled: Boolean(runId),
+  });
+
+  const tests = useQuery({
+    queryKey: ["run-tests", runId],
+    queryFn: () => api.getRunTests(runId!),
+    enabled: Boolean(runId),
+  });
+
   const approve = useMutation({
-    mutationFn: (payload: { approve: boolean }) =>
-      api.approveRun(runId!, payload.approve),
+    mutationFn: (payload: { approve: boolean; gate: "plan" | "diff" }) =>
+      api.approveRun(runId!, payload.approve, undefined, payload.gate),
     onSuccess: (_, variables) => {
       toast.success(variables.approve ? t("rd.approved") : t("rd.rejected"));
       queryClient.invalidateQueries({ queryKey: ["run", runId] });
+      queryClient.invalidateQueries({ queryKey: ["run-diff", runId] });
+      queryClient.invalidateQueries({ queryKey: ["run-tests", runId] });
       queryClient.invalidateQueries({ queryKey: ["runs", workspaceId] });
     },
     onError: (error: Error) => toast.error(t("rd.approveFailed"), { description: error.message }),
@@ -75,6 +91,9 @@ export default function RunDetailPage() {
   const citations = Array.isArray(detail.result.citations)
     ? (detail.result.citations as ResultCitation[])
     : [];
+  const approvalGate = detail.result.approval_gate === "diff" ? "diff" : "plan";
+  const diffInfo = diff.data;
+  const testInfo = tests.data;
   const review = (detail.result.review ?? {}) as {
     verdict?: string;
     issues?: string[];
@@ -126,10 +145,13 @@ export default function RunDetailPage() {
             </div>
 
             {detail.status === "waiting_approval" ? (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <span className="font-mono text-[9.5px] uppercase tracking-[0.08em] text-amber/80">
+                  {approvalGate === "diff" ? t("rd.gateDiff") : t("rd.gatePlan")}
+                </span>
                 <Button
                   variant="danger"
-                  onClick={() => approve.mutate({ approve: false })}
+                  onClick={() => approve.mutate({ approve: false, gate: approvalGate })}
                   loading={approve.isPending}
                 >
                   <X className="h-3.5 w-3.5" />
@@ -137,11 +159,11 @@ export default function RunDetailPage() {
                 </Button>
                 <Button
                   variant="primary"
-                  onClick={() => approve.mutate({ approve: true })}
+                  onClick={() => approve.mutate({ approve: true, gate: approvalGate })}
                   loading={approve.isPending}
                 >
                   <Check className="h-3.5 w-3.5" />
-                  {t("rd.approve")}
+                  {approvalGate === "diff" ? t("rd.applyAndApprove") : t("rd.approve")}
                 </Button>
               </div>
             ) : null}
@@ -151,6 +173,86 @@ export default function RunDetailPage() {
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
           <div className="min-w-0 space-y-4">
             <AgentFlow steps={detail.steps} status={detail.status} />
+
+            {diffInfo && diffInfo.status !== "none" ? (
+              <section className="panel p-5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <FileDiff className="h-4 w-4 text-accent" />
+                  <span className="mono-label">{t("rd.diff")}</span>
+                  <Badge
+                    tone={
+                      diffInfo.status === "applied"
+                        ? "border-mint/25 bg-mint/10 text-mint"
+                        : diffInfo.status === "rejected"
+                          ? "border-rose/25 bg-rose/10 text-rose"
+                          : "border-amber/25 bg-amber/10 text-amber"
+                    }
+                  >
+                    {t(`rd.diffStatus.${diffInfo.status}`)}
+                  </Badge>
+                  <span className="ml-auto font-mono text-[9.5px] text-slate-600">
+                    {t("rd.diffFiles", { count: diffInfo.files.length })} ·{" "}
+                    {t("rd.iterations", { count: diffInfo.iterations })}
+                  </span>
+                </div>
+                {diffInfo.files.length ? (
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {diffInfo.files.map((file) => (
+                      <span
+                        key={file}
+                        className="rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[9.5px] text-slate-400"
+                      >
+                        {file}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+                <pre className="mt-3 max-h-[420px] overflow-auto whitespace-pre rounded-lg border border-line bg-ink-950/70 p-3 font-mono text-[10.5px] leading-relaxed text-slate-300">
+                  {diffInfo.diff}
+                </pre>
+                {diffInfo.note ? (
+                  <p className="mt-2 text-[11px] leading-relaxed text-amber/90">{diffInfo.note}</p>
+                ) : null}
+              </section>
+            ) : null}
+
+            {testInfo && testInfo.status !== "none" ? (
+              <section className="panel p-5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <FlaskConical className="h-4 w-4 text-accent" />
+                  <span className="mono-label">{t("rd.testReport")}</span>
+                  <Badge
+                    tone={
+                      testInfo.passed
+                        ? "border-mint/25 bg-mint/10 text-mint"
+                        : "border-rose/25 bg-rose/10 text-rose"
+                    }
+                  >
+                    {testInfo.status}
+                  </Badge>
+                  <span className="ml-auto font-mono text-[9.5px] text-slate-600">
+                    {testInfo.language} · {testInfo.duration_ms}ms
+                    {testInfo.exit_code !== null ? ` · exit ${testInfo.exit_code}` : ""}
+                  </span>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-3 font-mono text-[10px] text-slate-500">
+                  <span>passed {String(testInfo.summary.passed ?? 0)}</span>
+                  <span>failed {String(testInfo.summary.failed ?? 0)}</span>
+                  <span>errors {String(testInfo.summary.errors ?? 0)}</span>
+                </div>
+                {testInfo.stdout || testInfo.stderr ? (
+                  <details className="group mt-3">
+                    <summary className="flex cursor-pointer list-none items-center gap-1 text-[10.5px] text-slate-600 transition hover:text-slate-400">
+                      <ChevronDown className="h-3 w-3 transition group-open:rotate-180" />
+                      {t("rd.testOutput")}
+                    </summary>
+                    <pre className="mt-1.5 max-h-72 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-ink-950/70 p-3 font-mono text-[10px] leading-relaxed text-slate-400">
+                      {testInfo.stderr || testInfo.stdout}
+                    </pre>
+                  </details>
+                ) : null}
+              </section>
+            ) : null}
 
             {answer ? (
               <section className="panel p-5">

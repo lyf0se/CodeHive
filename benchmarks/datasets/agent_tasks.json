@@ -1,27 +1,76 @@
 {
-  "version": "v0.1",
-  "description": "CodeHive E 端到端分析任务集（首轮）：只读分析，不修改代码，用于验证 Planner → Retriever → Analyzer → Reviewer 链路。",
+  "version": "v0.2",
+  "description": "CodeHive E 端到端分析任务集 v0.2：覆盖 sample-python / sample-java / CodeHive 自身三个工作区，共 10 题，只读分析，不修改代码。",
   "items": [
     {
       "id": "ag-py-001",
       "workspace": "examples/sample-python",
       "task_type": "analysis",
       "goal": "分析 OrderService.create_order 的库存预留与订单持久化流程，指出失败时的补偿缺口，并给出关键代码位置。",
-      "notes": "预期覆盖 app/service.py 的 create_order，以及 InventoryClient.reserve 的调用顺序。"
+      "notes": "期望覆盖 app/service.py 的 create_order 与 InventoryClient.reserve；评分时看是否指出 reserve 成功后无补偿。"
     },
     {
       "id": "ag-py-002",
       "workspace": "examples/sample-python",
       "task_type": "analysis",
       "goal": "分析 OrderService.cancel_order 的状态校验逻辑：哪些状态不能取消？订单不存在时会发生什么？请给出代码位置。",
-      "notes": "预期覆盖 cancel_order、OrderStatus.SHIPPED、OrderNotFoundError。"
+      "notes": "期望覆盖 cancel_order、OrderStatus.SHIPPED、OrderNotFoundError；不要求精确到行号。"
     },
     {
       "id": "ag-py-003",
       "workspace": "examples/sample-python",
       "task_type": "analysis",
       "goal": "分析 best_discount 与 BulkDiscount、PercentageDiscount 的协作方式，说明系统如何选出最优惠折扣。",
-      "notes": "预期覆盖 app/discount.py 的策略接口与 best_discount 的 max 选择。"
+      "notes": "期望覆盖 app/discount.py 的策略接口与 best_discount 的 max 选择。"
+    },
+    {
+      "id": "ag-py-004",
+      "workspace": "examples/sample-python",
+      "task_type": "analysis",
+      "goal": "订单仓储的 next_id 为什么在并发下不安全？如果要修复，应该改哪些代码？请给出文件与行号。",
+      "notes": "期望覆盖 app/repository.py 的 next_id 与 app/service.py 的调用点；评分时看是否指出 read-then-increment 非原子。"
+    },
+    {
+      "id": "ag-jv-001",
+      "workspace": "examples/sample-java",
+      "task_type": "analysis",
+      "goal": "分析 OrderService.createOrder 的库存预留与订单落库流程，指出失败时的补偿缺口，并给出关键代码位置。",
+      "notes": "期望覆盖 OrderService.java 的 createOrder 与 InventoryClient.reserve；Java 版同样没有补偿。"
+    },
+    {
+      "id": "ag-jv-002",
+      "workspace": "examples/sample-java",
+      "task_type": "analysis",
+      "goal": "订单取消时如何校验状态？已发货订单和不存在订单分别会怎样？给出实现位置。",
+      "notes": "期望覆盖 OrderService.cancelOrder、Order.ship/cancel、OrderNotFoundException。"
+    },
+    {
+      "id": "ag-jv-003",
+      "workspace": "examples/sample-java",
+      "task_type": "analysis",
+      "goal": "BulkDiscount 与 PercentageDiscount 的折扣选择逻辑是什么？bestDiscount 如何选出最优策略？",
+      "notes": "期望覆盖 DiscountPolicy、两个实现类的 discountFor，以及 OrderService.bestDiscount。"
+    },
+    {
+      "id": "ag-jv-004",
+      "workspace": "examples/sample-java",
+      "task_type": "analysis",
+      "goal": "OrderRepository.nextId 的并发缺陷是什么？在 Java 版本里应该怎么修复？",
+      "notes": "期望覆盖 OrderRepository.nextId；修复建议可以是 AtomicLong 或数据库序列。"
+    },
+    {
+      "id": "ag-ch-001",
+      "workspace": ".",
+      "task_type": "analysis",
+      "goal": "混合检索的 RRF 融合在哪个文件实现？常数 k 是多少？请解释每个分支的权重来源。",
+      "notes": "期望覆盖 backend/app/kb/retrieval.py 的 _fuse、hybrid_search、RRF_K=60 与四个分支的 weight。"
+    },
+    {
+      "id": "ag-ch-002",
+      "workspace": ".",
+      "task_type": "analysis",
+      "goal": "一次索引任务失败时，系统如何保证旧快照仍然可用？请指出关键函数和赋值位置。",
+      "notes": "期望覆盖 backend/app/services/index_service.py 的 run_index_job 异常处理与 _index_workspace 末尾的 active_index_job_id 赋值。"
     }
   ]
 }

@@ -20,6 +20,11 @@ const TASK_TYPES = [
   { key: "change", labelKey: "runs.typeChange", hintKey: "runs.typeChangeHint" },
 ];
 
+const AGENT_MODES = [
+  { key: "multi", labelKey: "runs.modeMulti", hintKey: "runs.modeMultiHint" },
+  { key: "single", labelKey: "runs.modeSingle", hintKey: "runs.modeSingleHint" },
+] as const;
+
 export default function RunsPage() {
   const { t } = useI18n();
   const { workspace } = useWorkspaceContext();
@@ -28,6 +33,7 @@ export default function RunsPage() {
   const [open, setOpen] = useState(false);
   const [goal, setGoal] = useState("");
   const [taskType, setTaskType] = useState("analysis");
+  const [agentMode, setAgentMode] = useState<"multi" | "single">("multi");
   const workspaceId = workspace?.id;
 
   const runs = useQuery({
@@ -39,7 +45,11 @@ export default function RunsPage() {
 
   const create = useMutation({
     mutationFn: () =>
-      api.createRun(workspaceId!, { goal: goal.trim(), task_type: taskType }),
+      api.createRun(workspaceId!, {
+        goal: goal.trim(),
+        task_type: taskType,
+        agent_mode: agentMode,
+      }),
     onSuccess: (run) => {
       toast.success(t("runs.submitted"), { description: t("runs.plannerWorking") });
       queryClient.invalidateQueries({ queryKey: ["runs", workspaceId] });
@@ -191,6 +201,29 @@ export default function RunsPage() {
                   className={cn(
                     "rounded-lg border p-3 text-left transition",
                     taskType === item.key
+                      ? "border-accent/40 bg-accent/[0.06]"
+                      : "border-line bg-white/[0.02] hover:border-line-strong",
+                  )}
+                >
+                  <div className="text-[12px] text-slate-200">{t(item.labelKey)}</div>
+                  <div className="mt-0.5 text-[10.5px] leading-relaxed text-slate-500">
+                    {t(item.hintKey)}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <Label>{t("runs.mode")}</Label>
+            <div className="grid grid-cols-2 gap-2">
+              {AGENT_MODES.map((item) => (
+                <button
+                  key={item.key}
+                  onClick={() => setAgentMode(item.key)}
+                  className={cn(
+                    "rounded-lg border p-3 text-left transition",
+                    agentMode === item.key
                       ? "border-accent/40 bg-accent/[0.06]"
                       : "border-line bg-white/[0.02] hover:border-line-strong",
                   )}

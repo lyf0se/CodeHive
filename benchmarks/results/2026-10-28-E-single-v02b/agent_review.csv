@@ -1,0 +1,11 @@
+﻿task_id,mode,correctness,citation_fidelity,actionability,hallucination,note
+ag-py-001,single,,,,,
+ag-py-002,single,,,,,
+ag-py-003,single,,,,,
+ag-py-004,single,,,,,
+ag-jv-001,single,,,,,
+ag-jv-002,single,,,,,
+ag-jv-003,single,,,,,
+ag-jv-004,single,,,,,
+ag-ch-001,single,,,,,
+ag-ch-002,single,,,,,

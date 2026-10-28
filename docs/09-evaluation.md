@@ -286,11 +286,13 @@ python benchmarks/runner.py retrieval --variant vector --rerank --label 2026-10-
 python benchmarks/runner.py retrieval --workspace examples/sample-python --variant vector --label 2026-10-28-A-vector-single-demo
 
 # E：只读分析任务
-python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json --label 2026-10-28-E-analysis-demo
+python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json --agent-mode multi --label 2026-10-28-E-multi-demo
+python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json --agent-mode single --label 2026-10-28-E-single-demo
 ```
 
-- 论文口径（12.5、13 节）：`2026-10-28-A-{hybrid,vector,keyword}-v02`、
-  `2026-10-28-A-vector-rerank-v02` 与 `2026-10-28-E-analysis-python-v02`，`status=final`。
+- 论文口径（12.5、13、14 节）：`2026-10-28-A-{hybrid,vector,keyword}-v02`、
+  `2026-10-28-A-vector-rerank-v02`、`2026-10-28-E-multi-v02b` 与
+  `2026-10-28-E-single-v02b`，`status=final`。
   `-tiebreak` 组是 v0.1 的 20 题结果，`-r2` / `-review` / per-workspace 是更早的口径，
   全部标为 `audit`，只作历史对照。
 - `--final` 会把 `summary.csv` 的 `status` 写成 `final`；不加则写 `audit`，只作对照。
@@ -421,26 +423,9 @@ label 为 `2026-10-28-A-{hybrid,vector,keyword}-v02`。
 - `summary.csv` 中 `status=final` 的行是论文口径（v0.2 的 `-v02` 三组 + `vector+rerank-v02` + E `-v02`），
   其余（含 v0.1 的 `-tiebreak` 与旧 E 组）为 `audit`。
 
-E 组：3 个分析任务，全部 `completed`（`2026-10-28-E-analysis-python-v02`，
-默认 `vector` + 并列键 `md5(content)`，与 12.5 的最终口径一致）。
-
-| 任务数 | 完成数 | 运行完成率 | 平均耗时 (s) | tokens 总数 | 平均引用数 | Reviewer 结论 |
-|---:|---:|---:|---:|---:|---:|---|
-| 3 | 3 | 1.0000 | 26.99 | 7452 | 8.00 | pass 1 / revise 2 |
-
-说明：
-
-- 这里的“运行完成率”是 `status == completed`，**不是** 6.2 节定义的“任务成功率”；后者还需要人工 rubric。
-- `benchmark_runs.metrics.success_rate` 当前也按 `status == completed` 计算，等价于运行完成率；
-  在人工 rubric 落地前，不要把它当作论文里的“任务成功率”。
-- Reviewer 对 2 个任务给出 `revise`，但当前编排器没有返工循环，因此“平均返工轮数”尚未产生有效数据。
-- **E 组数字不稳定**：不同次运行 tokens 在 7452~8437 之间，Reviewer 结论在
-  `pass 1 / revise 2`、`pass 0 / revise 3`、`pass 2 / revise 1` 之间变化，平均耗时 26.99~30.34s。
-  原因是 LLM 输出本身不确定，E 组不能像 A 组那样期望逐字段复现；论文中应报告多次运行的
-  均值与区间，或在固定 `temperature=0` 后重复 3 次。
-- 结果文件：`benchmarks/results/2026-10-28-E-analysis-python-v02/`。
-- 旧口径的 E 运行（`2026-10-28-E-analysis-python`、`-r2`、`-tiebreak`）保留为 `audit`，
-  它们是在默认 `hybrid` 或旧并列键下采集的，指标不可直接混用。
+E 组：数据集已扩到 10 题（v0.2），并拆成 multi / single 两组对照，见
+第 14 节「AB-1 单 Agent vs 多 Agent」。两组均 10/10 完成；人工 rubric 分数 pending。
+旧的三题 E 运行（`-v02`、`-tiebreak` 等）保留为 `audit`，不再作为论文口径。
 
 ## 13. 重排序（rerank）
 
@@ -499,7 +484,62 @@ python benchmarks/runner.py retrieval --variant vector --rerank --label 2026-10-
 结果：`benchmarks/results/2026-10-28-A-vector-rerank-v02/retrieval_vector+rerank_{detail,summary}.csv`
 与 `retrieval_vector+rerank.md`。
 
-## 14. 复现清单
+## 14. AB-1：单 Agent vs 多 Agent
+
+### 14.1 设计
+
+同一数据集、同一索引快照、同一模型，只改编排方式：
+
+| 项 | multi（默认） | single |
+|---|---|---|
+| 规划 | Planner 先拆 3–5 步 | 无 |
+| 检索 | Retriever，`top_k=8` | Retriever，`top_k=8`（同一函数、同一深度） |
+| 分析 | Analyzer 一次 LLM 调用 | Analyzer 一次 LLM 调用（同一 `ANALYZE_PROMPT`） |
+| 评审 | Reviewer 再调用一次 LLM | 无 |
+| 审批 | `change` / `review` 进 waiting_approval | 不审批 |
+| steps | planner + retriever + analyzer + reviewer | retriever + analyzer |
+
+控制变量：数据集 `agent_tasks.json` v0.2（10 题，覆盖三个工作区）、`qwen3.7-plus`、
+检索默认 `vector`、`top_k=8`、同一批 `index_job_id`。唯一变量是 `agent_mode`。
+
+### 14.2 可量化结果（2026-10-28）
+
+| 模式 | 题数 | 完成数 | 运行完成率 | 平均耗时 (s) | tokens 总数 | 平均引用数 | 平均步骤数 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| multi | 10 | 10 | 1.0000 | 28.53 | 29670 | 8.00 | 4.00 |
+| single | 10 | 10 | 1.0000 | 12.96 | 17817 | 8.00 | 2.00 |
+
+- label：`2026-10-28-E-multi-v02b`、`2026-10-28-E-single-v02b`。
+- single 平均耗时约为 multi 的 45%，tokens 约为 60%，步骤数少一半；引用数相同（同一检索），
+  说明差异确实来自编排层，而不是检索。
+- 这里的“完成率”仍是 `status == completed`，**不是**任务成功率。
+
+### 14.3 人工 rubric（pending）
+
+质量维度尚未评分，不能从上面的数字推断“哪个模式更好”。评分材料：
+
+- 评分标准：`benchmarks/rubrics/agent_rubric.md`
+- 待填文件：`benchmarks/results/2026-10-28-E-{multi,single}-v02b/agent_review.csv`
+- 汇总命令：`python benchmarks/score.py benchmarks/results/2026-10-28-E-multi-v02b`
+  （分数未填完会直接报错，不会把空值当 0）
+
+| 模式 | correctness | citation_fidelity | actionability | hallucination_rate | 成功率 |
+|---|---:|---:|---:|---:|---:|
+| multi | pending | pending | pending | pending | pending |
+| single | pending | pending | pending | pending | pending |
+
+成功定义：`correctness == 2` 且 `hallucination == 1`。
+
+### 14.4 解读边界
+
+- multi 多花 1 次 Planner 与 1 次 Reviewer 调用，换来的质量增益必须由 rubric 证明；
+  在评分完成前，只能说“multi 更贵、更慢”，不能说“multi 更好”。
+- single 跳过 Planner 后检索目标仍是原始 goal，检索结果与 multi 完全一致（引用数都是 8），
+  因此两组差异可以归因到分析/评审环节，不是检索差异。
+- Reviewer 在 multi 里只给 verdict，没有返工回路（当前实现），所以它更像“二次检查”，
+  不是 docs 6.2 意义上的“返工轮数”。
+
+## 15. 复现清单
 
 ```text
 1. 启动 PostgreSQL 与后端（127.0.0.1:8000）
@@ -508,7 +548,8 @@ python benchmarks/runner.py retrieval --variant vector --rerank --label 2026-10-
 3. 跑 A：vector / hybrid / keyword 各一次，加 --final（命令见 12.3）
 4. 如需重排序：Settings → AI 模型 → 重排序模型 选 dashscope-rerank 并打开开关，
    再跑 vector --rerank
-5. 跑 E：agent_tasks.json（默认 vector，命令见 12.3）
-6. 检查 benchmarks/results/summary.csv（status=final）与 benchmark_runs 表
-7. 冻结 run_label、index_job_id、模型名、并列键（tie_break）、数据集版本与重排序模型
+5. 跑 E：agent_tasks.json，分别用 --agent-mode multi / single（命令见 12.3）
+6. 人工填写两份 agent_review.csv，再跑 benchmarks/score.py
+7. 检查 benchmarks/results/summary.csv（status=final）与 benchmark_runs 表
+8. 冻结 run_label、index_job_id、模型名、并列键（tie_break）、数据集版本与重排序模型
 ```

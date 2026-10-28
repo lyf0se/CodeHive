@@ -1,0 +1,11 @@
+﻿task_id,mode,correctness,citation_fidelity,actionability,hallucination,note
+ag-py-001,multi,,,,,
+ag-py-002,multi,,,,,
+ag-py-003,multi,,,,,
+ag-py-004,multi,,,,,
+ag-jv-001,multi,,,,,
+ag-jv-002,multi,,,,,
+ag-jv-003,multi,,,,,
+ag-jv-004,multi,,,,,
+ag-ch-001,multi,,,,,
+ag-ch-002,multi,,,,,

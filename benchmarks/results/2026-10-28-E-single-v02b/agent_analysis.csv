@@ -1,0 +1,11 @@
+﻿id,workspace,task_type,agent_mode,goal,status,duration_s,tokens_in,tokens_out,tokens_total,citations,steps,review_verdict,run_id,error
+ag-py-001,examples/sample-python,analysis,single,分析 OrderService.create_order 的库存预留与订单持久化流程，指出失败时的补偿缺口，并给出关键代码位置。,completed,14.12,1157,460,1617,8,2,,1f17b790-1e22-464f-ba83-b73b43ca186a,
+ag-py-002,examples/sample-python,analysis,single,分析 OrderService.cancel_order 的状态校验逻辑：哪些状态不能取消？订单不存在时会发生什么？请给出代码位置。,completed,12.18,879,338,1217,8,2,,bd1881fb-b97d-4922-9d1c-243444b20280,
+ag-py-003,examples/sample-python,analysis,single,分析 best_discount 与 BulkDiscount、PercentageDiscount 的协作方式，说明系统如何选出最优惠折扣。,completed,10.16,1001,348,1349,8,2,,c28d05d5-bb77-4eee-8e10-fa03f442e0fb,
+ag-py-004,examples/sample-python,analysis,single,订单仓储的 next_id 为什么在并发下不安全？如果要修复，应该改哪些代码？请给出文件与行号。,completed,12.18,954,379,1333,8,2,,efd5bdb3-87d0-447c-94dd-dd447f772e54,
+ag-jv-001,examples/sample-java,analysis,single,分析 OrderService.createOrder 的库存预留与订单落库流程，指出失败时的补偿缺口，并给出关键代码位置。,completed,12.14,1339,393,1732,8,2,,04018cfe-09fe-4fac-aafd-d8b73b014d21,
+ag-jv-002,examples/sample-java,analysis,single,订单取消时如何校验状态？已发货订单和不存在订单分别会怎样？给出实现位置。,completed,14.18,1124,462,1586,8,2,,74faca71-de64-4c86-bb1e-43de2b441352,
+ag-jv-003,examples/sample-java,analysis,single,BulkDiscount 与 PercentageDiscount 的折扣选择逻辑是什么？bestDiscount 如何选出最优策略？,completed,14.19,1218,494,1712,8,2,,3518e81b-ce33-4cce-a9a7-7fd05caefd63,
+ag-jv-004,examples/sample-java,analysis,single,OrderRepository.nextId 的并发缺陷是什么？在 Java 版本里应该怎么修复？,completed,12.12,1019,371,1390,8,2,,82d39326-cbf4-486e-bd0e-ae3c3d5c86ce,
+ag-ch-001,agent_develop/CodeHive,analysis,single,混合检索的 RRF 融合在哪个文件实现？常数 k 是多少？请解释每个分支的权重来源。,completed,16.18,3349,574,3923,8,2,,464a4641-6b30-4287-bf5f-460a20c3fad8,
+ag-ch-002,agent_develop/CodeHive,analysis,single,一次索引任务失败时，系统如何保证旧快照仍然可用？请指出关键函数和赋值位置。,completed,12.18,1516,442,1958,8,2,,48c34a0a-4569-4776-8eff-cbffd3efea7d,

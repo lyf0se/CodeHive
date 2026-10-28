@@ -43,6 +43,7 @@ SUMMARY_FIELDS = [
     "suite",
     "run_label",
     "variant",
+    "agent_mode",
     "status",
     "tie_break",
     "dataset_version",
@@ -60,6 +61,7 @@ SUMMARY_FIELDS = [
     "avg_duration_s",
     "total_tokens",
     "avg_citations",
+    "avg_steps",
     "index_job_id",
     "model",
     "created_at",
@@ -767,7 +769,10 @@ def cmd_agent(args: argparse.Namespace) -> int:
     tasks_path = Path(args.tasks).expanduser()
     dataset = load_json(tasks_path)
     version = str(dataset.get("version") or "unknown")
-    label = _safe_label(args.label or f"{datetime.now().strftime('%Y-%m-%d-%H%M%S')}-E-analysis")
+    agent_mode = args.agent_mode
+    label = _safe_label(
+        args.label or f"{datetime.now().strftime('%Y-%m-%d-%H%M%S')}-E-{agent_mode}"
+    )
     base_url = args.base_url
 
     selected = select_items(dataset["items"], args.workspace, base_url)
@@ -794,6 +799,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
                     "goal": task["goal"],
                     "task_type": task_type,
                     "dry_run": task_type == "analysis",
+                    "agent_mode": agent_mode,
                 },
                 timeout=60.0,
             )
@@ -819,6 +825,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
                 "id": task["id"],
                 "workspace": _workspace_label(workspace),
                 "task_type": task_type,
+                "agent_mode": agent_mode,
                 "goal": task["goal"],
                 "status": detail.get("status", "error"),
                 "duration_s": f"{duration_s:.2f}",
@@ -841,6 +848,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
         "avg_duration_s": _mean(float(row["duration_s"]) for row in rows),
         "total_tokens": sum(int(row["tokens_total"]) for row in rows),
         "avg_citations": _mean(row["citations"] for row in rows),
+        "avg_steps": _mean(int(row["steps"]) for row in rows),
     }
     scope = _scope(selected)
     unique_index_jobs = sorted(set(index_jobs.values()))
@@ -853,6 +861,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
         "id",
         "workspace",
         "task_type",
+        "agent_mode",
         "goal",
         "status",
         "duration_s",
@@ -866,12 +875,31 @@ def cmd_agent(args: argparse.Namespace) -> int:
         "error",
     ]
     write_csv(csv_path, fields, rows)
+    review_path = run_dir / "agent_review.csv"
+    # 已存在时不要覆盖：人工分数比模板重要。
+    if not review_path.exists():
+        write_csv(
+            review_path,
+            ["task_id", "mode", "correctness", "citation_fidelity", "actionability", "hallucination", "note"],
+            [
+                {
+                    "task_id": row["id"],
+                    "mode": agent_mode,
+                    "correctness": "",
+                    "citation_fidelity": "",
+                    "actionability": "",
+                    "hallucination": "",
+                    "note": "",
+                }
+                for row in rows
+            ],
+        )
 
     created_at = datetime.now(timezone.utc).isoformat()
     summary_row = {
         "suite": "E",
         "run_label": label,
-        "variant": "multi-agent",
+        "variant": f"{agent_mode}-agent",
         "status": "final" if args.final else "audit",
         "tie_break": TIE_BREAK,
         "dataset_version": version,
@@ -881,7 +909,9 @@ def cmd_agent(args: argparse.Namespace) -> int:
         "avg_duration_s": f"{summary['avg_duration_s']:.2f}",
         "total_tokens": summary["total_tokens"],
         "avg_citations": f"{summary['avg_citations']:.2f}",
+        "avg_steps": f"{summary['avg_steps']:.2f}",
         "index_job_id": index_job_id or "",
+        "agent_mode": agent_mode,
         "model": ai["llm_model"],
         "created_at": created_at,
     }
@@ -895,12 +925,14 @@ def cmd_agent(args: argparse.Namespace) -> int:
         "index_jobs": index_jobs,
         "llm": {"provider": ai["llm_provider"], "model": ai["llm_model"]},
         "embedding_model": ai["embedding_model"],
+        "agent_mode": agent_mode,
         "tasks": summary["tasks"],
         "completed": summary["completed"],
         "success_rate": round(summary["success_rate"], 4),
         "avg_duration_s": round(summary["avg_duration_s"], 2),
         "total_tokens": summary["total_tokens"],
         "avg_citations": round(summary["avg_citations"], 2),
+        "avg_steps": round(summary["avg_steps"], 2),
         "run_ids": run_ids,
     }
     run_id = _record_run(
@@ -923,13 +955,15 @@ def cmd_agent(args: argparse.Namespace) -> int:
         index_jobs=index_jobs,
         summary=summary,
         rows=rows,
+        agent_mode=agent_mode,
     )
     markdown_path.parent.mkdir(parents=True, exist_ok=True)
     markdown_path.write_text(markdown, encoding="utf-8")
 
-    print(_agent_summary_table(label, summary))
+    print(_agent_summary_table(label, summary, agent_mode))
     print(f"\nbenchmark_runs id: {run_id}")
     print(f"CSV:      {csv_path}")
+    print(f"review:   {review_path} (rubric scores pending)")
     print(f"markdown: {markdown_path}")
     if any(row["status"] != "completed" for row in rows):
         print("\n[warn] at least one task did not complete; see the status column", file=sys.stderr)
@@ -946,6 +980,7 @@ def _agent_markdown(
     index_jobs: dict[str, str],
     summary: dict[str, Any],
     rows: list[dict[str, Any]],
+    agent_mode: str,
 ) -> str:
     lines = [
         "# 实验 E · 端到端分析任务",
@@ -953,6 +988,7 @@ def _agent_markdown(
         "| 配置 | 值 |",
         "|---|---|",
         f"| run_label | `{label}` |",
+        f"| agent_mode | `{agent_mode}` |",
         f"| workspace | `{workspace_scope}` |",
         f"| tasks | `{tasks_path.name}` ({version}) |",
         f"| 对话模型 | `{ai['llm_provider']}/{ai['llm_model']}` |",
@@ -969,18 +1005,21 @@ def _agent_markdown(
         f"| 平均耗时 (s) | {summary['avg_duration_s']:.2f} |",
         f"| tokens 总数 | {summary['total_tokens']} |",
         f"| 平均引用数 | {summary['avg_citations']:.2f} |",
+        f"| 平均步骤数 | {summary['avg_steps']:.2f} |",
+        "",
+        "> 人工 rubric 见同目录 `agent_review.csv`；填分后用 `python benchmarks/score.py <run_dir>` 汇总。",
         "",
         "## 逐任务",
         "",
-        "| ID | 任务 | 状态 | 耗时 (s) | tokens | 引用数 | 步骤 | 评审 |",
-        "|---|---|---|---:|---:|---:|---:|---|",
+        "| ID | 模式 | 任务 | 状态 | 耗时 (s) | tokens | 引用数 | 步骤 | 评审 |",
+        "|---|---|---|---|---:|---:|---:|---:|---|",
     ]
     for row in rows:
         goal = row["goal"][:80] + ("..." if len(row["goal"]) > 80 else "")
         lines.append(
-            f"| {row['id']} | {_md(goal)} | {row['status']} | {row['duration_s']} | "
-            f"{row['tokens_total']} | {row['citations']} | {row['steps']} | "
-            f"{row['review_verdict'] or '-'} |"
+            f"| {row['id']} | {row['agent_mode']} | {_md(goal)} | {row['status']} | "
+            f"{row['duration_s']} | {row['tokens_total']} | {row['citations']} | "
+            f"{row['steps']} | {row['review_verdict'] or '-'} |"
         )
     errors = [row for row in rows if row["error"]]
     if errors:
@@ -1003,16 +1042,17 @@ def _agent_markdown(
     return "\n".join(lines)
 
 
-def _agent_summary_table(label: str, summary: dict[str, Any]) -> str:
+def _agent_summary_table(label: str, summary: dict[str, Any], agent_mode: str) -> str:
     return "\n".join(
         [
-            f"## E · multi-agent · `{label}`",
+            f"## E · {agent_mode}-agent · `{label}`",
             "",
-            "| 任务数 | 完成数 | 成功率 | 平均耗时 (s) | tokens 总数 | 平均引用数 |",
-            "|---:|---:|---:|---:|---:|---:|",
-            f"| {summary['tasks']} | {summary['completed']} | {_fmt(summary['success_rate'])} | "
-            f"{summary['avg_duration_s']:.2f} | {summary['total_tokens']} | "
-            f"{summary['avg_citations']:.2f} |",
+            "| 模式 | 任务数 | 完成数 | 成功率 | 平均耗时 (s) | tokens 总数 | 平均引用数 | 平均步骤数 |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|",
+            f"| {agent_mode} | {summary['tasks']} | {summary['completed']} | "
+            f"{_fmt(summary['success_rate'])} | {summary['avg_duration_s']:.2f} | "
+            f"{summary['total_tokens']} | {summary['avg_citations']:.2f} | "
+            f"{summary['avg_steps']:.2f} |",
         ]
     )
 
@@ -1051,6 +1091,7 @@ def build_parser() -> argparse.ArgumentParser:
     agent.add_argument("--workspace", help="工作区根路径；缺省时按任务 workspace 字段逐个解析")
     agent.add_argument("--tasks", default=str(DEFAULT_TASKS), help="任务集路径")
     agent.add_argument("--label", help="run_label，同时作为结果目录名")
+    agent.add_argument("--agent-mode", choices=["multi", "single"], default="multi")
     agent.add_argument("--base-url", default=DEFAULT_BASE_URL)
     agent.add_argument("--timeout", type=float, default=600.0, help="单个任务的轮询超时（秒）")
     agent.add_argument("--poll-interval", type=float, default=2.0, help="轮询间隔（秒）")

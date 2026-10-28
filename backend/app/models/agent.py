@@ -23,6 +23,8 @@ class AgentRun(Base, CreatedAtMixin):
         Uuid, ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True
     )
     task_type: Mapped[str] = mapped_column(String(32), nullable=False, default="qa")
+    # multi: Planner → Retriever → Analyzer → Reviewer；single: Retriever → Analyzer 一次调用。
+    agent_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="multi")
     status: Mapped[str] = mapped_column(
         String(24), nullable=False, default=RunStatus.PENDING.value
     )

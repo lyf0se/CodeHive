@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -12,6 +12,7 @@ class AgentRunCreate(BaseModel):
     task_type: str = Field(default="change", max_length=32)
     conversation_id: uuid.UUID | None = None
     dry_run: bool = False
+    agent_mode: Literal["multi", "single"] = "multi"
 
 
 class AgentRunOut(BaseModel):
@@ -21,6 +22,7 @@ class AgentRunOut(BaseModel):
     workspace_id: uuid.UUID
     conversation_id: uuid.UUID | None = None
     task_type: str
+    agent_mode: str = "multi"
     status: str
     goal: str
     plan: list[dict[str, Any]] = Field(default_factory=list)
@@ -70,6 +72,29 @@ class RunDetail(AgentRunOut):
 class ApprovalRequest(BaseModel):
     approve: bool
     comment: str | None = Field(default=None, max_length=2000)
+    gate: Literal["plan", "diff"] = "plan"
+
+
+class AgentDiffOut(BaseModel):
+    run_id: uuid.UUID
+    status: Literal["none", "proposed", "applied", "rejected"] = "none"
+    diff: str = ""
+    files: list[str] = Field(default_factory=list)
+    iterations: int = 0
+    applied: bool = False
+    note: str = ""
+
+
+class AgentTestReportOut(BaseModel):
+    run_id: uuid.UUID
+    status: str = "none"
+    passed: bool = False
+    language: str = ""
+    exit_code: int | None = None
+    summary: dict[str, Any] = Field(default_factory=dict)
+    stdout: str = ""
+    stderr: str = ""
+    duration_ms: int = 0
 
 
 class RunEvent(BaseModel):

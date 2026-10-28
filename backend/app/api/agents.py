@@ -13,10 +13,12 @@ from app.core.errors import ConflictError, NotFoundError
 from app.models.agent import AgentRun, AgentStep, ToolCall
 from app.models.enums import RunStatus
 from app.schemas.agent import (
+    AgentDiffOut,
     AgentRunCreate,
     AgentRunOut,
     AgentStepDetail,
     AgentStepOut,
+    AgentTestReportOut,
     ApprovalRequest,
     RunDetail,
     RunEvent,
@@ -50,6 +52,7 @@ async def create_run(
         workspace_id=workspace_id,
         conversation_id=payload.conversation_id,
         task_type="analysis" if payload.dry_run else payload.task_type,
+        agent_mode=payload.agent_mode,
         status=RunStatus.PENDING.value,
         goal=payload.goal,
         plan=[],
@@ -131,8 +134,65 @@ async def approve_run(
         raise ConflictError(
             "invalid_run_state", "run is not waiting for approval"
         )
-    background_tasks.add_task(resume_run, run.id, payload.approve, payload.comment)
+    current_gate = (run.result or {}).get("approval_gate", "plan")
+    if payload.gate != current_gate:
+        raise ConflictError(
+            "invalid_gate",
+            f"run is waiting for the {current_gate} gate, not {payload.gate}",
+        )
+    background_tasks.add_task(
+        resume_run, run.id, payload.approve, payload.comment, payload.gate
+    )
     return AgentRunOut.model_validate(run)
+
+
+@router.get("/agent-runs/{run_id}/diff", response_model=AgentDiffOut)
+async def get_run_diff(
+    run_id: uuid.UUID, db: AsyncSession = Depends(get_db)
+) -> AgentDiffOut:
+    run = await _load_run(db, run_id)
+    result = run.result or {}
+    patch = result.get("patch") or {}
+    approvals = result.get("approvals") or {}
+    diff_gate = approvals.get("diff") or {}
+
+    if result.get("applied"):
+        status = "applied"
+    elif diff_gate and diff_gate.get("approved") is False:
+        status = "rejected"
+    elif patch:
+        status = "proposed"
+    else:
+        status = "none"
+
+    return AgentDiffOut(
+        run_id=run.id,
+        status=status,  # type: ignore[arg-type]
+        diff=str(patch.get("diff") or ""),
+        files=[str(item) for item in (patch.get("files") or [])],
+        iterations=int(result.get("iterations") or 0),
+        applied=bool(result.get("applied")),
+        note=str(result.get("error") or ""),
+    )
+
+
+@router.get("/agent-runs/{run_id}/tests", response_model=AgentTestReportOut)
+async def get_run_tests(
+    run_id: uuid.UUID, db: AsyncSession = Depends(get_db)
+) -> AgentTestReportOut:
+    run = await _load_run(db, run_id)
+    report = (run.result or {}).get("test_report") or {}
+    return AgentTestReportOut(
+        run_id=run.id,
+        status=str(report.get("status") or "none"),
+        passed=bool(report.get("passed")),
+        language=str(report.get("language") or ""),
+        exit_code=report.get("exit_code"),
+        summary=report.get("summary") or {},
+        stdout=str(report.get("stdout") or ""),
+        stderr=str(report.get("stderr") or ""),
+        duration_ms=int(report.get("duration_ms") or 0),
+    )
 
 
 @router.get("/agent-runs/{run_id}/events", response_model=list[RunEvent])
@@ -170,6 +230,17 @@ async def run_events(run_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> l
                     "output": step.output,
                 },
                 at=step.finished_at or step.created_at,
+            )
+        )
+        seq += 1
+    for gate, decision in ((run.result or {}).get("approvals") or {}).items():
+        events.append(
+            RunEvent(
+                seq=seq,
+                type=f"approval.{gate}",
+                run_id=run.id,
+                payload={"gate": gate, **(decision or {})},
+                at=run.finished_at or datetime.now(timezone.utc),
             )
         )
         seq += 1

@@ -140,8 +140,18 @@ python benchmarks/runner.py retrieval --variant vector --rerank --label 2026-10-
 E：端到端分析任务：
 
 ```bash
-python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json --label 2026-10-28-E-analysis-demo
+python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json --agent-mode multi --label 2026-10-28-E-multi-demo
+python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json --agent-mode single --label 2026-10-28-E-single-demo
 ```
+
+跑完后在同目录 `agent_review.csv` 里按 [benchmarks/rubrics/agent_rubric.md](benchmarks/rubrics/agent_rubric.md)
+打分（四个维度，分数不能留空），再运行：
+
+```bash
+python benchmarks/score.py benchmarks/results/2026-10-28-E-multi-demo
+```
+
+分数没填完会直接报错；`--review` 可以指向另一份已填好的 CSV，方便先做副本演练。
 
 产物：
 

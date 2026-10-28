@@ -1,5 +1,7 @@
 import type {
   AIConfig,
+  AgentDiff,
+  AgentTestReport,
   AITestResult,
   AgentRun,
   ChatMessage,
@@ -183,18 +185,25 @@ export const api = {
       `/workspaces/${id}/conversations/${conversationId}/messages`,
     ),
 
-  createRun: (id: string, body: { goal: string; task_type?: string; dry_run?: boolean }) =>
+  createRun: (id: string, body: { goal: string; task_type?: string; dry_run?: boolean; agent_mode?: "multi" | "single" }) =>
     request<AgentRun>(`/workspaces/${id}/agent-runs`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
   listRuns: (id: string) => request<AgentRun[]>(`/workspaces/${id}/agent-runs`),
   getRun: (runId: string) => request<RunDetail>(`/agent-runs/${runId}`),
-  approveRun: (runId: string, approve: boolean, comment?: string) =>
+  approveRun: (
+    runId: string,
+    approve: boolean,
+    comment?: string,
+    gate: "plan" | "diff" = "plan",
+  ) =>
     request<AgentRun>(`/agent-runs/${runId}/approve`, {
       method: "POST",
-      body: JSON.stringify({ approve, comment }),
+      body: JSON.stringify({ approve, comment, gate }),
     }),
+  getRunDiff: (runId: string) => request<AgentDiff>(`/agent-runs/${runId}/diff`),
+  getRunTests: (runId: string) => request<AgentTestReport>(`/agent-runs/${runId}/tests`),
   runEvents: (runId: string) => request<RunEvent[]>(`/agent-runs/${runId}/events`),
 
   runTests: (id: string, body: { target?: string; timeout_seconds?: number }) =>

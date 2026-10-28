@@ -4,6 +4,7 @@ import json
 import logging
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents.blackboard import Blackboard
 from app.agents.gateway import LLMGateway
 from app.core.db import SessionLocal
+from app.kb.patch import PatchError, apply_patch
 from app.kb.retrieval import hybrid_search, pack_context
 from app.models.agent import AgentRun, AgentStep
 from app.models.enums import RunStatus, StepStatus
@@ -34,6 +36,9 @@ REVIEW_PROMPT = """你是 CodeHive 的评审智能体。审查下面的分析结
 - 是否遗漏明显影响面
 - 是否有过度推断
 返回 JSON：{"verdict": "pass|revise", "issues": ["..."], "suggestions": ["..."]}"""
+
+# multi / single 两种模式使用同一召回深度，保证 AB-1 只差在编排层。
+RETRIEVAL_TOP_K = 8
 
 
 def _now() -> datetime:
@@ -93,12 +98,17 @@ async def launch_run(run_id: uuid.UUID) -> None:
         await db.commit()
 
         try:
-            await _plan(db, run, workspace)
-            if run.task_type in ("change", "review"):
-                run.status = RunStatus.WAITING_APPROVAL.value
-                await db.commit()
-                return
-            await _execute(db, run, workspace)
+            if run.agent_mode == "single":
+                # 单 Agent：不做规划、不等待审批，检索一次后直接产出结论。
+                await _execute_single(db, run, workspace)
+            else:
+                await _plan(db, run, workspace)
+                if run.task_type in ("change", "review"):
+                    run.result = {**(run.result or {}), "approval_gate": "plan"}
+                    run.status = RunStatus.WAITING_APPROVAL.value
+                    await db.commit()
+                    return
+                await _execute(db, run, workspace)
         except Exception as exc:
             logger.exception("agent run %s failed", run_id)
             await db.rollback()
@@ -110,14 +120,27 @@ async def launch_run(run_id: uuid.UUID) -> None:
             await db.commit()
 
 
-async def resume_run(run_id: uuid.UUID, approve: bool, comment: str | None = None) -> None:
+async def resume_run(
+    run_id: uuid.UUID,
+    approve: bool,
+    comment: str | None = None,
+    gate: str = "plan",
+) -> None:
     async with SessionLocal() as db:
         run = await db.get(AgentRun, run_id)
         if run is None or run.status != RunStatus.WAITING_APPROVAL.value:
             return
+        current_gate = (run.result or {}).get("approval_gate", "plan")
+        if gate != current_gate:
+            return
+
+        if gate == "diff":
+            await _decide_diff(db, run, approve, comment)
+            return
+
+        _record_approval(run, "plan", approve, comment)
         if not approve:
             run.status = RunStatus.CANCELLED.value
-            run.result = {"cancelled": True, "comment": comment or ""}
             run.finished_at = _now()
             await db.commit()
             return
@@ -125,6 +148,8 @@ async def resume_run(run_id: uuid.UUID, approve: bool, comment: str | None = Non
         workspace = await db.get(Workspace, run.workspace_id)
         if workspace is None:
             run.status = RunStatus.FAILED.value
+            run.result = {**(run.result or {}), "error": "workspace not found"}
+            run.finished_at = _now()
             await db.commit()
             return
         run.status = RunStatus.RUNNING.value
@@ -137,9 +162,66 @@ async def resume_run(run_id: uuid.UUID, approve: bool, comment: str | None = Non
             failed = await db.get(AgentRun, run_id)
             if failed is not None:
                 failed.status = RunStatus.FAILED.value
-                failed.result = {"error": str(exc)[:4000]}
+                failed.result = {**(failed.result or {}), "error": str(exc)[:4000]}
                 failed.finished_at = _now()
             await db.commit()
+
+
+def _record_approval(
+    run: AgentRun, gate: str, approve: bool, comment: str | None
+) -> dict[str, Any]:
+    result = dict(run.result or {})
+    approvals = dict(result.get("approvals") or {})
+    approvals[gate] = {"approved": approve, "comment": comment or ""}
+    result["approvals"] = approvals
+    result.pop("approval_gate", None)
+    run.result = result
+    return result
+
+
+async def _decide_diff(
+    db: AsyncSession, run: AgentRun, approve: bool, comment: str | None
+) -> None:
+    """diff 审批：批准才写主工作区，拒绝什么都不写。"""
+    result = _record_approval(run, "diff", approve, comment)
+    patch = result.get("patch") or {}
+
+    if not approve:
+        result["applied"] = False
+        run.result = result
+        run.status = RunStatus.CANCELLED.value
+        run.finished_at = _now()
+        await db.commit()
+        return
+
+    workspace = await db.get(Workspace, run.workspace_id)
+    if workspace is None:
+        result["applied"] = False
+        result["error"] = "workspace not found"
+        run.result = result
+        run.status = RunStatus.FAILED.value
+        run.finished_at = _now()
+        await db.commit()
+        return
+
+    try:
+        changed = apply_patch(Path(workspace.root_path), patch.get("diff", ""))
+    except (PatchError, OSError) as exc:
+        logger.warning("applying approved diff failed: %s", exc)
+        result["applied"] = False
+        result["error"] = f"apply_failed: {exc}"[:4000]
+        run.result = result
+        run.status = RunStatus.FAILED.value
+        run.finished_at = _now()
+        await db.commit()
+        return
+
+    result["applied"] = True
+    result["applied_files"] = changed
+    run.result = result
+    run.status = RunStatus.COMPLETED.value
+    run.finished_at = _now()
+    await db.commit()
 
 
 async def _plan(db: AsyncSession, run: AgentRun, workspace: Workspace) -> None:
@@ -189,17 +271,20 @@ async def _plan(db: AsyncSession, run: AgentRun, workspace: Workspace) -> None:
     await db.commit()
 
 
-async def _execute(db: AsyncSession, run: AgentRun, workspace: Workspace) -> None:
-    blackboard = Blackboard.from_dict(run.blackboard or {})
-    gateway = LLMGateway()
-    step_index = 2
-
-    hits = []
+async def _retrieve_context(
+    db: AsyncSession,
+    run: AgentRun,
+    workspace: Workspace,
+    blackboard: Blackboard,
+    step_index: int,
+) -> tuple[list[Any], list[dict[str, Any]], str, int]:
+    """检索一次并写入 retriever step；multi / single 共用，保证可比。"""
+    hits: list[Any] = []
     if workspace.active_index_job_id is None:
         blackboard.note("workspace has no active index; retrieval skipped")
     else:
         hits = await hybrid_search(
-            db, workspace.active_index_job_id, run.goal, top_k=8
+            db, workspace.active_index_job_id, run.goal, top_k=RETRIEVAL_TOP_K
         )
     citations = [
         {
@@ -228,8 +313,91 @@ async def _execute(db: AsyncSession, run: AgentRun, workspace: Workspace) -> Non
         StepStatus.COMPLETED.value,
         {"hits": [hit.to_dict() for hit in hits]},
     )
-    step_index += 1
     await db.commit()
+    return hits, citations, context, step_index + 1
+
+
+def _fallback_answer(hits: list[Any]) -> str:
+    if hits:
+        lines = ["当前未配置或无法调用 LLM，以下为知识库检索结果："]
+        for hit in hits[:6]:
+            label = f"`{hit.path}:{hit.start_line}-{hit.end_line}`"
+            if hit.symbol_name:
+                label += f"（{hit.symbol_name}）"
+            lines.append(f"- {label} · 融合得分 {hit.score:.4f} · 命中 {'/'.join(hit.sources)}")
+        lines.append("配置 `LLM_API_KEY` 后可获得生成式分析与修改建议。")
+        return "\n".join(lines)
+    return "当前工作区还没有可用索引，或没有检索到相关代码。请先建立索引后重试。"
+
+
+async def _execute_single(db: AsyncSession, run: AgentRun, workspace: Workspace) -> None:
+    """单 Agent 基线：Retriever + 一次 Analyzer 调用，没有 Planner / Reviewer。"""
+    blackboard = Blackboard(goal=run.goal, task_type=run.task_type, plan=[])
+    gateway = LLMGateway()
+    hits, citations, context, step_index = await _retrieve_context(
+        db, run, workspace, blackboard, 1
+    )
+
+    answer = ""
+    tokens_in = tokens_out = 0
+    if gateway.configured and context:
+        try:
+            result = await gateway.complete(
+                [
+                    {"role": "system", "content": ANALYZE_PROMPT},
+                    {
+                        "role": "user",
+                        "content": f"目标：{run.goal}\n\n代码上下文：\n{context}",
+                    },
+                ]
+            )
+            answer = result.content
+            tokens_in, tokens_out = result.tokens_in, result.tokens_out
+        except Exception as exc:
+            logger.warning("single-agent analysis failed: %s", exc)
+            answer = ""
+    if not answer:
+        answer = _fallback_answer(hits)
+
+    blackboard.add_finding("analyzer", answer[:500])
+    await _add_step(
+        db,
+        run,
+        "analyzer",
+        step_index,
+        StepStatus.COMPLETED.value,
+        {"answer": answer, "mode": "single"},
+        tokens_in,
+        tokens_out,
+    )
+    run.plan = []
+    run.blackboard = blackboard.to_dict()
+    run.result = {
+        "answer": answer,
+        "citations": citations,
+        "review": {},
+        "agent_mode": "single",
+    }
+    run.status = RunStatus.COMPLETED.value
+    run.finished_at = _now()
+    await db.commit()
+
+
+async def _execute(db: AsyncSession, run: AgentRun, workspace: Workspace) -> None:
+    # 变更类任务走 Coder → Tester → Reviewer 回路；分析类任务保持只读链路。
+    if run.task_type in ("change", "review") and run.agent_mode != "single":
+        from app.agents.change import execute_change
+
+        await execute_change(db, run, workspace)
+        return
+
+    blackboard = Blackboard.from_dict(run.blackboard or {})
+    gateway = LLMGateway()
+    step_index = 2
+
+    hits, citations, context, step_index = await _retrieve_context(
+        db, run, workspace, blackboard, step_index
+    )
 
     answer = ""
     tokens_in = tokens_out = 0
@@ -250,17 +418,7 @@ async def _execute(db: AsyncSession, run: AgentRun, workspace: Workspace) -> Non
             logger.warning("analysis LLM failed: %s", exc)
             answer = ""
     if not answer:
-        if hits:
-            lines = ["当前未配置或无法调用 LLM，以下为知识库检索结果："]
-            for hit in hits[:6]:
-                label = f"`{hit.path}:{hit.start_line}-{hit.end_line}`"
-                if hit.symbol_name:
-                    label += f"（{hit.symbol_name}）"
-                lines.append(f"- {label} · 融合得分 {hit.score:.4f} · 命中 {'/'.join(hit.sources)}")
-            lines.append("配置 `LLM_API_KEY` 后可获得生成式分析与修改建议。")
-            answer = "\n".join(lines)
-        else:
-            answer = "当前工作区还没有可用索引，或没有检索到相关代码。请先建立索引后重试。"
+        answer = _fallback_answer(hits)
 
     blackboard.add_finding("analyzer", answer[:500])
     await _add_step(

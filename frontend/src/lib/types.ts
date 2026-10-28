@@ -147,6 +147,7 @@ export interface AgentRun {
   workspace_id: string;
   conversation_id: string | null;
   task_type: string;
+  agent_mode: "multi" | "single";
   status: RunState;
   goal: string;
   plan: Array<Record<string, unknown>>;
@@ -155,6 +156,28 @@ export interface AgentRun {
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
+}
+
+export interface AgentDiff {
+  run_id: string;
+  status: "none" | "proposed" | "applied" | "rejected";
+  diff: string;
+  files: string[];
+  iterations: number;
+  applied: boolean;
+  note: string;
+}
+
+export interface AgentTestReport {
+  run_id: string;
+  status: string;
+  passed: boolean;
+  language: string;
+  exit_code: number | null;
+  summary: Record<string, unknown>;
+  stdout: string;
+  stderr: string;
+  duration_ms: number;
 }
 
 export interface ToolCall {

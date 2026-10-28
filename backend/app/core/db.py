@@ -59,6 +59,7 @@ _LIGHT_MIGRATIONS: tuple[str, ...] = (
     "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS rerank_model VARCHAR(160) NOT NULL DEFAULT ''",
     "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS rerank_api_key TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS rerank_enabled BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS agent_mode VARCHAR(16) NOT NULL DEFAULT 'multi'",
 )
 
 
