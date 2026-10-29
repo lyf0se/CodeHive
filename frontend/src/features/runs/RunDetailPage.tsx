@@ -132,6 +132,7 @@ export default function RunDetailPage() {
               <div className="flex items-center gap-2">
                 <StatusBadge status={detail.status} />
                 <Badge>{detail.task_type}</Badge>
+                <Badge>{detail.agent_mode}</Badge>
                 <span className="font-mono text-[10px] text-slate-600">
                   id {detail.id.slice(0, 8)}
                 </span>

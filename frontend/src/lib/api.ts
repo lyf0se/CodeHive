@@ -193,7 +193,7 @@ export const api = {
       `/workspaces/${id}/conversations/${conversationId}/messages`,
     ),
 
-  createRun: (id: string, body: { goal: string; task_type?: string; dry_run?: boolean; agent_mode?: "multi" | "single" }) =>
+  createRun: (id: string, body: { goal: string; task_type?: string; dry_run?: boolean; agent_mode?: "multi" | "single" | "supervisor" }) =>
     request<AgentRun>(`/workspaces/${id}/agent-runs`, {
       method: "POST",
       body: JSON.stringify(body),

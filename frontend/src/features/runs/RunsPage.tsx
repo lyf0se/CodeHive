@@ -23,6 +23,7 @@ const TASK_TYPES = [
 const AGENT_MODES = [
   { key: "multi", labelKey: "runs.modeMulti", hintKey: "runs.modeMultiHint" },
   { key: "single", labelKey: "runs.modeSingle", hintKey: "runs.modeSingleHint" },
+  { key: "supervisor", labelKey: "runs.modeSupervisor", hintKey: "runs.modeSupervisorHint" },
 ] as const;
 
 export default function RunsPage() {
@@ -33,7 +34,7 @@ export default function RunsPage() {
   const [open, setOpen] = useState(false);
   const [goal, setGoal] = useState("");
   const [taskType, setTaskType] = useState("analysis");
-  const [agentMode, setAgentMode] = useState<"multi" | "single">("multi");
+  const [agentMode, setAgentMode] = useState<"multi" | "single" | "supervisor">("multi");
   const workspaceId = workspace?.id;
 
   const runs = useQuery({
@@ -216,7 +217,7 @@ export default function RunsPage() {
 
           <div>
             <Label>{t("runs.mode")}</Label>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               {AGENT_MODES.map((item) => (
                 <button
                   key={item.key}
