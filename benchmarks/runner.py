@@ -61,6 +61,8 @@ SUMMARY_FIELDS = [
     "symbol_hit_at_10",
     "avg_latency_ms",
     "success_rate",
+    "generation_rate",
+    "collected_rate",
     "avg_duration_s",
     "total_tokens",
     "avg_citations",
