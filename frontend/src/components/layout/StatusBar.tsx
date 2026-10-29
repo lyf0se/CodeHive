@@ -14,7 +14,7 @@ export function StatusBar({ workspace }: { workspace?: Workspace }) {
   const indexed = Boolean(workspace?.active_index_job_id);
 
   return (
-    <footer className="flex h-6 shrink-0 items-center gap-3 border-t border-line bg-ink-900/60 px-2.5 font-mono text-[9.5px] text-slate-500">
+    <footer className="flex h-6 shrink-0 items-center gap-3 rounded-lg border border-line bg-ink-900/40 px-2.5 font-mono text-[9.5px] text-slate-500">
       <span className="flex min-w-0 items-center gap-1">
         {workspace?.source_type === "git" ? (
           <GitBranch className="h-2.5 w-2.5" />

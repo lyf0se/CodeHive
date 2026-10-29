@@ -4,10 +4,8 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "@/components/layout/AppShell";
 import { AppShellSkeleton } from "@/components/layout/AppShellSkeleton";
 import { Button } from "@/components/ui/Button";
-import ChatPage from "@/features/chat/ChatPage";
 import CodeExplorerPage from "@/features/explorer/CodeExplorerPage";
 import MetricsPage from "@/features/metrics/MetricsPage";
-import OverviewPage from "@/features/overview/OverviewPage";
 import RunDetailPage from "@/features/runs/RunDetailPage";
 import RunsPage from "@/features/runs/RunsPage";
 import SettingsPage from "@/features/settings/SettingsPage";
@@ -24,7 +22,7 @@ function Landing() {
   if (workspaces.isLoading) return <AppShellSkeleton />;
   const target =
     workspaces.data?.find((workspace) => workspace.id === stored) ?? workspaces.data?.[0];
-  return <Navigate to={target ? `/w/${target.id}/overview` : "/workspaces"} replace />;
+  return <Navigate to={target ? `/w/${target.id}/code` : "/workspaces"} replace />;
 }
 
 function NotFound() {
@@ -46,10 +44,10 @@ export default function App() {
       <Route path="/" element={<Landing />} />
       <Route element={<AppShell />}>
         <Route path="/workspaces" element={<WorkspacesPage />} />
-        <Route path="/w/:workspaceId" element={<Navigate to="overview" replace />} />
-        <Route path="/w/:workspaceId/overview" element={<OverviewPage />} />
+        <Route path="/w/:workspaceId" element={<Navigate to="code" replace />} />
         <Route path="/w/:workspaceId/code" element={<CodeExplorerPage />} />
-        <Route path="/w/:workspaceId/chat" element={<ChatPage />} />
+        <Route path="/w/:workspaceId/chat" element={<Navigate to="../code" replace />} />
+        <Route path="/w/:workspaceId/overview" element={<Navigate to="../code" replace />} />
         <Route path="/w/:workspaceId/runs" element={<RunsPage />} />
         <Route path="/w/:workspaceId/runs/:runId" element={<RunDetailPage />} />
         <Route path="/w/:workspaceId/tests" element={<TestsPage />} />

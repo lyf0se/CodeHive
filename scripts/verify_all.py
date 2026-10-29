@@ -26,6 +26,11 @@ ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend"
 FRONTEND = ROOT / "frontend"
 
+# Windows 控制台默认 GBK，构建输出里的 ✓ 等字符会让 print 抛 UnicodeEncodeError。
+for stream in (sys.stdout, sys.stderr):
+    if hasattr(stream, "reconfigure"):
+        stream.reconfigure(encoding="utf-8", errors="replace")
+
 results: list[tuple[str, bool, str]] = []
 
 

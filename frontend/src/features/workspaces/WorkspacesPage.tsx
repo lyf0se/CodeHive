@@ -6,13 +6,11 @@ import {
   Database,
   FolderGit2,
   HardDrive,
-  Layers,
   Plus,
   RefreshCw,
-  Sparkles,
   Trash2,
 } from "lucide-react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
 import { Badge, StatusBadge } from "@/components/ui/Badge";
@@ -69,46 +67,22 @@ export default function WorkspacesPage() {
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-[1280px] space-y-4 p-4 sm:p-6">
-        <section className="panel relative overflow-hidden p-6">
-          <div className="pointer-events-none absolute inset-0 grid-bg opacity-40" />
-          <div className="pointer-events-none absolute -right-20 -top-24 h-64 w-64 rounded-full bg-accent/[0.08] blur-[80px]" />
-          <div className="relative flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-            <div>
-              <div className="mono-label flex items-center gap-2">
-                <Sparkles className="h-3 w-3 text-accent" />
-                {t("ws.registry")}
-              </div>
-              <h1 className="mt-2 text-2xl font-semibold tracking-tight text-slate-50">
-                {t("ws.title")}
-              </h1>
-              <p className="mt-1.5 max-w-xl text-xs leading-relaxed text-slate-500">
-                {t("ws.subtitle")}
-              </p>
-              <div className="mt-4 flex flex-wrap items-center gap-2">
-                <div className="rounded-lg border border-line bg-ink-950/50 px-3 py-1.5">
-                  <span className="font-mono text-sm text-slate-200">{items.length}</span>
-                  <span className="ml-1.5 text-[10px] uppercase tracking-wide text-slate-600">
-                    {t("ws.statWorkspaces")}
-                  </span>
-                </div>
-                <div className="rounded-lg border border-line bg-ink-950/50 px-3 py-1.5">
-                  <span className="font-mono text-sm text-mint">{indexed}</span>
-                  <span className="ml-1.5 text-[10px] uppercase tracking-wide text-slate-600">
-                    {t("ws.statIndexed")}
-                  </span>
-                </div>
-                <Badge className="border-accent/25 bg-accent/[0.06] text-accent-soft">
-                  Python · Java
-                </Badge>
-              </div>
-            </div>
-            <Button variant="primary" size="md" onClick={() => setDialogOpen(true)}>
-              <Plus className="h-4 w-4" />
-              {t("ws.new")}
-            </Button>
-          </div>
-        </section>
+      <div className="mx-auto max-w-[1100px] space-y-3 p-5">
+        <header className="flex items-center gap-3">
+          <h1 className="text-[15px] font-medium text-slate-100">{t("ws.title")}</h1>
+          <span className="font-mono text-[10px] text-slate-600">
+            {items.length} · {indexed} {t("status.indexed")}
+          </span>
+          <Button
+            variant="primary"
+            size="sm"
+            className="ml-auto"
+            onClick={() => setDialogOpen(true)}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {t("ws.new")}
+          </Button>
+        </header>
 
         {workspaces.isLoading ? (
           <PageLoading label={t("common.loading")} />
@@ -127,85 +101,63 @@ export default function WorkspacesPage() {
             />
           </div>
         ) : (
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid gap-3 md:grid-cols-2">
             {items.map((workspace) => {
               const indexedWorkspace = Boolean(workspace.active_index_job_id);
               const isReindexing = reindexingId === workspace.id;
               return (
                 <article
                   key={workspace.id}
-                  className="panel group relative flex flex-col overflow-hidden transition-colors hover:border-line-strong"
+                  className="panel flex flex-col p-4 transition-colors hover:border-line-strong"
                 >
-                  <div
-                    className="h-0.5 w-full"
-                    style={{
-                      background:
-                        workspace.primary_language === "java"
-                          ? "linear-gradient(90deg, color-mix(in srgb, var(--color-amber) 70%, transparent), transparent)"
-                          : "linear-gradient(90deg, color-mix(in srgb, var(--color-accent) 70%, transparent), transparent)",
-                    }}
-                  />
-                  <div className="flex flex-1 flex-col p-5">
-                    <div className="flex items-start gap-3">
-                      <div className="rounded-xl border border-line bg-white/[0.03] p-2.5 text-slate-400">
-                        {workspace.source_type === "git" ? (
-                          <FolderGit2 className="h-4.5 w-4.5" />
-                        ) : (
-                          <HardDrive className="h-4.5 w-4.5" />
-                        )}
+                  <div className="flex items-start gap-3">
+                    <div className="rounded-lg border border-line bg-white/[0.03] p-2 text-slate-400">
+                      {workspace.source_type === "git" ? (
+                        <FolderGit2 className="h-4 w-4" />
+                      ) : (
+                        <HardDrive className="h-4 w-4" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <h2 className="truncate text-[13px] font-medium text-slate-100">
+                          {workspace.name}
+                        </h2>
+                        <StatusBadge status={indexedWorkspace ? workspace.status || "ready" : "none"} />
                       </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <h2 className="truncate text-[14px] font-medium text-slate-100">
-                            {workspace.name}
-                          </h2>
-                          <StatusBadge
-                            status={indexedWorkspace ? workspace.status || "ready" : "none"}
-                          />
-                        </div>
-                        <div className="mt-1 truncate font-mono text-[10.5px] text-slate-600">
-                          {workspace.root_path}
-                        </div>
+                      <div className="mt-1 truncate font-mono text-[10px] text-slate-600">
+                        {workspace.root_path}
                       </div>
                     </div>
+                  </div>
 
-                    <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                      <Badge tone="border-accent/20 bg-accent/[0.06] text-accent-soft">
-                        {languageLabel(workspace.primary_language)}
-                      </Badge>
-                      {workspace.languages.slice(1, 4).map((language) => (
-                        <Badge key={language}>{language}</Badge>
-                      ))}
-                      {workspace.git_branch ? (
-                        <span className="font-mono text-[9.5px] text-slate-600">
-                          {workspace.git_branch}
-                        </span>
-                      ) : null}
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                    <Badge tone="border-accent/20 bg-accent/[0.06] text-accent-soft">
+                      {languageLabel(workspace.primary_language)}
+                    </Badge>
+                    {workspace.languages.slice(1, 4).map((language) => (
+                      <Badge key={language}>{language}</Badge>
+                    ))}
+                  </div>
+
+                  {workspace.error_message ? (
+                    <div className="mt-2 rounded-md border border-rose/20 bg-rose/[0.05] px-2 py-1.5 text-[10.5px] leading-relaxed text-rose/80">
+                      {workspace.error_message}
                     </div>
+                  ) : null}
 
-                    {workspace.error_message ? (
-                      <div className="mt-3 rounded-lg border border-rose/20 bg-rose/[0.05] px-2.5 py-2 text-[10.5px] leading-relaxed text-rose/80">
-                        {workspace.error_message}
-                      </div>
-                    ) : null}
-
-                    <div className="mt-4 flex items-center gap-3 font-mono text-[9.5px] text-slate-600">
-                      <span className="inline-flex items-center gap-1">
-                        <Database className="h-3 w-3" />
-                        {indexedWorkspace ? t("ws.indexReady") : t("ws.noIndex")}
-                      </span>
-                      <span>·</span>
-                      <span>{workspace.source_type}</span>
-                      <span>·</span>
-                      <span>{timeAgo(workspace.last_opened_at ?? workspace.created_at)}</span>
-                    </div>
-
-                    <div className="mt-4 flex items-center gap-2 border-t border-line pt-3">
+                  <div className="mt-3 flex items-center gap-2 border-t border-line pt-2.5 font-mono text-[9.5px] text-slate-600">
+                    <Database className="h-3 w-3" />
+                    <span>{indexedWorkspace ? t("ws.indexReady") : t("ws.noIndex")}</span>
+                    <span>·</span>
+                    <span className="truncate">
+                      {timeAgo(workspace.last_opened_at ?? workspace.created_at)}
+                    </span>
+                    <div className="ml-auto flex items-center gap-1">
                       <Button
                         size="sm"
                         variant="primary"
-                        className="flex-1"
-                        onClick={() => navigate(`/w/${workspace.id}/overview`)}
+                        onClick={() => navigate(`/w/${workspace.id}/code`)}
                       >
                         {t("ws.open")}
                         <ArrowRight className="h-3 w-3" />
@@ -235,49 +187,6 @@ export default function WorkspacesPage() {
             })}
           </div>
         )}
-
-        <section className="panel grid gap-0 overflow-hidden sm:grid-cols-3">
-          {[
-            {
-              icon: HardDrive,
-              title: t("ws.featureLocalTitle"),
-              body: t("ws.featureLocalBody"),
-            },
-            {
-              icon: Layers,
-              title: t("ws.featureAstTitle"),
-              body: t("ws.featureAstBody"),
-            },
-            {
-              icon: Sparkles,
-              title: t("ws.featureAgentTitle"),
-              body: t("ws.featureAgentBody"),
-            },
-          ].map((item, index) => (
-            <div
-              key={item.title}
-              className={`flex items-start gap-3 p-5 ${index > 0 ? "sm:border-l border-line" : ""}`}
-            >
-              <item.icon className="mt-0.5 h-4 w-4 shrink-0 text-accent/70" />
-              <div>
-                <div className="text-[12px] font-medium text-slate-200">{item.title}</div>
-                <p className="mt-1 text-[11px] leading-relaxed text-slate-500">{item.body}</p>
-              </div>
-            </div>
-          ))}
-        </section>
-
-        <div className="flex items-center justify-between rounded-lg border border-line bg-white/[0.015] px-4 py-2.5">
-          <span className="font-mono text-[10px] text-slate-600">
-            {t("ws.registered", { count: items.length, indexed })}
-          </span>
-          <Link
-            to={items[0] ? `/w/${items[0].id}/overview` : "/workspaces"}
-            className="text-[10.5px] text-slate-500 transition hover:text-accent"
-          >
-            {t("ws.recent")}
-          </Link>
-        </div>
       </div>
 
       <AddWorkspaceDialog open={dialogOpen} onOpenChange={setDialogOpen} />

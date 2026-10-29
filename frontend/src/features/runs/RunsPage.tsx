@@ -72,11 +72,9 @@ export default function RunsPage() {
       <div className="mx-auto max-w-[1200px] space-y-4 p-4 sm:p-6">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <div className="mono-label">{t("runs.multiAgent")}</div>
-            <h1 className="mt-1 text-xl font-semibold tracking-tight text-slate-100">
+            <h1 className="text-xl font-semibold tracking-tight text-slate-100">
               {t("nav.runs")}
             </h1>
-            <p className="mt-1 text-xs text-slate-500">{t("runs.subtitle")}</p>
           </div>
           <Button variant="primary" onClick={() => setOpen(true)}>
             <Plus className="h-4 w-4" />

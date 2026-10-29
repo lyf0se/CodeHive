@@ -12,6 +12,7 @@ import { SidePanel } from "@/components/layout/SidePanel";
 import { StatusBar } from "@/components/layout/StatusBar";
 import { Topbar } from "@/components/layout/Topbar";
 import { Button } from "@/components/ui/Button";
+import { AiPanel } from "@/features/chat/AiPanel";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { useWorkspaceStore } from "@/store/workspace";
@@ -22,15 +23,22 @@ interface LayoutState {
   view: SideView;
   sideOpen: boolean;
   sideWidth: number;
+  aiOpen: boolean;
+  aiWidth: number;
   panelOpen: boolean;
   panelHeight: number;
 }
+
+const MIN_AI_WIDTH = 300;
+const MAX_AI_WIDTH = 720;
 
 function readLayout(): LayoutState {
   const fallback: LayoutState = {
     view: "explorer",
     sideOpen: true,
     sideWidth: 260,
+    aiOpen: false,
+    aiWidth: 360,
     panelOpen: false,
     panelHeight: 220,
   };
@@ -45,6 +53,8 @@ function readLayout(): LayoutState {
           : "explorer",
       sideOpen: parsed.sideOpen ?? fallback.sideOpen,
       sideWidth: Math.min(Math.max(parsed.sideWidth ?? fallback.sideWidth, 200), 520),
+      aiOpen: parsed.aiOpen ?? fallback.aiOpen,
+      aiWidth: Math.min(Math.max(parsed.aiWidth ?? fallback.aiWidth, MIN_AI_WIDTH), MAX_AI_WIDTH),
       panelOpen: parsed.panelOpen ?? fallback.panelOpen,
       panelHeight: Math.min(Math.max(parsed.panelHeight ?? fallback.panelHeight, 120), 520),
     };
@@ -62,7 +72,7 @@ function Splitter({ onDrag }: { onDrag: (client: number) => void }) {
       onPointerMove={(event) => {
         if (event.buttons === 1) onDrag(event.clientX);
       }}
-      className="w-1 shrink-0 cursor-col-resize bg-transparent transition hover:bg-accent/30"
+      className="w-1 shrink-0 cursor-col-resize rounded-full bg-transparent transition hover:bg-accent/30"
     />
   );
 }
@@ -76,7 +86,7 @@ function HorizontalSplitter({ onDrag }: { onDrag: (clientY: number) => void }) {
       onPointerMove={(event) => {
         if (event.buttons === 1) onDrag(event.clientY);
       }}
-      className="h-1 shrink-0 cursor-row-resize bg-transparent transition hover:bg-accent/30"
+      className="h-1 shrink-0 cursor-row-resize rounded-full bg-transparent transition hover:bg-accent/30"
     />
   );
 }
@@ -130,6 +140,9 @@ export function AppShell() {
       } else if (key === "j") {
         event.preventDefault();
         setLayout((value) => ({ ...value, panelOpen: !value.panelOpen }));
+      } else if (key === "i") {
+        event.preventDefault();
+        if (current) setLayout((value) => ({ ...value, aiOpen: !value.aiOpen }));
       }
     };
     window.addEventListener("keydown", handler);
@@ -147,8 +160,8 @@ export function AppShell() {
   };
 
   return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-ink-950">
-      <div className="flex min-h-0 flex-1">
+    <div className="flex h-dvh flex-col gap-1.5 overflow-hidden bg-ink-950 p-1.5">
+      <div className="flex min-h-0 flex-1 gap-1.5">
         <ActivityBar
           workspaceId={current?.id}
           activeView={layout.view}
@@ -156,7 +169,7 @@ export function AppShell() {
           onSelectView={selectView}
         />
 
-        {layout.sideOpen ? (
+        {layout.sideOpen && current ? (
           <>
             <SidePanel
               workspace={current}
@@ -168,54 +181,84 @@ export function AppShell() {
               onDrag={(clientX) =>
                 setLayout((value) => ({
                   ...value,
-                  sideWidth: Math.min(Math.max(clientX - 48, 200), 520),
+                  sideWidth: Math.min(Math.max(clientX - 56, 200), 520),
                 }))
               }
             />
           </>
         ) : null}
 
-        <div className="relative flex min-w-0 flex-1 flex-col">
-          <div className="pointer-events-none absolute inset-0 grid-bg opacity-[0.25]" />
-          <div className="relative z-10 flex min-h-0 flex-1 flex-col">
-            <Topbar
-              current={current}
-              workspaces={workspaces.data ?? []}
-              sideOpen={layout.sideOpen}
-              panelOpen={layout.panelOpen}
-              onMenu={() => setMobileOpen(true)}
-              onSearch={() => setSearchOpen(true)}
-              onToggleSide={() => setLayout((value) => ({ ...value, sideOpen: !value.sideOpen }))}
-              onTogglePanel={() => setLayout((value) => ({ ...value, panelOpen: !value.panelOpen }))}
-            />
-            <main className="min-h-0 flex-1 overflow-hidden">
-              {missing ? (
-                <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
-                  <AlertTriangle className="h-8 w-8 text-amber" />
-                  <div className="text-sm text-slate-300">{t("shell.workspaceMissing")}</div>
-                  <Button variant="secondary" onClick={() => window.location.assign("/workspaces")}>
-                    {t("shell.backToWorkspaces")}
-                  </Button>
-                </div>
-              ) : (
-                <Outlet context={{ workspace: current }} />
-              )}
-            </main>
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <Topbar
+            current={current}
+            workspaces={workspaces.data ?? []}
+            sideOpen={layout.sideOpen}
+            aiOpen={layout.aiOpen}
+            panelOpen={layout.panelOpen}
+            onMenu={() => setMobileOpen(true)}
+            onSearch={() => setSearchOpen(true)}
+            onToggleSide={() => setLayout((value) => ({ ...value, sideOpen: !value.sideOpen }))}
+            onToggleAi={() => setLayout((value) => ({ ...value, aiOpen: !value.aiOpen }))}
+            onTogglePanel={() => setLayout((value) => ({ ...value, panelOpen: !value.panelOpen }))}
+          />
 
-            {layout.panelOpen && current ? (
+          <div className="flex min-h-0 flex-1 gap-1.5">
+            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <main className="relative min-h-0 flex-1 overflow-hidden rounded-xl border border-line bg-ink-950">
+                {missing ? (
+                  <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
+                    <AlertTriangle className="h-8 w-8 text-amber" />
+                    <div className="text-sm text-slate-300">{t("shell.workspaceMissing")}</div>
+                    <Button variant="secondary" onClick={() => window.location.assign("/workspaces")}>
+                      {t("shell.backToWorkspaces")}
+                    </Button>
+                  </div>
+                ) : (
+                  <Outlet context={{ workspace: current }} />
+                )}
+              </main>
+
+              {layout.panelOpen && current ? (
+                <>
+                  <HorizontalSplitter
+                    onDrag={(clientY) =>
+                      setLayout((value) => ({
+                        ...value,
+                        panelHeight: Math.min(Math.max(window.innerHeight - clientY - 36, 120), 520),
+                      }))
+                    }
+                  />
+                  <BottomPanel
+                    workspaceId={current.id}
+                    height={layout.panelHeight}
+                    onClose={() => setLayout((value) => ({ ...value, panelOpen: false }))}
+                  />
+                </>
+              ) : null}
+            </div>
+
+            {current ? (
               <>
-                <HorizontalSplitter
-                  onDrag={(clientY) =>
-                    setLayout((value) => ({
-                      ...value,
-                      panelHeight: Math.min(Math.max(window.innerHeight - clientY - 24, 120), 520),
-                    }))
-                  }
-                />
-                <BottomPanel
+                {layout.aiOpen ? (
+                  <Splitter
+                    onDrag={(clientX) =>
+                      setLayout((value) => ({
+                        ...value,
+                        aiWidth: Math.min(
+                          Math.max(window.innerWidth - clientX - 10, MIN_AI_WIDTH),
+                          MAX_AI_WIDTH,
+                        ),
+                      }))
+                    }
+                  />
+                ) : null}
+                <AiPanel
                   workspaceId={current.id}
-                  height={layout.panelHeight}
-                  onClose={() => setLayout((value) => ({ ...value, panelOpen: false }))}
+                  workspaceName={current.name}
+                  hasIndex={Boolean(current.active_index_job_id)}
+                  width={layout.aiWidth}
+                  open={layout.aiOpen}
+                  onClose={() => setLayout((value) => ({ ...value, aiOpen: false }))}
                 />
               </>
             ) : null}

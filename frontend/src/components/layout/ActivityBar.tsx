@@ -1,14 +1,4 @@
-import {
-  BarChart3,
-  FlaskConical,
-  FolderTree,
-  GitBranch,
-  Home,
-  Search,
-  Settings,
-  Sparkles,
-  Workflow,
-} from "lucide-react";
+import { BarChart3, FlaskConical, FolderTree, GitBranch, Search, Settings, Workflow } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { useI18n } from "@/i18n";
@@ -16,11 +6,16 @@ import { cn } from "@/lib/utils";
 
 export type SideView = "explorer" | "search" | "scm" | "runs";
 
-const VIEWS: { view: SideView; icon: typeof Home; labelKey: string; path: string }[] = [
+const VIEWS: { view: SideView; icon: typeof Search; labelKey: string; path: string }[] = [
   { view: "explorer", icon: FolderTree, labelKey: "nav.explorer", path: "code" },
   { view: "search", icon: Search, labelKey: "search.title", path: "code" },
   { view: "scm", icon: GitBranch, labelKey: "nav.sourceControl", path: "" },
   { view: "runs", icon: Workflow, labelKey: "nav.runs", path: "runs" },
+];
+
+const PAGES: { key: string; path: string; icon: typeof Search; labelKey: string }[] = [
+  { key: "tests", path: "tests", icon: FlaskConical, labelKey: "nav.tests" },
+  { key: "metrics", path: "metrics", icon: BarChart3, labelKey: "nav.metrics" },
 ];
 
 export function ActivityBar({
@@ -47,31 +42,14 @@ export function ActivityBar({
     if (segment !== target) navigate(`${base}/${target}`);
   };
 
-  const pageItem = (key: string, path: string, Icon: typeof Home, labelKey: string) => (
-    <button
-      key={key}
-      type="button"
-      title={t(labelKey)}
-      aria-label={t(labelKey)}
-      onClick={() => navigate(`${base}/${path}`)}
-      className={cn(
-        "relative flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 transition hover:bg-white/[0.05] hover:text-slate-200",
-        segment === path && "bg-white/[0.06] text-accent-soft",
-      )}
-    >
-      {segment === path ? (
-        <span className="absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-full bg-accent" />
-      ) : null}
-      <Icon className="h-[18px] w-[18px]" />
-    </button>
-  );
+  const itemClass = (active: boolean) =>
+    cn(
+      "flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 transition hover:bg-white/[0.05] hover:text-slate-200",
+      active && "bg-accent/10 text-accent-soft",
+    );
 
   return (
-    <nav className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-line bg-ink-900/40 py-2">
-      {pageItem("overview", "overview", Home, "nav.overview")}
-
-      <div className="my-1 h-px w-6 bg-line" />
-
+    <nav className="flex w-11 shrink-0 flex-col items-center gap-1 rounded-xl border border-line bg-ink-900/40 py-2">
       {VIEWS.map((item) => {
         const active = activeView === item.view && sideOpen;
         return (
@@ -82,50 +60,39 @@ export function ActivityBar({
             aria-label={t(item.labelKey)}
             aria-pressed={active}
             onClick={() => handle(item.view, item.path)}
-            className={cn(
-              "relative flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 transition hover:bg-white/[0.05] hover:text-slate-200",
-              active && "bg-white/[0.06] text-accent-soft",
-            )}
+            className={itemClass(active)}
           >
-            {active ? (
-              <span className="absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-full bg-accent" />
-            ) : null}
-            <item.icon className="h-[18px] w-[18px]" />
+            <item.icon className="h-[17px] w-[17px]" />
           </button>
         );
       })}
 
-      <div className="my-1 h-px w-6 bg-line" />
+      <div className="my-1 h-px w-5 bg-line" />
 
-      {pageItem("tests", "tests", FlaskConical, "nav.tests")}
-      {pageItem("metrics", "metrics", BarChart3, "nav.metrics")}
+      {PAGES.map((item) => (
+        <button
+          key={item.key}
+          type="button"
+          title={t(item.labelKey)}
+          aria-label={t(item.labelKey)}
+          disabled={!workspaceId}
+          onClick={() => navigate(`${base}/${item.path}`)}
+          className={cn(itemClass(segment === item.path), !workspaceId && "opacity-40")}
+        >
+          <item.icon className="h-[17px] w-[17px]" />
+        </button>
+      ))}
 
-      <div className="mt-auto flex flex-col items-center gap-1">
-        <button
-          type="button"
-          title={t("nav.chat")}
-          aria-label={t("nav.chat")}
-          onClick={() => navigate(`${base}/chat`)}
-          className={cn(
-            "flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 transition hover:bg-white/[0.05] hover:text-slate-200",
-            segment === "chat" && "bg-white/[0.06] text-accent-soft",
-          )}
-        >
-          <Sparkles className="h-[18px] w-[18px]" />
-        </button>
-        <button
-          type="button"
-          title={t("nav.settings")}
-          aria-label={t("nav.settings")}
-          onClick={() => navigate(`${base}/settings`)}
-          className={cn(
-            "flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 transition hover:bg-white/[0.05] hover:text-slate-200",
-            segment === "settings" && "bg-white/[0.06] text-accent-soft",
-          )}
-        >
-          <Settings className="h-[18px] w-[18px]" />
-        </button>
-      </div>
+      <button
+        type="button"
+        title={t("nav.settings")}
+        aria-label={t("nav.settings")}
+        disabled={!workspaceId}
+        onClick={() => navigate(`${base}/settings`)}
+        className={cn(itemClass(segment === "settings"), "mt-auto", !workspaceId && "opacity-40")}
+      >
+        <Settings className="h-[17px] w-[17px]" />
+      </button>
     </nav>
   );
 }

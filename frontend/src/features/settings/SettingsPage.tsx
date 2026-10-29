@@ -109,9 +109,7 @@ export default function SettingsPage() {
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-[1120px] space-y-4 p-4 sm:p-6">
         <div>
-          <div className="mono-label">Workspace & runtime</div>
-          <h1 className="mt-1 text-xl font-semibold tracking-tight text-slate-100">{t("set.title")}</h1>
-          <p className="mt-1 text-xs text-slate-500">{t("set.subtitle")}</p>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-100">{t("set.title")}</h1>
         </div>
 
         <AiSettingsPanel workspaceId={workspaceId} />

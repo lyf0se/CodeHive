@@ -99,7 +99,7 @@ export function AddWorkspaceDialog({
         description: indexed ? t("dialog.toastQueued") : t("dialog.toastIndexFailed"),
       });
       onOpenChange(false);
-      navigate(`/w/${workspace.id}/overview`);
+      navigate(`/w/${workspace.id}/code`);
     },
     onError: (mutationError: Error) => {
       setError(mutationError.message);

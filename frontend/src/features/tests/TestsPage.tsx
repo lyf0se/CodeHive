@@ -78,11 +78,9 @@ export default function TestsPage() {
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-[1240px] space-y-4 p-4 sm:p-6">
         <div>
-          <div className="mono-label">Sandboxed execution</div>
-          <h1 className="mt-1 text-xl font-semibold tracking-tight text-slate-100">
+          <h1 className="text-xl font-semibold tracking-tight text-slate-100">
             {t("nav.tests")}
           </h1>
-          <p className="mt-1 text-xs text-slate-500">{t("te.subtitle")}</p>
         </div>
 
         <div className="grid gap-3 sm:grid-cols-3">

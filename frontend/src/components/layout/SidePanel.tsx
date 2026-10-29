@@ -41,7 +41,7 @@ export function SidePanel({
 
   return (
     <aside
-      className="flex min-h-0 shrink-0 flex-col border-r border-line bg-ink-900/30"
+      className="flex min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-line bg-ink-900/30"
       style={{ width }}
     >
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line px-2">
@@ -82,13 +82,6 @@ export function SidePanel({
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
-
-      {workspace ? (
-        <div className="border-b border-line px-3 py-2">
-          <div className="truncate text-[11.5px] text-slate-300">{workspace.name}</div>
-          <div className="truncate font-mono text-[9px] text-slate-600">{workspace.root_path}</div>
-        </div>
-      ) : null}
 
       <div className="min-h-0 flex-1 overflow-hidden">
         {!workspaceId ? (

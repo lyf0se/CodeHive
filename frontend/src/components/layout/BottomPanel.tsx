@@ -26,7 +26,7 @@ export function BottomPanel({
 
   return (
     <section
-      className="flex min-h-0 shrink-0 flex-col border-t border-line bg-ink-950"
+      className="flex min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-line bg-ink-950"
       style={{ height }}
     >
       <div className="flex h-8 shrink-0 items-center gap-2 border-b border-line px-2.5">

@@ -1,52 +1,52 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Command, Database, Loader2, Menu, PanelBottom, PanelLeft, RefreshCw, Search, Sparkles } from "lucide-react";
-import { useLocation, useNavigate } from "react-router-dom";
+import {
+  ChevronDown,
+  Command,
+  Database,
+  Loader2,
+  Menu,
+  PanelBottom,
+  PanelLeft,
+  RefreshCw,
+  Search,
+  Sparkles,
+} from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
 import { Logo } from "@/components/layout/Logo";
 import { Badge, StatusBadge } from "@/components/ui/Badge";
-import { Button } from "@/components/ui/Button";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import type { Workspace } from "@/lib/types";
 import { cn, formatNumber, languageLabel } from "@/lib/utils";
 
-const TITLES: Record<string, string> = {
-  overview: "nav.overview",
-  code: "nav.explorer",
-  chat: "nav.chat",
-  runs: "nav.runs",
-  tests: "nav.tests",
-  metrics: "nav.metrics",
-  settings: "nav.settings",
-};
-
 export function Topbar({
   current,
   workspaces,
   sideOpen,
+  aiOpen,
   panelOpen,
   onMenu,
   onSearch,
   onToggleSide,
+  onToggleAi,
   onTogglePanel,
 }: {
   current?: Workspace;
   workspaces: Workspace[];
   sideOpen: boolean;
+  aiOpen: boolean;
   panelOpen: boolean;
   onMenu: () => void;
   onSearch: () => void;
   onToggleSide: () => void;
+  onToggleAi: () => void;
   onTogglePanel: () => void;
 }) {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const location = useLocation();
   const queryClient = useQueryClient();
-  const segment = location.pathname.split("/").filter(Boolean).pop() ?? "";
-  const isRunDetail = location.pathname.includes("/runs/");
-  const title = isRunDetail ? t("nav.runTrace") : t(TITLES[segment] ?? "nav.workspace");
 
   const jobs = useQuery({
     queryKey: ["index-jobs", current?.id],
@@ -67,8 +67,14 @@ export function Topbar({
     onError: (error: Error) => toast.error(t("topbar.indexFailed"), { description: error.message }),
   });
 
+  const toggleClass = (active: boolean) =>
+    cn(
+      "rounded-md p-1.5 transition hover:bg-white/[0.05] hover:text-slate-200 disabled:opacity-40 disabled:hover:bg-transparent",
+      active ? "text-slate-200" : "text-slate-600",
+    );
+
   return (
-    <header className="flex h-10 shrink-0 items-center gap-2 border-b border-line bg-ink-900/40 px-2 backdrop-blur-xl">
+    <header className="flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-line bg-ink-900/40 px-2 backdrop-blur-xl">
       <button
         className="rounded-md p-1.5 text-slate-400 hover:bg-white/5 hover:text-slate-100 lg:hidden"
         onClick={onMenu}
@@ -77,16 +83,20 @@ export function Topbar({
         <Menu className="h-4 w-4" />
       </button>
 
-      <Logo size={18} className="hidden sm:block" />
+      <Logo size={16} className="hidden shrink-0 sm:block" />
 
       <div className="relative min-w-0">
         <select
           value={current?.id ?? ""}
           onChange={(event) => {
             const value = event.target.value;
-            navigate(value ? `/w/${value}/${segment && segment !== "runs" ? segment : "overview"}` : "/workspaces");
+            if (value === "__manage") {
+              navigate("/workspaces");
+              return;
+            }
+            navigate(value ? `/w/${value}/code` : "/workspaces");
           }}
-          className="max-w-[240px] appearance-none truncate rounded-md border border-transparent bg-transparent py-1 pl-1.5 pr-6 text-[12px] text-slate-200 outline-none transition hover:border-line focus:border-accent/40"
+          className="max-w-[220px] appearance-none truncate rounded-md border border-transparent bg-transparent py-1 pl-1.5 pr-6 text-[12px] text-slate-200 outline-none transition hover:border-line focus:border-accent/40"
           aria-label={t("sidebar.selectWorkspace")}
         >
           <option value="" className="bg-ink-850">
@@ -97,66 +107,56 @@ export function Topbar({
               {workspace.name}
             </option>
           ))}
+          <option value="__manage" className="bg-ink-850">
+            {t("ws.manage")}
+          </option>
         </select>
         <ChevronDown className="pointer-events-none absolute right-1.5 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-500" />
       </div>
 
-      <span className="hidden truncate font-mono text-[9.5px] text-slate-600 md:inline">{title}</span>
+      {current ? <Badge className="hidden sm:inline-flex">{languageLabel(current.primary_language)}</Badge> : null}
 
-      {current ? (
-        <div className="ml-1 hidden items-center gap-1.5 md:flex">
-          <Badge>{languageLabel(current.primary_language)}</Badge>
-          {current.languages.slice(0, 2).map((language) => (
-            <Badge key={language} className="hidden lg:inline-flex">
-              {language}
-            </Badge>
-          ))}
-        </div>
-      ) : null}
-
-      <div className="ml-auto flex items-center gap-1.5">
+      <div className="ml-auto flex items-center gap-1">
         {current ? (
-          <div className="hidden items-center gap-2 rounded-lg border border-line bg-ink-950/40 px-2 py-1 sm:flex">
-            <Database className="h-3 w-3 text-slate-500" />
-            {latest ? (
-              <>
-                <StatusBadge status={latest.status} />
-                <span className="font-mono text-[9.5px] text-slate-500">
-                  {isIndexing
-                    ? `${formatNumber(latest.indexed_file_count)}/${formatNumber(latest.file_count)}`
-                    : `${formatNumber(latest.symbol_count)} ${t("topbar.symbols")}`}
-                </span>
-              </>
-            ) : (
-              <span className="font-mono text-[9.5px] uppercase tracking-[0.08em] text-slate-600">
-                {t("topbar.noIndex")}
+          latest ? (
+            <div className="hidden items-center gap-1.5 rounded-md border border-line bg-ink-950/40 px-2 py-1 sm:flex">
+              <Database className="h-3 w-3 text-slate-500" />
+              <StatusBadge status={latest.status} />
+              <span className="font-mono text-[9.5px] text-slate-500">
+                {isIndexing
+                  ? `${formatNumber(latest.indexed_file_count)}/${formatNumber(latest.file_count)}`
+                  : `${formatNumber(latest.symbol_count)} ${t("topbar.symbols")}`}
               </span>
-            )}
-            {isIndexing ? (
-              <Loader2 className="h-3 w-3 animate-spin text-accent" />
-            ) : (
-              <button
-                onClick={() => startIndex.mutate()}
-                className="rounded p-0.5 text-slate-500 transition hover:text-accent"
-                title={t("topbar.reindex")}
-              >
-                <RefreshCw className={cn("h-3 w-3", startIndex.isPending && "animate-spin")} />
-              </button>
-            )}
-          </div>
-        ) : null}
-
-        {!latest && current ? (
-          <Button size="sm" onClick={() => startIndex.mutate()} loading={startIndex.isPending}>
-            <Sparkles className="h-3.5 w-3.5" />
-            {t("set.build")}
-          </Button>
+              {isIndexing ? (
+                <Loader2 className="h-3 w-3 animate-spin text-accent" />
+              ) : (
+                <button
+                  onClick={() => startIndex.mutate()}
+                  className="rounded p-0.5 text-slate-500 transition hover:text-accent"
+                  title={t("topbar.reindex")}
+                  aria-label={t("topbar.reindex")}
+                >
+                  <RefreshCw className={cn("h-3 w-3", startIndex.isPending && "animate-spin")} />
+                </button>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => startIndex.mutate()}
+              disabled={startIndex.isPending}
+              className="hidden items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2 py-1 font-mono text-[9.5px] uppercase tracking-[0.08em] text-slate-500 transition hover:border-accent/30 hover:text-accent sm:flex"
+            >
+              <Sparkles className="h-3 w-3" />
+              {t("set.build")}
+            </button>
+          )
         ) : null}
 
         <button
           onClick={onSearch}
           disabled={!current}
-          className="hidden h-7 items-center gap-1.5 whitespace-nowrap rounded-lg border border-line bg-white/[0.02] px-2 text-[10.5px] text-slate-500 transition hover:border-line-strong hover:text-slate-300 disabled:opacity-40 sm:flex"
+          className="hidden h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-white/[0.02] px-2 text-[10.5px] text-slate-500 transition hover:border-line-strong hover:text-slate-300 disabled:opacity-40 sm:flex"
         >
           <Search className="h-3 w-3 shrink-0" />
           {t("topbar.search")}
@@ -165,30 +165,37 @@ export function Topbar({
           </span>
         </button>
 
-        <div className="ml-1 flex items-center gap-0.5 border-l border-line pl-1.5">
+        <div className="ml-0.5 flex items-center gap-0.5 border-l border-line pl-1.5">
+          <button
+            type="button"
+            onClick={onToggleAi}
+            disabled={!current}
+            title={t("topbar.toggleAi")}
+            aria-label={t("topbar.toggleAi")}
+            aria-pressed={aiOpen}
+            className={toggleClass(aiOpen)}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             onClick={onToggleSide}
+            disabled={!current}
             title={t("topbar.toggleSide")}
             aria-label={t("topbar.toggleSide")}
             aria-pressed={sideOpen}
-            className={cn(
-              "rounded p-1 transition hover:bg-white/[0.05] hover:text-slate-200",
-              sideOpen ? "text-slate-300" : "text-slate-600",
-            )}
+            className={toggleClass(sideOpen)}
           >
             <PanelLeft className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
             onClick={onTogglePanel}
+            disabled={!current}
             title={t("topbar.togglePanel")}
             aria-label={t("topbar.togglePanel")}
             aria-pressed={panelOpen}
-            className={cn(
-              "rounded p-1 transition hover:bg-white/[0.05] hover:text-slate-200",
-              panelOpen ? "text-slate-300" : "text-slate-600",
-            )}
+            className={toggleClass(panelOpen)}
           >
             <PanelBottom className="h-3.5 w-3.5" />
           </button>
