@@ -19,6 +19,7 @@ class TestRunOut(BaseModel):
     id: uuid.UUID
     workspace_id: uuid.UUID
     language: str
+    kind: str = "run"
     command: str
     status: str
     exit_code: int | None = None
@@ -26,4 +27,10 @@ class TestRunOut(BaseModel):
     stderr: str = ""
     duration_ms: int = 0
     summary: dict[str, Any] = Field(default_factory=dict)
+    artifact: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
+
+
+class TestGenerationRequest(BaseModel):
+    target: str = Field(min_length=1, max_length=300, description="符号的 qualified name")
+    timeout_seconds: int = Field(default=300, ge=10, le=1800)

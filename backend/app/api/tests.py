@@ -6,8 +6,8 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
-from app.schemas.test import TestRunOut, TestRunRequest
-from app.services import test_service, workspace_service
+from app.schemas.test import TestGenerationRequest, TestRunOut, TestRunRequest
+from app.services import test_generation_service, test_service, workspace_service
 
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["tests"])
 
@@ -20,6 +20,20 @@ async def run_tests(
 ) -> TestRunOut:
     workspace = await workspace_service.get_workspace(db, workspace_id)
     test_run = await test_service.run_tests(db, workspace, payload)
+    return TestRunOut.model_validate(test_run)
+
+
+@router.post("/tests/generate", response_model=TestRunOut)
+async def generate_tests(
+    workspace_id: uuid.UUID,
+    payload: TestGenerationRequest,
+    db: AsyncSession = Depends(get_db),
+) -> TestRunOut:
+    """为指定符号生成测试文件并在临时副本里执行；不写入主工作区。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    test_run = await test_generation_service.generate_tests(
+        db, workspace, payload.target, payload.timeout_seconds
+    )
     return TestRunOut.model_validate(test_run)
 
 

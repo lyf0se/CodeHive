@@ -191,6 +191,21 @@
   CSV 里应把 `error` 与 `status` 分开看，不要只统计 success_rate。
 - **相关文件**：`backend/app/agents/gateway.py`、`benchmarks/runner.py`
 
+## 2026-10-29 测试生成在 Java 上「生成了但跑不起来」
+
+- **现象**：生成接口返回 200，但 Maven 退出码 1、输出里没有 `Tests run`；同一套逻辑在 Python 上正常。
+- **根因**：两个问题叠加。
+  1. 文件名固定写成 `<类名>GeneratedTest.java`，模型却自己把类命名为 `OrderTotalTest`；
+     Java 要求 public 类名与文件名一致，Surefire 又按 `-Dtest=<类名>` 找测试，于是"零测试执行"。
+  2. 上下文只给了目标方法那几行。模型看不到构造参数，臆造出带 `OrderStatus` 的构造器
+     和不存在的 `OrderStatus.PENDING`，testCompile 直接失败。
+- **解决**：
+  1. 从生成代码里解析真实类名，文件路径与 `-Dtest` 都随类名走；
+  2. 上下文改为**整份文件**（≤6000 字符，超长才退回目标行切片），并在 prompt 里明确
+     "只能用文件里真实存在的构造参数与枚举值"。
+- **验证**：`Order.cancel`、`OrderItem.subtotal` 各 3 passed；D 组 20 题见 docs/09 第 17 节。
+- **相关文件**：`backend/app/services/test_generation_service.py`
+
 ---
 
 ## 待办 / 已知限制

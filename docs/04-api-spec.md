@@ -421,6 +421,40 @@ data: {"status":"completed","result":{...}}
 
 状态：`passed` / `failed` / `error` / `timeout`。
 
+### POST /api/workspaces/{workspace_id}/tests/generate
+
+为指定符号生成一个测试文件，并在**临时副本**里执行；不写入主工作区。
+
+```json
+{ "target": "app.discount.PercentageDiscount.discount_for", "timeout_seconds": 300 }
+```
+
+```json
+{
+  "id": "test-run-uuid",
+  "kind": "generated",
+  "language": "python",
+  "command": "python -m pytest -q tests/test_generated_discount_for.py",
+  "status": "passed",
+  "exit_code": 0,
+  "summary": { "passed": 4, "failed": 0 },
+  "artifact": {
+    "target": "app.discount.PercentageDiscount.discount_for",
+    "test_path": "tests/test_generated_discount_for.py",
+    "test_code": "from __future__ import annotations\n...",
+    "run_target": "tests/test_generated_discount_for.py",
+    "generation_tokens_in": 900,
+    "generation_tokens_out": 400
+  },
+  "duration_ms": 12000
+}
+```
+
+- `target` 是被测符号的 qualified name；重名时返回 409 `symbol_ambiguous` 并给出候选。
+- 生成的文件写进 `tempfile.mkdtemp()` 下的工作区副本，跑完即删。
+- Java 以生成代码里的类名为准定位测试（Surefire `-Dtest=<类名>`），文件名随类名。
+- 未配置 LLM 时返回 503 `llm_not_configured`。
+
 ### GET /api/workspaces/{workspace_id}/tests/runs
 
 ### GET /api/test-runs/{test_run_id}

@@ -22,6 +22,8 @@ class TestRun(Base, CreatedAtMixin):
         Uuid, ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True
     )
     language: Mapped[str] = mapped_column(String(32), nullable=False)
+    # run = 用户直接运行的仓库测试；generated = 生成后立即执行的测试草稿
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="run")
     command: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default=TestStatus.ERROR.value
@@ -31,5 +33,7 @@ class TestRun(Base, CreatedAtMixin):
     stderr: Mapped[str] = mapped_column(Text, nullable=False, default="")
     duration_ms: Mapped[int] = mapped_column(nullable=False, default=0)
     summary: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    # 生成类运行的产物：target、test_path、test_code、generation_status
+    artifact: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
 
     __table_args__ = (Index("ix_test_runs_workspace", "workspace_id", "created_at"),)

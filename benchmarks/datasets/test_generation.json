@@ -1,0 +1,146 @@
+{
+  "version": "v0.1",
+  "description": "D 组：测试生成。输入是被测符号的 qualified name；生成测试文件后在临时副本里真实执行。",
+  "items": [
+    {
+      "id": "py-tg-001",
+      "workspace": "examples/sample-python",
+      "language": "python",
+      "target": "app.discount.PercentageDiscount.discount_for",
+      "notes": "正常费率、0 数量、金额四舍五入"
+    },
+    {
+      "id": "py-tg-002",
+      "workspace": "examples/sample-python",
+      "language": "python",
+      "target": "app.discount.BulkDiscount.discount_for",
+      "notes": "数量等于阈值、低于阈值、高于阈值"
+    },
+    {
+      "id": "py-tg-003",
+      "workspace": "examples/sample-python",
+      "language": "python",
+      "target": "app.discount.best_discount",
+      "notes": "多个策略取最优、空策略列表返回 0"
+    },
+    {
+      "id": "py-tg-004",
+      "workspace": "examples/sample-python",
+      "language": "python",
+      "target": "app.models.OrderItem.subtotal",
+      "notes": "单价×数量、数量为 0"
+    },
+    {
+      "id": "py-tg-005",
+      "workspace": "examples/sample-python",
+      "language": "python",
+      "target": "app.models.Order.total",
+      "notes": "总价不为负、有折扣与无折扣"
+    },
+    {
+      "id": "py-tg-006",
+      "workspace": "examples/sample-python",
+      "language": "python",
+      "target": "app.repository.OrderRepository.next_id",
+      "notes": "连续调用递增、互不重复"
+    },
+    {
+      "id": "py-tg-007",
+      "workspace": "examples/sample-python",
+      "language": "python",
+      "target": "app.repository.OrderRepository.list_by_customer",
+      "notes": "按客户过滤、无匹配返回空"
+    },
+    {
+      "id": "py-tg-008",
+      "workspace": "examples/sample-python",
+      "language": "python",
+      "target": "app.service.OrderService.create_order",
+      "notes": "正常下单、空商品列表抛 InvalidOrderError"
+    },
+    {
+      "id": "py-tg-009",
+      "workspace": "examples/sample-python",
+      "language": "python",
+      "target": "app.service.OrderService.cancel_order",
+      "notes": "取消已创建订单、未知订单抛 OrderNotFoundError"
+    },
+    {
+      "id": "py-tg-010",
+      "workspace": "examples/sample-python",
+      "language": "python",
+      "target": "app.service.OrderService.quote",
+      "notes": "报价不占用库存、金额与 total 一致"
+    },
+    {
+      "id": "jv-tg-001",
+      "workspace": "examples/sample-java",
+      "language": "java",
+      "target": "com.codehive.sample.order.Order.cancel",
+      "notes": "创建态可取消、重复取消的状态变化"
+    },
+    {
+      "id": "jv-tg-002",
+      "workspace": "examples/sample-java",
+      "language": "java",
+      "target": "com.codehive.sample.order.Order.ship",
+      "notes": "创建态可发货、已取消不可发货"
+    },
+    {
+      "id": "jv-tg-003",
+      "workspace": "examples/sample-java",
+      "language": "java",
+      "target": "com.codehive.sample.order.Order.subtotal",
+      "notes": "多商品求和、空列表为 0"
+    },
+    {
+      "id": "jv-tg-004",
+      "workspace": "examples/sample-java",
+      "language": "java",
+      "target": "com.codehive.sample.order.Order.total",
+      "notes": "折扣后不为负、四舍五入到两位"
+    },
+    {
+      "id": "jv-tg-005",
+      "workspace": "examples/sample-java",
+      "language": "java",
+      "target": "com.codehive.sample.order.OrderItem.subtotal",
+      "notes": "单价×数量、数量为 0 或负数"
+    },
+    {
+      "id": "jv-tg-006",
+      "workspace": "examples/sample-java",
+      "language": "java",
+      "target": "com.codehive.sample.order.OrderRepository.nextId",
+      "notes": "连续调用递增"
+    },
+    {
+      "id": "jv-tg-007",
+      "workspace": "examples/sample-java",
+      "language": "java",
+      "target": "com.codehive.sample.order.OrderRepository.findByCustomer",
+      "notes": "按客户过滤、无匹配返回空列表"
+    },
+    {
+      "id": "jv-tg-008",
+      "workspace": "examples/sample-java",
+      "language": "java",
+      "target": "com.codehive.sample.order.OrderService.createOrder",
+      "notes": "正常下单、空商品抛 InvalidOrderException"
+    },
+    {
+      "id": "jv-tg-009",
+      "workspace": "examples/sample-java",
+      "language": "java",
+      "target": "com.codehive.sample.order.OrderService.cancelOrder",
+      "notes": "未知订单抛 OrderNotFoundException"
+    },
+    {
+      "id": "jv-tg-010",
+      "workspace": "examples/sample-java",
+      "language": "java",
+      "target": "com.codehive.sample.order.OrderService.quote",
+      "notes": "报价不占用库存"
+    }
+  ]
+}

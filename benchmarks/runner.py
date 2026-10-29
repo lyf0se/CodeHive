@@ -34,6 +34,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 RESULTS_DIR = REPO_ROOT / "benchmarks" / "results"
 DEFAULT_DATASET = REPO_ROOT / "benchmarks" / "datasets" / "retrieval.json"
 DEFAULT_TASKS = REPO_ROOT / "benchmarks" / "datasets" / "agent_tasks.json"
+DEFAULT_GENERATION_TASKS = REPO_ROOT / "benchmarks" / "datasets" / "test_generation.json"
 DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 PROMPT_VERSION = "orchestrator-inline-v0.1"
 # 检索候选的并列排序规则，写进结果便于区分不同口径的 run。
@@ -1357,9 +1358,176 @@ def _agent_summary_table(label: str, summary: dict[str, Any], arm: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# 测试生成评测（suite D）
+# ---------------------------------------------------------------------------
+
+GENERATION_FIELDS = [
+    "id",
+    "language",
+    "target",
+    "generated",
+    "collected",
+    "status",
+    "exit_code",
+    "passed",
+    "failed",
+    "errors",
+    "duration_ms",
+    "tokens",
+    "test_path",
+    "error",
+]
+
+
+def _generation_summary_table(label: str, row: dict[str, Any]) -> str:
+    lines = [
+        f"## D · 测试生成 · `{label}`",
+        "",
+        "| 指标 | 值 |",
+        "|---|---:|",
+        f"| 题目数 | {row['items']} |",
+        f"| 生成成功率 | {_fmt(float(row['generation_rate']))} |",
+        f"| 编译/收集通过率 | {_fmt(float(row['collected_rate']))} |",
+        f"| 测试通过率 | {_fmt(float(row['success_rate']))} |",
+        f"| 平均耗时 (s) | {float(row['avg_duration_s']):.2f} |",
+        f"| tokens 总数 | {row['total_tokens']} |",
+    ]
+    return "\n".join(lines)
+
+
+def cmd_generation(args: argparse.Namespace) -> int:
+    dataset_path = Path(args.dataset)
+    if not dataset_path.is_absolute():
+        dataset_path = REPO_ROOT / dataset_path
+    data = load_json(dataset_path)
+    items = data.get("items") or []
+    if not items:
+        raise SystemExit(f"dataset has no items: {dataset_path}")
+
+    label = _safe_label(args.label or f"{datetime.now():%Y-%m-%d}-D-generation")
+    output_dir = RESULTS_DIR / label
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    base_url = args.base_url
+    ai = _ai_view(base_url)
+    index_ids: set[str] = set()
+    rows: list[dict[str, Any]] = []
+
+    for item in items:
+        workspace = resolve_workspace(base_url, REPO_ROOT / item["workspace"])
+        index_ids.add(str(workspace.get("active_index_job_id") or ""))
+        started = time.perf_counter()
+        row: dict[str, Any] = {
+            "id": item["id"],
+            "language": item.get("language", ""),
+            "target": item["target"],
+            "generated": 0,
+            "collected": 0,
+            "status": "",
+            "exit_code": None,
+            "passed": 0,
+            "failed": 0,
+            "errors": 0,
+            "duration_ms": 0,
+            "tokens": 0,
+            "test_path": "",
+            "error": "",
+        }
+        try:
+            run = api_request(
+                base_url,
+                "POST",
+                f"/api/workspaces/{workspace['id']}/tests/generate",
+                {"target": item["target"], "timeout_seconds": args.timeout},
+                timeout=max(args.timeout + 120, 180),
+            )
+        except ApiError as exc:
+            row["status"] = "request_failed"
+            row["error"] = str(exc)[:300]
+        else:
+            artifact = run.get("artifact") or {}
+            summary = run.get("summary") or {}
+            counts = sum(int(summary.get(key) or 0) for key in ("passed", "failed", "errors", "total"))
+            row.update(
+                {
+                    "generated": 1 if artifact.get("test_code") else 0,
+                    "collected": 1 if counts > 0 else 0,
+                    "status": run.get("status", ""),
+                    "exit_code": run.get("exit_code"),
+                    "passed": int(summary.get("passed") or 0),
+                    "failed": int(summary.get("failed") or 0),
+                    "errors": int(summary.get("errors") or 0),
+                    "duration_ms": int(run.get("duration_ms") or 0),
+                    "tokens": int(artifact.get("generation_tokens_in") or 0)
+                    + int(artifact.get("generation_tokens_out") or 0),
+                    "test_path": artifact.get("test_path", ""),
+                }
+            )
+            if run.get("status") not in ("passed", "failed"):
+                row["error"] = (run.get("stderr") or run.get("stdout") or "")[-200:]
+        row["elapsed_s"] = round(time.perf_counter() - started, 2)
+        rows.append(row)
+        print(
+            f"{item['id']:10} {row['status']:13} generated={row['generated']} "
+            f"collected={row['collected']} passed={row['passed']}"
+        )
+
+    total = len(rows)
+    generated = sum(row["generated"] for row in rows)
+    collected = sum(row["collected"] for row in rows)
+    passed = sum(1 for row in rows if row["status"] == "passed")
+    summary = {
+        "suite": "D",
+        "run_label": label,
+        "variant": "generation",
+        "status": "final" if args.final else "audit",
+        "dataset_version": data.get("version", ""),
+        "workspace_scope": "+".join(sorted({item["workspace"] for item in items})),
+        "items": total,
+        "generation_rate": generated / total if total else 0.0,
+        "collected_rate": collected / total if total else 0.0,
+        "success_rate": passed / total if total else 0.0,
+        "avg_duration_s": round(sum(row["elapsed_s"] for row in rows) / total, 2) if total else 0.0,
+        "total_tokens": sum(row["tokens"] for row in rows),
+        "model": ai.get("llm_model", ""),
+        "index_job_id": next((value for value in index_ids if value), ""),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    write_csv(output_dir / "generation.csv", GENERATION_FIELDS, rows)
+    table = _generation_summary_table(label, summary)
+    (output_dir / "generation.md").write_text(table + "\n", encoding="utf-8")
+    upsert_summary(summary)
+    run_id = _record_run(
+        base_url,
+        suite="D",
+        version=str(data.get("version", "v0.1")),
+        label=label,
+        model=summary["model"],
+        prompt_version="testgen-inline-v0.1",
+        index_job_id=summary["index_job_id"] or None,
+        metrics={
+            "items": total,
+            "generation_rate": summary["generation_rate"],
+            "collected_rate": summary["collected_rate"],
+            "success_rate": summary["success_rate"],
+            "avg_duration_s": summary["avg_duration_s"],
+            "total_tokens": summary["total_tokens"],
+        },
+    )
+    print()
+    print(table)
+    print()
+    print(f"benchmark_runs id: {run_id}")
+    print(f"CSV:  {output_dir / 'generation.csv'}")
+    print(f"markdown: {output_dir / 'generation.md'}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="CodeHive 评测流水线：A 检索定位 / E 端到端分析",
+        description="CodeHive 评测流水线：A 检索定位 / D 测试生成 / E 端到端分析",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -1402,6 +1570,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="在 summary.csv 里标为最终口径（默认 audit，仅作对照）",
     )
     agent.set_defaults(func=cmd_agent)
+
+    generation = subparsers.add_parser("generation", help="跑 D 测试生成评测")
+    generation.add_argument("--dataset", default=str(DEFAULT_GENERATION_TASKS), help="评测集路径")
+    generation.add_argument("--label", help="run_label，同时作为结果目录名")
+    generation.add_argument("--base-url", default=DEFAULT_BASE_URL)
+    generation.add_argument("--timeout", type=int, default=300, help="单题执行超时（秒）")
+    generation.add_argument("--final", action="store_true", help="标记为论文口径")
+    generation.set_defaults(func=cmd_generation)
 
     return parser
 

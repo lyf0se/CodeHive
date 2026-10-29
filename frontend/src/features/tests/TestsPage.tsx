@@ -7,6 +7,7 @@ import {
   FlaskConical,
   Play,
   Terminal,
+  Wand2,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -26,6 +27,7 @@ export default function TestsPage() {
   const queryClient = useQueryClient();
   const [target, setTarget] = useState("");
   const [timeout, setTimeout] = useState("300");
+  const [symbol, setSymbol] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const workspaceId = workspace?.id;
 
@@ -53,6 +55,17 @@ export default function TestsPage() {
       else toast.error(t("te.failed"), { description: t("common.exit", { code: result.exit_code ?? "—" }) });
     },
     onError: (error: Error) => toast.error(t("te.startFailed"), { description: error.message }),
+  });
+
+  const generate = useMutation({
+    mutationFn: () => api.generateTests(workspaceId!, { target: symbol.trim() }),
+    onSuccess: (result) => {
+      setSelectedId(result.id);
+      queryClient.invalidateQueries({ queryKey: ["tests", workspaceId] });
+      if (result.status === "passed") toast.success(t("te.genPassed"));
+      else toast.error(t("te.genFailed"), { description: t("common.exit", { code: result.exit_code ?? "—" }) });
+    },
+    onError: (error: Error) => toast.error(t("te.genError"), { description: error.message }),
   });
 
   if (!workspace) return <PageLoading label={t("common.loading")} />;
@@ -139,6 +152,35 @@ export default function TestsPage() {
               </div>
             </section>
 
+            <section className="panel p-4">
+              <div className="mono-label flex items-center gap-1.5">
+                <Wand2 className="h-3 w-3 text-accent" />
+                {t("te.generateTitle")}
+              </div>
+              <p className="mt-1 text-[10.5px] leading-relaxed text-slate-600">
+                {t("te.generateHint")}
+              </p>
+              <div className="mt-3 space-y-2">
+                <Input
+                  value={symbol}
+                  onChange={(event) => setSymbol(event.target.value)}
+                  placeholder={t("te.generatePlaceholder")}
+                  className="font-mono text-[11px]"
+                  spellCheck={false}
+                />
+                <Button
+                  variant="secondary"
+                  className="w-full"
+                  onClick={() => generate.mutate()}
+                  loading={generate.isPending}
+                  disabled={!symbol.trim()}
+                >
+                  <Wand2 className="h-3.5 w-3.5" />
+                  {generate.isPending ? t("te.generating") : t("te.generateRun")}
+                </Button>
+              </div>
+            </section>
+
             <section className="panel overflow-hidden">
               <div className="border-b border-line px-4 py-3">
                 <span className="mono-label">{t("te.history")}</span>
@@ -205,6 +247,21 @@ export default function TestsPage() {
                   ) : null}
                   <Badge className="ml-auto">{t("common.exit", { code: selected.exit_code ?? "—" })}</Badge>
                 </div>
+
+                {selected.kind === "generated" && selected.artifact?.test_code ? (
+                  <div className="border-b border-line bg-ink-900/40 p-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="mono-label">{t("te.testCode")}</span>
+                      <span className="truncate font-mono text-[10px] text-slate-600">
+                        {selected.artifact.test_path}
+                      </span>
+                      <Badge className="ml-auto">{t("te.sandboxOnly")}</Badge>
+                    </div>
+                    <pre className="mt-2 max-h-56 overflow-auto rounded-lg border border-line bg-terminal p-3 font-mono text-[10.5px] leading-relaxed text-slate-300">
+                      {selected.artifact.test_code}
+                    </pre>
+                  </div>
+                ) : null}
 
                 <div className="min-h-0 flex-1 overflow-auto bg-terminal p-4">
                   <pre className="whitespace-pre-wrap font-mono text-[11px] leading-[1.7] text-slate-200">

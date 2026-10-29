@@ -229,7 +229,8 @@ LLM_API_KEY=
 检索（默认纯向量，可切混合 / 关键词）与可选的 DashScope / BGE 重排序、带引用问答、
 Planner → Retriever → Analyzer → Reviewer 分析链路、**Coder → Tester → Reviewer 返工
 回路与 diff 审批**（未审批不落盘）、**supervisor 模式**（主 Agent 按需委派子 Agent）、
-Trace 与审批、pytest / Maven 测试沙箱、A/E 评测流水线（`benchmarks/runner.py`）、
+**测试生成**（为符号生成 pytest / JUnit 测试并在临时副本里执行）、
+Trace 与审批、pytest / Maven 测试沙箱、A/D/E 评测流水线（`benchmarks/runner.py`）、
 完整前端（Workspaces / Explorer / Chat / Runs / Test Lab / Metrics / Settings）。
 界面提供 GitHub 风格的深色 / 浅色双主题，默认跟随系统外观，可在顶栏按钮或
 Settings → Appearance 中切换。
@@ -243,7 +244,7 @@ Settings → Appearance 中切换。
 3.9 倍。结论是「固定分工足够、自适应委派当前不划算」，详见 `docs/09-evaluation.md`
 第 16 节，包括负面结果与失败分类。
 
-尚未实现：测试生成（D 组 benchmark 的前置）。
+尚未实现：无（Phase 1–3 的核心链路均已落地；未做的只有更大规模的实验复核）。
 
 ## 许可
 

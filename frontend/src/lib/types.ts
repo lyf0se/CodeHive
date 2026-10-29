@@ -221,6 +221,7 @@ export interface TestRun {
   id: string;
   workspace_id: string;
   language: string;
+  kind: "run" | "generated";
   command: string;
   status: "passed" | "failed" | "error" | "timeout";
   exit_code: number | null;
@@ -228,6 +229,16 @@ export interface TestRun {
   stderr: string;
   duration_ms: number;
   summary: Record<string, number>;
+  artifact: {
+    target?: string;
+    source_file?: string;
+    test_path?: string;
+    test_code?: string;
+    run_target?: string;
+    model?: string;
+    generation_tokens_in?: number;
+    generation_tokens_out?: number;
+  };
   created_at: string;
 }
 

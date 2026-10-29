@@ -212,6 +212,11 @@ export const api = {
       body: JSON.stringify(body),
     }),
   listTests: (id: string) => request<TestRun[]>(`/workspaces/${id}/tests`),
+  generateTests: (id: string, body: { target: string; timeout_seconds?: number }) =>
+    request<TestRun>(`/workspaces/${id}/tests/generate`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 
   overview: (workspaceId?: string) =>
     request<Overview>(`/metrics/overview${query({ workspace_id: workspaceId })}`),
