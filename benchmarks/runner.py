@@ -35,6 +35,7 @@ RESULTS_DIR = REPO_ROOT / "benchmarks" / "results"
 DEFAULT_DATASET = REPO_ROOT / "benchmarks" / "datasets" / "retrieval.json"
 DEFAULT_TASKS = REPO_ROOT / "benchmarks" / "datasets" / "agent_tasks.json"
 DEFAULT_GENERATION_TASKS = REPO_ROOT / "benchmarks" / "datasets" / "test_generation.json"
+DEFAULT_IMPACT_TASKS = REPO_ROOT / "benchmarks" / "datasets" / "impact.json"
 DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 PROMPT_VERSION = "orchestrator-inline-v0.1"
 # 检索候选的并列排序规则，写进结果便于区分不同口径的 run。
@@ -63,6 +64,10 @@ SUMMARY_FIELDS = [
     "success_rate",
     "generation_rate",
     "collected_rate",
+    "precision",
+    "recall",
+    "f1",
+    "unresolved",
     "avg_duration_s",
     "total_tokens",
     "avg_citations",
@@ -1527,6 +1532,150 @@ def cmd_generation(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_impact(args: argparse.Namespace) -> int:
+    dataset_path = Path(args.dataset)
+    if not dataset_path.is_absolute():
+        dataset_path = REPO_ROOT / dataset_path
+    data = load_json(dataset_path)
+    items = data.get("items") or []
+    if not items:
+        raise SystemExit(f"dataset has no items: {dataset_path}")
+
+    label = _safe_label(args.label or f"{datetime.now():%Y-%m-%d}-B-impact")
+    output_dir = RESULTS_DIR / label
+    output_dir.mkdir(parents=True, exist_ok=True)
+    base_url = args.base_url
+    ai = _ai_view(base_url)
+    index_ids: set[str] = set()
+    rows: list[dict[str, Any]] = []
+
+    for item in items:
+        workspace = resolve_workspace(base_url, REPO_ROOT / item["workspace"])
+        index_ids.add(str(workspace.get("active_index_job_id") or ""))
+        row: dict[str, Any] = {
+            "id": item["id"],
+            "language": item.get("language", ""),
+            "target": item["target"],
+            "gold": len(item.get("gold_symbols") or []),
+            "returned": 0,
+            "true_positives": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0,
+            "unresolved": 0,
+            "truncated": 0,
+            "error": "",
+        }
+        try:
+            name = item["target"].split(".")[-1]
+            candidates = api_request(
+                base_url,
+                "GET",
+                f"/api/workspaces/{workspace['id']}/symbols/search?"
+                + urllib.parse.urlencode({"q": name}),
+            )
+            symbol = next(
+                (hit for hit in candidates if hit["qualified_name"] == item["target"]),
+                None,
+            )
+            if symbol is None:
+                raise ApiError(f"symbol not found: {item['target']}")
+            result = api_request(
+                base_url,
+                "GET",
+                f"/api/workspaces/{workspace['id']}/symbols/{symbol['id']}/impact?"
+                + urllib.parse.urlencode({"depth": args.depth, "direction": "in"}),
+            )
+        except ApiError as exc:
+            row["error"] = str(exc)[:300]
+        else:
+            returned = {
+                node["qualified_name"]
+                for node in result.get("nodes", [])
+                if not node["path"].startswith(("tests/", "src/test/"))
+            }
+            gold = set(item.get("gold_symbols") or [])
+            tp = len(returned & gold)
+            precision = tp / len(returned) if returned else 0.0
+            recall = tp / len(gold) if gold else 0.0
+            f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+            row.update(
+                {
+                    "returned": len(returned),
+                    "true_positives": tp,
+                    "precision": round(precision, 4),
+                    "recall": round(recall, 4),
+                    "f1": round(f1, 4),
+                    "unresolved": len(result.get("unresolved") or []),
+                    "truncated": 1 if result.get("truncated") else 0,
+                }
+            )
+            print(
+                f'{item['id']:12} P={precision:.3f} R={recall:.3f} F1={f1:.3f} '
+                f"(returned {len(returned)}, gold {len(gold)})"
+            )
+        rows.append(row)
+
+    total = len(rows)
+    ok_rows = [row for row in rows if not row["error"]]
+    summary = {
+        "suite": "B",
+        "run_label": label,
+        "variant": f"depth-{args.depth}",
+        "status": "final" if args.final else "audit",
+        "dataset_version": data.get("version", ""),
+        "workspace_scope": "+".join(sorted({item["workspace"] for item in items})),
+        "items": total,
+        "success_rate": round(len(ok_rows) / total, 4) if total else 0.0,
+        "precision": round(sum(row["precision"] for row in ok_rows) / len(ok_rows), 4) if ok_rows else 0.0,
+        "recall": round(sum(row["recall"] for row in ok_rows) / len(ok_rows), 4) if ok_rows else 0.0,
+        "f1": round(sum(row["f1"] for row in ok_rows) / len(ok_rows), 4) if ok_rows else 0.0,
+        "unresolved": sum(row["unresolved"] for row in rows),
+        "avg_duration_s": 0.0,
+        "total_tokens": 0,
+        "model": ai.get("llm_model", ""),
+        "index_job_id": next((value for value in index_ids if value), ""),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    fields = [
+        "id", "language", "target", "gold", "returned", "true_positives",
+        "precision", "recall", "f1", "unresolved", "truncated", "error",
+    ]
+    write_csv(output_dir / "impact.csv", fields, rows)
+    table = "\n".join(
+        [
+            f"## B · 影响分析 · `{label}`",
+            "",
+            "| 指标 | 值 |",
+            "|---|---:|",
+            f"| 题目数 | {total} |",
+            f"| Precision（均值） | {summary['precision']:.4f} |",
+            f"| Recall（均值） | {summary['recall']:.4f} |",
+            f"| F1（均值） | {summary['f1']:.4f} |",
+            f"| 未解析边总数 | {summary['unresolved']} |",
+        ]
+    )
+    (output_dir / "impact.md").write_text(table + "\n", encoding="utf-8")
+    upsert_summary({**summary, "precision": summary["precision"], "recall": summary["recall"], "f1": summary["f1"]})
+    run_id = _record_run(
+        base_url,
+        suite="B",
+        version=str(data.get("version", "v0.1")),
+        label=label,
+        model=summary["model"],
+        prompt_version="symbol-graph-bfs",
+        index_job_id=summary["index_job_id"] or None,
+        metrics={key: summary[key] for key in ("items", "precision", "recall", "f1", "unresolved")},
+    )
+    print()
+    print(table)
+    print()
+    print(f"benchmark_runs id: {run_id}")
+    print(f"CSV: {output_dir / 'impact.csv'}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="CodeHive 评测流水线：A 检索定位 / D 测试生成 / E 端到端分析",
@@ -1580,6 +1729,14 @@ def build_parser() -> argparse.ArgumentParser:
     generation.add_argument("--timeout", type=int, default=300, help="单题执行超时（秒）")
     generation.add_argument("--final", action="store_true", help="标记为论文口径")
     generation.set_defaults(func=cmd_generation)
+
+    impact = subparsers.add_parser("impact", help="跑 B 影响分析评测")
+    impact.add_argument("--dataset", default=str(DEFAULT_IMPACT_TASKS), help="评测集路径")
+    impact.add_argument("--label", help="run_label，同时作为结果目录名")
+    impact.add_argument("--base-url", default=DEFAULT_BASE_URL)
+    impact.add_argument("--depth", type=int, default=2, choices=[1, 2, 3])
+    impact.add_argument("--final", action="store_true", help="标记为论文口径")
+    impact.set_defaults(func=cmd_impact)
 
     return parser
 

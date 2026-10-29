@@ -12,7 +12,8 @@ from app.core.errors import ConflictError
 from app.kb.retrieval import SearchMode, hybrid_search
 from app.models.workspace import Workspace
 from app.schemas.file import FileContent, ReferenceOut, SearchHit, SymbolOut, TreeNode
-from app.services import file_service, workspace_service
+from app.schemas.impact import ImpactOut
+from app.services import file_service, impact_service, workspace_service
 
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["code"])
 
@@ -76,6 +77,21 @@ async def symbol_references(
     workspace = await workspace_service.get_workspace(db, workspace_id)
     return await file_service.references_for(
         db, _active_index(workspace), symbol_id, direction
+    )
+
+
+@router.get("/symbols/{symbol_id}/impact", response_model=ImpactOut)
+async def symbol_impact(
+    workspace_id: uuid.UUID,
+    symbol_id: uuid.UUID,
+    depth: int = Query(default=2, ge=1, le=3),
+    direction: Literal["in", "out", "both"] = "both",
+    db: AsyncSession = Depends(get_db),
+) -> ImpactOut:
+    """沿符号图做有界遍历，返回上游/下游影响与未解析边。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    return ImpactOut.model_validate(
+        await impact_service.analyse(db, _active_index(workspace), symbol_id, depth, direction)
     )
 
 

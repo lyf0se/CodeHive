@@ -36,6 +36,7 @@ const BENCHMARKS = [
 function benchmarkSummary(run: { suite: string; metrics: Record<string, number | string | null> }): string {
   const value = (key: string) => Number(run.metrics?.[key] ?? 0);
   if (run.suite === "A") return `MRR ${value("mrr").toFixed(3)}`;
+  if (run.suite === "B") return `F1 ${value("f1").toFixed(3)}`;
   if (run.suite === "D") return `pass ${value("success_rate").toFixed(3)}`;
   if (run.suite === "E") return `success ${value("success_rate").toFixed(3)}`;
   return "";

@@ -800,3 +800,46 @@ patch 变少），而拆解 + 委派 + 测试反馈能补上这部分差距。�
 - 两组数据来自不同模型与 embedding，**不能混在一张表里比较**；论文应分开陈述。
 - 旧结论"固定分工优于自适应委派"在新模型上不成立，需改写为
   "自适应委派的收益随模型能力变化"。
+
+## 19. B 组：影响分析
+
+### 19.1 设计与实现
+
+新增只读接口 `GET /workspaces/{id}/symbols/{id}/impact?depth=&direction=in|out|both`：
+沿 `relations` 表做有界 BFS（深度 ≤3、节点 ≤200），返回调用方 / 被调方、每条边的
+三态解析状态，以及**解析不到的目标**（`unresolved`）。
+
+数据集：`benchmarks/datasets/impact.json` v0.1，12 题（Python 6 + Java 6），
+gold 是人工阅读源码确定的**生产代码调用方**（排除测试）。指标为符号级
+Precision / Recall / F1，`direction=in`、`depth=2`。
+
+运行：`python benchmarks/runner.py impact --label <label> --final`
+
+### 19.2 结果（`2026-10-30-B-impact-v01`）
+
+| 指标 | 值 |
+|---|---:|
+| 题数 | 12 |
+| Precision（均值） | 0.8194 |
+| Recall（均值） | 0.9167 |
+| F1（均值） | 0.8472 |
+| 未解析边总数 | 0 |
+
+12 题里 9 题全对，2 题有假阳性，1 题完全没召回。
+
+### 19.3 失败分析
+
+- **`py-imp-005`（`OrderItem.subtotal`，F1=0）**：Python 侧 `item.subtotal` 是属性访问式
+  调用，tree-sitter 解析没有把它记成 CALLS 边；同理 `sum(item.subtotal for ...)` 也依赖
+  属性推断。这是**静态解析的边界**，不是影响分析逻辑错。
+- **`py-imp-003`（`OrderRepository.get`，P=0.5）**：多返回了一个同名的 `get` 调用点。
+- **`jv-imp-002`（`OrderRepository.add`，P=0.33）**：`result.add(order)` 这类
+  集合方法调用与仓储 `add` 同名，被过度解析成同一目标——同名方法冲突。
+
+### 19.4 解读边界
+
+- 12 题规模小，且两个示例仓库结构简单；真实项目里 `unresolved` 会明显更多。
+- 本轮 `unresolved` 为 0，不代表解析完备：**没有边**和**有边但未解析**在统计上是两回事，
+  论文里要分开说。
+- 属性式调用（Python）与同名方法（Java）是当前影响分析的两类主要噪声来源，
+  改进方向是引入类型推断或调用点消歧，而不是放宽匹配。

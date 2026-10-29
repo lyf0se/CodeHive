@@ -230,7 +230,8 @@ LLM_API_KEY=
 Planner → Retriever → Analyzer → Reviewer 分析链路、**Coder → Tester → Reviewer 返工
 回路与 diff 审批**（未审批不落盘）、**supervisor 模式**（主 Agent 按需委派子 Agent）、
 **测试生成**（为符号生成 pytest / JUnit 测试并在临时副本里执行）、
-Trace 与审批、pytest / Maven 测试沙箱、A/D/E 评测流水线（`benchmarks/runner.py`）、
+**影响分析**（沿符号图有界遍历，返回上下游与未解析边）、
+Trace 与审批、pytest / Maven 测试沙箱、A/B/D/E 评测流水线（`benchmarks/runner.py`）、
 完整前端（Workspaces / Explorer / Chat / Runs / Test Lab / Metrics / Settings）。
 界面提供 GitHub 风格的深色 / 浅色双主题，默认跟随系统外观，可在顶栏按钮或
 Settings → Appearance 中切换。

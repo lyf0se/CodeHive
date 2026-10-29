@@ -1,0 +1,131 @@
+{
+  "version": "v0.1",
+  "description": "B 组：影响分析。输入符号，期望返回调用方（上游影响），排除测试文件。",
+  "items": [
+    {
+      "id": "py-imp-001",
+      "workspace": "examples/sample-python",
+      "language": "python",
+      "target": "app.repository.OrderRepository.next_id",
+      "gold_symbols": [
+        "app.service.OrderService.create_order"
+      ],
+      "notes": "仓储自增 ID 的调用方"
+    },
+    {
+      "id": "py-imp-002",
+      "workspace": "examples/sample-python",
+      "language": "python",
+      "target": "app.repository.OrderRepository.add",
+      "gold_symbols": [
+        "app.service.OrderService.create_order"
+      ],
+      "notes": "订单持久化入口"
+    },
+    {
+      "id": "py-imp-003",
+      "workspace": "examples/sample-python",
+      "language": "python",
+      "target": "app.repository.OrderRepository.get",
+      "gold_symbols": [
+        "app.service.OrderService.cancel_order"
+      ],
+      "notes": "取消订单时读取订单"
+    },
+    {
+      "id": "py-imp-004",
+      "workspace": "examples/sample-python",
+      "language": "python",
+      "target": "app.discount.best_discount",
+      "gold_symbols": [
+        "app.service.OrderService.create_order",
+        "app.service.OrderService.quote"
+      ],
+      "notes": "两处定价都调用折扣选择"
+    },
+    {
+      "id": "py-imp-005",
+      "workspace": "examples/sample-python",
+      "language": "python",
+      "target": "app.models.OrderItem.subtotal",
+      "gold_symbols": [
+        "app.service.OrderService.quote",
+        "app.models.Order.subtotal",
+        "app.discount.PercentageDiscount.discount_for",
+        "app.discount.BulkDiscount.discount_for"
+      ],
+      "notes": "小计被订单与两种折扣策略复用"
+    },
+    {
+      "id": "py-imp-006",
+      "workspace": "examples/sample-python",
+      "language": "python",
+      "target": "app.repository.OrderRepository.list_by_customer",
+      "gold_symbols": [
+        "app.service.OrderService.list_orders"
+      ],
+      "notes": "按客户查询的包装"
+    },
+    {
+      "id": "jv-imp-001",
+      "workspace": "examples/sample-java",
+      "language": "java",
+      "target": "com.codehive.sample.order.OrderRepository.nextId",
+      "gold_symbols": [
+        "com.codehive.sample.order.OrderService.createOrder"
+      ],
+      "notes": "仓储自增 ID 的调用方"
+    },
+    {
+      "id": "jv-imp-002",
+      "workspace": "examples/sample-java",
+      "language": "java",
+      "target": "com.codehive.sample.order.OrderRepository.add",
+      "gold_symbols": [
+        "com.codehive.sample.order.OrderService.createOrder"
+      ],
+      "notes": "订单持久化入口"
+    },
+    {
+      "id": "jv-imp-003",
+      "workspace": "examples/sample-java",
+      "language": "java",
+      "target": "com.codehive.sample.order.OrderRepository.find",
+      "gold_symbols": [
+        "com.codehive.sample.order.OrderService.cancelOrder"
+      ],
+      "notes": "取消订单时读取订单"
+    },
+    {
+      "id": "jv-imp-004",
+      "workspace": "examples/sample-java",
+      "language": "java",
+      "target": "com.codehive.sample.order.Order.cancel",
+      "gold_symbols": [
+        "com.codehive.sample.order.OrderService.cancelOrder"
+      ],
+      "notes": "状态机取消入口"
+    },
+    {
+      "id": "jv-imp-005",
+      "workspace": "examples/sample-java",
+      "language": "java",
+      "target": "com.codehive.sample.order.OrderRepository.findByCustomer",
+      "gold_symbols": [
+        "com.codehive.sample.order.OrderService.listOrders"
+      ],
+      "notes": "按客户查询的包装"
+    },
+    {
+      "id": "jv-imp-006",
+      "workspace": "examples/sample-java",
+      "language": "java",
+      "target": "com.codehive.sample.order.OrderService.bestDiscount",
+      "gold_symbols": [
+        "com.codehive.sample.order.OrderService.quote",
+        "com.codehive.sample.order.OrderService.createOrder"
+      ],
+      "notes": "报价与下单都走折扣选择"
+    }
+  ]
+}
