@@ -199,6 +199,10 @@ export const zh: Record<string, string> = {
   "ov.goMetrics": "查看评测指标",
 
   // ---- explorer ----
+  "ex.impact": "影响面",
+  "ex.impactLoading": "分析调用关系中…",
+  "ex.noImpact": "没有找到调用方",
+  "ex.unresolved": "{count} 条边未解析",
   "ex.files": "工作区文件",
   "ex.selectFile": "选择一个文件查看内容",
   "ex.outline": "大纲",
@@ -704,6 +708,10 @@ export const en: Record<string, string> = {
   "ov.goTests": "Run the test sandbox",
   "ov.goMetrics": "View metrics",
 
+  "ex.impact": "Impact",
+  "ex.impactLoading": "Walking the call graph…",
+  "ex.noImpact": "No callers found",
+  "ex.unresolved": "{count} unresolved edges",
   "ex.files": "Workspace files",
   "ex.selectFile": "Select a file to inspect",
   "ex.outline": "Outline",

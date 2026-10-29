@@ -318,8 +318,7 @@ export interface AITestResult {
   dim?: number | null;
 }
 
-export interface BenchmarkRun {
-  id: string;
+export interface BenchmarkRun {  id: string;
   suite: string;
   version: string;
   run_label: string;
@@ -328,6 +327,38 @@ export interface BenchmarkRun {
   index_job_id: string | null;
   metrics: Record<string, number | string | null>;
   created_at: string;
+}
+
+export interface ImpactNode {
+  symbol_id: string;
+  name: string;
+  qualified_name: string;
+  kind: string;
+  path: string;
+  start_line: number;
+  end_line: number;
+  depth: number;
+  direction: "in" | "out";
+  relation_type: string;
+  resolution_status: string;
+}
+
+export interface ImpactResult {
+  root: {
+    symbol_id: string;
+    name: string;
+    qualified_name: string;
+    kind: string;
+    path: string;
+    start_line: number;
+    end_line: number;
+  };
+  depth: number;
+  direction: "in" | "out" | "both";
+  nodes: ImpactNode[];
+  edges: { source: string; target: string; type: string; resolution_status: string; depth: number }[];
+  unresolved: { source: string; target_name: string; type: string; resolution_status: string; depth: number }[];
+  truncated: boolean;
 }
 
 export interface FsRoot {

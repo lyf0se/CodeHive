@@ -46,6 +46,7 @@ export default function CodeExplorerPage() {
   const line = Number.isFinite(lineParam) && lineParam > 0 ? lineParam : undefined;
 
   const [tab, setTab] = useState("symbols");
+  const [selectedSymbol, setSelectedSymbol] = useState<CodeSymbol | null>(null);
   const [treeOpen, setTreeOpen] = useState(false);
   const [term, setTerm] = useState("");
   const [debounced, setDebounced] = useState("");
@@ -221,13 +222,25 @@ export default function CodeExplorerPage() {
 
         <div className="min-h-0 flex-1 overflow-y-auto">
           {tab === "symbols" ? (
-            <SymbolOutline
-              symbols={symbols.data ?? []}
-              loading={symbols.isLoading}
-              hasIndex={Boolean(workspace?.active_index_job_id)}
-              hasFile={Boolean(path)}
-              onSelect={(symbol) => openFile(symbol.path, symbol.start_line)}
-            />
+            <div>
+              <SymbolOutline
+                symbols={symbols.data ?? []}
+                loading={symbols.isLoading}
+                hasIndex={Boolean(workspace?.active_index_job_id)}
+                hasFile={Boolean(path)}
+                onSelect={(symbol) => {
+                  setSelectedSymbol(symbol);
+                  openFile(symbol.path, symbol.start_line);
+                }}
+              />
+              {selectedSymbol && workspace?.active_index_job_id ? (
+                <ImpactPanel
+                  workspaceId={workspace.id}
+                  symbol={selectedSymbol}
+                  onOpen={openFile}
+                />
+              ) : null}
+            </div>
           ) : (
             <div className="flex h-full flex-col">
               <div className="border-b border-line p-3">
@@ -372,6 +385,94 @@ function SymbolOutline({
           ) : null}
         </button>
       ))}
+    </div>
+  );
+}
+
+function ImpactPanel({
+  workspaceId,
+  symbol,
+  onOpen,
+}: {
+  workspaceId: string;
+  symbol: CodeSymbol;
+  onOpen: (path: string, line: number) => void;
+}) {
+  const { t } = useI18n();
+  const [depth, setDepth] = useState(2);
+  const impact = useQuery({
+    queryKey: ["impact", workspaceId, symbol.id, depth],
+    queryFn: () => api.symbolImpact(workspaceId, symbol.id, depth, "in"),
+    staleTime: 30_000,
+  });
+  const nodes = impact.data?.nodes ?? [];
+
+  return (
+    <div className="border-t border-line px-3 py-3">
+      <div className="flex items-center justify-between">
+        <span className="mono-label">{t("ex.impact")}</span>
+        <div className="flex items-center gap-1">
+          {[1, 2].map((value) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => setDepth(value)}
+              className={cn(
+                "rounded border px-1.5 py-0.5 font-mono text-[9px] transition",
+                depth === value
+                  ? "border-accent/40 bg-accent/[0.08] text-accent-soft"
+                  : "border-line text-slate-500 hover:text-slate-300",
+              )}
+            >
+              d{value}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="mt-1 truncate font-mono text-[9.5px] text-slate-600">
+        {symbol.qualified_name}
+      </div>
+
+      {impact.isLoading ? (
+        <div className="flex items-center gap-2 py-3 text-[10.5px] text-slate-500">
+          <Spinner className="h-3 w-3" /> {t("ex.impactLoading")}
+        </div>
+      ) : nodes.length ? (
+        <div className="mt-2 space-y-0.5">
+          {nodes.slice(0, 15).map((node) => (
+            <button
+              key={node.symbol_id}
+              type="button"
+              onClick={() => onOpen(node.path, node.start_line)}
+              className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.04]"
+            >
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 shrink-0 rounded-full",
+                  node.depth === 1 ? "bg-accent" : "bg-slate-600",
+                )}
+              />
+              <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-300">
+                {node.name}
+              </span>
+              <span className="shrink-0 font-mono text-[8.5px] text-slate-600">d{node.depth}</span>
+            </button>
+          ))}
+          {nodes.length > 15 ? (
+            <div className="px-1.5 pt-1 font-mono text-[9px] text-slate-600">
+              +{nodes.length - 15}
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        <p className="py-3 text-[10.5px] text-slate-600">{t("ex.noImpact")}</p>
+      )}
+
+      {impact.data?.unresolved.length ? (
+        <p className="mt-2 font-mono text-[9px] text-amber/80">
+          {t("ex.unresolved", { count: impact.data.unresolved.length })}
+        </p>
+      ) : null}
     </div>
   );
 }

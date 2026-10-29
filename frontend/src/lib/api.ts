@@ -14,6 +14,7 @@ import type {
   FsList,
   FsRoot,
   Health,
+  ImpactResult,
   IndexJob,
   IndexStats,
   Overview,
@@ -172,6 +173,10 @@ export const api = {
   references: (id: string, symbolId: string, direction: "in" | "out" = "in") =>
     request<Reference[]>(
       `/workspaces/${id}/symbols/${symbolId}/references${query({ direction })}`,
+    ),
+  symbolImpact: (id: string, symbolId: string, depth = 2, direction: "in" | "out" | "both" = "in") =>
+    request<ImpactResult>(
+      `/workspaces/${id}/symbols/${symbolId}/impact${query({ depth, direction })}`,
     ),
   searchCode: (id: string, q: string, topK = 8) =>
     request<SearchHit[]>(`/workspaces/${id}/search${query({ q, top_k: topK })}`),
