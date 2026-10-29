@@ -44,16 +44,18 @@ MAX_SUBAGENTS = 4
 MAX_DEPTH = 1
 SUBAGENT_OUTPUT_LIMIT = 2000
 TOOL_RESULT_LIMIT = 4000
-READ_FILE_LIMIT = 200
+READ_FILE_LIMIT = 60
+READ_FILE_DEFAULT = 40
 READ_CHARS_LIMIT = 8000
 
 SYSTEM_PROMPT = """你是 CodeHive 的 Supervisor（主 Agent）。你可以调用工具完成代码分析或修改任务。
 
 工作方式：
-1. 先 search_code / read_file / list_dir 获取证据，再决定是否 spawn_subagent。
+1. 第一次工具调用必须是 search_code；之后用 read_file 定点确认（每次最多 60 行），
+   不要用 list_dir 试探。主 Agent 不能手写 diff，改代码只能 spawn_subagent(role="coder")。
 2. 子 Agent 只有 retriever / coder / reviewer 三种；它们只返回摘要和引用，不返回全文。
    子 Agent 不能再委派，也不能直接改文件。
-3. 修改类任务必须通过 propose_patch 提交 diff，并用 run_tests 验证；测试通过后调用 finish。
+3. 修改类任务必须 spawn_subagent(role="coder") 生成候选 patch，再用 run_tests 验证；测试通过后调用 finish。主 Agent 不能直接写 diff。
 4. 分析类任务在证据足够后调用 finish(answer)，回答里带 `path:start-end` 引用。
 5. 不要编造文件、符号或测试结果；不确定就继续查。
 6. 预算有限：工具调用最多 12 次，子 Agent 最多 4 次。预算不足时立刻 finish，
@@ -89,7 +91,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "读取工作区内文件的指定行范围，返回带行号的文本。",
+            "description": (
+                "读取工作区内文件的指定行范围（默认 40 行，最多 60 行），"
+                "仅用于定点确认；通读整个文件请委派 retriever。"
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -131,23 +136,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "propose_patch",
-            "description": "提交一个 unified diff。只存内存，不写工作区；只能修改已存在的文本文件。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "diff": {"type": "string"},
-                    "summary": {"type": "string"},
-                },
-                "required": ["diff"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "run_tests",
-            "description": "把工作区复制到临时目录，应用当前 patch，运行仓库自带测试并返回结果。",
+            "description": "把工作区复制到临时目录，应用 coder 子 Agent 返回的候选 patch，运行仓库自带测试并返回结果。",
             "parameters": {"type": "object", "properties": {}},
         },
     },
@@ -180,6 +170,7 @@ class SupervisorState:
     review: dict[str, Any] = field(default_factory=dict)
     subagent_roles: dict[str, int] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    tool_names: dict[str, str] = field(default_factory=dict)
     _seen_citations: set[tuple[str, int, int]] = field(default_factory=set)
 
     def add_citations(self, hits: list[Any]) -> None:
@@ -197,6 +188,25 @@ class SupervisorState:
                     "symbol_name": hit.symbol_name,
                 }
             )
+
+
+def _fold_tool_messages(
+    messages: list[dict[str, Any]], tool_names: dict[str, str]
+) -> list[dict[str, Any]]:
+    """只保留最近 3 条完整 tool 结果，更早的折叠成一行摘要。"""
+    indices = [index for index, message in enumerate(messages) if message.get("role") == "tool"]
+    keep = set(indices[-3:])
+    folded: list[dict[str, Any]] = []
+    for index, message in enumerate(messages):
+        if index in indices and index not in keep:
+            name = tool_names.get(str(message.get("tool_call_id") or ""), "tool")
+            content = str(message.get("content") or "")
+            folded.append(
+                {**message, "content": f"[folded {name}] {content[:120]}"}
+            )
+        else:
+            folded.append(message)
+    return folded
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -268,14 +278,22 @@ async def execute_supervisor(
                 and state.subagents == 0
                 and not state.patch
             )
+            if state.tool_calls == 0:
+                tool_choice: Any = {
+                    "type": "function",
+                    "function": {"name": "search_code"},
+                }
+            elif force_spawn:
+                tool_choice = {
+                    "type": "function",
+                    "function": {"name": "spawn_subagent"},
+                }
+            else:
+                tool_choice = "auto"
             result = await gateway.complete_with_tools(
-                messages,
+                _fold_tool_messages(messages, state.tool_names),
                 TOOL_SCHEMAS,
-                tool_choice=(
-                    {"type": "function", "function": {"name": "spawn_subagent"}}
-                    if force_spawn
-                    else "auto"
-                ),
+                tool_choice=tool_choice,
                 temperature=0,
             )
             state.tokens += result.tokens_in + result.tokens_out
@@ -358,6 +376,7 @@ async def execute_supervisor(
                     },
                 )
                 step_index += 1
+                state.tool_names[call.id] = call.name
                 messages.append(
                     {
                         "role": "tool",
@@ -531,8 +550,6 @@ async def _dispatch_tool(
             result = await _tool_spawn_subagent(
                 db, run, workspace, gateway, arguments, state, depth
             )
-        elif name == "propose_patch":
-            result = _tool_propose_patch(workspace, arguments, state)
         elif name == "run_tests":
             result = await _tool_run_tests(workspace, state)
         elif name == "finish":
@@ -601,7 +618,8 @@ def _tool_read_file(
         return {"ok": False, "error": str(exc)}
     total = len(lines)
     start = max(int(arguments.get("start") or 1), 1)
-    end = min(int(arguments.get("end") or start + READ_FILE_LIMIT - 1), total)
+    default_end = start + READ_FILE_DEFAULT - 1
+    end = min(int(arguments.get("end") or default_end), total)
     end = min(end, start + READ_FILE_LIMIT - 1, total)
     selected = lines[start - 1 : end]
     numbered = "\n".join(

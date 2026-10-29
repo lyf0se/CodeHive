@@ -131,10 +131,37 @@
   上下文行对不上被拒两次，12 次工具预算耗尽；同时反复 `list_dir`、整文件 `read_file`，
   单次调用上下文涨到 5 万 token。职责没有切开：主 Agent 既规划又编码。
 - **解决**：主 Agent 不再拥有 `propose_patch`——要改代码必须 `spawn_subagent(coder)`
-  拿回候选 patch，再用 `apply_candidate` / `run_tests`；`read_file` 限 40 行；第一步
+  拿回候选 patch，再用 `run_tests` 验证；`read_file` 限 40 行；第一步
   强制 `search_code` 或委派 retriever；旧工具结果折叠成摘要。
 - **验证**：见 `docs/09-evaluation.md` 第 15 节（本轮仍在调优，结果以文档为准）。
 - **相关文件**：`backend/app/agents/supervisor.py`
+
+## 2026-10-29 unified diff 第二个 hunk 行号错位
+
+- **现象**：真实 bug 修复任务里，第一个 hunk 正常，第二个 hunk 报
+  `context mismatch at line 13`，patch 应用失败。
+- **根因**：应用器在定位每个 hunk 时，把前面 hunk 的增删量又叠加到了
+  `old_start` 上；`old_start` 本来就是原文件行号，导致第二个 hunk 偏移。
+- **解决**：`cursor` 始终指向原文件，`old_start` 不再叠加 delta；同时允许在 ±20 行内
+  用逐行上下文精确匹配重新定位，仍拒绝上下文不一致的 patch。
+- **验证**：新增多 hunk（先插入再修改）单测；示例项目 `next_id` 加锁 patch 成功落盘，
+  落盘后 14 passed。
+- **相关文件**：`backend/app/kb/patch.py`、`backend/tests/test_patch.py`
+
+## 2026-10-29 Supervisor Phase A：职责切开后仍未达标
+
+- **现象**：主 Agent 去掉 `propose_patch`、限制 `read_file` 40 行、首步强制
+  `search_code`、旧工具结果只留最近 3 条后，3 道难题 smoke 为 2/3，83883 tokens；
+  同期 multi 为 3/3、33166 tokens。成功率仍低，tokens 约 2.5 倍。
+- **根因**：`py-hard-001` 已修复（coder 子 Agent 成功），但 `jv-hard-001` 的 coder
+  生成的测试漏了 `assertFalse` 静态导入，Maven 编译失败；主 Agent 12 次工具预算内
+  没有机会再委派一次。折叠与 40 行限制降低了单次上下文，但没有解决 coder patch
+  的编译正确率。
+- **解决**：按任务约定“最多再改一轮 prompt/参数”，本轮不再调参；如实记录为负面结果，
+  转入完整四臂实验。后续方向：coder 子 Agent 产出 patch 后先做编译/测试自检，
+  或在 `run_tests` 失败后自动再委派一次 coder。
+- **验证**：`benchmarks/results/2026-10-30-E-supervisor-phaseA-hard/agent_analysis.csv`
+- **相关文件**：`backend/app/agents/supervisor.py`、`backend/app/agents/change.py`
 
 ---
 

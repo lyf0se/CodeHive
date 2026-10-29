@@ -270,6 +270,54 @@ AgentRun
 
 同一任务集、同一模型、同一索引快照下运行，结果写入 `benchmark_runs`。
 
+## 12.1 Supervisor：主 Agent + 按需委派
+
+`agent_mode="supervisor"` 是第三条编排路径：主 Agent 通过标准 tool calling 自主决定
+何时检索、何时把子任务委派给子 Agent。
+
+### 工具集
+
+| 工具 | 行为 | 限制 |
+|---|---|---|
+| `search_code(query, top_k)` | 复用 `hybrid_search`，返回路径 / 符号 / 片段摘要 | 与检索链路同一入口 |
+| `read_file(path, start, end)` | 复用 `resolve_within` 做路径校验，返回带行号片段 | 默认 40 行，最多 60 行；只用于定点确认 |
+| `list_dir(path)` | 列目录直接子项 | 最多 200 项 |
+| `spawn_subagent(role, goal, context_hint)` | 委派 retriever / coder / reviewer | 最多 4 次；depth=1 |
+| `run_tests` | 临时目录 + 现有沙箱，测试 coder 返回的候选 patch | 不写主工作区 |
+| `finish(answer)` | 结束并给出结论 | 预算耗尽时强制调用 |
+
+主 Agent **没有** `propose_patch`：修改代码只能通过 coder 子 Agent 拿候选 patch，
+再由 `run_tests` 验证。这避免了主 Agent 既规划又手写 diff、把工具预算烧光。
+
+### 子 Agent 契约
+
+| 角色 | 输入 | 输出 | 禁止 |
+|---|---|---|---|
+| retriever | goal + context_hint | 摘要 + 引用（≤2000 字符） | 改代码、再委派 |
+| coder | goal + hint + 检索上下文 | 候选 patch（完整 diff 存 Supervisor 状态）、摘要、文件列表 | 再委派、写主工作区 |
+| reviewer | 当前 patch + 测试报告 | verdict / blocking_issues / suggestions | 再委派、改代码 |
+
+子 Agent 之间不共享完整原文；主 Agent 只看到摘要 + 引用，避免上下文爆炸。
+
+### 预算与深度
+
+```text
+max_steps = 12        # 工具调用次数
+max_subagents = 4     # 子 Agent 次数
+max_depth = 1         # 子 Agent 不能再委派
+max_tokens = 60000    # Supervisor 专属预算
+```
+
+- 工具调用超过 12 次或 token 超过预算：强制收尾，`result.budget_exhausted=true`，
+  在 `unfinished` 里写未完成项，不抛异常。
+- 第一次工具调用由 `tool_choice` 强制为 `search_code`，避免用 `list_dir` 试探。
+- messages 只保留最近 3 条完整 tool 结果，更早的折叠成一行摘要，控制单次上下文。
+
+### Trace
+
+每条工具调用写一个 `AgentStep`；委派步骤 `agent="subagent:<role>"`，
+`output.parent_step` 指向上一条 supervisor 回合，前端据此展示委派层级。
+
 ## 13. Prompt 设计约束
 
 1. 每个角色的 system prompt 明确：职责、输入、输出 schema、禁止事项。

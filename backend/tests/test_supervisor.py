@@ -172,3 +172,49 @@ async def test_subagent_summary_is_truncated(
         "...[truncated]"
     )
     assert result["summary"].endswith("...[truncated]")
+
+
+def test_main_agent_cannot_propose_patch() -> None:
+    names = {
+        tool["function"]["name"]
+        for tool in supervisor.TOOL_SCHEMAS
+        if tool.get("type") == "function"
+    }
+    assert "propose_patch" not in names
+    assert "spawn_subagent" in names
+    assert "run_tests" in names
+
+
+def test_fold_tool_messages_keeps_last_three() -> None:
+    messages = [{"role": "user", "content": "go"}]
+    for index in range(5):
+        messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": f"call-{index}",
+                "content": f"result-{index}-" + "x" * 500,
+            }
+        )
+    names = {f"call-{index}": f"tool-{index}" for index in range(5)}
+
+    folded = supervisor._fold_tool_messages(messages, names)
+
+    assert folded[1]["content"].startswith("[folded tool-0]")
+    assert len(folded[1]["content"]) <= 160
+    assert folded[2]["content"].startswith("[folded tool-1]")
+    assert folded[3]["content"].startswith("result-2-")
+    assert folded[4]["content"].startswith("result-3-")
+    assert folded[5]["content"].startswith("result-4-")
+
+
+def test_read_file_default_limit(workspace: FakeWorkspace) -> None:
+    target = Path(workspace.root_path) / "app" / "big.py"
+    target.write_text(
+        "\n".join(f"line {index}" for index in range(120)), encoding="utf-8"
+    )
+
+    result = supervisor._tool_read_file(workspace, {"path": "app/big.py"})
+
+    assert result["ok"] is True
+    assert result["end"] - result["start"] + 1 <= supervisor.READ_FILE_DEFAULT
+    assert result["truncated"] is True
