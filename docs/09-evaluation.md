@@ -634,6 +634,9 @@ test_result / hallucination）。待填：
 
 ## 16. Supervisor：主 Agent + 按需委派
 
+> **口径说明**：本节数字来自 `qwen3.7-plus` + `qwen3.7-text-embedding`，已被第 18 节
+> （`qwen3.8-flash` + `text-embedding-v4`）取代，仅作历史对照；两套栈不可直接比较。
+
 ### 16.1 架构
 
 固定流水线是「Planner → Retriever → Coder → Tester → Reviewer」四段写死；
@@ -698,6 +701,8 @@ label：`2026-10-30-E-single-v06`、`-multi-noreview-v06`、`-multi-v06b`、`-su
   但它足以说明：**在当前模型与任务规模下，自适应委派没有超过固定分工**。
 
 ## 17. D 组：测试生成
+
+> **口径说明**：v01/v02 为 `qwen3.7-plus` + 旧 embedding 时代的结果；当前口径见第 18.4 节。
 
 ### 17.1 设计
 
