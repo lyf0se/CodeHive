@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Activity, FlaskConical, Workflow } from "lucide-react";
 import {
@@ -20,16 +21,25 @@ import { PageLoading } from "@/components/ui/Spinner";
 import { StatCard } from "@/components/ui/StatCard";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
+import type { BenchmarkRun } from "@/lib/types";
 import { formatDuration, formatNumber, languageLabel, timeAgo } from "@/lib/utils";
 import { CHART_PALETTE, useThemeStore } from "@/store/theme";
 
 const BENCHMARKS = [
-  { key: "A", nameKey: "me.a", metric: "Recall@k · MRR", status: "ready" },
-  { key: "B", nameKey: "me.b", metric: "Precision · Recall", status: "ready" },
-  { key: "C", nameKey: "me.c", metric: "Precision · adoption", status: "p1" },
-  { key: "D", nameKey: "me.d", metric: "Pass@1 · coverage", status: "p1" },
-  { key: "E", nameKey: "me.e", metric: "completion · interventions", status: "planned" },
+  { key: "A", nameKey: "me.a", metric: "Recall@k · MRR" },
+  { key: "B", nameKey: "me.b", metric: "Precision · Recall" },
+  { key: "C", nameKey: "me.c", metric: "Precision · adoption" },
+  { key: "D", nameKey: "me.d", metric: "Pass@1 · coverage" },
+  { key: "E", nameKey: "me.e", metric: "completion · interventions" },
 ];
+
+function benchmarkSummary(run: { suite: string; metrics: Record<string, number | string | null> }): string {
+  const value = (key: string) => Number(run.metrics?.[key] ?? 0);
+  if (run.suite === "A") return `MRR ${value("mrr").toFixed(3)}`;
+  if (run.suite === "D") return `pass ${value("success_rate").toFixed(3)}`;
+  if (run.suite === "E") return `success ${value("success_rate").toFixed(3)}`;
+  return "";
+}
 
 const ABLATION_KEYS = ["me.ab1", "me.ab2", "me.ab3", "me.ab4", "me.ab5", "me.ab6"];
 
@@ -45,6 +55,21 @@ export default function MetricsPage() {
     queryFn: () => api.overview(workspaceId),
     enabled: Boolean(workspaceId),
   });
+  const benchmarkRuns = useQuery({
+    queryKey: ["benchmark-runs"],
+    queryFn: () => api.benchmarkRuns(),
+    staleTime: 60_000,
+  });
+  const latestBySuite = useMemo(() => {
+    const map: Record<string, BenchmarkRun> = {};
+    for (const run of benchmarkRuns.data ?? []) {
+      const current = map[run.suite];
+      if (!current || new Date(run.created_at) > new Date(current.created_at)) {
+        map[run.suite] = run;
+      }
+    }
+    return map;
+  }, [benchmarkRuns.data]);
 
   if (!workspace) return <PageLoading label={t("common.loading")} />;
   const data = overview.data;
@@ -238,25 +263,37 @@ export default function MetricsPage() {
             <div className="mono-label">{t("me.paper")}</div>
             <div className="mt-1 text-sm text-slate-200">{t("me.benchmark")}</div>
             <div className="mt-3 space-y-1.5">
-              {BENCHMARKS.map((benchmark) => (
-                <div
-                  key={benchmark.key}
-                  className="flex items-center gap-2 rounded-lg border border-line bg-white/[0.02] px-2.5 py-2"
-                >
-                  <span className="flex h-5 w-5 items-center justify-center rounded border border-line font-mono text-[9px] text-accent/80">
-                    {benchmark.key}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-[11px] text-slate-300">{t(benchmark.nameKey)}</div>
-                    <div className="truncate font-mono text-[9px] text-slate-600">
-                      {benchmark.metric}
+              {BENCHMARKS.map((benchmark) => {
+                const latest = latestBySuite[benchmark.key];
+                return (
+                  <div
+                    key={benchmark.key}
+                    className="flex items-center gap-2 rounded-lg border border-line bg-white/[0.02] px-2.5 py-2"
+                  >
+                    <span className="flex h-5 w-5 items-center justify-center rounded border border-line font-mono text-[9px] text-accent/80">
+                      {benchmark.key}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[11px] text-slate-300">{t(benchmark.nameKey)}</div>
+                      <div className="truncate font-mono text-[9px] text-slate-600">
+                        {benchmark.metric}
+                      </div>
                     </div>
+                    {latest ? (
+                      <span className="flex shrink-0 flex-col items-end">
+                        <span className="font-mono text-[9px] text-mint">{benchmarkSummary(latest)}</span>
+                        <span className="font-mono text-[8px] text-slate-600">
+                          {timeAgo(latest.created_at)}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="shrink-0 font-mono text-[8.5px] uppercase tracking-wide text-slate-600">
+                        planned
+                      </span>
+                    )}
                   </div>
-                  <span className="font-mono text-[8.5px] uppercase tracking-wide text-slate-500">
-                    {benchmark.status}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         </div>

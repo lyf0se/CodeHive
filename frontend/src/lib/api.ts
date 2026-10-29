@@ -4,6 +4,7 @@ import type {
   AgentTestReport,
   AITestResult,
   AgentRun,
+  BenchmarkRun,
   ChatMessage,
   ChatResponse,
   CodeSymbol,
@@ -79,6 +80,8 @@ export const api = {
   health: () => request<Health>("/health"),
 
   aiConfig: () => request<AIConfig>("/ai/config"),
+  benchmarkRuns: (suite?: string) =>
+    request<BenchmarkRun[]>(`/benchmarks/runs${query({ suite })}`),
   updateAIConfig: (body: {
     llm?: {
       provider: string;

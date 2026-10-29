@@ -318,6 +318,18 @@ export interface AITestResult {
   dim?: number | null;
 }
 
+export interface BenchmarkRun {
+  id: string;
+  suite: string;
+  version: string;
+  run_label: string;
+  model: string;
+  prompt_version: string;
+  index_job_id: string | null;
+  metrics: Record<string, number | string | null>;
+  created_at: string;
+}
+
 export interface FsRoot {
   path: string;
   label: string;

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpRight,
   Bot,
   CornerDownLeft,
   Database,
+  MessageSquare,
   Plus,
   Sparkles,
   User,
@@ -20,7 +21,7 @@ import { Logo } from "@/components/layout/Logo";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import type { Citation } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, timeAgo } from "@/lib/utils";
 
 interface UiMessage {
   id: string;
@@ -36,14 +37,47 @@ export default function ChatPage() {
   const { t } = useI18n();
   const { workspace } = useWorkspaceContext();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [input, setInput] = useState("");
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
+  const workspaceId = workspace?.id;
 
   const health = useQuery({ queryKey: ["health"], queryFn: api.health, refetchInterval: 30_000 });
+  const conversations = useQuery({
+    queryKey: ["conversations", workspaceId],
+    queryFn: () => api.conversations(workspaceId!),
+    enabled: Boolean(workspaceId),
+  });
   const hasIndex = Boolean(workspace?.active_index_job_id);
+
+  const startNewSession = () => {
+    setMessages([]);
+    setConversationId(null);
+    setInput("");
+  };
+
+  const openConversation = async (id: string) => {
+    if (!workspaceId || pending) return;
+    try {
+      const history = await api.messages(workspaceId, id);
+      setConversationId(id);
+      setMessages(
+        history.map((item) => ({
+          id: item.id,
+          role: item.role === "user" ? "user" : "assistant",
+          content: item.content,
+          citations: item.citations,
+        })),
+      );
+    } catch (error) {
+      toast.error(t("chat.historyFailed"), {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    }
+  };
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -61,6 +95,7 @@ export default function ChatPage() {
         conversation_id: conversationId ?? undefined,
       });
       setConversationId(response.conversation_id);
+      queryClient.invalidateQueries({ queryKey: ["conversations", workspace.id] });
       setMessages((prev) => [
         ...prev,
         {
@@ -88,7 +123,51 @@ export default function ChatPage() {
   };
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full">
+      <aside className="hidden w-56 shrink-0 flex-col border-r border-line bg-ink-900/30 lg:flex">
+        <div className="flex h-12 items-center justify-between border-b border-line px-3">
+          <span className="mono-label">{t("chat.history")}</span>
+          <button
+            type="button"
+            onClick={startNewSession}
+            title={t("chat.newSession")}
+            className="rounded-md p-1 text-slate-500 transition hover:bg-white/5 hover:text-slate-200"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto p-2">
+          {conversations.data?.length ? (
+            conversations.data.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => void openConversation(item.id)}
+                className={cn(
+                  "mb-0.5 flex w-full items-start gap-2 rounded-lg px-2 py-2 text-left transition",
+                  conversationId === item.id
+                    ? "bg-accent/[0.08] text-accent-soft"
+                    : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200",
+                )}
+              >
+                <MessageSquare className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-70" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[11.5px]">{item.title}</span>
+                  <span className="block font-mono text-[9px] text-slate-600">
+                    {timeAgo(item.updated_at)}
+                  </span>
+                </span>
+              </button>
+            ))
+          ) : (
+            <p className="px-2 py-4 text-center text-[10.5px] leading-relaxed text-slate-600">
+              {t("chat.noHistory")}
+            </p>
+          )}
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-4">
         <Sparkles className="h-4 w-4 text-accent" />
         <span className="text-[12.5px] text-slate-200">{t("nav.chat")}</span>
@@ -106,10 +185,7 @@ export default function ChatPage() {
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => {
-              setMessages([]);
-              setConversationId(null);
-            }}
+            onClick={startNewSession}
           >
             <Plus className="h-3.5 w-3.5" />
             {t("chat.newSession")}
@@ -232,6 +308,7 @@ export default function ChatPage() {
           </div>
           <p className="mt-2 text-center text-[10px] text-slate-700">{t("chat.disclaimer")}</p>
         </div>
+      </div>
       </div>
     </div>
   );
