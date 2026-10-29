@@ -1,18 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Command,
-  Database,
-  Loader2,
-  Menu,
-  RefreshCw,
-  Search,
-  Sparkles,
-} from "lucide-react";
-import { useLocation } from "react-router-dom";
+import { ChevronDown, Command, Database, Loader2, Menu, RefreshCw, Search, Sparkles } from "lucide-react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
-import { LocaleToggle } from "@/components/layout/LocaleToggle";
-import { ThemeToggle } from "@/components/layout/ThemeToggle";
+import { Logo } from "@/components/layout/Logo";
 import { Badge, StatusBadge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { useI18n } from "@/i18n";
@@ -32,14 +23,17 @@ const TITLES: Record<string, string> = {
 
 export function Topbar({
   current,
+  workspaces,
   onMenu,
   onSearch,
 }: {
   current?: Workspace;
+  workspaces: Workspace[];
   onMenu: () => void;
   onSearch: () => void;
 }) {
   const { t } = useI18n();
+  const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
   const segment = location.pathname.split("/").filter(Boolean).pop() ?? "";
@@ -66,27 +60,43 @@ export function Topbar({
   });
 
   return (
-    <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line bg-ink-900/40 px-3 backdrop-blur-xl sm:px-4">
+    <header className="flex h-10 shrink-0 items-center gap-2 border-b border-line bg-ink-900/40 px-2 backdrop-blur-xl">
       <button
         className="rounded-md p-1.5 text-slate-400 hover:bg-white/5 hover:text-slate-100 lg:hidden"
         onClick={onMenu}
+        aria-label={t("nav.workspace")}
       >
-        <Menu className="h-4.5 w-4.5" />
+        <Menu className="h-4 w-4" />
       </button>
 
-      <div className="min-w-0">
-        <div className="flex items-center gap-2">
-          <span className="truncate text-[13px] font-medium text-slate-200">{title}</span>
-          {current ? (
-            <span className="hidden truncate font-mono text-[10px] text-slate-600 sm:inline">
-              {current.root_path}
-            </span>
-          ) : null}
-        </div>
+      <Logo size={18} className="hidden sm:block" />
+
+      <div className="relative min-w-0">
+        <select
+          value={current?.id ?? ""}
+          onChange={(event) => {
+            const value = event.target.value;
+            navigate(value ? `/w/${value}/${segment && segment !== "runs" ? segment : "overview"}` : "/workspaces");
+          }}
+          className="max-w-[240px] appearance-none truncate rounded-md border border-transparent bg-transparent py-1 pl-1.5 pr-6 text-[12px] text-slate-200 outline-none transition hover:border-line focus:border-accent/40"
+          aria-label={t("sidebar.selectWorkspace")}
+        >
+          <option value="" className="bg-ink-850">
+            {t("sidebar.selectWorkspace")}
+          </option>
+          {workspaces.map((workspace) => (
+            <option key={workspace.id} value={workspace.id} className="bg-ink-850">
+              {workspace.name}
+            </option>
+          ))}
+        </select>
+        <ChevronDown className="pointer-events-none absolute right-1.5 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-500" />
       </div>
 
+      <span className="hidden truncate font-mono text-[9.5px] text-slate-600 md:inline">{title}</span>
+
       {current ? (
-        <div className="ml-2 hidden items-center gap-1.5 md:flex">
+        <div className="ml-1 hidden items-center gap-1.5 md:flex">
           <Badge>{languageLabel(current.primary_language)}</Badge>
           {current.languages.slice(0, 2).map((language) => (
             <Badge key={language} className="hidden lg:inline-flex">
@@ -98,19 +108,19 @@ export function Topbar({
 
       <div className="ml-auto flex items-center gap-1.5">
         {current ? (
-          <div className="hidden items-center gap-2 rounded-lg border border-line bg-ink-950/40 px-2.5 py-1.5 sm:flex">
-            <Database className="h-3.5 w-3.5 text-slate-500" />
+          <div className="hidden items-center gap-2 rounded-lg border border-line bg-ink-950/40 px-2 py-1 sm:flex">
+            <Database className="h-3 w-3 text-slate-500" />
             {latest ? (
               <>
-                <StatusBadge status={isIndexing ? latest.status : latest.status} />
-                <span className="font-mono text-[10px] text-slate-500">
+                <StatusBadge status={latest.status} />
+                <span className="font-mono text-[9.5px] text-slate-500">
                   {isIndexing
                     ? `${formatNumber(latest.indexed_file_count)}/${formatNumber(latest.file_count)}`
                     : `${formatNumber(latest.symbol_count)} ${t("topbar.symbols")}`}
                 </span>
               </>
             ) : (
-              <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-slate-600">
+              <span className="font-mono text-[9.5px] uppercase tracking-[0.08em] text-slate-600">
                 {t("topbar.noIndex")}
               </span>
             )}
@@ -135,17 +145,14 @@ export function Topbar({
           </Button>
         ) : null}
 
-        <LocaleToggle />
-        <ThemeToggle />
-
         <button
           onClick={onSearch}
           disabled={!current}
-          className="hidden h-8 items-center gap-2 whitespace-nowrap rounded-lg border border-line bg-white/[0.02] px-2.5 text-[11px] text-slate-500 transition hover:border-line-strong hover:text-slate-300 disabled:opacity-40 sm:flex"
+          className="hidden h-7 items-center gap-1.5 whitespace-nowrap rounded-lg border border-line bg-white/[0.02] px-2 text-[10.5px] text-slate-500 transition hover:border-line-strong hover:text-slate-300 disabled:opacity-40 sm:flex"
         >
-          <Search className="h-3.5 w-3.5 shrink-0" />
+          <Search className="h-3 w-3 shrink-0" />
           {t("topbar.search")}
-          <span className="ml-1 flex items-center gap-0.5 rounded border border-line bg-ink-950/60 px-1 py-0.5 font-mono text-[9px] text-slate-600">
+          <span className="ml-1 flex items-center gap-0.5 rounded border border-line bg-ink-950/60 px-1 py-0.5 font-mono text-[8.5px] text-slate-600">
             <Command className="h-2.5 w-2.5" />K
           </span>
         </button>
