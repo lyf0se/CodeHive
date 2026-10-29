@@ -1,17 +1,17 @@
 ﻿task_id,arm,correctness,minimality,test_result,hallucination,note
-py-bug-001,multi-noreview,,,,,
-py-bug-002,multi-noreview,,,,,
-py-feat-001,multi-noreview,,,,,
-py-feat-002,multi-noreview,,,,,
-py-ref-001,multi-noreview,,,,,
-py-test-001,multi-noreview,,,,,
-jv-bug-001,multi-noreview,,,,,
-jv-bug-002,multi-noreview,,,,,
-jv-feat-001,multi-noreview,,,,,
-jv-ref-001,multi-noreview,,,,,
-jv-test-001,multi-noreview,,,,,
-py-hard-001,multi-noreview,,,,,
-py-hard-002,multi-noreview,,,,,
-py-hard-003,multi-noreview,,,,,
-jv-hard-001,multi-noreview,,,,,
-jv-hard-002,multi-noreview,,,,,
+py-bug-001,multi-noreview,2,2,2,1,加锁，测试通过
+py-bug-002,multi-noreview,2,2,2,1,重复取消抛异常 + 回归测试
+py-feat-001,multi-noreview,2,2,2,1,过滤 CANCELLED，9 行
+py-feat-002,multi-noreview,2,2,2,1,仓储与服务分工正确
+py-ref-001,multi-noreview,2,2,2,1,抽取 _subtotal
+py-test-001,multi-noreview,2,2,2,1,两个边界测试
+jv-bug-001,multi-noreview,2,2,2,1,AtomicLong
+jv-bug-002,multi-noreview,2,2,2,1,重复取消抛异常
+jv-feat-001,multi-noreview,2,2,2,1,复用 findByCustomer
+jv-ref-001,multi-noreview,2,2,2,1,抽取 subtotal
+jv-test-001,multi-noreview,2,1,2,1,测试补在现有类里（diff 25 行），能跑通
+py-hard-001,multi-noreview,2,2,2,1,三文件 105 行，阶梯折扣完整且测试通过
+py-hard-002,multi-noreview,2,2,2,1,退款流程完整
+py-hard-003,multi-noreview,0,2,0,1,只改了 service 与测试，漏改 models.py 的 note 字段，构造报错
+jv-hard-001,multi-noreview,2,2,2,1,四文件 85 行，状态过滤完整
+jv-hard-002,multi-noreview,2,2,2,1,状态迁移收敛，测试通过

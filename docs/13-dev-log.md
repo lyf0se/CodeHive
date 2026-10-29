@@ -165,11 +165,35 @@
 
 ---
 
+## 2026-10-29 Docker Desktop 停机把后端和实验一起带走
+
+- **现象**：`/api/health` 连不上，`docker ps` 报 `cannot find the file specified`；
+  恢复 Docker 后看到 `codehive-postgres` / `codehive-redis` 都是 `Exited (255)`。
+- **根因**：宿主机上的 Docker Desktop 停止运行，容器随之退出；uvicorn 只是连不上库而挂掉，
+  日志里没有明显报错。正在跑的 v06 实验在 `GET /workspaces/{id}/index` 处中断。
+- **解决**：`Docker Desktop.exe` 重新启动 → `docker start <两个容器>`（只启动，不动数据）
+  → 重新起 uvicorn。runner 遇到 API 不可达会直接退出，所以重跑时给每个臂加一次重试。
+- **验证**：`/api/health` 返回 `database: up`；重跑后四臂结果完整。
+- **相关文件**：无（运维问题，记录备查）
+
+## 2026-10-29 LLM 网关偶发断连
+
+- **现象**：日志出现 `LLM request failed: Server disconnected without sending a response`，
+  个别 coder 步骤失败。
+- **根因**：外部网关偶发断连，httpx 未做重试。
+- **解决**：暂不加重试（会放大 token 成本）；任务层已有返工回路，单次失败可重试；
+  实验中把同一臂重跑一次即可。
+- **验证**：重跑后该题通过。
+- **相关文件**：`backend/app/agents/gateway.py`
+
+---
+
 ## 待办 / 已知限制
 
-- **E 组样本量小**：v0.3 只有 11 题，v0.4 加了 5 道多文件题；论文需要每臂重复 2~3 次。
-- **人工 rubric 未填**：`benchmarks/results/*/agent_review.csv` 33 行待人工评分，
-  在填完之前不要引用"任务成功率"。
+- **E 组样本量小**：v0.3 只有 11 题，v0.4 共 16 题；论文需要每臂重复 2~3 次。
+- **rubric 由助手代评**：`benchmarks/results/2026-10-30-E-*-v06/agent_review.csv` 里的分数是
+  Claude 按 `benchmarks/rubrics/agent_rubric.md` 逐题看 diff 与测试结果打的，**不是人类评分**。
+  论文引用前请本人抽查至少 5 条（建议覆盖 2 个成功案例和 3 个失败案例）。
 - **测试生成（T304）未实现**：D 组 benchmark 因此还没开始。
 - **索引 worker 为死代码**：`app/workers/index_worker.py` 未被任何脚本引用，索引实际走
   FastAPI `BackgroundTasks`；保留是因为后续要拆成独立进程。

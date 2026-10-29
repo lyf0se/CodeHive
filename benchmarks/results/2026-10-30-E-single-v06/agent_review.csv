@@ -1,17 +1,17 @@
 ﻿task_id,arm,correctness,minimality,test_result,hallucination,note
-py-bug-001,single,,,,,
-py-bug-002,single,,,,,
-py-feat-001,single,,,,,
-py-feat-002,single,,,,,
-py-ref-001,single,,,,,
-py-test-001,single,,,,,
-jv-bug-001,single,,,,,
-jv-bug-002,single,,,,,
-jv-feat-001,single,,,,,
-jv-ref-001,single,,,,,
-jv-test-001,single,,,,,
-py-hard-001,single,,,,,
-py-hard-002,single,,,,,
-py-hard-003,single,,,,,
-jv-hard-001,single,,,,,
-jv-hard-002,single,,,,,
+py-bug-001,single,2,2,2,1,加锁后并发 id 唯一，14 个测试通过
+py-bug-002,single,2,2,2,1,重复取消抛 InvalidOrderError，并补了回归测试
+py-feat-001,single,2,2,2,1,9 行新增，过滤 CANCELLED，保持原顺序
+py-feat-002,single,2,2,2,1,仓储 remove + 服务层存在性校验，职责清楚
+py-ref-001,single,2,2,2,1,抽出 _subtotal 并在两处复用，行为不变
+py-test-001,single,2,2,2,1,两个边界测试覆盖 threshold 等于/低于
+jv-bug-001,single,2,2,2,1,改用 AtomicLong.getAndIncrement
+jv-bug-002,single,2,2,2,1,重复取消抛异常，12 行
+jv-feat-001,single,2,2,2,1,复用 findByCustomer，没有多改仓储
+jv-ref-001,single,2,2,2,1,抽出 subtotal，quote 调用它
+jv-test-001,single,0,1,0,1,新建了 OrderItemTest.java，而补丁器不支持创建文件，patch 无法应用
+py-hard-001,single,0,2,0,1,三文件改动方向对，但 diff 上下文不匹配，patch 无法应用
+py-hard-002,single,2,2,2,1,退款流程四要素齐全，测试通过
+py-hard-003,single,0,2,0,1,三文件都改了，但 patch 未应用成功
+jv-hard-001,single,0,2,0,1,四文件改动完整，但落盘后测试失败
+jv-hard-002,single,2,2,2,1,状态迁移收敛到 transitionTo，79 行含测试
