@@ -5,7 +5,8 @@ import { Outlet, useLocation, useMatch } from "react-router-dom";
 
 import { ActivityBar, type SideView } from "@/components/layout/ActivityBar";
 import { AppShellSkeleton } from "@/components/layout/AppShellSkeleton";
-import { QuickChat } from "@/components/layout/QuickChat";
+import { BottomPanel } from "@/components/layout/BottomPanel";
+import { QuickOpenDialog } from "@/components/layout/QuickOpenDialog";
 import { SearchDialog } from "@/components/layout/SearchDialog";
 import { SidePanel } from "@/components/layout/SidePanel";
 import { StatusBar } from "@/components/layout/StatusBar";
@@ -13,7 +14,6 @@ import { Topbar } from "@/components/layout/Topbar";
 import { Button } from "@/components/ui/Button";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
-import { cn } from "@/lib/utils";
 import { useWorkspaceStore } from "@/store/workspace";
 
 const LAYOUT_KEY = "codehive-layout";
@@ -22,8 +22,8 @@ interface LayoutState {
   view: SideView;
   sideOpen: boolean;
   sideWidth: number;
-  rightOpen: boolean;
-  rightWidth: number;
+  panelOpen: boolean;
+  panelHeight: number;
 }
 
 function readLayout(): LayoutState {
@@ -31,26 +31,29 @@ function readLayout(): LayoutState {
     view: "explorer",
     sideOpen: true,
     sideWidth: 260,
-    rightOpen: false,
-    rightWidth: 360,
+    panelOpen: false,
+    panelHeight: 220,
   };
   try {
     const raw = window.localStorage.getItem(LAYOUT_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<LayoutState>;
     return {
-      view: parsed.view === "search" || parsed.view === "runs" ? parsed.view : "explorer",
+      view:
+        parsed.view === "search" || parsed.view === "runs" || parsed.view === "scm"
+          ? parsed.view
+          : "explorer",
       sideOpen: parsed.sideOpen ?? fallback.sideOpen,
       sideWidth: Math.min(Math.max(parsed.sideWidth ?? fallback.sideWidth, 200), 520),
-      rightOpen: parsed.rightOpen ?? fallback.rightOpen,
-      rightWidth: Math.min(Math.max(parsed.rightWidth ?? fallback.rightWidth, 280), 640),
+      panelOpen: parsed.panelOpen ?? fallback.panelOpen,
+      panelHeight: Math.min(Math.max(parsed.panelHeight ?? fallback.panelHeight, 120), 520),
     };
   } catch {
     return fallback;
   }
 }
 
-function Splitter({ onDrag }: { onDrag: (clientX: number) => void }) {
+function Splitter({ onDrag }: { onDrag: (client: number) => void }) {
   return (
     <div
       role="separator"
@@ -64,16 +67,30 @@ function Splitter({ onDrag }: { onDrag: (clientX: number) => void }) {
   );
 }
 
+function HorizontalSplitter({ onDrag }: { onDrag: (clientY: number) => void }) {
+  return (
+    <div
+      role="separator"
+      aria-orientation="horizontal"
+      onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
+      onPointerMove={(event) => {
+        if (event.buttons === 1) onDrag(event.clientY);
+      }}
+      className="h-1 shrink-0 cursor-row-resize bg-transparent transition hover:bg-accent/30"
+    />
+  );
+}
+
 export function AppShell() {
   const { t } = useI18n();
   const match = useMatch("/w/:workspaceId/*");
   const workspaceId = match?.params.workspaceId;
   const location = useLocation();
   const [searchOpen, setSearchOpen] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [layout, setLayout] = useState<LayoutState>(readLayout);
   const setCurrentWorkspace = useWorkspaceStore((state) => state.setCurrentWorkspace);
-  const contextPath = new URLSearchParams(location.search).get("path") ?? undefined;
 
   const workspaces = useQuery({
     queryKey: ["workspaces"],
@@ -98,17 +115,21 @@ export function AppShell() {
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      const meta = event.metaKey || event.ctrlKey;
+      if (!meta) return;
+      const key = event.key.toLowerCase();
+      if (key === "k") {
         event.preventDefault();
         if (current) setSearchOpen((value) => !value);
-      }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "b") {
+      } else if (key === "p") {
+        event.preventDefault();
+        if (current) setQuickOpen(true);
+      } else if (key === "b") {
         event.preventDefault();
         setLayout((value) => ({ ...value, sideOpen: !value.sideOpen }));
-      }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "j") {
+      } else if (key === "j") {
         event.preventDefault();
-        setLayout((value) => ({ ...value, rightOpen: !value.rightOpen }));
+        setLayout((value) => ({ ...value, panelOpen: !value.panelOpen }));
       }
     };
     window.addEventListener("keydown", handler);
@@ -132,9 +153,7 @@ export function AppShell() {
           workspaceId={current?.id}
           activeView={layout.view}
           sideOpen={layout.sideOpen}
-          rightOpen={layout.rightOpen}
           onSelectView={selectView}
-          onToggleRight={() => setLayout((value) => ({ ...value, rightOpen: !value.rightOpen }))}
         />
 
         {layout.sideOpen ? (
@@ -162,8 +181,12 @@ export function AppShell() {
             <Topbar
               current={current}
               workspaces={workspaces.data ?? []}
+              sideOpen={layout.sideOpen}
+              panelOpen={layout.panelOpen}
               onMenu={() => setMobileOpen(true)}
               onSearch={() => setSearchOpen(true)}
+              onToggleSide={() => setLayout((value) => ({ ...value, sideOpen: !value.sideOpen }))}
+              onTogglePanel={() => setLayout((value) => ({ ...value, panelOpen: !value.panelOpen }))}
             />
             <main className="min-h-0 flex-1 overflow-hidden">
               {missing ? (
@@ -178,47 +201,41 @@ export function AppShell() {
                 <Outlet context={{ workspace: current }} />
               )}
             </main>
+
+            {layout.panelOpen && current ? (
+              <>
+                <HorizontalSplitter
+                  onDrag={(clientY) =>
+                    setLayout((value) => ({
+                      ...value,
+                      panelHeight: Math.min(Math.max(window.innerHeight - clientY - 24, 120), 520),
+                    }))
+                  }
+                />
+                <BottomPanel
+                  workspaceId={current.id}
+                  height={layout.panelHeight}
+                  onClose={() => setLayout((value) => ({ ...value, panelOpen: false }))}
+                />
+              </>
+            ) : null}
           </div>
         </div>
-
-        {layout.rightOpen && current ? (
-          <>
-            <Splitter
-              onDrag={(clientX) =>
-                setLayout((value) => ({
-                  ...value,
-                  rightWidth: Math.min(Math.max(window.innerWidth - clientX, 280), 640),
-                }))
-              }
-            />
-            <div className="hidden min-h-0 xl:flex">
-              <QuickChat
-                workspaceId={current.id}
-                contextPath={contextPath}
-                onClearContext={() => {
-                  const params = new URLSearchParams(location.search);
-                  params.delete("path");
-                  params.delete("line");
-                  const query = params.toString();
-                  const base = `/w/${current.id}/code${query ? `?${query}` : ""}`;
-                  window.history.replaceState(null, "", base);
-                  window.dispatchEvent(new PopStateEvent("popstate"));
-                }}
-                width={layout.rightWidth}
-              />
-            </div>
-          </>
-        ) : null}
       </div>
 
       <StatusBar workspace={current} />
 
       <SearchDialog open={searchOpen} onOpenChange={setSearchOpen} workspaceId={current?.id} />
+      <QuickOpenDialog
+        open={quickOpen}
+        onOpenChange={setQuickOpen}
+        workspaceId={current?.id}
+      />
 
       {mobileOpen ? (
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <div className="absolute inset-0 bg-black/50" onClick={() => setMobileOpen(false)} />
-          <div className={cn("relative z-10 flex h-full")}>
+          <div className="relative z-10 flex h-full">
             <SidePanel
               workspace={current}
               view={layout.view}

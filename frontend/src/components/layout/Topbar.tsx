@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Command, Database, Loader2, Menu, RefreshCw, Search, Sparkles } from "lucide-react";
+import { ChevronDown, Command, Database, Loader2, Menu, PanelBottom, PanelLeft, RefreshCw, Search, Sparkles } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
@@ -24,13 +24,21 @@ const TITLES: Record<string, string> = {
 export function Topbar({
   current,
   workspaces,
+  sideOpen,
+  panelOpen,
   onMenu,
   onSearch,
+  onToggleSide,
+  onTogglePanel,
 }: {
   current?: Workspace;
   workspaces: Workspace[];
+  sideOpen: boolean;
+  panelOpen: boolean;
   onMenu: () => void;
   onSearch: () => void;
+  onToggleSide: () => void;
+  onTogglePanel: () => void;
 }) {
   const { t } = useI18n();
   const navigate = useNavigate();
@@ -156,6 +164,35 @@ export function Topbar({
             <Command className="h-2.5 w-2.5" />K
           </span>
         </button>
+
+        <div className="ml-1 flex items-center gap-0.5 border-l border-line pl-1.5">
+          <button
+            type="button"
+            onClick={onToggleSide}
+            title={t("topbar.toggleSide")}
+            aria-label={t("topbar.toggleSide")}
+            aria-pressed={sideOpen}
+            className={cn(
+              "rounded p-1 transition hover:bg-white/[0.05] hover:text-slate-200",
+              sideOpen ? "text-slate-300" : "text-slate-600",
+            )}
+          >
+            <PanelLeft className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onTogglePanel}
+            title={t("topbar.togglePanel")}
+            aria-label={t("topbar.togglePanel")}
+            aria-pressed={panelOpen}
+            className={cn(
+              "rounded p-1 transition hover:bg-white/[0.05] hover:text-slate-200",
+              panelOpen ? "text-slate-300" : "text-slate-600",
+            )}
+          >
+            <PanelBottom className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
     </header>
   );

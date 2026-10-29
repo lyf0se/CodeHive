@@ -67,6 +67,19 @@ export interface FileNode {
   children: FileNode[] | null;
 }
 
+export interface FileEntry {
+  path: string;
+  language: string | null;
+}
+
+export interface GitStatus {
+  available: boolean;
+  branch: string;
+  changes: { status: string; path: string }[];
+  commits: { sha: string; subject: string }[];
+  error: string;
+}
+
 export interface FileContent {
   path: string;
   language: string | null;

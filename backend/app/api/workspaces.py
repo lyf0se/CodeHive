@@ -1,19 +1,21 @@
 from __future__ import annotations
 
 import uuid
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
 from app.models.workspace import Workspace
+from app.schemas.git import GitStatusOut
 from app.schemas.workspace import (
     WorkspaceCloneCreate,
     WorkspaceLocalCreate,
     WorkspaceOut,
     WorkspaceUpdate,
 )
-from app.services import workspace_service
+from app.services import git_service, workspace_service
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 
@@ -47,6 +49,16 @@ async def get_workspace(
     workspace = await workspace_service.get_workspace(db, workspace_id)
     await workspace_service.touch(db, workspace)
     return workspace
+
+
+@router.get("/{workspace_id}/git", response_model=GitStatusOut)
+async def workspace_git_status(
+    workspace_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> GitStatusOut:
+    """只读的 git 状态；非 git 工作区返回 available=false。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    return GitStatusOut.model_validate(await git_service.status(Path(workspace.root_path)))
 
 
 @router.patch("/{workspace_id}", response_model=WorkspaceOut)

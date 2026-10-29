@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, FileCode2, Search as SearchIcon, Workflow, X } from "lucide-react";
+import { ChevronRight, FileCode2, GitBranch, Search as SearchIcon, Workflow, X } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { FileTree } from "@/components/code/FileTree";
@@ -70,7 +70,7 @@ export function SidePanel({
           </div>
         ) : (
           <span className="mono-label truncate">
-            {t(view === "search" ? "search.title" : "nav.runs")}
+            {t(view === "search" ? "search.title" : view === "scm" ? "nav.sourceControl" : "nav.runs")}
           </span>
         )}
         <button
@@ -108,6 +108,8 @@ export function SidePanel({
           )
         ) : view === "search" ? (
           <SearchView workspaceId={workspaceId} onOpen={openFile} />
+        ) : view === "scm" ? (
+          <ScmView workspaceId={workspaceId} onOpen={openFile} />
         ) : (
           <RunsView workspaceId={workspaceId} />
         )}
@@ -217,6 +219,77 @@ function RunsView({ workspaceId }: { workspaceId: string }) {
       ) : (
         <p className={cn("px-2 py-3 text-[10.5px] text-slate-600")}>{t("runs.emptyTitle")}</p>
       )}
+    </div>
+  );
+}
+
+function ScmView({
+  workspaceId,
+  onOpen,
+}: {
+  workspaceId: string;
+  onOpen: (path: string, line?: number) => void;
+}) {
+  const { t } = useI18n();
+  const git = useQuery({
+    queryKey: ["git", workspaceId],
+    queryFn: () => api.gitStatus(workspaceId),
+    refetchInterval: 15_000,
+  });
+
+  if (git.isLoading) return <PageLoading label={t("common.loading")} />;
+  const data = git.data;
+  if (!data?.available) {
+    return <p className="px-3 py-4 text-[11px] text-slate-600">{t("scm.unavailable")}</p>;
+  }
+
+  return (
+    <div className="h-full overflow-y-auto p-2">
+      <div className="flex items-center gap-1.5 px-1 pb-2 font-mono text-[10px] text-slate-400">
+        <GitBranch className="h-3 w-3" />
+        <span className="truncate">{data.branch || "—"}</span>
+        <span className="ml-auto shrink-0 text-slate-600">
+          {t("scm.changes", { count: data.changes.length })}
+        </span>
+      </div>
+
+      {data.changes.map((change) => (
+        <button
+          key={`${change.status}-${change.path}`}
+          type="button"
+          onClick={() => change.status !== "D" && onOpen(change.path)}
+          className="mb-0.5 flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.04]"
+        >
+          <span
+            className={cn(
+              "w-4 shrink-0 text-center font-mono text-[9px]",
+              change.status.includes("D")
+                ? "text-rose"
+                : change.status.includes("A")
+                  ? "text-mint"
+                  : "text-amber",
+            )}
+          >
+            {change.status}
+          </span>
+          <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-300">
+            {change.path}
+          </span>
+        </button>
+      ))}
+      {!data.changes.length ? (
+        <p className="px-1.5 py-2 text-[10.5px] text-slate-600">{t("scm.clean")}</p>
+      ) : null}
+
+      <div className="mono-label mt-3 px-1 pb-1">{t("scm.commits")}</div>
+      {data.commits.map((commit) => (
+        <div key={commit.sha} className="flex items-start gap-2 px-1.5 py-1">
+          <span className="shrink-0 font-mono text-[9px] text-accent/70">{commit.sha}</span>
+          <span className="min-w-0 flex-1 truncate text-[10.5px] text-slate-400">
+            {commit.subject}
+          </span>
+        </div>
+      ))}
     </div>
   );
 }

@@ -10,9 +10,11 @@ import type {
   CodeSymbol,
   Conversation,
   FileContent,
+  FileEntry,
   FileNode,
   FsList,
   FsRoot,
+  GitStatus,
   Health,
   ImpactResult,
   IndexJob,
@@ -166,6 +168,9 @@ export const api = {
     request<FileNode>(`/workspaces/${id}/tree${query({ path, depth })}`),
   file: (id: string, path: string) =>
     request<FileContent>(`/workspaces/${id}/file${query({ path })}`),
+  files: (id: string, q = "", limit = 40) =>
+    request<FileEntry[]>(`/workspaces/${id}/files${query({ q, limit })}`),
+  gitStatus: (id: string) => request<GitStatus>(`/workspaces/${id}/git`),
   symbols: (id: string, path: string) =>
     request<CodeSymbol[]>(`/workspaces/${id}/symbols${query({ path })}`),
   searchSymbols: (id: string, q: string) =>

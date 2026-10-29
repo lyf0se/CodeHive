@@ -13,7 +13,7 @@ from app.core.security import PathEscapeError, is_binary_bytes, resolve_within, 
 from app.kb.registry import detect_language
 from app.models.index import Chunk, Relation, RepoFile, Symbol
 from app.models.workspace import Workspace
-from app.schemas.file import FileContent, ReferenceOut, SymbolOut, TreeNode
+from app.schemas.file import FileContent, FileEntry, ReferenceOut, SymbolOut, TreeNode
 
 MAX_EDITOR_CHARS = 400_000
 
@@ -246,3 +246,19 @@ async def search_symbols(
         )
         for symbol, path in rows
     ]
+
+
+async def search_files(
+    db: AsyncSession, index_job_id: uuid.UUID, query: str, limit: int = 40
+) -> list[FileEntry]:
+    """快速打开用的文件检索：按路径子串匹配已索引文件。"""
+    statement = select(RepoFile.path, RepoFile.language).where(
+        RepoFile.index_job_id == index_job_id
+    )
+    value = query.strip()
+    if value:
+        escaped = value.replace("%", r"\%").replace("_", r"\_")
+        statement = statement.where(RepoFile.path.ilike(f"%{escaped}%", escape="\\"))
+    statement = statement.order_by(RepoFile.path).limit(limit)
+    rows = (await db.execute(statement)).all()
+    return [FileEntry(path=path, language=language) for path, language in rows]

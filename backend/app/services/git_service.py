@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 from pathlib import Path
+from typing import Any
 
 from app.core.errors import AppError
 
@@ -62,3 +63,48 @@ async def current_commit(root: Path) -> str | None:
         return None
     code, stdout, _ = await _run_git(["rev-parse", "HEAD"], cwd=root)
     return stdout.strip() if code == 0 else None
+
+
+async def status(root: Path) -> dict[str, Any]:
+    """只读的 git 状态：分支、工作区改动、最近提交。
+
+    非 git 目录返回 ``available: false``，不抛异常，前端据此展示空态。
+    """
+    if not (root / ".git").exists():
+        return {"available": False, "branch": "", "changes": [], "commits": [], "error": ""}
+
+    code, stdout, stderr = await _run_git(["status", "--porcelain=v1", "-b"], cwd=root)
+    if code != 0:
+        return {
+            "available": False,
+            "branch": "",
+            "changes": [],
+            "commits": [],
+            "error": stderr.strip()[:300],
+        }
+
+    branch = ""
+    changes: list[dict[str, str]] = []
+    for line in stdout.splitlines():
+        if line.startswith("## "):
+            branch = line[3:].split("...")[0].strip()
+            continue
+        if len(line) > 3:
+            changes.append({"status": line[:2].strip() or "??", "path": line[3:].strip()})
+    changes = changes[:200]
+
+    commits: list[dict[str, str]] = []
+    log_code, log_out, _ = await _run_git(["log", "-5", "--oneline", "--no-decorate"], cwd=root)
+    if log_code == 0:
+        for line in log_out.splitlines():
+            sha, _, subject = line.partition(" ")
+            if sha:
+                commits.append({"sha": sha[:8], "subject": subject.strip()})
+
+    return {
+        "available": True,
+        "branch": branch,
+        "changes": changes,
+        "commits": commits,
+        "error": "",
+    }

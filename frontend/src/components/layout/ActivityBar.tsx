@@ -2,6 +2,7 @@ import {
   BarChart3,
   FlaskConical,
   FolderTree,
+  GitBranch,
   Home,
   Search,
   Settings,
@@ -13,11 +14,12 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 
-export type SideView = "explorer" | "search" | "runs";
+export type SideView = "explorer" | "search" | "scm" | "runs";
 
 const VIEWS: { view: SideView; icon: typeof Home; labelKey: string; path: string }[] = [
   { view: "explorer", icon: FolderTree, labelKey: "nav.explorer", path: "code" },
   { view: "search", icon: Search, labelKey: "search.title", path: "code" },
+  { view: "scm", icon: GitBranch, labelKey: "nav.sourceControl", path: "" },
   { view: "runs", icon: Workflow, labelKey: "nav.runs", path: "runs" },
 ];
 
@@ -25,28 +27,26 @@ export function ActivityBar({
   workspaceId,
   activeView,
   sideOpen,
-  rightOpen,
   onSelectView,
-  onToggleRight,
 }: {
   workspaceId?: string;
   activeView: SideView;
   sideOpen: boolean;
-  rightOpen: boolean;
   onSelectView: (view: SideView) => void;
-  onToggleRight: () => void;
 }) {
   const { t } = useI18n();
   const navigate = useNavigate();
   const location = useLocation();
   const segment = location.pathname.split("/").filter(Boolean).pop() ?? "";
   const base = workspaceId ? `/w/${workspaceId}` : "/workspaces";
+
   const handle = (view: SideView, path: string) => {
     onSelectView(view);
-    if (!workspaceId) return;
+    if (!workspaceId || !path) return;
     const target = view === "search" ? "code" : path;
     if (segment !== target) navigate(`${base}/${target}`);
   };
+
   const pageItem = (key: string, path: string, Icon: typeof Home, labelKey: string) => (
     <button
       key={key}
@@ -105,11 +105,10 @@ export function ActivityBar({
           type="button"
           title={t("nav.chat")}
           aria-label={t("nav.chat")}
-          aria-pressed={rightOpen}
-          onClick={onToggleRight}
+          onClick={() => navigate(`${base}/chat`)}
           className={cn(
             "flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 transition hover:bg-white/[0.05] hover:text-slate-200",
-            rightOpen && "bg-accent/[0.08] text-accent-soft",
+            segment === "chat" && "bg-white/[0.06] text-accent-soft",
           )}
         >
           <Sparkles className="h-[18px] w-[18px]" />

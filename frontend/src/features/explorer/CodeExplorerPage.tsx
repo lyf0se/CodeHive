@@ -1,5 +1,6 @@
+import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Braces, ChevronRight, Copy, FileCode2 } from "lucide-react";
+import { Braces, ChevronRight, Copy, FileCode2, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
@@ -12,6 +13,9 @@ import { PageLoading } from "@/components/ui/Spinner";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { cn, formatBytes, languageLabel } from "@/lib/utils";
+import { useTabsStore } from "@/store/tabs";
+
+const EMPTY_TABS: string[] = [];
 
 export default function CodeExplorerPage() {
   const { t } = useI18n();
@@ -21,6 +25,13 @@ export default function CodeExplorerPage() {
   const lineParam = Number(params.get("line") ?? 0);
   const line = Number.isFinite(lineParam) && lineParam > 0 ? lineParam : undefined;
   const workspaceId = workspace?.id;
+  const tabs = useTabsStore((state) => (workspaceId ? state.tabs[workspaceId] : undefined)) ?? EMPTY_TABS;
+  const openTab = useTabsStore((state) => state.open);
+  const closeTab = useTabsStore((state) => state.close);
+
+  useEffect(() => {
+    if (workspaceId && path) openTab(workspaceId, path);
+  }, [workspaceId, path, openTab]);
 
   const file = useQuery({
     queryKey: ["file", workspaceId, path],
@@ -38,8 +49,52 @@ export default function CodeExplorerPage() {
     toast.success(t("ex.pathCopied"));
   };
 
+  const handleCloseTab = (tabPath: string) => {
+    if (!workspaceId) return;
+    const remaining = tabs.filter((item) => item !== tabPath);
+    closeTab(workspaceId, tabPath);
+    if (tabPath === path) {
+      const next = remaining[remaining.length - 1];
+      setParams(next ? { path: next } : {});
+    }
+  };
+
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {tabs.length > 0 ? (
+        <div className="flex h-8 shrink-0 items-stretch overflow-x-auto border-b border-line bg-ink-900/40">
+          {tabs.map((tabPath) => {
+            const active = tabPath === path;
+            return (
+              <div
+                key={tabPath}
+                className={cn(
+                  "group flex max-w-[220px] shrink-0 items-center gap-1.5 border-r border-line px-2.5 text-[10.5px]",
+                  active ? "bg-ink-950 text-slate-200" : "text-slate-500 hover:text-slate-300",
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => openFile(tabPath)}
+                  className="min-w-0 truncate font-mono"
+                  title={tabPath}
+                >
+                  {tabPath.split("/").pop()}
+                </button>
+                <button
+                  type="button"
+                  aria-label={t("common.close")}
+                  onClick={() => handleCloseTab(tabPath)}
+                  className="rounded p-0.5 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line px-3">
         <FileCode2 className="hidden h-3.5 w-3.5 shrink-0 text-accent/70 sm:block" />
         <div className="flex min-w-0 items-center gap-0.5 overflow-hidden font-mono text-[11px]">

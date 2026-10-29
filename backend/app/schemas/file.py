@@ -14,6 +14,11 @@ class TreeNode(BaseModel):
     children: list["TreeNode"] | None = None
 
 
+class FileEntry(BaseModel):
+    path: str
+    language: str | None = None
+
+
 class FileContent(BaseModel):
     path: str
     language: str | None = None

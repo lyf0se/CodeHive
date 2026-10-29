@@ -11,7 +11,7 @@ from app.core.db import get_db
 from app.core.errors import ConflictError
 from app.kb.retrieval import SearchMode, hybrid_search
 from app.models.workspace import Workspace
-from app.schemas.file import FileContent, ReferenceOut, SearchHit, SymbolOut, TreeNode
+from app.schemas.file import FileContent, FileEntry, ReferenceOut, SearchHit, SymbolOut, TreeNode
 from app.schemas.impact import ImpactOut
 from app.services import file_service, impact_service, workspace_service
 
@@ -93,6 +93,18 @@ async def symbol_impact(
     return ImpactOut.model_validate(
         await impact_service.analyse(db, _active_index(workspace), symbol_id, depth, direction)
     )
+
+
+@router.get("/files", response_model=list[FileEntry])
+async def list_files(
+    workspace_id: uuid.UUID,
+    q: str = Query(default="", max_length=200),
+    limit: int = Query(default=40, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+) -> list[FileEntry]:
+    """快速打开：按路径子串返回已索引文件。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    return await file_service.search_files(db, _active_index(workspace), q, limit)
 
 
 @router.get("/search", response_model=list[SearchHit])
