@@ -49,3 +49,18 @@ async def test_hash_embedder_is_normalized_and_deterministic() -> None:
     assert len(first[0]) == 128
     norm = sum(value * value for value in first[0]) ** 0.5
     assert abs(norm - 1.0) < 1e-6
+
+
+def test_embedder_refuses_silent_hash_fallback() -> None:
+    """配置了云端 embedding 却没 Key 时必须报错，不能悄悄退回 hash。"""
+
+    from app.kb.embeddings import _build_embedder
+
+    _build_embedder.cache_clear()
+    try:
+        import pytest
+
+        with pytest.raises(RuntimeError, match="needs an API key"):
+            _build_embedder("openai-compatible", "https://example.com/v1", "", "m", 1024, True)
+    finally:
+        _build_embedder.cache_clear()

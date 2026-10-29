@@ -206,6 +206,29 @@
 - **验证**：`Order.cancel`、`OrderItem.subtotal` 各 3 passed；D 组 20 题见 docs/09 第 17 节。
 - **相关文件**：`backend/app/services/test_generation_service.py`
 
+## 2026-10-30 换 embedding 供应商踩的三个连锁坑
+
+- **现象**：切到 `qwen3.8-flash` 后检索返回空；日志 `403 AccessDenied.Unpurchased`。
+  换 DashScope `text-embedding-v4` 后索引任务又卡在 `phase=embedding` 不动；
+  期间跑出来的 A 组 MRR 只有 0.20（正常应 0.9 左右）。
+- **根因**（三层，逐层暴露）：
+  1. MaaS 网关的 `qwen3.7-text-embedding` 与 flash 版都已无权限；
+  2. `text-embedding-v4` 单批上限是 **10**，原实现按 16 一批，请求 400 后索引任务
+     没有把失败状态写回，前端看起来一直在跑；
+  3. 工作区 `active_index_job_id` 仍指向更早的 `hash-v1` 快照，于是"查询用 v4 向量、
+     文档是 hash 向量"，余弦只有 0.06，检索几乎全错——而 `get_embedder()` 在 Key 缺失时
+     会**静默退回 hash**，让这种退化更难发现。
+- **解决**：
+  1. embedding 供应商改为 `qwen-dashscope` + `text-embedding-v4`（同一把 Key 可用）；
+  2. `OpenAIEmbedder.batch_size = 10`；
+  3. `_build_embedder` 不再静默降级：云端 provider 缺 Key 或本地模型不可用时直接抛错，
+     要 hash 必须显式 `EMBEDDING_PROVIDER=hash`；
+  4. 重建全部索引，并用 self-cosine 校验（同一文本入库向量与实时向量应为 1.0）。
+- **验证**：三工作区重建完成，self-cos = 1.0；A 向量组 R@5 0.9556 / MRR 0.8944。
+- **教训**：模型/向量供应商切换后，**先跑一条 self-cosine 校验再跑实验**；否则
+  "索引看起来是好的、实验数字也像真的"。
+- **相关文件**：`backend/app/kb/embeddings.py`、`backend/app/services/ai_settings_service.py`
+
 ---
 
 ## 待办 / 已知限制

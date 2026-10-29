@@ -89,9 +89,9 @@ class OpenAIEmbedder:
         self.name = model
         self.dimension = dimension
         self.supports_dimensions = supports_dimensions
-        # Qwen-compatible gateways cap `input` at 20 items per request; 16 keeps
-        # a margin and stays under every provider's batch limit we target.
-        self.batch_size = 16
+        # DashScope text-embedding-v4 caps `input` at 10 items per request;
+        # the MaaS gateway capped at 20. 10 is the safe common denominator.
+        self.batch_size = 10
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
         if not self.api_key:
@@ -159,11 +159,17 @@ def _build_embedder(
         try:
             return LocalEmbedder(model, dimension)
         except Exception as exc:  # missing package or weights
-            logger.warning("local embedder unavailable (%s); using hash embeddings", exc)
-            return HashEmbedder(dimension, model)
+            # 不静默退回 hash：那样索引和查询会落在不同语义空间，
+            # 实验数字看起来正常但实际全是噪声。
+            raise RuntimeError(
+                f"local embedder {model} is unavailable ({exc}); "
+                "install sentence-transformers or choose another provider"
+            ) from exc
     if not api_key:
-        logger.warning("embedding key missing for %s; using hash embeddings", provider)
-        return HashEmbedder(dimension, model)
+        raise RuntimeError(
+            f"embedding provider {provider!r} needs an API key; "
+            "set it in Settings → AI 模型, or use EMBEDDING_PROVIDER=hash explicitly"
+        )
     return OpenAIEmbedder(
         base_url=base_url,
         api_key=api_key,
