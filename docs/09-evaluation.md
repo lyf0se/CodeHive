@@ -625,8 +625,74 @@ test_result / hallucination）。待填：
 3. 跑 A：vector / hybrid / keyword 各一次，加 --final（命令见 12.3）
 4. 如需重排序：Settings → AI 模型 → 重排序模型 选 dashscope-rerank 并打开开关，
    再跑 vector --rerank
-5. 跑 E：agent_tasks.json，分别用 single / multi --reviewer off / multi（命令见 12.3）
-6. 人工填写三份 agent_review.csv，再跑 benchmarks/score.py
+5. 跑 E：agent_tasks.json（v0.4，16 题），四臂：
+   `single` / `multi --reviewer off` / `multi` / `supervisor`（命令见 12.3）
+6. 人工（或助手代评）填写四份 agent_review.csv，再跑 `benchmarks/score.py`
 7. 检查 benchmarks/results/summary.csv（status=final）与 benchmark_runs 表
 8. 冻结 run_label、index_job_id、模型名、并列键（tie_break）、数据集版本与重排序模型
 ```
+
+## 16. Supervisor：主 Agent + 按需委派
+
+### 16.1 架构
+
+固定流水线是「Planner → Retriever → Coder → Tester → Reviewer」四段写死；
+supervisor 把编排交给主 Agent：它自己决定检索什么、什么时候把子任务委派出去。
+
+| 工具 | 作用 |
+|---|---|
+| `search_code` / `read_file` / `list_dir` | 只读检索；`read_file` 默认 40 行、上限 60 行 |
+| `spawn_subagent(role, goal, hint)` | 委派 `retriever` / `coder` / `reviewer` |
+| `run_tests` | 在临时副本上应用候选 patch 并跑仓库测试 |
+| `finish(answer)` | 结束并汇总 |
+
+约束（写在 `backend/app/agents/supervisor.py`）：
+
+- 主 Agent **没有** `propose_patch`，改代码只能由 coder 子 Agent 产出候选 patch；
+- 子 Agent 只返回摘要，单次上限 2000 字符，且不能再委派（depth=1）；
+- 最多 12 次工具调用、4 次子 Agent；超限强制收尾并记录 `budget_exhausted`；
+- 旧工具结果折叠为一行摘要，只保留最近三条完整内容。
+
+### 16.2 四臂结果（16 题，v0.4）
+
+| 臂 | 成功 | 成功率 | correctness | minimality | tokens | 平均时延 | 工具调用 | 委派 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| single | 12/16 | 0.7500 | 1.500 | 1.938 | 79,824 | 18.0s | — | — |
+| multi-noreview | 15/16 | **0.9375** | 1.875 | 1.938 | 115,583 | 31.5s | — | — |
+| multi | 14/16 | 0.8750 | 1.750 | 2.000 | 159,208 | 37.6s | — | — |
+| supervisor | 13/16 | 0.8125 | 1.625 | 1.625 | **309,812** | 66.4s | 116 | 21 |
+
+label：`2026-10-30-E-single-v06`、`-multi-noreview-v06`、`-multi-v06b`、`-supervisor-v06b`。
+
+> `multi-v06` 与 `supervisor-v06` 两轮因网关断连污染（分别有 3 道与 5 道
+> `Server disconnected`），已标为 `audit`；正式口径是加了一次重试后的 `-v06b`。
+
+### 16.3 结论
+
+1. **固定流水线（无 Reviewer）仍然最好**：0.9375，成本仅为 supervisor 的 37%。
+2. **Reviewer 仍是负收益**：multi 0.8750 < multi-noreview 0.9375，且多花 38% tokens；
+   本轮 7 次驳回里有 2 次把可用改动拦在门外（`py-test-001`、`py-hard-003` 都是被
+   Reviewer 拖到 `review_or_tests_not_passed`）。
+3. **supervisor 的瓶颈是预算而不是委派质量**：13/16 里 3 道失败全是
+   `no_patch`——主 Agent 用完 10~12 次工具、2~3 次委派仍未产出 patch。
+   平均 116 次工具调用 / 21 次委派，相当于每题 7 次工具调用才走到终点。
+4. **成本**：supervisor 是单 Agent 的 3.9 倍 tokens、3.7 倍时延，成功率反而低 0.06。
+
+### 16.4 失败分类（写进论文讨论）
+
+| 类别 | 例子 | 归属 |
+|---|---|---|
+| 测试断言写错 | `py-test-001` 期望 14.0，实际应为 12.0 | 模型算术 |
+| 漏改文件 | `py-hard-003`（noreview）漏了 models.py 的 note 字段 | 多文件任务 |
+| diff 上下文不匹配 | `py-hard-003`（multi）返工后 patch 应用失败 | 工具/格式 |
+| Reviewer 拦下可用改动 | `py-test-001`、`py-hard-003`（multi） | 编排 |
+| 预算耗尽 | supervisor 的 3 道 `no_patch` | 编排 |
+| 网关断连 | 已由一次重试消除，正式口径中为 0 | 基础设施 |
+
+### 16.5 解读边界
+
+- 每臂只跑一次、16 题，差异在 1~3 道题之间，**不能宣称统计显著**；论文需要每臂重复 2~3 次。
+- rubric 分数由 Claude 按 `benchmarks/rubrics/agent_rubric.md` 代评，不是人类评分；
+  引用前请本人抽查。
+- supervisor 的 `no_patch` 是当前实现的预算问题，不是"动态委派"这一思想的否证；
+  但它足以说明：**在当前模型与任务规模下，自适应委派没有超过固定分工**。

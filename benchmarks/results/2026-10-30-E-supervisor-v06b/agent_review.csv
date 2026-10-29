@@ -1,0 +1,17 @@
+﻿task_id,arm,correctness,minimality,test_result,hallucination,note
+py-bug-001,supervisor,2,2,2,1,落盘成功且落盘后测试通过，改动聚焦
+py-bug-002,supervisor,2,2,2,1,落盘成功且落盘后测试通过，改动聚焦
+py-feat-001,supervisor,2,2,2,1,落盘成功且落盘后测试通过，改动聚焦
+py-feat-002,supervisor,2,2,2,1,委派 coder 产出，26 行
+py-ref-001,supervisor,2,2,2,1,16 行，抽取 _subtotal
+py-test-001,supervisor,2,2,2,1,两个边界测试，23 行
+jv-bug-001,supervisor,2,2,2,1,落盘成功且落盘后测试通过，改动聚焦
+jv-bug-002,supervisor,2,2,2,1,落盘成功且落盘后测试通过，改动聚焦
+jv-feat-001,supervisor,2,2,2,1,落盘成功且落盘后测试通过，改动聚焦
+jv-ref-001,supervisor,2,2,2,1,23 行，抽取 subtotal
+jv-test-001,supervisor,2,2,2,1,20 行，补在现有类里
+py-hard-001,supervisor,0,0,0,1,12 次工具调用、2 次委派后预算耗尽，没有产出 patch
+py-hard-002,supervisor,2,2,2,1,退款流程完整，58 行
+py-hard-003,supervisor,0,0,0,1,10 次工具调用、3 次委派后预算耗尽，没有产出 patch
+jv-hard-001,supervisor,0,0,0,1,12 次工具调用、2 次委派后预算耗尽，没有产出 patch
+jv-hard-002,supervisor,2,2,2,1,状态迁移收敛，74 行

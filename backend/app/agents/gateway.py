@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass
@@ -9,6 +10,11 @@ import httpx
 
 from app.ai.catalog import get_llm_provider
 from app.ai.runtime import AIConfig, current
+
+# 网关偶发断连（Server disconnected）会直接让一次 coder 调用失败，
+# 进而污染整臂实验。传输层失败与 5xx 重试一次，4xx 立即返回。
+LLM_MAX_ATTEMPTS = 2
+LLM_RETRY_BACKOFF = 1.0
 from app.core.errors import AppError
 
 logger = logging.getLogger(__name__)
@@ -36,6 +42,26 @@ class ToolLLMResult:
     tokens_in: int = 0
     tokens_out: int = 0
     tool_calls: list[ToolCall] | None = None
+
+
+async def _post_chat(
+    url: str, headers: dict[str, str], payload: dict[str, Any]
+) -> httpx.Response:
+    """POST 一次 chat 请求，传输层失败或 5xx 时重试一次。"""
+    last_error: Exception | None = None
+    for attempt in range(LLM_MAX_ATTEMPTS):
+        try:
+            async with httpx.AsyncClient(timeout=120.0) as client:
+                response = await client.post(url, headers=headers, json=payload)
+        except httpx.HTTPError as exc:
+            last_error = exc
+        else:
+            if response.status_code < 500 or attempt + 1 >= LLM_MAX_ATTEMPTS:
+                return response
+            last_error = None
+        if attempt + 1 < LLM_MAX_ATTEMPTS:
+            await asyncio.sleep(LLM_RETRY_BACKOFF)
+    raise AppError(502, "llm_unreachable", f"LLM request failed: {last_error}")
 
 
 class LLMGateway:
@@ -76,11 +102,7 @@ class LLMGateway:
 
         url = f"{config.llm_base_url.rstrip('/')}/chat/completions"
         headers = {"Authorization": f"Bearer {config.llm_api_key}"}
-        try:
-            async with httpx.AsyncClient(timeout=120.0) as client:
-                response = await client.post(url, headers=headers, json=payload)
-        except httpx.HTTPError as exc:
-            raise AppError(502, "llm_unreachable", f"LLM request failed: {exc}") from exc
+        response = await _post_chat(url, headers, payload)
 
         if response.status_code >= 400:
             raise AppError(
@@ -131,11 +153,7 @@ class LLMGateway:
 
         url = f"{config.llm_base_url.rstrip('/')}/chat/completions"
         headers = {"Authorization": f"Bearer {config.llm_api_key}"}
-        try:
-            async with httpx.AsyncClient(timeout=120.0) as client:
-                response = await client.post(url, headers=headers, json=payload)
-        except httpx.HTTPError as exc:
-            raise AppError(502, "llm_unreachable", f"LLM request failed: {exc}") from exc
+        response = await _post_chat(url, headers, payload)
 
         if response.status_code >= 400:
             raise AppError(

@@ -227,7 +227,8 @@ LLM_API_KEY=
 
 已实现：工作区接入（本地 / Git 克隆）、Python / Java AST 索引、符号图与三态关系解析、
 检索（默认纯向量，可切混合 / 关键词）与可选的 DashScope / BGE 重排序、带引用问答、
-Planner → Retriever → Analyzer → Reviewer 分析链路、
+Planner → Retriever → Analyzer → Reviewer 分析链路、**Coder → Tester → Reviewer 返工
+回路与 diff 审批**（未审批不落盘）、**supervisor 模式**（主 Agent 按需委派子 Agent）、
 Trace 与审批、pytest / Maven 测试沙箱、A/E 评测流水线（`benchmarks/runner.py`）、
 完整前端（Workspaces / Explorer / Chat / Runs / Test Lab / Metrics / Settings）。
 界面提供 GitHub 风格的深色 / 浅色双主题，默认跟随系统外观，可在顶栏按钮或
@@ -237,8 +238,12 @@ Settings → Appearance 中切换。
 13 passed（Docker 内离线 Maven，复用预热命名卷）。本地开发默认 subprocess；答辩前在
 `.env` 设 `SANDBOX_MODE=docker` 即可切换到隔离模式。
 
-尚未实现：自动改码与 diff 审批、测试生成、Coder/Tester 返工闭环。
-这些属于 Phase 2–3，界面中会明确标注，不会伪装成已完成。
+实验（16 道真实改码任务，四臂）：单 Agent 0.75、固定流水线无 Reviewer 0.9375、
+固定流水线带 Reviewer 0.875、supervisor 0.8125；supervisor 的 tokens 是单 Agent 的
+3.9 倍。结论是「固定分工足够、自适应委派当前不划算」，详见 `docs/09-evaluation.md`
+第 16 节，包括负面结果与失败分类。
+
+尚未实现：测试生成（D 组 benchmark 的前置）。
 
 ## 许可
 

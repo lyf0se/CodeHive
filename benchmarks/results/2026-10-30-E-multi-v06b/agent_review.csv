@@ -1,0 +1,17 @@
+﻿task_id,arm,correctness,minimality,test_result,hallucination,note
+py-bug-001,multi,2,2,2,1,落盘成功且落盘后测试通过，改动聚焦
+py-bug-002,multi,2,2,2,1,落盘成功且落盘后测试通过，改动聚焦
+py-feat-001,multi,2,2,2,1,落盘成功且落盘后测试通过，改动聚焦
+py-feat-002,multi,2,2,2,1,仓储 remove + 服务层校验，35 行
+py-ref-001,multi,2,2,2,1,落盘成功且落盘后测试通过，改动聚焦
+py-test-001,multi,0,2,0,1,边界测试的期望值算错：60×0.2 写成 14.0（应为 12.0），测试自身失败
+jv-bug-001,multi,2,2,2,1,落盘成功且落盘后测试通过，改动聚焦
+jv-bug-002,multi,2,2,2,1,落盘成功且落盘后测试通过，改动聚焦
+jv-feat-001,multi,2,2,2,1,落盘成功且落盘后测试通过，改动聚焦
+jv-ref-001,multi,2,2,2,1,落盘成功且落盘后测试通过，改动聚焦
+jv-test-001,multi,2,2,2,1,补在现有测试类内，21 行
+py-hard-001,multi,2,2,2,1,三文件 94 行，阶梯折扣完整
+py-hard-002,multi,2,2,2,1,退款流程完整
+py-hard-003,multi,0,2,0,1,内容正确（含 models.py 的 note 字段），但返工后 diff 应用失败
+jv-hard-001,multi,2,2,2,1,四文件 76 行，状态过滤完整
+jv-hard-002,multi,2,2,2,1,状态迁移收敛，83 行含测试

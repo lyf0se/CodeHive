@@ -176,15 +176,20 @@
 - **验证**：`/api/health` 返回 `database: up`；重跑后四臂结果完整。
 - **相关文件**：无（运维问题，记录备查）
 
-## 2026-10-29 LLM 网关偶发断连
+## 2026-10-29 LLM 网关偶发断连污染了整臂实验
 
-- **现象**：日志出现 `LLM request failed: Server disconnected without sending a response`，
-  个别 coder 步骤失败。
-- **根因**：外部网关偶发断连，httpx 未做重试。
-- **解决**：暂不加重试（会放大 token 成本）；任务层已有返工回路，单次失败可重试；
-  实验中把同一臂重跑一次即可。
-- **验证**：重跑后该题通过。
-- **相关文件**：`backend/app/agents/gateway.py`
+- **现象**：`multi` 臂 16 题里有 3 道、`supervisor` 臂有 5 道失败，错误都是
+  `LLM request failed: Server disconnected without sending a response`，其中 5 道是
+  第一次调用就断（`tool_calls=0`），成功率被压到 0.6875 / 0.4375。
+- **根因**：外部网关偶发断连，`httpx` 没有重试；单次断连直接让 coder/主 Agent 失败，
+  而 runner 把这种失败与"模型做错"混在同一列统计。
+- **解决**：网关增加一次重试——传输层失败与 5xx 重试，4xx 立即返回；两臂用 `-v06b`
+  重跑，断连归零。旧结果标为 `audit`，正式口径只认 `-v06b`。
+- **验证**：重跑后 multi 0.8750、supervisor 0.8125，失败原因全部是真实问题
+  （断言写错、补丁应用失败、预算耗尽）。
+- **教训**：基础设施抖动会伪装成模型能力，**实验前必须先排除网络因素**；
+  CSV 里应把 `error` 与 `status` 分开看，不要只统计 success_rate。
+- **相关文件**：`backend/app/agents/gateway.py`、`benchmarks/runner.py`
 
 ---
 
