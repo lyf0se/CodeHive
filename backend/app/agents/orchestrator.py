@@ -186,10 +186,13 @@ async def attach_citation_check(db: AsyncSession, run: AgentRun) -> None:
     if workspace is None or workspace.active_index_job_id is None:
         return
 
-    from app.kb.citations import verify_references
+    from app.kb.citations import normalize_citations, verify_references
 
     try:
         root = Path(workspace.root_path) if getattr(workspace, "root_path", None) else None
+        answer, _rewritten = await normalize_citations(
+            db, workspace.active_index_job_id, answer, root
+        )
         check = await verify_references(
             db, workspace.active_index_job_id, answer, root
         )
@@ -197,6 +200,7 @@ async def attach_citation_check(db: AsyncSession, run: AgentRun) -> None:
         logger.warning("citation check failed for run %s", run.id, exc_info=True)
         return
     result = dict(run.result or {})
+    result["answer"] = answer
     result["unverified_refs"] = check.unverified
     result["verified_refs"] = len(check.valid)
     run.result = result

@@ -1,0 +1,178 @@
+{
+  "config": {
+    "dataset_version": "v0.1",
+    "prompt_version": "harness-v1",
+    "index_job_id": "f4499719-76c6-4ba7-8d46-31010ff2df08",
+    "git_commit": "1da2051a88416277de136a7009767181b342cc74",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-skill-001",
+    "prompt": "CodeHive 是怎么发现技能的？项目级和用户级目录的优先级是什么？请给出实现文件。",
+    "expect_paths": [
+      "backend/app/skills/registry.py"
+    ],
+    "expect_tools": [
+      "search_code",
+      "grep",
+      "read_file"
+    ],
+    "max_tool_calls": 15,
+    "max_seconds": 240
+  },
+  "repeat": 2,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "tool_ok": true,
+    "tool_calls": 8,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 1801,
+    "latency_ms": 114436,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-skill-001",
+    "repeat": 2
+  },
+  "trace_hash": "f6096f270eac0060b16f59dfd77c08646177c27f55de7368d8bbce053d402f09",
+  "answer": "## 结论\n\nCodeHive 的技能发现由 `backend/app/skills/registry.py` 实现，核心入口是 `discover_skills()`。优先级规则为：**项目级 > 用户级**；同一级别内 **`.codehive` > `.agents`**。\n\n---\n\n## 技能发现机制\n\n### 1. 目录约定\n\n每个技能是一个目录，入口文件固定为 `SKILL.md`（`AGENT.md` 只用于约束模型的规则，不作为技能）。扫描的根目录按优先级排列如下（见 `backend/app/skills/registry.py:40-51`）：\n\n| 优先级 | 路径 | source |\n|--------|------|--------|\n| 1（最高） | `<workspace>/.codehive/skills/<name>/SKILL.md` | project |\n| 2 | `<workspace>/.agents/skills/<name>/SKILL.md` | project |\n| 3 | `~/.codehive/skills/<name>/SKILL.md` | user |\n| 4 | `~/.agents/skills/<name>/SKILL.md` | user |\n\n### 2. 解析流程\n\n`discover_skills(workspace_root)`（`backend/app/skills/registry.py:101-128`）的逻辑：\n\n1. 调用 `_skill_roots()` 获取上述四个根目录及其 `source` 标签。\n2. 对每个存在的根目录，`sorted(root.iterdir())` 遍历子目录。\n3. 检查子目录下是否存在 `SKILL.md` 文件，存在则调用 `_load_skill()` 加载。\n4. **去重与覆盖**：用 `dict[str, Skill]` 按名称收集；当同名技能已存在且旧记录的 `source == \"user\"` 时，新记录（来自更高优先级的目录）会覆盖它（`backend/app/skills/registry.py:126-127`）。由于遍历顺序是从高优先级到低优先级，先遇到的项目级技能不会被后遇到的用户级同名技能覆盖。\n5. 最终按名称小写排序返回。\n\n### 3. SKILL.md 格式\n\n`_load_skill()`（`backend/app/skills/registry.py:84-99`）通过 `_parse_frontmatter()`（`backend/app/skills/registry.py:54-69`）解析 YAML-like frontmatter，提取以下字段：\n\n- **`name`**：技能名，缺省时取父目录名。\n- **`description`**：简短描述。\n- **`allowed-tools`** / **`allowed_tools`**：允许的工具列表，逗号或空格分隔；为空表示不限制。\n- **`context`**：值为 `\"fork\"` 时表示 fork 上下文，否则为空字符串。\n\nfrontmatter 之后的正文原样作为 `body`，上限 `MAX_SKILL_CHARS = 20_000` 字符（`backend/app/skills/registry.py:14`）。\n\n### 4. 数据结构\n\n`Skill` dataclass（`backend/app/skills/registry.py:18-37`）包含 `name`、`description`、`body`、`source`、`path`、`allowed_tools`、`context` 字段，并提供 `allows(tool)` 和 `declares(tool)` 方法用于工具权限判断。\n\n---\n\n## 实现文件\n\n- **核心实现**：`backend/app/skills/registry.py:1-128`\n- **测试用例**：`backend/tests/test_skills.py`（验证项目级发现、`.codehive` 优先于 `.agents` 等场景）",
+  "steps": [
+    {
+      "id": "call_622d0f246a2d41faaf0869ad",
+      "tool": "search_code",
+      "status": "running",
+      "args": "query=skill discovery user-level project-level directory priority"
+    },
+    {
+      "id": "call_e0c689d76cf648e88617afc3",
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=(?i)skill, max_results=50"
+    },
+    {
+      "id": "call_622d0f246a2d41faaf0869ad",
+      "tool": "search_code",
+      "status": "done",
+      "summary": "5 hits"
+    },
+    {
+      "id": "call_e0c689d76cf648e88617afc3",
+      "tool": "grep",
+      "status": "done",
+      "summary": "50 matches"
+    },
+    {
+      "id": "call_6e0e492d79b0446584d0bb8f",
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/skills/registry.py"
+    },
+    {
+      "id": "call_6e0e492d79b0446584d0bb8f",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "1-120 of 128"
+    },
+    {
+      "id": "call_a0d3ec16c73041e98e64d86c",
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=discover_skills, max_results=20"
+    },
+    {
+      "id": "call_a0d3ec16c73041e98e64d86c",
+      "tool": "grep",
+      "status": "done",
+      "summary": "20 matches"
+    }
+  ],
+  "citations": [
+    {
+      "path": "backend/app/skills/registry.py",
+      "start_line": 1,
+      "end_line": 27,
+      "score": 0.0154,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/skills/registry.py",
+      "start_line": 40,
+      "end_line": 51,
+      "score": 0.0164,
+      "symbol_name": "_skill_roots"
+    },
+    {
+      "path": "backend/app/skills/registry.py",
+      "start_line": 101,
+      "end_line": 120,
+      "score": 0.0159,
+      "symbol_name": "discover_skills"
+    },
+    {
+      "path": "backend/tests/test_skills.py",
+      "start_line": 34,
+      "end_line": 42,
+      "score": 0.0156,
+      "symbol_name": "test_discovers_project_skills"
+    },
+    {
+      "path": "backend/tests/test_skills.py",
+      "start_line": 80,
+      "end_line": 91,
+      "score": 0.0161,
+      "symbol_name": "test_codehive_directory_wins_over_agents"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [
+    {
+      "tool": "search_code",
+      "status": "running",
+      "args": "query=skill discovery user-level project-level directory priority"
+    },
+    {
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=(?i)skill, max_results=50"
+    },
+    {
+      "tool": "search_code",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "grep",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/skills/registry.py"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=discover_skills, max_results=20"
+    },
+    {
+      "tool": "grep",
+      "status": "done",
+      "args": null
+    }
+  ],
+  "rewritten_refs": 0,
+  "latency_ms": 114436,
+  "interventions": 0,
+  "error": ""
+}

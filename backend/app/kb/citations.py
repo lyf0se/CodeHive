@@ -8,6 +8,7 @@ prompt 约束并不可靠，所以这里把回答里的引用抽出来，对照�
 
 from __future__ import annotations
 
+import os
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -16,10 +17,11 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import PathEscapeError, resolve_within
+from app.core.security import PathEscapeError, resolve_within, should_ignore_path
 from app.models.index import RepoFile
 
 MAX_VERIFY_BYTES = 2_000_000
+MAX_WORKSPACE_FILES = 5000
 
 # 只匹配带扩展名的路径，且前面不能是 URL / 其他路径字符，避免把
 # "https://x/a.py:12" 里的片段当成文件引用。
@@ -93,6 +95,89 @@ def _file_line_count(root: Path, path: str) -> int | None:
             return sum(1 for _ in handle)
     except OSError:
         return None
+
+
+def workspace_paths(root: Path, limit: int = MAX_WORKSPACE_FILES) -> list[str]:
+    """工作区里相对路径列表（跳过忽略目录），用于补全索引外文件的引用。"""
+    paths: list[str] = []
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [
+            item for item in dirnames if not should_ignore_path(item, is_dir=True)
+        ]
+        for name in filenames:
+            seen += 1
+            if seen > limit:
+                return paths
+            try:
+                paths.append(Path(dirpath, name).relative_to(root).as_posix())
+            except ValueError:
+                continue
+    return paths
+
+
+def _suffix_matches(path: str, candidates: list[str]) -> list[str]:
+    target = path.replace("\\", "/").strip("/")
+    if not target:
+        return []
+    return [item for item in candidates if item == target or item.endswith("/" + target)]
+
+
+def rewrite_citations(
+    text: str,
+    known_paths: list[str],
+    workspace: list[str] | None = None,
+) -> tuple[str, dict[str, str]]:
+    """把回答里的短路径补全成唯一完整相对路径；不唯一就不动。
+
+    只处理带行号的引用（`路径:12` / `路径:12-20`），返回 (新文本, 补全映射)。
+    """
+    if not text:
+        return text, {}
+    ref_paths = {ref.path for ref in extract_refs(text)}
+    if not ref_paths:
+        return text, {}
+
+    exact = set(known_paths) | set(workspace or [])
+    candidates = list(dict.fromkeys([*known_paths, *(workspace or [])]))
+    mapping: dict[str, str] = {}
+    for path in ref_paths:
+        if path in exact:
+            continue
+        matches = _suffix_matches(path, candidates)
+        if len(matches) == 1:
+            mapping[path] = matches[0]
+
+    if not mapping:
+        return text, {}
+
+    # 长的短路径先替换，避免 `a/b.py` 被 `b.py` 的替换提前改写掉。
+    for short in sorted(mapping, key=len, reverse=True):
+        full = mapping[short]
+        pattern = re.compile(
+            r"(?<![\w/.\-])(?:\./)?" + re.escape(short) + r"(?=\s*:\s*\d)"
+        )
+        text = pattern.sub(full, text)
+    return text, mapping
+
+
+async def normalize_citations(
+    db: AsyncSession,
+    index_job_id: uuid.UUID,
+    text: str,
+    root: Path | None = None,
+) -> tuple[str, dict[str, str]]:
+    """保存回答前补全引用路径：唯一匹配才改，歧义路径保持原样。"""
+    known = list(
+        (
+            await db.execute(
+                select(RepoFile.path).where(RepoFile.index_job_id == index_job_id)
+            )
+        ).scalars()
+    )
+    unresolved = {ref.path for ref in extract_refs(text)} - set(known)
+    workspace = workspace_paths(root) if root is not None and unresolved else []
+    return rewrite_citations(text, known, workspace)
 
 
 async def verify_references(

@@ -30,7 +30,7 @@ from app.agents.prompt_guard import scan_untrusted, wrap_untrusted
 from app.agents.text_utils import FINAL_ANSWER_NUDGE, sanitize_model_text
 from app.core.db import SessionLocal
 from app.core.errors import ConflictError, NotFoundError
-from app.kb.citations import verify_references
+from app.kb.citations import normalize_citations, verify_references
 from app.kb.retrieval import RetrievedChunk, hybrid_search, pack_context, rerank_preferred
 from app.models.chat import Conversation, Message
 from app.models.enums import MessageRole
@@ -177,6 +177,9 @@ async def answer_question(
     if not content:
         content = _fallback_answer(prepared.hits)
     content = sanitize_model_text(content)
+    content, _rewritten = await normalize_citations(
+        db, prepared.index_job_id, content, Path(prepared.root)
+    )
 
     check = await verify_references(
         db, prepared.index_job_id, content, Path(prepared.root)
@@ -434,6 +437,9 @@ async def stream_answer(
     citations = _merge_citations(prepared.citations, extra_citations)
     try:
         async with SessionLocal() as session:
+            content, rewritten = await normalize_citations(
+                session, prepared.index_job_id, content, Path(prepared.root)
+            )
             check = await verify_references(
                 session, prepared.index_job_id, content, Path(prepared.root)
             )
@@ -451,6 +457,9 @@ async def stream_answer(
         "message_id": str(message.id),
         "citations": [citation.model_dump() for citation in citations],
         "unverified_refs": check.unverified,
+        # 补全引用后的最终文本；前端用它替换流式过程中收到的短路径版本。
+        "content": content,
+        "rewritten_refs": len(rewritten),
     }
 
 

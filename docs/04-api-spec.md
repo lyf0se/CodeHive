@@ -355,7 +355,7 @@
 | `approval` | `{id, tool, args, server}` | 需要用户确认工具调用（MCP / 危险命令） |
 | `question` | `{id, question, options, allow_free_text}` | `ask_user` 向用户提问 |
 | `delta` | `{text}` | 增量 token |
-| `done` | `{conversation_id, message_id, citations, unverified_refs}` | 回答落库完成 |
+| `done` | `{conversation_id, message_id, citations, unverified_refs, content, rewritten_refs}` | 回答落库完成；`content` 是补全引用后的最终文本 |
 | `error` | `{message}` | 仅保存失败时出现 |
 
 `approval` / `question` 需要客户端 `POST /api/workspaces/{id}/chat/interactions/{id}`：

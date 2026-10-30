@@ -217,6 +217,8 @@ def run_task(
     unverified: list[str] = []
     interventions = 0
     error = ""
+    final_content: str | None = None
+    rewritten_refs = 0
     timeout_seconds = float(item.get("max_seconds") or 240)
 
     try:
@@ -232,6 +234,9 @@ def run_task(
                 elif event == "done":
                     citations.extend(payload.get("citations") or [])
                     unverified = list(payload.get("unverified_refs") or [])
+                    if isinstance(payload.get("content"), str):
+                        final_content = payload["content"]
+                    rewritten_refs = int(payload.get("rewritten_refs") or 0)
                 elif event == "error":
                     error = str(payload.get("message") or "stream error")
                 elif event in {"approval", "question"}:
@@ -253,7 +258,7 @@ def run_task(
         error = f"transport: {exc}"
 
     latency_ms = int((time.perf_counter() - started) * 1000)
-    text = "".join(answer)
+    text = final_content if final_content is not None else "".join(answer)
     return {
         "task_id": item["id"],
         "prompt": item["prompt"],
@@ -262,6 +267,7 @@ def run_task(
         "citations": citations,
         "unverified": unverified,
         "interventions": interventions,
+        "rewritten_refs": rewritten_refs,
         "latency_ms": latency_ms,
         "error": error,
         "events": events,
@@ -418,7 +424,7 @@ def main() -> None:
                 "repeat": repeat,
                 "result": result,
                 "trace_hash": digest,
-                **{k: trace[k] for k in ("answer", "steps", "citations", "unverified", "tool_calls", "latency_ms", "interventions", "error")},
+                **{k: trace[k] for k in ("answer", "steps", "citations", "unverified", "tool_calls", "rewritten_refs", "latency_ms", "interventions", "error")},
             }
             (trace_dir / f"{item['id']}-r{repeat}.json").write_text(
                 json.dumps(trace_payload, ensure_ascii=False, indent=2),
@@ -451,6 +457,12 @@ def main() -> None:
         "avg_latency_ms": int(sum(row["latency_ms"] for row in rows) / len(rows)) if rows else 0,
         "avg_chars": int(sum(row["chars"] for row in rows) / len(rows)) if rows else 0,
         "unverified_refs": sum(row["unverified"] for row in rows),
+        "rewritten_answers": sum(
+            1
+            for path in trace_dir.glob("*.json")
+            for data in [json.loads(path.read_text(encoding="utf-8"))]
+            if data.get("rewritten_refs")
+        ),
         "malformed_answers": sum(1 for row in rows if row["malformed"]),
         "interventions": sum(row["interventions"] for row in rows),
         "stability": round(sum(stability_values) / len(stability_values), 4) if stability_values else None,

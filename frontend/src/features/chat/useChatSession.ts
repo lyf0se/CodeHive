@@ -177,6 +177,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
                   ? {
                       ...item,
                       id: done.message_id,
+                      content: done.content ?? item.content,
                       citations: done.citations,
                       unverified: done.unverified_refs ?? [],
                       streaming: false,

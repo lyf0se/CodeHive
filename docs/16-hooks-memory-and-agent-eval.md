@@ -151,6 +151,15 @@ benchmarks/results/<label>/
 结果：pass_rate 0.9167（11/12）、unverified 3、stability 0.8333；
 唯一失败仍是同一题的另一轮退化成短路径。详见 `docs/09-evaluation.md` §21.5。
 
+### 3.8 保存前自动补全（`2026-10-31-F-harness-autofix`）
+
+保存回答前做一次确定性补全：短路径如果在索引 + 工作区里有唯一后缀匹配，就替换成
+完整相对路径；有多个匹配或没有匹配则保持原样、继续记未核实。`done` 事件带最终
+`content`，前端用它替换流式显示的版本；非流式与多智能体运行同样处理。
+
+结果：pass_rate 1.0000（12/12）、unverified 0、stability 1.0000，12 次回答里 2 次发生
+补全。实现见 `backend/app/kb/citations.py` 的 `normalize_citations` / `rewrite_citations`。
+
 ## 4. 边界
 
 - hook 命令用系统 shell 执行，不是沙箱；危险模式只做关键词拦截。

@@ -16,6 +16,17 @@ class _FakeDB:
     async def get(self, model, pk):  # noqa: ANN001 - 测试桩
         return self.workspace
 
+    async def execute(self, statement):  # noqa: ANN001 - 测试桩
+        return _EmptyResult()
+
+
+class _EmptyResult:
+    def scalars(self):
+        return iter([])
+
+    def all(self):
+        return []
+
 
 class _FakeRun:
     def __init__(self, answer: str) -> None:

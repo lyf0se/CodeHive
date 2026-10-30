@@ -4,7 +4,7 @@ import uuid
 
 import pytest
 
-from app.kb.citations import extract_refs, verify_references
+from app.kb.citations import extract_refs, rewrite_citations, verify_references
 
 
 def test_extract_refs_handles_ranges_and_code_spans() -> None:
@@ -138,3 +138,68 @@ async def test_verify_references_rejects_paths_relative_to_a_subdirectory() -> N
 
     assert [ref.path for ref in check.valid] == ["backend/app/mcp/registry.py"]
     assert check.unverified == ["app/mcp/registry.py:23"]
+
+
+def test_rewrite_citations_expands_unique_suffixes() -> None:
+    text = "见 registry.py:10-20 与 app/mcp/config.py:5。"
+
+    rewritten, mapping = rewrite_citations(
+        text,
+        ["backend/app/skills/registry.py", "backend/app/mcp/config.py"],
+    )
+
+    assert mapping == {
+        "registry.py": "backend/app/skills/registry.py",
+        "app/mcp/config.py": "backend/app/mcp/config.py",
+    }
+    assert "backend/app/skills/registry.py:10-20" in rewritten
+    assert "backend/app/mcp/config.py:5" in rewritten
+
+
+def test_rewrite_citations_keeps_ambiguous_paths() -> None:
+    text = "见 registry.py:10 和 gateway.py:20。"
+
+    rewritten, mapping = rewrite_citations(
+        text,
+        ["backend/app/skills/registry.py", "backend/app/mcp/registry.py", "backend/app/agents/gateway.py"],
+    )
+
+    assert mapping == {"gateway.py": "backend/app/agents/gateway.py"}
+    assert "registry.py:10" in rewritten
+    assert "backend/app/agents/gateway.py:20" in rewritten
+
+
+def test_rewrite_citations_does_not_touch_complete_paths() -> None:
+    text = "见 backend/app/skills/registry.py:10 与 registry.py:10。"
+
+    rewritten, mapping = rewrite_citations(
+        text,
+        ["backend/app/skills/registry.py"],
+    )
+
+    assert rewritten == "见 backend/app/skills/registry.py:10 与 backend/app/skills/registry.py:10。"
+    assert mapping == {"registry.py": "backend/app/skills/registry.py"}
+
+
+def test_rewrite_citations_uses_workspace_files(tmp_path) -> None:
+    text = "见 Markdown.tsx:1-5。"
+
+    rewritten, mapping = rewrite_citations(
+        text,
+        [],
+        ["frontend/src/components/ui/Markdown.tsx"],
+    )
+
+    assert mapping == {"Markdown.tsx": "frontend/src/components/ui/Markdown.tsx"}
+    assert "frontend/src/components/ui/Markdown.tsx:1-5" in rewritten
+
+
+def test_rewrite_citations_handles_dot_prefix_and_plain_text() -> None:
+    rewritten, mapping = rewrite_citations(
+        "见 ./chat_service.py:3 与 没有行号的 registry.py",
+        ["backend/app/services/chat_service.py"],
+    )
+
+    assert rewritten == "见 backend/app/services/chat_service.py:3 与 没有行号的 registry.py"
+    assert mapping == {"chat_service.py": "backend/app/services/chat_service.py"}
+    assert rewrite_citations("没有引用", ["a.py"]) == ("没有引用", {})

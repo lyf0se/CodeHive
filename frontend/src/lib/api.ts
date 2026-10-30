@@ -44,6 +44,9 @@ export interface ChatStreamDone {
   message_id: string;
   citations: Citation[];
   unverified_refs?: string[];
+  /** 补全引用后的最终文本；流式过程中收到的是短路径版本。 */
+  content?: string;
+  rewritten_refs?: number;
 }
 
 export interface ChatStep {

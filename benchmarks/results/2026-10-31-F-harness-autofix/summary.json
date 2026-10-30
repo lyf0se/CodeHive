@@ -1,0 +1,53 @@
+{
+  "label": "2026-10-31-F-harness-autofix",
+  "created_at": "2026-10-30T16:13:17.816748+00:00",
+  "dataset_version": "v0.1",
+  "prompt_version": "harness-v1",
+  "index_job_id": "f4499719-76c6-4ba7-8d46-31010ff2df08",
+  "git_commit": "1da2051a88416277de136a7009767181b342cc74",
+  "repeat": 2,
+  "ai": {
+    "llm_provider": "qwen",
+    "llm_model": "qwen3.8-flash",
+    "llm_temperature": 0.1
+  },
+  "tasks": 6,
+  "runs": 12,
+  "pass_rate": 1.0,
+  "path_recall": 1.0,
+  "tool_match_rate": 0.9167,
+  "avg_tool_calls": 7.33,
+  "avg_latency_ms": 73170,
+  "avg_chars": 1965,
+  "unverified_refs": 0,
+  "rewritten_answers": 2,
+  "malformed_answers": 0,
+  "interventions": 0,
+  "stability": 1.0,
+  "trace_hashes": {
+    "h-loop-001": [
+      "f0af21a6665ba8e3f5debe5fb6a18b991f0790b0786887662805684a7aae521a",
+      "d29dac73c75e4fe5b391c14b7dc249d5d5ed51c1b9caf4eab31d61264401dffd"
+    ],
+    "h-skill-001": [
+      "5eca6df6f5f8370306f51447793c81b66ed43ee185fb597704e3f935f46e0291",
+      "f6096f270eac0060b16f59dfd77c08646177c27f55de7368d8bbce053d402f09"
+    ],
+    "h-mcp-001": [
+      "816ba858176595185c2e8c34055fb84b9ac5e3770a0167dddfb81529c682c3c1",
+      "3e3066023ab6ccbd36b557d68e3d32fe460b18f5566f5b0495e022b6e4993108"
+    ],
+    "h-index-001": [
+      "760eb28ee5235e39193e1a6f87109b74ca621489a45a30efc2289b8474b6857a",
+      "e16f32edb7b6ff11706f6fa118b726cd5f582a719efec8e376cf9438c586ca52"
+    ],
+    "h-test-001": [
+      "f94a0579e0cd75e816e95214e3ae5e18d37f7f828adf2e299798c8a456c57317",
+      "32f67c0534c6c5f2e49b6455dd1cf2d24a2b82c70812c6d9e66a219892459b3d"
+    ],
+    "h-ui-001": [
+      "073012c126bfdb35f95a57a67a428b05377f79a34e69623d331b2c92e490ac39",
+      "76d26d3188c985eee0d70e5a07c8a228a31dbbf3d69880688f45a64556b1e9b2"
+    ]
+  }
+}
