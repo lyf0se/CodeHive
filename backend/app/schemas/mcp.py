@@ -15,7 +15,28 @@ class MCPImportOut(BaseModel):
 
 class MCPServerOut(BaseModel):
     name: str
-    command: str
+    command: str = ""
+    url: str = ""
+    args: list[str] = Field(default_factory=list)
+    transport: str = "stdio"
     enabled: bool = False
+    require_approval: bool = True
+    env_keys: list[str] = Field(default_factory=list)
     tools: list[MCPToolOut] = Field(default_factory=list)
     error: str = ""
+
+
+class MCPServerIn(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    command: str = ""
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    url: str = ""
+    enabled: bool = True
+    require_approval: bool = True
+    overwrite: bool = False
+
+
+class MCPWriteOut(BaseModel):
+    name: str
+    path: str

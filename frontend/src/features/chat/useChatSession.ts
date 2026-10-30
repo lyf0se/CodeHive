@@ -186,6 +186,9 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
               ),
             );
             queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
+            queryClient.invalidateQueries({
+              queryKey: ["context", workspaceId, done.conversation_id],
+            });
           },
         },
       );

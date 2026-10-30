@@ -62,6 +62,8 @@ class Settings(BaseSettings):
     llm_model: str = "deepseek-chat"
     llm_temperature: float = 0.1
     llm_max_tokens: int = 2048
+    # 上下文窗口大小（token），用于在 AI 面板展示用量；按所用模型调整。
+    llm_context_window: int = 1_000_000
 
     sandbox_mode: str = "subprocess"  # subprocess | docker
     # MCP：总开关；单个服务器还要在 .mcp.json 里显式 enabled=true 才会被启动

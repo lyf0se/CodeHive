@@ -89,3 +89,54 @@ def load_servers(root: Path) -> list[MCPServer]:
                 require_approval=bool(config.get("requireApproval", True)),
             )
     return list(servers.values())
+
+
+def project_config_path(root: Path) -> Path:
+    return root / ".codehive" / "mcp.json"
+
+
+def save_server(
+    root: Path,
+    server: MCPServer,
+    *,
+    overwrite: bool = False,
+    require_approval: bool = True,
+) -> Path:
+    """把服务器写入项目级 `.codehive/mcp.json`（同名需 overwrite）。"""
+    path = project_config_path(root)
+    data = _read_config(path)
+    servers = data.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        servers = {}
+        data["mcpServers"] = servers
+    if server.name in servers and not overwrite:
+        raise FileExistsError(f"MCP 服务器已存在：{server.name}")
+    entry: dict[str, object] = {}
+    if server.url:
+        entry["url"] = server.url
+    if server.command:
+        entry["command"] = server.command
+        if server.args:
+            entry["args"] = server.args
+    if server.env:
+        entry["env"] = server.env
+    entry["enabled"] = bool(server.enabled)
+    entry["requireApproval"] = bool(require_approval)
+    servers[server.name] = entry
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def remove_server(root: Path, name: str) -> Path:
+    path = project_config_path(root)
+    data = _read_config(path)
+    servers = data.get("mcpServers") or {}
+    if name in servers:
+        servers.pop(name)
+        data["mcpServers"] = servers
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    return path

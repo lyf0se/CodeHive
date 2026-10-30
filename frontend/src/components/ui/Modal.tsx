@@ -12,6 +12,7 @@ export function Modal({
   children,
   footer,
   className,
+  bodyClassName,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -20,6 +21,7 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
   className?: string;
+  bodyClassName?: string;
 }) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -46,7 +48,9 @@ export function Modal({
               <X className="h-4 w-4" />
             </Dialog.Close>
           </div>
-          <div className="max-h-[70vh] overflow-y-auto px-5 py-4">{children}</div>
+          <div className={cn("max-h-[70vh] overflow-y-auto px-5 py-4", bodyClassName)}>
+            {children}
+          </div>
           {footer ? (
             <div className="flex items-center justify-end gap-2 border-t border-line bg-ink-900/60 px-5 py-3">
               {footer}

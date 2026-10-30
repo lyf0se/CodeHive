@@ -1,29 +1,37 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Archive,
   ArrowUpRight,
   Bot,
+  ChevronRight,
   CornerDownLeft,
   Database,
   FileCode2,
   CheckCircle2,
+  Gauge,
   History,
   Loader2,
   Plus,
+  Settings2,
   Sparkles,
   User,
   X,
 } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import { toast } from "sonner";
 
+import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input, Textarea } from "@/components/ui/Field";
 import { Markdown } from "@/components/ui/Markdown";
+import { Modal } from "@/components/ui/Modal";
 import { api } from "@/lib/api";
 import { useI18n } from "@/i18n";
-import type { Citation } from "@/lib/types";
-import { cn, timeAgo } from "@/lib/utils";
+import type { Citation, ContextStats } from "@/lib/types";
+import { cn, formatNumber, timeAgo } from "@/lib/utils";
+import { useSettingsStore } from "@/store/settings";
 import { useChatSession, type UiMessage } from "./useChatSession";
 
 const SUGGESTION_KEYS = ["chat.suggestion1", "chat.suggestion2", "chat.suggestion3"];
@@ -45,11 +53,15 @@ export function AiPanel({
 }) {
   const { t } = useI18n();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const openSettings = useSettingsStore((state) => state.openSettings);
   const [searchParams] = useSearchParams();
   // 当前打开的文件决定嵌套 AGENT.md 的发现范围。
   const activePath = searchParams.get("path") ?? undefined;
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [contextOpen, setContextOpen] = useState(false);
+  const [skillDetail, setSkillDetail] = useState<string | null>(null);
   const {
     messages,
     input,
@@ -70,6 +82,31 @@ export function AiPanel({
   useEffect(() => {
     setAnswer("");
   }, [interaction?.data.id]);
+
+  const context = useQuery({
+    queryKey: ["context", workspaceId, conversationId],
+    queryFn: () => api.contextStats(workspaceId, conversationId!),
+    enabled: Boolean(workspaceId && conversationId),
+  });
+  const skillInfo = useQuery({
+    queryKey: ["skill", workspaceId, skillDetail],
+    queryFn: () => api.skill(workspaceId, skillDetail!),
+    enabled: Boolean(workspaceId && skillDetail),
+  });
+  const archiveSession = useMutation({
+    mutationFn: (id: string) => api.archiveConversation(workspaceId, id),
+    onSuccess: (_data, id) => {
+      toast.success(t("chat.archived"));
+      if (id === conversationId) startNewSession();
+      queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
+    },
+    onError: (error: Error) =>
+      toast.error(t("chat.archiveFailed"), { description: error.message }),
+  });
+
+  const usedTokens = context.data?.used ?? 0;
+  const contextLimit = context.data?.limit ?? 1_000_000;
+  const usedPct = contextLimit ? Math.min(100, (usedTokens / contextLimit) * 100) : 0;
 
   const [menu, setMenu] = useState<{ kind: "skill" | "file"; query: string } | null>(null);
   const [menuIndex, setMenuIndex] = useState(0);
@@ -172,6 +209,18 @@ export function AiPanel({
         <div className="ml-auto flex items-center gap-0.5">
           <button
             type="button"
+            onClick={() => setContextOpen(true)}
+            title={t("chat.contextTitle")}
+            aria-label={t("chat.contextTitle")}
+            className="flex items-center gap-1 rounded p-1 text-slate-600 transition hover:text-slate-200"
+          >
+            <Gauge className="h-3.5 w-3.5" />
+            <span className="font-mono text-[9px] text-slate-500">
+              {conversationId ? `${usedPct.toFixed(1)}%` : "—"}
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={() => setHistoryOpen((value) => !value)}
             title={t("chat.history")}
             aria-label={t("chat.history")}
@@ -179,6 +228,15 @@ export function AiPanel({
             className="rounded p-1 text-slate-600 transition hover:text-slate-200"
           >
             <History className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => openSettings("ai")}
+            title={t("chat.settings")}
+            aria-label={t("chat.settings")}
+            className="rounded p-1 text-slate-600 transition hover:text-slate-200"
+          >
+            <Settings2 className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
@@ -205,25 +263,39 @@ export function AiPanel({
         <div className="absolute inset-x-2 top-9 z-20 max-h-64 overflow-y-auto rounded-lg border border-line bg-ink-900 p-1 shadow-xl">
           {conversations.data?.length ? (
             conversations.data.map((item) => (
-              <button
+              <div
                 key={item.id}
-                type="button"
-                onClick={() => {
-                  void openConversation(item.id);
-                  setHistoryOpen(false);
-                }}
                 className={cn(
-                  "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11.5px] transition",
+                  "group flex items-center gap-1 rounded-md transition",
                   conversationId === item.id
                     ? "bg-accent/10 text-accent-soft"
                     : "text-slate-400 hover:bg-white/[0.05] hover:text-slate-200",
                 )}
               >
-                <span className="min-w-0 flex-1 truncate">{item.title}</span>
-                <span className="shrink-0 font-mono text-[9px] text-slate-600">
-                  {timeAgo(item.updated_at)}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void openConversation(item.id);
+                    setHistoryOpen(false);
+                  }}
+                  className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-[11.5px]"
+                >
+                  <span className="min-w-0 flex-1 truncate">{item.title}</span>
+                  <span className="shrink-0 font-mono text-[9px] text-slate-600">
+                    {timeAgo(item.updated_at)}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  title={t("chat.archive")}
+                  aria-label={t("chat.archive")}
+                  disabled={archiveSession.isPending}
+                  onClick={() => archiveSession.mutate(item.id)}
+                  className="mr-1 rounded p-1 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100 disabled:opacity-40"
+                >
+                  <Archive className="h-3 w-3" />
+                </button>
+              </div>
             ))
           ) : (
             <p className="px-2 py-3 text-center text-[10.5px] text-slate-600">
@@ -371,25 +443,47 @@ export function AiPanel({
               </div>
               {menuOptions.length ? (
                 menu.kind === "skill" ? (
-                  (menuOptions as { name: string; description: string }[]).map((skill, index) => (
-                    <button
-                      key={skill.name}
-                      type="button"
-                      data-menu-index={index}
-                      onClick={() => pickSkill(skill.name)}
-                      className={cn(
-                        "flex w-full items-start gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.05]",
-                        index === menuIndex && "bg-white/[0.06]",
-                      )}
-                    >
-                      <span className="shrink-0 font-mono text-[11px] text-slate-200">
-                        /{skill.name}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-[10px] text-slate-500">
-                        {skill.description}
-                      </span>
-                    </button>
-                  ))
+                  (menuOptions as { name: string; description: string }[]).map((skill, index) => {
+                    const builtin = skill.name === "remember" || skill.name === "memory";
+                    return (
+                      <div
+                        key={skill.name}
+                        className={cn(
+                          "flex items-center rounded-md transition hover:bg-white/[0.05]",
+                          index === menuIndex && "bg-white/[0.06]",
+                        )}
+                      >
+                        <button
+                          type="button"
+                          data-menu-index={index}
+                          onClick={() => pickSkill(skill.name)}
+                          className="flex min-w-0 flex-1 items-start gap-2 px-1.5 py-1 text-left"
+                        >
+                          <span className="shrink-0 font-mono text-[11px] text-slate-200">
+                            /{skill.name}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate text-[10px] text-slate-500">
+                            {skill.description}
+                          </span>
+                        </button>
+                        {!builtin ? (
+                          <button
+                            type="button"
+                            title={t("chat.skillDetail")}
+                            aria-label={t("chat.skillDetail")}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setSkillDetail(skill.name);
+                              setMenu(null);
+                            }}
+                            className="mr-1 rounded p-0.5 text-slate-600 transition hover:text-slate-200"
+                          >
+                            <ChevronRight className="h-3 w-3" />
+                          </button>
+                        ) : null}
+                      </div>
+                    );
+                  })
                 ) : (
                   (menuOptions as { path: string }[]).map((file, index) => (
                     <button
@@ -501,7 +595,123 @@ export function AiPanel({
           </div>
         </div>
       </div>
+
+      <Modal
+        open={contextOpen}
+        onOpenChange={setContextOpen}
+        title={t("chat.contextTitle")}
+        description={t("chat.contextApprox")}
+      >
+        {context.data ? (
+          <ContextBreakdown stats={context.data} />
+        ) : (
+          <p className="text-[11.5px] text-slate-500">{t("chat.contextEmpty")}</p>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean(skillDetail)}
+        onOpenChange={(value) => !value && setSkillDetail(null)}
+        title={skillDetail ? `/${skillDetail}` : t("chat.skillDetail")}
+        description={skillInfo.data?.description}
+      >
+        {skillInfo.data ? (
+          <div className="space-y-2">
+            <div className="flex flex-wrap gap-1">
+              <Badge>{skillInfo.data.source}</Badge>
+              {skillInfo.data.allowed_tools.length ? (
+                skillInfo.data.allowed_tools.map((tool) => <Badge key={tool}>{tool}</Badge>)
+              ) : (
+                <Badge>{t("set.skillToolsValue")}</Badge>
+              )}
+              {skillInfo.data.context ? <Badge>{skillInfo.data.context}</Badge> : null}
+            </div>
+            <div className="break-all font-mono text-[10px] text-slate-600">
+              {skillInfo.data.path}
+            </div>
+            <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-ink-950/60 p-3 font-mono text-[10.5px] leading-relaxed text-slate-300">
+              {skillInfo.data.body}
+            </pre>
+          </div>
+        ) : (
+          <p className="text-[11.5px] text-slate-500">{t("common.loading")}</p>
+        )}
+      </Modal>
     </aside>
+  );
+}
+
+const CTX_ROWS: { key: string; color: string }[] = [
+  { key: "history", color: "#58a6ff" },
+  { key: "retrieval", color: "#39c5cf" },
+  { key: "system_tools", color: "#3fb950" },
+  { key: "mcp_tools", color: "#f0883e" },
+  { key: "system_prompt", color: "#d29922" },
+  { key: "skills", color: "#db61a2" },
+  { key: "instructions", color: "#8b949e" },
+  { key: "memory", color: "#a371f7" },
+  { key: "user_message", color: "#79c0ff" },
+];
+
+function ContextBreakdown({ stats }: { stats: ContextStats }) {
+  const { t } = useI18n();
+  const limit = stats.limit || 1;
+  const known = new Set(CTX_ROWS.map((row) => row.key));
+  const rows = [
+    ...CTX_ROWS.map((row) => ({ ...row, tokens: stats.breakdown[row.key] ?? 0 })),
+    ...Object.entries(stats.breakdown)
+      .filter(([key, value]) => !known.has(key) && value > 0)
+      .map(([key, value]) => ({ key, color: "#6e7681", tokens: value })),
+  ].filter((row) => row.tokens > 0);
+  const free = Math.max(0, limit - stats.used);
+  const pct = (value: number) => (value / limit) * 100;
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-baseline justify-between">
+        <span className="text-[12px] text-slate-200">
+          {formatNumber(stats.used)} / {formatNumber(limit)} tokens
+        </span>
+        <span className="font-mono text-[10px] text-slate-500">
+          {((stats.used / limit) * 100).toFixed(1)}%
+        </span>
+      </div>
+      <div className="flex h-2 overflow-hidden rounded-full bg-white/[0.06]">
+        {rows.map((row) => (
+          <div
+            key={row.key}
+            className="h-full"
+            style={{ width: `${pct(row.tokens)}%`, backgroundColor: row.color }}
+          />
+        ))}
+        <div className="h-full flex-1 bg-white/[0.04]" />
+      </div>
+      <div className="space-y-1">
+        {rows.map((row) => (
+          <div key={row.key} className="flex items-center gap-2 text-[11px]">
+            <span className="h-2 w-2 rounded-sm" style={{ backgroundColor: row.color }} />
+            <span className="text-slate-400">{t(`ctx.${row.key}`)}</span>
+            <span className="ml-auto font-mono text-[10px] text-slate-500">
+              {formatNumber(row.tokens)}
+            </span>
+            <span className="w-10 text-right font-mono text-[10px] text-slate-600">
+              {pct(row.tokens).toFixed(1)}%
+            </span>
+          </div>
+        ))}
+        <div className="flex items-center gap-2 border-t border-line pt-1 text-[11px]">
+          <span className="h-2 w-2 rounded-sm bg-white/10" />
+          <span className="text-slate-500">{t("ctx.free")}</span>
+          <span className="ml-auto font-mono text-[10px] text-slate-500">{formatNumber(free)}</span>
+          <span className="w-10 text-right font-mono text-[10px] text-slate-600">
+            {pct(free).toFixed(1)}%
+          </span>
+        </div>
+      </div>
+      <p className="font-mono text-[10px] text-slate-600">
+        {stats.model || "—"} · {stats.conversation_id.slice(0, 8)}
+      </p>
+    </div>
   );
 }
 

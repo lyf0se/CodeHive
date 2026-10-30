@@ -37,6 +37,16 @@ class ConversationOut(BaseModel):
     title: str
     created_at: str
     updated_at: str
+    archived_at: str | None = None
+
+
+class ContextStatsOut(BaseModel):
+    conversation_id: uuid.UUID
+    model: str = ""
+    limit: int = 1_000_000
+    used: int = 0
+    breakdown: dict[str, int] = Field(default_factory=dict)
+    updated_at: str | None = None
 
 
 class MessageOut(BaseModel):

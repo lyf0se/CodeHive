@@ -23,6 +23,14 @@ class Conversation(Base, TimestampMixin):
     # 上下文压缩：summary 覆盖前 summary_count 条消息（按时间从旧到新）。
     summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
     summary_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # 归档会话不在侧栏出现，只能在设置里查看/恢复/删除。
+    archived_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # 最近一次请求的上下文用量（按类别统计，供前端展示）。
+    context_stats: Mapped[dict[str, Any]] = mapped_column(
+        JSON, nullable=False, default=dict
+    )
 
     __table_args__ = (Index("ix_conversations_workspace", "workspace_id", "updated_at"),)
 

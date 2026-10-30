@@ -167,17 +167,6 @@ export function Topbar({
         <div className="ml-0.5 flex items-center gap-0.5 border-l border-line pl-1.5">
           <button
             type="button"
-            onClick={onToggleAi}
-            disabled={!current}
-            title={t("topbar.toggleAi")}
-            aria-label={t("topbar.toggleAi")}
-            aria-pressed={aiOpen}
-            className={toggleClass(aiOpen)}
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
             onClick={onToggleSide}
             disabled={!current}
             title={t("topbar.toggleSide")}
@@ -197,6 +186,17 @@ export function Topbar({
             className={toggleClass(panelOpen)}
           >
             <PanelBottom className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onToggleAi}
+            disabled={!current}
+            title={t("topbar.toggleAi")}
+            aria-label={t("topbar.toggleAi")}
+            aria-pressed={aiOpen}
+            className={toggleClass(aiOpen)}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>

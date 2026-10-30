@@ -418,7 +418,43 @@ data: {"conversation_id":"…","message_id":"…","citations":[…]}
 
 LLM 未配置、或检索为空时，回退答案同样通过 `delta` 发送。客户端中断连接时，未完成的回答不会落库，已提交的用户消息保留。
 
-### GET /api/workspaces/{workspace_id}/conversations
+### GET /api/workspaces/{workspace_id}/conversations?archived=
+
+默认返回未归档会话；`archived=true` 返回归档会话（设置里的“归档会话”）。
+
+### POST /api/workspaces/{workspace_id}/conversations/{conversation_id}/archive
+
+```json
+{ "archived": true }
+```
+
+归档后不再出现在 AI 面板的历史列表里；`archived: false` 表示恢复。
+
+### DELETE /api/workspaces/{workspace_id}/conversations/{conversation_id}
+
+只有**已归档**的会话可以删除（否则 409 `conversation_not_archived`），删除会级联清理消息。
+
+### GET /api/workspaces/{workspace_id}/conversations/{conversation_id}/context
+
+最近一次请求的上下文用量（估算）：
+
+```json
+{
+  "conversation_id": "…",
+  "model": "qwen3.8-flash",
+  "limit": 1000000,
+  "used": 11872,
+  "breakdown": {
+    "system_prompt": 387, "instructions": 483, "memory": 39, "skills": 0,
+    "history": 5, "user_message": 2304, "retrieval": 2219,
+    "system_tools": 674, "mcp_tools": 5761
+  },
+  "updated_at": "…"
+}
+```
+
+token 数是估算值：ASCII 4 字符 / token、非 ASCII 1 字符 / token；`limit` 来自
+`LLM_CONTEXT_WINDOW`（默认 1,000,000）。
 
 ### GET /api/conversations/{conversation_id}/messages
 
@@ -429,6 +465,27 @@ LLM 未配置、或检索为空时，回退答案同样通过 `delta` 发送。�
 ```json
 [{ "name": "reviewer", "description": "审查一个 diff", "source": "project" }]
 ```
+
+### GET /api/workspaces/{workspace_id}/skills/{name}
+
+技能详情：`body`、`allowed_tools`、`context`、`path`、`source`。
+
+### POST /api/workspaces/{workspace_id}/skills
+
+```json
+{
+  "name": "release-notes",
+  "description": "整理发布说明",
+  "body": "按提交记录输出…",
+  "allowed_tools": ["Read", "Grep"],
+  "context": "",
+  "content": "",
+  "overwrite": false
+}
+```
+
+写入 `.codehive/skills/<name>/SKILL.md`；`content` 非空时按完整 SKILL.md 原样保存
+（用于上传）。同名未 `overwrite` 返回 409。
 
 ### GET /api/workspaces/{workspace_id}/instructions?path=
 
@@ -463,12 +520,35 @@ LLM 未配置、或检索为空时，回退答案同样通过 `delta` 发送。�
 
 ### GET /api/workspaces/{workspace_id}/mcp
 
-返回 `.mcp.json` 里的服务器；只对 `enabled: true` 的服务器探测工具：
+返回配置里的服务器；只对 `enabled: true` 的服务器探测工具：
 
 ```json
-[{ "name": "echo", "command": "npx", "enabled": true,
+[{ "name": "echo", "command": "npx", "url": "", "args": [], "transport": "stdio",
+   "enabled": true, "require_approval": true, "env_keys": [],
    "tools": [{ "name": "echo", "description": "Echo text" }], "error": "" }]
 ```
+
+### POST /api/workspaces/{workspace_id}/mcp/servers
+
+```json
+{
+  "name": "demo",
+  "command": "npx",
+  "args": ["-y", "@scope/server"],
+  "env": {"TOKEN": "..."},
+  "url": "",
+  "enabled": true,
+  "require_approval": true,
+  "overwrite": false
+}
+```
+
+写入项目级 `.codehive/mcp.json`（合并已有服务器）；`command` 与 `url` 至少填一个，
+同名未 `overwrite` 返回 409。
+
+### DELETE /api/workspaces/{workspace_id}/mcp/servers/{name}
+
+从项目级配置里移除服务器；其它配置文件里的同名服务器不受影响。
 
 ## 8. 多智能体
 

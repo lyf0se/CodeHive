@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from app.mcp.client import call_tool, list_tools
-from app.mcp.config import MCPServer, load_servers
+from app.mcp.config import MCPServer, load_servers, remove_server, save_server
 
 SERVER_SOURCE = '''
 import json
@@ -158,3 +158,38 @@ async def test_http_client_lists_and_calls_tools() -> None:
         assert result["content"][0]["text"] == "http: hi"
     finally:
         httpd.shutdown()
+
+
+def test_save_and_remove_server(tmp_path: Path) -> None:
+    server = MCPServer(
+        name="demo",
+        command="npx",
+        args=["-y", "some-server"],
+        env={"TOKEN": "x"},
+        enabled=True,
+        require_approval=False,
+    )
+
+    path = save_server(tmp_path, server, require_approval=False)
+
+    assert path == tmp_path / ".codehive" / "mcp.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["mcpServers"]["demo"]["command"] == "npx"
+    assert data["mcpServers"]["demo"]["enabled"] is True
+    assert data["mcpServers"]["demo"]["requireApproval"] is False
+    loaded = {item.name: item for item in load_servers(tmp_path)}
+    assert loaded["demo"].env == {"TOKEN": "x"}
+
+    remove_server(tmp_path, "demo")
+    assert load_servers(tmp_path) == []
+
+
+def test_save_server_refuses_overwrite(tmp_path: Path) -> None:
+    save_server(tmp_path, MCPServer(name="demo", command="npx"))
+
+    with pytest.raises(FileExistsError):
+        save_server(tmp_path, MCPServer(name="demo", command="node"))
+
+    save_server(tmp_path, MCPServer(name="demo", command="node"), overwrite=True)
+    loaded = {item.name: item for item in load_servers(tmp_path)}
+    assert loaded["demo"].command == "node"

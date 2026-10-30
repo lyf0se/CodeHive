@@ -14,6 +14,7 @@ import { Topbar } from "@/components/layout/Topbar";
 import { Button } from "@/components/ui/Button";
 import { PageLoading } from "@/components/ui/Spinner";
 import { AiPanel } from "@/features/chat/AiPanel";
+import { SettingsDialog } from "@/features/settings/SettingsDialog";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { useWorkspaceStore } from "@/store/workspace";
@@ -282,6 +283,7 @@ export function AppShell() {
         onOpenChange={setQuickOpen}
         workspaceId={current?.id}
       />
+      <SettingsDialog workspace={current} />
 
       {mobileOpen ? (
         <div className="fixed inset-0 z-50 flex lg:hidden">

@@ -166,6 +166,7 @@ export interface Conversation {
   title: string;
   created_at: string;
   updated_at: string;
+  archived_at?: string | null;
 }
 
 export interface ChatMessage {
@@ -255,6 +256,40 @@ export interface Skill {
   name: string;
   description: string;
   source: string;
+}
+
+export interface SkillDetail extends Skill {
+  body: string;
+  allowed_tools: string[];
+  context: string;
+  path: string;
+}
+
+export interface MCPServerTool {
+  name: string;
+  description: string;
+}
+
+export interface MCPServer {
+  name: string;
+  command: string;
+  url: string;
+  args: string[];
+  transport: string;
+  enabled: boolean;
+  require_approval: boolean;
+  env_keys: string[];
+  tools: MCPServerTool[];
+  error: string;
+}
+
+export interface ContextStats {
+  conversation_id: string;
+  model: string;
+  limit: number;
+  used: number;
+  breakdown: Record<string, number>;
+  updated_at: string | null;
 }
 
 export interface TestRun {

@@ -14,7 +14,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents import compaction, hooks, interactions, memory as memory_store, subagents
+from app.agents import compaction, context_stats, hooks, interactions, memory as memory_store, subagents
 from app.agents.gateway import LLMGateway
 from app.agents.chat_tools import (
     BUILTIN_NAMES,
@@ -29,13 +29,22 @@ from app.agents.memory import append_memory, load_memory
 from app.agents.prompt_guard import scan_untrusted, wrap_untrusted
 from app.agents.text_utils import FINAL_ANSWER_NUDGE, sanitize_model_text
 from app.core.db import SessionLocal
+from app.core.config import settings
 from app.core.errors import ConflictError, NotFoundError
+from app.ai.runtime import current as current_ai
 from app.kb.citations import normalize_citations, verify_references
 from app.kb.retrieval import RetrievedChunk, hybrid_search, pack_context, rerank_preferred
 from app.models.chat import Conversation, Message
 from app.models.enums import MessageRole
 from app.models.workspace import Workspace
-from app.schemas.chat import ChatRequest, ChatResponse, Citation, ConversationOut, MessageOut
+from app.schemas.chat import (
+    ChatRequest,
+    ChatResponse,
+    Citation,
+    ContextStatsOut,
+    ConversationOut,
+    MessageOut,
+)
 from app.skills.commands import (
     extract_commands,
     extract_mentions,
@@ -185,7 +194,11 @@ async def answer_question(
         db, prepared.index_job_id, content, Path(prepared.root)
     )
     assistant_message = await _save_assistant(
-        db, prepared.conversation_id, content, prepared.citations
+        db,
+        prepared.conversation_id,
+        content,
+        prepared.citations,
+        prepared.context_stats,
     )
     memory_store.schedule_consolidation(Path(prepared.root))
 
@@ -224,6 +237,8 @@ class PreparedChat:
     direct_answer: str = ""
     # 工具循环里模型已经写好的最终回答；有值时不再重复请求一次流式接口。
     tool_answer: str = ""
+    # 本次请求的上下文用量估算（按类别），随回答落库。
+    context_stats: dict[str, int] = field(default_factory=dict)
 
 
 async def prepare_chat(
@@ -342,6 +357,23 @@ async def prepare_chat(
         user_content += f"\n\n{wrap_untrusted(context)}"
     messages = [*systems, *history, {"role": "user", "content": user_content}]
 
+    stats = context_stats.summarize(
+        {
+            "system_prompt": SYSTEM_PROMPT,
+            "instructions": instructions,
+            "memory": memory,
+            "skills": skill_body if skill is not None else "",
+            "history": "\n".join(
+                str(item.get("content") or "") for item in history
+            ),
+            "user_message": user_content,
+            "retrieval": context,
+            "system_tools": json.dumps(BUILTIN_SCHEMAS, ensure_ascii=False),
+            "mcp_tools": 0,
+        }
+    )
+    conversation.context_stats = stats
+
     # Commit the question before the long streaming call so the conversation
     # exists even if the client hangs up mid-answer.
     await db.commit()
@@ -362,6 +394,7 @@ async def prepare_chat(
         question=question,
         compacted=bool(conversation.summary),
         direct_answer=direct_answer,
+        context_stats=stats,
     )
 
 
@@ -401,6 +434,19 @@ async def stream_answer(
         tools, mapping = await _chat_tool_set(
             Path(prepared.root), prepared.allowed_tools
         )
+        if mapping:
+            mcp_schema = json.dumps(
+                [schema for schema in tools if schema["function"]["name"] in mapping],
+                ensure_ascii=False,
+            )
+            prepared.context_stats["mcp_tools"] = context_stats.approx_tokens(
+                mcp_schema
+            )
+            prepared.context_stats["total"] = sum(
+                value
+                for key, value in prepared.context_stats.items()
+                if key != "total"
+            )
         if tools:
             try:
                 async for event, payload in _run_tool_loop(
@@ -444,7 +490,11 @@ async def stream_answer(
                 session, prepared.index_job_id, content, Path(prepared.root)
             )
             message = await _save_assistant(
-                session, prepared.conversation_id, content, citations
+                session,
+                prepared.conversation_id,
+                content,
+                citations,
+                prepared.context_stats,
             )
     except Exception:
         logger.exception("could not persist streamed assistant message")
@@ -1005,6 +1055,7 @@ async def _save_assistant(
     conversation_id: uuid.UUID,
     content: str,
     citations: list[Citation],
+    stats: dict[str, int] | None = None,
 ) -> Message:
     assistant_message = Message(
         conversation_id=conversation_id,
@@ -1016,31 +1067,88 @@ async def _save_assistant(
     conversation = await db.get(Conversation, conversation_id)
     if conversation is not None:
         conversation.updated_at = datetime.now(timezone.utc)
+        if stats:
+            conversation.context_stats = stats
     await db.commit()
     await db.refresh(assistant_message)
     return assistant_message
 
 
+def _conversation_out(item: Conversation) -> ConversationOut:
+    return ConversationOut(
+        id=item.id,
+        title=item.title,
+        created_at=item.created_at.isoformat(),
+        updated_at=item.updated_at.isoformat(),
+        archived_at=item.archived_at.isoformat() if item.archived_at else None,
+    )
+
+
 async def list_conversations(
-    db: AsyncSession, workspace_id: uuid.UUID
+    db: AsyncSession, workspace_id: uuid.UUID, archived: bool = False
 ) -> list[ConversationOut]:
+    query = select(Conversation).where(Conversation.workspace_id == workspace_id)
+    query = query.where(
+        Conversation.archived_at.is_not(None)
+        if archived
+        else Conversation.archived_at.is_(None)
+    )
     rows = (
-        await db.execute(
-            select(Conversation)
-            .where(Conversation.workspace_id == workspace_id)
-            .order_by(Conversation.updated_at.desc())
-            .limit(50)
-        )
+        await db.execute(query.order_by(Conversation.updated_at.desc()).limit(50))
     ).scalars()
-    return [
-        ConversationOut(
-            id=item.id,
-            title=item.title,
-            created_at=item.created_at.isoformat(),
-            updated_at=item.updated_at.isoformat(),
+    return [_conversation_out(item) for item in rows]
+
+
+async def set_conversation_archived(
+    db: AsyncSession,
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    archived: bool,
+) -> ConversationOut:
+    conversation = await _conversation_for_workspace(db, workspace_id, conversation_id)
+    conversation.archived_at = datetime.now(timezone.utc) if archived else None
+    await db.commit()
+    await db.refresh(conversation)
+    return _conversation_out(conversation)
+
+
+async def delete_conversation(
+    db: AsyncSession, workspace_id: uuid.UUID, conversation_id: uuid.UUID
+) -> None:
+    conversation = await _conversation_for_workspace(db, workspace_id, conversation_id)
+    if conversation.archived_at is None:
+        raise ConflictError(
+            "conversation_not_archived", "archive the conversation before deleting it"
         )
-        for item in rows
-    ]
+    await db.delete(conversation)
+    await db.commit()
+
+
+async def conversation_context(
+    db: AsyncSession, workspace_id: uuid.UUID, conversation_id: uuid.UUID
+) -> ContextStatsOut:
+    conversation = await _conversation_for_workspace(db, workspace_id, conversation_id)
+    stats = dict(conversation.context_stats or {})
+    used = int(stats.pop("total", 0) or 0)
+    return ContextStatsOut(
+        conversation_id=conversation.id,
+        model=current_ai().llm_model,
+        limit=settings.llm_context_window,
+        used=used,
+        breakdown={key: int(value or 0) for key, value in stats.items()},
+        updated_at=conversation.updated_at.isoformat(),
+    )
+
+
+async def _conversation_for_workspace(
+    db: AsyncSession, workspace_id: uuid.UUID, conversation_id: uuid.UUID
+) -> Conversation:
+    conversation = await db.get(Conversation, conversation_id)
+    if conversation is None or conversation.workspace_id != workspace_id:
+        raise NotFoundError(
+            "conversation_not_found", f"conversation {conversation_id} not found"
+        )
+    return conversation
 
 
 async def list_messages(

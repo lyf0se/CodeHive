@@ -9,6 +9,7 @@ import type {
   ChatResponse,
   Citation,
   CodeSymbol,
+  ContextStats,
   Conversation,
   FileContent,
   FileEntry,
@@ -21,12 +22,14 @@ import type {
   ImpactResult,
   IndexJob,
   IndexStats,
+  MCPServer,
   Overview,
   Reference,
   RunDetail,
   RunEvent,
   SearchHit,
   Skill,
+  SkillDetail,
   TestRun,
   Workspace,
 } from "@/lib/types";
@@ -333,6 +336,46 @@ export const api = {
     if (failure) throw failure;
   },
   skills: (id: string) => request<Skill[]>(`/workspaces/${id}/skills`),
+  skill: (id: string, name: string) =>
+    request<SkillDetail>(`/workspaces/${id}/skills/${encodeURIComponent(name)}`),
+  createSkill: (
+    id: string,
+    body: {
+      name: string;
+      description?: string;
+      body?: string;
+      allowed_tools?: string[];
+      context?: string;
+      content?: string;
+      overwrite?: boolean;
+    },
+  ) =>
+    request<{ name: string; path: string }>(`/workspaces/${id}/skills`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  mcpServers: (id: string) => request<MCPServer[]>(`/workspaces/${id}/mcp`),
+  createMcpServer: (
+    id: string,
+    body: {
+      name: string;
+      command?: string;
+      args?: string[];
+      env?: Record<string, string>;
+      url?: string;
+      enabled?: boolean;
+      require_approval?: boolean;
+      overwrite?: boolean;
+    },
+  ) =>
+    request<{ name: string; path: string }>(`/workspaces/${id}/mcp/servers`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteMcpServer: (id: string, name: string) =>
+    request<void>(`/workspaces/${id}/mcp/servers/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
   resolveInteraction: (
     id: string,
     interactionId: string,
@@ -342,8 +385,23 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  conversations: (id: string) =>
-    request<Conversation[]>(`/workspaces/${id}/conversations`),
+  conversations: (id: string, archived = false) =>
+    request<Conversation[]>(
+      `/workspaces/${id}/conversations${archived ? "?archived=true" : ""}`,
+    ),
+  archiveConversation: (id: string, conversationId: string, archived = true) =>
+    request<Conversation>(
+      `/workspaces/${id}/conversations/${conversationId}/archive`,
+      { method: "POST", body: JSON.stringify({ archived }) },
+    ),
+  deleteConversation: (id: string, conversationId: string) =>
+    request<void>(`/workspaces/${id}/conversations/${conversationId}`, {
+      method: "DELETE",
+    }),
+  contextStats: (id: string, conversationId: string) =>
+    request<ContextStats>(
+      `/workspaces/${id}/conversations/${conversationId}/context`,
+    ),
   messages: (id: string, conversationId: string) =>
     request<ChatMessage[]>(
       `/workspaces/${id}/conversations/${conversationId}/messages`,

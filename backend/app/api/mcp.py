@@ -8,10 +8,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.db import get_db
+from app.core.errors import AppError
 from app.mcp.claude_import import import_servers
-from app.mcp.config import load_servers
+from app.mcp.config import MCPServer, load_servers, remove_server, save_server
 from app.mcp.registry import cached_tools
-from app.schemas.mcp import MCPImportOut, MCPServerOut, MCPToolOut
+from app.schemas.mcp import (
+    MCPImportOut,
+    MCPServerIn,
+    MCPServerOut,
+    MCPToolOut,
+    MCPWriteOut,
+)
 from app.services import workspace_service
 
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["mcp"])
@@ -46,12 +53,62 @@ async def list_mcp_servers(
             MCPServerOut(
                 name=server.name,
                 command=server.command,
+                url=server.url,
+                args=server.args,
+                transport=server.transport,
                 enabled=active,
+                require_approval=server.require_approval,
+                env_keys=sorted(server.env),
                 tools=tools,
                 error=error,
             )
         )
     return result
+
+
+@router.post("/mcp/servers", response_model=MCPWriteOut, status_code=201)
+async def create_mcp_server(
+    workspace_id: uuid.UUID,
+    payload: MCPServerIn,
+    db: AsyncSession = Depends(get_db),
+) -> MCPWriteOut:
+    """把服务器写入项目级 `.codehive/mcp.json`（同名需要 overwrite）。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    command = payload.command.strip()
+    url = payload.url.strip()
+    if not command and not url:
+        raise AppError(400, "mcp_invalid", "command 或 url 至少填一个")
+    if url and not url.startswith(("http://", "https://")):
+        raise AppError(400, "mcp_invalid", "url 必须是 http(s) 地址")
+    server = MCPServer(
+        name=payload.name.strip(),
+        command=command,
+        args=[item for item in payload.args if item.strip()],
+        env={key: value for key, value in payload.env.items() if key.strip()},
+        url=url,
+        enabled=payload.enabled,
+        require_approval=payload.require_approval,
+    )
+    try:
+        path = save_server(
+            Path(workspace.root_path),
+            server,
+            overwrite=payload.overwrite,
+            require_approval=payload.require_approval,
+        )
+    except FileExistsError as exc:
+        raise AppError(409, "mcp_exists", str(exc)) from exc
+    return MCPWriteOut(name=server.name, path=str(path))
+
+
+@router.delete("/mcp/servers/{name}", status_code=204)
+async def delete_mcp_server(
+    workspace_id: uuid.UUID,
+    name: str,
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    remove_server(Path(workspace.root_path), name)
 
 
 @router.post("/mcp/import", response_model=MCPImportOut)

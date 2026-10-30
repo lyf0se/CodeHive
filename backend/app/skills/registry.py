@@ -13,6 +13,7 @@ from pathlib import Path
 
 MAX_SKILL_CHARS = 20_000
 _SPLIT_RE = re.compile(r"[,\s]+")
+SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 @dataclass(slots=True)
@@ -126,3 +127,46 @@ def find_skill(workspace_root: Path, name: str) -> Skill | None:
         if skill.name.lower() == target:
             return skill
     return None
+
+
+def skill_dir(workspace_root: Path, name: str) -> Path:
+    """项目级技能目录（`.codehive/skills/<name>`）；名字不合法时报错。"""
+    if not SLUG_RE.match(name.strip()):
+        raise ValueError("技能名只能包含字母、数字、点、下划线和短横线")
+    return workspace_root / ".codehive" / "skills" / name.strip()
+
+
+def write_project_skill(
+    workspace_root: Path,
+    *,
+    name: str,
+    description: str = "",
+    body: str = "",
+    allowed_tools: list[str] | None = None,
+    context: str = "",
+    content: str = "",
+    overwrite: bool = False,
+) -> Path:
+    """写入（或覆盖）项目技能；返回 SKILL.md 路径。
+
+    `content` 非空时按完整 SKILL.md 原样保存，否则用字段拼 frontmatter。
+    """
+    folder = skill_dir(workspace_root, name)
+    path = folder / "SKILL.md"
+    if path.exists() and not overwrite:
+        raise FileExistsError(f"技能已存在：{name}")
+    if content.strip():
+        text = content if content.endswith("\n") else content + "\n"
+    else:
+        lines = ["---", f"name: {name.strip()}"]
+        if description.strip():
+            lines.append(f"description: {description.strip()}")
+        if allowed_tools:
+            lines.append(f"allowed-tools: [{', '.join(allowed_tools)}]")
+        if context.strip() in {"fork"}:
+            lines.append("context: fork")
+        lines.extend(["---", "", body.strip(), ""])
+        text = "\n".join(lines)
+    folder.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path

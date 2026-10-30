@@ -64,6 +64,8 @@ _LIGHT_MIGRATIONS: tuple[str, ...] = (
     "ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS artifact JSON NOT NULL DEFAULT '{}'::json",
     "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS summary TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS summary_count INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ",
+    "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS context_stats JSON NOT NULL DEFAULT '{}'::json",
     # 向量检索走 HNSW 近似索引；老版本 pgvector 不支持时由下面的 try/except 跳过。
     "CREATE INDEX IF NOT EXISTS ix_chunks_embedding_hnsw ON chunks USING hnsw "
     "(embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64)",

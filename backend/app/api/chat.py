@@ -12,7 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import interactions
 from app.core.db import get_db
-from app.schemas.chat import ChatRequest, ChatResponse, ConversationOut, MessageOut
+from app.schemas.chat import (
+    ChatRequest,
+    ChatResponse,
+    ContextStatsOut,
+    ConversationOut,
+    MessageOut,
+)
 from app.services import chat_service, workspace_service
 
 
@@ -65,10 +71,52 @@ async def chat_stream(
 @router.get("/conversations", response_model=list[ConversationOut])
 async def conversations(
     workspace_id: uuid.UUID,
+    archived: bool = False,
     db: AsyncSession = Depends(get_db),
 ) -> list[ConversationOut]:
     await workspace_service.get_workspace(db, workspace_id)
-    return await chat_service.list_conversations(db, workspace_id)
+    return await chat_service.list_conversations(db, workspace_id, archived)
+
+
+class ArchiveRequest(BaseModel):
+    archived: bool = True
+
+
+@router.post(
+    "/conversations/{conversation_id}/archive", response_model=ConversationOut
+)
+async def archive_conversation(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    payload: ArchiveRequest,
+    db: AsyncSession = Depends(get_db),
+) -> ConversationOut:
+    await workspace_service.get_workspace(db, workspace_id)
+    return await chat_service.set_conversation_archived(
+        db, workspace_id, conversation_id, payload.archived
+    )
+
+
+@router.delete("/conversations/{conversation_id}", status_code=204)
+async def delete_conversation(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    await workspace_service.get_workspace(db, workspace_id)
+    await chat_service.delete_conversation(db, workspace_id, conversation_id)
+
+
+@router.get(
+    "/conversations/{conversation_id}/context", response_model=ContextStatsOut
+)
+async def conversation_context(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> ContextStatsOut:
+    await workspace_service.get_workspace(db, workspace_id)
+    return await chat_service.conversation_context(db, workspace_id, conversation_id)
 
 
 @router.get(

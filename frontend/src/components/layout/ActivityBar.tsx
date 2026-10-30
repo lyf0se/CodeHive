@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { useSettingsStore } from "@/store/settings";
 
 export type SideView = "explorer" | "search" | "scm" | "runs" | "tests";
 
@@ -38,6 +39,7 @@ export function ActivityBar({
   const { t } = useI18n();
   const navigate = useNavigate();
   const location = useLocation();
+  const openSettings = useSettingsStore((state) => state.openSettings);
   const segment = location.pathname.split("/").filter(Boolean).pop() ?? "";
   const base = workspaceId ? `/w/${workspaceId}` : "/workspaces";
 
@@ -97,8 +99,8 @@ export function ActivityBar({
         title={t("nav.settings")}
         aria-label={t("nav.settings")}
         disabled={!workspaceId}
-        onClick={() => navigate(`${base}/settings`)}
-        className={cn(itemClass(segment === "settings"), "mt-auto", !workspaceId && "opacity-40")}
+        onClick={() => openSettings("general")}
+        className={cn(itemClass(false), "mt-auto", !workspaceId && "opacity-40")}
       >
         <Settings className="h-[17px] w-[17px]" />
       </button>
