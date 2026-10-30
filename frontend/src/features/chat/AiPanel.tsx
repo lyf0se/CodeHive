@@ -73,6 +73,7 @@ export function AiPanel({
 
   const [menu, setMenu] = useState<{ kind: "skill" | "file"; query: string } | null>(null);
   const [menuIndex, setMenuIndex] = useState(0);
+  const menuListRef = useRef<HTMLDivElement>(null);
   const skills = useQuery({
     queryKey: ["skills", workspaceId],
     queryFn: () => api.skills(workspaceId!),
@@ -128,18 +129,30 @@ export function AiPanel({
 
   useEffect(() => setMenuIndex(0), [menu?.kind, menu?.query]);
 
+  // 键盘选择时让当前项始终留在可视区域内（列表可滚动）。
+  useEffect(() => {
+    const list = menuListRef.current;
+    if (!list) return;
+    const item = list.querySelector<HTMLElement>(`[data-menu-index="${menuIndex}"]`);
+    item?.scrollIntoView({ block: "nearest" });
+  }, [menuIndex, menu]);
+
+  const skillChoices = [
+    { name: "remember", description: t("chat.commandRemember") },
+    { name: "memory", description: t("chat.commandMemory") },
+    ...(skills.data ?? []),
+  ].filter((skill) => skill.name.toLowerCase().includes(menu?.query.toLowerCase() ?? ""));
+
+  const menuTotal =
+    menu?.kind === "skill"
+      ? skillChoices.length
+      : menu?.kind === "file"
+        ? (mentionFiles.data ?? []).length
+        : 0;
+
   const menuOptions =
     menu?.kind === "skill"
-      ? [
-          {
-            name: "remember",
-            description: t("chat.commandRemember"),
-          },
-          { name: "memory", description: t("chat.commandMemory") },
-          ...(skills.data ?? []),
-        ]
-          .filter((skill) => skill.name.toLowerCase().includes(menu.query.toLowerCase()))
-          .slice(0, 8)
+      ? skillChoices.slice(0, 30)
       : menu?.kind === "file"
         ? (mentionFiles.data ?? []).slice(0, 8)
         : [];
@@ -349,7 +362,10 @@ export function AiPanel({
       <div className="shrink-0 border-t border-line p-2">
         <div className="relative rounded-lg border border-line bg-ink-950/60 p-1.5 transition focus-within:border-accent/35">
           {menu ? (
-            <div className="absolute bottom-full left-0 right-0 z-20 mb-1.5 max-h-52 overflow-y-auto rounded-lg border border-line bg-ink-900 p-1 shadow-2xl">
+            <div
+              ref={menuListRef}
+              className="absolute bottom-full left-0 right-0 z-20 mb-1.5 max-h-64 overflow-y-auto rounded-lg border border-line bg-ink-900 p-1 shadow-2xl"
+            >
               <div className="px-1.5 pb-1 font-mono text-[8.5px] uppercase tracking-[0.12em] text-slate-600">
                 {t(menu.kind === "skill" ? "chat.skillMenu" : "chat.fileMenu")}
               </div>
@@ -359,6 +375,7 @@ export function AiPanel({
                     <button
                       key={skill.name}
                       type="button"
+                      data-menu-index={index}
                       onClick={() => pickSkill(skill.name)}
                       className={cn(
                         "flex w-full items-start gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.05]",
@@ -378,6 +395,7 @@ export function AiPanel({
                     <button
                       key={file.path}
                       type="button"
+                      data-menu-index={index}
                       onClick={() => pickFile(file.path)}
                       className={cn(
                         "flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.05]",
@@ -398,6 +416,11 @@ export function AiPanel({
                     : t("chat.menuEmpty")}
                 </p>
               )}
+              {menuTotal > menuOptions.length ? (
+                <p className="px-1.5 pb-0.5 pt-1 text-[9.5px] text-slate-600">
+                  {t("chat.menuMore", { count: menuTotal - menuOptions.length })}
+                </p>
+              ) : null}
             </div>
           ) : null}
           <Textarea
