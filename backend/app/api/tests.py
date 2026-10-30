@@ -26,17 +26,19 @@ async def run_tests(
     return TestRunOut.model_validate(test_run)
 
 
-@router.post("/tests/generate", response_model=TestRunOut)
+@router.post("/tests/generate", response_model=TestRunOut, status_code=202)
 async def generate_tests(
     workspace_id: uuid.UUID,
     payload: TestGenerationRequest,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ) -> TestRunOut:
-    """为指定符号生成测试文件并在临时副本里执行；不写入主工作区。"""
+    """为指定符号生成测试：立即返回 queued 记录，生成与执行在后台进行。"""
     workspace = await workspace_service.get_workspace(db, workspace_id)
-    test_run = await test_generation_service.generate_tests(
+    test_run = await test_generation_service.start_generation(
         db, workspace, payload.target, payload.timeout_seconds
     )
+    background_tasks.add_task(test_generation_service.execute_generation, test_run.id)
     return TestRunOut.model_validate(test_run)
 
 

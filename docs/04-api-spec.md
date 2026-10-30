@@ -459,19 +459,22 @@ data: {"status":"completed","result":{...}}
 { "target": "app.discount.PercentageDiscount.discount_for", "timeout_seconds": 300 }
 ```
 
+返回 `202` 和一条 `kind="generated"`、`status="queued"` 的记录；生成与执行在后台进行，
+客户端轮询 `GET /api/workspaces/{workspace_id}/tests` 直到状态结束。完成后的记录：
+
 ```json
 {
-  "id": "test-run-uuid",
   "kind": "generated",
   "language": "python",
-  "command": "python -m pytest -q tests/test_generated_discount_for.py",
+  "command": "python -m pytest tests/test_generated_discount_for.py",
   "status": "passed",
   "exit_code": 0,
   "summary": { "passed": 4, "failed": 0 },
   "artifact": {
     "target": "app.discount.PercentageDiscount.discount_for",
     "test_path": "tests/test_generated_discount_for.py",
-    "test_code": "from __future__ import annotations\n...",
+    "test_code": "from __future__ import annotations
+...",
     "run_target": "tests/test_generated_discount_for.py",
     "generation_tokens_in": 900,
     "generation_tokens_out": 400
@@ -480,10 +483,7 @@ data: {"status":"completed","result":{...}}
 }
 ```
 
-- `target` 是被测符号的 qualified name；重名时返回 409 `symbol_ambiguous` 并给出候选。
-- 生成的文件写进 `tempfile.mkdtemp()` 下的工作区副本，跑完即删。
-- Java 以生成代码里的类名为准定位测试（Surefire `-Dtest=<类名>`），文件名随类名。
-- 未配置 LLM 时返回 503 `llm_not_configured`。
+同一工作区已有 queued / running 记录时返回 `409 test_running`（测试运行与生成共用这个闸门）。
 
 ### GET /api/workspaces/{workspace_id}/tests
 

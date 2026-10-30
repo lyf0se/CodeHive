@@ -21,8 +21,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.gateway import LLMGateway
-from app.core.errors import AppError, NotFoundError
+from app.core.db import SessionLocal
+from app.core.errors import AppError, ConflictError, NotFoundError
 from app.kb.retrieval import hybrid_search, pack_context
+from app.models.enums import TestStatus
 from app.models.index import RepoFile, Symbol
 from app.models.test import TestRun
 from app.models.workspace import Workspace
@@ -214,12 +216,12 @@ def _existing_test_sample(root: Path, language: str, class_name: str) -> str:
     return ""
 
 
-async def generate_tests(
+async def _generate_payload(
     db: AsyncSession,
     workspace: Workspace,
     target: str,
-    timeout_seconds: int = 300,
-) -> TestRun:
+    timeout_seconds: int,
+) -> dict[str, Any]:
     gateway = LLMGateway()
     if not gateway.configured:
         raise AppError(503, "llm_not_configured", "LLM is not configured")
@@ -293,18 +295,16 @@ async def generate_tests(
         if language == "python"
         else f"mvn -B test -Dtest={run_target}"
     )
-    test_run = TestRun(
-        workspace_id=workspace.id,
-        language=language,
-        kind="generated",
-        command=command,
-        status=sandbox["status"],
-        exit_code=sandbox["exit_code"],
-        stdout=sandbox["stdout"],
-        stderr=sandbox["stderr"],
-        duration_ms=sandbox["duration_ms"],
-        summary=sandbox["summary"],
-        artifact={
+    return {
+        "language": language,
+        "command": command,
+        "status": sandbox["status"],
+        "exit_code": sandbox["exit_code"],
+        "stdout": sandbox["stdout"],
+        "stderr": sandbox["stderr"],
+        "duration_ms": sandbox["duration_ms"],
+        "summary": sandbox["summary"],
+        "artifact": {
             "target": symbol.qualified_name,
             "source_file": file_path,
             "test_path": relative_path,
@@ -314,11 +314,88 @@ async def generate_tests(
             "generation_tokens_in": result.tokens_in,
             "generation_tokens_out": result.tokens_out,
         },
+    }
+
+
+async def start_generation(
+    db: AsyncSession,
+    workspace: Workspace,
+    target: str,
+    timeout_seconds: int = 300,
+) -> TestRun:
+    """校验目标并落 queued 记录；生成 + 执行放到后台。"""
+    gateway = LLMGateway()
+    if not gateway.configured:
+        raise AppError(503, "llm_not_configured", "LLM is not configured")
+
+    root = Path(workspace.root_path)
+    if not root.is_dir():
+        raise AppError(400, "workspace_missing", "workspace root is missing")
+
+    symbol = await _load_symbol(db, workspace, target)
+    active = await db.scalar(
+        select(TestRun.id)
+        .where(
+            TestRun.workspace_id == workspace.id,
+            TestRun.status.in_([TestStatus.QUEUED.value, TestStatus.RUNNING.value]),
+        )
+        .limit(1)
+    )
+    if active is not None:
+        raise ConflictError("test_running", "a test run is already in progress")
+
+    test_run = TestRun(
+        workspace_id=workspace.id,
+        language=symbol.language or workspace.primary_language or "python",
+        kind="generated",
+        command=f"generate test · {target}",
+        status=TestStatus.QUEUED.value,
+        artifact={"target": target, "timeout_seconds": timeout_seconds},
     )
     db.add(test_run)
     await db.commit()
     await db.refresh(test_run)
     return test_run
+
+
+async def execute_generation(run_id: uuid.UUID) -> None:
+    """后台生成并执行测试；失败也写回记录，避免卡在 running。"""
+    async with SessionLocal() as db:
+        run = await db.get(TestRun, run_id)
+        if run is None:
+            return
+        run.status = TestStatus.RUNNING.value
+        await db.commit()
+
+        workspace = await db.get(Workspace, run.workspace_id)
+        if workspace is None:
+            run.status = TestStatus.ERROR.value
+            run.stderr = "workspace not found"
+            await db.commit()
+            return
+
+        artifact = run.artifact or {}
+        target = str(artifact.get("target") or "")
+        timeout_seconds = int(artifact.get("timeout_seconds") or 300)
+        try:
+            payload = await _generate_payload(db, workspace, target, timeout_seconds)
+        except Exception as exc:
+            run.status = TestStatus.ERROR.value
+            detail = getattr(exc, "message", None) or str(exc)
+            run.stderr = str(detail)[:2000]
+            await db.commit()
+            return
+
+        run.language = payload["language"]
+        run.command = payload["command"]
+        run.status = payload["status"]
+        run.exit_code = payload["exit_code"]
+        run.stdout = payload["stdout"]
+        run.stderr = payload["stderr"]
+        run.duration_ms = payload["duration_ms"]
+        run.summary = payload["summary"]
+        run.artifact = payload["artifact"]
+        await db.commit()
 
 
 async def _run_in_temp(

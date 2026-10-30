@@ -67,8 +67,7 @@ export default function TestsPage() {
     onSuccess: (result) => {
       setSelectedId(result.id);
       queryClient.invalidateQueries({ queryKey: ["tests", workspaceId] });
-      if (result.status === "passed") toast.success(t("te.genPassed"));
-      else toast.error(t("te.genFailed"), { description: t("common.exit", { code: result.exit_code ?? "—" }) });
+      toast.success(t("te.genQueued"));
     },
     onError: (error: Error) => toast.error(t("te.genError"), { description: error.message }),
   });
@@ -178,7 +177,7 @@ export default function TestsPage() {
                   className="w-full"
                   onClick={() => generate.mutate()}
                   loading={generate.isPending}
-                  disabled={!symbol.trim()}
+                  disabled={!symbol.trim() || busy}
                 >
                   <Wand2 className="h-3.5 w-3.5" />
                   {generate.isPending ? t("te.generating") : t("te.generateRun")}
