@@ -3,7 +3,7 @@ py-bug-001,direct,2,2,2,1,next_id 加锁；落盘后测试通过
 py-bug-002,direct,0,2,0,1,patch 未落盘（patch_failed），无有效改动
 py-feat-001,direct,2,2,2,1,新方法实现正确；notes 未要求补测试，测试通过
 py-feat-002,direct,2,2,2,1,remove/remove_order 正确；notes 未要求补测试
-py-ref-001,direct,1,2,2,1,只让 quote 复用 _subtotal；create_order 本身未计算小计，验收点与代码不符，按字面记部分完成
+py-ref-001,direct,2,2,2,1,数据集修正后重跑（E-pyref-fix-*）：_subtotal 抽出并在 quote 复用，测试通过
 py-test-001,direct,2,2,2,1,两条边界测试正确；测试通过
 jv-bug-001,direct,2,2,2,1,AtomicLong 改造正确；测试通过
 jv-bug-002,direct,0,2,0,1,patch 未落盘（patch_failed），无有效改动

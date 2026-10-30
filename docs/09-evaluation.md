@@ -1058,30 +1058,32 @@ rubric 规定 LLM 预标注不能写进 `agent_review.csv`，因此新增
   补测试的题（如 `py-feat-002`、`jv-bug-002`）不因"没写新测试"扣分。
 - **hallucination=0** 指回答中出现了 diff 里并不存在的改动或测试结论。
 
+评分中发现 `py-ref-001` 的验收点与样本仓库不符（`create_order` 本来就不计算小计）。
+已修正数据集描述，并在三个臂上各重跑该题一次（`2026-10-30-E-pyref-fix-*`，均
+correctness=2 / test=2 并落盘通过），主实验表按重跑结果更新。
+
 | 运行 | 臂 | correctness | minimality | test_result | 幻觉率 | 成功 | 成功率 |
 |---|---|---:|---:|---:|---:|---:|---:|
-| `E-single-kb-ab2` | single | 1.3750 | 2.0000 | 1.4375 | 0.0000 | 10/16 | 0.6250 |
-| `E-direct-ab2` | direct | 0.9375 | 2.0000 | 0.8750 | 0.0000 | 5/16 | 0.3125 |
-| `E-supervisor-fallback-a` | supervisor | 1.7500 | 1.9375 | 1.8125 | 0.0625 | 13/16 | 0.8125 |
+| `E-single-kb-ab2` | single | 1.4375 | 2.0000 | 1.4375 | 0.0000 | 11/16 | 0.6875 |
+| `E-direct-ab2` | direct | 1.0000 | 2.0000 | 0.8750 | 0.0000 | 6/16 | 0.3750 |
+| `E-supervisor-fallback-a` | supervisor | 1.8125 | 1.9375 | 1.8125 | 0.0625 | 14/16 | 0.8750 |
 
 与机械成功率、LLM 草稿的对比：
 
 | 运行 | 机械 | LLM 草稿 | 正式复核 |
 |---|---:|---:|---:|
-| single（KB） | 0.7500 | 0.5625 | 0.6250 |
-| direct | 0.5000 | 0.1875 | 0.3125 |
-| supervisor | 0.9375 | 0.5625 | 0.8125 |
+| single（KB） | 0.7500 | 0.5625 | 0.6875 |
+| direct | 0.5000 | 0.1875 | 0.3750 |
+| supervisor | 0.9375 | 0.5625 | 0.8750 |
 
 复核与草稿的主要分歧：
 
 - 草稿把"没有新增测试"一律记 `test_result=1`，即使 notes 并未要求补测试；复核按
-  rubric 原文处理，单 Agent 臂因此从 9 题回到 10 题。
+  rubric 原文处理，单 Agent 臂因此从 9 题回到 11 题。
 - 草稿把 supervisor 的 `jv-hard-002` 判为 `hallucination=0` 但 `test_result` 仍记 2；
   复核确认该题 `shipOrder` 与新增测试只出现在回答里、diff 中没有，记
   `correctness=1`、`test_result=1`、`hallucination=0`。
-- `py-ref-001` 的验收点写着"quote / create_order 复用"，但样本仓库的
-  `create_order` 本来就没有小计计算；三个臂都只改了 quote，统一记 correctness=1
-  并在 note 标注"验收点与代码不符"。这条建议回头修订数据集。
+- `py-ref-001`：修正验收描述后重跑，三个臂全部按 2 分计。
 
-复核说明：自动评审仍可能与人工判断有偏差，建议作者抽查边界题（`py-ref-001`、
-`jv-hard-002`、`py-hard-001`）后再用于论文。
+复核说明：自动评审仍可能与人工判断有偏差，建议作者抽查边界题（`jv-hard-002`、
+`py-hard-001`、`jv-hard-001`）后再用于论文。

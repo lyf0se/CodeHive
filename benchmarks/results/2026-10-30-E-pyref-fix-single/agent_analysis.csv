@@ -1,0 +1,2 @@
+﻿id,workspace,category,task_type,agent_mode,reviewer,approve,status,applied,success,iterations,interventions,diff_lines,duration_s,tokens_in,tokens_out,tokens_total,citations,steps,test_before,test_after,test_passed_after_apply,review_verdict,reviewer_rejections,test_failures,rework_sources,reviewer_unstable,tool_calls,delegations,subagent_roles,budget_exhausted,run_id,error
+py-ref-001,examples/sample-python,refactor,change,single,n/a,auto,completed,1,1,0,1,20,12.28,4440,264,4704,8,3,passed,passed,1,skipped,0,0,,0,0,0,{},0,30a7b6ae-cee1-404f-a99f-bc8eaf8f8b72,

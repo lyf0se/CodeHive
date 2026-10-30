@@ -39,8 +39,8 @@
       "workspace": "examples/sample-python",
       "task_type": "change",
       "category": "refactor",
-      "goal": "OrderService.quote 和 create_order 都在重复计算 items 小计，请抽成一个私有方法 _subtotal(items)，行为保持不变，现有测试必须全绿。",
-      "notes": "验收：新增 _subtotal 并被 quote / create_order 复用；返回金额与原来一致；不修改无关文件；14 个测试通过。相关文件 app/service.py。"
+      "goal": "OrderService.quote 中在计算 items 小计；请抽成私有方法 _subtotal(items) 并在 quote 中复用，行为保持不变，现有测试必须全绿。",
+      "notes": "验收：新增 _subtotal 并被 quote 复用；返回金额与原来一致；不修改无关文件；14 个测试通过。相关文件 app/service.py。"
     },
     {
       "id": "py-test-001",

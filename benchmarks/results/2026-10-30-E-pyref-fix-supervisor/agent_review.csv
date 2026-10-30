@@ -1,0 +1,2 @@
+﻿task_id,arm,correctness,minimality,test_result,hallucination,note
+py-ref-001,supervisor,2,2,2,1,数据集修正后重跑：_subtotal 抽出并只在 quote 复用；落盘后测试通过
