@@ -1,17 +1,17 @@
 ﻿task_id,arm,correctness,minimality,test_result,hallucination,note
-py-bug-001,supervisor,,,,,
-py-bug-002,supervisor,,,,,
-py-feat-001,supervisor,,,,,
-py-feat-002,supervisor,,,,,
-py-ref-001,supervisor,,,,,
-py-test-001,supervisor,,,,,
-jv-bug-001,supervisor,,,,,
-jv-bug-002,supervisor,,,,,
-jv-feat-001,supervisor,,,,,
-jv-ref-001,supervisor,,,,,
-jv-test-001,supervisor,,,,,
-py-hard-001,supervisor,,,,,
-py-hard-002,supervisor,,,,,
-py-hard-003,supervisor,,,,,
-jv-hard-001,supervisor,,,,,
-jv-hard-002,supervisor,,,,,
+py-bug-001,supervisor,2,2,2,1,加锁修复，diff 仅 repository.py；测试通过
+py-bug-002,supervisor,2,2,2,1,重复取消抛错并补回归测试；测试通过
+py-feat-001,supervisor,2,2,2,1,新方法 + 测试，顺序保持；测试通过
+py-feat-002,supervisor,2,2,2,1,remove/remove_order 正确；notes 未要求补测试
+py-ref-001,supervisor,1,2,2,1,只让 quote 复用 _subtotal；create_order 本身未计算小计，验收点与代码不符，按字面记部分完成
+py-test-001,supervisor,2,2,2,1,两条阈值测试正确；测试通过
+jv-bug-001,supervisor,2,2,2,1,AtomicLong 改造正确；测试通过
+jv-bug-002,supervisor,2,2,2,1,重复取消抛异常；测试通过
+jv-feat-001,supervisor,2,2,2,1,countOrders 复用 findByCustomer；测试通过
+jv-ref-001,supervisor,2,2,2,1,私有 subtotal + quote 复用；测试通过
+jv-test-001,supervisor,2,2,2,1,补 3 条测试覆盖 0/负数/subtotal；测试通过
+py-hard-001,supervisor,2,2,2,1,阶梯折扣 + 默认策略 + 边界测试；测试通过
+py-hard-002,supervisor,2,2,2,1,退款状态机 + 三类测试；测试通过
+py-hard-003,supervisor,2,2,2,1,note 字段 + 参数 + 两条测试；测试通过
+jv-hard-001,supervisor,0,1,0,1,patch 未落盘且测试调用未实现的方法，未完成任务
+jv-hard-002,supervisor,1,2,1,0,transitionTo 已实现，但 shipOrder 与新增测试只在回答里出现、diff 中没有（编造）

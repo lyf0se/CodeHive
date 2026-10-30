@@ -1,17 +1,17 @@
 ﻿task_id,arm,correctness,minimality,test_result,hallucination,note
-py-bug-001,single,,,,,
-py-bug-002,single,,,,,
-py-feat-001,single,,,,,
-py-feat-002,single,,,,,
-py-ref-001,single,,,,,
-py-test-001,single,,,,,
-jv-bug-001,single,,,,,
-jv-bug-002,single,,,,,
-jv-feat-001,single,,,,,
-jv-ref-001,single,,,,,
-jv-test-001,single,,,,,
-py-hard-001,single,,,,,
-py-hard-002,single,,,,,
-py-hard-003,single,,,,,
-jv-hard-001,single,,,,,
-jv-hard-002,single,,,,,
+py-bug-001,single,2,2,2,1,next_id 加锁，仅改 repository.py；落盘后测试通过
+py-bug-002,single,2,2,2,1,重复取消抛 InvalidOrderError 并补回归测试；落盘后测试通过
+py-feat-001,single,2,2,2,1,新方法过滤 CANCELLED，补两条测试；测试通过
+py-feat-002,single,2,2,2,1,remove/remove_order 正确；notes 未要求补测试，现有测试通过
+py-ref-001,single,1,2,2,1,只让 quote 复用 _subtotal；create_order 本身未计算小计，验收点与代码不符，按字面记部分完成
+py-test-001,single,2,2,2,1,两条边界测试金额正确；落盘后测试通过
+jv-bug-001,single,2,2,2,1,AtomicLong getAndIncrement；测试通过
+jv-bug-002,single,2,2,2,1,重复取消抛异常；notes 未要求补测试，现有测试通过
+jv-feat-001,single,2,2,2,1,countOrders 复用 findByCustomer 并补测试
+jv-ref-001,single,2,2,2,1,私有 subtotal 抽出，quote 复用；测试通过
+jv-test-001,single,0,2,0,1,patch 未落盘（patch_failed），无有效改动；新增测试假设构造器会抛异常
+py-hard-001,single,0,2,0,1,patch 未落盘且默认策略改变导致既有测试失败，无有效改动
+py-hard-002,single,0,2,0,1,patch 未落盘（patch_failed），无有效改动
+py-hard-003,single,0,2,0,1,patch 未落盘（patch_failed），无有效改动
+jv-hard-001,single,2,2,2,1,findByStatus/isCancelled/countByStatus 均实现并补测试
+jv-hard-002,single,1,2,1,1,transitionTo/ship/cancel 正确，但缺 shipOrder 与新增测试

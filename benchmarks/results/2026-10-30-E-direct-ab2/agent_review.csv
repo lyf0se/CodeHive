@@ -1,17 +1,17 @@
 ﻿task_id,arm,correctness,minimality,test_result,hallucination,note
-py-bug-001,direct,,,,,
-py-bug-002,direct,,,,,
-py-feat-001,direct,,,,,
-py-feat-002,direct,,,,,
-py-ref-001,direct,,,,,
-py-test-001,direct,,,,,
-jv-bug-001,direct,,,,,
-jv-bug-002,direct,,,,,
-jv-feat-001,direct,,,,,
-jv-ref-001,direct,,,,,
-jv-test-001,direct,,,,,
-py-hard-001,direct,,,,,
-py-hard-002,direct,,,,,
-py-hard-003,direct,,,,,
-jv-hard-001,direct,,,,,
-jv-hard-002,direct,,,,,
+py-bug-001,direct,2,2,2,1,next_id 加锁；落盘后测试通过
+py-bug-002,direct,0,2,0,1,patch 未落盘（patch_failed），无有效改动
+py-feat-001,direct,2,2,2,1,新方法实现正确；notes 未要求补测试，测试通过
+py-feat-002,direct,2,2,2,1,remove/remove_order 正确；notes 未要求补测试
+py-ref-001,direct,1,2,2,1,只让 quote 复用 _subtotal；create_order 本身未计算小计，验收点与代码不符，按字面记部分完成
+py-test-001,direct,2,2,2,1,两条边界测试正确；测试通过
+jv-bug-001,direct,2,2,2,1,AtomicLong 改造正确；测试通过
+jv-bug-002,direct,0,2,0,1,patch 未落盘（patch_failed），无有效改动
+jv-feat-001,direct,0,2,0,1,patch 未落盘，且 hunk 结构错误（方法提前闭合）
+jv-ref-001,direct,0,2,0,1,patch 未落盘，hunk 截断
+jv-test-001,direct,0,2,0,1,patch 未落盘（patch_failed），无有效改动
+py-hard-001,direct,0,2,0,1,patch 未落盘（patch_failed），无有效改动
+py-hard-002,direct,0,2,0,1,patch 未落盘（patch_failed），无有效改动
+py-hard-003,direct,2,2,1,1,note 字段与参数实现正确，但未补 notes 要求的两条测试
+jv-hard-001,direct,2,2,1,1,三个方法实现，但未补 notes 要求的状态计数测试
+jv-hard-002,direct,0,2,0,1,patch 未落盘（patch_failed），无有效改动
