@@ -248,4 +248,4 @@
 - 回答引用校验：不存在的文件、越界行号标记为未核实，流式与非流式都返回。
 - Supervisor 增加兜底 coder：主 Agent 没委派 coder 时补一次；E 组 supervisor 臂 0.8125 → 0.9375，no_patch 归零。
 - 前端重页面改懒加载，去掉手动 vendor chunk；入口 HTML 不再预加载 Monaco（约 4MB → 0）。
-
+- 文件级增量索引：未变文件直接复用符号/分块并重新解析关系；CodeHive 仓库全量 56.1s → 增量 5.2s。

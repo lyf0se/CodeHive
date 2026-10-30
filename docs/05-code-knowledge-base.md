@@ -344,19 +344,25 @@ P1：调用 bge-reranker-v2-m3，对 top 30 重排；失败时降级为 RRF 分�
 → 生成 citations
 ```
 
-## 11. 增量索引（P1）
+## 11. 增量索引
 
 ```text
 新索引任务开始
-→ 扫描文件，计算 content_hash
-→ 与上一活动代对比
-→ 未变更文件：复用 files / symbols / chunks / embedding
-→ 变更文件：重新解析
-→ 删除文件：从新代排除
-→ 新代完成后原子切换
+→ 以上一次 completed 快照为基线
+→ 逐文件比较 content_hash / size / skip_reason / language / indexed
+→ 未变文件：把 files / symbols / chunks / file_imports 拷进新代（符号 id 重映射）
+             embedding 留空，由 EmbeddingCache 按哈希回填
+→ 变更/新增文件：重新解析
+→ 删除文件：不出现在新代里
+→ 未变文件的 relations 复用，但按新符号表重新解析目标（避免悬空引用）
+→ 新代完成后原子切换 active_index_job_id
 ```
 
-Phase 0 先做全量索引；接口和表结构预留 `content_hash`，后续切换不需要改 schema。
+- 基线必须是 `completed` 快照；上一次失败时自动退回全量。
+- `force=true` 强制全量重建；`run_index_job` 会把排队阶段的 `force` 标记保留到执行阶段。
+- 端点返回的 `stats` 里有 `reused_files / parsed_files / removed_files / incremental`，
+  前端和实验脚本用它确认是否真的走了增量。
+- 实测（CodeHive 仓库，132 文件）：全量 56.1s，无改动增量 5.2s，符号/分块/关系计数一致。
 
 ## 12. 评测数据格式
 
