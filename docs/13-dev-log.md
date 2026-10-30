@@ -280,3 +280,10 @@
 - 修复工具循环尾部空回答：部分网关在“带 tool 历史、不传 tools”的流式请求里只返回 `tool_calls`，改用 `tool_choice=none` 强制出正文，并把模型在循环里已经写好的回答直接复用。
 - 新增内置技能 `git-summary`（`!git log/status/diff --stat` 演示命令注入）；其余内置技能补 `allowed-tools` 限制检索工具范围。
 - `GET /instructions?path=` 支持按当前打开文件查看生效的 AGENT.md，便于排查嵌套规则。
+- Phase 3：Hooks（`.codehive/hooks.json` 的 pre_tool / post_tool，可阻止调用、回写附注，危险命令跳过）、自动记忆整理（阈值触发 + `/memory` 强制整理）、F 组 Agent Harness 可复现评测。
+- 新增 `GET /memory` 与 `POST /memory/consolidate`；`/memory` 命令直接返回整理结果，不经过 LLM。
+- 工具循环接入 hooks：pre_tool 阻断记 error 步骤，post_tool 附注写回工具结果；配置按 mtime 缓存。
+- 补 `grep` 内置工具（工作区正则搜索，忽略目录、二进制与大小限制），子代理可用；Claude 风格的 `Grep` 现在映射到它。
+- 工具循环收尾追加“只输出自然语言”提示，并清理 `<invoke>` / `<tool_call>` / `</s>` 泄漏；`sanitize_model_text` 有单测覆盖代码示例误伤。
+- F 组首轮（6 题 × 2 次）：pass 10/12、path_recall 1.0、工具命中 1.0、平均 7 次工具调用 / 30.3s、malformed 0、stability 0.667；两处失败都是只写文件名导致的歧义引用。
+- 引用校验增强：唯一后缀匹配（`app/mcp/registry.py` → `backend/app/mcp/registry.py`）、索引外文件按工作区实际行数核对；歧义路径仍判未核实。

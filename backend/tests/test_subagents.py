@@ -92,7 +92,7 @@ def test_allowed_tool_names_maps_claude_names() -> None:
     assert _allowed_tool_names([]) is None
     names = _allowed_tool_names(["Read", "Grep", "Task"])
 
-    assert names == {"read_file", "search_code", "run_subagent"}
+    assert names == {"read_file", "grep", "run_subagent"}
 
 
 @pytest.mark.asyncio

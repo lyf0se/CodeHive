@@ -1,0 +1,90 @@
+{
+  "version": "v0.1",
+  "description": "F 组：Agent Harness 可复现评测。每个任务针对 CodeHive 仓库自身提一个可核实的问题，检查回答是否引用预期文件、是否用了检索/读文件工具、是否超预算；轨迹写入 results/<label>/traces/。",
+  "items": [
+    {
+      "id": "h-loop-001",
+      "prompt": "CodeHive 聊天里的工具调用循环在哪个文件实现？它如何做到客户端断开就中断工具和 LLM 请求？请给出文件与行号。",
+      "expect_paths": [
+        "backend/app/services/chat_service.py"
+      ],
+      "expect_tools": [
+        "search_code",
+        "grep",
+        "read_file"
+      ],
+      "max_tool_calls": 15,
+      "max_seconds": 240
+    },
+    {
+      "id": "h-skill-001",
+      "prompt": "CodeHive 是怎么发现技能的？项目级和用户级目录的优先级是什么？请给出实现文件。",
+      "expect_paths": [
+        "backend/app/skills/registry.py"
+      ],
+      "expect_tools": [
+        "search_code",
+        "grep",
+        "read_file"
+      ],
+      "max_tool_calls": 15,
+      "max_seconds": 240
+    },
+    {
+      "id": "h-mcp-001",
+      "prompt": "MCP 配置文件按什么顺序合并？哪个文件的优先级最高？请给出实现位置。",
+      "expect_paths": [
+        "backend/app/mcp/config.py"
+      ],
+      "expect_tools": [
+        "search_code",
+        "grep",
+        "read_file"
+      ],
+      "max_tool_calls": 15,
+      "max_seconds": 240
+    },
+    {
+      "id": "h-index-001",
+      "prompt": "增量索引是如何避免重复解析和重复 embedding 的？mtime 短路逻辑在哪个文件？",
+      "expect_paths": [
+        "backend/app/services/index_service.py"
+      ],
+      "expect_tools": [
+        "search_code",
+        "grep",
+        "read_file"
+      ],
+      "max_tool_calls": 15,
+      "max_seconds": 240
+    },
+    {
+      "id": "h-test-001",
+      "prompt": "Test Lab 怎么决定在哪个目录运行 pytest？请给出实现文件与关键函数。",
+      "expect_paths": [
+        "backend/app/services/test_service.py"
+      ],
+      "expect_tools": [
+        "search_code",
+        "grep",
+        "read_file"
+      ],
+      "max_tool_calls": 15,
+      "max_seconds": 240
+    },
+    {
+      "id": "h-ui-001",
+      "prompt": "前端 AI 面板的 Markdown 与 mermaid 渲染在哪个组件里？全屏查看是怎么实现的？",
+      "expect_paths": [
+        "frontend/src/components/ui/Markdown.tsx"
+      ],
+      "expect_tools": [
+        "search_code",
+        "grep",
+        "read_file"
+      ],
+      "max_tool_calls": 15,
+      "max_seconds": 240
+    }
+  ]
+}

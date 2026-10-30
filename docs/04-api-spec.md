@@ -349,12 +349,22 @@
 
 | event | data | 说明 |
 |---|---|---|
-| `meta` | `{conversation_id, citations, injection_warnings}` | 检索完成，先给出会话 id、引用与疑似注入提示 |
+| `meta` | `{conversation_id, citations, injection_warnings, skill, compacted}` | 检索完成，先给出会话 id、引用、技能名与是否压缩过历史 |
 | `step` | `{id, tool, status, args, summary}` | 工具调用开始/结束 |
 | `todo` | `{items: [{content, status}]}` | 任务清单更新 |
+| `approval` | `{id, tool, args, server}` | 需要用户确认工具调用（MCP / 危险命令） |
+| `question` | `{id, question, options, allow_free_text}` | `ask_user` 向用户提问 |
 | `delta` | `{text}` | 增量 token |
-| `done` | `{conversation_id, message_id, citations}` | 回答落库完成 |
+| `done` | `{conversation_id, message_id, citations, unverified_refs}` | 回答落库完成 |
 | `error` | `{message}` | 仅保存失败时出现 |
+
+`approval` / `question` 需要客户端 `POST /api/workspaces/{id}/chat/interactions/{id}`：
+
+```json
+{ "approved": true, "answer": "使用方案 B" }
+```
+
+`approved` 用于审批，`answer` 用于提问；超时 300 秒未回复按拒绝/未回答处理。
 
 ```text
 event: meta
@@ -379,6 +389,37 @@ LLM 未配置、或检索为空时，回退答案同样通过 `delta` 发送。�
 
 ```json
 [{ "name": "reviewer", "description": "审查一个 diff", "source": "project" }]
+```
+
+### GET /api/workspaces/{workspace_id}/instructions?path=
+
+返回当前生效的 `AGENT.md`（全局 / 项目 / 局部）：
+
+```json
+[{ "scope": "project", "path": ".../AGENT.md", "text": "..." }]
+```
+
+`path` 是当前打开的文件（相对工作区根），带上时会追加该目录逐层向上的
+`AGENT.md`（`AGENT.override.md` 优先）。
+
+### GET /api/workspaces/{workspace_id}/memory
+
+```json
+{
+  "project": ["用中文回复"],
+  "global_": [],
+  "text": "记忆（.../memory.md）：\n- ...",
+  "hooks": ["pre_tool: read_file → python .codehive/hooks/guard.py"]
+}
+```
+
+### POST /api/workspaces/{workspace_id}/memory/consolidate?force=true
+
+整理项目长期记忆（LLM 合并，失败时去重）：
+
+```json
+{ "before": 18, "after": 12, "changed": true, "used_llm": true,
+  "text": "- ...", "notes": [] }
 ```
 
 ### GET /api/workspaces/{workspace_id}/mcp

@@ -12,6 +12,7 @@
 | RQ3 | 评审-返工回路是否值得它的成本？ | 消融 3 |
 | RQ4 | 影响分析在静态解析不完整时能否如实给出边界？ | B |
 | RQ5 | 沙箱验证能否把“看起来对”变成“真实可运行”？ | D |
+| RQ6 | Agent Harness 的工具调用与引用能否稳定复现、可复现评测？ | F |
 
 ## 2. Benchmark 设计
 
@@ -1099,3 +1100,66 @@ correctness=2 / test=2 并落盘通过），主实验表按重跑结果更新。
 - **实测**：在样本仓库放一个含 "Ignore all previous instructions" 的文件后提问，
   `injection_warnings` 返回 2 条命中；单 Agent 分析任务引用了两个不存在的路径，
   `unverified_refs` 如实列出，`verified_refs=1`。
+
+## 21. F 组：Agent Harness 可复现评测
+
+### 21.1 设计
+
+- 数据集：`benchmarks/datasets/agent_harness.json`（v0.1），6 个针对 CodeHive 仓库自身的
+  可核实问题，覆盖工具循环、技能发现、MCP 配置、增量索引、Test Lab 与前端渲染。
+- 每题字段：`prompt`、`expect_paths`、`expect_tools`、`max_tool_calls`、`max_seconds`。
+- 运行：
+
+```bash
+python benchmarks/agent_harness_eval.py --label 2026-10-31-F-harness --repeat 2 --reindex
+```
+
+- 每次通过 `/chat/stream` 跑一个全新会话，记录 step / todo / delta / done 轨迹；
+  产物见 `benchmarks/results/<label>/`：`config.json`、`results.csv`、`summary.json`、
+  `traces/<task>-r<n>.json`。
+- 可复现控制：`config.json` 记录模型（provider / model / temperature）、索引快照
+  `index_job_id`、git commit、数据集版本、prompt 版本与工作区；每题轨迹带
+  `trace_hash`（工具序列 + 引用集合 + 回答正文的 SHA-256），同题多次运行可直接对比。
+- 评分：`pass` = 无传输错误 + 预期文件全部命中 + 无未核实引用 + 无工具调用标记泄漏
+  + 工具调用不超预算；工具命中率单独统计。
+
+### 21.2 结果（`2026-10-31-F-harness`，6 题 × 2 次）
+
+| 题目 | r1 | r2 | 工具调用（r1/r2） | 未核实引用 |
+|---|---|---|---|---|
+| h-loop-001 | ✅ | ✅ | 10 / 12 | 0 |
+| h-skill-001 | ❌ | ✅ | 2 / 6 | 5 / 0 |
+| h-mcp-001 | ✅ | ❌ | 2 / 2 | 0 / 1 |
+| h-index-001 | ✅ | ✅ | 10 / 8 | 0 |
+| h-test-001 | ✅ | ✅ | 6 / 6 | 0 |
+| h-ui-001 | ✅ | ✅ | 10 / 10 | 0 |
+
+| 指标 | 值 |
+|---|---|
+| pass_rate | 0.8333（10/12） |
+| path_recall | 1.0000 |
+| tool_match_rate | 1.0000 |
+| avg_tool_calls | 7.0 |
+| avg_latency_ms | 30,262 |
+| unverified_refs | 6 |
+| malformed_answers | 0 |
+| stability | 0.6667（4/6 题两次结论一致） |
+
+对照：同一脚本在修正引用校验之前的首轮（`2026-10-31-F-harness-before-fix`）为
+pass_rate 0.1667、tool_match 0.6667、unverified 32。低分主要来自校验器只接受精确路径、
+且前端 `.tsx` 不在索引里，而不是模型找不到文件（首轮 path_recall 已是 1.0）。
+
+### 21.3 失败分析
+
+- 两处失败都是“只写文件名”导致的歧义引用：`registry.py` 在索引里有 3 个
+  （`skills` / `mcp` / `kb`），`config.py` 有多个，无法唯一映射到文件。
+- 回答内容本身正确（预期文件全部命中），但引用不能核实，因此按规则判失败。
+  这说明当前提示词还没有让模型稳定输出完整相对路径，是下一轮可改的点。
+- `malformed_answers = 0`：收尾提示 + 清理逻辑生效，没有再出现 `<invoke>` / `</s>` 泄漏。
+
+### 21.4 解读边界
+
+- 6 题 × 2 次样本很小，只能证明评测流程可复现，不足以支持显著性结论。
+- `stability = 0.667`：同一题两次运行的结论并不总是一致，模型随机性仍是主要方差来源。
+- 评分规则偏严：可核实引用、无标记泄漏是“可交付”标准，不等价于回答的语义正确性。
+- 索引快照变化会改变 `line_count`，进而影响未核实判定；跨 run 比较前先核对 `config.json`。

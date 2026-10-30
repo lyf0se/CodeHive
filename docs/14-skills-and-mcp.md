@@ -77,8 +77,40 @@ context: fork
 - 合计上限 32 KiB（对齐 Codex 的 `project_doc_max_bytes`）；
 - `GET /api/workspaces/{workspace_id}/instructions` 返回当前生效的全部文件与来源路径。
 
-## 2. @ 文件引用
+## 1.4 Hooks（工具前后脚本）
 
+`<workspace>/.codehive/hooks.json`（项目级）与 `~/.codehive/hooks.json`（全局）：
+
+```json
+{
+  "hooks": {
+    "pre_tool": [
+      {"matcher": "read_file,search_code", "command": "python .codehive/hooks/guard.py",
+       "timeout": 10, "enabled": true}
+    ],
+    "post_tool": [
+      {"matcher": "*", "command": "python .codehive/hooks/audit.py", "enabled": true}
+    ]
+  }
+}
+```
+
+- stdin 一行 JSON：`{event, tool, arguments, workspace}`（post 还带 `output`）
+- 退出码 2 或 stdout `{"decision":"block","reason":"..."}` 阻止本次工具调用
+- stdout 文本或 `{"note": "..."}` 作为附注写回工具结果
+- 单条必须 `"enabled": true`；危险命令会被跳过
+- `GET /api/workspaces/{id}/memory` 会列出当前生效的 hooks
+
+## 1.5 记忆
+
+`.codehive/memory.md`（项目）与 `~/.codehive/memory.md`（全局），每轮注入上限
+4,000 字符。写入方式：`/remember 内容` 或 `remember` 工具。
+
+条目数 ≥ 15 或长度超过 70% 时，回答结束后后台整理一次；`/memory` 强制整理并
+直接返回结果。接口：`GET /workspaces/{id}/memory`、
+`POST /workspaces/{id}/memory/consolidate`。
+
+## 2. @ 文件引用
 在消息里写 `@相对路径`（最多 3 个，每个 20,000 字符）：
 
 - 路径经过工作区路径守卫，越界或不存在会被忽略

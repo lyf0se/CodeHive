@@ -40,6 +40,9 @@ class _FakeResult:
     def all(self) -> list[tuple[str, int]]:
         return self._rows
 
+    def scalars(self):
+        return iter([row[0] for row in self._rows])
+
 
 class _FakeSession:
     def __init__(self, rows: list[tuple[str, int]]) -> None:
@@ -60,3 +63,78 @@ async def test_verify_references_flags_missing_file_and_out_of_range_lines() -> 
     assert check.total == 3
     assert [ref.path for ref in check.valid] == ["app/service.py"]
     assert check.unverified == ["app/service.py:38-41", "app/gone.py:3"]
+
+
+@pytest.mark.asyncio
+async def test_verify_references_resolves_unique_basename() -> None:
+    check = await verify_references(
+        _FakeSession([("backend/app/services/chat_service.py", 900)]),
+        uuid.uuid4(),
+        "见 chat_service.py:10-20、gateway.py:5",
+    )
+
+    assert [ref.path for ref in check.valid] == ["chat_service.py"]
+    assert check.unverified == ["gateway.py:5"]
+
+
+@pytest.mark.asyncio
+async def test_verify_references_falls_back_to_the_workspace(tmp_path) -> None:
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.md").write_text("1\n2\n3\n4\n", encoding="utf-8")
+
+    check = await verify_references(
+        _FakeSession([]),
+        uuid.uuid4(),
+        "见 docs/a.md:2-4、docs/a.md:9、docs/missing.md:1",
+        tmp_path,
+    )
+
+    assert [ref.path for ref in check.valid] == ["docs/a.md"]
+    assert check.unverified == ["docs/a.md:9", "docs/missing.md:1"]
+
+
+@pytest.mark.asyncio
+async def test_verify_references_resolves_basename_through_the_filesystem(tmp_path) -> None:
+    target = tmp_path / "frontend" / "src" / "ui" / "Markdown.tsx"
+    target.parent.mkdir(parents=True)
+    target.write_text("a\nb\nc\nd\ne\n", encoding="utf-8")
+
+    check = await verify_references(
+        _FakeSession([]),
+        uuid.uuid4(),
+        "见 Markdown.tsx:2-4、Markdown.tsx:9",
+        tmp_path,
+    )
+
+    assert [ref.path for ref in check.valid] == ["Markdown.tsx"]
+    assert check.unverified == ["Markdown.tsx:9"]
+
+
+@pytest.mark.asyncio
+async def test_verify_references_keeps_ambiguous_basenames_unverified(tmp_path) -> None:
+    for folder in ("a", "b"):
+        target = tmp_path / folder / "gateway.py"
+        target.parent.mkdir(parents=True)
+        target.write_text("x\ny\n", encoding="utf-8")
+
+    check = await verify_references(
+        _FakeSession([]),
+        uuid.uuid4(),
+        "见 gateway.py:1",
+        tmp_path,
+    )
+
+    assert check.valid == []
+    assert check.unverified == ["gateway.py:1"]
+
+
+@pytest.mark.asyncio
+async def test_verify_references_resolves_paths_relative_to_a_subdirectory() -> None:
+    check = await verify_references(
+        _FakeSession([("backend/app/mcp/registry.py", 30)]),
+        uuid.uuid4(),
+        "见 app/mcp/registry.py:23 与 app/mcp/missing.py:3",
+    )
+
+    assert [ref.path for ref in check.valid] == ["app/mcp/registry.py"]
+    assert check.unverified == ["app/mcp/missing.py:3"]

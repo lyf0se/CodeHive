@@ -130,7 +130,14 @@ export function AiPanel({
 
   const menuOptions =
     menu?.kind === "skill"
-      ? (skills.data ?? [])
+      ? [
+          {
+            name: "remember",
+            description: t("chat.commandRemember"),
+          },
+          { name: "memory", description: t("chat.commandMemory") },
+          ...(skills.data ?? []),
+        ]
           .filter((skill) => skill.name.toLowerCase().includes(menu.query.toLowerCase()))
           .slice(0, 8)
       : menu?.kind === "file"

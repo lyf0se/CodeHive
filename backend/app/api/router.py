@@ -12,6 +12,7 @@ from app.api import (
     health,
     index,
     mcp,
+    memory,
     metrics,
     skills,
     tests,
@@ -27,6 +28,7 @@ api_router.include_router(index.router)
 api_router.include_router(files.router)
 api_router.include_router(skills.router)
 api_router.include_router(mcp.router)
+api_router.include_router(memory.router)
 api_router.include_router(chat.router)
 api_router.include_router(agents.router)
 api_router.include_router(tests.router)

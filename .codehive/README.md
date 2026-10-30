@@ -33,6 +33,41 @@ Agent 正文，会作为系统提示注入。$ARGUMENTS 是 /code-review 后面�
 
 内置技能：`code-review`、`impact-analysis`、`test-generation`、`experiment-report`、`git-summary`。
 
+## memory.md
+
+长期记忆，每轮注入（上限 4,000 字符）：
+
+- `/remember 内容` 或让助手调用 `remember` 工具写入；
+- 条目数 ≥ 15 或长度超过 70% 时，回答结束后自动整理；
+- `/memory` 强制整理并直接返回整理结果；
+- `GET /api/workspaces/{id}/memory` 查看项目/全局条目与生效的 hooks。
+
+`memory.md` 已加入 `.gitignore`。
+
+## hooks.json
+
+工具调用前后执行的脚本（示例见 `hooks.example.json`）：
+
+```json
+{
+  "hooks": {
+    "pre_tool": [
+      {"matcher": "read_file,search_code", "command": "python .codehive/hooks/guard.py",
+       "timeout": 10, "enabled": true}
+    ],
+    "post_tool": [
+      {"matcher": "*", "command": "python .codehive/hooks/audit.py", "enabled": true}
+    ]
+  }
+}
+```
+
+- stdin 收到 `{event, tool, arguments, workspace}`（post 还带 `output`）
+- 退出码 2 或 `{"decision": "block", "reason": "..."}` 阻止本次工具调用
+- stdout 文本或 `{"note": "..."}` 作为附注写回工具结果
+- 单条必须显式 `"enabled": true`；危险命令（`rm -rf`、`git push` 等）会被跳过
+- 项目级与 `~/.codehive/hooks.json` 都会加载，项目级先执行
+
 ## mcp.json
 
 MCP 服务器配置（与 Claude Code 的 `.mcp.json` 同格式）：

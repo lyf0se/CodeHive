@@ -29,7 +29,7 @@ async def test_attach_citation_check_merges_unverified_refs(monkeypatch: pytest.
     workspace = SimpleNamespace(active_index_job_id=uuid.uuid4())
     run = _FakeRun("见 app/service.py:1-2 和 app/nope.py:3")
 
-    async def fake_verify(db, index_job_id, text):  # noqa: ANN001
+    async def fake_verify(db, index_job_id, text, root=None):  # noqa: ANN001
         return CitationCheck(total=2, valid=[], unverified=["app/nope.py:3"])
 
     monkeypatch.setattr("app.kb.citations.verify_references", fake_verify)

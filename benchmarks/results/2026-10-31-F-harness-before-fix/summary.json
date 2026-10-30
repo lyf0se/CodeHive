@@ -1,0 +1,46 @@
+{
+  "label": "2026-10-31-F-harness",
+  "created_at": "2026-10-30T14:26:21.899182+00:00",
+  "dataset_version": "v0.1",
+  "prompt_version": "harness-v1",
+  "index_job_id": "86120d3f-af57-445d-b146-bd7f39d1660a",
+  "git_commit": "04fc25d57ac5a8aa0e70ef27ac35e9d087563783",
+  "repeat": 1,
+  "ai": {
+    "llm_provider": "qwen",
+    "llm_model": "qwen3.8-flash",
+    "llm_temperature": 0.1
+  },
+  "tasks": 6,
+  "runs": 6,
+  "pass_rate": 0.1667,
+  "path_recall": 1.0,
+  "tool_match_rate": 0.6667,
+  "avg_tool_calls": 5.67,
+  "avg_latency_ms": 30199,
+  "avg_chars": 1653,
+  "unverified_refs": 32,
+  "malformed_answers": 0,
+  "interventions": 0,
+  "stability": null,
+  "trace_hashes": {
+    "h-loop-001": [
+      "a6cbaf92e669be079f75fa73e08324bbb0bfb735c61750c925bb8191a65c6202"
+    ],
+    "h-skill-001": [
+      "a98be8aec64a2663081651fced3791712d3784d6bc2965e67b9992f7429cb72f"
+    ],
+    "h-mcp-001": [
+      "3ae70db1a67d9c5c58345843e86cf5e5b3f5ec8e02d38eb3ba21c26e6442c438"
+    ],
+    "h-index-001": [
+      "72b799367492ecb2bfc334765a04568df8fb5dd097d51c0a795bf5a6644291eb"
+    ],
+    "h-test-001": [
+      "be34ea6703f9c37a7626a44cb262978247d83ccedb006036cab366a5e25abc99"
+    ],
+    "h-ui-001": [
+      "ad6eabdade600656f4f58d4eda38b8fdf134c59a4ec300af22a3644670bf152d"
+    ]
+  }
+}

@@ -1,8 +1,9 @@
-"""问答里内置的 Agent 工具：检索、读文件、列目录、任务清单、记忆。"""
+"""问答里内置的 Agent 工具：检索、读文件、列目录、grep、任务清单、记忆。"""
 
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from pathlib import Path
 from typing import Any
@@ -10,12 +11,20 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.memory import append_memory
-from app.core.security import PathEscapeError, resolve_within
+from app.core.security import (
+    PathEscapeError,
+    is_binary_bytes,
+    resolve_within,
+    should_ignore_path,
+)
 from app.kb.retrieval import hybrid_search, rerank_preferred
 
 MAX_READ_LINES = 120
 MAX_READ_CHARS = 20_000
 MAX_TODO_ITEMS = 12
+MAX_GREP_FILES = 2000
+MAX_GREP_RESULTS = 50
+MAX_GREP_BYTES = 1_000_000
 
 TODO_STATUSES = {"pending", "in_progress", "completed"}
 
@@ -59,6 +68,23 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {"path": {"type": "string"}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "grep",
+            "description": "在工作区文件里按正则搜索文本，返回文件、行号和命中行。适合找符号、字符串。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string"},
+                    "path": {"type": "string", "description": "可选的目录或文件前缀"},
+                    "ignore_case": {"type": "boolean"},
+                    "max_results": {"type": "integer", "minimum": 1, "maximum": 50},
+                },
+                "required": ["pattern"],
             },
         },
     },
@@ -151,6 +177,8 @@ def tool_summary(output: dict[str, Any]) -> str:
         return str(output.get("error") or "failed")[:160]
     if "hits" in output:
         return f"{len(output['hits'])} hits"
+    if "matches" in output:
+        return f"{len(output['matches'])} matches"
     if "entries" in output:
         return f"{len(output['entries'])} entries"
     if "path" in output and "content" in output:
@@ -175,6 +203,37 @@ def summarize_arguments(raw: str, limit: int = 80) -> str:
     parts = [f"{key}={value}" for key, value in payload.items()]
     text = ", ".join(parts)
     return text[:limit]
+
+
+def _iter_source_files(base: Path, root: Path) -> Any:
+    """遍历工作区里的源码文件，跳过忽略目录与二进制/锁文件。"""
+    if base.is_file():
+        yield base
+        return
+    stack = [base]
+    seen = 0
+    while stack and seen < MAX_GREP_FILES:
+        current = stack.pop()
+        try:
+            entries = sorted(current.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                relative = entry.relative_to(root)
+            except ValueError:
+                continue
+            if entry.is_dir():
+                if should_ignore_path(str(relative), is_dir=True):
+                    continue
+                stack.append(entry)
+                continue
+            if should_ignore_path(str(relative), suffix=entry.suffix.lower()):
+                continue
+            yield entry
+            seen += 1
+            if seen >= MAX_GREP_FILES:
+                return
 
 
 async def run_builtin(
@@ -274,6 +333,51 @@ async def run_builtin(
                 {"name": item.name, "type": "dir" if item.is_dir() else "file"}
                 for item in entries[:200]
             ],
+        }, []
+
+    if name == "grep":
+        raw_pattern = str(arguments.get("pattern") or "").strip()
+        if not raw_pattern:
+            return {"ok": False, "error": "pattern is required"}, []
+        flags = re.IGNORECASE if arguments.get("ignore_case") else 0
+        try:
+            regex = re.compile(raw_pattern[:200], flags)
+        except re.error as exc:
+            return {"ok": False, "error": f"invalid pattern: {exc}"}, []
+        raw_path = str(arguments.get("path") or "").strip()
+        try:
+            base = resolve_within(root, raw_path or ".")
+        except PathEscapeError as exc:
+            return {"ok": False, "error": str(exc)}, []
+        if not base.exists():
+            return {"ok": False, "error": f"path not found: {raw_path}"}, []
+        limit = min(max(int(arguments.get("max_results") or 20), 1), MAX_GREP_RESULTS)
+        matches: list[dict[str, Any]] = []
+        truncated = False
+        for file_path in _iter_source_files(base, root):
+            try:
+                data = file_path.read_bytes()
+            except OSError:
+                continue
+            if len(data) > MAX_GREP_BYTES or is_binary_bytes(data):
+                continue
+            text = data.decode("utf-8", errors="replace")
+            relative = file_path.relative_to(root).as_posix()
+            for line_no, line in enumerate(text.splitlines(), start=1):
+                if regex.search(line):
+                    matches.append(
+                        {"path": relative, "line": line_no, "text": line.strip()[:200]}
+                    )
+                    if len(matches) >= limit:
+                        truncated = True
+                        break
+            if truncated:
+                break
+        return {
+            "ok": True,
+            "matches": matches,
+            "truncated": truncated,
+            "pattern": raw_pattern[:200],
         }, []
 
     if name == "todo_write":

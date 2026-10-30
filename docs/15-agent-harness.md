@@ -143,6 +143,9 @@ frontmatter 支持：
 | 内置工具与子代理 schema | `backend/app/agents/chat_tools.py` |
 | 只读子代理 | `backend/app/agents/subagents.py` |
 | 上下文压缩 | `backend/app/agents/compaction.py` |
+| Hooks | `backend/app/agents/hooks.py` |
+| 记忆整理 | `backend/app/agents/memory.py` |
+| 输出清理（工具标记） | `backend/app/agents/text_utils.py` |
 | 人工交互（审批 / 提问） | `backend/app/agents/interactions.py` |
 | 记忆 | `backend/app/agents/memory.py` |
 | 工具循环 / 流式 / 中断 | `backend/app/services/chat_service.py` |
@@ -167,14 +170,19 @@ frontmatter 支持：
 - ✅ **技能增强**：`allowed-tools`、`$ARGUMENTS`、`!command` 预注入、`context: fork`。
 - ✅ **后台子 Agent**：`run_subagent` 并发执行只读子任务，结果回流主对话。
 
-### Phase 3（后续）
+### Phase 3（已完成）
 
-- Hooks（工具前后脚本）、自动记忆整理、对 Agent 运行做可复现评测。
+- ✅ **Hooks**：`pre_tool` / `post_tool` 脚本，可阻止调用或写回附注。
+- ✅ **自动记忆整理**：阈值触发 + `/memory` 强制整理，LLM 合并/去重兜底。
+- ✅ **可复现评测**：F 组数据集 + `benchmarks/agent_harness_eval.py` 轨迹与打分。
+
+细节见 `docs/16-hooks-memory-and-agent-eval.md`。
 
 ## 6. 已知边界
 
 - 工具步骤只存在于当前流式回答，刷新后不恢复。
 - 工具循环固定 3 轮；子代理固定 4 轮，暂不支持嵌套子代理。
 - 子代理只有只读内置工具，不继承 MCP 工具。
-- `!command` 用系统 shell 执行；危险模式靠关键词拦截 + 用户确认，不是沙箱。
+- `!command` 与 hooks 用系统 shell 执行；危险模式靠关键词拦截 + 用户确认，不是沙箱。
 - 上下文压缩只压缩对话消息，不压缩当前轮的检索上下文。
+- 记忆整理只处理项目记忆，全局记忆需手工维护。

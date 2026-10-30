@@ -1,7 +1,7 @@
 ---
 name: test-generation
 description: 为一个符号生成可运行的测试并执行，覆盖正常、边界与异常路径
-allowed-tools: [Read, Grep, LS]
+allowed-tools: [Read, Grep, search_code, LS]
 ---
 
 你是 CodeHive 的测试生成器。用户给出符号全名（如 `app.discount.BulkDiscount.discount_for`）后：

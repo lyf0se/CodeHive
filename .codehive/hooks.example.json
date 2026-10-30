@@ -1,0 +1,20 @@
+{
+  "hooks": {
+    "pre_tool": [
+      {
+        "matcher": "read_file,search_code,grep",
+        "command": "python .codehive/hooks/guard.py",
+        "timeout": 10,
+        "enabled": false
+      }
+    ],
+    "post_tool": [
+      {
+        "matcher": "*",
+        "command": "python .codehive/hooks/audit.py",
+        "timeout": 10,
+        "enabled": false
+      }
+    ]
+  }
+}

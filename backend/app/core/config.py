@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     sandbox_mode: str = "subprocess"  # subprocess | docker
     # MCP：总开关；单个服务器还要在 .mcp.json 里显式 enabled=true 才会被启动
     mcp_enabled: bool = True
+    # Hooks：总开关；单个 hook 还要在 .codehive/hooks.json 里显式 enabled=true
+    hooks_enabled: bool = True
     sandbox_python_image: str = "codehive/sandbox-python:0.1"
     sandbox_java_image: str = "codehive/sandbox-java:0.1"
     sandbox_java_cache_volume: str = "codehive-m2"

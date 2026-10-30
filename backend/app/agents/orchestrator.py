@@ -189,7 +189,10 @@ async def attach_citation_check(db: AsyncSession, run: AgentRun) -> None:
     from app.kb.citations import verify_references
 
     try:
-        check = await verify_references(db, workspace.active_index_job_id, answer)
+        root = Path(workspace.root_path) if getattr(workspace, "root_path", None) else None
+        check = await verify_references(
+            db, workspace.active_index_job_id, answer, root
+        )
     except Exception:
         logger.warning("citation check failed for run %s", run.id, exc_info=True)
         return

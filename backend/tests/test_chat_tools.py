@@ -67,3 +67,47 @@ async def test_remember_appends_to_memory(tmp_path: Path) -> None:
     assert result["ok"] is True
     memory = (tmp_path / ".codehive" / "memory.md").read_text(encoding="utf-8")
     assert "用户偏好中文回复" in memory
+
+
+@pytest.mark.asyncio
+async def test_grep_finds_matches_and_skips_ignored_dirs(tmp_path: Path) -> None:
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "service.py").write_text("def load_x():\n    return 1\n", encoding="utf-8")
+    (tmp_path / ".venv").mkdir()
+    (tmp_path / ".venv" / "ignored.py").write_text("def load_x():\n    return 2\n", encoding="utf-8")
+
+    result, _ = await run_builtin(
+        "grep",
+        {"pattern": r"def load_", "path": "."},
+        db=None,  # type: ignore[arg-type]
+        index_job_id=None,
+        root=tmp_path,
+    )
+
+    assert result["ok"] is True
+    assert [match["path"] for match in result["matches"]] == ["app/service.py"]
+    assert result["matches"][0]["line"] == 1
+
+
+@pytest.mark.asyncio
+async def test_grep_respects_max_results_and_invalid_pattern(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("x\nx\nx\n", encoding="utf-8")
+
+    limited, _ = await run_builtin(
+        "grep",
+        {"pattern": "x", "max_results": 2},
+        db=None,  # type: ignore[arg-type]
+        index_job_id=None,
+        root=tmp_path,
+    )
+    assert len(limited["matches"]) == 2
+    assert limited["truncated"] is True
+
+    broken, _ = await run_builtin(
+        "grep",
+        {"pattern": "("},
+        db=None,  # type: ignore[arg-type]
+        index_job_id=None,
+        root=tmp_path,
+    )
+    assert broken["ok"] is False

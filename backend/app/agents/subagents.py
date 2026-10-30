@@ -14,12 +14,13 @@ from typing import Any
 
 from app.agents.chat_tools import BUILTIN_SCHEMAS, run_builtin, tool_summary
 from app.agents.gateway import LLMGateway
+from app.agents.text_utils import FINAL_ANSWER_NUDGE, sanitize_model_text
 from app.core.db import SessionLocal
 
 MAX_ROUNDS = 4
 MAX_PROMPT_CHARS = 8000
 MAX_RESULT_CHARS = 6000
-READONLY_TOOLS = ("search_code", "read_file", "list_dir")
+READONLY_TOOLS = ("search_code", "read_file", "list_dir", "grep")
 
 SUBAGENT_SYSTEM = """你是 CodeHive 派出的只读子代理，负责处理一个独立的调研/分析任务。
 你可以调用 search_code、read_file、list_dir 查看代码，但不要修改任何文件。
@@ -136,10 +137,11 @@ async def run_task(
 async def _final_answer(gateway: LLMGateway, messages: list[dict[str, Any]]) -> str:
     """带 tool 历史直接请求纯文本时，部分网关会继续返回 tool_calls；
     显式 `tool_choice="none"` 才会给出正文。"""
+    messages.append({"role": "system", "content": FINAL_ANSWER_NUDGE})
     final = await gateway.complete_with_tools(
         messages, _tools(), tool_choice="none", temperature=0, max_tokens=800
     )
-    return (final.content or "").strip()
+    return sanitize_model_text((final.content or "").strip())
 
 
 async def _run_tool(
