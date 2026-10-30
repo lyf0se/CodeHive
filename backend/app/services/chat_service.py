@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from pathlib import Path
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -20,6 +21,7 @@ from app.models.chat import Conversation, Message
 from app.models.enums import MessageRole
 from app.models.workspace import Workspace
 from app.schemas.chat import ChatRequest, ChatResponse, Citation, ConversationOut, MessageOut
+from app.skills.commands import extract_mentions, load_mentions, parse_skill_command, render_mentions
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +124,7 @@ async def answer_question(
         citations=prepared.citations,
         unverified_refs=check.unverified,
         injection_warnings=prepared.injection_warnings,
+        skill=prepared.skill,
     )
 
 
@@ -133,8 +136,9 @@ class PreparedChat:
     index_job_id: uuid.UUID
     citations: list[Citation]
     hits: list[RetrievedChunk]
-    messages: list[dict[str, str]]
+    messages: list[dict[str, Any]]
     injection_warnings: list[str]
+    skill: str | None = None
 
 
 async def prepare_chat(
@@ -155,14 +159,21 @@ async def prepare_chat(
     await db.flush()
     history = await _load_history(db, conversation.id, user_message.id)
 
+    root = Path(workspace.root_path)
+    question, skill = parse_skill_command(payload.message, root)
+    mentions = load_mentions(root, extract_mentions(question))
+
     hits = await hybrid_search(
         db,
         workspace.active_index_job_id,
-        payload.message,
+        question,
         top_k=payload.top_k,
         rerank=rerank_preferred(),
     )
     citations = [
+        Citation(path=item.path, start_line=1, end_line=item.line_count, score=0.0)
+        for item in mentions
+    ] + [
         Citation(
             path=hit.path,
             start_line=hit.start_line,
@@ -172,19 +183,37 @@ async def prepare_chat(
         )
         for hit in hits
     ]
-    messages: list[dict[str, str]] = []
-    warnings: list[str] = []
+
+    parts: list[str] = []
+    mention_block = render_mentions(mentions)
+    if mention_block:
+        parts.append(mention_block)
     if hits:
-        context = pack_context(hits)
-        warnings = scan_untrusted(context)
-        messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            *history,
-            {
-                "role": "user",
-                "content": f"问题：{payload.message}\n\n{wrap_untrusted(context)}",
-            },
-        ]
+        parts.append(pack_context(hits))
+    context = "\n\n".join(parts)
+
+    messages: list[dict[str, Any]] = []
+    warnings = scan_untrusted(context)
+    systems = [{"role": "system", "content": SYSTEM_PROMPT}]
+    if skill is not None:
+        systems.append(
+            {"role": "system", "content": f"技能：{skill.name}\n\n{skill.body}"}
+        )
+    user_content = f"问题：{question}"
+    if context:
+        user_content += f"\n\n{wrap_untrusted(context)}"
+    messages = [*systems, *history, {"role": "user", "content": user_content}]
+
+    gateway = LLMGateway()
+    if gateway.configured:
+        try:
+            from app.mcp.registry import chat_tools, run_tool_loop
+
+            tools, mapping = await chat_tools(root)
+            if tools:
+                messages = await run_tool_loop(gateway, messages, tools, mapping)
+        except Exception:
+            logger.warning("mcp tool loop failed", exc_info=True)
 
     # Commit the question before the long streaming call so the conversation
     # exists even if the client hangs up mid-answer.
@@ -196,6 +225,7 @@ async def prepare_chat(
         hits=list(hits),
         messages=messages,
         injection_warnings=warnings,
+        skill=skill.name if skill is not None else None,
     )
 
 
@@ -212,6 +242,7 @@ async def stream_answer(
         "conversation_id": str(prepared.conversation_id),
         "citations": [citation.model_dump() for citation in prepared.citations],
         "injection_warnings": prepared.injection_warnings,
+        "skill": prepared.skill,
     }
 
     content = ""

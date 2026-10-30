@@ -5,17 +5,20 @@ import {
   Bot,
   CornerDownLeft,
   Database,
+  FileCode2,
   History,
   Plus,
   Sparkles,
   User,
   X,
 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 
 import { Button } from "@/components/ui/Button";
 import { Textarea } from "@/components/ui/Field";
 import { Markdown } from "@/components/ui/Markdown";
+import { api } from "@/lib/api";
 import { useI18n } from "@/i18n";
 import type { Citation } from "@/lib/types";
 import { cn, timeAgo } from "@/lib/utils";
@@ -55,6 +58,19 @@ export function AiPanel({
     stop,
   } = useChatSession(workspaceId);
 
+  const [menu, setMenu] = useState<{ kind: "skill" | "file"; query: string } | null>(null);
+  const skills = useQuery({
+    queryKey: ["skills", workspaceId],
+    queryFn: () => api.skills(workspaceId!),
+    enabled: Boolean(workspaceId) && menu?.kind === "skill",
+    staleTime: 60_000,
+  });
+  const mentionFiles = useQuery({
+    queryKey: ["mention-files", workspaceId, menu?.query],
+    queryFn: () => api.files(workspaceId!, menu?.query ?? "", 8),
+    enabled: Boolean(workspaceId) && menu?.kind === "file" && (menu?.query.length ?? 0) > 0,
+  });
+
   // Follow the stream only while the reader is already at the bottom, so
   // scrolling back through history isn't yanked away by new tokens.
   useEffect(() => {
@@ -70,6 +86,40 @@ export function AiPanel({
       `/w/${workspaceId}/code?path=${encodeURIComponent(citation.path)}&line=${citation.start_line}`,
     );
   };
+
+  const updateMenu = (value: string, caret: number) => {
+    const before = value.slice(0, caret);
+    const skill = /^\/([\w-]*)$/.exec(before);
+    if (skill) {
+      setMenu({ kind: "skill", query: skill[1] });
+      return;
+    }
+    const file = /(?:^|\s)@([\w./\-]*)$/.exec(before);
+    if (file) {
+      setMenu({ kind: "file", query: file[1] });
+      return;
+    }
+    setMenu(null);
+  };
+
+  const pickSkill = (name: string) => {
+    setInput(`/${name} `);
+    setMenu(null);
+  };
+
+  const pickFile = (path: string) => {
+    setInput((value) => value.replace(/@([\w./\-]*)$/, `@${path} `));
+    setMenu(null);
+  };
+
+  const menuOptions =
+    menu?.kind === "skill"
+      ? (skills.data ?? [])
+          .filter((skill) => skill.name.toLowerCase().includes(menu.query.toLowerCase()))
+          .slice(0, 8)
+      : menu?.kind === "file"
+        ? (mentionFiles.data ?? []).slice(0, 8)
+        : [];
 
   return (
     <aside
@@ -194,13 +244,71 @@ export function AiPanel({
       </div>
 
       <div className="shrink-0 border-t border-line p-2">
-        <div className="rounded-lg border border-line bg-ink-950/60 p-1.5 transition focus-within:border-accent/35">
+        <div className="relative rounded-lg border border-line bg-ink-950/60 p-1.5 transition focus-within:border-accent/35">
+          {menu ? (
+            <div className="absolute bottom-full left-0 right-0 z-20 mb-1.5 max-h-52 overflow-y-auto rounded-lg border border-line bg-ink-900 p-1 shadow-2xl">
+              <div className="px-1.5 pb-1 font-mono text-[8.5px] uppercase tracking-[0.12em] text-slate-600">
+                {t(menu.kind === "skill" ? "chat.skillMenu" : "chat.fileMenu")}
+              </div>
+              {menuOptions.length ? (
+                menu.kind === "skill" ? (
+                  (menuOptions as { name: string; description: string }[]).map((skill) => (
+                    <button
+                      key={skill.name}
+                      type="button"
+                      onClick={() => pickSkill(skill.name)}
+                      className="flex w-full items-start gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.05]"
+                    >
+                      <span className="shrink-0 font-mono text-[11px] text-slate-200">
+                        /{skill.name}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-[10px] text-slate-500">
+                        {skill.description}
+                      </span>
+                    </button>
+                  ))
+                ) : (
+                  (menuOptions as { path: string }[]).map((file) => (
+                    <button
+                      key={file.path}
+                      type="button"
+                      onClick={() => pickFile(file.path)}
+                      className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.05]"
+                    >
+                      <FileCode2 className="h-3 w-3 shrink-0 text-slate-600" />
+                      <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-300">
+                        {file.path}
+                      </span>
+                    </button>
+                  ))
+                )
+              ) : (
+                <p className="px-1.5 py-2 text-[10px] text-slate-600">
+                  {menu.kind === "file" && !menu.query
+                    ? t("chat.fileMenuHint")
+                    : t("chat.menuEmpty")}
+                </p>
+              )}
+            </div>
+          ) : null}
           <Textarea
             value={input}
-            onChange={(event) => setInput(event.target.value)}
+            onChange={(event) => {
+              setInput(event.target.value);
+              updateMenu(
+                event.target.value,
+                event.target.selectionStart ?? event.target.value.length,
+              );
+            }}
             onKeyDown={(event) => {
+              if (event.key === "Escape" && menu) {
+                event.preventDefault();
+                setMenu(null);
+                return;
+              }
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
+                setMenu(null);
                 void send();
               }
             }}
@@ -212,6 +320,9 @@ export function AiPanel({
           <div className="flex items-center gap-1 px-1">
             <span className="flex items-center gap-1 font-mono text-[8.5px] text-slate-700">
               <CornerDownLeft className="h-2.5 w-2.5" /> {t("chat.sendHint")}
+            </span>
+            <span className="hidden font-mono text-[8.5px] text-slate-700 sm:inline">
+              {t("chat.composerHint")}
             </span>
             {pending ? (
               <Button
@@ -268,6 +379,12 @@ function MessageRow({
         <Bot className="h-3 w-3 text-accent" />
       </div>
       <div className="min-w-0 flex-1">
+        {message.skill ? (
+          <div className="mb-1 inline-flex items-center gap-1 rounded border border-accent/25 bg-accent/10 px-1.5 py-0.5 font-mono text-[9px] text-accent-soft">
+            <Sparkles className="h-2.5 w-2.5" />
+            {message.skill}
+          </div>
+        ) : null}
         {message.streaming && !message.content ? (
           <div className="flex items-center gap-1.5 text-[10.5px] text-slate-500">
             {[0, 1, 2].map((index) => (

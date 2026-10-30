@@ -26,6 +26,7 @@ class ChatResponse(BaseModel):
     citations: list[Citation] = Field(default_factory=list)
     unverified_refs: list[str] = Field(default_factory=list)
     injection_warnings: list[str] = Field(default_factory=list)
+    skill: str | None = None
     agent_run_id: uuid.UUID | None = None
 
 

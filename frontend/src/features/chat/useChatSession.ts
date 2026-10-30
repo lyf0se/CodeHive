@@ -13,6 +13,7 @@ export interface UiMessage {
   citations?: Citation[];
   unverified?: string[];
   injection?: string[];
+  skill?: string;
   failed?: boolean;
   streaming?: boolean;
 }
@@ -121,6 +122,9 @@ export function useChatSession(workspaceId?: string) {
             setConversationId(meta.conversation_id);
             if (meta.injection_warnings?.length) {
               patch({ injection: meta.injection_warnings });
+            }
+            if (meta.skill) {
+              patch({ skill: meta.skill });
             }
           },
           onDelta: (piece) =>

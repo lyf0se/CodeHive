@@ -11,7 +11,9 @@ from app.api import (
     fs,
     health,
     index,
+    mcp,
     metrics,
+    skills,
     tests,
     workspaces,
 )
@@ -23,6 +25,8 @@ api_router.include_router(fs.router)
 api_router.include_router(workspaces.router)
 api_router.include_router(index.router)
 api_router.include_router(files.router)
+api_router.include_router(skills.router)
+api_router.include_router(mcp.router)
 api_router.include_router(chat.router)
 api_router.include_router(agents.router)
 api_router.include_router(tests.router)

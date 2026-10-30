@@ -139,6 +139,7 @@ export interface ChatResponse {
   citations: Citation[];
   unverified_refs?: string[];
   injection_warnings?: string[];
+  skill?: string | null;
   agent_run_id: string | null;
 }
 
@@ -230,6 +231,12 @@ export interface RunEvent {
   run_id: string;
   payload: Record<string, unknown>;
   at: string;
+}
+
+export interface Skill {
+  name: string;
+  description: string;
+  source: string;
 }
 
 export interface TestRun {

@@ -1,0 +1,106 @@
+# 14 · Skills 与 MCP
+
+> 版本：v0.1 · 2026-10-30
+
+## 1. Skills
+
+### 1.1 目录与格式
+
+与 Claude Code 一致：`<root>/.claude/skills/<name>/SKILL.md`。
+
+- 项目级：`<workspace>/.claude/skills`
+- 用户级：`~/.claude/skills`
+- 同名时项目级覆盖用户级
+
+`SKILL.md` 用 frontmatter 描述：
+
+```markdown
+---
+name: reviewer
+description: 审查一个 diff 的正确性与最小性
+---
+
+这里是技能正文，会原样进入系统提示。
+```
+
+缺少 `name` 时用目录名；正文最多读取 20,000 字符。
+
+### 1.2 调用方式
+
+在 AI 助手里输入 `/name 你的请求`：
+
+- `/name` 必须是已发现的技能名，否则按普通文本处理
+- 技能正文作为一条 system 消息注入，问题本身仍用于检索
+- 没有参数时，问题退化为“请按照技能 name 的说明处理当前请求”
+- 回答上方会显示技能名徽章；`meta` 事件里带 `skill` 字段
+
+接口：`GET /api/workspaces/{workspace_id}/skills` → `[{name, description, source}]`。
+
+输入 `/` 会弹出技能菜单，支持按名字过滤，点击插入 `/name `。
+
+## 2. @ 文件引用
+
+在消息里写 `@相对路径`（最多 3 个，每个 20,000 字符）：
+
+- 路径经过工作区路径守卫，越界或不存在会被忽略
+- 文件内容以 `<file path="...">` 定界块加入上下文，和检索结果一起按不可信内容处理
+- 被引用的文件会出现在引用列表里（score=0），可以点击跳到编辑器
+
+输入 `@` 会弹出文件名搜索菜单（走 `/files` 索引搜索），点击插入 `@path `。
+
+## 3. MCP
+
+### 3.1 配置
+
+工作区根目录 `.mcp.json`（Claude Code 同名约定）：
+
+```json
+{
+  "mcpServers": {
+    "echo": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-everything"],
+      "env": { "TOKEN": "..." },
+      "enabled": true
+    }
+  }
+}
+```
+
+安全边界：
+
+- 全局开关 `MCP_ENABLED`（默认 true）
+- **单个服务器必须显式 `"enabled": true`**，否则不会被启动
+- 目前只支持 stdio 传输（`command` + `args` + `env`）；`url` 形式留待后续
+
+### 3.2 工具调用
+
+- 启用的服务器在首轮对话时握手、`tools/list`，结果缓存 60 秒
+- 工具名以 `server__tool` 暴露给模型；输入 schema 直接透传
+- 对话准备阶段最多两轮工具调用：模型选工具 → 执行 → 结果作为 `tool` 消息 → 最后一轮流式回答
+- 工具失败会以 `{ok: false, error}` 回给模型，不中断对话
+
+### 3.3 接口
+
+`GET /api/workspaces/{workspace_id}/mcp`：
+
+```json
+[
+  {
+    "name": "echo",
+    "command": "npx",
+    "enabled": true,
+    "tools": [{ "name": "echo", "description": "Echo text" }],
+    "error": ""
+  }
+]
+```
+
+只对启用的服务器探测工具；启动失败时 `error` 给出原因，不影响其他服务器。
+
+## 4. 已知限制
+
+- 输入菜单只支持点击选择，没有方向键导航
+- MCP 只支持 stdio；SSE / Streamable HTTP 未实现
+- MCP 工具没有人工审批环节，启用即执行；生产环境应增加确认步骤
+- 技能正文直接进系统提示，没有按 token 预算裁剪（正文上限 20k 字符）

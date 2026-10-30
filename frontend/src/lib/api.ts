@@ -25,6 +25,7 @@ import type {
   RunDetail,
   RunEvent,
   SearchHit,
+  Skill,
   TestRun,
   Workspace,
 } from "@/lib/types";
@@ -35,6 +36,7 @@ export interface ChatStreamMeta {
   conversation_id: string;
   citations: Citation[];
   injection_warnings?: string[];
+  skill?: string | null;
 }
 
 export interface ChatStreamDone {
@@ -288,6 +290,7 @@ export const api = {
 
     if (failure) throw failure;
   },
+  skills: (id: string) => request<Skill[]>(`/workspaces/${id}/skills`),
   conversations: (id: string) =>
     request<Conversation[]>(`/workspaces/${id}/conversations`),
   messages: (id: string, conversationId: string) =>

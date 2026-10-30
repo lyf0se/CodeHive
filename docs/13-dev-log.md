@@ -265,3 +265,5 @@
 - 测试生成也改为异步：POST /tests/generate 立即返回 202 + queued（0.17s），LLM 生成与临时副本执行转后台，前端轮询。
 - 提示注入防护：扫描 + 定界包裹，问答返回 injection_warnings；Supervisor 工具结果同样扫描并记 note。
 - Agent 回答引用校验：运行结果附带 verified_refs / unverified_refs，详情页提示。
+- Skills：发现 .claude/skills 的 SKILL.md，/name 注入正文；@path 引用文件（路径守卫、限 3 个）。
+- MCP：.mcp.json stdio 服务器（显式 enabled 才启动），工具转 function schema，两轮工具循环后流式回答；新增 /skills、/mcp 接口。

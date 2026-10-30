@@ -371,6 +371,23 @@ LLM 未配置、或检索为空时，回退答案同样通过 `delta` 发送。�
 
 ### GET /api/conversations/{conversation_id}/messages
 
+### GET /api/workspaces/{workspace_id}/skills
+
+返回项目与用户级 Skill（同名项目优先）：
+
+```json
+[{ "name": "reviewer", "description": "审查一个 diff", "source": "project" }]
+```
+
+### GET /api/workspaces/{workspace_id}/mcp
+
+返回 `.mcp.json` 里的服务器；只对 `enabled: true` 的服务器探测工具：
+
+```json
+[{ "name": "echo", "command": "npx", "enabled": true,
+   "tools": [{ "name": "echo", "description": "Echo text" }], "error": "" }]
+```
+
 ## 8. 多智能体
 
 > Agent 运行结束时会把 `answer` 里的 `path:line` 与当前索引核对，结果里附带
