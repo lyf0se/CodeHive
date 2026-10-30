@@ -1,8 +1,8 @@
-"""项目与用户级 Skill 的发现与读取。
+"""项目与用户级 Agent 模板的发现与读取。
 
-目录约定与 Claude Code 一致：`<root>/.claude/skills/<name>/SKILL.md`。
-项目级优先于用户级；同名时项目覆盖用户。frontmatter 只解析 `name` / `description`
-两个字段，其余内容原样作为技能说明。
+目录约定：`.codehive/agents/<name>/AGENT.md`（也支持 `.agents/agents`）。
+`.codehive` 优先于 `.agents`，项目级优先于用户级。frontmatter 只解析
+`name` / `description` 两个字段，其余内容原样作为 Agent 说明。
 """
 
 from __future__ import annotations
