@@ -365,7 +365,7 @@ P1：调用 bge-reranker-v2-m3，对 top 30 重排；失败时降级为 RRF 分�
 - 实测（CodeHive 仓库，136 文件）：全量 9.7–14s（分批并行解析 + 4 路 embedding），
   无改动增量约 5s，符号/分块/关系计数一致。
 - 文件读取、tree-sitter 解析与切块通过 `asyncio.to_thread` 移出事件循环，索引期间 API 仍可响应
-  （全量索引时 `/health` 中位 19ms、p95 30ms）。
+  （并行化后的实测：全量 136 文件 10.9s，期间 `/health` 中位 11ms、p95 39ms）。
 - 分批流水线：每 24 个文件一批，先并行 stat，再并行读取/解析，最后按顺序写库。
 - `RepoFile.meta.mtime_ns` 记录修改时间；下次索引 mtime + size + 语言都没变就直接复用，
   连文件都不读（stats 里的 `shortcut_files`）。旧快照没有 mtime 时，复用路径会顺手补上。

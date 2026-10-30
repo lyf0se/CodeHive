@@ -261,3 +261,4 @@
 - 索引的文件读取与 tree-sitter 解析改用 asyncio.to_thread；136 文件全量索引期间 /health 中位 19ms、p95 30ms。
 - 索引流水线：24 文件一批并行 stat/读取/解析，embedding 4 路并发；全量 136 文件 9.7–14s。
 - mtime+size 短路：无改动重建不再读文件（shortcut_files=136），旧快照复用时会补写 mtime。
+- 并行化后全量索引 10.9s，期间 /health 中位 11ms、p95 39ms。
