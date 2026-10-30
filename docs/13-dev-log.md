@@ -240,3 +240,11 @@
 - **测试生成（T304）未实现**：D 组 benchmark 因此还没开始。
 - **索引 worker 为死代码**：`app/workers/index_worker.py` 未被任何脚本引用，索引实际走
   FastAPI `BackgroundTasks`；保留是因为后续要拆成独立进程。
+
+### 2026-10-30 · 检索与可信度优化
+
+- 重排序接入问答与 Agent（此前只有手动搜索生效）；A 组 MRR 0.8611 → 0.9333。
+- `chunks.embedding` 建 HNSW 索引；旧 pgvector 自动跳过。
+- 回答引用校验：不存在的文件、越界行号标记为未核实，流式与非流式都返回。
+- Supervisor 增加兜底 coder：主 Agent 没委派 coder 时补一次，减少 `no_patch` 失败。
+

@@ -218,3 +218,40 @@ def test_read_file_default_limit(workspace: FakeWorkspace) -> None:
     assert result["ok"] is True
     assert result["end"] - result["start"] + 1 <= supervisor.READ_FILE_DEFAULT
     assert result["truncated"] is True
+
+
+@pytest.mark.asyncio
+async def test_change_run_without_patch_triggers_fallback_coder(
+    monkeypatch: pytest.MonkeyPatch, workspace: FakeWorkspace, step_recorder
+) -> None:
+    call = ToolCall(id="1", name="finish", arguments='{"answer": "done"}')
+    gateway = FakeGateway(
+        [ToolLLMResult(content="", tokens_in=10, tokens_out=5, tool_calls=[call])]
+    )
+    monkeypatch.setattr(supervisor, "LLMGateway", lambda: gateway)
+
+    hints: list[str] = []
+
+    async def fake_coder(db, run, workspace, gateway, goal, hint, state):
+        hints.append(hint)
+        state.patch = {
+            "diff": "--- a/app/service.py\n+++ b/app/service.py\n@@ -1 +1 @@\n-print('hi')\n+print('bye')\n",
+            "files": ["app/service.py"],
+            "summary": "fallback patch",
+        }
+        return {"ok": True, "role": "coder"}
+
+    async def fake_tests(workspace, diff):
+        return {"status": "passed", "passed": True, "stdout": "", "stderr": ""}
+
+    monkeypatch.setattr(supervisor, "_subagent_coder", fake_coder)
+    monkeypatch.setattr(supervisor, "_run_tests_in_temp", fake_tests)
+
+    run = FakeRun()
+    run.task_type = "change"
+
+    await supervisor.execute_supervisor(FakeDB(), run, workspace)
+
+    assert hints and hints[0]
+    assert run.status == "waiting_approval"
+    assert any("fallback_coder" in note for note in run.result["unfinished"])

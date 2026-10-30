@@ -1,0 +1,2 @@
+﻿suite,run_label,variant,tie_break,workspace_scope,items,errors,recall_at_5,recall_at_10,mrr,top1,hit_at_5,hit_at_10,symbol_hit_at_10,avg_latency_ms
+A,2026-10-30-A-vector-hnsw-base30,vector,md5(content),CodeHive+examples/sample-java+examples/sample-python,30,0,0.9222,0.9333,0.8611,0.8000,0.9333,0.9333,0.9333,1843

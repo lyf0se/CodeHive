@@ -32,7 +32,7 @@ from app.agents.gateway import LLMGateway
 from app.core.errors import AppError
 from app.core.security import PathEscapeError, resolve_within
 from app.kb.patch import PatchError, parse_unified_diff
-from app.kb.retrieval import hybrid_search, pack_context
+from app.kb.retrieval import hybrid_search, pack_context, rerank_preferred
 from app.models.agent import AgentRun
 from app.models.enums import RunStatus, StepStatus
 from app.models.workspace import Workspace
@@ -436,6 +436,10 @@ async def execute_supervisor(
         error = str(exc)[:2000]
         state.notes.append(f"error: {error}")
 
+    if run.task_type in ("change", "review") and not state.patch and not error:
+        # 主 Agent 没有委派 coder 时补一次，避免整轮直接以 no_patch 失败。
+        await _fallback_coder(db, run, workspace, gateway, state)
+
     if not state.answer:
         state.answer = _partial_answer(state)
 
@@ -489,6 +493,40 @@ async def execute_supervisor(
     ]
     run.blackboard = blackboard.to_dict()
     await db.commit()
+
+
+async def _fallback_coder(
+    db: AsyncSession,
+    run: AgentRun,
+    workspace: Workspace,
+    gateway: LLMGateway,
+    state: SupervisorState,
+) -> None:
+    """主 Agent 没有产出 patch 时的兜底：强制跑一次 coder 子 Agent。
+
+    不计入子 Agent 配额上限——这是最后一步，失败也只会记录 note，不会抛给调用方。
+    """
+    hints = [
+        f"{item['path']}:{item['start_line']}-{item['end_line']}"
+        for item in state.citations[:6]
+    ]
+    hint = (
+        "优先修改这些已定位的文件：" + "、".join(hints)
+        if hints
+        else "先按目标检索相关文件，再做最小改动"
+    )
+    state.subagents += 1
+    state.subagent_roles["coder"] = state.subagent_roles.get("coder", 0) + 1
+    try:
+        result = await _subagent_coder(db, run, workspace, gateway, run.goal, hint, state)
+    except Exception as exc:  # 兜底失败不影响原有结论
+        logger.warning("fallback coder failed: %s", exc)
+        state.notes.append(f"fallback_coder: {str(exc)[:200]}")
+        return
+    if state.patch:
+        state.notes.append("fallback_coder: patch ready")
+    else:
+        state.notes.append(f"fallback_coder: {str(result.get('error') or 'no patch')[:160]}")
 
 
 def _partial_answer(state: SupervisorState) -> str:
@@ -580,7 +618,11 @@ async def _tool_search_code(
         return {"ok": False, "error": "query is required"}
     top_k = min(max(int(arguments.get("top_k") or 5), 1), 10)
     hits = await hybrid_search(
-        db, workspace.active_index_job_id, query, top_k=top_k
+        db,
+        workspace.active_index_job_id,
+        query,
+        top_k=top_k,
+        rerank=rerank_preferred(),
     )
     state.add_citations(hits)
     return {
@@ -763,7 +805,11 @@ async def _subagent_retriever(
         return {"ok": False, "error": "workspace has no active index"}
     query = f"{goal} {hint}".strip()
     hits = await hybrid_search(
-        db, workspace.active_index_job_id, query, top_k=6
+        db,
+        workspace.active_index_job_id,
+        query,
+        top_k=6,
+        rerank=rerank_preferred(),
     )
     state.add_citations(hits)
     lines = []
@@ -805,6 +851,7 @@ async def _subagent_coder(
         workspace.active_index_job_id,
         f"{goal} {hint}".strip(),
         top_k=6,
+        rerank=rerank_preferred(),
     )
     state.add_citations(hits)
     context = pack_context(hits)

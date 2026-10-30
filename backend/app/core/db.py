@@ -62,6 +62,9 @@ _LIGHT_MIGRATIONS: tuple[str, ...] = (
     "ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS agent_mode VARCHAR(16) NOT NULL DEFAULT 'multi'",
     "ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS kind VARCHAR(16) NOT NULL DEFAULT 'run'",
     "ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS artifact JSON NOT NULL DEFAULT '{}'::json",
+    # 向量检索走 HNSW 近似索引；老版本 pgvector 不支持时由下面的 try/except 跳过。
+    "CREATE INDEX IF NOT EXISTS ix_chunks_embedding_hnsw ON chunks USING hnsw "
+    "(embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64)",
 )
 
 

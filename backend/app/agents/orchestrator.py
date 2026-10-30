@@ -13,7 +13,7 @@ from app.agents.blackboard import Blackboard
 from app.agents.gateway import LLMGateway
 from app.core.db import SessionLocal
 from app.kb.patch import PatchError, apply_patch
-from app.kb.retrieval import hybrid_search, pack_context
+from app.kb.retrieval import hybrid_search, pack_context, rerank_preferred
 from app.models.agent import AgentRun, AgentStep
 from app.models.enums import RunStatus, StepStatus
 from app.models.workspace import Workspace
@@ -288,7 +288,11 @@ async def _retrieve_context(
         blackboard.note("workspace has no active index; retrieval skipped")
     else:
         hits = await hybrid_search(
-            db, workspace.active_index_job_id, run.goal, top_k=RETRIEVAL_TOP_K
+            db,
+            workspace.active_index_job_id,
+            run.goal,
+            top_k=RETRIEVAL_TOP_K,
+            rerank=rerank_preferred(),
         )
     citations = [
         {

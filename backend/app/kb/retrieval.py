@@ -103,6 +103,13 @@ def _select_columns():
     )
 
 
+def rerank_preferred() -> bool:
+    """Settings 打开重排序且配置完整时，检索默认带重排。"""
+    from app.kb.rerank import Reranker
+
+    return Reranker().enabled
+
+
 async def _fetch_all(db: AsyncSession, statement: Any) -> list[Any]:
     """Run a read query inside a savepoint so a failure cannot poison the session."""
     async with db.begin_nested():

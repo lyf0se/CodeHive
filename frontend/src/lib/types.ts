@@ -137,6 +137,7 @@ export interface ChatResponse {
   message_id: string;
   content: string;
   citations: Citation[];
+  unverified_refs?: string[];
   agent_run_id: string | null;
 }
 

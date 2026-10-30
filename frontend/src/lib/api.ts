@@ -40,6 +40,7 @@ export interface ChatStreamDone {
   conversation_id: string;
   message_id: string;
   citations: Citation[];
+  unverified_refs?: string[];
 }
 
 export interface ChatStreamHandlers {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowUpRight,
   Bot,
   CornerDownLeft,
@@ -303,6 +304,15 @@ function MessageRow({
                 </span>
               </button>
             ))}
+          </div>
+        ) : null}
+        {message.unverified?.length ? (
+          <div
+            className="mt-1.5 flex items-start gap-1 text-[10px] leading-relaxed text-amber/90"
+            title={message.unverified.join(", ")}
+          >
+            <AlertTriangle className="mt-0.5 h-2.5 w-2.5 shrink-0" />
+            <span>{t("chat.unverified", { count: message.unverified.length })}</span>
           </div>
         ) : null}
       </div>

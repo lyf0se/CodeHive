@@ -848,3 +848,60 @@ Precision / Recall / F1，`direction=in`、`depth=2`。
   论文里要分开说。
 - 属性式调用（Python）与同名方法（Java）是当前影响分析的两类主要噪声来源，
   改进方向是引入类型推断或调用点消歧，而不是放宽匹配。
+
+## 20. 检索与可信度优化（v0.5）
+
+### 20.1 重排序接入问答与 Agent
+
+此前 `rerank=True` 只在手动搜索 `/search` 生效，问答和 Agent 的
+`hybrid_search` 都走默认值（不重排）。本轮把 Settings 里的重排序开关接进
+`chat_service`、`orchestrator`、`supervisor` 的所有检索调用点，默认同一套
+配置：DashScope `qwen3-rerank`，Key 复用对话模型的 Key。
+
+A 组 30 题（`text-embedding-v4`，vector 模式，索引已建 HNSW）：
+
+| 指标 | 无重排 | 有重排 | 变化 |
+|---|---:|---:|---:|
+| Recall@5 | 0.9222 | 0.9556 | +0.0334 |
+| Recall@10 | 0.9333 | 0.9667 | +0.0334 |
+| MRR | 0.8611 | 0.9333 | +0.0722 |
+| Top-1 | 0.8000 | 0.9000 | +0.1000 |
+
+提升主要来自 `examples/sample-python`（MRR 0.7833 → 1.0000）和
+`agent_develop/CodeHive` 的 Top-1。代价是每次检索多一次 HTTP 调用
+（约 200–500ms），失败时自动降级为原顺序。
+
+结果目录：
+
+- `benchmarks/results/2026-10-30-A-vector-hnsw-base30`
+- `benchmarks/results/2026-10-30-A-vector-hnsw-rerank30`
+
+### 20.2 pgvector HNSW 索引
+
+此前 `chunks.embedding` 没有任何向量索引，检索是精确扫描；数据量小的时候
+感觉不到，但规模上去后延迟线性增长。现在在 `_LIGHT_MIGRATIONS` 里加了幂等
+建索引语句：
+
+```sql
+CREATE INDEX IF NOT EXISTS ix_chunks_embedding_hnsw
+ON chunks USING hnsw (embedding vector_cosine_ops)
+WITH (m = 16, ef_construction = 64);
+```
+
+旧版本 pgvector 不支持时会跳过并记日志，不影响启动。注意：HNSW 是近似索引，
+在 `index_job_id` 过滤下存在后过滤召回损失；当前每个工作区只有 1 个活跃快照，
+影响可忽略，论文里要说明这一边界。
+
+### 20.3 引用校验
+
+模型被要求用 `path:start-end` 标注引用，但 prompt 不可靠。新增
+`app/kb/citations.py`：从回答中抽取引用，对照当前快照的真实文件与行数，
+把「文件不存在」或「行号越界」的引用标为未核实：
+
+- 非流式：`ChatResponse.unverified_refs`
+- 流式：`done` 事件里的 `unverified_refs`
+- 前端在引用 chip 下方显示黄色提示，鼠标悬停可看具体条目
+
+这不改变回答内容，只把「看起来有依据」变成「可核查」。真实测试（CodeHive
+工作区）：`backend/app/services/chat_service.py:1-5` 通过，
+`backend/app/nope.py:1-2` 与 `scripts/verify_all.py:99999` 被标记为未核实。

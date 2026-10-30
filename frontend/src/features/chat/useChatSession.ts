@@ -11,6 +11,7 @@ export interface UiMessage {
   role: "user" | "assistant";
   content: string;
   citations?: Citation[];
+  unverified?: string[];
   failed?: boolean;
   streaming?: boolean;
 }
@@ -132,6 +133,7 @@ export function useChatSession(workspaceId?: string) {
                       ...item,
                       id: done.message_id,
                       citations: done.citations,
+                      unverified: done.unverified_refs ?? [],
                       streaming: false,
                     }
                   : item,

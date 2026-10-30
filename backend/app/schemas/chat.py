@@ -24,6 +24,7 @@ class ChatResponse(BaseModel):
     message_id: uuid.UUID
     content: str
     citations: list[Citation] = Field(default_factory=list)
+    unverified_refs: list[str] = Field(default_factory=list)
     agent_run_id: uuid.UUID | None = None
 
 

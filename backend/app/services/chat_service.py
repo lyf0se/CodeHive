@@ -13,7 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents.gateway import LLMGateway
 from app.core.db import SessionLocal
 from app.core.errors import ConflictError, NotFoundError
-from app.kb.retrieval import RetrievedChunk, hybrid_search, pack_context
+from app.kb.citations import verify_references
+from app.kb.retrieval import RetrievedChunk, hybrid_search, pack_context, rerank_preferred
 from app.models.chat import Conversation, Message
 from app.models.enums import MessageRole
 from app.models.workspace import Workspace
@@ -74,6 +75,7 @@ async def answer_question(
     if not content:
         content = _fallback_answer(prepared.hits)
 
+    check = await verify_references(db, prepared.index_job_id, content)
     assistant_message = await _save_assistant(
         db, prepared.conversation_id, content, prepared.citations
     )
@@ -83,6 +85,7 @@ async def answer_question(
         message_id=assistant_message.id,
         content=content,
         citations=prepared.citations,
+        unverified_refs=check.unverified,
     )
 
 
@@ -91,6 +94,7 @@ class PreparedChat:
     """Everything retrieval needs to produce before an answer can start."""
 
     conversation_id: uuid.UUID
+    index_job_id: uuid.UUID
     citations: list[Citation]
     hits: list[RetrievedChunk]
     messages: list[dict[str, str]]
@@ -119,6 +123,7 @@ async def prepare_chat(
         workspace.active_index_job_id,
         payload.message,
         top_k=payload.top_k,
+        rerank=rerank_preferred(),
     )
     citations = [
         Citation(
@@ -145,6 +150,7 @@ async def prepare_chat(
     await db.commit()
     return PreparedChat(
         conversation_id=conversation.id,
+        index_job_id=workspace.active_index_job_id,
         citations=citations,
         hits=list(hits),
         messages=messages,
@@ -181,6 +187,7 @@ async def stream_answer(
 
     try:
         async with SessionLocal() as session:
+            check = await verify_references(session, prepared.index_job_id, content)
             message = await _save_assistant(
                 session, prepared.conversation_id, content, prepared.citations
             )
@@ -193,6 +200,7 @@ async def stream_answer(
         "conversation_id": str(prepared.conversation_id),
         "message_id": str(message.id),
         "citations": [citation.model_dump() for citation in prepared.citations],
+        "unverified_refs": check.unverified,
     }
 
 
