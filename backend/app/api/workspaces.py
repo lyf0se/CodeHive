@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
 from app.models.workspace import Workspace
-from app.schemas.git import GitStatusOut
+from app.schemas.git import GitDiffOut, GitStatusOut
 from app.schemas.workspace import (
     WorkspaceCloneCreate,
     WorkspaceLocalCreate,
@@ -59,6 +59,19 @@ async def workspace_git_status(
     """只读的 git 状态；非 git 工作区返回 available=false。"""
     workspace = await workspace_service.get_workspace(db, workspace_id)
     return GitStatusOut.model_validate(await git_service.status(Path(workspace.root_path)))
+
+
+@router.get("/{workspace_id}/git/diff", response_model=GitDiffOut)
+async def workspace_git_diff(
+    workspace_id: uuid.UUID,
+    path: str,
+    db: AsyncSession = Depends(get_db),
+) -> GitDiffOut:
+    """单个文件的 HEAD ↔ 工作区对比；路径必须落在工作区内。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    return GitDiffOut.model_validate(
+        await git_service.file_diff(Path(workspace.root_path), path)
+    )
 
 
 @router.patch("/{workspace_id}", response_model=WorkspaceOut)

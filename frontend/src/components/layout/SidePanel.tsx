@@ -47,6 +47,11 @@ export function SidePanel({
     navigate(`/w/${workspaceId}/code${query}`);
   };
 
+  const openDiff = (path: string) => {
+    if (!workspaceId) return;
+    navigate(`/w/${workspaceId}/code?path=${encodeURIComponent(path)}&diff=1`);
+  };
+
   return (
     <aside
       className="flex min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-line bg-ink-900/30"
@@ -118,7 +123,7 @@ export function SidePanel({
         ) : view === "search" ? (
           <SearchView workspaceId={workspaceId} onOpen={openFile} />
         ) : view === "scm" ? (
-          <ScmView workspaceId={workspaceId} onOpen={openFile} />
+          <ScmView workspaceId={workspaceId} onOpen={openFile} onOpenDiff={openDiff} />
         ) : view === "tests" ? (
           <TestsView workspaceId={workspaceId} />
         ) : (
@@ -278,9 +283,11 @@ function RunsView({ workspaceId }: { workspaceId: string }) {
 function ScmView({
   workspaceId,
   onOpen,
+  onOpenDiff,
 }: {
   workspaceId: string;
   onOpen: (path: string, line?: number) => void;
+  onOpenDiff: (path: string) => void;
 }) {
   const { t } = useI18n();
   const git = useQuery({
@@ -288,6 +295,16 @@ function ScmView({
     queryFn: () => api.gitStatus(workspaceId),
     refetchInterval: 15_000,
   });
+
+  const statusText = (status: string) => {
+    const key = status.trim() || "??";
+    if (key === "??") return t("scm.status.untracked");
+    if (key.includes("U") || key === "AA" || key === "DD") return t("scm.status.conflict");
+    if (key[0] === "A") return t("scm.status.added");
+    if (key[0] === "D") return t("scm.status.deleted");
+    if (key[0] === "R" || key[0] === "C") return t("scm.status.renamed");
+    return t("scm.status.modified");
+  };
 
   if (git.isLoading) return <PageLoading label={t("common.loading")} />;
   const data = git.data;
@@ -305,14 +322,27 @@ function ScmView({
         </span>
       </div>
 
+      {data.changes.length ? (
+        <p className="px-1 pb-1.5 font-mono text-[9px] text-slate-600">{t("scm.legend")}</p>
+      ) : null}
+
       {data.changes.map((change) => (
-        <button
+        <div
           key={`${change.status}-${change.path}`}
-          type="button"
-          onClick={() => change.status !== "D" && onOpen(change.path)}
-          className="mb-0.5 flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.04]"
+          role="button"
+          tabIndex={0}
+          onClick={() => onOpenDiff(change.path)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              onOpenDiff(change.path);
+            }
+          }}
+          title={t("scm.viewDiff")}
+          className="group mb-0.5 flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.04]"
         >
           <span
+            title={`${change.status} · ${statusText(change.status)}`}
             className={cn(
               "w-4 shrink-0 text-center font-mono text-[9px]",
               change.status.includes("D")
@@ -324,10 +354,26 @@ function ScmView({
           >
             {change.status}
           </span>
-          <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-300">
+          <span
+            className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-300"
+            title={change.old_path ? `${change.old_path} → ${change.path}` : change.path}
+          >
             {change.path}
           </span>
-        </button>
+          <button
+            type="button"
+            aria-label={t("scm.openFile")}
+            title={t("scm.openFile")}
+            disabled={change.status.includes("D")}
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpen(change.path);
+            }}
+            className="shrink-0 rounded p-0.5 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-0"
+          >
+            <FileCode2 className="h-3 w-3" />
+          </button>
+        </div>
       ))}
       {!data.changes.length ? (
         <p className="px-1.5 py-2 text-[10.5px] text-slate-600">{t("scm.clean")}</p>

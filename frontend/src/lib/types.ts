@@ -72,11 +72,29 @@ export interface FileEntry {
   language: string | null;
 }
 
+export interface GitChange {
+  status: string;
+  path: string;
+  old_path?: string;
+}
+
 export interface GitStatus {
   available: boolean;
   branch: string;
-  changes: { status: string; path: string }[];
+  changes: GitChange[];
   commits: { sha: string; subject: string }[];
+  error: string;
+}
+
+export interface GitDiff {
+  available: boolean;
+  path: string;
+  old_path: string;
+  status: string;
+  original: string;
+  modified: string;
+  binary: boolean;
+  truncated: boolean;
   error: string;
 }
 

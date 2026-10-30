@@ -95,6 +95,49 @@ export function languageLabel(language: string | null | undefined): string {
   return language === "python" ? "Python" : language === "java" ? "Java" : language;
 }
 
+const EXTENSION_LANGUAGES: Record<string, string> = {
+  py: "python",
+  java: "java",
+  kt: "kotlin",
+  kts: "kotlin",
+  scala: "scala",
+  ts: "typescript",
+  tsx: "typescript",
+  js: "javascript",
+  jsx: "javascript",
+  go: "go",
+  rs: "rust",
+  rb: "ruby",
+  php: "php",
+  cs: "csharp",
+  cpp: "cpp",
+  cc: "cpp",
+  c: "c",
+  h: "c",
+  hpp: "cpp",
+  sql: "sql",
+  sh: "shell",
+  bash: "shell",
+  yml: "yaml",
+  yaml: "yaml",
+  json: "json",
+  toml: "ini",
+  ini: "ini",
+  md: "markdown",
+  html: "html",
+  css: "css",
+  vue: "html",
+  svelte: "html",
+  xml: "xml",
+};
+
+/** 从文件路径推断 Monaco 语言；索引外文件（diff 视图）用得到。 */
+export function languageForPath(path: string | null | undefined): string | null {
+  if (!path) return null;
+  const ext = path.split(".").pop()?.toLowerCase();
+  return ext ? EXTENSION_LANGUAGES[ext] ?? null : null;
+}
+
 export function shortPath(path: string, max = 46): string {
   if (path.length <= max) return path;
   const parts = path.split("/");

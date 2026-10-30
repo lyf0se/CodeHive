@@ -1,18 +1,19 @@
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Braces, ChevronRight, Copy, FileCode2, X } from "lucide-react";
+import { ArrowLeftRight, Braces, ChevronRight, Copy, FileCode2, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { useWorkspaceContext } from "@/app/context";
 import { CodeViewer } from "@/components/code/CodeViewer";
+import { DiffViewer } from "@/components/code/DiffViewer";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PageLoading } from "@/components/ui/Spinner";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
-import { cn, formatBytes, languageLabel, shortcut } from "@/lib/utils";
+import { cn, formatBytes, languageForPath, languageLabel, shortcut } from "@/lib/utils";
 import { useTabsStore } from "@/store/tabs";
 
 const EMPTY_TABS: string[] = [];
@@ -22,6 +23,7 @@ export default function CodeExplorerPage() {
   const { workspace } = useWorkspaceContext();
   const [params, setParams] = useSearchParams();
   const path = params.get("path") ?? "";
+  const diffMode = params.get("diff") === "1";
   const lineParam = Number(params.get("line") ?? 0);
   const line = Number.isFinite(lineParam) && lineParam > 0 ? lineParam : undefined;
   const workspaceId = workspace?.id;
@@ -30,13 +32,21 @@ export default function CodeExplorerPage() {
   const closeTab = useTabsStore((state) => state.close);
 
   useEffect(() => {
-    if (workspaceId && path) openTab(workspaceId, path);
-  }, [workspaceId, path, openTab]);
+    // diff 是临时视图，不写进编辑器标签页。
+    if (workspaceId && path && !diffMode) openTab(workspaceId, path);
+  }, [workspaceId, path, diffMode, openTab]);
 
   const file = useQuery({
     queryKey: ["file", workspaceId, path],
     queryFn: () => api.file(workspaceId!, path),
-    enabled: Boolean(workspaceId && path),
+    enabled: Boolean(workspaceId && path) && !diffMode,
+    retry: false,
+  });
+
+  const diff = useQuery({
+    queryKey: ["git-diff", workspaceId, path],
+    queryFn: () => api.gitDiff(workspaceId!, path),
+    enabled: Boolean(workspaceId && path) && diffMode,
     retry: false,
   });
 
@@ -96,7 +106,11 @@ export default function CodeExplorerPage() {
       ) : null}
 
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line px-3">
-        <FileCode2 className="hidden h-3.5 w-3.5 shrink-0 text-accent/70 sm:block" />
+        {diffMode ? (
+          <ArrowLeftRight className="hidden h-3.5 w-3.5 shrink-0 text-amber/80 sm:block" />
+        ) : (
+          <FileCode2 className="hidden h-3.5 w-3.5 shrink-0 text-accent/70 sm:block" />
+        )}
         <div className="flex min-w-0 items-center gap-0.5 overflow-hidden font-mono text-[11px]">
           {path ? (
             path.split("/").map((part, index, parts) => (
@@ -120,7 +134,19 @@ export default function CodeExplorerPage() {
         </div>
 
         <div className="ml-auto flex items-center gap-1.5">
-          {file.data ? (
+          {diffMode ? (
+            <>
+              <Badge>{t("scm.diffHead")}</Badge>
+              {diff.data?.truncated ? (
+                <span className="hidden font-mono text-[10px] text-amber sm:inline">
+                  {t("scm.truncated")}
+                </span>
+              ) : null}
+              <Button size="icon" variant="ghost" onClick={copyPath} title={t("ex.copyPath")}>
+                <Copy className="h-3.5 w-3.5" />
+              </Button>
+            </>
+          ) : file.data ? (
             <>
               <Badge>{languageLabel(file.data.language)}</Badge>
               <span className="hidden font-mono text-[10px] text-slate-600 sm:inline">
@@ -144,6 +170,37 @@ export default function CodeExplorerPage() {
               description={t("ex.openFileDesc", { shortcut: shortcut("K") })}
             />
           </div>
+        ) : diffMode ? (
+          diff.isLoading ? (
+            <PageLoading label={t("scm.loadingDiff")} />
+          ) : diff.isError ? (
+            <div className="flex h-full items-center justify-center p-6">
+              <EmptyState
+                icon={Braces}
+                title={t("scm.diffFailed")}
+                description={(diff.error as Error).message}
+              />
+            </div>
+          ) : !diff.data?.available ? (
+            <div className="flex h-full items-center justify-center p-6">
+              <EmptyState
+                icon={Braces}
+                title={t("scm.unavailable")}
+                description={diff.data?.error || undefined}
+              />
+            </div>
+          ) : diff.data.binary ? (
+            <div className="flex h-full items-center justify-center p-6">
+              <EmptyState icon={Braces} title={t("ex.binary")} description={t("ex.binaryDesc")} />
+            </div>
+          ) : (
+            <DiffViewer
+              original={diff.data.original}
+              modified={diff.data.modified}
+              language={languageForPath(diff.data.path || path)}
+              path={diff.data.path || path}
+            />
+          )
         ) : file.isLoading ? (
           <PageLoading label={t("ex.loadingSource")} />
         ) : file.isError ? (

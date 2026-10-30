@@ -164,6 +164,45 @@
 
 更新 `last_opened_at`，用于最近打开排序。
 
+### GET /api/workspaces/{workspace_id}/git
+
+只读的 git 状态；非 git 工作区返回 `available=false`：
+
+```json
+{
+  "available": true,
+  "branch": "main",
+  "changes": [{ "status": "M", "path": "src/app.py", "old_path": "" }],
+  "commits": [{ "sha": "04fc25d5", "subject": "..." }],
+  "error": ""
+}
+```
+
+`status` 是 `git status --porcelain` 的短码：`M` 已修改、`A` 新增、`D` 删除、
+`R` 重命名、`??` 未跟踪；暂存与工作区同时有改动时会出现 `MM` 这类两字母组合。
+
+### GET /api/workspaces/{workspace_id}/git/diff?path=
+
+返回单个文件在 `HEAD` 与工作区之间的内容，供前端并排 diff：
+
+```json
+{
+  "available": true,
+  "path": "src/app.py",
+  "old_path": "",
+  "status": "M",
+  "original": "...",
+  "modified": "...",
+  "binary": false,
+  "truncated": false,
+  "error": ""
+}
+```
+
+- 未跟踪文件 `original` 为空；删除的文件 `modified` 为空；重命名用 `old_path` 取原始内容。
+- 二进制文件只返回 `binary=true`，不返回正文；单侧超过 1 MB 会截断并标记 `truncated`。
+- `path` 必须是工作区内的相对路径，越界返回 400。
+
 ## 5. 索引
 
 ### POST /api/workspaces/{workspace_id}/index

@@ -15,6 +15,7 @@ import type {
   FileNode,
   FsList,
   FsRoot,
+  GitDiff,
   GitStatus,
   Health,
   ImpactResult,
@@ -228,6 +229,8 @@ export const api = {
   files: (id: string, q = "", limit = 40) =>
     request<FileEntry[]>(`/workspaces/${id}/files${query({ q, limit })}`),
   gitStatus: (id: string) => request<GitStatus>(`/workspaces/${id}/git`),
+  gitDiff: (id: string, path: string) =>
+    request<GitDiff>(`/workspaces/${id}/git/diff?path=${encodeURIComponent(path)}`),
   symbols: (id: string, path: string) =>
     request<CodeSymbol[]>(`/workspaces/${id}/symbols${query({ path })}`),
   searchSymbols: (id: string, q: string) =>

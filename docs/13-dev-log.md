@@ -291,3 +291,4 @@
 - F 组复测（`2026-10-31-F-harness-strict`）：pass 11/12（0.9167）、unverified 6→3、stability 0.667→0.833；唯一失败仍是同一题另一轮退化成短路径。
 - 引用自动补全：保存前把唯一后缀匹配的短路径（`index_service.py`）替换为完整相对路径，歧义路径保持原样并继续记未核实；`done` 事件带最终 content，前端替换流式文本。
 - F 组复测（`2026-10-31-F-harness-autofix`）：pass 12/12、stability 1.0、unverified 0，12 次回答中 2 次触发补全；平均耗时受 LLM 波动升到 73s。
+- 源代码管理：状态短码加图例与 tooltip（M/A/D/R/??），点击改动文件打开 Monaco 并排 diff（HEAD ↔ 工作区），支持未跟踪、删除、重命名与二进制；新增 GET /workspaces/{id}/git/diff。
