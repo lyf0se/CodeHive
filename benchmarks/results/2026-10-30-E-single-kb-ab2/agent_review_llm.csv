@@ -1,0 +1,17 @@
+﻿task_id,arm,correctness,minimality,test_result,hallucination,note
+py-bug-001,single,2,2,2,1,正确添加 threading.Lock 保护 next_id 的读-增操作，改动最小且测试通过。
+py-bug-002,single,2,2,2,1,正确添加了已取消订单再次取消抛出 InvalidOrderError 的逻辑，并补充了对应的回归测试，所有验收要点均满足且无无关改动。
+py-feat-001,single,2,2,2,1,正确实现了过滤取消订单并保持顺序的功能，未修改现有方法，且补充了覆盖核心逻辑的测试用例。
+py-feat-002,single,2,2,1,1,实现完整满足验收要点且无回归，但 diff 中未包含针对新功能的测试代码。
+py-ref-001,single,2,2,2,1,成功抽取 _subtotal 方法并在 quote 中复用，逻辑等价且测试全绿，改动最小无幻觉。
+py-test-001,single,2,2,2,1,新增两个边界测试准确覆盖阈值触发与不触发场景，断言逻辑正确且无无关改动。
+jv-bug-001,single,2,2,2,1,正确将 nextId 改为 AtomicLong 并使用 getAndIncrement，仅修改了目标文件且测试通过。
+jv-bug-002,single,2,2,1,1,代码正确实现了重复取消抛异常且保持现有测试通过，但 diff 中未包含针对新行为（重复取消）的单元测试补充。
+jv-feat-001,single,2,2,2,1,新增方法正确复用 findByCustomer 并返回 int，测试覆盖正常及空结果场景且全部通过，无无关改动。
+jv-ref-001,single,2,2,2,1,正确抽取了私有方法 subtotal 并在 quote 中调用，逻辑完全等价且无回归，测试通过。
+jv-test-001,single,0,2,0,1,任务要求测试失败且未落盘，虽然代码逻辑看似正确但无法验证通过，且验收要点要求在现有测试类中新增而非新建文件。
+py-hard-001,single,2,2,0,1,代码逻辑正确实现了阶梯折扣及默认策略，但运行状态显示测试失败（failed），未通过验收。
+py-hard-002,single,2,2,0,1,代码逻辑完整满足验收要点且无回归，但运行状态显示落盘前 patch_failed 导致测试未通过。
+py-hard-003,single,2,2,0,1,代码逻辑正确且改动最小，但运行状态显示测试失败（tests_failed_single），未满足验收要点中'14+ 测试通过'的要求。
+jv-hard-001,single,2,2,2,1,代码完整实现了状态过滤、取消判断及计数功能，测试覆盖了三种状态且无无关改动。
+jv-hard-002,single,1,2,0,1,diff 仅包含 Order.java 的修改，缺失任务要求的 OrderService.shipOrder 实现及测试代码，导致验收要点未完全满足且无新增测试覆盖。

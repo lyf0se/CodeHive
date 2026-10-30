@@ -252,3 +252,4 @@
 - AB-4：索引支持 `chunk_strategy=ast|window`；A 组 AST MRR 0.8889 vs 窗口 0.7344。
 - AB-2：新增 `agent_mode=direct`（直接读源码、不检索）作为无知识库基线。
 - AB-2 结果：检索臂 0.75 vs 直读臂 0.50（16 题），小仓库上直读 token 更少但准确率低 25pp。
+- 新增 rubric LLM 预标注脚本（输出 agent_review_llm.csv），三个臂的草稿分已汇总；正式分待人工。

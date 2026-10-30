@@ -1012,3 +1012,36 @@ same pipeline（检索一次 → 生成 patch → 测试），只把检索换成
   论文里应把这个边界写清楚，不能外推成"任何规模检索都更好"。
 
 结果目录：`2026-10-30-E-single-kb-ab2`、`2026-10-30-E-direct-ab2`。
+
+### 20.9 Rubric 预标注（LLM 草稿，待人工复核）
+
+rubric 规定 LLM 预标注不能写进 `agent_review.csv`，因此新增
+`benchmarks/rubric_llm.py`：读取每个任务的 diff、测试前后状态、结论与引用，
+按四维 rubric 生成 `agent_review_llm.csv`，再用
+`score.py --review agent_review_llm.csv` 汇总。**这是草稿，正式分数仍需人工填。**
+
+| 运行 | 臂 | correctness | minimality | test_result | hallucination_rate | rubric 成功 |
+|---|---|---:|---:|---:|---:|---:|
+| `E-single-kb-ab2` | single | 1.8125 | 2.0000 | 1.2500 | 0.0000 | 9/16 (0.5625) |
+| `E-direct-ab2` | direct | 1.2500 | 2.0000 | 0.6250 | 0.0000 | 3/16 (0.1875) |
+| `E-supervisor-fallback-a` | supervisor | 1.7500 | 1.9375 | 1.5625 | 0.0625 | 9/16 (0.5625) |
+
+与运行器的机械成功率对比（测试通过 + 已落盘）：
+
+| 运行 | 机械成功率 | rubric 成功率 |
+|---|---:|---:|
+| single（KB） | 0.7500 | 0.5625 |
+| direct | 0.5000 | 0.1875 |
+| supervisor | 0.9375 | 0.5625 |
+
+差异主要来自 `test_result`：rubric 要求"任务要求补测试的题确实补了且覆盖目标行为"，
+只是原有测试通过只能记 1 分；机械口径不区分这一点。所以 rubric 分数系统性更低，
+这是定义差异，不是两个口径互相矛盾。
+
+解读边界：
+
+- 预标注由 `qwen3.8-flash` 生成，和被测模型相同，存在"同源偏好"；它也没有真正
+  逐行核验测试覆盖，只能作为人工评分的起点。
+- supervisor 的 9/16 里有两题被标 `hallucination=0`（diff 与说明不一致），
+  人工复核时优先看这两条。
+- 人工填完 `agent_review.csv` 后，用 `score.py`（不带 `--review`）产出正式结果。

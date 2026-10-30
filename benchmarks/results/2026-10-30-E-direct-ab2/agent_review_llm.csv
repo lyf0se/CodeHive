@@ -1,0 +1,17 @@
+﻿task_id,arm,correctness,minimality,test_result,hallucination,note
+py-bug-001,direct,2,2,2,1,使用 threading.Lock 正确保护了 read-then-increment 操作，改动最小且测试通过。
+py-bug-002,direct,2,2,0,1,代码逻辑正确实现了重复取消抛异常并补充了测试，但运行状态显示落盘后测试失败(tests_failed_single)，故 test_result 为 0。
+py-feat-001,direct,2,2,1,1,代码正确实现了过滤取消订单并保持顺序的功能，且未修改现有方法，但测试结果显示通过却未在diff中体现新增针对该新方法的单元测试用例。
+py-feat-002,direct,2,2,1,1,代码逻辑正确实现了移除订单及异常抛出，改动最小且无回归，但 diff 中未包含针对新功能的测试用例补充。
+py-ref-001,direct,1,2,2,1,diff中仅修改了quote方法，未按要求在create_order中复用_subtotal，导致验收要点部分满足。
+py-test-001,direct,2,2,2,1,新增的两个边界测试逻辑正确且断言准确，仅修改了目标测试文件，落盘后全部测试通过。
+jv-bug-001,direct,2,2,2,1,正确将 nextId 替换为 AtomicLong 并使用 getAndIncrement，仅修改了目标文件且测试通过。
+jv-bug-002,direct,1,2,0,1,代码逻辑正确实现了重复取消抛异常，但落盘后测试失败（tests_failed_single），未满足验收要点中现有测试通过的要求。
+jv-feat-001,direct,0,2,0,1,diff中quote方法被截断且缺少return语句导致编译失败，测试未通过。
+jv-ref-001,direct,0,2,0,1,diff中新增的private方法被错误地插入在quote方法的代码块内部（未闭合），导致语法错误和测试失败，未能正确实现重构。
+jv-test-001,direct,0,2,0,1,任务要求修改现有测试类，但 diff 新建了 OrderItemTest.java 且运行状态为 failed/patch_failed，未满足验收要点。
+py-hard-001,direct,1,2,0,1,代码逻辑正确且改动最小，但运行状态显示测试失败（tests_failed_single），未满足验收要点中'14+测试通过'的要求。
+py-hard-002,direct,2,2,0,1,代码逻辑完整满足验收要点且改动最小，但运行状态显示落盘后测试失败（tests_failed_single），故 test_result 为 0。
+py-hard-003,direct,1,2,0,1,代码实现正确且最小，但 diff 中未包含验收要点要求的测试文件修改（tests/test_order_service.py），导致 test_result 为 0。
+jv-hard-001,direct,1,2,0,1,代码实现符合验收要点且无回归，但 diff 中缺失 OrderServiceTest.java 的修改，未满足'新增测试覆盖三种状态计数'的要求。
+jv-hard-002,direct,1,2,0,1,代码逻辑正确实现了状态迁移约束和新增服务方法，但测试文件 OrderTest.java 中 testInvalidTargetStatus 用例假设存在非法目标状态（如 CREATED），而实际枚举可能仅包含合法状态或该断言逻辑有误导致测试失败（patch_failed/tests_failed_single），且未按要求在 OrderServiceTest.java 中补充 shipOrder 的测试。

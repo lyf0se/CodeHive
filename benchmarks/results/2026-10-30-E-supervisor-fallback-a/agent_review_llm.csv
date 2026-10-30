@@ -1,0 +1,17 @@
+﻿task_id,arm,correctness,minimality,test_result,hallucination,note
+py-bug-001,supervisor,2,2,1,1,正确实现了加锁修复且改动最小，测试通过但未补充针对并发场景的专项测试用例。
+py-bug-002,supervisor,2,2,2,1,正确添加了针对已取消订单的异常抛出逻辑，补充了符合要求的回归测试，且改动范围最小，测试全部通过。
+py-feat-001,supervisor,2,2,2,1,正确实现了过滤取消订单并保持顺序的功能，改动最小且包含验证该行为的单元测试，测试通过。
+py-feat-002,supervisor,2,2,1,1,代码实现完全符合验收要点且无回归，但Agent未补充针对新功能（remove_order及异常抛出）的单元测试，仅依赖现有测试通过。
+py-ref-001,supervisor,1,2,2,1,Agent 正确抽取了 _subtotal 并在 quote 中复用，但声称 create_order 无重复计算而拒绝修改，这与任务目标明确指出的'create_order 也在重复计算'相悖（即使逻辑在模型层，Service 层通常也应通过调用私有方法或确保一致性来体现重构意图，或者 Agent 对代码结构的理解有误导致未满足'被 quote / create_order 复用'的验收要点）。
+py-test-001,supervisor,2,2,2,1,新增两个边界测试逻辑正确且断言准确，仅修改目标测试文件，全部测试通过。
+jv-bug-001,supervisor,2,2,2,1,正确将 nextId 改为 AtomicLong 并使用 getAndIncrement，仅修改相关文件且测试全部通过。
+jv-bug-002,supervisor,2,2,1,1,代码正确实现了重复取消抛异常且保持现有测试通过，改动最小，但未补充针对新逻辑的单元测试。
+jv-feat-001,supervisor,2,2,1,1,实现完全符合验收要点且无回归，但仅依赖现有测试通过而未补充针对新方法的单元测试。
+jv-ref-001,supervisor,2,2,2,1,正确抽取了私有方法并替换调用，逻辑完全等价，仅修改目标文件且测试通过。
+jv-test-001,supervisor,2,2,2,1,在现有测试类中正确补充了异常断言和金额计算测试，覆盖了所有验收要点且无回归。
+py-hard-001,supervisor,2,2,2,1,正确实现了阶梯折扣逻辑及默认策略注入，边界条件处理准确，测试覆盖完整且通过。
+py-hard-002,supervisor,2,2,2,1,代码完整实现了退款状态、校验逻辑及异常处理，测试覆盖了成功与失败场景且全部通过，无无关改动。
+py-hard-003,supervisor,2,2,2,1,完整实现了Order.note字段及create_order参数，测试覆盖了带备注和不带备注场景且全部通过，改动精准无冗余。
+jv-hard-001,supervisor,0,1,0,1,diff中缺失OrderRepository、Order和OrderService的核心实现代码，导致测试无法通过且功能未落地。
+jv-hard-002,supervisor,1,2,1,0,diff 中缺失 OrderService.shipOrder 的实现及测试代码，导致验收要点未完全满足且无法验证新增测试覆盖。
