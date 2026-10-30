@@ -341,6 +341,8 @@
 
 `mode`：`llm` / `retrieval_only`。LLM 未配置时返回 `retrieval_only` 和检索摘要；无证据时 `answer` 明确写“证据不足”。
 
+同一 `conversation_id` 的后续请求会带最近 6 条消息（累计不超过 4000 字符）作为对话历史，用于理解指代；引用仍只来自本轮检索。
+
 ### POST /api/workspaces/{workspace_id}/chat/stream
 
 请求体同上，返回 `text/event-stream`（SSE）。事件顺序：

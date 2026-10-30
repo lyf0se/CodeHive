@@ -22,8 +22,41 @@ from app.schemas.chat import ChatRequest, ChatResponse, Citation, ConversationOu
 
 logger = logging.getLogger(__name__)
 
-SYSTEM_PROMPT = """你是 CodeHive 的代码问答助手。只根据提供的代码上下文回答。
+SYSTEM_PROMPT = """你是 CodeHive 的代码问答助手。回答代码问题时只根据提供的代码上下文；
+对话历史用于理解“它 / 那个文件”之类的指代和上文约定，不能作为代码事实的依据。
 引用代码位置时必须使用 `path:start-end` 格式。上下文不足时直接说明，不要编造。"""
+
+# 多轮上下文：只带最近几轮，避免把整个会话塞进 prompt。
+HISTORY_MESSAGES = 6
+HISTORY_TOTAL_CHARS = 4000
+HISTORY_ITEM_CHARS = 1200
+
+
+def trim_history(rows: list[Any]) -> list[dict[str, str]]:
+    """把历史消息裁剪成可直接拼进 prompt 的最近几轮。
+
+    rows 按时间从旧到新；保留最新的消息，按字符预算丢弃更早的，
+    并保证序列以 user 开头（模型对 assistant 开头的对话不稳定）。
+    """
+    kept: list[dict[str, str]] = []
+    budget = HISTORY_TOTAL_CHARS
+    for row in reversed(rows[-HISTORY_MESSAGES:]):
+        content = str(getattr(row, "content", "") or "").strip()
+        if not content:
+            continue
+        content = content[:HISTORY_ITEM_CHARS]
+        if len(content) > budget:
+            content = content[:budget]
+        if not content:
+            break
+        kept.append({"role": str(getattr(row, "role", "user")), "content": content})
+        budget -= len(content)
+        if budget <= 0:
+            break
+    kept.reverse()
+    while kept and kept[0]["role"] != "user":
+        kept.pop(0)
+    return kept
 
 
 async def _conversation_for(
@@ -109,14 +142,14 @@ async def prepare_chat(
         )
 
     conversation = await _conversation_for(db, workspace, payload)
-    db.add(
-        Message(
-            conversation_id=conversation.id,
-            role=MessageRole.USER.value,
-            content=payload.message,
-        )
+    user_message = Message(
+        conversation_id=conversation.id,
+        role=MessageRole.USER.value,
+        content=payload.message,
     )
+    db.add(user_message)
     await db.flush()
+    history = await _load_history(db, conversation.id, user_message.id)
 
     hits = await hybrid_search(
         db,
@@ -139,6 +172,7 @@ async def prepare_chat(
     if hits:
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
+            *history,
             {
                 "role": "user",
                 "content": f"问题：{payload.message}\n\n代码上下文：\n{pack_context(hits)}",
@@ -202,6 +236,23 @@ async def stream_answer(
         "citations": [citation.model_dump() for citation in prepared.citations],
         "unverified_refs": check.unverified,
     }
+
+
+async def _load_history(
+    db: AsyncSession, conversation_id: uuid.UUID, exclude_message_id: uuid.UUID
+) -> list[dict[str, str]]:
+    rows = (
+        await db.execute(
+            select(Message)
+            .where(
+                Message.conversation_id == conversation_id,
+                Message.id != exclude_message_id,
+            )
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(HISTORY_MESSAGES)
+        )
+    ).scalars()
+    return trim_history(list(reversed(list(rows))))
 
 
 async def _save_assistant(
