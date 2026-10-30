@@ -905,3 +905,34 @@ WITH (m = 16, ef_construction = 64);
 这不改变回答内容，只把「看起来有依据」变成「可核查」。真实测试（CodeHive
 工作区）：`backend/app/services/chat_service.py:1-5` 通过，
 `backend/app/nope.py:1-2` 与 `scripts/verify_all.py:99999` 被标记为未核实。
+
+### 20.4 Supervisor 兜底 coder
+
+此前 supervisor 臂有 3/16 以 `no_patch` 结束——主 Agent 在预算内没有委派 coder。
+现在收尾时检查 `state.patch`：为空且循环没有抛错时，用已收集的引用作为提示，
+强制跑一次 coder 子 Agent（不计入常规子 Agent 配额）。失败只记 note，不影响
+原有结论。
+
+E 组 16 题、supervisor 臂（v4-flash，rerank 打开，单次运行
+`2026-10-30-E-supervisor-fallback-a`）：
+
+| 指标 | 修复前（v4flash-a/b） | 修复后 |
+|---|---:|---:|
+| 成功率 | 0.8125 | 0.9375 |
+| no_patch 失败 | 3 | 0 |
+| 平均返工轮数 | — | 0.00 |
+| 平均耗时 | — | 48.82s |
+| tokens 总量 | — | 246,626 |
+
+唯一失败的是 `jv-hard-001`：12 次工具调用用尽预算、测试仍未通过，属于真实
+难度，不再是"没有产出 patch"。注意本轮同时打开了 rerank，提升是两个改动叠加
+的结果；单次运行有方差，论文里按单次结果报告并标注。
+
+### 20.5 前端首屏拆包
+
+Monaco、Recharts、React Flow 只被三个页面使用，之前 `manualChunks` 把它们
+拆成 vendor chunk，反而让 Vite 在入口 HTML 里 preload 了约 4MB。现在：
+
+- 三个重页面改为 `React.lazy` + `Suspense`；
+- 去掉这三个手动 chunk，让 Rollup 把库放进各自的异步页面块；
+- 入口 HTML 只剩一个 `index.js`（601KB / gzip 185KB），不再预加载编辑器。

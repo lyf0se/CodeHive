@@ -1,12 +1,10 @@
+import { lazy } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Navigate, Route, Routes } from "react-router-dom";
 
 import { AppShell } from "@/components/layout/AppShell";
 import { AppShellSkeleton } from "@/components/layout/AppShellSkeleton";
 import { Button } from "@/components/ui/Button";
-import CodeExplorerPage from "@/features/explorer/CodeExplorerPage";
-import MetricsPage from "@/features/metrics/MetricsPage";
-import RunDetailPage from "@/features/runs/RunDetailPage";
 import RunsPage from "@/features/runs/RunsPage";
 import SettingsPage from "@/features/settings/SettingsPage";
 import TestsPage from "@/features/tests/TestsPage";
@@ -14,6 +12,11 @@ import WorkspacesPage from "@/features/workspaces/WorkspacesPage";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { useWorkspaceStore } from "@/store/workspace";
+
+// Monaco, Recharts and React Flow are heavy: keep them out of the first load.
+const CodeExplorerPage = lazy(() => import("@/features/explorer/CodeExplorerPage"));
+const MetricsPage = lazy(() => import("@/features/metrics/MetricsPage"));
+const RunDetailPage = lazy(() => import("@/features/runs/RunDetailPage"));
 
 function Landing() {
   const stored = useWorkspaceStore((state) => state.currentWorkspaceId);

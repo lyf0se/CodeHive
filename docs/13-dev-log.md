@@ -246,5 +246,6 @@
 - 重排序接入问答与 Agent（此前只有手动搜索生效）；A 组 MRR 0.8611 → 0.9333。
 - `chunks.embedding` 建 HNSW 索引；旧 pgvector 自动跳过。
 - 回答引用校验：不存在的文件、越界行号标记为未核实，流式与非流式都返回。
-- Supervisor 增加兜底 coder：主 Agent 没委派 coder 时补一次，减少 `no_patch` 失败。
+- Supervisor 增加兜底 coder：主 Agent 没委派 coder 时补一次；E 组 supervisor 臂 0.8125 → 0.9375，no_patch 归零。
+- 前端重页面改懒加载，去掉手动 vendor chunk；入口 HTML 不再预加载 Monaco（约 4MB → 0）。
 

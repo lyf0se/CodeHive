@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
 import { Outlet, useLocation, useMatch } from "react-router-dom";
@@ -12,6 +12,7 @@ import { SidePanel } from "@/components/layout/SidePanel";
 import { StatusBar } from "@/components/layout/StatusBar";
 import { Topbar } from "@/components/layout/Topbar";
 import { Button } from "@/components/ui/Button";
+import { PageLoading } from "@/components/ui/Spinner";
 import { AiPanel } from "@/features/chat/AiPanel";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
@@ -214,7 +215,9 @@ export function AppShell() {
                     </Button>
                   </div>
                 ) : (
-                  <Outlet context={{ workspace: current }} />
+                  <Suspense fallback={<PageLoading label={t("common.loading")} />}>
+                    <Outlet context={{ workspace: current }} />
+                  </Suspense>
                 )}
               </main>
 

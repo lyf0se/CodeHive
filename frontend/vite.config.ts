@@ -24,14 +24,8 @@ export default defineConfig({
   build: {
     target: "es2022",
     chunkSizeWarningLimit: 1600,
-    rollupOptions: {
-      output: {
-        manualChunks: {
-          monaco: ["monaco-editor"],
-          charts: ["recharts"],
-          flow: ["@xyflow/react"],
-        },
-      },
-    },
+    // Monaco, Recharts and React Flow are imported only by lazily-loaded
+    // pages, so Rollup keeps them in those async chunks. Splitting them into
+    // shared vendor chunks made Vite preload 4 MB from the entry HTML.
   },
 });
