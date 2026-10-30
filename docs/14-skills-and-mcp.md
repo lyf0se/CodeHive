@@ -6,11 +6,16 @@
 
 ### 1.1 目录与格式
 
-与 Claude Code 一致：`<root>/.claude/skills/<name>/SKILL.md`。
+目录约定：`<root>/.agent/skills/<name>/SKILL.md` 或 `.codehive/skills`。
 
-- 项目级：`<workspace>/.claude/skills`
-- 用户级：`~/.claude/skills`
-- 同名时项目级覆盖用户级
+查看顺序（同名时先出现的优先）：
+
+1. `<workspace>/.agent/skills`（通用）
+2. `<workspace>/.codehive/skills`（本应用）
+3. `~/.agent/skills`
+4. `~/.codehive/skills`
+
+不再读取 `.claude/skills`。项目级覆盖用户级，`.agent` 优先于 `.codehive`。
 
 `SKILL.md` 用 frontmatter 描述：
 
@@ -36,7 +41,8 @@ description: 审查一个 diff 的正确性与最小性
 
 接口：`GET /api/workspaces/{workspace_id}/skills` → `[{name, description, source}]`。
 
-输入 `/` 会弹出技能菜单，支持按名字过滤，点击插入 `/name `。
+输入 `/` 会弹出技能菜单，支持按名字过滤，`↑/↓` 选择、`Enter` 插入、`Esc` 关闭；
+点击也可以直接插入 `/name `。技能正文注入上限 8,000 字符。
 
 ## 2. @ 文件引用
 
@@ -46,13 +52,21 @@ description: 审查一个 diff 的正确性与最小性
 - 文件内容以 `<file path="...">` 定界块加入上下文，和检索结果一起按不可信内容处理
 - 被引用的文件会出现在引用列表里（score=0），可以点击跳到编辑器
 
-输入 `@` 会弹出文件名搜索菜单（走 `/files` 索引搜索），点击插入 `@path `。
+输入 `@` 会弹出文件名搜索菜单（走 `/files` 索引搜索），`↑/↓` 选择、`Enter` 插入，
+点击同样可以插入 `@path `。
 
 ## 3. MCP
 
 ### 3.1 配置
 
-工作区根目录 `.mcp.json`（Claude Code 同名约定）：
+配置文件按顺序合并（同名服务器先出现的优先）：
+
+1. `<workspace>/.agent/mcp.json`
+2. `<workspace>/.codehive/mcp.json`
+3. `~/.codehive/mcp.json`
+4. `<workspace>/.mcp.json`（兼容 Claude Code，最后兜底）
+
+格式：
 
 ```json
 {
@@ -71,7 +85,8 @@ description: 审查一个 diff 的正确性与最小性
 
 - 全局开关 `MCP_ENABLED`（默认 true）
 - **单个服务器必须显式 `"enabled": true`**，否则不会被启动
-- 目前只支持 stdio 传输（`command` + `args` + `env`）；`url` 形式留待后续
+- 支持 stdio（`command` + `args` + `env`）和 Streamable HTTP（`url`）；
+  HTTP 响应同时支持 `application/json` 与 `text/event-stream`
 
 ### 3.2 工具调用
 
@@ -100,7 +115,6 @@ description: 审查一个 diff 的正确性与最小性
 
 ## 4. 已知限制
 
-- 输入菜单只支持点击选择，没有方向键导航
-- MCP 只支持 stdio；SSE / Streamable HTTP 未实现
 - MCP 工具没有人工审批环节，启用即执行；生产环境应增加确认步骤
-- 技能正文直接进系统提示，没有按 token 预算裁剪（正文上限 20k 字符）
+- 技能正文按 8,000 字符截断，仍可能占用较多上下文
+- HTTP 传输没有实现重连与通知流（只处理请求-响应）

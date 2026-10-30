@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -66,10 +68,12 @@ def test_load_servers_requires_explicit_enable(tmp_path: Path) -> None:
 
     servers = load_servers(tmp_path)
 
-    assert [server.name for server in servers] == ["echo", "idle"]
+    assert [server.name for server in servers] == ["echo", "idle", "remote"]
     assert servers[0].enabled is True
     assert servers[0].args == ["server.py"]
     assert servers[1].enabled is False
+    assert servers[2].url == "https://example.com/mcp"
+    assert servers[2].transport == "http"
 
 
 def test_load_servers_handles_missing_file(tmp_path: Path) -> None:
@@ -87,3 +91,63 @@ async def test_stdio_client_lists_and_calls_tools(tmp_path: Path) -> None:
 
     assert [tool["name"] for tool in tools] == ["echo"]
     assert result["content"][0]["text"] == "echo: hi"
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def do_POST(self):  # noqa: N802 - http.server 的命名约定
+        length = int(self.headers.get("content-length", 0))
+        message = json.loads(self.rfile.read(length) or b"{}")
+        method = message.get("method")
+        request_id = message.get("id")
+        if method == "notifications/initialized":
+            self.send_response(202)
+            self.end_headers()
+            return
+        if method == "initialize":
+            result = {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "http-echo", "version": "0.1"},
+            }
+        elif method == "tools/list":
+            result = {
+                "tools": [
+                    {
+                        "name": "echo",
+                        "description": "Echo text",
+                        "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}},
+                    }
+                ]
+            }
+        elif method == "tools/call":
+            arguments = (message.get("params") or {}).get("arguments") or {}
+            result = {"content": [{"type": "text", "text": "http: " + str(arguments.get("text", ""))}]}
+        else:
+            result = {}
+        payload = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": result}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *args):  # noqa: D401 - 静默测试日志
+        return
+
+
+@pytest.mark.asyncio
+async def test_http_client_lists_and_calls_tools() -> None:
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{httpd.server_address[1]}"
+        server = MCPServer(name="remote", url=url, enabled=True)
+
+        tools = await list_tools(server)
+        result = await call_tool(server, "echo", {"text": "hi"})
+
+        assert [tool["name"] for tool in tools] == ["echo"]
+        assert result["content"][0]["text"] == "http: hi"
+    finally:
+        httpd.shutdown()

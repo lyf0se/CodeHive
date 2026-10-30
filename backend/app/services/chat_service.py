@@ -34,6 +34,7 @@ SYSTEM_PROMPT = """你是 CodeHive 的代码问答助手。回答代码问题时
 HISTORY_MESSAGES = 6
 HISTORY_TOTAL_CHARS = 4000
 HISTORY_ITEM_CHARS = 1200
+SKILL_BODY_CHARS = 8000
 
 
 def trim_history(rows: list[Any]) -> list[dict[str, str]]:

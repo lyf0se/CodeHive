@@ -59,6 +59,7 @@ export function AiPanel({
   } = useChatSession(workspaceId);
 
   const [menu, setMenu] = useState<{ kind: "skill" | "file"; query: string } | null>(null);
+  const [menuIndex, setMenuIndex] = useState(0);
   const skills = useQuery({
     queryKey: ["skills", workspaceId],
     queryFn: () => api.skills(workspaceId!),
@@ -111,6 +112,8 @@ export function AiPanel({
     setInput((value) => value.replace(/@([\w./\-]*)$/, `@${path} `));
     setMenu(null);
   };
+
+  useEffect(() => setMenuIndex(0), [menu?.kind, menu?.query]);
 
   const menuOptions =
     menu?.kind === "skill"
@@ -252,12 +255,15 @@ export function AiPanel({
               </div>
               {menuOptions.length ? (
                 menu.kind === "skill" ? (
-                  (menuOptions as { name: string; description: string }[]).map((skill) => (
+                  (menuOptions as { name: string; description: string }[]).map((skill, index) => (
                     <button
                       key={skill.name}
                       type="button"
                       onClick={() => pickSkill(skill.name)}
-                      className="flex w-full items-start gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.05]"
+                      className={cn(
+                        "flex w-full items-start gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.05]",
+                        index === menuIndex && "bg-white/[0.06]",
+                      )}
                     >
                       <span className="shrink-0 font-mono text-[11px] text-slate-200">
                         /{skill.name}
@@ -268,12 +274,15 @@ export function AiPanel({
                     </button>
                   ))
                 ) : (
-                  (menuOptions as { path: string }[]).map((file) => (
+                  (menuOptions as { path: string }[]).map((file, index) => (
                     <button
                       key={file.path}
                       type="button"
                       onClick={() => pickFile(file.path)}
-                      className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.05]"
+                      className={cn(
+                        "flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.05]",
+                        index === menuIndex && "bg-white/[0.06]",
+                      )}
                     >
                       <FileCode2 className="h-3 w-3 shrink-0 text-slate-600" />
                       <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-300">
@@ -301,10 +310,32 @@ export function AiPanel({
               );
             }}
             onKeyDown={(event) => {
-              if (event.key === "Escape" && menu) {
-                event.preventDefault();
-                setMenu(null);
-                return;
+              if (menu) {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setMenu(null);
+                  return;
+                }
+                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                  event.preventDefault();
+                  if (menuOptions.length) {
+                    const step = event.key === "ArrowDown" ? 1 : -1;
+                    setMenuIndex(
+                      (index) => (index + step + menuOptions.length) % menuOptions.length,
+                    );
+                  }
+                  return;
+                }
+                if (event.key === "Enter" && menuOptions.length) {
+                  event.preventDefault();
+                  const option = menuOptions[menuIndex];
+                  if (menu.kind === "skill") {
+                    pickSkill((option as { name: string }).name);
+                  } else {
+                    pickFile((option as { path: string }).path);
+                  }
+                  return;
+                }
               }
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();

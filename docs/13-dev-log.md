@@ -267,3 +267,5 @@
 - Agent 回答引用校验：运行结果附带 verified_refs / unverified_refs，详情页提示。
 - Skills：发现 .claude/skills 的 SKILL.md，/name 注入正文；@path 引用文件（路径守卫、限 3 个）。
 - MCP：.mcp.json stdio 服务器（显式 enabled 才启动），工具转 function schema，两轮工具循环后流式回答；新增 /skills、/mcp 接口。
+- Skill/MCP 目录改为 .agent / .codehive（不再默认 .claude），新增 .codehive 示例技能与配置说明。
+- MCP 支持 Streamable HTTP（url）；输入菜单支持 ↑/↓ + Enter 选择；技能正文上限 8k 字符。

@@ -1,9 +1,16 @@
-"""MCP 服务器配置：读取工作区根目录的 `.mcp.json`（Claude Code 同名约定）。
+"""MCP 服务器配置。
+
+默认读取的位置（先出现的优先，同名的后面的文件不会覆盖）：
+
+1. `<workspace>/.agent/mcp.json`
+2. `<workspace>/.codehive/mcp.json`
+3. `~/.codehive/mcp.json`
+4. `<workspace>/.mcp.json`（兼容 Claude Code 的约定，最后兜底）
 
 为了安全，只有同时满足以下条件的服务器才会被启动：
 
 - 应用设置 `mcp_enabled` 打开（默认打开）；
-- 该服务器在 `.mcp.json` 里显式写了 `"enabled": true`。
+- 该服务器显式写了 `"enabled": true`。
 
 默认不执行仓库自带的命令，避免克隆一个仓库就被跑任意进程。
 """
@@ -21,43 +28,61 @@ logger = logging.getLogger(__name__)
 @dataclass(slots=True)
 class MCPServer:
     name: str
-    command: str
+    command: str = ""
     args: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
+    url: str = ""
     enabled: bool = False
+
+    @property
+    def transport(self) -> str:
+        return "http" if self.url else "stdio"
+
+
+def _config_files(root: Path) -> list[Path]:
+    home = Path.home()
+    return [
+        root / ".agent" / "mcp.json",
+        root / ".codehive" / "mcp.json",
+        home / ".codehive" / "mcp.json",
+        root / ".mcp.json",
+    ]
+
+
+def _read_config(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("invalid MCP config %s: %s", path, exc)
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def load_servers(root: Path) -> list[MCPServer]:
-    config_path = root / ".mcp.json"
-    if not config_path.is_file():
-        return []
-    try:
-        data = json.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        logger.warning("invalid .mcp.json: %s", exc)
-        return []
-
-    servers: list[MCPServer] = []
-    for name, config in (data.get("mcpServers") or {}).items():
-        if not isinstance(config, dict):
-            continue
-        command = str(config.get("command") or "").strip()
-        if not command:
-            # 目前只支持 stdio 服务器；url 形式的 HTTP/SSE 传输后续再加
-            continue
-        args = [str(item) for item in (config.get("args") or [])]
-        env = {
-            str(key): str(value)
-            for key, value in (config.get("env") or {}).items()
-            if str(key).strip()
-        }
-        servers.append(
-            MCPServer(
-                name=str(name),
+    servers: dict[str, MCPServer] = {}
+    for path in _config_files(root):
+        data = _read_config(path)
+        for name, config in (data.get("mcpServers") or {}).items():
+            name = str(name)
+            if not isinstance(config, dict) or name in servers:
+                continue
+            command = str(config.get("command") or "").strip()
+            url = str(config.get("url") or "").strip()
+            if not command and not url:
+                # 目前支持 stdio（command）和 Streamable HTTP（url）两种
+                continue
+            servers[name] = MCPServer(
+                name=name,
                 command=command,
-                args=args,
-                env=env,
+                args=[str(item) for item in (config.get("args") or [])],
+                env={
+                    str(key): str(value)
+                    for key, value in (config.get("env") or {}).items()
+                    if str(key).strip()
+                },
+                url=url,
                 enabled=bool(config.get("enabled", False)),
             )
-        )
-    return servers
+    return list(servers.values())

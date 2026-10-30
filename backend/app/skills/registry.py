@@ -23,9 +23,16 @@ class Skill:
 
 
 def _skill_roots(workspace_root: Path) -> list[tuple[Path, str]]:
+    """项目级优先于用户级；同一级里 `.agent` 优先于 `.codehive`。
+
+    不再读取 `.claude`：CodeHive 的约定是 `.agent`（通用）或 `.codehive`（本应用）。
+    """
+    home = Path.home()
     return [
-        (workspace_root / ".claude" / "skills", "project"),
-        (Path.home() / ".claude" / "skills", "user"),
+        (workspace_root / ".agent" / "skills", "project"),
+        (workspace_root / ".codehive" / "skills", "project"),
+        (home / ".agent" / "skills", "user"),
+        (home / ".codehive" / "skills", "user"),
     ]
 
 

@@ -12,7 +12,7 @@ from app.skills.registry import discover_skills, find_skill
 
 
 def _write_skill(root: Path, name: str, description: str, body: str) -> None:
-    folder = root / ".claude" / "skills" / name
+    folder = root / ".agent" / "skills" / name
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "SKILL.md").write_text(
         f"---\nname: {name}\ndescription: {description}\n---\n\n{body}\n",
@@ -64,3 +64,17 @@ def test_load_mentions_reads_files_and_blocks_escapes(tmp_path: Path) -> None:
     rendered = render_mentions(files)
     assert '<file path="app/service.py">' in rendered
     assert "print('hi')" in rendered
+
+
+def test_agent_directory_wins_over_codehive(tmp_path: Path) -> None:
+    _write_skill(tmp_path, "reviewer", "from agent", "A")
+    folder = tmp_path / ".codehive" / "skills" / "reviewer"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: reviewer\ndescription: from codehive\n---\n\nB\n", encoding="utf-8"
+    )
+
+    skills = [skill for skill in discover_skills(tmp_path) if skill.source == "project"]
+    reviewer = next(skill for skill in skills if skill.name == "reviewer")
+
+    assert reviewer.description == "from agent"
