@@ -145,7 +145,7 @@ export default function TestsPage() {
                   <Terminal className="h-3.5 w-3.5 text-slate-600" />
                   {workspace.primary_language === "java"
                     ? "mvn -B test"
-                    : "python -m pytest -q"}
+                    : "python -m pytest"}
                 </div>
               </div>
             </section>

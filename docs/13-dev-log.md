@@ -255,3 +255,4 @@
 - 新增 rubric LLM 预标注脚本（输出 agent_review_llm.csv），三个臂的草稿分已汇总；正式分待人工。
 - 正式 rubric 复核完成：single 11/16、direct 6/16、supervisor 14/16；修正 py-ref-001 数据集并重跑该题，分歧记录在 docs/09 §20.10。
 - 运行详情页布局修复：流程图按容器宽度缩放、diff/轨迹不再横向溢出，窄编辑区改用容器查询。
+- Test Lab：多项目仓库自动在唯一含 pyproject+tests 的子目录跑 pytest；去掉重复 -q 后能正确解析 132 passed；侧栏新增测试记录。

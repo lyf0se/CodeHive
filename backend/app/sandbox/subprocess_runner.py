@@ -33,7 +33,7 @@ def _maven_prefix() -> list[str]:
 def build_command(language: str, target: str | None) -> list[str]:
     target = validate_target(target)
     if language == "python":
-        command = [sys.executable, "-m", "pytest", "-q"]
+        command = [sys.executable, "-m", "pytest"]
         if target:
             command.append(target)
         return command

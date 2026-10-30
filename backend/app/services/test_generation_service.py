@@ -289,7 +289,7 @@ async def generate_tests(
     sandbox = await _run_in_temp(root, relative_path, code, language, run_target, timeout_seconds)
 
     command = (
-        f"python -m pytest -q {run_target}"
+        f"python -m pytest {run_target}"
         if language == "python"
         else f"mvn -B test -Dtest={run_target}"
     )

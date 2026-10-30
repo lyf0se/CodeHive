@@ -49,7 +49,10 @@ function readLayout(): LayoutState {
     const parsed = JSON.parse(raw) as Partial<LayoutState>;
     return {
       view:
-        parsed.view === "search" || parsed.view === "runs" || parsed.view === "scm"
+        parsed.view === "search" ||
+        parsed.view === "runs" ||
+        parsed.view === "scm" ||
+        parsed.view === "tests"
           ? parsed.view
           : "explorer",
       sideOpen: parsed.sideOpen ?? fallback.sideOpen,

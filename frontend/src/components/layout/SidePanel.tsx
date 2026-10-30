@@ -1,6 +1,14 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, FileCode2, GitBranch, Search as SearchIcon, Workflow, X } from "lucide-react";
+import {
+  ChevronRight,
+  FileCode2,
+  FlaskConical,
+  GitBranch,
+  Search as SearchIcon,
+  Workflow,
+  X,
+} from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { FileTree } from "@/components/code/FileTree";
@@ -70,7 +78,15 @@ export function SidePanel({
           </div>
         ) : (
           <span className="mono-label truncate">
-            {t(view === "search" ? "search.title" : view === "scm" ? "nav.sourceControl" : "nav.runs")}
+            {t(
+              view === "search"
+                ? "search.title"
+                : view === "scm"
+                  ? "nav.sourceControl"
+                  : view === "tests"
+                    ? "nav.tests"
+                    : "nav.runs",
+            )}
           </span>
         )}
         <button
@@ -103,6 +119,8 @@ export function SidePanel({
           <SearchView workspaceId={workspaceId} onOpen={openFile} />
         ) : view === "scm" ? (
           <ScmView workspaceId={workspaceId} onOpen={openFile} />
+        ) : view === "tests" ? (
+          <TestsView workspaceId={workspaceId} />
         ) : (
           <RunsView workspaceId={workspaceId} />
         )}
@@ -174,6 +192,47 @@ function SearchView({
           </button>
         ))}
       </div>
+    </div>
+  );
+}
+
+function TestsView({ workspaceId }: { workspaceId: string }) {
+  const { t } = useI18n();
+  const navigate = useNavigate();
+  const tests = useQuery({
+    queryKey: ["side-tests", workspaceId],
+    queryFn: () => api.listTests(workspaceId),
+    refetchInterval: 5000,
+  });
+
+  if (tests.isLoading) return <PageLoading label={t("common.loading")} />;
+
+  return (
+    <div className="h-full overflow-y-auto p-1">
+      {(tests.data ?? []).length ? (
+        (tests.data ?? []).map((run) => (
+          <button
+            key={run.id}
+            type="button"
+            onClick={() => navigate(`/w/${workspaceId}/tests`)}
+            className="mb-0.5 flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition hover:bg-white/[0.04]"
+          >
+            <StatusBadge status={run.status} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-mono text-[10px] text-slate-300">
+                {run.command || t("nav.tests")}
+              </span>
+              <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[9px] text-slate-600">
+                <FlaskConical className="h-2.5 w-2.5" />
+                {timeAgo(run.created_at)}
+                {run.summary?.passed ? ` · ${run.summary.passed} passed` : ""}
+              </span>
+            </span>
+          </button>
+        ))
+      ) : (
+        <p className="px-2 py-3 text-[10.5px] text-slate-600">{t("panel.noTests")}</p>
+      )}
     </div>
   );
 }

@@ -88,7 +88,7 @@ class DockerRunner(SandboxRunner):
     ) -> list[str]:
         cache_args: list[str] = []
         if language == "python":
-            inner = ["python", "-m", "pytest", "-q"]
+            inner = ["python", "-m", "pytest"]
             if target:
                 inner.append(target)
         else:

@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 
-export type SideView = "explorer" | "search" | "scm" | "runs";
+export type SideView = "explorer" | "search" | "scm" | "runs" | "tests";
 
 const VIEWS: { view: SideView; icon: typeof Search; labelKey: string; path: string }[] = [
   { view: "explorer", icon: FolderTree, labelKey: "nav.explorer", path: "code" },
@@ -13,8 +13,14 @@ const VIEWS: { view: SideView; icon: typeof Search; labelKey: string; path: stri
   { view: "runs", icon: Workflow, labelKey: "nav.runs", path: "runs" },
 ];
 
-const PAGES: { key: string; path: string; icon: typeof Search; labelKey: string }[] = [
-  { key: "tests", path: "tests", icon: FlaskConical, labelKey: "nav.tests" },
+const PAGES: {
+  key: string;
+  path: string;
+  icon: typeof Search;
+  labelKey: string;
+  view?: SideView;
+}[] = [
+  { key: "tests", path: "tests", icon: FlaskConical, labelKey: "nav.tests", view: "tests" },
   { key: "metrics", path: "metrics", icon: BarChart3, labelKey: "nav.metrics" },
 ];
 
@@ -76,7 +82,10 @@ export function ActivityBar({
           title={t(item.labelKey)}
           aria-label={t(item.labelKey)}
           disabled={!workspaceId}
-          onClick={() => navigate(`${base}/${item.path}`)}
+          onClick={() => {
+            if (item.view) onSelectView(item.view);
+            navigate(`${base}/${item.path}`);
+          }}
           className={cn(itemClass(segment === item.path), !workspaceId && "opacity-40")}
         >
           <item.icon className="h-[17px] w-[17px]" />
