@@ -116,8 +116,8 @@ export default function RunDetailPage() {
       : null;
 
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-[1280px] space-y-4 p-4 sm:p-6">
+    <div className="h-full overflow-y-auto overflow-x-hidden">
+      <div className="mx-auto max-w-[1280px] @container space-y-4 p-4 sm:p-6">
         <Link
           to={`/w/${workspaceId}/runs`}
           className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 transition hover:text-accent"
@@ -178,7 +178,7 @@ export default function RunDetailPage() {
           </div>
         </section>
 
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="grid gap-4 @5xl:grid-cols-[minmax(0,1fr)_340px]">
           <div className="min-w-0 space-y-4">
             <AgentFlow steps={detail.steps} status={detail.status} />
 
@@ -261,14 +261,15 @@ export default function RunDetailPage() {
                     {diffInfo.files.map((file) => (
                       <span
                         key={file}
-                        className="rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[9.5px] text-slate-400"
+                        title={file}
+                        className="max-w-full truncate rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[9.5px] text-slate-400"
                       >
                         {file}
                       </span>
                     ))}
                   </div>
                 ) : null}
-                <pre className="mt-3 max-h-[420px] overflow-auto whitespace-pre rounded-lg border border-line bg-ink-950/70 p-3 font-mono text-[10.5px] leading-relaxed text-slate-300">
+                <pre className="mt-3 max-h-[420px] w-full max-w-full overflow-auto whitespace-pre rounded-lg border border-line bg-ink-950/70 p-3 font-mono text-[10.5px] leading-relaxed text-slate-300">
                   {diffInfo.diff}
                 </pre>
                 {diffInfo.note ? (
@@ -307,7 +308,7 @@ export default function RunDetailPage() {
                       <ChevronDown className="h-3 w-3 transition group-open:rotate-180" />
                       {t("rd.testOutput")}
                     </summary>
-                    <pre className="mt-1.5 max-h-72 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-ink-950/70 p-3 font-mono text-[10px] leading-relaxed text-slate-400">
+                    <pre className="mt-1.5 max-h-72 w-full max-w-full overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-ink-950/70 p-3 font-mono text-[10px] leading-relaxed text-slate-400">
                       {testInfo.stderr || testInfo.stdout}
                     </pre>
                   </details>
@@ -360,7 +361,7 @@ export default function RunDetailPage() {
                           {t("rd.step", { index: step.step_index })}
                         </span>
                       </div>
-                      <p className="mt-1 truncate text-[11px] text-slate-500">
+                      <p className="mt-1 line-clamp-2 break-words text-[11px] leading-relaxed text-slate-500">
                         {step.input_summary}
                       </p>
                       {Object.keys(step.output ?? {}).length ? (
@@ -369,7 +370,7 @@ export default function RunDetailPage() {
                             <ChevronDown className="h-3 w-3 transition group-open:rotate-180" />
                             {t("rd.structured")}
                           </summary>
-                          <pre className="mt-1.5 max-h-64 overflow-auto rounded-lg border border-line bg-ink-950/70 p-3 font-mono text-[10px] leading-relaxed text-slate-400">
+                          <pre className="mt-1.5 max-h-64 w-full max-w-full overflow-auto rounded-lg border border-line bg-ink-950/70 p-3 font-mono text-[10px] leading-relaxed text-slate-400">
                             {JSON.stringify(step.output, null, 2)}
                           </pre>
                         </details>
@@ -487,7 +488,7 @@ export default function RunDetailPage() {
 
             <section className="panel p-4">
               <div className="mono-label">{t("rd.budget")}</div>
-              <pre className="mt-2 overflow-auto rounded-lg border border-line bg-ink-950/60 p-2.5 font-mono text-[10px] leading-relaxed text-slate-500">
+              <pre className="mt-2 w-full max-w-full overflow-auto rounded-lg border border-line bg-ink-950/60 p-2.5 font-mono text-[10px] leading-relaxed text-slate-500">
                 {JSON.stringify(detail.budget ?? {}, null, 2)}
               </pre>
             </section>

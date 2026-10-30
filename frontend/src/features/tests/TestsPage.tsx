@@ -76,7 +76,7 @@ export default function TestsPage() {
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-[1240px] space-y-4 p-4 sm:p-6">
+      <div className="mx-auto max-w-[1240px] @container space-y-4 p-4 sm:p-6">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-slate-100">
             {t("nav.tests")}
@@ -104,7 +104,7 @@ export default function TestsPage() {
           ))}
         </div>
 
-        <div className="grid gap-4 lg:grid-cols-[360px_minmax(0,1fr)]">
+        <div className="grid gap-4 @5xl:grid-cols-[360px_minmax(0,1fr)]">
           <div className="space-y-4">
             <section className="panel p-4">
               <div className="mono-label">{t("te.newRun")}</div>

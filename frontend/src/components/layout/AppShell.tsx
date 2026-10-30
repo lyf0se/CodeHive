@@ -122,6 +122,8 @@ export function AppShell() {
     } catch {
       /* private mode */
     }
+    // 侧栏/面板开合会改变编辑区宽度；通知画布类组件（React Flow、Monaco）重新适配。
+    window.dispatchEvent(new Event("resize"));
   }, [layout]);
 
   useEffect(() => {

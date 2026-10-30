@@ -1,10 +1,11 @@
-import { useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   Background,
   BackgroundVariant,
   ReactFlow,
   type Edge,
   type Node,
+  type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 
@@ -52,6 +53,8 @@ export function AgentFlow({ steps, status }: { steps: AgentStep[]; status: strin
   const resolvedTheme = useThemeStore((state) => state.resolved);
   const colors = FLOW_COLORS[resolvedTheme];
   const { t } = useI18n();
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const flowRef = useRef<ReactFlowInstance | null>(null);
 
   const { nodes, edges } = useMemo(() => {
     const lastStep: Record<string, AgentStep> = {};
@@ -103,6 +106,9 @@ export function AgentFlow({ steps, status }: { steps: AgentStep[]; status: strin
             </div>
           ),
         },
+        width: 168,
+        height: 50,
+        measured: { width: 168, height: 50 },
         style: {
           width: 168,
           borderRadius: 10,
@@ -136,13 +142,71 @@ export function AgentFlow({ steps, status }: { steps: AgentStep[]; status: strin
     return { nodes, edges };
   }, [steps, status, colors, t]);
 
+  // 自己算视口：fitView 依赖 React Flow 的节点测量，在受控节点上偶尔拿不到尺寸，
+  // 直接按布局常量缩放，容器宽度变化时重新计算。
+  const applyViewport = useCallback(() => {
+    const instance = flowRef.current;
+    const element = containerRef.current;
+    if (!instance || !element) return;
+    const width = element.clientWidth;
+    const height = element.clientHeight;
+    if (!width || !height) return;
+    const nodeWidth = 168;
+    const nodeHeight = 50;
+    const gap = 42;
+    const count = Math.max(nodes.length, 1);
+    const contentWidth = (count - 1) * (nodeWidth + gap) + nodeWidth;
+    const pad = 16;
+    const zoom = Math.max(
+      0.2,
+      Math.min(1, (width - pad * 2) / contentWidth, (height - pad * 2) / nodeHeight),
+    );
+    instance.setViewport({
+      x: (width - contentWidth * zoom) / 2,
+      y: (height - nodeHeight * zoom) / 2,
+      zoom,
+    });
+  }, [nodes.length]);
+
+  useEffect(() => {
+    const element = containerRef.current;
+    if (!element) return;
+    applyViewport();
+    const timer = window.setTimeout(applyViewport, 60);
+    const observer = new ResizeObserver(applyViewport);
+    observer.observe(element);
+    return () => {
+      window.clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [applyViewport]);
+
+  // 侧栏开合会改变容器宽度；后台标签页里 ResizeObserver 可能延迟，重渲染时再兜一次。
+  useEffect(() => {
+    applyViewport();
+  });
+
+  useEffect(() => {
+    const handler = () => applyViewport();
+    window.addEventListener("resize", handler);
+    return () => window.removeEventListener("resize", handler);
+  }, [applyViewport]);
+
   return (
-    <div className="h-[168px] w-full overflow-hidden rounded-xl border border-line bg-ink-950/40">
+    <div
+      ref={containerRef}
+      className="h-[168px] w-full overflow-hidden rounded-xl border border-line bg-ink-950/40"
+    >
       <ReactFlow
+        onInit={(instance) => {
+          flowRef.current = instance;
+          applyViewport();
+          window.setTimeout(applyViewport, 60);
+        }}
+        minZoom={0.2}
+        maxZoom={1}
         nodes={nodes}
         edges={edges}
-        fitView
-        fitViewOptions={{ padding: 0.18 }}
         nodesDraggable={false}
         nodesConnectable={false}
         elementsSelectable={false}
