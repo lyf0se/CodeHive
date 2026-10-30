@@ -34,11 +34,11 @@
 
 | 决策 | 原因 |
 |---|---|
-| 统一使用 `AGENT.md`，不再使用 `SKILL.md` | 项目只有一种 Agent 文件，降低心智负担 |
+| 入口统一 `AGENT.md`，`SKILL.md` 仅作兼容回退 | 新文件只有一种；不破坏已有的旧技能 |
 | `.codehive` 优先于 `.agents` | `.codehive` 是本应用的本地配置；`.agents` 作为可移植目录 |
 | 指令文件按“全局 → 项目根 → .agents → .codehive”拼接 | 越靠后越具体，效果等同 Codex 的“深层覆盖” |
 | 合计上限 32 KiB | 与 Codex 默认值一致，避免吃掉上下文 |
-| Agent 模板放 `.codehive/agents/<name>/AGENT.md` | `/name` 调用；正文作为 system 消息注入 |
+| 技能放 `.codehive/skills/<name>/AGENT.md` | `/name` 调用；正文作为 system 消息注入 |
 | 工具循环在所有模式下都可用 | 不依赖用户手工检索，助手可以自己查文件 |
 
 ## 2. 目录与优先级
@@ -55,15 +55,15 @@
 
 只读 `AGENT.md`；`AGENTS.md` 不再读取。合计 32 KiB。
 
-### 2.2 Agent 模板（可 `/` 调用）
+### 2.2 技能（可 `/` 调用）
 
-1. `<workspace>/.codehive/agents/<name>/AGENT.md`（项目，最高）
-2. `<workspace>/.agents/agents/<name>/AGENT.md`
-3. `~/.codehive/agents/<name>/AGENT.md`
-4. `~/.agents/agents/<name>/AGENT.md`
+1. `<workspace>/.codehive/skills/<name>/AGENT.md`（项目，最高）
+2. `<workspace>/.agents/skills/<name>/AGENT.md`
+3. `~/.codehive/skills/<name>/AGENT.md`
+4. `~/.agents/skills/<name>/AGENT.md`
 
 frontmatter 至少写 `name`（缺省用目录名）与 `description`；正文上限 8,000 字符
-进入系统提示。内置模板：`code-review`、`impact-analysis`、`test-generation`、
+进入系统提示。内置技能：`code-review`、`impact-analysis`、`test-generation`、
 `experiment-report`。
 
 ### 2.3 MCP 配置
@@ -105,7 +105,7 @@ frontmatter 至少写 `name`（缺省用目录名）与 `description`；正文�
 | 能力 | 文件 |
 |---|---|
 | 指令链 | `backend/app/agents/instructions.py` |
-| Agent 模板发现 | `backend/app/skills/registry.py` |
+| 技能发现 | `backend/app/skills/registry.py` |
 | `/agent` 与 `@file` 解析 | `backend/app/skills/commands.py` |
 | 内置工具 | `backend/app/agents/chat_tools.py` |
 | 记忆 | `backend/app/agents/memory.py` |

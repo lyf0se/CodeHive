@@ -6,16 +6,16 @@
 
 ### 1.1 目录与格式
 
-统一使用 `AGENT.md`（不再使用 `SKILL.md`）；一个 Agent 一个目录：
+技能放在 `skills/` 下一个目录，入口优先 `AGENT.md`（兼容旧的 `SKILL.md` 作为回退）：
 
-1. `<workspace>/.codehive/agents/<name>/AGENT.md`（项目，最高）
-2. `<workspace>/.agents/agents/<name>/AGENT.md`
-3. `~/.codehive/agents/<name>/AGENT.md`
-4. `~/.agents/agents/<name>/AGENT.md`
+1. `<workspace>/.codehive/skills/<name>/AGENT.md`（项目，最高）
+2. `<workspace>/.agents/skills/<name>/AGENT.md`
+3. `~/.codehive/skills/<name>/AGENT.md`
+4. `~/.agents/skills/<name>/AGENT.md`
 
 `.codehive` 优先于 `.agents`，项目级优先于用户级。
 
-内置 Agent（`.codehive/agents`）：`code-review`、`impact-analysis`、`test-generation`、`experiment-report`。
+内置技能（`.codehive/skills`）：`code-review`、`impact-analysis`、`test-generation`、`experiment-report`。
 
 `AGENT.md` 用 frontmatter 描述：
 

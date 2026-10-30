@@ -8,9 +8,9 @@ CodeHive 自己的 Agent 配置目录（对位 Claude Code 的 `.claude`、Codex
 项目指令：`<工作区>/.codehive/AGENT.md`（也支持 `<工作区>/AGENT.md` 和 `<工作区>/.agents/AGENT.md`）。
 多个文件按“全局 → 项目根 → .agents → .codehive”拼接，越靠后越具体、优先级越高；合计上限 32 KiB。
 
-## agents/
+## skills/
 
-每个 Agent 一个目录，入口统一是 `AGENT.md`（不再使用 `SKILL.md`）：
+每个技能一个目录，入口优先 `AGENT.md`（旧的 `SKILL.md` 仍能读取）：
 
 ```markdown
 ---
@@ -23,7 +23,7 @@ Agent 正文，会作为系统提示注入。
 
 在 AI 助手里输入 `/code-review 你的请求` 调用；输入 `/` 会弹出菜单。
 
-内置 Agent：`code-review`、`impact-analysis`、`test-generation`、`experiment-report`。
+内置技能：`code-review`、`impact-analysis`、`test-generation`、`experiment-report`。
 
 ## mcp.json
 
