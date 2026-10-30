@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -12,6 +12,7 @@ export interface UiMessage {
   content: string;
   citations?: Citation[];
   failed?: boolean;
+  streaming?: boolean;
 }
 
 /**
@@ -25,6 +26,7 @@ export function useChatSession(workspaceId?: string) {
   const [input, setInput] = useState("");
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
 
   const conversations = useQuery({
     queryKey: ["conversations", workspaceId],
@@ -32,20 +34,32 @@ export function useChatSession(workspaceId?: string) {
     enabled: Boolean(workspaceId),
   });
 
+  const abort = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+  };
+
   useEffect(() => {
     setMessages([]);
     setConversationId(null);
     setInput("");
+    setPending(false);
+    abortRef.current?.abort();
   }, [workspaceId]);
 
+  useEffect(() => () => abortRef.current?.abort(), []);
+
   const startNewSession = () => {
+    abort();
     setMessages([]);
     setConversationId(null);
     setInput("");
+    setPending(false);
   };
 
   const openConversation = async (id: string) => {
     if (!workspaceId || pending) return;
+    abort();
     try {
       const history = await api.messages(workspaceId, id);
       setConversationId(id);
@@ -67,39 +81,93 @@ export function useChatSession(workspaceId?: string) {
   const send = async (override?: string) => {
     const text = (override ?? input).trim();
     if (!text || pending || !workspaceId) return;
-    setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "user", content: text }]);
+
+    const assistantId = crypto.randomUUID();
+    setMessages((prev) => [
+      ...prev,
+      { id: crypto.randomUUID(), role: "user", content: text },
+      { id: assistantId, role: "assistant", content: "", streaming: true },
+    ]);
     setInput("");
     setPending(true);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let finished = false;
+
+    const patch = (changes: Partial<UiMessage>) =>
+      setMessages((prev) =>
+        prev.map((item) => (item.id === assistantId ? { ...item, ...changes } : item)),
+      );
+
+    // Aborted or truncated: keep whatever arrived, drop an empty placeholder.
+    const settle = () =>
+      setMessages((prev) =>
+        prev.flatMap((item) => {
+          if (item.id !== assistantId) return [item];
+          return item.content ? [{ ...item, streaming: false }] : [];
+        }),
+      );
+
     try {
-      const response = await api.chat(workspaceId, {
-        message: text,
-        conversation_id: conversationId ?? undefined,
-      });
-      setConversationId(response.conversation_id);
-      queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
-      setMessages((prev) => [
-        ...prev,
+      await api.chatStream(
+        workspaceId,
+        { message: text, conversation_id: conversationId ?? undefined },
         {
-          id: response.message_id,
-          role: "assistant",
-          content: response.content,
-          citations: response.citations,
+          signal: controller.signal,
+          onMeta: (meta) => setConversationId(meta.conversation_id),
+          onDelta: (piece) =>
+            setMessages((prev) =>
+              prev.map((item) =>
+                item.id === assistantId ? { ...item, content: item.content + piece } : item,
+              ),
+            ),
+          onDone: (done) => {
+            finished = true;
+            setConversationId(done.conversation_id);
+            setMessages((prev) =>
+              prev.map((item) =>
+                item.id === assistantId
+                  ? {
+                      ...item,
+                      id: done.message_id,
+                      citations: done.citations,
+                      streaming: false,
+                    }
+                  : item,
+              ),
+            );
+            queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
+          },
         },
-      ]);
+      );
+
+      if (!finished) {
+        // The stream closed without a done event.
+        settle();
+      }
     } catch (error) {
+      if (controller.signal.aborted) {
+        settle();
+        return;
+      }
       const message = error instanceof Error ? error.message : t("chat.requestFailed");
       toast.error(t("chat.failedTitle"), { description: message });
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: crypto.randomUUID(),
-          role: "assistant",
-          content: t("chat.failedMessage", { message }),
-          failed: true,
-        },
-      ]);
+      setMessages((prev) =>
+        prev.map((item) =>
+          item.id === assistantId
+            ? {
+                ...item,
+                streaming: false,
+                failed: true,
+                content: item.content || t("chat.failedMessage", { message }),
+              }
+            : item,
+        ),
+      );
     } finally {
       setPending(false);
+      if (abortRef.current === controller) abortRef.current = null;
     }
   };
 
@@ -108,6 +176,7 @@ export function useChatSession(workspaceId?: string) {
     input,
     setInput,
     pending,
+    stop: abort,
     conversationId,
     conversations,
     startNewSession,

@@ -39,7 +39,7 @@ export function AiPanel({
 }) {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const endRef = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const {
     messages,
@@ -51,11 +51,18 @@ export function AiPanel({
     startNewSession,
     openConversation,
     send,
+    stop,
   } = useChatSession(workspaceId);
 
+  // Follow the stream only while the reader is already at the bottom, so
+  // scrolling back through history isn't yanked away by new tokens.
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages, pending]);
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const nearBottom =
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 140;
+    if (nearBottom) scroller.scrollTop = scroller.scrollHeight;
+  }, [messages]);
 
   const openCitation = (citation: Citation) => {
     navigate(
@@ -139,7 +146,7 @@ export function AiPanel({
         </div>
       ) : null}
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+      <div ref={scrollerRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
         {messages.length === 0 ? (
           <div className="flex h-full flex-col justify-center gap-3">
             <div className="flex items-center gap-2">
@@ -181,26 +188,8 @@ export function AiPanel({
             {messages.map((message) => (
               <MessageRow key={message.id} message={message} onCitation={openCitation} />
             ))}
-            {pending ? (
-              <div className="flex items-center gap-2 text-[10.5px] text-slate-500">
-                <div className="flex h-6 w-6 items-center justify-center rounded-md border border-accent/20 bg-accent/10">
-                  <Bot className="h-3 w-3 text-accent" />
-                </div>
-                <span className="flex items-center gap-1">
-                  {[0, 1, 2].map((index) => (
-                    <span
-                      key={index}
-                      className="h-1 w-1 animate-bounce rounded-full bg-accent/70"
-                      style={{ animationDelay: `${index * 120}ms` }}
-                    />
-                  ))}
-                  {t("chat.retrieving")}
-                </span>
-              </div>
-            ) : null}
           </div>
         )}
-        <div ref={endRef} />
       </div>
 
       <div className="shrink-0 border-t border-line p-2">
@@ -223,16 +212,26 @@ export function AiPanel({
             <span className="flex items-center gap-1 font-mono text-[8.5px] text-slate-700">
               <CornerDownLeft className="h-2.5 w-2.5" /> {t("chat.sendHint")}
             </span>
-            <Button
-              size="sm"
-              variant="primary"
-              className="ml-auto h-6 px-2 text-[10.5px]"
-              onClick={() => void send()}
-              disabled={!hasIndex || pending || !input.trim()}
-              loading={pending}
-            >
-              {t("chat.send")}
-            </Button>
+            {pending ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                className="ml-auto h-6 px-2 text-[10.5px]"
+                onClick={stop}
+              >
+                {t("chat.stop")}
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="primary"
+                className="ml-auto h-6 px-2 text-[10.5px]"
+                onClick={() => void send()}
+                disabled={!hasIndex || !input.trim()}
+              >
+                {t("chat.send")}
+              </Button>
+            )}
           </div>
         </div>
       </div>
@@ -268,13 +267,27 @@ function MessageRow({
         <Bot className="h-3 w-3 text-accent" />
       </div>
       <div className="min-w-0 flex-1">
-        <Markdown
-          content={message.content}
-          className={cn(
-            "text-[12px] leading-[1.7]",
-            message.failed ? "text-rose" : "text-slate-300",
-          )}
-        />
+        {message.streaming && !message.content ? (
+          <div className="flex items-center gap-1.5 text-[10.5px] text-slate-500">
+            {[0, 1, 2].map((index) => (
+              <span
+                key={index}
+                className="h-1 w-1 animate-bounce rounded-full bg-accent/70"
+                style={{ animationDelay: `${index * 120}ms` }}
+              />
+            ))}
+            <span className="ml-0.5">{t("chat.retrieving")}</span>
+          </div>
+        ) : (
+          <Markdown
+            content={message.content}
+            streaming={message.streaming}
+            className={cn(
+              "text-[12px] leading-[1.7]",
+              message.failed ? "text-rose" : "text-slate-300",
+            )}
+          />
+        )}
         {message.citations?.length ? (
           <div className="mt-2 flex flex-wrap gap-1">
             {message.citations.map((citation, index) => (

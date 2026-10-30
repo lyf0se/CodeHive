@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from app.agents import gateway as gateway_module
+from app.agents.gateway import LLMGateway
+from app.ai.runtime import env_config
+from app.api.chat import format_sse
+
+
+def test_format_sse_frame_is_single_line_json() -> None:
+    frame = format_sse("delta", {"text": "第一行\n第二行"})
+
+    assert frame.startswith("event: delta\n")
+    assert frame.endswith("\n\n")
+    header, data = frame.strip().split("\n", 1)
+    assert header == "event: delta"
+    assert json.loads(data[len("data: ") :]) == {"text": "第一行\n第二行"}
+
+
+@pytest.mark.asyncio
+async def test_stream_yields_content_deltas(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        async def aiter_lines(self):
+            for line in [
+                'data: {"choices":[{"delta":{"content":"你"}}]}',
+                'data: {"choices":[{"delta":{"content":"好"}}]}',
+                "",
+                'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+                "data: [DONE]",
+                'data: {"choices":[{"delta":{"content":"ignored"}}]}',
+            ]:
+                yield line
+
+        async def aread(self) -> bytes:
+            return b""
+
+    class FakeStreamContext:
+        def __init__(self, response: FakeResponse) -> None:
+            self.response = response
+
+        async def __aenter__(self) -> FakeResponse:
+            return self.response
+
+        async def __aexit__(self, *args) -> None:
+            return None
+
+    class FakeClient:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, headers, json):
+            captured.update({"url": url, "payload": json})
+            return FakeStreamContext(FakeResponse())
+
+    monkeypatch.setattr(gateway_module.httpx, "AsyncClient", FakeClient)
+    config = replace(env_config(), llm_api_key="sk-test", llm_model="test-model")
+
+    chunks = [
+        chunk
+        async for chunk in LLMGateway(config).stream([{"role": "user", "content": "hi"}])
+    ]
+
+    assert chunks == ["你", "好"]
+    assert captured["payload"]["stream"] is True
+    assert captured["payload"]["model"] == "test-model"
+    assert captured["url"].endswith("/chat/completions")
+
+
+@pytest.mark.asyncio
+async def test_stream_raises_on_http_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeResponse:
+        status_code = 401
+
+        async def aread(self) -> bytes:
+            return b'{"error":"bad key"}'
+
+        async def aiter_lines(self):
+            yield ""
+
+    class FakeStreamContext:
+        async def __aenter__(self):
+            return FakeResponse()
+
+        async def __aexit__(self, *args):
+            return None
+
+    class FakeClient:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, headers, json):
+            return FakeStreamContext()
+
+    monkeypatch.setattr(gateway_module.httpx, "AsyncClient", FakeClient)
+    config = replace(env_config(), llm_api_key="sk-test", llm_model="test-model")
+
+    with pytest.raises(Exception) as excinfo:
+        async for _ in LLMGateway(config).stream([{"role": "user", "content": "hi"}]):
+            pass
+
+    assert "LLM returned an error" in str(excinfo.value)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Sequence
 
@@ -124,6 +125,66 @@ class LLMGateway:
             tokens_in=int(usage.get("prompt_tokens") or 0),
             tokens_out=int(usage.get("completion_tokens") or 0),
         )
+
+    async def stream(
+        self,
+        messages: Sequence[dict[str, str]],
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> AsyncIterator[str]:
+        """OpenAI-compatible ``stream: true`` call; yields content deltas.
+
+        Unlike :meth:`complete` this is not retried: once a token has been
+        forwarded to the client a retry would duplicate the answer.
+        """
+        config = self.config
+        if not config.llm_configured:
+            raise AppError(503, "llm_not_configured", "No LLM API key is configured")
+
+        payload: dict[str, Any] = {
+            "model": config.llm_model,
+            "messages": list(messages),
+            "temperature": config.llm_temperature if temperature is None else temperature,
+            "max_tokens": config.llm_max_tokens if max_tokens is None else max_tokens,
+            "stream": True,
+        }
+        preset = get_llm_provider(config.llm_provider)
+        if preset is not None:
+            for key, value in preset.extra_body.items():
+                payload.setdefault(key, value)
+
+        url = f"{config.llm_base_url.rstrip('/')}/chat/completions"
+        headers = {"Authorization": f"Bearer {config.llm_api_key}"}
+
+        try:
+            async with httpx.AsyncClient(timeout=120.0) as client:
+                async with client.stream("POST", url, headers=headers, json=payload) as response:
+                    if response.status_code >= 400:
+                        body = (await response.aread()).decode("utf-8", "replace")[:1000]
+                        raise AppError(
+                            502,
+                            "llm_error",
+                            "LLM returned an error",
+                            {"status": response.status_code, "body": body},
+                        )
+                    async for line in response.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data)
+                        except json.JSONDecodeError:
+                            continue
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        content = (choices[0].get("delta") or {}).get("content")
+                        if content:
+                            yield content
+        except httpx.HTTPError as exc:
+            raise AppError(502, "llm_unreachable", f"LLM request failed: {exc}") from exc
 
     async def complete_with_tools(
         self,

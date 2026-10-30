@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import json
 import uuid
+from collections.abc import AsyncIterator
+from typing import Any
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
@@ -10,6 +14,11 @@ from app.schemas.chat import ChatRequest, ChatResponse, ConversationOut, Message
 from app.services import chat_service, workspace_service
 
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["chat"])
+
+
+def format_sse(event: str, payload: dict[str, Any]) -> str:
+    """One Server-Sent Event frame. Data is single-line JSON."""
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
 @router.post("/chat", response_model=ChatResponse)
@@ -20,6 +29,30 @@ async def chat(
 ) -> ChatResponse:
     workspace = await workspace_service.get_workspace(db, workspace_id)
     return await chat_service.answer_question(db, workspace, payload)
+
+
+@router.post("/chat/stream")
+async def chat_stream(
+    workspace_id: uuid.UUID,
+    payload: ChatRequest,
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    prepared = await chat_service.prepare_chat(db, workspace, payload)
+
+    async def events() -> AsyncIterator[str]:
+        async for event, data in chat_service.stream_answer(prepared):
+            yield format_sse(event, data)
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/conversations", response_model=list[ConversationOut])

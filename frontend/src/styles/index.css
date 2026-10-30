@@ -178,6 +178,25 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* Blinking caret while an answer is streaming. */
+.md.is-streaming > :last-child::after {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 0.95em;
+  margin-left: 2px;
+  vertical-align: -0.12em;
+  border-radius: 1px;
+  background: var(--color-accent);
+  animation: caret-blink 1s steps(2, start) infinite;
+}
+
+@keyframes caret-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
 .md > :first-child {
   margin-top: 0;
 }

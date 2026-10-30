@@ -341,6 +341,30 @@
 
 `mode`：`llm` / `retrieval_only`。LLM 未配置时返回 `retrieval_only` 和检索摘要；无证据时 `answer` 明确写“证据不足”。
 
+### POST /api/workspaces/{workspace_id}/chat/stream
+
+请求体同上，返回 `text/event-stream`（SSE）。事件顺序：
+
+| event | data | 说明 |
+|---|---|---|
+| `meta` | `{conversation_id, citations}` | 检索完成，先给出会话 id 与引用 |
+| `delta` | `{text}` | 增量 token |
+| `done` | `{conversation_id, message_id, citations}` | 回答落库完成 |
+| `error` | `{message}` | 仅保存失败时出现 |
+
+```text
+event: meta
+data: {"conversation_id":"…","citations":[…]}
+
+event: delta
+data: {"text":"登录逻辑"}
+
+event: done
+data: {"conversation_id":"…","message_id":"…","citations":[…]}
+```
+
+LLM 未配置、或检索为空时，回退答案同样通过 `delta` 发送。客户端中断连接时，未完成的回答不会落库，已提交的用户消息保留。
+
 ### GET /api/workspaces/{workspace_id}/conversations
 
 ### GET /api/conversations/{conversation_id}/messages

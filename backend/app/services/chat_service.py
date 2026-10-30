@@ -1,18 +1,25 @@
 from __future__ import annotations
 
+import logging
 import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.gateway import LLMGateway
+from app.core.db import SessionLocal
 from app.core.errors import ConflictError, NotFoundError
-from app.kb.retrieval import hybrid_search, pack_context
+from app.kb.retrieval import RetrievedChunk, hybrid_search, pack_context
 from app.models.chat import Conversation, Message
 from app.models.enums import MessageRole
 from app.models.workspace import Workspace
 from app.schemas.chat import ChatRequest, ChatResponse, Citation, ConversationOut, MessageOut
+
+logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """你是 CodeHive 的代码问答助手。只根据提供的代码上下文回答。
 引用代码位置时必须使用 `path:start-end` 格式。上下文不足时直接说明，不要编造。"""
@@ -54,18 +61,57 @@ def _fallback_answer(hits) -> str:
 async def answer_question(
     db: AsyncSession, workspace: Workspace, payload: ChatRequest
 ) -> ChatResponse:
+    prepared = await prepare_chat(db, workspace, payload)
+
+    gateway = LLMGateway()
+    content = ""
+    if gateway.configured and prepared.messages:
+        try:
+            result = await gateway.complete(prepared.messages)
+            content = result.content
+        except Exception:
+            content = ""
+    if not content:
+        content = _fallback_answer(prepared.hits)
+
+    assistant_message = await _save_assistant(
+        db, prepared.conversation_id, content, prepared.citations
+    )
+
+    return ChatResponse(
+        conversation_id=prepared.conversation_id,
+        message_id=assistant_message.id,
+        content=content,
+        citations=prepared.citations,
+    )
+
+
+@dataclass(slots=True)
+class PreparedChat:
+    """Everything retrieval needs to produce before an answer can start."""
+
+    conversation_id: uuid.UUID
+    citations: list[Citation]
+    hits: list[RetrievedChunk]
+    messages: list[dict[str, str]]
+
+
+async def prepare_chat(
+    db: AsyncSession, workspace: Workspace, payload: ChatRequest
+) -> PreparedChat:
     if workspace.active_index_job_id is None:
         raise ConflictError(
             "index_missing", "workspace has no active index; build an index first"
         )
 
     conversation = await _conversation_for(db, workspace, payload)
-    user_message = Message(
-        conversation_id=conversation.id,
-        role=MessageRole.USER.value,
-        content=payload.message,
+    db.add(
+        Message(
+            conversation_id=conversation.id,
+            role=MessageRole.USER.value,
+            content=payload.message,
+        )
     )
-    db.add(user_message)
     await db.flush()
 
     hits = await hybrid_search(
@@ -84,44 +130,91 @@ async def answer_question(
         )
         for hit in hits
     ]
+    messages: list[dict[str, str]] = []
+    if hits:
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": f"问题：{payload.message}\n\n代码上下文：\n{pack_context(hits)}",
+            },
+        ]
 
-    gateway = LLMGateway()
-    content = ""
-    if gateway.configured and hits:
-        context = pack_context(hits)
-        try:
-            result = await gateway.complete(
-                [
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {
-                        "role": "user",
-                        "content": f"问题：{payload.message}\n\n代码上下文：\n{context}",
-                    },
-                ]
-            )
-            content = result.content
-        except Exception:
-            content = ""
-    if not content:
-        content = _fallback_answer(hits)
-
-    assistant_message = Message(
+    # Commit the question before the long streaming call so the conversation
+    # exists even if the client hangs up mid-answer.
+    await db.commit()
+    return PreparedChat(
         conversation_id=conversation.id,
+        citations=citations,
+        hits=list(hits),
+        messages=messages,
+    )
+
+
+async def stream_answer(
+    prepared: PreparedChat,
+) -> AsyncIterator[tuple[str, dict[str, Any]]]:
+    """Yield ``(event, payload)`` tuples for the SSE endpoint.
+
+    The assistant message is stored with a fresh session after the stream ends:
+    the request-scoped session may already be closing while the response body
+    is still being sent.
+    """
+    yield "meta", {
+        "conversation_id": str(prepared.conversation_id),
+        "citations": [citation.model_dump() for citation in prepared.citations],
+    }
+
+    content = ""
+    gateway = LLMGateway()
+    if gateway.configured and prepared.messages:
+        try:
+            async for piece in gateway.stream(prepared.messages):
+                content += piece
+                yield "delta", {"text": piece}
+        except Exception:
+            logger.exception("chat stream failed; falling back to retrieval answer")
+
+    if not content:
+        content = _fallback_answer(prepared.hits)
+        yield "delta", {"text": content}
+
+    try:
+        async with SessionLocal() as session:
+            message = await _save_assistant(
+                session, prepared.conversation_id, content, prepared.citations
+            )
+    except Exception:
+        logger.exception("could not persist streamed assistant message")
+        yield "error", {"message": "回答已生成，但保存失败。"}
+        return
+
+    yield "done", {
+        "conversation_id": str(prepared.conversation_id),
+        "message_id": str(message.id),
+        "citations": [citation.model_dump() for citation in prepared.citations],
+    }
+
+
+async def _save_assistant(
+    db: AsyncSession,
+    conversation_id: uuid.UUID,
+    content: str,
+    citations: list[Citation],
+) -> Message:
+    assistant_message = Message(
+        conversation_id=conversation_id,
         role=MessageRole.ASSISTANT.value,
         content=content,
         citations=[citation.model_dump() for citation in citations],
     )
     db.add(assistant_message)
-    conversation.updated_at = datetime.now(timezone.utc)
+    conversation = await db.get(Conversation, conversation_id)
+    if conversation is not None:
+        conversation.updated_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(assistant_message)
-
-    return ChatResponse(
-        conversation_id=conversation.id,
-        message_id=assistant_message.id,
-        content=content,
-        citations=citations,
-    )
+    return assistant_message
 
 
 async def list_conversations(

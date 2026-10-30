@@ -65,7 +65,15 @@ function currentTheme(): "light" | "dark" {
   return document.documentElement.dataset.theme === "light" ? "light" : "dark";
 }
 
-export function Markdown({ content, className }: { content: string; className?: string }) {
+export function Markdown({
+  content,
+  streaming = false,
+  className,
+}: {
+  content: string;
+  streaming?: boolean;
+  className?: string;
+}) {
   const { t } = useI18n();
   const container = useRef<HTMLDivElement>(null);
   const [theme, setTheme] = useState(currentTheme);
@@ -97,7 +105,9 @@ export function Markdown({ content, className }: { content: string; className?: 
 
   useEffect(() => {
     const root = container.current;
-    if (!root) return;
+    // Wait for the answer to finish before drawing: partial mermaid source
+    // would render an error or a half diagram on every token.
+    if (!root || streaming) return;
     const nodes = Array.from(root.querySelectorAll<HTMLElement>("[data-mermaid]"));
     if (!nodes.length) return;
 
@@ -136,7 +146,7 @@ export function Markdown({ content, className }: { content: string; className?: 
     return () => {
       cancelled = true;
     };
-  }, [html, theme]);
+  }, [html, theme, streaming]);
 
   useEffect(() => {
     if (!diagram) return;
@@ -165,7 +175,7 @@ export function Markdown({ content, className }: { content: string; className?: 
     <>
       <div
         ref={container}
-        className={cn("md", className)}
+        className={cn("md", streaming && "is-streaming", className)}
         onClick={openDiagram}
         // Output only contains tags marked itself emitted; raw HTML is escaped above.
         dangerouslySetInnerHTML={{ __html: html }}
