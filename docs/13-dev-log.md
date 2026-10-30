@@ -249,3 +249,6 @@
 - Supervisor 增加兜底 coder：主 Agent 没委派 coder 时补一次；E 组 supervisor 臂 0.8125 → 0.9375，no_patch 归零。
 - 前端重页面改懒加载，去掉手动 vendor chunk；入口 HTML 不再预加载 Monaco（约 4MB → 0）。
 - 文件级增量索引：未变文件直接复用符号/分块并重新解析关系；CodeHive 仓库全量 56.1s → 增量 5.2s。
+- AB-4：索引支持 `chunk_strategy=ast|window`；A 组 AST MRR 0.8889 vs 窗口 0.7344。
+- AB-2：新增 `agent_mode=direct`（直接读源码、不检索）作为无知识库基线。
+- AB-2 结果：检索臂 0.75 vs 直读臂 0.50（16 题），小仓库上直读 token 更少但准确率低 25pp。

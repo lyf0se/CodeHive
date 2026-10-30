@@ -16,7 +16,7 @@ from app.core.config import settings
 from app.core.db import SessionLocal
 from app.core.errors import ConflictError
 from app.core.security import is_binary_bytes, should_ignore_path
-from app.kb.chunking import build_chunks
+from app.kb.chunking import build_chunks, build_window_chunks
 from app.kb.embeddings import get_embedder
 from app.kb.registry import plugin_for_path
 from app.models.enums import IndexStatus, ResolutionStatus
@@ -93,7 +93,12 @@ def _hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-async def start_index(db: AsyncSession, workspace: Workspace, force: bool = False) -> IndexJob:
+async def start_index(
+    db: AsyncSession,
+    workspace: Workspace,
+    force: bool = False,
+    chunk_strategy: str | None = None,
+) -> IndexJob:
     running = await db.scalar(
         select(IndexJob).where(
             IndexJob.workspace_id == workspace.id,
@@ -108,7 +113,11 @@ async def start_index(db: AsyncSession, workspace: Workspace, force: bool = Fals
     job = IndexJob(
         workspace_id=workspace.id,
         status=IndexStatus.PENDING.value,
-        stats={"phase": "queued", "force": force},
+        stats={
+            "phase": "queued",
+            "force": force,
+            "chunk_strategy": chunk_strategy or "ast",
+        },
     )
     db.add(job)
     await db.commit()
@@ -170,13 +179,19 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
     if not root.is_dir():
         raise RuntimeError(f"workspace root is missing: {root}")
 
-    # 增量基线：上一次成功的快照。force=True 时强制全量重建。
+    # 增量基线：上一次成功的快照。force=True 或换切块策略时强制全量重建。
     force = bool((job.stats or {}).get("force"))
+    strategy = str((job.stats or {}).get("chunk_strategy") or "ast")
     baseline_job_id: uuid.UUID | None = None
     baseline: dict[str, RepoFile] = {}
     if not force and workspace.active_index_job_id is not None:
         previous_job = await db.get(IndexJob, workspace.active_index_job_id)
-        if previous_job is not None and previous_job.status == IndexStatus.COMPLETED.value:
+        previous_strategy = str((previous_job.stats or {}).get("chunk_strategy") or "ast") if previous_job else "ast"
+        if (
+            previous_job is not None
+            and previous_job.status == IndexStatus.COMPLETED.value
+            and previous_strategy == strategy
+        ):
             baseline_job_id = previous_job.id
             rows = (
                 await db.execute(select(RepoFile).where(RepoFile.index_job_id == baseline_job_id))
@@ -190,6 +205,7 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
         "phase": "parsing",
         "total_files": len(files),
         "incremental": bool(baseline),
+        "chunk_strategy": strategy,
     }
     await db.commit()
 
@@ -303,7 +319,11 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
                         (source_id, repo_file.id, relation.target_name, relation.type, relation.meta)
                     )
 
-                chunks = build_chunks(parsed, text)
+                chunks = (
+                    build_chunks(parsed, text)
+                    if strategy == "ast"
+                    else build_window_chunks(relative, language or parsed.language, text)
+                )
                 for chunk in chunks:
                     db.add(
                         Chunk(
@@ -392,6 +412,7 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
         **(job.stats or {}),
         "phase": "completed",
         "languages": language_counts,
+        "chunk_strategy": strategy,
         "reused_files": reused_count,
         "parsed_files": parsed_count,
         "removed_files": max(0, len(baseline) - reused_count),

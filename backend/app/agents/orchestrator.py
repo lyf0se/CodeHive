@@ -102,8 +102,8 @@ async def launch_run(run_id: uuid.UUID) -> None:
                 from app.agents.supervisor import execute_supervisor
 
                 await execute_supervisor(db, run, workspace)
-            elif run.agent_mode == "single":
-                # 单 Agent：不做规划、不等待审批，检索一次后直接产出结论。
+            elif run.agent_mode in ("single", "direct"):
+                # 单 Agent：不做规划、不等待审批，检索（或直读文件）一次后直接产出结论。
                 await _execute_single(db, run, workspace)
             else:
                 await _plan(db, run, workspace)
@@ -283,6 +283,29 @@ async def _retrieve_context(
     step_index: int,
 ) -> tuple[list[Any], list[dict[str, Any]], str, int]:
     """检索一次并写入 retriever step；multi / single 共用，保证可比。"""
+    if run.agent_mode == "direct":
+        from app.agents.direct_context import build_direct_context
+
+        citations, context = build_direct_context(Path(workspace.root_path))
+        blackboard.findings.append(
+            {
+                "agent": "retriever",
+                "summary": f"direct read {len(citations)} files",
+                "data": {"citations": citations, "mode": "direct"},
+            }
+        )
+        blackboard.context = context
+        await _add_step(
+            db,
+            run,
+            "retriever",
+            step_index,
+            StepStatus.COMPLETED.value,
+            {"mode": "direct", "files": [item["path"] for item in citations]},
+        )
+        await db.commit()
+        return [], citations, context, step_index + 1
+
     hits: list[Any] = []
     if workspace.active_index_job_id is None:
         blackboard.note("workspace has no active index; retrieval skipped")
@@ -390,7 +413,7 @@ async def _execute_single(db: AsyncSession, run: AgentRun, workspace: Workspace)
         "answer": answer,
         "citations": citations,
         "review": {},
-        "agent_mode": "single",
+        "agent_mode": "direct" if run.agent_mode == "direct" else "single",
     }
     run.status = RunStatus.COMPLETED.value
     run.finished_at = _now()

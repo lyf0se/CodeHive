@@ -49,6 +49,44 @@ def _split(text: str, max_chars: int) -> list[str]:
     return windows
 
 
+def build_window_chunks(
+    path: str,
+    language: str,
+    source: str,
+    window_lines: int = 60,
+    overlap_lines: int = 10,
+) -> list[CodeChunk]:
+    """固定行窗口切块：AB-4 消融里用来对照 AST 切块。"""
+    lines = source.splitlines()
+    if not lines:
+        return []
+    step = max(1, window_lines - overlap_lines)
+    header = _header(path, None, language)
+    chunks: list[CodeChunk] = []
+    start = 0
+    while start < len(lines):
+        end = min(len(lines), start + window_lines)
+        body = "\n".join(lines[start:end])
+        if body.strip():
+            content = header + body
+            chunks.append(
+                CodeChunk(
+                    path=path,
+                    language=language,
+                    content=content,
+                    start_line=start + 1,
+                    end_line=end,
+                    token_count=estimate_tokens(content),
+                    content_hash=_hash(content),
+                    kind="window",
+                )
+            )
+        if end == len(lines):
+            break
+        start += step
+    return chunks
+
+
 def build_chunks(
     parsed: ParsedFile,
     source: str,

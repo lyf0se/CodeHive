@@ -194,6 +194,27 @@ def _index_for(base_url: str, workspace_id: str) -> dict[str, Any]:
     return api_request(base_url, "GET", f"/api/workspaces/{workspace_id}/index")
 
 
+def rebuild_index(base_url: str, workspace_id: str, strategy: str, timeout: float = 900.0) -> str:
+    """强制按指定切块策略重建索引；返回 job id。"""
+    created = api_request(
+        base_url,
+        "POST",
+        f"/api/workspaces/{workspace_id}/index",
+        {"force": True, "chunk_strategy": strategy},
+    )
+    job_id = str(created["id"])
+    start = time.time()
+    while time.time() - start < timeout:
+        jobs = api_request(base_url, "GET", f"/api/workspaces/{workspace_id}/index/jobs")
+        job = next((item for item in jobs if item["id"] == job_id), None)
+        if job is not None and job["status"] in ("completed", "failed"):
+            if job["status"] != "completed":
+                raise SystemExit(f"reindex failed: {job.get('error_message')}")
+            return job_id
+        time.sleep(1)
+    raise SystemExit("reindex timed out")
+
+
 # ---------------------------------------------------------------------------
 # 数据集选择
 # ---------------------------------------------------------------------------
@@ -429,6 +450,15 @@ def cmd_retrieval(args: argparse.Namespace) -> int:
             "rerank is requested but not configured; set it in Settings → AI 模型 first"
         )
 
+    if args.chunk_strategy:
+        seen: set[str] = set()
+        for _, workspace in selected:
+            if workspace["id"] in seen:
+                continue
+            seen.add(workspace["id"])
+            print(f"[reindex] {_workspace_label(workspace)} -> {args.chunk_strategy}")
+            rebuild_index(base_url, workspace["id"], args.chunk_strategy)
+
     rows: list[dict[str, Any]] = []
     index_jobs: dict[str, str] = {}
     for item, workspace in selected:
@@ -608,6 +638,7 @@ def cmd_retrieval(args: argparse.Namespace) -> int:
         "variant": variant_name,
         "mode": args.variant,
         "rerank": args.rerank,
+        "chunk_strategy": args.chunk_strategy or "ast",
         "tie_break": TIE_BREAK,
         "dataset": str(dataset_path.relative_to(REPO_ROOT)) if dataset_path.is_relative_to(REPO_ROOT) else str(dataset_path),
         "dataset_version": version,
@@ -897,12 +928,14 @@ def cmd_agent(args: argparse.Namespace) -> int:
         if agent_mode == "single"
         else "supervisor"
         if agent_mode == "supervisor"
+        else "direct"
+        if agent_mode == "direct"
         else ("multi" if reviewer_on else "multi-noreview")
     )
-    # single / supervisor 模式没有 multi 的 Reviewer，报告里不要写成 on。
+    # single / supervisor / direct 模式没有 multi 的 Reviewer，报告里不要写成 on。
     reviewer_label = (
         "n/a"
-        if agent_mode in {"single", "supervisor"}
+        if agent_mode in {"single", "supervisor", "direct"}
         else ("on" if reviewer_on else "off")
     )
     label = _safe_label(
@@ -1695,6 +1728,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="对候选做重排序（需在 Settings 中启用重排序模型）",
     )
     retrieval.add_argument(
+        "--chunk-strategy",
+        choices=["ast", "window"],
+        help="重建索引时使用的切块策略（AB-4 消融）；缺省沿用现有索引",
+    )
+    retrieval.add_argument(
         "--final",
         action="store_true",
         help="在 summary.csv 里标为最终口径（默认 audit，仅作对照）",
@@ -1707,7 +1745,7 @@ def build_parser() -> argparse.ArgumentParser:
     agent.add_argument("--label", help="run_label，同时作为结果目录名")
     agent.add_argument(
         "--agent-mode",
-        choices=["multi", "single", "supervisor"],
+        choices=["multi", "single", "supervisor", "direct"],
         default="multi",
     )
     agent.add_argument("--reviewer", choices=["on", "off"], default="on")

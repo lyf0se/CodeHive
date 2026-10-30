@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 
 class IndexStartRequest(BaseModel):
     force: bool = False
+    chunk_strategy: Literal["ast", "window"] | None = None
 
 
 class IndexJobOut(BaseModel):
