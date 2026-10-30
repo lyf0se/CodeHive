@@ -172,6 +172,152 @@ body {
   color: var(--muted);
 }
 
+/* Markdown answers rendered in the AI panel. Unlayered on purpose so it wins
+   over Tailwind's preflight resets. */
+.md {
+  overflow-wrap: anywhere;
+}
+
+.md > :first-child {
+  margin-top: 0;
+}
+
+.md > :last-child {
+  margin-bottom: 0;
+}
+
+.md p {
+  margin: 0;
+}
+
+.md p + p {
+  margin-top: 0.55em;
+}
+
+.md h1,
+.md h2,
+.md h3,
+.md h4,
+.md h5,
+.md h6 {
+  margin: 0.9em 0 0.35em;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--color-slate-100);
+}
+
+.md h1 {
+  font-size: 1.18em;
+}
+
+.md h2 {
+  font-size: 1.1em;
+}
+
+.md h3,
+.md h4,
+.md h5,
+.md h6 {
+  font-size: 1.02em;
+}
+
+.md ul,
+.md ol {
+  margin: 0.35em 0;
+  padding-left: 1.15em;
+}
+
+.md ul {
+  list-style: disc;
+}
+
+.md ol {
+  list-style: decimal;
+}
+
+.md li {
+  margin: 0.16em 0;
+}
+
+.md li > ul,
+.md li > ol {
+  margin: 0.15em 0;
+}
+
+.md strong {
+  font-weight: 600;
+  color: var(--color-slate-100);
+}
+
+.md em {
+  font-style: italic;
+}
+
+.md del {
+  opacity: 0.7;
+}
+
+.md code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  padding: 0.1em 0.32em;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-white) 7%, transparent);
+}
+
+.md pre {
+  margin: 0.5em 0;
+  padding: 0.55em 0.7em;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-terminal);
+  overflow-x: auto;
+}
+
+.md pre code {
+  padding: 0;
+  background: transparent;
+  font-size: 0.92em;
+}
+
+.md blockquote {
+  margin: 0.5em 0;
+  padding-left: 0.7em;
+  border-left: 2px solid var(--color-line-strong);
+  color: var(--color-slate-400);
+}
+
+.md a {
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.md hr {
+  margin: 0.7em 0;
+  border: 0;
+  border-top: 1px solid var(--color-line);
+}
+
+.md table {
+  width: 100%;
+  margin: 0.5em 0;
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+
+.md th,
+.md td {
+  padding: 0.25em 0.45em;
+  border: 1px solid var(--color-line);
+  text-align: left;
+}
+
+.md th {
+  background: color-mix(in srgb, var(--color-white) 4%, transparent);
+  font-weight: 600;
+}
+
 @utility grid-bg {
   background-image:
     linear-gradient(var(--grid-line) 1px, transparent 1px),

@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronDown,
-  Command,
   Database,
   Loader2,
   Menu,
@@ -19,7 +18,7 @@ import { Badge, StatusBadge } from "@/components/ui/Badge";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import type { Workspace } from "@/lib/types";
-import { cn, formatNumber, languageLabel } from "@/lib/utils";
+import { cn, formatNumber, languageLabel, MOD_KEY } from "@/lib/utils";
 
 export function Topbar({
   current,
@@ -161,7 +160,7 @@ export function Topbar({
           <Search className="h-3 w-3 shrink-0" />
           {t("topbar.search")}
           <span className="ml-1 flex items-center gap-0.5 rounded border border-line bg-ink-950/60 px-1 py-0.5 font-mono text-[8.5px] text-slate-600">
-            <Command className="h-2.5 w-2.5" />K
+            {MOD_KEY} K
           </span>
         </button>
 

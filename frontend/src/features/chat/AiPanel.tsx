@@ -14,6 +14,7 @@ import { useNavigate } from "react-router-dom";
 
 import { Button } from "@/components/ui/Button";
 import { Textarea } from "@/components/ui/Field";
+import { Markdown } from "@/components/ui/Markdown";
 import { useI18n } from "@/i18n";
 import type { Citation } from "@/lib/types";
 import { cn, timeAgo } from "@/lib/utils";
@@ -267,14 +268,13 @@ function MessageRow({
         <Bot className="h-3 w-3 text-accent" />
       </div>
       <div className="min-w-0 flex-1">
-        <div
+        <Markdown
+          content={message.content}
           className={cn(
-            "whitespace-pre-wrap text-[12px] leading-[1.7]",
+            "text-[12px] leading-[1.7]",
             message.failed ? "text-rose" : "text-slate-300",
           )}
-        >
-          {message.content}
-        </div>
+        />
         {message.citations?.length ? (
           <div className="mt-2 flex flex-wrap gap-1">
             {message.citations.map((citation, index) => (
