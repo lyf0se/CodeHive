@@ -1,16 +1,18 @@
 """项目与用户级技能的发现与读取。
 
 目录约定：`.codehive/skills/<name>/SKILL.md`（也支持 `.agents/skills`）。
-`.codehive` 优先于 `.agents`，项目级优先于用户级。frontmatter 只解析
-`name` / `description` 两个字段，其余内容原样作为技能说明。
+`.codehive` 优先于 `.agents`，项目级优先于用户级。frontmatter 解析
+`name` / `description` / `allowed-tools` / `context`，其余内容原样作为技能说明。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
 MAX_SKILL_CHARS = 20_000
+_SPLIT_RE = re.compile(r"[,\s]+")
 
 
 @dataclass(slots=True)
@@ -20,6 +22,19 @@ class Skill:
     body: str
     source: str
     path: str
+    allowed_tools: list[str] = field(default_factory=list)
+    context: str = ""  # "" | "fork"
+
+    def allows(self, tool: str) -> bool:
+        """`allowed-tools` 为空表示不限制；大小写不敏感。"""
+        if not self.allowed_tools:
+            return True
+        return self.declares(tool)
+
+    def declares(self, tool: str) -> bool:
+        """显式列出某个工具（用于 `!command` 这类需要主动授权的行为）。"""
+        target = tool.strip().lower()
+        return any(item.strip().lower() == target for item in self.allowed_tools)
 
 
 def _skill_roots(workspace_root: Path) -> list[tuple[Path, str]]:
@@ -55,6 +70,12 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
     return meta, "\n".join(lines[end + 1 :]).strip()
 
 
+def _split_list(value: str) -> list[str]:
+    """`Read, Grep`、`[Read, Grep]`、`Read Grep` 都接受。"""
+    cleaned = value.strip().strip("[]")
+    return [item for item in _SPLIT_RE.split(cleaned) if item]
+
+
 def _load_skill(skill_md: Path, source: str) -> Skill | None:
     try:
         text = skill_md.read_text(encoding="utf-8", errors="replace")
@@ -64,12 +85,16 @@ def _load_skill(skill_md: Path, source: str) -> Skill | None:
     name = (meta.get("name") or skill_md.parent.name).strip()
     if not name:
         return None
+    allowed = meta.get("allowed-tools") or meta.get("allowed_tools") or ""
+    context = (meta.get("context") or "").strip().lower()
     return Skill(
         name=name,
         description=(meta.get("description") or "").strip(),
         body=body[:MAX_SKILL_CHARS],
         source=source,
         path=str(skill_md),
+        allowed_tools=_split_list(allowed),
+        context="fork" if context == "fork" else "",
     )
 
 

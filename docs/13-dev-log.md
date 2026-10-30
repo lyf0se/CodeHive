@@ -273,3 +273,10 @@
 - 问答改为真 Agent 循环：内置 search_code/read_file/list_dir/todo_write/remember，工具循环移入流式生成器以支持中断；新增 step/todo SSE 事件与前端展示。
 - 长期记忆 .codehive/memory.md + /remember；从 ~/.claude.json 导入 MCP 服务器（.codehive/mcp.json 已 gitignore）。
 - 统一 AGENT.md 约定：去掉 .agent 与 SKILL.md，.codehive 优先于 .agents；内置模板迁移到 .codehive/agents/<name>/AGENT.md；新增 docs/15 设计文档。
+- Phase 2 完成：嵌套 `AGENT.md`（当前文件目录逐层向上，`AGENT.override.md` 优先）、上下文压缩、技能 `allowed-tools` / `$ARGUMENTS` / `!command` / `context: fork`、只读子代理 `run_subagent`。
+- 技能里的 `!command` 需显式 `allowed-tools: Bash`；命中危险模式（`rm -rf`、`git push`、`git reset --hard`、`curl | sh` 等）走审批弹窗，拒绝后模型转为询问用户。
+- 上下文压缩：窗口外积压 ≥10 条消息时调用一次 LLM 折叠进 `conversations.summary`（≤1200 字符），后续每轮以 system 消息复用；实测 20 条消息 → 摘要 + 最近 6 条。
+- 子代理：`run_subagent` 只读、独立上下文、最多 4 轮，同一批调用并发；`context: fork` 的技能走同一通道。实测两个子代理并行返回 2.6k/2.9k 字符结论。
+- 修复工具循环尾部空回答：部分网关在“带 tool 历史、不传 tools”的流式请求里只返回 `tool_calls`，改用 `tool_choice=none` 强制出正文，并把模型在循环里已经写好的回答直接复用。
+- 新增内置技能 `git-summary`（`!git log/status/diff --stat` 演示命令注入）；其余内置技能补 `allowed-tools` 限制检索工具范围。
+- `GET /instructions?path=` 支持按当前打开文件查看生效的 AGENT.md，便于排查嵌套规则。

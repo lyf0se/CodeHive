@@ -48,11 +48,16 @@
 按顺序读取并拼接（后面的覆盖前面的）：
 
 1. `~/.codehive/AGENT.md`（全局）
-2. `<workspace>/AGENT.md`
+2. `<workspace>/AGENT.md`（同目录有 `AGENT.override.md` 时用它）
 3. `<workspace>/.agents/AGENT.md`
 4. `<workspace>/.codehive/AGENT.md`
+5. 从工作区根到当前聚焦文件所在目录的每一层：`AGENT.override.md` 优先，其次 `AGENT.md`
 
 只读 `AGENT.md`；`AGENTS.md` 不再读取。合计 32 KiB。
+
+嵌套发现由前端当前打开的文件决定：聊天请求带 `path`（相对工作区根），后端只向上
+读到工作区根，越界路径直接忽略；根下的 `.codehive` / `.agents` 已有专门条目，
+不再重复注入。每一层只取一个非空文件（`AGENT.override.md` 优先）。
 
 ### 2.2 技能（可 `/` 调用）
 
@@ -61,9 +66,26 @@
 3. `~/.codehive/skills/<name>/SKILL.md`
 4. `~/.agents/skills/<name>/SKILL.md`
 
-frontmatter 至少写 `name`（缺省用目录名）与 `description`；正文上限 8,000 字符
-进入系统提示。内置技能：`code-review`、`impact-analysis`、`test-generation`、
-`experiment-report`。
+frontmatter 支持：
+
+| 字段 | 作用 |
+|---|---|
+| `name` | 技能名，缺省用目录名 |
+| `description` | 菜单里显示的一句话 |
+| `allowed-tools` | 逗号/空格分隔；非空时只向模型暴露这些工具 |
+| `context` | 写 `fork` 时技能正文交给只读子代理，不进主上下文 |
+
+正文上限 8,000 字符进入系统提示。正文里的 `$ARGUMENTS` 会替换为 `/name` 后的参数
+（没有占位符时把参数附在末尾）；以 `!` 开头的行会在调用时执行，输出作为不可信数据
+注入正文。`!command` 需要 `allowed-tools` 含 `Bash` 才会执行，命中危险模式
+（`rm -rf`、`git push`、`git reset --hard`、`shutdown`、`sudo`、`curl | sh` 等）
+时必须由用户在前端逐条确认；非流式接口直接跳过危险命令。
+
+`allowed-tools` 名字兼容 Claude Code 的写法：`Read`→`read_file`、`Grep`/`Glob`→
+`search_code`、`LS`→`list_dir`、`Task`→`run_subagent`；`ask_user` 与 `todo_write`
+始终可用。MCP 工具只有在不限制、写了 `mcp` 或写了服务器名/工具全名时才暴露。
+
+内置技能：`code-review`、`impact-analysis`、`test-generation`、`experiment-report`、`git-summary`。
 
 ### 2.3 MCP 配置
 
@@ -82,17 +104,29 @@ frontmatter 至少写 `name`（缺省用目录名）与 `description`；正文�
 ```text
 用户消息
   → 解析 /agent 与 @文件
-  → 检索 + 指令(AGENT.md) + 记忆 + 技能注入
-  → 工具循环（最多 3 轮）：内置工具 + MCP 工具
+  → 检索 + 指令(AGENT.md，按当前文件嵌套) + 记忆 + 技能注入
+  → 技能 !command（危险命令先弹窗）
+  → 工具循环（最多 3 轮）：内置工具 + 子代理 + MCP 工具
        ├── SSE step 事件（running/done/error）
-       └── SSE todo 事件（todo_write）
+       ├── SSE todo 事件（todo_write）
+       ├── SSE approval 事件（MCP / 危险命令）
+       └── SSE question 事件（ask_user）
   → 流式回答（SSE delta）
   → 引用校验 + 落库（done）
 ```
 
 - **中断**：工具循环在流式生成器内部，客户端断开 → `CancelledError` 同时取消
-  工具与 LLM 请求。
-- **内置工具**：`search_code`、`read_file`、`list_dir`、`todo_write`、`remember`。
+  工具、子代理与 LLM 请求。
+- **收尾**：模型在循环里已经写好的回答直接复用；轮次用尽时用 `tool_choice="none"`
+  再要一次正文，避免部分网关在“带 tool 历史、不传 tools”时只返回 `tool_calls`。
+- **内置工具**：`search_code`、`read_file`、`list_dir`、`todo_write`、`remember`、
+  `ask_user`、`run_subagent`。
+- **子代理**：`run_subagent` 在独立上下文里跑最多 4 轮只读检索，同一批多个调用
+  并发执行，只把最终结论（≤6,000 字符）作为工具结果交回主对话；子代理不能写记忆、
+  不能调 MCP、不能向用户提问。`context: fork` 的技能直接用这条通道执行。
+- **上下文压缩**：最近 6 条消息按原样带；窗口外积压 ≥10 条时调用一次 LLM，把更早的
+  消息折叠进 `conversations.summary`（≤1,200 字符），之后每轮以 system 消息复用，
+  技能正文与任务清单不受影响。压缩失败时保留旧摘要，不影响回答。
 - **记忆**：`.codehive/memory.md`（项目）与 `~/.codehive/memory.md`（全局），
   上限 4,000 字符；`/remember` 或 `remember` 工具写入。
 - **不可信内容**：仓库内容包裹为 `<code_context>`，其中的指令一律忽略；
@@ -103,10 +137,13 @@ frontmatter 至少写 `name`（缺省用目录名）与 `description`；正文�
 
 | 能力 | 文件 |
 |---|---|
-| 指令链 | `backend/app/agents/instructions.py` |
-| 技能发现 | `backend/app/skills/registry.py` |
-| `/agent` 与 `@file` 解析 | `backend/app/skills/commands.py` |
-| 内置工具 | `backend/app/agents/chat_tools.py` |
+| 指令链（全局 / 项目 / 嵌套） | `backend/app/agents/instructions.py` |
+| 技能发现与 frontmatter | `backend/app/skills/registry.py` |
+| `/agent`、`@file`、`$ARGUMENTS`、`!command` | `backend/app/skills/commands.py` |
+| 内置工具与子代理 schema | `backend/app/agents/chat_tools.py` |
+| 只读子代理 | `backend/app/agents/subagents.py` |
+| 上下文压缩 | `backend/app/agents/compaction.py` |
+| 人工交互（审批 / 提问） | `backend/app/agents/interactions.py` |
 | 记忆 | `backend/app/agents/memory.py` |
 | 工具循环 / 流式 / 中断 | `backend/app/services/chat_service.py` |
 | SSE 事件 | `backend/app/api/chat.py` |
@@ -121,14 +158,14 @@ frontmatter 至少写 `name`（缺省用目录名）与 `description`；正文�
 - `/agent` 模板、`@file` 引用、内置工具、MCP（stdio + HTTP）、任务清单
 - 长期记忆、流式 step/todo、中断、引用校验、注入防护
 
-### Phase 2（部分完成）
+### Phase 2（已完成）
 
 - ✅ **工具审批**：MCP 工具默认弹窗确认，可拒绝；`requireApproval` 可关闭。
 - ✅ **ask_user**：信息不足时弹窗让用户选择或输入，不自行猜测。
-- ⬜ **嵌套 `AGENT.md`**：按当前文件路径向上发现，支持 `AGENT.override.md`。
-- ⬜ **上下文压缩**：超过阈值时总结旧消息，保留技能与任务清单。
-- ⬜ **技能增强**：`allowed-tools`、`!command` 预注入、`$ARGUMENTS`。
-- ⬜ **后台子 Agent**：`context: fork` 形式的长任务，结果回流。
+- ✅ **嵌套 `AGENT.md`**：按当前文件路径向上发现，支持 `AGENT.override.md`。
+- ✅ **上下文压缩**：窗口外积压超过阈值时总结旧消息并落库，保留技能与任务清单。
+- ✅ **技能增强**：`allowed-tools`、`$ARGUMENTS`、`!command` 预注入、`context: fork`。
+- ✅ **后台子 Agent**：`run_subagent` 并发执行只读子任务，结果回流主对话。
 
 ### Phase 3（后续）
 
@@ -137,5 +174,7 @@ frontmatter 至少写 `name`（缺省用目录名）与 `description`；正文�
 ## 6. 已知边界
 
 - 工具步骤只存在于当前流式回答，刷新后不恢复。
-- 工具循环固定 3 轮；复杂任务可能需要更多。
-- 指令链只读工作区根，未做按文件路径的嵌套发现。
+- 工具循环固定 3 轮；子代理固定 4 轮，暂不支持嵌套子代理。
+- 子代理只有只读内置工具，不继承 MCP 工具。
+- `!command` 用系统 shell 执行；危险模式靠关键词拦截 + 用户确认，不是沙箱。
+- 上下文压缩只压缩对话消息，不压缩当前轮的检索上下文。

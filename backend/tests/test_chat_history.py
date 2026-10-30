@@ -3,6 +3,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
+from app.agents import compaction
 from app.services.chat_service import (
     HISTORY_ITEM_CHARS,
     HISTORY_MESSAGES,
@@ -67,3 +70,39 @@ def test_empty_messages_are_skipped() -> None:
 
     assert [message["role"] for message in kept] == ["user"]
     assert kept[0]["content"] == "next question"
+
+
+@pytest.mark.asyncio
+async def test_compaction_summarizes_older_messages() -> None:
+    captured: dict[str, Any] = {}
+
+    class FakeGateway:
+        async def complete(self, messages, **kwargs):
+            captured["messages"] = messages
+            return SimpleNamespace(content="用户在设计索引优化。")
+
+    rows = [_row("user", "先做增量索引"), _row("assistant", "好的，已加 mtime 判断")]
+
+    result = await compaction.summarize(FakeGateway(), "之前的摘要", rows)
+
+    assert result.text == "用户在设计索引优化。"
+    assert result.covered == 2
+    prompt = captured["messages"][-1]["content"]
+    assert "之前的摘要" in prompt
+    assert "先做增量索引" in prompt
+
+
+def test_summary_message_is_marked_as_system() -> None:
+    message = compaction.summary_message("已确认使用 pgvector")
+
+    assert message["role"] == "system"
+    assert "已确认使用 pgvector" in message["content"]
+
+
+def test_render_transcript_truncates_to_the_tail() -> None:
+    rows = [_row("user", f"m{index}-" + "x" * 400) for index in range(20)]
+
+    text = compaction.render_transcript(rows)
+
+    assert len(text) <= compaction.TRANSCRIPT_CHARS
+    assert text.endswith("x" * 20)

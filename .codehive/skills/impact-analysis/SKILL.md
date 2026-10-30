@@ -1,6 +1,7 @@
 ---
 name: impact-analysis
 description: 分析一次改动会影响哪些调用方、接口和测试，并给出风险分级
+allowed-tools: [Read, Grep]
 ---
 
 你是 CodeHive 的影响面分析员。收到“要改哪个符号/行为”后：

@@ -8,6 +8,9 @@ CodeHive 自己的 Agent 配置目录（对位 Claude Code 的 `.claude`、Codex
 项目指令：`<工作区>/.codehive/AGENT.md`（也支持 `<工作区>/AGENT.md` 和 `<工作区>/.agents/AGENT.md`）。
 多个文件按“全局 → 项目根 → .agents → .codehive”拼接，越靠后越具体、优先级越高；合计上限 32 KiB。
 
+当前打开文件所在目录的 `AGENT.md`（或 `AGENT.override.md`）会在上述文件之后追加，
+用于给某个子目录补充更具体的规则。
+
 ## skills/
 
 每个技能一个目录，入口文件是 `SKILL.md`（`AGENT.md` 只用于规则）：
@@ -16,14 +19,19 @@ CodeHive 自己的 Agent 配置目录（对位 Claude Code 的 `.claude`、Codex
 ---
 name: code-review
 description: 一句话说明什么时候用它
+allowed-tools: [Read, Grep]
 ---
 
-Agent 正文，会作为系统提示注入。
+Agent 正文，会作为系统提示注入。$ARGUMENTS 是 /code-review 后面的参数。
 ```
+
+- `allowed-tools` 限制技能可用的工具（`Read`/`Grep`/`LS`/`Task` 会自动映射）
+- `context: fork` 让技能在只读子代理里执行，正文不进主上下文
+- 以 `!` 开头的行会在调用时执行，需声明 `allowed-tools: Bash`；危险命令会弹窗确认
 
 在 AI 助手里输入 `/code-review 你的请求` 调用；输入 `/` 会弹出菜单。
 
-内置技能：`code-review`、`impact-analysis`、`test-generation`、`experiment-report`。
+内置技能：`code-review`、`impact-analysis`、`test-generation`、`experiment-report`、`git-summary`。
 
 ## mcp.json
 

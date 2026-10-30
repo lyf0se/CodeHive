@@ -124,6 +124,46 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
 
 BUILTIN_NAMES = {schema["function"]["name"] for schema in BUILTIN_SCHEMAS}
 
+# 子代理工具由 chat_service 单独调度（需要 gateway 与并发），不放进 run_builtin。
+SUBAGENT_SCHEMA: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "run_subagent",
+        "description": (
+            "把一个独立的调研/分析任务交给只读子代理，它有自己的上下文，"
+            "可以多轮检索与读文件，只把结论返回给你。适合并行核对多个模块；"
+            "子代理不能修改文件、不能调用 MCP、也不能向用户提问。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "description": {"type": "string", "description": "一句话说明子任务目标"},
+                "prompt": {"type": "string", "description": "子代理需要完成的具体问题"},
+            },
+            "required": ["description", "prompt"],
+        },
+    },
+}
+
+
+def tool_summary(output: dict[str, Any]) -> str:
+    if not output.get("ok"):
+        return str(output.get("error") or "failed")[:160]
+    if "hits" in output:
+        return f"{len(output['hits'])} hits"
+    if "entries" in output:
+        return f"{len(output['entries'])} entries"
+    if "path" in output and "content" in output:
+        return f"{output.get('start')}-{output.get('end')} of {output.get('total_lines')}"
+    if "items" in output:
+        return f"{len(output['items'])} items"
+    if "content" in output:
+        return f"{len(str(output['content']))} chars"
+    if "text" in output:
+        return "saved"
+    return "ok"
+
+
 
 def summarize_arguments(raw: str, limit: int = 80) -> str:
     try:

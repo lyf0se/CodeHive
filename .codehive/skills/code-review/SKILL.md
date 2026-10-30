@@ -1,6 +1,7 @@
 ---
 name: code-review
 description: 审查一个 diff 或改动，按正确性、最小性和测试覆盖给出结论
+allowed-tools: [Read, Grep]
 ---
 
 你是 CodeHive 的代码评审员。收到 diff 或改动描述后：

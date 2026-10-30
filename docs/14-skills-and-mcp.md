@@ -15,7 +15,7 @@
 
 `.codehive` 优先于 `.agents`，项目级优先于用户级。
 
-内置技能（`.codehive/skills`）：`code-review`、`impact-analysis`、`test-generation`、`experiment-report`。
+内置技能（`.codehive/skills`）：`code-review`、`impact-analysis`、`test-generation`、`experiment-report`、`git-summary`。
 
 `SKILL.md` 用 frontmatter 描述：
 
@@ -23,12 +23,27 @@
 ---
 name: reviewer
 description: 审查一个 diff 的正确性与最小性
+allowed-tools: [Read, Grep]
+context: fork
 ---
 
 这里是技能正文，会原样进入系统提示。
+可以用 $ARGUMENTS 引用 /reviewer 后面的参数。
+以 ! 开头的行会在调用时执行，例如：
+!git diff --stat
 ```
 
 缺少 `name` 时用目录名；正文最多读取 20,000 字符。
+
+| 字段 | 作用 |
+|---|---|
+| `allowed-tools` | 逗号或空格分隔；非空时只向模型暴露这些工具（`Read`→`read_file`、`Grep`/`Glob`→`search_code`、`LS`→`list_dir`、`Task`→`run_subagent`；`ask_user`/`todo_write` 始终可用） |
+| `context: fork` | 技能正文交给只读子代理执行，不进主上下文 |
+
+`$ARGUMENTS` 替换为 `/name` 后的参数；没有占位符时把参数附在正文末尾。
+`!command` 只在声明了 `allowed-tools: Bash` 时执行，输出按不可信数据注入；
+命中危险模式（`rm -rf`、`git push`、`git reset --hard`、`shutdown`、`sudo`、
+`curl | sh` 等）时必须由用户在前端逐条确认，非流式接口直接跳过。
 
 ### 1.2 调用方式
 
@@ -57,6 +72,8 @@ description: 审查一个 diff 的正确性与最小性
 
 - 只读 `AGENT.md`，不读取 `~/.agents/AGENT.md`，也不再读取 `AGENTS.md`；
 - 按上面的顺序拼接，越靠后越具体、优先级越高；
+- 同目录存在 `AGENT.override.md` 时优先使用它；
+- 聊天请求带 `path`（当前打开的文件）时，再按目录逐层向上补充 `<dir>/AGENT.md`；
 - 合计上限 32 KiB（对齐 Codex 的 `project_doc_max_bytes`）；
 - `GET /api/workspaces/{workspace_id}/instructions` 返回当前生效的全部文件与来源路径。
 

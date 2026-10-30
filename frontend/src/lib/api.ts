@@ -247,7 +247,7 @@ export const api = {
     }),
   chatStream: async (
     id: string,
-    body: { message: string; conversation_id?: string; top_k?: number },
+    body: { message: string; conversation_id?: string; top_k?: number; path?: string },
     handlers: ChatStreamHandlers,
   ): Promise<void> => {
     const response = await fetch(`${API_BASE}/workspaces/${id}/chat/stream`, {

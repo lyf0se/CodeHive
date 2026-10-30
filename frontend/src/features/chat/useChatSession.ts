@@ -30,7 +30,7 @@ export interface UiMessage {
  * Conversation state shared by the AI side panel. Kept out of the component so
  * the panel can be unmounted/re-mounted without losing the thread identity.
  */
-export function useChatSession(workspaceId?: string) {
+export function useChatSession(workspaceId?: string, activePath?: string) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const [messages, setMessages] = useState<UiMessage[]>([]);
@@ -128,7 +128,11 @@ export function useChatSession(workspaceId?: string) {
     try {
       await api.chatStream(
         workspaceId,
-        { message: text, conversation_id: conversationId ?? undefined },
+        {
+          message: text,
+          conversation_id: conversationId ?? undefined,
+          path: activePath,
+        },
         {
           signal: controller.signal,
           onMeta: (meta) => {

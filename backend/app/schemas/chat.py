@@ -17,6 +17,8 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
     conversation_id: uuid.UUID | None = None
     top_k: int = Field(default=8, ge=1, le=30)
+    # 当前打开的文件，用于嵌套 AGENT.md 发现
+    path: str | None = Field(default=None, max_length=500)
 
 
 class ChatResponse(BaseModel):

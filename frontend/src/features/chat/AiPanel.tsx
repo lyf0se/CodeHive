@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { Button } from "@/components/ui/Button";
 import { Input, Textarea } from "@/components/ui/Field";
@@ -45,6 +45,9 @@ export function AiPanel({
 }) {
   const { t } = useI18n();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  // 当前打开的文件决定嵌套 AGENT.md 的发现范围。
+  const activePath = searchParams.get("path") ?? undefined;
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const {
@@ -60,7 +63,7 @@ export function AiPanel({
     stop,
     interaction,
     resolveInteraction,
-  } = useChatSession(workspaceId);
+  } = useChatSession(workspaceId, activePath);
 
   const [answer, setAnswer] = useState("");
 

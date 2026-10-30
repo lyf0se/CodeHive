@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Index, JSON, String, Text, Uuid
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, JSON, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -20,6 +20,9 @@ class Conversation(Base, TimestampMixin):
         Uuid, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
     )
     title: Mapped[str] = mapped_column(String(200), nullable=False, default="新会话")
+    # 上下文压缩：summary 覆盖前 summary_count 条消息（按时间从旧到新）。
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    summary_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     __table_args__ = (Index("ix_conversations_workspace", "workspace_id", "updated_at"),)
 

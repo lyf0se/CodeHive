@@ -1,6 +1,7 @@
 ---
 name: experiment-report
 description: 汇总 A/B/D/E 基准结果，输出可放进论文的表格与解读边界
+allowed-tools: [Read, LS]
 ---
 
 你是 CodeHive 的实验报告员。收到一次或多次 run_label 后：

@@ -79,3 +79,48 @@ def test_with_instructions_keeps_prompt_when_empty(tmp_path: Path, monkeypatch) 
     workspace.mkdir()
 
     assert with_instructions(workspace, "系统提示") == "系统提示"
+
+
+def test_nested_directories_pick_agent_md_upward(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    workspace = tmp_path / "ws"
+    (workspace / "src" / "api").mkdir(parents=True)
+    (workspace / "AGENT.md").write_text("根规则", encoding="utf-8")
+    (workspace / "src" / "AGENT.md").write_text("src 规则", encoding="utf-8")
+    (workspace / "src" / "api" / "AGENT.md").write_text("api 规则", encoding="utf-8")
+
+    rendered = render_instructions(workspace, "src/api/routes.py")
+
+    assert rendered.index("根规则") < rendered.index("src 规则")
+    assert rendered.index("src 规则") < rendered.index("api 规则")
+    assert [item.scope for item in load_instructions(workspace, "src/api").files] == [
+        "project",
+        "nested",
+        "nested",
+    ]
+
+
+def test_agent_override_wins_inside_a_directory(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    workspace = tmp_path / "ws"
+    (workspace / "src").mkdir(parents=True)
+    (workspace / "AGENT.md").write_text("普通规则", encoding="utf-8")
+    (workspace / "AGENT.override.md").write_text("覆盖规则", encoding="utf-8")
+    (workspace / "src" / "AGENT.md").write_text("src 普通", encoding="utf-8")
+    (workspace / "src" / "AGENT.override.md").write_text("src 覆盖", encoding="utf-8")
+
+    rendered = render_instructions(workspace, "src/main.py")
+
+    assert "覆盖规则" in rendered and "普通规则" not in rendered
+    assert "src 覆盖" in rendered and "src 普通" not in rendered
+
+
+def test_nested_ignores_paths_outside_the_workspace(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "AGENT.md").write_text("外部规则", encoding="utf-8")
+
+    assert load_instructions(workspace, "../outside/AGENT.md").files == []

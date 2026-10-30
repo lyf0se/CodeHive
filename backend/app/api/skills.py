@@ -31,11 +31,15 @@ async def list_skills(
 @router.get("/instructions", response_model=list[InstructionOut])
 async def list_instructions(
     workspace_id: uuid.UUID,
+    path: str | None = None,
     db: AsyncSession = Depends(get_db),
 ) -> list[InstructionOut]:
-    """返回生效的 AGENT.md（全局 + 项目），便于前端展示来源。"""
+    """返回生效的 AGENT.md，便于前端展示来源。
+
+    `path` 是当前打开的文件（相对工作区根），用于追加该目录的 AGENT.md。
+    """
     workspace = await workspace_service.get_workspace(db, workspace_id)
-    data = load_instructions(Path(workspace.root_path))
+    data = load_instructions(Path(workspace.root_path), path)
     return [
         InstructionOut(scope=item.scope, path=item.path, text=item.text)
         for item in data.files
