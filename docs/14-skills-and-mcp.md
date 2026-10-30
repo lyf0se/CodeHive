@@ -48,15 +48,14 @@ description: 审查一个 diff 的正确性与最小性
 
 对齐 Codex 的指令链，注入到问答、Supervisor、规划与分析提示中：
 
-1. `~/.agents/AGENT.md`
-2. `~/.codehive/AGENT.md`
-3. `<workspace>/AGENT.md`
-4. `<workspace>/.agents/AGENT.md`
-5. `<workspace>/.codehive/AGENT.md`
+1. `~/.codehive/AGENT.md`（全局）
+2. `<workspace>/AGENT.md`
+3. `<workspace>/.agents/AGENT.md`
+4. `<workspace>/.codehive/AGENT.md`
 
 规则：
 
-- 只读 `AGENT.md`，不再读取 `AGENTS.md`；
+- 只读 `AGENT.md`，不读取 `~/.agents/AGENT.md`，也不再读取 `AGENTS.md`；
 - 按上面的顺序拼接，越靠后越具体、优先级越高；
 - 合计上限 32 KiB（对齐 Codex 的 `project_doc_max_bytes`）；
 - `GET /api/workspaces/{workspace_id}/instructions` 返回当前生效的全部文件与来源路径。

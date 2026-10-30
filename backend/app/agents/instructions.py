@@ -2,13 +2,13 @@
 
 组合顺序（从宽到具体，后面的覆盖前面的）：
 
-1. `~/.agents/AGENT.md`
-2. `~/.codehive/AGENT.md`
-3. `<workspace>/AGENT.md`
-4. `<workspace>/.agents/AGENT.md`
-5. `<workspace>/.codehive/AGENT.md`
+1. `~/.codehive/AGENT.md`（全局）
+2. `<workspace>/AGENT.md`
+3. `<workspace>/.agents/AGENT.md`
+4. `<workspace>/.codehive/AGENT.md`
 
-单文件与合计都有上限（合计 32 KiB，与 Codex 的 project_doc_max_bytes 默认值一致）。
+不读取 `~/.agents/AGENT.md`。单文件与合计都有上限（合计 32 KiB，与 Codex 的
+project_doc_max_bytes 默认值一致）。
 """
 
 from __future__ import annotations
@@ -60,7 +60,6 @@ def load_instructions(root: Path) -> AgentInstructions:
     files: list[InstructionFile] = []
     remaining = MAX_TOTAL_CHARS
     for path, scope in (
-        (home / ".agents" / "AGENT.md", "global"),
         (home / ".codehive" / "AGENT.md", "global"),
         (root / "AGENT.md", "project"),
         (root / ".agents" / "AGENT.md", "project"),

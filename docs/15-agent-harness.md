@@ -47,11 +47,10 @@
 
 按顺序读取并拼接（后面的覆盖前面的）：
 
-1. `~/.agents/AGENT.md`
-2. `~/.codehive/AGENT.md`
-3. `<workspace>/AGENT.md`
-4. `<workspace>/.agents/AGENT.md`
-5. `<workspace>/.codehive/AGENT.md`
+1. `~/.codehive/AGENT.md`（全局）
+2. `<workspace>/AGENT.md`
+3. `<workspace>/.agents/AGENT.md`
+4. `<workspace>/.codehive/AGENT.md`
 
 只读 `AGENT.md`；`AGENTS.md` 不再读取。合计 32 KiB。
 

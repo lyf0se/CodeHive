@@ -12,8 +12,8 @@ from app.agents.instructions import (
 
 def test_loads_global_and_project_files(tmp_path: Path, monkeypatch) -> None:
     home = tmp_path / "home"
-    (home / ".agents").mkdir(parents=True)
-    (home / ".agents" / "AGENT.md").write_text("全局规则", encoding="utf-8")
+    (home / ".codehive").mkdir(parents=True)
+    (home / ".codehive" / "AGENT.md").write_text("全局规则", encoding="utf-8")
     monkeypatch.setattr(Path, "home", lambda: home)
 
     workspace = tmp_path / "ws"
@@ -27,6 +27,17 @@ def test_loads_global_and_project_files(tmp_path: Path, monkeypatch) -> None:
     rendered = render_instructions(workspace)
     assert rendered.index("全局规则") < rendered.index("项目根规则")
     assert rendered.index("项目根规则") < rendered.index("应用规则")
+
+
+def test_ignores_global_agents_directory(tmp_path: Path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    (home / ".agents").mkdir(parents=True)
+    (home / ".agents" / "AGENT.md").write_text("不应读取", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", lambda: home)
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    assert load_instructions(workspace).files == []
 
 
 def test_ignores_agents_md(tmp_path: Path, monkeypatch) -> None:
