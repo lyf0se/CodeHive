@@ -79,6 +79,7 @@ export const statusTone: Record<string, string> = {
   passed: "text-mint border-mint/25 bg-mint/10",
   ready: "text-mint border-mint/25 bg-mint/10",
   running: "text-accent border-accent/25 bg-accent/10",
+  queued: "text-slate-300 border-line bg-white/5",
   pending: "text-slate-300 border-line bg-white/5",
   waiting_approval: "text-amber border-amber/25 bg-amber/10",
   indexing: "text-amber border-amber/25 bg-amber/10",

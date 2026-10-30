@@ -427,8 +427,12 @@ data: {"status":"completed","result":{...}}
 ### POST /api/workspaces/{workspace_id}/tests/run
 
 ```json
-{ "language": "python", "target": "app/service.py::test_login" }
+{ "target": null, "timeout_seconds": 300 }
 ```
+
+返回 `202` 和一条 `status="queued"` 的运行记录；执行在后台进行，客户端轮询
+`GET /api/workspaces/{workspace_id}/tests` 直到状态变成 passed / failed / error / timeout。
+同一工作区已有 queued / running 运行时返回 `409 test_running`。
 
 后端根据语言和 manifest 选择固定命令，不接受任意命令。
 
@@ -481,7 +485,7 @@ data: {"status":"completed","result":{...}}
 - Java 以生成代码里的类名为准定位测试（Surefire `-Dtest=<类名>`），文件名随类名。
 - 未配置 LLM 时返回 503 `llm_not_configured`。
 
-### GET /api/workspaces/{workspace_id}/tests/runs
+### GET /api/workspaces/{workspace_id}/tests
 
 ### GET /api/test-runs/{test_run_id}
 

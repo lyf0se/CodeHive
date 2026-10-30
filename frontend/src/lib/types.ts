@@ -237,7 +237,7 @@ export interface TestRun {
   language: string;
   kind: "run" | "generated";
   command: string;
-  status: "passed" | "failed" | "error" | "timeout";
+  status: "queued" | "running" | "passed" | "failed" | "error" | "timeout";
   exit_code: number | null;
   stdout: string;
   stderr: string;

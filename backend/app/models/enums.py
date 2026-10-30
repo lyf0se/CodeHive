@@ -73,6 +73,8 @@ class MessageRole(StrEnum):
 
 
 class TestStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
     PASSED = "passed"
     FAILED = "failed"
     ERROR = "error"

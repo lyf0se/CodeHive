@@ -1,19 +1,24 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import AppError
+from app.core.db import SessionLocal
+from app.core.errors import AppError, ConflictError
 from app.kb.registry import detect_language
+from app.models.enums import TestStatus
 from app.models.test import TestRun
 from app.models.workspace import Workspace
 from app.sandbox.base import validate_target
 from app.sandbox.runner import get_runner
 from app.schemas.test import TestRunRequest
 
+# 超过这个时间仍是 queued/running 的记录，多半是服务重启后没跑完，列表里标为超时。
+STALE_RUN_SECONDS = 15 * 60
 
 _PYTHON_PROJECT_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini")
 
@@ -57,44 +62,86 @@ def _resolve_language(workspace: Workspace, target: str | None) -> str:
     raise AppError(400, "language_unknown", "cannot determine the workspace language")
 
 
-async def run_tests(
+def describe_command(language: str, target: str | None) -> str:
+    if language == "python":
+        return f"python -m pytest {target or ''}".strip()
+    return f"mvn -B test {('-Dtest=' + target) if target else ''}".strip()
+
+
+async def start_test_run(
     db: AsyncSession, workspace: Workspace, payload: TestRunRequest
 ) -> TestRun:
+    """校验参数并落一条 queued 记录；真正的执行交给后台任务。"""
     language = _resolve_language(workspace, payload.target)
     try:
         validate_target(payload.target)
     except ValueError as exc:
         raise AppError(400, "invalid_test_target", str(exc)) from exc
 
-    runner = get_runner()
-    test_root = resolve_test_root(Path(workspace.root_path), language, payload.target)
-    result = await runner.run(
-        test_root,
-        language,
-        payload.target,
-        payload.timeout_seconds,
+    active = await db.scalar(
+        select(TestRun.id)
+        .where(
+            TestRun.workspace_id == workspace.id,
+            TestRun.status.in_([TestStatus.QUEUED.value, TestStatus.RUNNING.value]),
+        )
+        .limit(1)
     )
-    command = (
-        f"python -m pytest {payload.target or ''}".strip()
-        if language == "python"
-        else f"mvn -B test {('-Dtest=' + payload.target) if payload.target else ''}".strip()
-    )
+    if active is not None:
+        raise ConflictError("test_running", "a test run is already in progress")
+
     test_run = TestRun(
         workspace_id=workspace.id,
         agent_run_id=payload.agent_run_id,
         language=language,
-        command=command,
-        status=result.status,
-        exit_code=result.exit_code,
-        stdout=result.stdout,
-        stderr=result.stderr,
-        duration_ms=result.duration_ms,
-        summary=result.summary,
+        command=describe_command(language, payload.target),
+        status=TestStatus.QUEUED.value,
+        artifact={
+            "target": payload.target,
+            "timeout_seconds": payload.timeout_seconds,
+        },
     )
     db.add(test_run)
     await db.commit()
     await db.refresh(test_run)
     return test_run
+
+
+async def execute_test_run(run_id: uuid.UUID) -> None:
+    """后台执行：独立会话，避免请求会话已经关闭。"""
+    async with SessionLocal() as db:
+        run = await db.get(TestRun, run_id)
+        if run is None:
+            return
+        run.status = TestStatus.RUNNING.value
+        await db.commit()
+
+        workspace = await db.get(Workspace, run.workspace_id)
+        if workspace is None:
+            run.status = TestStatus.ERROR.value
+            run.stderr = "workspace not found"
+            await db.commit()
+            return
+
+        artifact = run.artifact or {}
+        target = artifact.get("target") or None
+        timeout_seconds = int(artifact.get("timeout_seconds") or 300)
+        test_root = resolve_test_root(Path(workspace.root_path), run.language, target)
+
+        try:
+            result = await get_runner().run(test_root, run.language, target, timeout_seconds)
+        except Exception as exc:  # 沙箱层面失败也要落库，避免记录卡在 running
+            run.status = TestStatus.ERROR.value
+            run.stderr = str(exc)[:2000]
+            await db.commit()
+            return
+
+        run.status = result.status
+        run.exit_code = result.exit_code
+        run.stdout = result.stdout
+        run.stderr = result.stderr
+        run.duration_ms = result.duration_ms
+        run.summary = result.summary
+        await db.commit()
 
 
 async def list_test_runs(
@@ -106,4 +153,20 @@ async def list_test_runs(
         .order_by(TestRun.created_at.desc())
         .limit(limit)
     )
-    return list(result.scalars().all())
+    rows = list(result.scalars().all())
+
+    now = datetime.now(timezone.utc)
+    changed = False
+    for run in rows:
+        if run.status not in (TestStatus.QUEUED.value, TestStatus.RUNNING.value):
+            continue
+        created = run.created_at
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        if (now - created).total_seconds() > STALE_RUN_SECONDS:
+            run.status = TestStatus.TIMEOUT.value
+            run.stderr = f"{run.stderr}\nrun did not finish (server restarted?)".strip()
+            changed = True
+    if changed:
+        await db.commit()
+    return rows

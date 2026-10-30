@@ -29,6 +29,7 @@ export function Badge({
 
 export function StatusBadge({ status, className }: { status: string; className?: string }) {
   const labels: Record<string, string> = {
+    queued: "queued",
     pending: "pending",
     running: "running",
     waiting_approval: "awaiting approval",

@@ -35,6 +35,13 @@ export default function TestsPage() {
     queryKey: ["tests", workspaceId],
     queryFn: () => api.listTests(workspaceId!),
     enabled: Boolean(workspaceId),
+    // 运行在后台进行，提交后每 2 秒刷新一次，直到队列清空。
+    refetchInterval: (query) => {
+      const rows = query.state.data;
+      return rows?.some((item) => item.status === "queued" || item.status === "running")
+        ? 2000
+        : false;
+    },
   });
 
   useEffect(() => {
@@ -50,9 +57,7 @@ export default function TestsPage() {
     onSuccess: (result) => {
       setSelectedId(result.id);
       queryClient.invalidateQueries({ queryKey: ["tests", workspaceId] });
-      if (result.status === "passed") toast.success(t("te.passed"));
-      else if (result.status === "timeout") toast.warning(t("te.timeout"));
-      else toast.error(t("te.failed"), { description: t("common.exit", { code: result.exit_code ?? "—" }) });
+      toast.success(t("te.queued"));
     },
     onError: (error: Error) => toast.error(t("te.startFailed"), { description: error.message }),
   });
@@ -71,6 +76,7 @@ export default function TestsPage() {
   if (!workspace) return <PageLoading label={t("common.loading")} />;
 
   const items = tests.data ?? [];
+  const busy = items.some((item) => item.status === "queued" || item.status === "running");
   const selected = items.find((item) => item.id === selectedId) ?? items[0];
   const passed = items.filter((item) => item.status === "passed").length;
 
@@ -137,9 +143,10 @@ export default function TestsPage() {
                   className="w-full"
                   onClick={() => run.mutate()}
                   loading={run.isPending}
+                  disabled={busy}
                 >
                   <Play className="h-3.5 w-3.5" />
-                  {t("te.run")}
+                  {busy ? t("te.running") : t("te.run")}
                 </Button>
                 <div className="flex items-center gap-2 rounded-lg border border-line bg-ink-950/40 px-2.5 py-2 text-[10.5px] text-slate-500">
                   <Terminal className="h-3.5 w-3.5 text-slate-600" />
@@ -279,9 +286,14 @@ export default function TestsPage() {
                   title={t("te.emptyTitle")}
                   description={t("te.emptyDesc")}
                   action={
-                    <Button variant="secondary" onClick={() => run.mutate()} loading={run.isPending}>
+                    <Button
+                      variant="secondary"
+                      onClick={() => run.mutate()}
+                      loading={run.isPending}
+                      disabled={busy}
+                    >
                       <Play className="h-3.5 w-3.5" />
-                      {t("te.runNow")}
+                      {busy ? t("te.running") : t("te.runNow")}
                     </Button>
                   }
                 />
