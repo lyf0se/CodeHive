@@ -259,3 +259,5 @@
 - 多轮对话：同一会话带最近 6 条历史（≤4000 字符）进 prompt；系统提示区分“代码事实”与“对话上下文”。
 - 测试运行改为异步：POST /tests/run 立即返回 queued（202），后台执行，前端轮询；并发提交 409，运行期间健康检查 0.01s。
 - 索引的文件读取与 tree-sitter 解析改用 asyncio.to_thread；136 文件全量索引期间 /health 中位 19ms、p95 30ms。
+- 索引流水线：24 文件一批并行 stat/读取/解析，embedding 4 路并发；全量 136 文件 9.7–14s。
+- mtime+size 短路：无改动重建不再读文件（shortcut_files=136），旧快照复用时会补写 mtime。

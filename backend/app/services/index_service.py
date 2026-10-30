@@ -5,6 +5,7 @@ import hashlib
 import logging
 import os
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
@@ -38,6 +39,8 @@ logger = logging.getLogger(__name__)
 _MAX_EMBED_CHUNKS = 5000
 _COMMIT_EVERY_FILES = 25
 _EMBED_BATCH = 32
+_EMBED_CONCURRENCY = 4
+_PARSE_BATCH = 24
 
 
 def _now() -> datetime:
@@ -94,12 +97,54 @@ def _hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _stat_source(absolute: Path) -> tuple[int, int | None]:
+    try:
+        stat = absolute.stat()
+    except OSError:
+        return 0, None
+    return stat.st_size, stat.st_mtime_ns
+
+
 def _read_source(
     absolute: Path, max_bytes: int
-) -> tuple[str | None, int, str | None, str | None]:
+) -> tuple[str | None, int, str | None, str | None, int | None]:
     """同步读文件 + 哈希；放到线程里执行，避免阻塞事件循环。"""
     text, size, skip_reason = _read_text(absolute, max_bytes)
-    return text, size, skip_reason, _hash(text) if text is not None else None
+    try:
+        mtime_ns: int | None = absolute.stat().st_mtime_ns
+    except OSError:
+        mtime_ns = None
+    return text, size, skip_reason, (_hash(text) if text is not None else None), mtime_ns
+
+
+@dataclass(slots=True)
+class _PendingFile:
+    relative: str
+    absolute: Path
+    size: int
+    mtime_ns: int | None
+    language: str | None
+    text: str | None = None
+    skip_reason: str | None = None
+    digest: str | None = None
+    indexable: bool = False
+    reuse: bool = False
+    parsed: Any = None
+    chunks: list[Any] | None = None
+
+
+def _can_shortcut(
+    previous: RepoFile | None, size: int, mtime_ns: int | None, language: str | None
+) -> bool:
+    """mtime + size + 语言都没变时不必读文件，直接复用上一快照的解析结果。"""
+    if previous is None or mtime_ns is None or not previous.indexed:
+        return False
+    meta = previous.meta or {}
+    return (
+        meta.get("mtime_ns") == mtime_ns
+        and previous.size_bytes == size
+        and (previous.language or None) == (language or None)
+    )
 
 
 def _parse_source(relative: str, text: str, strategy: str) -> tuple[Any, list[Any]]:
@@ -244,137 +289,203 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
     indexed_files = 0
     reused_count = 0
     parsed_count = 0
+    shortcut_count = 0
 
-    for position, (relative, absolute) in enumerate(files, start=1):
-        text, size, skip_reason, digest = await asyncio.to_thread(
-            _read_source, absolute, settings.max_file_bytes
+    position = 0
+    for batch_start in range(0, len(files), _PARSE_BATCH):
+        batch = files[batch_start : batch_start + _PARSE_BATCH]
+        stats = await asyncio.gather(
+            *(asyncio.to_thread(_stat_source, absolute) for _, absolute in batch)
         )
-        plugin = plugin_for_path(relative)
-        language = plugin.name if plugin else None
-        indexable = text is not None and plugin is not None
 
-        previous = baseline.get(relative)
-        if _should_reuse(previous, digest, size, skip_reason, language, indexable):
-            assert previous is not None
-            reused_symbols, reused_chunks = await _reuse_file_snapshot(
-                db,
-                job,
-                workspace,
-                previous,
-                relative,
-                language,
-                qualified,
-                by_name,
-                by_file_name,
-                symbol_id_map,
-                reused_files,
+        pending: list[_PendingFile] = []
+        read_jobs: list[_PendingFile] = []
+        for (relative, absolute), (size, mtime_ns) in zip(batch, stats):
+            plugin = plugin_for_path(relative)
+            entry = _PendingFile(
+                relative=relative,
+                absolute=absolute,
+                size=size,
+                mtime_ns=mtime_ns,
+                language=plugin.name if plugin else None,
             )
-            symbol_count += reused_symbols
-            chunk_count += reused_chunks
-            if indexable:
-                indexed_files += 1
-            if language:
-                language_counts[language] = language_counts.get(language, 0) + 1
-            reused_count += 1
-        else:
-            parsed_count += 1
-            line_count = text.count("\n") + 1 if text else 0
-            repo_file = RepoFile(
-                index_job_id=job.id,
-                workspace_id=workspace.id,
-                path=relative,
-                language=language,
-                size_bytes=size,
-                line_count=line_count,
-                content_hash=digest,
-                is_binary=skip_reason == "binary",
-                indexed=indexable,
-                skip_reason=skip_reason,
-                meta={},
-            )
-            db.add(repo_file)
-            await db.flush()
+            previous = baseline.get(relative)
+            if _can_shortcut(previous, size, mtime_ns, entry.language):
+                assert previous is not None
+                shortcut_count += 1
+                entry.reuse = True
+                entry.digest = previous.content_hash
+                entry.skip_reason = previous.skip_reason
+                entry.indexable = True
+            else:
+                read_jobs.append(entry)
+            pending.append(entry)
 
-            if indexable:
-                assert plugin is not None and text is not None
-                parsed, chunks = await asyncio.to_thread(
-                    _parse_source, relative, text, strategy
+        if read_jobs:
+            reads = await asyncio.gather(
+                *(
+                    asyncio.to_thread(_read_source, entry.absolute, settings.max_file_bytes)
+                    for entry in read_jobs
                 )
-                if parsed.error:
-                    repo_file.meta = {"parse_error": parsed.error}
-                language_counts[language] = language_counts.get(language, 0) + 1
+            )
+            for entry, (text, size, skip_reason, digest, mtime_ns) in zip(read_jobs, reads):
+                entry.text = text
+                entry.size = size
+                entry.skip_reason = skip_reason
+                entry.digest = digest
+                entry.mtime_ns = mtime_ns
+                entry.indexable = text is not None and plugin_for_path(entry.relative) is not None
+                entry.reuse = _should_reuse(
+                    baseline.get(entry.relative),
+                    digest,
+                    size,
+                    skip_reason,
+                    entry.language,
+                    entry.indexable,
+                )
 
-                symbol_map: dict[str, uuid.UUID] = {}
-                for parsed_symbol in parsed.symbols:
-                    symbol = Symbol(
-                        index_job_id=job.id,
-                        file_id=repo_file.id,
-                        name=parsed_symbol.name,
-                        qualified_name=parsed_symbol.qualified_name,
-                        kind=parsed_symbol.kind,
-                        language=language or "",
-                        start_line=parsed_symbol.start_line,
-                        end_line=parsed_symbol.end_line,
-                        signature=parsed_symbol.signature,
-                        docstring=parsed_symbol.docstring,
-                        meta=parsed_symbol.meta,
-                    )
-                    db.add(symbol)
-                    await db.flush()
-                    symbol_map[parsed_symbol.qualified_name] = symbol.id
-                    qualified.setdefault(parsed_symbol.qualified_name, symbol.id)
-                    by_name.setdefault(parsed_symbol.name, []).append(symbol.id)
-                    by_file_name[(repo_file.id, parsed_symbol.name)] = symbol.id
-                    symbol_count += 1
+        to_parse = [entry for entry in pending if not entry.reuse and entry.indexable]
+        if to_parse:
+            parsed_results = await asyncio.gather(
+                *(
+                    asyncio.to_thread(_parse_source, entry.relative, entry.text or "", strategy)
+                    for entry in to_parse
+                )
+            )
+            for entry, (parsed, chunks) in zip(to_parse, parsed_results):
+                entry.parsed = parsed
+                entry.chunks = chunks
 
-                for parsed_import in parsed.imports:
-                    db.add(
-                        FileImport(
+        for entry in pending:
+            position += 1
+            if entry.reuse:
+                previous = baseline.get(entry.relative)
+                assert previous is not None
+                reused_symbols, reused_chunks = await _reuse_file_snapshot(
+                    db,
+                    job,
+                    workspace,
+                    previous,
+                    entry.relative,
+                    entry.language,
+                    qualified,
+                    by_name,
+                    by_file_name,
+                    symbol_id_map,
+                    reused_files,
+                    entry.mtime_ns,
+                )
+                symbol_count += reused_symbols
+                chunk_count += reused_chunks
+                if entry.indexable:
+                    indexed_files += 1
+                if entry.language:
+                    language_counts[entry.language] = language_counts.get(entry.language, 0) + 1
+                reused_count += 1
+            else:
+                parsed_count += 1
+                text = entry.text or ""
+                line_count = text.count("\n") + 1 if text else 0
+                file_meta: dict[str, Any] = {}
+                if entry.mtime_ns is not None:
+                    file_meta["mtime_ns"] = entry.mtime_ns
+                repo_file = RepoFile(
+                    index_job_id=job.id,
+                    workspace_id=workspace.id,
+                    path=entry.relative,
+                    language=entry.language,
+                    size_bytes=entry.size,
+                    line_count=line_count,
+                    content_hash=entry.digest,
+                    is_binary=entry.skip_reason == "binary",
+                    indexed=entry.indexable,
+                    skip_reason=entry.skip_reason,
+                    meta=file_meta,
+                )
+                db.add(repo_file)
+                await db.flush()
+
+                parsed = entry.parsed
+                chunks = entry.chunks or []
+                if entry.indexable and parsed is not None:
+                    if parsed.error:
+                        repo_file.meta = {**file_meta, "parse_error": parsed.error}
+                    language = entry.language or ""
+                    if entry.language:
+                        language_counts[entry.language] = language_counts.get(entry.language, 0) + 1
+
+                    symbol_map: dict[str, uuid.UUID] = {}
+                    for parsed_symbol in parsed.symbols:
+                        symbol = Symbol(
                             index_job_id=job.id,
                             file_id=repo_file.id,
-                            imported_name=parsed_import.imported_name,
-                            resolution_status=ResolutionStatus.UNRESOLVED.value,
+                            name=parsed_symbol.name,
+                            qualified_name=parsed_symbol.qualified_name,
+                            kind=parsed_symbol.kind,
+                            language=language,
+                            start_line=parsed_symbol.start_line,
+                            end_line=parsed_symbol.end_line,
+                            signature=parsed_symbol.signature,
+                            docstring=parsed_symbol.docstring,
+                            meta=parsed_symbol.meta,
                         )
-                    )
+                        db.add(symbol)
+                        await db.flush()
+                        symbol_map[parsed_symbol.qualified_name] = symbol.id
+                        qualified.setdefault(parsed_symbol.qualified_name, symbol.id)
+                        by_name.setdefault(parsed_symbol.name, []).append(symbol.id)
+                        by_file_name[(repo_file.id, parsed_symbol.name)] = symbol.id
+                        symbol_count += 1
 
-                for relation in parsed.relations:
-                    source_id = symbol_map.get(relation.source_qualified_name)
-                    if source_id is None:
-                        continue
-                    pending_relations.append(
-                        (source_id, repo_file.id, relation.target_name, relation.type, relation.meta)
-                    )
-
-                for chunk in chunks:
-                    db.add(
-                        Chunk(
-                            index_job_id=job.id,
-                            file_id=repo_file.id,
-                            symbol_id=symbol_map.get(chunk.symbol_qualified_name or ""),
-                            content=chunk.content,
-                            start_line=chunk.start_line,
-                            end_line=chunk.end_line,
-                            token_count=chunk.token_count,
-                            content_hash=chunk.content_hash,
-                            meta={"kind": chunk.kind},
+                    for parsed_import in parsed.imports:
+                        db.add(
+                            FileImport(
+                                index_job_id=job.id,
+                                file_id=repo_file.id,
+                                imported_name=parsed_import.imported_name,
+                                resolution_status=ResolutionStatus.UNRESOLVED.value,
+                            )
                         )
-                    )
-                    chunk_count += 1
-                indexed_files += 1
 
-        if position % _COMMIT_EVERY_FILES == 0:
-            job.indexed_file_count = indexed_files
-            job.symbol_count = symbol_count
-            job.chunk_count = chunk_count
-            job.stats = {
-                **(job.stats or {}),
-                "phase": "parsing",
-                "processed_files": position,
-                "reused_files": reused_count,
-                "parsed_files": parsed_count,
-                "total_files": len(files),
-            }
-            await db.commit()
+                    for relation in parsed.relations:
+                        source_id = symbol_map.get(relation.source_qualified_name)
+                        if source_id is None:
+                            continue
+                        pending_relations.append(
+                            (source_id, repo_file.id, relation.target_name, relation.type, relation.meta)
+                        )
+
+                    for chunk in chunks:
+                        db.add(
+                            Chunk(
+                                index_job_id=job.id,
+                                file_id=repo_file.id,
+                                symbol_id=symbol_map.get(chunk.symbol_qualified_name or ""),
+                                content=chunk.content,
+                                start_line=chunk.start_line,
+                                end_line=chunk.end_line,
+                                token_count=chunk.token_count,
+                                content_hash=chunk.content_hash,
+                                meta={"kind": chunk.kind},
+                            )
+                        )
+                        chunk_count += 1
+                    indexed_files += 1
+
+            if position % _COMMIT_EVERY_FILES == 0:
+                job.indexed_file_count = indexed_files
+                job.symbol_count = symbol_count
+                job.chunk_count = chunk_count
+                job.stats = {
+                    **(job.stats or {}),
+                    "phase": "parsing",
+                    "processed_files": position,
+                    "reused_files": reused_count,
+                    "shortcut_files": shortcut_count,
+                    "parsed_files": parsed_count,
+                    "total_files": len(files),
+                }
+                await db.commit()
 
     await db.commit()
 
@@ -435,6 +546,7 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
         "languages": language_counts,
         "chunk_strategy": strategy,
         "reused_files": reused_count,
+        "shortcut_files": shortcut_count,
         "parsed_files": parsed_count,
         "removed_files": max(0, len(baseline) - reused_count),
     }
@@ -479,9 +591,14 @@ async def _reuse_file_snapshot(
     by_file_name: dict[tuple[uuid.UUID, str], uuid.UUID],
     symbol_id_map: dict[uuid.UUID, uuid.UUID],
     reused_files: dict[uuid.UUID, uuid.UUID],
+    mtime_ns: int | None = None,
 ) -> tuple[int, int]:
     """把上一快照里某个未变文件的文件、符号、分块与导入拷进新快照。"""
     new_file_id = uuid.uuid4()
+    file_meta = dict(previous.meta or {})
+    if mtime_ns is not None:
+        # 老快照没有 mtime 时也顺手补上，下一次就能走 stat 短路。
+        file_meta["mtime_ns"] = mtime_ns
     await db.execute(
         insert(RepoFile).values(
             id=new_file_id,
@@ -495,7 +612,7 @@ async def _reuse_file_snapshot(
             is_binary=previous.is_binary,
             indexed=previous.indexed,
             skip_reason=previous.skip_reason,
-            meta=previous.meta or {},
+            meta=file_meta,
         )
     )
     reused_files[previous.id] = new_file_id
@@ -635,9 +752,18 @@ async def _embed_chunks(db: AsyncSession, job_id: uuid.UUID) -> None:
             existing[content_hash] = list(vector)
 
     missing = [content_hash for content_hash in hashes if content_hash not in existing]
-    for start in range(0, len(missing), _EMBED_BATCH):
-        batch_hashes = missing[start : start + _EMBED_BATCH]
-        vectors = await embedder.embed([unique[content_hash] for content_hash in batch_hashes])
+    batches = [
+        missing[index : index + _EMBED_BATCH]
+        for index in range(0, len(missing), _EMBED_BATCH)
+    ]
+    semaphore = asyncio.Semaphore(_EMBED_CONCURRENCY)
+
+    async def _embed_batch(batch_hashes: list[str]) -> tuple[list[str], list[list[float]]]:
+        async with semaphore:
+            vectors = await embedder.embed([unique[hash] for hash in batch_hashes])
+            return batch_hashes, vectors
+
+    for batch_hashes, vectors in await asyncio.gather(*(_embed_batch(batch) for batch in batches)):
         for content_hash, vector in zip(batch_hashes, vectors):
             existing[content_hash] = vector
         if vectors:
