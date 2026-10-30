@@ -36,13 +36,7 @@ async def list_instructions(
     """返回生效的 AGENT.md（全局 + 项目），便于前端展示来源。"""
     workspace = await workspace_service.get_workspace(db, workspace_id)
     data = load_instructions(Path(workspace.root_path))
-    result: list[InstructionOut] = []
-    if data.global_ is not None:
-        result.append(
-            InstructionOut(scope="global", path=data.global_.path, text=data.global_.text)
-        )
-    if data.project is not None:
-        result.append(
-            InstructionOut(scope="project", path=data.project.path, text=data.project.text)
-        )
-    return result
+    return [
+        InstructionOut(scope=item.scope, path=item.path, text=item.text)
+        for item in data.files
+    ]

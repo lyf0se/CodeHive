@@ -272,3 +272,4 @@
 - 用户级目录修正为 ~/.agents；新增 AGENT.md/AGENTS.md（项目+全局）注入问答与 Supervisor/规划/分析；内置 4 个与本项目相关的技能。
 - 问答改为真 Agent 循环：内置 search_code/read_file/list_dir/todo_write/remember，工具循环移入流式生成器以支持中断；新增 step/todo SSE 事件与前端展示。
 - 长期记忆 .codehive/memory.md + /remember；从 ~/.claude.json 导入 MCP 服务器（.codehive/mcp.json 已 gitignore）。
+- 统一 AGENT.md 约定：去掉 .agent 与 SKILL.md，.codehive 优先于 .agents；内置模板迁移到 .codehive/agents/<name>/AGENT.md；新增 docs/15 设计文档。

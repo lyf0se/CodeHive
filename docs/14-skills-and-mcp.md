@@ -1,26 +1,23 @@
-# 14 · Skills 与 MCP
+# 14 · Agents 与 MCP
 
 > 版本：v0.1 · 2026-10-30
 
-## 1. Skills
+## 1. Agents
 
 ### 1.1 目录与格式
 
-目录约定：`<root>/.agents/skills/<name>/SKILL.md`（也兼容 `.agent` 与 `.codehive`）。
+统一使用 `AGENT.md`（不再使用 `SKILL.md`）；一个 Agent 一个目录：
 
-查看顺序（同名时先出现的优先）：
+1. `<workspace>/.codehive/agents/<name>/AGENT.md`（项目，最高）
+2. `<workspace>/.agents/agents/<name>/AGENT.md`
+3. `~/.codehive/agents/<name>/AGENT.md`
+4. `~/.agents/agents/<name>/AGENT.md`
 
-1. `<workspace>/.agent/skills`
-2. `<workspace>/.agents/skills`
-3. `<workspace>/.codehive/skills`
-4. `~/.agents/skills`
-5. `~/.codehive/skills`
+`.codehive` 优先于 `.agents`，项目级优先于用户级。
 
-不再读取 `.claude/skills`。项目级覆盖用户级，`.agent` / `.agents` 优先于 `.codehive`。
+内置 Agent（`.codehive/agents`）：`code-review`、`impact-analysis`、`test-generation`、`experiment-report`。
 
-内置技能（`.codehive/skills`）：`code-review`、`impact-analysis`、`test-generation`、`experiment-report`。
-
-`SKILL.md` 用 frontmatter 描述：
+`AGENT.md` 用 frontmatter 描述：
 
 ```markdown
 ---
@@ -44,22 +41,25 @@ description: 审查一个 diff 的正确性与最小性
 
 接口：`GET /api/workspaces/{workspace_id}/skills` → `[{name, description, source}]`。
 
-输入 `/` 会弹出技能菜单，支持按名字过滤，`↑/↓` 选择、`Enter` 插入、`Esc` 关闭；
-点击也可以直接插入 `/name `。技能正文注入上限 8,000 字符。
+输入 `/` 会弹出 Agent 菜单，支持按名字过滤，`↑/↓` 选择、`Enter` 插入、`Esc` 关闭；
+点击也可以直接插入 `/name `。Agent 正文注入上限 8,000 字符。
 
 ## 1.3 AGENT.md（项目 / 全局指令）
 
-对齐 Codex 的 AGENT.md 约定，注入到问答、Supervisor、规划与分析提示中：
+对齐 Codex 的指令链，注入到问答、Supervisor、规划与分析提示中：
 
-- 项目级：`<workspace>/AGENT.md`、`AGENTS.md`、`.codehive/AGENTS.md`
-- 全局级：`~/.agents/AGENTS.md`、`~/.agents/AGENT.md`、`~/.codex/AGENTS.md`
+1. `~/.agents/AGENT.md`
+2. `~/.codehive/AGENT.md`
+3. `<workspace>/AGENT.md`
+4. `<workspace>/.agents/AGENT.md`
+5. `<workspace>/.codehive/AGENT.md`
 
 规则：
 
-- 每级只取第一个存在的文件，单文件上限 8,000 字符；
-- 拼接顺序是“全局在前、项目在后”，项目约定优先级更高；
-- `AGENT.md` 优先于 `AGENTS.md`；
-- `GET /api/workspaces/{workspace_id}/instructions` 返回当前生效的两份文本与来源路径。
+- 只读 `AGENT.md`，不再读取 `AGENTS.md`；
+- 按上面的顺序拼接，越靠后越具体、优先级越高；
+- 合计上限 32 KiB（对齐 Codex 的 `project_doc_max_bytes`）；
+- `GET /api/workspaces/{workspace_id}/instructions` 返回当前生效的全部文件与来源路径。
 
 ## 2. @ 文件引用
 
@@ -78,12 +78,11 @@ description: 审查一个 diff 的正确性与最小性
 
 配置文件按顺序合并（同名服务器先出现的优先）：
 
-1. `<workspace>/.agent/mcp.json`
+1. `<workspace>/.codehive/mcp.json`
 2. `<workspace>/.agents/mcp.json`
-3. `<workspace>/.codehive/mcp.json`
+3. `~/.codehive/mcp.json`
 4. `~/.agents/mcp.json`
-5. `~/.codehive/mcp.json`
-6. `<workspace>/.mcp.json`（兼容 Claude Code，最后兜底）
+5. `<workspace>/.mcp.json`（兼容 Claude Code，最后兜底）
 
 格式：
 
@@ -181,5 +180,6 @@ SSE 在原有的 `meta / delta / done / error` 之外新增：
 - 工具步骤只存在于当前流式回答，刷新后不会从历史恢复
 - 工具循环固定最多 3 轮，复杂任务可能需要更多轮次
 - AGENT.md 目前注入问答、Supervisor、规划/分析；change 链路的 coder/reviewer 提示还没有接入
+- 指令链只读工作区根，尚未按当前文件路径做嵌套发现
 - 技能正文按 8,000 字符截断，仍可能占用较多上下文
 - HTTP 传输没有实现重连与通知流（只处理请求-响应）

@@ -23,17 +23,16 @@ class Skill:
 
 
 def _skill_roots(workspace_root: Path) -> list[tuple[Path, str]]:
-    """项目级优先于用户级；同一级里 `.agent` 优先于 `.codehive`。
+    """项目级优先于用户级；同一级里 `.codehive` 优先于 `.agents`。
 
-    不再读取 `.claude`：CodeHive 的约定是 `.agent`（通用）或 `.codehive`（本应用）。
+    每个 Agent 是一个目录，入口文件统一为 `AGENT.md`（不再使用 SKILL.md）。
     """
     home = Path.home()
     return [
-        (workspace_root / ".agent" / "skills", "project"),
-        (workspace_root / ".agents" / "skills", "project"),
-        (workspace_root / ".codehive" / "skills", "project"),
-        (home / ".agents" / "skills", "user"),
-        (home / ".codehive" / "skills", "user"),
+        (workspace_root / ".codehive" / "agents", "project"),
+        (workspace_root / ".agents" / "agents", "project"),
+        (home / ".codehive" / "agents", "user"),
+        (home / ".agents" / "agents", "user"),
     ]
 
 
@@ -85,10 +84,10 @@ def discover_skills(workspace_root: Path) -> list[Skill]:
         except OSError:
             continue
         for entry in entries:
-            skill_md = entry / "SKILL.md"
-            if not skill_md.is_file():
+            agent_md = entry / "AGENT.md"
+            if not agent_md.is_file():
                 continue
-            skill = _load_skill(skill_md, source)
+            skill = _load_skill(agent_md, source)
             if skill is None:
                 continue
             if skill.name not in found or found[skill.name].source == "user":

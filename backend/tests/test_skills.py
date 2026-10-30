@@ -12,9 +12,9 @@ from app.skills.registry import discover_skills, find_skill
 
 
 def _write_skill(root: Path, name: str, description: str, body: str) -> None:
-    folder = root / ".agent" / "skills" / name
+    folder = root / ".codehive" / "agents" / name
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "SKILL.md").write_text(
+    (folder / "AGENT.md").write_text(
         f"---\nname: {name}\ndescription: {description}\n---\n\n{body}\n",
         encoding="utf-8",
     )
@@ -66,15 +66,15 @@ def test_load_mentions_reads_files_and_blocks_escapes(tmp_path: Path) -> None:
     assert "print('hi')" in rendered
 
 
-def test_agent_directory_wins_over_codehive(tmp_path: Path) -> None:
-    _write_skill(tmp_path, "reviewer", "from agent", "A")
-    folder = tmp_path / ".codehive" / "skills" / "reviewer"
+def test_codehive_directory_wins_over_agents(tmp_path: Path) -> None:
+    _write_skill(tmp_path, "reviewer", "from codehive", "A")
+    folder = tmp_path / ".agents" / "agents" / "reviewer"
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "SKILL.md").write_text(
-        "---\nname: reviewer\ndescription: from codehive\n---\n\nB\n", encoding="utf-8"
+    (folder / "AGENT.md").write_text(
+        "---\nname: reviewer\ndescription: from agents\n---\n\nB\n", encoding="utf-8"
     )
 
     skills = [skill for skill in discover_skills(tmp_path) if skill.source == "project"]
     reviewer = next(skill for skill in skills if skill.name == "reviewer")
 
-    assert reviewer.description == "from agent"
+    assert reviewer.description == "from codehive"

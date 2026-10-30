@@ -42,11 +42,10 @@ class MCPServer:
 def _config_files(root: Path) -> list[Path]:
     home = Path.home()
     return [
-        root / ".agent" / "mcp.json",
-        root / ".agents" / "mcp.json",
         root / ".codehive" / "mcp.json",
-        home / ".agents" / "mcp.json",
+        root / ".agents" / "mcp.json",
         home / ".codehive" / "mcp.json",
+        home / ".agents" / "mcp.json",
         root / ".mcp.json",
     ]
 
