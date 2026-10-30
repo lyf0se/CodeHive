@@ -30,8 +30,9 @@ def _skill_roots(workspace_root: Path) -> list[tuple[Path, str]]:
     home = Path.home()
     return [
         (workspace_root / ".agent" / "skills", "project"),
+        (workspace_root / ".agents" / "skills", "project"),
         (workspace_root / ".codehive" / "skills", "project"),
-        (home / ".agent" / "skills", "user"),
+        (home / ".agents" / "skills", "user"),
         (home / ".codehive" / "skills", "user"),
     ]
 

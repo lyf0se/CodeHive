@@ -29,6 +29,7 @@ from app.agents.change import (
     validate_patch,
 )
 from app.agents.gateway import LLMGateway
+from app.agents.instructions import with_instructions
 from app.agents.prompt_guard import scan_untrusted
 from app.core.errors import AppError
 from app.core.security import PathEscapeError, resolve_within
@@ -259,7 +260,7 @@ async def execute_supervisor(
         return
 
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": with_instructions(Path(workspace.root_path), SYSTEM_PROMPT)},
         {
             "role": "user",
             "content": (

@@ -269,3 +269,4 @@
 - MCP：.mcp.json stdio 服务器（显式 enabled 才启动），工具转 function schema，两轮工具循环后流式回答；新增 /skills、/mcp 接口。
 - Skill/MCP 目录改为 .agent / .codehive（不再默认 .claude），新增 .codehive 示例技能与配置说明。
 - MCP 支持 Streamable HTTP（url）；输入菜单支持 ↑/↓ + Enter 选择；技能正文上限 8k 字符。
+- 用户级目录修正为 ~/.agents；新增 AGENT.md/AGENTS.md（项目+全局）注入问答与 Supervisor/规划/分析；内置 4 个与本项目相关的技能。

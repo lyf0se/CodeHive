@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.gateway import LLMGateway
+from app.agents.instructions import render_instructions
 from app.agents.prompt_guard import scan_untrusted, wrap_untrusted
 from app.core.db import SessionLocal
 from app.core.errors import ConflictError, NotFoundError
@@ -196,6 +197,9 @@ async def prepare_chat(
     messages: list[dict[str, Any]] = []
     warnings = scan_untrusted(context)
     systems = [{"role": "system", "content": SYSTEM_PROMPT}]
+    instructions = render_instructions(root)
+    if instructions:
+        systems.append({"role": "system", "content": instructions})
     if skill is not None:
         systems.append(
             {"role": "system", "content": f"技能：{skill.name}\n\n{skill.body}"}

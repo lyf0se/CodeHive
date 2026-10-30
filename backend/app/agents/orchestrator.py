@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.blackboard import Blackboard
 from app.agents.gateway import LLMGateway
+from app.agents.instructions import with_instructions
 from app.core.db import SessionLocal
 from app.kb.patch import PatchError, apply_patch
 from app.kb.retrieval import hybrid_search, pack_context, rerank_preferred
@@ -266,7 +267,7 @@ async def _plan(db: AsyncSession, run: AgentRun, workspace: Workspace) -> None:
         try:
             result = await gateway.complete(
                 [
-                    {"role": "system", "content": PLAN_PROMPT},
+                    {"role": "system", "content": with_instructions(Path(workspace.root_path), PLAN_PROMPT)},
                     {"role": "user", "content": run.goal},
                 ],
                 json_mode=True,
@@ -409,7 +410,7 @@ async def _execute_single(db: AsyncSession, run: AgentRun, workspace: Workspace)
         try:
             result = await gateway.complete(
                 [
-                    {"role": "system", "content": ANALYZE_PROMPT},
+                    {"role": "system", "content": with_instructions(Path(workspace.root_path), ANALYZE_PROMPT)},
                     {
                         "role": "user",
                         "content": f"目标：{run.goal}\n\n代码上下文：\n{context}",
@@ -470,7 +471,7 @@ async def _execute(db: AsyncSession, run: AgentRun, workspace: Workspace) -> Non
         try:
             result = await gateway.complete(
                 [
-                    {"role": "system", "content": ANALYZE_PROMPT},
+                    {"role": "system", "content": with_instructions(Path(workspace.root_path), ANALYZE_PROMPT)},
                     {
                         "role": "user",
                         "content": f"目标：{run.goal}\n\n代码上下文：\n{context}",
@@ -504,7 +505,7 @@ async def _execute(db: AsyncSession, run: AgentRun, workspace: Workspace) -> Non
         try:
             result = await gateway.complete(
                 [
-                    {"role": "system", "content": REVIEW_PROMPT},
+                    {"role": "system", "content": with_instructions(Path(workspace.root_path), REVIEW_PROMPT)},
                     {"role": "user", "content": answer},
                 ],
                 json_mode=True,

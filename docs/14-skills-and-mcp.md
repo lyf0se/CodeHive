@@ -6,16 +6,19 @@
 
 ### 1.1 目录与格式
 
-目录约定：`<root>/.agent/skills/<name>/SKILL.md` 或 `.codehive/skills`。
+目录约定：`<root>/.agents/skills/<name>/SKILL.md`（也兼容 `.agent` 与 `.codehive`）。
 
 查看顺序（同名时先出现的优先）：
 
-1. `<workspace>/.agent/skills`（通用）
-2. `<workspace>/.codehive/skills`（本应用）
-3. `~/.agent/skills`
-4. `~/.codehive/skills`
+1. `<workspace>/.agent/skills`
+2. `<workspace>/.agents/skills`
+3. `<workspace>/.codehive/skills`
+4. `~/.agents/skills`
+5. `~/.codehive/skills`
 
-不再读取 `.claude/skills`。项目级覆盖用户级，`.agent` 优先于 `.codehive`。
+不再读取 `.claude/skills`。项目级覆盖用户级，`.agent` / `.agents` 优先于 `.codehive`。
+
+内置技能（`.codehive/skills`）：`code-review`、`impact-analysis`、`test-generation`、`experiment-report`。
 
 `SKILL.md` 用 frontmatter 描述：
 
@@ -44,6 +47,20 @@ description: 审查一个 diff 的正确性与最小性
 输入 `/` 会弹出技能菜单，支持按名字过滤，`↑/↓` 选择、`Enter` 插入、`Esc` 关闭；
 点击也可以直接插入 `/name `。技能正文注入上限 8,000 字符。
 
+## 1.3 AGENT.md（项目 / 全局指令）
+
+对齐 Codex 的 AGENT.md 约定，注入到问答、Supervisor、规划与分析提示中：
+
+- 项目级：`<workspace>/AGENT.md`、`AGENTS.md`、`.codehive/AGENTS.md`
+- 全局级：`~/.agents/AGENTS.md`、`~/.agents/AGENT.md`、`~/.codex/AGENTS.md`
+
+规则：
+
+- 每级只取第一个存在的文件，单文件上限 8,000 字符；
+- 拼接顺序是“全局在前、项目在后”，项目约定优先级更高；
+- `AGENT.md` 优先于 `AGENTS.md`；
+- `GET /api/workspaces/{workspace_id}/instructions` 返回当前生效的两份文本与来源路径。
+
 ## 2. @ 文件引用
 
 在消息里写 `@相对路径`（最多 3 个，每个 20,000 字符）：
@@ -62,9 +79,11 @@ description: 审查一个 diff 的正确性与最小性
 配置文件按顺序合并（同名服务器先出现的优先）：
 
 1. `<workspace>/.agent/mcp.json`
-2. `<workspace>/.codehive/mcp.json`
-3. `~/.codehive/mcp.json`
-4. `<workspace>/.mcp.json`（兼容 Claude Code，最后兜底）
+2. `<workspace>/.agents/mcp.json`
+3. `<workspace>/.codehive/mcp.json`
+4. `~/.agents/mcp.json`
+5. `~/.codehive/mcp.json`
+6. `<workspace>/.mcp.json`（兼容 Claude Code，最后兜底）
 
 格式：
 
@@ -116,5 +135,6 @@ description: 审查一个 diff 的正确性与最小性
 ## 4. 已知限制
 
 - MCP 工具没有人工审批环节，启用即执行；生产环境应增加确认步骤
+- AGENT.md 目前注入问答、Supervisor、规划/分析；change 链路的 coder/reviewer 提示还没有接入
 - 技能正文按 8,000 字符截断，仍可能占用较多上下文
 - HTTP 传输没有实现重连与通知流（只处理请求-响应）
