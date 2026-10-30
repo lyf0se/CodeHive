@@ -34,6 +34,7 @@ const API_BASE = import.meta.env.VITE_API_BASE ?? "/api";
 export interface ChatStreamMeta {
   conversation_id: string;
   citations: Citation[];
+  injection_warnings?: string[];
 }
 
 export interface ChatStreamDone {

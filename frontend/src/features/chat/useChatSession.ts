@@ -12,6 +12,7 @@ export interface UiMessage {
   content: string;
   citations?: Citation[];
   unverified?: string[];
+  injection?: string[];
   failed?: boolean;
   streaming?: boolean;
 }
@@ -116,7 +117,12 @@ export function useChatSession(workspaceId?: string) {
         { message: text, conversation_id: conversationId ?? undefined },
         {
           signal: controller.signal,
-          onMeta: (meta) => setConversationId(meta.conversation_id),
+          onMeta: (meta) => {
+            setConversationId(meta.conversation_id);
+            if (meta.injection_warnings?.length) {
+              patch({ injection: meta.injection_warnings });
+            }
+          },
           onDelta: (piece) =>
             setMessages((prev) =>
               prev.map((item) =>

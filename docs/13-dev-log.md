@@ -263,3 +263,5 @@
 - mtime+size 短路：无改动重建不再读文件（shortcut_files=136），旧快照复用时会补写 mtime。
 - 并行化后全量索引 10.9s，期间 /health 中位 11ms、p95 39ms。
 - 测试生成也改为异步：POST /tests/generate 立即返回 202 + queued（0.17s），LLM 生成与临时副本执行转后台，前端轮询。
+- 提示注入防护：扫描 + 定界包裹，问答返回 injection_warnings；Supervisor 工具结果同样扫描并记 note。
+- Agent 回答引用校验：运行结果附带 verified_refs / unverified_refs，详情页提示。

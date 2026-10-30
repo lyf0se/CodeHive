@@ -306,6 +306,15 @@ function MessageRow({
             ))}
           </div>
         ) : null}
+        {message.injection?.length ? (
+          <div
+            className="mt-1.5 flex items-start gap-1 text-[10px] leading-relaxed text-amber/90"
+            title={message.injection.join(", ")}
+          >
+            <AlertTriangle className="mt-0.5 h-2.5 w-2.5 shrink-0" />
+            <span>{t("chat.injection", { count: message.injection.length })}</span>
+          </div>
+        ) : null}
         {message.unverified?.length ? (
           <div
             className="mt-1.5 flex items-start gap-1 text-[10px] leading-relaxed text-amber/90"

@@ -349,7 +349,7 @@
 
 | event | data | 说明 |
 |---|---|---|
-| `meta` | `{conversation_id, citations}` | 检索完成，先给出会话 id 与引用 |
+| `meta` | `{conversation_id, citations, injection_warnings}` | 检索完成，先给出会话 id、引用与疑似注入提示 |
 | `delta` | `{text}` | 增量 token |
 | `done` | `{conversation_id, message_id, citations}` | 回答落库完成 |
 | `error` | `{message}` | 仅保存失败时出现 |
@@ -372,6 +372,10 @@ LLM 未配置、或检索为空时，回退答案同样通过 `delta` 发送。�
 ### GET /api/conversations/{conversation_id}/messages
 
 ## 8. 多智能体
+
+> Agent 运行结束时会把 `answer` 里的 `path:line` 与当前索引核对，结果里附带
+> `verified_refs`（数量）与 `unverified_refs`（未能核实的原始引用）。
+
 
 ### POST /api/workspaces/{workspace_id}/agent-runs
 

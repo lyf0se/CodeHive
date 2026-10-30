@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowUpRight,
   Check,
@@ -91,6 +92,9 @@ export default function RunDetailPage() {
   const answer = typeof detail.result.answer === "string" ? detail.result.answer : "";
   const citations = Array.isArray(detail.result.citations)
     ? (detail.result.citations as ResultCitation[])
+    : [];
+  const unverifiedRefs = Array.isArray(detail.result.unverified_refs)
+    ? (detail.result.unverified_refs as string[])
     : [];
   const approvalGate = detail.result.approval_gate === "diff" ? "diff" : "plan";
   const delegations = detail.steps.filter(
@@ -325,6 +329,15 @@ export default function RunDetailPage() {
                 <div className="mt-3 whitespace-pre-wrap text-[13px] leading-[1.8] text-slate-300">
                   {answer}
                 </div>
+                {unverifiedRefs.length ? (
+                  <div
+                    className="mt-2 flex items-start gap-1.5 text-[11px] leading-relaxed text-amber/90"
+                    title={unverifiedRefs.join(", ")}
+                  >
+                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                    {t("rd.unverifiedRefs", { count: unverifiedRefs.length })}
+                  </div>
+                ) : null}
               </section>
             ) : null}
 
