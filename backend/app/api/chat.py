@@ -6,12 +6,19 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents import interactions
 from app.core.db import get_db
 from app.schemas.chat import ChatRequest, ChatResponse, ConversationOut, MessageOut
 from app.services import chat_service, workspace_service
+
+
+class InteractionDecision(BaseModel):
+    approved: bool | None = None
+    answer: str | None = None
 
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["chat"])
 
@@ -75,3 +82,14 @@ async def messages(
 ) -> list[MessageOut]:
     await workspace_service.get_workspace(db, workspace_id)
     return await chat_service.list_messages(db, workspace_id, conversation_id)
+
+
+@router.post("/chat/interactions/{interaction_id}")
+async def resolve_interaction(
+    workspace_id: uuid.UUID,
+    interaction_id: str,
+    payload: InteractionDecision,
+) -> dict[str, bool]:
+    """前端回传工具审批或 ask_user 的回答。"""
+    ok = interactions.resolve(interaction_id, payload.approved, payload.answer)
+    return {"ok": ok}

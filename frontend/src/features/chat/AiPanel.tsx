@@ -18,7 +18,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 
 import { Button } from "@/components/ui/Button";
-import { Textarea } from "@/components/ui/Field";
+import { Input, Textarea } from "@/components/ui/Field";
 import { Markdown } from "@/components/ui/Markdown";
 import { api } from "@/lib/api";
 import { useI18n } from "@/i18n";
@@ -58,7 +58,15 @@ export function AiPanel({
     openConversation,
     send,
     stop,
+    interaction,
+    resolveInteraction,
   } = useChatSession(workspaceId);
+
+  const [answer, setAnswer] = useState("");
+
+  useEffect(() => {
+    setAnswer("");
+  }, [interaction?.data.id]);
 
   const [menu, setMenu] = useState<{ kind: "skill" | "file"; query: string } | null>(null);
   const [menuIndex, setMenuIndex] = useState(0);
@@ -247,6 +255,86 @@ export function AiPanel({
           </div>
         )}
       </div>
+
+      {interaction ? (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-[320px] rounded-xl border border-line bg-ink-900 p-3 shadow-2xl">
+            <div className="mono-label">
+              {t(interaction.kind === "approval" ? "chat.approvalTitle" : "chat.questionTitle")}
+            </div>
+            {interaction.kind === "approval" ? (
+              <>
+                <p className="mt-2 text-[11.5px] leading-relaxed text-slate-300">
+                  {t("chat.approvalBody", { tool: interaction.data.tool })}
+                </p>
+                {interaction.data.args ? (
+                  <pre className="mt-2 max-h-24 overflow-auto rounded-md border border-line bg-ink-950/70 p-2 font-mono text-[9.5px] text-slate-400">
+                    {interaction.data.args}
+                  </pre>
+                ) : null}
+                <div className="mt-3 flex justify-end gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void resolveInteraction({ approved: false })}
+                  >
+                    {t("chat.deny")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => void resolveInteraction({ approved: true })}
+                  >
+                    {t("chat.allow")}
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="mt-2 text-[11.5px] leading-relaxed text-slate-300">
+                  {interaction.data.question}
+                </p>
+                <div className="mt-2 space-y-1">
+                  {interaction.data.options?.map((option) => (
+                    <button
+                      key={option}
+                      type="button"
+                      onClick={() => void resolveInteraction({ answer: option })}
+                      className="w-full rounded-md border border-line bg-white/[0.02] px-2 py-1.5 text-left text-[11px] text-slate-300 transition hover:border-accent/30 hover:text-slate-100"
+                    >
+                      {option}
+                    </button>
+                  ))}
+                </div>
+                {interaction.data.allow_free_text !== false ? (
+                  <div className="mt-2 flex items-center gap-1.5">
+                    <Input
+                      value={answer}
+                      onChange={(event) => setAnswer(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && answer.trim()) {
+                          event.preventDefault();
+                          void resolveInteraction({ answer: answer.trim() });
+                        }
+                      }}
+                      placeholder={t("chat.answerPlaceholder")}
+                      className="h-8 text-[11px]"
+                    />
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={!answer.trim()}
+                      onClick={() => void resolveInteraction({ answer: answer.trim() })}
+                    >
+                      {t("chat.submit")}
+                    </Button>
+                  </div>
+                ) : null}
+              </>
+            )}
+          </div>
+        </div>
+      ) : null}
 
       <div className="shrink-0 border-t border-line p-2">
         <div className="relative rounded-lg border border-line bg-ink-950/60 p-1.5 transition focus-within:border-accent/35">

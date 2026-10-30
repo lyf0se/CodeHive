@@ -92,6 +92,25 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "ask_user",
+            "description": (
+                "当信息不足、需要在多个方案之间选择、或需要用户确认偏好时，向用户提问。"
+                "不要猜测用户的意图；问题要具体，可以给出 2-4 个选项。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
+                    "options": {"type": "array", "items": {"type": "string"}},
+                    "allow_free_text": {"type": "boolean"},
+                },
+                "required": ["question"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "remember",
             "description": "把一条长期有效的偏好或事实写入工作区记忆（.codehive/memory.md）。",
             "parameters": {

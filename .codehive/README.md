@@ -10,7 +10,7 @@ CodeHive 自己的 Agent 配置目录（对位 Claude Code 的 `.claude`、Codex
 
 ## skills/
 
-每个技能一个目录，入口优先 `AGENT.md`（旧的 `SKILL.md` 仍能读取）：
+每个技能一个目录，入口文件是 `SKILL.md`（`AGENT.md` 只用于规则）：
 
 ```markdown
 ---

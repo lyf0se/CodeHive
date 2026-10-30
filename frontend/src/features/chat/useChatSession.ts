@@ -3,7 +3,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { useI18n } from "@/i18n";
-import { api, type ChatStep, type ChatTodoItem } from "@/lib/api";
+import {
+  api,
+  type ChatApproval,
+  type ChatQuestion,
+  type ChatStep,
+  type ChatTodoItem,
+} from "@/lib/api";
 import type { Citation } from "@/lib/types";
 
 export interface UiMessage {
@@ -31,6 +37,11 @@ export function useChatSession(workspaceId?: string) {
   const [input, setInput] = useState("");
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [interaction, setInteraction] = useState<
+    | { kind: "approval"; data: ChatApproval }
+    | { kind: "question"; data: ChatQuestion }
+    | null
+  >(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const conversations = useQuery({
@@ -129,6 +140,8 @@ export function useChatSession(workspaceId?: string) {
               patch({ skill: meta.skill });
             }
           },
+          onApproval: (approval) => setInteraction({ kind: "approval", data: approval }),
+          onQuestion: (question) => setInteraction({ kind: "question", data: question }),
           onStep: (step) =>
             setMessages((prev) =>
               prev.map((item) =>
@@ -153,6 +166,7 @@ export function useChatSession(workspaceId?: string) {
           onDone: (done) => {
             finished = true;
             setConversationId(done.conversation_id);
+            setInteraction(null);
             setMessages((prev) =>
               prev.map((item) =>
                 item.id === assistantId
@@ -177,11 +191,13 @@ export function useChatSession(workspaceId?: string) {
       }
     } catch (error) {
       if (controller.signal.aborted) {
+        setInteraction(null);
         settle();
         return;
       }
       const message = error instanceof Error ? error.message : t("chat.requestFailed");
       toast.error(t("chat.failedTitle"), { description: message });
+      setInteraction(null);
       setMessages((prev) =>
         prev.map((item) =>
           item.id === assistantId
@@ -200,11 +216,24 @@ export function useChatSession(workspaceId?: string) {
     }
   };
 
+  const resolveInteraction = async (body: { approved?: boolean; answer?: string }) => {
+    if (!workspaceId || !interaction) return;
+    const id = interaction.data.id;
+    setInteraction(null);
+    try {
+      await api.resolveInteraction(workspaceId, id, body);
+    } catch {
+      /* 交互可能已超时，前端不再重试 */
+    }
+  };
+
   return {
     messages,
     input,
     setInput,
     pending,
+    interaction,
+    resolveInteraction,
     stop: abort,
     conversationId,
     conversations,

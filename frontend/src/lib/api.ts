@@ -59,8 +59,24 @@ export interface ChatTodoItem {
   status: "pending" | "in_progress" | "completed";
 }
 
+export interface ChatApproval {
+  id: string;
+  tool: string;
+  args?: string;
+  server?: string;
+}
+
+export interface ChatQuestion {
+  id: string;
+  question: string;
+  options: string[];
+  allow_free_text?: boolean;
+}
+
 export interface ChatStreamHandlers {
   onMeta?: (payload: ChatStreamMeta) => void;
+  onApproval?: (payload: ChatApproval) => void;
+  onQuestion?: (payload: ChatQuestion) => void;
   onStep?: (step: ChatStep) => void;
   onTodo?: (items: ChatTodoItem[]) => void;
   onDelta?: (text: string) => void;
@@ -279,6 +295,8 @@ export const api = {
         return;
       }
       if (event === "meta") handlers.onMeta?.(payload as unknown as ChatStreamMeta);
+      else if (event === "approval") handlers.onApproval?.(payload as unknown as ChatApproval);
+      else if (event === "question") handlers.onQuestion?.(payload as unknown as ChatQuestion);
       else if (event === "step") handlers.onStep?.(payload as unknown as ChatStep);
       else if (event === "todo") {
         handlers.onTodo?.((payload.items ?? []) as ChatTodoItem[]);
@@ -309,6 +327,15 @@ export const api = {
     if (failure) throw failure;
   },
   skills: (id: string) => request<Skill[]>(`/workspaces/${id}/skills`),
+  resolveInteraction: (
+    id: string,
+    interactionId: string,
+    body: { approved?: boolean; answer?: string },
+  ) =>
+    request<{ ok: boolean }>(`/workspaces/${id}/chat/interactions/${interactionId}`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   conversations: (id: string) =>
     request<Conversation[]>(`/workspaces/${id}/conversations`),
   messages: (id: string, conversationId: string) =>

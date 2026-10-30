@@ -34,11 +34,11 @@
 
 | 决策 | 原因 |
 |---|---|
-| 入口统一 `AGENT.md`，`SKILL.md` 仅作兼容回退 | 新文件只有一种；不破坏已有的旧技能 |
+| 技能入口是 `SKILL.md`；`AGENT.md` 只做规则 | 与 Claude Code 的技能格式一致，规则与技能分离 |
 | `.codehive` 优先于 `.agents` | `.codehive` 是本应用的本地配置；`.agents` 作为可移植目录 |
 | 指令文件按“全局 → 项目根 → .agents → .codehive”拼接 | 越靠后越具体，效果等同 Codex 的“深层覆盖” |
 | 合计上限 32 KiB | 与 Codex 默认值一致，避免吃掉上下文 |
-| 技能放 `.codehive/skills/<name>/AGENT.md` | `/name` 调用；正文作为 system 消息注入 |
+| 技能放 `.codehive/skills/<name>/SKILL.md` | `/name` 调用；正文作为 system 消息注入 |
 | 工具循环在所有模式下都可用 | 不依赖用户手工检索，助手可以自己查文件 |
 
 ## 2. 目录与优先级
@@ -57,10 +57,10 @@
 
 ### 2.2 技能（可 `/` 调用）
 
-1. `<workspace>/.codehive/skills/<name>/AGENT.md`（项目，最高）
-2. `<workspace>/.agents/skills/<name>/AGENT.md`
-3. `~/.codehive/skills/<name>/AGENT.md`
-4. `~/.agents/skills/<name>/AGENT.md`
+1. `<workspace>/.codehive/skills/<name>/SKILL.md`（项目，最高）
+2. `<workspace>/.agents/skills/<name>/SKILL.md`
+3. `~/.codehive/skills/<name>/SKILL.md`
+4. `~/.agents/skills/<name>/SKILL.md`
 
 frontmatter 至少写 `name`（缺省用目录名）与 `description`；正文上限 8,000 字符
 进入系统提示。内置技能：`code-review`、`impact-analysis`、`test-generation`、
@@ -122,13 +122,14 @@ frontmatter 至少写 `name`（缺省用目录名）与 `description`；正文�
 - `/agent` 模板、`@file` 引用、内置工具、MCP（stdio + HTTP）、任务清单
 - 长期记忆、流式 step/todo、中断、引用校验、注入防护
 
-### Phase 2（下一步）
+### Phase 2（部分完成）
 
-1. **审批模式**：工具调用前 ask/auto 两档；写文件、执行命令默认 ask。
-2. **嵌套 `AGENT.md`**：按当前文件路径向上发现，支持 `AGENT.override.md`。
-3. **上下文压缩**：超过阈值时总结旧消息，保留技能与任务清单。
-4. **Agent 模板增强**：`allowed-tools`、`!command` 预注入、`$ARGUMENTS`。
-5. **后台子 Agent**：`context: fork` 形式的长任务，结果回流。
+- ✅ **工具审批**：MCP 工具默认弹窗确认，可拒绝；`requireApproval` 可关闭。
+- ✅ **ask_user**：信息不足时弹窗让用户选择或输入，不自行猜测。
+- ⬜ **嵌套 `AGENT.md`**：按当前文件路径向上发现，支持 `AGENT.override.md`。
+- ⬜ **上下文压缩**：超过阈值时总结旧消息，保留技能与任务清单。
+- ⬜ **技能增强**：`allowed-tools`、`!command` 预注入、`$ARGUMENTS`。
+- ⬜ **后台子 Agent**：`context: fork` 形式的长任务，结果回流。
 
 ### Phase 3（后续）
 
@@ -138,5 +139,4 @@ frontmatter 至少写 `name`（缺省用目录名）与 `description`；正文�
 
 - 工具步骤只存在于当前流式回答，刷新后不恢复。
 - 工具循环固定 3 轮；复杂任务可能需要更多。
-- MCP 工具没有逐次人工确认（Phase 2 补）。
 - 指令链只读工作区根，未做按文件路径的嵌套发现。

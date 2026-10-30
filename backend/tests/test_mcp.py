@@ -57,7 +57,12 @@ def test_load_servers_requires_explicit_enable(tmp_path: Path) -> None:
         json.dumps(
             {
                 "mcpServers": {
-                    "echo": {"command": "python", "args": ["server.py"], "enabled": True},
+                    "echo": {
+                        "command": "python",
+                        "args": ["server.py"],
+                        "enabled": True,
+                        "requireApproval": False,
+                    },
                     "idle": {"command": "python"},
                     "remote": {"url": "https://example.com/mcp"},
                 }
@@ -72,6 +77,8 @@ def test_load_servers_requires_explicit_enable(tmp_path: Path) -> None:
     assert servers[0].enabled is True
     assert servers[0].args == ["server.py"]
     assert servers[1].enabled is False
+    assert servers[0].require_approval is False
+    assert servers[1].require_approval is True
     assert servers[2].url == "https://example.com/mcp"
     assert servers[2].transport == "http"
 

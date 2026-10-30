@@ -1,8 +1,8 @@
-"""项目与用户级 Agent 模板的发现与读取。
+"""项目与用户级技能的发现与读取。
 
-目录约定：`.codehive/skills/<name>/AGENT.md`（也支持 `.agents/skills`）。
+目录约定：`.codehive/skills/<name>/SKILL.md`（也支持 `.agents/skills`）。
 `.codehive` 优先于 `.agents`，项目级优先于用户级。frontmatter 只解析
-`name` / `description` 两个字段，其余内容原样作为 Agent 说明。
+`name` / `description` 两个字段，其余内容原样作为技能说明。
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ class Skill:
 def _skill_roots(workspace_root: Path) -> list[tuple[Path, str]]:
     """项目级优先于用户级；同一级里 `.codehive` 优先于 `.agents`。
 
-    技能统一放在 `skills/<name>/AGENT.md`；入口优先 AGENT.md，兼容旧的 SKILL.md。
+    技能统一放在 `skills/<name>/SKILL.md`；AGENT.md 只用于约束模型的规则。
     """
     home = Path.home()
     return [
@@ -84,13 +84,10 @@ def discover_skills(workspace_root: Path) -> list[Skill]:
         except OSError:
             continue
         for entry in entries:
-            # 新约定用 AGENT.md；旧的 SKILL.md 作为兼容回退读取
-            agent_md = entry / "AGENT.md"
-            if not agent_md.is_file():
-                agent_md = entry / "SKILL.md"
-            if not agent_md.is_file():
+            skill_md = entry / "SKILL.md"
+            if not skill_md.is_file():
                 continue
-            skill = _load_skill(agent_md, source)
+            skill = _load_skill(skill_md, source)
             if skill is None:
                 continue
             if skill.name not in found or found[skill.name].source == "user":

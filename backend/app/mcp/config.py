@@ -33,6 +33,7 @@ class MCPServer:
     env: dict[str, str] = field(default_factory=dict)
     url: str = ""
     enabled: bool = False
+    require_approval: bool = True
 
     @property
     def transport(self) -> str:
@@ -85,5 +86,6 @@ def load_servers(root: Path) -> list[MCPServer]:
                 },
                 url=url,
                 enabled=bool(config.get("enabled", False)),
+                require_approval=bool(config.get("requireApproval", True)),
             )
     return list(servers.values())

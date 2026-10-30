@@ -6,18 +6,18 @@
 
 ### 1.1 目录与格式
 
-技能放在 `skills/` 下一个目录，入口优先 `AGENT.md`（兼容旧的 `SKILL.md` 作为回退）：
+技能放在 `skills/` 下一个目录，入口文件是 `SKILL.md`（`AGENT.md` 只用于约束模型的规则）：
 
-1. `<workspace>/.codehive/skills/<name>/AGENT.md`（项目，最高）
-2. `<workspace>/.agents/skills/<name>/AGENT.md`
-3. `~/.codehive/skills/<name>/AGENT.md`
-4. `~/.agents/skills/<name>/AGENT.md`
+1. `<workspace>/.codehive/skills/<name>/SKILL.md`（项目，最高）
+2. `<workspace>/.agents/skills/<name>/SKILL.md`
+3. `~/.codehive/skills/<name>/SKILL.md`
+4. `~/.agents/skills/<name>/SKILL.md`
 
 `.codehive` 优先于 `.agents`，项目级优先于用户级。
 
 内置技能（`.codehive/skills`）：`code-review`、`impact-analysis`、`test-generation`、`experiment-report`。
 
-`AGENT.md` 用 frontmatter 描述：
+`SKILL.md` 用 frontmatter 描述：
 
 ```markdown
 ---
@@ -160,14 +160,23 @@ SSE 在原有的 `meta / delta / done / error` 之外新增：
 工具循环放在流式生成器内部。用户点「停止生成」会中断 HTTP 请求，服务端
 `CancelledError` 同时取消正在执行的工具与 LLM 请求，不会留下后台任务。
 
-### 4.4 长期记忆
+### 4.4 人工介入
+
+- **工具审批**：MCP 工具默认弹窗请求确认，可拒绝；服务器配置 `"requireApproval": false` 可关闭。
+  前端收到 `approval` 事件后展示工具名与参数，用户选择后
+  `POST /workspaces/{id}/chat/interactions/{id}` 回传结果。
+- **ask_user**：信息不足或存在多个方案时，模型调用 `ask_user`，前端弹出问题与选项
+  （可自由输入），回答作为工具结果返回，模型继续执行。
+- 等待期间点「停止生成」会取消等待，不会留下挂起的工具调用。
+
+### 4.5 长期记忆
 
 - 工作区：`<workspace>/.codehive/memory.md`
 - 全局：`~/.codehive/memory.md`
 - 上限 4,000 字符，作为 system 消息注入
 - 两种写入方式：模型调用 `remember` 工具；或用 `/remember 你的偏好` 直接写入
 
-### 4.5 导入 Claude 的 MCP 配置
+### 4.6 导入 Claude 的 MCP 配置
 
 `POST /api/workspaces/{id}/mcp/import` 读取 `~/.claude.json`（全局 `mcpServers`
 与 `projects[<workspace>].mcpServers`），把 command/args/env/url 合并进
@@ -176,7 +185,6 @@ SSE 在原有的 `meta / delta / done / error` 之外新增：
 
 ## 5. 已知限制
 
-- MCP 工具没有人工审批环节，启用即执行；生产环境应增加确认步骤
 - 工具步骤只存在于当前流式回答，刷新后不会从历史恢复
 - 工具循环固定最多 3 轮，复杂任务可能需要更多轮次
 - AGENT.md 目前注入问答、Supervisor、规划/分析；change 链路的 coder/reviewer 提示还没有接入
