@@ -1,0 +1,13 @@
+task_id,repeat,passed,path_recall,tool_ok,tool_calls,unverified,malformed,chars,latency_ms,interventions,error
+h-loop-001,1,True,1.0,True,10,0,False,3206,45616,0,
+h-skill-001,1,True,1.0,True,6,0,False,1738,27169,0,
+h-mcp-001,1,True,1.0,True,2,0,False,1295,35999,0,
+h-index-001,1,False,1.0,True,6,3,False,2004,36891,0,
+h-test-001,1,True,1.0,True,6,0,False,1593,38376,0,
+h-ui-001,1,True,1.0,True,10,0,False,2447,40290,0,
+h-loop-001,2,True,1.0,True,8,0,False,1802,36951,0,
+h-skill-001,2,True,1.0,True,8,0,False,2910,29306,0,
+h-mcp-001,2,True,1.0,True,2,0,False,1142,22791,0,
+h-index-001,2,True,1.0,True,10,0,False,1931,30437,0,
+h-test-001,2,True,1.0,True,6,0,False,1849,27752,0,
+h-ui-001,2,True,1.0,True,8,0,False,3044,49899,0,

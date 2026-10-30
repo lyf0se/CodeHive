@@ -66,15 +66,15 @@ async def test_verify_references_flags_missing_file_and_out_of_range_lines() -> 
 
 
 @pytest.mark.asyncio
-async def test_verify_references_resolves_unique_basename() -> None:
+async def test_verify_references_rejects_bare_filenames() -> None:
     check = await verify_references(
         _FakeSession([("backend/app/services/chat_service.py", 900)]),
         uuid.uuid4(),
         "见 chat_service.py:10-20、gateway.py:5",
     )
 
-    assert [ref.path for ref in check.valid] == ["chat_service.py"]
-    assert check.unverified == ["gateway.py:5"]
+    assert check.valid == []
+    assert check.unverified == ["chat_service.py:10-20", "gateway.py:5"]
 
 
 @pytest.mark.asyncio
@@ -94,7 +94,7 @@ async def test_verify_references_falls_back_to_the_workspace(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_verify_references_resolves_basename_through_the_filesystem(tmp_path) -> None:
+async def test_verify_references_rejects_bare_filename_even_if_unique(tmp_path) -> None:
     target = tmp_path / "frontend" / "src" / "ui" / "Markdown.tsx"
     target.parent.mkdir(parents=True)
     target.write_text("a\nb\nc\nd\ne\n", encoding="utf-8")
@@ -102,12 +102,12 @@ async def test_verify_references_resolves_basename_through_the_filesystem(tmp_pa
     check = await verify_references(
         _FakeSession([]),
         uuid.uuid4(),
-        "见 Markdown.tsx:2-4、Markdown.tsx:9",
+        "见 Markdown.tsx:2-4、frontend/src/ui/Markdown.tsx:2-4",
         tmp_path,
     )
 
-    assert [ref.path for ref in check.valid] == ["Markdown.tsx"]
-    assert check.unverified == ["Markdown.tsx:9"]
+    assert [ref.path for ref in check.valid] == ["frontend/src/ui/Markdown.tsx"]
+    assert check.unverified == ["Markdown.tsx:2-4"]
 
 
 @pytest.mark.asyncio
@@ -129,12 +129,12 @@ async def test_verify_references_keeps_ambiguous_basenames_unverified(tmp_path) 
 
 
 @pytest.mark.asyncio
-async def test_verify_references_resolves_paths_relative_to_a_subdirectory() -> None:
+async def test_verify_references_rejects_paths_relative_to_a_subdirectory() -> None:
     check = await verify_references(
         _FakeSession([("backend/app/mcp/registry.py", 30)]),
         uuid.uuid4(),
-        "见 app/mcp/registry.py:23 与 app/mcp/missing.py:3",
+        "见 app/mcp/registry.py:23 与 backend/app/mcp/registry.py:23",
     )
 
-    assert [ref.path for ref in check.valid] == ["app/mcp/registry.py"]
-    assert check.unverified == ["app/mcp/missing.py:3"]
+    assert [ref.path for ref in check.valid] == ["backend/app/mcp/registry.py"]
+    assert check.unverified == ["app/mcp/registry.py:23"]

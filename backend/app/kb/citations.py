@@ -1,13 +1,13 @@
 """答案引用校验。
 
-模型被要求用 ``path:start-end`` 标注引用，但 prompt 约束并不可靠：可能写出
-不存在的文件，或超出文件长度的行号。这里把回答里的引用抽出来，对照当前
-索引快照的真实文件与行数，未核实的引用返回给前端提示，避免"看起来有依据"。
+模型被要求用 ``路径:start-end`` 标注引用，且路径必须是**相对工作区根的完整路径**；
+prompt 约束并不可靠，所以这里把回答里的引用抽出来，对照当前索引快照的真实文件与
+行数。只写文件名、省略目录、或解析到多个文件的引用一律算未核实——宁可让用户
+看到提示，也不要给一个“看起来对”的引用。
 """
 
 from __future__ import annotations
 
-import os
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -16,11 +16,10 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import PathEscapeError, resolve_within, should_ignore_path
+from app.core.security import PathEscapeError, resolve_within
 from app.models.index import RepoFile
 
 MAX_VERIFY_BYTES = 2_000_000
-MAX_VERIFY_SCAN = 5000
 
 # 只匹配带扩展名的路径，且前面不能是 URL / 其他路径字符，避免把
 # "https://x/a.py:12" 里的片段当成文件引用。
@@ -80,19 +79,6 @@ def extract_refs(text: str) -> list[CodeRef]:
     return refs
 
 
-def _suffix_match(path: str, known_paths: list[str]) -> str | None:
-    """模型常写相对 `backend/` 的路径或只写文件名：索引里唯一匹配时补全。"""
-    target = path.replace("\\", "/").strip("/")
-    if not target:
-        return None
-    matches = [
-        item
-        for item in known_paths
-        if item == target or item.endswith("/" + target)
-    ]
-    return matches[0] if len(matches) == 1 else None
-
-
 def _file_line_count(root: Path, path: str) -> int | None:
     try:
         target = resolve_within(root, path)
@@ -109,38 +95,20 @@ def _file_line_count(root: Path, path: str) -> int | None:
         return None
 
 
-def _find_file_by_name(root: Path, name: str) -> str | None:
-    """索引里没有的文件（前端、文档）按文件名在工作区里唯一匹配。"""
-    matches: list[str] = []
-    seen = 0
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [
-            item for item in dirnames if not should_ignore_path(item, is_dir=True)
-        ]
-        for filename in filenames:
-            seen += 1
-            if seen > MAX_VERIFY_SCAN:
-                return None
-            if filename == name:
-                matches.append(
-                    Path(dirpath, filename).relative_to(root).as_posix()
-                )
-                if len(matches) > 1:
-                    return None
-    return matches[0] if matches else None
-
-
 async def verify_references(
     db: AsyncSession,
     index_job_id: uuid.UUID,
     text: str,
     root: Path | None = None,
 ) -> CitationCheck:
-    """把引用和当前快照的真实文件比对。
+    """把引用和快照比对。
 
-    - 先在索引快照里找精确路径；
-    - 只有文件名时，若索引里唯一匹配则补全，否则再到工作区里找；
-    - 索引不含的文件（如前端 .tsx、文档）在 `root` 可读时按实际行数核对。
+    只接受两种路径：
+    1. 索引快照里的完整相对路径；
+    2. 索引外文件（前端、文档）在 `root` 下的完整相对路径。
+
+    只写文件名（`registry.py`）或相对子目录的路径（`app/mcp/registry.py`）都不补全，
+    直接记为未核实；行号必须落在文件行数范围内。
     """
     refs = extract_refs(text)
     check = CitationCheck(total=len(refs))
@@ -158,37 +126,14 @@ async def verify_references(
     ).all()
     known = {path: int(line_count or 0) for path, line_count in rows}
 
-    all_counts: dict[str, int] = {}
-    if any(path not in known for path in paths):
-        rows = (
-            await db.execute(
-                select(RepoFile.path, RepoFile.line_count).where(
-                    RepoFile.index_job_id == index_job_id
-                )
-            )
-        ).all()
-        all_counts = {path: int(count or 0) for path, count in rows}
-
     line_counts: dict[str, int | None] = {}
-    name_matches: dict[str, str | None] = {}
 
     def line_count_for(path: str) -> int | None:
         if path in line_counts:
             return line_counts[path]
         count: int | None = known.get(path)
-        if not count and all_counts:
-            resolved = _suffix_match(path, list(all_counts))
-            if resolved is not None:
-                count = all_counts.get(resolved)
         if not count and root is not None:
-            if "/" in path or "\\" in path:
-                count = _file_line_count(root, path)
-            else:
-                if path not in name_matches:
-                    name_matches[path] = _find_file_by_name(root, path)
-                found = name_matches[path]
-                if found is not None:
-                    count = _file_line_count(root, found)
+            count = _file_line_count(root, path)
         line_counts[path] = count
         return count
 

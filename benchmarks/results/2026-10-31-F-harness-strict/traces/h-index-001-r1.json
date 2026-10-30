@@ -1,0 +1,236 @@
+{
+  "config": {
+    "dataset_version": "v0.1",
+    "prompt_version": "harness-v1",
+    "index_job_id": "cba840c1-7df5-4eca-ab5f-e0be64bea9ef",
+    "git_commit": "30f8ec53bd54b75536cb43d63af9e142231a8916",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-index-001",
+    "prompt": "增量索引是如何避免重复解析和重复 embedding 的？mtime 短路逻辑在哪个文件？",
+    "expect_paths": [
+      "backend/app/services/index_service.py"
+    ],
+    "expect_tools": [
+      "search_code",
+      "grep",
+      "read_file"
+    ],
+    "max_tool_calls": 15,
+    "max_seconds": 240
+  },
+  "repeat": 1,
+  "result": {
+    "passed": false,
+    "path_recall": 1.0,
+    "tool_ok": true,
+    "tool_calls": 6,
+    "unverified": 3,
+    "malformed": false,
+    "chars": 2004,
+    "latency_ms": 36891,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-index-001",
+    "repeat": 1
+  },
+  "trace_hash": "06d009599ab6615584d1f2bc58b88f624a140ad4589fd964e3bfc4aa0fee47b5",
+  "answer": "## 结论\n\n增量索引靠**三层短路**避免重复解析和重复 embedding，mtime 短路逻辑在 `backend/app/services/index_service.py:136-147`（函数 `_can_shortcut`）。\n\n## 三层机制\n\n### 第 1 层：stat 级 mtime 短路（连文件都不读）\n\n`_can_shortcut`（`backend/app/services/index_service.py:136-147`）只比较 stat 信息——`mtime_ns`、`size_bytes`、`language` 三者都没变且上一快照已 indexed，就判定可复用。主流程里先对整批文件并发执行 `_stat_source`（只 stat 不读内容），命中短路的文件直接跳过读取（`backend/app/services/index_service.py:295-320`）：\n\n```python\nif _can_shortcut(previous, size, mtime_ns, entry.language):\n    shortcut_count += 1\n    entry.reuse = True\n    entry.digest = previous.content_hash   # 直接沿用旧哈希\nelse:\n    read_jobs.append(entry)                 # 只有没命中的才进 _read_source\n```\n\n这是最省的一层：mtime/size 未变时不做 IO、不算哈希、不解析。\n\n### 第 2 层：content hash 级复用（读了但内容没变）\n\n没走短路的文件会经 `_read_source` 读出文本并算 sha256（`backend/app/services/index_service.py:108-117`），然后由 `_should_reuse`（定义在 `backend/app/services/index_service.py:562` 附近，核心判断是 `previous.content_hash == digest`，见 `:574`）比对内容哈希。测试覆盖了它的边界：内容变了不复用（`backend/tests/test_incremental_index.py:24-25`）、size/language 变了不复用（`:28-30`）、无上一快照不复用（`:38-39`）、之前被 skip 的文件变为可索引时也不复用（`:33-35`）。\n\n命中复用的文件进入 `_reuse_file_snapshot`（`backend/app/services/index_service.py:582-717`），把上一快照的 RepoFile、Symbol、Chunk、导入关系原样拷进新快照，**完全跳过 tree-sitter 解析和切块**。同时如果老快照缺 `mtime_ns`，这里会顺手补上（`:599-601`），让下次能走第 1 层 stat 短路。\n\n### 第 3 层：embedding 按 content_hash 缓存去重\n\n真正需要重新解析的文件产出的 chunk，其 embedding 通过 `EmbeddingCache` 表按 `content_hash` 查缓存（`backend/app/services/index_service.py:745-754`）：先收集唯一 hash，批量查已有向量，只对 `missing` 的 hash 调模型生成（`:754` 之后），结果再写回缓存（`:767-768`）。所以即使某文件必须重解析，只要它的 chunk 内容与历史相同，也不会重复调用 embedding 模型。\n\n## 小结\n\n| 层级 | 判据 | 省掉的开销 | 位置 |\n|---|---|---|---|\n| stat 短路 | mtime + size + language | 读文件、哈希、解析 | `index_service.py:136-147`, `:313` |\n| hash 复用 | content_hash | 解析、切块、DB 重建符号/分块 | `index_service.py:562+`, `:582-717` |\n| embedding 缓存 | chunk content_hash | 模型推理 | `index_service.py:745-768` |\n\n另外注意 `force=True` 时不走增量基线（`start_index` 签名 `backend/app/services/index_service.py:160-166`），全量重跑。",
+  "steps": [
+    {
+      "id": "call_5d4bf31e3ca345679375f322",
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=_should_reuse|_can_shortcut|content_hash|mtime_ns, path=backend/app/serv"
+    },
+    {
+      "id": "call_5d4bf31e3ca345679375f322",
+      "tool": "grep",
+      "status": "done",
+      "summary": "40 matches"
+    },
+    {
+      "id": "call_f3706c3ead3e41a7a4e8f9f8",
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/services/index_service.py, start=95, end=180"
+    },
+    {
+      "id": "call_f3706c3ead3e41a7a4e8f9f8",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "95-180 of 875"
+    },
+    {
+      "id": "call_7dfedb88ca4947a0ae07d588",
+      "tool": "read_file",
+      "status": "running",
+      "args": "end_line=420, path=backend/app/services/index_service.py, start=270"
+    },
+    {
+      "id": "call_7dfedb88ca4947a0ae07d588",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "270-389 of 875"
+    }
+  ],
+  "citations": [
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 1,
+      "end_line": 7,
+      "score": 0.0154,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/services/index_service.py",
+      "start_line": 136,
+      "end_line": 147,
+      "score": 0.0159,
+      "symbol_name": "_can_shortcut"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 28,
+      "end_line": 30,
+      "score": 0.0145,
+      "symbol_name": "test_should_not_reuse_when_size_or_language_changed"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 24,
+      "end_line": 25,
+      "score": 0.0139,
+      "symbol_name": "test_should_not_reuse_when_content_changed"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 38,
+      "end_line": 39,
+      "score": 0.0119,
+      "symbol_name": "test_should_not_reuse_without_previous_snapshot"
+    },
+    {
+      "path": "backend/app/services/index_service.py",
+      "start_line": 582,
+      "end_line": 717,
+      "score": 0.0128,
+      "symbol_name": "_reuse_file_snapshot"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 20,
+      "end_line": 21,
+      "score": 0.0141,
+      "symbol_name": "test_should_reuse_when_everything_matches"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 33,
+      "end_line": 35,
+      "score": 0.0135,
+      "symbol_name": "test_should_not_reuse_skipped_file_after_it_becomes_indexable"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 1,
+      "end_line": 7,
+      "score": 0.0154,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/services/index_service.py",
+      "start_line": 136,
+      "end_line": 147,
+      "score": 0.0159,
+      "symbol_name": "_can_shortcut"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 28,
+      "end_line": 30,
+      "score": 0.0145,
+      "symbol_name": "test_should_not_reuse_when_size_or_language_changed"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 24,
+      "end_line": 25,
+      "score": 0.0139,
+      "symbol_name": "test_should_not_reuse_when_content_changed"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 38,
+      "end_line": 39,
+      "score": 0.0119,
+      "symbol_name": "test_should_not_reuse_without_previous_snapshot"
+    },
+    {
+      "path": "backend/app/services/index_service.py",
+      "start_line": 582,
+      "end_line": 717,
+      "score": 0.0128,
+      "symbol_name": "_reuse_file_snapshot"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 20,
+      "end_line": 21,
+      "score": 0.0141,
+      "symbol_name": "test_should_reuse_when_everything_matches"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 33,
+      "end_line": 35,
+      "score": 0.0135,
+      "symbol_name": "test_should_not_reuse_skipped_file_after_it_becomes_indexable"
+    }
+  ],
+  "unverified": [
+    "index_service.py:136-147",
+    "index_service.py:562",
+    "index_service.py:745-768"
+  ],
+  "tool_calls": [
+    {
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=_should_reuse|_can_shortcut|content_hash|mtime_ns, path=backend/app/serv"
+    },
+    {
+      "tool": "grep",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/services/index_service.py, start=95, end=180"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "end_line=420, path=backend/app/services/index_service.py, start=270"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    }
+  ],
+  "latency_ms": 36891,
+  "interventions": 0,
+  "error": ""
+}

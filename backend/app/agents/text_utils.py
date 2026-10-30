@@ -6,7 +6,8 @@ import re
 
 FINAL_ANSWER_NUDGE = (
     "工具调用阶段已经结束。请只基于已经拿到的结果，用自然语言给出最终回答；"
-    "不要再输出 <invoke>、<tool_call>、</s> 或任何工具参数。"
+    "引用代码时必须写相对工作区根的完整路径（如 backend/app/x.py:12-20），"
+    "不要只写文件名；不要再输出 <invoke>、<tool_call>、</s> 或任何工具参数。"
 )
 TOOL_MARKUP_RE = re.compile(r"</?(?:s|invoke|tool_call|parameter)\b[^>]*>", re.IGNORECASE)
 TOOL_MARKUP_BLOCK_RE = re.compile(r"<(invoke|tool_call)\b[\s\S]*?</\1>", re.IGNORECASE)

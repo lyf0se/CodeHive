@@ -1,0 +1,276 @@
+{
+  "config": {
+    "dataset_version": "v0.1",
+    "prompt_version": "harness-v1",
+    "index_job_id": "cba840c1-7df5-4eca-ab5f-e0be64bea9ef",
+    "git_commit": "30f8ec53bd54b75536cb43d63af9e142231a8916",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-loop-001",
+    "prompt": "CodeHive 聊天里的工具调用循环在哪个文件实现？它如何做到客户端断开就中断工具和 LLM 请求？请给出文件与行号。",
+    "expect_paths": [
+      "backend/app/services/chat_service.py"
+    ],
+    "expect_tools": [
+      "search_code",
+      "grep",
+      "read_file"
+    ],
+    "max_tool_calls": 15,
+    "max_seconds": 240
+  },
+  "repeat": 1,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "tool_ok": true,
+    "tool_calls": 10,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 3206,
+    "latency_ms": 45616,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-loop-001",
+    "repeat": 1
+  },
+  "trace_hash": "d53e9dd81afe1f915aa916ab34d134265df9fee75d0a99aabf8f1b1101cad684",
+  "answer": "## 结论\n\nCodeHive 聊天里的工具调用循环实现在 **`backend/app/services/chat_service.py:646-859`** 的 `_run_tool_loop` 函数中。它被放在 SSE 流式生成器 `stream_answer`（`backend/app/services/chat_service.py:365-454`）内部，客户端断开时通过 Python asyncio 的 `CancelledError` 传播机制，同时中断正在进行的工具执行和 LLM 请求。\n\n## 实现细节\n\n### 1. 工具循环本体：`_run_tool_loop`\n\n`backend/app/services/chat_service.py:646-859`\n\n这是一个 `async def ... -> AsyncIterator[tuple[str, dict]]` 形式的异步生成器，最多跑 3 轮（`for _ in range(3)`，第 654 行）。每轮流程：\n\n- 调 `gateway.complete_with_tools(...)` 拿模型返回的 tool_calls（第 655-657 行）；\n- 没有 calls 就结束循环（第 658-662 行）；\n- 把 assistant 消息追加进 messages（第 663-675 行）；\n- 对每个 call `yield \"step\"` 事件通知前端\"running\"（第 676-682 行）；\n- 并发启动子代理任务 `subagent_tasks = {call.id: asyncio.create_task(_run_subagent(...))}`（第 685-688 行）；\n- 依次执行 hook、审批/提问等待、`_execute_tool`，并 `yield \"step\"/\"approval\"/\"question\"` 等事件（第 690-838 行）；\n- 在 `finally` 块里取消未完成的子代理任务：`task.cancel()`（第 841-843 行）；\n- 轮次用尽后强制一次 `tool_choice=\"none\"` 收尾，并对 `asyncio.CancelledError` 做 `raise` 透传（第 846-859 行）。\n\n### 2. 为什么客户端断开能中断工具和 LLM 请求\n\n关键在于**整条链路都在同一个异步生成器里**，没有任何地方用 `asyncio.shield` 保护，也没有把工具执行放到独立后台 task 里脱离生成器生命周期。\n\n具体机制分三层：\n\n**(a) SSE 端点直接消费生成器。** `backend/app/api/chat.py:46-54` 中，`StreamingResponse(events(), ...)` 的 `events()` 就是 `async for event, data in chat_service.stream_answer(prepared)`。Starlette/FastAPI 的 `StreamingResponse` 在客户端断开连接时会关闭底层响应流，从而取消驱动该流的协程——也就是 `stream_answer` 这个 async generator 的迭代协程。\n\n**(b) CancelledError 沿 await 链向上传播。** 当 `stream_answer` 的协程被取消，Python 会在当前挂起的 `await` 点抛出 `asyncio.CancelledError`。由于 `stream_answer` 内部是 `async for event, payload in _run_tool_loop(...)`（`backend/app/services/chat_service.py:403-405`），取消会进入 `_run_tool_loop` 当前正在 `await` 的位置——可能是 `gateway.complete_with_tools(...)`（LLM HTTP 请求，第 655 行）、`interactions.wait(item)`（审批/提问等待，第 761、800 行）、或 `_execute_tool(...)`（工具实际执行，第 820 行）。这些 await 点一旦被取消，对应的 httpx 请求 / Future / 子进程就会随之中止。\n\n**(c) 显式 re-raise 保证不被吞掉。** `stream_answer` 在包裹 `_run_tool_loop` 的 try 里特意写了：\n\n```python\nexcept asyncio.CancelledError:\n    raise\nexcept Exception:\n    logger.exception(\"chat tool loop failed\")\n```\n\n见 `backend/app/services/chat_service.py:406-410`。同样地，后续 `gateway.stream(messages)` 也有相同的 `except asyncio.CancelledError: raise`（第 421-423 行），`_run_tool_loop` 末尾的最终回答也如此（第 856-857 行）。这确保了通用异常处理不会误吞取消信号，让中断真正生效。\n\n**(d) 人工交互注册表自动清理。** `backend/app/agents/interactions.py:1-7` 的模块注释明确说明：\"客户端断开时 wait 被取消，注册表自动清理\"。`wait()` 内部用 `try/finally` 在退出时 `_PENDING.pop(item.id, None)`（`backend/app/agents/interactions.py:40-47`），所以即使卡在审批/提问上，断开后 pending 项也会被回收，不会泄漏。\n\n**(e) 子代理任务的兜底取消。** 即便正常路径走完，`_run_tool_loop` 的 `finally` 也会遍历 `subagent_tasks` 并 `task.cancel()`（`backend/app/services/chat_service.py:841-843`），防止并发子代理残留。\n\n### 3. 设计意图的自述\n\n`stream_answer` 的 docstring 直接点明了这一约定（`backend/app/services/chat_service.py:370-371`）：\n\n> 工具循环放在流式生成器里，客户端断开时 CancelledError 会同时取消工具调用和 LLM 请求，做到真正的中断。\n\n也就是说，把 `_run_tool_loop` 做成 async generator 而非普通协程，正是为了让它的生命周期与 SSE 流绑定，从而天然获得\"断开即中断\"的能力。\n\n## 小结\n\n- 文件：`backend/app/services/chat_service.py`\n- 工具循环：`_run_tool_loop`，第 646-859 行\n- 承载它的流式生成器：`stream_answer`，第 365-454 行（其中第 403-410 行是关键的中断透传点）\n- 入口端点：`backend/app/api/chat.py:46-54`\n- 配套的人工交互取消清理：`backend/app/agents/interactions.py:1-7, 40-47`",
+  "steps": [
+    {
+      "id": "call_408bbef378c94ecd8d175cbf",
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=_run_tool_loop|CancelledError|interactions\\.wait|task\\.cancel, path=back"
+    },
+    {
+      "id": "call_896c1074a50f4322a02969ee",
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/agents/interactions.py"
+    },
+    {
+      "id": "call_408bbef378c94ecd8d175cbf",
+      "tool": "grep",
+      "status": "done",
+      "summary": "10 matches"
+    },
+    {
+      "id": "call_896c1074a50f4322a02969ee",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "1-59 of 59"
+    },
+    {
+      "id": "call_fba858a5ec5e42249f60ea29",
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/services/chat_service.py, start=646, end=700"
+    },
+    {
+      "id": "call_b9c27a2296044a84baaff1c6",
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=stream_answer|StreamingResponse|asyncio\\.as_completed|shield, path=backe"
+    },
+    {
+      "id": "call_fba858a5ec5e42249f60ea29",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "646-700 of 1062"
+    },
+    {
+      "id": "call_b9c27a2296044a84baaff1c6",
+      "tool": "grep",
+      "status": "done",
+      "summary": "4 matches"
+    },
+    {
+      "id": "call_14e1c8eb02904dc9b3d97a5c",
+      "tool": "read_file",
+      "status": "running",
+      "args": "end_line=70, path=backend/app/api/chat.py, start=40"
+    },
+    {
+      "id": "call_14e1c8eb02904dc9b3d97a5c",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "40-70 of 95"
+    }
+  ],
+  "citations": [
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 365,
+      "end_line": 454,
+      "score": 0.0164,
+      "symbol_name": "stream_answer"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 646,
+      "end_line": 859,
+      "score": 0.0147,
+      "symbol_name": "_run_tool_loop"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 646,
+      "end_line": 859,
+      "score": 0.0156,
+      "symbol_name": "_run_tool_loop"
+    },
+    {
+      "path": "backend/app/agents/interactions.py",
+      "start_line": 1,
+      "end_line": 17,
+      "score": 0.0159,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/mcp/registry.py",
+      "start_line": 88,
+      "end_line": 126,
+      "score": 0.0152,
+      "symbol_name": "run_tool_loop"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 646,
+      "end_line": 859,
+      "score": 0.0161,
+      "symbol_name": "_run_tool_loop"
+    },
+    {
+      "path": "backend/app/agents/gateway.py",
+      "start_line": 1,
+      "end_line": 23,
+      "score": 0.0104,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 200,
+      "end_line": 223,
+      "score": 0.0137,
+      "symbol_name": "PreparedChat"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 365,
+      "end_line": 454,
+      "score": 0.0164,
+      "symbol_name": "stream_answer"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 646,
+      "end_line": 859,
+      "score": 0.0147,
+      "symbol_name": "_run_tool_loop"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 646,
+      "end_line": 859,
+      "score": 0.0156,
+      "symbol_name": "_run_tool_loop"
+    },
+    {
+      "path": "backend/app/agents/interactions.py",
+      "start_line": 1,
+      "end_line": 17,
+      "score": 0.0159,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/mcp/registry.py",
+      "start_line": 88,
+      "end_line": 126,
+      "score": 0.0152,
+      "symbol_name": "run_tool_loop"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 646,
+      "end_line": 859,
+      "score": 0.0161,
+      "symbol_name": "_run_tool_loop"
+    },
+    {
+      "path": "backend/app/agents/gateway.py",
+      "start_line": 1,
+      "end_line": 23,
+      "score": 0.0104,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 200,
+      "end_line": 223,
+      "score": 0.0137,
+      "symbol_name": "PreparedChat"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [
+    {
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=_run_tool_loop|CancelledError|interactions\\.wait|task\\.cancel, path=back"
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/agents/interactions.py"
+    },
+    {
+      "tool": "grep",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/services/chat_service.py, start=646, end=700"
+    },
+    {
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=stream_answer|StreamingResponse|asyncio\\.as_completed|shield, path=backe"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "grep",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "end_line=70, path=backend/app/api/chat.py, start=40"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    }
+  ],
+  "latency_ms": 45616,
+  "interventions": 0,
+  "error": ""
+}
