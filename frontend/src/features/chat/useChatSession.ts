@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { useI18n } from "@/i18n";
-import { api } from "@/lib/api";
+import { api, type ChatStep, type ChatTodoItem } from "@/lib/api";
 import type { Citation } from "@/lib/types";
 
 export interface UiMessage {
@@ -14,6 +14,8 @@ export interface UiMessage {
   unverified?: string[];
   injection?: string[];
   skill?: string;
+  steps?: ChatStep[];
+  todos?: ChatTodoItem[];
   failed?: boolean;
   streaming?: boolean;
 }
@@ -127,6 +129,21 @@ export function useChatSession(workspaceId?: string) {
               patch({ skill: meta.skill });
             }
           },
+          onStep: (step) =>
+            setMessages((prev) =>
+              prev.map((item) =>
+                item.id === assistantId
+                  ? {
+                      ...item,
+                      steps: [
+                        ...(item.steps ?? []).filter((existing) => existing.id !== step.id),
+                        step,
+                      ],
+                    }
+                  : item,
+              ),
+            ),
+          onTodo: (items) => patch({ todos: items }),
           onDelta: (piece) =>
             setMessages((prev) =>
               prev.map((item) =>

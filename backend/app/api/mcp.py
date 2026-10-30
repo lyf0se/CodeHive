@@ -8,9 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.db import get_db
+from app.mcp.claude_import import import_servers
 from app.mcp.config import load_servers
 from app.mcp.registry import cached_tools
-from app.schemas.mcp import MCPServerOut, MCPToolOut
+from app.schemas.mcp import MCPImportOut, MCPServerOut, MCPToolOut
 from app.services import workspace_service
 
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["mcp"])
@@ -51,3 +52,14 @@ async def list_mcp_servers(
             )
         )
     return result
+
+
+@router.post("/mcp/import", response_model=MCPImportOut)
+async def import_from_claude(
+    workspace_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> MCPImportOut:
+    """把 ~/.claude.json 里的 MCP 服务器导入到 .codehive/mcp.json（已存在的不覆盖）。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    path, added = import_servers(Path(workspace.root_path))
+    return MCPImportOut(path=str(path), imported=added)

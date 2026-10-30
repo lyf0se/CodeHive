@@ -132,9 +132,54 @@ description: 审查一个 diff 的正确性与最小性
 
 只对启用的服务器探测工具；启动失败时 `error` 给出原因，不影响其他服务器。
 
-## 4. 已知限制
+## 4. Agent 能力（问答侧）
+
+### 4.1 内置工具
+
+| 工具 | 作用 |
+|---|---|
+| `search_code` | 在当前索引里混合检索，返回路径、行号、符号与片段 |
+| `read_file` | 读取工作区文件的指定行（默认 120 行，路径守卫） |
+| `list_dir` | 列出目录直接子项 |
+| `todo_write` | 维护任务清单，前端渲染成 checklist |
+| `remember` | 把长期偏好写入 `.codehive/memory.md` |
+
+MCP 工具与内置工具一起暴露给模型（`server__tool`），最多三轮工具调用后进入
+流式回答。
+
+### 4.2 任务与步骤展示
+
+SSE 在原有的 `meta / delta / done / error` 之外新增：
+
+- `step`：`{id, tool, status: running|done|error, args, summary}`，每次工具调用两条；
+- `todo`：`{items: [{content, status}]}`，来自 `todo_write`。
+
+前端把步骤渲染成工具 chip，把 todo 渲染成带状态圆点的清单。
+
+### 4.3 中断
+
+工具循环放在流式生成器内部。用户点「停止生成」会中断 HTTP 请求，服务端
+`CancelledError` 同时取消正在执行的工具与 LLM 请求，不会留下后台任务。
+
+### 4.4 长期记忆
+
+- 工作区：`<workspace>/.codehive/memory.md`
+- 全局：`~/.codehive/memory.md`
+- 上限 4,000 字符，作为 system 消息注入
+- 两种写入方式：模型调用 `remember` 工具；或用 `/remember 你的偏好` 直接写入
+
+### 4.5 导入 Claude 的 MCP 配置
+
+`POST /api/workspaces/{id}/mcp/import` 读取 `~/.claude.json`（全局 `mcpServers`
+与 `projects[<workspace>].mcpServers`），把 command/args/env/url 合并进
+`.codehive/mcp.json`，默认 `enabled: true`。`.codehive/mcp.json` 已加入
+`.gitignore`，避免把服务器环境变量提交进仓库。
+
+## 5. 已知限制
 
 - MCP 工具没有人工审批环节，启用即执行；生产环境应增加确认步骤
+- 工具步骤只存在于当前流式回答，刷新后不会从历史恢复
+- 工具循环固定最多 3 轮，复杂任务可能需要更多轮次
 - AGENT.md 目前注入问答、Supervisor、规划/分析；change 链路的 coder/reviewer 提示还没有接入
 - 技能正文按 8,000 字符截断，仍可能占用较多上下文
 - HTTP 传输没有实现重连与通知流（只处理请求-响应）

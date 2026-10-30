@@ -1,0 +1,250 @@
+"""问答里内置的 Agent 工具：检索、读文件、列目录、任务清单、记忆。"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agents.memory import append_memory
+from app.core.security import PathEscapeError, resolve_within
+from app.kb.retrieval import hybrid_search, rerank_preferred
+
+MAX_READ_LINES = 120
+MAX_READ_CHARS = 20_000
+MAX_TODO_ITEMS = 12
+
+TODO_STATUSES = {"pending", "in_progress", "completed"}
+
+BUILTIN_SCHEMAS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "search_code",
+            "description": "在当前代码知识库中混合检索，返回文件、行号、符号和片段摘要。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "top_k": {"type": "integer", "minimum": 1, "maximum": 10},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "读取工作区内文件的一段行（默认前 120 行）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "start": {"type": "integer", "minimum": 1},
+                    "end": {"type": "integer", "minimum": 1},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_dir",
+            "description": "列出工作区内某个目录的直接子项。",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "todo_write",
+            "description": "创建或更新任务清单，用于向用户展示当前计划与进度。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "content": {"type": "string"},
+                                "status": {
+                                    "type": "string",
+                                    "enum": ["pending", "in_progress", "completed"],
+                                },
+                            },
+                            "required": ["content"],
+                        },
+                    }
+                },
+                "required": ["items"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "remember",
+            "description": "把一条长期有效的偏好或事实写入工作区记忆（.codehive/memory.md）。",
+            "parameters": {
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+                "required": ["text"],
+            },
+        },
+    },
+]
+
+BUILTIN_NAMES = {schema["function"]["name"] for schema in BUILTIN_SCHEMAS}
+
+
+def summarize_arguments(raw: str, limit: int = 80) -> str:
+    try:
+        payload = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        return raw[:limit]
+    if not isinstance(payload, dict):
+        return raw[:limit]
+    parts = [f"{key}={value}" for key, value in payload.items()]
+    text = ", ".join(parts)
+    return text[:limit]
+
+
+async def run_builtin(
+    name: str,
+    arguments: dict[str, Any],
+    *,
+    db: AsyncSession,
+    index_job_id: uuid.UUID | None,
+    root: Path,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """返回 (工具结果, 追加的引用)。"""
+    if name == "search_code":
+        if index_job_id is None:
+            return {"ok": False, "error": "workspace has no active index"}, []
+        query = str(arguments.get("query") or "").strip()
+        if not query:
+            return {"ok": False, "error": "query is required"}, []
+        top_k = min(max(int(arguments.get("top_k") or 5), 1), 10)
+        hits = await hybrid_search(
+            db,
+            index_job_id,
+            query,
+            top_k=top_k,
+            rerank=rerank_preferred(),
+        )
+        citations = [
+            {
+                "path": hit.path,
+                "start_line": hit.start_line,
+                "end_line": hit.end_line,
+                "score": round(hit.score, 4),
+                "symbol_name": hit.symbol_name,
+            }
+            for hit in hits
+        ]
+        return {
+            "ok": True,
+            "hits": [
+                {
+                    "path": hit.path,
+                    "start_line": hit.start_line,
+                    "end_line": hit.end_line,
+                    "symbol_name": hit.symbol_name,
+                    "preview": hit.preview[:400],
+                }
+                for hit in hits
+            ],
+        }, citations
+
+    if name == "read_file":
+        raw_path = str(arguments.get("path") or arguments.get("file_path") or "").strip()
+        if not raw_path:
+            return {"ok": False, "error": "path is required"}, []
+        try:
+            target = resolve_within(root, raw_path)
+        except PathEscapeError as exc:
+            return {"ok": False, "error": str(exc)}, []
+        if not target.is_file():
+            return {"ok": False, "error": f"file not found: {raw_path}"}, []
+        try:
+            lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)}, []
+        start = max(int(arguments.get("start") or arguments.get("start_line") or 1), 1)
+        default_end = start + MAX_READ_LINES - 1
+        end = min(
+            int(arguments.get("end") or arguments.get("end_line") or default_end),
+            start + MAX_READ_LINES - 1,
+            len(lines),
+        )
+        selected = "\n".join(lines[start - 1 : end])
+        return {
+            "ok": True,
+            "path": raw_path,
+            "start": start,
+            "end": end,
+            "total_lines": len(lines),
+            "content": selected[:MAX_READ_CHARS],
+        }, []
+
+    if name == "list_dir":
+        raw_path = str(arguments.get("path") or arguments.get("dir") or "").strip()
+        try:
+            target = resolve_within(root, raw_path or ".")
+        except PathEscapeError as exc:
+            return {"ok": False, "error": str(exc)}, []
+        if not target.is_dir():
+            return {"ok": False, "error": f"not a directory: {raw_path or '.'}"}, []
+        try:
+            entries = sorted(target.iterdir(), key=lambda item: (item.is_file(), item.name))
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)}, []
+        return {
+            "ok": True,
+            "path": raw_path or ".",
+            "entries": [
+                {"name": item.name, "type": "dir" if item.is_dir() else "file"}
+                for item in entries[:200]
+            ],
+        }, []
+
+    if name == "todo_write":
+        raw_items = arguments.get("items")
+        if not isinstance(raw_items, list):
+            return {"ok": False, "error": "items must be an array"}, []
+        items: list[dict[str, str]] = []
+        for item in raw_items[:MAX_TODO_ITEMS]:
+            if not isinstance(item, dict):
+                continue
+            content = " ".join(str(item.get("content") or "").split()).strip()
+            if not content:
+                continue
+            status = str(item.get("status") or "pending")
+            items.append(
+                {
+                    "content": content[:200],
+                    "status": status if status in TODO_STATUSES else "pending",
+                }
+            )
+        return {"ok": True, "items": items}, []
+
+    if name == "remember":
+        text = str(arguments.get("text") or "").strip()
+        if not text:
+            return {"ok": False, "error": "text is required"}, []
+        try:
+            path = append_memory(root, text)
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "error": str(exc)}, []
+        return {"ok": True, "path": str(path), "text": text}, []
+
+    return {"ok": False, "error": f"unknown tool: {name}"}, []

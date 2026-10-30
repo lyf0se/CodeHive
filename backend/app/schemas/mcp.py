@@ -8,6 +8,11 @@ class MCPToolOut(BaseModel):
     description: str = ""
 
 
+class MCPImportOut(BaseModel):
+    path: str
+    imported: list[str] = Field(default_factory=list)
+
+
 class MCPServerOut(BaseModel):
     name: str
     command: str

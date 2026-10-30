@@ -350,6 +350,8 @@
 | event | data | 说明 |
 |---|---|---|
 | `meta` | `{conversation_id, citations, injection_warnings}` | 检索完成，先给出会话 id、引用与疑似注入提示 |
+| `step` | `{id, tool, status, args, summary}` | 工具调用开始/结束 |
+| `todo` | `{items: [{content, status}]}` | 任务清单更新 |
 | `delta` | `{text}` | 增量 token |
 | `done` | `{conversation_id, message_id, citations}` | 回答落库完成 |
 | `error` | `{message}` | 仅保存失败时出现 |

@@ -26,7 +26,6 @@ dist/
 *.jks
 
 # Database / runtime
-.codehive/
 *.db
 *.sqlite3
 
@@ -45,3 +44,8 @@ out/
 # Logs
 *.log
 logs/
+
+# CodeHive local agent state (may contain secrets)
+.codehive/mcp.json
+.codehive/memory.md
+.codehive/cache/

@@ -6,7 +6,9 @@ import {
   CornerDownLeft,
   Database,
   FileCode2,
+  CheckCircle2,
   History,
+  Loader2,
   Plus,
   Sparkles,
   User,
@@ -410,6 +412,57 @@ function MessageRow({
         <Bot className="h-3 w-3 text-accent" />
       </div>
       <div className="min-w-0 flex-1">
+        {message.todos?.length ? (
+          <div className="mb-2 space-y-1 rounded-lg border border-line bg-white/[0.02] p-2">
+            {message.todos.map((item, index) => (
+              <div key={index} className="flex items-start gap-1.5 text-[10.5px] leading-relaxed">
+                <span
+                  className={cn(
+                    "mt-0.5 h-2 w-2 shrink-0 rounded-full border",
+                    item.status === "completed"
+                      ? "border-mint bg-mint"
+                      : item.status === "in_progress"
+                        ? "border-accent bg-accent/40"
+                        : "border-slate-600",
+                  )}
+                />
+                <span
+                  className={cn(
+                    item.status === "completed" ? "text-slate-600 line-through" : "text-slate-300",
+                  )}
+                >
+                  {item.content}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {message.steps?.length ? (
+          <div className="mb-2 flex flex-wrap gap-1">
+            {message.steps.map((step) => (
+              <span
+                key={step.id}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9px]",
+                  step.status === "running"
+                    ? "border-accent/30 text-accent"
+                    : step.status === "error"
+                      ? "border-rose/30 text-rose"
+                      : "border-line text-slate-500",
+                )}
+                title={step.args || step.summary || step.tool}
+              >
+                {step.status === "running" ? (
+                  <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-2.5 w-2.5" />
+                )}
+                {step.tool}
+                {step.summary ? ` · ${step.summary}` : ""}
+              </span>
+            ))}
+          </div>
+        ) : null}
         {message.skill ? (
           <div className="mb-1 inline-flex items-center gap-1 rounded border border-accent/25 bg-accent/10 px-1.5 py-0.5 font-mono text-[9px] text-accent-soft">
             <Sparkles className="h-2.5 w-2.5" />

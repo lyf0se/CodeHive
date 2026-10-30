@@ -46,8 +46,23 @@ export interface ChatStreamDone {
   unverified_refs?: string[];
 }
 
+export interface ChatStep {
+  id: string;
+  tool: string;
+  status: "running" | "done" | "error";
+  args?: string;
+  summary?: string;
+}
+
+export interface ChatTodoItem {
+  content: string;
+  status: "pending" | "in_progress" | "completed";
+}
+
 export interface ChatStreamHandlers {
   onMeta?: (payload: ChatStreamMeta) => void;
+  onStep?: (step: ChatStep) => void;
+  onTodo?: (items: ChatTodoItem[]) => void;
   onDelta?: (text: string) => void;
   onDone?: (payload: ChatStreamDone) => void;
   signal?: AbortSignal;
@@ -264,7 +279,10 @@ export const api = {
         return;
       }
       if (event === "meta") handlers.onMeta?.(payload as unknown as ChatStreamMeta);
-      else if (event === "delta") handlers.onDelta?.(String(payload.text ?? ""));
+      else if (event === "step") handlers.onStep?.(payload as unknown as ChatStep);
+      else if (event === "todo") {
+        handlers.onTodo?.((payload.items ?? []) as ChatTodoItem[]);
+      } else if (event === "delta") handlers.onDelta?.(String(payload.text ?? ""));
       else if (event === "done") handlers.onDone?.(payload as unknown as ChatStreamDone);
       else if (event === "error") {
         failure = new Error(String(payload.message ?? "stream failed"));
