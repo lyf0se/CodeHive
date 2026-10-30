@@ -12,7 +12,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { PageLoading } from "@/components/ui/Spinner";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
-import { cn, formatBytes, languageLabel, MOD_KEY } from "@/lib/utils";
+import { cn, formatBytes, languageLabel, shortcut } from "@/lib/utils";
 import { useTabsStore } from "@/store/tabs";
 
 const EMPTY_TABS: string[] = [];
@@ -141,7 +141,7 @@ export default function CodeExplorerPage() {
             <EmptyState
               icon={FileCode2}
               title={t("ex.openFile")}
-              description={t("ex.openFileDesc", { key: MOD_KEY })}
+              description={t("ex.openFileDesc", { shortcut: shortcut("K") })}
             />
           </div>
         ) : file.isLoading ? (

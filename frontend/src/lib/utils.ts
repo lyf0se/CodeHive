@@ -7,12 +7,15 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-/** Primary modifier label for the current platform (⌘ on macOS, Ctrl elsewhere). */
+/** Primary modifier label for the current platform. */
 export const IS_MAC =
   typeof navigator !== "undefined" &&
   /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
 
-export const MOD_KEY = IS_MAC ? "⌘" : "Ctrl";
+/** "K" -> "Ctrl+K" on Windows/Linux, "⌘K" on macOS. */
+export function shortcut(key: string): string {
+  return IS_MAC ? `⌘${key}` : `Ctrl+${key}`;
+}
 
 function intlLocale() {
   return currentLocale() === "zh" ? "zh-CN" : "en-US";
