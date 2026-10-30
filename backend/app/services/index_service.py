@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
@@ -91,6 +92,28 @@ def _read_text(path: Path, max_bytes: int) -> tuple[str | None, int, str | None]
 
 def _hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _read_source(
+    absolute: Path, max_bytes: int
+) -> tuple[str | None, int, str | None, str | None]:
+    """同步读文件 + 哈希；放到线程里执行，避免阻塞事件循环。"""
+    text, size, skip_reason = _read_text(absolute, max_bytes)
+    return text, size, skip_reason, _hash(text) if text is not None else None
+
+
+def _parse_source(relative: str, text: str, strategy: str) -> tuple[Any, list[Any]]:
+    """同步解析 + 切块（tree-sitter 是 CPU 活）；同样放到线程里。"""
+    plugin = plugin_for_path(relative)
+    if plugin is None:
+        raise ValueError(f"no parser registered for {relative}")
+    parsed = plugin.parse(relative, text)
+    chunks = (
+        build_chunks(parsed, text)
+        if strategy == "ast"
+        else build_window_chunks(relative, plugin.name, text)
+    )
+    return parsed, chunks
 
 
 async def start_index(
@@ -223,10 +246,11 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
     parsed_count = 0
 
     for position, (relative, absolute) in enumerate(files, start=1):
-        text, size, skip_reason = _read_text(absolute, settings.max_file_bytes)
+        text, size, skip_reason, digest = await asyncio.to_thread(
+            _read_source, absolute, settings.max_file_bytes
+        )
         plugin = plugin_for_path(relative)
         language = plugin.name if plugin else None
-        digest = _hash(text) if text is not None else None
         indexable = text is not None and plugin is not None
 
         previous = baseline.get(relative)
@@ -273,7 +297,9 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
 
             if indexable:
                 assert plugin is not None and text is not None
-                parsed = plugin.parse(relative, text)
+                parsed, chunks = await asyncio.to_thread(
+                    _parse_source, relative, text, strategy
+                )
                 if parsed.error:
                     repo_file.meta = {"parse_error": parsed.error}
                 language_counts[language] = language_counts.get(language, 0) + 1
@@ -319,11 +345,6 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
                         (source_id, repo_file.id, relation.target_name, relation.type, relation.meta)
                     )
 
-                chunks = (
-                    build_chunks(parsed, text)
-                    if strategy == "ast"
-                    else build_window_chunks(relative, language or parsed.language, text)
-                )
                 for chunk in chunks:
                     db.add(
                         Chunk(

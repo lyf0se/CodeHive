@@ -363,6 +363,8 @@ P1：调用 bge-reranker-v2-m3，对 top 30 重排；失败时降级为 RRF 分�
 - 端点返回的 `stats` 里有 `reused_files / parsed_files / removed_files / incremental`，
   前端和实验脚本用它确认是否真的走了增量。
 - 实测（CodeHive 仓库，132 文件）：全量 56.1s，无改动增量 5.2s，符号/分块/关系计数一致。
+- 文件读取、tree-sitter 解析与切块通过 `asyncio.to_thread` 移出事件循环，索引期间 API 仍可响应
+  （136 文件全量索引时 `/health` 中位 19ms、p95 30ms）。
 
 ## 12. 评测数据格式
 

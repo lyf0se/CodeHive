@@ -258,3 +258,4 @@
 - Test Lab：多项目仓库自动在唯一含 pyproject+tests 的子目录跑 pytest；去掉重复 -q 后能正确解析 132 passed；侧栏新增测试记录。
 - 多轮对话：同一会话带最近 6 条历史（≤4000 字符）进 prompt；系统提示区分“代码事实”与“对话上下文”。
 - 测试运行改为异步：POST /tests/run 立即返回 queued（202），后台执行，前端轮询；并发提交 409，运行期间健康检查 0.01s。
+- 索引的文件读取与 tree-sitter 解析改用 asyncio.to_thread；136 文件全量索引期间 /health 中位 19ms、p95 30ms。
