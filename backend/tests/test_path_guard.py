@@ -25,8 +25,10 @@ def test_resolve_within_rejects_parent_escape(tmp_path: Path) -> None:
 
 
 def test_resolve_within_rejects_absolute_escape(tmp_path: Path) -> None:
+    # 用当前平台的绝对路径，Windows 的 "C:/..." 在 Linux CI 上只是普通相对路径。
+    outside = tmp_path.parent / "outside.py"
     with pytest.raises(PathEscapeError):
-        resolve_within(tmp_path, "C:/Windows/System32/drivers/etc/hosts")
+        resolve_within(tmp_path, str(outside))
 
 
 def test_validate_workspace_path_accepts_child(tmp_path: Path) -> None:
