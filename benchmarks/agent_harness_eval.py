@@ -46,7 +46,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 RESULTS_DIR = REPO_ROOT / "benchmarks" / "results"
 DEFAULT_DATASET = REPO_ROOT / "benchmarks" / "datasets" / "agent_harness.json"
 DEFAULT_BASE_URL = "http://127.0.0.1:8000"
-PROMPT_VERSION = "harness-v1"
+PROMPT_VERSION = "harness-v2"
 
 RESULT_FIELDS = [
     "task_id",

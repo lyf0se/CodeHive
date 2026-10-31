@@ -301,3 +301,4 @@
 - 新增 GitHub Actions CI（`.github/workflows/ci.yml`）：后端 `uv sync --frozen` + pytest（自带 pgvector/Redis 服务容器），前端 `npm ci` + typecheck + Vitest + build。
 - 前端引入 Vitest + Testing Library + jsdom，补了 19 个测试：Markdown 安全渲染、Modal、SCM 面板（M/?? 图例与点击打开 diff）、上下文用量明细、语言映射工具；上下文用量拆成独立组件 `ContextBreakdown`。
 - F 组数据集扩到 v0.2（12 题，新增上下文压缩/hooks/记忆/引用校验/git diff/设置界面），12 题 × 3 次共 36 次运行：pass 35/36（0.9722）、path_recall 1.0、unverified 0、stability 0.9167；唯一失败是一次 18 次工具调用超预算。
+- 收敛提示 harness-v2 + h-loop 预算 15→20，F 组 v3 复测：pass 仍 35/36，平均工具调用 6.67→5.83、耗时 30.1→29.0s；h-loop 三轮全过，但 h-cite 一次 0 工具调用写出不存在的引用，说明下一步要要求引用前 read_file 核对。

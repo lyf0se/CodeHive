@@ -1,0 +1,165 @@
+{
+  "config": {
+    "dataset_version": "v0.3",
+    "prompt_version": "harness-v2",
+    "index_job_id": "da7d9c14-7214-4a75-884a-2b9a36aa59fd",
+    "git_commit": "e5ea43a5c63944b55d14fc20215c4f682490a47f",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-diff-001",
+    "prompt": "源代码管理面板里点击改动文件能看到和 HEAD 的对比，这个差异内容是后端从哪里取的？",
+    "expect_paths": [
+      "backend/app/services/git_service.py"
+    ],
+    "expect_tools": [
+      "search_code",
+      "grep",
+      "read_file"
+    ],
+    "max_tool_calls": 15,
+    "max_seconds": 240
+  },
+  "repeat": 3,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "tool_ok": false,
+    "tool_calls": 0,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 1068,
+    "latency_ms": 11567,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-diff-001",
+    "repeat": 3
+  },
+  "trace_hash": "e61504634c7961d0fda50ebf81aba2931df5a149f27af2d083c55ae8be55bd71",
+  "answer": "后端不是自己算 diff，而是取**两份文件原文**交给前端渲染。\n\n## 数据流\n\n1. **API 入口**：`backend/app/api/workspaces.py:64-74` — `GET /{workspace_id}/git/diff?path=...`，先校验路径落在工作区内，再调 `git_service.file_diff`。\n2. **核心实现**：`backend/app/services/git_service.py:125-200`\n   - HEAD 侧内容：执行 `git show HEAD:<原路径>`（`backend/app/services/git_service.py:168-170`），失败（比如新文件）则 `original` 为空字符串。\n   - 工作区侧内容：直接 `target.read_bytes()` 读磁盘当前文件（约 `backend/app/services/git_service.py:177-183`）。\n   - 状态/重命名：用 `git status --porcelain=v1 -- <rel>` 拿首行，识别 `M`/`??`/`->` 等，重命名时用旧路径去取 HEAD 版本。\n3. **返回结构**：`backend/app/schemas/git.py:25-36` 的 `GitDiffOut`，字段就是 `original`（HEAD 文本）+ `modified`（工作区文本），注释明确写了「前端用 Monaco DiffEditor 渲染」——也就是说逐行的差异高亮是前端 Monaco 做的，后端只负责给两侧原文。\n\n## 几个边界处理\n\n- **二进制**：检测 `\\x00`（HEAD 侧看前 8192 字节，工作区侧用 `is_binary_bytes`），命中则两个正文字段置空，只回 `binary: true`。\n- **截断**：超过 `MAX_DIFF_CHARS` 会截断并标记 `truncated: true`。\n- **删除的文件**：`target.is_file()` 为假，`modified` 留空。\n- **非 git 仓库**：直接返回 `error: \"not a git repository\"`。\n\n对应测试在 `backend/tests/test_git_diff.py:43-53`，验证了 M 状态下 original/modified 分别是 HEAD 与工作区内容。",
+  "steps": [],
+  "citations": [
+    {
+      "path": "backend/app/services/git_service.py",
+      "start_line": 125,
+      "end_line": 200,
+      "score": 0.0164,
+      "symbol_name": "file_diff"
+    },
+    {
+      "path": "backend/app/schemas/git.py",
+      "start_line": 25,
+      "end_line": 36,
+      "score": 0.0161,
+      "symbol_name": "GitDiffOut"
+    },
+    {
+      "path": "backend/app/api/workspaces.py",
+      "start_line": 64,
+      "end_line": 74,
+      "score": 0.0154,
+      "symbol_name": "workspace_git_diff"
+    },
+    {
+      "path": "backend/app/schemas/git.py",
+      "start_line": 6,
+      "end_line": 9,
+      "score": 0.0127,
+      "symbol_name": "GitChange"
+    },
+    {
+      "path": "backend/tests/test_git_diff.py",
+      "start_line": 43,
+      "end_line": 53,
+      "score": 0.0156,
+      "symbol_name": "test_file_diff_returns_head_and_working_content"
+    },
+    {
+      "path": "backend/app/kb/patch.py",
+      "start_line": 24,
+      "end_line": 27,
+      "score": 0.0109,
+      "symbol_name": "_Hunk"
+    },
+    {
+      "path": "backend/tests/test_git_diff.py",
+      "start_line": 25,
+      "end_line": 26,
+      "score": 0.0118,
+      "symbol_name": "_lf"
+    },
+    {
+      "path": "backend/app/services/git_service.py",
+      "start_line": 63,
+      "end_line": 67,
+      "score": 0.0122,
+      "symbol_name": "current_commit"
+    },
+    {
+      "path": "backend/app/services/git_service.py",
+      "start_line": 125,
+      "end_line": 200,
+      "score": 0.0164,
+      "symbol_name": "file_diff"
+    },
+    {
+      "path": "backend/app/schemas/git.py",
+      "start_line": 25,
+      "end_line": 36,
+      "score": 0.0161,
+      "symbol_name": "GitDiffOut"
+    },
+    {
+      "path": "backend/app/api/workspaces.py",
+      "start_line": 64,
+      "end_line": 74,
+      "score": 0.0154,
+      "symbol_name": "workspace_git_diff"
+    },
+    {
+      "path": "backend/app/schemas/git.py",
+      "start_line": 6,
+      "end_line": 9,
+      "score": 0.0127,
+      "symbol_name": "GitChange"
+    },
+    {
+      "path": "backend/tests/test_git_diff.py",
+      "start_line": 43,
+      "end_line": 53,
+      "score": 0.0156,
+      "symbol_name": "test_file_diff_returns_head_and_working_content"
+    },
+    {
+      "path": "backend/app/kb/patch.py",
+      "start_line": 24,
+      "end_line": 27,
+      "score": 0.0109,
+      "symbol_name": "_Hunk"
+    },
+    {
+      "path": "backend/tests/test_git_diff.py",
+      "start_line": 25,
+      "end_line": 26,
+      "score": 0.0118,
+      "symbol_name": "_lf"
+    },
+    {
+      "path": "backend/app/services/git_service.py",
+      "start_line": 63,
+      "end_line": 67,
+      "score": 0.0122,
+      "symbol_name": "current_commit"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [],
+  "rewritten_refs": 0,
+  "latency_ms": 11567,
+  "interventions": 0,
+  "error": ""
+}

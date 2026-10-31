@@ -1,0 +1,233 @@
+{
+  "config": {
+    "dataset_version": "v0.3",
+    "prompt_version": "harness-v2",
+    "index_job_id": "da7d9c14-7214-4a75-884a-2b9a36aa59fd",
+    "git_commit": "e5ea43a5c63944b55d14fc20215c4f682490a47f",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-mcp-001",
+    "prompt": "MCP 配置文件按什么顺序合并？哪个文件的优先级最高？请给出实现位置。",
+    "expect_paths": [
+      "backend/app/mcp/config.py"
+    ],
+    "expect_tools": [
+      "search_code",
+      "grep",
+      "read_file"
+    ],
+    "max_tool_calls": 15,
+    "max_seconds": 240
+  },
+  "repeat": 1,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "tool_ok": true,
+    "tool_calls": 6,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 1603,
+    "latency_ms": 22815,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-mcp-001",
+    "repeat": 1
+  },
+  "trace_hash": "031aea83d3268c62e6dfa15cd710dcf064431db988b4313b1da02b1b77d5156f",
+  "answer": "## 结论\n\nMCP 配置按 `_config_files()` 返回的列表顺序合并，**先出现的文件优先级最高**——同名服务器一旦在某个文件中定义，后续文件不会再覆盖。因此优先级最高的文件是 `<workspace>/.codehive/mcp.json`。\n\n## 依据\n\n### 1. 合并顺序（实现位置）\n\n`backend/app/mcp/config.py:43-51` 中的 `_config_files(root)` 定义了读取顺序：\n\n```python\ndef _config_files(root: Path) -> list[Path]:\n    home = Path.home()\n    return [\n        root / \".codehive\" / \"mcp.json\",   # 1. 项目级 .codehive（最高优先）\n        root / \".agents\" / \"mcp.json\",     # 2. 项目级 .agents\n        home / \".codehive\" / \"mcp.json\",   # 3. 用户主目录 .codehive\n        home / \".agents\" / \"mcp.json\",     # 4. 用户主目录 .agents\n        root / \".mcp.json\",                # 5. 兼容 Claude Code 兜底\n    ]\n```\n\n### 2. “先到先得、不覆盖”的合并逻辑\n\n`backend/app/mcp/config.py:65-92` 的 `load_servers()` 遍历上述列表，关键判断在第 70 行：\n\n```python\nif not isinstance(config, dict) or name in servers:\n    continue\n```\n\n即：如果服务器名已经存在于 `servers` 字典中，就直接跳过后面的文件，所以排在列表前面的文件拥有更高优先级。\n\n### 3. 注意：文档字符串与代码不一致\n\n`backend/app/mcp/config.py:1-18` 模块顶部的 docstring 写的是：\n\n> 1. `<workspace>/.agent/mcp.json`  \n> 2. `<workspace>/.codehive/mcp.json` …\n\n但实际代码 `_config_files()` 把 `.codehive` 放在 `.agents` **之前**，且目录名是复数 `.agents` 而非单数 `.agent`。**以代码为准**，docstring 已过时。\n\n### 4. 写入/导入的目标文件\n\n新增或保存服务器时统一写入项目级 `.codehive/mcp.json`，见 `backend/app/mcp/config.py:94-95` 的 `project_config_path()`；Claude 配置导入也合并到该文件，见 `backend/app/mcp/claude_import.py:66-98`。这进一步印证 `.codehive/mcp.json` 是事实上的“主配置”。\n\n## 一句话总结\n\n合并顺序为 `.codehive → .agents → ~/.codehive → ~/.agents → .mcp.json`，**第一个匹配到的同名服务器生效**，所以 `<workspace>/.codehive/mcp.json` 优先级最高；实现位于 `backend/app/mcp/config.py:43-51`（顺序）和 `backend/app/mcp/config.py:65-92`（去重合并）。",
+  "steps": [
+    {
+      "id": "call_76fcf01ac4c74c2fb9230d3a",
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/mcp/config.py, start=60, end=95"
+    },
+    {
+      "id": "call_76fcf01ac4c74c2fb9230d3a",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "60-95 of 142"
+    },
+    {
+      "id": "call_d879f228e2eb4ce3b247f85b",
+      "tool": "read_file",
+      "status": "running",
+      "args": "end=58, path=backend/app/mcp/config.py, start=1"
+    },
+    {
+      "id": "call_d879f228e2eb4ce3b247f85b",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "1-58 of 142"
+    },
+    {
+      "id": "call_b10df92cf0cb4d4da539fdbd",
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=load_servers|_config_files|project_config_path, path=backend, max_result"
+    },
+    {
+      "id": "call_b10df92cf0cb4d4da539fdbd",
+      "tool": "grep",
+      "status": "done",
+      "summary": "18 matches"
+    }
+  ],
+  "citations": [
+    {
+      "path": "backend/app/mcp/config.py",
+      "start_line": 1,
+      "end_line": 37,
+      "score": 0.0159,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/mcp/config.py",
+      "start_line": 43,
+      "end_line": 51,
+      "score": 0.0154,
+      "symbol_name": "_config_files"
+    },
+    {
+      "path": "backend/app/mcp/config.py",
+      "start_line": 54,
+      "end_line": 62,
+      "score": 0.0164,
+      "symbol_name": "_read_config"
+    },
+    {
+      "path": "backend/app/mcp/claude_import.py",
+      "start_line": 66,
+      "end_line": 98,
+      "score": 0.0125,
+      "symbol_name": "import_servers"
+    },
+    {
+      "path": "backend/app/schemas/mcp.py",
+      "start_line": 11,
+      "end_line": 13,
+      "score": 0.0139,
+      "symbol_name": "MCPImportOut"
+    },
+    {
+      "path": "backend/app/mcp/config.py",
+      "start_line": 94,
+      "end_line": 95,
+      "score": 0.0156,
+      "symbol_name": "project_config_path"
+    },
+    {
+      "path": "backend/app/mcp/claude_import.py",
+      "start_line": 46,
+      "end_line": 63,
+      "score": 0.0122,
+      "symbol_name": "claude_servers"
+    },
+    {
+      "path": "backend/app/mcp/claude_import.py",
+      "start_line": 1,
+      "end_line": 19,
+      "score": 0.0132,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/mcp/config.py",
+      "start_line": 1,
+      "end_line": 37,
+      "score": 0.0159,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/mcp/config.py",
+      "start_line": 43,
+      "end_line": 51,
+      "score": 0.0154,
+      "symbol_name": "_config_files"
+    },
+    {
+      "path": "backend/app/mcp/config.py",
+      "start_line": 54,
+      "end_line": 62,
+      "score": 0.0164,
+      "symbol_name": "_read_config"
+    },
+    {
+      "path": "backend/app/mcp/claude_import.py",
+      "start_line": 66,
+      "end_line": 98,
+      "score": 0.0125,
+      "symbol_name": "import_servers"
+    },
+    {
+      "path": "backend/app/schemas/mcp.py",
+      "start_line": 11,
+      "end_line": 13,
+      "score": 0.0139,
+      "symbol_name": "MCPImportOut"
+    },
+    {
+      "path": "backend/app/mcp/config.py",
+      "start_line": 94,
+      "end_line": 95,
+      "score": 0.0156,
+      "symbol_name": "project_config_path"
+    },
+    {
+      "path": "backend/app/mcp/claude_import.py",
+      "start_line": 46,
+      "end_line": 63,
+      "score": 0.0122,
+      "symbol_name": "claude_servers"
+    },
+    {
+      "path": "backend/app/mcp/claude_import.py",
+      "start_line": 1,
+      "end_line": 19,
+      "score": 0.0132,
+      "symbol_name": null
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/mcp/config.py, start=60, end=95"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "end=58, path=backend/app/mcp/config.py, start=1"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=load_servers|_config_files|project_config_path, path=backend, max_result"
+    },
+    {
+      "tool": "grep",
+      "status": "done",
+      "args": null
+    }
+  ],
+  "rewritten_refs": 0,
+  "latency_ms": 22815,
+  "interventions": 0,
+  "error": ""
+}

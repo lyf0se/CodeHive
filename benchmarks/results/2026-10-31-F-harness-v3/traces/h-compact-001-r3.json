@@ -1,0 +1,255 @@
+{
+  "config": {
+    "dataset_version": "v0.3",
+    "prompt_version": "harness-v2",
+    "index_job_id": "da7d9c14-7214-4a75-884a-2b9a36aa59fd",
+    "git_commit": "e5ea43a5c63944b55d14fc20215c4f682490a47f",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-compact-001",
+    "prompt": "多轮对话的上下文压缩在哪里实现？它在什么条件下触发，摘要存在哪里？",
+    "expect_paths": [
+      "backend/app/agents/compaction.py"
+    ],
+    "expect_tools": [
+      "search_code",
+      "grep",
+      "read_file"
+    ],
+    "max_tool_calls": 15,
+    "max_seconds": 240
+  },
+  "repeat": 3,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "tool_ok": true,
+    "tool_calls": 8,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 2181,
+    "latency_ms": 26654,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-compact-001",
+    "repeat": 3
+  },
+  "trace_hash": "6df478b1613e9bcc005320b7a59b586f4d144b2824ba47bebb5dba14de3b3176",
+  "answer": "## 结论\n\n多轮对话的上下文压缩（把较早消息折叠成摘要）由 `backend/app/agents/compaction.py` 提供实现，触发与落库逻辑在 `backend/app/services/chat_service.py` 的 `_load_history` 中。摘要存在数据库 `conversations.summary` 字段，并用 `summary_count` 记录已被覆盖的消息条数。\n\n## 依据\n\n### 1. 压缩实现在哪里\n\n- 核心模块：`backend/app/agents/compaction.py:1-20`，文件头注释说明“把较早的消息折叠成一段摘要”，阈值按窗口外消息条数计算，摘要落库到 `conversations.summary`。\n- 生成摘要的函数：`summarize()` 在 `backend/app/agents/compaction.py:42-64`，它把已有摘要 + 新对话片段交给 LLM，返回 `SummaryResult(text, covered)`，文本截断到 `MAX_SUMMARY_CHARS = 1200`。\n- 渲染对话片段：`render_transcript()` 在 `backend/app/agents/compaction.py:27-40`，每条内容截到 800 字，整体超过 `TRANSCRIPT_CHARS = 6000` 时只保留尾部。\n- 注入历史时的包装：`summary_message()` 在 `backend/app/agents/compaction.py:67-71`，把摘要作为一条 `system` 消息插到历史最前面。\n\n### 2. 什么条件下触发\n\n触发判断在 `backend/app/services/chat_service.py:989-1052` 的 `_load_history`：\n\n- 先取最近 `HISTORY_MESSAGES = 6` 条消息（`backend/app/services/chat_service.py:81`）。\n- 统计该会话总消息数 `total`，已压缩条数 `compacted = conversation.summary_count`，得到窗口外积压 `pending = total - len(rows) - compacted`。\n- 当 `pending >= COMPACT_TRIGGER`（= 10，`backend/app/services/chat_service.py:89`）时才尝试压缩；一次最多总结 `COMPACT_BATCH = 30` 条（`backend/app/services/chat_service.py:90`），避免每轮都调用 LLM。\n- 额外前提：`gateway.configured and older` 为真才执行；若 LLM 未配置或异常，则跳过（异常被捕获并记日志，`result = None`）。\n\n注意：这里还有另一处独立的“工具结果折叠”逻辑 `_fold_tool_messages`（`backend/app/agents/supervisor.py:197-213`），只保留最近 3 条完整 tool 结果、更早的折成一行，属于单轮内工具输出的裁剪，不是跨轮摘要压缩，别混淆。\n\n### 3. 摘要存在哪里\n\n- 模型定义：`Conversation` 在 `backend/app/models/chat.py:15-35`，含 `summary: Text`（默认空串）和 `summary_count: Integer`（默认 0），注释明确“summary 覆盖前 summary_count 条消息（按时间从旧到新）”。\n- 写入时机：`_load_history` 中压缩成功后执行 `conversation.summary = result.text`、`conversation.summary_count = compacted + len(older)`，再 `await db.flush()`（`backend/app/services/chat_service.py:1030-1033` 附近）。\n- 复用方式：下一轮加载历史时，若 `conversation.summary` 非空，则用 `compaction.summary_message(...)` 插入到历史首位（`backend/app/services/chat_service.py:1048-1050`），无需每次重新总结。\n\n## 小结\n\n- 实现位置：`backend/app/agents/compaction.py`（算法）+ `backend/app/services/chat_service.py:_load_history`（调度与落库）。\n- 触发条件：窗口外积压 ≥ 10 条且 LLM 已配置，单次最多处理 30 条。\n- 存储位置：PostgreSQL 表 `conversations` 的 `summary` / `summary_count` 两列，跨轮直接复用。",
+  "steps": [
+    {
+      "id": "call_e61c1a12608149d2b0d8fca9",
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=(HISTORY_MESSAGES|COMPACT_TRIGGER|COMPACT_BATCH)\\s*=, path=backend/app/s"
+    },
+    {
+      "id": "call_35f8fb94353e471daf13bda9",
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/agents/compaction.py, start=20, end=45"
+    },
+    {
+      "id": "call_e61c1a12608149d2b0d8fca9",
+      "tool": "grep",
+      "status": "done",
+      "summary": "3 matches"
+    },
+    {
+      "id": "call_35f8fb94353e471daf13bda9",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "20-45 of 71"
+    },
+    {
+      "id": "call_020df5852a084fecb06d2347",
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=def trim_history, path=backend/app/services/chat_service.py"
+    },
+    {
+      "id": "call_020df5852a084fecb06d2347",
+      "tool": "grep",
+      "status": "done",
+      "summary": "1 matches"
+    },
+    {
+      "id": "call_23dd973adcec4f6c86fea530",
+      "tool": "read_file",
+      "status": "running",
+      "args": "end_line=140, path=backend/app/services/chat_service.py, start_line=78"
+    },
+    {
+      "id": "call_23dd973adcec4f6c86fea530",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "78-140 of 1181"
+    }
+  ],
+  "citations": [
+    {
+      "path": "backend/app/agents/compaction.py",
+      "start_line": 1,
+      "end_line": 20,
+      "score": 0.0164,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 989,
+      "end_line": 1052,
+      "score": 0.0156,
+      "symbol_name": "_load_history"
+    },
+    {
+      "path": "backend/app/models/chat.py",
+      "start_line": 15,
+      "end_line": 35,
+      "score": 0.0132,
+      "symbol_name": "Conversation"
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 1,
+      "end_line": 43,
+      "score": 0.0128,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/agents/compaction.py",
+      "start_line": 67,
+      "end_line": 71,
+      "score": 0.0161,
+      "symbol_name": "summary_message"
+    },
+    {
+      "path": "backend/tests/test_chat_history.py",
+      "start_line": 80,
+      "end_line": 82,
+      "score": 0.013,
+      "symbol_name": "complete"
+    },
+    {
+      "path": "backend/app/agents/supervisor.py",
+      "start_line": 197,
+      "end_line": 213,
+      "score": 0.0111,
+      "symbol_name": "_fold_tool_messages"
+    },
+    {
+      "path": "backend/app/agents/compaction.py",
+      "start_line": 42,
+      "end_line": 64,
+      "score": 0.0159,
+      "symbol_name": "summarize"
+    },
+    {
+      "path": "backend/app/agents/compaction.py",
+      "start_line": 1,
+      "end_line": 20,
+      "score": 0.0164,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 989,
+      "end_line": 1052,
+      "score": 0.0156,
+      "symbol_name": "_load_history"
+    },
+    {
+      "path": "backend/app/models/chat.py",
+      "start_line": 15,
+      "end_line": 35,
+      "score": 0.0132,
+      "symbol_name": "Conversation"
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 1,
+      "end_line": 43,
+      "score": 0.0128,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/agents/compaction.py",
+      "start_line": 67,
+      "end_line": 71,
+      "score": 0.0161,
+      "symbol_name": "summary_message"
+    },
+    {
+      "path": "backend/tests/test_chat_history.py",
+      "start_line": 80,
+      "end_line": 82,
+      "score": 0.013,
+      "symbol_name": "complete"
+    },
+    {
+      "path": "backend/app/agents/supervisor.py",
+      "start_line": 197,
+      "end_line": 213,
+      "score": 0.0111,
+      "symbol_name": "_fold_tool_messages"
+    },
+    {
+      "path": "backend/app/agents/compaction.py",
+      "start_line": 42,
+      "end_line": 64,
+      "score": 0.0159,
+      "symbol_name": "summarize"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [
+    {
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=(HISTORY_MESSAGES|COMPACT_TRIGGER|COMPACT_BATCH)\\s*=, path=backend/app/s"
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/agents/compaction.py, start=20, end=45"
+    },
+    {
+      "tool": "grep",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=def trim_history, path=backend/app/services/chat_service.py"
+    },
+    {
+      "tool": "grep",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "end_line=140, path=backend/app/services/chat_service.py, start_line=78"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    }
+  ],
+  "rewritten_refs": 1,
+  "latency_ms": 26654,
+  "interventions": 0,
+  "error": ""
+}

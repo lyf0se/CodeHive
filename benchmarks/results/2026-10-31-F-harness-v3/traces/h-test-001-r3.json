@@ -1,0 +1,233 @@
+{
+  "config": {
+    "dataset_version": "v0.3",
+    "prompt_version": "harness-v2",
+    "index_job_id": "da7d9c14-7214-4a75-884a-2b9a36aa59fd",
+    "git_commit": "e5ea43a5c63944b55d14fc20215c4f682490a47f",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-test-001",
+    "prompt": "Test Lab 怎么决定在哪个目录运行 pytest？请给出实现文件与关键函数。",
+    "expect_paths": [
+      "backend/app/services/test_service.py"
+    ],
+    "expect_tools": [
+      "search_code",
+      "grep",
+      "read_file"
+    ],
+    "max_tool_calls": 15,
+    "max_seconds": 240
+  },
+  "repeat": 3,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "tool_ok": true,
+    "tool_calls": 6,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 1850,
+    "latency_ms": 28006,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-test-001",
+    "repeat": 3
+  },
+  "trace_hash": "60508f4addf40ee1c24548b721a77de6f8fa994d8aab4765bd652623306f48cb",
+  "answer": "## 结论\n\nTest Lab 决定 pytest 工作目录的核心逻辑在 **`resolve_test_root`**，实现文件是 `backend/app/services/test_service.py`。它只在「Python + 未指定 target」时做目录推断，其余情况直接用工作区根目录。\n\n## 关键函数与调用链\n\n1. **决策函数：`resolve_test_root(root, language, target)`**\n   - 位置：`backend/app/services/test_service.py:26-50`\n   - 规则（按顺序）：\n     - 非 Python、或用户给了 `target` → 直接返回原 `root`（避免和相对路径冲突）。见 `backend/app/services/test_service.py:37-38`。\n     - 根目录存在任一 Python 工程标记（`pyproject.toml / setup.py / setup.cfg / pytest.ini / tox.ini`，定义于 `backend/app/services/test_service.py:24`）→ 用根目录。见 `backend/app/services/test_service.py:40-41`。\n     - 根目录下有 `tests/` → 用根目录。见 `backend/app/services/test_service.py:42-43`。\n     - 否则扫描子目录，找「同时含 `pyproject.toml` 和 `tests/`」的候选；**恰好一个**才切到该子目录，多个或零个都退回根目录。见 `backend/app/services/test_service.py:44-50`。\n   - 设计意图（docstring 原文）：多项目仓库（如本仓库的 `backend/`）直接在根跑 pytest 会收进嵌套示例项目导致导入失败。\n\n2. **实际执行入口：`execute_test_run(run_id)`**\n   - 位置：`backend/app/services/test_service.py:109-146`\n   - 从 workspace 取 `root_path`，调用 `resolve_test_root(...)` 得到 `test_root`，再交给沙箱 runner。见 `backend/app/services/test_service.py:128-130`：\n     ```python\n     test_root = resolve_test_root(Path(workspace.root_path), run.language, target)\n     result = await get_runner().run(test_root, run.language, target, timeout_seconds)\n     ```\n\n3. **命令构造（不含 cwd）**：`build_command(language, target)`\n   - 位置：`backend/app/sandbox/subprocess_runner.py:33-52`\n   - Python 分支生成 `[sys.executable, \"-m\", \"pytest\"]`，可选追加 `target`。注意：**cwd 由 `run(test_root, ...)` 传入**，`build_command` 只负责拼命令本身。\n\n## 补充说明\n\n- `target` 在进入命令前会经 `validate_target` 校验（必须是相对路径、禁止 `..` 逃逸等），见 `backend/app/sandbox/base.py:16-36`。\n- 行为有专门测试覆盖：`backend/tests/test_test_root.py:1-49`，验证了「根无标记+唯一 backend 子目录→切到 backend」「带 target→保持原根」「java→不切换」等场景。\n\n一句话总结：**目录选择完全由 `resolve_test_root` 决定，且仅在“Python 且无 target”时才可能从工作区根下钻到唯一的子项目目录。**",
+  "steps": [
+    {
+      "id": "call_0578489aa28144ee9daf4ddb",
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=resolve_test_root, path=backend"
+    },
+    {
+      "id": "call_0578489aa28144ee9daf4ddb",
+      "tool": "grep",
+      "status": "done",
+      "summary": "8 matches"
+    },
+    {
+      "id": "call_0bf74c636fcd4e7193c1ee87",
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/services/test_service.py, start=100, end=160"
+    },
+    {
+      "id": "call_0bf74c636fcd4e7193c1ee87",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "100-160 of 172"
+    },
+    {
+      "id": "call_442493918e954cee8166d390",
+      "tool": "read_file",
+      "status": "running",
+      "args": "end=60, path=backend/app/sandbox/subprocess_runner.py, start=1"
+    },
+    {
+      "id": "call_442493918e954cee8166d390",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "1-60 of 122"
+    }
+  ],
+  "citations": [
+    {
+      "path": "backend/app/services/test_service.py",
+      "start_line": 26,
+      "end_line": 50,
+      "score": 0.0164,
+      "symbol_name": "resolve_test_root"
+    },
+    {
+      "path": "backend/app/services/test_service.py",
+      "start_line": 65,
+      "end_line": 68,
+      "score": 0.0119,
+      "symbol_name": "describe_command"
+    },
+    {
+      "path": "backend/app/sandbox/subprocess_runner.py",
+      "start_line": 33,
+      "end_line": 52,
+      "score": 0.0135,
+      "symbol_name": "build_command"
+    },
+    {
+      "path": "benchmarks/runner.py",
+      "start_line": 413,
+      "end_line": 415,
+      "score": 0.0115,
+      "symbol_name": "_workspace_label"
+    },
+    {
+      "path": "benchmarks/runner.py",
+      "start_line": 403,
+      "end_line": 410,
+      "score": 0.0122,
+      "symbol_name": "_scope"
+    },
+    {
+      "path": "backend/tests/test_test_root.py",
+      "start_line": 1,
+      "end_line": 7,
+      "score": 0.0159,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/services/test_service.py",
+      "start_line": 1,
+      "end_line": 25,
+      "score": 0.0161,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/sandbox/base.py",
+      "start_line": 16,
+      "end_line": 36,
+      "score": 0.0141,
+      "symbol_name": "validate_target"
+    },
+    {
+      "path": "backend/app/services/test_service.py",
+      "start_line": 26,
+      "end_line": 50,
+      "score": 0.0164,
+      "symbol_name": "resolve_test_root"
+    },
+    {
+      "path": "backend/app/services/test_service.py",
+      "start_line": 65,
+      "end_line": 68,
+      "score": 0.0119,
+      "symbol_name": "describe_command"
+    },
+    {
+      "path": "backend/app/sandbox/subprocess_runner.py",
+      "start_line": 33,
+      "end_line": 52,
+      "score": 0.0135,
+      "symbol_name": "build_command"
+    },
+    {
+      "path": "benchmarks/runner.py",
+      "start_line": 413,
+      "end_line": 415,
+      "score": 0.0115,
+      "symbol_name": "_workspace_label"
+    },
+    {
+      "path": "benchmarks/runner.py",
+      "start_line": 403,
+      "end_line": 410,
+      "score": 0.0122,
+      "symbol_name": "_scope"
+    },
+    {
+      "path": "backend/tests/test_test_root.py",
+      "start_line": 1,
+      "end_line": 7,
+      "score": 0.0159,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/services/test_service.py",
+      "start_line": 1,
+      "end_line": 25,
+      "score": 0.0161,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/sandbox/base.py",
+      "start_line": 16,
+      "end_line": 36,
+      "score": 0.0141,
+      "symbol_name": "validate_target"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [
+    {
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=resolve_test_root, path=backend"
+    },
+    {
+      "tool": "grep",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/services/test_service.py, start=100, end=160"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "end=60, path=backend/app/sandbox/subprocess_runner.py, start=1"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    }
+  ],
+  "rewritten_refs": 0,
+  "latency_ms": 28006,
+  "interventions": 0,
+  "error": ""
+}

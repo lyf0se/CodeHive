@@ -1,0 +1,165 @@
+{
+  "config": {
+    "dataset_version": "v0.3",
+    "prompt_version": "harness-v2",
+    "index_job_id": "da7d9c14-7214-4a75-884a-2b9a36aa59fd",
+    "git_commit": "e5ea43a5c63944b55d14fc20215c4f682490a47f",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-compact-001",
+    "prompt": "多轮对话的上下文压缩在哪里实现？它在什么条件下触发，摘要存在哪里？",
+    "expect_paths": [
+      "backend/app/agents/compaction.py"
+    ],
+    "expect_tools": [
+      "search_code",
+      "grep",
+      "read_file"
+    ],
+    "max_tool_calls": 15,
+    "max_seconds": 240
+  },
+  "repeat": 2,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "tool_ok": false,
+    "tool_calls": 0,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 2277,
+    "latency_ms": 22142,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-compact-001",
+    "repeat": 2
+  },
+  "trace_hash": "57a08a9dbc77ef733004dbbe7242c9884d9fe5caf2d1c20cf934a8266aeb3300",
+  "answer": "# 结论\n\n多轮对话的上下文压缩在 **`backend/app/agents/compaction.py`**（摘要生成逻辑）+ **`backend/app/services/chat_service.py:_load_history`**（触发与落库）两处实现，摘要存在数据库表 `conversations` 的 `summary` / `summary_count` 字段。\n\n## 1. 实现在哪里\n\n| 职责 | 位置 |\n|---|---|\n| 摘要生成、提示词、长度上限 | `backend/app/agents/compaction.py:1-20`（常量与 `SUMMARY_SYSTEM`）、`backend/app/agents/compaction.py:42-64`（`summarize`） |\n| 触发判断 + 写回 | `backend/app/services/chat_service.py:989-1052`（`_load_history`） |\n| 摘要注入历史头部 | `backend/app/agents/compaction.py:67-71`（`summary_message`），在 `_load_history` 末尾 `history.insert(0, ...)` |\n| 存储字段定义 | `backend/app/models/chat.py:15-35`（`Conversation.summary` / `summary_count`） |\n\n另外还有一层**同轮内**的轻量折叠：`backend/app/agents/supervisor.py:197-213` 的 `_fold_tool_messages`，只保留最近 3 条完整 tool 结果，更早的压成 `[folded {name}] {前120字}`。这跟跨轮摘要不是一回事，别混。\n\n## 2. 触发条件\n\n在 `_load_history` 里按“窗口外的消息条数”算：\n\n```\ntotal   = 会话内除当前消息外的全部消息数\nrows    = 最近 HISTORY_MESSAGES 条\ncompacted = conversation.summary_count        # 已被摘要覆盖的条数\npending = total - len(rows) - compacted       # 既不在窗口、也没被摘要过的积压\nif pending >= COMPACT_TRIGGER: 触发\n```\n\n触发后取 `offset(compacted).limit(min(pending, COMPACT_BATCH))` 这批旧消息交给 LLM，即**每次最多压一批**，不是全量重算。\n\n还有两个前置条件：\n- `LLMGateway().configured` 为真（没配 LLM 就跳过，历史保持原样）；\n- `older` 非空；\n- `summarize` 抛异常时只 `logger.warning` 并置 `result = None`，本轮不写库，下次再试——是尽力而为，不阻塞对话。\n\n具体阈值数值（`HISTORY_MESSAGES` / `COMPACT_TRIGGER` / `COMPACT_BATCH`）在当前上下文里没有给出定义行，需要看 `chat_service.py` 顶部的常量才能确认。\n\n## 3. 摘要存在哪里\n\n存 PostgreSQL 的 `conversations` 表，两个字段配套使用：\n\n- `summary: Text` —— 摘要正文，上限 `MAX_SUMMARY_CHARS = 1200`（`backend/app/agents/compaction.py:13`），提示词要求中文 300 字以内；\n- `summary_count: Integer` —— 该摘要已覆盖的**最早 N 条消息**（按时间从旧到新），更新时写 `compacted + len(older)`。\n\n模型注释也明确了这个语义：`# 上下文压缩：summary 覆盖前 summary_count 条消息（按时间从旧到新）。`（`backend/app/models/chat.py:22-24`）\n\n写入走 `await db.flush()`，随本轮事务持久化，下一轮直接复用，不必重新总结。\n\n## 4. 读取时的拼装顺序\n\n```\n[system] 早期对话摘要（更早的消息已压缩，按需向用户确认细节）：{summary}\n[user/assistant...] trim_history(rows)   # 最近 HISTORY_MESSAGES 条\n```\n\n摘要以 `role=\"system\"` 插入到 history 头部（`chat_service.py` 末尾的 `insert(0, ...)`），措辞里主动提示模型细节要向用户确认，避免它把摘要当逐字记录用。\n\n## 5. 与长期记忆的区别\n\n`backend/app/agents/memory.py:1-43` 是另一套机制：写的是 `.codehive/memory.md` 文件，条目 ≥15 或超 4000 字符 70% 时在回答结束后后台整理，不落库、不进 `conversations.summary`。两者都叫“压缩”，但存储位置和触发时机完全不同。",
+  "steps": [],
+  "citations": [
+    {
+      "path": "backend/app/agents/compaction.py",
+      "start_line": 1,
+      "end_line": 20,
+      "score": 0.0164,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 989,
+      "end_line": 1052,
+      "score": 0.0156,
+      "symbol_name": "_load_history"
+    },
+    {
+      "path": "backend/app/models/chat.py",
+      "start_line": 15,
+      "end_line": 35,
+      "score": 0.0132,
+      "symbol_name": "Conversation"
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 1,
+      "end_line": 43,
+      "score": 0.0128,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/agents/compaction.py",
+      "start_line": 67,
+      "end_line": 71,
+      "score": 0.0161,
+      "symbol_name": "summary_message"
+    },
+    {
+      "path": "backend/tests/test_chat_history.py",
+      "start_line": 80,
+      "end_line": 82,
+      "score": 0.013,
+      "symbol_name": "complete"
+    },
+    {
+      "path": "backend/app/agents/supervisor.py",
+      "start_line": 197,
+      "end_line": 213,
+      "score": 0.0111,
+      "symbol_name": "_fold_tool_messages"
+    },
+    {
+      "path": "backend/app/agents/compaction.py",
+      "start_line": 42,
+      "end_line": 64,
+      "score": 0.0159,
+      "symbol_name": "summarize"
+    },
+    {
+      "path": "backend/app/agents/compaction.py",
+      "start_line": 1,
+      "end_line": 20,
+      "score": 0.0164,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 989,
+      "end_line": 1052,
+      "score": 0.0156,
+      "symbol_name": "_load_history"
+    },
+    {
+      "path": "backend/app/models/chat.py",
+      "start_line": 15,
+      "end_line": 35,
+      "score": 0.0132,
+      "symbol_name": "Conversation"
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 1,
+      "end_line": 43,
+      "score": 0.0128,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/agents/compaction.py",
+      "start_line": 67,
+      "end_line": 71,
+      "score": 0.0161,
+      "symbol_name": "summary_message"
+    },
+    {
+      "path": "backend/tests/test_chat_history.py",
+      "start_line": 80,
+      "end_line": 82,
+      "score": 0.013,
+      "symbol_name": "complete"
+    },
+    {
+      "path": "backend/app/agents/supervisor.py",
+      "start_line": 197,
+      "end_line": 213,
+      "score": 0.0111,
+      "symbol_name": "_fold_tool_messages"
+    },
+    {
+      "path": "backend/app/agents/compaction.py",
+      "start_line": 42,
+      "end_line": 64,
+      "score": 0.0159,
+      "symbol_name": "summarize"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [],
+  "rewritten_refs": 1,
+  "latency_ms": 22142,
+  "interventions": 0,
+  "error": ""
+}
