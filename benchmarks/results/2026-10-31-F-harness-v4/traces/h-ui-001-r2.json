@@ -1,0 +1,304 @@
+{
+  "config": {
+    "dataset_version": "v0.3",
+    "prompt_version": "harness-v3",
+    "index_job_id": "b5204c1a-539f-475f-a3a8-433a02c86181",
+    "git_commit": "94254f71374ddce952492392d22b867affe947b0",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-ui-001",
+    "prompt": "前端 AI 面板的 Markdown 与 mermaid 渲染在哪个组件里？全屏查看是怎么实现的？",
+    "expect_paths": [
+      "frontend/src/components/ui/Markdown.tsx"
+    ],
+    "expect_tools": [
+      "search_code",
+      "grep",
+      "read_file"
+    ],
+    "max_tool_calls": 15,
+    "max_seconds": 240
+  },
+  "repeat": 2,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "tool_ok": true,
+    "tool_calls": 8,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 2276,
+    "latency_ms": 37337,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-ui-001",
+    "repeat": 2
+  },
+  "trace_hash": "6c118c11738cb934d5dd25fc3e4a25a59fdacf4755d196347e04f4ed1cde18e6",
+  "answer": "## 结论\n\n前端 AI 面板的 Markdown 与 Mermaid 渲染都在同一个组件 **`frontend/src/components/ui/Markdown.tsx`** 里实现；\"全屏查看\"（放大查看图表）也是该组件内部用 React state + 一个 `fixed inset-0` 的模态层实现的，没有走浏览器原生 Fullscreen API。\n\n---\n\n## 一、Markdown 渲染\n\n- 使用 `marked` 库解析，自定义了一个 `SafeRenderer` 做安全兜底：原始 HTML 转义为文本、图片丢弃、链接只允许 `http(s)://` / `mailto:`（`frontend/src/components/ui/Markdown.tsx:27-43`）。\n- 解析结果通过 `dangerouslySetInnerHTML` 注入容器（`frontend/src/components/ui/Markdown.tsx:186-193`），因为输出只包含 marked 自己生成的标签。\n\n## 二、Mermaid 渲染\n\n分两步：**占位 → 异步绘制**。\n\n1. **占位阶段**：`SafeRenderer.code()` 拦截语言为 `mermaid` 的代码块，不直接渲染，而是生成一个带 `data-mermaid`（URL 编码源码）的 `<div class=\"mermaid\">` 占位，外加一个展开按钮（`frontend/src/components/ui/Markdown.tsx:45-56`）。\n2. **绘制阶段**：在 `useEffect` 里动态 `import(\"mermaid\")`，调用 `mermaid.render()` 把 SVG 写回占位节点（`frontend/src/components/ui/Markdown.tsx:107-141`）。关键细节：\n   - **流式保护**：`streaming === true` 时直接 return，避免每个 token 都重绘半截图（`frontend/src/components/ui/Markdown.tsx:108-110`）。\n   - **主题联动**：用 `MutationObserver` 监听 `document.documentElement` 的 `data-theme`，主题切换时重绘（`frontend/src/components/ui/Markdown.tsx:99-106`）。\n   - **失败兜底**：渲染抛错时给节点加 `mermaid--failed` 类并保留源码文本（`frontend/src/components/ui/Markdown.tsx:135-138`）。\n   - 配置 `securityLevel: \"strict\"`、`useMaxWidth: false`，让图保持自然尺寸、容器滚动（`frontend/src/components/ui/Markdown.tsx:120-127`）。\n\n## 三、\"全屏查看\"的实现\n\n不是浏览器全屏，而是一个**应用内模态对话框**：\n\n- **触发**：容器 `onClick={openDiagram}`，点击 `.mermaid-wrap` 内的已渲染 SVG 时，把该节点的 `innerHTML` 存入 `diagram` state（`frontend/src/components/ui/Markdown.tsx:161-171`）。会先检查 `window.getSelection()`，有选中文本就不劫持点击。\n- **遮罩层**：`diagram` 非空时渲染一个 `role=\"dialog\" aria-modal=\"true\"` 的 `fixed inset-0 z-[80] bg-black/70 backdrop-blur-sm` 覆盖层，点击背景关闭、内容区 `stopPropagation`（`frontend/src/components/ui/Markdown.tsx:196-207`）。\n- **缩放控制**：顶部工具栏提供 `-` / `+` / 重置 / 关闭按钮，`zoomBy` 把缩放限制在 `0.5 ~ 3` 之间（`frontend/src/components/ui/Markdown.tsx:173-175, 213-248`）。\n- **键盘**：`Escape` 键关闭模态（`frontend/src/components/ui/Markdown.tsx:152-159`）。\n- 文案走 i18n：`t(\"md.diagram\")`、`t(\"md.zoomIn\")` 等（符合项目约定）。\n\n相关样式在 `frontend/src/styles/index.css:302-355`（`.mermaid-wrap`、`.mermaid-expand`、`.mermaid`、`.mermaid--failed` 等）。\n\n---\n\n> 说明：以上行号均来自我实际读取的 `frontend/src/components/ui/Markdown.tsx`（共 252 行）和 grep 命中的 `index.css`。模态层底部渲染 SVG 的最后几行（约 249-252）我未逐行精读，但结构可由已读部分确认。",
+  "steps": [
+    {
+      "id": "call_b5e76a80f33d402996111e87",
+      "tool": "search_code",
+      "status": "running",
+      "args": "query=Markdown mermaid 渲染组件, top_k=10"
+    },
+    {
+      "id": "call_ea9aea5431b840e584a249f8",
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=mermaid, path=frontend/src, ignore_case=True, max_results=30"
+    },
+    {
+      "id": "call_b5e76a80f33d402996111e87",
+      "tool": "search_code",
+      "status": "done",
+      "summary": "10 hits"
+    },
+    {
+      "id": "call_ea9aea5431b840e584a249f8",
+      "tool": "grep",
+      "status": "done",
+      "summary": "23 matches"
+    },
+    {
+      "id": "call_d419d399ffe44ed09b9b96b3",
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=frontend/src/components/ui/Markdown.tsx"
+    },
+    {
+      "id": "call_d419d399ffe44ed09b9b96b3",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "1-120 of 252"
+    },
+    {
+      "id": "call_22702b17a86949a296d67cae",
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=frontend/src/components/ui/Markdown.tsx, start=120, end=252"
+    },
+    {
+      "id": "call_22702b17a86949a296d67cae",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "120-239 of 252"
+    }
+  ],
+  "citations": [
+    {
+      "path": "backend/tests/test_citations.py",
+      "start_line": 184,
+      "end_line": 194,
+      "score": 0.0103,
+      "symbol_name": "test_rewrite_citations_uses_workspace_files"
+    },
+    {
+      "path": "backend/app/kb/retrieval.py",
+      "start_line": 38,
+      "end_line": 40,
+      "score": 0.012,
+      "symbol_name": "preview"
+    },
+    {
+      "path": "backend/app/agents/context_stats.py",
+      "start_line": 1,
+      "end_line": 11,
+      "score": 0.0164,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/kb/retrieval.py",
+      "start_line": 296,
+      "end_line": 301,
+      "score": 0.0112,
+      "symbol_name": "_rerank_document"
+    },
+    {
+      "path": "backend/app/kb/retrieval.py",
+      "start_line": 106,
+      "end_line": 110,
+      "score": 0.0115,
+      "symbol_name": "rerank_preferred"
+    },
+    {
+      "path": "backend/app/schemas/git.py",
+      "start_line": 25,
+      "end_line": 36,
+      "score": 0.0111,
+      "symbol_name": "GitDiffOut"
+    },
+    {
+      "path": "backend/app/services/index_service.py",
+      "start_line": 150,
+      "end_line": 161,
+      "score": 0.0101,
+      "symbol_name": "_parse_source"
+    },
+    {
+      "path": "backend/app/agents/supervisor.py",
+      "start_line": 235,
+      "end_line": 499,
+      "score": 0.0143,
+      "symbol_name": "execute_supervisor"
+    },
+    {
+      "path": "backend/tests/test_citations.py",
+      "start_line": 184,
+      "end_line": 194,
+      "score": 0.0103,
+      "symbol_name": "test_rewrite_citations_uses_workspace_files"
+    },
+    {
+      "path": "backend/app/kb/retrieval.py",
+      "start_line": 38,
+      "end_line": 40,
+      "score": 0.012,
+      "symbol_name": "preview"
+    },
+    {
+      "path": "backend/app/agents/context_stats.py",
+      "start_line": 1,
+      "end_line": 11,
+      "score": 0.0164,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/kb/retrieval.py",
+      "start_line": 296,
+      "end_line": 301,
+      "score": 0.0112,
+      "symbol_name": "_rerank_document"
+    },
+    {
+      "path": "backend/app/kb/retrieval.py",
+      "start_line": 106,
+      "end_line": 110,
+      "score": 0.0115,
+      "symbol_name": "rerank_preferred"
+    },
+    {
+      "path": "backend/app/schemas/git.py",
+      "start_line": 25,
+      "end_line": 36,
+      "score": 0.0111,
+      "symbol_name": "GitDiffOut"
+    },
+    {
+      "path": "backend/app/services/index_service.py",
+      "start_line": 150,
+      "end_line": 161,
+      "score": 0.0101,
+      "symbol_name": "_parse_source"
+    },
+    {
+      "path": "backend/app/agents/supervisor.py",
+      "start_line": 235,
+      "end_line": 499,
+      "score": 0.0143,
+      "symbol_name": "execute_supervisor"
+    },
+    {
+      "path": "backend/app/kb/retrieval.py",
+      "start_line": 1,
+      "end_line": 37,
+      "score": 0.0106,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/tests/test_text_utils.py",
+      "start_line": 12,
+      "end_line": 15,
+      "score": 0.013,
+      "symbol_name": "test_strips_invoke_markup"
+    },
+    {
+      "path": "backend/tests/test_memory.py",
+      "start_line": 18,
+      "end_line": 27,
+      "score": 0.0116,
+      "symbol_name": "test_read_entries_parses_dated_and_plain_lines"
+    },
+    {
+      "path": "backend/app/skills/commands.py",
+      "start_line": 166,
+      "end_line": 171,
+      "score": 0.0145,
+      "symbol_name": "render_mentions"
+    },
+    {
+      "path": "backend/app/agents/instructions.py",
+      "start_line": 126,
+      "end_line": 131,
+      "score": 0.0149,
+      "symbol_name": "render_instructions"
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 161,
+      "end_line": 168,
+      "score": 0.0111,
+      "symbol_name": "needs_consolidation"
+    },
+    {
+      "path": "backend/app/kb/retrieval.py",
+      "start_line": 120,
+      "end_line": 271,
+      "score": 0.0102,
+      "symbol_name": "hybrid_search"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [
+    {
+      "tool": "search_code",
+      "status": "running",
+      "args": "query=Markdown mermaid 渲染组件, top_k=10"
+    },
+    {
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=mermaid, path=frontend/src, ignore_case=True, max_results=30"
+    },
+    {
+      "tool": "search_code",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "grep",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=frontend/src/components/ui/Markdown.tsx"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=frontend/src/components/ui/Markdown.tsx, start=120, end=252"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    }
+  ],
+  "rewritten_refs": 0,
+  "latency_ms": 37337,
+  "interventions": 0,
+  "error": ""
+}

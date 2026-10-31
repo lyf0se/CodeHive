@@ -1,0 +1,189 @@
+{
+  "config": {
+    "dataset_version": "v0.3",
+    "prompt_version": "harness-v3",
+    "index_job_id": "b5204c1a-539f-475f-a3a8-433a02c86181",
+    "git_commit": "94254f71374ddce952492392d22b867affe947b0",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-mcp-001",
+    "prompt": "MCP 配置文件按什么顺序合并？哪个文件的优先级最高？请给出实现位置。",
+    "expect_paths": [
+      "backend/app/mcp/config.py"
+    ],
+    "expect_tools": [
+      "search_code",
+      "grep",
+      "read_file"
+    ],
+    "max_tool_calls": 15,
+    "max_seconds": 240
+  },
+  "repeat": 1,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "tool_ok": true,
+    "tool_calls": 2,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 1836,
+    "latency_ms": 17826,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-mcp-001",
+    "repeat": 1
+  },
+  "trace_hash": "663a81e764d3162c773e93c2f0dcf8dd78e8689565a6597c730c7ef39bdcf1f2",
+  "answer": "## 结论\n\nMCP 配置按 `_config_files()` 返回的**固定顺序**依次读取，采用**“先出现者优先、同名不覆盖”**的合并策略，因此**排在最前面的 `<workspace>/.codehive/mcp.json` 优先级最高**。\n\n## 合并顺序（从高到低）\n\n实现位置：`backend/app/mcp/config.py:43-51`（`_config_files`）\n\n| 优先级 | 文件路径 |\n|---|---|\n| 1（最高） | `<workspace>/.codehive/mcp.json` |\n| 2 | `<workspace>/.agents/mcp.json` |\n| 3 | `~/.codehive/mcp.json` |\n| 4 | `~/.agents/mcp.json` |\n| 5（兜底） | `<workspace>/.mcp.json`（兼容 Claude Code 约定） |\n\n## 合并逻辑的实现\n\n`load_servers()` 在 `backend/app/mcp/config.py:64-91`：\n\n```python\nservers: dict[str, MCPServer] = {}\nfor path in _config_files(root):          # 按上面的顺序遍历\n    data = _read_config(path)\n    for name, config in (data.get(\"mcpServers\") or {}).items():\n        if not isinstance(config, dict) or name in servers:\n            continue                       # 已存在同名服务器 → 跳过，不覆盖\n        servers[name] = MCPServer(...)\n```\n\n关键点：`name in servers` 时直接 `continue`（`backend/app/mcp/config.py:70-71`），即**后面的文件不会覆盖前面已定义的同名服务器**，所以是“first wins”，与常见 deep-merge 相反。\n\n单文件解析失败会被降级为空 dict 并打 warning（`_read_config`，`backend/app/mcp/config.py:54-62`），不影响后续文件继续加载。\n\n## 两处需要注意的不一致\n\n1. **文档字符串与实际代码不符**：模块 docstring 写的是 `<workspace>/.agent/mcp.json`（单数 `.agent`，`backend/app/mcp/config.py:6` 附近），而 `_config_files` 实际用的是 `.agents`（复数，`backend/app/mcp/config.py:47`）。docstring 里也没有列出 `~/.agents/mcp.json`。以代码为准。\n2. **写入永远落在最高优先级文件**：`save_server()` / `project_config_path()` 只写 `<workspace>/.codehive/mcp.json`（`backend/app/mcp/config.py:94-96`、`99-135`），同名需 `overwrite=True`。这意味着通过 UI/导入新增的服务器会“抢占”同名项，其他文件里的同名定义将永久失效。\n\n另外 `claude_import.import_servers()`（`backend/app/mcp/claude_import.py:66-98`）也是把 Claude 的服务器合并进同一个 `.codehive/mcp.json`，且 `if name in entries: continue`——同样是已有条目优先，不会覆盖。\n\n## 安全前提（与优先级无关但决定能否启动）\n\n即使被读到，服务器还需同时满足：应用设置 `mcp_enabled` 打开，且该条目显式写了 `\"enabled\": true`（默认 `False`，见 `backend/app/mcp/config.py:88`）。",
+  "steps": [
+    {
+      "id": "call_af17eba2317541e89af74d26",
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/mcp/config.py, start=60, end=130"
+    },
+    {
+      "id": "call_af17eba2317541e89af74d26",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "60-130 of 142"
+    }
+  ],
+  "citations": [
+    {
+      "path": "backend/app/mcp/config.py",
+      "start_line": 1,
+      "end_line": 37,
+      "score": 0.0159,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/mcp/config.py",
+      "start_line": 43,
+      "end_line": 51,
+      "score": 0.0154,
+      "symbol_name": "_config_files"
+    },
+    {
+      "path": "backend/app/mcp/config.py",
+      "start_line": 54,
+      "end_line": 62,
+      "score": 0.0164,
+      "symbol_name": "_read_config"
+    },
+    {
+      "path": "backend/app/mcp/claude_import.py",
+      "start_line": 66,
+      "end_line": 98,
+      "score": 0.0125,
+      "symbol_name": "import_servers"
+    },
+    {
+      "path": "backend/app/schemas/mcp.py",
+      "start_line": 11,
+      "end_line": 13,
+      "score": 0.0139,
+      "symbol_name": "MCPImportOut"
+    },
+    {
+      "path": "backend/app/mcp/config.py",
+      "start_line": 94,
+      "end_line": 95,
+      "score": 0.0156,
+      "symbol_name": "project_config_path"
+    },
+    {
+      "path": "backend/app/mcp/claude_import.py",
+      "start_line": 46,
+      "end_line": 63,
+      "score": 0.0122,
+      "symbol_name": "claude_servers"
+    },
+    {
+      "path": "backend/app/mcp/claude_import.py",
+      "start_line": 1,
+      "end_line": 19,
+      "score": 0.0132,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/mcp/config.py",
+      "start_line": 1,
+      "end_line": 37,
+      "score": 0.0159,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/mcp/config.py",
+      "start_line": 43,
+      "end_line": 51,
+      "score": 0.0154,
+      "symbol_name": "_config_files"
+    },
+    {
+      "path": "backend/app/mcp/config.py",
+      "start_line": 54,
+      "end_line": 62,
+      "score": 0.0164,
+      "symbol_name": "_read_config"
+    },
+    {
+      "path": "backend/app/mcp/claude_import.py",
+      "start_line": 66,
+      "end_line": 98,
+      "score": 0.0125,
+      "symbol_name": "import_servers"
+    },
+    {
+      "path": "backend/app/schemas/mcp.py",
+      "start_line": 11,
+      "end_line": 13,
+      "score": 0.0139,
+      "symbol_name": "MCPImportOut"
+    },
+    {
+      "path": "backend/app/mcp/config.py",
+      "start_line": 94,
+      "end_line": 95,
+      "score": 0.0156,
+      "symbol_name": "project_config_path"
+    },
+    {
+      "path": "backend/app/mcp/claude_import.py",
+      "start_line": 46,
+      "end_line": 63,
+      "score": 0.0122,
+      "symbol_name": "claude_servers"
+    },
+    {
+      "path": "backend/app/mcp/claude_import.py",
+      "start_line": 1,
+      "end_line": 19,
+      "score": 0.0132,
+      "symbol_name": null
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/mcp/config.py, start=60, end=130"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    }
+  ],
+  "rewritten_refs": 0,
+  "latency_ms": 17826,
+  "interventions": 0,
+  "error": ""
+}

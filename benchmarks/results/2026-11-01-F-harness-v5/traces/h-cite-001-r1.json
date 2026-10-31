@@ -1,0 +1,277 @@
+{
+  "config": {
+    "dataset_version": "v0.3",
+    "prompt_version": "harness-v4",
+    "index_job_id": "814d541b-3040-47b9-b756-224b5190eb4c",
+    "git_commit": "94254f71374ddce952492392d22b867affe947b0",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-cite-001",
+    "prompt": "回答里的代码引用是如何校验的？短路径自动补全成完整路径的逻辑在哪里？",
+    "expect_paths": [
+      "backend/app/kb/citations.py"
+    ],
+    "expect_tools": [
+      "search_code",
+      "grep",
+      "read_file"
+    ],
+    "max_tool_calls": 15,
+    "max_seconds": 240
+  },
+  "repeat": 1,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "tool_ok": true,
+    "tool_calls": 10,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 1609,
+    "latency_ms": 42271,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-cite-001",
+    "repeat": 1
+  },
+  "trace_hash": "395da5f6b42981fab162331434e952d8aa2eec24415d40a10b973ef53f312d10",
+  "answer": "## 结论\n\n代码引用校验分两步：**先补全短路径，再对照索引/文件系统核实**。核心逻辑全部在 `backend/app/kb/citations.py`。\n\n---\n\n### 1. 短路径自动补全成完整路径\n\n入口函数是 `normalize_citations`（`backend/app/kb/citations.py:164-180`），它做两件事：\n\n1. 从数据库查出当前索引快照里所有已知文件路径（`known_paths`）。\n2. 如果回答里有未匹配的路径，再扫描工作区文件系统得到 `workspace_paths`（`backend/app/kb/citations.py:100-117`）。\n\n然后调用 `rewrite_citations`（`backend/app/kb/citations.py:126-161`）执行实际补全：\n\n- 用 `_suffix_matches`（`backend/app/kb/citations.py:119-123`）做**后缀匹配**：把短路径（如 `registry.py`）和候选列表逐项比较，看是否以 `/registry.py` 结尾或完全相等。\n- **只有唯一匹配才替换**；歧义（多个文件都匹配）则保持原样不动。\n- 替换时按短路径长度降序处理，避免 `a/b.py` 被 `b.py` 的替换提前改写。\n- 只处理带行号的引用（正则要求后面跟 `:\\d+`），纯文件名不带行号的不碰。\n\n---\n\n### 2. 引用校验（verify_references）\n\n`verify_references`（`backend/app/kb/citations.py:183-236`）在补全之后运行，逐条核实每个引用：\n\n| 检查项 | 规则 |\n|--------|------|\n| 路径是否存在 | 必须在索引快照（`RepoFile.path`）中，或在 `root` 下能通过 `resolve_within` 安全解析到真实文件 |\n| 行号范围 | `start_line ≥ 1` 且 `end_line ≤ 文件总行数` |\n| 不满足任一条件 | 记入 `check.unverified`，前端展示\"未核实\"提示 |\n\n文件行数获取方式：优先查数据库 `line_count`；索引外文件则通过 `_file_line_count`（`backend/app/kb/citations.py:84-97`）实际读文件统计行数（有 2 MB 大小上限保护）。\n\n---\n\n### 3. 调用时机\n\n两个场景都会走 **normalize → verify** 的流水线：\n\n- **普通聊天**：`backend/app/services/chat_service.py:193-197`（同步）和 `backend/app/services/chat_service.py:490-493`（流式）。\n- **Agent 编排**：`backend/app/agents/orchestrator.py:193-196`，封装在 `attach_citation_check` 函数中，把 `unverified_refs` 和 `verified_refs` 写回 run result。\n\n---\n\n### 一句话总结\n\n> 短路径补全靠 `_suffix_matches` 做唯一后缀匹配（`backend/app/kb/citations.py:119-123` + `backend/app/kb/citations.py:126-161`）；校验靠 `verify_references` 比对索引快照的文件存在性与行数范围（`backend/app/kb/citations.py:183-236`）。",
+  "steps": [
+    {
+      "id": "call_b4067eabf3a24d8f8dcf12c1",
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=normalize_citations|verify_references|rewrite_citations|_suffix_matches|"
+    },
+    {
+      "id": "call_21c5978a8fd34b1cb81b585e",
+      "tool": "read_file",
+      "status": "running",
+      "args": "end=126, path=backend/app/kb/citations.py, start=37"
+    },
+    {
+      "id": "call_b4067eabf3a24d8f8dcf12c1",
+      "tool": "grep",
+      "status": "done",
+      "summary": "16 matches"
+    },
+    {
+      "id": "call_21c5978a8fd34b1cb81b585e",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "37-126 of 236"
+    },
+    {
+      "id": "call_1b7f06678c264ef7967be48c",
+      "tool": "read_file",
+      "status": "running",
+      "args": "end_line=215, path=backend/app/services/chat_service.py, start_line=180"
+    },
+    {
+      "id": "call_5dd12e9527354e808587b8a9",
+      "tool": "read_file",
+      "status": "running",
+      "args": "end_line=215, path=backend/app/agents/orchestrator.py, start_line=180"
+    },
+    {
+      "id": "call_1b7f06678c264ef7967be48c",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "180-215 of 1183"
+    },
+    {
+      "id": "call_5dd12e9527354e808587b8a9",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "180-215 of 562"
+    },
+    {
+      "id": "call_485936c7cfc14094a6c2a0a8",
+      "tool": "read_file",
+      "status": "running",
+      "args": "end_line=500, path=backend/app/services/chat_service.py, start_line=480"
+    },
+    {
+      "id": "call_485936c7cfc14094a6c2a0a8",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "480-500 of 1183"
+    }
+  ],
+  "citations": [
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 126,
+      "end_line": 161,
+      "score": 0.0164,
+      "symbol_name": "rewrite_citations"
+    },
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 1,
+      "end_line": 37,
+      "score": 0.0154,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 183,
+      "end_line": 236,
+      "score": 0.0119,
+      "symbol_name": "verify_references"
+    },
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 164,
+      "end_line": 180,
+      "score": 0.0156,
+      "symbol_name": "normalize_citations"
+    },
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 57,
+      "end_line": 81,
+      "score": 0.0149,
+      "symbol_name": "extract_refs"
+    },
+    {
+      "path": "backend/app/agents/text_utils.py",
+      "start_line": 1,
+      "end_line": 20,
+      "score": 0.0133,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/tests/test_citations.py",
+      "start_line": 197,
+      "end_line": 205,
+      "score": 0.0115,
+      "symbol_name": "test_rewrite_citations_handles_dot_prefix_and_plain_text"
+    },
+    {
+      "path": "backend/tests/test_citations.py",
+      "start_line": 172,
+      "end_line": 181,
+      "score": 0.0127,
+      "symbol_name": "test_rewrite_citations_does_not_touch_complete_paths"
+    },
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 126,
+      "end_line": 161,
+      "score": 0.0164,
+      "symbol_name": "rewrite_citations"
+    },
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 1,
+      "end_line": 37,
+      "score": 0.0154,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 183,
+      "end_line": 236,
+      "score": 0.0119,
+      "symbol_name": "verify_references"
+    },
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 164,
+      "end_line": 180,
+      "score": 0.0156,
+      "symbol_name": "normalize_citations"
+    },
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 57,
+      "end_line": 81,
+      "score": 0.0149,
+      "symbol_name": "extract_refs"
+    },
+    {
+      "path": "backend/app/agents/text_utils.py",
+      "start_line": 1,
+      "end_line": 20,
+      "score": 0.0133,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/tests/test_citations.py",
+      "start_line": 197,
+      "end_line": 205,
+      "score": 0.0115,
+      "symbol_name": "test_rewrite_citations_handles_dot_prefix_and_plain_text"
+    },
+    {
+      "path": "backend/tests/test_citations.py",
+      "start_line": 172,
+      "end_line": 181,
+      "score": 0.0127,
+      "symbol_name": "test_rewrite_citations_does_not_touch_complete_paths"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [
+    {
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=normalize_citations|verify_references|rewrite_citations|_suffix_matches|"
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "end=126, path=backend/app/kb/citations.py, start=37"
+    },
+    {
+      "tool": "grep",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "end_line=215, path=backend/app/services/chat_service.py, start_line=180"
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "end_line=215, path=backend/app/agents/orchestrator.py, start_line=180"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "end_line=500, path=backend/app/services/chat_service.py, start_line=480"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    }
+  ],
+  "rewritten_refs": 0,
+  "latency_ms": 42271,
+  "interventions": 0,
+  "error": ""
+}

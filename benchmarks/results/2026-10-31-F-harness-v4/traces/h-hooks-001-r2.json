@@ -1,0 +1,255 @@
+{
+  "config": {
+    "dataset_version": "v0.3",
+    "prompt_version": "harness-v3",
+    "index_job_id": "b5204c1a-539f-475f-a3a8-433a02c86181",
+    "git_commit": "94254f71374ddce952492392d22b867affe947b0",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-hooks-001",
+    "prompt": "CodeHive 的工具调用前后 hooks 是怎么配置和执行的？pre_tool 如何阻止一次调用？",
+    "expect_paths": [
+      "backend/app/agents/hooks.py"
+    ],
+    "expect_tools": [
+      "search_code",
+      "grep",
+      "read_file"
+    ],
+    "max_tool_calls": 15,
+    "max_seconds": 240
+  },
+  "repeat": 2,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "tool_ok": true,
+    "tool_calls": 8,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 3094,
+    "latency_ms": 34946,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-hooks-001",
+    "repeat": 2
+  },
+  "trace_hash": "9e369dbd8402f001e5ecb81ffe633714171c01822a066475e278ad802462f922",
+  "answer": "## 结论\n\nCodeHive 的 hooks 通过 `<workspace>/.codehive/hooks.json`（项目级）和 `~/.codehive/hooks.json`（全局，先执行项目级）配置，在每次工具调用前后由 `backend/app/agents/hooks.py` 加载并以子进程方式执行。`pre_tool` 阻止一次调用的方式是：hook 脚本**退出码为 2**，或 **stdout 输出 JSON `{\"decision\": \"block\", \"reason\": \"...\"}` / `{\"block\": true, ...}`**；命中后 `chat_service` 直接跳过实际工具执行，把错误结果写回对话。\n\n## 依据\n\n### 1. 配置格式与语义\n\n配置文件结构见模块 docstring：`hooks.pre_tool` / `hooks.post_tool` 各是一个列表，每项含 `matcher`（逗号分隔、支持 `*`）、`command`、`timeout`、`enabled`（`backend/app/agents/hooks.py:7-34`）。约定要点：\n\n- 事件只有 `pre_tool`、`post_tool`（`backend/app/agents/hooks.py:53`）。\n- 脚本从 stdin 读一行 JSON：`{event, tool, arguments, workspace}`（docstring `backend/app/agents/hooks.py:25`，构造逻辑 `_payload` 在 `backend/app/agents/hooks.py:160-168`）。\n- 单个 hook 必须显式 `\"enabled\": true`；`settings.hooks_enabled` 是全局总开关（`load_hooks` 开头判断，`backend/app/agents/hooks.py:133-134`）。\n\n### 2. 加载与匹配\n\n- `hook_paths` 返回项目级 + 全局两个路径（`backend/app/agents/hooks.py:89-90`），`load_hooks` 按 mtime 缓存解析结果并过滤未启用的 spec（`backend/app/agents/hooks.py:133-152`）。\n- `HookSpec.matches` 用 `fnmatch` 对工具名做小写通配匹配，空 matcher 或含 `*` 时全部命中（`backend/app/agents/hooks.py:64-69`）。\n\n### 3. 执行与安全边界\n\n`_run_spec` 先用 `is_dangerous_command` 拦截危险命令（命中则返回 `-1` 附注\"危险命令，已跳过\"，不真正执行），再用 `asyncio.create_subprocess_shell` 以 `sanitized_environment()`（过滤 KEY/TOKEN/SECRET/PASSWORD/CREDENTIAL）运行，超时受 `spec.timeout` 约束（默认 10s、最长 60s，钳制逻辑在 `backend/app/agents/hooks.py:113`），输出截断 2000 字符（`backend/app/agents/hooks.py:50`）。相关代码：`backend/app/agents/hooks.py:170-186`。\n\n### 4. pre_tool 如何阻止一次调用\n\n`pre_tool` 遍历命中的 spec，逐个执行；判定逻辑（`backend/app/agents/hooks.py:211-230`）：\n\n- 退出码 `-1`（启动失败/危险命令）→ 只记附注，继续下一个 hook，不阻止。\n- `_blocked(text)` 解析 stdout JSON，若 `block` 为真或 `decision == \"block\"`，返回 reason（截断 300 字符）（`backend/app/agents/hooks.py:188-198`）。\n- **退出码 2 或 `_blocked` 有原因** → 设 `outcome.allowed = False`、`outcome.reason = reason or text or \"hook blocked the tool call\"`，立即 return，后续 hook 不再执行。\n- 否则取 `_note(text)` 作为附注追加到 `outcome.notes`。\n\n`HookOutcome` 数据类定义在 `backend/app/agents/hooks.py:72-76`。\n\n### 5. 调用方接入点\n\n`chat_service` 在工具循环里对每个 call 先调 `hooks.pre_tool(...)`（`backend/app/services/chat_service.py:756-758`）；当 `not pre_hook.allowed` 时（`backend/app/services/chat_service.py:759-778`）：\n\n- 构造 `{\"ok\": False, \"error\": f\"blocked by hook: {pre_hook.reason}\"}`；\n- yield 一个 `status=\"error\"` 的 step，summary 为 `blocked by hook: ...`；\n- 把该错误作为 `role=tool` 消息 append 进 messages，然后 `continue` —— 即**完全跳过真实工具执行**，模型下一轮会看到这条被阻止的结果。\n\n通过后，`pre_hook.notes` 会经 `_attach_hook_notes` 合并进工具输出（`backend/app/services/chat_service.py:781-784`）；`post_tool` 在工具执行后调用（`backend/app/services/chat_service.py:934`）。\n\n### 6. 测试验证\n\n两种阻止路径都有测试覆盖：\n\n- stdout JSON `{\"decision\":\"block\",\"reason\":\"no read_file\"}` → `allowed is False` 且 reason 含 \"no read_file\"（`backend/tests/test_hooks.py:62-78`）。\n- 脚本 `sys.exit(2)` 并写 stderr \"blocked by policy\" → `allowed is False` 且 reason 含该文本（`backend/tests/test_hooks.py:81-93`）。\n\n## 小结\n\n阻止机制可记为：**pre_tool hook 用 exit code 2 或 stdout 的 block JSON 表达否决**，`pre_tool` 短路返回 `allowed=False`，`chat_service` 据此跳过工具本体并把 `blocked by hook: <reason>` 作为工具结果回灌给模型。",
+  "steps": [
+    {
+      "id": "call_2c50d665481046db8fc379b2",
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/agents/hooks.py, start=60, end=215"
+    },
+    {
+      "id": "call_4a1b6ec4cc18424f824bd46f",
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=pre_tool|post_tool|HookOutcome, path=backend/app"
+    },
+    {
+      "id": "call_2c50d665481046db8fc379b2",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "60-179 of 256"
+    },
+    {
+      "id": "call_4a1b6ec4cc18424f824bd46f",
+      "tool": "grep",
+      "status": "done",
+      "summary": "19 matches"
+    },
+    {
+      "id": "call_8a8c967924cc4d399b8583d2",
+      "tool": "read_file",
+      "status": "running",
+      "args": "end=160, path=backend/app/services/chat_service.py, start=740"
+    },
+    {
+      "id": "call_8a8c967924cc4d399b8583d2",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "740-160 of 1183"
+    },
+    {
+      "id": "call_29e8f8c60a3b459e9723f1be",
+      "tool": "read_file",
+      "status": "running",
+      "args": "end=800, path=backend/app/services/chat_service.py, start=735"
+    },
+    {
+      "id": "call_29e8f8c60a3b459e9723f1be",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "735-800 of 1183"
+    }
+  ],
+  "citations": [
+    {
+      "path": "backend/app/agents/hooks.py",
+      "start_line": 1,
+      "end_line": 63,
+      "score": 0.0164,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/agents/hooks.py",
+      "start_line": 211,
+      "end_line": 230,
+      "score": 0.0159,
+      "symbol_name": "pre_tool"
+    },
+    {
+      "path": "backend/tests/test_hooks.py",
+      "start_line": 62,
+      "end_line": 78,
+      "score": 0.0156,
+      "symbol_name": "test_pre_tool_hook_can_block"
+    },
+    {
+      "path": "backend/tests/test_hooks.py",
+      "start_line": 81,
+      "end_line": 93,
+      "score": 0.0143,
+      "symbol_name": "test_pre_tool_hook_exit_code_two_blocks"
+    },
+    {
+      "path": "benchmarks/runner.py",
+      "start_line": 1,
+      "end_line": 90,
+      "score": 0.012,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/agents/hooks.py",
+      "start_line": 64,
+      "end_line": 69,
+      "score": 0.0109,
+      "symbol_name": "matches"
+    },
+    {
+      "path": "backend/app/agents/hooks.py",
+      "start_line": 188,
+      "end_line": 198,
+      "score": 0.0152,
+      "symbol_name": "_blocked"
+    },
+    {
+      "path": "backend/tests/test_hooks.py",
+      "start_line": 12,
+      "end_line": 15,
+      "score": 0.0122,
+      "symbol_name": "_write_hooks"
+    },
+    {
+      "path": "backend/app/agents/hooks.py",
+      "start_line": 1,
+      "end_line": 63,
+      "score": 0.0164,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/agents/hooks.py",
+      "start_line": 211,
+      "end_line": 230,
+      "score": 0.0159,
+      "symbol_name": "pre_tool"
+    },
+    {
+      "path": "backend/tests/test_hooks.py",
+      "start_line": 62,
+      "end_line": 78,
+      "score": 0.0156,
+      "symbol_name": "test_pre_tool_hook_can_block"
+    },
+    {
+      "path": "backend/tests/test_hooks.py",
+      "start_line": 81,
+      "end_line": 93,
+      "score": 0.0143,
+      "symbol_name": "test_pre_tool_hook_exit_code_two_blocks"
+    },
+    {
+      "path": "benchmarks/runner.py",
+      "start_line": 1,
+      "end_line": 90,
+      "score": 0.012,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/agents/hooks.py",
+      "start_line": 64,
+      "end_line": 69,
+      "score": 0.0109,
+      "symbol_name": "matches"
+    },
+    {
+      "path": "backend/app/agents/hooks.py",
+      "start_line": 188,
+      "end_line": 198,
+      "score": 0.0152,
+      "symbol_name": "_blocked"
+    },
+    {
+      "path": "backend/tests/test_hooks.py",
+      "start_line": 12,
+      "end_line": 15,
+      "score": 0.0122,
+      "symbol_name": "_write_hooks"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/agents/hooks.py, start=60, end=215"
+    },
+    {
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=pre_tool|post_tool|HookOutcome, path=backend/app"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "grep",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "end=160, path=backend/app/services/chat_service.py, start=740"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "end=800, path=backend/app/services/chat_service.py, start=735"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    }
+  ],
+  "rewritten_refs": 0,
+  "latency_ms": 34946,
+  "interventions": 0,
+  "error": ""
+}

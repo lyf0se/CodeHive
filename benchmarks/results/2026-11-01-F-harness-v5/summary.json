@@ -1,0 +1,89 @@
+{
+  "label": "2026-11-01-F-harness-v5",
+  "created_at": "2026-10-31T16:01:21.091845+00:00",
+  "dataset_version": "v0.3",
+  "prompt_version": "harness-v4",
+  "index_job_id": "814d541b-3040-47b9-b756-224b5190eb4c",
+  "git_commit": "94254f71374ddce952492392d22b867affe947b0",
+  "repeat": 3,
+  "ai": {
+    "llm_provider": "qwen",
+    "llm_model": "qwen3.8-flash",
+    "llm_temperature": 0.1
+  },
+  "tasks": 12,
+  "runs": 36,
+  "pass_rate": 1.0,
+  "path_recall": 1.0,
+  "tool_match_rate": 0.8611,
+  "avg_tool_calls": 5.67,
+  "avg_latency_ms": 32101,
+  "avg_chars": 2012,
+  "unverified_refs": 0,
+  "rewritten_answers": 6,
+  "malformed_answers": 0,
+  "interventions": 0,
+  "stability": 1.0,
+  "trace_hashes": {
+    "h-loop-001": [
+      "ae1b7b596caea1d2adf55885dac6ddbe58def692e8288032b0c055958279cf37",
+      "bc5bc79cbcda5d5626198ca70853c9a80f97e8ac51385e1919c679c64cbcc4fc",
+      "6d04922959ee59199425147391d0b9de20cf588bb6ebd11e8bbf5e6c850c2818"
+    ],
+    "h-skill-001": [
+      "25742761286b5c1dd31729bf95fabe98d9f3d888b76383edacc2056cb4669a6b",
+      "3170e6feca887c50167b68c2366f484f49f5616ff0171013c255e31c23a8c8dd",
+      "6d148ffb0d833a91416b2e56335ac1be0a498009336c933e806d6ec9c01ecaea"
+    ],
+    "h-mcp-001": [
+      "4407eaa6db73341665c9dcb800a47b130132db0a24fd352ae3a846f6d0dd4d1d",
+      "9e899403b95983045827b22e9562fdc9c9c8b32ab9d52243e4f4e0fb6c7484e7",
+      "1d1f5f72390ebeec15cc32020913cfa6806cc1c20b3956a4a33fa7255bcc089c"
+    ],
+    "h-index-001": [
+      "0ffd7df3d006cb4ffdd00646ba95e578e648f8c0f891d6c635eda1d226c82dd1",
+      "9d35a79db060b162e9b2f707a905b71a64b68e45759eea66e3277abfbb75b1c7",
+      "eeb9e90c9986b68f27145670d96d9d577a90a5596bf5889f6d54b79f73002dc3"
+    ],
+    "h-test-001": [
+      "72a602d654e772af857a0d3ffe1a34e8b92ae6047ec36e73f103657ace786a62",
+      "fee91904c70b6b61cacbaf8a222a95a221a3c5731bc778a3bee26032c6e8ee00",
+      "e33c770730c76e5f9f88384896ca7a1609c4f2f88ded1641d0cb67980e2f740d"
+    ],
+    "h-ui-001": [
+      "9064ab5bec1ecf1f55ba8757e9c5346d7825f2a4268a32d59a57cc4a1c575e92",
+      "8ed61afd6f10bed2e9fce3e59e0fb5bd0655592f57af7fb8b882ed6201b4d11c",
+      "e959bcc47758df7c2a6b1cf380c097f4a969d7f2cf49712f83af0f6bd1351ca5"
+    ],
+    "h-compact-001": [
+      "84665543a3208e412c73daa5ed8732ea74f8f077e7f2d271fbb72dbfa798f6a9",
+      "d3b0f31576ba45b330584f6a19251223c87eeb03d78efb6bd6a784c6dc08abee",
+      "807abe3fb95914b1c8d015b94e147808bcf75720595eb0e636de233db4c8f423"
+    ],
+    "h-hooks-001": [
+      "c76ca7f227c51adc0718eb98a6c3f6d91c38b2e9978b0d0a61d7f9c5f7392922",
+      "808517c2adb249d872cc742b5fa8afedadc6448c1f16c55c75e538e3f055017f",
+      "b69d7b0b24f4a292551a08c853a0be3266456653b010d6191da4c5c7566667a3"
+    ],
+    "h-memory-001": [
+      "f10de95f2a2ed457c88d0031f824717722ff4808ecda6ba4a26dde79ec56a86c",
+      "deb2492791882c14cfa8edb3a94d82baf21ec2ac29218d5e7a23634d2f29385e",
+      "0f5676b36ff74fe251e0c722e068a403fd774dcb82dd59d86d4ad39e74ca929e"
+    ],
+    "h-cite-001": [
+      "395da5f6b42981fab162331434e952d8aa2eec24415d40a10b973ef53f312d10",
+      "ed10e9b6aa07406e8a79c952fc74c6cecef26c37b3fbbf24b91140f6123b8a02",
+      "456c5fa504b42e915bf9c02f930ea7224da48175e0f8ff5cc2a01568d39d197b"
+    ],
+    "h-diff-001": [
+      "2d9f700349bea5e885359f389a33936e26a53fa1a283acf5f86bfe0bc4494a50",
+      "48ced1a95a8f6e52048aeae7a1bc4d5dde24b81c0ea619b609d19c1fe99f4e1b",
+      "d7acaab57b5af711d002588e48a5b0d0ad4f5738630ce5f2dd1fb4e402c50999"
+    ],
+    "h-settings-001": [
+      "8ceea737f5a359d5b63d5b44eb86e1c1cb5389102cf657f72e3e069c15b63506",
+      "d60e3beb1c913ebe7e9d2227e415e9abae1dff9cda256c078e2f143506f2e884",
+      "aea1fef739b5f89ed4b436e227447d1bb90e0d0e96569f02a863826a154f0a7c"
+    ]
+  }
+}

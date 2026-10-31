@@ -1,0 +1,233 @@
+{
+  "config": {
+    "dataset_version": "v0.3",
+    "prompt_version": "harness-v3",
+    "index_job_id": "b5204c1a-539f-475f-a3a8-433a02c86181",
+    "git_commit": "94254f71374ddce952492392d22b867affe947b0",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-index-001",
+    "prompt": "增量索引是如何避免重复解析和重复 embedding 的？mtime 短路逻辑在哪个文件？",
+    "expect_paths": [
+      "backend/app/services/index_service.py"
+    ],
+    "expect_tools": [
+      "search_code",
+      "grep",
+      "read_file"
+    ],
+    "max_tool_calls": 15,
+    "max_seconds": 240
+  },
+  "repeat": 2,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "tool_ok": true,
+    "tool_calls": 6,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 2034,
+    "latency_ms": 25228,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-index-001",
+    "repeat": 2
+  },
+  "trace_hash": "824f7e0b7a934fe6381b8c30108dc8f41254d9bcc6a56cb2ab1eaf08ec92ad13",
+  "answer": "## 结论\n\n增量索引通过**两级短路 + 快照复用**避免重复解析和重复 embedding：\n\n1. **mtime/size/语言 stat 短路**（连文件内容都不读）——`_can_shortcut`\n2. **content_hash 比较短路**（读了内容但哈希没变就不重新解析）——`_should_reuse`\n3. 命中后直接调用 `_reuse_file_snapshot`，把上一快照的符号、分块（含其 embedding 数据）整体拷进新快照，因此**不重新解析、也不重新生成 embedding**。\n\n## mtime 短路逻辑所在文件\n\n在 `backend/app/services/index_service.py:136-147` 的 `_can_shortcut`：\n\n```python\ndef _can_shortcut(previous, size, mtime_ns, language) -> bool:\n    \"\"\"mtime + size + 语言都没变时不必读文件，直接复用上一快照的解析结果。\"\"\"\n    if previous is None or mtime_ns is None or not previous.indexed:\n        return False\n    meta = previous.meta or {}\n    return (\n        meta.get(\"mtime_ns\") == mtime_ns\n        and previous.size_bytes == size\n        and (previous.language or None) == (language or None)\n    )\n```\n\n它只在 `previous.indexed` 为真时才生效，且要求 `mtime_ns`、`size_bytes`、`language` 三者全部一致。\n\n## 完整流程（同一文件内）\n\n主循环按批处理文件，先并发 `stat` 拿到 `(size, mtime_ns)`，见 `backend/app/services/index_service.py:295-320`：\n\n- 若 `_can_shortcut(...)` 命中 → `shortcut_count += 1`，标记 `entry.reuse = True`，直接沿用上一快照的 `content_hash`，**跳过读文件与解析**。\n- 否则进入 `read_jobs`，读取内容并计算 digest，再用 `_should_reuse` 判断是否复用，见 `backend/app/services/index_service.py:322-345`。\n\n`_should_reuse` 定义在 `backend/app/services/index_service.py:562-580`，比较的是 `content_hash / size / skip_reason / language / indexed`，任一不同就返回 False。\n\n只有 `not entry.reuse and entry.indexable` 的文件才会真正走 `_parse_source` 解析，见 `backend/app/services/index_service.py:347-358`。\n\n## 为什么能避免重复 embedding\n\n复用的核心是 `_reuse_file_snapshot`（`backend/app/services/index_service.py:582-717`）。它从上一快照的 `RepoFile` 出发，把对应的 `Symbol` 行、`Chunk` 行（chunk 携带 `content_hash`、`meta` 等，embedding 即基于这些既有分块产生）原样插入到新快照，仅替换 `id` 并维护 `qualified / by_name / symbol_id_map / reused_files` 映射。由于分块内容与哈希未变，无需再次切分或重新计算向量，从而省掉重复解析与重复 embedding。\n\n补充：老快照若缺 `mtime_ns`，复用时会顺手补上（`backend/app/services/index_service.py:600-603`），让下一次能走 stat 短路。\n\n## 测试佐证\n\n`backend/tests/test_incremental_index.py` 覆盖了 `_should_reuse` 的各分支：内容变化（24-25）、size/语言变化（28-30）、无上一快照（38-39）、skipped 文件转为可索引（33-35）、全匹配时复用（20-21）。",
+  "steps": [
+    {
+      "id": "call_bc6bd4d92ac24e58acf5b736",
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=def _should_reuse|_can_shortcut\\(|_should_reuse\\(, path=backend/app/serv"
+    },
+    {
+      "id": "call_bc6bd4d92ac24e58acf5b736",
+      "tool": "grep",
+      "status": "done",
+      "summary": "4 matches"
+    },
+    {
+      "id": "call_b355ff9d61ec4d88866bd96c",
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/services/index_service.py, start=280, end=360"
+    },
+    {
+      "id": "call_b355ff9d61ec4d88866bd96c",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "280-360 of 875"
+    },
+    {
+      "id": "call_7e40cd133e0b477ab81dab5a",
+      "tool": "read_file",
+      "status": "running",
+      "args": "end=600, path=backend/app/services/index_service.py, start=555"
+    },
+    {
+      "id": "call_7e40cd133e0b477ab81dab5a",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "555-600 of 875"
+    }
+  ],
+  "citations": [
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 1,
+      "end_line": 7,
+      "score": 0.0154,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/services/index_service.py",
+      "start_line": 136,
+      "end_line": 147,
+      "score": 0.0159,
+      "symbol_name": "_can_shortcut"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 28,
+      "end_line": 30,
+      "score": 0.0145,
+      "symbol_name": "test_should_not_reuse_when_size_or_language_changed"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 24,
+      "end_line": 25,
+      "score": 0.0139,
+      "symbol_name": "test_should_not_reuse_when_content_changed"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 38,
+      "end_line": 39,
+      "score": 0.0118,
+      "symbol_name": "test_should_not_reuse_without_previous_snapshot"
+    },
+    {
+      "path": "backend/app/services/index_service.py",
+      "start_line": 582,
+      "end_line": 717,
+      "score": 0.0128,
+      "symbol_name": "_reuse_file_snapshot"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 20,
+      "end_line": 21,
+      "score": 0.0141,
+      "symbol_name": "test_should_reuse_when_everything_matches"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 33,
+      "end_line": 35,
+      "score": 0.0135,
+      "symbol_name": "test_should_not_reuse_skipped_file_after_it_becomes_indexable"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 1,
+      "end_line": 7,
+      "score": 0.0154,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/services/index_service.py",
+      "start_line": 136,
+      "end_line": 147,
+      "score": 0.0159,
+      "symbol_name": "_can_shortcut"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 28,
+      "end_line": 30,
+      "score": 0.0145,
+      "symbol_name": "test_should_not_reuse_when_size_or_language_changed"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 24,
+      "end_line": 25,
+      "score": 0.0139,
+      "symbol_name": "test_should_not_reuse_when_content_changed"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 38,
+      "end_line": 39,
+      "score": 0.0118,
+      "symbol_name": "test_should_not_reuse_without_previous_snapshot"
+    },
+    {
+      "path": "backend/app/services/index_service.py",
+      "start_line": 582,
+      "end_line": 717,
+      "score": 0.0128,
+      "symbol_name": "_reuse_file_snapshot"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 20,
+      "end_line": 21,
+      "score": 0.0141,
+      "symbol_name": "test_should_reuse_when_everything_matches"
+    },
+    {
+      "path": "backend/tests/test_incremental_index.py",
+      "start_line": 33,
+      "end_line": 35,
+      "score": 0.0135,
+      "symbol_name": "test_should_not_reuse_skipped_file_after_it_becomes_indexable"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [
+    {
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=def _should_reuse|_can_shortcut\\(|_should_reuse\\(, path=backend/app/serv"
+    },
+    {
+      "tool": "grep",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/services/index_service.py, start=280, end=360"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "end=600, path=backend/app/services/index_service.py, start=555"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    }
+  ],
+  "rewritten_refs": 0,
+  "latency_ms": 25228,
+  "interventions": 0,
+  "error": ""
+}
