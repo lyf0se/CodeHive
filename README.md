@@ -90,6 +90,18 @@ npm install
 npm run dev
 ```
 
+### 测试与 CI
+
+```bash
+cd backend && uv run pytest -q                 # 后端测试
+cd frontend && npm run typecheck && npm run test && npm run build
+python scripts/verify_all.py                   # 端到端检查，需要后端与数据库在运行
+```
+
+GitHub Actions（`.github/workflows/ci.yml`）在 push / PR 时跑后端 pytest 与前端
+typecheck、Vitest、构建；CI 自带 pgvector 与 Redis 服务容器，不需要本地环境。
+前端测试用 Vitest + Testing Library，覆盖 Markdown 安全渲染、弹窗、SCM 面板和上下文用量。
+
 ### 添加工作区
 
 1. 点击 “Connect workspace”

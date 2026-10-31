@@ -280,7 +280,7 @@ function RunsView({ workspaceId }: { workspaceId: string }) {
   );
 }
 
-function ScmView({
+export function ScmView({
   workspaceId,
   onOpen,
   onOpenDiff,

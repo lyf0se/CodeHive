@@ -298,3 +298,5 @@
 - 会话归档：历史列表每个会话可归档，归档后在设置里恢复或删除；后端只允许删除已归档会话。
 - 技能详情：/ 菜单每项右侧的箭头打开详情弹窗（描述、允许工具、路径、正文），设置页也能查看。
 - 顶栏布局开关顺序调整，AI 助手按钮移到最右侧。
+- 新增 GitHub Actions CI（`.github/workflows/ci.yml`）：后端 `uv sync --frozen` + pytest（自带 pgvector/Redis 服务容器），前端 `npm ci` + typecheck + Vitest + build。
+- 前端引入 Vitest + Testing Library + jsdom，补了 19 个测试：Markdown 安全渲染、Modal、SCM 面板（M/?? 图例与点击打开 diff）、上下文用量明细、语言映射工具；上下文用量拆成独立组件 `ContextBreakdown`。

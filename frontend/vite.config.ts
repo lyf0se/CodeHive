@@ -2,7 +2,7 @@ import { fileURLToPath, URL } from "node:url";
 
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -27,5 +27,12 @@ export default defineConfig({
     // Monaco, Recharts and React Flow are imported only by lazily-loaded
     // pages, so Rollup keeps them in those async chunks. Splitting them into
     // shared vendor chunks made Vite preload 4 MB from the entry HTML.
+  },
+  test: {
+    environment: "jsdom",
+    globals: true,
+    setupFiles: ["./src/test/setup.ts"],
+    include: ["src/**/*.test.{ts,tsx}"],
+    restoreMocks: true,
   },
 });
