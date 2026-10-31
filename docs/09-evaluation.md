@@ -1105,13 +1105,14 @@ correctness=2 / test=2 并落盘通过），主实验表按重跑结果更新。
 
 ### 21.1 设计
 
-- 数据集：`benchmarks/datasets/agent_harness.json`（v0.1），6 个针对 CodeHive 仓库自身的
-  可核实问题，覆盖工具循环、技能发现、MCP 配置、增量索引、Test Lab 与前端渲染。
+- 数据集：`benchmarks/datasets/agent_harness.json`。v0.2 为 12 个针对 CodeHive 仓库自身的
+  可核实问题，覆盖工具循环、技能发现、MCP 配置、增量索引、Test Lab、前端渲染、上下文压缩、
+  hooks、记忆整理、引用校验、git diff 与设置界面（v0.1 的 6 题结果见 §21.2）。
 - 每题字段：`prompt`、`expect_paths`、`expect_tools`、`max_tool_calls`、`max_seconds`。
 - 运行：
 
 ```bash
-python benchmarks/agent_harness_eval.py --label 2026-10-31-F-harness --repeat 2 --reindex
+python benchmarks/agent_harness_eval.py --label 2026-10-31-F-harness-v2 --repeat 3 --reindex
 ```
 
 - 每次通过 `/chat/stream` 跑一个全新会话，记录 step / todo / delta / done 轨迹；
@@ -1220,3 +1221,48 @@ pass_rate 0.1667、tool_match 0.6667、unverified 32。低分主要来自校验�
 - 平均耗时上升到 73s 主要是这一轮 LLM 本身的波动（单次最长 189s），补全只在存在
   未解析引用时才遍历工作区，耗时在毫秒级。
 - 补全只解决“能唯一确定”的短路径；真正的歧义引用仍然如实标记，不猜测。
+
+### 21.7 数据集 v0.2 与三轮复测（`2026-10-31-F-harness-v2`）
+
+数据集从 6 题扩到 12 题，新增上下文压缩、hooks、记忆整理、引用校验、git diff 与设置界面；
+每题重复 3 次，共 36 次运行（同一索引快照、同一 git commit，见 `config.json`）。
+
+| 题目 | r1 / r2 / r3 | 工具调用（r1/r2/r3） |
+|---|---|---|
+| h-loop-001 | ✅ / ✅ / ❌ | 10/12/18 |
+| h-skill-001 | ✅ / ✅ / ✅ | 0/6/6 |
+| h-mcp-001 | ✅ / ✅ / ✅ | 2/2/6 |
+| h-index-001 | ✅ / ✅ / ✅ | 8/10/8 |
+| h-test-001 | ✅ / ✅ / ✅ | 6/6/6 |
+| h-ui-001 | ✅ / ✅ / ✅ | 10/8/8 |
+| h-compact-001 | ✅ / ✅ / ✅ | 8/6/6 |
+| h-hooks-001 | ✅ / ✅ / ✅ | 10/10/10 |
+| h-memory-001 | ✅ / ✅ / ✅ | 4/6/2 |
+| h-cite-001 | ✅ / ✅ / ✅ | 0/6/8 |
+| h-diff-001 | ✅ / ✅ / ✅ | 2/0/0 |
+| h-settings-001 | ✅ / ✅ / ✅ | 8/10/12 |
+
+| 指标 | 值 |
+|---|---|
+| pass_rate | 0.9722（35/36） |
+| path_recall | 1.0000 |
+| tool_match_rate | 0.8889 |
+| avg_tool_calls | 6.67 |
+| avg_latency_ms | 30,097 |
+| unverified_refs | 0 |
+| rewritten_answers | 9 |
+| malformed_answers | 0 |
+| stability | 0.9167 |
+
+失败分析：
+
+- 唯一失败是 `h-loop-001` 第 3 次：**18 次工具调用超过 15 的预算**。回答本身预期文件全部命中、
+  引用全部可核实；模型在三轮里并行读了多份文件（每轮 4–6 个），说明“预算 + 快速收敛”
+  仍是提示词层面可以继续调的地方，而不是检索或引用失败。
+- `tool_match_rate` 0.8889：4 次运行（`h-skill` r1、`h-cite` r1、`h-diff` r2/r3）直接从检索
+  上下文作答、没有调用工具；按评分规则不算失败，也说明上下文足够时不必强制调用。
+- 自动补全触发 9/36 次，未核实引用仍为 0，说明“唯一后缀补全、歧义保留”在更大样本上有效。
+- 12 题里 11 题三次结论完全一致（stability 0.9167），不确定性集中在需要大量并读文件的那道题。
+
+与 v0.1（6 题 × 2 次，pass 10/12、stability 0.6667）相比，样本翻倍后通过率与稳定性都更高；
+两组题目不完全相同，只作为流程演进的参考，不做显著性比较。

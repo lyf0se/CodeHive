@@ -1,0 +1,165 @@
+{
+  "config": {
+    "dataset_version": "v0.2",
+    "prompt_version": "harness-v1",
+    "index_job_id": "af724036-0b49-4f28-a889-bdbc8dc6bb63",
+    "git_commit": "632d4c5cc082f466b248b3393a364304f51745af",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-cite-001",
+    "prompt": "回答里的代码引用是如何校验的？短路径自动补全成完整路径的逻辑在哪里？",
+    "expect_paths": [
+      "backend/app/kb/citations.py"
+    ],
+    "expect_tools": [
+      "search_code",
+      "grep",
+      "read_file"
+    ],
+    "max_tool_calls": 15,
+    "max_seconds": 240
+  },
+  "repeat": 1,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "tool_ok": false,
+    "tool_calls": 0,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 1589,
+    "latency_ms": 15638,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-cite-001",
+    "repeat": 1
+  },
+  "trace_hash": "1b10493cd79d1adf0875e5d9cd363ee45732913cc1a11784b7af3c01ef2383e7",
+  "answer": "结论：校验在 `backend/app/kb/citations.py` 里分两步——先补全（normalize/rewrite），再核实（verify_references）。\n\n## 1. 短路径 → 完整路径的补全逻辑\n\n入口是 `normalize_citations`（`backend/app/kb/citations.py:164-180`），它做两件事：\n- 从 `RepoFile` 表按 `index_job_id` 拉出当前索引快照的全部路径作为 `known`；\n- 只有当引用里存在 `known` 之外的未解析路径、且传了 `root` 时，才额外用 `workspace_paths(root)` 扫工作区文件兜底。\n\n真正干活的是 `rewrite_citations`（`backend/app/kb/citations.py:126-161`）：\n- 只处理**带行号**的引用（`路径:12` / `路径:12-20`），没行号的纯文件名一律不动（见测试 `backend/tests/test_citations.py:197-205`）；\n- 已经是精确匹配的直接跳过；否则用 `_suffix_matches` 在 `known + workspace` 候选里找后缀匹配；\n- **唯一匹配才改写**，多个候选（歧义）保持原样，交给 verify 记为未核实；\n- 替换时按短路径长度降序处理，避免 `a/b.py` 被 `b.py` 的规则提前改掉；正则前置 `(?<![\\w/.\\-])(?:\\./)?` 并断言后面紧跟 `:\\d`，所以不会误伤 URL 或正文里的普通词。\n\n返回 `(新文本, mapping)`，mapping 是短路径→完整路径的映射，可用于展示或日志。\n\n## 2. 引用校验\n\n`verify_references`（`backend/app/kb/citations.py:183-236`）：\n- `extract_refs`（`backend/app/kb/citations.py:57-81`）用 `_REF_PATTERN`（`backend/app/kb/citations.py:26-37`）抽引用：只认白名单扩展名、前面不能是路径/URL 字符，去掉 `./` 和前导斜杠，`end < start` 会自动交换，按 `(path,start,end)` 去重；\n- 路径接受两种：索引快照里的完整相对路径，或索引外文件在 `root` 下的完整相对路径（走 `_file_line_count`，配合 `resolve_within` 的路径守卫）；\n- 行号必须落在 `[1, line_count]` 内，否则进 `check.unverified`；\n- 注意注释里明确写了：**只写文件名或省略上级目录的路径不补全，直接算未核实**——补全只发生在保存前的 `normalize_citations`，verify 阶段不再做模糊匹配。\n\n## 3. 顺序与约束来源\n\n典型链路是 `normalize_citations` → `verify_references`：先把能安全补全的短路径改成完整路径，再对结果做严格核实。prompt 侧的约束在 `backend/app/agents/text_utils.py:7-11` 的 `FINAL_ANSWER_NUDGE`（要求写完整相对路径、不许只写文件名），但代码注释也说了 prompt 不可靠，所以才需要这套后置校验。\n\n如果你想看 `_suffix_matches` / `workspace_paths` / `_file_line_count` 的具体实现（我这次只读到了片段），可以告诉我，我再展开。",
+  "steps": [],
+  "citations": [
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 126,
+      "end_line": 161,
+      "score": 0.0164,
+      "symbol_name": "rewrite_citations"
+    },
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 1,
+      "end_line": 37,
+      "score": 0.0154,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 183,
+      "end_line": 236,
+      "score": 0.0122,
+      "symbol_name": "verify_references"
+    },
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 164,
+      "end_line": 180,
+      "score": 0.0156,
+      "symbol_name": "normalize_citations"
+    },
+    {
+      "path": "backend/app/agents/text_utils.py",
+      "start_line": 1,
+      "end_line": 18,
+      "score": 0.0116,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 57,
+      "end_line": 81,
+      "score": 0.0149,
+      "symbol_name": "extract_refs"
+    },
+    {
+      "path": "backend/tests/test_citations.py",
+      "start_line": 197,
+      "end_line": 205,
+      "score": 0.0118,
+      "symbol_name": "test_rewrite_citations_handles_dot_prefix_and_plain_text"
+    },
+    {
+      "path": "backend/tests/test_citations.py",
+      "start_line": 172,
+      "end_line": 181,
+      "score": 0.013,
+      "symbol_name": "test_rewrite_citations_does_not_touch_complete_paths"
+    },
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 126,
+      "end_line": 161,
+      "score": 0.0164,
+      "symbol_name": "rewrite_citations"
+    },
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 1,
+      "end_line": 37,
+      "score": 0.0154,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 183,
+      "end_line": 236,
+      "score": 0.0122,
+      "symbol_name": "verify_references"
+    },
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 164,
+      "end_line": 180,
+      "score": 0.0156,
+      "symbol_name": "normalize_citations"
+    },
+    {
+      "path": "backend/app/agents/text_utils.py",
+      "start_line": 1,
+      "end_line": 18,
+      "score": 0.0116,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/kb/citations.py",
+      "start_line": 57,
+      "end_line": 81,
+      "score": 0.0149,
+      "symbol_name": "extract_refs"
+    },
+    {
+      "path": "backend/tests/test_citations.py",
+      "start_line": 197,
+      "end_line": 205,
+      "score": 0.0118,
+      "symbol_name": "test_rewrite_citations_handles_dot_prefix_and_plain_text"
+    },
+    {
+      "path": "backend/tests/test_citations.py",
+      "start_line": 172,
+      "end_line": 181,
+      "score": 0.013,
+      "symbol_name": "test_rewrite_citations_does_not_touch_complete_paths"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [],
+  "rewritten_refs": 0,
+  "latency_ms": 15638,
+  "interventions": 0,
+  "error": ""
+}

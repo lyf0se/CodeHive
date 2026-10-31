@@ -1,0 +1,189 @@
+{
+  "config": {
+    "dataset_version": "v0.2",
+    "prompt_version": "harness-v1",
+    "index_job_id": "af724036-0b49-4f28-a889-bdbc8dc6bb63",
+    "git_commit": "632d4c5cc082f466b248b3393a364304f51745af",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-memory-001",
+    "prompt": "长期记忆是怎么自动整理的？没有 LLM 时会怎么处理？请给出实现文件。",
+    "expect_paths": [
+      "backend/app/agents/memory.py"
+    ],
+    "expect_tools": [
+      "search_code",
+      "grep",
+      "read_file"
+    ],
+    "max_tool_calls": 15,
+    "max_seconds": 240
+  },
+  "repeat": 3,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "tool_ok": true,
+    "tool_calls": 2,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 1835,
+    "latency_ms": 23468,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-memory-001",
+    "repeat": 3
+  },
+  "trace_hash": "2aa334eb430e5a992c714748ffebba1704242ac95a493d413bae2937d1d0b681",
+  "answer": "## 结论\n\n长期记忆的自动整理全部在 **`backend/app/agents/memory.py`** 里实现：达到阈值后触发 `consolidate()`，有 LLM 就用 LLM 合并去重，没有 LLM（或 LLM 失败）就退化为确定性的\"去重 + 截断\"。\n\n## 整理机制详解\n\n### 1. 触发时机\n\n- **自动后台整理**：`schedule_consolidation()`（`backend/app/agents/memory.py:233-250`）在回答结束后调用，先用 `needs_consolidation()` 判断阈值——条目数 ≥ `TRIGGER_ENTRIES`(15) 或总字符 ≥ `TRIGGER_CHARS`（4000×70%=2800），见 `backend/app/agents/memory.py:160-169`。满足条件才 `asyncio.create_task` 异步执行，不阻塞响应，失败只记日志。\n  - 注意：该函数在 gateway 未配置时直接 return（`backend/app/agents/memory.py:238-239`），所以**后台自动整理只在有 LLM 时发生**。\n- **强制整理**：API `POST /memory/consolidate`（`backend/app/api/memory.py:56-73`）以 `force=True` 调 `consolidate()`，对应 `/memory` 命令。\n\n### 2. consolidate() 主流程（`backend/app/agents/memory.py:171-230`）\n\n1. `read_entries()` 解析 `- YYYY-MM-DD: 内容` 格式的行；\n2. 非 force 且未达阈值则原样返回；\n3. **有 LLM 分支**：gateway 已配置且条目 ≥ 3 时，用 `CONSOLIDATE_SYSTEM` 提示词（合并重复、删过程信息、最多 20 条每条 ≤120 字，`backend/app/agents/memory.py:26-34`）调 `complete(temperature=0)`，结果经 `_parse_llm_entries()` 解析；LLM 抛异常则记录 note \"LLM 整理失败，改用去重\"；\n4. **无 LLM 分支**：走 `_heuristic()`；\n5. LLM 结果还会再过一遍 `_dedupe + _heuristic` 兜底；\n6. 内容有变化才 `write_entries()` 落盘（统一盖当天日期），并写状态缓存 `.codehive/cache/memory.json`。\n\n### 3. 没有 LLM 时的确定性整理\n\n即 `_heuristic()` + `_dedupe()`（`backend/app/agents/memory.py:110-125`）：\n\n- `_dedupe`：按小写空白归一化后的字符串去重，保留首次出现；\n- `_heuristic`：条数超过 `MAX_ENTRIES`(25) 或总长超过 `MEMORY_LIMIT`(4000) 时，从头部丢弃旧条目（旧的更易过期，保留最新）。\n\n这是纯确定性逻辑，不做语义合并，但保证不会丢新记忆、不会超限。测试覆盖了这两条路径：\n- 无 LLM 去重：`backend/tests/test_memory.py:46-63`（3 条去重成 2 条，`used_llm=False`）；\n- LLM 失败回退：`backend/tests/test_memory.py:92-106`（BrokenGateway 抛错后条目保持 3 条不变，notes 含\"LLM 整理失败\"）。\n\n## 相关文件\n\n| 文件 | 作用 |\n|---|---|\n| `backend/app/agents/memory.py:1-250` | 核心实现：读取、追加、阈值判断、LLM/启发式整理、状态缓存 |\n| `backend/app/api/memory.py:56-73` | 强制整理的 API 入口 |\n| `backend/tests/test_memory.py` | 无 LLM 与 LLM 失败两条回退路径的测试 |",
+  "steps": [
+    {
+      "id": "call_131a69ca755a433fa3724814",
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/agents/memory.py, start=52, end=170"
+    },
+    {
+      "id": "call_131a69ca755a433fa3724814",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "52-170 of 250"
+    }
+  ],
+  "citations": [
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 1,
+      "end_line": 43,
+      "score": 0.0164,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 171,
+      "end_line": 230,
+      "score": 0.0159,
+      "symbol_name": "consolidate"
+    },
+    {
+      "path": "backend/tests/test_memory.py",
+      "start_line": 46,
+      "end_line": 63,
+      "score": 0.0156,
+      "symbol_name": "test_consolidate_dedupes_without_llm"
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 233,
+      "end_line": 250,
+      "score": 0.0152,
+      "symbol_name": "schedule_consolidation"
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 44,
+      "end_line": 51,
+      "score": 0.0135,
+      "symbol_name": "ConsolidateResult"
+    },
+    {
+      "path": "backend/tests/test_memory.py",
+      "start_line": 92,
+      "end_line": 106,
+      "score": 0.0161,
+      "symbol_name": "test_consolidate_keeps_entries_when_llm_fails"
+    },
+    {
+      "path": "backend/tests/test_memory.py",
+      "start_line": 99,
+      "end_line": 100,
+      "score": 0.0125,
+      "symbol_name": "complete"
+    },
+    {
+      "path": "backend/app/api/memory.py",
+      "start_line": 56,
+      "end_line": 73,
+      "score": 0.0119,
+      "symbol_name": "consolidate_memory"
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 1,
+      "end_line": 43,
+      "score": 0.0164,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 171,
+      "end_line": 230,
+      "score": 0.0159,
+      "symbol_name": "consolidate"
+    },
+    {
+      "path": "backend/tests/test_memory.py",
+      "start_line": 46,
+      "end_line": 63,
+      "score": 0.0156,
+      "symbol_name": "test_consolidate_dedupes_without_llm"
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 233,
+      "end_line": 250,
+      "score": 0.0152,
+      "symbol_name": "schedule_consolidation"
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 44,
+      "end_line": 51,
+      "score": 0.0135,
+      "symbol_name": "ConsolidateResult"
+    },
+    {
+      "path": "backend/tests/test_memory.py",
+      "start_line": 92,
+      "end_line": 106,
+      "score": 0.0161,
+      "symbol_name": "test_consolidate_keeps_entries_when_llm_fails"
+    },
+    {
+      "path": "backend/tests/test_memory.py",
+      "start_line": 99,
+      "end_line": 100,
+      "score": 0.0125,
+      "symbol_name": "complete"
+    },
+    {
+      "path": "backend/app/api/memory.py",
+      "start_line": 56,
+      "end_line": 73,
+      "score": 0.0119,
+      "symbol_name": "consolidate_memory"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/agents/memory.py, start=52, end=170"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    }
+  ],
+  "rewritten_refs": 0,
+  "latency_ms": 23468,
+  "interventions": 0,
+  "error": ""
+}

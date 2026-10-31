@@ -1,0 +1,165 @@
+{
+  "config": {
+    "dataset_version": "v0.2",
+    "prompt_version": "harness-v1",
+    "index_job_id": "af724036-0b49-4f28-a889-bdbc8dc6bb63",
+    "git_commit": "632d4c5cc082f466b248b3393a364304f51745af",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-skill-001",
+    "prompt": "CodeHive 是怎么发现技能的？项目级和用户级目录的优先级是什么？请给出实现文件。",
+    "expect_paths": [
+      "backend/app/skills/registry.py"
+    ],
+    "expect_tools": [
+      "search_code",
+      "grep",
+      "read_file"
+    ],
+    "max_tool_calls": 15,
+    "max_seconds": 240
+  },
+  "repeat": 1,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "tool_ok": false,
+    "tool_calls": 0,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 1733,
+    "latency_ms": 15720,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-skill-001",
+    "repeat": 1
+  },
+  "trace_hash": "acaa651efbb716a2adaa2842985fa747d27c7dbd22023d1ef97fce62a8eec57f",
+  "answer": "# 技能发现机制\n\n## 结论\n\nCodeHive 通过扫描固定目录下的 `skills/<name>/SKILL.md` 来发现技能，按名称去重、项目级覆盖用户级。实现文件：\n\n- **`backend/app/skills/registry.py`** —— 核心逻辑（目录定义、发现、加载）\n- **`backend/tests/test_skills.py`** —— 优先级行为的测试验证\n\n## 发现流程\n\n1. **确定搜索根目录**：`_skill_roots()` 返回 4 个候选目录（`backend/app/skills/registry.py:41-52`）。\n2. **逐个扫描**：`discover_skills(workspace_root)` 遍历每个根目录下的子目录，要求每个技能是 `skills/<name>/SKILL.md` 结构；缺少 `SKILL.md` 的目录直接跳过（`backend/app/skills/registry.py:102-121`）。\n3. **解析 frontmatter**：读取 `name` / `description` / `allowed-tools` / `context` 字段，其余内容原样作为技能正文，单技能上限 `MAX_SKILL_CHARS = 20_000`（`backend/app/skills/registry.py:1-28`）。\n4. **去重合并**：同名技能只保留一个，最终按名称排序返回。\n\n## 优先级规则\n\n`_skill_roots()` 返回的顺序即优先级从高到低（`backend/app/skills/registry.py:41-52`）：\n\n| 优先级 | 路径 | scope |\n|---|---|---|\n| 1（最高） | `<workspace>/.codehive/skills` | project |\n| 2 | `<workspace>/.agents/skills` | project |\n| 3 | `~/.codehive/skills` | user |\n| 4（最低） | `~/.agents/skills` | user |\n\n即：**项目级优先于用户级；同一级里 `.codehive` 优先于 `.agents`**。\n\n去重逻辑体现在 `discover_skills` 中这一行条件（`backend/app/skills/registry.py:118`）：\n\n```python\nif skill.name not in found or found[skill.name].source == \"user\":\n    found[skill.name] = skill\n```\n\n由于高优先级目录先被扫描，已存在的 project 级技能不会被后来的 user 级同名技能覆盖；反之 user 级会被后扫到的 project 级替换（双保险）。\n\n这些行为有测试佐证：\n\n- `.codehive` 压过 `.agents`：`backend/tests/test_skills.py:82-93`（同名 reviewer 技能取 `\"from codehive\"` 的描述）\n- 项目级压过用户级的用例在同文件其他测试中（如 `backend/tests/test_skills.py:21-33` 提供了写入 fixture）\n\n## 补充说明\n\n- 新建项目级技能时固定落在 `.codehive/skills/<name>`，且技能名需匹配 `SLUG_RE`（字母数字开头，允许 `._-`，最长 64 字符）——见 `skill_dir()`（`backend/app/skills/registry.py:132-136`）。\n- 注意区分：`SKILL.md` 是技能，而 `AGENT.md` 是模型约束指令，两者发现顺序不同（全局 → 项目 → 局部逐层覆盖），实现在 `backend/app/agents/instructions.py:1-27`，不要混淆。",
+  "steps": [],
+  "citations": [
+    {
+      "path": "backend/app/skills/registry.py",
+      "start_line": 41,
+      "end_line": 52,
+      "score": 0.0161,
+      "symbol_name": "_skill_roots"
+    },
+    {
+      "path": "backend/app/skills/registry.py",
+      "start_line": 1,
+      "end_line": 28,
+      "score": 0.0159,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/skills/registry.py",
+      "start_line": 102,
+      "end_line": 121,
+      "score": 0.0152,
+      "symbol_name": "discover_skills"
+    },
+    {
+      "path": "backend/app/agents/instructions.py",
+      "start_line": 1,
+      "end_line": 27,
+      "score": 0.0143,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/tests/test_skills.py",
+      "start_line": 82,
+      "end_line": 93,
+      "score": 0.0154,
+      "symbol_name": "test_codehive_directory_wins_over_agents"
+    },
+    {
+      "path": "backend/app/skills/registry.py",
+      "start_line": 132,
+      "end_line": 136,
+      "score": 0.0164,
+      "symbol_name": "skill_dir"
+    },
+    {
+      "path": "backend/tests/test_instructions.py",
+      "start_line": 13,
+      "end_line": 29,
+      "score": 0.0147,
+      "symbol_name": "test_loads_global_and_project_files"
+    },
+    {
+      "path": "backend/tests/test_skills.py",
+      "start_line": 21,
+      "end_line": 33,
+      "score": 0.0149,
+      "symbol_name": "_write_skill"
+    },
+    {
+      "path": "backend/app/skills/registry.py",
+      "start_line": 41,
+      "end_line": 52,
+      "score": 0.0161,
+      "symbol_name": "_skill_roots"
+    },
+    {
+      "path": "backend/app/skills/registry.py",
+      "start_line": 1,
+      "end_line": 28,
+      "score": 0.0159,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/skills/registry.py",
+      "start_line": 102,
+      "end_line": 121,
+      "score": 0.0152,
+      "symbol_name": "discover_skills"
+    },
+    {
+      "path": "backend/app/agents/instructions.py",
+      "start_line": 1,
+      "end_line": 27,
+      "score": 0.0143,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/tests/test_skills.py",
+      "start_line": 82,
+      "end_line": 93,
+      "score": 0.0154,
+      "symbol_name": "test_codehive_directory_wins_over_agents"
+    },
+    {
+      "path": "backend/app/skills/registry.py",
+      "start_line": 132,
+      "end_line": 136,
+      "score": 0.0164,
+      "symbol_name": "skill_dir"
+    },
+    {
+      "path": "backend/tests/test_instructions.py",
+      "start_line": 13,
+      "end_line": 29,
+      "score": 0.0147,
+      "symbol_name": "test_loads_global_and_project_files"
+    },
+    {
+      "path": "backend/tests/test_skills.py",
+      "start_line": 21,
+      "end_line": 33,
+      "score": 0.0149,
+      "symbol_name": "_write_skill"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [],
+  "rewritten_refs": 1,
+  "latency_ms": 15720,
+  "interventions": 0,
+  "error": ""
+}

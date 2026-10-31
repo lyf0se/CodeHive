@@ -1,0 +1,17 @@
+{
+  "label": "2026-10-31-F-harness-v2",
+  "created_at": "2026-10-31T14:22:35.231321+00:00",
+  "dataset": "benchmarks\\datasets\\agent_harness.json",
+  "dataset_version": "v0.2",
+  "prompt_version": "harness-v1",
+  "workspace": "CodeHive",
+  "workspace_id": "11fead9d-2b50-4871-a151-6134484e91f1",
+  "index_job_id": "af724036-0b49-4f28-a889-bdbc8dc6bb63",
+  "git_commit": "632d4c5cc082f466b248b3393a364304f51745af",
+  "repeat": 3,
+  "ai": {
+    "llm_provider": "qwen",
+    "llm_model": "qwen3.8-flash",
+    "llm_temperature": 0.1
+  }
+}

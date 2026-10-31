@@ -1,0 +1,299 @@
+{
+  "config": {
+    "dataset_version": "v0.2",
+    "prompt_version": "harness-v1",
+    "index_job_id": "af724036-0b49-4f28-a889-bdbc8dc6bb63",
+    "git_commit": "632d4c5cc082f466b248b3393a364304f51745af",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-loop-001",
+    "prompt": "CodeHive 聊天里的工具调用循环在哪个文件实现？它如何做到客户端断开就中断工具和 LLM 请求？请给出文件与行号。",
+    "expect_paths": [
+      "backend/app/services/chat_service.py"
+    ],
+    "expect_tools": [
+      "search_code",
+      "grep",
+      "read_file"
+    ],
+    "max_tool_calls": 15,
+    "max_seconds": 240
+  },
+  "repeat": 2,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "tool_ok": true,
+    "tool_calls": 12,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 1564,
+    "latency_ms": 34093,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-loop-001",
+    "repeat": 2
+  },
+  "trace_hash": "2eea9968fa03f7ef79911aa24f04f2e2acb7b04b3f418a58885f2aa861959c95",
+  "answer": "## 结论\n\nCodeHive 聊天里的工具调用循环实现在 **`backend/app/services/chat_service.py:705-918`** 的 `_run_tool_loop` 函数中，它被外层流式生成器 `stream_answer`（`backend/app/services/chat_service.py:401-513`）以 `async for` 的方式驱动。\n\n\"客户端断开就中断工具和 LLM 请求\"的关键机制是：**整个工具循环放在 SSE 流式生成器内部运行**。当客户端断开时，Starlette/FastAPI 会取消响应协程，向生成器注入 `asyncio.CancelledError`；由于工具执行和 LLM 请求都发生在同一个被取消的任务里，它们会被一并中断。具体由以下几处协同保证：\n\n1. **CancelledError 显式向上抛出，不被吞掉**\n   - 工具循环调用处：`backend/app/services/chat_service.py:456-457`（`except asyncio.CancelledError: raise`），确保取消信号穿透而非落入通用异常处理。\n   - LLM 流式回答处：`backend/app/services/chat_service.py:471-472`，同样先 `raise` 再处理普通异常。\n   - 轮次用尽后的强制收尾请求：`backend/app/services/chat_service.py:915-916`。\n\n2. **并发子代理任务在 finally 中被取消**\n   - 同一批 `run_subagent` 通过 `asyncio.create_task` 并发启动：`backend/app/services/chat_service.py:745-748`。\n   - 无论正常结束还是被取消，`finally` 块都会对未完成的 task 调用 `task.cancel()`：`backend/app/services/chat_service.py:899-902`，避免遗留后台任务继续消耗资源。\n\n3. **底层 HTTP 请求随任务取消而中止**\n   - LLM 网关的 `stream` / `complete_with_tools` 使用 `httpx.AsyncClient` 发起请求（`backend/app/agents/gateway.py:129`、`backend/app/agents/gateway.py:160`、`backend/app/agents/gateway.py:189`）。当承载它们的协程被取消时，进行中的 httpx 连接也会随之关闭，从而真正中断到模型侧的请求。\n\n4. **SSE 端点直接消费该生成器**\n   - `backend/app/api/chat.py:52-60` 中 `/chat/stream` 把 `stream_answer` 包装成 `StreamingResponse`，因此客户端断连触发的取消会一路传到上述所有 await 点。\n\n此外，人工交互（审批/提问）也依赖同一取消语义：`backend/app/agents/interactions.py:1-17` 的注释说明，客户端断开时 `wait` 被取消、注册表自动清理，使等待用户输入的环节不会悬挂。\n\n> 注：`backend/app/mcp/registry.py:88-126` 也有一个名为 `run_tool_loop` 的函数，但它是 MCP 场景下独立的非流式实现，不参与上述\"断开即中断\"的 SSE 取消链路。",
+  "steps": [
+    {
+      "id": "call_c385145bcf8b47d685297bb7",
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=async def stream_answer|async def _run_tool_loop|except asyncio.Cancelle"
+    },
+    {
+      "id": "call_e3ece86bd3e34a278491a2ba",
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=stream_answer|CancelledError|EventSourceResponse|StreamingResponse, path"
+    },
+    {
+      "id": "call_c385145bcf8b47d685297bb7",
+      "tool": "grep",
+      "status": "done",
+      "summary": "8 matches"
+    },
+    {
+      "id": "call_e3ece86bd3e34a278491a2ba",
+      "tool": "grep",
+      "status": "done",
+      "summary": "4 matches"
+    },
+    {
+      "id": "call_ad4510f1b1c64476bfb7ba2b",
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/api/chat.py, start=40, end=75"
+    },
+    {
+      "id": "call_78e747391fb149b59bc513d8",
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/services/chat_service.py, start=448, end=480"
+    },
+    {
+      "id": "call_ad4510f1b1c64476bfb7ba2b",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "40-75 of 143"
+    },
+    {
+      "id": "call_78e747391fb149b59bc513d8",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "448-480 of 1179"
+    },
+    {
+      "id": "call_e543f33ffaa546a5ba5b1585",
+      "tool": "read_file",
+      "status": "running",
+      "args": "end=760, path=backend/app/services/chat_service.py, start=705"
+    },
+    {
+      "id": "call_24b2d3b7b1354803882bba92",
+      "tool": "grep",
+      "status": "running",
+      "args": "path=backend/app/agents/gateway.py, pattern=async def stream|async def complete_"
+    },
+    {
+      "id": "call_e543f33ffaa546a5ba5b1585",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "705-760 of 1179"
+    },
+    {
+      "id": "call_24b2d3b7b1354803882bba92",
+      "tool": "grep",
+      "status": "done",
+      "summary": "8 matches"
+    }
+  ],
+  "citations": [
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 401,
+      "end_line": 513,
+      "score": 0.0164,
+      "symbol_name": "stream_answer"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 705,
+      "end_line": 918,
+      "score": 0.0147,
+      "symbol_name": "_run_tool_loop"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 705,
+      "end_line": 918,
+      "score": 0.0156,
+      "symbol_name": "_run_tool_loop"
+    },
+    {
+      "path": "backend/app/agents/interactions.py",
+      "start_line": 1,
+      "end_line": 17,
+      "score": 0.0159,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 705,
+      "end_line": 918,
+      "score": 0.0161,
+      "symbol_name": "_run_tool_loop"
+    },
+    {
+      "path": "backend/app/mcp/registry.py",
+      "start_line": 88,
+      "end_line": 126,
+      "score": 0.0152,
+      "symbol_name": "run_tool_loop"
+    },
+    {
+      "path": "backend/app/agents/gateway.py",
+      "start_line": 1,
+      "end_line": 23,
+      "score": 0.0103,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/mcp/client.py",
+      "start_line": 196,
+      "end_line": 205,
+      "score": 0.0111,
+      "symbol_name": "call_tool"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 401,
+      "end_line": 513,
+      "score": 0.0164,
+      "symbol_name": "stream_answer"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 705,
+      "end_line": 918,
+      "score": 0.0147,
+      "symbol_name": "_run_tool_loop"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 705,
+      "end_line": 918,
+      "score": 0.0156,
+      "symbol_name": "_run_tool_loop"
+    },
+    {
+      "path": "backend/app/agents/interactions.py",
+      "start_line": 1,
+      "end_line": 17,
+      "score": 0.0159,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 705,
+      "end_line": 918,
+      "score": 0.0161,
+      "symbol_name": "_run_tool_loop"
+    },
+    {
+      "path": "backend/app/mcp/registry.py",
+      "start_line": 88,
+      "end_line": 126,
+      "score": 0.0152,
+      "symbol_name": "run_tool_loop"
+    },
+    {
+      "path": "backend/app/agents/gateway.py",
+      "start_line": 1,
+      "end_line": 23,
+      "score": 0.0103,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/mcp/client.py",
+      "start_line": 196,
+      "end_line": 205,
+      "score": 0.0111,
+      "symbol_name": "call_tool"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [
+    {
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=async def stream_answer|async def _run_tool_loop|except asyncio.Cancelle"
+    },
+    {
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=stream_answer|CancelledError|EventSourceResponse|StreamingResponse, path"
+    },
+    {
+      "tool": "grep",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "grep",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/api/chat.py, start=40, end=75"
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/services/chat_service.py, start=448, end=480"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "end=760, path=backend/app/services/chat_service.py, start=705"
+    },
+    {
+      "tool": "grep",
+      "status": "running",
+      "args": "path=backend/app/agents/gateway.py, pattern=async def stream|async def complete_"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "grep",
+      "status": "done",
+      "args": null
+    }
+  ],
+  "rewritten_refs": 0,
+  "latency_ms": 34093,
+  "interventions": 0,
+  "error": ""
+}

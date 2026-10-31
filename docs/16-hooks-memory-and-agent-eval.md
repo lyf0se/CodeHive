@@ -77,8 +77,9 @@ LLM 失败或未配置时退化为确定性去重 + 截断（保留最新的条�
 
 ### 3.1 数据集
 
-`benchmarks/datasets/agent_harness.json`：针对 CodeHive 仓库自身的 6 个可核实问题，
-每题声明 `expect_paths`、`expect_tools`、`max_tool_calls`、`max_seconds`。
+`benchmarks/datasets/agent_harness.json`（v0.2）：针对 CodeHive 仓库自身的 12 个可核实问题，
+覆盖工具循环、技能、MCP、索引、Test Lab、前端渲染、上下文压缩、hooks、记忆、引用校验、
+git diff 与设置界面；每题声明 `expect_paths`、`expect_tools`、`max_tool_calls`、`max_seconds`。
 
 ### 3.2 运行
 
@@ -166,3 +167,9 @@ benchmarks/results/<label>/
 - 记忆整理只处理项目记忆，全局 `~/.codehive/memory.md` 需要手工维护。
 - F 组评测依赖运行中的后端与已索引的工作区；模型和索引变化会改变分数，
   对比时先看 `config.json` 是否一致。
+
+### 3.9 数据集 v0.2（`2026-10-31-F-harness-v2`）
+
+扩到 12 题、每题 3 次：pass_rate 0.9722（35/36）、path_recall 1.0、unverified 0、
+stability 0.9167。唯一失败是 `h-loop-001` 的第三次运行 18 次工具调用超预算（回答本身正确）；
+4 次运行直接基于检索上下文作答、没有调用工具。详见 `docs/09-evaluation.md` §21.7。
