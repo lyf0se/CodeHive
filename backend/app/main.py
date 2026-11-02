@@ -12,6 +12,7 @@ from app.core.config import settings
 from app.core.db import dispose_db, init_db
 from app.core.errors import AppError, app_error_handler, unhandled_error_handler
 from app.core.logging import configure_logging
+from app.core.request_log import log_requests
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.middleware("http")(log_requests)
 
 app.add_exception_handler(AppError, app_error_handler)
 app.add_exception_handler(Exception, unhandled_error_handler)

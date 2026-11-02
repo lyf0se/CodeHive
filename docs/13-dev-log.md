@@ -320,3 +320,4 @@
 - 编辑器可编辑并保存：Monaco `readOnly` 可配置，Ctrl+S / 保存按钮调用 `PUT /file`，沿用路径守卫并拒绝 `.env`、二进制与超大内容。
 - Agent diff 重新应用：`POST /agent-runs/{id}/apply` 把未落盘的 patch 写回工作区，Run 详情增加“应用改动”与已落盘文件的编辑器跳转。
 - 全局记忆整理：`consolidate_all` 同时处理项目与 `~/.codehive/memory.md`，`/memory` 与设置接口都返回两边结果。
+- 工程化 D 系列：请求日志中间件（X-Request-ID、慢请求/错误 INFO、其余 DEBUG）；CodeViewer/DiffViewer 改懒加载，代码页 chunk 3.69 MB → 6.76 KB；新增 backend/frontend Dockerfile、nginx 反代与 docker-compose.app.yml。

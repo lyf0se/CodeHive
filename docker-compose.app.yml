@@ -1,0 +1,40 @@
+# 应用容器：与 docker-compose.yml 叠加使用
+#   docker compose -f docker-compose.yml -f docker-compose.app.yml up -d --build
+#
+# 前端 8080 → 容器 80（nginx 反代 /api 到 backend）
+# 后端 8000 仍可直连；工作区根目录挂载为 /workspaces。
+
+services:
+  backend:
+    build:
+      context: ./backend
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://codehive:codehive@postgres:5432/codehive
+      REDIS_URL: redis://redis:6379/0
+      WORKSPACE_ROOTS: /workspaces
+      CLONE_ROOT: /workspaces/clones
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./examples:/workspaces/examples:ro
+      - codehive_clones:/workspaces/clones
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+    depends_on:
+      - backend
+    ports:
+      - "8080:80"
+    restart: unless-stopped
+
+volumes:
+  codehive_clones:

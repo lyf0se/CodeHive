@@ -1,12 +1,10 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftRight, Braces, ChevronRight, Copy, FileCode2, Save, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { useWorkspaceContext } from "@/app/context";
-import { CodeViewer } from "@/components/code/CodeViewer";
-import { DiffViewer } from "@/components/code/DiffViewer";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -17,6 +15,14 @@ import { cn, formatBytes, languageForPath, languageLabel, shortcut } from "@/lib
 import { useTabsStore } from "@/store/tabs";
 
 const EMPTY_TABS: string[] = [];
+
+// Monaco 体积大，编辑器与 diff 只在真正打开文件时加载。
+const CodeViewer = lazy(() =>
+  import("@/components/code/CodeViewer").then((module) => ({ default: module.CodeViewer })),
+);
+const DiffViewer = lazy(() =>
+  import("@/components/code/DiffViewer").then((module) => ({ default: module.DiffViewer })),
+);
 
 export default function CodeExplorerPage() {
   const { t } = useI18n();
@@ -241,12 +247,14 @@ export default function CodeExplorerPage() {
               <EmptyState icon={Braces} title={t("ex.binary")} description={t("ex.binaryDesc")} />
             </div>
           ) : (
-            <DiffViewer
-              original={diff.data.original}
-              modified={diff.data.modified}
-              language={languageForPath(diff.data.path || path)}
-              path={diff.data.path || path}
-            />
+            <Suspense fallback={<PageLoading label={t("scm.loadingDiff")} />}>
+              <DiffViewer
+                original={diff.data.original}
+                modified={diff.data.modified}
+                language={languageForPath(diff.data.path || path)}
+                path={diff.data.path || path}
+              />
+            </Suspense>
           )
         ) : file.isLoading ? (
           <PageLoading label={t("ex.loadingSource")} />
@@ -263,14 +271,16 @@ export default function CodeExplorerPage() {
             <EmptyState icon={Braces} title={t("ex.binary")} description={t("ex.binaryDesc")} />
           </div>
         ) : (
-          <CodeViewer
-            content={draft ?? file.data?.content ?? ""}
-            language={file.data?.language ?? null}
-            path={path}
-            line={line}
-            editable={!file.data?.is_binary}
-            onChange={setDraft}
-          />
+          <Suspense fallback={<PageLoading label={t("ex.loadingSource")} />}>
+            <CodeViewer
+              content={draft ?? file.data?.content ?? ""}
+              language={file.data?.language ?? null}
+              path={path}
+              line={line}
+              editable={!file.data?.is_binary}
+              onChange={setDraft}
+            />
+          </Suspense>
         )}
       </div>
     </div>

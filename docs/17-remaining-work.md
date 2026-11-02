@@ -51,11 +51,14 @@
 ## 4. 工程化
 
 - [ ] **D1 · 鉴权**：本地之外访问需要 token 或反向代理 basic auth；CORS 仍只放行 localhost。
-- [ ] **D2 · 应用 Dockerfile**：目前只有 `sandbox/python`、`sandbox/java` 和数据库 compose。
+- [x] **D2 · 应用 Dockerfile**（2026-11-02）：`backend/Dockerfile`、`frontend/Dockerfile`（nginx 反代 /api）
+  与 `docker-compose.app.yml`；未在本机构建镜像。
 - [ ] **D3 · Alembic**：替换启动时的 `_LIGHT_MIGRATIONS` 幂等 ALTER。
-- [ ] **D4 · Monaco 拆包**：代码页 chunk 3.69 MB（`elk` 另有 1.48 MB），把 Monaco 拆成按需加载。
+- [x] **D4 · Monaco 拆包**（2026-11-02）：CodeViewer/DiffViewer 改为 React.lazy；
+  代码页 chunk 3.69 MB → 6.76 KB，Monaco 移到首次打开文件时才加载的 CodeViewer chunk。
 - [ ] **D5 · Playwright e2e**：现在只有 19 个 Vitest 组件测试，没有真实浏览器流程。
-- [ ] **D6 · 请求日志**：加 request id、单请求耗时；指标页之外便于排障。
+- [x] **D6 · 请求日志**（2026-11-02）：`X-Request-ID` 透传/生成，慢请求与 4xx/5xx 用 INFO，
+  其余降为 DEBUG；响应头带 request id。
 
 ## 5. Harness 已知边界
 

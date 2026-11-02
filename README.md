@@ -102,6 +102,17 @@ GitHub Actions（`.github/workflows/ci.yml`）在 push / PR 时跑后端 pytest 
 typecheck、Vitest、构建；CI 自带 pgvector 与 Redis 服务容器，不需要本地环境。
 前端测试用 Vitest + Testing Library，覆盖 Markdown 安全渲染、弹窗、SCM 面板和上下文用量。
 
+### 容器化部署（可选）
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.app.yml up -d --build
+```
+
+- 前端：http://localhost:8080（nginx 反代 `/api` 到 backend，SSE 不缓冲）
+- 后端：http://localhost:8000
+- 工作区根目录挂载在容器内 `/workspaces`；`examples/` 只读挂载
+- 需要在容器里接入本地项目时，往 `docker-compose.app.yml` 增加 bind mount
+
 ### 添加工作区
 
 1. 点击 “Connect workspace”

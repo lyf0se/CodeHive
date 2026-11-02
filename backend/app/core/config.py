@@ -70,6 +70,8 @@ class Settings(BaseSettings):
     mcp_enabled: bool = True
     # Hooks：总开关；单个 hook 还要在 .codehive/hooks.json 里显式 enabled=true
     hooks_enabled: bool = True
+    # 请求日志：达到该耗时（毫秒）或状态码 >=400 时用 INFO，其余用 DEBUG。
+    request_log_slow_ms: int = 500
     sandbox_python_image: str = "codehive/sandbox-python:0.1"
     sandbox_java_image: str = "codehive/sandbox-java:0.1"
     sandbox_java_cache_volume: str = "codehive-m2"
