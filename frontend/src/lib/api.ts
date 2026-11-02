@@ -231,6 +231,11 @@ export const api = {
     request<FileContent>(`/workspaces/${id}/file${query({ path })}`),
   files: (id: string, q = "", limit = 40) =>
     request<FileEntry[]>(`/workspaces/${id}/files${query({ q, limit })}`),
+  saveFile: (id: string, path: string, content: string) =>
+    request<FileContent>(`/workspaces/${id}/file?path=${encodeURIComponent(path)}`, {
+      method: "PUT",
+      body: JSON.stringify({ content }),
+    }),
   gitStatus: (id: string) => request<GitStatus>(`/workspaces/${id}/git`),
   gitDiff: (id: string, path: string) =>
     request<GitDiff>(`/workspaces/${id}/git/diff?path=${encodeURIComponent(path)}`),
@@ -256,7 +261,14 @@ export const api = {
     }),
   chatStream: async (
     id: string,
-    body: { message: string; conversation_id?: string; top_k?: number; path?: string },
+    body: {
+      message: string;
+      conversation_id?: string;
+      top_k?: number;
+      path?: string;
+      regenerate?: boolean;
+      edit_message_id?: string;
+    },
     handlers: ChatStreamHandlers,
   ): Promise<void> => {
     const response = await fetch(`${API_BASE}/workspaces/${id}/chat/stream`, {

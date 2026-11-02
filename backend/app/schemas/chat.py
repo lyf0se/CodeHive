@@ -19,6 +19,10 @@ class ChatRequest(BaseModel):
     top_k: int = Field(default=8, ge=1, le=30)
     # 当前打开的文件，用于嵌套 AGENT.md 发现
     path: str | None = Field(default=None, max_length=500)
+    # 重新生成最后一条回答：复用最后一条用户消息，不新增消息。
+    regenerate: bool = False
+    # 编辑某条用户消息并重发：更新该消息，删除其后的所有消息。
+    edit_message_id: uuid.UUID | None = None
 
 
 class ChatResponse(BaseModel):

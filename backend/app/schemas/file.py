@@ -61,3 +61,7 @@ class SearchHit(BaseModel):
     sources: list[str] = Field(default_factory=list)
     symbol_name: str | None = None
     preview: str
+
+class FileWrite(BaseModel):
+    content: str = ""
+

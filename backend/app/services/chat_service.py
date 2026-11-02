@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import compaction, context_stats, hooks, interactions, memory as memory_store, subagents
@@ -30,7 +30,7 @@ from app.agents.prompt_guard import scan_untrusted, wrap_untrusted
 from app.agents.text_utils import FINAL_ANSWER_NUDGE, sanitize_model_text
 from app.core.db import SessionLocal
 from app.core.config import settings
-from app.core.errors import ConflictError, NotFoundError
+from app.core.errors import AppError, ConflictError, NotFoundError
 from app.ai.runtime import current as current_ai
 from app.kb.citations import normalize_citations, verify_references
 from app.kb.retrieval import RetrievedChunk, hybrid_search, pack_context, rerank_preferred
@@ -245,6 +245,51 @@ class PreparedChat:
     context_stats: dict[str, int] = field(default_factory=dict)
 
 
+async def _last_user_message(
+    db: AsyncSession, conversation_id: uuid.UUID
+) -> Message | None:
+    return (
+        await db.execute(
+            select(Message)
+            .where(
+                Message.conversation_id == conversation_id,
+                Message.role == MessageRole.USER.value,
+            )
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+async def _remove_messages_after(
+    db: AsyncSession, conversation_id: uuid.UUID, message: Message
+) -> None:
+    await db.execute(
+        delete(Message).where(
+            Message.conversation_id == conversation_id,
+            Message.created_at > message.created_at,
+        )
+    )
+    await db.flush()
+
+
+async def _edited_user_message(
+    db: AsyncSession,
+    conversation: Conversation,
+    message_id: uuid.UUID,
+    content: str,
+) -> Message:
+    message = await db.get(Message, message_id)
+    if message is None or message.conversation_id != conversation.id:
+        raise NotFoundError("message_not_found", f"message {message_id} not found")
+    if message.role != MessageRole.USER.value:
+        raise AppError(400, "invalid_edit", "只能编辑用户消息")
+    message.content = content
+    await _remove_messages_after(db, conversation.id, message)
+    await db.flush()
+    return message
+
+
 async def prepare_chat(
     db: AsyncSession, workspace: Workspace, payload: ChatRequest
 ) -> PreparedChat:
@@ -254,17 +299,32 @@ async def prepare_chat(
         )
 
     conversation = await _conversation_for(db, workspace, payload)
-    user_message = Message(
-        conversation_id=conversation.id,
-        role=MessageRole.USER.value,
-        content=payload.message,
-    )
-    db.add(user_message)
-    await db.flush()
+    if payload.regenerate:
+        if payload.conversation_id is None:
+            raise AppError(400, "nothing_to_regenerate", "没有可重新生成的会话")
+        user_message = await _last_user_message(db, conversation.id)
+        if user_message is None:
+            raise AppError(400, "nothing_to_regenerate", "会话里还没有用户消息")
+        await _remove_messages_after(db, conversation.id, user_message)
+        message_text = user_message.content
+    elif payload.edit_message_id is not None:
+        user_message = await _edited_user_message(
+            db, conversation, payload.edit_message_id, payload.message
+        )
+        message_text = user_message.content
+    else:
+        user_message = Message(
+            conversation_id=conversation.id,
+            role=MessageRole.USER.value,
+            content=payload.message,
+        )
+        db.add(user_message)
+        await db.flush()
+        message_text = payload.message
     history = await _load_history(db, conversation, user_message.id)
 
     root = Path(workspace.root_path)
-    stripped = payload.message.strip()
+    stripped = message_text.strip()
     direct_answer = ""
     if stripped.lower().startswith("/remember "):
         memory_text = stripped[len("/remember ") :].strip()
@@ -289,7 +349,7 @@ async def prepare_chat(
         )
         question, skill = stripped, None
     else:
-        question, skill = parse_skill_command(payload.message, root)
+        question, skill = parse_skill_command(message_text, root)
     mentions = [] if direct_answer else load_mentions(root, extract_mentions(question))
 
     hits = (
@@ -341,7 +401,7 @@ async def prepare_chat(
     fork_skill: Skill | None = None
     if skill is not None:
         skill_body = substitute_arguments(
-            skill.body[:SKILL_BODY_CHARS], skill_arguments(payload.message)
+            skill.body[:SKILL_BODY_CHARS], skill_arguments(message_text)
         )
         if skill.declares("Bash"):
             skill_body, skill_commands = extract_commands(skill_body)

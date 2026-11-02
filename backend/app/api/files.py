@@ -11,7 +11,15 @@ from app.core.db import get_db
 from app.core.errors import ConflictError
 from app.kb.retrieval import SearchMode, hybrid_search
 from app.models.workspace import Workspace
-from app.schemas.file import FileContent, FileEntry, ReferenceOut, SearchHit, SymbolOut, TreeNode
+from app.schemas.file import (
+    FileContent,
+    FileEntry,
+    FileWrite,
+    ReferenceOut,
+    SearchHit,
+    SymbolOut,
+    TreeNode,
+)
 from app.schemas.impact import ImpactOut
 from app.services import file_service, impact_service, workspace_service
 
@@ -45,6 +53,18 @@ async def file_content(
 ) -> FileContent:
     workspace = await workspace_service.get_workspace(db, workspace_id)
     return await file_service.read_file(workspace, path)
+
+
+@router.put("/file", response_model=FileContent)
+async def save_file(
+    workspace_id: uuid.UUID,
+    path: str,
+    payload: FileWrite,
+    db: AsyncSession = Depends(get_db),
+) -> FileContent:
+    """保存编辑器里的文本内容；路径经过工作区守卫。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    return await file_service.write_file(workspace, path, payload.content)
 
 
 @router.get("/symbols", response_model=list[SymbolOut])

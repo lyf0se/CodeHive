@@ -83,12 +83,16 @@ export function CodeViewer({
   path,
   line,
   className,
+  editable = false,
+  onChange,
 }: {
   content: string;
   language: string | null;
   path: string;
   line?: number;
   className?: string;
+  editable?: boolean;
+  onChange?: (value: string) => void;
 }) {
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const readyRef = useRef(false);
@@ -119,10 +123,11 @@ export function CodeViewer({
         path={path}
         language={language ?? "plaintext"}
         value={content}
+        onChange={(value) => onChange?.(value ?? "")}
         theme={resolvedTheme === "dark" ? CODEHIVE_THEME_DARK : CODEHIVE_THEME_LIGHT}
         onMount={handleMount}
         options={{
-          readOnly: true,
+          readOnly: !editable,
           minimap: { enabled: false },
           fontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
           fontSize: 12.5,

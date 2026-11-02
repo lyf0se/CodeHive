@@ -104,16 +104,37 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     }
   };
 
-  const send = async (override?: string) => {
-    const text = (override ?? input).trim();
+  const runStream = async (
+    text: string,
+    options: { regenerate?: boolean; editMessageId?: string } = {},
+  ) => {
     if (!text || pending || !workspaceId) return;
 
     const assistantId = crypto.randomUUID();
-    setMessages((prev) => [
-      ...prev,
-      { id: crypto.randomUUID(), role: "user", content: text },
-      { id: assistantId, role: "assistant", content: "", streaming: true },
-    ]);
+    setMessages((prev) => {
+      const placeholder: UiMessage = {
+        id: assistantId,
+        role: "assistant",
+        content: "",
+        streaming: true,
+      };
+      if (options.regenerate) {
+        const next = [...prev];
+        while (next.length && next[next.length - 1].role === "assistant") next.pop();
+        return [...next, placeholder];
+      }
+      if (options.editMessageId) {
+        const index = prev.findIndex((item) => item.id === options.editMessageId);
+        const kept = index >= 0 ? prev.slice(0, index + 1) : [...prev];
+        if (index >= 0) kept[index] = { ...kept[index], content: text };
+        return [...kept, placeholder];
+      }
+      return [
+        ...prev,
+        { id: crypto.randomUUID(), role: "user", content: text },
+        placeholder,
+      ];
+    });
     setInput("");
     setPending(true);
 
@@ -142,6 +163,8 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
           message: text,
           conversation_id: conversationId ?? undefined,
           path: activePath,
+          regenerate: options.regenerate,
+          edit_message_id: options.editMessageId,
         },
         {
           signal: controller.signal,
@@ -234,6 +257,20 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     }
   };
 
+  const send = async (override?: string) => {
+    await runStream((override ?? input).trim());
+  };
+
+  const regenerate = async () => {
+    const lastUser = [...messages].reverse().find((item) => item.role === "user");
+    if (lastUser) await runStream(lastUser.content, { regenerate: true });
+  };
+
+  const editMessage = async (id: string, text: string) => {
+    const value = text.trim();
+    if (value) await runStream(value, { editMessageId: id });
+  };
+
   const resolveInteraction = async (body: { approved?: boolean; answer?: string }) => {
     if (!workspaceId || !interaction) return;
     const id = interaction.data.id;
@@ -262,5 +299,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     startNewSession,
     openConversation,
     send,
+    regenerate,
+    editMessage,
   };
 }

@@ -1,6 +1,6 @@
-import { useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { ArrowLeftRight, Braces, ChevronRight, Copy, FileCode2, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeftRight, Braces, ChevronRight, Copy, FileCode2, Save, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
@@ -21,6 +21,7 @@ const EMPTY_TABS: string[] = [];
 export default function CodeExplorerPage() {
   const { t } = useI18n();
   const { workspace } = useWorkspaceContext();
+  const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
   const path = params.get("path") ?? "";
   const diffMode = params.get("diff") === "1";
@@ -30,6 +31,11 @@ export default function CodeExplorerPage() {
   const tabs = useTabsStore((state) => (workspaceId ? state.tabs[workspaceId] : undefined)) ?? EMPTY_TABS;
   const openTab = useTabsStore((state) => state.open);
   const closeTab = useTabsStore((state) => state.close);
+  const [draft, setDraft] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraft(null);
+  }, [path, diffMode]);
 
   useEffect(() => {
     // diff 是临时视图，不写进编辑器标签页。
@@ -49,6 +55,35 @@ export default function CodeExplorerPage() {
     enabled: Boolean(workspaceId && path) && diffMode,
     retry: false,
   });
+
+  const dirty = draft !== null && draft !== (file.data?.content ?? "");
+
+  const save = useMutation({
+    mutationFn: () => api.saveFile(workspaceId!, path, draft ?? ""),
+    onSuccess: (data) => {
+      queryClient.setQueryData(["file", workspaceId, path], data);
+      setDraft(null);
+      toast.success(t("ex.saved"));
+    },
+    onError: (error: Error) =>
+      toast.error(t("ex.saveFailed"), { description: error.message }),
+  });
+
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === "s" &&
+        dirty &&
+        !diffMode
+      ) {
+        event.preventDefault();
+        save.mutate();
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [dirty, diffMode, save]);
 
   const openFile = (nextPath: string, nextLine?: number) => {
     setParams(nextLine ? { path: nextPath, line: String(nextLine) } : { path: nextPath });
@@ -153,6 +188,18 @@ export default function CodeExplorerPage() {
                 {t("common.lines", { count: file.data.line_count })} ·{" "}
                 {formatBytes(file.data.size_bytes)}
               </span>
+              {dirty ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  loading={save.isPending}
+                  onClick={() => save.mutate()}
+                  title={t("ex.saveHint")}
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {t("ex.save")}
+                </Button>
+              ) : null}
               <Button size="icon" variant="ghost" onClick={copyPath} title={t("ex.copyPath")}>
                 <Copy className="h-3.5 w-3.5" />
               </Button>
@@ -217,10 +264,12 @@ export default function CodeExplorerPage() {
           </div>
         ) : (
           <CodeViewer
-            content={file.data?.content ?? ""}
+            content={draft ?? file.data?.content ?? ""}
             language={file.data?.language ?? null}
             path={path}
             line={line}
+            editable={!file.data?.is_binary}
+            onChange={setDraft}
           />
         )}
       </div>

@@ -262,3 +262,23 @@ async def search_files(
     statement = statement.order_by(RepoFile.path).limit(limit)
     rows = (await db.execute(statement)).all()
     return [FileEntry(path=path, language=language) for path, language in rows]
+
+async def write_file(
+    workspace: Workspace, relative: str, content: str
+) -> FileContent:
+    """保存编辑器内容；只允许写普通文本文件，路径沿用读取时的守卫。"""
+    if len(content) > MAX_EDITOR_CHARS:
+        raise AppError(413, "file_too_large", f"内容超过 {MAX_EDITOR_CHARS} 字符上限")
+    path = _guard(workspace, relative)
+    if not path.is_file():
+        raise NotFoundError("file_not_found", f"file not found: {relative}")
+    try:
+        if is_binary_bytes(path.read_bytes()[:8192]):
+            raise AppError(400, "binary_file", "不能保存二进制文件")
+        path.write_text(content, encoding="utf-8", newline="")
+    except AppError:
+        raise
+    except OSError as exc:
+        raise AppError(400, "file_unwritable", str(exc)) from exc
+    return await read_file(workspace, relative)
+

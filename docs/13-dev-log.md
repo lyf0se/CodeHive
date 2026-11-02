@@ -316,3 +316,5 @@
 - `docs/13` 更新 T304 与索引 worker 的旧结论。
 - 答辩准备：新增 `docs/18-rubric-spotcheck.md`（3 道边界题 × 3 臂的机器分、证据、人工打分栏）与 `docs/19-demo-checklist.md`（演示前/中/后检查与故障兜底），模板 `benchmarks/results/human_spotcheck.csv`。
 - 功能补齐：技能支持编辑/改名/删除（PATCH/DELETE /skills），设置里可操作；MCP 支持编辑与“调用需确认”开关（PATCH /mcp/servers，env 留空保留）；会话支持重命名与标题搜索/分页（PATCH /conversations + q/limit/offset），AI 历史面板加搜索与加载更多。
+- 聊天支持重新生成与编辑重发：`regenerate` 复用最后一条用户消息并替换尾部回答；`edit_message_id` 更新用户消息并删除其后消息；前端消息列表同步截断。
+- 编辑器可编辑并保存：Monaco `readOnly` 可配置，Ctrl+S / 保存按钮调用 `PUT /file`，沿用路径守卫并拒绝 `.env`、二进制与超大内容。

@@ -14,6 +14,7 @@ import {
   Loader2,
   Pencil,
   Plus,
+  RefreshCw,
   Settings2,
   Sparkles,
   User,
@@ -66,6 +67,8 @@ export function AiPanel({
   const [skillDetail, setSkillDetail] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null);
   const [renameTitle, setRenameTitle] = useState("");
+  const [editTarget, setEditTarget] = useState<UiMessage | null>(null);
+  const [editText, setEditText] = useState("");
   const {
     messages,
     input,
@@ -80,6 +83,8 @@ export function AiPanel({
     startNewSession,
     openConversation,
     send,
+    regenerate,
+    editMessage,
     stop,
     interaction,
     resolveInteraction,
@@ -393,8 +398,28 @@ export function AiPanel({
           </div>
         ) : (
           <div className="space-y-4">
-            {messages.map((message) => (
-              <MessageRow key={message.id} message={message} onCitation={openCitation} />
+            {messages.map((message, index) => (
+              <MessageRow
+                key={message.id}
+                message={message}
+                onCitation={openCitation}
+                onEdit={
+                  message.role === "user" && !pending
+                    ? () => {
+                        setEditTarget(message);
+                        setEditText(message.content);
+                      }
+                    : undefined
+                }
+                onRegenerate={
+                  message.role === "assistant" &&
+                  index === messages.length - 1 &&
+                  !message.streaming &&
+                  !pending
+                    ? () => void regenerate()
+                    : undefined
+                }
+              />
             ))}
           </div>
         )}
@@ -688,6 +713,36 @@ export function AiPanel({
       </Modal>
 
       <Modal
+        open={Boolean(editTarget)}
+        onOpenChange={(value) => !value && setEditTarget(null)}
+        title={t("chat.editTitle")}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setEditTarget(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              disabled={!editText.trim()}
+              onClick={() => {
+                if (editTarget) {
+                  void editMessage(editTarget.id, editText);
+                  setEditTarget(null);
+                }
+              }}
+            >
+              {t("chat.editSend")}
+            </Button>
+          </>
+        }
+      >
+        <Textarea
+          value={editText}
+          onChange={(event) => setEditText(event.target.value)}
+          rows={4}
+        />
+      </Modal>
+
+      <Modal
         open={Boolean(renameTarget)}
         onOpenChange={(value) => !value && setRenameTarget(null)}
         title={t("chat.renameTitle")}
@@ -726,18 +781,33 @@ export function AiPanel({
 function MessageRow({
   message,
   onCitation,
+  onRegenerate,
+  onEdit,
 }: {
   message: UiMessage;
   onCitation: (citation: Citation) => void;
+  onRegenerate?: () => void;
+  onEdit?: () => void;
 }) {
   const { t } = useI18n();
 
   if (message.role === "user") {
     return (
-      <div className="flex justify-end gap-2">
+      <div className="group flex justify-end gap-2">
         <div className="max-w-[88%] whitespace-pre-wrap rounded-xl rounded-br-sm border border-accent/20 bg-accent/[0.08] px-2.5 py-1.5 text-[12px] leading-relaxed text-slate-100">
           {message.content}
         </div>
+        {onEdit ? (
+          <button
+            type="button"
+            onClick={onEdit}
+            title={t("chat.editMessage")}
+            aria-label={t("chat.editMessage")}
+            className="mt-0.5 h-6 w-6 shrink-0 rounded-md text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100"
+          >
+            <Pencil className="mx-auto h-3 w-3" />
+          </button>
+        ) : null}
         <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-line bg-white/[0.04]">
           <User className="h-3 w-3 text-slate-400" />
         </div>
@@ -863,6 +933,16 @@ function MessageRow({
             <AlertTriangle className="mt-0.5 h-2.5 w-2.5 shrink-0" />
             <span>{t("chat.unverified", { count: message.unverified.length })}</span>
           </div>
+        ) : null}
+        {onRegenerate ? (
+          <button
+            type="button"
+            onClick={onRegenerate}
+            className="mt-2 inline-flex items-center gap-1 rounded border border-line bg-white/[0.02] px-1.5 py-0.5 text-[10px] text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
+          >
+            <RefreshCw className="h-2.5 w-2.5" />
+            {t("chat.regenerate")}
+          </button>
         ) : null}
       </div>
     </div>

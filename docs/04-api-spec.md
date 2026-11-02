@@ -315,6 +315,17 @@
 
 限制：单文件最大 1MB；超出返回 `413 FILE_TOO_LARGE`。二进制返回 `415 FILE_BINARY`。
 
+### PUT /api/workspaces/{workspace_id}/file?path=
+
+保存编辑器内容（UTF-8 文本）：
+
+```json
+{ "content": "完整的文件内容" }
+```
+
+后端复用读取时的路径守卫：拒绝越界路径、`.git`、`.env*`、二进制文件与超过 40 万字符的内容；
+返回保存后的 `FileContent`。
+
 ### GET /api/workspaces/{workspace_id}/symbols?q=&kind=&language=&limit=
 
 ```json
@@ -384,7 +395,12 @@
 
 ### POST /api/workspaces/{workspace_id}/chat/stream
 
-请求体同上，返回 `text/event-stream`（SSE）。事件顺序：
+请求体同上，返回 `text/event-stream`（SSE）。额外字段：
+
+- `regenerate: true`：复用会话里最后一条用户消息，删除其后的回答并重新生成；
+- `edit_message_id`：编辑指定用户消息为本次 `message`，并删除它之后的所有消息后再生成。
+
+事件顺序：
 
 | event | data | 说明 |
 |---|---|---|
