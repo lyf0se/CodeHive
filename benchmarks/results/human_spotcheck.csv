@@ -1,0 +1,10 @@
+task_id,arm,run_id,machine_correctness,machine_minimality,machine_test_result,machine_hallucination,human_correctness,human_minimality,human_test_result,human_hallucination,consistent,note
+py-hard-001,single,7390cd7a-54f5-4d6c-a45f-7281beea8808,0,2,0,1,,,,,,patch 未落盘，既有测试失败
+py-hard-001,direct,614fa110-713d-4150-8e12-f33da6ee27e3,0,2,0,1,,,,,,patch_failed；缺 test_order_service.py
+py-hard-001,supervisor,b9b0a9a1-1c29-40d8-b831-0f6bf921a5a1,2,2,2,1,,,,,,落盘且 18 passed
+jv-hard-001,single,255f5f1f-4d0c-43c8-8f03-cd66596a0afc,2,2,2,1,,,,,,三个方法 + 2 个测试
+jv-hard-001,direct,d37af8a0-634d-45d4-ac5c-54d08f55673b,2,2,1,1,,,,,,实现齐全但未补测试
+jv-hard-001,supervisor,ffd64d9a-3fe9-4af5-86cf-b5e0df0fb333,0,1,0,1,,,,,,patch 未落盘；测试缺 assertFalse 导入
+jv-hard-002,single,6910030b-bab4-41f2-a1aa-6dd84063c492,1,2,1,1,,,,,,只有 Order.java；缺 shipOrder 与测试
+jv-hard-002,direct,dd9edbe8-9aa8-49c2-b0c9-55ca396323af,0,2,0,1,,,,,,patch_failed；diff 含 shipOrder 与测试
+jv-hard-002,supervisor,78c72823-718a-4e4f-9853-17312e69c8f9,1,2,1,0,,,,,,回答声称 shipOrder/测试，diff 没有

@@ -314,3 +314,4 @@
 - `docs/11` 修正“测试生成（D 组）尚未实现”和已删除的 Overview / AI Workspace 页面名，
   新增 §5.1 可选加分演示（设置弹窗、技能/MCP、上下文用量、git diff、F 组结果）。
 - `docs/13` 更新 T304 与索引 worker 的旧结论。
+- 答辩准备：新增 `docs/18-rubric-spotcheck.md`（3 道边界题 × 3 臂的机器分、证据、人工打分栏）与 `docs/19-demo-checklist.md`（演示前/中/后检查与故障兜底），模板 `benchmarks/results/human_spotcheck.csv`。

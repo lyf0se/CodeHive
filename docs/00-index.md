@@ -31,6 +31,8 @@ CodeHive 是一个 **local-first** 的研发协同平台：接入本地项目或
 | 15 | [Agent Harness](15-agent-harness.md) | 指令链、工具循环、压缩、子代理怎么设计 | 开发 / 答辩 |
 | 16 | [Hooks、记忆与评测](16-hooks-memory-and-agent-eval.md) | 工具钩子、记忆整理、F 组评测怎么做 | 开发 / 论文 |
 | 17 | [剩余工作清单](17-remaining-work.md) | 还有哪些没做、按什么顺序做 | 项目管理 / 答辩 |
+| 18 | [Rubric 人工抽查](18-rubric-spotcheck.md) | 哪 3 道题要人工复核、证据在哪 | 答辩 / 论文 |
+| 19 | [演示检查清单](19-demo-checklist.md) | 演示前中后各检查什么 | 答辩 |
 
 ## 3. 推荐阅读顺序
 
@@ -132,7 +134,7 @@ Kubernetes 部署
 
 | 模块 | 设计 | 代码 | 备注 |
 |---|---|---|---|
-| 文档 | ✅ | — | 本套 18 份（含 14–17） |
+| 文档 | ✅ | — | 本套 20 份（含 14–19） |
 | 后端 API | ✅ | ✅ | FastAPI + PostgreSQL/pgvector + Redis |
 | 前端工作台 | ✅ | ✅ | VS Code 式布局、浅/深色、设置弹窗 |
 | 工作区接入 | ✅ | ✅ | 本地 + Git 克隆（HTTPS 守卫） |
