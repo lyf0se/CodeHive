@@ -15,6 +15,7 @@ from typing import Any
 from app.agents.chat_tools import BUILTIN_SCHEMAS, run_builtin, tool_summary
 from app.agents.gateway import LLMGateway
 from app.agents.text_utils import FINAL_ANSWER_NUDGE, sanitize_model_text
+from app.core.config import settings
 from app.core.db import SessionLocal
 
 MAX_ROUNDS = 4
@@ -66,8 +67,9 @@ async def run_task(
     prompt: str,
     description: str = "",
     extra_system: str = "",
-    max_rounds: int = MAX_ROUNDS,
+    max_rounds: int | None = None,
 ) -> SubagentResult:
+    rounds_limit = max(1, max_rounds or settings.agent_subagent_rounds)
     messages: list[dict[str, Any]] = [
         {
             "role": "system",
@@ -78,7 +80,7 @@ async def run_task(
     steps: list[dict[str, str]] = []
 
     try:
-        for round_index in range(1, max_rounds + 1):
+        for round_index in range(1, rounds_limit + 1):
             result = await gateway.complete_with_tools(
                 messages, _tools(), tool_choice="auto", temperature=0
             )
@@ -127,7 +129,7 @@ async def run_task(
             ok=True,
             description=description,
             content=(await _final_answer(gateway, messages))[:MAX_RESULT_CHARS],
-            rounds=max_rounds,
+            rounds=rounds_limit,
             steps=steps,
         )
     except Exception as exc:  # 子代理失败不能拖垮主对话

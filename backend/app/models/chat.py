@@ -45,6 +45,9 @@ class Message(Base, TimestampMixin):
     role: Mapped[str] = mapped_column(String(16), nullable=False, default=MessageRole.USER.value)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     citations: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    # 工具步骤与任务清单随回答落库，刷新/重开会话后仍能看到执行过程。
+    steps: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    todos: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     agent_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
 
     __table_args__ = (Index("ix_messages_conversation", "conversation_id", "created_at"),)

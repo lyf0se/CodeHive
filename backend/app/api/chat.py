@@ -16,6 +16,7 @@ from app.schemas.chat import (
     ChatRequest,
     ChatResponse,
     ContextStatsOut,
+    ArchivedPurgeOut,
     ConversationOut,
     ConversationUpdate,
     MessageOut,
@@ -114,6 +115,20 @@ async def archive_conversation(
     return await chat_service.set_conversation_archived(
         db, workspace_id, conversation_id, payload.archived
     )
+
+
+@router.delete("/conversations/archived", response_model=ArchivedPurgeOut)
+async def purge_archived(
+    workspace_id: uuid.UUID,
+    older_than_days: int = 30,
+    db: AsyncSession = Depends(get_db),
+) -> ArchivedPurgeOut:
+    """清理超过保留期的归档会话（默认 30 天）。"""
+    await workspace_service.get_workspace(db, workspace_id)
+    deleted = await chat_service.purge_archived_conversations(
+        db, workspace_id, older_than_days
+    )
+    return ArchivedPurgeOut(deleted=deleted)
 
 
 @router.delete("/conversations/{conversation_id}", status_code=204)

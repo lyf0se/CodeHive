@@ -74,6 +74,9 @@ class Settings(BaseSettings):
     request_log_slow_ms: int = 500
     # 可选的 API Token；为空时不做鉴权（local-first 默认）。
     api_token: str = ""
+    # Agent 工具循环与子代理轮次上限。
+    agent_max_tool_rounds: int = 4
+    agent_subagent_rounds: int = 4
     sandbox_python_image: str = "codehive/sandbox-python:0.1"
     sandbox_java_image: str = "codehive/sandbox-java:0.1"
     sandbox_java_cache_volume: str = "codehive-m2"

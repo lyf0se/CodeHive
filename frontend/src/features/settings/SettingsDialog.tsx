@@ -147,6 +147,15 @@ export function SettingsDialog({
     onError: (error: Error) => toast.error(t("set.sessionFailed"), { description: error.message }),
   });
 
+  const purgeArchived = useMutation({
+    mutationFn: () => api.purgeArchived(workspaceId!, 30),
+    onSuccess: (data) => {
+      toast.success(t("set.purged", { count: data.deleted }));
+      queryClient.invalidateQueries({ queryKey: ["conversations-archived", workspaceId] });
+    },
+    onError: (error: Error) => toast.error(t("set.sessionFailed"), { description: error.message }),
+  });
+
   const deleteSession = useMutation({
     mutationFn: (id: string) => api.deleteConversation(workspaceId!, id),
     onSuccess: () => {
@@ -375,6 +384,9 @@ export function SettingsDialog({
             loading={archived.isLoading}
             onRestore={(id) => restoreSession.mutate(id)}
             onDelete={(session) => setDeleteTarget(session)}
+            onPurge={() => {
+              if (window.confirm(t("set.purgeConfirm"))) purgeArchived.mutate();
+            }}
           />
         ) : section === "knowledge" ? (
           <div className="space-y-4">
@@ -1166,17 +1178,24 @@ function SessionsSection({
   loading,
   onRestore,
   onDelete,
+  onPurge,
 }: {
   sessions: Conversation[];
   loading: boolean;
   onRestore: (id: string) => void;
   onDelete: (session: Conversation) => void;
+  onPurge: () => void;
 }) {
   const { t } = useI18n();
 
   return (
     <section className="panel p-4">
-      <div className="mono-label">{t("set.nav.sessions")}</div>
+      <div className="flex items-center gap-2">
+        <div className="mono-label">{t("set.nav.sessions")}</div>
+        <Button size="sm" variant="ghost" className="ml-auto" onClick={onPurge}>
+          {t("set.purgeArchived")}
+        </Button>
+      </div>
       <p className="mt-1 text-[10.5px] text-slate-600">{t("set.sessionsHint")}</p>
       {loading ? (
         <PageLoading label={t("common.loading")} />

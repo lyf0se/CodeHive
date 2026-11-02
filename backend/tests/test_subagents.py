@@ -10,6 +10,7 @@ import pytest
 
 from app.agents.gateway import ToolCall, ToolLLMResult
 from app.agents.subagents import run_task
+from app.core.config import settings
 from app.services.chat_service import (
     PreparedChat,
     _allowed_tool_names,
@@ -172,7 +173,7 @@ async def test_tool_loop_forces_a_final_answer_after_max_rounds(tmp_path: Path) 
     assert prepared.tool_answer == "最终回答"
     assert [payload["status"] for name, payload in events if name == "step"].count(
         "done"
-    ) == 3
+    ) == settings.agent_max_tool_rounds
 
 
 @pytest.mark.asyncio

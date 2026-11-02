@@ -481,6 +481,11 @@ export const api = {
       `/workspaces/${id}/conversations/${conversationId}/archive`,
       { method: "POST", body: JSON.stringify({ archived }) },
     ),
+  purgeArchived: (id: string, olderThanDays = 30) =>
+    request<{ deleted: number }>(
+      `/workspaces/${id}/conversations/archived?older_than_days=${olderThanDays}`,
+      { method: "DELETE" },
+    ),
   deleteConversation: (id: string, conversationId: string) =>
     request<void>(`/workspaces/${id}/conversations/${conversationId}`, {
       method: "DELETE",

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -62,4 +63,10 @@ class MessageOut(BaseModel):
     role: str
     content: str
     citations: list[Citation] = Field(default_factory=list)
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+    todos: list[dict[str, Any]] = Field(default_factory=list)
     created_at: str
+
+class ArchivedPurgeOut(BaseModel):
+    deleted: int = 0
+

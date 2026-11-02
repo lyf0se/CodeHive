@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import delete, func, select
@@ -486,16 +486,37 @@ async def stream_answer(
 
     content = prepared.direct_answer
     extra_citations: list[dict[str, Any]] = []
+    steps: list[dict[str, Any]] = []
+    todos: list[dict[str, Any]] = []
+
+    def record(event: str, payload: dict[str, Any]) -> None:
+        if event == "step":
+            entry = {
+                key: payload.get(key)
+                for key in ("id", "tool", "status", "args", "summary")
+                if payload.get(key) is not None
+            }
+            for index, existing in enumerate(steps):
+                if existing.get("id") == entry.get("id"):
+                    steps[index] = {**existing, **entry}
+                    return
+            steps.append(entry)
+        elif event == "todo":
+            todos.clear()
+            todos.extend(payload.get("items") or [])
+
     gateway = LLMGateway()
     if content:
         yield "delta", {"text": content}
     async for event, payload in _expand_commands_stream(prepared):
+        record(event, payload)
         yield event, payload
 
     if content or not gateway.configured:
         pass
     elif prepared.fork_skill is not None:
         async for event, payload in _run_fork_skill(gateway, prepared):
+            record(event, payload)
             yield event, payload
             if event == "delta":
                 content += str(payload.get("text") or "")
@@ -522,6 +543,7 @@ async def stream_answer(
                 async for event, payload in _run_tool_loop(
                     gateway, messages, tools, mapping, prepared, extra_citations
                 ):
+                    record(event, payload)
                     yield event, payload
             except asyncio.CancelledError:
                 raise
@@ -565,6 +587,8 @@ async def stream_answer(
                 content,
                 citations,
                 prepared.context_stats,
+                steps,
+                todos,
             )
     except Exception:
         logger.exception("could not persist streamed assistant message")
@@ -780,7 +804,7 @@ async def _run_tool_loop(
     prepared: PreparedChat,
     extra_citations: list[dict[str, Any]],
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
-    for _ in range(3):
+    for _ in range(max(1, settings.agent_max_tool_rounds)):
         result = await gateway.complete_with_tools(
             messages, tools, tool_choice="auto", temperature=0
         )
@@ -1126,12 +1150,16 @@ async def _save_assistant(
     content: str,
     citations: list[Citation],
     stats: dict[str, int] | None = None,
+    steps: list[dict[str, Any]] | None = None,
+    todos: list[dict[str, Any]] | None = None,
 ) -> Message:
     assistant_message = Message(
         conversation_id=conversation_id,
         role=MessageRole.ASSISTANT.value,
         content=content,
         citations=[citation.model_dump() for citation in citations],
+        steps=steps or [],
+        todos=todos or [],
     )
     db.add(assistant_message)
     conversation = await db.get(Conversation, conversation_id)
@@ -1236,6 +1264,21 @@ async def conversation_context(
     )
 
 
+async def purge_archived_conversations(
+    db: AsyncSession, workspace_id: uuid.UUID, older_than_days: int = 30
+) -> int:
+    cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, older_than_days))
+    result = await db.execute(
+        delete(Conversation).where(
+            Conversation.workspace_id == workspace_id,
+            Conversation.archived_at.is_not(None),
+            Conversation.archived_at < cutoff,
+        )
+    )
+    await db.commit()
+    return int(result.rowcount or 0)
+
+
 async def _conversation_for_workspace(
     db: AsyncSession, workspace_id: uuid.UUID, conversation_id: uuid.UUID
 ) -> Conversation:
@@ -1269,6 +1312,8 @@ async def list_messages(
             role=item.role,
             content=item.content,
             citations=[Citation(**citation) for citation in item.citations or []],
+            steps=item.steps or [],
+            todos=item.todos or [],
             created_at=item.created_at.isoformat(),
         )
         for item in rows

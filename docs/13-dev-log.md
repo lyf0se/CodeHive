@@ -323,3 +323,4 @@
 - 工程化 D 系列：请求日志中间件（X-Request-ID、慢请求/错误 INFO、其余 DEBUG）；CodeViewer/DiffViewer 改懒加载，代码页 chunk 3.69 MB → 6.76 KB；新增 backend/frontend Dockerfile、nginx 反代与 docker-compose.app.yml。
 - D 系列收尾：可选 API Token 鉴权（后端中间件 + 前端本地令牌/401 弹窗 + 设置项）；
   Alembic 基线迁移（pgvector + HNSW）与 `alembic check` 通过；Playwright 两条 e2e（mock API）并接入 CI。
+- E/F 收尾：工具步骤与任务清单随消息落库（刷新可恢复）；工具/子代理轮次改为配置项；归档会话支持按 30 天清理；删除未使用的 index_worker。

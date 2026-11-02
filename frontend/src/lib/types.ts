@@ -174,6 +174,14 @@ export interface ChatMessage {
   role: "user" | "assistant" | "system";
   content: string;
   citations: Citation[];
+  steps?: {
+    id: string;
+    tool: string;
+    status: "running" | "done" | "error";
+    args?: string;
+    summary?: string;
+  }[];
+  todos?: { content: string; status: "pending" | "in_progress" | "completed" }[];
   created_at: string;
 }
 

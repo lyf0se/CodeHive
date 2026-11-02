@@ -461,6 +461,10 @@ LLM 未配置、或检索为空时，回退答案同样通过 `delta` 发送。�
 
 只有**已归档**的会话可以删除（否则 409 `conversation_not_archived`），删除会级联清理消息。
 
+### DELETE /api/workspaces/{workspace_id}/conversations/archived?older_than_days=30
+
+批量删除超过保留期的归档会话，返回 `{ "deleted": 3 }`。
+
 ### GET /api/workspaces/{workspace_id}/conversations/{conversation_id}/context
 
 最近一次请求的上下文用量（估算）：
@@ -484,6 +488,8 @@ token 数是估算值：ASCII 4 字符 / token、非 ASCII 1 字符 / token；`l
 `LLM_CONTEXT_WINDOW`（默认 1,000,000）。
 
 ### GET /api/conversations/{conversation_id}/messages
+
+消息项额外包含 `steps`（工具步骤）与 `todos`（任务清单），用于刷新后恢复执行过程。
 
 ### GET /api/workspaces/{workspace_id}/skills
 

@@ -95,6 +95,8 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
           role: item.role === "user" ? "user" : "assistant",
           content: item.content,
           citations: item.citations,
+          steps: item.steps,
+          todos: item.todos,
         })),
       );
     } catch (error) {
