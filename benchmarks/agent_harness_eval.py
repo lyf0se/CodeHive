@@ -29,6 +29,7 @@ import json
 import os
 import re
 import socket
+import statistics
 import subprocess
 import sys
 import time
@@ -47,12 +48,15 @@ RESULTS_DIR = REPO_ROOT / "benchmarks" / "results"
 DEFAULT_DATASET = REPO_ROOT / "benchmarks" / "datasets" / "agent_harness.json"
 DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 PROMPT_VERSION = "harness-v4"
+FLAT_START = "<!-- bench:flat:start -->"
+FLAT_END = "<!-- bench:flat:end -->"
 
 RESULT_FIELDS = [
     "task_id",
     "repeat",
     "passed",
     "path_recall",
+    "content_ok",
     "tool_ok",
     "tool_calls",
     "unverified",
@@ -304,10 +308,16 @@ def score(item: dict[str, Any], trace: dict[str, Any]) -> dict[str, Any]:
         str(c.get("path") or "") for c in trace.get("citations") or []
     )
     haystack = haystack.replace("\\", "/").lower()
+    answer = (trace.get("answer") or "").lower()
 
     expected = [str(path).replace("\\", "/").lower() for path in item.get("expect_paths") or []]
     hit = [path for path in expected if path in haystack]
     path_recall = len(hit) / len(expected) if expected else 1.0
+    expect_contains = [str(value).lower() for value in item.get("expect_contains") or []]
+    forbid_contains = [str(value).lower() for value in item.get("forbid_contains") or []]
+    content_ok = all(value in answer for value in expect_contains) and not any(
+        value in answer for value in forbid_contains
+    )
 
     tools = {item.get("tool") for item in trace.get("tool_calls") or [] if item.get("tool")}
     expected_tools = {str(name) for name in item.get("expect_tools") or []}
@@ -324,6 +334,7 @@ def score(item: dict[str, Any], trace: dict[str, Any]) -> dict[str, Any]:
     passed = (
         not trace.get("error")
         and path_recall >= 1.0
+        and content_ok
         and not trace.get("unverified")
         and not malformed
         and tool_calls <= budget
@@ -331,6 +342,7 @@ def score(item: dict[str, Any], trace: dict[str, Any]) -> dict[str, Any]:
     return {
         "passed": bool(passed),
         "path_recall": round(path_recall, 4),
+        "content_ok": bool(content_ok),
         "tool_ok": bool(tool_ok),
         "tool_calls": tool_calls,
         "unverified": len(trace.get("unverified") or []),
@@ -351,6 +363,93 @@ def write_csv(path: Path, rows: list[dict[str, Any]], fields: list[str]) -> None
             writer.writerow({field: row.get(field, "") for field in fields})
 
 
+def seed_memory(
+    base_url: str, workspace_id: str, item: dict[str, Any]
+) -> list[str]:
+    """为记忆题写入种子条目；返回需要清理的 entry id。"""
+    created: list[str] = []
+    try:
+        for entry in item.get("seed_memory") or []:
+            payload = {
+                "kind": entry.get("kind") or "fact",
+                "title": entry["title"],
+                "content": entry["content"],
+                "files": entry.get("files") or [],
+                "tags": entry.get("tags") or [],
+                "importance": int(entry.get("importance") or 4),
+                "pinned": bool(entry.get("pinned")),
+                "scope": entry.get("scope") or "project",
+                "dedupe": bool(entry.get("dedupe", True)),
+            }
+            result = api_request(
+                base_url,
+                "POST",
+                f"/api/workspaces/{workspace_id}/memory/entries",
+                payload,
+            )
+            created.append(str(result["id"]))
+        if item.get("seed_reflect") and created:
+            api_request(
+                base_url,
+                "POST",
+                f"/api/workspaces/{workspace_id}/memory/reflect?force=true",
+            )
+    except Exception:
+        cleanup_memory(base_url, workspace_id, created)
+        raise
+    return created
+
+
+def cleanup_memory(base_url: str, workspace_id: str, ids: list[str]) -> None:
+    for entry_id in ids:
+        try:
+            api_request(
+                base_url,
+                "DELETE",
+                f"/api/workspaces/{workspace_id}/memory/entries/{entry_id}?hard=true",
+            )
+        except ApiError as exc:
+            print(f"    warning: could not clean memory {entry_id}: {exc}", flush=True)
+
+
+def flat_seed(
+    workspace_root: Path, item: dict[str, Any]
+) -> tuple[bool, str]:
+    """把种子写进 v1 的 .codehive/memory.md，返回原始内容用于恢复。"""
+    path = workspace_root / ".codehive" / "memory.md"
+    existed = path.is_file()
+    original = path.read_text(encoding="utf-8") if existed else ""
+    lines: list[str] = []
+    for entry in item.get("seed_memory") or []:
+        title = str(entry.get("title") or "").strip()
+        content = " ".join(str(entry.get("content") or "").split())
+        if not title or not content:
+            continue
+        text = f"{title}：{content}"
+        files = [str(value) for value in entry.get("files") or []]
+        if files:
+            text += f"（文件：{'、'.join(files)}）"
+        lines.append(f"- {datetime.now(timezone.utc).date().isoformat()}: {text}")
+    if lines:
+        block = "\n".join([FLAT_START, *lines, FLAT_END])
+        prefix = original.rstrip()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            (prefix + "\n\n" if prefix else "") + block + "\n",
+            encoding="utf-8",
+        )
+    return existed, original
+
+
+def flat_restore(workspace_root: Path, backup: tuple[bool, str]) -> None:
+    path = workspace_root / ".codehive" / "memory.md"
+    existed, original = backup
+    if existed:
+        path.write_text(original, encoding="utf-8")
+    else:
+        path.unlink(missing_ok=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Agent Harness 可复现评测")
     parser.add_argument("--label", required=True, help="结果目录名，例如 2026-10-31-F-harness")
@@ -359,6 +458,12 @@ def main() -> None:
     parser.add_argument("--workspace", default=".", help="工作区根目录（默认本仓库）")
     parser.add_argument("--task", action="append", default=[], help="只跑指定任务 id，可重复")
     parser.add_argument("--repeat", type=int, default=1, help="每个任务重复次数")
+    parser.add_argument(
+        "--memory-mode",
+        choices=["tiered", "flat"],
+        default="tiered",
+        help="tiered=写入归档记忆并检索；flat=只写 .codehive/memory.md",
+    )
     parser.add_argument("--reindex", action="store_true", help="评测前强制重建索引")
     args = parser.parse_args()
 
@@ -394,6 +499,7 @@ def main() -> None:
         "index_job_id": workspace["active_index_job_id"],
         "git_commit": git_commit(),
         "repeat": args.repeat,
+        "memory_mode": args.memory_mode,
         "ai": ai_view(args.base_url),
     }
 
@@ -410,7 +516,20 @@ def main() -> None:
     for repeat in range(1, args.repeat + 1):
         for item in items:
             print(f"[{repeat}/{args.repeat}] {item['id']} ...", flush=True)
-            trace = run_task(args.base_url, workspace["id"], item)
+            seeded: list[str] = []
+            flat_backup: tuple[bool, str] | None = None
+            try:
+                if args.memory_mode == "flat":
+                    flat_backup = flat_seed(workspace_root, item)
+                else:
+                    seeded = seed_memory(
+                        args.base_url, workspace["id"], item
+                    )
+                trace = run_task(args.base_url, workspace["id"], item)
+            finally:
+                if flat_backup is not None:
+                    flat_restore(workspace_root, flat_backup)
+                cleanup_memory(args.base_url, workspace["id"], seeded)
             result = score(item, trace)
             result.update({"task_id": item["id"], "repeat": repeat})
             rows.append(result)
@@ -419,7 +538,7 @@ def main() -> None:
             task_hashes.setdefault(item["id"], []).append(digest)
 
             trace_payload = {
-                "config": {k: config[k] for k in ("dataset_version", "prompt_version", "index_job_id", "git_commit", "ai")},
+                "config": {k: config[k] for k in ("dataset_version", "prompt_version", "index_job_id", "git_commit", "memory_mode", "ai")},
                 "task": item,
                 "repeat": repeat,
                 "result": result,
@@ -445,16 +564,22 @@ def main() -> None:
         if len(runs) > 1:
             outcomes = {bool(item["passed"]) for item in runs}
             stability_values.append(1.0 if len(outcomes) == 1 else 0.0)
+    latencies = [int(row["latency_ms"]) for row in rows]
+    latency_stddev = (
+        round(statistics.pstdev(latencies), 1) if len(latencies) > 1 else 0.0
+    )
 
     summary = {
-        **{k: config[k] for k in ("label", "created_at", "dataset_version", "prompt_version", "index_job_id", "git_commit", "repeat", "ai")},
+        **{k: config[k] for k in ("label", "created_at", "dataset_version", "prompt_version", "index_job_id", "git_commit", "repeat", "memory_mode", "ai")},
         "tasks": len(task_runs),
         "runs": len(rows),
         "pass_rate": round(len(passed) / len(rows), 4) if rows else 0.0,
         "path_recall": round(sum(row["path_recall"] for row in rows) / len(rows), 4) if rows else 0.0,
+        "content_match_rate": round(sum(1 for row in rows if row["content_ok"]) / len(rows), 4) if rows else 0.0,
         "tool_match_rate": round(sum(1 for row in rows if row["tool_ok"]) / len(rows), 4) if rows else 0.0,
         "avg_tool_calls": round(sum(row["tool_calls"] for row in rows) / len(rows), 2) if rows else 0.0,
         "avg_latency_ms": int(sum(row["latency_ms"] for row in rows) / len(rows)) if rows else 0,
+        "latency_stddev_ms": latency_stddev,
         "avg_chars": int(sum(row["chars"] for row in rows) / len(rows)) if rows else 0,
         "unverified_refs": sum(row["unverified"] for row in rows),
         "rewritten_answers": sum(

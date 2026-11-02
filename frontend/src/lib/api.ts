@@ -24,6 +24,11 @@ import type {
   IndexJob,
   IndexStats,
   MCPServer,
+  MemoryDeleteResult,
+  MemoryEntry,
+  MemoryList,
+  MemoryReflectResult,
+  MemorySearchResult,
   Overview,
   Reference,
   RunDetail,
@@ -143,7 +148,9 @@ async function request<T>(
   return payload as T;
 }
 
-function query(params: Record<string, string | number | undefined>): string {
+function query(
+  params: Record<string, string | number | boolean | undefined>,
+): string {
   const search = new URLSearchParams();
   Object.entries(params).forEach(([key, value]) => {
     if (value !== undefined && value !== "") search.set(key, String(value));
@@ -376,6 +383,86 @@ export const api = {
 
     if (failure) throw failure;
   },
+  memoryEntries: (
+    id: string,
+    params: {
+      query?: string;
+      kind?: string;
+      scope?: string;
+      pinned?: boolean;
+      limit?: number;
+      offset?: number;
+    } = {},
+  ) =>
+    request<MemoryList>(
+      `/workspaces/${id}/memory/entries${query({
+        query: params.query,
+        kind: params.kind,
+        scope: params.scope,
+        pinned: params.pinned,
+        limit: params.limit,
+        offset: params.offset,
+      })}`,
+    ),
+  createMemory: (
+    id: string,
+    body: {
+      kind: string;
+      title: string;
+      content: string;
+      files?: string[];
+      tags?: string[];
+      importance?: number;
+      pinned?: boolean;
+      scope?: string;
+    },
+  ) =>
+    request<MemoryEntry>(`/workspaces/${id}/memory/entries`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateMemory: (
+    id: string,
+    entryId: string,
+    body: {
+      kind?: string;
+      title?: string;
+      content?: string;
+      files?: string[];
+      tags?: string[];
+      importance?: number;
+      pinned?: boolean;
+    },
+  ) =>
+    request<MemoryEntry>(`/workspaces/${id}/memory/entries/${entryId}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteMemory: (id: string, entryId: string, hard = false) =>
+    request<MemoryDeleteResult>(
+      `/workspaces/${id}/memory/entries/${entryId}${query({ hard })}`,
+      { method: "DELETE" },
+    ),
+  searchMemory: (
+    id: string,
+    body: {
+      query: string;
+      kind?: string;
+      scope?: string;
+      pinned?: boolean;
+      limit?: number;
+    },
+  ) =>
+    request<MemorySearchResult>(`/workspaces/${id}/memory/search`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  reflectMemory: (id: string, force = true) =>
+    request<MemoryReflectResult>(
+      `/workspaces/${id}/memory/reflect${query({ force })}`,
+      { method: "POST" },
+    ),
+
   skills: (id: string) => request<Skill[]>(`/workspaces/${id}/skills`),
   skill: (id: string, name: string) =>
     request<SkillDetail>(`/workspaces/${id}/skills/${encodeURIComponent(name)}`),

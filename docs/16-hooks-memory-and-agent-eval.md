@@ -73,6 +73,11 @@ LLM 失败或未配置时退化为确定性去重 + 截断（保留最新的条�
 - `GET /api/workspaces/{id}/memory` → 项目/全局条目、注入文本、生效 hooks
 - `POST /api/workspaces/{id}/memory/consolidate?force=true` → before/after、是否用了 LLM
 
+> 后续设计：把当前的扁平 `memory.md` 升级为“core + archival + episodic”三层，
+> 引入自动提取、结构化 observation 与渐进式检索，见
+> [21 · 分层记忆设计](21-memory-design.md)。Phase 1–3 已于 2026-11-02 实现；
+> 本文 §2 描述的是 v1 的整理逻辑，v2 的检索注入与评测见 21 §9。
+
 ## 3. Agent 运行的可复现评测（F 组）
 
 ### 3.1 数据集

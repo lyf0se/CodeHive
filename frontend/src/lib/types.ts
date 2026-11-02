@@ -478,3 +478,57 @@ export interface Overview {
   languages: Record<string, number>;
   recent_runs: AgentRun[];
 }
+
+export type MemoryKind =
+  | "preference"
+  | "constraint"
+  | "decision"
+  | "fact"
+  | "bugfix"
+  | "todo"
+  | "episode";
+
+export type MemoryScope = "project" | "global";
+
+export interface MemoryEntry {
+  id: string;
+  scope: MemoryScope;
+  kind: MemoryKind;
+  title: string;
+  content: string;
+  files: string[];
+  tags: string[];
+  source: string;
+  importance: number;
+  confidence: number;
+  pinned: boolean;
+  use_count: number;
+  conversation_id: string | null;
+  created_at: string;
+  last_used_at: string | null;
+}
+
+export interface MemoryList {
+  items: MemoryEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface MemorySearchResult {
+  items: MemoryEntry[];
+  index: string;
+}
+
+export interface MemoryDeleteResult {
+  archived: boolean;
+  deleted: boolean;
+}
+
+export interface MemoryReflectResult {
+  merged: number;
+  superseded: number;
+  archived: number;
+  promoted: number;
+  skipped: boolean;
+}

@@ -79,6 +79,16 @@ class Settings(BaseSettings):
     agent_subagent_rounds: int = 4
     sandbox_python_image: str = "codehive/sandbox-python:0.1"
     sandbox_java_image: str = "codehive/sandbox-java:0.1"
+    # 分层记忆：core memory 保留在 memory.md，归档记忆进 Postgres。
+    memory_v2_enabled: bool = True
+    memory_auto_extract_enabled: bool = True
+    memory_extract_model: str = ""
+    memory_extract_max_chars: int = 8000
+    memory_retrieval_top_k: int = 8
+    memory_inject_max_chars: int = 1200
+    memory_core_limit: int = 4000
+    memory_reflect_interval_hours: int = 24
+    memory_retention_days: int = 180
     sandbox_java_cache_volume: str = "codehive-m2"
     sandbox_timeout_python: int = 120
     sandbox_timeout_java: int = 300

@@ -37,6 +37,21 @@ describe("ContextBreakdown", () => {
     expect(screen.getByText("剩余空间")).toBeInTheDocument();
   });
 
+  it("shows core and retrieved memory separately", () => {
+    render(
+      <ContextBreakdown
+        stats={{
+          ...stats,
+          used: 540,
+          breakdown: { ...stats.breakdown, memory_core: 20, memory_retrieved: 20 },
+        }}
+      />,
+    );
+
+    expect(screen.getByText("核心记忆")).toBeInTheDocument();
+    expect(screen.getByText("检索记忆")).toBeInTheDocument();
+  });
+
   it("renders the model and conversation id", () => {
     render(<ContextBreakdown stats={stats} />);
 

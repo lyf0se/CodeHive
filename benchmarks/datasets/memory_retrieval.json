@@ -1,0 +1,84 @@
+{
+  "version": "v0.1",
+  "description": "分层记忆的检索质量用例：recall@k、precision@k、stale rate、注入字符数。",
+  "cases": [
+    {
+      "id": "m-pref-001",
+      "query": "流式接口方案",
+      "seed_memory": [
+        {
+          "title": "接口方案",
+          "content": "流式接口统一使用 SSE，不使用 WebSocket。",
+          "files": ["backend/app/api/chat.py"],
+          "importance": 5,
+          "pinned": true
+        }
+      ],
+      "relevant_titles": ["接口方案"],
+      "stale_markers": []
+    },
+    {
+      "id": "m-compact-001",
+      "query": "上下文压缩怎么做",
+      "seed_memory": [
+        {
+          "title": "上下文压缩方案",
+          "content": "把窗口外的旧消息折叠成摘要，摘要落库到 conversations.summary。",
+          "files": ["backend/app/agents/compaction.py"],
+          "importance": 5
+        }
+      ],
+      "relevant_titles": ["上下文压缩方案"],
+      "stale_markers": []
+    },
+    {
+      "id": "m-db-001",
+      "query": "数据库迁移",
+      "seed_memory": [
+        {
+          "title": "数据库迁移",
+          "content": "启动时通过 Alembic upgrade head 迁移。",
+          "files": ["backend/app/core/migrations.py"],
+          "importance": 4
+        }
+      ],
+      "relevant_titles": ["数据库迁移"],
+      "stale_markers": []
+    },
+    {
+      "id": "m-lang-001",
+      "query": "用户偏好用什么语言",
+      "seed_memory": [
+        {
+          "title": "回复语言偏好",
+          "content": "始终使用中文回复。",
+          "importance": 5,
+          "pinned": true
+        }
+      ],
+      "relevant_titles": ["回复语言偏好"],
+      "stale_markers": []
+    },
+    {
+      "id": "m-conflict-001",
+      "query": "当前接口方案",
+      "seed_memory": [
+        {
+          "title": "接口方案",
+          "content": "接口方案（旧，标记 WS-OLD）：使用 WebSocket。",
+          "importance": 2,
+          "dedupe": false
+        },
+        {
+          "title": "接口方案",
+          "content": "接口方案：改用 SSE。",
+          "importance": 5,
+          "dedupe": false
+        }
+      ],
+      "seed_reflect": true,
+      "relevant_titles": ["接口方案"],
+      "stale_markers": ["WS-OLD"]
+    }
+  ]
+}

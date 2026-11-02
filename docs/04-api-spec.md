@@ -553,9 +553,135 @@ token 数是估算值：ASCII 4 字符 / token、非 ASCII 1 字符 / token；`l
   "project": ["用中文回复"],
   "global_": [],
   "text": "记忆（.../memory.md）：\n- ...",
-  "hooks": ["pre_tool: read_file → python .codehive/hooks/guard.py"]
+  "hooks": ["pre_tool: read_file → python .codehive/hooks/guard.py"],
+  "entries": [
+    {
+      "id": "a1b2c3d4-...",
+      "scope": "project",
+      "kind": "decision",
+      "title": "接口统一使用 SSE",
+      "content": "聊天接口使用 SSE，不引入 WebSocket。",
+      "files": ["backend/app/api/chat.py"],
+      "tags": ["api"],
+      "source": "auto",
+      "importance": 4,
+      "confidence": 0.9,
+      "pinned": false,
+      "use_count": 2,
+      "conversation_id": "6f1c...",
+      "created_at": "2026-10-30T08:00:00Z",
+      "last_used_at": "2026-11-02T09:00:00Z"
+    }
+  ]
 }
 ```
+
+Phase 1 起，`remember` / `/remember` 会同时写入归档记忆；回答前按当前问题检索
+项目 + 全局记忆，注入 ≤ 1,200 字符的紧凑索引。`project` / `global_` / `text`
+保持兼容；`entries` 是未失效归档记忆的结构化列表（最多 100 条）。
+
+### GET /api/workspaces/{workspace_id}/memory/entries
+
+查询参数：`query`（可选，非空时走混合检索）、`kind`、`scope`（project/global）、
+`pinned`、`limit`（默认 50，最大 200）、`offset`。
+
+```json
+{
+  "items": [
+    {
+      "id": "a1b2c3d4-...",
+      "scope": "project",
+      "kind": "decision",
+      "title": "接口统一使用 SSE",
+      "content": "聊天接口使用 SSE。",
+      "files": ["backend/app/api/chat.py"],
+      "tags": ["api"],
+      "source": "auto",
+      "importance": 4,
+      "confidence": 0.9,
+      "pinned": true,
+      "use_count": 2,
+      "conversation_id": "6f1c...",
+      "created_at": "2026-10-30T08:00:00Z",
+      "last_used_at": "2026-11-02T09:00:00Z"
+    }
+  ],
+  "total": 1,
+  "limit": 50,
+  "offset": 0
+}
+```
+
+`query` 非空时走混合检索，`total` 是本次召回数量（向量 + 关键词融合后的上限），
+不是全库计数；无 `query` 时 `total` 是筛选后的总条数。
+
+### POST /api/workspaces/{workspace_id}/memory/entries
+
+```json
+{
+  "kind": "decision",
+  "title": "接口统一使用 SSE",
+  "content": "聊天接口使用 SSE。",
+  "files": ["backend/app/api/chat.py"],
+  "tags": ["api"],
+  "importance": 4,
+  "pinned": true,
+  "scope": "project"
+}
+```
+
+响应 `201`，返回单条 `MemoryEntryOut`。可选 `dedupe`（默认 `true`）用于控制是否
+复用相同/相似条目；测试或基准构造冲突样本时可设为 `false`。
+
+### PATCH /api/workspaces/{workspace_id}/memory/entries/{entry_id}
+
+```json
+{
+  "title": "接口统一用 SSE",
+  "content": "更新后的内容。",
+  "files": ["backend/app/api/chat.py"],
+  "tags": ["api", "streaming"],
+  "importance": 5,
+  "pinned": false
+}
+```
+
+只传需要修改的字段；标题/内容变化会重新计算 embedding。
+
+### DELETE /api/workspaces/{workspace_id}/memory/entries/{entry_id}?hard=false
+
+默认归档（`archived` 非空，不再注入）；`hard=true` 永久删除。
+
+```json
+{ "archived": true, "deleted": false }
+```
+
+### POST /api/workspaces/{workspace_id}/memory/search
+
+```json
+{ "query": "接口用什么", "kind": "decision", "scope": "project", "limit": 8 }
+```
+
+返回结构化条目和紧凑索引：
+
+```json
+{
+  "items": [{ "id": "a1b2c3d4-...", "title": "接口统一使用 SSE" }],
+  "index": "[#a1b2c3d4] 决策 · 接口统一使用 SSE · 2026-10-30 · backend/app/api/chat.py"
+}
+```
+
+### POST /api/workspaces/{workspace_id}/memory/reflect?force=true
+
+对项目与全局记忆做一次反思：同题冲突保留最新、相似条目合并、低价值旧条目归档、
+重新渲染 core memory。
+
+```json
+{ "merged": 1, "superseded": 2, "archived": 0, "promoted": 1, "skipped": false }
+```
+
+`force=false` 时按 `MEMORY_REFLECT_INTERVAL_HOURS` 限流；近期已经整理过则返回
+`skipped: true`。
 
 ### POST /api/workspaces/{workspace_id}/memory/consolidate?force=true
 

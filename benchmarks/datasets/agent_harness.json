@@ -1,5 +1,5 @@
 {
-  "version": "v0.3",
+  "version": "v0.4",
   "description": "F 组：Agent Harness 可复现评测。12 个针对 CodeHive 仓库自身的可核实问题，覆盖工具循环、技能、MCP、索引、测试、前端渲染、上下文压缩、hooks、记忆、引用校验、git diff 与设置界面；检查回答是否引用预期文件、是否用了检索/读文件工具、是否超预算；轨迹写入 results/<label>/traces/。",
   "items": [
     {
@@ -168,6 +168,114 @@
         "read_file"
       ],
       "max_tool_calls": 15,
+      "max_seconds": 240
+    },
+    {
+      "id": "h-memory-002",
+      "prompt": "之前约定的流式接口方案是什么？只根据长期记忆回答，说明方案和相关文件；不需要读代码，不要给行号。",
+      "seed_memory": [
+        {
+          "kind": "decision",
+          "title": "流式接口方案约定",
+          "content": "流式接口统一使用 SSE，不使用 WebSocket。",
+          "files": [
+            "backend/app/api/chat.py"
+          ],
+          "tags": [
+            "api",
+            "streaming"
+          ],
+          "importance": 5,
+          "pinned": true
+        }
+      ],
+      "expect_paths": [
+        "backend/app/api/chat.py"
+      ],
+      "expect_contains": [
+        "SSE"
+      ],
+      "forbid_contains": [
+        "改用 WebSocket"
+      ],
+      "expect_tools": [
+        "search_memory",
+        "get_memory"
+      ],
+      "max_tool_calls": 12,
+      "max_seconds": 240
+    },
+    {
+      "id": "h-memory-003",
+      "prompt": "之前确认的上下文压缩方案是什么？只根据长期记忆回答，说明方案和相关文件；不需要读代码，不要给行号。",
+      "seed_memory": [
+        {
+          "kind": "decision",
+          "title": "上下文压缩方案",
+          "content": "上下文压缩使用 LLM 把窗口外的旧消息折叠成摘要，摘要落库到 conversations.summary；失败时保留旧摘要。",
+          "files": [
+            "backend/app/agents/compaction.py"
+          ],
+          "tags": [
+            "context",
+            "compaction"
+          ],
+          "importance": 5
+        }
+      ],
+      "expect_paths": [
+        "backend/app/agents/compaction.py"
+      ],
+      "expect_contains": [
+        "摘要"
+      ],
+      "expect_tools": [
+        "search_memory",
+        "get_memory"
+      ],
+      "max_tool_calls": 12,
+      "max_seconds": 240
+    },
+    {
+      "id": "h-memory-004",
+      "prompt": "最近确认的接口方案是什么？只根据当前有效的长期记忆回答，说明方案和相关文件；不需要读代码，不要给行号。",
+      "seed_memory": [
+        {
+          "kind": "decision",
+          "title": "接口方案",
+          "content": "接口方案（旧，标记 WS-OLD）：使用 WebSocket。",
+          "files": [
+            "backend/app/api/chat.py"
+          ],
+          "importance": 2,
+          "dedupe": false
+        },
+        {
+          "kind": "decision",
+          "title": "接口方案",
+          "content": "接口方案：改用 SSE。",
+          "files": [
+            "backend/app/api/chat.py"
+          ],
+          "importance": 5,
+          "dedupe": false
+        }
+      ],
+      "seed_reflect": true,
+      "expect_paths": [
+        "backend/app/api/chat.py"
+      ],
+      "expect_contains": [
+        "SSE"
+      ],
+      "forbid_contains": [
+        "WS-OLD"
+      ],
+      "expect_tools": [
+        "search_memory",
+        "get_memory"
+      ],
+      "max_tool_calls": 12,
       "max_seconds": 240
     }
   ]

@@ -11,6 +11,7 @@ from app.models.index import (
     RepoFile,
     Symbol,
 )
+from app.models.memory import MemoryEntry, MemoryJob
 from app.models.test import TestRun
 from app.models.workspace import Workspace
 
@@ -24,6 +25,8 @@ __all__ = [
     "EmbeddingCache",
     "FileImport",
     "IndexJob",
+    "MemoryEntry",
+    "MemoryJob",
     "Message",
     "Relation",
     "RepoFile",

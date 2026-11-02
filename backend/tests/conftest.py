@@ -1,0 +1,49 @@
+from __future__ import annotations
+
+import uuid
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import delete
+
+from app.core.db import SessionLocal, engine, init_db
+from app.models.workspace import Workspace
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def database_ready():
+    try:
+        # 前面的测试可能已经在别的 event loop 里用过全局 engine；
+        # 先释放旧连接，避免把死连接带进当前的 session loop。
+        try:
+            await engine.dispose()
+        except Exception:
+            pass
+        await init_db()
+    except Exception as exc:  # pragma: no cover - depends on local services
+        pytest.skip(f"Postgres unavailable: {exc}")
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def db_session(database_ready):
+    async with SessionLocal() as session:
+        yield session
+        await session.rollback()
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def workspace(db_session, tmp_path):
+    workspace = Workspace(
+        name=f"memory-test-{uuid.uuid4().hex[:8]}",
+        root_path=str(tmp_path),
+    )
+    db_session.add(workspace)
+    await db_session.commit()
+    await db_session.refresh(workspace)
+    try:
+        yield workspace
+    finally:
+        await db_session.execute(
+            delete(Workspace).where(Workspace.id == workspace.id)
+        )
+        await db_session.commit()

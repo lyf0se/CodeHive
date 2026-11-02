@@ -117,6 +117,27 @@ async def test_chat_tool_set_filters_by_skill_permissions(monkeypatch, tmp_path)
     assert {"search_code", "read_file", "list_dir", "run_subagent"} <= full_names
 
 
+@pytest.mark.asyncio
+async def test_chat_tool_set_hides_v2_memory_tools_when_disabled(
+    monkeypatch, tmp_path
+) -> None:
+    from app.core.config import settings
+    from app.mcp import registry as mcp_registry
+
+    async def no_mcp(root):
+        return [], {}
+
+    monkeypatch.setattr(mcp_registry, "chat_tools", no_mcp)
+    monkeypatch.setattr(settings, "memory_v2_enabled", False)
+
+    tools, _ = await _chat_tool_set(tmp_path, [])
+    names = {schema["function"]["name"] for schema in tools}
+
+    assert "search_memory" not in names
+    assert "get_memory" not in names
+    assert "remember" in names
+
+
 def test_tool_summary_reports_content_size() -> None:
     from app.agents.chat_tools import tool_summary
 

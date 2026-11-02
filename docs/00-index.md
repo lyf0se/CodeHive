@@ -33,6 +33,7 @@ CodeHive 是一个 **local-first** 的研发协同平台：接入本地项目或
 | 17 | [剩余工作清单](17-remaining-work.md) | 还有哪些没做、按什么顺序做 | 项目管理 / 答辩 |
 | 18 | [Rubric 人工抽查](18-rubric-spotcheck.md) | 哪 3 道题要人工复核、证据在哪 | 答辩 / 论文 |
 | 19 | [演示检查清单](19-demo-checklist.md) | 演示前中后各检查什么 | 答辩 |
+| 21 | [分层记忆设计](21-memory-design.md) | 记忆怎么从 4 KB 便签升级为可检索的分层记忆 | 开发 / 论文 |
 
 ## 3. 推荐阅读顺序
 
@@ -144,6 +145,7 @@ Kubernetes 部署
 | 评测 | ✅ | ✅ | A / B / D / E / F 组，结果在 `benchmarks/results` |
 | Agent Harness | ✅ | ✅ | 技能、MCP、工具循环、hooks、记忆、子代理 |
 | CI 与测试 | ✅ | ✅ | GitHub Actions + 240 项后端测试 + 19 项前端测试 |
+| 长期记忆 v2 | ✅ | ✅ | Phase 1–3 已实现（表、提取、检索、工具、API、面板、反思、episode、评测）；3 轮扁平/分层对比与 UI 走查完成，见 [21](21-memory-design.md) |
 | 部署与鉴权 | ✅ | ✅ | 容器化（D2）+ 可选 API Token（D1）；Alembic 基线已接入（D3） |
 
 图例：✅ 完成 / 🚧 进行中 / ⏳ 未开始。未完成项的详细说明与优先级见

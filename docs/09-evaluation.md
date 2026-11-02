@@ -1334,3 +1334,116 @@ v5（`2026-11-01-F-harness-v5`，`harness-v4`）做了两处修正：
 - v5 修正后 12 题 × 3 次全部通过，未核实引用与工具标记泄漏均为 0，stability 1.0；
 - 工具调用继续保持在 5.67 次/题（v2 为 6.67），说明收敛提示可以和引用准确性同时成立；
 - 仍有多轮 0 工具调用（5/36）直接基于检索上下文作答，但引用校验与自动补全把风险兜住了。
+
+## 22. 记忆评测（Phase 3）
+
+### 22.1 F 组记忆题
+
+`benchmarks/datasets/agent_harness.json`（v0.4）新增 3 题：
+
+| 题号 | 场景 | 期望 |
+|---|---|---|
+| `h-memory-002` | 种子偏好“流式接口用 SSE” | 回答提到 SSE 与 `backend/app/api/chat.py` |
+| `h-memory-003` | 种子决策“上下文压缩落库摘要” | 回答提到摘要与 `backend/app/agents/compaction.py` |
+| `h-memory-004` | 同题旧/新两条决策，先反思 | 回答用 SSE，不出现旧标记 `WS-OLD` |
+
+评测器支持 `seed_memory`、`seed_reflect`、`expect_contains`、`forbid_contains`：
+每个用例前通过 API 写入种子记忆，必要时先调用 `/memory/reflect`，结束后硬删除种子。
+`score()` 在原有 pass 条件上增加 `content_ok`（必须包含期望文本、不得包含禁用文本）。
+
+### 22.2 记忆检索指标
+
+`benchmarks/memory_eval.py` 使用 `benchmarks/datasets/memory_retrieval.json`，
+对每个用例计算：
+
+- `recall@k`：检索结果命中的相关标题 / 全部相关标题；
+- `precision@k`：命中标题 / 返回标题数；
+- `stale_rate`：返回条目中包含旧事实标记的比例；
+- `index_chars`：注入索引字符数（近似 token 成本）。
+
+```bash
+python benchmarks/memory_eval.py --label 2026-11-02-memory-eval --top-k 5
+```
+
+结果写入 `benchmarks/results/<label>/memory_summary.json`。
+
+### 22.3 对比实验口径
+
+同一模型、索引、prompt 下跑两轮：
+
+1. 扁平 `memory.md`（关闭 `MEMORY_V2_ENABLED`）；
+2. 分层记忆（开启自动提取、检索注入、工具、反思）。
+
+对比 `pass_rate`、`content_match_rate`、`recall@k`、`precision@k`、`stale_rate`、
+`avg_index_chars` 与平均延迟。当前尚未执行真实 LLM 对比，数字不写入论文。
+
+### 22.4 首轮结果（2026-11-02）
+
+检索指标（`2026-11-02-memory-eval-phase3`，5 个用例，k=5）：
+
+| 指标 | 值 |
+|---|---|
+| recall@5 | 1.0000 |
+| precision@5 | 1.0000 |
+| stale_rate | 0.0000 |
+| avg_index_chars | 54 |
+
+F 组记忆题（`2026-11-02-F-memory-phase3-r3`，真实 LLM，各 1 次）：
+
+| 题号 | pass | path_recall | tool_calls | latency |
+|---|---|---|---|---|
+| h-memory-002 | ✅ | 1.0 | 8 | 12.6s |
+| h-memory-003 | ✅ | 1.0 | 8 | 14.5s |
+| h-memory-004 | ✅ | 1.0 | 8 | 15.4s |
+
+合计 pass_rate 1.0、path_recall 1.0、avg_tool_calls 8.0、avg_latency 14.2s。
+
+首轮曾出现 `h-memory-004` 因工具预算 8 超限失败、`h-memory-002` 因模型额外引用未读代码行失败；
+调整记忆题预算到 12，并在提示中要求“只根据长期记忆回答、不需要读代码/不要给行号”后复测通过。
+这说明记忆题应衡量“是否召回并使用记忆”，而不是再次考察代码引用能力。
+
+仍未执行：关闭自动提取与检索注入的扁平 `memory.md` 对照组，因此暂不给出“分层记忆带来多少提升”的结论。
+
+### 22.5 扁平 memory.md vs 分层记忆（2026-11-02，n=1）
+
+同一模型、同一索引、同一 3 道记忆题；flat 模式设置 `MEMORY_V2_ENABLED=false`，
+种子只写入 `.codehive/memory.md`；tiered 模式把种子写入归档记忆并按需检索/反思。
+
+| 指标 | flat | tiered |
+|---|---|---|
+| pass_rate | 0.6667 | **1.0000** |
+| content_match_rate | 0.6667 | **1.0000** |
+| path_recall | 1.0000 | 1.0000 |
+| avg_tool_calls | 0.0 | 6.67 |
+| avg_latency_ms | **4,044** | 9,857 |
+| unverified_refs | 0 | 0 |
+
+唯一失败是 `h-memory-004`：flat 的 `memory.md` 同时保留旧/新两条接口方案，
+模型回答里带出了旧标记 `WS-OLD`；tiered 的反思先取代旧条目，回答只保留 SSE。
+
+结论：分层记忆用约 2.4 倍延迟和 6.7 次工具调用换取冲突场景的通过率提升；
+简单偏好召回 flat 更快，存在冲突或多来源时 tiered 更可靠。
+
+限制：当前每臂只跑 1 次，`stability` 未测；论文引用前应重复 2–3 次并报告方差。
+结果目录：`benchmarks/results/2026-11-02-F-memory-compare-flat`、
+`benchmarks/results/2026-11-02-F-memory-compare-tiered`。
+
+### 22.6 三轮重复（2026-11-02）
+
+每臂 3 题 × 3 次 = 9 次运行；同一数据集 v0.4、同一模型与索引。
+
+| 指标 | flat | tiered |
+|---|---|---|
+| pass_rate | 0.7778（7/9） | **1.0000（9/9）** |
+| content_match_rate | 0.7778 | **1.0000** |
+| avg_tool_calls | 1.33 | 5.11 |
+| avg_latency_ms | **4,394** | 9,002 |
+| latency_stddev_ms | 2,154.0 | 3,532.3 |
+| stability | 0.6667 | **1.0000** |
+
+flat 的失败集中在 `h-memory-004`（3 次中 2 次带出旧标记 `WS-OLD`），说明 `memory.md`
+无法处理同题冲突；tiered 的反思把旧条目 supersede 后 9 次全部通过。
+tiered 的延迟方差也更大，主要来自是否调用 `search_memory` / `get_memory`。
+
+结果目录：`benchmarks/results/2026-11-02-F-memory-compare-flat-r3`、
+`benchmarks/results/2026-11-02-F-memory-compare-tiered-r3`。

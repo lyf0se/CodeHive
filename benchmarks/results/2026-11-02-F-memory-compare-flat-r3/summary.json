@@ -1,0 +1,47 @@
+{
+  "label": "2026-11-02-F-memory-compare-flat-r3",
+  "created_at": "2026-11-02T11:10:42.564766+00:00",
+  "dataset_version": "v0.4",
+  "prompt_version": "harness-v4",
+  "index_job_id": "814d541b-3040-47b9-b756-224b5190eb4c",
+  "git_commit": "65515741e59b7a6ed4b03a3ccc6c18e0fcb19f0a",
+  "repeat": 3,
+  "memory_mode": "flat",
+  "ai": {
+    "llm_provider": "qwen",
+    "llm_model": "qwen3.8-flash",
+    "llm_temperature": 0.1
+  },
+  "tasks": 3,
+  "runs": 9,
+  "pass_rate": 0.7778,
+  "path_recall": 1.0,
+  "content_match_rate": 0.7778,
+  "tool_match_rate": 0.2222,
+  "avg_tool_calls": 1.33,
+  "avg_latency_ms": 4394,
+  "latency_stddev_ms": 2154.0,
+  "avg_chars": 201,
+  "unverified_refs": 0,
+  "rewritten_answers": 0,
+  "malformed_answers": 0,
+  "interventions": 0,
+  "stability": 0.6667,
+  "trace_hashes": {
+    "h-memory-002": [
+      "54975389eadc9fe1829e20e0a514ee2cc928509317b760f5991ecf08ff102e66",
+      "e1e113e990ff342d2ae07a7b198b17f6fbe0b7e06f3ce5ac84969d64a670c662",
+      "8b68b84653425a1d292b308cc71c6183c8089794678ac580822bd1878646c3a7"
+    ],
+    "h-memory-003": [
+      "976f1aa5e69ef0ef8164e4b459e92515d0e751923ef0a89394c25cfc2fe3cb3c",
+      "7190cbb45fa8b4acf6e2db61de94291085b2e03fd3970570b71624282ba44c07",
+      "32db8862f956f08790edcd5e79d4f550246fbb55cf08819d329ae0646ae7e772"
+    ],
+    "h-memory-004": [
+      "1cbdbe06fae701a829c8c755ccc0b0d668762ccb0364004d7035ab8a78f3d5d4",
+      "65003cdd950b79476e02377188f3eb1c0c10f5ed69594ac848c66263cf2e28d8",
+      "15518b84130d63cf79a928e927cb08a75f3e8d3553da33916008b0f434fc1d64"
+    ]
+  }
+}

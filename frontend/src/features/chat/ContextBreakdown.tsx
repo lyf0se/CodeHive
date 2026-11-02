@@ -10,6 +10,8 @@ const CTX_ROWS: { key: string; color: string }[] = [
   { key: "system_prompt", color: "#d29922" },
   { key: "skills", color: "#db61a2" },
   { key: "instructions", color: "#8b949e" },
+  { key: "memory_core", color: "#a371f7" },
+  { key: "memory_retrieved", color: "#c297ff" },
   { key: "memory", color: "#a371f7" },
   { key: "user_message", color: "#79c0ff" },
 ];

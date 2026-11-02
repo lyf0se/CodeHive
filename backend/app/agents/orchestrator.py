@@ -47,6 +47,18 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+async def _remember_episode(run: AgentRun | None) -> None:
+    """把终态运行压成 episode；失败只记日志，不影响运行结果。"""
+    if run is None:
+        return
+    try:
+        from app.agents import memory_episode
+
+        await memory_episode.schedule_run_episode(run.id)
+    except Exception:
+        logger.warning("could not schedule run episode", exc_info=True)
+
+
 def _heuristic_plan(goal: str) -> list[dict[str, Any]]:
     return [
         {"title": "在代码知识库中定位相关实现", "agent": "retriever", "status": "pending"},
@@ -93,6 +105,7 @@ async def launch_run(run_id: uuid.UUID) -> None:
             run.status = RunStatus.FAILED.value
             run.result = {"error": "workspace not found"}
             await db.commit()
+            await _remember_episode(run)
             return
 
         run.status = RunStatus.RUNNING.value
@@ -117,6 +130,7 @@ async def launch_run(run_id: uuid.UUID) -> None:
                 await _execute(db, run, workspace)
             await attach_citation_check(db, run)
             await db.commit()
+            await _remember_episode(run)
         except Exception as exc:
             logger.exception("agent run %s failed", run_id)
             await db.rollback()
@@ -126,6 +140,7 @@ async def launch_run(run_id: uuid.UUID) -> None:
                 failed.result = {"error": str(exc)[:4000]}
                 failed.finished_at = _now()
             await db.commit()
+            await _remember_episode(failed)
 
 
 async def resume_run(
@@ -151,6 +166,7 @@ async def resume_run(
             run.status = RunStatus.CANCELLED.value
             run.finished_at = _now()
             await db.commit()
+            await _remember_episode(run)
             return
 
         workspace = await db.get(Workspace, run.workspace_id)
@@ -159,6 +175,7 @@ async def resume_run(
             run.result = {**(run.result or {}), "error": "workspace not found"}
             run.finished_at = _now()
             await db.commit()
+            await _remember_episode(run)
             return
         run.status = RunStatus.RUNNING.value
         await db.commit()
@@ -166,6 +183,7 @@ async def resume_run(
             await _execute(db, run, workspace)
             await attach_citation_check(db, run)
             await db.commit()
+            await _remember_episode(run)
         except Exception as exc:
             logger.exception("agent run %s failed after approval", run_id)
             await db.rollback()
@@ -175,6 +193,7 @@ async def resume_run(
                 failed.result = {**(failed.result or {}), "error": str(exc)[:4000]}
                 failed.finished_at = _now()
             await db.commit()
+            await _remember_episode(failed)
 
 
 async def attach_citation_check(db: AsyncSession, run: AgentRun) -> None:
@@ -231,6 +250,7 @@ async def _decide_diff(
         run.status = RunStatus.CANCELLED.value
         run.finished_at = _now()
         await db.commit()
+        await _remember_episode(run)
         return
 
     workspace = await db.get(Workspace, run.workspace_id)
@@ -241,6 +261,7 @@ async def _decide_diff(
         run.status = RunStatus.FAILED.value
         run.finished_at = _now()
         await db.commit()
+        await _remember_episode(run)
         return
 
     try:
@@ -253,6 +274,7 @@ async def _decide_diff(
         run.status = RunStatus.FAILED.value
         run.finished_at = _now()
         await db.commit()
+        await _remember_episode(run)
         return
 
     result["applied"] = True
@@ -262,6 +284,7 @@ async def _decide_diff(
     run.finished_at = _now()
     await attach_citation_check(db, run)
     await db.commit()
+    await _remember_episode(run)
 
 
 async def _plan(db: AsyncSession, run: AgentRun, workspace: Workspace) -> None:

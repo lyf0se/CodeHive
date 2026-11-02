@@ -4,6 +4,7 @@ export type SettingsSection =
   | "general"
   | "appearance"
   | "ai"
+  | "memory"
   | "skills"
   | "mcp"
   | "sessions"

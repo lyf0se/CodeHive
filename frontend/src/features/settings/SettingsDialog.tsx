@@ -35,6 +35,7 @@ import { THEME_MODES, useThemeStore } from "@/store/theme";
 import { useWorkspaceStore } from "@/store/workspace";
 import { useSettingsStore, type SettingsSection } from "@/store/settings";
 import { AiSettingsPanel } from "./AiSettingsPanel";
+import { MemorySection } from "./MemorySection";
 
 const THEME_ICONS = { system: Monitor, light: Sun, dark: Moon } as const;
 const LOCALE_ICONS = { zh: Languages, en: Languages } as const;
@@ -43,6 +44,7 @@ const NAV: { key: SettingsSection; labelKey: string }[] = [
   { key: "general", labelKey: "set.nav.general" },
   { key: "appearance", labelKey: "set.nav.appearance" },
   { key: "ai", labelKey: "set.nav.ai" },
+  { key: "memory", labelKey: "set.nav.memory" },
   { key: "skills", labelKey: "set.nav.skills" },
   { key: "mcp", labelKey: "set.nav.mcp" },
   { key: "sessions", labelKey: "set.nav.sessions" },
@@ -374,6 +376,8 @@ export function SettingsDialog({
           </div>
         ) : section === "ai" ? (
           <AiSettingsPanel workspaceId={workspaceId} />
+        ) : section === "memory" ? (
+          <MemorySection workspaceId={workspaceId!} />
         ) : section === "skills" ? (
           <SkillsSection workspaceId={workspaceId!} skills={skills.data ?? []} loading={skills.isLoading} />
         ) : section === "mcp" ? (

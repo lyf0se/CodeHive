@@ -43,6 +43,13 @@ async def lifespan(_: FastAPI):
         )
     except Exception:
         logger.exception("could not load the stored AI settings; falling back to .env")
+
+    try:
+        from app.agents import memory_extract
+
+        await memory_extract.recover_pending_jobs()
+    except Exception:
+        logger.exception("could not recover pending memory jobs")
     yield
     await dispose_db()
 

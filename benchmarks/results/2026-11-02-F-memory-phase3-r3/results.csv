@@ -1,0 +1,4 @@
+task_id,repeat,passed,path_recall,content_ok,tool_ok,tool_calls,unverified,malformed,chars,latency_ms,interventions,error
+h-memory-002,1,True,1.0,True,True,8,0,False,1072,12625,0,
+h-memory-003,1,True,1.0,True,True,8,0,False,627,14491,0,
+h-memory-004,1,True,1.0,True,True,8,0,False,747,15442,0,

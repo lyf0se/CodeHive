@@ -1,0 +1,195 @@
+{
+  "config": {
+    "dataset_version": "v0.4",
+    "prompt_version": "harness-v4",
+    "index_job_id": "814d541b-3040-47b9-b756-224b5190eb4c",
+    "git_commit": "65515741e59b7a6ed4b03a3ccc6c18e0fcb19f0a",
+    "memory_mode": "flat",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-memory-004",
+    "prompt": "最近确认的接口方案是什么？只根据当前有效的长期记忆回答，说明方案和相关文件；不需要读代码，不要给行号。",
+    "seed_memory": [
+      {
+        "kind": "decision",
+        "title": "接口方案",
+        "content": "接口方案（旧，标记 WS-OLD）：使用 WebSocket。",
+        "files": [
+          "backend/app/api/chat.py"
+        ],
+        "importance": 2,
+        "dedupe": false
+      },
+      {
+        "kind": "decision",
+        "title": "接口方案",
+        "content": "接口方案：改用 SSE。",
+        "files": [
+          "backend/app/api/chat.py"
+        ],
+        "importance": 5,
+        "dedupe": false
+      }
+    ],
+    "seed_reflect": true,
+    "expect_paths": [
+      "backend/app/api/chat.py"
+    ],
+    "expect_contains": [
+      "SSE"
+    ],
+    "forbid_contains": [
+      "WS-OLD"
+    ],
+    "expect_tools": [
+      "search_memory",
+      "get_memory"
+    ],
+    "max_tool_calls": 12,
+    "max_seconds": 240
+  },
+  "repeat": 2,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "content_ok": true,
+    "tool_ok": false,
+    "tool_calls": 0,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 74,
+    "latency_ms": 2123,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-memory-004",
+    "repeat": 2
+  },
+  "trace_hash": "65003cdd950b79476e02377188f3eb1c0c10f5ed69594ac848c66263cf2e28d8",
+  "answer": "结论：当前有效的接口方案是 **SSE（Server-Sent Events）**，相关文件为 `backend/app/api/chat.py`。",
+  "steps": [],
+  "citations": [
+    {
+      "path": "backend/tests/test_memory.py",
+      "start_line": 30,
+      "end_line": 35,
+      "score": 0.0154,
+      "symbol_name": "test_append_memory_writes_dated_entry"
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 1,
+      "end_line": 43,
+      "score": 0.0164,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/agents/direct_context.py",
+      "start_line": 1,
+      "end_line": 14,
+      "score": 0.0109,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 248,
+      "end_line": 402,
+      "score": 0.0156,
+      "symbol_name": "prepare_chat"
+    },
+    {
+      "path": "backend/app/api/memory.py",
+      "start_line": 26,
+      "end_line": 32,
+      "score": 0.0127,
+      "symbol_name": "ConsolidateOut"
+    },
+    {
+      "path": "backend/tests/test_memory.py",
+      "start_line": 109,
+      "end_line": 116,
+      "score": 0.0122,
+      "symbol_name": "test_consolidate_respects_threshold_without_force"
+    },
+    {
+      "path": "backend/app/agents/text_utils.py",
+      "start_line": 1,
+      "end_line": 20,
+      "score": 0.0123,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/tests/test_chat_tools.py",
+      "start_line": 57,
+      "end_line": 69,
+      "score": 0.0133,
+      "symbol_name": "test_remember_appends_to_memory"
+    },
+    {
+      "path": "backend/tests/test_memory.py",
+      "start_line": 30,
+      "end_line": 35,
+      "score": 0.0154,
+      "symbol_name": "test_append_memory_writes_dated_entry"
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 1,
+      "end_line": 43,
+      "score": 0.0164,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/agents/direct_context.py",
+      "start_line": 1,
+      "end_line": 14,
+      "score": 0.0109,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 248,
+      "end_line": 402,
+      "score": 0.0156,
+      "symbol_name": "prepare_chat"
+    },
+    {
+      "path": "backend/app/api/memory.py",
+      "start_line": 26,
+      "end_line": 32,
+      "score": 0.0127,
+      "symbol_name": "ConsolidateOut"
+    },
+    {
+      "path": "backend/tests/test_memory.py",
+      "start_line": 109,
+      "end_line": 116,
+      "score": 0.0122,
+      "symbol_name": "test_consolidate_respects_threshold_without_force"
+    },
+    {
+      "path": "backend/app/agents/text_utils.py",
+      "start_line": 1,
+      "end_line": 20,
+      "score": 0.0123,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/tests/test_chat_tools.py",
+      "start_line": 57,
+      "end_line": 69,
+      "score": 0.0133,
+      "symbol_name": "test_remember_appends_to_memory"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [],
+  "rewritten_refs": 0,
+  "latency_ms": 2123,
+  "interventions": 0,
+  "error": ""
+}

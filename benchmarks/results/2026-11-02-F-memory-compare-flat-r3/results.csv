@@ -1,0 +1,10 @@
+task_id,repeat,passed,path_recall,content_ok,tool_ok,tool_calls,unverified,malformed,chars,latency_ms,interventions,error
+h-memory-002,1,True,1.0,True,False,0,0,False,99,7986,0,
+h-memory-003,1,True,1.0,True,False,0,0,False,200,2800,0,
+h-memory-004,1,False,1.0,False,False,0,0,False,234,2690,0,
+h-memory-002,2,True,1.0,True,False,2,0,False,97,5046,0,
+h-memory-003,2,True,1.0,True,True,6,0,False,473,6581,0,
+h-memory-004,2,True,1.0,True,False,0,0,False,74,2123,0,
+h-memory-002,3,True,1.0,True,True,4,0,False,206,6789,0,
+h-memory-003,3,True,1.0,True,False,0,0,False,128,1762,0,
+h-memory-004,3,False,1.0,False,False,0,0,False,298,3775,0,

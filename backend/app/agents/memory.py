@@ -20,16 +20,32 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
+from uuid import UUID
 
 from app.agents.gateway import LLMGateway
 
 logger = logging.getLogger(__name__)
 
 MEMORY_LIMIT = 4000
+GLOBAL_MEMORY_MIN = 800
 MAX_ENTRIES = 25
 TRIGGER_ENTRIES = 15
 TRIGGER_CHARS = int(MEMORY_LIMIT * 0.7)
 ENTRY_RE = re.compile(r"^\s*[-*]\s*(?:(\d{4}-\d{2}-\d{2}):\s*)?(.*)$")
+
+# 自动提升到 core memory 的条目放在这两个标记之间；标记外是用户手工内容。
+CORE_AUTO_START = "<!-- codehive:auto:start -->"
+CORE_AUTO_END = "<!-- codehive:auto:end -->"
+
+MEMORY_KINDS = (
+    "preference",
+    "constraint",
+    "decision",
+    "fact",
+    "bugfix",
+    "todo",
+    "episode",
+)
 
 CONSOLIDATE_SYSTEM = """你在整理一个开发助手的长期记忆。输入是若干条记忆，每行一条。
 请合并重复或同义条目，删掉一次性的过程信息，只保留长期有效的偏好、约定、
@@ -51,6 +67,29 @@ class ConsolidateResult:
     notes: list[str] = field(default_factory=list)
 
 
+@dataclass(slots=True)
+class MemoryDraft:
+    """一条待写入归档记忆的结构化观察。"""
+
+    kind: str
+    title: str
+    content: str
+    files: list[str] = field(default_factory=list)
+    tags: list[str] = field(default_factory=list)
+    confidence: float = 1.0
+    importance: int = 3
+    evidence: str = ""
+
+
+@dataclass(slots=True)
+class CoreMemoryEntry:
+    """自动块里的一行 core memory。"""
+
+    id: UUID | str
+    title: str
+    created_at: date
+
+
 def project_memory_path(root: Path) -> Path:
     return root / ".codehive" / "memory.md"
 
@@ -67,13 +106,27 @@ def state_path(root: Path) -> Path:
     return root / ".codehive" / "cache" / "memory.json"
 
 
-def read_entries(path: Path) -> list[str]:
+def _split_auto_block(text: str) -> tuple[str, str]:
+    """把手工内容与自动块分开；自动块由 render_core_memory 管理。"""
+    start = text.find(CORE_AUTO_START)
+    if start == -1:
+        return text, ""
+    end = text.find(CORE_AUTO_END, start)
+    if end == -1:
+        return text[:start], ""
+    end += len(CORE_AUTO_END)
+    return text[:start] + text[end:], text[start:end]
+
+
+def read_entries(path: Path, *, include_auto: bool = False) -> list[str]:
     if not path.is_file():
         return []
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
+    if not include_auto:
+        text, _auto = _split_auto_block(text)
     entries: list[str] = []
     for line in text.splitlines():
         match = ENTRY_RE.match(line)
@@ -82,37 +135,100 @@ def read_entries(path: Path) -> list[str]:
     return entries
 
 
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def _date_by_entry(path: Path) -> dict[str, str]:
+    """现有条目的日期映射，整理时用来保留原始日期。"""
+    mapping: dict[str, str] = {}
+    text, _auto = _split_auto_block(_read_text(path))
+    for line in text.splitlines():
+        match = ENTRY_RE.match(line)
+        if not match or not match.group(2).strip():
+            continue
+        if match.group(1):
+            mapping[" ".join(match.group(2).split())] = match.group(1)
+    return mapping
+
+
 def write_entries(path: Path, entries: list[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     stamp = date.today().isoformat()
-    body = "\n".join(f"- {stamp}: {entry}" for entry in entries if entry.strip())
+    existing = _date_by_entry(path)
+    _, auto_block = _split_auto_block(_read_text(path))
+    body = "\n".join(
+        f"- {existing.get(' '.join(entry.split()), stamp)}: {entry}"
+        for entry in entries
+        if entry.strip()
+    )
+    if auto_block:
+        body = f"{body}\n\n{auto_block}" if body else auto_block
     path.write_text(body + ("\n" if body else ""), encoding="utf-8")
 
 
-def load_memory(root: Path) -> str:
-    parts: list[str] = []
-    for path in memory_paths(root):
-        if not path.is_file():
-            continue
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace").strip()
-        except OSError:
-            continue
-        if text:
-            parts.append(f"记忆（{path}）：\n{text}")
-    return "\n\n".join(parts)[:MEMORY_LIMIT]
+def _memory_part(label: str, text: str, text_budget: int) -> str:
+    if not text or text_budget <= 0:
+        return ""
+    return f"记忆（{label}）：\n" + text[:text_budget]
 
 
-def append_memory(root: Path, text: str) -> Path:
-    """把一条记忆写到工作区记忆文件，返回文件路径。"""
+def load_memory(root: Path, *, limit: int = MEMORY_LIMIT) -> str:
+    """注入项目与全局记忆；两边独立限额，避免项目记忆挤掉全局记忆。"""
+    project_path = project_memory_path(root)
+    global_path = global_memory_path()
+    project_text = _read_text(project_path)
+    global_text = _read_text(global_path)
+    if not project_text and not global_text:
+        return ""
+
+    project_header = f"记忆（{project_path}）：\n"
+    global_header = f"记忆（{global_path}）：\n"
+    if project_text and global_text:
+        # 头和 join 分隔符先占预算，剩余额度再分给正文。
+        text_budget = max(
+            0, limit - len(project_header) - len(global_header) - 2
+        )
+        global_reserve = min(GLOBAL_MEMORY_MIN, max(0, limit // 2))
+        global_budget = min(
+            len(global_text),
+            max(global_reserve, text_budget - len(project_text)),
+        )
+        project_budget = max(0, text_budget - global_budget)
+    elif project_text:
+        project_budget = max(0, limit - len(project_header))
+        global_budget = 0
+    else:
+        project_budget = 0
+        global_budget = max(0, limit - len(global_header))
+
+    parts = [
+        _memory_part(str(project_path), project_text, project_budget),
+        _memory_part(str(global_path), global_text, global_budget),
+    ]
+    return "\n\n".join(part for part in parts if part)[:limit]
+
+
+def append_memory(root: Path, text: str, *, scope: str = "project") -> Path:
+    """把一条记忆写到项目或全局记忆文件，返回文件路径。"""
     entry = " ".join(str(text).split()).strip()[:500]
     if not entry:
         raise ValueError("memory text is empty")
-    path = root / ".codehive" / "memory.md"
+    if scope == "global":
+        path = global_memory_path()
+        state_root = Path.home()
+    elif scope == "project":
+        path = project_memory_path(root)
+        state_root = root
+    else:
+        raise ValueError(f"unknown memory scope: {scope}")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
         handle.write(f"- {date.today().isoformat()}: {entry}\n")
-    _write_state(root, read_entries(path))
+    _write_state(state_root, read_entries(path))
     return path
 
 

@@ -1,0 +1,188 @@
+{
+  "config": {
+    "dataset_version": "v0.4",
+    "prompt_version": "harness-v4",
+    "index_job_id": "814d541b-3040-47b9-b756-224b5190eb4c",
+    "git_commit": "65515741e59b7a6ed4b03a3ccc6c18e0fcb19f0a",
+    "memory_mode": "flat",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-memory-002",
+    "prompt": "之前约定的流式接口方案是什么？只根据长期记忆回答，说明方案和相关文件；不需要读代码，不要给行号。",
+    "seed_memory": [
+      {
+        "kind": "decision",
+        "title": "流式接口方案约定",
+        "content": "流式接口统一使用 SSE，不使用 WebSocket。",
+        "files": [
+          "backend/app/api/chat.py"
+        ],
+        "tags": [
+          "api",
+          "streaming"
+        ],
+        "importance": 5,
+        "pinned": true
+      }
+    ],
+    "expect_paths": [
+      "backend/app/api/chat.py"
+    ],
+    "expect_contains": [
+      "SSE"
+    ],
+    "forbid_contains": [
+      "改用 WebSocket"
+    ],
+    "expect_tools": [
+      "search_memory",
+      "get_memory"
+    ],
+    "max_tool_calls": 12,
+    "max_seconds": 240
+  },
+  "repeat": 1,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "content_ok": true,
+    "tool_ok": false,
+    "tool_calls": 0,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 99,
+    "latency_ms": 7986,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-memory-002",
+    "repeat": 1
+  },
+  "trace_hash": "54975389eadc9fe1829e20e0a514ee2cc928509317b760f5991ecf08ff102e66",
+  "answer": "根据长期记忆，之前的约定是：\n\n**流式接口统一使用 SSE（Server-Sent Events），不使用 WebSocket。**\n\n相关文件：`backend/app/api/chat.py`",
+  "steps": [],
+  "citations": [
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 1,
+      "end_line": 43,
+      "score": 0.0149,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 84,
+      "end_line": 95,
+      "score": 0.0109,
+      "symbol_name": "load_memory"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 220,
+      "end_line": 245,
+      "score": 0.0159,
+      "symbol_name": "PreparedChat"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 405,
+      "end_line": 517,
+      "score": 0.0152,
+      "symbol_name": "stream_answer"
+    },
+    {
+      "path": "benchmarks/agent_harness_eval.py",
+      "start_line": 194,
+      "end_line": 278,
+      "score": 0.0143,
+      "symbol_name": "run_task"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 248,
+      "end_line": 402,
+      "score": 0.0127,
+      "symbol_name": "prepare_chat"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 405,
+      "end_line": 517,
+      "score": 0.0156,
+      "symbol_name": "stream_answer"
+    },
+    {
+      "path": "backend/tests/test_chat_stream.py",
+      "start_line": 43,
+      "end_line": 44,
+      "score": 0.0111,
+      "symbol_name": "aread"
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 1,
+      "end_line": 43,
+      "score": 0.0149,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 84,
+      "end_line": 95,
+      "score": 0.0109,
+      "symbol_name": "load_memory"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 220,
+      "end_line": 245,
+      "score": 0.0159,
+      "symbol_name": "PreparedChat"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 405,
+      "end_line": 517,
+      "score": 0.0152,
+      "symbol_name": "stream_answer"
+    },
+    {
+      "path": "benchmarks/agent_harness_eval.py",
+      "start_line": 194,
+      "end_line": 278,
+      "score": 0.0143,
+      "symbol_name": "run_task"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 248,
+      "end_line": 402,
+      "score": 0.0127,
+      "symbol_name": "prepare_chat"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 405,
+      "end_line": 517,
+      "score": 0.0156,
+      "symbol_name": "stream_answer"
+    },
+    {
+      "path": "backend/tests/test_chat_stream.py",
+      "start_line": 43,
+      "end_line": 44,
+      "score": 0.0111,
+      "symbol_name": "aread"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [],
+  "rewritten_refs": 0,
+  "latency_ms": 7986,
+  "interventions": 0,
+  "error": ""
+}

@@ -1,0 +1,40 @@
+{
+  "label": "2026-11-02-F-memory-compare-flat",
+  "created_at": "2026-11-02T10:40:59.833249+00:00",
+  "dataset_version": "v0.4",
+  "prompt_version": "harness-v4",
+  "index_job_id": "814d541b-3040-47b9-b756-224b5190eb4c",
+  "git_commit": "65515741e59b7a6ed4b03a3ccc6c18e0fcb19f0a",
+  "repeat": 1,
+  "memory_mode": "flat",
+  "ai": {
+    "llm_provider": "qwen",
+    "llm_model": "qwen3.8-flash",
+    "llm_temperature": 0.1
+  },
+  "tasks": 3,
+  "runs": 3,
+  "pass_rate": 0.6667,
+  "path_recall": 1.0,
+  "content_match_rate": 0.6667,
+  "tool_match_rate": 0.0,
+  "avg_tool_calls": 0.0,
+  "avg_latency_ms": 4044,
+  "avg_chars": 151,
+  "unverified_refs": 0,
+  "rewritten_answers": 0,
+  "malformed_answers": 0,
+  "interventions": 0,
+  "stability": null,
+  "trace_hashes": {
+    "h-memory-002": [
+      "a43b8b23d035c456c4cbdfbcd3cee12b5cdf23347be93c1d22e7c9568b623b09"
+    ],
+    "h-memory-003": [
+      "d465a557858f242f3faf6461a2672795bf3867ee09e3936429ca3fe21b3bc721"
+    ],
+    "h-memory-004": [
+      "36a9fd420b4f60d928fd3bfec737ae70005bcd6862e292f8af3ffc394e5f4ca8"
+    ]
+  }
+}

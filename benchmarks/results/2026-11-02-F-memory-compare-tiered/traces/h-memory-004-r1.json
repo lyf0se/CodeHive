@@ -1,0 +1,263 @@
+{
+  "config": {
+    "dataset_version": "v0.4",
+    "prompt_version": "harness-v4",
+    "index_job_id": "814d541b-3040-47b9-b756-224b5190eb4c",
+    "git_commit": "65515741e59b7a6ed4b03a3ccc6c18e0fcb19f0a",
+    "memory_mode": "tiered",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-memory-004",
+    "prompt": "最近确认的接口方案是什么？只根据当前有效的长期记忆回答，说明方案和相关文件；不需要读代码，不要给行号。",
+    "seed_memory": [
+      {
+        "kind": "decision",
+        "title": "接口方案",
+        "content": "接口方案（旧，标记 WS-OLD）：使用 WebSocket。",
+        "files": [
+          "backend/app/api/chat.py"
+        ],
+        "importance": 2,
+        "dedupe": false
+      },
+      {
+        "kind": "decision",
+        "title": "接口方案",
+        "content": "接口方案：改用 SSE。",
+        "files": [
+          "backend/app/api/chat.py"
+        ],
+        "importance": 5,
+        "dedupe": false
+      }
+    ],
+    "seed_reflect": true,
+    "expect_paths": [
+      "backend/app/api/chat.py"
+    ],
+    "expect_contains": [
+      "SSE"
+    ],
+    "forbid_contains": [
+      "WS-OLD"
+    ],
+    "expect_tools": [
+      "search_memory",
+      "get_memory"
+    ],
+    "max_tool_calls": 12,
+    "max_seconds": 240
+  },
+  "repeat": 1,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "content_ok": true,
+    "tool_ok": true,
+    "tool_calls": 6,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 311,
+    "latency_ms": 9082,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-memory-004",
+    "repeat": 1
+  },
+  "trace_hash": "ba82c59474c14edf4944d9fc64cfcf6309541ec711961e9e9dc55d53600a45e9",
+  "answer": "**结论：最近确认的接口方案是「改用 SSE」。**\n\n依据（当前有效的长期记忆，唯一一条相关条目）：\n\n- 记忆 #46050947：类型「决策」，标题「接口方案」，记录于 2026-11-02，来源为用户明确记录，置信度 1.0。\n- 内容原文：`接口方案：改用 SSE。`\n- 关联文件：`backend/app/api/chat.py`（该决策指向的接口实现位置）\n\n补充说明：记忆中只记录了“改用 SSE”这一结论，没有写明具体协议细节（如事件格式、心跳、断线重连策略等）。如果你需要确认现在代码里 chat 接口是否已经按 SSE 落地，我可以再去读 `backend/app/api/chat.py` 核实。",
+  "steps": [
+    {
+      "id": "call_f2e4bc5cfc214a0e9a72bb53",
+      "tool": "get_memory",
+      "status": "running",
+      "args": "ids=['46050947']"
+    },
+    {
+      "id": "call_f2e4bc5cfc214a0e9a72bb53",
+      "tool": "get_memory",
+      "status": "error",
+      "summary": "invalid id: 46050947"
+    },
+    {
+      "id": "call_fd4d1534bbbe4d79bcc8b8dd",
+      "tool": "search_memory",
+      "status": "running",
+      "args": "query=接口 方案 SSE chat API"
+    },
+    {
+      "id": "call_fd4d1534bbbe4d79bcc8b8dd",
+      "tool": "search_memory",
+      "status": "done",
+      "summary": "1 entries"
+    },
+    {
+      "id": "call_b3fb507676fb4d3995d0db2f",
+      "tool": "get_memory",
+      "status": "running",
+      "args": "ids=['46050947-2e75-4cff-87f9-099613514e26']"
+    },
+    {
+      "id": "call_b3fb507676fb4d3995d0db2f",
+      "tool": "get_memory",
+      "status": "done",
+      "summary": "1 entries"
+    }
+  ],
+  "citations": [
+    {
+      "path": "backend/tests/test_memory.py",
+      "start_line": 30,
+      "end_line": 35,
+      "score": 0.0154,
+      "symbol_name": "test_append_memory_writes_dated_entry"
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 1,
+      "end_line": 43,
+      "score": 0.0164,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/agents/direct_context.py",
+      "start_line": 1,
+      "end_line": 14,
+      "score": 0.0109,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 248,
+      "end_line": 402,
+      "score": 0.0156,
+      "symbol_name": "prepare_chat"
+    },
+    {
+      "path": "backend/app/api/memory.py",
+      "start_line": 26,
+      "end_line": 32,
+      "score": 0.0127,
+      "symbol_name": "ConsolidateOut"
+    },
+    {
+      "path": "backend/tests/test_memory.py",
+      "start_line": 109,
+      "end_line": 116,
+      "score": 0.0122,
+      "symbol_name": "test_consolidate_respects_threshold_without_force"
+    },
+    {
+      "path": "backend/app/agents/text_utils.py",
+      "start_line": 1,
+      "end_line": 20,
+      "score": 0.0123,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/tests/test_chat_tools.py",
+      "start_line": 57,
+      "end_line": 69,
+      "score": 0.0133,
+      "symbol_name": "test_remember_appends_to_memory"
+    },
+    {
+      "path": "backend/tests/test_memory.py",
+      "start_line": 30,
+      "end_line": 35,
+      "score": 0.0154,
+      "symbol_name": "test_append_memory_writes_dated_entry"
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 1,
+      "end_line": 43,
+      "score": 0.0164,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/agents/direct_context.py",
+      "start_line": 1,
+      "end_line": 14,
+      "score": 0.0109,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 248,
+      "end_line": 402,
+      "score": 0.0156,
+      "symbol_name": "prepare_chat"
+    },
+    {
+      "path": "backend/app/api/memory.py",
+      "start_line": 26,
+      "end_line": 32,
+      "score": 0.0127,
+      "symbol_name": "ConsolidateOut"
+    },
+    {
+      "path": "backend/tests/test_memory.py",
+      "start_line": 109,
+      "end_line": 116,
+      "score": 0.0122,
+      "symbol_name": "test_consolidate_respects_threshold_without_force"
+    },
+    {
+      "path": "backend/app/agents/text_utils.py",
+      "start_line": 1,
+      "end_line": 20,
+      "score": 0.0123,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/tests/test_chat_tools.py",
+      "start_line": 57,
+      "end_line": 69,
+      "score": 0.0133,
+      "symbol_name": "test_remember_appends_to_memory"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [
+    {
+      "tool": "get_memory",
+      "status": "running",
+      "args": "ids=['46050947']"
+    },
+    {
+      "tool": "get_memory",
+      "status": "error",
+      "args": null
+    },
+    {
+      "tool": "search_memory",
+      "status": "running",
+      "args": "query=接口 方案 SSE chat API"
+    },
+    {
+      "tool": "search_memory",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "get_memory",
+      "status": "running",
+      "args": "ids=['46050947-2e75-4cff-87f9-099613514e26']"
+    },
+    {
+      "tool": "get_memory",
+      "status": "done",
+      "args": null
+    }
+  ],
+  "rewritten_refs": 0,
+  "latency_ms": 9082,
+  "interventions": 0,
+  "error": ""
+}

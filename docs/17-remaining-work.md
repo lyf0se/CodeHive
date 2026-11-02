@@ -47,6 +47,12 @@
   Run 详情提供“应用改动”确认弹窗，已落盘的文件可跳到编辑器对比。
 - [x] **C6 · 全局记忆整理**（2026-11-02）：`consolidate_all` 同时整理项目与全局记忆；
   `/memory` 与 `POST /memory/consolidate` 都返回两边结果。
+- [x] **C7 · 分层记忆 v2**（Phase 1–3 完成，对比首轮 2026-11-02）：见
+  [21 · 分层记忆设计](21-memory-design.md)。已完成记忆表、自动提取、检索注入、工具与 CRUD API、
+  “设置 → 记忆”面板、反思（合并/冲突/衰减/提升）、AgentRun episode、3 道记忆题与
+  `benchmarks/memory_eval.py`；真实 LLM 记忆题 3/3 通过，扁平 vs 分层 3 轮对比
+  flat 0.7778 / stability 0.6667、tiered 1.0000 / 1.0000；设置 → 记忆的列表、分页、新建、
+  来源跳转已完成 UI 走查。
 
 ## 4. 工程化
 

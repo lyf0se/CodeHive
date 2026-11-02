@@ -246,6 +246,9 @@ LLM_API_KEY=
 
 `EMBEDDING_PROVIDER=hash` 是开发用的确定性向量，不需要网络；正式评测切 `openai` 并配置 `bge-m3`。
 
+`MEMORY_V2_ENABLED` / `MEMORY_AUTO_EXTRACT_ENABLED` 控制分层记忆；默认开启，
+出问题可关闭回退到纯 `memory.md`。
+
 ## 文档
 
 从 [docs/00-index.md](docs/00-index.md) 开始。核心文档：
@@ -265,6 +268,7 @@ LLM_API_KEY=
 - [Agent Harness](docs/15-agent-harness.md)
 - [Hooks、记忆与评测](docs/16-hooks-memory-and-agent-eval.md)
 - [剩余工作清单](docs/17-remaining-work.md)
+- [分层记忆设计](docs/21-memory-design.md)
 - [Rubric 人工抽查](docs/18-rubric-spotcheck.md)
 - [演示检查清单](docs/19-demo-checklist.md)
 - [ThinkRail 设计分析](docs/20-thinkrail-design-notes.md)

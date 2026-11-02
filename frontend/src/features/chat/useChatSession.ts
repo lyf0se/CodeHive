@@ -11,6 +11,11 @@ import {
   type ChatTodoItem,
 } from "@/lib/api";
 import type { Citation } from "@/lib/types";
+import {
+  consumePendingConversation,
+  OPEN_CONVERSATION_EVENT,
+  type PendingConversation,
+} from "./conversationBridge";
 
 export interface UiMessage {
   id: string;
@@ -106,6 +111,26 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
       });
     }
   };
+
+  useEffect(() => {
+    if (!workspaceId || pending) return;
+    const pendingId = consumePendingConversation(workspaceId);
+    if (pendingId) void openConversation(pendingId);
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<PendingConversation>).detail;
+      if (
+        detail?.workspaceId === workspaceId &&
+        detail.conversationId &&
+        !pending
+      ) {
+        void openConversation(detail.conversationId);
+      }
+    };
+    window.addEventListener(OPEN_CONVERSATION_EVENT, handler);
+    return () => window.removeEventListener(OPEN_CONVERSATION_EVENT, handler);
+    // openConversation is intentionally read from the latest render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaceId, pending]);
 
   const runStream = async (
     text: string,

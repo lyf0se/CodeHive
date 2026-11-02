@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import uuid
 from pathlib import Path
@@ -10,7 +11,9 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.memory import append_memory
+from app.agents import memory_store as archival_memory
+from app.agents.memory import MEMORY_KINDS, MemoryDraft, append_memory
+from app.core.config import settings
 from app.core.security import (
     PathEscapeError,
     is_binary_bytes,
@@ -18,6 +21,8 @@ from app.core.security import (
     should_ignore_path,
 )
 from app.kb.retrieval import hybrid_search, rerank_preferred
+
+logger = logging.getLogger(__name__)
 
 MAX_READ_LINES = 120
 MAX_READ_CHARS = 20_000
@@ -138,11 +143,70 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "remember",
-            "description": "把一条长期有效的偏好或事实写入工作区记忆（.codehive/memory.md）。",
+            "description": (
+                "把一条长期有效的偏好、约束或事实写入长期记忆。"
+                "scope=project 写工作区，scope=global 写用户级；pinned=true 会进入 core memory。"
+            ),
             "parameters": {
                 "type": "object",
-                "properties": {"text": {"type": "string"}},
+                "properties": {
+                    "text": {"type": "string"},
+                    "kind": {
+                        "type": "string",
+                        "enum": [
+                            kind for kind in MEMORY_KINDS if kind != "episode"
+                        ],
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["project", "global"],
+                    },
+                    "pinned": {"type": "boolean"},
+                },
                 "required": ["text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_memory",
+            "description": (
+                "检索项目与全局长期记忆，返回紧凑索引（ID、类型、标题、日期、来源）。"
+                "需要完整内容时再用 get_memory 按 ID 读取。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "kind": {"type": "string", "enum": list(MEMORY_KINDS)},
+                    "scope": {
+                        "type": "string",
+                        "enum": ["project", "global"],
+                    },
+                    "file": {"type": "string", "description": "可选的当前文件路径"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_memory",
+            "description": "按 ID 读取完整记忆，最多 5 条；先用 search_memory 获得 ID。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 1,
+                        "maxItems": 5,
+                    }
+                },
+                "required": ["ids"],
             },
         },
     },
@@ -243,6 +307,7 @@ async def run_builtin(
     db: AsyncSession,
     index_job_id: uuid.UUID | None,
     root: Path,
+    workspace_id: uuid.UUID | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """返回 (工具结果, 追加的引用)。"""
     if name == "search_code":
@@ -404,10 +469,119 @@ async def run_builtin(
         text = str(arguments.get("text") or "").strip()
         if not text:
             return {"ok": False, "error": "text is required"}, []
+        kind = str(arguments.get("kind") or "preference").strip().lower()
+        scope = str(arguments.get("scope") or "project").strip().lower()
+        pinned = bool(arguments.get("pinned", True))
+        if kind not in MEMORY_KINDS or kind == "episode":
+            return {"ok": False, "error": f"unknown kind: {kind}"}, []
+        if scope not in {"project", "global"}:
+            return {"ok": False, "error": f"unknown scope: {scope}"}, []
         try:
-            path = append_memory(root, text)
+            path = append_memory(root, text, scope=scope)
         except (OSError, ValueError) as exc:
             return {"ok": False, "error": str(exc)}, []
-        return {"ok": True, "path": str(path), "text": text}, []
+        entry_id: str | None = None
+        if db is not None and workspace_id is not None and settings.memory_v2_enabled:
+            try:
+                entry = await archival_memory.create_memory(
+                    db,
+                    workspace_id,
+                    MemoryDraft(
+                        kind=kind,
+                        title=text[:40],
+                        content=text[:1500],
+                    ),
+                    scope=scope,
+                    source="user",
+                    pinned=pinned,
+                )
+                await db.commit()
+                entry_id = str(entry.id)
+                if pinned:
+                    try:
+                        if scope == "global":
+                            await archival_memory.refresh_global_core_memory(
+                                db
+                            )
+                        else:
+                            await archival_memory.refresh_core_memory(
+                                db, workspace_id, root
+                            )
+                        await db.commit()
+                    except Exception:
+                        logger.warning(
+                            "could not refresh core memory", exc_info=True
+                        )
+            except Exception:
+                logger.warning(
+                    "could not persist remember tool memory", exc_info=True
+                )
+                await db.rollback()
+        return {
+            "ok": True,
+            "path": str(path),
+            "text": text,
+            "id": entry_id,
+        }, []
+
+    if name == "search_memory":
+        if not settings.memory_v2_enabled:
+            return {"ok": False, "error": "memory v2 is disabled"}, []
+        if db is None or workspace_id is None:
+            return {"ok": False, "error": "memory search needs a workspace"}, []
+        query = str(arguments.get("query") or "").strip()
+        if not query:
+            return {"ok": False, "error": "query is required"}, []
+        kind = str(arguments.get("kind") or "").strip().lower() or None
+        if kind and kind not in MEMORY_KINDS:
+            return {"ok": False, "error": f"unknown kind: {kind}"}, []
+        scope = str(arguments.get("scope") or "").strip().lower() or None
+        if scope and scope not in {"project", "global"}:
+            return {"ok": False, "error": f"unknown scope: {scope}"}, []
+        try:
+            limit = int(arguments.get("limit") or 8)
+        except (TypeError, ValueError):
+            limit = 8
+        limit = min(max(limit, 1), 20)
+        file_path = str(arguments.get("file") or "").strip() or None
+        hits = await archival_memory.search_entries(
+            db,
+            workspace_id,
+            query,
+            limit=limit,
+            kind=kind,
+            scope=scope,
+            path=file_path,
+        )
+        rows = [hit.entry for hit in hits]
+        return {
+            "ok": True,
+            "entries": [archival_memory.entry_index_dict(row) for row in rows],
+            "index": archival_memory.render_memory_index(rows),
+        }, []
+
+    if name == "get_memory":
+        if not settings.memory_v2_enabled:
+            return {"ok": False, "error": "memory v2 is disabled"}, []
+        if db is None or workspace_id is None:
+            return {"ok": False, "error": "memory read needs a workspace"}, []
+        raw_ids = arguments.get("ids")
+        if not isinstance(raw_ids, list) or not raw_ids:
+            return {"ok": False, "error": "ids is required"}, []
+        if len(raw_ids) > 5:
+            return {"ok": False, "error": "at most 5 ids per call"}, []
+        ids: list[uuid.UUID] = []
+        for raw in raw_ids:
+            try:
+                ids.append(uuid.UUID(str(raw)))
+            except (ValueError, TypeError, AttributeError):
+                return {"ok": False, "error": f"invalid id: {raw}"}, []
+        rows = await archival_memory.get_entries_by_ids(
+            db, workspace_id, ids
+        )
+        return {
+            "ok": True,
+            "entries": [archival_memory.entry_full_dict(row) for row in rows],
+        }, []
 
     return {"ok": False, "error": f"unknown tool: {name}"}, []
