@@ -9,6 +9,7 @@ import {
   Database,
   FileCode2,
   CheckCircle2,
+  Clock3,
   Gauge,
   History,
   Loader2,
@@ -18,6 +19,7 @@ import {
   Settings2,
   Sparkles,
   User,
+  Wrench,
   X,
 } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -32,7 +34,7 @@ import { Modal } from "@/components/ui/Modal";
 import { api } from "@/lib/api";
 import { useI18n } from "@/i18n";
 import type { Citation } from "@/lib/types";
-import { cn, timeAgo } from "@/lib/utils";
+import { cn, formatDuration, timeAgo } from "@/lib/utils";
 import { useSettingsStore } from "@/store/settings";
 import { ContextBreakdown } from "./ContextBreakdown";
 import { useChatSession, type UiMessage } from "./useChatSession";
@@ -96,6 +98,12 @@ export function AiPanel({
     setAnswer("");
   }, [interaction?.data.id]);
 
+  const aiConfig = useQuery({
+    queryKey: ["ai-config"],
+    queryFn: api.aiConfig,
+    enabled: open,
+    staleTime: 60_000,
+  });
   const context = useQuery({
     queryKey: ["context", workspaceId, conversationId],
     queryFn: () => api.contextStats(workspaceId, conversationId!),
@@ -640,6 +648,15 @@ export function AiPanel({
             className="min-h-[44px] resize-none border-0 bg-transparent px-1 py-1 text-[12px] focus:ring-0"
           />
           <div className="flex items-center gap-1 px-1">
+            <span className="hidden min-w-0 items-center gap-1 font-mono text-[8.5px] text-slate-600 sm:flex">
+              <Sparkles className="h-2.5 w-2.5 shrink-0 text-accent/70" />
+              <span className="max-w-[140px] truncate">
+                {aiConfig.data?.llm?.model || "—"}
+              </span>
+              {conversationId ? (
+                <span className="shrink-0 text-slate-700">{usedPct.toFixed(1)}%</span>
+              ) : null}
+            </span>
             <span className="flex items-center gap-1 font-mono text-[8.5px] text-slate-700">
               <CornerDownLeft className="h-2.5 w-2.5" /> {t("chat.sendHint")}
             </span>
@@ -932,6 +949,35 @@ function MessageRow({
           >
             <AlertTriangle className="mt-0.5 h-2.5 w-2.5 shrink-0" />
             <span>{t("chat.unverified", { count: message.unverified.length })}</span>
+          </div>
+        ) : null}
+        {!message.streaming &&
+        (message.steps?.length || message.citations?.length || message.elapsedMs) ? (
+          <div className="mt-2 flex flex-wrap items-center gap-3 font-mono text-[9.5px] text-slate-600">
+            {message.steps?.length ? (
+              <span className="flex items-center gap-1">
+                <Wrench className="h-2.5 w-2.5" />
+                {t("chat.turnSteps", { count: message.steps.length })}
+                <span className="text-slate-700">
+                  ·{" "}
+                  {t("chat.turnTools", {
+                    count: new Set(message.steps.map((step) => step.tool)).size,
+                  })}
+                </span>
+              </span>
+            ) : null}
+            {message.citations?.length ? (
+              <span className="flex items-center gap-1">
+                <FileCode2 className="h-2.5 w-2.5" />
+                {t("chat.turnRefs", { count: message.citations.length })}
+              </span>
+            ) : null}
+            {message.elapsedMs ? (
+              <span className="flex items-center gap-1">
+                <Clock3 className="h-2.5 w-2.5" />
+                {formatDuration(message.elapsedMs)}
+              </span>
+            ) : null}
           </div>
         ) : null}
         {onRegenerate ? (

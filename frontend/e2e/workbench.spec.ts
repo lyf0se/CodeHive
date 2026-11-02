@@ -33,6 +33,9 @@ async function mockApi(page: Page) {
   await page.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/api/workspaces") return route.fulfill({ json: [workspace] });
+    if (path === "/api/ai/config") {
+      return route.fulfill({ json: { llm: { model: "test-model" } } });
+    }
     if (path === "/api/health") {
       return route.fulfill({
         json: {
@@ -81,6 +84,9 @@ test("opens the AI panel and session history", async ({ page }) => {
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
   await expect(page.getByPlaceholder("询问实现细节、调用链、影响面…")).toBeVisible();
   await expect(page.getByText("询问 CodeHive")).toBeVisible();
+  await expect(
+    page.getByRole("complementary", { name: "AI 助手" }).getByText("test-model"),
+  ).toBeVisible();
 
   await page.getByRole("button", { name: "会话记录" }).click();
   await expect(page.getByPlaceholder("搜索会话…")).toBeVisible();

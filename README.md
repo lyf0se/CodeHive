@@ -267,6 +267,7 @@ LLM_API_KEY=
 - [剩余工作清单](docs/17-remaining-work.md)
 - [Rubric 人工抽查](docs/18-rubric-spotcheck.md)
 - [演示检查清单](docs/19-demo-checklist.md)
+- [ThinkRail 设计分析](docs/20-thinkrail-design-notes.md)
 
 ## 示例项目
 

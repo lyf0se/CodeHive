@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronDown,
   Database,
+  GitBranch,
   Loader2,
   Menu,
   PanelBottom,
@@ -52,6 +53,12 @@ export function Topbar({
     queryFn: () => api.indexJobs(current!.id),
     enabled: Boolean(current),
     refetchInterval: 2500,
+  });
+  const git = useQuery({
+    queryKey: ["git", current?.id],
+    queryFn: () => api.gitStatus(current!.id),
+    enabled: Boolean(current),
+    staleTime: 15_000,
   });
   const latest = jobs.data?.[0];
   const isIndexing = latest?.status === "running" || latest?.status === "pending";
@@ -114,6 +121,18 @@ export function Topbar({
       </div>
 
       {current ? <Badge className="hidden sm:inline-flex">{languageLabel(current.primary_language)}</Badge> : null}
+      {current && git.data?.available && git.data.branch ? (
+        <span
+          className="hidden items-center gap-1.5 rounded-md border border-line bg-ink-950/40 px-2 py-1 font-mono text-[9.5px] text-slate-500 md:flex"
+          title={t("scm.changes", { count: git.data.changes.length })}
+        >
+          <GitBranch className="h-3 w-3" />
+          <span className="max-w-[140px] truncate">{git.data.branch}</span>
+          {git.data.changes.length ? (
+            <span className="text-amber">{git.data.changes.length}</span>
+          ) : null}
+        </span>
+      ) : null}
 
       <div className="ml-auto flex items-center gap-1">
         {current ? (

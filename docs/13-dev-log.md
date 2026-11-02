@@ -325,3 +325,4 @@
   Alembic 基线迁移（pgvector + HNSW）与 `alembic check` 通过；Playwright 两条 e2e（mock API）并接入 CI。
 - E/F 收尾：工具步骤与任务清单随消息落库（刷新可恢复）；工具/子代理轮次改为配置项；归档会话支持按 30 天清理；删除未使用的 index_worker。
 - D3b：启动迁移改由 Alembic 接管（`app/core/migrations.py`），空库 upgrade、老库自动 stamp；`init_db` 不再 create_all，启动时的幂等 light migration 已移除；空库与老库两条路径均实测。
+- 参考 JetBrains ThinkRail 的工作台设计：回答底部加紧凑摘要（步数/工具/引用/耗时），输入框底部显示模型与上下文占比，顶栏显示分支与改动数；分析文档见 docs/20。

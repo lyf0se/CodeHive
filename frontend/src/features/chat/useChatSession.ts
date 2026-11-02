@@ -21,6 +21,7 @@ export interface UiMessage {
   injection?: string[];
   skill?: string;
   steps?: ChatStep[];
+  elapsedMs?: number;
   todos?: ChatTodoItem[];
   failed?: boolean;
   streaming?: boolean;
@@ -112,6 +113,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   ) => {
     if (!text || pending || !workspaceId) return;
 
+    const startedAt = performance.now();
     const assistantId = crypto.randomUUID();
     setMessages((prev) => {
       const placeholder: UiMessage = {
@@ -213,6 +215,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
                       ...item,
                       id: done.message_id,
                       content: done.content ?? item.content,
+                      elapsedMs: Math.round(performance.now() - startedAt),
                       citations: done.citations,
                       unverified: done.unverified_refs ?? [],
                       streaming: false,
