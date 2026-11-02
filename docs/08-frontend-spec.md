@@ -66,6 +66,12 @@
 --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
 ```
 
+字号已收口为语义 token（Tailwind v4 `@theme`）：`--text-ui: 13px`（正文/对话）、
+`--text-meta: 11.5px`（次级说明）、`--text-micro: 10.5px`（面板标签）、
+`--text-tiny: 9.5px`（键帽/极小状态）、`--text-code: 13px`（Monaco）。组件里优先用
+`text-ui` / `text-meta` / `text-micro` / `text-tiny`，不再新增 `text-[12px]` 这类
+任意值。
+
 间距：8px 网格。圆角：10px（卡片）、8px（按钮）、6px（标签）。阴影：`0 1px 0 rgba(255,255,255,0.03) inset, 0 8px 24px rgba(0,0,0,0.35)`。
 
 ### 2.3 动效

@@ -165,7 +165,7 @@ export function AddWorkspaceDialog({
                 setError(null);
               }}
               className={cn(
-                "flex items-center justify-center gap-1.5 rounded-md py-1.5 text-[12px] transition",
+                "flex items-center justify-center gap-1.5 rounded-md py-1.5 text-ui transition",
                 tab === item.key
                   ? "bg-white/[0.06] text-slate-100"
                   : "text-slate-500 hover:text-slate-300",
@@ -190,7 +190,7 @@ export function AddWorkspaceDialog({
                     type="button"
                     onClick={() => setBrowsePath(root.path)}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[10.5px] transition",
+                      "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-micro transition",
                       currentPath.startsWith(root.path)
                         ? "border-accent/35 bg-accent/[0.07] text-accent-soft"
                         : "border-line bg-white/[0.02] text-slate-400 hover:border-line-strong",
@@ -201,7 +201,7 @@ export function AddWorkspaceDialog({
                   </button>
                 ))}
                 {!roots.isLoading && !roots.data?.length ? (
-                  <span className="text-[11px] text-slate-600">{t("dialog.noRoots")}</span>
+                  <span className="text-meta text-slate-600">{t("dialog.noRoots")}</span>
                 ) : null}
               </div>
             </div>
@@ -216,7 +216,7 @@ export function AddWorkspaceDialog({
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                 </button>
-                <div className="min-w-0 flex-1 truncate rounded-md bg-ink-950/50 px-2 py-1 font-mono text-[10.5px] text-slate-400">
+                <div className="min-w-0 flex-1 truncate rounded-md bg-ink-950/50 px-2 py-1 font-mono text-micro text-slate-400">
                   {listing.isLoading
                     ? t("dialog.reading")
                     : currentPath || t("dialog.choose")}
@@ -228,12 +228,12 @@ export function AddWorkspaceDialog({
 
               <div className="h-56 overflow-y-auto bg-ink-950/25">
                 {listing.isLoading ? (
-                  <div className="flex h-full items-center justify-center gap-2 text-[11px] text-slate-500">
+                  <div className="flex h-full items-center justify-center gap-2 text-meta text-slate-500">
                     <Spinner className="h-3.5 w-3.5" />
                     {t("dialog.reading")}
                   </div>
                 ) : listing.isError ? (
-                  <div className="flex h-full items-center justify-center px-4 text-center text-[11px] text-rose/80">
+                  <div className="flex h-full items-center justify-center px-4 text-center text-meta text-rose/80">
                     {listing.error instanceof Error ? listing.error.message : t("dialog.unreadable")}
                   </div>
                 ) : listing.data?.entries.length ? (
@@ -250,7 +250,7 @@ export function AddWorkspaceDialog({
                         ) : (
                           <Folder className="h-3.5 w-3.5 text-accent/50" />
                         )}
-                        <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-slate-300">
+                        <span className="min-w-0 flex-1 truncate font-mono text-meta text-slate-300">
                           {entry.name}
                         </span>
                         {entry.has_children ? (
@@ -262,19 +262,19 @@ export function AddWorkspaceDialog({
                 ) : (
                   <div className="flex h-full flex-col items-center justify-center gap-1.5 text-center">
                     <FolderOpen className="h-6 w-6 text-slate-700" />
-                    <span className="text-[11px] text-slate-500">{t("dialog.noSubdirs")}</span>
+                    <span className="text-meta text-slate-500">{t("dialog.noSubdirs")}</span>
                     {currentPath ? (
-                      <span className="text-[10.5px] text-slate-600">{t("dialog.useCurrent")}</span>
+                      <span className="text-micro text-slate-600">{t("dialog.useCurrent")}</span>
                     ) : null}
                   </div>
                 )}
               </div>
 
               <div className="flex items-center gap-2 border-t border-line bg-white/[0.02] px-2.5 py-2">
-                <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-500">
+                <span className="min-w-0 flex-1 truncate font-mono text-micro text-slate-500">
                   {currentPath || t("dialog.noSelection")}
                 </span>
-                <span className="inline-flex items-center gap-1 text-[10px] text-mint">
+                <span className="inline-flex items-center gap-1 text-micro text-mint">
                   <Check className="h-3 w-3" />
                   {t("dialog.useAsRoot")}
                 </span>
@@ -292,7 +292,7 @@ export function AddWorkspaceDialog({
                 placeholder="https://github.com/spring-projects/spring-petclinic.git"
                 spellCheck={false}
               />
-              <p className="mt-1.5 text-[10.5px] leading-relaxed text-slate-600">
+              <p className="mt-1.5 text-micro leading-relaxed text-slate-600">
                 {t("dialog.repoNote")}
               </p>
             </div>
@@ -311,7 +311,7 @@ export function AddWorkspaceDialog({
                   key={example.url}
                   type="button"
                   onClick={() => setGitUrl(example.url)}
-                  className="rounded-md border border-line bg-white/[0.02] px-2 py-1 font-mono text-[10px] text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
+                  className="rounded-md border border-line bg-white/[0.02] px-2 py-1 font-mono text-micro text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
                 >
                   {example.label}
                 </button>
@@ -319,7 +319,7 @@ export function AddWorkspaceDialog({
             </div>
             <div className="flex items-center gap-2 rounded-lg border border-line bg-ink-950/40 px-2.5 py-2">
               <GitBranch className="h-3.5 w-3.5 text-slate-600" />
-              <span className="font-mono text-[10px] text-slate-600">
+              <span className="font-mono text-micro text-slate-600">
                 git clone --depth 1 {branch.trim() ? `--branch ${branch.trim()}` : ""}
               </span>
             </div>
@@ -336,7 +336,7 @@ export function AddWorkspaceDialog({
         </div>
 
         {error ? (
-          <div className="rounded-lg border border-rose/25 bg-rose/[0.06] px-3 py-2 text-[11px] leading-relaxed text-rose/90">
+          <div className="rounded-lg border border-rose/25 bg-rose/[0.06] px-3 py-2 text-meta leading-relaxed text-rose/90">
             {error}
           </div>
         ) : null}

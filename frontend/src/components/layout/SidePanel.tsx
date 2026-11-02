@@ -71,7 +71,7 @@ export function SidePanel({
                 type="button"
                 onClick={() => setExplorerTab(item.key)}
                 className={cn(
-                  "rounded px-1.5 py-0.5 text-[10px] transition",
+                  "rounded px-1.5 py-0.5 text-micro transition",
                   explorerTab === item.key
                     ? "bg-white/[0.06] text-slate-200"
                     : "text-slate-500 hover:text-slate-300",
@@ -106,7 +106,7 @@ export function SidePanel({
 
       <div className="min-h-0 flex-1 overflow-hidden">
         {!workspaceId ? (
-          <p className="px-3 py-4 text-[11px] text-slate-600">{t("panel.noWorkspace")}</p>
+          <p className="px-3 py-4 text-meta text-slate-600">{t("panel.noWorkspace")}</p>
         ) : view === "explorer" ? (
           explorerTab === "outline" ? (
             <SymbolPane
@@ -165,17 +165,17 @@ function SearchView({
             value={term}
             onChange={(event) => setTerm(event.target.value)}
             placeholder={t("ex.searchKb")}
-            className="h-8 pl-8 text-[11.5px]"
+            className="h-8 pl-8 text-meta"
           />
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-1">
         {results.isFetching ? (
-          <div className="flex items-center gap-2 px-2 py-3 text-[10.5px] text-slate-500">
+          <div className="flex items-center gap-2 px-2 py-3 text-micro text-slate-500">
             <Spinner className="h-3 w-3" /> {t("ex.retrieving")}
           </div>
         ) : debounced.length > 1 && !results.data?.length ? (
-          <p className="px-2 py-3 text-[10.5px] text-slate-600">{t("ex.noHits")}</p>
+          <p className="px-2 py-3 text-micro text-slate-600">{t("ex.noHits")}</p>
         ) : null}
         {(results.data ?? []).map((hit) => (
           <button
@@ -186,13 +186,13 @@ function SearchView({
           >
             <div className="flex items-center gap-1.5">
               <FileCode2 className="h-3 w-3 shrink-0 text-accent/60" />
-              <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-300">
+              <span className="min-w-0 flex-1 truncate font-mono text-micro text-slate-300">
                 {hit.path}:{hit.start_line}
               </span>
               <ChevronRight className="h-3 w-3 shrink-0 text-slate-600 opacity-0 transition group-hover:opacity-100" />
             </div>
             {hit.symbol_name ? (
-              <div className="truncate font-mono text-[9px] text-slate-600">{hit.symbol_name}</div>
+              <div className="truncate font-mono text-tiny text-slate-600">{hit.symbol_name}</div>
             ) : null}
           </button>
         ))}
@@ -224,10 +224,10 @@ function TestsView({ workspaceId }: { workspaceId: string }) {
           >
             <StatusBadge status={run.status} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate font-mono text-[10px] text-slate-300">
+              <span className="block truncate font-mono text-micro text-slate-300">
                 {run.command || t("nav.tests")}
               </span>
-              <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[9px] text-slate-600">
+              <span className="mt-0.5 flex items-center gap-1.5 font-mono text-tiny text-slate-600">
                 <FlaskConical className="h-2.5 w-2.5" />
                 {timeAgo(run.created_at)}
                 {run.summary?.passed ? ` · ${run.summary.passed} passed` : ""}
@@ -236,7 +236,7 @@ function TestsView({ workspaceId }: { workspaceId: string }) {
           </button>
         ))
       ) : (
-        <p className="px-2 py-3 text-[10.5px] text-slate-600">{t("panel.noTests")}</p>
+        <p className="px-2 py-3 text-micro text-slate-600">{t("panel.noTests")}</p>
       )}
     </div>
   );
@@ -265,8 +265,8 @@ function RunsView({ workspaceId }: { workspaceId: string }) {
           >
             <StatusBadge status={run.status} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[11px] text-slate-300">{run.goal}</span>
-              <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[9px] text-slate-600">
+              <span className="block truncate text-meta text-slate-300">{run.goal}</span>
+              <span className="mt-0.5 flex items-center gap-1.5 font-mono text-tiny text-slate-600">
                 <Workflow className="h-2.5 w-2.5" />
                 {timeAgo(run.created_at)}
               </span>
@@ -274,7 +274,7 @@ function RunsView({ workspaceId }: { workspaceId: string }) {
           </button>
         ))
       ) : (
-        <p className={cn("px-2 py-3 text-[10.5px] text-slate-600")}>{t("runs.emptyTitle")}</p>
+        <p className={cn("px-2 py-3 text-micro text-slate-600")}>{t("runs.emptyTitle")}</p>
       )}
     </div>
   );
@@ -309,12 +309,12 @@ export function ScmView({
   if (git.isLoading) return <PageLoading label={t("common.loading")} />;
   const data = git.data;
   if (!data?.available) {
-    return <p className="px-3 py-4 text-[11px] text-slate-600">{t("scm.unavailable")}</p>;
+    return <p className="px-3 py-4 text-meta text-slate-600">{t("scm.unavailable")}</p>;
   }
 
   return (
     <div className="h-full overflow-y-auto p-2">
-      <div className="flex items-center gap-1.5 px-1 pb-2 font-mono text-[10px] text-slate-400">
+      <div className="flex items-center gap-1.5 px-1 pb-2 font-mono text-micro text-slate-400">
         <GitBranch className="h-3 w-3" />
         <span className="truncate">{data.branch || "—"}</span>
         <span className="ml-auto shrink-0 text-slate-600">
@@ -323,7 +323,7 @@ export function ScmView({
       </div>
 
       {data.changes.length ? (
-        <p className="px-1 pb-1.5 font-mono text-[9px] text-slate-600">{t("scm.legend")}</p>
+        <p className="px-1 pb-1.5 font-mono text-tiny text-slate-600">{t("scm.legend")}</p>
       ) : null}
 
       {data.changes.map((change) => (
@@ -344,7 +344,7 @@ export function ScmView({
           <span
             title={`${change.status} · ${statusText(change.status)}`}
             className={cn(
-              "w-4 shrink-0 text-center font-mono text-[9px]",
+              "w-4 shrink-0 text-center font-mono text-tiny",
               change.status.includes("D")
                 ? "text-rose"
                 : change.status.includes("A")
@@ -355,7 +355,7 @@ export function ScmView({
             {change.status}
           </span>
           <span
-            className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-300"
+            className="min-w-0 flex-1 truncate font-mono text-micro text-slate-300"
             title={change.old_path ? `${change.old_path} → ${change.path}` : change.path}
           >
             {change.path}
@@ -376,14 +376,14 @@ export function ScmView({
         </div>
       ))}
       {!data.changes.length ? (
-        <p className="px-1.5 py-2 text-[10.5px] text-slate-600">{t("scm.clean")}</p>
+        <p className="px-1.5 py-2 text-micro text-slate-600">{t("scm.clean")}</p>
       ) : null}
 
       <div className="mono-label mt-3 px-1 pb-1">{t("scm.commits")}</div>
       {data.commits.map((commit) => (
         <div key={commit.sha} className="flex items-start gap-2 px-1.5 py-1">
-          <span className="shrink-0 font-mono text-[9px] text-accent/70">{commit.sha}</span>
-          <span className="min-w-0 flex-1 truncate text-[10.5px] text-slate-400">
+          <span className="shrink-0 font-mono text-tiny text-accent/70">{commit.sha}</span>
+          <span className="min-w-0 flex-1 truncate text-micro text-slate-400">
             {commit.subject}
           </span>
         </div>

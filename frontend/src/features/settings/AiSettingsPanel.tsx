@@ -249,7 +249,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
           keySet={catalog.embedding.api_key_set}
           keyHint={catalog.embedding.api_key_hint}
           extra={
-            <p className="text-[10.5px] leading-relaxed text-slate-600">
+            <p className="text-micro leading-relaxed text-slate-600">
               {t("ai.embeddingHint")} · {t("ai.dims", { dim: catalog.embedding.dim })}
             </p>
           }
@@ -276,14 +276,37 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                   onChange={(event) => setRerank({ ...rerank, enabled: event.target.checked })}
                   className="h-3.5 w-3.5 accent-accent"
                 />
-                <span className="text-[11px] text-slate-300">{t("ai.rerankEnabled")}</span>
+                <span className="text-meta text-slate-300">{t("ai.rerankEnabled")}</span>
               </label>
-              <p className="text-[10.5px] leading-relaxed text-slate-600">
+              <p className="text-micro leading-relaxed text-slate-600">
                 {t("ai.rerankHint")}
               </p>
             </>
           }
         />
+      </div>
+
+      <div className="mt-4 rounded-xl border border-line bg-white/[0.02] p-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="mono-label">Role models</span>
+          <span className="font-mono text-tiny uppercase tracking-wide text-slate-600">
+            from LLM_ROLE_MODELS
+          </span>
+        </div>
+        {Object.keys(catalog.llm.role_models ?? {}).length ? (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {Object.entries(catalog.llm.role_models ?? {}).map(([role, model]) => (
+              <Badge key={role}>
+                {role} · {model}
+              </Badge>
+            ))}
+          </div>
+        ) : (
+          <p className="mt-2 text-micro leading-relaxed text-slate-600">
+            Set <span className="font-mono">LLM_ROLE_MODELS</span> in .env to route
+            planner / coder / reviewer to different models.
+          </p>
+        )}
       </div>
 
       <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-4">
@@ -297,7 +320,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
             {t("ai.reindex")}
           </Button>
         ) : null}
-        <span className="ml-auto font-mono text-[9.5px] uppercase tracking-[0.1em] text-slate-600">
+        <span className="ml-auto font-mono text-tiny uppercase tracking-[0.1em] text-slate-600">
           {t("ai.active")}: {catalog.llm.provider} / {catalog.embedding.provider}
           {catalog.rerank.provider ? ` / ${catalog.rerank.provider}` : ""}
         </span>
@@ -345,13 +368,13 @@ function ProviderCard({
   return (
     <div className="rounded-xl border border-line bg-white/[0.02] p-4">
       <div className="flex items-center justify-between">
-        <span className="text-[12px] font-medium text-slate-200">{title}</span>
+        <span className="text-ui font-medium text-slate-200">{title}</span>
         {preset?.docs_url ? (
           <a
             href={preset.docs_url}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1 font-mono text-[9px] uppercase tracking-[0.08em] text-slate-600 transition hover:text-accent"
+            className="inline-flex items-center gap-1 font-mono text-tiny uppercase tracking-[0.08em] text-slate-600 transition hover:text-accent"
           >
             {t("ai.docs")}
             <ExternalLink className="h-2.5 w-2.5" />
@@ -366,7 +389,7 @@ function ProviderCard({
             <select
               value={draft.provider}
               onChange={(event) => onProvider(event.target.value)}
-              className="w-full appearance-none rounded-lg border border-line bg-white/[0.03] py-2 pl-2.5 pr-8 text-[12px] text-slate-200 outline-none transition hover:border-line-strong focus:border-accent/40"
+              className="w-full appearance-none rounded-lg border border-line bg-white/[0.03] py-2 pl-2.5 pr-8 text-ui text-slate-200 outline-none transition hover:border-line-strong focus:border-accent/40"
             >
               {providers.map((provider) => (
                 <option key={provider.id} value={provider.id} className="bg-ink-850">
@@ -377,7 +400,7 @@ function ProviderCard({
             <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
           </div>
           {preset?.description ? (
-            <p className="mt-1.5 text-[10.5px] leading-relaxed text-slate-600">
+            <p className="mt-1.5 text-micro leading-relaxed text-slate-600">
               {localize(t, `prov.${preset.id}.desc`, preset.description)}
             </p>
           ) : null}
@@ -390,7 +413,7 @@ function ProviderCard({
             list={datalistId}
             onChange={(event) => onChange({ ...draft, model: event.target.value })}
             placeholder={t("ai.modelPlaceholder")}
-            className="h-8 font-mono text-[11px]"
+            className="h-8 font-mono text-meta"
             spellCheck={false}
           />
           <datalist id={datalistId}>
@@ -408,7 +431,7 @@ function ProviderCard({
             value={draft.baseUrl}
             onChange={(event) => onChange({ ...draft, baseUrl: event.target.value })}
             placeholder={t("ai.basePlaceholder")}
-            className="h-8 font-mono text-[11px]"
+            className="h-8 font-mono text-meta"
             spellCheck={false}
           />
         </div>
@@ -423,13 +446,13 @@ function ProviderCard({
               value={draft.apiKey}
               onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
               placeholder={keySet ? "••••••••" : t("ai.keyPlaceholder")}
-              className="h-8 font-mono text-[11px]"
+              className="h-8 font-mono text-meta"
               autoComplete="off"
               spellCheck={false}
             />
           </div>
         ) : (
-          <p className="text-[10.5px] text-slate-600">{t("ai.keyOptional")}</p>
+          <p className="text-micro text-slate-600">{t("ai.keyOptional")}</p>
         )}
 
         {kind === "llm" ? (
@@ -439,7 +462,7 @@ function ProviderCard({
               <Input
                 value={draft.temperature}
                 onChange={(event) => onChange({ ...draft, temperature: event.target.value })}
-                className="h-8 font-mono text-[11px]"
+                className="h-8 font-mono text-meta"
                 inputMode="decimal"
               />
             </div>
@@ -448,7 +471,7 @@ function ProviderCard({
               <Input
                 value={draft.maxTokens}
                 onChange={(event) => onChange({ ...draft, maxTokens: event.target.value })}
-                className="h-8 font-mono text-[11px]"
+                className="h-8 font-mono text-meta"
                 inputMode="numeric"
               />
             </div>
@@ -456,7 +479,7 @@ function ProviderCard({
         ) : null}
 
         {isCustom ? (
-          <p className="text-[10.5px] leading-relaxed text-slate-600">{t("ai.customHint")}</p>
+          <p className="text-micro leading-relaxed text-slate-600">{t("ai.customHint")}</p>
         ) : null}
         {extra}
 
@@ -468,7 +491,7 @@ function ProviderCard({
           {result ? (
             <span
               className={cn(
-                "inline-flex min-w-0 items-center gap-1 truncate font-mono text-[10px]",
+                "inline-flex min-w-0 items-center gap-1 truncate font-mono text-micro",
                 result.ok ? "text-mint" : "text-rose",
               )}
               title={result.detail}

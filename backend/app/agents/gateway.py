@@ -75,19 +75,27 @@ class LLMGateway:
     def configured(self) -> bool:
         return self.config.llm_configured
 
+    def model_for(self, role: str | None = None) -> str:
+        """Resolve a role-specific model, falling back to the global default."""
+        if role:
+            return self.config.role_models.get(role) or self.config.llm_model
+        return self.config.llm_model
+
     async def complete(
         self,
         messages: Sequence[dict[str, str]],
         temperature: float | None = None,
         max_tokens: int | None = None,
         json_mode: bool = False,
+        role: str | None = None,
     ) -> LLMResult:
         config = self.config
         if not config.llm_configured:
             raise AppError(503, "llm_not_configured", "No LLM API key is configured")
 
+        model = self.model_for(role)
         payload: dict[str, Any] = {
-            "model": config.llm_model,
+            "model": model,
             "messages": list(messages),
             "temperature": config.llm_temperature if temperature is None else temperature,
             "max_tokens": config.llm_max_tokens if max_tokens is None else max_tokens,
@@ -121,7 +129,7 @@ class LLMGateway:
         usage = data.get("usage") or {}
         return LLMResult(
             content=content,
-            model=data.get("model", config.llm_model),
+            model=data.get("model", model),
             tokens_in=int(usage.get("prompt_tokens") or 0),
             tokens_out=int(usage.get("completion_tokens") or 0),
         )
@@ -131,6 +139,7 @@ class LLMGateway:
         messages: Sequence[dict[str, str]],
         temperature: float | None = None,
         max_tokens: int | None = None,
+        role: str | None = None,
     ) -> AsyncIterator[str]:
         """OpenAI-compatible ``stream: true`` call; yields content deltas.
 
@@ -141,8 +150,9 @@ class LLMGateway:
         if not config.llm_configured:
             raise AppError(503, "llm_not_configured", "No LLM API key is configured")
 
+        model = self.model_for(role)
         payload: dict[str, Any] = {
-            "model": config.llm_model,
+            "model": model,
             "messages": list(messages),
             "temperature": config.llm_temperature if temperature is None else temperature,
             "max_tokens": config.llm_max_tokens if max_tokens is None else max_tokens,
@@ -193,14 +203,16 @@ class LLMGateway:
         tool_choice: str | dict[str, Any] = "auto",
         temperature: float | None = None,
         max_tokens: int | None = None,
+        role: str | None = None,
     ) -> ToolLLMResult:
         """OpenAI 兼容的 tool calling；``complete()`` 的行为保持不变。"""
         config = self.config
         if not config.llm_configured:
             raise AppError(503, "llm_not_configured", "No LLM API key is configured")
 
+        model = self.model_for(role)
         payload: dict[str, Any] = {
-            "model": config.llm_model,
+            "model": model,
             "messages": list(messages),
             "tools": list(tools),
             "tool_choice": tool_choice,
@@ -246,7 +258,7 @@ class LLMGateway:
         usage = data.get("usage") or {}
         return ToolLLMResult(
             content=message.get("content") or "",
-            model=data.get("model", config.llm_model),
+            model=data.get("model", model),
             tokens_in=int(usage.get("prompt_tokens") or 0),
             tokens_out=int(usage.get("completion_tokens") or 0),
             tool_calls=calls,

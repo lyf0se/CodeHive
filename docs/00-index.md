@@ -1,7 +1,7 @@
 # CodeHive 文档索引
 
 > 项目：基于多智能体与代码知识库的软件研发协同智能平台
-> 版本：v0.3
+> 版本：v0.4
 > 更新：2026-11-02
 > 状态：Phase 1–3 与 Agent Harness 已完成，剩余工作见 [17 · 剩余工作清单](17-remaining-work.md)
 
@@ -33,7 +33,10 @@ CodeHive 是一个 **local-first** 的研发协同平台：接入本地项目或
 | 17 | [剩余工作清单](17-remaining-work.md) | 还有哪些没做、按什么顺序做 | 项目管理 / 答辩 |
 | 18 | [Rubric 人工抽查](18-rubric-spotcheck.md) | 哪 3 道题要人工复核、证据在哪 | 答辩 / 论文 |
 | 19 | [演示检查清单](19-demo-checklist.md) | 演示前中后各检查什么 | 答辩 |
+| 20 | [ThinkRail 设计分析](20-thinkrail-design-notes.md) | 别人的工作台设计有哪些可借鉴 | 前端 / 产品 |
 | 21 | [分层记忆设计](21-memory-design.md) | 记忆怎么从 4 KB 便签升级为可检索的分层记忆 | 开发 / 论文 |
+| 22 | [Superpowers 方法论分析](22-superpowers-analysis.md) | 外部 agent 方法论对多智能体设计有什么可借鉴 | 产品 / 后端 / 论文 |
+| 23 | [代码知识图谱借鉴](23-code-graph-borrowings.md) | Graphify / CodeGraph 有哪些可落地的图能力 | 后端 / 算法 / 论文 |
 
 ## 3. 推荐阅读顺序
 
@@ -52,6 +55,9 @@ CodeHive 是一个 **local-first** 的研发协同平台：接入本地项目或
 
 准备论文与答辩:
 09 → 11 → 01
+
+研究外部设计与方法论:
+20 → 22 → 23
 ```
 
 ## 4. 核心决策（不可在实现中悄悄改变）
@@ -135,7 +141,7 @@ Kubernetes 部署
 
 | 模块 | 设计 | 代码 | 备注 |
 |---|---|---|---|
-| 文档 | ✅ | — | 本套 20 份（含 14–19） |
+| 文档 | ✅ | — | 本套 24 份（含 14–23） |
 | 后端 API | ✅ | ✅ | FastAPI + PostgreSQL/pgvector + Redis |
 | 前端工作台 | ✅ | ✅ | VS Code 式布局、浅/深色、设置弹窗 |
 | 工作区接入 | ✅ | ✅ | 本地 + Git 克隆（HTTPS 守卫） |
@@ -144,8 +150,8 @@ Kubernetes 部署
 | 沙箱测试 | ✅ | ✅ | pytest / Maven，subprocess / Docker |
 | 评测 | ✅ | ✅ | A / B / D / E / F 组，结果在 `benchmarks/results` |
 | Agent Harness | ✅ | ✅ | 技能、MCP、工具循环、hooks、记忆、子代理 |
-| CI 与测试 | ✅ | ✅ | GitHub Actions + 240 项后端测试 + 19 项前端测试 |
 | 长期记忆 v2 | ✅ | ✅ | Phase 1–3 已实现（表、提取、检索、工具、API、面板、反思、episode、评测）；3 轮扁平/分层对比与 UI 走查完成，见 [21](21-memory-design.md) |
+| CI 与测试 | ✅ | ✅ | GitHub Actions + 327 项后端测试 + 34 项前端测试 |
 | 部署与鉴权 | ✅ | ✅ | 容器化（D2）+ 可选 API Token（D1）；Alembic 基线已接入（D3） |
 
 图例：✅ 完成 / 🚧 进行中 / ⏳ 未开始。未完成项的详细说明与优先级见

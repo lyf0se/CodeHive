@@ -1,6 +1,7 @@
-import { BarChart3, FlaskConical, FolderTree, GitBranch, Search, Settings, Workflow } from "lucide-react";
+import { BarChart3, FlaskConical, FolderTree, GitBranch, Network, Search, Settings, Workflow } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 
+import { AttentionInbox } from "@/components/layout/AttentionInbox";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/store/settings";
@@ -21,6 +22,7 @@ const PAGES: {
   labelKey: string;
   view?: SideView;
 }[] = [
+  { key: "map", path: "map", icon: Network, labelKey: "nav.map" },
   { key: "tests", path: "tests", icon: FlaskConical, labelKey: "nav.tests", view: "tests" },
   { key: "metrics", path: "metrics", icon: BarChart3, labelKey: "nav.metrics" },
 ];
@@ -94,16 +96,19 @@ export function ActivityBar({
         </button>
       ))}
 
-      <button
-        type="button"
-        title={t("nav.settings")}
-        aria-label={t("nav.settings")}
-        disabled={!workspaceId}
-        onClick={() => openSettings("general")}
-        className={cn(itemClass(false), "mt-auto", !workspaceId && "opacity-40")}
-      >
-        <Settings className="h-[17px] w-[17px]" />
-      </button>
+      <div className="mt-auto flex flex-col items-center gap-1">
+        <AttentionInbox workspaceId={workspaceId} />
+        <button
+          type="button"
+          title={t("nav.settings")}
+          aria-label={t("nav.settings")}
+          disabled={!workspaceId}
+          onClick={() => openSettings("general")}
+          className={cn(itemClass(false), !workspaceId && "opacity-40")}
+        >
+          <Settings className="h-[17px] w-[17px]" />
+        </button>
+      </div>
     </nav>
   );
 }

@@ -60,6 +60,8 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://api.deepseek.com/v1"
     llm_api_key: str = ""
     llm_model: str = "deepseek-chat"
+    # 按角色覆盖对话模型；JSON，例如 {"planner":"qwen-max","coder":"qwen-plus"}。
+    llm_role_models: str = ""
     llm_temperature: float = 0.1
     llm_max_tokens: int = 2048
     # 上下文窗口大小（token），用于在 AI 面板展示用量；按所用模型调整。
@@ -77,8 +79,6 @@ class Settings(BaseSettings):
     # Agent 工具循环与子代理轮次上限。
     agent_max_tool_rounds: int = 4
     agent_subagent_rounds: int = 4
-    sandbox_python_image: str = "codehive/sandbox-python:0.1"
-    sandbox_java_image: str = "codehive/sandbox-java:0.1"
     # 分层记忆：core memory 保留在 memory.md，归档记忆进 Postgres。
     memory_v2_enabled: bool = True
     memory_auto_extract_enabled: bool = True
@@ -89,6 +89,8 @@ class Settings(BaseSettings):
     memory_core_limit: int = 4000
     memory_reflect_interval_hours: int = 24
     memory_retention_days: int = 180
+    sandbox_python_image: str = "codehive/sandbox-python:0.1"
+    sandbox_java_image: str = "codehive/sandbox-java:0.1"
     sandbox_java_cache_volume: str = "codehive-m2"
     sandbox_timeout_python: int = 120
     sandbox_timeout_java: int = 300

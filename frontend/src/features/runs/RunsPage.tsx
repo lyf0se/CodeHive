@@ -98,7 +98,7 @@ export default function RunsPage() {
         <div className="panel overflow-hidden">
           <div className="flex items-center justify-between border-b border-line px-4 py-3">
             <span className="mono-label">{t("runs.history")}</span>
-            <span className="font-mono text-[10px] text-slate-600">
+            <span className="font-mono text-micro text-slate-600">
               {runs.isFetching ? t("runs.syncing") : t("runs.live")}
             </span>
           </div>
@@ -134,10 +134,10 @@ export default function RunsPage() {
                   >
                     <StatusBadge status={run.status} />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[12.5px] text-slate-300 group-hover:text-slate-100">
+                      <div className="truncate text-ui text-slate-300 group-hover:text-slate-100">
                         {run.goal}
                       </div>
-                      <div className="mt-1 flex items-center gap-3 font-mono text-[10px] text-slate-600">
+                      <div className="mt-1 flex items-center gap-3 font-mono text-micro text-slate-600">
                         <span>{run.task_type}</span>
                         <span>{t("runs.planSteps", { count: run.plan.length })}</span>
                         <span className="inline-flex items-center gap-1">
@@ -204,8 +204,8 @@ export default function RunsPage() {
                       : "border-line bg-white/[0.02] hover:border-line-strong",
                   )}
                 >
-                  <div className="text-[12px] text-slate-200">{t(item.labelKey)}</div>
-                  <div className="mt-0.5 text-[10.5px] leading-relaxed text-slate-500">
+                  <div className="text-ui text-slate-200">{t(item.labelKey)}</div>
+                  <div className="mt-0.5 text-micro leading-relaxed text-slate-500">
                     {t(item.hintKey)}
                   </div>
                 </button>
@@ -227,8 +227,8 @@ export default function RunsPage() {
                       : "border-line bg-white/[0.02] hover:border-line-strong",
                   )}
                 >
-                  <div className="text-[12px] text-slate-200">{t(item.labelKey)}</div>
-                  <div className="mt-0.5 text-[10.5px] leading-relaxed text-slate-500">
+                  <div className="text-ui text-slate-200">{t(item.labelKey)}</div>
+                  <div className="mt-0.5 text-micro leading-relaxed text-slate-500">
                     {t(item.hintKey)}
                   </div>
                 </button>
@@ -236,7 +236,7 @@ export default function RunsPage() {
             </div>
           </div>
 
-          <div className="rounded-lg border border-line bg-ink-950/40 px-3 py-2 text-[11px] leading-relaxed text-slate-500">
+          <div className="rounded-lg border border-line bg-ink-950/40 px-3 py-2 text-meta leading-relaxed text-slate-500">
             {t("runs.note")}
           </div>
         </div>

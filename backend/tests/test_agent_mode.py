@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
+
 import pytest
 
 from app.agents import orchestrator
@@ -14,6 +17,7 @@ class FakeRun:
     plan: list = []
     blackboard: dict = {}
     result: dict = {}
+    budget: dict = {}
     workspace_id = "ws"
     status = "running"
     started_at = None
@@ -62,6 +66,11 @@ def test_agent_mode_defaults_to_multi() -> None:
 def test_reviewer_defaults_on() -> None:
     assert AgentRunCreate(goal="x").reviewer is True
     assert AgentRunCreate(goal="x", reviewer=False).reviewer is False
+
+
+def test_spec_defaults_on() -> None:
+    assert AgentRunCreate(goal="x").spec is True
+    assert AgentRunCreate(goal="x", spec=False).spec is False
 
 
 def test_agent_mode_rejects_unknown_value() -> None:
@@ -123,3 +132,119 @@ async def test_single_mode_change_task_does_not_wait_for_approval(
 
     assert calls == ["single"]
     assert run.status != "waiting_approval"
+
+
+@pytest.mark.asyncio
+async def test_plan_stores_spec_and_extended_steps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    recorded: list[tuple[str, dict]] = []
+    captured_kwargs: dict[str, object] = {}
+
+    class FakeGateway:
+        configured = True
+
+        async def complete(self, messages, **kwargs):
+            captured_kwargs.update(kwargs)
+            return SimpleNamespace(
+                content=json.dumps(
+                    {
+                        "spec": {
+                            "goal": "增加锁定",
+                            "acceptance": [
+                                {
+                                    "behavior": "第 5 次失败后返回 423",
+                                    "test": "pytest -q",
+                                }
+                            ],
+                            "likely_files": {"modify": ["app/auth.py"]},
+                        },
+                        "steps": [
+                            {
+                                "title": "实现锁定",
+                                "agent": "coder",
+                                "files": {"modify": ["app/auth.py"]},
+                                "interfaces": {"produces": ["LoginLocked"]},
+                                "test_command": "pytest -q",
+                            }
+                        ],
+                    }
+                ),
+                tokens_in=3,
+                tokens_out=4,
+            )
+
+    async def fake_add_step(
+        db, run, agent, index, status, output, *args, **kwargs
+    ):
+        recorded.append((agent, output))
+
+    monkeypatch.setattr(orchestrator, "LLMGateway", FakeGateway)
+    monkeypatch.setattr(orchestrator, "_add_step", fake_add_step)
+
+    run = FakeRun()
+    run.task_type = "change"
+    run.goal = "增加登录锁定"
+    workspace = SimpleNamespace(root_path=str(tmp_path))
+
+    await orchestrator._plan(FakeDB(), run, workspace)
+
+    assert run.result["spec"]["goal"] == "增加锁定"
+    assert run.plan[0]["files"]["modify"] == ["app/auth.py"]
+    assert run.plan[0]["interfaces"]["produces"] == ["LoginLocked"]
+    assert run.blackboard["spec"]["goal"] == "增加锁定"
+    assert recorded[0][0] == "planner"
+    assert recorded[0][1]["spec"]["goal"] == "增加锁定"
+    assert captured_kwargs["role"] == "planner"
+
+
+@pytest.mark.asyncio
+async def test_plan_can_disable_spec(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    recorded: list[tuple[str, dict]] = []
+    captured_messages: list[list[dict[str, str]]] = []
+
+    class FakeGateway:
+        configured = True
+
+        async def complete(self, messages, **kwargs):
+            captured_messages.append(messages)
+            return SimpleNamespace(
+                content=json.dumps(
+                    {
+                        "steps": [
+                            {
+                                "title": "实现锁定",
+                                "agent": "coder",
+                                "detail": "edit app/auth.py",
+                            }
+                        ]
+                    }
+                ),
+                tokens_in=1,
+                tokens_out=2,
+            )
+
+    async def fake_add_step(
+        db, run, agent, index, status, output, *args, **kwargs
+    ):
+        recorded.append((agent, output))
+
+    monkeypatch.setattr(orchestrator, "LLMGateway", FakeGateway)
+    monkeypatch.setattr(orchestrator, "_add_step", fake_add_step)
+
+    run = FakeRun()
+    run.task_type = "change"
+    run.goal = "增加登录锁定"
+    run.budget = {"spec": False}
+    workspace = SimpleNamespace(root_path=str(tmp_path))
+
+    await orchestrator._plan(FakeDB(), run, workspace)
+
+    assert "spec" not in run.result
+    assert run.blackboard["spec"] == {}
+    assert run.plan[0]["title"] == "实现锁定"
+    assert recorded[0][0] == "planner"
+    assert "spec" not in recorded[0][1]
+    assert "non_goals" not in captured_messages[0][0]["content"]

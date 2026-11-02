@@ -326,3 +326,31 @@
 - E/F 收尾：工具步骤与任务清单随消息落库（刷新可恢复）；工具/子代理轮次改为配置项；归档会话支持按 30 天清理；删除未使用的 index_worker。
 - D3b：启动迁移改由 Alembic 接管（`app/core/migrations.py`），空库 upgrade、老库自动 stamp；`init_db` 不再 create_all，启动时的幂等 light migration 已移除；空库与老库两条路径均实测。
 - 参考 JetBrains ThinkRail 的工作台设计：回答底部加紧凑摘要（步数/工具/引用/耗时），输入框底部显示模型与上下文占比，顶栏显示分支与改动数；分析文档见 docs/20。
+- `docs/20` 升到 v0.3：按 2880×1800 截图补充视觉/布局/对话呈现分析（Agent 主列、字号基准、整宽用户卡、Diff 折叠/Inline、注意力信号、运行上下文条），新增 19 项页面级落地清单与 3–5 分钟演示脚本 v2。
+- 演示模式：顶栏 Presentation 图标 + `Ctrl+Alt+P` 切换，`data-presentation` + 1.12× 缩放、隐藏次要状态信息、`localStorage` 持久化；补 store 单测与 Playwright e2e。
+- AI 面板新增计划条与工作区改动条：计划条取最近一条带 todos 的消息（进度/当前项/展开清单），改动条取 git status（点击打开 diff）；补组件单测与 e2e。
+- Diff 视图新增 Split/Inline 切换与“折叠未改行”（Monaco `hideUnchangedRegions`，3 行上下文），偏好写入 `localStorage`；补 store 单测与 e2e。
+- 活动栏新增 Attention 收件箱：聚合待审批运行、近 7 天失败运行 / 测试与最近一次失败索引，徽标计数、分组弹层、直达 Run / Tests / 知识库；补 e2e。
+- 文件树接入 git 标记：文件显示 M/A/D/??/UU 短码，目录显示聚合圆点（冲突/删除 > 新增 > 修改），与 SCM 共用 `gitStatus` 并每 15s 刷新；补单测与 e2e。
+- AI 面板新增 Focus 评审布局：隐藏侧栏/底栏、AI 面板 520–560px、主区自动切到改动文件 Diff，`Esc` 或再次点击退出并恢复布局与路由；补 e2e。
+- Diff 选区 → AI：modified 侧选区后显示“问 AI”浮动按钮，插入 `path:line` + fenced code 到 AI 输入框并自动打开面板，不自动发送；补 e2e。
+- 语义字号：新增 `--text-ui/meta/micro/tiny` tokens，高频 `text-[Npx]` 替换为 `text-ui/meta/micro/tiny`；Monaco 代码 12.5 → 13、行高 21 → 22。
+
+### 2026-11-02 · 代码图谱 M1–M4
+
+- M1：`relations.meta` 写入调用点 `line/col`、`origin/confidence` 与合并后的 `sites`；`file_imports`
+  新增 `module/local_name`，索引收尾做两遍 import 解析并回填 `target_file_id`；查询侧新增有界
+  freshness 检查，过期文件在 `search_code` / `explore_code` 输出顶部提示。
+- M2：新增 `kb/graph.py` 与 `kb/explore.py`，注册 `explore_code` 单工具，一次返回带行号源码、
+  调用路径、影响面与未解析引用；系统提示明确“explore 返回源码视为已读”，工具结果上限放宽到 30k 字符。
+- M3：新增 `kb/insights.py`（文件图、子系统、god nodes、入口点、导入环），写入
+  `IndexJob.stats["insights"]`；新增 `GET /workspaces/{id}/map`、聊天 repo map 注入与前端 Code Map 页面。
+- M4：新增 `affected_service` 与 `POST /workspaces/{id}/affected-tests`；change 流水线在 Tester 前
+  计算受影响测试并收窄沙箱 target，收不窄回退全量；Run Detail 展示影响测试与 target。
+- 真实索引验证：CodeHive 全量重建 210 文件 / 1900 符号 / 6684 关系，耗时约 12.7s；
+  import 解析 1003 resolved / 9 ambiguous / 920 unresolved；情报 12 个子系统、20 个 god nodes、
+  20 个入口点、2 个导入环；`/map` HTTP 200。
+- 发现并修复：仓库根下多一层源码根（`backend/`）时，源码里的 `from app...` 与索引里的
+  `backend.app...` 对不上，首次重建 import resolved 为 0。`_module_keys` 现在同时登记完整模块名
+  与去掉前导段的后缀，重建后 resolved 1003。旧索引任务曾卡在 embedding 阶段，已标记 failed
+  后重建；旧快照仍保留。

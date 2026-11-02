@@ -207,7 +207,7 @@ export default function MetricsPage() {
                 </div>
                 <div className="mt-1 space-y-1.5">
                   {languageData.map((entry) => (
-                    <div key={entry.name} className="flex items-center gap-2 text-[11px]">
+                    <div key={entry.name} className="flex items-center gap-2 text-meta">
                       <span className="h-1.5 w-1.5 rounded-full" style={{ background: entry.fill }} />
                       <span className="text-slate-400">{entry.name}</span>
                       <span className="ml-auto font-mono text-slate-600">{entry.value}</span>
@@ -216,7 +216,7 @@ export default function MetricsPage() {
                 </div>
               </>
             ) : (
-              <div className="flex h-56 items-center justify-center text-[11px] text-slate-600">
+              <div className="flex h-56 items-center justify-center text-meta text-slate-600">
                 {t("me.noData")}
               </div>
             )}
@@ -229,7 +229,7 @@ export default function MetricsPage() {
               <span className="mono-label">{t("me.recentRuns")}</span>
               <Link
                 to={`/w/${workspace.id}/runs`}
-                className="text-[10.5px] text-slate-500 transition hover:text-accent"
+                className="text-micro text-slate-500 transition hover:text-accent"
               >
                 {t("common.viewAll")} →
               </Link>
@@ -242,16 +242,16 @@ export default function MetricsPage() {
                   className="flex items-center gap-3 px-4 py-3 transition hover:bg-white/[0.025]"
                 >
                   <StatusBadge status={run.status} />
-                  <span className="min-w-0 flex-1 truncate text-[12px] text-slate-300">
+                  <span className="min-w-0 flex-1 truncate text-ui text-slate-300">
                     {run.goal}
                   </span>
-                  <span className="font-mono text-[9.5px] text-slate-600">
+                  <span className="font-mono text-tiny text-slate-600">
                     {timeAgo(run.created_at)}
                   </span>
                 </Link>
               ))}
               {!data?.recent_runs?.length ? (
-                <div className="px-4 py-8 text-center text-[11px] text-slate-600">
+                <div className="px-4 py-8 text-center text-meta text-slate-600">
                   {t("me.noRuns")}
                 </div>
               ) : null}
@@ -269,24 +269,24 @@ export default function MetricsPage() {
                     key={benchmark.key}
                     className="flex items-center gap-2 rounded-lg border border-line bg-white/[0.02] px-2.5 py-2"
                   >
-                    <span className="flex h-5 w-5 items-center justify-center rounded border border-line font-mono text-[9px] text-accent/80">
+                    <span className="flex h-5 w-5 items-center justify-center rounded border border-line font-mono text-tiny text-accent/80">
                       {benchmark.key}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[11px] text-slate-300">{t(benchmark.nameKey)}</div>
-                      <div className="truncate font-mono text-[9px] text-slate-600">
+                      <div className="truncate text-meta text-slate-300">{t(benchmark.nameKey)}</div>
+                      <div className="truncate font-mono text-tiny text-slate-600">
                         {benchmark.metric}
                       </div>
                     </div>
                     {latest ? (
                       <span className="flex shrink-0 flex-col items-end">
-                        <span className="font-mono text-[9px] text-mint">{benchmarkSummary(latest)}</span>
-                        <span className="font-mono text-[8px] text-slate-600">
+                        <span className="font-mono text-tiny text-mint">{benchmarkSummary(latest)}</span>
+                        <span className="font-mono text-tiny text-slate-600">
                           {timeAgo(latest.created_at)}
                         </span>
                       </span>
                     ) : (
-                      <span className="shrink-0 font-mono text-[8.5px] uppercase tracking-wide text-slate-600">
+                      <span className="shrink-0 font-mono text-tiny uppercase tracking-wide text-slate-600">
                         planned
                       </span>
                     )}
@@ -303,13 +303,13 @@ export default function MetricsPage() {
             {ABLATION_KEYS.map((item) => (
               <span
                 key={item}
-                className="rounded-md border border-line bg-white/[0.025] px-2 py-1 font-mono text-[10px] text-slate-500"
+                className="rounded-md border border-line bg-white/[0.025] px-2 py-1 font-mono text-micro text-slate-500"
               >
                 {t(item)}
               </span>
             ))}
           </div>
-          <p className="mt-3 text-[11px] leading-relaxed text-slate-600">{t("me.note")}</p>
+          <p className="mt-3 text-meta leading-relaxed text-slate-600">{t("me.note")}</p>
         </section>
       </div>
     </div>

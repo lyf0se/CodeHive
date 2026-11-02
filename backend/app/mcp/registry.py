@@ -95,7 +95,7 @@ async def run_tool_loop(
     """让模型先调用 MCP 工具，再把工具结果交给最后一轮流式回答。"""
     for _ in range(max_rounds):
         result = await gateway.complete_with_tools(
-            messages, tools, tool_choice="auto", temperature=0
+            messages, tools, tool_choice="auto", temperature=0, role="mcp"
         )
         calls = result.tool_calls or []
         if not calls:

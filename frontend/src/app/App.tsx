@@ -15,6 +15,7 @@ import { useWorkspaceStore } from "@/store/workspace";
 
 // Monaco, Recharts and React Flow are heavy: keep them out of the first load.
 const CodeExplorerPage = lazy(() => import("@/features/explorer/CodeExplorerPage"));
+const CodeMapPage = lazy(() => import("@/features/map/CodeMapPage"));
 const MetricsPage = lazy(() => import("@/features/metrics/MetricsPage"));
 const RunDetailPage = lazy(() => import("@/features/runs/RunDetailPage"));
 
@@ -49,6 +50,7 @@ export default function App() {
         <Route path="/workspaces" element={<WorkspacesPage />} />
         <Route path="/w/:workspaceId" element={<Navigate to="code" replace />} />
         <Route path="/w/:workspaceId/code" element={<CodeExplorerPage />} />
+        <Route path="/w/:workspaceId/map" element={<CodeMapPage />} />
         <Route path="/w/:workspaceId/chat" element={<Navigate to="../code" replace />} />
         <Route path="/w/:workspaceId/overview" element={<Navigate to="../code" replace />} />
         <Route path="/w/:workspaceId/runs" element={<RunsPage />} />

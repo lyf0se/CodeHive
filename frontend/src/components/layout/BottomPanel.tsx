@@ -33,7 +33,7 @@ export function BottomPanel({
         <span className="mono-label">{t("panel.output")}</span>
         {latest ? <StatusBadge status={latest.status} /> : null}
         {latest ? (
-          <span className="truncate font-mono text-[9.5px] text-slate-600">{latest.command}</span>
+          <span className="truncate font-mono text-tiny text-slate-600">{latest.command}</span>
         ) : null}
         <div className="ml-auto flex items-center gap-1">
           <button
@@ -57,11 +57,11 @@ export function BottomPanel({
 
       <div className="min-h-0 flex-1 overflow-auto bg-terminal p-3">
         {latest ? (
-          <pre className="whitespace-pre-wrap font-mono text-[10.5px] leading-[1.7] text-slate-300">
+          <pre className="whitespace-pre-wrap font-mono text-micro leading-[1.7] text-slate-300">
             {latest.stdout || latest.stderr || t("panel.noOutput")}
           </pre>
         ) : (
-          <p className="font-mono text-[10.5px] text-slate-600">{t("panel.noRun")}</p>
+          <p className="font-mono text-micro text-slate-600">{t("panel.noRun")}</p>
         )}
       </div>
     </section>

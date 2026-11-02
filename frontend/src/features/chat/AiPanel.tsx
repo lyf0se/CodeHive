@@ -1,15 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Archive,
   ArrowUpRight,
   Bot,
   ChevronRight,
-  CornerDownLeft,
   Database,
   FileCode2,
   CheckCircle2,
   Clock3,
+  Columns2,
   Gauge,
   History,
   Loader2,
@@ -35,8 +35,10 @@ import { api } from "@/lib/api";
 import { useI18n } from "@/i18n";
 import type { Citation } from "@/lib/types";
 import { cn, formatDuration, timeAgo } from "@/lib/utils";
+import { useChatDraftStore } from "@/store/chatDraft";
 import { useSettingsStore } from "@/store/settings";
 import { ContextBreakdown } from "./ContextBreakdown";
+import { ChangesStrip, PlanStrip, latestTodos } from "./TurnContext";
 import { useChatSession, type UiMessage } from "./useChatSession";
 
 const SUGGESTION_KEYS = ["chat.suggestion1", "chat.suggestion2", "chat.suggestion3"];
@@ -47,6 +49,8 @@ export function AiPanel({
   hasIndex,
   width,
   open,
+  reviewMode,
+  onToggleReview,
   onClose,
 }: {
   workspaceId: string;
@@ -54,12 +58,18 @@ export function AiPanel({
   hasIndex: boolean;
   width: number;
   open: boolean;
+  reviewMode: boolean;
+  onToggleReview: () => void;
   onClose: () => void;
 }) {
   const { t } = useI18n();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const openSettings = useSettingsStore((state) => state.openSettings);
+  const chatDraft = useChatDraftStore((state) => state.draft);
+  const clearChatDraft = useChatDraftStore((state) => state.clearDraft);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const draftIdRef = useRef<number | null>(null);
   const [searchParams] = useSearchParams();
   // 当前打开的文件决定嵌套 AGENT.md 的发现范围。
   const activePath = searchParams.get("path") ?? undefined;
@@ -93,10 +103,38 @@ export function AiPanel({
   } = useChatSession(workspaceId, activePath);
 
   const [answer, setAnswer] = useState("");
+  const [planOpen, setPlanOpen] = useState(false);
+  const plan = useMemo(() => latestTodos(messages), [messages]);
 
   useEffect(() => {
     setAnswer("");
   }, [interaction?.data.id]);
+
+  // Diff 选区 → AI：只预填输入框，由用户确认后发送。
+  useEffect(() => {
+    if (!chatDraft || chatDraft.id === draftIdRef.current) return;
+    draftIdRef.current = chatDraft.id;
+    const reference =
+      chatDraft.startLine === chatDraft.endLine
+        ? `${chatDraft.path}:${chatDraft.startLine}`
+        : `${chatDraft.path}:${chatDraft.startLine}-${chatDraft.endLine}`;
+    const fence = chatDraft.code.includes("```") ? "````" : "```";
+    const code = `${fence}${chatDraft.language ?? ""}\n${chatDraft.code}\n${fence}`;
+    const prompt = chatDraft.prompt
+      ? chatDraft.prompt
+      : chatDraft.note
+        ? t("chat.commentAskPrompt", { note: chatDraft.note, ref: reference, code })
+        : t("chat.diffAskPrompt", { ref: reference, code });
+    setInput(prompt);
+    clearChatDraft();
+    requestAnimationFrame(() => {
+      const element = composerRef.current;
+      if (!element) return;
+      element.focus();
+      const end = element.value.length;
+      element.setSelectionRange(end, end);
+    });
+  }, [chatDraft, clearChatDraft, setInput, t]);
 
   const aiConfig = useQuery({
     queryKey: ["ai-config"],
@@ -109,6 +147,14 @@ export function AiPanel({
     queryFn: () => api.contextStats(workspaceId, conversationId!),
     enabled: Boolean(workspaceId && conversationId),
   });
+  // 与 Topbar / SCM 共用同一份 git 状态，不额外发请求。
+  const git = useQuery({
+    queryKey: ["git", workspaceId],
+    queryFn: () => api.gitStatus(workspaceId),
+    enabled: open,
+    staleTime: 15_000,
+  });
+  const workspaceChanges = git.data?.available ? git.data.changes : [];
   const skillInfo = useQuery({
     queryKey: ["skill", workspaceId, skillDetail],
     queryFn: () => api.skill(workspaceId, skillDetail!),
@@ -238,7 +284,7 @@ export function AiPanel({
     >
       <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-line px-2.5">
         <Sparkles className="h-3.5 w-3.5 text-accent" />
-        <span className="text-[11.5px] text-slate-200">{t("panel.assistant")}</span>
+        <span className="text-meta text-slate-200">{t("panel.assistant")}</span>
         <div className="ml-auto flex items-center gap-0.5">
           <button
             type="button"
@@ -248,9 +294,24 @@ export function AiPanel({
             className="flex items-center gap-1 rounded p-1 text-slate-600 transition hover:text-slate-200"
           >
             <Gauge className="h-3.5 w-3.5" />
-            <span className="font-mono text-[9px] text-slate-500">
+            <span className="font-mono text-tiny text-slate-500">
               {conversationId ? `${usedPct.toFixed(1)}%` : "—"}
             </span>
+          </button>
+          <button
+            type="button"
+            onClick={onToggleReview}
+            title={t(reviewMode ? "chat.reviewExit" : "chat.reviewEnter")}
+            aria-label={t("chat.review")}
+            aria-pressed={reviewMode}
+            className={cn(
+              "rounded p-1 transition",
+              reviewMode
+                ? "bg-accent/10 text-accent"
+                : "text-slate-600 hover:text-slate-200",
+            )}
+          >
+            <Columns2 className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
@@ -299,7 +360,7 @@ export function AiPanel({
               value={conversationQuery}
               onChange={(event) => setConversationQuery(event.target.value)}
               placeholder={t("chat.searchSessions")}
-              className="h-7 text-[10.5px]"
+              className="h-7 text-micro"
             />
           </div>
           {conversations.data?.length ? (
@@ -319,10 +380,10 @@ export function AiPanel({
                     void openConversation(item.id);
                     setHistoryOpen(false);
                   }}
-                  className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-[11.5px]"
+                  className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-meta"
                 >
                   <span className="min-w-0 flex-1 truncate">{item.title}</span>
-                  <span className="shrink-0 font-mono text-[9px] text-slate-600">
+                  <span className="shrink-0 font-mono text-tiny text-slate-600">
                     {timeAgo(item.updated_at)}
                   </span>
                 </button>
@@ -351,7 +412,7 @@ export function AiPanel({
               </div>
             ))
           ) : (
-            <p className="px-2 py-3 text-center text-[10.5px] text-slate-600">
+            <p className="px-2 py-3 text-center text-micro text-slate-600">
               {t("chat.noHistory")}
             </p>
           )}
@@ -359,13 +420,28 @@ export function AiPanel({
             <button
               type="button"
               onClick={loadMoreConversations}
-              className="w-full rounded-md px-2 py-1.5 text-center text-[10px] text-slate-500 transition hover:bg-white/[0.05]"
+              className="w-full rounded-md px-2 py-1.5 text-center text-micro text-slate-500 transition hover:bg-white/[0.05]"
             >
               {t("chat.loadMore")}
             </button>
           ) : null}
         </div>
       ) : null}
+
+      <PlanStrip
+        todos={plan.todos}
+        open={planOpen}
+        onToggle={() => setPlanOpen((value) => !value)}
+      />
+      <ChangesStrip
+        changes={workspaceChanges}
+        branch={git.data?.branch}
+        onOpen={(change) =>
+          navigate(
+            `/w/${workspaceId}/code?path=${encodeURIComponent(change.path)}&diff=1`,
+          )
+        }
+      />
 
       <div ref={scrollerRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
         {messages.length === 0 ? (
@@ -375,11 +451,11 @@ export function AiPanel({
                 <Sparkles className="h-3.5 w-3.5 text-accent" />
               </div>
               <div className="min-w-0">
-                <div className="truncate text-[12px] text-slate-200">
+                <div className="truncate text-ui text-slate-200">
                   {t("chat.askTitle", { name: workspaceName ?? "codebase" })}
                 </div>
                 {!hasIndex ? (
-                  <div className="flex items-center gap-1 text-[10px] text-amber">
+                  <div className="flex items-center gap-1 text-micro text-amber">
                     <Database className="h-2.5 w-2.5" />
                     {t("chat.placeholderNoIndex")}
                   </div>
@@ -395,7 +471,7 @@ export function AiPanel({
                     type="button"
                     onClick={() => void send(suggestion)}
                     disabled={!hasIndex || pending}
-                    className="group flex w-full items-center gap-2 rounded-lg border border-line bg-white/[0.02] px-2.5 py-2 text-left text-[11px] leading-snug text-slate-400 transition hover:border-accent/25 hover:text-slate-200 disabled:opacity-40"
+                    className="group flex w-full items-center gap-2 rounded-lg border border-line bg-white/[0.02] px-2.5 py-2 text-left text-meta leading-snug text-slate-400 transition hover:border-accent/25 hover:text-slate-200 disabled:opacity-40"
                   >
                     <span className="min-w-0 flex-1">{suggestion}</span>
                     <ArrowUpRight className="h-3 w-3 shrink-0 text-slate-700 transition group-hover:text-accent" />
@@ -411,6 +487,7 @@ export function AiPanel({
                 key={message.id}
                 message={message}
                 onCitation={openCitation}
+                hideTodos={index === plan.index}
                 onEdit={
                   message.role === "user" && !pending
                     ? () => {
@@ -441,11 +518,11 @@ export function AiPanel({
             </div>
             {interaction.kind === "approval" ? (
               <>
-                <p className="mt-2 text-[11.5px] leading-relaxed text-slate-300">
+                <p className="mt-2 text-meta leading-relaxed text-slate-300">
                   {t("chat.approvalBody", { tool: interaction.data.tool })}
                 </p>
                 {interaction.data.args ? (
-                  <pre className="mt-2 max-h-24 overflow-auto rounded-md border border-line bg-ink-950/70 p-2 font-mono text-[9.5px] text-slate-400">
+                  <pre className="mt-2 max-h-24 overflow-auto rounded-md border border-line bg-ink-950/70 p-2 font-mono text-tiny text-slate-400">
                     {interaction.data.args}
                   </pre>
                 ) : null}
@@ -468,7 +545,7 @@ export function AiPanel({
               </>
             ) : (
               <>
-                <p className="mt-2 text-[11.5px] leading-relaxed text-slate-300">
+                <p className="mt-2 text-meta leading-relaxed text-slate-300">
                   {interaction.data.question}
                 </p>
                 <div className="mt-2 space-y-1">
@@ -477,7 +554,7 @@ export function AiPanel({
                       key={option}
                       type="button"
                       onClick={() => void resolveInteraction({ answer: option })}
-                      className="w-full rounded-md border border-line bg-white/[0.02] px-2 py-1.5 text-left text-[11px] text-slate-300 transition hover:border-accent/30 hover:text-slate-100"
+                      className="w-full rounded-md border border-line bg-white/[0.02] px-2 py-1.5 text-left text-meta text-slate-300 transition hover:border-accent/30 hover:text-slate-100"
                     >
                       {option}
                     </button>
@@ -495,7 +572,7 @@ export function AiPanel({
                         }
                       }}
                       placeholder={t("chat.answerPlaceholder")}
-                      className="h-8 text-[11px]"
+                      className="h-8 text-meta"
                     />
                     <Button
                       size="sm"
@@ -520,7 +597,7 @@ export function AiPanel({
               ref={menuListRef}
               className="absolute bottom-full left-0 right-0 z-20 mb-1.5 max-h-64 overflow-y-auto rounded-lg border border-line bg-ink-900 p-1 shadow-2xl"
             >
-              <div className="px-1.5 pb-1 font-mono text-[8.5px] uppercase tracking-[0.12em] text-slate-600">
+              <div className="px-1.5 pb-1 font-mono text-tiny uppercase tracking-[0.12em] text-slate-600">
                 {t(menu.kind === "skill" ? "chat.skillMenu" : "chat.fileMenu")}
               </div>
               {menuOptions.length ? (
@@ -541,10 +618,10 @@ export function AiPanel({
                           onClick={() => pickSkill(skill.name)}
                           className="flex min-w-0 flex-1 items-start gap-2 px-1.5 py-1 text-left"
                         >
-                          <span className="shrink-0 font-mono text-[11px] text-slate-200">
+                          <span className="shrink-0 font-mono text-meta text-slate-200">
                             /{skill.name}
                           </span>
-                          <span className="min-w-0 flex-1 truncate text-[10px] text-slate-500">
+                          <span className="min-w-0 flex-1 truncate text-micro text-slate-500">
                             {skill.description}
                           </span>
                         </button>
@@ -579,27 +656,28 @@ export function AiPanel({
                       )}
                     >
                       <FileCode2 className="h-3 w-3 shrink-0 text-slate-600" />
-                      <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-300">
+                      <span className="min-w-0 flex-1 truncate font-mono text-micro text-slate-300">
                         {file.path}
                       </span>
                     </button>
                   ))
                 )
               ) : (
-                <p className="px-1.5 py-2 text-[10px] text-slate-600">
+                <p className="px-1.5 py-2 text-micro text-slate-600">
                   {menu.kind === "file" && !menu.query
                     ? t("chat.fileMenuHint")
                     : t("chat.menuEmpty")}
                 </p>
               )}
               {menuTotal > menuOptions.length ? (
-                <p className="px-1.5 pb-0.5 pt-1 text-[9.5px] text-slate-600">
+                <p className="px-1.5 pb-0.5 pt-1 text-tiny text-slate-600">
                   {t("chat.menuMore", { count: menuTotal - menuOptions.length })}
                 </p>
               ) : null}
             </div>
           ) : null}
           <Textarea
+            ref={composerRef}
             value={input}
             onChange={(event) => {
               setInput(event.target.value);
@@ -645,10 +723,10 @@ export function AiPanel({
             rows={2}
             placeholder={hasIndex ? t("chat.placeholder") : t("chat.placeholderNoIndex")}
             disabled={!hasIndex || pending}
-            className="min-h-[44px] resize-none border-0 bg-transparent px-1 py-1 text-[12px] focus:ring-0"
+            className="min-h-[44px] resize-none border-0 bg-transparent px-1 py-1 text-ui focus:ring-0"
           />
           <div className="flex items-center gap-1 px-1">
-            <span className="hidden min-w-0 items-center gap-1 font-mono text-[8.5px] text-slate-600 sm:flex">
+            <span className="hidden min-w-0 items-center gap-1 font-mono text-tiny text-slate-600 sm:flex">
               <Sparkles className="h-2.5 w-2.5 shrink-0 text-accent/70" />
               <span className="max-w-[140px] truncate">
                 {aiConfig.data?.llm?.model || "—"}
@@ -657,17 +735,11 @@ export function AiPanel({
                 <span className="shrink-0 text-slate-700">{usedPct.toFixed(1)}%</span>
               ) : null}
             </span>
-            <span className="flex items-center gap-1 font-mono text-[8.5px] text-slate-700">
-              <CornerDownLeft className="h-2.5 w-2.5" /> {t("chat.sendHint")}
-            </span>
-            <span className="hidden font-mono text-[8.5px] text-slate-700 sm:inline">
-              {t("chat.composerHint")}
-            </span>
             {pending ? (
               <Button
                 size="sm"
                 variant="secondary"
-                className="ml-auto h-6 px-2 text-[10.5px]"
+                className="ml-auto h-6 px-2 text-micro"
                 onClick={stop}
               >
                 {t("chat.stop")}
@@ -676,7 +748,7 @@ export function AiPanel({
               <Button
                 size="sm"
                 variant="primary"
-                className="ml-auto h-6 px-2 text-[10.5px]"
+                className="ml-auto h-6 px-2 text-micro"
                 onClick={() => void send()}
                 disabled={!hasIndex || !input.trim()}
               >
@@ -696,7 +768,7 @@ export function AiPanel({
         {context.data ? (
           <ContextBreakdown stats={context.data} />
         ) : (
-          <p className="text-[11.5px] text-slate-500">{t("chat.contextEmpty")}</p>
+          <p className="text-meta text-slate-500">{t("chat.contextEmpty")}</p>
         )}
       </Modal>
 
@@ -717,15 +789,15 @@ export function AiPanel({
               )}
               {skillInfo.data.context ? <Badge>{skillInfo.data.context}</Badge> : null}
             </div>
-            <div className="break-all font-mono text-[10px] text-slate-600">
+            <div className="break-all font-mono text-micro text-slate-600">
               {skillInfo.data.path}
             </div>
-            <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-ink-950/60 p-3 font-mono text-[10.5px] leading-relaxed text-slate-300">
+            <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-ink-950/60 p-3 font-mono text-micro leading-relaxed text-slate-300">
               {skillInfo.data.body}
             </pre>
           </div>
         ) : (
-          <p className="text-[11.5px] text-slate-500">{t("common.loading")}</p>
+          <p className="text-meta text-slate-500">{t("common.loading")}</p>
         )}
       </Modal>
 
@@ -800,18 +872,20 @@ function MessageRow({
   onCitation,
   onRegenerate,
   onEdit,
+  hideTodos,
 }: {
   message: UiMessage;
   onCitation: (citation: Citation) => void;
   onRegenerate?: () => void;
   onEdit?: () => void;
+  hideTodos?: boolean;
 }) {
   const { t } = useI18n();
 
   if (message.role === "user") {
     return (
       <div className="group flex justify-end gap-2">
-        <div className="max-w-[88%] whitespace-pre-wrap rounded-xl rounded-br-sm border border-accent/20 bg-accent/[0.08] px-2.5 py-1.5 text-[12px] leading-relaxed text-slate-100">
+        <div className="max-w-[88%] whitespace-pre-wrap rounded-xl rounded-br-sm border border-accent/20 bg-accent/[0.08] px-2.5 py-1.5 text-ui leading-relaxed text-slate-100">
           {message.content}
         </div>
         {onEdit ? (
@@ -838,10 +912,10 @@ function MessageRow({
         <Bot className="h-3 w-3 text-accent" />
       </div>
       <div className="min-w-0 flex-1">
-        {message.todos?.length ? (
+        {message.todos?.length && !hideTodos ? (
           <div className="mb-2 space-y-1 rounded-lg border border-line bg-white/[0.02] p-2">
             {message.todos.map((item, index) => (
-              <div key={index} className="flex items-start gap-1.5 text-[10.5px] leading-relaxed">
+              <div key={index} className="flex items-start gap-1.5 text-micro leading-relaxed">
                 <span
                   className={cn(
                     "mt-0.5 h-2 w-2 shrink-0 rounded-full border",
@@ -869,7 +943,7 @@ function MessageRow({
               <span
                 key={step.id}
                 className={cn(
-                  "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9px]",
+                  "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-tiny",
                   step.status === "running"
                     ? "border-accent/30 text-accent"
                     : step.status === "error"
@@ -890,13 +964,13 @@ function MessageRow({
           </div>
         ) : null}
         {message.skill ? (
-          <div className="mb-1 inline-flex items-center gap-1 rounded border border-accent/25 bg-accent/10 px-1.5 py-0.5 font-mono text-[9px] text-accent-soft">
+          <div className="mb-1 inline-flex items-center gap-1 rounded border border-accent/25 bg-accent/10 px-1.5 py-0.5 font-mono text-tiny text-accent-soft">
             <Sparkles className="h-2.5 w-2.5" />
             {message.skill}
           </div>
         ) : null}
         {message.streaming && !message.content ? (
-          <div className="flex items-center gap-1.5 text-[10.5px] text-slate-500">
+          <div className="flex items-center gap-1.5 text-micro text-slate-500">
             {[0, 1, 2].map((index) => (
               <span
                 key={index}
@@ -911,7 +985,7 @@ function MessageRow({
             content={message.content}
             streaming={message.streaming}
             className={cn(
-              "text-[12px] leading-[1.7]",
+              "text-ui leading-[1.7]",
               message.failed ? "text-rose" : "text-slate-300",
             )}
           />
@@ -924,7 +998,7 @@ function MessageRow({
                 type="button"
                 onClick={() => onCitation(citation)}
                 title={t("chat.sources")}
-                className="inline-flex max-w-full items-center gap-1 rounded border border-line bg-white/[0.02] px-1.5 py-0.5 font-mono text-[9px] text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
+                className="inline-flex max-w-full items-center gap-1 rounded border border-line bg-white/[0.02] px-1.5 py-0.5 font-mono text-tiny text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
               >
                 <span className="truncate">
                   {citation.path.split("/").pop()}:{citation.start_line}
@@ -935,7 +1009,7 @@ function MessageRow({
         ) : null}
         {message.injection?.length ? (
           <div
-            className="mt-1.5 flex items-start gap-1 text-[10px] leading-relaxed text-amber/90"
+            className="mt-1.5 flex items-start gap-1 text-micro leading-relaxed text-amber/90"
             title={message.injection.join(", ")}
           >
             <AlertTriangle className="mt-0.5 h-2.5 w-2.5 shrink-0" />
@@ -944,7 +1018,7 @@ function MessageRow({
         ) : null}
         {message.unverified?.length ? (
           <div
-            className="mt-1.5 flex items-start gap-1 text-[10px] leading-relaxed text-amber/90"
+            className="mt-1.5 flex items-start gap-1 text-micro leading-relaxed text-amber/90"
             title={message.unverified.join(", ")}
           >
             <AlertTriangle className="mt-0.5 h-2.5 w-2.5 shrink-0" />
@@ -953,7 +1027,7 @@ function MessageRow({
         ) : null}
         {!message.streaming &&
         (message.steps?.length || message.citations?.length || message.elapsedMs) ? (
-          <div className="mt-2 flex flex-wrap items-center gap-3 font-mono text-[9.5px] text-slate-600">
+          <div className="mt-2 flex flex-wrap items-center gap-3 font-mono text-tiny text-slate-600">
             {message.steps?.length ? (
               <span className="flex items-center gap-1">
                 <Wrench className="h-2.5 w-2.5" />
@@ -984,7 +1058,7 @@ function MessageRow({
           <button
             type="button"
             onClick={onRegenerate}
-            className="mt-2 inline-flex items-center gap-1 rounded border border-line bg-white/[0.02] px-1.5 py-0.5 text-[10px] text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
+            className="mt-2 inline-flex items-center gap-1 rounded border border-line bg-white/[0.02] px-1.5 py-0.5 text-micro text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
           >
             <RefreshCw className="h-2.5 w-2.5" />
             {t("chat.regenerate")}

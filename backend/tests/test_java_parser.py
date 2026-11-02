@@ -55,3 +55,17 @@ def test_java_imports() -> None:
     imports = {item.module for item in parsed.imports}
     assert "java.util.List" in imports
     assert "com.example.demo.repo.OrderRepository" in imports
+
+    repository = next(
+        item for item in parsed.imports if item.module.endswith("OrderRepository")
+    )
+    assert repository.local_name == "OrderRepository"
+    assert repository.imported_name == "com.example.demo.repo.OrderRepository"
+
+
+def test_java_relations_carry_call_site() -> None:
+    parsed = JavaLanguage().parse("src/main/java/com/example/demo/OrderService.java", SOURCE)
+    calls = [r for r in parsed.relations if r.type == "calls"]
+    assert calls
+    assert all(r.line > 0 for r in calls)
+    assert all(r.column > 0 for r in calls)

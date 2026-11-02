@@ -777,6 +777,13 @@ Phase 1 起，`remember` / `/remember` 会同时写入归档记忆；回答前�
 
 `gate`：`plan` / `diff`。未审批的 diff 不会写入工作区。
 
+### POST /api/agent-runs/{run_id}/resume
+
+只接受 `status=failed` 的 run；后台重新执行。change / review 任务若已有 patch，
+会复用 patch、跳过 coder，重跑 tester / reviewer；成功后回到 diff 审批。
+
+状态不允许时返回 409 `invalid_run_state`。
+
 ### POST /api/agent-runs/{run_id}/apply
 
 把该运行产出但尚未落盘的 patch 重新应用到工作区；已落盘返回 409：

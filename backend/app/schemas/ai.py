@@ -32,6 +32,7 @@ class LLMConfigView(BaseModel):
     temperature: float
     max_tokens: int
     configured: bool
+    role_models: dict[str, str] = Field(default_factory=dict)
 
 
 class EmbeddingConfigView(BaseModel):

@@ -221,6 +221,8 @@ export interface AgentTestReport {
   stdout: string;
   stderr: string;
   duration_ms: number;
+  affected_tests?: { path: string; distance: number; via: string }[];
+  test_target?: string | null;
 }
 
 export interface ToolCall {
@@ -363,6 +365,7 @@ export interface LLMConfigView {
   temperature: number;
   max_tokens: number;
   configured: boolean;
+  role_models?: Record<string, string>;
 }
 
 export interface EmbeddingConfigView {
@@ -531,4 +534,39 @@ export interface MemoryReflectResult {
   archived: number;
   promoted: number;
   skipped: boolean;
+}
+
+export interface RepoMapCommunity {
+  id: number;
+  label: string;
+  files: number;
+  symbols: number;
+  examples: string[];
+}
+
+export interface RepoMapNode {
+  name: string;
+  qualified_name: string;
+  path: string;
+  kind: string;
+  line: number;
+  degree: number;
+}
+
+export interface RepoMapEntry extends RepoMapNode {
+  route: string | null;
+}
+
+export interface RepoMapCycle {
+  files: string[];
+}
+
+export interface RepoMap {
+  index_job_id: string | null;
+  available: boolean;
+  communities: RepoMapCommunity[];
+  god_nodes: RepoMapNode[];
+  entry_points: RepoMapEntry[];
+  cycles: RepoMapCycle[];
+  stats: Record<string, number>;
 }

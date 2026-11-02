@@ -48,7 +48,9 @@ class FakeGateway:
     def __init__(self, results: list[ToolLLMResult]) -> None:
         self.results = list(results)
 
-    async def complete_with_tools(self, messages, tools, tool_choice=None, temperature=None):
+    async def complete_with_tools(
+        self, messages, tools, tool_choice=None, temperature=None, **kwargs
+    ):
         return self.results.pop(0)
 
 

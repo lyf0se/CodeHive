@@ -16,7 +16,13 @@ from app.ai.catalog import (
     get_llm_provider,
     get_rerank_provider,
 )
-from app.ai.runtime import AIConfig, current, env_config, set_config
+from app.ai.runtime import (
+    AIConfig,
+    current,
+    env_config,
+    parse_role_models,
+    set_config,
+)
 from app.core.config import settings
 from app.core.errors import AppError
 from app.kb.embeddings import get_embedder, reset_embedder_cache
@@ -60,6 +66,8 @@ def config_from_row(row: AISettings) -> AIConfig:
         rerank_model=row.rerank_model,
         rerank_api_key=row.rerank_api_key,
         rerank_enabled=row.rerank_enabled,
+        # 角色模型只从 .env 读取；数据库设置页仍管理全局默认模型。
+        role_models=parse_role_models(settings.llm_role_models),
     )
 
 
@@ -242,6 +250,7 @@ def view_of(config: AIConfig) -> AIConfigView:
             temperature=config.llm_temperature,
             max_tokens=config.llm_max_tokens,
             configured=config.llm_configured,
+            role_models=config.role_models,
         ),
         embedding=EmbeddingConfigView(
             provider=config.embedding_provider,

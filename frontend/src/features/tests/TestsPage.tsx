@@ -125,7 +125,7 @@ export default function TestsPage() {
                         : "tests/test_order.py::test_create"
                     }
                   />
-                  <p className="mt-1 text-[10.5px] leading-relaxed text-slate-600">
+                  <p className="mt-1 text-micro leading-relaxed text-slate-600">
                     {t("te.targetNote")}
                   </p>
                 </div>
@@ -147,7 +147,7 @@ export default function TestsPage() {
                   <Play className="h-3.5 w-3.5" />
                   {busy ? t("te.running") : t("te.run")}
                 </Button>
-                <div className="flex items-center gap-2 rounded-lg border border-line bg-ink-950/40 px-2.5 py-2 text-[10.5px] text-slate-500">
+                <div className="flex items-center gap-2 rounded-lg border border-line bg-ink-950/40 px-2.5 py-2 text-micro text-slate-500">
                   <Terminal className="h-3.5 w-3.5 text-slate-600" />
                   {workspace.primary_language === "java"
                     ? "mvn -B test"
@@ -161,7 +161,7 @@ export default function TestsPage() {
                 <Wand2 className="h-3 w-3 text-accent" />
                 {t("te.generateTitle")}
               </div>
-              <p className="mt-1 text-[10.5px] leading-relaxed text-slate-600">
+              <p className="mt-1 text-micro leading-relaxed text-slate-600">
                 {t("te.generateHint")}
               </p>
               <div className="mt-3 space-y-2">
@@ -169,7 +169,7 @@ export default function TestsPage() {
                   value={symbol}
                   onChange={(event) => setSymbol(event.target.value)}
                   placeholder={t("te.generatePlaceholder")}
-                  className="font-mono text-[11px]"
+                  className="font-mono text-meta"
                   spellCheck={false}
                 />
                 <Button
@@ -204,21 +204,21 @@ export default function TestsPage() {
                     >
                       <StatusBadge status={item.status} />
                       <div className="min-w-0 flex-1">
-                        <div className="truncate font-mono text-[10.5px] text-slate-300">
+                        <div className="truncate font-mono text-micro text-slate-300">
                           {item.command}
                         </div>
-                        <div className="mt-0.5 flex items-center gap-2 font-mono text-[9.5px] text-slate-600">
+                        <div className="mt-0.5 flex items-center gap-2 font-mono text-tiny text-slate-600">
                           <span>{item.language}</span>
                           <span>{timeAgo(item.created_at)}</span>
                         </div>
                       </div>
-                      <span className="font-mono text-[9.5px] text-slate-600">
+                      <span className="font-mono text-tiny text-slate-600">
                         {formatDuration(item.duration_ms)}
                       </span>
                     </button>
                   ))
                 ) : (
-                  <div className="px-4 py-6 text-center text-[11px] text-slate-500">
+                  <div className="px-4 py-6 text-center text-meta text-slate-500">
                     {t("te.empty")}
                   </div>
                 )}
@@ -231,10 +231,10 @@ export default function TestsPage() {
               <>
                 <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
                   <StatusBadge status={selected.status} />
-                  <span className="truncate font-mono text-[11px] text-slate-400">
+                  <span className="truncate font-mono text-meta text-slate-400">
                     {selected.command}
                   </span>
-                  <span className="ml-auto flex items-center gap-1 font-mono text-[10px] text-slate-600">
+                  <span className="ml-auto flex items-center gap-1 font-mono text-micro text-slate-600">
                     <Clock3 className="h-3 w-3" />
                     {formatDuration(selected.duration_ms)}
                   </span>
@@ -256,23 +256,23 @@ export default function TestsPage() {
                   <div className="border-b border-line bg-ink-900/40 p-4">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="mono-label">{t("te.testCode")}</span>
-                      <span className="truncate font-mono text-[10px] text-slate-600">
+                      <span className="truncate font-mono text-micro text-slate-600">
                         {selected.artifact.test_path}
                       </span>
                       <Badge className="ml-auto">{t("te.sandboxOnly")}</Badge>
                     </div>
-                    <pre className="mt-2 max-h-56 overflow-auto rounded-lg border border-line bg-terminal p-3 font-mono text-[10.5px] leading-relaxed text-slate-300">
+                    <pre className="mt-2 max-h-56 overflow-auto rounded-lg border border-line bg-terminal p-3 font-mono text-micro leading-relaxed text-slate-300">
                       {selected.artifact.test_code}
                     </pre>
                   </div>
                 ) : null}
 
                 <div className="min-h-0 flex-1 overflow-auto bg-terminal p-4">
-                  <pre className="whitespace-pre-wrap font-mono text-[11px] leading-[1.7] text-slate-200">
+                  <pre className="whitespace-pre-wrap font-mono text-meta leading-[1.7] text-slate-200">
                     {selected.stdout || "(no stdout)"}
                   </pre>
                   {selected.stderr ? (
-                    <pre className="mt-3 whitespace-pre-wrap border-t border-rose/15 pt-3 font-mono text-[11px] leading-[1.7] text-rose/80">
+                    <pre className="mt-3 whitespace-pre-wrap border-t border-rose/15 pt-3 font-mono text-meta leading-[1.7] text-rose/80">
                       {selected.stderr}
                     </pre>
                   ) : null}
@@ -307,7 +307,7 @@ export default function TestsPage() {
 
 function SummaryChip({ label, value, tone }: { label: string; value: number; tone: string }) {
   return (
-    <span className="inline-flex items-center gap-1 rounded-md border border-line bg-white/[0.02] px-2 py-0.5 font-mono text-[10px]">
+    <span className="inline-flex items-center gap-1 rounded-md border border-line bg-white/[0.02] px-2 py-0.5 font-mono text-micro">
       <span className={tone}>{value}</span>
       <span className="text-slate-600">{label}</span>
     </span>

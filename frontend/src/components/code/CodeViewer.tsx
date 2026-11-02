@@ -12,6 +12,11 @@ import { useThemeStore } from "@/store/theme";
 
 loader.config({ monaco });
 
+// Handy for debugging and Playwright selection tests; stripped from production builds.
+if (import.meta.env.DEV) {
+  (window as unknown as { monaco: typeof monaco }).monaco = monaco;
+}
+
 export const CODEHIVE_THEME_DARK = "codehive-dark";
 export const CODEHIVE_THEME_LIGHT = "codehive-light";
 
@@ -130,8 +135,8 @@ export function CodeViewer({
           readOnly: !editable,
           minimap: { enabled: false },
           fontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
-          fontSize: 12.5,
-          lineHeight: 21,
+          fontSize: 13,
+          lineHeight: 22,
           letterSpacing: 0.2,
           scrollBeyondLastLine: false,
           smoothScrolling: true,

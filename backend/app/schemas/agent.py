@@ -15,6 +15,8 @@ class AgentRunCreate(BaseModel):
     agent_mode: Literal["multi", "single", "supervisor", "direct"] = "multi"
     # AB-3：multi 模式下是否运行 Reviewer；single 模式始终没有 Reviewer。
     reviewer: bool = True
+    # G 组：是否生成 Spec 工件；关闭时退回旧的 steps-only 计划。
+    spec: bool = True
 
 
 class AgentRunOut(BaseModel):
@@ -97,6 +99,8 @@ class AgentTestReportOut(BaseModel):
     stdout: str = ""
     stderr: str = ""
     duration_ms: int = 0
+    affected_tests: list[dict[str, Any]] = Field(default_factory=list)
+    test_target: str | None = None
 
 
 class RunEvent(BaseModel):

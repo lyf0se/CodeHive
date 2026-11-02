@@ -68,6 +68,9 @@ EMBEDDING_DIM=1024
 说明：
 
 - 对话与向量都走 OpenAI 兼容协议，任何 `/chat/completions`、`/embeddings` 端点都能接入；Ollama 不需要 Key。
+- 需要按角色分模型时，在 `.env` 设置 `LLM_ROLE_MODELS`（JSON）；未列出的角色使用 `LLM_MODEL`。
+  例如 `{"planner":"qwen3.7-plus","coder":"qwen3.7-plus","reviewer":"qwen3.7-plus"}`。
+  Settings → AI 模型 会只读展示当前映射。
 - 向量列按 `EMBEDDING_DIM` 建表（默认 1024）。换成非 1024 维的模型需要重建数据库表并重新索引。
 - 更换向量模型后要在 Settings 里点「重建索引」，否则检索仍使用旧快照的向量。
 - 未配置 Key 时系统自动回退到启发式回答与哈希向量，功能可演示但结论质量有限。
@@ -268,10 +271,11 @@ LLM_API_KEY=
 - [Agent Harness](docs/15-agent-harness.md)
 - [Hooks、记忆与评测](docs/16-hooks-memory-and-agent-eval.md)
 - [剩余工作清单](docs/17-remaining-work.md)
-- [分层记忆设计](docs/21-memory-design.md)
 - [Rubric 人工抽查](docs/18-rubric-spotcheck.md)
 - [演示检查清单](docs/19-demo-checklist.md)
 - [ThinkRail 设计分析](docs/20-thinkrail-design-notes.md)
+- [分层记忆设计](docs/21-memory-design.md)
+- [Superpowers 方法论分析](docs/22-superpowers-analysis.md)
 
 ## 示例项目
 

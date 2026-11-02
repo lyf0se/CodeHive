@@ -14,7 +14,7 @@ export function StatusBar({ workspace }: { workspace?: Workspace }) {
   const indexed = Boolean(workspace?.active_index_job_id);
 
   return (
-    <footer className="flex h-6 shrink-0 items-center gap-3 rounded-lg border border-line bg-ink-900/40 px-2.5 font-mono text-[9.5px] text-slate-500">
+    <footer className="flex h-6 shrink-0 items-center gap-3 rounded-lg border border-line bg-ink-900/40 px-2.5 font-mono text-tiny text-slate-500">
       <span className="flex min-w-0 items-center gap-1">
         {workspace?.source_type === "git" ? (
           <GitBranch className="h-2.5 w-2.5" />
@@ -30,7 +30,7 @@ export function StatusBar({ workspace }: { workspace?: Workspace }) {
         {indexed ? t("status.indexed") : t("status.notIndexed")}
       </span>
 
-      <span className="flex min-w-0 items-center gap-1">
+      <span className="flex min-w-0 items-center gap-1" data-presentation-hide>
         <Database className="h-2.5 w-2.5" />
         <span className="truncate">{health.data?.embedding_model || "—"}</span>
       </span>
@@ -41,7 +41,7 @@ export function StatusBar({ workspace }: { workspace?: Workspace }) {
         </span>
         <span className={cn("h-1.5 w-1.5 rounded-full", health.data?.status === "ok" ? "bg-mint" : "bg-rose")} />
         <ThemeToggle className="h-5 w-5 rounded border-0 bg-transparent" />
-        <LocaleToggle className="h-5 rounded border-0 bg-transparent px-1 text-[9px]" />
+        <LocaleToggle className="h-5 rounded border-0 bg-transparent px-1 text-tiny" />
       </span>
     </footer>
   );

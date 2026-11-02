@@ -20,9 +20,11 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents import ledger as ledger_lib
 from app.agents.blackboard import Blackboard
 from app.agents.change import (
     _file_excerpts,
+    _next_step_index,
     _propose_patch,
     _review_patch,
     _run_tests_in_temp,
@@ -243,12 +245,23 @@ async def execute_supervisor(
     run.plan = [
         {"title": "Supervisor 自主编排", "agent": "supervisor", "status": "running"}
     ]
+    ledger_lib.record_tasks(run, run.plan)
     max_tokens = int((run.budget or {}).get("max_tokens") or 60000)
-    step_index = 1
+    step_index = await _next_step_index(db, run)
     error = ""
+    base_sha = ledger_lib.git_head(getattr(workspace, "root_path", None))
+    ledger_lib.update(
+        run,
+        status="running",
+        phase="supervisor",
+        base_sha=base_sha,
+        head_sha=base_sha,
+    )
+    ledger_lib.event(run, "run.start", mode="supervisor")
 
     if not gateway.configured:
         run.result = {
+            **(run.result or {}),
             "answer": "",
             "citations": [],
             "error": "llm_not_configured",
@@ -256,6 +269,10 @@ async def execute_supervisor(
         }
         run.status = RunStatus.FAILED.value
         run.finished_at = _now()
+        ledger_lib.update(
+            run, status="failed", phase="supervisor", error="llm_not_configured"
+        )
+        ledger_lib.event(run, "run.failed", error="llm_not_configured")
         await db.commit()
         return
 
@@ -299,6 +316,7 @@ async def execute_supervisor(
                 TOOL_SCHEMAS,
                 tool_choice=tool_choice,
                 temperature=0,
+                role="supervisor",
             )
             state.tokens += result.tokens_in + result.tokens_out
             calls = result.tool_calls or []
@@ -480,7 +498,7 @@ async def execute_supervisor(
             run.status = RunStatus.FAILED.value
             run.finished_at = _now()
     else:
-        run.result = _result_payload(state, error)
+        run.result = {**(run.result or {}), **_result_payload(state, error)}
         run.status = RunStatus.FAILED.value if error else RunStatus.COMPLETED.value
         if not error:
             run.finished_at = _now()
@@ -496,6 +514,22 @@ async def execute_supervisor(
         }
     ]
     run.blackboard = blackboard.to_dict()
+    ledger_lib.update(
+        run,
+        status=run.status,
+        phase="supervisor",
+        iteration=state.tool_calls,
+        error=error,
+        head_sha=ledger_lib.git_head(getattr(workspace, "root_path", None)),
+    )
+    ledger_lib.event(
+        run,
+        "run.failed" if error else "run.completed",
+        tool_calls=state.tool_calls,
+        delegations=state.subagents,
+        error=error,
+    )
+    ledger_lib.mark_agent(run, "supervisor", "failed" if error else "done")
     await db.commit()
 
 
@@ -514,6 +548,12 @@ async def _fallback_coder(
         f"{item['path']}:{item['start_line']}-{item['end_line']}"
         for item in state.citations[:6]
     ]
+    ledger_lib.ruling(
+        run,
+        "fallback_coder",
+        "主 Agent 未在工具预算内产出 patch",
+        "补丁不可用则任务失败",
+    )
     hint = (
         "优先修改这些已定位的文件：" + "、".join(hints)
         if hints

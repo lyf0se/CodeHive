@@ -1447,3 +1447,110 @@ tiered 的延迟方差也更大，主要来自是否调用 `search_memory` / `ge
 
 结果目录：`benchmarks/results/2026-11-02-F-memory-compare-flat-r3`、
 `benchmarks/results/2026-11-02-F-memory-compare-tiered-r3`。
+
+## 23. G 组：Spec / 证据化 Reviewer / 模型分层首轮（audit）
+
+日期：2026-11-02。数据集 `agent_tasks.json` v0.4（16 题），同一索引快照、同一全局模型
+`qwen3.8-flash`；每臂只跑 1 次，全部标 `status=audit`，不能宣称统计显著。
+
+### 23.1 四臂结果
+
+| 臂 | 配置 | run_label | 成功 | 成功率 | tokens | 平均返工 | Reviewer 驳回 | 测试失败 | 平均时延 |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| G0 | multi，Reviewer off，Spec off | `2026-11-02-G0-multi-noreview-nospec-v2` | 15/16 | 0.9375 | 109,339 | 0.25 | 0 | 5 | 17.7s |
+| G1 | multi，Reviewer off，Spec on | `2026-11-02-G1-multi-noreview-spec` | 15/16 | 0.9375 | 143,646 | 0.31 | 0 | 6 | 28.9s |
+| G2 | multi，Reviewer on，Spec on | `2026-11-02-G2-multi-spec-v3` | 14/16 | 0.8750 | 352,861 | 0.69 | 7 | 10 | 34.3s |
+| G3 | G2 + 角色模型：planner/reviewer=`qwen3.7-plus`，coder/analyzer=`qwen3.8-flash` | `2026-11-02-G3-multi-spec-routing-v4` | 13/16 | 0.8125 | 377,165 | 0.88 | 13 | 9 | 45.3s |
+
+作废记录：G0 首跑使用旧 runner（post-apply 测试异步返回 `queued`，成功率 0.0）；
+G2 的 v1/v2 与 G3 的 v1–v3 受并发 runner、重复批准或 `.codehive` 未跟踪文件污染，
+均保留为 audit，不作为对照。正式对照使用上表 label。
+
+本轮同时修正了 runner 的三个实验口径问题：落盘后测试改为轮询到终态；
+同一 gate 只自动批准一次；每个任务前后清理 app 生成的 `.codehive/`。
+
+### 23.2 结论（自动口径）
+
+1. **Spec 单独不提升自动成功率**：G1 = G0 0.9375，但 tokens +31%、平均时延 +63%。
+2. **证据化 Reviewer 仍降低自动成功率**：G2 0.875 < G0 0.9375，tokens 3.2 倍；
+   G3 0.8125，tokens 3.4 倍，并有 4 个任务触发 Reviewer 振荡。
+3. **更强 planner/reviewer 没有带来收益**：G3 的自动成功率低于 G2，驳回次数和时延更高。
+4. 四臂共同失败点是 `py-hard-003`（patch context mismatch）；G2/G3 另有 spec
+   compliance 驳回。
+
+### 23.3 口径警告：自动成功率不是 rubric 成功率
+
+`success_rate` 只看“已落盘 + 落盘后测试通过”，不检查是否实现任务验收点。首轮抽查：
+
+- G0 的 `jv-hard-001` 自动成功，但 diff 只加了 `Order.isCancelled` 与
+  `OrderRepository.findByStatus`，**没有实现 `OrderService.countByStatus`**；
+  G2 的 Reviewer 正确拦下了同类缺失。
+- G3 的 `jv-hard-002` 被 Reviewer 以“缺少 `shipOrder(long)`”驳回；检查 diff 后该判断成立。
+- 因此 G2/G3 自动成功率下降，部分来自 Reviewer 拦截了 G0/G1 会误判为成功的
+  **不完整 patch**，不一定是误报。rubric 首轮已完成，见 §23.5：Reviewer 拦截成立，
+  但没有提升最终 rubric 成功率（G2 与 G0 持平，G3 与 G1 持平）。
+
+### 23.4 下一步
+
+- rubric 首轮已完成；人工复核确认 2 条 `minimality` 调整（`py-hard-003` G0/G2）；
+- 按流程回写正式 `agent_review.csv`，再每臂重复 2–3 次并报告方差；
+- 若重复实验显示 Reviewer 提升 correctness，则保留 Reviewer 但优化成本
+  （只审 diff、分级重审、模型分层）；若没有提升，则默认关闭 Reviewer。
+
+### 23.5 Rubric 首轮（assistant 预标注 + 人工复核）
+
+评分文件：各 run 的 `agent_review.csv`（2026-11-02 人工复核后写入）；
+`benchmarks/results/2026-11-02-G-rubric/agent_review_llm.csv` 保留为预标注。
+汇总由 `python benchmarks/score.py benchmarks/results/<label>` 生成；
+每个臂目录也各有一份 `agent_review_llm.csv` 与 `agent_score.md`。
+
+人工复核于 2026-11-02 完成：12 条边界案例中 10 条预标注一致，2 条 `minimality`
+调整（`py-hard-003` G0/G2 均从 2 改为 1）；证据与口径修正见
+`benchmarks/results/2026-11-02-G-rubric/spotcheck.md`。
+
+| 臂 | correctness | minimality | test_result | hallucination_rate | 成功 | 成功率 |
+|---|---:|---:|---:|---:|---:|---:|
+| G0 | 1.8125 | 1.9375 | 1.8125 | 0.0000 | 14/16 | 0.8750 |
+| G1 | 1.7500 | 2.0000 | 1.8125 | 0.0000 | 13/16 | 0.8125 |
+| G2 | 1.7500 | 1.8750 | 1.7500 | 0.0000 | 14/16 | 0.8750 |
+| G3 | 1.6875 | 1.9375 | 1.6250 | 0.0000 | 13/16 | 0.8125 |
+
+关键修正：
+
+1. **自动成功率 ≠ rubric 成功率**：G0 从 0.9375 降到 0.875（`jv-hard-001`
+   缺 `OrderService.countByStatus`），G1 从 0.9375 降到 0.8125
+   （`jv-hard-001` 缺 `isCancelled`，`jv-hard-002` 缺 `shipOrder`）。
+   G2/G3 的自动成功率与 rubric 一致（0.875 / 0.8125）。
+2. **Reviewer 拦截结论成立，但并非无可指摘**：G2 的 `jv-hard-001` 最终 diff
+   只加了测试 import；G3 的 `jv-hard-002` 缺 `shipOrder(long)`；G3 的
+   `py-feat-002` 新文件 `app/exceptions.py` 不被 patch 工具支持。三处拦截结论都成立。
+   但 G2 `jv-hard-001` 的第二条 blocking 要求新增 `OrderRepositoryIntegrationTest.java`
+   属编造，任务 notes 没有该要求；后续 prompt 应要求 blocking 必须能指向 spec / diff / 测试。
+3. **Reviewer 没有把不完整 patch 修回来**：G2 rubric 成功率与 G0 持平，
+   G3 与 G1 持平，成本却是 3.2–3.4 倍。结论应从“Reviewer 负收益”修正为
+   “Reviewer 能拦住不完整 patch，但首轮没有提升最终成功率，成本显著”。
+4. **Spec 单独在本轮 rubric 上略低**（G1 0.8125 vs G0 0.875），只有 1 题差异，
+   不能据此下结论；需要重复。
+5. **模型分层**（G3）没有改善 rubric 成功率，correctness/test_result 均为四臂最低；
+   当前配置（planner/reviewer 换成 qwen3.7-plus）不划算。
+6. **证据元数据修正**：`files` / `test_files_changed` 之前取自 coder 自报，
+   现改为解析 diff 的 `--- a/` / `+++ b/` 路径；涉及 G0 `jv-hard-001`、
+   G1/G3 `jv-hard-002`。`spotcheck.md §4` 的 `--- /dev/null` 也改为实际的
+   `--- a/app/exceptions.py`，失败点是 `patch.py:194` 的目标文件存在性检查。
+7. **`py-hard-003` 标记 infra-limited**：coder 上下文缺 `app/models.py`，四臂各自
+   编了行号/字段；G3 内容基本正确，但 hunk 偏移约 25 行，超出 `patch.py:145`
+   的 ±20 搜索窗口。建议臂间成功率比较时剔除该题（每臂 1/16，合计 4/64）。
+8. **hallucination 口径**：H 面向结论/事实陈述；未落盘/工具限制由 correctness/
+   test_result 记 0，不重复记 H=0。本轮全部 H=1。
+
+剔除 `py-hard-003` 后的 rubric 成功率：
+
+| 臂 | 原始 | 剔除 infra-limited |
+|---|---:|---:|
+| G0 | 14/16 = 0.8750 | 14/15 = 0.9333 |
+| G1 | 13/16 = 0.8125 | 13/15 = 0.8667 |
+| G2 | 14/16 = 0.8750 | 14/15 = 0.9333 |
+| G3 | 13/16 = 0.8125 | 13/15 = 0.8667 |
+
+下一步：正式 `agent_review.csv` 已写入；每臂重复 2–3 次并报告方差；
+后续 Reviewer prompt 增加“blocking 必须能指向 spec / diff / 测试”的约束。

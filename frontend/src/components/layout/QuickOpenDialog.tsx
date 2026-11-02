@@ -77,14 +77,14 @@ export function QuickOpenDialog({
             }
           }}
           placeholder={t("quickOpen.placeholder")}
-          className="h-11 pl-9 font-mono text-[12px]"
+          className="h-11 pl-9 font-mono text-ui"
           spellCheck={false}
         />
       </div>
 
       <div className="mt-2 max-h-72 overflow-y-auto">
         {results.isFetching ? (
-          <div className="flex items-center gap-2 px-3 py-4 text-[11px] text-slate-500">
+          <div className="flex items-center gap-2 px-3 py-4 text-meta text-slate-500">
             <Spinner className="h-3.5 w-3.5" /> {t("quickOpen.searching")}
           </div>
         ) : items.length ? (
@@ -100,16 +100,16 @@ export function QuickOpenDialog({
               )}
             >
               <FileCode2 className="h-3 w-3 shrink-0 opacity-60" />
-              <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{item.path}</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-meta">{item.path}</span>
               {item.language ? (
-                <span className="shrink-0 font-mono text-[9px] uppercase text-slate-600">
+                <span className="shrink-0 font-mono text-tiny uppercase text-slate-600">
                   {item.language}
                 </span>
               ) : null}
             </button>
           ))
         ) : (
-          <p className="px-3 py-4 text-[11px] text-slate-600">{t("quickOpen.empty")}</p>
+          <p className="px-3 py-4 text-meta text-slate-600">{t("quickOpen.empty")}</p>
         )}
       </div>
     </Modal>

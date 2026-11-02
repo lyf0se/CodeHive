@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import memory_store as archival_memory
@@ -20,7 +21,10 @@ from app.core.security import (
     resolve_within,
     should_ignore_path,
 )
+from app.kb.explore import explore
+from app.kb.freshness import FreshnessReport, check_files
 from app.kb.retrieval import hybrid_search, rerank_preferred
+from app.models.index import RepoFile
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +37,67 @@ MAX_GREP_BYTES = 1_000_000
 
 TODO_STATUSES = {"pending", "in_progress", "completed"}
 
+TOOL_OUTPUT_CHARS = {"explore_code": 30000}
+
+
+def tool_message_content(name: str, output: dict[str, Any]) -> str:
+    """工具结果进入模型上下文前的截断；explore_code 需要比普通工具更宽。"""
+    return json.dumps(output, ensure_ascii=False)[: TOOL_OUTPUT_CHARS.get(name, 6000)]
+
+
 BUILTIN_SCHEMAS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "explore_code",
+            "description": (
+                "结构性问题优先用这个工具：一次返回相关符号的带行号源码、调用路径和影响面。"
+                "适合“X 在哪 / 怎么工作 / 改它会坏什么 / A 到 B 怎么走”。"
+                "返回的源码带行号且来自当前工作区，视为已经读过，不要再用 read_file 验证；"
+                "只有它报告文件过期或未返回源码时，才用 read_file 补读。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "自然语言问题，或符号/文件名的组合",
+                    },
+                    "symbols": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "可选的精确符号名/限定名，例如 AuthService.login",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "可选的文件或目录",
+                    },
+                    "from_symbol": {
+                        "type": "string",
+                        "description": "可选：调用路径起点",
+                    },
+                    "to_symbol": {
+                        "type": "string",
+                        "description": "可选：调用路径终点",
+                    },
+                    "depth": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 3,
+                        "default": 2,
+                    },
+                    "include_source": {"type": "boolean", "default": True},
+                    "token_budget": {
+                        "type": "integer",
+                        "minimum": 1000,
+                        "maximum": 16000,
+                        "default": 6000,
+                    },
+                },
+                "required": [],
+            },
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -236,9 +300,35 @@ SUBAGENT_SCHEMA: dict[str, Any] = {
 }
 
 
+async def _freshness_for_paths(
+    db: AsyncSession | None,
+    index_job_id: uuid.UUID | None,
+    paths: list[str],
+    root: Path,
+) -> FreshnessReport:
+    if db is None or index_job_id is None or not paths:
+        return FreshnessReport()
+    unique = list(dict.fromkeys(path for path in paths if path))
+    if not unique:
+        return FreshnessReport()
+    rows = list(
+        (
+            await db.execute(
+                select(RepoFile).where(
+                    RepoFile.index_job_id == index_job_id,
+                    RepoFile.path.in_(unique),
+                )
+            )
+        ).scalars()
+    )
+    return await check_files(root, rows)
+
+
 def tool_summary(output: dict[str, Any]) -> str:
     if not output.get("ok"):
         return str(output.get("error") or "failed")[:160]
+    if "context" in output:
+        return str(output.get("summary") or f"{len(str(output['context']))} chars")[:160]
     if "hits" in output:
         return f"{len(output['hits'])} hits"
     if "matches" in output:
@@ -310,6 +400,62 @@ async def run_builtin(
     workspace_id: uuid.UUID | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """返回 (工具结果, 追加的引用)。"""
+    if name == "explore_code":
+        if index_job_id is None:
+            return {"ok": False, "error": "workspace has no active index"}, []
+        query = str(arguments.get("query") or "").strip()
+        raw_symbols = arguments.get("symbols") or []
+        if isinstance(raw_symbols, str):
+            raw_symbols = [raw_symbols]
+        symbols = [str(item).strip() for item in raw_symbols if str(item).strip()][:12]
+        path = str(arguments.get("path") or "").strip() or None
+        from_symbol = str(arguments.get("from_symbol") or "").strip() or None
+        to_symbol = str(arguments.get("to_symbol") or "").strip() or None
+        if not query and not symbols and not path and not (from_symbol and to_symbol):
+            return {
+                "ok": False,
+                "error": "query, symbols, path, or from_symbol+to_symbol is required",
+            }, []
+        depth = min(max(int(arguments.get("depth") or 2), 0), 3)
+        token_budget = min(max(int(arguments.get("token_budget") or 6000), 1000), 16000)
+        try:
+            result = await explore(
+                db,
+                index_job_id,
+                root,
+                query=query,
+                symbols=symbols,
+                path=path,
+                from_symbol=from_symbol,
+                to_symbol=to_symbol,
+                depth=depth,
+                include_source=bool(arguments.get("include_source", True)),
+                token_budget=token_budget,
+            )
+        except Exception as exc:
+            logger.exception("explore_code failed")
+            return {"ok": False, "error": f"explore failed: {exc}"}, []
+        summary = (
+            f"{len(result.anchors)} symbols / {len(result.citations)} source ranges"
+            if result.found
+            else "no matching symbol"
+        )
+        output: dict[str, Any] = {
+            "ok": True,
+            "query": query,
+            "found": result.found,
+            "summary": summary,
+            "context": result.context,
+            "truncated": result.truncated,
+        }
+        if result.omitted:
+            output["omitted"] = result.omitted[:20]
+        if result.freshness.stale:
+            output["stale"] = result.freshness.stale[:20]
+        if result.freshness.unchecked:
+            output["unchecked"] = result.freshness.unchecked[:20]
+        return output, result.citations
+
     if name == "search_code":
         if index_job_id is None:
             return {"ok": False, "error": "workspace has no active index"}, []
@@ -334,7 +480,10 @@ async def run_builtin(
             }
             for hit in hits
         ]
-        return {
+        freshness = await _freshness_for_paths(
+            db, index_job_id, [hit.path for hit in hits], root
+        )
+        output: dict[str, Any] = {
             "ok": True,
             "hits": [
                 {
@@ -346,7 +495,13 @@ async def run_builtin(
                 }
                 for hit in hits
             ],
-        }, citations
+        }
+        if freshness.stale:
+            output["stale"] = freshness.stale[:20]
+            output["warning"] = freshness.notice()
+        if freshness.unchecked:
+            output["unchecked"] = freshness.unchecked[:20]
+        return output, citations
 
     if name == "read_file":
         raw_path = str(arguments.get("path") or arguments.get("file_path") or "").strip()

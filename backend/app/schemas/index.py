@@ -46,3 +46,13 @@ class IndexStats(BaseModel):
     unresolved: int = 0
     languages: dict[str, int] = Field(default_factory=dict)
     finished_at: datetime | None = None
+
+
+class RepoMapOut(BaseModel):
+    index_job_id: uuid.UUID | None = None
+    available: bool = False
+    communities: list[dict[str, Any]] = Field(default_factory=list)
+    god_nodes: list[dict[str, Any]] = Field(default_factory=list)
+    entry_points: list[dict[str, Any]] = Field(default_factory=list)
+    cycles: list[dict[str, Any]] = Field(default_factory=list)
+    stats: dict[str, Any] = Field(default_factory=dict)

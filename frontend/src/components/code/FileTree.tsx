@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Braces,
@@ -14,8 +14,58 @@ import {
 
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
-import type { FileNode } from "@/lib/types";
+import type { FileNode, GitChange } from "@/lib/types";
 import { cn } from "@/lib/utils";
+
+interface ChangeMaps {
+  files: Map<string, string>;
+  dirs: Map<string, string>;
+}
+
+function changeSeverity(status: string) {
+  const key = status.trim() || "??";
+  if (key.includes("U") || key === "AA" || key === "DD") return 3;
+  if (key.startsWith("D")) return 2;
+  if (key.startsWith("A") || key === "??") return 1;
+  return 0;
+}
+
+/** 文件路径 → 状态；目录路径 → 子树内最高优先级的状态。 */
+export function buildChangeMaps(changes: GitChange[]): ChangeMaps {
+  const files = new Map<string, string>();
+  const dirs = new Map<string, string>();
+  for (const change of changes) {
+    const status = change.status.trim() || "??";
+    files.set(change.path, status);
+    const parts = change.path.split("/");
+    for (let index = 1; index < parts.length; index += 1) {
+      const dir = parts.slice(0, index).join("/");
+      const previous = dirs.get(dir);
+      if (!previous || changeSeverity(status) > changeSeverity(previous)) {
+        dirs.set(dir, status);
+      }
+    }
+  }
+  return { files, dirs };
+}
+
+function changeTextTone(status: string) {
+  const key = status.trim() || "??";
+  if (key.includes("U") || key === "AA" || key === "DD" || key.startsWith("D")) {
+    return "text-rose";
+  }
+  if (key.startsWith("A") || key === "??") return "text-mint";
+  return "text-amber";
+}
+
+function changeDotTone(status: string) {
+  const key = status.trim() || "??";
+  if (key.includes("U") || key === "AA" || key === "DD" || key.startsWith("D")) {
+    return "bg-rose";
+  }
+  if (key.startsWith("A") || key === "??") return "bg-mint";
+  return "bg-amber";
+}
 
 function iconFor(node: FileNode, open: boolean) {
   if (node.type === "dir") {
@@ -50,17 +100,27 @@ export function FileTree({
     queryKey: ["tree", workspaceId, ""],
     queryFn: () => api.tree(workspaceId, "", 1),
   });
+  const git = useQuery({
+    queryKey: ["git", workspaceId],
+    queryFn: () => api.gitStatus(workspaceId),
+    staleTime: 15_000,
+    refetchInterval: 15_000,
+  });
+  const changes = useMemo(
+    () => buildChangeMaps(git.data?.available ? git.data.changes : []),
+    [git.data],
+  );
 
   if (root.isLoading) {
     return (
-      <div className="flex items-center gap-2 px-3 py-4 text-[11px] text-slate-500">
+      <div className="flex items-center gap-2 px-3 py-4 text-meta text-slate-500">
         <Loader2 className="h-3 w-3 animate-spin" />
         {t("tree.loading")}
       </div>
     );
   }
   if (root.isError) {
-    return <div className="px-3 py-4 text-[11px] text-rose">{(root.error as Error).message}</div>;
+    return <div className="px-3 py-4 text-meta text-rose">{(root.error as Error).message}</div>;
   }
 
   return (
@@ -72,6 +132,7 @@ export function FileTree({
           workspaceId={workspaceId}
           activePath={activePath}
           onOpen={onOpen}
+          changes={changes}
           level={0}
         />
       ))}
@@ -84,17 +145,21 @@ function TreeEntry({
   workspaceId,
   activePath,
   onOpen,
+  changes,
   level,
 }: {
   node: FileNode;
   workspaceId: string;
   activePath?: string;
   onOpen: (path: string) => void;
+  changes: ChangeMaps;
   level: number;
 }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(level === 0 && node.path.split("/").length <= 2);
   const isDir = node.type === "dir";
   const active = !isDir && node.path === activePath;
+  const status = isDir ? changes.dirs.get(node.path) : changes.files.get(node.path);
 
   const children = useQuery({
     queryKey: ["tree", workspaceId, node.path],
@@ -110,7 +175,7 @@ function TreeEntry({
       <button
         onClick={() => (isDir ? setOpen((value) => !value) : onOpen(node.path))}
         className={cn(
-          "group flex w-full items-center gap-1.5 py-[5px] pr-2 text-left text-[12px] transition-colors",
+          "group flex w-full items-center gap-1.5 py-[5px] pr-2 text-left text-ui transition-colors",
           active
             ? "bg-accent/[0.09] text-accent-soft"
             : "text-slate-400 hover:bg-white/[0.035] hover:text-slate-200",
@@ -129,9 +194,28 @@ function TreeEntry({
           <span className="w-3 shrink-0" />
         )}
         {iconFor(node, open)}
-        <span className="truncate">{node.name}</span>
-        {isDir && children.isFetching ? (
-          <Loader2 className="ml-auto h-3 w-3 animate-spin text-slate-600" />
+        <span className="min-w-0 truncate">{node.name}</span>
+        {status || (isDir && children.isFetching) ? (
+          <span className="ml-auto flex shrink-0 items-center gap-1">
+            {status ? (
+              isDir ? (
+                <span
+                  className={cn("h-1.5 w-1.5 rounded-full", changeDotTone(status))}
+                  title={t("tree.changed", { status })}
+                />
+              ) : (
+                <span
+                  className={cn("font-mono text-tiny", changeTextTone(status))}
+                  title={`${status} · ${node.path}`}
+                >
+                  {status}
+                </span>
+              )
+            ) : null}
+            {isDir && children.isFetching ? (
+              <Loader2 className="h-3 w-3 animate-spin text-slate-600" />
+            ) : null}
+          </span>
         ) : null}
       </button>
 
@@ -144,6 +228,7 @@ function TreeEntry({
               workspaceId={workspaceId}
               activePath={activePath}
               onOpen={onOpen}
+              changes={changes}
               level={level + 1}
             />
           ))}

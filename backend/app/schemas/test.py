@@ -34,3 +34,23 @@ class TestRunOut(BaseModel):
 class TestGenerationRequest(BaseModel):
     target: str = Field(min_length=1, max_length=300, description="符号的 qualified name")
     timeout_seconds: int = Field(default=300, ge=10, le=1800)
+
+
+class AffectedTestsRequest(BaseModel):
+    paths: list[str] = Field(min_length=1, max_length=200)
+    depth: int = Field(default=3, ge=1, le=5)
+
+
+class AffectedTestOut(BaseModel):
+    path: str
+    distance: int
+    via: str
+
+
+class AffectedTestsOut(BaseModel):
+    index_job_id: uuid.UUID
+    changed: list[str] = Field(default_factory=list)
+    unmatched: list[str] = Field(default_factory=list)
+    tests: list[AffectedTestOut] = Field(default_factory=list)
+    truncated: bool = False
+    depth: int = 3

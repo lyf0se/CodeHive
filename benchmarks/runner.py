@@ -16,6 +16,7 @@ import argparse
 import csv
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -181,6 +182,7 @@ def _ai_view(base_url: str) -> dict[str, Any]:
     return {
         "llm_provider": llm.get("provider", ""),
         "llm_model": llm.get("model", ""),
+        "llm_role_models": llm.get("role_models") or {},
         "embedding_provider": embedding.get("provider", ""),
         "embedding_model": embedding.get("model", ""),
         "rerank_provider": rerank.get("provider", ""),
@@ -841,6 +843,27 @@ def _assert_agent_workspace(workspace: dict[str, Any]) -> str:
     return rel
 
 
+def _clean_generated(rel_path: str) -> None:
+    """Remove app-generated untracked dirs (e.g. .codehive/memory.md).
+
+    Agent runs may create workspace-local memory files. They are not part of
+    the task diff and must not make the benchmark workspace look dirty.
+    """
+    root = REPO_ROOT / rel_path
+    for path in root.rglob(".codehive"):
+        if not path.is_dir():
+            continue
+        tracked = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "ls-files", "--", str(path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if tracked.stdout.strip():
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+
+
 def _git_status(rel_path: str) -> str:
     result = subprocess.run(
         ["git", "-C", str(REPO_ROOT), "status", "--porcelain", "--", rel_path],
@@ -850,7 +873,12 @@ def _git_status(rel_path: str) -> str:
     )
     if result.returncode != 0:
         raise SystemExit(f"git status failed: {result.stderr.strip()}")
-    return result.stdout.strip()
+    lines = [
+        line
+        for line in result.stdout.splitlines()
+        if not (line.startswith("?? ") and ".codehive/" in line)
+    ]
+    return "\n".join(lines).strip()
 
 
 def _git_restore(rel_path: str) -> None:
@@ -873,6 +901,7 @@ def _drive_run(
 ) -> tuple[dict[str, Any], int]:
     """轮询运行；auto 模式自动批准 plan / diff 两个 gate。"""
     interventions = 0
+    approved_gates: set[str] = set()
     deadline = time.monotonic() + timeout_s
     while True:
         detail = api_request(base_url, "GET", f"/api/agent-runs/{run_id}")
@@ -880,6 +909,12 @@ def _drive_run(
         if status == "waiting_approval":
             gate = (detail.get("result") or {}).get("approval_gate", "plan")
             if approve == "auto":
+                # 后台任务不在 POST 返回前推进状态；同一 gate 只批准一次，
+                # 否则第二次批准可能把已经落盘的 patch 再应用一遍。
+                if gate in approved_gates:
+                    time.sleep(interval_s)
+                    continue
+                approved_gates.add(gate)
                 try:
                     api_request(
                         base_url,
@@ -891,6 +926,7 @@ def _drive_run(
                 except ApiError as exc:
                     # 状态刚被后台任务推进时可能撞上 409；继续轮询即可。
                     if "HTTP 409" not in str(exc):
+                        approved_gates.discard(gate)
                         raise
                     time.sleep(interval_s)
                 continue
@@ -906,14 +942,38 @@ def _drive_run(
         time.sleep(interval_s)
 
 
-def _run_workspace_tests(base_url: str, workspace_id: str, timeout_s: int = 600) -> dict[str, Any]:
-    return api_request(
+TEST_TERMINAL_STATUSES = {"passed", "failed", "error", "timeout"}
+
+
+def _run_workspace_tests(
+    base_url: str, workspace_id: str, timeout_s: int = 600
+) -> dict[str, Any]:
+    """Submit a test run and wait for the background task to finish.
+
+    The API returns ``queued`` immediately; running the post-apply check
+    asynchronously and restoring the workspace right away would measure the
+    unpatched tree, so poll the run list until it reaches a terminal status.
+    """
+    created = api_request(
         base_url,
         "POST",
         f"/api/workspaces/{workspace_id}/tests/run",
         {"timeout_seconds": timeout_s},
         timeout=float(timeout_s) + 60,
     )
+    run_id = str(created.get("id") or "")
+    deadline = time.monotonic() + float(timeout_s) + 60
+    while run_id and time.monotonic() < deadline:
+        rows = api_request(
+            base_url, "GET", f"/api/workspaces/{workspace_id}/tests"
+        )
+        run = next((row for row in rows if str(row.get("id")) == run_id), None)
+        if run is not None and str(run.get("status")) in TEST_TERMINAL_STATUSES:
+            return run
+        time.sleep(1.0)
+    created = dict(created)
+    created["status"] = "timeout"
+    return created
 
 
 def cmd_agent(args: argparse.Namespace) -> int:
@@ -922,16 +982,19 @@ def cmd_agent(args: argparse.Namespace) -> int:
     version = str(dataset.get("version") or "unknown")
     agent_mode = args.agent_mode
     reviewer_on = args.reviewer == "on"
+    spec_on = args.spec == "on"
     approve_mode = args.approve
-    arm = (
-        "single"
-        if agent_mode == "single"
-        else "supervisor"
-        if agent_mode == "supervisor"
-        else "direct"
-        if agent_mode == "direct"
-        else ("multi" if reviewer_on else "multi-noreview")
-    )
+    if agent_mode == "single":
+        computed_arm = "single"
+    elif agent_mode == "supervisor":
+        computed_arm = "supervisor"
+    elif agent_mode == "direct":
+        computed_arm = "direct"
+    else:
+        computed_arm = "multi" if reviewer_on else "multi-noreview"
+        if not spec_on:
+            computed_arm += "-nospec"
+    arm = args.arm or computed_arm
     # single / supervisor / direct 模式没有 multi 的 Reviewer，报告里不要写成 on。
     reviewer_label = (
         "n/a"
@@ -953,6 +1016,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
     run_ids: list[str] = []
     for task, workspace in selected:
         rel_path = _assert_agent_workspace(workspace)
+        _clean_generated(rel_path)
         dirty = _git_status(rel_path)
         if dirty:
             raise SystemExit(
@@ -980,6 +1044,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
                     "dry_run": False,
                     "agent_mode": agent_mode,
                     "reviewer": reviewer_on,
+                    "spec": spec_on,
                 },
                 timeout=60.0,
             )
@@ -1050,6 +1115,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
                 "task_type": task_type,
                 "agent_mode": agent_mode,
                 "reviewer": reviewer_label,
+                "spec": "on" if spec_on else "off",
                 "approve": approve_mode,
                 "status": status,
                 "applied": int(applied),
@@ -1085,6 +1151,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
         )
 
         _git_restore(rel_path)
+        _clean_generated(rel_path)
         remaining = _git_status(rel_path)
         if remaining:
             raise SystemExit(
@@ -1134,6 +1201,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
         "task_type",
         "agent_mode",
         "reviewer",
+        "spec",
         "approve",
         "status",
         "applied",
@@ -1220,6 +1288,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
         "tie_break": TIE_BREAK,
         "agent_mode": agent_mode,
         "reviewer": reviewer_label,
+        "spec": spec_on,
         "approve": approve_mode,
         "dataset": str(tasks_path.relative_to(REPO_ROOT))
         if tasks_path.is_relative_to(REPO_ROOT)
@@ -1227,7 +1296,11 @@ def cmd_agent(args: argparse.Namespace) -> int:
         "dataset_version": version,
         "workspace_scope": scope,
         "index_jobs": index_jobs,
-        "llm": {"provider": ai["llm_provider"], "model": ai["llm_model"]},
+        "llm": {
+            "provider": ai["llm_provider"],
+            "model": ai["llm_model"],
+            "role_models": ai.get("llm_role_models") or {},
+        },
         "embedding_model": ai["embedding_model"],
         "tasks": summary["tasks"],
         "completed": summary["completed"],
@@ -1271,6 +1344,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
         rows=rows,
         agent_mode=agent_mode,
         reviewer=reviewer_label,
+        spec="on" if spec_on else "off",
         approve=approve_mode,
         arm=arm,
     )
@@ -1299,6 +1373,7 @@ def _agent_markdown(
     rows: list[dict[str, Any]],
     agent_mode: str,
     reviewer: str,
+    spec: str,
     approve: str,
     arm: str,
 ) -> str:
@@ -1311,10 +1386,12 @@ def _agent_markdown(
         f"| arm | `{arm}` |",
         f"| agent_mode | `{agent_mode}` |",
         f"| reviewer | `{reviewer}` |",
+        f"| spec | `{spec}` |",
         f"| approve | `{approve}` |",
         f"| workspace | `{workspace_scope}` |",
         f"| tasks | `{tasks_path.name}` ({version}) |",
         f"| 对话模型 | `{ai['llm_provider']}/{ai['llm_model']}` |",
+        f"| 角色模型 | `{json.dumps(ai.get('llm_role_models') or {}, ensure_ascii=False)}` |",
         f"| 向量模型 | `{ai['embedding_provider']}/{ai['embedding_model']}` |",
         f"| prompt_version | `{PROMPT_VERSION}` |",
         "",
@@ -1749,6 +1826,13 @@ def build_parser() -> argparse.ArgumentParser:
         default="multi",
     )
     agent.add_argument("--reviewer", choices=["on", "off"], default="on")
+    agent.add_argument(
+        "--spec",
+        choices=["on", "off"],
+        default="on",
+        help="是否生成 Spec 工件；G0 基线用 off 退回旧的 steps-only 计划",
+    )
+    agent.add_argument("--arm", help="覆盖结果中的 arm 名称（例如 G0/G1/G2/G3）")
     agent.add_argument("--approve", choices=["auto", "manual"], default="auto")
     agent.add_argument("--base-url", default=DEFAULT_BASE_URL)
     agent.add_argument("--timeout", type=float, default=600.0, help="单个任务的轮询超时（秒）")

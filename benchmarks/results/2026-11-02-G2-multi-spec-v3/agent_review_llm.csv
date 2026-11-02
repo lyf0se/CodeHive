@@ -1,0 +1,17 @@
+﻿task_id,arm,correctness,minimality,test_result,hallucination,note
+py-bug-001,G2,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-bug-002,G2,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-feat-001,G2,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-feat-002,G2,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-ref-001,G2,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-test-001,G2,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+jv-bug-001,G2,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+jv-bug-002,G2,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+jv-feat-001,G2,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+jv-ref-001,G2,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+jv-test-001,G2,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-hard-001,G2,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-hard-002,G2,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-hard-003,G2,0,1,0,1,patch context mismatch；重复 dataclasses import + 空白改动；infra/context-limited；M=1；未落盘 C/T=0
+jv-hard-001,G2,0,1,0,1,Reviewer 第一条 blocking（无生产代码）成立；第二条要求新增 OrderRepositoryIntegrationTest.java 属编造，不影响拦截结论；最终 diff 只加测试 import；C/T=0
+jv-hard-002,G2,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点

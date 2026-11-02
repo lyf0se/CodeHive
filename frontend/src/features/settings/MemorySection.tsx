@@ -44,7 +44,7 @@ const SCOPE_OPTIONS: MemoryScope[] = ["project", "global"];
 const IMPORTANCE_OPTIONS = [1, 2, 3, 4, 5];
 const PAGE_SIZE = 20;
 const selectClass =
-  "h-8 w-full rounded-lg border border-line bg-ink-950/60 px-2 text-[11px] text-slate-200 outline-none transition focus:border-accent/50";
+  "h-8 w-full rounded-lg border border-line bg-ink-950/60 px-2 text-meta text-slate-200 outline-none transition focus:border-accent/50";
 
 interface Draft {
   title: string;
@@ -248,7 +248,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="mono-label">{t("mem.title")}</div>
-            <p className="mt-1 text-[10px] text-slate-600">
+            <p className="mt-1 text-micro text-slate-600">
               {t("mem.total", { count: entries.data?.total ?? 0 })}
             </p>
           </div>
@@ -276,7 +276,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
               value={term}
               onChange={(event) => setTerm(event.target.value)}
               placeholder={t("mem.search")}
-              className="h-8 pl-8 text-[11px]"
+              className="h-8 pl-8 text-meta"
             />
           </div>
           <Button
@@ -318,7 +318,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
           </select>
         </div>
 
-        <label className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500">
+        <label className="mt-2 flex items-center gap-1.5 text-meta text-slate-500">
           <input
             type="checkbox"
             checked={pinnedOnly}
@@ -348,32 +348,32 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                   {entry.pinned ? (
                     <Pin className="h-3 w-3 shrink-0 text-amber-300" />
                   ) : null}
-                  <span className="truncate text-[12px] font-medium text-slate-200">
+                  <span className="truncate text-ui font-medium text-slate-200">
                     {entry.title}
                   </span>
-                  <span className="ml-auto shrink-0 font-mono text-[9px] text-slate-600">
+                  <span className="ml-auto shrink-0 font-mono text-tiny text-slate-600">
                     {kindLabel(entry.kind)}
                   </span>
                 </div>
-                <span className="line-clamp-2 text-[10.5px] leading-relaxed text-slate-500">
+                <span className="line-clamp-2 text-micro leading-relaxed text-slate-500">
                   {entry.content}
                 </span>
-                <span className="font-mono text-[9px] text-slate-700">
+                <span className="font-mono text-tiny text-slate-700">
                   {timeAgo(entry.created_at)}
                 </span>
               </button>
             ))
           ) : (
             <div className="px-1 py-3">
-              <p className="text-[11px] text-slate-600">{t("mem.empty")}</p>
-              <p className="mt-1 text-[10px] leading-relaxed text-slate-700">
+              <p className="text-meta text-slate-600">{t("mem.empty")}</p>
+              <p className="mt-1 text-micro leading-relaxed text-slate-700">
                 {t("mem.emptyHint")}
               </p>
             </div>
           )}
         </div>
         <div className="mt-2 flex items-center justify-between border-t border-line pt-2">
-          <span className="font-mono text-[9px] text-slate-600">
+          <span className="font-mono text-tiny text-slate-600">
             {t("mem.pageInfo", {
               start: items.length ? offset + 1 : 0,
               end: offset + items.length,
@@ -423,7 +423,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                 <h3 className="mt-2 text-sm font-medium text-slate-100">
                   {selected.title}
                 </h3>
-                <p className="mt-1 font-mono text-[9.5px] text-slate-600">
+                <p className="mt-1 font-mono text-tiny text-slate-600">
                   {t("mem.createdAt", { date: formatDateTime(selected.created_at) })} ·{" "}
                   {t("mem.used", { count: selected.use_count })}
                 </p>
@@ -472,7 +472,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
               </div>
             </div>
 
-            <p className="mt-3 whitespace-pre-wrap text-[12px] leading-relaxed text-slate-300">
+            <p className="mt-3 whitespace-pre-wrap text-ui leading-relaxed text-slate-300">
               {selected.content}
             </p>
 
@@ -487,7 +487,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
               </div>
             ) : null}
 
-            <div className="mt-3 space-y-1 border-t border-line pt-3 font-mono text-[9.5px] text-slate-600">
+            <div className="mt-3 space-y-1 border-t border-line pt-3 font-mono text-tiny text-slate-600">
               <div className="flex items-center gap-1.5">
                 <span>{t("mem.source")}: {selected.source}</span>
                 {selected.conversation_id ? (
@@ -563,7 +563,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                     kind: event.target.value as MemoryKind,
                   }))
                 }
-                className="h-9 w-full rounded-lg border border-line bg-ink-950/60 px-2 text-[12px] text-slate-200 outline-none focus:border-accent/50"
+                className="h-9 w-full rounded-lg border border-line bg-ink-950/60 px-2 text-ui text-slate-200 outline-none focus:border-accent/50"
               >
                 {KIND_OPTIONS.map((option) => (
                   <option key={option} value={option}>
@@ -615,7 +615,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                     importance: Number(event.target.value),
                   }))
                 }
-                className="h-9 w-full rounded-lg border border-line bg-ink-950/60 px-2 text-[12px] text-slate-200 outline-none focus:border-accent/50"
+                className="h-9 w-full rounded-lg border border-line bg-ink-950/60 px-2 text-ui text-slate-200 outline-none focus:border-accent/50"
               >
                 {IMPORTANCE_OPTIONS.map((option) => (
                   <option key={option} value={option}>
@@ -635,7 +635,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                     scope: event.target.value as MemoryScope,
                   }))
                 }
-                className="h-9 w-full rounded-lg border border-line bg-ink-950/60 px-2 text-[12px] text-slate-200 outline-none focus:border-accent/50 disabled:opacity-50"
+                className="h-9 w-full rounded-lg border border-line bg-ink-950/60 px-2 text-ui text-slate-200 outline-none focus:border-accent/50 disabled:opacity-50"
               >
                 {SCOPE_OPTIONS.map((option) => (
                   <option key={option} value={option}>
@@ -645,7 +645,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
               </select>
             </div>
           </div>
-          <label className="flex items-center gap-2 text-[11.5px] text-slate-400">
+          <label className="flex items-center gap-2 text-meta text-slate-400">
             <input
               type="checkbox"
               checked={draft.pinned}
@@ -684,7 +684,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
         }
       >
         {confirm ? (
-          <p className="text-[12px] leading-relaxed text-slate-400">
+          <p className="text-ui leading-relaxed text-slate-400">
             {confirm.entry.title}
           </p>
         ) : null}

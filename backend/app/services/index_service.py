@@ -20,6 +20,9 @@ from app.core.errors import ConflictError
 from app.core.security import is_binary_bytes, should_ignore_path
 from app.kb.chunking import build_chunks, build_window_chunks
 from app.kb.embeddings import get_embedder
+from app.kb.insights import compute_insights
+from app.kb.languages.java_lang import package_or_path
+from app.kb.languages.python_lang import module_name_for
 from app.kb.registry import plugin_for_path
 from app.models.enums import IndexStatus, ResolutionStatus
 from app.models.index import (
@@ -41,6 +44,16 @@ _COMMIT_EVERY_FILES = 25
 _EMBED_BATCH = 32
 _EMBED_CONCURRENCY = 4
 _PARSE_BATCH = 24
+
+
+@dataclass(slots=True)
+class ImportBinding:
+    """源文件里的本地名到目标文件/符号的绑定，用于优先解析跨文件调用。"""
+
+    target_file_id: uuid.UUID
+    target_symbol_id: uuid.UUID | None = None
+    target_qualified_name: str | None = None
+    kind: str = "module"  # module | type | symbol
 
 
 def _now() -> datetime:
@@ -443,6 +456,8 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
                                 index_job_id=job.id,
                                 file_id=repo_file.id,
                                 imported_name=parsed_import.imported_name,
+                                module=parsed_import.module,
+                                local_name=parsed_import.bound_name,
                                 resolution_status=ResolutionStatus.UNRESOLVED.value,
                             )
                         )
@@ -451,8 +466,15 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
                         source_id = symbol_map.get(relation.source_qualified_name)
                         if source_id is None:
                             continue
+                        meta = dict(relation.meta or {})
+                        if relation.line:
+                            meta.setdefault("line", relation.line)
+                        if relation.column:
+                            meta.setdefault("col", relation.column)
+                        meta.setdefault("origin", "extracted")
+                        meta.setdefault("confidence", 1.0)
                         pending_relations.append(
-                            (source_id, repo_file.id, relation.target_name, relation.type, relation.meta)
+                            (source_id, repo_file.id, relation.target_name, relation.type, meta)
                         )
 
                     for chunk in chunks:
@@ -510,11 +532,17 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
             new_file = reused_files.get(row.source_file_id)
             if new_source is None or new_file is None:
                 continue
+            meta = dict(row.meta or {})
+            meta.setdefault("origin", "extracted")
+            meta.setdefault("confidence", 1.0)
             pending_relations.append(
-                (new_source, new_file, row.target_name, row.type, row.meta or {})
+                (new_source, new_file, row.target_name, row.type, meta)
             )
 
-    job.stats = {**(job.stats or {}), "phase": "embedding"}
+    # import 解析必须在所有文件与符号落库之后、关系解析之前：
+    # 它既回填 file_imports.target_file_id，也生成“本地名 -> 目标符号”的绑定。
+    import_bindings, imported_symbols, import_stats = await _resolve_imports(db, job)
+    job.stats = {**(job.stats or {}), **import_stats, "phase": "embedding"}
     job.indexed_file_count = indexed_files
     job.symbol_count = symbol_count
     job.chunk_count = chunk_count
@@ -524,7 +552,14 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
     job.stats = {**(job.stats or {}), "phase": "resolving"}
     await db.commit()
     resolved, ambiguous, unresolved = await _persist_relations(
-        db, job, pending_relations, qualified, by_name, by_file_name
+        db,
+        job,
+        pending_relations,
+        qualified,
+        by_name,
+        by_file_name,
+        import_bindings,
+        imported_symbols,
     )
 
     job.symbol_count = await db.scalar(
@@ -537,6 +572,14 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
     job.resolved_count = resolved
     job.ambiguous_count = ambiguous
     job.unresolved_count = unresolved
+    try:
+        job.stats = {
+            **(job.stats or {}),
+            "insights": await _compute_job_insights(db, job),
+        }
+    except Exception:
+        logger.warning("graph insights failed for job %s", job.id, exc_info=True)
+        job.stats = {**(job.stats or {}), "insights_error": "insights_failed"}
     job.status = IndexStatus.COMPLETED.value
     job.finished_at = _now()
     job.error_message = None
@@ -557,6 +600,26 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
     if language_counts:
         workspace.primary_language = max(language_counts, key=language_counts.get)
     await db.commit()
+
+
+async def _compute_job_insights(db: AsyncSession, job: IndexJob) -> dict[str, Any]:
+    files = list(
+        (await db.execute(select(RepoFile).where(RepoFile.index_job_id == job.id))).scalars()
+    )
+    imports = list(
+        (
+            await db.execute(
+                select(FileImport).where(FileImport.index_job_id == job.id)
+            )
+        ).scalars()
+    )
+    relations = list(
+        (await db.execute(select(Relation).where(Relation.index_job_id == job.id))).scalars()
+    )
+    symbols = list(
+        (await db.execute(select(Symbol).where(Symbol.index_job_id == job.id))).scalars()
+    )
+    return await asyncio.to_thread(compute_insights, files, imports, relations, symbols)
 
 
 def _should_reuse(
@@ -693,11 +756,16 @@ async def _reuse_file_snapshot(
             )
         )
 
-    import_names = (
-        await db.execute(select(FileImport.imported_name).where(FileImport.file_id == previous.id))
-    ).scalars()
-    names = list(import_names)
-    if names:
+    import_rows = (
+        await db.execute(
+            select(
+                FileImport.imported_name,
+                FileImport.module,
+                FileImport.local_name,
+            ).where(FileImport.file_id == previous.id)
+        )
+    ).all()
+    if import_rows:
         await db.execute(
             insert(FileImport).values(
                 [
@@ -705,11 +773,13 @@ async def _reuse_file_snapshot(
                         "id": uuid.uuid4(),
                         "index_job_id": job.id,
                         "file_id": new_file_id,
-                        "imported_name": name,
+                        "imported_name": imported_name,
+                        "module": module or imported_name,
+                        "local_name": local_name or imported_name.rsplit(".", 1)[-1],
                         "target_file_id": None,
                         "resolution_status": ResolutionStatus.UNRESOLVED.value,
                     }
-                    for name in names
+                    for imported_name, module, local_name in import_rows
                 ]
             )
         )
@@ -800,6 +870,259 @@ async def _embed_chunks(db: AsyncSession, job_id: uuid.UUID) -> None:
     await db.commit()
 
 
+def _module_keys(path: str, language: str | None) -> list[str]:
+    """文件在 import 命名空间里的可匹配键（Python 模块名 / Java 全限定类名）。
+
+    Python 项目常见的布局是仓库根下再套一层源码根（backend/、server/ 等），
+    而源码里的 import 往往从源码根开始写（``from app.services import x``）。
+    因此同时登记完整模块名和去掉前导段后的后缀，匹配时优先最长前缀。
+    """
+    if language == "python":
+        module = module_name_for(path)
+        parts = module.split(".")
+        keys = [module]
+        for index in range(1, len(parts)):
+            suffix = ".".join(parts[index:])
+            if suffix:
+                keys.append(suffix)
+        return list(dict.fromkeys(keys))
+    if language == "java":
+        package = package_or_path(path)
+        stem = Path(path).stem
+        return [f"{package}.{stem}" if package else stem]
+    return []
+
+
+def _absolute_python_import(raw: str, source_path: str) -> str:
+    """把相对 import（. / ..）转成以工作区根为基准的绝对模块名。"""
+    if not raw.startswith("."):
+        return raw
+    source_module = module_name_for(source_path)
+    is_package_init = source_path.replace("\\", "/").endswith("__init__.py")
+    base = source_module if is_package_init else source_module.rsplit(".", 1)[0]
+    dots = len(raw) - len(raw.lstrip("."))
+    rest = raw[dots:]
+    parts = [part for part in base.split(".") if part]
+    up = max(0, dots - 1)
+    if up:
+        parts = parts[:-up] if up <= len(parts) else []
+    if rest:
+        parts.extend(part for part in rest.split(".") if part)
+    return ".".join(parts)
+
+
+def _import_candidates(full: str) -> list[str]:
+    """从完整名字逐级去掉尾部，优先匹配最长模块前缀。"""
+    parts = [part for part in full.split(".") if part]
+    return [".".join(parts[:index]) for index in range(len(parts), 0, -1)]
+
+
+def _import_sites(meta: dict[str, Any]) -> list[dict[str, int]]:
+    raw = meta.get("sites")
+    sites: list[dict[str, int]] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            line = int(item.get("line") or 0)
+            if line <= 0:
+                continue
+            sites.append({"line": line, "col": int(item.get("col") or 0)})
+            if len(sites) >= 20:
+                break
+    if sites:
+        return sites
+    line = int(meta.get("line") or 0)
+    if line > 0:
+        return [{"line": line, "col": int(meta.get("col") or 0)}]
+    return []
+
+
+def _merge_site(meta: dict[str, Any], incoming: dict[str, Any]) -> None:
+    """把同一关系的多个调用点合并进 meta，保留原关系行去重。"""
+    existing = _import_sites(meta)
+    seen = {(site["line"], site["col"]) for site in existing}
+    for site in _import_sites(incoming):
+        key = (site["line"], site["col"])
+        if key in seen:
+            continue
+        seen.add(key)
+        if len(existing) < 20:
+            existing.append(site)
+    meta["sites"] = existing
+    incoming_count = int(
+        incoming.get("site_count")
+        or len(_import_sites(incoming))
+        or 1
+    )
+    meta["site_count"] = int(meta.get("site_count") or 0) + max(1, incoming_count)
+
+
+def _find_imported_symbol(
+    symbols: list[Symbol],
+    remainder: str,
+    target_file: RepoFile,
+    kind: str,
+) -> tuple[uuid.UUID | None, str | None, str]:
+    """在 import 目标文件里找被导入的符号；找不到就退化为模块绑定。"""
+    name = remainder.rsplit(".", 1)[-1] if remainder else Path(target_file.path).stem
+    matches = [symbol for symbol in symbols if symbol.name == name]
+    if not matches:
+        return None, None, "module"
+    if kind == "type" or (remainder and matches[0].kind in ("class", "interface", "enum")):
+        matches.sort(key=lambda symbol: (symbol.qualified_name.count("."), symbol.start_line))
+    if len(matches) == 1:
+        symbol = matches[0]
+        if symbol.kind == "module":
+            return None, symbol.qualified_name, "module"
+        return symbol.id, symbol.qualified_name, (
+            "type" if symbol.kind in ("class", "interface", "enum") else "symbol"
+        )
+    shortest = min(symbol.qualified_name.count(".") for symbol in matches)
+    preferred = [symbol for symbol in matches if symbol.qualified_name.count(".") == shortest]
+    if len(preferred) == 1:
+        symbol = preferred[0]
+        if symbol.kind == "module":
+            return None, symbol.qualified_name, "module"
+        return symbol.id, symbol.qualified_name, (
+            "type" if symbol.kind in ("class", "interface", "enum") else "symbol"
+        )
+    return None, None, "module"
+
+
+async def _resolve_imports(
+    db: AsyncSession,
+    job: IndexJob,
+) -> tuple[
+    dict[tuple[uuid.UUID, str], ImportBinding],
+    dict[uuid.UUID, list[Symbol]],
+    dict[str, Any],
+]:
+    """两遍解析：先回填 file_imports.target_file_id，再构造本地名绑定。"""
+    files = list(
+        (
+            await db.execute(select(RepoFile).where(RepoFile.index_job_id == job.id))
+        ).scalars()
+    )
+    file_by_id = {file.id: file for file in files}
+    module_to_files: dict[str, list[RepoFile]] = {}
+    for file in files:
+        if not file.indexed or not file.path:
+            continue
+        for key in _module_keys(file.path, file.language):
+            module_to_files.setdefault(key, []).append(file)
+
+    imports = list(
+        (
+            await db.execute(select(FileImport).where(FileImport.index_job_id == job.id))
+        ).scalars()
+    )
+    decisions: list[tuple[FileImport, RepoFile, str, str]] = []
+    target_file_ids: set[uuid.UUID] = set()
+    counts = {"resolved": 0, "ambiguous": 0, "unresolved": 0}
+    for row in imports:
+        source = file_by_id.get(row.file_id)
+        if source is None:
+            counts["unresolved"] += 1
+            continue
+        # imported_name 包含 from-import 的具体符号（app.models.User），
+        # module 只到命名空间；Python 相对导入必须用前者才能定位到 models。
+        raw = row.imported_name or row.module
+        full = _absolute_python_import(raw, source.path) if source.language == "python" else raw
+        matches: list[RepoFile] = []
+        matched_key = ""
+        remainder = ""
+        for candidate in _import_candidates(full):
+            candidate_matches = module_to_files.get(candidate) or []
+            if candidate_matches:
+                matches = candidate_matches
+                matched_key = candidate
+                remainder = full[len(candidate) :].strip(".")
+                break
+        if len(matches) == 1:
+            target = matches[0]
+            row.target_file_id = target.id
+            row.resolution_status = ResolutionStatus.RESOLVED.value
+            counts["resolved"] += 1
+            target_file_ids.add(target.id)
+            decisions.append((row, target, remainder, matched_key))
+        elif len(matches) > 1:
+            row.target_file_id = None
+            row.resolution_status = ResolutionStatus.AMBIGUOUS.value
+            counts["ambiguous"] += 1
+        else:
+            row.target_file_id = None
+            row.resolution_status = ResolutionStatus.UNRESOLVED.value
+            counts["unresolved"] += 1
+
+    symbols_by_file: dict[uuid.UUID, list[Symbol]] = {}
+    if target_file_ids:
+        symbol_rows = list(
+            (
+                await db.execute(
+                    select(Symbol).where(
+                        Symbol.index_job_id == job.id,
+                        Symbol.file_id.in_(target_file_ids),
+                    )
+                )
+            ).scalars()
+        )
+        for symbol in symbol_rows:
+            symbols_by_file.setdefault(symbol.file_id, []).append(symbol)
+
+    bindings: dict[tuple[uuid.UUID, str], ImportBinding] = {}
+    for row, target, remainder, _matched_key in decisions:
+        kind = "type" if target.language == "java" else "module"
+        symbol_id, qualified_name, resolved_kind = _find_imported_symbol(
+            symbols_by_file.get(target.id, []), remainder, target, kind
+        )
+        local_name = row.local_name or row.imported_name.rsplit(".", 1)[-1]
+        if local_name:
+            bindings[(row.file_id, local_name)] = ImportBinding(
+                target_file_id=target.id,
+                target_symbol_id=symbol_id,
+                target_qualified_name=qualified_name,
+                kind=resolved_kind,
+            )
+
+    await db.commit()
+    return bindings, symbols_by_file, {"imports": counts}
+
+
+def _lookup_bound_symbol(
+    binding: ImportBinding,
+    target_name: str,
+    symbols_by_file: dict[uuid.UUID, list[Symbol]],
+) -> tuple[uuid.UUID | None, str]:
+    simple = target_name.split(".")[-1]
+    symbols = symbols_by_file.get(binding.target_file_id, [])
+    matches = [symbol for symbol in symbols if symbol.name == simple]
+    if not matches:
+        return None, ResolutionStatus.UNRESOLVED.value
+    if binding.kind != "module" and binding.target_qualified_name:
+        preferred = [
+            symbol
+            for symbol in matches
+            if symbol.qualified_name.startswith(binding.target_qualified_name + ".")
+        ]
+        if len(preferred) == 1:
+            return preferred[0].id, ResolutionStatus.RESOLVED.value
+        if len(preferred) > 1:
+            return None, ResolutionStatus.AMBIGUOUS.value
+    if binding.kind == "module":
+        shortest = min(symbol.qualified_name.count(".") for symbol in matches)
+        preferred = [
+            symbol for symbol in matches if symbol.qualified_name.count(".") == shortest
+        ]
+        if len(preferred) == 1:
+            return preferred[0].id, ResolutionStatus.RESOLVED.value
+        if len(preferred) > 1:
+            return None, ResolutionStatus.AMBIGUOUS.value
+    if len(matches) == 1:
+        return matches[0].id, ResolutionStatus.RESOLVED.value
+    return None, ResolutionStatus.AMBIGUOUS.value
+
+
 async def _persist_relations(
     db: AsyncSession,
     job: IndexJob,
@@ -807,19 +1130,35 @@ async def _persist_relations(
     qualified: dict[str, uuid.UUID],
     by_name: dict[str, list[uuid.UUID]],
     by_file_name: dict[tuple[uuid.UUID, str], uuid.UUID],
+    import_bindings: dict[tuple[uuid.UUID, str], ImportBinding],
+    symbols_by_file: dict[uuid.UUID, list[Symbol]],
 ) -> tuple[int, int, int]:
     resolved = ambiguous = unresolved = 0
-    seen: set[tuple[uuid.UUID, str, str]] = set()
+    seen: dict[tuple[uuid.UUID, str, str], dict[str, Any]] = {}
     batch: list[Relation] = []
 
-    for source_id, source_file_id, target_name, relation_type, meta in pending:
+    for source_id, source_file_id, target_name, relation_type, raw_meta in pending:
         key = (source_id, target_name, relation_type)
-        if key in seen:
+        meta = dict(raw_meta or {})
+        existing = seen.get(key)
+        if existing is not None:
+            _merge_site(existing, meta)
             continue
-        seen.add(key)
+        meta.setdefault("origin", "extracted")
+        meta.setdefault("confidence", 1.0)
+        meta["sites"] = _import_sites(meta)
+        meta["site_count"] = max(1, int(meta.get("site_count") or 1))
+        seen[key] = meta
 
         target_id, status = _resolve_target(
-            target_name, source_file_id, qualified, by_name, by_file_name
+            target_name,
+            source_file_id,
+            meta,
+            qualified,
+            by_name,
+            by_file_name,
+            import_bindings,
+            symbols_by_file,
         )
         if status == ResolutionStatus.RESOLVED.value:
             resolved += 1
@@ -854,15 +1193,45 @@ async def _persist_relations(
 def _resolve_target(
     target_name: str,
     source_file_id: uuid.UUID,
+    meta: dict[str, Any],
     qualified: dict[str, uuid.UUID],
     by_name: dict[str, list[uuid.UUID]],
     by_file_name: dict[tuple[uuid.UUID, str], uuid.UUID],
+    import_bindings: dict[tuple[uuid.UUID, str], ImportBinding],
+    symbols_by_file: dict[uuid.UUID, list[Symbol]],
 ) -> tuple[uuid.UUID | None, str]:
     exact = qualified.get(target_name)
     if exact is not None:
         return exact, ResolutionStatus.RESOLVED.value
 
     simple = target_name.split(".")[-1]
+
+    # 1) 被调用的名字本身就是 import 进来的本地名（构造器 / 直接引用）。
+    binding = import_bindings.get((source_file_id, target_name)) or import_bindings.get(
+        (source_file_id, simple)
+    )
+    if binding is not None:
+        if binding.target_symbol_id is not None:
+            return binding.target_symbol_id, ResolutionStatus.RESOLVED.value
+        bound_id, bound_status = _lookup_bound_symbol(binding, simple, symbols_by_file)
+        if bound_id is not None:
+            return bound_id, bound_status
+
+    # 2) 接收者是通过 import 绑定的模块 / 类型：obj.method() / Class.method()。
+    receiver = str(meta.get("receiver") or "").strip()
+    if receiver:
+        receiver_binding = import_bindings.get(
+            (source_file_id, receiver)
+        ) or import_bindings.get((source_file_id, receiver.rsplit(".", 1)[-1]))
+        if receiver_binding is not None:
+            bound_id, bound_status = _lookup_bound_symbol(
+                receiver_binding, simple, symbols_by_file
+            )
+            if bound_id is not None:
+                return bound_id, bound_status
+            if bound_status == ResolutionStatus.AMBIGUOUS.value:
+                return None, bound_status
+
     same_file = by_file_name.get((source_file_id, simple))
     if same_file is not None:
         return same_file, ResolutionStatus.RESOLVED.value

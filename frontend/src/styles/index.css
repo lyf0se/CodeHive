@@ -22,6 +22,12 @@
   --color-violet: #bc8cff;
   --font-sans: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+  /* Semantic type scale: body / secondary / labels / keycaps / code. */
+  --text-ui: 13px;
+  --text-meta: 11.5px;
+  --text-micro: 10.5px;
+  --text-tiny: 9.5px;
+  --text-code: 13px;
 }
 
 /*
@@ -105,6 +111,85 @@
   --shadow-panel: 0 30px 90px -35px rgba(31, 35, 40, 0.35);
 }
 
+/*
+ * Presentation mode: lay the workbench out at 1/scale of the viewport and
+ * transform it back up, so every pane, icon and Monaco line grows together
+ * while the app still fills the screen. `zoom` would scale the contents but
+ * keep the root's own box at the reduced width (leaving a blank strip), so we
+ * use `transform` instead. Radix portals render outside #root and stay at the
+ * normal scale, which is what we want for dialogs.
+ */
+:root[data-presentation="true"] #root {
+  width: calc(100% / 1.12);
+  height: calc(100% / 1.12);
+  transform: scale(1.12);
+  transform-origin: top left;
+}
+
+:root[data-presentation="true"] #root > div {
+  height: calc(100vh / 1.12);
+  height: calc(100dvh / 1.12);
+}
+
+/* Lift secondary text one step so muted labels survive a projector. */
+:root[data-presentation="true"] {
+  --muted: #a3adb8;
+  --color-slate-400: #b1bac4;
+  --color-slate-500: #a3adb8;
+  --color-slate-600: #8b949e;
+}
+
+:root[data-presentation="true"][data-theme="light"] {
+  --muted: #4b5563;
+  --color-slate-400: #4b5563;
+  --color-slate-500: #57606a;
+  --color-slate-600: #6e7781;
+}
+
+:root[data-presentation="true"] [data-presentation-hide] {
+  display: none !important;
+}
+
+/* Floating actions shown above a Monaco diff selection. */
+.codehive-diff-actions {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 40%, transparent);
+  border-radius: 7px;
+  background: var(--color-ink-900);
+  box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.5);
+  pointer-events: auto;
+  z-index: 10;
+}
+
+.codehive-diff-action {
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-slate-500);
+  font-family: var(--font-mono);
+  font-size: var(--text-tiny);
+  line-height: 1.4;
+  padding: 2px 6px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.codehive-diff-action:hover {
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+  color: var(--color-accent-soft);
+}
+
+.codehive-comment-line {
+  background: color-mix(in srgb, var(--color-amber) 8%, transparent);
+}
+
+.codehive-comment-gutter {
+  border-left: 2px solid var(--color-amber);
+}
+
 * {
   border-color: var(--color-line);
 }
@@ -166,7 +251,7 @@ body {
 
 @utility mono-label {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--text-micro);
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--muted);

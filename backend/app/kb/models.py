@@ -10,12 +10,28 @@ class ParsedImport:
     name: str | None = None
     alias: str | None = None
     line: int = 0
+    local_name: str = ""
 
     @property
     def imported_name(self) -> str:
         if self.name:
-            return f"{self.module}.{self.name}" if self.module else self.name
+            # `from . import models` / `from .. import models` 的 module 只由点组成，
+            # 直接拼会多出一个点（"..models" / "...models"）。
+            if self.module == "" or set(self.module) == {"."}:
+                return f"{self.module}{self.name}"
+            return f"{self.module}.{self.name}"
         return self.module
+
+    @property
+    def bound_name(self) -> str:
+        """源文件里实际绑定到本地作用域的名字。"""
+        if self.local_name:
+            return self.local_name
+        if self.alias:
+            return self.alias
+        if self.name:
+            return self.name
+        return self.module.split(".")[0] if self.module else ""
 
 
 @dataclass(slots=True)
@@ -24,6 +40,7 @@ class ParsedRelation:
     target_name: str
     type: str
     line: int = 0
+    column: int = 0
     meta: dict[str, Any] = field(default_factory=dict)
 
 

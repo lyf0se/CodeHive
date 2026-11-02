@@ -57,6 +57,7 @@ async def summarize(
         ],
         temperature=0,
         max_tokens=400,
+        role="compaction",
     )
     text = (result.content or "").strip()
     return SummaryResult(

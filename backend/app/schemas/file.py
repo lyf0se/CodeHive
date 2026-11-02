@@ -42,6 +42,11 @@ class SymbolOut(BaseModel):
     docstring: str | None = None
 
 
+class ReferenceSite(BaseModel):
+    line: int
+    col: int = 0
+
+
 class ReferenceOut(BaseModel):
     relation_type: str
     resolution_status: str
@@ -50,6 +55,10 @@ class ReferenceOut(BaseModel):
     qualified_name: str
     start_line: int
     end_line: int
+    line: int | None = None
+    sites: list[ReferenceSite] = Field(default_factory=list)
+    origin: str | None = None
+    confidence: float | None = None
 
 
 class SearchHit(BaseModel):

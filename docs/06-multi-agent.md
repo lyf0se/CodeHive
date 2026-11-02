@@ -52,6 +52,11 @@ PENDING
   "run_id": "run-uuid",
   "goal": "为 AuthService.login 生成单元测试并运行",
   "task_type": "test_generation",
+  "spec": {
+    "goal": "为 AuthService.login 生成单元测试并运行",
+    "acceptance": [],
+    "review_focus": []
+  },
   "plan": [
     { "id": "t1", "role": "retriever", "description": "定位 login 与依赖" },
     { "id": "t2", "role": "coder", "description": "生成 pytest 草稿" },
@@ -332,3 +337,51 @@ max_tokens = 60000    # Supervisor 专属预算
 - 黑板解决了什么：多轮对话中信息衰减、上下文丢失、角色间互相污染。
 - 评审-返工回路的价值：用平均返工轮数和成功率证明，不是“看起来更复杂”。
 - 人机协同：计划审批和 diff 审批是产品设计，不是能力不足的妥协。
+
+## 15. 实施补充：Spec 与证据化评审（2026-11-02）
+
+P0 已落地，代码见 `backend/app/agents/orchestrator.py` 与 `backend/app/agents/change.py`：
+
+- Planner 输出 `spec`（goal / non_goals / acceptance / constraints / likely_files / review_focus），
+  写入 `run.result.spec` 与黑板；PlanStep 增加 `files / interfaces / test_command / acceptance`。
+- Coder 的输入加入 Spec；Reviewer 的输入加入 Spec、Plan 与变更文件原文。
+- Reviewer 输出 `spec_compliance / code_quality / findings`；finding 带
+  `category / severity / evidence / suggestion`。
+- 只有 `critical` / `important` 阻塞；blocking 必须能指向 `path:line` 或测试输出，
+  否则降级为 suggestion。原有 `blocking_issues / suggestions` 字段继续兼容。
+- Run Detail 页展示 Spec 与结构化评审。
+
+## 16. 实施补充：运行账本与模型分层（2026-11-02）
+
+### 16.1 Run ledger
+
+- `AgentRun.result.ledger` 持久化 run 级进度：`status / phase / iteration /
+  base_sha / head_sha / tasks / events / rulings / resume_count`。
+- `change` 流水线在 planner、retriever、coder、tester、reviewer、approval
+  各阶段写事件；任务状态按 agent 更新。
+- `POST /api/agent-runs/{run_id}/resume` 只接受 `failed` run。change / review
+  任务若已有 patch，会复用 `run.result.patch`，跳过 coder，重跑 tester / reviewer；
+  成功后回到 diff 审批。
+- `resume_count` 与 `run.resume` 事件进入账本，Run Detail 页展示。
+
+### 16.2 按角色模型分层
+
+- `.env` 的 `LLM_ROLE_MODELS`（JSON）按角色覆盖模型；未配置角色回落到
+  `LLM_MODEL`。
+- `LLMGateway.complete / stream / complete_with_tools` 接受 `role` 参数；
+  可用 role：`planner`、`analyzer`、`coder`、`reviewer`、`supervisor`、`chat`、
+  `compaction`、`mcp`、`test_generation`、`subagent`。未配置的 role 回落到
+  `LLM_MODEL`。
+- `/api/ai/config` 返回 `llm.role_models`，Settings → AI 模型展示当前映射。
+
+### 16.3 验证
+
+- 后端全量 pytest 通过；前端 Vitest / typecheck / build 通过。
+- G 组首轮已跑（audit，每臂 1 次）：自动成功率 G0/G1 0.9375，G2 0.8750，
+  G3 0.8125；人工复核后的 rubric 成功率 G0 0.8750，G1 0.8125，G2 0.8750，
+  G3 0.8125。`py-hard-003` 为 infra-limited，剔除后 G0/G2 0.9333、G1/G3 0.8667。
+  详见 [09-evaluation.md](09-evaluation.md) §23。
+
+## 17. 延伸阅读
+
+- [22 · Superpowers 方法论分析](22-superpowers-analysis.md)：外部 coding-agent 方法论中可借鉴的 spec / 计划 / 评审工件与账本机制。

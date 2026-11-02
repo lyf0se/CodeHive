@@ -5,6 +5,7 @@ import { BrowserRouter } from "react-router-dom";
 import { Toaster } from "sonner";
 
 import App from "@/app/App";
+import { PresentationSync } from "@/components/layout/PresentationSync";
 import { ThemeSync } from "@/components/layout/ThemeSync";
 import { useThemeStore } from "@/store/theme";
 import "@/styles/index.css";
@@ -42,6 +43,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <ThemeSync />
+        <PresentationSync />
         <App />
         <ThemedToaster />
       </BrowserRouter>

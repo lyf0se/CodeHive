@@ -7,6 +7,7 @@ import {
   Menu,
   PanelBottom,
   PanelLeft,
+  Presentation,
   RefreshCw,
   Search,
   Sparkles,
@@ -19,7 +20,8 @@ import { Badge, StatusBadge } from "@/components/ui/Badge";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import type { Workspace } from "@/lib/types";
-import { cn, formatNumber, languageLabel, shortcut } from "@/lib/utils";
+import { altShortcut, cn, formatNumber, languageLabel, shortcut } from "@/lib/utils";
+import { usePresentationStore } from "@/store/presentation";
 
 export function Topbar({
   current,
@@ -47,6 +49,8 @@ export function Topbar({
   const { t } = useI18n();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const presentation = usePresentationStore((state) => state.enabled);
+  const togglePresentation = usePresentationStore((state) => state.toggle);
 
   const jobs = useQuery({
     queryKey: ["index-jobs", current?.id],
@@ -102,7 +106,7 @@ export function Topbar({
             }
             navigate(value ? `/w/${value}/code` : "/workspaces");
           }}
-          className="max-w-[220px] appearance-none truncate rounded-md border border-transparent bg-transparent py-1 pl-1.5 pr-6 text-[12px] text-slate-200 outline-none transition hover:border-line focus:border-accent/40"
+          className="max-w-[220px] appearance-none truncate rounded-md border border-transparent bg-transparent py-1 pl-1.5 pr-6 text-ui text-slate-200 outline-none transition hover:border-line focus:border-accent/40"
           aria-label={t("sidebar.selectWorkspace")}
         >
           <option value="" className="bg-ink-850">
@@ -123,7 +127,7 @@ export function Topbar({
       {current ? <Badge className="hidden sm:inline-flex">{languageLabel(current.primary_language)}</Badge> : null}
       {current && git.data?.available && git.data.branch ? (
         <span
-          className="hidden items-center gap-1.5 rounded-md border border-line bg-ink-950/40 px-2 py-1 font-mono text-[9.5px] text-slate-500 md:flex"
+          className="hidden items-center gap-1.5 rounded-md border border-line bg-ink-950/40 px-2 py-1 font-mono text-tiny text-slate-500 md:flex"
           title={t("scm.changes", { count: git.data.changes.length })}
         >
           <GitBranch className="h-3 w-3" />
@@ -140,7 +144,7 @@ export function Topbar({
             <div className="hidden items-center gap-1.5 rounded-md border border-line bg-ink-950/40 px-2 py-1 sm:flex">
               <Database className="h-3 w-3 text-slate-500" />
               <StatusBadge status={latest.status} />
-              <span className="font-mono text-[9.5px] text-slate-500">
+              <span className="font-mono text-tiny text-slate-500">
                 {isIndexing
                   ? `${formatNumber(latest.indexed_file_count)}/${formatNumber(latest.file_count)}`
                   : `${formatNumber(latest.symbol_count)} ${t("topbar.symbols")}`}
@@ -163,7 +167,7 @@ export function Topbar({
               type="button"
               onClick={() => startIndex.mutate()}
               disabled={startIndex.isPending}
-              className="hidden items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2 py-1 font-mono text-[9.5px] uppercase tracking-[0.08em] text-slate-500 transition hover:border-accent/30 hover:text-accent sm:flex"
+              className="hidden items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2 py-1 font-mono text-tiny uppercase tracking-[0.08em] text-slate-500 transition hover:border-accent/30 hover:text-accent sm:flex"
             >
               <Sparkles className="h-3 w-3" />
               {t("set.build")}
@@ -174,16 +178,31 @@ export function Topbar({
         <button
           onClick={onSearch}
           disabled={!current}
-          className="hidden h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-white/[0.02] px-2 text-[10.5px] text-slate-500 transition hover:border-line-strong hover:text-slate-300 disabled:opacity-40 sm:flex"
+          className="hidden h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-white/[0.02] px-2 text-micro text-slate-500 transition hover:border-line-strong hover:text-slate-300 disabled:opacity-40 sm:flex"
         >
           <Search className="h-3 w-3 shrink-0" />
           {t("topbar.search")}
-          <span className="ml-1 flex items-center gap-0.5 rounded border border-line bg-ink-950/60 px-1 py-0.5 font-mono text-[8.5px] text-slate-600">
+          <span
+            className="ml-1 flex items-center gap-0.5 rounded border border-line bg-ink-950/60 px-1 py-0.5 font-mono text-tiny text-slate-600"
+            data-presentation-hide
+          >
             {shortcut("K")}
           </span>
         </button>
 
         <div className="ml-0.5 flex items-center gap-0.5 border-l border-line pl-1.5">
+          <button
+            type="button"
+            onClick={togglePresentation}
+            title={t("topbar.presentationHint", {
+              shortcut: altShortcut("P"),
+            })}
+            aria-label={t("topbar.presentation")}
+            aria-pressed={presentation}
+            className={toggleClass(presentation)}
+          >
+            <Presentation className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             onClick={onToggleSide}

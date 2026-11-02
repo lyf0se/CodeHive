@@ -31,6 +31,7 @@ import type {
   MemorySearchResult,
   Overview,
   Reference,
+  RepoMap,
   RunDetail,
   RunEvent,
   SearchHit,
@@ -240,6 +241,7 @@ export const api = {
       body: JSON.stringify({ force }),
     }),
   indexStats: (id: string) => request<IndexStats>(`/workspaces/${id}/index`),
+  repoMap: (id: string) => request<RepoMap>(`/workspaces/${id}/map`),
   indexJobs: (id: string) => request<IndexJob[]>(`/workspaces/${id}/index/jobs`),
   indexJob: (id: string, jobId: string) =>
     request<IndexJob>(`/workspaces/${id}/index/jobs/${jobId}`),
@@ -603,6 +605,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ approve, comment, gate }),
     }),
+  resumeRun: (runId: string) =>
+    request<AgentRun>(`/agent-runs/${runId}/resume`, { method: "POST" }),
   getRunDiff: (runId: string) => request<AgentDiff>(`/agent-runs/${runId}/diff`),
   applyRunDiff: (runId: string) =>
     request<{ run_id: string; applied: boolean; files: string[] }>(

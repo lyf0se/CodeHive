@@ -8,7 +8,11 @@ from fastapi import APIRouter, BackgroundTasks, Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.orchestrator import launch_run, resume_run
+from app.agents.orchestrator import (
+    launch_run,
+    resume_failed_run as retry_failed_run,
+    resume_run,
+)
 from app.core.db import get_db
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.models.agent import AgentRun, AgentStep, ToolCall
@@ -66,6 +70,7 @@ async def create_run(
             "max_steps": 12,
             "max_tokens": 60000 if payload.agent_mode == "supervisor" else 20000,
             "reviewer": payload.reviewer,
+            "spec": payload.spec,
         },
     )
     db.add(run)
@@ -154,6 +159,25 @@ async def approve_run(
     return AgentRunOut.model_validate(run)
 
 
+@router.post("/agent-runs/{run_id}/resume", response_model=AgentRunOut)
+async def resume_failed_run(
+    run_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+) -> AgentRunOut:
+    """Retry a failed run; the ledger lets change runs reuse their last patch."""
+    run = await _load_run(db, run_id)
+    if run.status != RunStatus.FAILED.value:
+        raise ConflictError(
+            "invalid_run_state", "only failed runs can be resumed"
+        )
+    workspace = await db.get(Workspace, run.workspace_id)
+    if workspace is None:
+        raise NotFoundError("workspace_not_found", "workspace not found")
+    background_tasks.add_task(retry_failed_run, run.id)
+    return AgentRunOut.model_validate(run)
+
+
 @router.post("/agent-runs/{run_id}/apply", response_model=ApplyDiffOut)
 async def apply_run_diff(
     run_id: uuid.UUID, db: AsyncSession = Depends(get_db)
@@ -227,6 +251,8 @@ async def get_run_tests(
         stdout=str(report.get("stdout") or ""),
         stderr=str(report.get("stderr") or ""),
         duration_ms=int(report.get("duration_ms") or 0),
+        affected_tests=list(report.get("affected_tests") or []),
+        test_target=report.get("test_target") or None,
     )
 
 

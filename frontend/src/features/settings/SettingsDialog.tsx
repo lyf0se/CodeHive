@@ -183,7 +183,7 @@ export function SettingsDialog({
             onClick={() => setSection(item.key)}
             aria-current={section === item.key ? "page" : undefined}
             className={cn(
-              "shrink-0 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] transition",
+              "shrink-0 rounded-lg px-2.5 py-1.5 text-left text-meta transition",
               section === item.key
                 ? "bg-accent/10 text-accent-soft"
                 : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200",
@@ -196,7 +196,7 @@ export function SettingsDialog({
           <button
             type="button"
             onClick={closeSettings}
-            className="mt-auto hidden rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-slate-600 hover:text-slate-300 md:block"
+            className="mt-auto hidden rounded-lg px-2.5 py-1.5 text-left text-meta text-slate-600 hover:text-slate-300 md:block"
           >
             {t("common.close")}
           </button>
@@ -225,13 +225,13 @@ export function SettingsDialog({
               </div>
               <div className="mt-4 space-y-2.5 border-t border-line pt-4">
                 <DetailRow icon={HardDrive} label={t("set.rootPath")}>
-                  <span className="break-all font-mono text-[10.5px]">{workspace.root_path}</span>
+                  <span className="break-all font-mono text-micro">{workspace.root_path}</span>
                 </DetailRow>
                 <DetailRow
                   icon={workspace.source_type === "git" ? FolderGit2 : HardDrive}
                   label={t("set.source")}
                 >
-                  <span className="font-mono text-[10.5px] uppercase">{workspace.source_type}</span>
+                  <span className="font-mono text-micro uppercase">{workspace.source_type}</span>
                 </DetailRow>
                 {workspace.git_url ? (
                   <DetailRow icon={GitBranch} label={t("set.repository")}>
@@ -239,7 +239,7 @@ export function SettingsDialog({
                       href={workspace.git_url}
                       target="_blank"
                       rel="noreferrer"
-                      className="break-all font-mono text-[10.5px] text-accent/80 hover:text-accent"
+                      className="break-all font-mono text-micro text-accent/80 hover:text-accent"
                     >
                       {workspace.git_url}
                     </a>
@@ -252,19 +252,19 @@ export function SettingsDialog({
                         <Badge key={language}>{languageLabel(language)}</Badge>
                       ))
                     ) : (
-                      <span className="text-[11px] text-slate-600">{t("set.noLanguages")}</span>
+                      <span className="text-meta text-slate-600">{t("set.noLanguages")}</span>
                     )}
                   </div>
                 </DetailRow>
                 <DetailRow icon={Activity} label={t("set.registered")}>
-                  <span className="font-mono text-[10.5px]">{formatDateTime(workspace.created_at)}</span>
+                  <span className="font-mono text-micro">{formatDateTime(workspace.created_at)}</span>
                 </DetailRow>
               </div>
             </section>
 
             <section className="panel p-4">
               <div className="mono-label">{t("set.apiToken")}</div>
-              <p className="mt-1 text-[10.5px] leading-relaxed text-slate-600">
+              <p className="mt-1 text-micro leading-relaxed text-slate-600">
                 {t("set.apiTokenHint")}
               </p>
               <div className="mt-2 flex gap-2">
@@ -302,7 +302,7 @@ export function SettingsDialog({
                 <span className="mono-label text-rose/80">{t("set.danger")}</span>
               </div>
               <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <p className="max-w-xl text-[11px] leading-relaxed text-slate-500">{t("set.removeBody")}</p>
+                <p className="max-w-xl text-meta leading-relaxed text-slate-500">{t("set.removeBody")}</p>
                 <Button variant="danger" onClick={() => setConfirmOpen(true)}>
                   <Trash2 className="h-3.5 w-3.5" />
                   {t("set.removeWorkspace")}
@@ -334,8 +334,8 @@ export function SettingsDialog({
                     >
                       <Icon className="h-4 w-4 shrink-0" />
                       <span className="min-w-0 flex-1">
-                        <span className="block text-[12px] font-medium">{t(option.labelKey)}</span>
-                        <span className="block font-mono text-[9px] uppercase tracking-[0.08em] opacity-70">
+                        <span className="block text-ui font-medium">{t(option.labelKey)}</span>
+                        <span className="block font-mono text-tiny uppercase tracking-[0.08em] opacity-70">
                           {t(option.hintKey)}
                         </span>
                       </span>
@@ -365,7 +365,7 @@ export function SettingsDialog({
                         )}
                       >
                         <Icon className="h-4 w-4 shrink-0" />
-                        <span className="text-[12px] font-medium">{t(option.labelKey)}</span>
+                        <span className="text-ui font-medium">{t(option.labelKey)}</span>
                         {isActive ? <Check className="ml-auto h-3.5 w-3.5" /> : null}
                       </button>
                     );
@@ -417,7 +417,7 @@ export function SettingsDialog({
                   <RefreshCw className="h-3.5 w-3.5" />
                   {workspace.active_index_job_id ? t("set.rebuild") : t("set.build")}
                 </Button>
-                <span className="font-mono text-[9.5px] text-slate-600">
+                <span className="font-mono text-tiny text-slate-600">
                   snapshot {stats.data?.index_job_id?.slice(0, 8) ?? "—"}
                 </span>
               </div>
@@ -427,16 +427,16 @@ export function SettingsDialog({
                   {(jobs.data ?? []).slice(0, 4).map((job) => (
                     <div key={job.id} className="flex items-center gap-2 py-0.5">
                       <StatusBadge status={job.status} />
-                      <span className="font-mono text-[10px] text-slate-500">
+                      <span className="font-mono text-micro text-slate-500">
                         {job.indexed_file_count}/{job.file_count} · {job.symbol_count} symbols
                       </span>
-                      <span className="ml-auto font-mono text-[9px] text-slate-700">
+                      <span className="ml-auto font-mono text-tiny text-slate-700">
                         {timeAgo(job.created_at)}
                       </span>
                     </div>
                   ))}
                   {!jobs.data?.length ? (
-                    <span className="text-[11px] text-slate-600">{t("set.noJobs")}</span>
+                    <span className="text-meta text-slate-600">{t("set.noJobs")}</span>
                   ) : null}
                 </div>
               </div>
@@ -481,7 +481,7 @@ export function SettingsDialog({
                 <ul className="mt-3 space-y-2">
                   {[t("set.sec1"), t("set.sec2"), t("set.sec3"), t("set.sec4"), t("set.sec5"), t("set.sec6")].map(
                     (item) => (
-                      <li key={item} className="flex gap-2 text-[11px] leading-relaxed text-slate-400">
+                      <li key={item} className="flex gap-2 text-meta leading-relaxed text-slate-400">
                         <Check className="mt-0.5 h-3 w-3 shrink-0 text-mint/70" />
                         {item}
                       </li>
@@ -528,7 +528,7 @@ export function SettingsDialog({
         </>
       }
     >
-      <p className="text-[12px] leading-relaxed text-slate-400">
+      <p className="text-ui leading-relaxed text-slate-400">
         {t("set.removeConfirmBody", { path: workspace.root_path })}
       </p>
     </Modal>
@@ -557,7 +557,7 @@ export function SettingsDialog({
       }
     >
       {deleteTarget ? (
-        <p className="text-[12px] leading-relaxed text-slate-400">{deleteTarget.title}</p>
+        <p className="text-ui leading-relaxed text-slate-400">{deleteTarget.title}</p>
       ) : null}
     </Modal>
   );
@@ -736,15 +736,15 @@ function SkillsSection({
                   selected === skill.name && "bg-white/[0.06]",
                 )}
               >
-                <span className="font-mono text-[11px] text-slate-200">/{skill.name}</span>
-                <span className="truncate text-[10px] text-slate-500">
+                <span className="font-mono text-meta text-slate-200">/{skill.name}</span>
+                <span className="truncate text-micro text-slate-500">
                   {skill.description || "—"}
                 </span>
               </button>
             ))}
           </div>
         ) : (
-          <p className="px-1 py-2 text-[11px] text-slate-600">{t("set.skillEmpty")}</p>
+          <p className="px-1 py-2 text-meta text-slate-600">{t("set.skillEmpty")}</p>
         )}
       </section>
 
@@ -753,7 +753,7 @@ function SkillsSection({
           <section className="panel p-4">
             <div className="flex items-center gap-2">
               <span className="mono-label">{t("set.skillDetail")}</span>
-              <span className="font-mono text-[12px] text-slate-200">/{selected}</span>
+              <span className="font-mono text-ui text-slate-200">/{selected}</span>
               {detail.data?.source === "project" ? (
                 <div className="ml-auto flex items-center gap-1">
                   <Button
@@ -775,7 +775,7 @@ function SkillsSection({
                   </Button>
                 </div>
               ) : (
-                <span className="ml-auto text-[10px] text-slate-600">{t("set.skillReadonly")}</span>
+                <span className="ml-auto text-micro text-slate-600">{t("set.skillReadonly")}</span>
               )}
               <button
                 type="button"
@@ -783,7 +783,7 @@ function SkillsSection({
                   setSelected(null);
                   setEditing(false);
                 }}
-                className="text-[10px] text-slate-600 hover:text-slate-300"
+                className="text-micro text-slate-600 hover:text-slate-300"
               >
                 {t("common.close")}
               </button>
@@ -792,7 +792,7 @@ function SkillsSection({
               <PageLoading label={t("common.loading")} />
             ) : detail.data ? (
               <div className="mt-2 space-y-2">
-                <p className="text-[11.5px] text-slate-400">{detail.data.description || "—"}</p>
+                <p className="text-meta text-slate-400">{detail.data.description || "—"}</p>
                 <div className="flex flex-wrap gap-1">
                   <Badge>{detail.data.source}</Badge>
                   {detail.data.allowed_tools.length ? (
@@ -802,10 +802,10 @@ function SkillsSection({
                   )}
                   {detail.data.context ? <Badge>{detail.data.context}</Badge> : null}
                 </div>
-                <div className="text-[10px] text-slate-600">
+                <div className="text-micro text-slate-600">
                   {t("set.skillPath")}: <span className="font-mono">{detail.data.path}</span>
                 </div>
-                <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-ink-950/60 p-3 font-mono text-[10.5px] leading-relaxed text-slate-300">
+                <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-ink-950/60 p-3 font-mono text-micro leading-relaxed text-slate-300">
                   {detail.data.body}
                 </pre>
               </div>
@@ -815,7 +815,7 @@ function SkillsSection({
 
         <section className="panel p-4">
           <div className="mono-label">{editing ? t("set.skillEdit") : t("set.skillNew")}</div>
-          <p className="mt-1 text-[10.5px] text-slate-600">{t("set.skillsHint")}</p>
+          <p className="mt-1 text-micro text-slate-600">{t("set.skillsHint")}</p>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <div>
               <Label>{t("set.skillName")}</Label>
@@ -847,10 +847,10 @@ function SkillsSection({
               {t("set.skillUpload")}
             </Button>
             {content ? (
-              <span className="font-mono text-[10px] text-slate-500">{content.length} chars</span>
+              <span className="font-mono text-micro text-slate-500">{content.length} chars</span>
             ) : null}
             {!editing ? (
-              <label className="flex items-center gap-1.5 text-[11px] text-slate-500">
+              <label className="flex items-center gap-1.5 text-meta text-slate-500">
                 <input
                   type="checkbox"
                   checked={overwrite}
@@ -894,7 +894,7 @@ function SkillsSection({
           </>
         }
       >
-        <p className="font-mono text-[12px] text-slate-400">/{selected}</p>
+        <p className="font-mono text-ui text-slate-400">/{selected}</p>
       </Modal>
     </div>
   );
@@ -1037,7 +1037,7 @@ function McpSection({
     <div className="space-y-4">
       <section className="panel p-4">
         <div className="mono-label">{t("set.nav.mcp")}</div>
-        <p className="mt-1 text-[10.5px] text-slate-600">{t("set.mcpHint")}</p>
+        <p className="mt-1 text-micro text-slate-600">{t("set.mcpHint")}</p>
         {loading ? (
           <PageLoading label={t("common.loading")} />
         ) : servers.length ? (
@@ -1045,7 +1045,7 @@ function McpSection({
             {servers.map((server) => (
               <div key={server.name} className="rounded-lg border border-line bg-white/[0.02] p-3">
                 <div className="flex items-center gap-2">
-                  <span className="font-mono text-[12px] text-slate-100">{server.name}</span>
+                  <span className="font-mono text-ui text-slate-100">{server.name}</span>
                   <Badge>{server.transport}</Badge>
                   {server.enabled ? <Badge>{t("set.mcpEnable")}</Badge> : null}
                   {server.require_approval ? <Badge>{t("set.mcpRequireApproval")}</Badge> : null}
@@ -1068,11 +1068,11 @@ function McpSection({
                     </Button>
                   </div>
                 </div>
-                <div className="mt-1 break-all font-mono text-[10px] text-slate-500">
+                <div className="mt-1 break-all font-mono text-micro text-slate-500">
                   {server.url || [server.command, ...server.args].join(" ")}
                 </div>
                 {server.env_keys.length ? (
-                  <div className="mt-1 font-mono text-[9.5px] text-slate-600">
+                  <div className="mt-1 font-mono text-tiny text-slate-600">
                     {t("set.mcpEnvKeys")}: {server.env_keys.join(", ")}
                   </div>
                 ) : null}
@@ -1080,17 +1080,17 @@ function McpSection({
                   {server.tools.length ? (
                     server.tools.slice(0, 8).map((tool) => <Badge key={tool.name}>{tool.name}</Badge>)
                   ) : (
-                    <span className="text-[9.5px] text-slate-600">{t("set.mcpNoTools")}</span>
+                    <span className="text-tiny text-slate-600">{t("set.mcpNoTools")}</span>
                   )}
                 </div>
                 {server.error ? (
-                  <p className="mt-1 text-[9.5px] text-rose/80">{server.error}</p>
+                  <p className="mt-1 text-tiny text-rose/80">{server.error}</p>
                 ) : null}
               </div>
             ))}
           </div>
         ) : (
-          <p className="mt-3 text-[11px] text-slate-600">{t("set.mcpEmpty")}</p>
+          <p className="mt-3 text-meta text-slate-600">{t("set.mcpEmpty")}</p>
         )}
       </section>
 
@@ -1129,7 +1129,7 @@ function McpSection({
           />
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          <label className="flex items-center gap-1.5 text-[11px] text-slate-500">
+          <label className="flex items-center gap-1.5 text-meta text-slate-500">
             <input
               type="checkbox"
               checked={enabled}
@@ -1138,7 +1138,7 @@ function McpSection({
             />
             {t("set.mcpEnable")}
           </label>
-          <label className="flex items-center gap-1.5 text-[11px] text-slate-500">
+          <label className="flex items-center gap-1.5 text-meta text-slate-500">
             <input
               type="checkbox"
               checked={requireApproval}
@@ -1148,7 +1148,7 @@ function McpSection({
             {t("set.mcpRequireApproval")}
           </label>
           {!editingName ? (
-            <label className="flex items-center gap-1.5 text-[11px] text-slate-500">
+            <label className="flex items-center gap-1.5 text-meta text-slate-500">
               <input
                 type="checkbox"
                 checked={overwrite}
@@ -1200,7 +1200,7 @@ function SessionsSection({
           {t("set.purgeArchived")}
         </Button>
       </div>
-      <p className="mt-1 text-[10.5px] text-slate-600">{t("set.sessionsHint")}</p>
+      <p className="mt-1 text-micro text-slate-600">{t("set.sessionsHint")}</p>
       {loading ? (
         <PageLoading label={t("common.loading")} />
       ) : sessions.length ? (
@@ -1211,8 +1211,8 @@ function SessionsSection({
               className="flex items-center gap-2 rounded-lg border border-line bg-white/[0.02] px-3 py-2"
             >
               <div className="min-w-0 flex-1">
-                <div className="truncate text-[11.5px] text-slate-300">{session.title}</div>
-                <div className="font-mono text-[9.5px] text-slate-600">
+                <div className="truncate text-meta text-slate-300">{session.title}</div>
+                <div className="font-mono text-tiny text-slate-600">
                   {formatDateTime(session.archived_at ?? session.updated_at)}
                 </div>
               </div>
@@ -1227,7 +1227,7 @@ function SessionsSection({
           ))}
         </div>
       ) : (
-        <p className="mt-3 text-[11px] text-slate-600">{t("set.sessionsEmpty")}</p>
+        <p className="mt-3 text-meta text-slate-600">{t("set.sessionsEmpty")}</p>
       )}
     </section>
   );
@@ -1246,7 +1246,7 @@ function DetailRow({
     <div className="flex items-start gap-2.5">
       <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-600" />
       <div className="min-w-0 flex-1">
-        <div className="text-[10px] uppercase tracking-[0.08em] text-slate-600">{label}</div>
+        <div className="text-micro uppercase tracking-[0.08em] text-slate-600">{label}</div>
         <div className="mt-0.5 text-slate-400">{children}</div>
       </div>
     </div>
@@ -1272,8 +1272,8 @@ function HealthRow({
           neutral ? "bg-slate-500" : ok ? "bg-mint" : "bg-rose",
         )}
       />
-      <span className="text-[11px] text-slate-400">{label}</span>
-      <span className="ml-auto font-mono text-[10px] uppercase tracking-wide text-slate-500">
+      <span className="text-meta text-slate-400">{label}</span>
+      <span className="ml-auto font-mono text-micro uppercase tracking-wide text-slate-500">
         {value}
       </span>
     </div>

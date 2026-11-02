@@ -14,6 +14,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import NotFoundError
+from app.kb.relation_meta import relation_confidence, relation_line, relation_origin, relation_sites
 from app.models.index import Relation, RepoFile, Symbol
 
 MAX_DEPTH = 3
@@ -110,6 +111,9 @@ async def analyse(
                         "type": relation.type,
                         "resolution_status": relation.resolution_status,
                         "depth": level + 1,
+                        "line": relation_line(relation.meta),
+                        "origin": relation_origin(relation.meta),
+                        "confidence": relation_confidence(relation.meta),
                     },
                 )
                 continue
@@ -125,6 +129,10 @@ async def analyse(
                         "type": relation.type,
                         "resolution_status": relation.resolution_status,
                         "depth": level + 1,
+                        "line": relation_line(relation.meta),
+                        "sites": relation_sites(relation.meta),
+                        "origin": relation_origin(relation.meta),
+                        "confidence": relation_confidence(relation.meta),
                     }
                 )
 
