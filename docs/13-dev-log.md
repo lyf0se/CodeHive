@@ -237,9 +237,10 @@
 - **rubric 由助手代评**：`benchmarks/results/2026-10-30-E-*-v06/agent_review.csv` 里的分数是
   Claude 按 `benchmarks/rubrics/agent_rubric.md` 逐题看 diff 与测试结果打的，**不是人类评分**。
   论文引用前请本人抽查至少 5 条（建议覆盖 2 个成功案例和 3 个失败案例）。
-- **测试生成（T304）未实现**：D 组 benchmark 因此还没开始。
+- **测试生成（T304）已实现**（2026-10-30 起）：异步接口 + 临时副本执行，D 组结果见
+  `docs/09-evaluation.md` §17。
 - **索引 worker 为死代码**：`app/workers/index_worker.py` 未被任何脚本引用，索引实际走
-  FastAPI `BackgroundTasks`；保留是因为后续要拆成独立进程。
+  FastAPI `BackgroundTasks`；保留是因为后续要拆成独立进程（见 `docs/17` F1）。
 
 ### 2026-10-30 · 检索与可信度优化
 
@@ -303,3 +304,13 @@
 - F 组数据集扩到 v0.2（12 题，新增上下文压缩/hooks/记忆/引用校验/git diff/设置界面），12 题 × 3 次共 36 次运行：pass 35/36（0.9722）、path_recall 1.0、unverified 0、stability 0.9167；唯一失败是一次 18 次工具调用超预算。
 - 收敛提示 harness-v2 + h-loop 预算 15→20，F 组 v3 复测：pass 仍 35/36，平均工具调用 6.67→5.83、耗时 30.1→29.0s；h-loop 三轮全过，但 h-cite 一次 0 工具调用写出不存在的引用，说明下一步要要求引用前 read_file 核对。
 - 引用核对规则 harness-v3/v4：v4 因提示词示例路径被模型复述 + 一次过程性回答降到 34/36；v5 去掉示例、补充“信息不足直接说明缺什么”，12 题 × 3 次全过（pass 1.0、unverified 0、stability 1.0、平均 5.67 次工具调用）。
+
+### 2026-11-02 · 文档对齐
+
+- 新增 `docs/17-remaining-work.md`：把审计出的剩余工作按“答辩收尾 / 文档 / 功能 / 工程化 /
+  Harness 边界 / 死代码”分类，带优先级与验收点。
+- `docs/00` 状态表从 Phase 0 更新到当前（索引、多智能体、沙箱、A–F 评测、Harness、CI 均已完成），
+  文档地图补上 14–17。
+- `docs/11` 修正“测试生成（D 组）尚未实现”和已删除的 Overview / AI Workspace 页面名，
+  新增 §5.1 可选加分演示（设置弹窗、技能/MCP、上下文用量、git diff、F 组结果）。
+- `docs/13` 更新 T304 与索引 worker 的旧结论。

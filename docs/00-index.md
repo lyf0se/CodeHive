@@ -1,9 +1,9 @@
 # CodeHive 文档索引
 
 > 项目：基于多智能体与代码知识库的软件研发协同智能平台
-> 版本：v0.1
-> 更新：2026-10-28
-> 状态：Phase 0 设计基线
+> 版本：v0.3
+> 更新：2026-11-02
+> 状态：Phase 1–3 与 Agent Harness 已完成，剩余工作见 [17 · 剩余工作清单](17-remaining-work.md)
 
 ## 1. 一句话定义
 
@@ -27,6 +27,10 @@ CodeHive 是一个 **local-first** 的研发协同平台：接入本地项目或
 | 11 | [答辩脚本](11-demo-script.md) | 现场怎么演示、怎么答问 | 答辩 |
 | 12 | [风险清单](12-risks.md) | 会怎么死、怎么提前止损 | 所有人 |
 | 13 | [开发与运维日志](13-dev-log.md) | 踩过哪些坑、根因与解法 | 维护 / 论文实现章节 |
+| 14 | [Agents 与 MCP](14-skills-and-mcp.md) | 技能、`@文件`、MCP 怎么配置与调用 | 使用 / 维护 |
+| 15 | [Agent Harness](15-agent-harness.md) | 指令链、工具循环、压缩、子代理怎么设计 | 开发 / 答辩 |
+| 16 | [Hooks、记忆与评测](16-hooks-memory-and-agent-eval.md) | 工具钩子、记忆整理、F 组评测怎么做 | 开发 / 论文 |
+| 17 | [剩余工作清单](17-remaining-work.md) | 还有哪些没做、按什么顺序做 | 项目管理 / 答辩 |
 
 ## 3. 推荐阅读顺序
 
@@ -128,13 +132,17 @@ Kubernetes 部署
 
 | 模块 | 设计 | 代码 | 备注 |
 |---|---|---|---|
-| 文档 | ✅ | — | 本套 12 份 |
-| 后端骨架 | ✅ | 🚧 | Phase 0 |
-| 前端骨架 | ✅ | 🚧 | Phase 0 |
-| 工作区接入 | ✅ | 🚧 | 本地 + Git |
-| 代码索引 | ✅ | 🚧 | Python + Java |
-| 多智能体 | ✅ | ⏳ | Phase 2 |
-| 沙箱测试 | ✅ | ⏳ | Phase 3 |
-| 评测 | ✅ | ⏳ | Phase 5 |
+| 文档 | ✅ | — | 本套 18 份（含 14–17） |
+| 后端 API | ✅ | ✅ | FastAPI + PostgreSQL/pgvector + Redis |
+| 前端工作台 | ✅ | ✅ | VS Code 式布局、浅/深色、设置弹窗 |
+| 工作区接入 | ✅ | ✅ | 本地 + Git 克隆（HTTPS 守卫） |
+| 代码索引 | ✅ | ✅ | Python / Java，AST 切块、增量、HNSW |
+| 多智能体 | ✅ | ✅ | single / multi / supervisor / direct 四臂 |
+| 沙箱测试 | ✅ | ✅ | pytest / Maven，subprocess / Docker |
+| 评测 | ✅ | ✅ | A / B / D / E / F 组，结果在 `benchmarks/results` |
+| Agent Harness | ✅ | ✅ | 技能、MCP、工具循环、hooks、记忆、子代理 |
+| CI 与测试 | ✅ | ✅ | GitHub Actions + 240 项后端测试 + 19 项前端测试 |
+| 部署与鉴权 | ✅ | ⏳ | 无鉴权、无应用 Dockerfile，见 17 的 D1/D2 |
 
-图例：✅ 完成 / 🚧 进行中 / ⏳ 未开始
+图例：✅ 完成 / 🚧 进行中 / ⏳ 未开始。未完成项的详细说明与优先级见
+[17 · 剩余工作清单](17-remaining-work.md)。

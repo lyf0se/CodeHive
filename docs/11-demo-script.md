@@ -1,11 +1,12 @@
 # 11 答辩演示脚本
 
-> 版本：v0.2 · 2026-10-30
+> 版本：v0.3 · 2026-11-02
 > 目标：8 分钟内证明「代码知识库 + 多智能体 + 沙箱验证 + 人工审批」是一条真实闭环。
 >
 > **可演示范围**：工作区接入与索引、Code Explorer、带引用问答、影响分析（符号引用）、
 > 多智能体分析 Trace、supervisor 委派、pytest / Maven 沙箱、Coder → Tester → Reviewer →
-> diff 审批的完整变更链路。测试生成（D 组）尚未实现，不要现场提。
+> diff 审批的完整变更链路、测试生成（D 组，已完成，可作为备选展示）。
+> 设置弹窗、技能/MCP 管理、上下文用量、git diff 对比属于加分项（见 §5.1），不计入 8 分钟主线。
 
 ## 1. 演示前 10 分钟检查
 
@@ -36,7 +37,8 @@ curl -s http://127.0.0.1:8000/api/ai/config
 1. Workspaces → **Connect workspace** → 本地项目。
 2. 选中 `examples/sample-python`，展示探测到的语言与文件数。
 3. **接入并索引**，观察状态从 pending → running → completed。
-4. 进 Overview，指出 Files / Symbols / Chunks / Relations 与三态解析率。
+4. 打开左下角 **设置 → 知识库**，指出 Files / Symbols / Chunks / Relations 与三态解析率
+   （Overview 页面已删除，索引统计在设置弹窗和顶栏索引信息里）。
 
 讲解：
 
@@ -47,7 +49,7 @@ curl -s http://127.0.0.1:8000/api/ai/config
 ### 1:20–2:20 Code Explorer + 带引用问答
 
 1. 打开 `app/discount.py`，点右侧大纲里的 `best_discount` 跳转。
-2. 进 AI Workspace，问：“订单折扣是怎么计算的？引用具体文件。”
+2. 打开右侧 **AI 助手** 面板，问：“订单折扣是怎么计算的？引用具体文件。”
 3. 回答返回后点引用 chip，跳回代码对应行。
 
 讲解：
@@ -178,6 +180,19 @@ curl -X POST http://127.0.0.1:8000/api/workspaces/<id>/index \
 
 不要执行 `docker compose down -v`：会清空数据库与已建索引。演示前建议保留一个已索引的
 Java 工作区和一个未索引的 Python 工作区。
+
+### 5.1 可选加分演示（不计入 8 分钟）
+
+被问到“还做了什么”时再展示，按 30 秒一项控制：
+
+- **设置弹窗**：左下角齿轮 → 左侧分区右侧详情（模型与服务、技能、MCP、归档会话、知识库）。
+- **技能详情**：AI 输入框打 `/`，点某项右侧箭头看描述、允许工具、路径与正文。
+- **MCP 管理**：设置 → MCP 服务器，展示 playwright / context7 的工具列表与新增表单。
+- **上下文用量**：AI 面板标题栏的百分比 → 按 Messages / 检索上下文 / 系统工具 / MCP 工具 /
+  系统提示 / 项目规则 / 记忆 / 剩余空间拆分。
+- **git diff**：源代码管理里点改动文件，右侧打开与 HEAD 的并排对比。
+- **可复现评测**：`benchmarks/results/2026-11-01-F-harness-v5`，12 题 × 3 次全部通过，
+  配置与轨迹都在目录里。
 
 ## 6. 时间控制
 

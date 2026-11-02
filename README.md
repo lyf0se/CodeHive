@@ -225,6 +225,9 @@ LLM_API_KEY=
 - [开发路线](docs/10-roadmap.md)
 - [答辩脚本](docs/11-demo-script.md)
 - [风险清单](docs/12-risks.md)
+- [Agent Harness](docs/15-agent-harness.md)
+- [Hooks、记忆与评测](docs/16-hooks-memory-and-agent-eval.md)
+- [剩余工作清单](docs/17-remaining-work.md)
 
 ## 示例项目
 
