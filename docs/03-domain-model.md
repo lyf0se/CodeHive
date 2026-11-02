@@ -308,6 +308,7 @@ SELECT * FROM impacted;
 
 ## 8. 迁移策略
 
-- 开发期：启动时 `Base.metadata.create_all`（仅 dev）。
-- 稳定后：Alembic 管理迁移，`alembic upgrade head`。
+- 启动时自动执行 `alembic upgrade head`：空库建全套，已有库按版本号升级；
+  没有版本号的老库会先 stamp 基线再补迁移（见 `app/core/migrations.py`）。
+- 手动迁移：`uv run alembic revision --autogenerate -m "..."`。
 - 每个迁移必须可回滚；涉及枚举变更时先加值再删旧值。

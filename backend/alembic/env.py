@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from logging.config import fileConfig
 
@@ -14,11 +15,20 @@ from app.core.config import settings
 from app.core.db import Base
 
 config = context.config
-if config.config_file_name is not None:
+if config.config_file_name is not None and config.attributes.get(
+    "configure_logging", True
+):
     fileConfig(config.config_file_name)
+else:
+    # 应用启动时由自己的 logging 配置接管，安静掉 Alembic 的插件日志。
+    logging.getLogger("alembic.runtime.plugins").setLevel(logging.WARNING)
 
 # 连接串来自应用配置（.env / 环境变量），不写死在 alembic.ini 里。
-database_url = os.environ.get("ALEMBIC_DATABASE_URL") or settings.database_url
+database_url = (
+    os.environ.get("ALEMBIC_DATABASE_URL")
+    or config.attributes.get("database_url")
+    or settings.database_url
+)
 config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 target_metadata = Base.metadata
 
@@ -32,7 +42,7 @@ def include_object(object, name, type_, reflected, compare_to):
 
 def run_migrations_offline() -> None:
     context.configure(
-        url=settings.database_url,
+        url=database_url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},

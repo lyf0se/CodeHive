@@ -130,14 +130,14 @@ API_TOKEN=一串足够长的随机字符串
 
 ```bash
 cd backend
-uv run alembic upgrade head        # 新库/生产：创建到最新结构
-uv run alembic stamp head          # 已有库（曾由 create_all 建表）：标记为基线
+uv run alembic upgrade head        # 手动升级到最新结构
 uv run alembic revision --autogenerate -m "改动说明"
 ```
 
-基线迁移包含 pgvector 扩展与 HNSW 索引；本地启动仍保留 `create_all` 与幂等 ALTER 作为兜底，
-生产环境建议用 `alembic upgrade head` 管理结构。HNSW 索引由原生 SQL 创建，`alembic check`
-会通过 `include_object` 跳过它。
+后端启动时会自动执行 `alembic upgrade head`：空库直接建全套；已有库按 `alembic_version`
+升级；没有版本号的老库会先 stamp 基线（缺少 `messages.steps` 时还会补后续迁移）。
+基线包含 pgvector 扩展与 HNSW 索引；HNSW 由原生 SQL 创建，`alembic check` 会通过
+`include_object` 跳过它。
 
 ### 添加工作区
 

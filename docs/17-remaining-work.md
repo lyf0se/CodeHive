@@ -54,10 +54,10 @@
   前端令牌存 localStorage，401 时弹窗输入；设置 → 通用 可保存/清除。默认为空，不改变本地体验。
 - [x] **D2 · 应用 Dockerfile**（2026-11-02）：`backend/Dockerfile`、`frontend/Dockerfile`（nginx 反代 /api）
   与 `docker-compose.app.yml`；未在本机构建镜像。
-- [~] **D3 · Alembic**（2026-11-02）：已生成基线迁移 `e1b52e27195f`（含 pgvector 与 HNSW 索引），
-  `alembic upgrade head` / `check` 均通过；启动仍保留 `create_all` 与 light migration 作为本地兜底。
-- [ ] **D3b · 切换启动迁移**：用 `alembic upgrade head` 替代启动时的 create_all/light migration，
-  并为已有库提供 stamp 流程。
+- [x] **D3 · Alembic**（2026-11-02）：基线迁移 `e1b52e27195f`（pgvector + HNSW）与 steps/todos 迁移
+  `769b34eef868`，`alembic check` 通过；启动已改为自动 `upgrade head`。
+- [x] **D3b · 切换启动迁移**（2026-11-02）：`init_db` 改走 `app/core/migrations.py`；空库直接建全套，
+  无版本号的老库先 stamp 基线/head 再升级。空库与“基线库去掉版本表”两条路径均实测通过。
 - [x] **D4 · Monaco 拆包**（2026-11-02）：CodeViewer/DiffViewer 改为 React.lazy；
   代码页 chunk 3.69 MB → 6.76 KB，Monaco 移到首次打开文件时才加载的 CodeViewer chunk。
 - [x] **D5 · Playwright e2e**（2026-11-02）：新增 `e2e/workbench.spec.ts` 两条用例（工作台/设置、

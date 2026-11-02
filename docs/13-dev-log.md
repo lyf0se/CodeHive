@@ -324,3 +324,4 @@
 - D 系列收尾：可选 API Token 鉴权（后端中间件 + 前端本地令牌/401 弹窗 + 设置项）；
   Alembic 基线迁移（pgvector + HNSW）与 `alembic check` 通过；Playwright 两条 e2e（mock API）并接入 CI。
 - E/F 收尾：工具步骤与任务清单随消息落库（刷新可恢复）；工具/子代理轮次改为配置项；归档会话支持按 30 天清理；删除未使用的 index_worker。
+- D3b：启动迁移改由 Alembic 接管（`app/core/migrations.py`），空库 upgrade、老库自动 stamp；`init_db` 不再 create_all，启动时的幂等 light migration 已移除；空库与老库两条路径均实测。
