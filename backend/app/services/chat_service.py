@@ -1089,18 +1089,44 @@ def _conversation_out(item: Conversation) -> ConversationOut:
 
 
 async def list_conversations(
-    db: AsyncSession, workspace_id: uuid.UUID, archived: bool = False
+    db: AsyncSession,
+    workspace_id: uuid.UUID,
+    archived: bool = False,
+    query: str = "",
+    limit: int = 50,
+    offset: int = 0,
 ) -> list[ConversationOut]:
-    query = select(Conversation).where(Conversation.workspace_id == workspace_id)
-    query = query.where(
+    stmt = select(Conversation).where(Conversation.workspace_id == workspace_id)
+    stmt = stmt.where(
         Conversation.archived_at.is_not(None)
         if archived
         else Conversation.archived_at.is_(None)
     )
+    if query.strip():
+        stmt = stmt.where(Conversation.title.ilike(f"%{query.strip()[:100]}%"))
     rows = (
-        await db.execute(query.order_by(Conversation.updated_at.desc()).limit(50))
+        await db.execute(
+            stmt.order_by(Conversation.updated_at.desc())
+            .limit(max(1, min(limit, 100)))
+            .offset(max(0, offset))
+        )
     ).scalars()
     return [_conversation_out(item) for item in rows]
+
+
+async def rename_conversation(
+    db: AsyncSession,
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    title: str,
+) -> ConversationOut:
+    conversation = await _conversation_for_workspace(
+        db, workspace_id, conversation_id
+    )
+    conversation.title = title.strip()[:200]
+    await db.commit()
+    await db.refresh(conversation)
+    return _conversation_out(conversation)
 
 
 async def set_conversation_archived(

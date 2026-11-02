@@ -56,6 +56,9 @@ context: fork
 
 接口：`GET /api/workspaces/{workspace_id}/skills` → `[{name, description, source}]`。
 
+设置 → 技能 支持查看详情、新建/上传、编辑（可改名）、删除；用户级技能只读。
+对应接口：`GET/PATCH/DELETE /skills/{name}`。
+
 输入 `/` 会弹出 Agent 菜单，支持按名字过滤，`↑/↓` 选择、`Enter` 插入、`Esc` 关闭；
 点击也可以直接插入 `/name `。Agent 正文注入上限 8,000 字符。
 

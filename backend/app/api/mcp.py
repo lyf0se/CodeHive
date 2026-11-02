@@ -10,12 +10,19 @@ from app.core.config import settings
 from app.core.db import get_db
 from app.core.errors import AppError
 from app.mcp.claude_import import import_servers
-from app.mcp.config import MCPServer, load_servers, remove_server, save_server
+from app.mcp.config import (
+    MCPServer,
+    load_servers,
+    remove_server,
+    save_server,
+    update_server,
+)
 from app.mcp.registry import cached_tools
 from app.schemas.mcp import (
     MCPImportOut,
     MCPServerIn,
     MCPServerOut,
+    MCPServerUpdate,
     MCPToolOut,
     MCPWriteOut,
 )
@@ -99,6 +106,36 @@ async def create_mcp_server(
     except FileExistsError as exc:
         raise AppError(409, "mcp_exists", str(exc)) from exc
     return MCPWriteOut(name=server.name, path=str(path))
+
+
+@router.patch("/mcp/servers/{name}", response_model=MCPWriteOut)
+async def update_mcp_server(
+    workspace_id: uuid.UUID,
+    name: str,
+    payload: MCPServerUpdate,
+    db: AsyncSession = Depends(get_db),
+) -> MCPWriteOut:
+    """局部更新项目级服务器；env 不传表示保留原有环境变量。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    url = payload.url.strip() if isinstance(payload.url, str) else None
+    if url and not url.startswith(("http://", "https://")):
+        raise AppError(400, "mcp_invalid", "url 必须是 http(s) 地址")
+    try:
+        path = update_server(
+            Path(workspace.root_path),
+            name,
+            command=payload.command.strip() if isinstance(payload.command, str) else None,
+            args=payload.args,
+            env=payload.env,
+            url=url,
+            enabled=payload.enabled,
+            require_approval=payload.require_approval,
+        )
+    except KeyError as exc:
+        raise AppError(404, "mcp_not_found", str(exc)) from exc
+    except ValueError as exc:
+        raise AppError(400, "mcp_invalid", str(exc)) from exc
+    return MCPWriteOut(name=name, path=str(path))
 
 
 @router.delete("/mcp/servers/{name}", status_code=204)

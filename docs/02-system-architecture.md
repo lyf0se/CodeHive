@@ -49,7 +49,7 @@
 
 - 工作区接入：本地目录浏览、Git 克隆、索引进度。
 - Code Explorer：文件树 + Monaco + 符号/引用面板。
-- AI Workspace：对话、引用、计划审批、diff 审批。
+- AI 助手侧栏：对话、引用、上下文用量、计划审批、diff 裁决。
 - Agent Runs：Trace 时间线 + 协作图。
 - Tests：测试生成、沙箱执行、输出。
 - Metrics：索引统计、检索指标、运行统计。

@@ -418,9 +418,18 @@ data: {"conversation_id":"…","message_id":"…","citations":[…]}
 
 LLM 未配置、或检索为空时，回退答案同样通过 `delta` 发送。客户端中断连接时，未完成的回答不会落库，已提交的用户消息保留。
 
-### GET /api/workspaces/{workspace_id}/conversations?archived=
+### GET /api/workspaces/{workspace_id}/conversations?archived=&q=&limit=&offset=
 
 默认返回未归档会话；`archived=true` 返回归档会话（设置里的“归档会话”）。
+`q` 按标题模糊搜索，`limit` 默认 50（最大 100），`offset` 用于分页。
+
+### PATCH /api/workspaces/{workspace_id}/conversations/{conversation_id}
+
+重命名会话：
+
+```json
+{ "title": "新的会话名" }
+```
 
 ### POST /api/workspaces/{workspace_id}/conversations/{conversation_id}/archive
 
@@ -487,6 +496,21 @@ token 数是估算值：ASCII 4 字符 / token、非 ASCII 1 字符 / token；`l
 写入 `.codehive/skills/<name>/SKILL.md`；`content` 非空时按完整 SKILL.md 原样保存
 （用于上传）。同名未 `overwrite` 返回 409。
 
+### PATCH /api/workspaces/{workspace_id}/skills/{name}
+
+局部更新项目级技能；字段都可省略，`name` 填了就是重命名：
+
+```json
+{ "name": "release-notes-v2", "description": "…", "body": "…",
+  "allowed_tools": ["Read"], "context": "", "content": "" }
+```
+
+用户级技能只读（403）；重命名时不能同时提交完整 `content`。
+
+### DELETE /api/workspaces/{workspace_id}/skills/{name}
+
+删除项目级技能目录；用户级技能返回 403。
+
 ### GET /api/workspaces/{workspace_id}/instructions?path=
 
 返回当前生效的 `AGENT.md`（全局 / 项目 / 局部）：
@@ -545,6 +569,15 @@ token 数是估算值：ASCII 4 字符 / token、非 ASCII 1 字符 / token；`l
 
 写入项目级 `.codehive/mcp.json`（合并已有服务器）；`command` 与 `url` 至少填一个，
 同名未 `overwrite` 返回 409。
+
+### PATCH /api/workspaces/{workspace_id}/mcp/servers/{name}
+
+局部更新项目级服务器；`env` 不传表示保留原有环境变量：
+
+```json
+{ "command": "node", "args": ["server.js"], "url": "",
+  "enabled": true, "require_approval": false, "env": {"TOKEN": "..."} }
+```
 
 ### DELETE /api/workspaces/{workspace_id}/mcp/servers/{name}
 

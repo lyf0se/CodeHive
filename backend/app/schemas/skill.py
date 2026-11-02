@@ -27,6 +27,17 @@ class SkillCreate(BaseModel):
     overwrite: bool = False
 
 
+class SkillUpdate(BaseModel):
+    """局部更新：未提供的字段保持原值；`name` 填了就是重命名。"""
+
+    name: str | None = Field(default=None, max_length=64)
+    description: str | None = None
+    body: str | None = None
+    allowed_tools: list[str] | None = None
+    context: str | None = None
+    content: str = ""
+
+
 class SkillWriteOut(BaseModel):
     name: str
     path: str

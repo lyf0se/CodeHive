@@ -3,6 +3,9 @@
 > 版本：v0.1 · 2026-10-28
 > 上游：01 / 02 · 下游：11
 
+> 说明：本文是历史排期。文中 Overview 与 AI Workspace 页面在实现中已合并为
+> Code Explorer + AI 助手侧栏；当前状态见 [00-index](00-index.md) §8。
+
 ## 1. 总览
 
 ```text

@@ -354,6 +354,26 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  updateSkill: (
+    id: string,
+    name: string,
+    body: {
+      name?: string;
+      description?: string;
+      body?: string;
+      allowed_tools?: string[];
+      context?: string;
+      content?: string;
+    },
+  ) =>
+    request<{ name: string; path: string }>(
+      `/workspaces/${id}/skills/${encodeURIComponent(name)}`,
+      { method: "PATCH", body: JSON.stringify(body) },
+    ),
+  deleteSkill: (id: string, name: string) =>
+    request<void>(`/workspaces/${id}/skills/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
   mcpServers: (id: string) => request<MCPServer[]>(`/workspaces/${id}/mcp`),
   createMcpServer: (
     id: string,
@@ -372,6 +392,22 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  updateMcpServer: (
+    id: string,
+    name: string,
+    body: {
+      command?: string;
+      args?: string[];
+      env?: Record<string, string>;
+      url?: string;
+      enabled?: boolean;
+      require_approval?: boolean;
+    },
+  ) =>
+    request<{ name: string; path: string }>(
+      `/workspaces/${id}/mcp/servers/${encodeURIComponent(name)}`,
+      { method: "PATCH", body: JSON.stringify(body) },
+    ),
   deleteMcpServer: (id: string, name: string) =>
     request<void>(`/workspaces/${id}/mcp/servers/${encodeURIComponent(name)}`, {
       method: "DELETE",
@@ -385,9 +421,19 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  conversations: (id: string, archived = false) =>
-    request<Conversation[]>(
-      `/workspaces/${id}/conversations${archived ? "?archived=true" : ""}`,
+  conversations: (id: string, archived = false, q = "", limit = 50, offset = 0) => {
+    const params = new URLSearchParams();
+    if (archived) params.set("archived", "true");
+    if (q.trim()) params.set("q", q.trim());
+    if (limit !== 50) params.set("limit", String(limit));
+    if (offset) params.set("offset", String(offset));
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    return request<Conversation[]>(`/workspaces/${id}/conversations${suffix}`);
+  },
+  renameConversation: (id: string, conversationId: string, title: string) =>
+    request<Conversation>(
+      `/workspaces/${id}/conversations/${conversationId}`,
+      { method: "PATCH", body: JSON.stringify({ title }) },
     ),
   archiveConversation: (id: string, conversationId: string, archived = true) =>
     request<Conversation>(

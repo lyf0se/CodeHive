@@ -36,6 +36,8 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [input, setInput] = useState("");
   const [conversationId, setConversationId] = useState<string | null>(null);
+  const [conversationQuery, setConversationQuery] = useState("");
+  const [conversationLimit, setConversationLimit] = useState(50);
   const [pending, setPending] = useState(false);
   const [interaction, setInteraction] = useState<
     | { kind: "approval"; data: ChatApproval }
@@ -45,8 +47,14 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   const abortRef = useRef<AbortController | null>(null);
 
   const conversations = useQuery({
-    queryKey: ["conversations", workspaceId],
-    queryFn: () => api.conversations(workspaceId!),
+    queryKey: ["conversations", workspaceId, conversationQuery, conversationLimit],
+    queryFn: () =>
+      api.conversations(
+        workspaceId!,
+        false,
+        conversationQuery,
+        conversationLimit,
+      ),
     enabled: Boolean(workspaceId),
   });
 
@@ -60,6 +68,8 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     setConversationId(null);
     setInput("");
     setPending(false);
+    setConversationQuery("");
+    setConversationLimit(50);
     abortRef.current?.abort();
   }, [workspaceId]);
 
@@ -245,6 +255,10 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     stop: abort,
     conversationId,
     conversations,
+    conversationQuery,
+    setConversationQuery,
+    conversationLimit,
+    loadMoreConversations: () => setConversationLimit((value) => value + 50),
     startNewSession,
     openConversation,
     send,

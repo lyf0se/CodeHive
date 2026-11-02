@@ -128,6 +128,45 @@ def save_server(
     return path
 
 
+def update_server(
+    root: Path,
+    name: str,
+    *,
+    command: str | None = None,
+    args: list[str] | None = None,
+    env: dict[str, str] | None = None,
+    url: str | None = None,
+    enabled: bool | None = None,
+    require_approval: bool | None = None,
+) -> Path:
+    """局部更新项目级服务器；未提供的字段保持原值，env 传 None 表示保留。"""
+    path = project_config_path(root)
+    data = _read_config(path)
+    servers = data.get("mcpServers") or {}
+    entry = servers.get(name)
+    if not isinstance(entry, dict):
+        raise KeyError(f"MCP 服务器不存在：{name}")
+    if command is not None:
+        entry["command"] = command
+    if args is not None:
+        entry["args"] = args
+    if url is not None:
+        entry["url"] = url
+    if env is not None:
+        entry["env"] = env
+    if enabled is not None:
+        entry["enabled"] = bool(enabled)
+    if require_approval is not None:
+        entry["requireApproval"] = bool(require_approval)
+    if not str(entry.get("command") or "").strip() and not str(entry.get("url") or "").strip():
+        raise ValueError("command 或 url 至少保留一个")
+    servers[name] = entry
+    data["mcpServers"] = servers
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
 def remove_server(root: Path, name: str) -> Path:
     path = project_config_path(root)
     data = _read_config(path)

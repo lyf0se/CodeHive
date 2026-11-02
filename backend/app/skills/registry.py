@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -170,3 +171,15 @@ def write_project_skill(
     folder.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def delete_project_skill(workspace_root: Path, name: str) -> Path:
+    """删除项目级技能目录；只允许 `.codehive/skills/<name>`。"""
+    folder = skill_dir(workspace_root, name)
+    base = (workspace_root / ".codehive" / "skills").resolve()
+    if folder.resolve().parent != base:
+        raise ValueError("技能目录越界")
+    if not (folder / "SKILL.md").is_file():
+        raise FileNotFoundError(f"技能不存在：{name}")
+    shutil.rmtree(folder)
+    return folder

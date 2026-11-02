@@ -12,6 +12,7 @@ import {
   Gauge,
   History,
   Loader2,
+  Pencil,
   Plus,
   Settings2,
   Sparkles,
@@ -63,6 +64,8 @@ export function AiPanel({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [skillDetail, setSkillDetail] = useState<string | null>(null);
+  const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null);
+  const [renameTitle, setRenameTitle] = useState("");
   const {
     messages,
     input,
@@ -70,6 +73,10 @@ export function AiPanel({
     pending,
     conversationId,
     conversations,
+    conversationQuery,
+    setConversationQuery,
+    conversationLimit,
+    loadMoreConversations,
     startNewSession,
     openConversation,
     send,
@@ -103,6 +110,18 @@ export function AiPanel({
     },
     onError: (error: Error) =>
       toast.error(t("chat.archiveFailed"), { description: error.message }),
+  });
+
+  const renameSession = useMutation({
+    mutationFn: () =>
+      api.renameConversation(workspaceId, renameTarget!.id, renameTitle.trim()),
+    onSuccess: () => {
+      toast.success(t("chat.renamed"));
+      setRenameTarget(null);
+      queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
+    },
+    onError: (error: Error) =>
+      toast.error(t("chat.renameFailed"), { description: error.message }),
   });
 
   const usedTokens = context.data?.used ?? 0;
@@ -262,6 +281,14 @@ export function AiPanel({
 
       {historyOpen ? (
         <div className="absolute inset-x-2 top-9 z-20 max-h-64 overflow-y-auto rounded-lg border border-line bg-ink-900 p-1 shadow-xl">
+          <div className="sticky top-0 z-10 bg-ink-900 px-1 pb-1.5 pt-1">
+            <Input
+              value={conversationQuery}
+              onChange={(event) => setConversationQuery(event.target.value)}
+              placeholder={t("chat.searchSessions")}
+              className="h-7 text-[10.5px]"
+            />
+          </div>
           {conversations.data?.length ? (
             conversations.data.map((item) => (
               <div
@@ -288,6 +315,18 @@ export function AiPanel({
                 </button>
                 <button
                   type="button"
+                  title={t("chat.rename")}
+                  aria-label={t("chat.rename")}
+                  onClick={() => {
+                    setRenameTarget({ id: item.id, title: item.title });
+                    setRenameTitle(item.title);
+                  }}
+                  className="rounded p-1 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100"
+                >
+                  <Pencil className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
                   title={t("chat.archive")}
                   aria-label={t("chat.archive")}
                   disabled={archiveSession.isPending}
@@ -303,6 +342,15 @@ export function AiPanel({
               {t("chat.noHistory")}
             </p>
           )}
+          {(conversations.data?.length ?? 0) >= conversationLimit ? (
+            <button
+              type="button"
+              onClick={loadMoreConversations}
+              className="w-full rounded-md px-2 py-1.5 text-center text-[10px] text-slate-500 transition hover:bg-white/[0.05]"
+            >
+              {t("chat.loadMore")}
+            </button>
+          ) : null}
         </div>
       ) : null}
 
@@ -637,6 +685,39 @@ export function AiPanel({
         ) : (
           <p className="text-[11.5px] text-slate-500">{t("common.loading")}</p>
         )}
+      </Modal>
+
+      <Modal
+        open={Boolean(renameTarget)}
+        onOpenChange={(value) => !value && setRenameTarget(null)}
+        title={t("chat.renameTitle")}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setRenameTarget(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              loading={renameSession.isPending}
+              disabled={!renameTitle.trim()}
+              onClick={() => renameSession.mutate()}
+            >
+              {t("common.save")}
+            </Button>
+          </>
+        }
+      >
+        <Input
+          value={renameTitle}
+          onChange={(event) => setRenameTitle(event.target.value)}
+          maxLength={200}
+          autoFocus
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && renameTitle.trim()) {
+              event.preventDefault();
+              renameSession.mutate();
+            }
+          }}
+        />
       </Modal>
     </aside>
   );

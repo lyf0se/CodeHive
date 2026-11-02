@@ -28,15 +28,17 @@
 - [x] **B2 · `docs/11` 演示脚本**（2026-11-02）：删除“测试生成未实现”，
   Overview / AI Workspace 等已删除页面改成当前界面名称。
 - [x] **B3 · `docs/13` 旧结论**（2026-11-02）：更新 T304、索引 worker 等过时描述。
-- [ ] **B4 · 全量命名巡检**：检查 docs 里仍在提旧页面/旧接口（如 Overview、AI Workspace、
-  `.agent/`、`AGENTS.md`）。
+- [x] **B4 · 全量命名巡检**（2026-11-02）：修正 `docs/02` 的 AI Workspace/Overview 旧页面名，
+  `docs/10` 加历史排期说明；`docs/13` 中的旧目录名属于历史记录，保留。
 
 ## 3. 功能缺口
 
-- [ ] **C1 · 技能删除/改名/编辑**：后端补 `DELETE /skills/{name}`、`PATCH /skills/{name}`，
-  设置 → 技能 增加对应按钮；用户级技能只读。
-- [ ] **C2 · MCP 编辑与审批开关**：设置里支持修改已有服务器，并暴露 `requireApproval`。
-- [ ] **C3 · 会话管理**：重命名、搜索、分页（会话列表 50 条、消息 200 条目前是硬上限）。
+- [x] **C1 · 技能删除/改名/编辑**（2026-11-02）：`PATCH/DELETE /skills/{name}` + 设置里编辑/删除，
+  用户级技能只读。
+- [x] **C2 · MCP 编辑与审批开关**（2026-11-02）：`PATCH /mcp/servers/{name}`（env 留空保留），
+  设置里可编辑并切换“调用需确认”。
+- [x] **C3 · 会话管理**（2026-11-02）：`PATCH /conversations/{id}` 重命名；列表支持 `q/limit/offset`，
+  历史面板加搜索与“加载更多”；消息列表仍是 200 条上限。
 - [ ] **C4 · 聊天重新生成/编辑重发**：对最后一条回答重新生成；编辑用户消息后重发。
 - [ ] **C5 · 编辑器保存/应用 diff**：当前 `CodeViewer` 是只读；可复用 Agent patch 能力做保存。
 - [ ] **C6 · 全局记忆整理**：`~/.codehive/memory.md` 目前只能手工维护。
@@ -61,8 +63,7 @@
 ## 6. 死代码与结构
 
 - [ ] **F1 · 索引 worker**：`backend/app/workers/index_worker.py` 未被引用，删除或接回调度。
-- [ ] **F2 · Overview 接口**：`GET /metrics/overview` 与 `api.overview` 仍在，但 Overview 页面已删；
-  决定恢复入口还是删除接口。
+- [x] **F2 · Overview 接口**（2026-11-02）：确认 `api.overview` 仍被 MetricsPage 使用，保留，不是死代码。
 - [ ] **F3 · 拆分大文件**：`chat_service.py` 1179 行、`SettingsDialog.tsx` 1007 行、
   `supervisor.py` 957 行。
 

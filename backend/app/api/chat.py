@@ -17,6 +17,7 @@ from app.schemas.chat import (
     ChatResponse,
     ContextStatsOut,
     ConversationOut,
+    ConversationUpdate,
     MessageOut,
 )
 from app.services import chat_service, workspace_service
@@ -72,10 +73,28 @@ async def chat_stream(
 async def conversations(
     workspace_id: uuid.UUID,
     archived: bool = False,
+    q: str = "",
+    limit: int = 50,
+    offset: int = 0,
     db: AsyncSession = Depends(get_db),
 ) -> list[ConversationOut]:
     await workspace_service.get_workspace(db, workspace_id)
-    return await chat_service.list_conversations(db, workspace_id, archived)
+    return await chat_service.list_conversations(
+        db, workspace_id, archived, q, limit, offset
+    )
+
+
+@router.patch("/conversations/{conversation_id}", response_model=ConversationOut)
+async def rename_conversation(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    payload: ConversationUpdate,
+    db: AsyncSession = Depends(get_db),
+) -> ConversationOut:
+    await workspace_service.get_workspace(db, workspace_id)
+    return await chat_service.rename_conversation(
+        db, workspace_id, conversation_id, payload.title
+    )
 
 
 class ArchiveRequest(BaseModel):

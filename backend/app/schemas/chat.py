@@ -40,6 +40,10 @@ class ConversationOut(BaseModel):
     archived_at: str | None = None
 
 
+class ConversationUpdate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+
+
 class ContextStatsOut(BaseModel):
     conversation_id: uuid.UUID
     model: str = ""

@@ -9,7 +9,13 @@ from pathlib import Path
 import pytest
 
 from app.mcp.client import call_tool, list_tools
-from app.mcp.config import MCPServer, load_servers, remove_server, save_server
+from app.mcp.config import (
+    MCPServer,
+    load_servers,
+    remove_server,
+    save_server,
+    update_server,
+)
 
 SERVER_SOURCE = '''
 import json
@@ -193,3 +199,30 @@ def test_save_server_refuses_overwrite(tmp_path: Path) -> None:
     save_server(tmp_path, MCPServer(name="demo", command="node"), overwrite=True)
     loaded = {item.name: item for item in load_servers(tmp_path)}
     assert loaded["demo"].command == "node"
+
+
+def test_update_server_preserves_env_and_updates_flags(tmp_path: Path) -> None:
+    save_server(
+        tmp_path,
+        MCPServer(name="demo", command="npx", env={"TOKEN": "x"}, enabled=True),
+        require_approval=True,
+    )
+
+    update_server(
+        tmp_path,
+        "demo",
+        command="node",
+        enabled=False,
+        require_approval=False,
+    )
+
+    loaded = {item.name: item for item in load_servers(tmp_path)}
+    assert loaded["demo"].command == "node"
+    assert loaded["demo"].env == {"TOKEN": "x"}
+    assert loaded["demo"].enabled is False
+    assert loaded["demo"].require_approval is False
+
+
+def test_update_server_rejects_unknown_server(tmp_path: Path) -> None:
+    with pytest.raises(KeyError):
+        update_server(tmp_path, "missing", enabled=True)

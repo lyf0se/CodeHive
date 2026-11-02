@@ -37,6 +37,15 @@ class MCPServerIn(BaseModel):
     overwrite: bool = False
 
 
+class MCPServerUpdate(BaseModel):
+    command: str | None = None
+    args: list[str] | None = None
+    env: dict[str, str] | None = None
+    url: str | None = None
+    enabled: bool | None = None
+    require_approval: bool | None = None
+
+
 class MCPWriteOut(BaseModel):
     name: str
     path: str

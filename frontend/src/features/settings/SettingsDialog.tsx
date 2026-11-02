@@ -11,6 +11,7 @@ import {
   Languages,
   Monitor,
   Moon,
+  Pencil,
   RefreshCw,
   Save,
   ShieldCheck,
@@ -561,6 +562,8 @@ function SkillsSection({
   const [context, setContext] = useState("");
   const [content, setContent] = useState("");
   const [overwrite, setOverwrite] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
   const detail = useQuery({
     queryKey: ["skill", workspaceId, selected],
@@ -595,6 +598,64 @@ function SkillsSection({
     },
     onError: (error: Error) => toast.error(t("set.skillFailed"), { description: error.message }),
   });
+
+  const update = useMutation({
+    mutationFn: () =>
+      api.updateSkill(workspaceId, selected!, {
+        name: name.trim() !== selected ? name.trim() : undefined,
+        description,
+        body,
+        allowed_tools: tools
+          .split(/[,\s]+/)
+          .map((item) => item.trim())
+          .filter(Boolean),
+        context: context.trim(),
+        content,
+      }),
+    onSuccess: (data) => {
+      toast.success(t("set.skillUpdated"));
+      setEditing(false);
+      setSelected(data.name);
+      setContent("");
+      queryClient.invalidateQueries({ queryKey: ["skills", workspaceId] });
+      queryClient.invalidateQueries({ queryKey: ["skill", workspaceId, data.name] });
+    },
+    onError: (error: Error) => toast.error(t("set.skillFailed"), { description: error.message }),
+  });
+
+  const remove = useMutation({
+    mutationFn: () => api.deleteSkill(workspaceId, selected!),
+    onSuccess: () => {
+      toast.success(t("set.skillDeleted"));
+      setDeleteOpen(false);
+      setSelected(null);
+      setEditing(false);
+      queryClient.invalidateQueries({ queryKey: ["skills", workspaceId] });
+    },
+    onError: (error: Error) => toast.error(t("set.skillFailed"), { description: error.message }),
+  });
+
+  const startEdit = () => {
+    if (!detail.data) return;
+    setName(detail.data.name);
+    setDescription(detail.data.description);
+    setBody(detail.data.body);
+    setTools(detail.data.allowed_tools.join(", "));
+    setContext(detail.data.context);
+    setContent("");
+    setEditing(true);
+  };
+
+  const resetForm = () => {
+    setEditing(false);
+    setName("");
+    setDescription("");
+    setBody("");
+    setTools("");
+    setContext("");
+    setContent("");
+    setOverwrite(false);
+  };
 
   const onFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -641,10 +702,36 @@ function SkillsSection({
             <div className="flex items-center gap-2">
               <span className="mono-label">{t("set.skillDetail")}</span>
               <span className="font-mono text-[12px] text-slate-200">/{selected}</span>
+              {detail.data?.source === "project" ? (
+                <div className="ml-auto flex items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={startEdit}
+                    disabled={editing}
+                  >
+                    <Pencil className="h-3 w-3" />
+                    {t("set.skillEdit")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setDeleteOpen(true)}
+                    title={t("set.skillDelete")}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </Button>
+                </div>
+              ) : (
+                <span className="ml-auto text-[10px] text-slate-600">{t("set.skillReadonly")}</span>
+              )}
               <button
                 type="button"
-                onClick={() => setSelected(null)}
-                className="ml-auto text-[10px] text-slate-600 hover:text-slate-300"
+                onClick={() => {
+                  setSelected(null);
+                  setEditing(false);
+                }}
+                className="text-[10px] text-slate-600 hover:text-slate-300"
               >
                 {t("common.close")}
               </button>
@@ -675,7 +762,7 @@ function SkillsSection({
         ) : null}
 
         <section className="panel p-4">
-          <div className="mono-label">{t("set.skillNew")}</div>
+          <div className="mono-label">{editing ? t("set.skillEdit") : t("set.skillNew")}</div>
           <p className="mt-1 text-[10.5px] text-slate-600">{t("set.skillsHint")}</p>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <div>
@@ -710,26 +797,53 @@ function SkillsSection({
             {content ? (
               <span className="font-mono text-[10px] text-slate-500">{content.length} chars</span>
             ) : null}
-            <label className="flex items-center gap-1.5 text-[11px] text-slate-500">
-              <input
-                type="checkbox"
-                checked={overwrite}
-                onChange={(event) => setOverwrite(event.target.checked)}
-                className="h-3 w-3 accent-[var(--color-accent)]"
-              />
-              {t("set.skillOverwrite")}
-            </label>
+            {!editing ? (
+              <label className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                <input
+                  type="checkbox"
+                  checked={overwrite}
+                  onChange={(event) => setOverwrite(event.target.checked)}
+                  className="h-3 w-3 accent-[var(--color-accent)]"
+                />
+                {t("set.skillOverwrite")}
+              </label>
+            ) : null}
+            {editing ? (
+              <Button variant="ghost" className="ml-auto" onClick={resetForm}>
+                {t("common.cancel")}
+              </Button>
+            ) : null}
             <Button
-              className="ml-auto"
-              loading={create.isPending}
+              className={editing ? "" : "ml-auto"}
+              loading={create.isPending || update.isPending}
               disabled={!name.trim() || (!body.trim() && !content.trim())}
-              onClick={() => create.mutate()}
+              onClick={() => (editing ? update.mutate() : create.mutate())}
             >
-              {t("set.skillCreate")}
+              {editing ? t("set.skillSave") : t("set.skillCreate")}
             </Button>
           </div>
         </section>
       </div>
+
+      <Modal
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        title={t("set.skillDeleteTitle")}
+        description={t("set.skillDeleteBody")}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setDeleteOpen(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button variant="danger" loading={remove.isPending} onClick={() => remove.mutate()}>
+              <Trash2 className="h-3.5 w-3.5" />
+              {t("set.skillDelete")}
+            </Button>
+          </>
+        }
+      >
+        <p className="font-mono text-[12px] text-slate-400">/{selected}</p>
+      </Modal>
     </div>
   );
 }
@@ -746,6 +860,7 @@ function McpSection({
     url: string;
     transport: string;
     enabled: boolean;
+    require_approval: boolean;
     args: string[];
     env_keys: string[];
     tools: { name: string; description: string }[];
@@ -761,7 +876,48 @@ function McpSection({
   const [url, setUrl] = useState("");
   const [env, setEnv] = useState("");
   const [enabled, setEnabled] = useState(true);
+  const [requireApproval, setRequireApproval] = useState(true);
   const [overwrite, setOverwrite] = useState(false);
+  const [editingName, setEditingName] = useState<string | null>(null);
+
+  const parseEnv = (value: string) =>
+    Object.fromEntries(
+      value
+        .split("\n")
+        .map((line) => line.split("="))
+        .filter((pair) => pair[0]?.trim())
+        .map((pair) => [pair[0].trim(), pair.slice(1).join("=").trim()]),
+    );
+
+  const editServer = (server: {
+    name: string;
+    command: string;
+    url: string;
+    args: string[];
+    enabled: boolean;
+    require_approval: boolean;
+  }) => {
+    setEditingName(server.name);
+    setName(server.name);
+    setCommand(server.command);
+    setArgs(server.args.join(" "));
+    setUrl(server.url);
+    setEnv("");
+    setEnabled(server.enabled);
+    setRequireApproval(server.require_approval);
+  };
+
+  const resetForm = () => {
+    setEditingName(null);
+    setName("");
+    setCommand("");
+    setArgs("");
+    setUrl("");
+    setEnv("");
+    setEnabled(true);
+    setRequireApproval(true);
+    setOverwrite(false);
+  };
 
   const create = useMutation({
     mutationFn: () =>
@@ -781,6 +937,7 @@ function McpSection({
             .map((pair) => [pair[0].trim(), pair.slice(1).join("=").trim()]),
         ),
         enabled,
+        require_approval: requireApproval,
         overwrite,
       }),
     onSuccess: () => {
@@ -791,6 +948,28 @@ function McpSection({
       setUrl("");
       setEnv("");
       setOverwrite(false);
+      setRequireApproval(true);
+      queryClient.invalidateQueries({ queryKey: ["mcp", workspaceId] });
+    },
+    onError: (error: Error) => toast.error(t("set.mcpFailed"), { description: error.message }),
+  });
+
+  const update = useMutation({
+    mutationFn: () =>
+      api.updateMcpServer(workspaceId, editingName!, {
+        command: command.trim(),
+        args: args
+          .split(/\s+/)
+          .map((item) => item.trim())
+          .filter(Boolean),
+        url: url.trim(),
+        enabled,
+        require_approval: requireApproval,
+        ...(env.trim() ? { env: parseEnv(env) } : {}),
+      }),
+    onSuccess: () => {
+      toast.success(t("set.mcpUpdated"));
+      resetForm();
       queryClient.invalidateQueries({ queryKey: ["mcp", workspaceId] });
     },
     onError: (error: Error) => toast.error(t("set.mcpFailed"), { description: error.message }),
@@ -817,15 +996,25 @@ function McpSection({
                   <span className="font-mono text-[12px] text-slate-100">{server.name}</span>
                   <Badge>{server.transport}</Badge>
                   {server.enabled ? <Badge>{t("set.mcpEnable")}</Badge> : null}
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="ml-auto"
-                    title={t("set.mcpDelete")}
-                    onClick={() => removeServer.mutate(server.name)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
+                  {server.require_approval ? <Badge>{t("set.mcpRequireApproval")}</Badge> : null}
+                  <div className="ml-auto flex items-center gap-1">
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      title={t("set.mcpEdit")}
+                      onClick={() => editServer(server)}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      title={t("set.mcpDelete")}
+                      onClick={() => removeServer.mutate(server.name)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
                 </div>
                 <div className="mt-1 break-all font-mono text-[10px] text-slate-500">
                   {server.url || [server.command, ...server.args].join(" ")}
@@ -854,11 +1043,16 @@ function McpSection({
       </section>
 
       <section className="panel p-4">
-        <div className="mono-label">{t("set.mcpAdd")}</div>
+        <div className="mono-label">{editingName ? t("set.mcpEdit") : t("set.mcpAdd")}</div>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           <div>
             <Label>{t("set.mcpName")}</Label>
-            <Input value={name} onChange={(event) => setName(event.target.value)} maxLength={64} />
+            <Input
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              maxLength={64}
+              disabled={Boolean(editingName)}
+            />
           </div>
           <div>
             <Label>{t("set.mcpCommand")}</Label>
@@ -875,7 +1069,12 @@ function McpSection({
         </div>
         <div className="mt-3">
           <Label>{t("set.mcpEnv")}</Label>
-          <Textarea value={env} onChange={(event) => setEnv(event.target.value)} rows={3} />
+          <Textarea
+            value={env}
+            onChange={(event) => setEnv(event.target.value)}
+            rows={3}
+            placeholder={editingName ? t("set.mcpEnvKeep") : undefined}
+          />
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <label className="flex items-center gap-1.5 text-[11px] text-slate-500">
@@ -890,19 +1089,35 @@ function McpSection({
           <label className="flex items-center gap-1.5 text-[11px] text-slate-500">
             <input
               type="checkbox"
-              checked={overwrite}
-              onChange={(event) => setOverwrite(event.target.checked)}
+              checked={requireApproval}
+              onChange={(event) => setRequireApproval(event.target.checked)}
               className="h-3 w-3 accent-[var(--color-accent)]"
             />
-            {t("set.skillOverwrite")}
+            {t("set.mcpRequireApproval")}
           </label>
+          {!editingName ? (
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-500">
+              <input
+                type="checkbox"
+                checked={overwrite}
+                onChange={(event) => setOverwrite(event.target.checked)}
+                className="h-3 w-3 accent-[var(--color-accent)]"
+              />
+              {t("set.skillOverwrite")}
+            </label>
+          ) : null}
+          {editingName ? (
+            <Button variant="ghost" className="ml-auto" onClick={resetForm}>
+              {t("common.cancel")}
+            </Button>
+          ) : null}
           <Button
-            className="ml-auto"
-            loading={create.isPending}
+            className={editingName ? "" : "ml-auto"}
+            loading={create.isPending || update.isPending}
             disabled={!name.trim() || (!command.trim() && !url.trim())}
-            onClick={() => create.mutate()}
+            onClick={() => (editingName ? update.mutate() : create.mutate())}
           >
-            {t("set.mcpAdd")}
+            {editingName ? t("set.mcpSave") : t("set.mcpAdd")}
           </Button>
         </div>
       </section>

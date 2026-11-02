@@ -315,3 +315,4 @@
   新增 §5.1 可选加分演示（设置弹窗、技能/MCP、上下文用量、git diff、F 组结果）。
 - `docs/13` 更新 T304 与索引 worker 的旧结论。
 - 答辩准备：新增 `docs/18-rubric-spotcheck.md`（3 道边界题 × 3 臂的机器分、证据、人工打分栏）与 `docs/19-demo-checklist.md`（演示前/中/后检查与故障兜底），模板 `benchmarks/results/human_spotcheck.csv`。
+- 功能补齐：技能支持编辑/改名/删除（PATCH/DELETE /skills），设置里可操作；MCP 支持编辑与“调用需确认”开关（PATCH /mcp/servers，env 留空保留）；会话支持重命名与标题搜索/分页（PATCH /conversations + q/limit/offset），AI 历史面板加搜索与加载更多。

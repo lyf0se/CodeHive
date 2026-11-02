@@ -15,7 +15,12 @@ from app.skills.commands import (
     strip_commands,
     substitute_arguments,
 )
-from app.skills.registry import discover_skills, find_skill, write_project_skill
+from app.skills.registry import (
+    delete_project_skill,
+    discover_skills,
+    find_skill,
+    write_project_skill,
+)
 
 
 def _write_skill(
@@ -193,3 +198,18 @@ def test_write_project_skill_accepts_raw_content(tmp_path: Path) -> None:
     path = write_project_skill(tmp_path, name="custom", content=raw)
 
     assert path.read_text(encoding="utf-8") == raw
+
+
+def test_delete_project_skill_removes_directory(tmp_path: Path) -> None:
+    path = write_project_skill(tmp_path, name="tmp-skill", body="临时")
+
+    delete_project_skill(tmp_path, "tmp-skill")
+
+    assert not path.exists()
+    with pytest.raises(FileNotFoundError):
+        delete_project_skill(tmp_path, "tmp-skill")
+
+
+def test_delete_project_skill_rejects_bad_name(tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        delete_project_skill(tmp_path, "../escape")
