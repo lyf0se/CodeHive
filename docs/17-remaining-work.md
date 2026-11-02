@@ -50,13 +50,18 @@
 
 ## 4. 工程化
 
-- [ ] **D1 · 鉴权**：本地之外访问需要 token 或反向代理 basic auth；CORS 仍只放行 localhost。
+- [x] **D1 · 鉴权**（2026-11-02）：可选 `API_TOKEN` 中间件（Bearer / X-API-Token），health 与文档公开；
+  前端令牌存 localStorage，401 时弹窗输入；设置 → 通用 可保存/清除。默认为空，不改变本地体验。
 - [x] **D2 · 应用 Dockerfile**（2026-11-02）：`backend/Dockerfile`、`frontend/Dockerfile`（nginx 反代 /api）
   与 `docker-compose.app.yml`；未在本机构建镜像。
-- [ ] **D3 · Alembic**：替换启动时的 `_LIGHT_MIGRATIONS` 幂等 ALTER。
+- [~] **D3 · Alembic**（2026-11-02）：已生成基线迁移 `e1b52e27195f`（含 pgvector 与 HNSW 索引），
+  `alembic upgrade head` / `check` 均通过；启动仍保留 `create_all` 与 light migration 作为本地兜底。
+- [ ] **D3b · 切换启动迁移**：用 `alembic upgrade head` 替代启动时的 create_all/light migration，
+  并为已有库提供 stamp 流程。
 - [x] **D4 · Monaco 拆包**（2026-11-02）：CodeViewer/DiffViewer 改为 React.lazy；
   代码页 chunk 3.69 MB → 6.76 KB，Monaco 移到首次打开文件时才加载的 CodeViewer chunk。
-- [ ] **D5 · Playwright e2e**：现在只有 19 个 Vitest 组件测试，没有真实浏览器流程。
+- [x] **D5 · Playwright e2e**（2026-11-02）：新增 `e2e/workbench.spec.ts` 两条用例（工作台/设置、
+  AI 面板/历史），API 用 route mock，不依赖后端；CI 安装 chromium 并执行。
 - [x] **D6 · 请求日志**（2026-11-02）：`X-Request-ID` 透传/生成，慢请求与 4xx/5xx 用 INFO，
   其余降为 DEBUG；响应头带 request id。
 

@@ -28,6 +28,7 @@ import { Modal } from "@/components/ui/Modal";
 import { PageLoading } from "@/components/ui/Spinner";
 import { useI18n, LOCALE_OPTIONS } from "@/i18n";
 import { api } from "@/lib/api";
+import { getApiToken, setApiToken } from "@/lib/auth";
 import type { Conversation, Workspace } from "@/lib/types";
 import { cn, formatDateTime, formatNumber, languageLabel, timeAgo } from "@/lib/utils";
 import { THEME_MODES, useThemeStore } from "@/store/theme";
@@ -66,6 +67,7 @@ export function SettingsDialog({
   const active = standalone ? Boolean(workspace) : open && Boolean(workspace);
 
   const [name, setName] = useState(workspace?.name ?? "");
+  const [tokenValue, setTokenValue] = useState(getApiToken());
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Conversation | null>(null);
 
@@ -246,6 +248,40 @@ export function SettingsDialog({
                 <DetailRow icon={Activity} label={t("set.registered")}>
                   <span className="font-mono text-[10.5px]">{formatDateTime(workspace.created_at)}</span>
                 </DetailRow>
+              </div>
+            </section>
+
+            <section className="panel p-4">
+              <div className="mono-label">{t("set.apiToken")}</div>
+              <p className="mt-1 text-[10.5px] leading-relaxed text-slate-600">
+                {t("set.apiTokenHint")}
+              </p>
+              <div className="mt-2 flex gap-2">
+                <Input
+                  type="password"
+                  value={tokenValue}
+                  onChange={(event) => setTokenValue(event.target.value)}
+                  placeholder="API_TOKEN"
+                />
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setApiToken(tokenValue);
+                    toast.success(t("set.apiTokenSaved"));
+                  }}
+                >
+                  {t("common.save")}
+                </Button>
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    setTokenValue("");
+                    setApiToken("");
+                    toast.success(t("set.apiTokenCleared"));
+                  }}
+                >
+                  {t("set.apiTokenClear")}
+                </Button>
               </div>
             </section>
 

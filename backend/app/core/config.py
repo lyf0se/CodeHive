@@ -72,6 +72,8 @@ class Settings(BaseSettings):
     hooks_enabled: bool = True
     # 请求日志：达到该耗时（毫秒）或状态码 >=400 时用 INFO，其余用 DEBUG。
     request_log_slow_ms: int = 500
+    # 可选的 API Token；为空时不做鉴权（local-first 默认）。
+    api_token: str = ""
     sandbox_python_image: str = "codehive/sandbox-python:0.1"
     sandbox_java_image: str = "codehive/sandbox-java:0.1"
     sandbox_java_cache_volume: str = "codehive-m2"

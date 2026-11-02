@@ -49,3 +49,9 @@ logs/
 .codehive/mcp.json
 .codehive/memory.md
 .codehive/cache/
+
+# Playwright
+frontend/test-results/
+frontend/playwright-report/
+frontend/blob-report/
+frontend/.playwright/

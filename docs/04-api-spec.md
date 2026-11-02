@@ -12,7 +12,8 @@
 - ID：UUID 字符串。
 - 分页：`limit`（默认 50，最大 200）、`offset`（默认 0）。
 - 每个响应带 `X-Request-ID`（请求头透传或自动生成），后端日志按它关联一次请求。
-- 鉴权：MVP 为 local 模式，默认无登录；预留 `X-User-Id`。P1 接 JWT。
+- 鉴权：默认无登录（local 模式）。设置 `API_TOKEN` 后，除 `/api/health`、文档与 OPTIONS 外，
+  所有请求需带 `Authorization: Bearer <token>` 或 `X-API-Token: <token>`；前端把令牌存在浏览器本地。
 - 错误格式：
 
 ```json

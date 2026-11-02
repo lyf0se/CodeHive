@@ -1,3 +1,4 @@
+import { askApiToken, getApiToken } from "@/lib/auth";
 import type {
   AIConfig,
   AgentDiff,
@@ -103,14 +104,25 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(
+  path: string,
+  init?: RequestInit,
+  retried = false,
+): Promise<T> {
+  const token = getApiToken();
   const response = await fetch(`${API_BASE}${path}`, {
+    ...init,
     headers: {
       "Content-Type": "application/json",
+      ...(token ? { "X-API-Token": token } : {}),
       ...(init?.headers ?? {}),
     },
-    ...init,
   });
+
+  if (response.status === 401 && !retried) {
+    const token = await askApiToken();
+    if (token) return request<T>(path, init, true);
+  }
 
   if (response.status === 204) {
     return undefined as T;
@@ -271,12 +283,29 @@ export const api = {
     },
     handlers: ChatStreamHandlers,
   ): Promise<void> => {
-    const response = await fetch(`${API_BASE}/workspaces/${id}/chat/stream`, {
+    const url = `${API_BASE}/workspaces/${id}/chat/stream`;
+    const headers = () => ({
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+      ...(getApiToken() ? { "X-API-Token": getApiToken() } : {}),
+    });
+    let response = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      headers: headers(),
       body: JSON.stringify(body),
       signal: handlers.signal,
     });
+    if (response.status === 401) {
+      const token = await askApiToken();
+      if (token) {
+        response = await fetch(url, {
+          method: "POST",
+          headers: headers(),
+          body: JSON.stringify(body),
+          signal: handlers.signal,
+        });
+      }
+    }
 
     if (!response.ok) {
       let message = `Request failed with ${response.status}`;

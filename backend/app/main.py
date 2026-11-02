@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 
 from app.api.router import api_router
+from app.core.auth import require_api_token
 from app.core.config import settings
 from app.core.db import dispose_db, init_db
 from app.core.errors import AppError, app_error_handler, unhandled_error_handler
@@ -65,6 +66,7 @@ app.add_middleware(
 )
 
 app.middleware("http")(log_requests)
+app.middleware("http")(require_api_token)
 
 app.add_exception_handler(AppError, app_error_handler)
 app.add_exception_handler(Exception, unhandled_error_handler)

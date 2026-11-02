@@ -94,13 +94,14 @@ npm run dev
 
 ```bash
 cd backend && uv run pytest -q                 # 后端测试
-cd frontend && npm run typecheck && npm run test && npm run build
+cd frontend && npm run typecheck && npm run test && npm run test:e2e && npm run build
 python scripts/verify_all.py                   # 端到端检查，需要后端与数据库在运行
 ```
 
 GitHub Actions（`.github/workflows/ci.yml`）在 push / PR 时跑后端 pytest 与前端
-typecheck、Vitest、构建；CI 自带 pgvector 与 Redis 服务容器，不需要本地环境。
-前端测试用 Vitest + Testing Library，覆盖 Markdown 安全渲染、弹窗、SCM 面板和上下文用量。
+typecheck、Vitest、Playwright、构建；CI 自带 pgvector 与 Redis 服务容器，不需要本地环境。
+Vitest 覆盖 Markdown 安全渲染、弹窗、SCM 面板和上下文用量；Playwright 在真实浏览器里
+跑工作台、设置、AI 面板与历史（API 用 route mock，不依赖后端）。
 
 ### 容器化部署（可选）
 
@@ -112,6 +113,31 @@ docker compose -f docker-compose.yml -f docker-compose.app.yml up -d --build
 - 后端：http://localhost:8000
 - 工作区根目录挂载在容器内 `/workspaces`；`examples/` 只读挂载
 - 需要在容器里接入本地项目时，往 `docker-compose.app.yml` 增加 bind mount
+
+### API Token（可选）
+
+默认不需要登录。要把服务暴露到局域网/容器时，在根目录 `.env` 里设置：
+
+```env
+API_TOKEN=一串足够长的随机字符串
+```
+
+之后所有 `/api` 请求需要带 `Authorization: Bearer <token>` 或 `X-API-Token`（`/api/health`
+与文档除外）。浏览器令牌存在 localStorage，可在「设置 → 通用 → API Token」填写；
+没有令牌时接口返回 401，前端会弹窗要求输入。
+
+### 数据库迁移（Alembic）
+
+```bash
+cd backend
+uv run alembic upgrade head        # 新库/生产：创建到最新结构
+uv run alembic stamp head          # 已有库（曾由 create_all 建表）：标记为基线
+uv run alembic revision --autogenerate -m "改动说明"
+```
+
+基线迁移包含 pgvector 扩展与 HNSW 索引；本地启动仍保留 `create_all` 与幂等 ALTER 作为兜底，
+生产环境建议用 `alembic upgrade head` 管理结构。HNSW 索引由原生 SQL 创建，`alembic check`
+会通过 `include_object` 跳过它。
 
 ### 添加工作区
 

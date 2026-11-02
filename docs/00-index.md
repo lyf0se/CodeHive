@@ -144,7 +144,7 @@ Kubernetes 部署
 | 评测 | ✅ | ✅ | A / B / D / E / F 组，结果在 `benchmarks/results` |
 | Agent Harness | ✅ | ✅ | 技能、MCP、工具循环、hooks、记忆、子代理 |
 | CI 与测试 | ✅ | ✅ | GitHub Actions + 240 项后端测试 + 19 项前端测试 |
-| 部署与鉴权 | ✅ | 🚧 | 容器化已提供（D2）；鉴权仍缺（D1） |
+| 部署与鉴权 | ✅ | ✅ | 容器化（D2）+ 可选 API Token（D1）；Alembic 基线已接入（D3） |
 
 图例：✅ 完成 / 🚧 进行中 / ⏳ 未开始。未完成项的详细说明与优先级见
 [17 · 剩余工作清单](17-remaining-work.md)。
