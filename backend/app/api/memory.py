@@ -32,6 +32,11 @@ class ConsolidateOut(BaseModel):
     notes: list[str]
 
 
+class MemoryConsolidateOut(BaseModel):
+    project: ConsolidateOut
+    global_: ConsolidateOut
+
+
 @router.get("/memory", response_model=MemoryOut)
 async def get_memory(
     workspace_id: uuid.UUID,
@@ -53,21 +58,29 @@ async def get_memory(
     )
 
 
-@router.post("/memory/consolidate", response_model=ConsolidateOut)
+@router.post("/memory/consolidate", response_model=MemoryConsolidateOut)
 async def consolidate_memory(
     workspace_id: uuid.UUID,
     force: bool = True,
     db: AsyncSession = Depends(get_db),
-) -> ConsolidateOut:
+) -> MemoryConsolidateOut:
+    """整理项目级与用户级记忆；`force=false` 时只处理超过阈值的。"""
     workspace = await workspace_service.get_workspace(db, workspace_id)
-    result = await memory_store.consolidate(
+    results = await memory_store.consolidate_all(
         Path(workspace.root_path), LLMGateway(), force=force
     )
-    return ConsolidateOut(
-        before=result.before,
-        after=result.after,
-        changed=result.changed,
-        used_llm=result.used_llm,
-        text=result.text,
-        notes=result.notes,
+
+    def out(result: memory_store.ConsolidateResult) -> ConsolidateOut:
+        return ConsolidateOut(
+            before=result.before,
+            after=result.after,
+            changed=result.changed,
+            used_llm=result.used_llm,
+            text=result.text,
+            notes=result.notes,
+        )
+
+    return MemoryConsolidateOut(
+        project=out(results["project"]),
+        global_=out(results["global"]),
     )

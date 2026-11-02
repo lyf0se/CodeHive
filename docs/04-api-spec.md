@@ -551,11 +551,15 @@ token 数是估算值：ASCII 4 字符 / token、非 ASCII 1 字符 / token；`l
 
 ### POST /api/workspaces/{workspace_id}/memory/consolidate?force=true
 
-整理项目长期记忆（LLM 合并，失败时去重）：
+同时整理项目级与用户级记忆（LLM 合并，失败时去重）：
 
 ```json
-{ "before": 18, "after": 12, "changed": true, "used_llm": true,
-  "text": "- ...", "notes": [] }
+{
+  "project": { "before": 18, "after": 12, "changed": true, "used_llm": true,
+               "text": "- ...", "notes": [] },
+  "global_": { "before": 3, "after": 2, "changed": true, "used_llm": false,
+               "text": "- ...", "notes": [] }
+}
 ```
 
 ### GET /api/workspaces/{workspace_id}/mcp
@@ -638,6 +642,14 @@ token 数是估算值：ASCII 4 字符 / token、非 ASCII 1 字符 / token；`l
 ```
 
 `gate`：`plan` / `diff`。未审批的 diff 不会写入工作区。
+
+### POST /api/agent-runs/{run_id}/apply
+
+把该运行产出但尚未落盘的 patch 重新应用到工作区；已落盘返回 409：
+
+```json
+{ "run_id": "...", "applied": true, "files": ["src/main/java/.../Order.java"] }
+```
 
 ### GET /api/agent-runs/{run_id}/events（P1）
 

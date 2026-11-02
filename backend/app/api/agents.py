@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends
 from sqlalchemy import select
@@ -9,9 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.orchestrator import launch_run, resume_run
 from app.core.db import get_db
-from app.core.errors import ConflictError, NotFoundError
+from app.core.errors import AppError, ConflictError, NotFoundError
 from app.models.agent import AgentRun, AgentStep, ToolCall
+from app.kb.patch import PatchError, apply_patch
 from app.models.enums import RunStatus
+from app.models.workspace import Workspace
 from app.schemas.agent import (
     AgentDiffOut,
     AgentRunCreate,
@@ -19,6 +22,7 @@ from app.schemas.agent import (
     AgentStepDetail,
     AgentStepOut,
     AgentTestReportOut,
+    ApplyDiffOut,
     ApprovalRequest,
     RunDetail,
     RunEvent,
@@ -148,6 +152,33 @@ async def approve_run(
         resume_run, run.id, payload.approve, payload.comment, payload.gate
     )
     return AgentRunOut.model_validate(run)
+
+
+@router.post("/agent-runs/{run_id}/apply", response_model=ApplyDiffOut)
+async def apply_run_diff(
+    run_id: uuid.UUID, db: AsyncSession = Depends(get_db)
+) -> ApplyDiffOut:
+    """把运行产出的 patch 重新应用到工作区（用于已结束但未落盘的运行）。"""
+    run = await _load_run(db, run_id)
+    result = dict(run.result or {})
+    patch = result.get("patch") or {}
+    diff = str(patch.get("diff") or "")
+    if not diff.strip():
+        raise ConflictError("no_patch", "run has no patch to apply")
+    if result.get("applied"):
+        raise ConflictError("already_applied", "patch is already applied")
+    workspace = await db.get(Workspace, run.workspace_id)
+    if workspace is None:
+        raise NotFoundError("workspace_not_found", "workspace not found")
+    try:
+        files = apply_patch(Path(workspace.root_path), diff)
+    except PatchError as exc:
+        raise AppError(409, "patch_failed", str(exc)) from exc
+    result["applied"] = True
+    result["applied_manually_at"] = datetime.now(timezone.utc).isoformat()
+    run.result = result
+    await db.commit()
+    return ApplyDiffOut(run_id=run.id, applied=True, files=files)
 
 
 @router.get("/agent-runs/{run_id}/diff", response_model=AgentDiffOut)

@@ -483,6 +483,11 @@ export const api = {
       body: JSON.stringify({ approve, comment, gate }),
     }),
   getRunDiff: (runId: string) => request<AgentDiff>(`/agent-runs/${runId}/diff`),
+  applyRunDiff: (runId: string) =>
+    request<{ run_id: string; applied: boolean; files: string[] }>(
+      `/agent-runs/${runId}/apply`,
+      { method: "POST" },
+    ),
   getRunTests: (runId: string) => request<AgentTestReport>(`/agent-runs/${runId}/tests`),
   runEvents: (runId: string) => request<RunEvent[]>(`/agent-runs/${runId}/events`),
 

@@ -43,8 +43,10 @@
   `edit_message_id` 更新用户消息并删除其后的消息，前端消息列表同步截断。
 - [x] **C5 · 编辑器可编辑并保存**（2026-11-02）：Monaco 可编辑，Ctrl+S / 保存按钮写回磁盘；
   `PUT /file` 复用路径守卫并拒绝 `.env`、二进制与超大内容。
-- [ ] **C5b · 应用 Agent diff**：把运行产出的 patch 一键应用到编辑器（目前仍需手工复制）。
-- [ ] **C6 · 全局记忆整理**：`~/.codehive/memory.md` 目前只能手工维护。
+- [x] **C5b · 应用 Agent diff**（2026-11-02）：`POST /agent-runs/{id}/apply` 把未落盘的 patch 写回工作区；
+  Run 详情提供“应用改动”确认弹窗，已落盘的文件可跳到编辑器对比。
+- [x] **C6 · 全局记忆整理**（2026-11-02）：`consolidate_all` 同时整理项目与全局记忆；
+  `/memory` 与 `POST /memory/consolidate` 都返回两边结果。
 
 ## 4. 工程化
 

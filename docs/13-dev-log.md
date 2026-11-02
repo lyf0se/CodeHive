@@ -318,3 +318,5 @@
 - 功能补齐：技能支持编辑/改名/删除（PATCH/DELETE /skills），设置里可操作；MCP 支持编辑与“调用需确认”开关（PATCH /mcp/servers，env 留空保留）；会话支持重命名与标题搜索/分页（PATCH /conversations + q/limit/offset），AI 历史面板加搜索与加载更多。
 - 聊天支持重新生成与编辑重发：`regenerate` 复用最后一条用户消息并替换尾部回答；`edit_message_id` 更新用户消息并删除其后消息；前端消息列表同步截断。
 - 编辑器可编辑并保存：Monaco `readOnly` 可配置，Ctrl+S / 保存按钮调用 `PUT /file`，沿用路径守卫并拒绝 `.env`、二进制与超大内容。
+- Agent diff 重新应用：`POST /agent-runs/{id}/apply` 把未落盘的 patch 写回工作区，Run 详情增加“应用改动”与已落盘文件的编辑器跳转。
+- 全局记忆整理：`consolidate_all` 同时处理项目与 `~/.codehive/memory.md`，`/memory` 与设置接口都返回两边结果。

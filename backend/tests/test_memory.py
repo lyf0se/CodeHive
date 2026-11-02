@@ -122,3 +122,22 @@ async def test_consolidate_handles_empty_memory(tmp_path: Path) -> None:
 
     assert result.before == 0
     assert result.changed is False
+
+
+@pytest.mark.asyncio
+async def test_consolidate_all_covers_project_and_global(tmp_path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    (home / ".codehive").mkdir(parents=True)
+    (home / ".codehive" / "memory.md").write_text(
+        "- 2026-01-01: 全局偏好\n- 2026-01-01: 全局偏好\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(Path, "home", lambda: home)
+    _write_memory(tmp_path, ["- 2026-01-01: 项目事实", "- 2026-01-01: 项目事实"])
+
+    results = await memory.consolidate_all(tmp_path, None, force=True)
+
+    assert results["project"].before == 2
+    assert results["project"].after == 1
+    assert results["global"].before == 2
+    assert results["global"].after == 1
+    assert "全局偏好" in (home / ".codehive" / "memory.md").read_text(encoding="utf-8")

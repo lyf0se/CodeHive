@@ -51,8 +51,16 @@ class ConsolidateResult:
     notes: list[str] = field(default_factory=list)
 
 
+def project_memory_path(root: Path) -> Path:
+    return root / ".codehive" / "memory.md"
+
+
+def global_memory_path() -> Path:
+    return Path.home() / ".codehive" / "memory.md"
+
+
 def memory_paths(root: Path) -> list[Path]:
-    return [root / ".codehive" / "memory.md", Path.home() / ".codehive" / "memory.md"]
+    return [project_memory_path(root), global_memory_path()]
 
 
 def state_path(root: Path) -> Path:
@@ -158,8 +166,7 @@ def _write_state(root: Path, entries: list[str]) -> None:
         logger.debug("could not write memory state", exc_info=True)
 
 
-def needs_consolidation(root: Path) -> bool:
-    path = root / ".codehive" / "memory.md"
+def _needs_consolidation(path: Path) -> bool:
     entries = read_entries(path)
     if not entries:
         return False
@@ -168,17 +175,25 @@ def needs_consolidation(root: Path) -> bool:
     return sum(len(item) for item in entries) >= TRIGGER_CHARS
 
 
-async def consolidate(
-    root: Path,
+def needs_consolidation(root: Path) -> bool:
+    return _needs_consolidation(project_memory_path(root))
+
+
+def needs_global_consolidation() -> bool:
+    return _needs_consolidation(global_memory_path())
+
+
+async def _consolidate_path(
+    path: Path,
+    state_root: Path,
     gateway: LLMGateway | None = None,
     *,
     force: bool = False,
 ) -> ConsolidateResult:
-    path = root / ".codehive" / "memory.md"
     entries = read_entries(path)
     if not entries:
         return ConsolidateResult(before=0, after=0, text="", changed=False)
-    if not force and not needs_consolidation(root):
+    if not force and not _needs_consolidation(path):
         return ConsolidateResult(
             before=len(entries),
             after=len(entries),
@@ -219,7 +234,7 @@ async def consolidate(
     changed = merged != entries
     if changed:
         write_entries(path, merged)
-    _write_state(root, read_entries(path))
+    _write_state(state_root, read_entries(path))
     return ConsolidateResult(
         before=before,
         after=len(merged),
@@ -230,9 +245,42 @@ async def consolidate(
     )
 
 
+async def consolidate(
+    root: Path,
+    gateway: LLMGateway | None = None,
+    *,
+    force: bool = False,
+) -> ConsolidateResult:
+    """整理项目级记忆（`.codehive/memory.md`）。"""
+    return await _consolidate_path(
+        project_memory_path(root), root, gateway, force=force
+    )
+
+
+async def consolidate_global(
+    gateway: LLMGateway | None = None, *, force: bool = False
+) -> ConsolidateResult:
+    """整理用户级记忆（`~/.codehive/memory.md`）。"""
+    return await _consolidate_path(
+        global_memory_path(), Path.home(), gateway, force=force
+    )
+
+
+async def consolidate_all(
+    root: Path,
+    gateway: LLMGateway | None = None,
+    *,
+    force: bool = False,
+) -> dict[str, ConsolidateResult]:
+    return {
+        "project": await consolidate(root, gateway, force=force),
+        "global": await consolidate_global(gateway, force=force),
+    }
+
+
 def schedule_consolidation(root: Path) -> None:
     """回答结束后调用；不阻塞响应，失败只记日志。"""
-    if not needs_consolidation(root):
+    if not (needs_consolidation(root) or needs_global_consolidation()):
         return
     gateway = LLMGateway()
     if not gateway.configured:
@@ -240,7 +288,7 @@ def schedule_consolidation(root: Path) -> None:
 
     async def run() -> None:
         try:
-            await consolidate(root, gateway, force=True)
+            await consolidate_all(root, gateway)
         except Exception:
             logger.warning("memory consolidation failed", exc_info=True)
 

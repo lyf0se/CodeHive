@@ -105,3 +105,9 @@ class RunEvent(BaseModel):
     run_id: uuid.UUID
     payload: dict[str, Any] = Field(default_factory=dict)
     at: datetime
+
+class ApplyDiffOut(BaseModel):
+    run_id: uuid.UUID
+    applied: bool = False
+    files: list[str] = Field(default_factory=list)
+

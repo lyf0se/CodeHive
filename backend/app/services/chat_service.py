@@ -334,18 +334,24 @@ async def prepare_chat(
         except (OSError, ValueError):
             question, skill = stripped, None
     elif stripped.lower() in {"/memory", "/memory consolidate"}:
-        result = await memory_store.consolidate(
+        results = await memory_store.consolidate_all(
             root, LLMGateway(), force=True
         )
-        if result.used_llm:
-            how = "LLM 合并"
-        elif result.changed:
-            how = "去重"
-        else:
-            how = "无需改动"
-        direct_answer = (
-            f"记忆已整理：{result.before} → {result.after} 条（{how}）。\n\n"
-            f"{result.text or '（当前没有记忆）'}"
+
+        def describe(label: str, result: memory_store.ConsolidateResult) -> str:
+            how = "LLM 合并" if result.used_llm else "去重" if result.changed else "无需改动"
+            if not result.before and not result.text:
+                return f"{label}：没有记忆"
+            return (
+                f"{label}：{result.before} → {result.after} 条（{how}）\n"
+                f"{result.text or '（空）'}"
+            )
+
+        direct_answer = "记忆已整理：\n\n" + "\n\n".join(
+            [
+                describe("项目", results["project"]),
+                describe("全局", results["global"]),
+            ]
         )
         question, skill = stripped, None
     else:

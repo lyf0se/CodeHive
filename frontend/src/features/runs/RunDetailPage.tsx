@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -21,6 +22,7 @@ import { AgentFlow } from "@/components/agents/AgentFlow";
 import { Badge, StatusBadge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { Modal } from "@/components/ui/Modal";
 import { PageLoading } from "@/components/ui/Spinner";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
@@ -32,6 +34,7 @@ interface ResultCitation extends Citation {}
 export default function RunDetailPage() {
   const { t } = useI18n();
   const { workspaceId, runId } = useParams();
+  const [applyOpen, setApplyOpen] = useState(false);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -68,6 +71,18 @@ export default function RunDetailPage() {
       queryClient.invalidateQueries({ queryKey: ["runs", workspaceId] });
     },
     onError: (error: Error) => toast.error(t("rd.approveFailed"), { description: error.message }),
+  });
+
+  const applyDiff = useMutation({
+    mutationFn: () => api.applyRunDiff(runId!),
+    onSuccess: (data) => {
+      toast.success(t("rd.diffApplied", { count: data.files.length }));
+      setApplyOpen(false);
+      queryClient.invalidateQueries({ queryKey: ["run", runId] });
+      queryClient.invalidateQueries({ queryKey: ["run-diff", runId] });
+    },
+    onError: (error: Error) =>
+      toast.error(t("rd.applyDiffFailed"), { description: error.message }),
   });
 
   if (run.isLoading) return <PageLoading label={t("common.loading")} />;
@@ -255,6 +270,16 @@ export default function RunDetailPage() {
                   >
                     {t(`rd.diffStatus.${diffInfo.status}`)}
                   </Badge>
+                  {diffInfo.status === "proposed" ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setApplyOpen(true)}
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      {t("rd.applyDiff")}
+                    </Button>
+                  ) : null}
                   <span className="ml-auto font-mono text-[9.5px] text-slate-600">
                     {t("rd.diffFiles", { count: diffInfo.files.length })} ·{" "}
                     {t("rd.iterations", { count: diffInfo.iterations })}
@@ -262,15 +287,31 @@ export default function RunDetailPage() {
                 </div>
                 {diffInfo.files.length ? (
                   <div className="mt-2 flex flex-wrap gap-1">
-                    {diffInfo.files.map((file) => (
-                      <span
-                        key={file}
-                        title={file}
-                        className="max-w-full truncate rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[9.5px] text-slate-400"
-                      >
-                        {file}
-                      </span>
-                    ))}
+                    {diffInfo.files.map((file) =>
+                      diffInfo.status === "applied" ? (
+                        <button
+                          key={file}
+                          type="button"
+                          title={t("rd.openInEditor")}
+                          onClick={() =>
+                            navigate(
+                              `/w/${workspaceId}/code?path=${encodeURIComponent(file)}&diff=1`,
+                            )
+                          }
+                          className="max-w-full truncate rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[9.5px] text-slate-400 transition hover:border-accent/30 hover:text-accent-soft"
+                        >
+                          {file}
+                        </button>
+                      ) : (
+                        <span
+                          key={file}
+                          title={file}
+                          className="max-w-full truncate rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[9.5px] text-slate-400"
+                        >
+                          {file}
+                        </span>
+                      ),
+                    )}
                   </div>
                 ) : null}
                 <pre className="mt-3 max-h-[420px] w-full max-w-full overflow-auto whitespace-pre rounded-lg border border-line bg-ink-950/70 p-3 font-mono text-[10.5px] leading-relaxed text-slate-300">
@@ -508,6 +549,27 @@ export default function RunDetailPage() {
           </div>
         </div>
       </div>
+
+      <Modal
+        open={applyOpen}
+        onOpenChange={setApplyOpen}
+        title={t("rd.applyDiffTitle")}
+        description={t("rd.applyDiffBody")}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setApplyOpen(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button loading={applyDiff.isPending} onClick={() => applyDiff.mutate()}>
+              {t("rd.applyDiff")}
+            </Button>
+          </>
+        }
+      >
+        <pre className="max-h-60 overflow-auto whitespace-pre-wrap font-mono text-[10.5px] text-slate-400">
+          {(diffInfo?.files ?? []).join("\n")}
+        </pre>
+      </Modal>
     </div>
   );
 }
