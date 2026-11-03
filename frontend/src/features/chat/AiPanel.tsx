@@ -128,6 +128,8 @@ export function AiPanel({
     input,
     setInput,
     pending,
+    queued,
+    removeQueued,
     conversationId,
     conversations,
     conversationQuery,
@@ -863,6 +865,31 @@ export function AiPanel({
               ) : null}
             </div>
           ) : null}
+          {queued.length ? (
+            <div className="mb-1 max-h-20 space-y-1 overflow-y-auto">
+              {queued.map((item) => (
+                <div
+                  key={item.id}
+                  data-testid="queued-message"
+                  className="flex items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-1.5 py-1 text-micro text-slate-400"
+                >
+                  <Clock3 className="h-2.5 w-2.5 shrink-0 text-slate-600" />
+                  <span className="min-w-0 flex-1 truncate" title={item.text}>
+                    {item.text}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => removeQueued(item.id)}
+                    aria-label={t("chat.removeQueued")}
+                    title={t("chat.removeQueued")}
+                    className="rounded p-0.5 text-slate-600 transition hover:text-slate-300"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
           <Textarea
             ref={composerRef}
             value={input}
@@ -908,8 +935,14 @@ export function AiPanel({
               }
             }}
             rows={2}
-            placeholder={hasIndex ? t("chat.placeholder") : t("chat.placeholderNoIndex")}
-            disabled={!hasIndex || pending}
+            placeholder={
+              !hasIndex
+                ? t("chat.placeholderNoIndex")
+                : pending
+                  ? t("chat.queuePlaceholder")
+                  : t("chat.placeholder")
+            }
+            disabled={!hasIndex}
             className="min-h-[44px] resize-none border-0 bg-transparent px-1 py-1 text-ui focus:ring-0"
           />
           <div className="flex items-center gap-1 px-1">
@@ -923,14 +956,26 @@ export function AiPanel({
               ) : null}
             </span>
             {pending ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                className="ml-auto h-6 px-2 text-micro"
-                onClick={stop}
-              >
-                {t("chat.stop")}
-              </Button>
+              <div className="ml-auto flex items-center gap-1">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="h-6 px-2 text-micro"
+                  onClick={stop}
+                >
+                  {t("chat.stop")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="h-6 px-2 text-micro"
+                  onClick={() => void send()}
+                  disabled={!input.trim()}
+                >
+                  <Clock3 className="h-2.5 w-2.5" />
+                  {t("chat.queueAction")}
+                </Button>
+              </div>
             ) : (
               <div className="ml-auto flex items-center gap-1">
                 <Button

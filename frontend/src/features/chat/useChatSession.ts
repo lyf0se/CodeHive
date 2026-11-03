@@ -40,6 +40,12 @@ export interface UiMessage {
   streaming?: boolean;
 }
 
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  workspaceId: string;
+}
+
 function toUiMessage(item: ChatMessage): UiMessage {
   return {
     id: item.id,
@@ -68,6 +74,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   const [conversationLimit, setConversationLimit] = useState(50);
   const [pending, setPending] = useState(false);
   const [interaction, setInteraction] = useState<ChatInteraction | null>(null);
+  const [queued, setQueued] = useState<QueuedMessage[]>([]);
   const abortRef = useRef<AbortController | null>(null);
 
   const conversations = useQuery({
@@ -83,6 +90,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   });
 
   const abort = () => {
+    setQueued([]);
     abortRef.current?.abort();
     abortRef.current = null;
   };
@@ -92,6 +100,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     setConversationId(null);
     setInput("");
     setPending(false);
+    setQueued([]);
     setConversationQuery("");
     setConversationLimit(50);
     abortRef.current?.abort();
@@ -336,8 +345,37 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     }
   };
 
+  // 回答生成中继续输入：先入队，当前流结束后自动发送下一条。
+  useEffect(() => {
+    if (pending || !workspaceId || !queued.length) return;
+    const next = queued.find((item) => item.workspaceId === workspaceId);
+    if (!next) {
+      setQueued((prev) => prev.filter((item) => item.workspaceId === workspaceId));
+      return;
+    }
+    setQueued((prev) => prev.filter((item) => item.id !== next.id));
+    void runStream(next.text);
+    // runStream 读取当前渲染的最新状态，队列由 pending/queued 驱动。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pending, queued, workspaceId]);
+
   const send = async (override?: string) => {
-    await runStream((override ?? input).trim());
+    const text = (override ?? input).trim();
+    if (!text) return;
+    if (pending) {
+      if (!workspaceId) return;
+      setQueued((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), text, workspaceId },
+      ]);
+      setInput("");
+      return;
+    }
+    await runStream(text);
+  };
+
+  const removeQueued = (id: string) => {
+    setQueued((prev) => prev.filter((item) => item.id !== id));
   };
 
   const regenerate = async () => {
@@ -389,6 +427,8 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     input,
     setInput,
     pending,
+    queued,
+    removeQueued,
     interaction,
     resolveInteraction,
     stop: abort,

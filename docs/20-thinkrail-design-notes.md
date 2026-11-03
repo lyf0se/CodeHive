@@ -410,6 +410,11 @@ CodeHive 现在是右对齐气泡（`max-w-[88%]`）+ 左侧助手文本。AI �
 卡片出现在最新消息下方；处理后写入本地互动记录，按会话展示，刷新/切换标签仍可见。
 互动记录存在浏览器本地，不写入后端消息表；对话正文仍由后端持久化。
 
+**状态（2026-11-03）：排队已实现，插话暂缓。** 回答生成中输入框保持可编辑，Enter 或
+“排队”把消息加入本地队列；当前流结束后自动发送下一条，队列在输入框上方可查看/移除，
+停止、切换会话或换工作区时清空。真正“插话”到正在执行的工具循环还需要后端 agent loop
+支持，本轮不做。
+
 ### 10.5 Diff 与 Changes：折叠、Inline、List/Tree、vs origin
 
 ThinkRail 的 Diff 顶部有 `Split | Inline`，未修改行折叠成 `43 unmodified lines` /
@@ -541,7 +546,7 @@ ThinkRail 的 Specs 把项目意图放在编辑器里只读渲染；CodeHive 已
 | 10 | 会话标签与未读点 | P1 | 中 / 中 | `AiPanel` + conversations | 多会话切换保留草稿与滚动 |
 | 11 | 整宽用户消息卡 ✅ | P1 | 中 / 低 | `MessageRow` | 360px 面板长 prompt 不再窄条 |
 | 12 | 内联问题卡 | P2 | 中 / 中 | `interaction` + `MessageRow` | 问题/答案进入历史，不再全屏遮罩 |
-| 13 | 排队 / 插话 | P2 | 中高 / 中–高 | 后端 agent loop + composer | 运行中可排队，下一轮注入 |
+| 13 | 排队 / 插话（排队 ✅） | P2 | 中高 / 中–高 | composer + 本地队列 | 运行中可排队，下一轮自动发送；插话暂缓 |
 | 14 | 只读文档 / 规格视图 | P2 | 中 / 低 | `Markdown` + `docs/`、`AGENT.md` | Preview/Source，标注是否进上下文 |
 | 15 | 命令面板细节 | P2 | 中 / 低 | `QuickOpenDialog` / `SearchDialog` | 分区、快捷键、空态 Attention、跳转设置分区 |
 | 16 | 外观设置（代码字号/密度） ✅ | P2 | 中 / 低 | `SettingsDialog` + `CodeViewer` | 代码 12–16、密度 compact/comfortable |
@@ -560,7 +565,8 @@ ThinkRail 的 Specs 把项目意图放在编辑器里只读渲染；CodeHive 已
 > 第 16 项“外观设置（代码字号/密度）”于 2026-11-03 补齐独立代码字号滑杆（12–16px）；
 > 第 17 项“PaneHeader / Segmented”也在同日落地，SidePanel / AiPanel / BottomPanel
 > 共用统一标题栏与图标按钮；第 18 项圆角 / 数字细节把 `.panel` 统一到 12px，并给
-> `.font-mono` / `.mono-label` 加上 `tabular-nums`。
+> `.font-mono` / `.mono-label` 加上 `tabular-nums`。第 13 项的“排队”部分也已实现，
+> 回答结束后自动发送下一条；真正的“插话”仍需要后端 agent loop 支持。
 
 ## 12. 更新后的优先级与演示顺序
 
@@ -571,7 +577,7 @@ ThinkRail 的 Specs 把项目意图放在编辑器里只读渲染；CodeHive 已
 | 第一批（P0） | 已完成：逐轮 `changed_files` | 语义字号、Diff 选区→AI、演示模式、计划条、工作区改动已完成 |
 | 第二批（P1） | 已完成：Diff 折叠/Inline、hunk 评论、Attention、文件树标记、Focus、SCM Tree/`+/-`/base、折叠步骤、整宽用户卡 | “看代码 / 评审”闭环已覆盖 |
 | 第三批（P2/P3） | 已完成：命令面板、运行上下文条、代码字号、PaneHeader、圆角/数字细节 | 体验完整度 |
-| 暂缓 | 排队/插话、worktree、SPEC 图、PR/CI | 需要后端/模型层改动，留作展望 |
+| 暂缓 | 插话、worktree、SPEC 图、PR/CI（排队已完成） | 需要后端/模型层改动，留作展望 |
 
 **如果只做一项：** 仍是 Diff 选区 → AI（§4.1）。
 **如果做三项：** 加“答辩演示模式”和“计划条 + 本轮改动文件”。

@@ -469,3 +469,19 @@
   `font-variant-numeric: tabular-nums` 断言；前端 typecheck、45 个 Vitest、20 条
   Playwright 与生产构建全过。
 - **相关文件**：`frontend/src/styles/index.css`、`frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 回答生成中排队下一条消息
+
+- **现象**：回答流式生成时输入框被禁用，只能点“停止”；想追问只能等当前回答结束再输入，
+  长回答或多轮任务时体验被打断。
+- **根因**：`pending` 同时控制输入框禁用与发送短路，没有“本轮结束后再发”的队列。
+- **解决**：`useChatSession` 增加本地队列：pending 时 `send()` 把消息入队并清空输入；
+  pending 变 false 的 effect 自动取下一条发送。队列项带 workspaceId，换工作区/停止/
+  切换会话时清空，避免串会话。输入框在 pending 时保持可编辑，按钮变为“停止 + 排队”，
+  输入框上方列出排队消息，可单条移除。真正的“插话”到执行中的工具循环仍未做。
+- **验证**：新增 Playwright `queues a message while an answer is streaming`：延迟首轮
+  SSE，输入第二条并排队，断言队列项出现、首轮结束后自动发出第二条、队列清空；
+  前端 typecheck、45 个 Vitest、21 条 Playwright 与生产构建全过。
+- **相关文件**：`frontend/src/features/chat/useChatSession.ts`、
+  `frontend/src/features/chat/AiPanel.tsx`、`frontend/src/i18n/messages.ts`、
+  `frontend/e2e/workbench.spec.ts`

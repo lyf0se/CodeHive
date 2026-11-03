@@ -754,6 +754,51 @@ test("switches conversation tabs and keeps drafts", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Second task" })).not.toBeVisible();
 });
 
+test("queues a message while an answer is streaming", async ({ page }) => {
+  await mockApi(page);
+  const calls: string[] = [];
+  await page.route("**/api/workspaces/ws-1/chat/stream", async (route) => {
+    const body = route.request().postDataJSON() as { message: string };
+    calls.push(body.message);
+    if (calls.length === 1) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+    const messageId = `m${calls.length}`;
+    await route.fulfill({
+      status: 200,
+      contentType: "text/event-stream",
+      body: [
+        "event: meta",
+        `data: {"conversation_id":"conv-queue","message_id":"${messageId}","injection_warnings":[]}`,
+        "",
+        "event: delta",
+        `data: {"text":"Answer ${calls.length}"}`,
+        "",
+        "event: done",
+        `data: {"conversation_id":"conv-queue","message_id":"${messageId}","citations":[],"content":"Answer ${calls.length}"}`,
+        "",
+      ].join("\n"),
+    });
+  });
+  await page.goto("/w/ws-1/code");
+  await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
+  const composer = page.locator(".ai-panel textarea");
+  await composer.fill("first question");
+  await composer.press("Enter");
+
+  await expect(page.getByRole("button", { name: "排队" })).toBeVisible();
+  await expect(composer).toBeEnabled();
+  await composer.fill("second question");
+  await composer.press("Enter");
+
+  const queued = page.getByTestId("queued-message");
+  await expect(queued).toHaveCount(1);
+  await expect(queued).toContainText("second question");
+  await expect.poll(() => calls.length).toBe(2);
+  expect(calls).toEqual(["first question", "second question"]);
+  await expect(queued).toHaveCount(0);
+});
+
 test("renders a question inline and records the answer", async ({ page }) => {
   await mockApi(page);
   await page.route("**/api/workspaces/ws-1/chat/stream", (route) =>
