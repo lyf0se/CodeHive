@@ -492,14 +492,13 @@ test("shows the latest plan and workspace changes in the AI panel", async ({ pag
 
   await expect(page.getByText("1/2")).toBeVisible();
   await expect(page.getByText("Trace the call chain")).toBeVisible();
-  await expect(page.getByText("app.ts")).toBeVisible();
 
   await page.getByRole("button", { name: "展开 / 收起计划" }).click();
   await expect(page.getByText("Read the entry point")).toBeVisible();
 
-  const runtime = page.getByRole("button", { name: "运行", exact: true });
-  await expect(runtime).toBeVisible();
-  await runtime.click();
+  await page.getByRole("button", { name: "状态" }).click();
+  await expect(page.getByRole("button", { name: /工作区改动/ })).toBeVisible();
+  await expect(page.getByText("app.ts")).toBeVisible();
   await expect(page.getByText("子代理")).toBeVisible();
   await expect(page.getByText("coder · 实现登录", { exact: true })).toBeVisible();
 });

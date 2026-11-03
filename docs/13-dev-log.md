@@ -675,3 +675,17 @@
 - **相关文件**：`frontend/src/features/chat/ApprovalModeControl.tsx`、
   `frontend/src/store/approvalMode.ts`、`frontend/src/features/chat/AiPanel.tsx`、
   `backend/app/services/chat_service.py`、`backend/app/schemas/chat.py`
+
+## 2026-11-03 改动与运行收进状态卡片
+
+- **现象**：AI 面板标题下方常驻“工作区改动”条和“运行”条，占用会话高度；两者
+  都是低频查看信息。
+- **解决**：标题栏新增“状态”按钮，点开一张与 Environment 卡片同风格的弹层：工作区
+  改动段显示分支与文件 chip，运行段显示子代理、后台命令/测试、MCP 与工具；两段
+  可折叠，点文件 chip 打开 diff，点运行测试跳 Test Lab，点弹层外部关闭。常驻的
+  ChangesStrip / RuntimeStrip 删除。
+- **验证**：TurnContext 单测改为 StatusPopover（改动 chip 与运行项）、Playwright
+  “shows the latest plan and workspace changes” 改为先打开状态卡片；前端全量
+  Vitest、Playwright、typecheck 与构建全过。
+- **相关文件**：`frontend/src/features/chat/TurnContext.tsx`、
+  `frontend/src/features/chat/AiPanel.tsx`

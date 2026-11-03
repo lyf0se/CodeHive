@@ -1,5 +1,7 @@
+import { useState } from "react";
 import {
   Activity,
+  ChevronDown,
   ChevronRight,
   FileDiff,
   ListChecks,
@@ -124,63 +126,6 @@ export function PlanStrip({
   );
 }
 
-/** AI 面板顶部的工作区改动条；点击文件直接打开 main 区的 diff。 */
-export function ChangesStrip({
-  changes,
-  branch,
-  onOpen,
-}: {
-  changes: GitChange[];
-  branch?: string;
-  onOpen: (change: GitChange) => void;
-}) {
-  const { t } = useI18n();
-  if (!changes.length) return null;
-
-  return (
-    <div className="shrink-0 border-b border-line px-2 py-1.5">
-      <div className="flex items-center gap-1.5">
-        <FileDiff className="h-3 w-3 shrink-0 text-amber" />
-        <span className="font-mono text-tiny uppercase tracking-[0.12em] text-slate-500">
-          {t("chat.workspaceChanges", { count: changes.length })}
-        </span>
-        {branch ? (
-          <span className="ml-auto truncate font-mono text-tiny text-slate-600">
-            {branch}
-          </span>
-        ) : null}
-      </div>
-      <div className="mt-1 flex gap-1 overflow-x-auto pb-0.5">
-        {changes.slice(0, 20).map((change) => {
-          const status = change.status.trim() || "??";
-          const tone = status.includes("D")
-            ? "text-rose"
-            : status.includes("A") || status === "??"
-              ? "text-mint"
-              : "text-amber";
-          return (
-            <button
-              key={`${change.status}-${change.path}`}
-              type="button"
-              title={`${status} · ${change.path}`}
-              onClick={() => onOpen(change)}
-              className="inline-flex max-w-[160px] shrink-0 items-center gap-1 rounded border border-line bg-white/[0.02] px-1.5 py-0.5 font-mono text-tiny text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
-            >
-              <span className={cn("shrink-0", tone)}>{status}</span>
-              <span className="truncate">{change.path.split("/").pop()}</span>
-            </button>
-          );
-        })}
-        {changes.length > 20 ? (
-          <span className="shrink-0 px-1 py-0.5 font-mono text-tiny text-slate-600">
-            +{changes.length - 20}
-          </span>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
 function RuntimeChip({
   icon: Icon,
   count,
@@ -201,23 +146,11 @@ function RuntimeChip({
   );
 }
 
-/** 运行上下文条：子代理、后台命令/测试、MCP 与工具调用摘要。 */
-export function RuntimeStrip({
-  steps,
-  tests,
-  servers,
-  open,
-  onToggle,
-  onOpenTests,
-}: {
-  steps: ChatStep[];
-  tests: TestRun[];
-  servers: MCPServer[];
-  open: boolean;
-  onToggle: () => void;
-  onOpenTests: () => void;
-}) {
-  const { t } = useI18n();
+function summarizeRuntime(
+  steps: ChatStep[],
+  tests: TestRun[],
+  servers: MCPServer[],
+) {
   const subagents = steps.filter(
     (step) => step.tool === "run_subagent" || step.tool === "spawn_subagent",
   );
@@ -237,174 +170,291 @@ export function RuntimeStrip({
   const toolNames = [...new Set(steps.map((step) => step.tool))].filter(
     (tool) => !ignoredTools.has(tool),
   );
+  return {
+    subagents,
+    commands,
+    runningTests,
+    mcpServers,
+    toolNames,
+    activityCount: commands.length + runningTests.length,
+  };
+}
 
-  if (
-    !subagents.length &&
-    !commands.length &&
-    !runningTests.length &&
-    !mcpServers.length
-  ) {
-    return null;
-  }
+function ChangeChips({
+  changes,
+  onOpen,
+  limit = 30,
+}: {
+  changes: GitChange[];
+  onOpen: (change: GitChange) => void;
+  limit?: number;
+}) {
+  return (
+    <div className="flex flex-wrap gap-1">
+      {changes.slice(0, limit).map((change) => {
+        const status = change.status.trim() || "??";
+        const tone = status.includes("D")
+          ? "text-rose"
+          : status.includes("A") || status === "??"
+            ? "text-mint"
+            : "text-amber";
+        return (
+          <button
+            key={`${change.status}-${change.path}`}
+            type="button"
+            title={`${status} · ${change.path}`}
+            onClick={() => onOpen(change)}
+            className="inline-flex max-w-full items-center gap-1 rounded border border-line bg-white/[0.02] px-1.5 py-0.5 font-mono text-tiny text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
+          >
+            <span className={cn("shrink-0", tone)}>{status}</span>
+            <span className="truncate">{change.path}</span>
+          </button>
+        );
+      })}
+      {changes.length > limit ? (
+        <span className="shrink-0 px-1 py-0.5 font-mono text-tiny text-slate-600">
+          +{changes.length - limit}
+        </span>
+      ) : null}
+    </div>
+  );
+}
 
-  const activityCount = commands.length + runningTests.length;
+/**
+ * AI 面板标题栏“状态”按钮打开的卡片：工作区改动与运行上下文。
+ * 两段默认展开，分别可折叠；文件 chip 点击直接打开 diff。
+ */
+export function StatusPopover({
+  changes,
+  branch,
+  steps,
+  tests,
+  servers,
+  onOpenChange,
+  onOpenTests,
+}: {
+  changes: GitChange[];
+  branch?: string;
+  steps: ChatStep[];
+  tests: TestRun[];
+  servers: MCPServer[];
+  onOpenChange: (change: GitChange) => void;
+  onOpenTests: () => void;
+}) {
+  const { t } = useI18n();
+  const [changesOpen, setChangesOpen] = useState(true);
+  const [runtimeOpen, setRuntimeOpen] = useState(true);
+  const runtime = summarizeRuntime(steps, tests, servers);
+  const hasRuntime =
+    runtime.subagents.length > 0 ||
+    runtime.activityCount > 0 ||
+    runtime.mcpServers.length > 0;
 
   return (
-    <div className="shrink-0 border-b border-line">
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={open}
-        aria-label={t("runtime.title")}
-        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left transition hover:bg-white/[0.03]"
-      >
-        <Activity className="h-3 w-3 shrink-0 text-accent" />
-        <span className="font-mono text-tiny uppercase tracking-[0.12em] text-slate-500">
-          {t("runtime.title")}
-        </span>
-        {subagents.length ? (
-          <RuntimeChip
-            icon={Users}
-            count={subagents.length}
-            label={t("runtime.subagents")}
-          />
-        ) : null}
-        {activityCount ? (
-          <RuntimeChip
-            icon={Terminal}
-            count={activityCount}
-            label={t("runtime.commands")}
-          />
-        ) : null}
-        {mcpServers.length ? (
-          <RuntimeChip
-            icon={Wrench}
-            count={mcpServers.length}
-            label={t("runtime.mcp")}
-          />
-        ) : null}
-        {toolNames.length ? (
-          <RuntimeChip
-            icon={Wrench}
-            count={toolNames.length}
-            label={t("runtime.tools")}
-          />
-        ) : null}
-        <ChevronRight
-          className={cn(
-            "ml-auto h-3 w-3 shrink-0 text-slate-600 transition-transform",
-            open && "rotate-90",
-          )}
-        />
-      </button>
-
-      {open ? (
-        <div className="max-h-44 space-y-2 overflow-y-auto border-t border-line px-2.5 py-2">
-          {subagents.length ? (
-            <section>
-              <div className="mono-label pb-1">{t("runtime.subagents")}</div>
-              {subagents.map((step) => (
-                <div
-                  key={step.id}
-                  className="flex items-center gap-1.5 text-micro text-slate-300"
-                  title={step.args}
-                >
-                  {step.status === "running" ? (
-                    <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-accent" />
-                  ) : (
-                    <Users className="h-2.5 w-2.5 shrink-0 text-slate-500" />
-                  )}
-                  <span className="min-w-0 flex-1 truncate">
-                    {step.summary || step.args || step.tool}
-                  </span>
-                  <span className="shrink-0 font-mono text-tiny text-slate-600">
-                    {step.status}
-                  </span>
-                </div>
-              ))}
-            </section>
+    <div
+      data-testid="status-popover"
+      className="absolute inset-x-2 top-9 z-20 max-h-[min(70vh,520px)] overflow-y-auto rounded-xl border border-line bg-ink-900 p-1.5 shadow-2xl"
+    >
+      <section className="rounded-lg border border-line bg-white/[0.02]">
+        <button
+          type="button"
+          aria-expanded={changesOpen}
+          aria-label={t("chat.workspaceChanges", { count: changes.length })}
+          onClick={() => setChangesOpen((value) => !value)}
+          className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
+        >
+          <FileDiff className="h-3.5 w-3.5 shrink-0 text-amber" />
+          <span className="text-micro font-medium text-slate-200">
+            {t("chat.workspaceChanges", { count: changes.length })}
+          </span>
+          {branch ? (
+            <span className="ml-auto min-w-0 truncate font-mono text-tiny text-slate-600">
+              {branch}
+            </span>
           ) : null}
+          <ChevronDown
+            className={cn(
+              "h-3 w-3 shrink-0 text-slate-600 transition-transform",
+              !changesOpen && "-rotate-90",
+            )}
+          />
+        </button>
+        {changesOpen ? (
+          <div className="border-t border-line p-1.5">
+            {changes.length ? (
+              <ChangeChips changes={changes} onOpen={onOpenChange} />
+            ) : (
+              <p className="px-1 py-1 text-micro text-slate-600">
+                {t("chat.noChanges")}
+              </p>
+            )}
+          </div>
+        ) : null}
+      </section>
 
-          {activityCount ? (
-            <section>
-              <div className="mono-label pb-1">{t("runtime.commands")}</div>
-              {commands.map((step) => (
-                <div
-                  key={step.id}
-                  className="flex items-center gap-1.5 text-micro text-slate-300"
-                  title={step.args}
-                >
-                  {step.status === "running" ? (
-                    <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-accent" />
-                  ) : (
-                    <Terminal className="h-2.5 w-2.5 shrink-0 text-slate-500" />
-                  )}
-                  <span className="min-w-0 flex-1 truncate">
-                    {step.summary || step.args || step.tool}
-                  </span>
-                  <span className="shrink-0 font-mono text-tiny text-slate-600">
-                    {step.status}
-                  </span>
-                </div>
-              ))}
-              {runningTests.map((test) => (
-                <button
-                  key={test.id}
-                  type="button"
-                  onClick={onOpenTests}
-                  className="flex w-full items-center gap-1.5 rounded text-left text-micro text-slate-300 transition hover:text-accent-soft"
-                >
-                  {test.status === "running" ? (
-                    <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-accent" />
-                  ) : (
-                    <Terminal className="h-2.5 w-2.5 shrink-0 text-slate-500" />
-                  )}
-                  <span className="min-w-0 flex-1 truncate">
-                    {test.command || t("nav.tests")}
-                  </span>
-                  <span className="shrink-0 font-mono text-tiny text-slate-600">
-                    {test.status}
-                  </span>
-                </button>
-              ))}
-            </section>
-          ) : null}
-
-          {mcpServers.length ? (
-            <section>
-              <div className="mono-label pb-1">{t("runtime.mcp")}</div>
-              {mcpServers.map((server) => (
-                <div
-                  key={server.name}
-                  className="flex items-center gap-1.5 text-micro text-slate-300"
-                >
-                  <Wrench className="h-2.5 w-2.5 shrink-0 text-slate-500" />
-                  <span className="min-w-0 flex-1 truncate">{server.name}</span>
-                  <span className="shrink-0 font-mono text-tiny text-slate-600">
-                    {server.tools.length}
-                  </span>
-                </div>
-              ))}
-            </section>
-          ) : null}
-
-          {toolNames.length ? (
-            <section>
-              <div className="mono-label pb-1">{t("runtime.tools")}</div>
-              <div className="flex flex-wrap gap-1">
-                {toolNames.map((tool) => (
-                  <span
-                    key={tool}
-                    className="rounded border border-line bg-white/[0.02] px-1 py-0.5 font-mono text-tiny text-slate-500"
+      <section className="mt-1.5 rounded-lg border border-line bg-white/[0.02]">
+        <button
+          type="button"
+          aria-expanded={runtimeOpen}
+          aria-label={t("runtime.title")}
+          onClick={() => setRuntimeOpen((value) => !value)}
+          className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
+        >
+          <Activity className="h-3.5 w-3.5 shrink-0 text-accent" />
+          <span className="text-micro font-medium text-slate-200">
+            {t("runtime.title")}
+          </span>
+          <span className="flex min-w-0 items-center gap-1">
+            {runtime.subagents.length ? (
+              <RuntimeChip
+                icon={Users}
+                count={runtime.subagents.length}
+                label={t("runtime.subagents")}
+              />
+            ) : null}
+            {runtime.activityCount ? (
+              <RuntimeChip
+                icon={Terminal}
+                count={runtime.activityCount}
+                label={t("runtime.commands")}
+              />
+            ) : null}
+            {runtime.mcpServers.length ? (
+              <RuntimeChip
+                icon={Wrench}
+                count={runtime.mcpServers.length}
+                label={t("runtime.mcp")}
+              />
+            ) : null}
+            {runtime.toolNames.length ? (
+              <RuntimeChip
+                icon={Wrench}
+                count={runtime.toolNames.length}
+                label={t("runtime.tools")}
+              />
+            ) : null}
+          </span>
+          <ChevronDown
+            className={cn(
+              "ml-auto h-3 w-3 shrink-0 text-slate-600 transition-transform",
+              !runtimeOpen && "-rotate-90",
+            )}
+          />
+        </button>
+        {runtimeOpen ? (
+          <div className="max-h-56 space-y-2 overflow-y-auto border-t border-line px-2.5 py-2">
+            {runtime.subagents.length ? (
+              <section>
+                <div className="mono-label pb-1">{t("runtime.subagents")}</div>
+                {runtime.subagents.map((step) => (
+                  <div
+                    key={step.id}
+                    className="flex items-center gap-1.5 text-micro text-slate-300"
+                    title={step.args}
                   >
-                    {tool}
-                  </span>
+                    {step.status === "running" ? (
+                      <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-accent" />
+                    ) : (
+                      <Users className="h-2.5 w-2.5 shrink-0 text-slate-500" />
+                    )}
+                    <span className="min-w-0 flex-1 truncate">
+                      {step.summary || step.args || step.tool}
+                    </span>
+                    <span className="shrink-0 font-mono text-tiny text-slate-600">
+                      {step.status}
+                    </span>
+                  </div>
                 ))}
-              </div>
-            </section>
-          ) : null}
-        </div>
-      ) : null}
+              </section>
+            ) : null}
+
+            {runtime.activityCount ? (
+              <section>
+                <div className="mono-label pb-1">{t("runtime.commands")}</div>
+                {runtime.commands.map((step) => (
+                  <div
+                    key={step.id}
+                    className="flex items-center gap-1.5 text-micro text-slate-300"
+                    title={step.args}
+                  >
+                    {step.status === "running" ? (
+                      <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-accent" />
+                    ) : (
+                      <Terminal className="h-2.5 w-2.5 shrink-0 text-slate-500" />
+                    )}
+                    <span className="min-w-0 flex-1 truncate">
+                      {step.summary || step.args || step.tool}
+                    </span>
+                    <span className="shrink-0 font-mono text-tiny text-slate-600">
+                      {step.status}
+                    </span>
+                  </div>
+                ))}
+                {runtime.runningTests.map((test) => (
+                  <button
+                    key={test.id}
+                    type="button"
+                    onClick={onOpenTests}
+                    className="flex w-full items-center gap-1.5 rounded text-left text-micro text-slate-300 transition hover:text-accent-soft"
+                  >
+                    {test.status === "running" ? (
+                      <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-accent" />
+                    ) : (
+                      <Terminal className="h-2.5 w-2.5 shrink-0 text-slate-500" />
+                    )}
+                    <span className="min-w-0 flex-1 truncate">
+                      {test.command || t("nav.tests")}
+                    </span>
+                    <span className="shrink-0 font-mono text-tiny text-slate-600">
+                      {test.status}
+                    </span>
+                  </button>
+                ))}
+              </section>
+            ) : null}
+
+            {runtime.mcpServers.length ? (
+              <section>
+                <div className="mono-label pb-1">{t("runtime.mcp")}</div>
+                {runtime.mcpServers.map((server) => (
+                  <div
+                    key={server.name}
+                    className="flex items-center gap-1.5 text-micro text-slate-300"
+                  >
+                    <Wrench className="h-2.5 w-2.5 shrink-0 text-slate-500" />
+                    <span className="min-w-0 flex-1 truncate">{server.name}</span>
+                    <span className="shrink-0 font-mono text-tiny text-slate-600">
+                      {server.tools.length}
+                    </span>
+                  </div>
+                ))}
+              </section>
+            ) : null}
+
+            {runtime.toolNames.length ? (
+              <section>
+                <div className="mono-label pb-1">{t("runtime.tools")}</div>
+                <div className="flex flex-wrap gap-1">
+                  {runtime.toolNames.map((tool) => (
+                    <span
+                      key={tool}
+                      className="rounded border border-line bg-white/[0.02] px-1 py-0.5 font-mono text-tiny text-slate-500"
+                    >
+                      {tool}
+                    </span>
+                  ))}
+                </div>
+              </section>
+            ) : null}
+
+            {!hasRuntime ? (
+              <p className="px-1 py-1 text-micro text-slate-600">
+                {t("runtime.empty")}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+      </section>
     </div>
   );
 }

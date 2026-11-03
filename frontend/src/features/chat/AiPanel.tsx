@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   AlertTriangle,
   Archive,
   ArrowUp,
@@ -54,7 +55,7 @@ import { useSettingsStore } from "@/store/settings";
 import { ApprovalModeControl } from "./ApprovalModeControl";
 import { ContextBreakdown } from "./ContextBreakdown";
 import { ContextRing } from "./ContextRing";
-import { ChangesStrip, PlanStrip, RuntimeStrip, latestSteps, latestTodos } from "./TurnContext";
+import { PlanStrip, StatusPopover, latestSteps, latestTodos } from "./TurnContext";
 import {
   useChatSession,
   type ChatInteraction,
@@ -154,7 +155,7 @@ export function AiPanel({
 
   const [answer, setAnswer] = useState("");
   const [planOpen, setPlanOpen] = useState(false);
-  const [runtimeOpen, setRuntimeOpen] = useState(false);
+  const [statusOpen, setStatusOpen] = useState(false);
   const plan = useMemo(() => latestTodos(messages), [messages]);
   const runtimeSteps = useMemo(() => latestSteps(messages), [messages]);
   const [openTabs, setOpenTabs] = useState<{ id: string; title: string }[]>([]);
@@ -498,6 +499,13 @@ export function AiPanel({
         actions={
           <>
             <PaneHeaderButton
+              label={t("chat.statusTitle")}
+              onClick={() => setStatusOpen((value) => !value)}
+              pressed={statusOpen}
+            >
+              <Activity className="h-3.5 w-3.5" />
+            </PaneHeaderButton>
+            <PaneHeaderButton
               label={t(reviewMode ? "chat.reviewExit" : "chat.reviewEnter")}
               ariaLabel={t("chat.review")}
               onClick={onToggleReview}
@@ -527,6 +535,32 @@ export function AiPanel({
           </>
         }
       />
+
+      {statusOpen ? (
+        <>
+          <div
+            className="absolute inset-x-0 bottom-0 top-9 z-10"
+            onClick={() => setStatusOpen(false)}
+          />
+          <StatusPopover
+            changes={workspaceChanges}
+            branch={git.data?.branch}
+            steps={runtimeSteps}
+            tests={runtimeTests}
+            servers={runtimeServers}
+            onOpenChange={(change) => {
+              setStatusOpen(false);
+              navigate(
+                `/w/${workspaceId}/code?path=${encodeURIComponent(change.path)}&diff=1`,
+              );
+            }}
+            onOpenTests={() => {
+              setStatusOpen(false);
+              navigate(`/w/${workspaceId}/tests`);
+            }}
+          />
+        </>
+      ) : null}
 
       {historyOpen ? (
         <div className="absolute inset-x-2 top-9 z-20 max-h-64 overflow-y-auto rounded-lg border border-line bg-ink-900 p-1 shadow-xl">
@@ -668,24 +702,6 @@ export function AiPanel({
         open={planOpen}
         onToggle={() => setPlanOpen((value) => !value)}
       />
-      <ChangesStrip
-        changes={workspaceChanges}
-        branch={git.data?.branch}
-        onOpen={(change) =>
-          navigate(
-            `/w/${workspaceId}/code?path=${encodeURIComponent(change.path)}&diff=1`,
-          )
-        }
-      />
-      <RuntimeStrip
-        steps={runtimeSteps}
-        tests={runtimeTests}
-        servers={runtimeServers}
-        open={runtimeOpen}
-        onToggle={() => setRuntimeOpen((value) => !value)}
-        onOpenTests={() => navigate(`/w/${workspaceId}/tests`)}
-      />
-
       <div
         ref={scrollerRef}
         onScroll={handleScroll}

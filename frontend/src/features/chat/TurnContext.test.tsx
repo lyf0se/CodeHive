@@ -3,7 +3,10 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import { ChangesStrip, PlanStrip, latestTodos } from "./TurnContext";
+import { useLocaleStore } from "@/i18n";
+import type { ChatStep } from "@/lib/api";
+
+import { PlanStrip, StatusPopover, latestTodos } from "./TurnContext";
 
 describe("latestTodos", () => {
   it("returns the last non-empty todo list", () => {
@@ -47,13 +50,32 @@ describe("PlanStrip", () => {
   });
 });
 
-describe("ChangesStrip", () => {
-  it("opens a changed file", async () => {
+describe("StatusPopover", () => {
+  it("shows changes and runtime, and opens a changed file", async () => {
+    useLocaleStore.setState({ locale: "zh" });
     const user = userEvent.setup();
     const onOpen = vi.fn();
     const change = { status: "M", path: "src/app.ts" };
-    render(<ChangesStrip changes={[change]} branch="main" onOpen={onOpen} />);
+    const step: ChatStep = {
+      id: "s1",
+      tool: "run_subagent",
+      status: "running",
+      summary: "coder · 实现登录",
+      args: "",
+    };
+    render(
+      <StatusPopover
+        changes={[change]}
+        branch="main"
+        steps={[step]}
+        tests={[]}
+        servers={[]}
+        onOpenChange={onOpen}
+        onOpenTests={vi.fn()}
+      />,
+    );
 
+    expect(screen.getByText("coder · 实现登录")).toBeInTheDocument();
     await user.click(screen.getByTitle("M · src/app.ts"));
     expect(onOpen).toHaveBeenCalledWith(change);
   });
