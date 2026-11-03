@@ -401,7 +401,15 @@ export const api = {
   searchCode: (id: string, q: string, topK = 8) =>
     request<SearchHit[]>(`/workspaces/${id}/search${query({ q, top_k: topK })}`),
 
-  chat: (id: string, body: { message: string; conversation_id?: string; top_k?: number }) =>
+  chat: (
+    id: string,
+    body: {
+      message: string;
+      conversation_id?: string;
+      top_k?: number;
+      approval_mode?: "ask" | "auto" | "full";
+    },
+  ) =>
     request<ChatResponse>(`/workspaces/${id}/chat`, {
       method: "POST",
       body: JSON.stringify(body),
@@ -423,6 +431,7 @@ export const api = {
       path?: string;
       regenerate?: boolean;
       edit_message_id?: string;
+      approval_mode?: "ask" | "auto" | "full";
     },
     handlers: ChatStreamHandlers,
   ): Promise<void> => {

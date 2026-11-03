@@ -11,6 +11,7 @@ import {
   type ChatTodoItem,
 } from "@/lib/api";
 import type { ChangedFile, ChatMessage, Citation } from "@/lib/types";
+import { useApprovalMode } from "@/store/approvalMode";
 import { useChatInteractions } from "@/store/chatInteractions";
 import {
   queueKey,
@@ -299,6 +300,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
           path: activePath,
           regenerate: options.regenerate,
           edit_message_id: options.editMessageId,
+          approval_mode: useApprovalMode.getState().mode,
         },
         {
           signal: controller.signal,

@@ -376,7 +376,7 @@ test("opens the command palette and runs a command", async ({ page }) => {
   await palette.fill("新建");
   await page.keyboard.press("Enter");
   await expect(
-    page.getByPlaceholder("询问实现细节、调用链、影响面…"),
+    page.getByPlaceholder("和 CodeHive 一起工作"),
   ).toBeVisible();
 
   await page.keyboard.press("Control+Shift+P");
@@ -439,7 +439,7 @@ test("toggles presentation mode and persists it", async ({ page }) => {
 
   // 缩放后的布局仍能正常命中点击目标。
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
-  await expect(page.getByPlaceholder("询问实现细节、调用链、影响面…")).toBeVisible();
+  await expect(page.getByPlaceholder("和 CodeHive 一起工作")).toBeVisible();
 
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-presentation", "true");
@@ -622,7 +622,7 @@ test("starts a change run from chat and links its patch files", async ({ page })
   );
   await page.goto("/w/ws-1/code");
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
-  const composer = page.getByPlaceholder("询问实现细节、调用链、影响面…");
+  const composer = page.getByPlaceholder("和 CodeHive 一起工作");
   await composer.fill("Implement the change");
   await page
     .getByRole("button", { name: "用当前输入提交一个变更运行" })
@@ -838,7 +838,7 @@ test("inserts a diff selection into the AI composer", async ({ page }) => {
   await expect(ask).toBeVisible();
   await ask.click();
 
-  const composer = page.getByPlaceholder("询问实现细节、调用链、影响面…");
+  const composer = page.getByPlaceholder("和 CodeHive 一起工作");
   await expect(composer).toBeVisible();
   await expect(composer).toHaveValue(/app\.py:2/);
   await expect(composer).toHaveValue(/print\('hello world'\)/);
@@ -871,7 +871,7 @@ test("adds a diff comment and sends it to chat", async ({ page }) => {
   await expect(page.getByText("这行改动需要补测试")).toBeVisible();
 
   await page.getByRole("button", { name: "发送到会话", exact: true }).click();
-  const composer = page.getByPlaceholder("询问实现细节、调用链、影响面…");
+  const composer = page.getByPlaceholder("和 CodeHive 一起工作");
   await expect(composer).toBeVisible();
   await expect(composer).toHaveValue(/这行改动需要补测试/);
   await expect(composer).toHaveValue(/print\('hello world'\)/);
@@ -911,7 +911,7 @@ test("switches conversation tabs and keeps drafts", async ({ page }) => {
   });
   await page.goto("/w/ws-1/code");
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
-  const composer = page.getByPlaceholder("询问实现细节、调用链、影响面…");
+  const composer = page.getByPlaceholder("和 CodeHive 一起工作");
 
   await page.getByRole("button", { name: "会话记录" }).click();
   await page.getByText("First task").click();
@@ -1138,7 +1138,7 @@ test("renders a question inline and records the answer", async ({ page }) => {
   await page.goto("/w/ws-1/code");
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
 
-  const composer = page.getByPlaceholder("询问实现细节、调用链、影响面…");
+  const composer = page.getByPlaceholder("和 CodeHive 一起工作");
   await composer.fill("Please change something");
   await composer.press("Enter");
 
@@ -1215,7 +1215,7 @@ test("opens the AI panel and session history", async ({ page }) => {
   await page.goto("/w/ws-1/code");
 
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
-  await expect(page.getByPlaceholder("询问实现细节、调用链、影响面…")).toBeVisible();
+  await expect(page.getByPlaceholder("和 CodeHive 一起工作")).toBeVisible();
   await expect(page.getByText("询问 CodeHive")).toBeVisible();
   await expect(
     page.getByRole("complementary", { name: "AI 助手" }).getByText("test-model"),
@@ -1223,4 +1223,24 @@ test("opens the AI panel and session history", async ({ page }) => {
 
   await page.getByRole("button", { name: "会话记录" }).click();
   await expect(page.getByPlaceholder("搜索会话…")).toBeVisible();
+});
+
+test("requires confirmation before enabling full access", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/w/ws-1/code");
+  await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
+
+  await page.getByRole("button", { name: "访问权限" }).click();
+  await expect(page.getByText("帮我批准")).toBeVisible();
+  await page.getByRole("menuitemradio", { name: /完全访问/ }).click();
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("要开启完全访问权限吗？")).toBeVisible();
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(page.getByRole("button", { name: "访问权限" })).toContainText("请求批准");
+
+  await page.getByRole("button", { name: "访问权限" }).click();
+  await page.getByRole("menuitemradio", { name: /完全访问/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "确认" }).click();
+  await expect(page.getByRole("button", { name: "访问权限" })).toContainText("完全访问");
 });

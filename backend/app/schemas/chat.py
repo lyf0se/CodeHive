@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -24,6 +24,8 @@ class ChatRequest(BaseModel):
     regenerate: bool = False
     # 编辑某条用户消息并重发：更新该消息，删除其后的所有消息。
     edit_message_id: uuid.UUID | None = None
+    # 访问权限：ask 全部询问，auto 只问风险操作，full 不再询问。
+    approval_mode: Literal["ask", "auto", "full"] = "ask"
 
 
 class ChangedFileOut(BaseModel):

@@ -658,3 +658,20 @@
 - **相关文件**：`backend/app/services/console_service.py`、`backend/app/api/console.py`、
   `backend/app/schemas/console.py`、`frontend/src/features/console/consoleStore.ts`、
   `frontend/src/components/layout/BottomPanel.tsx`
+
+## 2026-11-03 输入框改版与访问权限模式
+
+- **现象**：聊天输入框是功能按钮堆叠的窄条，没有访问权限的概念；MCP 工具默认一律
+  弹窗，危险技能命令也总是打断。
+- **解决**：输入框改为圆角卡片：`+` 技能菜单、访问权限 pill、上下文环、模型设置入口、
+  运行与圆形发送按钮。新增三种权限：请求批准（所有 MCP 工具弹窗）、帮我批准
+  （只对非只读工具弹窗，工具名按 `server__tool` 取后半段前缀判断）、完全访问
+  （不再弹窗，危险技能命令直接执行）。选择完全访问先弹出确认框，取消不改状态；
+  模式存 `localStorage` 并随聊天请求发送 `approval_mode`。
+- **验证**：新增 `ApprovalModeControl` 单测（立即切换 / 完全访问需确认 / 确认后生效）、
+  后端 `test_approval_mode.py`（ask / auto / full 策略与只读前缀）、Playwright
+  `requires confirmation before enabling full access`；前端 61 个 Vitest、27 条
+  Playwright、后端全量、生产构建全过。
+- **相关文件**：`frontend/src/features/chat/ApprovalModeControl.tsx`、
+  `frontend/src/store/approvalMode.ts`、`frontend/src/features/chat/AiPanel.tsx`、
+  `backend/app/services/chat_service.py`、`backend/app/schemas/chat.py`

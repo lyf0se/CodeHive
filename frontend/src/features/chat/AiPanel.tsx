@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Archive,
+  ArrowUp,
   ArrowUpRight,
   Bot,
   ChevronRight,
@@ -50,6 +51,7 @@ import {
 } from "@/store/chatInteractions";
 import { useSendBehavior, type SendBehavior } from "@/store/sendBehavior";
 import { useSettingsStore } from "@/store/settings";
+import { ApprovalModeControl } from "./ApprovalModeControl";
 import { ContextBreakdown } from "./ContextBreakdown";
 import { ContextRing } from "./ContextRing";
 import { ChangesStrip, PlanStrip, RuntimeStrip, latestSteps, latestTodos } from "./TurnContext";
@@ -775,7 +777,7 @@ export function AiPanel({
       </div>
 
       <div className="shrink-0 border-t border-line p-2">
-        <div className="relative rounded-lg border border-line bg-ink-950/60 p-1.5 transition focus-within:border-accent/35">
+        <div className="relative rounded-2xl border border-line bg-ink-950/60 p-2 transition focus-within:border-accent/35">
           {menu ? (
             <div
               ref={menuListRef}
@@ -950,17 +952,26 @@ export function AiPanel({
                 ? t("chat.placeholderNoIndex")
                 : pending
                   ? t("chat.queueInterjectPlaceholder")
-                  : t("chat.placeholder")
+                  : t("chat.composerPlaceholder")
             }
             disabled={!hasIndex}
-            className="min-h-[44px] resize-none border-0 bg-transparent px-1 py-1 text-ui focus:ring-0"
+            className="min-h-[56px] resize-none border-0 bg-transparent px-1 py-1 text-ui focus:ring-0"
           />
-          <div className="flex items-center gap-1 px-1">
-            <span className="hidden min-w-0 items-center gap-1 font-mono text-tiny text-slate-600 sm:flex">
-              <Sparkles className="h-2.5 w-2.5 shrink-0 text-accent/70" />
-              <span className="max-w-[140px] truncate">
-                {aiConfig.data?.llm?.model || "—"}
-              </span>
+          <div className="mt-1 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setMenu({ kind: "skill", query: "" });
+                composerRef.current?.focus();
+              }}
+              title={t("chat.skillMenu")}
+              aria-label={t("chat.skillMenu")}
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-line text-slate-500 transition hover:border-line-strong hover:text-slate-200"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+            <ApprovalModeControl />
+            <div className="ml-auto flex min-w-0 items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setContextOpen(true)}
@@ -968,57 +979,56 @@ export function AiPanel({
                   conversationId ? `${usedPct.toFixed(1)}%` : "—"
                 }`}
                 aria-label={t("chat.contextTitle")}
-                className="inline-flex shrink-0 items-center rounded p-0.5 transition hover:bg-white/[0.06]"
+                className="hidden shrink-0 items-center rounded p-0.5 transition hover:bg-white/[0.06] sm:inline-flex"
               >
                 <ContextRing pct={conversationId ? usedPct : 0} size={12} />
               </button>
-              {pending ? (
-                <span className="hidden shrink-0 text-slate-600 md:inline">
-                  {t(
-                    sendBehavior === "queue"
-                      ? "chat.pendingHintQueue"
-                      : "chat.pendingHintInterject",
-                  )}
+              <button
+                type="button"
+                onClick={() => openSettings("ai")}
+                title={t("chat.modelSettings")}
+                aria-label={t("chat.modelSettings")}
+                className="hidden min-w-0 items-center gap-0.5 font-mono text-tiny text-slate-500 transition hover:text-slate-200 sm:flex"
+              >
+                <span className="max-w-[130px] truncate">
+                  {aiConfig.data?.llm?.model || "—"}
                 </span>
-              ) : null}
-            </span>
-            {pending ? (
-              <div className="ml-auto flex items-center gap-1">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  className="h-6 px-2 text-micro"
-                  onClick={stop}
-                >
-                  {t("chat.stop")}
-                </Button>
-                <Button
-                  size="sm"
-                  variant={sendBehavior === "queue" ? "primary" : "secondary"}
-                  className="h-6 px-2 text-micro"
-                  onClick={() => void send()}
-                  disabled={!input.trim()}
-                  title={t("chat.queueAction")}
-                  aria-label={t("chat.queueAction")}
-                >
-                  <Clock3 className="h-2.5 w-2.5" />
-                  {t("chat.queueAction")}
-                </Button>
-                <Button
-                  size="sm"
-                  variant={sendBehavior === "interject" ? "primary" : "secondary"}
-                  className="h-6 px-2 text-micro"
-                  onClick={() => void interject()}
-                  disabled={!input.trim() || !conversationId}
-                  title={t("chat.interjectHint")}
-                  aria-label={t("chat.interjectAction")}
-                >
-                  <MessageSquarePlus className="h-2.5 w-2.5" />
-                  {t("chat.interjectAction")}
-                </Button>
-              </div>
-            ) : (
-              <div className="ml-auto flex items-center gap-1">
+                <ChevronRight className="h-3 w-3 shrink-0 rotate-90 text-slate-600" />
+              </button>
+              {pending ? (
+                <>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="h-6 px-2 text-micro"
+                    onClick={stop}
+                  >
+                    {t("chat.stop")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={sendBehavior === "queue" ? "primary" : "secondary"}
+                    className="h-6 px-2 text-micro"
+                    onClick={() => void send()}
+                    disabled={!input.trim()}
+                    title={t("chat.queueAction")}
+                    aria-label={t("chat.queueAction")}
+                  >
+                    <Clock3 className="h-2.5 w-2.5" />
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={sendBehavior === "interject" ? "primary" : "secondary"}
+                    className="h-6 px-2 text-micro"
+                    onClick={() => void interject()}
+                    disabled={!input.trim() || !conversationId}
+                    title={t("chat.interjectHint")}
+                    aria-label={t("chat.interjectAction")}
+                  >
+                    <MessageSquarePlus className="h-2.5 w-2.5" />
+                  </Button>
+                </>
+              ) : (
                 <Button
                   size="sm"
                   variant="secondary"
@@ -1030,19 +1040,19 @@ export function AiPanel({
                   aria-label={t("chat.runHint")}
                 >
                   {startChangeRun.isPending ? null : <Play className="h-2.5 w-2.5" />}
-                  {t("chat.runAction")}
                 </Button>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  className="h-6 px-2 text-micro"
-                  onClick={() => void send()}
-                  disabled={!hasIndex || !input.trim() || startChangeRun.isPending}
-                >
-                  {t("chat.send")}
-                </Button>
-              </div>
-            )}
+              )}
+              <button
+                type="button"
+                onClick={() => void send()}
+                disabled={!hasIndex || !input.trim() || startChangeRun.isPending}
+                title={t("chat.send")}
+                aria-label={t("chat.send")}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent text-ink-950 transition hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ArrowUp className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         </div>
       </div>

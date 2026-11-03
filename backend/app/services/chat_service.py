@@ -305,6 +305,8 @@ class PreparedChat:
     context_stats: dict[str, int] = field(default_factory=dict)
     # 提问时刻的工作区快照；回答结束后据此计算本轮 changed_files。
     changes_before: git_service.WorktreeSnapshot | None = None
+    # 本次请求的访问权限，决定 MCP 工具与危险技能命令是否弹窗。
+    approval_mode: str = "ask"
     changed_files: list[dict[str, str]] = field(default_factory=list)
 
 
@@ -686,6 +688,7 @@ async def prepare_chat(
         direct_answer=direct_answer,
         context_stats=stats,
         changes_before=changes_before,
+        approval_mode=payload.approval_mode,
     )
 
 
@@ -915,7 +918,7 @@ async def _expand_commands_stream(
             "args": command[:120],
         }
         approved = True
-        if is_dangerous_command(command):
+        if prepared.approval_mode != "full" and is_dangerous_command(command):
             item = interactions.create(
                 "approval", {"tool": "skill_command", "args": command}
             )
@@ -1270,7 +1273,7 @@ async def _run_tool_loop(
                     )
                     continue
 
-                if _approval_required(call.name, mapping):
+                if _approval_required(call.name, mapping, prepared.approval_mode):
                     entry = mapping[call.name]
                     item = interactions.create(
                         "approval", {"tool": call.name, "args": call.arguments}
@@ -1394,11 +1397,41 @@ async def _run_subagent(
     return result.as_tool_output()
 
 
-def _approval_required(name: str, mapping: dict[str, Any]) -> bool:
+_READ_ONLY_TOOL_PREFIXES = (
+    "get",
+    "list",
+    "search",
+    "read",
+    "query",
+    "fetch",
+    "describe",
+    "show",
+    "find",
+    "lookup",
+    "count",
+    "check",
+    "inspect",
+)
+
+
+def _tool_is_read_only(name: str) -> bool:
+    # MCP 工具名是 ``server__tool``，只看工具本身的名字。
+    tool = name.split("__", 1)[-1] if "__" in name else name
+    return tool.lower().startswith(_READ_ONLY_TOOL_PREFIXES)
+
+
+def _approval_required(
+    name: str, mapping: dict[str, Any], mode: str = "ask"
+) -> bool:
+    """MCP 工具是否需要人工批准；ask 全问，auto 只问风险操作，full 不问。"""
     entry = mapping.get(name)
     if entry is None:
         return False
-    return bool(getattr(entry[0], "require_approval", True))
+    if mode == "full":
+        return False
+    if mode == "auto":
+        return not _tool_is_read_only(name)
+    return True
 
 
 def _merge_citations(
