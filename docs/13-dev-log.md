@@ -608,3 +608,19 @@
   `backend/app/schemas/agent.py`、`frontend/src/features/runs/PrPanel.tsx`、
   `frontend/src/lib/api.ts`、`frontend/src/lib/types.ts`、
   `frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 真实 GitHub PR/CI 验证
+
+- **现象**：`gh pr create` / `gh pr checks` 只有单测和 mock e2e，无法确认真实 GitHub
+  仓库上的行为；第一次在临时浅克隆里创建 PR 时 gh 报
+  `you must first push the current branch to a remote, or use the --head flag`，
+  但分支其实已经 push 并设置了 upstream。
+- **根因**：浅克隆/未完整 fetch 的场景下 `gh pr create` 不能可靠推断当前 head
+  分支；只靠 upstream 不够。
+- **解决**：创建 PR 时显式传 `--head <branch>`，并把参数组装抽成
+  `build_pr_create_args` 加回归测试。随后在私有仓库 `lyf0se/CodeHive` 的临时分支
+  `codehive/pr-smoke-20261103` 上真实创建 PR #1，轮询到 `Backend tests` 和
+  `Frontend checks` 两个 job 均 success；验证后已关闭 PR、删除分支并清理临时克隆。
+- **验证**：PR #1 状态 CLOSED，两个检查 success；`tests/test_pr.py` 8 项通过；
+  后端全量、前端 typecheck / 47 Vitest / 23 Playwright / 构建全过。
+- **相关文件**：`backend/app/services/pr_service.py`、`backend/tests/test_pr.py`

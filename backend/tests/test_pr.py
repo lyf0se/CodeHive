@@ -106,6 +106,17 @@ def test_parses_gh_pr_url() -> None:
     assert number == 42
 
 
+def test_pr_create_args_include_head_and_draft() -> None:
+    args = pr_service.build_pr_create_args(
+        "title", "body", "main", "codehive/demo", draft=True
+    )
+
+    assert args[:2] == ["pr", "create"]
+    assert args[args.index("--base") + 1] == "main"
+    assert args[args.index("--head") + 1] == "codehive/demo"
+    assert "--draft" in args
+
+
 def test_parses_pr_checks() -> None:
     checks = pr_service.parse_pr_checks(
         [

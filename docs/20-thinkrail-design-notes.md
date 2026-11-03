@@ -416,7 +416,9 @@ CodeHive 现在是右对齐气泡（`max-w-[88%]`）+ 左侧助手文本。AI �
 文件数；可复制，或调用 `gh pr create` 创建 PR（可选 Draft），成功后把 URL / 编号
 写回 `run.result.pr`。CI 区通过 `gh pr checks <url> --json` 读取检查项，失败/进行中
 用不同颜色和图标展示，PR 链接刷新后仍在。不自动 push / merge；要求先应用 diff、
-提交并推送当前分支，且 `gh` 已登录。
+提交并推送当前分支，且 `gh` 已登录。已在私有仓库用临时分支真实创建 PR 并观察到
+Backend tests / Frontend checks 成功，随后关闭 PR 与删除分支；浅克隆下
+`gh pr create` 需要显式 `--head`，该修复已落库并加回归测试。
 
 **状态（2026-11-03）：worktree 管理已实现。** SCM 视图新增工作树区：列出主工作区与
 CodeHive 管理的任务 worktree（分支 / 路径 / 主标记），可创建独立分支

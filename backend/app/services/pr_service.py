@@ -172,6 +172,31 @@ def _parse_pr(stdout: str) -> tuple[str, int | None]:
     return url, int(number_match.group(1)) if number_match else None
 
 
+def build_pr_create_args(
+    title: str,
+    body: str,
+    base: str,
+    branch: str,
+    draft: bool = False,
+) -> list[str]:
+    args = [
+        "pr",
+        "create",
+        "--title",
+        title.strip()[:200],
+        "--body",
+        body,
+        "--base",
+        base,
+        # 显式指定 head：浅克隆或未设置 upstream 时 gh 无法自动推断当前分支。
+        "--head",
+        branch,
+    ]
+    if draft:
+        args.append("--draft")
+    return args
+
+
 async def create_pull_request(
     run: AgentRun,
     workspace: Workspace,
@@ -197,18 +222,9 @@ async def create_pull_request(
     if base_ref.startswith("-") or not git_service.REF_PATTERN.match(base_ref):
         raise AppError(400, "invalid_git_base", "invalid PR base")
 
-    args = [
-        "pr",
-        "create",
-        "--title",
-        title.strip()[:200] or pr_title(run),
-        "--body",
-        body,
-        "--base",
-        base_ref,
-    ]
-    if draft:
-        args.append("--draft")
+    args = build_pr_create_args(
+        title.strip()[:200] or pr_title(run), body, base_ref, branch, draft
+    )
     environment = os.environ.copy()
     environment["GH_PROMPT_DISABLED"] = "1"
     process = await asyncio.create_subprocess_exec(
