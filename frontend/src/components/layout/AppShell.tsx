@@ -247,7 +247,18 @@ export function AppShell() {
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-ink-950">
-      <div className="flex min-h-0 flex-1">
+      <Topbar
+        current={current}
+        workspaces={workspaces.data ?? []}
+        sideOpen={layout.sideOpen}
+        aiOpen={layout.aiOpen}
+        panelOpen={layout.panelOpen}
+        onMenu={() => setMobileOpen(true)}
+        onToggleSide={() => setLayout((value) => ({ ...value, sideOpen: !value.sideOpen }))}
+        onToggleAi={() => setLayout((value) => ({ ...value, aiOpen: !value.aiOpen }))}
+        onTogglePanel={() => setLayout((value) => ({ ...value, panelOpen: !value.panelOpen }))}
+      />
+      <div className="flex min-h-0 flex-1 gap-1.5 p-1.5">
         <ActivityBar
           workspaceId={current?.id}
           activeView={layout.view}
@@ -273,20 +284,7 @@ export function AppShell() {
           </>
         ) : null}
 
-        <div className="ml-1.5 flex min-w-0 flex-1 flex-col gap-1.5">
-          <Topbar
-            current={current}
-            workspaces={workspaces.data ?? []}
-            sideOpen={layout.sideOpen}
-            aiOpen={layout.aiOpen}
-            panelOpen={layout.panelOpen}
-            onMenu={() => setMobileOpen(true)}
-            onToggleSide={() => setLayout((value) => ({ ...value, sideOpen: !value.sideOpen }))}
-            onToggleAi={() => setLayout((value) => ({ ...value, aiOpen: !value.aiOpen }))}
-            onTogglePanel={() => setLayout((value) => ({ ...value, panelOpen: !value.panelOpen }))}
-          />
-
-          <div className="flex min-h-0 flex-1 gap-1.5 pb-1.5 pr-1.5">
+        <div className="flex min-w-0 flex-1 gap-1.5">
             <div className="flex min-w-0 flex-1 flex-col gap-1.5">
               <main className="relative min-h-0 flex-1 overflow-hidden rounded-xl border border-line bg-ink-950">
                 {missing ? (
@@ -350,7 +348,6 @@ export function AppShell() {
                 />
               </>
             ) : null}
-          </div>
         </div>
       </div>
 
