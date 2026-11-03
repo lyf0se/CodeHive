@@ -1,0 +1,17 @@
+﻿id,workspace,category,task_type,agent_mode,reviewer,spec,approve,status,applied,success,iterations,interventions,diff_lines,duration_s,tokens_in,tokens_out,tokens_total,citations,steps,test_before,test_after,test_passed_after_apply,review_verdict,reviewer_rejections,test_failures,rework_sources,reviewer_unstable,tool_calls,delegations,subagent_roles,budget_exhausted,run_id,error
+py-bug-001,examples/sample-python,bugfix,change,multi,off,on,auto,completed,1,1,0,2,64,50.88,6582,1982,8564,8,4,passed,passed,1,skipped,0,0,,0,0,0,{},0,ff78649a-289e-4e8c-953c-01f4f0fd182d,
+py-bug-002,examples/sample-python,bugfix,change,multi,off,on,auto,completed,1,1,0,2,32,58.81,6197,2175,8372,8,4,passed,passed,1,skipped,0,0,,0,0,0,{},0,65b39fb8-eb17-464e-a87b-97b74d60e763,
+py-feat-001,examples/sample-python,feature,change,multi,off,on,auto,completed,1,1,0,2,52,56.79,7032,2299,9331,8,4,passed,passed,1,skipped,0,0,,0,0,0,{},0,1be62e6b-a214-4192-b2e5-4f3c550a9cd5,
+py-feat-002,examples/sample-python,feature,change,multi,off,on,auto,completed,1,1,1,2,73,87.17,13031,3739,16770,8,6,passed,passed,1,skipped,0,1,tests,0,0,0,{},0,71c9bb08-67db-40ee-a88b-f55ae61e5e19,
+py-ref-001,examples/sample-python,refactor,change,multi,off,on,auto,completed,1,1,0,2,17,58.81,8393,1777,10170,8,4,passed,passed,1,skipped,0,0,,0,0,0,{},0,a0b8d71b-2b34-4f27-a281-e84344a08aeb,
+py-test-001,examples/sample-python,test,change,multi,off,on,auto,completed,1,1,1,2,22,66.70,12266,2880,15146,8,6,passed,passed,1,skipped,0,1,tests,0,0,0,{},0,a3ee8251-cb1a-4943-8492-08fd83b991cb,
+jv-bug-001,examples/sample-java,bugfix,change,multi,off,on,auto,completed,1,1,1,2,106,151.73,16365,4365,20730,8,6,passed,passed,1,skipped,0,1,tests,0,0,0,{},0,8bc7c8b3-25bc-4a42-9373-2ececb53c815,
+jv-bug-002,examples/sample-java,bugfix,change,multi,off,on,auto,completed,1,1,0,2,33,58.88,7768,2361,10129,8,4,passed,passed,1,skipped,0,0,,0,0,0,{},0,86974ec9-b686-4ea4-9809-3def7b62829f,
+jv-feat-001,examples/sample-java,feature,change,multi,off,on,auto,completed,1,1,0,2,71,70.83,8298,2577,10875,8,4,passed,passed,1,skipped,0,0,,0,0,0,{},0,67aa8602-b403-4e6c-89b0-ae3f042d93dc,
+jv-ref-001,examples/sample-java,refactor,change,multi,off,on,auto,completed,1,1,0,2,20,60.80,8913,2088,11001,8,4,passed,passed,1,skipped,0,0,,0,0,0,{},0,49618192-7aa2-476f-8dd3-fe9ec4909be8,
+jv-test-001,examples/sample-java,test,change,multi,off,on,auto,completed,1,1,0,2,29,44.70,7861,1685,9546,8,4,passed,passed,1,skipped,0,0,,0,0,0,{},0,bd01380a-ebc6-4649-aecb-156cc7c70b38,
+py-hard-001,examples/sample-python,feature,change,multi,off,on,auto,failed,0,0,2,1,123,159.74,18308,7358,25666,8,8,failed,,0,skipped,0,3,tests,0,0,0,{},0,1aa59467-57f3-4c48-9d13-ebc061993816,review_or_tests_not_passed
+py-hard-002,examples/sample-python,feature,change,multi,off,on,auto,completed,1,1,0,2,63,52.78,7248,2166,9414,8,4,passed,passed,1,skipped,0,0,,0,0,0,{},0,469a53ca-da15-49c1-869a-9decd8cca2dc,
+py-hard-003,examples/sample-python,feature,change,multi,off,on,auto,completed,1,1,0,2,94,109.14,8226,3347,11573,8,4,passed,passed,1,skipped,0,0,,0,0,0,{},0,a1a291f6-7217-42b0-924e-058635f0c585,
+jv-hard-001,examples/sample-java,feature,change,multi,off,on,auto,completed,1,1,2,2,112,232.51,22878,7715,30593,8,8,passed,passed,1,skipped,0,2,tests,0,0,0,{},0,e7da0c37-5662-4134-bdb5-28c4d6d09622,
+jv-hard-002,examples/sample-java,refactor,change,multi,off,on,auto,completed,1,1,0,2,140,101.20,8089,3920,12009,8,4,passed,passed,1,skipped,0,0,,0,0,0,{},0,6e866105-5c9d-465c-a903-b0347238d295,

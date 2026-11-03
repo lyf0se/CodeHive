@@ -1,0 +1,4 @@
+﻿task_id,arm,correctness,minimality,test_result,hallucination,note
+py-ref-001,G2,,,,,
+py-hard-001,G2,,,,,
+jv-hard-001,G2,,,,,

@@ -83,6 +83,17 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
         tool_extra_body={"enable_thinking": True},
     ),
     ProviderPreset(
+        id="xfyun-thinking",
+        label="讯飞星火 · 思考模式",
+        description="spark-x2.6 开启思考链，适合复杂代码任务，但更慢更贵。",
+        base_url="https://maas-api.cn-huabei-1.xf-yun.com/v1",
+        models=(ModelPreset("spark-x2.6", "spark-x2.6 · 深度推理"),),
+        default_model="spark-x2.6",
+        docs_url="https://maas.xfyun.cn/",
+        extra_body={"enable_thinking": True},
+        tool_extra_body={"enable_thinking": True},
+    ),
+    ProviderPreset(
         id="deepseek",
         label="DeepSeek",
         description="OpenAI 兼容接口，deepseek-chat 通用、deepseek-reasoner 推理。",

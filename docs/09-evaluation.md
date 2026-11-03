@@ -1811,3 +1811,87 @@ targeted 数据集同 §23.7（4 题）：
    Reviewer 对“只实现一半”的 feature 的拦截；这两类是本轮主要失败源。
 4. Spark 的正式 rubric 已写入各 run 的 `agent_review.csv` / `agent_score.md`；
    自动口径与 rubric 口径都保留在表中。
+
+### 23.13 Spark 失败项修复（2026-11-03，targeted）
+
+针对 §23.12 的三类失败做了管线修复：
+
+- **Planner goal grounding**：从目标文本解析被点名的文件（如 `service.py` /
+  `discount.py`），按实际工作区路径加入候选文件；fallback spec 也做 grounding，
+  并把目标文件加入 `likely_files`、移除矛盾的非目标条目。Planner 解析支持
+  Markdown 围栏/前后缀 JSON，`max_tokens` 2400 → 4096。
+- **Coder 输出兜底**：支持 `file_contents` 返回完整文件内容，由服务端与当前文件
+  求 diff，绕开 Spark 写不准 context 的问题；连续失败会强制要求完整文件内容，
+  并重复提示“返回原文等于没有完成”。还加入测试失败 expected/actual 摘要和
+  “优先修测试期望”的提示。
+- **Reviewer 覆盖门禁**：确定性地检查 Spec/目标点名的文件与要求的测试是否出现在
+  diff 中；缺失时强制 `revise`，不再完全依赖 Reviewer 判断。
+
+targeted 结果（3 题：`py-ref-001` / `py-hard-001` / `jv-hard-001`）：
+
+| 臂 | 通过 | 通过项 | 失败项 |
+|---|---:|---|---|
+| G0（spec off） | 2/3 | `py-ref-001`、`jv-hard-001` | `py-hard-001` |
+| G1（spec on） | 2/3 | `py-ref-001`、`jv-hard-001` | `py-hard-001` |
+| G2（reviewer on） | 2/3 | `py-ref-001`、`jv-hard-001` | `py-hard-001` |
+
+- `py-ref-001` 的 “no unified diff” 已通过 `file_contents` 兜底解决。
+- `jv-hard-001` 的 patch context mismatch 已通过完整文件内容/上下文回灌解决。
+- `py-hard-001` 仍失败，但原因变成 **Spark 自己写的测试期望错误**：
+  `3*100*0.1=30` 被写成期望 10，`5*100*0.2=100` 被写成期望 20；生产实现符合
+  Spec，Coder 在多轮里重复错误测试期望。Reviewer 还会编造部分 expected/actual
+  （例如 3.25/3.5），说明这是模型算术/测试生成能力问题，不是上下文或应用链路问题。
+- 尝试 `xfyun-thinking`（开启思考链）时后端 LLM 请求失败/超时，未得到有效结果；
+  已恢复 `xfyun` 关闭思考的配置。
+- 修复后未重跑完整 16 题矩阵，只做了上述 targeted；全量后端 pytest 通过。
+
+### 23.14 修复后 Spark 完整矩阵（2026-11-03）
+
+在 §23.13 的管线修复后，用 16 题重跑 G0–G2（Spark 关闭 thinking；G3 不跑）：
+
+| 臂 | 自动成功 | 正式 rubric | tokens | 平均时延 | 主要失败 |
+|---|---:|---:|---:|---:|---|
+| G0（spec off） | 15/16 | 15/16 = 0.9375 | 131,663 | 51.9s | `py-ref-001`：file_contents 与原文相同 |
+| G1（spec on） | 15/16 | 15/16 = 0.9375 | 234,537 | 92.5s | `py-hard-001`：Spark 自己写错测试期望 |
+| G2（reviewer on） | 14/16 | 14/16 = 0.8750 | 436,888 | 108.0s | `py-hard-001`、`py-hard-003`：后者缺 `Order.note`，Reviewer 拦住了但 Coder 3 轮没补齐 |
+
+对比 §23.12 修复前：G0/G1 从 14/16 提升到 15/16；G2 从 rubric 15/16 降到
+14/16。修复不是单调的——Reviewer 覆盖率门禁能抓到更多半实现，但 Spark
+在 3 轮内修不回来，反而把 G2 的 `py-hard-003` 变成了失败。
+
+G0/G1 的失败仍是模型自身能力问题：G0 Coder 返回了与原文相同的完整文件；
+G1 Coder 的测试期望算错（3 件应为 30 却写 10，5 件应为 100 却写 20）。
+G2 的 `py-hard-003` 是 Planner/Spec 没把 `Order.note` 所在的 `app/models.py`
+纳入目标，Reviewer 正确拦截，但 Coder 未补齐。
+
+正式 rubric 已写入三个 `agent_review.csv` / `agent_score.md`。§23.15 记录
+第二轮重复结果；完整 Spark 矩阵仍不建议作为论文主实验，主实验仍是 qwen
+§23.9。
+
+### 23.15 Spark 修复后第二轮（r2）与方差
+
+同一配置再跑一轮 16 题（automatic；r2 未做正式 rubric）：
+
+| 臂 | 第一轮 | 第二轮 | 均值 | tokens（两轮） | 时延（两轮） |
+|---|---:|---:|---:|---:|---:|
+| G0 | 15/16 = 0.9375 | 12/16 = 0.7500 | 13.5/16 = 0.8438 | 131,663 / 160,960 | 51.9s / 63.6s |
+| G1 | 15/16 = 0.9375 | 15/16 = 0.9375 | 15/16 = 0.9375 | 234,537 / 219,889 | 92.5s / 88.8s |
+| G2 | 14/16 = 0.8750 | 14/16 = 0.8750 | 14/16 = 0.8750 | 436,888 / 422,082 | 108.0s / 102.8s |
+
+r2 失败集：
+
+- G0：`py-ref-001`（file_contents 与原文相同）、`py-test-001`、`py-hard-001`、
+  `jv-hard-001`。
+- G1：`py-hard-001`。
+- G2：`py-feat-002`、`py-hard-001`。
+
+结论：
+
+1. **G1/G2 的成功数两轮一致**，但失败题会换（G2 的 `py-hard-003` 换成
+   `py-feat-002`），说明 Spark 的稳定性主要差在“哪道难题失败”，而不是总体
+   是否接近 qwen。
+2. **G0 方差最大**（0.75–0.9375），无 Reviewer 的单闸门更容易被模型输出波动
+   放大。
+3. 即使按较好一轮，Spark 也低于 qwen 的 15–16/16；按两轮均值更明显。
+   qwen 仍是主实验模型，Spark 是额度约束下的运行配置。
+4. r2 仅记录 automatic 结果；正式 rubric 仍只对第一轮（§23.14）填写。

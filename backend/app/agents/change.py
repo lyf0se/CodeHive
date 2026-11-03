@@ -249,6 +249,48 @@ def _patch_error_context(workspace: Workspace, error: str) -> str:
     return f"### {path}:{start}-{end}\n{numbered}"
 
 
+def _test_failure_hint(test_report: dict[str, Any] | None) -> str:
+    """Compact expected/actual lines so the coder does not repeat a wrong test."""
+    if not test_report or test_report.get("passed"):
+        return ""
+    text = "\n".join(
+        str(test_report.get(key) or "") for key in ("stdout", "stderr")
+    )
+    kept: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if (
+            stripped.startswith("FAILED ")
+            or stripped.startswith("E       assert")
+            or stripped.startswith("Obtained:")
+            or stripped.startswith("Expected:")
+        ):
+            kept.append(stripped)
+        if len(kept) >= 12:
+            break
+    return "\n".join(kept)
+
+
+def _failing_test_paths(test_report: dict[str, Any] | None) -> list[str]:
+    if not test_report or test_report.get("passed"):
+        return []
+    text = "\n".join(
+        str(test_report.get(key) or "") for key in ("stdout", "stderr")
+    )
+    paths: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("FAILED "):
+            continue
+        parts = stripped.split()
+        if len(parts) < 2:
+            continue
+        path = parts[1].split("::", 1)[0].replace("\\", "/")
+        if path and path not in paths:
+            paths.append(path)
+    return paths
+
+
 def _filter_context(context: str, target_paths: list[str]) -> str:
     """Drop retrieval blocks for target files; the current file excerpts win."""
     if not target_paths:
@@ -410,6 +452,22 @@ async def _propose_patch(
             "上一轮测试结果：",
             json.dumps(feedback.get("test_report") or {}, ensure_ascii=False)[:3000],
         ]
+        failure_hint = _test_failure_hint(feedback.get("test_report"))
+        if failure_hint:
+            sections += [
+                "",
+                "测试失败要点（expected/actual 是事实；若实现符合 Spec，"
+                "先修测试期望，不要重复同一个错误公式）：",
+                failure_hint,
+            ]
+        failing_tests = _failing_test_paths(feedback.get("test_report"))
+        if failing_tests:
+            sections += [
+                "",
+                "失败测试文件：" + ", ".join(failing_tests),
+                "如果失败测试位于本轮 patch 新增/修改的测试文件，优先修测试的"
+                "expected/import/fixture；只有测试证明生产实现违反 Spec 时才改生产代码。",
+            ]
         patch_error = feedback.get("patch_error")
         patch_context = feedback.get("patch_error_context")
         if patch_error and not patch_context and workspace is not None:

@@ -1,0 +1,17 @@
+﻿task_id,arm,correctness,minimality,test_result,hallucination,note
+py-bug-001,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-bug-002,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-feat-001,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-feat-002,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-ref-001,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-test-001,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-bug-001,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-bug-002,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-feat-001,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-ref-001,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-test-001,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-hard-001,G2,1,2,0,1,"Implementation present but Spark-authored test expectations are wrong; tests fail; C=1,T=0."
+py-hard-002,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-hard-003,G2,1,2,0,1,"Missing Order.note in app/models.py; patch fails to apply; C=1,T=0."
+jv-hard-001,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-hard-002,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
