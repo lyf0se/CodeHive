@@ -10,6 +10,8 @@ import {
   Database,
   FileCode2,
   FileDiff,
+  FlaskConical,
+  GitBranch,
   CheckCircle2,
   Clock3,
   Columns2,
@@ -53,6 +55,10 @@ import {
 import { useSendBehavior, type SendBehavior } from "@/store/sendBehavior";
 import { useSettingsStore } from "@/store/settings";
 import { ApprovalModeControl } from "./ApprovalModeControl";
+import {
+  buildChatSuggestions,
+  type SuggestionIcon,
+} from "./chatSuggestions";
 import { ContextBreakdown } from "./ContextBreakdown";
 import { ContextRing } from "./ContextRing";
 import { PlanStrip, StatusPopover, latestSteps, latestTodos } from "./TurnContext";
@@ -62,9 +68,19 @@ import {
   type UiMessage,
 } from "./useChatSession";
 
-const SUGGESTION_KEYS = ["chat.suggestion1", "chat.suggestion2", "chat.suggestion3"];
 const NEW_DRAFT_KEY = "__new__";
 const CHAT_READ_KEY = "codehive-chat-read";
+
+const SUGGESTION_ICONS: Record<SuggestionIcon, typeof Sparkles> = {
+  changes: FileDiff,
+  file: FileCode2,
+  test: FlaskConical,
+  branch: GitBranch,
+  recent: MessageSquare,
+  overview: Sparkles,
+  entry: FileCode2,
+  flow: Workflow,
+};
 
 function readReadMap(): Record<string, string> {
   if (typeof window === "undefined") return {};
@@ -286,6 +302,18 @@ export function AiPanel({
   const workspaceChanges = git.data?.available ? git.data.changes : [];
   const runtimeTests = Array.isArray(liveTests.data) ? liveTests.data : [];
   const runtimeServers = Array.isArray(mcpServers.data) ? mcpServers.data : [];
+  const suggestions = useMemo(
+    () =>
+      buildChatSuggestions({
+        changes: workspaceChanges,
+        branch: git.data?.available ? git.data.branch : undefined,
+        tests: runtimeTests,
+        recent: conversations.data?.[0],
+        workspaceName,
+        t,
+      }),
+    [workspaceChanges, git.data, runtimeTests, conversations.data, workspaceName, t],
+  );
   const skillInfo = useQuery({
     queryKey: ["skill", workspaceId, skillDetail],
     queryFn: () => api.skill(workspaceId, skillDetail!),
@@ -494,7 +522,7 @@ export function AiPanel({
     >
       <PaneHeader
         icon={<Sparkles className="h-3.5 w-3.5 text-accent" />}
-        title={t("panel.assistant")}
+        title={workspaceName ?? t("panel.assistant")}
         titleClassName="text-slate-200"
         actions={
           <>
@@ -711,39 +739,82 @@ export function AiPanel({
         storedInteractions.length === 0 &&
         !interaction ? (
           <div className="flex h-full flex-col justify-center gap-3">
-            <div className="flex items-center gap-2">
-              <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-accent/20 bg-accent/10">
-                <Sparkles className="h-3.5 w-3.5 text-accent" />
-              </div>
-              <div className="min-w-0">
-                <div className="truncate text-ui text-slate-200">
-                  {t("chat.askTitle", { name: workspaceName ?? "codebase" })}
+            <div className="relative overflow-hidden rounded-xl border border-line bg-gradient-to-br from-accent/[0.10] via-ink-900/30 to-transparent p-3">
+              <div className="pointer-events-none absolute -right-6 -top-8 h-24 w-24 rounded-full bg-accent/10 blur-2xl" />
+              <div className="relative flex items-start gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/10">
+                  <Sparkles className="h-4 w-4 text-accent" />
                 </div>
-                {!hasIndex ? (
-                  <div className="flex items-center gap-1 text-micro text-amber">
-                    <Database className="h-2.5 w-2.5" />
-                    {t("chat.placeholderNoIndex")}
+                <div className="min-w-0">
+                  <div className="truncate text-ui font-medium text-slate-100">
+                    {workspaceName ?? t("panel.assistant")}
                   </div>
+                  <div className="mt-0.5 text-micro text-slate-500">
+                    {t("chat.homeTagline")}
+                  </div>
+                </div>
+              </div>
+              <div className="relative mt-3 flex flex-wrap items-center gap-1">
+                {git.data?.available && git.data.branch ? (
+                  <span className="inline-flex min-w-0 items-center gap-1 rounded-full border border-line bg-ink-950/40 px-1.5 py-0.5 font-mono text-tiny text-slate-400">
+                    <GitBranch className="h-2.5 w-2.5 shrink-0" />
+                    <span className="max-w-[110px] truncate">{git.data.branch}</span>
+                  </span>
                 ) : null}
+                {workspaceChanges.length ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-line bg-ink-950/40 px-1.5 py-0.5 font-mono text-tiny text-slate-400">
+                    <FileDiff className="h-2.5 w-2.5" />
+                    {t("chat.changesCount", { count: workspaceChanges.length })}
+                  </span>
+                ) : null}
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-tiny",
+                    hasIndex
+                      ? "border-line bg-ink-950/40 text-slate-400"
+                      : "border-amber/30 bg-amber/10 text-amber",
+                  )}
+                >
+                  <Database className="h-2.5 w-2.5" />
+                  {hasIndex ? t("chat.indexed") : t("chat.notIndexed")}
+                </span>
               </div>
             </div>
-            <div className="space-y-1.5">
-              {SUGGESTION_KEYS.map((key) => {
-                const suggestion = t(key);
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => void send(suggestion)}
-                    disabled={!hasIndex || pending}
-                    className="group flex w-full items-center gap-2 rounded-lg border border-line bg-white/[0.02] px-2.5 py-2 text-left text-meta leading-snug text-slate-400 transition hover:border-accent/25 hover:text-slate-200 disabled:opacity-40"
-                  >
-                    <span className="min-w-0 flex-1">{suggestion}</span>
-                    <ArrowUpRight className="h-3 w-3 shrink-0 text-slate-700 transition group-hover:text-accent" />
-                  </button>
-                );
-              })}
+
+            <div>
+              <div className="mono-label mb-1.5">{t("chat.suggested")}</div>
+              <div className="space-y-1.5">
+                {suggestions.map((suggestion) => {
+                  const Icon = SUGGESTION_ICONS[suggestion.icon];
+                  return (
+                    <button
+                      key={suggestion.id}
+                      type="button"
+                      onClick={() => {
+                        if (suggestion.conversationId) {
+                          void openConversation(suggestion.conversationId);
+                          return;
+                        }
+                        void send(suggestion.text);
+                      }}
+                      disabled={
+                        pending || (!hasIndex && !suggestion.conversationId)
+                      }
+                      className="group flex w-full items-start gap-2 rounded-lg border border-line bg-white/[0.02] px-2.5 py-2 text-left transition hover:border-accent/30 hover:bg-accent/[0.04] disabled:opacity-40"
+                    >
+                      <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-600 transition group-hover:text-accent" />
+                      <span className="min-w-0 flex-1 text-meta leading-snug text-slate-300 transition group-hover:text-slate-200">
+                        {suggestion.text}
+                      </span>
+                      <ArrowUpRight className="mt-0.5 h-3 w-3 shrink-0 text-slate-700 transition group-hover:text-accent" />
+                    </button>
+                  );
+                })}
+              </div>
             </div>
+            <p className="text-tiny leading-relaxed text-slate-600">
+              {t("chat.homeHint")}
+            </p>
           </div>
         ) : (
           <div className="space-y-4">

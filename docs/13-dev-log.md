@@ -689,3 +689,17 @@
   Vitest、Playwright、typecheck 与构建全过。
 - **相关文件**：`frontend/src/features/chat/TurnContext.tsx`、
   `frontend/src/features/chat/AiPanel.tsx`
+
+## 2026-11-03 AI 面板标题与首页推荐
+
+- **现象**：AI 面板标题固定为“AI 助手”；空状态只有三个固定问题，和工作区当前状态
+  无关。
+- **解决**：标题改为当前工作区名。空状态改成首页卡片：渐变标题区展示工作区名、
+  当前分支、未提交改动数与索引状态；推荐问题按真实数据挑选（未提交改动 → 失败测试
+  → 运行中测试 → 非主干分支 → 最近会话 → 通用问题），点击直接发送，最近会话项
+  直接打开；无索引时禁用发送类推荐。推荐逻辑抽成 `buildChatSuggestions` 便于测试。
+- **验证**：新增 `chatSuggestions` 单测（改动/分支优先、失败测试、最近会话、兜底）；
+  Playwright 断言“推荐问题”与工作区标题；前端全量 Vitest、Playwright、typecheck、
+  构建全过。
+- **相关文件**：`frontend/src/features/chat/chatSuggestions.ts`、
+  `frontend/src/features/chat/AiPanel.tsx`

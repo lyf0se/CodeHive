@@ -488,7 +488,7 @@ test("shows the latest plan and workspace changes in the AI panel", async ({ pag
   await page.goto("/w/ws-1/code");
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
   await page.getByRole("button", { name: "会话记录" }).click();
-  await page.getByText("Plan demo").click();
+  await page.getByRole("button", { name: /^Plan demo/ }).click();
 
   await expect(page.getByText("1/2")).toBeVisible();
   await expect(page.getByText("Trace the call chain")).toBeVisible();
@@ -528,7 +528,7 @@ test("shows files changed during a turn and opens the diff", async ({ page }) =>
   await page.goto("/w/ws-1/code");
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
   await page.getByRole("button", { name: "会话记录" }).click();
-  await page.getByText("Files demo").click();
+  await page.getByRole("button", { name: /^Files demo/ }).click();
 
   await expect(page.getByText("本轮改动")).toBeVisible();
   await expect(page.getByText("2 个文件变更")).toBeVisible();
@@ -576,7 +576,7 @@ test("collapses and expands message step details", async ({ page }) => {
   await page.goto("/w/ws-1/code");
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
   await page.getByRole("button", { name: "会话记录" }).click();
-  await page.getByText("Steps demo").click();
+  await page.getByRole("button", { name: /^Steps demo/ }).click();
 
   const toggle = page.getByRole("button", { name: "展开 / 收起步骤" });
   await expect(toggle).toBeVisible();
@@ -913,12 +913,12 @@ test("switches conversation tabs and keeps drafts", async ({ page }) => {
   const composer = page.getByPlaceholder("和 CodeHive 一起工作");
 
   await page.getByRole("button", { name: "会话记录" }).click();
-  await page.getByText("First task").click();
+  await page.getByRole("button", { name: /^First task/ }).click();
   await expect(page.getByText("First answer")).toBeVisible();
   await composer.fill("draft one");
 
   await page.getByRole("button", { name: "会话记录" }).click();
-  await page.getByText("Second task").click();
+  await page.getByRole("button", { name: /^Second task/ }).click();
   await expect(page.getByText("Second answer")).toBeVisible();
   await composer.fill("draft two");
 
@@ -1015,7 +1015,7 @@ test("interjects a message while an answer is streaming", async ({ page }) => {
   await page.goto("/w/ws-1/code");
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
   await page.getByRole("button", { name: "会话记录" }).click();
-  await page.getByText("Interject demo").click();
+  await page.getByRole("button", { name: /^Interject demo/ }).click();
 
   const composer = page.locator(".ai-panel textarea");
   await composer.fill("first question");
@@ -1215,7 +1215,10 @@ test("opens the AI panel and session history", async ({ page }) => {
 
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
   await expect(page.getByPlaceholder("和 CodeHive 一起工作")).toBeVisible();
-  await expect(page.getByText("询问 CodeHive")).toBeVisible();
+  await expect(page.getByText("推荐问题")).toBeVisible();
+  await expect(
+    page.getByRole("complementary", { name: "AI 助手" }).getByText("CodeHive").first(),
+  ).toBeVisible();
   await expect(
     page.getByRole("complementary", { name: "AI 助手" }).getByText("test-model"),
   ).toBeVisible();
