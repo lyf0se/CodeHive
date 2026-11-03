@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ChevronDown,
   Database,
   GitBranch,
   Loader2,
@@ -16,6 +15,7 @@ import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
 import { Logo } from "@/components/layout/Logo";
+import { WorkspaceSwitcher } from "@/components/layout/WorkspaceSwitcher";
 import { Badge, StatusBadge } from "@/components/ui/Badge";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
@@ -84,7 +84,7 @@ export function Topbar({
     );
 
   return (
-    <header className="flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-line bg-ink-900/40 px-2 backdrop-blur-xl">
+    <header className="relative z-30 flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-line bg-ink-900/40 px-2 backdrop-blur-xl">
       <button
         className="rounded-md p-1.5 text-slate-400 hover:bg-white/5 hover:text-slate-100 lg:hidden"
         onClick={onMenu}
@@ -95,34 +95,11 @@ export function Topbar({
 
       <Logo size={16} className="hidden shrink-0 sm:block" />
 
-      <div className="relative min-w-0">
-        <select
-          value={current?.id ?? ""}
-          onChange={(event) => {
-            const value = event.target.value;
-            if (value === "__manage") {
-              navigate("/workspaces");
-              return;
-            }
-            navigate(value ? `/w/${value}/code` : "/workspaces");
-          }}
-          className="max-w-[220px] appearance-none truncate rounded-md border border-transparent bg-transparent py-1 pl-1.5 pr-6 text-ui text-slate-200 outline-none transition hover:border-line focus:border-accent/40"
-          aria-label={t("sidebar.selectWorkspace")}
-        >
-          <option value="" className="bg-ink-850">
-            {t("sidebar.selectWorkspace")}
-          </option>
-          {workspaces.map((workspace) => (
-            <option key={workspace.id} value={workspace.id} className="bg-ink-850">
-              {workspace.name}
-            </option>
-          ))}
-          <option value="__manage" className="bg-ink-850">
-            {t("ws.manage")}
-          </option>
-        </select>
-        <ChevronDown className="pointer-events-none absolute right-1.5 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-500" />
-      </div>
+      <WorkspaceSwitcher
+        current={current}
+        workspaces={workspaces}
+        branch={git.data?.available ? git.data.branch : undefined}
+      />
 
       {current ? <Badge className="hidden sm:inline-flex">{languageLabel(current.primary_language)}</Badge> : null}
       {current && git.data?.available && git.data.branch ? (

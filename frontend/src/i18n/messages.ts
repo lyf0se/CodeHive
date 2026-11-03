@@ -92,6 +92,10 @@ export const zh: Record<string, string> = {
   "topbar.completed": "已完成",
   "topbar.symbols": "符号",
   "topbar.index": "索引",
+  "topbar.workspaceMenu": "工作区菜单",
+  "topbar.environment": "环境",
+  "topbar.thisComputer": "本机",
+  "topbar.workspaces": "工作区",
 
   "theme.system": "跟随系统",
   "theme.systemHint": "随电脑外观自动切换",
@@ -1005,6 +1009,10 @@ export const en: Record<string, string> = {
   "topbar.completed": "Completed",
   "topbar.symbols": "symbols",
   "topbar.index": "index",
+  "topbar.workspaceMenu": "Workspace menu",
+  "topbar.environment": "Environment",
+  "topbar.thisComputer": "This computer",
+  "topbar.workspaces": "Workspaces",
 
   "theme.system": "System",
   "theme.systemHint": "Follow the OS appearance",
