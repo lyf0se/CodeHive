@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -21,6 +22,17 @@ from app.services import git_service
 
 PR_URL_RE = re.compile(r"https?://\S+/pull/(\d+)")
 GH_TIMEOUT_SECONDS = 120
+GH_CHECKS_TIMEOUT_SECONDS = 60
+FINAL_CHECKS = {
+    "SUCCESS",
+    "FAILURE",
+    "NEUTRAL",
+    "CANCELLED",
+    "SKIPPED",
+    "TIMED_OUT",
+    "ACTION_REQUIRED",
+}
+PENDING_CHECKS = {"PENDING", "QUEUED", "IN_PROGRESS", "WAITING"}
 
 
 def _text(value: Any, limit: int = 500) -> str:
@@ -134,6 +146,9 @@ async def build_pr_draft(run: AgentRun, workspace: Workspace) -> dict[str, Any]:
     base = await git_service.default_base(root)
     remote = await git_service.remote_url(root)
     gh = shutil.which("gh") or ""
+    pr = (run.result or {}).get("pr") or {}
+    pr_url = str(pr.get("url") or "") if isinstance(pr, dict) else ""
+    pr_number = pr.get("number") if isinstance(pr, dict) else None
     return {
         "title": pr_title(run),
         "body": build_pr_body(run),
@@ -143,6 +158,8 @@ async def build_pr_draft(run: AgentRun, workspace: Workspace) -> dict[str, Any]:
         "files": files,
         "can_create": bool(gh and remote and applied and files),
         "note": _note(run, files, applied, remote, gh),
+        "pr_url": pr_url,
+        "pr_number": pr_number if isinstance(pr_number, int) else None,
     }
 
 
@@ -219,3 +236,111 @@ async def create_pull_request(
     if not url:
         raise AppError(502, "pr_url_missing", "gh did not return a pull request URL")
     return {"url": url, "number": number, "branch": branch}
+
+
+def parse_pr_checks(payload: Any) -> list[dict[str, str]]:
+    if not isinstance(payload, list):
+        return []
+    checks: list[dict[str, str]] = []
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        name = _text(item.get("name"), 200)
+        if not name:
+            continue
+        state = str(item.get("state") or "").upper()
+        conclusion = state.lower() if state in FINAL_CHECKS else ""
+        status = (
+            "completed"
+            if conclusion
+            else "in_progress"
+            if state in PENDING_CHECKS
+            else state.lower()
+        )
+        checks.append(
+            {
+                "name": name,
+                "status": status,
+                "conclusion": conclusion,
+                "url": str(item.get("link") or ""),
+                "started_at": str(item.get("startedAt") or ""),
+                "completed_at": str(item.get("completedAt") or ""),
+            }
+        )
+    return checks
+
+
+async def get_pr_checks(run: AgentRun, workspace: Workspace) -> dict[str, Any]:
+    pr = (run.result or {}).get("pr") or {}
+    url = str(pr.get("url") or "") if isinstance(pr, dict) else ""
+    if not url:
+        return {
+            "available": False,
+            "url": "",
+            "checks": [],
+            "note": "还没有创建 PR",
+        }
+    if shutil.which("gh") is None:
+        return {
+            "available": False,
+            "url": url,
+            "checks": [],
+            "note": "未安装 GitHub CLI (gh)",
+        }
+    environment = os.environ.copy()
+    environment["GH_PROMPT_DISABLED"] = "1"
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "gh",
+            "pr",
+            "checks",
+            url,
+            "--json",
+            "name,state,link,startedAt,completedAt",
+            cwd=workspace.root_path or None,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=environment,
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(), timeout=GH_CHECKS_TIMEOUT_SECONDS
+            )
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.wait()
+            return {
+                "available": False,
+                "url": url,
+                "checks": [],
+                "note": "读取 CI 状态超时",
+            }
+    except OSError as exc:
+        return {
+            "available": False,
+            "url": url,
+            "checks": [],
+            "note": str(exc)[:300],
+        }
+
+    text = stdout.decode("utf-8", "replace").strip()
+    if text:
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError:
+            payload = None
+        if isinstance(payload, list):
+            checks = parse_pr_checks(payload)
+            return {
+                "available": True,
+                "url": url,
+                "checks": checks,
+                "note": "" if checks else "还没有 CI 检查",
+            }
+    message = stderr.decode("utf-8", "replace").strip()
+    return {
+        "available": False,
+        "url": url,
+        "checks": [],
+        "note": (message or "无法读取 CI 状态")[:300],
+    }

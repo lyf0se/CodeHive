@@ -127,6 +127,24 @@ class PrDraftOut(BaseModel):
     files: list[str] = Field(default_factory=list)
     can_create: bool = False
     note: str = ""
+    pr_url: str = ""
+    pr_number: int | None = None
+
+
+class PrCheckOut(BaseModel):
+    name: str
+    status: str = ""
+    conclusion: str = ""
+    url: str = ""
+    started_at: str = ""
+    completed_at: str = ""
+
+
+class PrChecksOut(BaseModel):
+    available: bool = False
+    url: str = ""
+    checks: list[PrCheckOut] = Field(default_factory=list)
+    note: str = ""
 
 
 class PrCreateRequest(BaseModel):

@@ -155,6 +155,27 @@ async function mockApi(
           files: ["app.py"],
           can_create: true,
           note: "创建前请先提交并推送当前分支；CodeHive 不会自动 push 或 merge",
+          pr_url: "https://github.com/example/repo/pull/1",
+          pr_number: 1,
+        },
+      });
+    }
+    if (/\/agent-runs\/[^/]+\/checks$/.test(path)) {
+      return route.fulfill({
+        json: {
+          available: true,
+          url: "https://github.com/example/repo/pull/1",
+          checks: [
+            {
+              name: "pytest",
+              status: "completed",
+              conclusion: "success",
+              url: "https://github.com/example/repo/actions/1",
+              started_at: "",
+              completed_at: "",
+            },
+          ],
+          note: "",
         },
       });
     }
@@ -588,6 +609,8 @@ test("starts a change run from chat and links its patch files", async ({ page })
   });
   await expect(page.getByText("PR 草稿")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole("button", { name: "创建 PR" })).toBeEnabled();
+  await expect(page.getByText("CI 检查")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("pytest", { exact: true })).toBeVisible();
 });
 
 test("shows attention items in the activity bar inbox", async ({ page }) => {

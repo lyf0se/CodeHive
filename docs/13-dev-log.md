@@ -590,3 +590,21 @@
   `backend/app/api/workspaces.py`、`backend/tests/test_worktree_workspace.py`、
   `frontend/src/components/layout/SidePanel.tsx`、`frontend/src/lib/api.ts`、
   `frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 PR 链接持久化与 CI 检查状态
+
+- **现象**：PR 创建成功后只在当前会话显示链接，刷新 Run 详情就丢；CI 状态完全看不到。
+- **根因**：创建结果没有写回 `run.result`；也没有读取 `gh pr checks` 的服务与面板。
+- **解决**：`create_pr` 成功后把 `{url, number, branch}` 写入 `run.result.pr`，草稿
+  返回 `pr_url/pr_number`；新增 `pr_service.get_pr_checks` 与
+  `GET /agent-runs/{id}/checks`，用 `gh pr checks <url> --json` 解析 name/state/link
+  等字段，映射 completed / in_progress 与 success / failure。PR 面板新增 CI 区：
+  成功/失败/进行中图标与颜色、检查链接、20 秒轮询和手动刷新；没有 PR 或未登录时
+  显示说明。
+- **验证**：`tests/test_pr.py` 新增 CI JSON 解析、草稿携带 PR URL、无 PR 时不可用；
+  Playwright run-detail 用例断言 PR 草稿、CI 区与 pytest 检查；后端全量、前端
+  typecheck、47 个 Vitest、23 条 Playwright 与构建全过。
+- **相关文件**：`backend/app/services/pr_service.py`、`backend/app/api/agents.py`、
+  `backend/app/schemas/agent.py`、`frontend/src/features/runs/PrPanel.tsx`、
+  `frontend/src/lib/api.ts`、`frontend/src/lib/types.ts`、
+  `frontend/e2e/workbench.spec.ts`

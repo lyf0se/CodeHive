@@ -1,6 +1,15 @@
 import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { Copy, ExternalLink, GitPullRequest } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  GitPullRequest,
+  Loader2,
+  MinusCircle,
+  RefreshCw,
+  XCircle,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/Button";
@@ -9,12 +18,19 @@ import { Modal } from "@/components/ui/Modal";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import type { PrCreateResult } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 export function PrPanel({ runId }: { runId: string }) {
   const { t } = useI18n();
+  const queryClient = useQueryClient();
   const { data: prDraft, isLoading } = useQuery({
     queryKey: ["pr-draft", runId],
     queryFn: () => api.getPrDraft(runId),
+  });
+  const { data: prChecks } = useQuery({
+    queryKey: ["pr-checks", runId],
+    queryFn: () => api.getPrChecks(runId),
+    refetchInterval: 20_000,
   });
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
@@ -29,6 +45,8 @@ export function PrPanel({ runId }: { runId: string }) {
     onSuccess: (created) => {
       setResult(created);
       setOpen(false);
+      queryClient.invalidateQueries({ queryKey: ["pr-draft", runId] });
+      queryClient.invalidateQueries({ queryKey: ["pr-checks", runId] });
       toast.success(t("rd.prCreated"));
     },
     onError: (error: Error) =>
@@ -112,17 +130,96 @@ export function PrPanel({ runId }: { runId: string }) {
               {prDraft.note}
             </p>
           ) : null}
-          {result?.url ? (
+          {result?.url || prDraft.pr_url ? (
             <a
-              href={result.url}
+              href={result?.url || prDraft.pr_url}
               target="_blank"
               rel="noreferrer"
               className="mt-2 inline-flex max-w-full items-center gap-1 font-mono text-tiny text-accent-soft hover:underline"
             >
-              <span className="truncate">{result.url}</span>
+              <span className="truncate">{result?.url || prDraft.pr_url}</span>
               <ExternalLink className="h-3 w-3 shrink-0" />
             </a>
           ) : null}
+          <div className="mt-3 border-t border-line pt-2">
+            <div className="flex items-center gap-1.5">
+              <span className="mono-label">{t("rd.prChecks")}</span>
+              <span className="ml-auto font-mono text-tiny text-slate-600">
+                {prChecks?.checks.length ?? 0}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  queryClient.invalidateQueries({
+                    queryKey: ["pr-checks", runId],
+                  })
+                }
+                title={t("rd.prChecksRefresh")}
+                aria-label={t("rd.prChecksRefresh")}
+                className="rounded p-0.5 text-slate-600 transition hover:text-slate-300"
+              >
+                <RefreshCw className="h-3 w-3" />
+              </button>
+            </div>
+            {prChecks?.checks.length ? (
+              <div className="mt-1 space-y-1">
+                {prChecks.checks.map((check) => {
+                  const tone =
+                    check.conclusion === "success"
+                      ? "text-mint"
+                      : check.conclusion === "failure"
+                        ? "text-rose"
+                        : check.status === "in_progress"
+                          ? "text-amber"
+                          : "text-slate-500";
+                  const label =
+                    check.conclusion === "success"
+                      ? t("rd.prCheckPassed")
+                      : check.conclusion === "failure"
+                        ? t("rd.prCheckFailed")
+                        : check.status === "in_progress"
+                          ? t("rd.prCheckRunning")
+                          : check.conclusion || check.status;
+                  return (
+                    <div
+                      key={`${check.name}-${check.url}`}
+                      className="flex items-center gap-1.5 text-micro"
+                    >
+                      {check.status === "in_progress" ? (
+                        <Loader2 className="h-3 w-3 shrink-0 animate-spin text-amber" />
+                      ) : check.conclusion === "success" ? (
+                        <CheckCircle2 className="h-3 w-3 shrink-0 text-mint" />
+                      ) : check.conclusion === "failure" ? (
+                        <XCircle className="h-3 w-3 shrink-0 text-rose" />
+                      ) : (
+                        <MinusCircle className="h-3 w-3 shrink-0 text-slate-600" />
+                      )}
+                      <span className="min-w-0 flex-1 truncate text-slate-300">
+                        {check.name}
+                      </span>
+                      <span className={cn("shrink-0 font-mono text-tiny", tone)}>
+                        {label}
+                      </span>
+                      {check.url ? (
+                        <a
+                          href={check.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="shrink-0 text-slate-600 hover:text-accent-soft"
+                        >
+                          <ExternalLink className="h-2.5 w-2.5" />
+                        </a>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="mt-1 text-micro text-slate-600">
+                {prChecks?.note || t("rd.prChecksEmpty")}
+              </p>
+            )}
+          </div>
         </>
       ) : isLoading ? (
         <p className="mt-2 text-meta text-slate-500">{t("common.loading")}</p>

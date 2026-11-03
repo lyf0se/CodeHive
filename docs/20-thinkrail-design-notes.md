@@ -411,11 +411,12 @@ CodeHive 现在是右对齐气泡（`max-w-[88%]`）+ 左侧助手文本。AI �
 卡片出现在最新消息下方；处理后写入本地互动记录，按会话展示，刷新/切换标签仍可见。
 互动记录存在浏览器本地，不写入后端消息表；对话正文仍由后端持久化。
 
-**状态（2026-11-03）：PR 草稿与创建已实现（CI 状态暂缓）。** Run 详情新增 PR 面板：
+**状态（2026-11-03）：PR 草稿、创建与 CI 状态已实现。** Run 详情新增 PR 面板：
 从 goal / spec / patch / test / review 生成标题与 Markdown 正文，展示分支、基准与
-文件数；可复制，或调用 `gh pr create` 创建 PR（可选 Draft）。不自动 push / merge；
-要求先应用 diff、提交并推送当前分支，且 `gh` 已登录。CI 检查状态展示仍需 GitHub
-API 与认证接入。
+文件数；可复制，或调用 `gh pr create` 创建 PR（可选 Draft），成功后把 URL / 编号
+写回 `run.result.pr`。CI 区通过 `gh pr checks <url> --json` 读取检查项，失败/进行中
+用不同颜色和图标展示，PR 链接刷新后仍在。不自动 push / merge；要求先应用 diff、
+提交并推送当前分支，且 `gh` 已登录。
 
 **状态（2026-11-03）：worktree 管理已实现。** SCM 视图新增工作树区：列出主工作区与
 CodeHive 管理的任务 worktree（分支 / 路径 / 主标记），可创建独立分支
@@ -589,8 +590,8 @@ ThinkRail 的 Specs 把项目意图放在编辑器里只读渲染；CodeHive 已
 > `.font-mono` / `.mono-label` 加上 `tabular-nums`。第 13 项的“排队 + 插话”均已实现：
 > 排队在当前流结束后自动发送；插话通过后端工具循环的插话队列在下一轮注入。
 > 暂缓项中的“SPEC 图”也已在 Run 详情落地为纵向 SpecGraph；worktree 生命周期
-> 已在 SCM 视图落地（创建 / 列表 / 移除，分支保留）；PR 草稿与 `gh pr create`
-> 创建也已落地，CI 检查状态展示仍暂缓。
+> 已在 SCM 视图落地（创建 / 列表 / 移除，分支保留）；PR 草稿、`gh pr create`
+> 创建与 CI 检查状态（`gh pr checks`）也已落地。
 
 ## 12. 更新后的优先级与演示顺序
 
@@ -601,7 +602,7 @@ ThinkRail 的 Specs 把项目意图放在编辑器里只读渲染；CodeHive 已
 | 第一批（P0） | 已完成：逐轮 `changed_files` | 语义字号、Diff 选区→AI、演示模式、计划条、工作区改动已完成 |
 | 第二批（P1） | 已完成：Diff 折叠/Inline、hunk 评论、Attention、文件树标记、Focus、SCM Tree/`+/-`/base、折叠步骤、整宽用户卡 | “看代码 / 评审”闭环已覆盖 |
 | 第三批（P2/P3） | 已完成：命令面板、运行上下文条、代码字号、PaneHeader、圆角/数字细节 | 体验完整度 |
-| 暂缓 | CI 状态展示 | 需要 GitHub API 与认证接入，留作展望 |
+| 暂缓 | 暂无 | ThinkRail 借鉴项均已完成 MVP；worktree / PR / CI 的真实远端流程需在演示环境配置认证 |
 
 **如果只做一项：** 仍是 Diff 选区 → AI（§4.1）。
 **如果做三项：** 加“答辩演示模式”和“计划条 + 本轮改动文件”。

@@ -29,6 +29,7 @@ from app.schemas.agent import (
     AgentTestReportOut,
     ApplyDiffOut,
     ApprovalRequest,
+    PrChecksOut,
     PrCreateOut,
     PrCreateRequest,
     PrDraftOut,
@@ -309,15 +310,30 @@ async def create_pr(
 ) -> PrCreateOut:
     run = await _load_run(db, run_id)
     workspace = await _workspace_for_run(db, run)
-    return PrCreateOut.model_validate(
-        await pr_service.create_pull_request(
-            run,
-            workspace,
-            payload.title,
-            payload.body,
-            payload.base,
-            payload.draft,
-        )
+    result = await pr_service.create_pull_request(
+        run,
+        workspace,
+        payload.title,
+        payload.body,
+        payload.base,
+        payload.draft,
+    )
+    run.result = {
+        **(run.result or {}),
+        "pr": {**result, "created_at": datetime.now(timezone.utc).isoformat()},
+    }
+    await db.commit()
+    return PrCreateOut.model_validate(result)
+
+
+@router.get("/agent-runs/{run_id}/checks", response_model=PrChecksOut)
+async def get_pr_checks(
+    run_id: uuid.UUID, db: AsyncSession = Depends(get_db)
+) -> PrChecksOut:
+    run = await _load_run(db, run_id)
+    workspace = await _workspace_for_run(db, run)
+    return PrChecksOut.model_validate(
+        await pr_service.get_pr_checks(run, workspace)
     )
 
 

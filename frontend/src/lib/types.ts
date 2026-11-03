@@ -246,6 +246,24 @@ export interface PrDraft {
   files: string[];
   can_create: boolean;
   note: string;
+  pr_url: string;
+  pr_number: number | null;
+}
+
+export interface PrCheck {
+  name: string;
+  status: string;
+  conclusion: string;
+  url: string;
+  started_at: string;
+  completed_at: string;
+}
+
+export interface PrChecks {
+  available: boolean;
+  url: string;
+  checks: PrCheck[];
+  note: string;
 }
 
 export interface PrCreateResult {

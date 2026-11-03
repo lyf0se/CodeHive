@@ -106,6 +106,55 @@ def test_parses_gh_pr_url() -> None:
     assert number == 42
 
 
+def test_parses_pr_checks() -> None:
+    checks = pr_service.parse_pr_checks(
+        [
+            {
+                "name": "pytest",
+                "state": "SUCCESS",
+                "link": "https://github.com/example/repo/actions/1",
+                "startedAt": "2026-11-03T00:00:00Z",
+                "completedAt": "2026-11-03T00:01:00Z",
+            },
+            {"name": "lint", "state": "PENDING", "link": ""},
+        ]
+    )
+
+    assert checks[0]["name"] == "pytest"
+    assert checks[0]["status"] == "completed"
+    assert checks[0]["conclusion"] == "success"
+    assert checks[0]["url"].endswith("/actions/1")
+    assert checks[1]["status"] == "in_progress"
+    assert checks[1]["conclusion"] == ""
+
+
+@pytest.mark.asyncio
+async def test_draft_includes_existing_pr_url(repo: Path) -> None:
+    workspace = SimpleNamespace(root_path=str(repo))
+    run = _run(
+        pr={
+            "url": "https://github.com/example/repo/pull/7",
+            "number": 7,
+            "branch": "feature",
+        }
+    )
+
+    draft = await pr_service.build_pr_draft(run, workspace)
+
+    assert draft["pr_url"] == "https://github.com/example/repo/pull/7"
+    assert draft["pr_number"] == 7
+
+
+@pytest.mark.asyncio
+async def test_checks_without_pr_are_unavailable(repo: Path) -> None:
+    result = await pr_service.get_pr_checks(
+        _run(), SimpleNamespace(root_path=str(repo))
+    )
+
+    assert result["available"] is False
+    assert "PR" in result["note"]
+
+
 @pytest.mark.asyncio
 async def test_create_requires_applied_patch(repo: Path) -> None:
     workspace = SimpleNamespace(root_path=str(repo))
