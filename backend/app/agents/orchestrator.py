@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,7 +15,7 @@ from app.agents.blackboard import Blackboard
 from app.agents.gateway import LLMGateway
 from app.agents.instructions import with_instructions
 from app.core.db import SessionLocal
-from app.kb.patch import PatchError, apply_patch
+from app.kb.patch import PatchError, apply_patch, strip_code_fence
 from app.kb.retrieval import hybrid_search, pack_context, rerank_preferred
 from app.models.agent import AgentRun, AgentStep
 from app.models.enums import RunStatus, StepStatus
@@ -49,6 +50,12 @@ PLAN_PROMPT = """你是 CodeHive 的规划智能体。先把目标整理成可�
 - 只能使用下面提供的工作区候选文件和代码片段；不要假设未出现的框架、包名或 API。
 - Spec.constraints 只能写代码或目标中可验证的事实；likely_files 只能从候选文件
   或实际存在的文件里选。
+- 目标中点名的文件（例如 `service.py`、`discount.py`）必须出现在
+  likely_files.modify 或 tests；不得把它们写成 non_goals 或排除；即使检索没有
+  命中，也要按实际文件路径加入。
+- 修改已有函数时，Spec.acceptance 必须沿用该函数当前的返回语义；例如
+  `discount_for` 返回折扣金额而不是折后价，“打 9 折”应写成
+  `discount = subtotal * 0.1`，不要写成 `subtotal * 0.9`。
 不要输出 Markdown。"""
 
 LEGACY_PLAN_PROMPT = """你是 CodeHive 的规划智能体。请把用户目标拆成 3-5 个可执行步骤。
@@ -212,6 +219,96 @@ def _ground_spec(
     if not any(files.values()) and candidate_paths:
         files["modify"] = candidate_paths[:5]
     spec["likely_files"] = files
+    return spec
+
+
+_GOAL_PATH_RE = re.compile(
+    r"[\w./\\-]+\.(?:py|java|ts|tsx|js|jsx|go|rs|kt|kts|cs|rb|php|sql|md|json|ya?ml)",
+    re.IGNORECASE,
+)
+_GOAL_IGNORED_PARTS = {
+    ".git",
+    ".venv",
+    "venv",
+    "node_modules",
+    "__pycache__",
+    ".codehive",
+    ".pytest_cache",
+    "target",
+    "build",
+    "dist",
+}
+
+
+def _goal_file_paths(workspace: Workspace, goal: str) -> list[str]:
+    """Resolve file names mentioned in the goal to real workspace paths.
+
+    Retrieval can miss a file that the user explicitly named.  The planner
+    should still see it in candidate_paths; otherwise Spark/Qwen tends to declare
+    it out of scope and implement only the files that happened to be retrieved.
+    """
+    root = Path(workspace.root_path).resolve()
+    paths: list[str] = []
+    for match in _GOAL_PATH_RE.finditer(goal or ""):
+        raw = match.group(0).strip().replace("\\", "/")
+        if not raw:
+            continue
+        found: list[Path] = []
+        direct = (root / raw).resolve()
+        try:
+            direct.relative_to(root)
+        except ValueError:
+            direct = root
+        if direct.is_file():
+            found.append(direct)
+        else:
+            base = Path(raw).name
+            if not base:
+                continue
+            try:
+                for candidate in root.rglob(base):
+                    if not candidate.is_file():
+                        continue
+                    relative = candidate.relative_to(root)
+                    if any(part in _GOAL_IGNORED_PARTS for part in relative.parts):
+                        continue
+                    found.append(candidate)
+                    if len(found) >= 5:
+                        break
+            except OSError:
+                continue
+        for candidate in found:
+            try:
+                relative = candidate.relative_to(root).as_posix()
+            except ValueError:
+                continue
+            if relative not in paths:
+                paths.append(relative)
+    return paths[:12]
+
+
+def _ensure_goal_paths(
+    spec: dict[str, Any], goal_paths: list[str]
+) -> dict[str, Any]:
+    """Make goal-named files part of likely_files and drop contradictory non_goals."""
+    files = spec.get("likely_files")
+    if not isinstance(files, dict):
+        files = {"create": [], "modify": [], "tests": []}
+    for key in ("create", "modify", "tests"):
+        files[key] = [str(item) for item in (files.get(key) or []) if str(item).strip()]
+    for path in goal_paths:
+        target = "tests" if "test" in Path(path).name.lower() else "modify"
+        if path not in files[target]:
+            files[target].append(path)
+    spec["likely_files"] = files
+    names = {Path(path).name.lower() for path in goal_paths}
+    non_goals = spec.get("non_goals")
+    if isinstance(non_goals, list) and names:
+        spec["non_goals"] = [
+            item
+            for item in non_goals
+            if not any(name in str(item).lower() for name in names)
+        ]
     return spec
 
 
@@ -622,6 +719,12 @@ async def _plan(db: AsyncSession, run: AgentRun, workspace: Workspace) -> None:
         except Exception:
             logger.warning("planner grounding retrieval failed", exc_info=True)
 
+    goal_paths = _goal_file_paths(workspace, run.goal)
+    for path in goal_paths:
+        if path not in candidate_paths:
+            candidate_paths.append(path)
+    candidate_paths = sorted(set(candidate_paths))
+
     planner_input = run.goal
     if candidate_paths or plan_context:
         planner_input = (
@@ -641,16 +744,27 @@ async def _plan(db: AsyncSession, run: AgentRun, workspace: Workspace) -> None:
                     {"role": "user", "content": planner_input},
                 ],
                 json_mode=True,
-                max_tokens=2400,
+                max_tokens=4096,
                 role="planner",
             )
             tokens_in, tokens_out = result.tokens_in, result.tokens_out
-            payload = json.loads(result.content)
+            content = strip_code_fence(result.content)
+            try:
+                payload = json.loads(content)
+            except json.JSONDecodeError:
+                start = content.find("{")
+                end = content.rfind("}")
+                if start < 0 or end <= start:
+                    raise
+                payload = json.loads(content[start : end + 1])
             spec = (
-                _ground_spec(
-                    _normalize_spec(payload.get("spec"), run.goal),
-                    workspace,
-                    candidate_paths,
+                _ensure_goal_paths(
+                    _ground_spec(
+                        _normalize_spec(payload.get("spec"), run.goal),
+                        workspace,
+                        candidate_paths,
+                    ),
+                    goal_paths,
                 )
                 if spec_enabled
                 else {}
@@ -664,6 +778,12 @@ async def _plan(db: AsyncSession, run: AgentRun, workspace: Workspace) -> None:
         steps = _heuristic_plan(run.goal)
         if mode == "llm":
             mode = "llm+heuristic"
+    if spec_enabled:
+        # Also ground the fallback spec: planner JSON can fail transiently, and
+        # the coder still needs the plan/spec target files.
+        spec = _ensure_goal_paths(
+            _ground_spec(spec, workspace, candidate_paths), goal_paths
+        )
     for step in steps:
         step.setdefault("status", "pending")
 

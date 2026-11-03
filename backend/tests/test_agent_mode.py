@@ -274,3 +274,30 @@ async def test_plan_can_disable_spec(
     assert recorded[0][0] == "planner"
     assert "spec" not in recorded[0][1]
     assert "non_goals" not in captured_messages[0][0]["content"]
+
+
+def test_goal_file_paths_resolves_basenames(tmp_path) -> None:
+    root = tmp_path / "workspace"
+    (root / "app").mkdir(parents=True)
+    (root / "app" / "service.py").write_text("x = 1\n", encoding="utf-8")
+    (root / "app" / "discount.py").write_text("y = 2\n", encoding="utf-8")
+    workspace = SimpleNamespace(root_path=str(root))
+
+    paths = orchestrator._goal_file_paths(
+        workspace, "在 discount.py 实现策略，在 service.py 接入默认策略"
+    )
+
+    assert "app/discount.py" in paths
+    assert "app/service.py" in paths
+
+
+def test_ensure_goal_paths_adds_files_and_drops_contradictory_non_goals() -> None:
+    spec = {
+        "likely_files": {"create": [], "modify": [], "tests": []},
+        "non_goals": ["service.py 不在候选文件中，不做实现", "不新增依赖"],
+    }
+
+    grounded = orchestrator._ensure_goal_paths(spec, ["app/service.py"])
+
+    assert grounded["likely_files"]["modify"] == ["app/service.py"]
+    assert grounded["non_goals"] == ["不新增依赖"]

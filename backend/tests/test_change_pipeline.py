@@ -107,7 +107,7 @@ def _patch_payload() -> dict[str, Any]:
 async def test_change_waits_for_diff_approval_without_writing(
     monkeypatch: pytest.MonkeyPatch, run: FakeRun, workspace: FakeWorkspace, recorded_steps
 ) -> None:
-    async def fake_propose(gateway, run, context, feedback, files_context=""):
+    async def fake_propose(gateway, run, context, feedback, files_context="", **kwargs):
         assert (workspace.root_path and Path(workspace.root_path, "app", "service.py").read_text()).startswith("line one\nold value")
         return _patch_payload()
 
@@ -180,7 +180,7 @@ async def test_diff_approve_applies_patch(
 async def test_rework_stops_after_two_rounds(
     monkeypatch: pytest.MonkeyPatch, run: FakeRun, workspace: FakeWorkspace, recorded_steps
 ) -> None:
-    async def fake_propose(gateway, run, context, feedback, files_context=""):
+    async def fake_propose(gateway, run, context, feedback, files_context="", **kwargs):
         return _patch_payload()
 
     async def fake_tests(workspace_arg, diff, **kwargs):
@@ -246,7 +246,7 @@ async def test_reviewer_off_skips_reviewer_step(
 ) -> None:
     run.budget = {"reviewer": False}
 
-    async def fake_propose(gateway, run, context, feedback, files_context=""):
+    async def fake_propose(gateway, run, context, feedback, files_context="", **kwargs):
         return _patch_payload()
 
     async def fake_tests(workspace_arg, diff, **kwargs):
@@ -272,7 +272,7 @@ async def test_single_change_is_one_generation_then_tests(
 ) -> None:
     run.agent_mode = "single"
 
-    async def fake_propose(gateway, run, context, feedback, files_context=""):
+    async def fake_propose(gateway, run, context, feedback, files_context="", **kwargs):
         return _patch_payload()
 
     async def fake_tests(workspace_arg, diff, **kwargs):
@@ -295,7 +295,7 @@ async def test_single_change_test_failure_marks_failed(
 ) -> None:
     run.agent_mode = "single"
 
-    async def fake_propose(gateway, run, context, feedback, files_context=""):
+    async def fake_propose(gateway, run, context, feedback, files_context="", **kwargs):
         return _patch_payload()
 
     async def fake_tests(workspace_arg, diff, **kwargs):
@@ -329,7 +329,7 @@ def test_soft_issues_are_demoted_to_suggestions() -> None:
 async def test_suggestions_do_not_trigger_rework(
     monkeypatch: pytest.MonkeyPatch, run: FakeRun, workspace: FakeWorkspace, recorded_steps
 ) -> None:
-    async def fake_propose(gateway, run, context, feedback, files_context=""):
+    async def fake_propose(gateway, run, context, feedback, files_context="", **kwargs):
         return _patch_payload()
 
     async def fake_tests(workspace_arg, diff, **kwargs):
@@ -358,7 +358,7 @@ async def test_suggestions_do_not_trigger_rework(
 async def test_no_blocking_issues_passes_even_if_verdict_revise(
     monkeypatch: pytest.MonkeyPatch, run: FakeRun, workspace: FakeWorkspace, recorded_steps
 ) -> None:
-    async def fake_propose(gateway, run, context, feedback, files_context=""):
+    async def fake_propose(gateway, run, context, feedback, files_context="", **kwargs):
         return _patch_payload()
 
     async def fake_tests(workspace_arg, diff, **kwargs):
@@ -396,7 +396,7 @@ async def test_oscillation_fuse_forces_pass(
         ]
     )
 
-    async def fake_propose(gateway, run, context, feedback, files_context=""):
+    async def fake_propose(gateway, run, context, feedback, files_context="", **kwargs):
         return _patch_payload()
 
     async def fake_tests(workspace_arg, diff, **kwargs):
@@ -423,7 +423,7 @@ async def test_oscillation_fuse_forces_pass(
 async def test_tests_failure_source_is_recorded(
     monkeypatch: pytest.MonkeyPatch, run: FakeRun, workspace: FakeWorkspace, recorded_steps
 ) -> None:
-    async def fake_propose(gateway, run, context, feedback, files_context=""):
+    async def fake_propose(gateway, run, context, feedback, files_context="", **kwargs):
         return _patch_payload()
 
     async def fake_tests(workspace_arg, diff, **kwargs):
@@ -759,7 +759,7 @@ async def test_checked_patch_retries_apply_error(
 ) -> None:
     calls: list[dict[str, Any] | None] = []
 
-    async def fake_propose(gateway, run, context, feedback, files_context=""):
+    async def fake_propose(gateway, run, context, feedback, files_context="", **kwargs):
         calls.append(feedback)
         if len(calls) == 1:
             return {
@@ -799,3 +799,117 @@ def test_patch_error_context_reads_current_file(workspace: FakeWorkspace) -> Non
 
     assert "app/models.py:1-3" in context
     assert "line two" in context
+
+
+def test_content_entries_to_diff_replaces_and_creates(workspace: FakeWorkspace) -> None:
+    diff = change._content_entries_to_diff(
+        workspace,
+        [
+            {
+                "path": "app/service.py",
+                "content": "line one\nnew value\nline three\n",
+            },
+            {
+                "path": "tests/test_new.py",
+                "content": "def test_new():\n    assert True\n",
+            },
+        ],
+    )
+
+    assert "--- a/app/service.py" in diff
+    assert "+new value" in diff
+    assert "--- /dev/null" in diff
+    assert "+++ b/tests/test_new.py" in diff
+
+
+@pytest.mark.asyncio
+async def test_propose_patch_accepts_file_contents(
+    run: FakeRun, workspace: FakeWorkspace
+) -> None:
+    class FakeGateway:
+        configured = True
+
+        async def complete(self, messages, **kwargs):
+            return SimpleNamespace(
+                content=json.dumps(
+                    {
+                        "summary": "replace service",
+                        "file_contents": [
+                            {
+                                "path": "app/service.py",
+                                "content": "line one\nnew value\nline three\n",
+                            }
+                        ],
+                    }
+                ),
+                tokens_in=3,
+                tokens_out=4,
+                model="fake",
+            )
+
+    patch = await change._propose_patch(
+        FakeGateway(), run, "context", None, workspace=workspace
+    )
+
+    assert patch["source"] == "file_contents"
+    assert patch["files"] == ["app/service.py"]
+    assert "+new value" in patch["diff"]
+
+
+def test_spec_coverage_gaps_flags_missing_goal_file_and_tests(run: FakeRun) -> None:
+    run.goal = "在 discount.py 实现 TieredDiscount，在 service.py 增加 default_policies，并补测试"
+    run.result = {
+        "spec": {
+            "likely_files": {
+                "modify": ["app/discount.py", "app/service.py"],
+                "tests": ["tests/test_discount.py"],
+            }
+        }
+    }
+
+    gaps = change._spec_coverage_gaps(
+        run, {"files": ["app/discount.py"]}
+    )
+
+    assert "app/service.py" in gaps
+    assert "tests/test_discount.py" in gaps
+
+
+@pytest.mark.asyncio
+async def test_review_gate_forces_revise_for_missing_goal_file(run: FakeRun) -> None:
+    class FakeGateway:
+        configured = True
+
+        async def complete(self, messages, **kwargs):
+            return SimpleNamespace(
+                content=json.dumps(
+                    {
+                        "spec_compliance": "pass",
+                        "code_quality": "pass",
+                        "findings": [],
+                        "verdict": "pass",
+                    }
+                ),
+                tokens_in=1,
+                tokens_out=1,
+                model="fake",
+            )
+
+    run.goal = "在 discount.py 实现 TieredDiscount，在 service.py 增加 default_policies，并补测试"
+    run.result = {
+        "spec": {
+            "likely_files": {
+                "modify": ["app/discount.py", "app/service.py"],
+                "tests": ["tests/test_discount.py"],
+            }
+        }
+    }
+    review = await change._review_patch(
+        FakeGateway(),
+        run,
+        {"files": ["app/discount.py"], "diff": "--- a/app/discount.py\n+++ b/app/discount.py\n"},
+        {"status": "passed", "passed": True, "summary": {}, "stdout": "", "stderr": ""},
+    )
+
+    assert review["verdict"] == "revise"
+    assert any("app/service.py" in item for item in review["blocking_issues"])

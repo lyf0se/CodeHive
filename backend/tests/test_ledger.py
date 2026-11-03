@@ -183,7 +183,7 @@ async def test_resume_after_coder_failure_retries_coder(
     async def fake_add_step(db, run, agent, index, status, output, *args, **kwargs):
         steps.append(agent)
 
-    async def fake_propose(gateway, run, context, feedback, files_context=""):
+    async def fake_propose(gateway, run, context, feedback, files_context="", **kwargs):
         return {
             "summary": "new patch",
             "files": ["app/service.py"],
