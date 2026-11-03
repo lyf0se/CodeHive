@@ -1,7 +1,18 @@
 import { clsx, type ClassValue } from "clsx";
-import { twMerge } from "tailwind-merge";
+import { extendTailwindMerge } from "tailwind-merge";
 
 import { currentLocale, tStatic } from "@/i18n";
+
+// Semantic type tokens are declared in styles/index.css. tailwind-merge does
+// not know them by default and would treat e.g. "text-micro" as a text color,
+// dropping it whenever the same element also sets "text-slate-400".
+const twMerge = extendTailwindMerge({
+  extend: {
+    classGroups: {
+      "font-size": [{ text: ["ui", "meta", "micro", "tiny", "code"] }],
+    },
+  },
+});
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
