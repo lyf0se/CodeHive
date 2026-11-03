@@ -378,6 +378,42 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     setQueued((prev) => prev.filter((item) => item.id !== id));
   };
 
+  const interject = async (override?: string) => {
+    const text = (override ?? input).trim();
+    if (!text) return;
+    if (!pending || !conversationId || !workspaceId) {
+      await send(text);
+      return;
+    }
+    try {
+      const result = await api.interject(workspaceId, conversationId, text);
+      setMessages((prev) => {
+        const record: UiMessage = {
+          id: result.message_id,
+          role: "user",
+          content: text,
+        };
+        const streamingIndex = prev.findIndex((item) => item.streaming);
+        if (streamingIndex === -1) return [...prev, record];
+        return [
+          ...prev.slice(0, streamingIndex),
+          record,
+          ...prev.slice(streamingIndex),
+        ];
+      });
+      setInput("");
+    } catch (error) {
+      setQueued((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), text, workspaceId },
+      ]);
+      setInput("");
+      toast.info(t("chat.interjectQueued"), {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    }
+  };
+
   const regenerate = async () => {
     const lastUser = [...messages].reverse().find((item) => item.role === "user");
     if (lastUser) await runStream(lastUser.content, { regenerate: true });
@@ -441,6 +477,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     startNewSession,
     openConversation,
     send,
+    interject,
     regenerate,
     editMessage,
   };

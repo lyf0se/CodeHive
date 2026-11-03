@@ -497,3 +497,24 @@
   关闭按钮走 `PaneHeaderButton`。
 - **验证**：typecheck 与 Diff 切换、Diff 选区、hunk 评论、只读文档 4 条相关 e2e 通过。
 - **相关文件**：`frontend/src/features/explorer/CodeExplorerPage.tsx`
+
+## 2026-11-03 运行中插话（工具循环下一轮注入）
+
+- **现象**：排队只能等当前回答结束；用户发现模型走错方向时，无法在工具循环中途
+  追加“先看 app.py”“不要改测试”之类的约束。
+- **根因**：聊天是单向 SSE，没有反向通道；工具循环每轮只读 `messages`，不接受
+  运行期新增的用户消息。
+- **解决**：新增进程内 `interjections` 注册表（每个会话一个队列 + `accepting` 标志）。
+  `stream_answer` 注册/清理；`_run_tool_loop` 每轮模型调用前、以及模型给出最终
+  回答前 drain 队列，把插话作为 user 消息追加到上下文，并产生 `interjection` step。
+  `POST /chat/interject` 校验会话、入队并落库 user 消息；没有活跃工具循环时返回
+  409。前端 pending 时新增“插话”按钮：成功则把消息插到流式占位消息之前，失败
+  自动回退到排队。
+- **验证**：`tests/test_interjections.py` 覆盖 accepting 门控、drain、消息构造；
+  `test_chat_runs.py` 覆盖插话落库、无流 409、空白内容 400；新增 Playwright
+  `interjects a message while an answer is streaming`；后端全量、前端 typecheck、
+  45 个 Vitest、22 条 Playwright 与构建全过。
+- **相关文件**：`backend/app/agents/interjections.py`、`backend/app/services/chat_service.py`、
+  `backend/app/api/chat.py`、`backend/app/schemas/chat.py`、
+  `frontend/src/features/chat/useChatSession.ts`、`frontend/src/features/chat/AiPanel.tsx`、
+  `frontend/src/lib/api.ts`、`frontend/e2e/workbench.spec.ts`

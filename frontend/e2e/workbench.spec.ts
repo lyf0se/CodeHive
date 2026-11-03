@@ -799,6 +799,62 @@ test("queues a message while an answer is streaming", async ({ page }) => {
   await expect(queued).toHaveCount(0);
 });
 
+test("interjects a message while an answer is streaming", async ({ page }) => {
+  const now = new Date().toISOString();
+  await mockApi(page, {
+    conversations: [
+      { id: "conv-interject", title: "Interject demo", created_at: now, updated_at: now },
+    ],
+    messagesByConversation: { "conv-interject": [] },
+  });
+  let interjectBody: { conversation_id: string; message: string } | null = null;
+  await page.route("**/api/workspaces/ws-1/chat/interject", async (route) => {
+    interjectBody = route.request().postDataJSON() as {
+      conversation_id: string;
+      message: string;
+    };
+    await route.fulfill({ json: { ok: true, message_id: "interject-1" } });
+  });
+  await page.route("**/api/workspaces/ws-1/chat/stream", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await route.fulfill({
+      status: 200,
+      contentType: "text/event-stream",
+      body: [
+        "event: meta",
+        'data: {"conversation_id":"conv-interject","message_id":"m1","injection_warnings":[]}',
+        "",
+        "event: delta",
+        'data: {"text":"Answer"}',
+        "",
+        "event: done",
+        'data: {"conversation_id":"conv-interject","message_id":"m1","citations":[],"content":"Answer"}',
+        "",
+      ].join("\n"),
+    });
+  });
+  await page.goto("/w/ws-1/code");
+  await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
+  await page.getByRole("button", { name: "会话记录" }).click();
+  await page.getByText("Interject demo").click();
+
+  const composer = page.locator(".ai-panel textarea");
+  await composer.fill("first question");
+  await composer.press("Enter");
+
+  const interject = page.getByRole("button", { name: "插话" });
+  await composer.fill("look at app.py");
+  await expect(interject).toBeEnabled();
+  await interject.click();
+
+  await expect.poll(() => interjectBody?.message).toBe("look at app.py");
+  expect(interjectBody?.conversation_id).toBe("conv-interject");
+  const userCards = page.getByTestId("user-message");
+  await expect(userCards).toHaveCount(2);
+  await expect(userCards.last()).toContainText("look at app.py");
+  await expect(page.getByTestId("queued-message")).toHaveCount(0);
+});
+
 test("renders a question inline and records the answer", async ({ page }) => {
   await mockApi(page);
   await page.route("**/api/workspaces/ws-1/chat/stream", (route) =>

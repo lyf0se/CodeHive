@@ -15,6 +15,7 @@ import {
   History,
   Loader2,
   MessageSquare,
+  MessageSquarePlus,
   Pencil,
   Play,
   Plus,
@@ -139,6 +140,7 @@ export function AiPanel({
     startNewSession,
     openConversation,
     send,
+    interject,
     regenerate,
     editMessage,
     stop,
@@ -939,7 +941,7 @@ export function AiPanel({
               !hasIndex
                 ? t("chat.placeholderNoIndex")
                 : pending
-                  ? t("chat.queuePlaceholder")
+                  ? t("chat.queueInterjectPlaceholder")
                   : t("chat.placeholder")
             }
             disabled={!hasIndex}
@@ -967,13 +969,25 @@ export function AiPanel({
                 </Button>
                 <Button
                   size="sm"
-                  variant="primary"
+                  variant="secondary"
                   className="h-6 px-2 text-micro"
                   onClick={() => void send()}
                   disabled={!input.trim()}
                 >
                   <Clock3 className="h-2.5 w-2.5" />
                   {t("chat.queueAction")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="h-6 px-2 text-micro"
+                  onClick={() => void interject()}
+                  disabled={!input.trim() || !conversationId}
+                  title={t("chat.interjectHint")}
+                  aria-label={t("chat.interjectAction")}
+                >
+                  <MessageSquarePlus className="h-2.5 w-2.5" />
+                  {t("chat.interjectAction")}
                 </Button>
               </div>
             ) : (

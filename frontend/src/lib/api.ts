@@ -289,6 +289,14 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  interject: (id: string, conversationId: string, message: string) =>
+    request<{ ok: boolean; message_id: string }>(
+      `/workspaces/${id}/chat/interject`,
+      {
+        method: "POST",
+        body: JSON.stringify({ conversation_id: conversationId, message }),
+      },
+    ),
   chatStream: async (
     id: string,
     body: {

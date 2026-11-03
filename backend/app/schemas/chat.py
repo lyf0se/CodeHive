@@ -32,6 +32,11 @@ class ChangedFileOut(BaseModel):
     old_path: str = ""
 
 
+class InterjectRequest(BaseModel):
+    conversation_id: uuid.UUID
+    message: str = Field(min_length=1, max_length=4000)
+
+
 class ChatResponse(BaseModel):
     conversation_id: uuid.UUID
     message_id: uuid.UUID

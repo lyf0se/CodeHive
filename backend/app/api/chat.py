@@ -19,6 +19,7 @@ from app.schemas.chat import (
     ArchivedPurgeOut,
     ConversationOut,
     ConversationUpdate,
+    InterjectRequest,
     MessageOut,
 )
 from app.services import chat_service, workspace_service
@@ -164,6 +165,20 @@ async def messages(
 ) -> list[MessageOut]:
     await workspace_service.get_workspace(db, workspace_id)
     return await chat_service.list_messages(db, workspace_id, conversation_id)
+
+
+@router.post("/chat/interject")
+async def interject(
+    workspace_id: uuid.UUID,
+    payload: InterjectRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """在运行中的工具循环里插入一条用户消息；没有活跃循环时返回 409。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    message = await chat_service.interject(
+        db, workspace, payload.conversation_id, payload.message.strip()
+    )
+    return {"ok": True, "message_id": str(message.id)}
 
 
 @router.post("/chat/interactions/{interaction_id}")

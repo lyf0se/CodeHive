@@ -19,6 +19,7 @@ from app.agents import (
     context_stats,
     hooks,
     interactions,
+    interjections,
     memory as memory_store,
     memory_extract,
     subagents,
@@ -691,6 +692,19 @@ async def prepare_chat(
 async def stream_answer(
     prepared: PreparedChat,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
+    """注册会话级插话队列，并保证流结束/取消时清理。"""
+    stream = interjections.register(str(prepared.conversation_id))
+    try:
+        async for event, payload in _stream_answer(prepared, stream):
+            yield event, payload
+    finally:
+        interjections.unregister(str(prepared.conversation_id), stream)
+
+
+async def _stream_answer(
+    prepared: PreparedChat,
+    stream: interjections.InterjectionStream,
+) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     """Yield ``(event, payload)`` tuples for the SSE endpoint.
 
     工具循环放在流式生成器里，客户端断开时 CancelledError 会同时取消工具调用和
@@ -761,7 +775,13 @@ async def stream_answer(
         if tools:
             try:
                 async for event, payload in _run_tool_loop(
-                    gateway, messages, tools, mapping, prepared, extra_citations
+                    gateway,
+                    messages,
+                    tools,
+                    mapping,
+                    prepared,
+                    extra_citations,
+                    stream,
                 ):
                     record(event, payload)
                     yield event, payload
@@ -1061,6 +1081,36 @@ async def _execute_tool(
     return {"ok": False, "error": f"unknown tool: {name}"}, []
 
 
+def _apply_interjections(
+    messages: list[dict[str, Any]],
+    stream: interjections.InterjectionStream,
+) -> list[dict[str, Any]]:
+    items = interjections.drain(stream)
+    for item in items:
+        messages.append(
+            {
+                "role": "user",
+                "content": (
+                    "用户在你执行任务时插话，请把它作为新的用户要求纳入本轮：\n"
+                    f"{item['text']}"
+                ),
+            }
+        )
+    return items
+
+
+def _interjection_step(item: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    return (
+        "step",
+        {
+            "id": item["id"],
+            "tool": "interjection",
+            "status": "done",
+            "summary": str(item.get("text") or "")[:120],
+        },
+    )
+
+
 async def _run_tool_loop(
     gateway: LLMGateway,
     messages: list[dict[str, Any]],
@@ -1068,13 +1118,29 @@ async def _run_tool_loop(
     mapping: dict[str, Any],
     prepared: PreparedChat,
     extra_citations: list[dict[str, Any]],
+    stream: interjections.InterjectionStream | None = None,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     for _ in range(max(1, settings.agent_max_tool_rounds)):
+        if stream is not None:
+            interjections.set_accepting(stream, True)
+            for item in _apply_interjections(messages, stream):
+                yield _interjection_step(item)
         result = await gateway.complete_with_tools(
             messages, tools, tool_choice="auto", temperature=0, role="chat"
         )
         calls = result.tool_calls or []
         if not calls:
+            injected = (
+                _apply_interjections(messages, stream)
+                if stream is not None
+                else []
+            )
+            if injected:
+                for item in injected:
+                    yield _interjection_step(item)
+                continue
+            if stream is not None:
+                interjections.set_accepting(stream, False)
             if result.content.strip():
                 prepared.tool_answer = sanitize_model_text(result.content.strip())
             return
@@ -1259,6 +1325,12 @@ async def _run_tool_loop(
             for task in subagent_tasks.values():
                 if not task.done():
                     task.cancel()
+
+    # 轮次用尽：先把最后一批插话喂给模型，再强制作答。
+    if stream is not None:
+        for item in _apply_interjections(messages, stream):
+            yield _interjection_step(item)
+        interjections.set_accepting(stream, False)
 
     # 轮次用尽：强制模型基于已有结果作答（tool_choice="none"），否则部分网关
     # 会继续要求调用工具，最终正文为空。
@@ -1555,6 +1627,35 @@ async def _conversation_for_workspace(
             "conversation_not_found", f"conversation {conversation_id} not found"
         )
     return conversation
+
+
+async def interject(
+    db: AsyncSession,
+    workspace: Workspace,
+    conversation_id: uuid.UUID,
+    text: str,
+) -> Message:
+    """把用户插话加入运行中的工具循环，并作为 user 消息落库。"""
+    text = text.strip()
+    if not text:
+        raise AppError(400, "empty_message", "插话内容不能为空")
+    conversation = await _conversation_for_workspace(db, workspace.id, conversation_id)
+    if not interjections.push(str(conversation.id), text):
+        raise ConflictError("no_active_stream", "当前没有可插话的回答")
+    message = Message(
+        conversation_id=conversation.id,
+        role=MessageRole.USER.value,
+        content=text,
+        citations=[],
+        steps=[],
+        todos=[],
+        changed_files=[],
+    )
+    db.add(message)
+    conversation.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(message)
+    return message
 
 
 async def list_messages(
