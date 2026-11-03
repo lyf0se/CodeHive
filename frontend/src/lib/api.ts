@@ -283,6 +283,11 @@ export const api = {
       `/workspaces/${id}/worktrees?path=${encodeURIComponent(path)}&force=${force}`,
       { method: "DELETE" },
     ),
+  openWorktree: (id: string, path: string) =>
+    request<Workspace>(
+      `/workspaces/${id}/worktrees/open?path=${encodeURIComponent(path)}`,
+      { method: "POST" },
+    ),
   symbols: (id: string, path: string) =>
     request<CodeSymbol[]>(`/workspaces/${id}/symbols${query({ path })}`),
   searchSymbols: (id: string, q: string) =>

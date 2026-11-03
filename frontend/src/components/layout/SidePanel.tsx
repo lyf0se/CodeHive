@@ -6,6 +6,7 @@ import {
   FileCode2,
   FlaskConical,
   Folder,
+  FolderOpen,
   GitBranch,
   Plus,
   Search as SearchIcon,
@@ -458,6 +459,7 @@ export function ScmView({
   onOpenDiff: (path: string, base?: string) => void;
 }) {
   const { t } = useI18n();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [base, setBase] = useState("");
   const [layout, setLayout] = useState<"list" | "tree">("list");
@@ -489,6 +491,26 @@ export function ScmView({
     onSuccess: () => {
       toast.success(t("scm.worktreeRemoved"));
       queryClient.invalidateQueries({ queryKey: ["worktrees", workspaceId] });
+    },
+    onError: (error: Error) =>
+      toast.error(t("scm.worktreeFailed"), { description: error.message }),
+  });
+  const openWorktree = useMutation({
+    mutationFn: async (worktree: Worktree) => {
+      const workspace = await api.openWorktree(workspaceId, worktree.path);
+      if (!workspace.active_index_job_id) {
+        try {
+          await api.startIndex(workspace.id);
+        } catch {
+          /* 索引可以稍后手动建立 */
+        }
+      }
+      return workspace;
+    },
+    onSuccess: (workspace) => {
+      queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+      toast.success(t("scm.worktreeOpened", { name: workspace.name }));
+      navigate(`/w/${workspace.id}/code`);
     },
     onError: (error: Error) =>
       toast.error(t("scm.worktreeFailed"), { description: error.message }),
@@ -682,6 +704,17 @@ export function ScmView({
                   {worktree.path}
                 </div>
               </div>
+              {!worktree.primary ? (
+                <button
+                  type="button"
+                  onClick={() => openWorktree.mutate(worktree)}
+                  title={t("scm.worktreeOpen")}
+                  aria-label={t("scm.worktreeOpen")}
+                  className="rounded p-0.5 text-slate-600 opacity-0 transition hover:text-accent-soft focus-visible:opacity-100 group-hover:opacity-100"
+                >
+                  <FolderOpen className="h-3 w-3" />
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={() => void copyWorktreePath(worktree.path)}

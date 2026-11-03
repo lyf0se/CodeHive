@@ -124,7 +124,7 @@ CodeHive
 - 活动栏（44px）：资源管理器、检索、文档、源代码管理、运行、测试、指标，底部是设置；没有总览和 AI 入口。
 - 文档视图：列出 `AGENT.md`、`.codehive/AGENT.md`、`.codehive/memory.md`、`README.md`、`SPEC.md` 和 `docs/*.md`；Markdown 默认只读预览，可切换源码，文件头标注“上下文 / 项目文档”。
 - 侧栏：资源管理器在「文件 / 大纲」之间切换，大纲选中符号后展示影响面；检索、源代码管理（git 分支 / 改动 / 最近提交）、运行各自成视图。
-- SCM 视图新增 worktree 区：列出主工作区与 CodeHive 管理的任务 worktree，可创建（独立分支 `codehive/<name>-<id>`）、复制路径、确认后移除；移除保留分支，未提交改动需确认丢弃。
+- SCM 视图新增 worktree 区：列出主工作区与 CodeHive 管理的任务 worktree，可创建（独立分支 `codehive/<name>-<id>`）、复制路径、确认后移除；移除保留分支，未提交改动需确认丢弃。受管理的 worktree 可“打开为工作区”，注册为普通工作区并自动排队建索引。
 - 侧栏、AI 助手、底部面板、代码主区标题栏与 Diff 评论抽屉共用 `PaneHeader`：36px 标题栏、标题 / 计数、可选 segmented、右侧图标按钮；文件 / 大纲 segmented 统一 24px 高、1px 边框、选中 `bg-white/[0.06]`，图标按钮统一走 `PaneHeaderButton`。
 - 编辑器：多标签页（`localStorage` 保留最近 12 个），面包屑 + Monaco。
 - AI 助手：右侧面板，无独立页面；引用 chip 点击直接跳到编辑器对应行。

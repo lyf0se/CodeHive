@@ -105,6 +105,17 @@ async def create_workspace_worktree(
     )
 
 
+@router.post("/{workspace_id}/worktrees/open", response_model=WorkspaceOut)
+async def open_workspace_worktree(
+    workspace_id: uuid.UUID,
+    path: str,
+    db: AsyncSession = Depends(get_db),
+) -> Workspace:
+    """把受管理的 worktree 注册为工作区；已注册时直接返回。"""
+    parent = await workspace_service.get_workspace(db, workspace_id)
+    return await workspace_service.open_worktree(db, parent, path)
+
+
 @router.delete("/{workspace_id}/worktrees", status_code=204)
 async def remove_workspace_worktree(
     workspace_id: uuid.UUID,

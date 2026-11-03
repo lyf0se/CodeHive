@@ -571,3 +571,22 @@
   `backend/app/schemas/agent.py`、`frontend/src/features/runs/PrPanel.tsx`、
   `frontend/src/features/runs/RunDetailPage.tsx`、`frontend/src/lib/api.ts`、
   `frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 worktree 打开为工作区
+
+- **现象**：worktree 只能在 SCM 里创建/复制路径，想在任务 worktree 里跑 AgentRun
+  还得手工去“管理工作区”添加路径；而且默认 `WORKSPACE_ROOTS` 不包含 worktree 根目录，
+  本地添加会被路径守卫拒绝。
+- **根因**：worktree 路径是 CodeHive 管理的目录，但没有注册成 Workspace 的入口；
+  AgentRun/索引都依赖 workspace_id。
+- **解决**：新增 `workspace_service.open_worktree` 与
+  `POST /workspaces/{id}/worktrees/open`：校验路径在 `WORKTREE_ROOT` 下、扫描语言，
+  已注册则直接返回，否则创建普通 Workspace 行；SCM 工作树行新增“打开为工作区”，
+  打开后自动排队建索引并跳转，之后可按普通工作区跑 AgentRun。
+- **验证**：`tests/test_worktree_workspace.py` 覆盖注册、幂等与非法路径；
+  Playwright worktree 用例断言打开请求与跳转；后端全量、前端 typecheck、47 个
+  Vitest、23 条 Playwright 与构建全过。
+- **相关文件**：`backend/app/services/workspace_service.py`、
+  `backend/app/api/workspaces.py`、`backend/tests/test_worktree_workspace.py`、
+  `frontend/src/components/layout/SidePanel.tsx`、`frontend/src/lib/api.ts`、
+  `frontend/e2e/workbench.spec.ts`

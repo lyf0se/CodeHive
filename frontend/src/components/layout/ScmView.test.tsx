@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useLocaleStore } from "@/i18n";
@@ -8,7 +9,10 @@ import { api } from "@/lib/api";
 import type { GitStatus } from "@/lib/types";
 
 vi.mock("@/lib/api", () => ({
-  api: { gitStatus: vi.fn() },
+  api: {
+    gitStatus: vi.fn(),
+    worktrees: vi.fn().mockResolvedValue([]),
+  },
 }));
 
 import { ScmView } from "./SidePanel";
@@ -31,9 +35,11 @@ function renderView(onOpenDiff = vi.fn(), onOpen = vi.fn()) {
     defaultOptions: { queries: { retry: false } },
   });
   render(
-    <QueryClientProvider client={client}>
-      <ScmView workspaceId="ws-1" onOpen={onOpen} onOpenDiff={onOpenDiff} />
-    </QueryClientProvider>,
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ScmView workspaceId="ws-1" onOpen={onOpen} onOpenDiff={onOpenDiff} />
+      </QueryClientProvider>
+    </MemoryRouter>,
   );
   return { onOpenDiff, onOpen };
 }

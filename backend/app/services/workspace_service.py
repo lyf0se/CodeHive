@@ -72,6 +72,46 @@ def _clone_target(git_url: str) -> Path:
     return Path(settings.clone_root).resolve() / f"{_slug(repo_name)}-{uuid.uuid4().hex[:8]}"
 
 
+async def open_worktree(
+    db: AsyncSession,
+    parent: Workspace,
+    path: str,
+    worktree_root: Path | None = None,
+) -> Workspace:
+    """把 CodeHive 管理的 worktree 注册成普通工作区，便于建索引和跑 AgentRun。"""
+    target = Path(path).expanduser().resolve()
+    managed = (worktree_root or settings.worktree_root).expanduser().resolve()
+    if not target.is_dir() or not target.is_relative_to(managed):
+        raise AppError(
+            400, "invalid_worktree_path", "只能打开 CodeHive 管理的 worktree"
+        )
+    existing = await db.scalar(
+        select(Workspace).where(Workspace.root_path == str(target))
+    )
+    if existing is not None:
+        return existing
+    languages = scan_languages(target)
+    if not languages:
+        raise AppError(
+            400,
+            "unsupported_workspace",
+            "no supported Python or Java source files found in this folder",
+        )
+    workspace = Workspace(
+        name=f"{parent.name} · {target.name}"[:120],
+        root_path=str(target),
+        source_type=WorkspaceSource.LOCAL.value,
+        status=WorkspaceStatus.READY.value,
+        primary_language=max(languages, key=languages.get),
+        languages=sorted(languages, key=languages.get, reverse=True),
+        last_opened_at=datetime.now(timezone.utc),
+    )
+    db.add(workspace)
+    await db.commit()
+    await db.refresh(workspace)
+    return workspace
+
+
 async def create_local(db: AsyncSession, payload: WorkspaceLocalCreate) -> Workspace:
     try:
         root = validate_workspace_path(payload.path, settings.workspace_root_paths)

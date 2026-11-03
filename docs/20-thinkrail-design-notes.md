@@ -421,8 +421,8 @@ API 与认证接入。
 CodeHive 管理的任务 worktree（分支 / 路径 / 主标记），可创建独立分支
 `codehive/<name>-<id>`、复制路径、确认后移除；移除用 `--force` 丢弃未提交改动，
 但保留分支。worktree 根目录由 `WORKTREE_ROOT` 配置（默认
-`D:/CodeHiveWorkspaces/worktrees`）。AgentRun 暂不自动选择 worktree，需要时把
-worktree 路径作为新工作区打开。
+`D:/CodeHiveWorkspaces/worktrees`）。受管理的 worktree 可一键“打开为工作区”：
+注册为普通工作区并自动排队建索引，之后可以像普通工作区一样跑 AgentRun。
 
 **状态（2026-11-03）：SPEC 图已实现。** Run 详情新增 `SpecGraph`：以纵向节点图
 展示目标、验收（行为 + 测试）、涉及文件（新建 / 修改 / 测试）、评审重点

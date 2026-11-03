@@ -223,6 +223,26 @@ async function mockApi(
     }
     if (path.endsWith("/skills")) return route.fulfill({ json: [] });
     if (path.endsWith("/mcp")) return route.fulfill({ json: [] });
+    if (/\/worktrees\/open$/.test(path)) {
+      return route.fulfill({
+        json: {
+          id: "ws-wt",
+          name: "CodeHive · demo",
+          root_path: "/tmp/managed/repo-demo",
+          source_type: "local",
+          git_url: null,
+          git_branch: null,
+          status: "ready",
+          primary_language: "python",
+          languages: ["python"],
+          active_index_job_id: "job-wt",
+          last_opened_at: null,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          error_message: null,
+        },
+      });
+    }
     if (path.endsWith("/worktrees")) {
       if (route.request().method() === "POST") {
         return route.fulfill({
@@ -704,6 +724,15 @@ test("lists and creates worktrees in SCM", async ({ page }) => {
 
   const body = (await posted).postDataJSON();
   expect(body.name).toBe("feature-x");
+
+  const opened = page.waitForRequest(
+    (request) =>
+      request.url().includes("/worktrees/open") && request.method() === "POST",
+  );
+  await page.getByText("codehive/demo-abc123").hover();
+  await page.getByRole("button", { name: "打开为工作区" }).click();
+  await opened;
+  await expect(page).toHaveURL(/\/w\/ws-wt\/code/);
 });
 
 test("toggles inline diff and hidden unchanged lines", async ({ page }) => {
