@@ -9,7 +9,6 @@ import { BottomPanel } from "@/components/layout/BottomPanel";
 import { QuickOpenDialog } from "@/components/layout/QuickOpenDialog";
 import { SearchDialog } from "@/components/layout/SearchDialog";
 import { SidePanel } from "@/components/layout/SidePanel";
-import { StatusBar } from "@/components/layout/StatusBar";
 import { Topbar } from "@/components/layout/Topbar";
 import { Button } from "@/components/ui/Button";
 import { PageLoading } from "@/components/ui/Spinner";
@@ -275,7 +274,6 @@ export function AppShell() {
         </div>
       </div>
 
-      <StatusBar workspace={current} />
 
       <SearchDialog open={searchOpen} onOpenChange={setSearchOpen} workspaceId={current?.id} />
       <QuickOpenDialog

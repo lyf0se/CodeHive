@@ -94,14 +94,16 @@ export function SidePanel({
             )}
           </span>
         )}
-        <button
-          type="button"
-          onClick={onClose}
-          className="ml-auto rounded p-0.5 text-slate-600 transition hover:text-slate-300"
-          aria-label={t("common.close")}
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+        {view === "explorer" ? null : (
+          <button
+            type="button"
+            onClick={onClose}
+            className="ml-auto rounded p-0.5 text-slate-600 transition hover:text-slate-300"
+            aria-label={t("common.close")}
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
       </div>
 
       <div className="min-h-0 flex-1 overflow-hidden">
