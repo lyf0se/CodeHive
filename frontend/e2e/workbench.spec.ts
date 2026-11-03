@@ -986,7 +986,7 @@ test("interjects a message while an answer is streaming", async ({ page }) => {
   const interject = page.getByRole("button", { name: "插话" });
   await composer.fill("look at app.py");
   await expect(interject).toBeEnabled();
-  await interject.click();
+  await composer.press("Control+Enter");
 
   await expect.poll(() => interjectBody?.message).toBe("look at app.py");
   expect(interjectBody?.conversation_id).toBe("conv-interject");

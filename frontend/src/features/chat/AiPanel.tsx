@@ -11,7 +11,6 @@ import {
   CheckCircle2,
   Clock3,
   Columns2,
-  Gauge,
   History,
   Loader2,
   MessageSquare,
@@ -49,8 +48,10 @@ import {
   useChatInteractions,
   type ChatInteractionRecord,
 } from "@/store/chatInteractions";
+import { useSendBehavior, type SendBehavior } from "@/store/sendBehavior";
 import { useSettingsStore } from "@/store/settings";
 import { ContextBreakdown } from "./ContextBreakdown";
+import { ContextRing } from "./ContextRing";
 import { ChangesStrip, PlanStrip, RuntimeStrip, latestSteps, latestTodos } from "./TurnContext";
 import {
   useChatSession,
@@ -102,6 +103,7 @@ export function AiPanel({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const openSettings = useSettingsStore((state) => state.openSettings);
+  const sendBehavior = useSendBehavior((state) => state.behavior);
   const chatDraft = useChatDraftStore((state) => state.draft);
   const clearChatDraft = useChatDraftStore((state) => state.clearDraft);
   const newSessionTick = useChatCommands((state) => state.newSessionTick);
@@ -494,13 +496,12 @@ export function AiPanel({
         actions={
           <>
             <PaneHeaderButton
-              label={t("chat.contextTitle")}
+              label={`${t("chat.contextTitle")} · ${
+                conversationId ? `${usedPct.toFixed(1)}%` : "—"
+              }`}
               onClick={() => setContextOpen(true)}
             >
-              <Gauge className="h-3.5 w-3.5" />
-              <span className="font-mono text-tiny text-slate-500">
-                {conversationId ? `${usedPct.toFixed(1)}%` : "—"}
-              </span>
+              <ContextRing pct={conversationId ? usedPct : 0} />
             </PaneHeaderButton>
             <PaneHeaderButton
               label={t(reviewMode ? "chat.reviewExit" : "chat.reviewEnter")}
@@ -930,10 +931,25 @@ export function AiPanel({
                   return;
                 }
               }
+              if (event.nativeEvent.isComposing) return;
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 setMenu(null);
-                void send();
+                if (!pending) {
+                  void send();
+                  return;
+                }
+                const secondary = event.ctrlKey || event.metaKey;
+                const mode: SendBehavior = secondary
+                  ? sendBehavior === "queue"
+                    ? "interject"
+                    : "queue"
+                  : sendBehavior;
+                if (mode === "queue") {
+                  void send();
+                } else {
+                  void interject();
+                }
               }
             }}
             rows={2}
@@ -953,8 +969,14 @@ export function AiPanel({
               <span className="max-w-[140px] truncate">
                 {aiConfig.data?.llm?.model || "—"}
               </span>
-              {conversationId ? (
-                <span className="shrink-0 text-slate-700">{usedPct.toFixed(1)}%</span>
+              {pending ? (
+                <span className="hidden shrink-0 text-slate-600 md:inline">
+                  {t(
+                    sendBehavior === "queue"
+                      ? "chat.pendingHintQueue"
+                      : "chat.pendingHintInterject",
+                  )}
+                </span>
               ) : null}
             </span>
             {pending ? (
@@ -969,17 +991,19 @@ export function AiPanel({
                 </Button>
                 <Button
                   size="sm"
-                  variant="secondary"
+                  variant={sendBehavior === "queue" ? "primary" : "secondary"}
                   className="h-6 px-2 text-micro"
                   onClick={() => void send()}
                   disabled={!input.trim()}
+                  title={t("chat.queueAction")}
+                  aria-label={t("chat.queueAction")}
                 >
                   <Clock3 className="h-2.5 w-2.5" />
                   {t("chat.queueAction")}
                 </Button>
                 <Button
                   size="sm"
-                  variant="primary"
+                  variant={sendBehavior === "interject" ? "primary" : "secondary"}
                   className="h-6 px-2 text-micro"
                   onClick={() => void interject()}
                   disabled={!input.trim() || !conversationId}
