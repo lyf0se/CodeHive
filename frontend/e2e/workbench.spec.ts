@@ -1227,6 +1227,18 @@ test("opens the AI panel and session history", async ({ page }) => {
   await expect(page.getByPlaceholder("搜索会话…")).toBeVisible();
 });
 
+test("closes the skill menu when clicking outside", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/w/ws-1/code");
+  await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
+
+  await page.getByRole("button", { name: "智能体", exact: true }).click();
+  await expect(page.getByText("/remember")).toBeVisible();
+
+  await page.getByPlaceholder("和 CodeHive 一起工作").click();
+  await expect(page.getByText("/remember")).toHaveCount(0);
+});
+
 test("requires confirmation before enabling full access", async ({ page }) => {
   await mockApi(page);
   await page.goto("/w/ws-1/code");

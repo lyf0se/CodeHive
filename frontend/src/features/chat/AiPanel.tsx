@@ -491,6 +491,20 @@ export function AiPanel({
     item?.scrollIntoView({ block: "nearest" });
   }, [menuIndex, menu]);
 
+  // 点击菜单之外的任何位置都收起技能 / 文件菜单。
+  useEffect(() => {
+    if (!menu) return;
+    const close = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (menuListRef.current?.contains(target)) return;
+      if (target.closest("[data-skill-trigger]")) return;
+      setMenu(null);
+    };
+    window.addEventListener("mousedown", close);
+    return () => window.removeEventListener("mousedown", close);
+  }, [menu]);
+
   const skillChoices = [
     { name: "remember", description: t("chat.commandRemember") },
     { name: "memory", description: t("chat.commandMemory") },
@@ -1047,8 +1061,11 @@ export function AiPanel({
           <div className="mt-1 flex items-center gap-1.5">
             <button
               type="button"
+              data-skill-trigger
               onClick={() => {
-                setMenu({ kind: "skill", query: "" });
+                setMenu((current) =>
+                  current?.kind === "skill" ? null : { kind: "skill", query: "" },
+                );
                 composerRef.current?.focus();
               }}
               title={t("chat.skillMenu")}
