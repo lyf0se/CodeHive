@@ -31,6 +31,8 @@ import type {
   MemoryReflectResult,
   MemorySearchResult,
   Overview,
+  PrCreateResult,
+  PrDraft,
   Reference,
   RepoMap,
   RunDetail,
@@ -647,6 +649,15 @@ export const api = {
   resumeRun: (runId: string) =>
     request<AgentRun>(`/agent-runs/${runId}/resume`, { method: "POST" }),
   getRunDiff: (runId: string) => request<AgentDiff>(`/agent-runs/${runId}/diff`),
+  getPrDraft: (runId: string) => request<PrDraft>(`/agent-runs/${runId}/pr-draft`),
+  createPr: (
+    runId: string,
+    body: { title: string; body: string; base: string; draft: boolean },
+  ) =>
+    request<PrCreateResult>(`/agent-runs/${runId}/pr`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   applyRunDiff: (runId: string) =>
     request<{ run_id: string; applied: boolean; files: string[] }>(
       `/agent-runs/${runId}/apply`,

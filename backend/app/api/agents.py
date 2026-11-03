@@ -29,11 +29,14 @@ from app.schemas.agent import (
     AgentTestReportOut,
     ApplyDiffOut,
     ApprovalRequest,
+    PrCreateOut,
+    PrCreateRequest,
+    PrDraftOut,
     RunDetail,
     RunEvent,
     ToolCallOut,
 )
-from app.services import workspace_service
+from app.services import pr_service, workspace_service
 
 router = APIRouter(tags=["agents"])
 
@@ -43,6 +46,13 @@ async def _load_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
     if run is None:
         raise NotFoundError("agent_run_not_found", f"agent run {run_id} not found")
     return run
+
+
+async def _workspace_for_run(db: AsyncSession, run: AgentRun) -> Workspace:
+    workspace = await db.get(Workspace, run.workspace_id)
+    if workspace is None:
+        raise NotFoundError("workspace_not_found", "workspace not found")
+    return workspace
 
 
 def _run_message_content(goal: str, task_type: str) -> str:
@@ -277,6 +287,37 @@ async def get_run_diff(
         iterations=int(result.get("iterations") or 0),
         applied=bool(result.get("applied")),
         note=str(result.get("error") or ""),
+    )
+
+
+@router.get("/agent-runs/{run_id}/pr-draft", response_model=PrDraftOut)
+async def get_pr_draft(
+    run_id: uuid.UUID, db: AsyncSession = Depends(get_db)
+) -> PrDraftOut:
+    run = await _load_run(db, run_id)
+    workspace = await _workspace_for_run(db, run)
+    return PrDraftOut.model_validate(
+        await pr_service.build_pr_draft(run, workspace)
+    )
+
+
+@router.post("/agent-runs/{run_id}/pr", response_model=PrCreateOut)
+async def create_pr(
+    run_id: uuid.UUID,
+    payload: PrCreateRequest,
+    db: AsyncSession = Depends(get_db),
+) -> PrCreateOut:
+    run = await _load_run(db, run_id)
+    workspace = await _workspace_for_run(db, run)
+    return PrCreateOut.model_validate(
+        await pr_service.create_pull_request(
+            run,
+            workspace,
+            payload.title,
+            payload.body,
+            payload.base,
+            payload.draft,
+        )
     )
 
 

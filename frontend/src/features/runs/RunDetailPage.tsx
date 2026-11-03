@@ -29,6 +29,7 @@ import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import type { Citation, RunDetail } from "@/lib/types";
 import { cn, formatDuration, timeAgo } from "@/lib/utils";
+import { PrPanel } from "./PrPanel";
 import { SpecGraph, hasSpecContent, type RunSpec } from "./SpecGraph";
 
 interface ResultCitation extends Citation {}
@@ -782,6 +783,8 @@ export default function RunDetailPage() {
                 {JSON.stringify(detail.budget ?? {}, null, 2)}
               </pre>
             </section>
+
+            {runId ? <PrPanel runId={runId} /> : null}
           </div>
         </div>
       </div>

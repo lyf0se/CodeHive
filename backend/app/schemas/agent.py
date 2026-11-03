@@ -117,3 +117,27 @@ class ApplyDiffOut(BaseModel):
     applied: bool = False
     files: list[str] = Field(default_factory=list)
 
+
+class PrDraftOut(BaseModel):
+    title: str
+    body: str
+    branch: str = ""
+    base: str = "main"
+    remote: str = ""
+    files: list[str] = Field(default_factory=list)
+    can_create: bool = False
+    note: str = ""
+
+
+class PrCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(default="", max_length=20_000)
+    base: str = Field(default="main", max_length=200)
+    draft: bool = False
+
+
+class PrCreateOut(BaseModel):
+    url: str
+    number: int | None = None
+    branch: str = ""
+

@@ -271,6 +271,7 @@ Clone tab：Git URL、分支、目标名；显示校验规则（仅 https、公�
 - diff 用 Monaco diff，接受 / 拒绝按钮明确。
 - 审批操作有二次确认。
 - Spec 区使用纵向 SpecGraph：目标 → 验收（行为 + 测试）→ 涉及文件（新建 / 修改 / 测试）→ 评审重点（输入 → 期望）→ 约束 / 非目标；数据来自 `run.result.spec`。
+- PR 面板从 goal / spec / patch / test / review 生成标题与 Markdown 正文，展示分支 / 基准 / 文件数；可复制或调用 `gh pr create` 创建（可选 Draft）。不自动 push / merge，要求先应用、提交并推送分支。
 
 ### 5.7 Tests & Sandbox
 

@@ -552,3 +552,22 @@
   `backend/app/schemas/git.py`、`backend/app/core/config.py`、
   `frontend/src/components/layout/SidePanel.tsx`、`frontend/src/lib/api.ts`、
   `frontend/src/lib/types.ts`、`frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 PR 草稿与 gh 创建
+
+- **现象**：Run 详情能看 patch 和测试，但要把改动交付成 PR 仍要手工复制 goal、测试
+  结果和文件列表；ThinkRail 的 PR/CI 集成一直是暂缓项。
+- **根因**：没有从 AgentRun 生成 PR 描述的服务，也没有调用 GitHub CLI 的入口。
+- **解决**：新增 `pr_service`：从 `run.result.spec/patch/test_report/review` 生成标题与
+  Markdown 正文，读取当前分支、默认基准与 origin；`GET /agent-runs/{id}/pr-draft`
+  返回草稿与 `can_create/note`，`POST /agent-runs/{id}/pr` 在确认后调用
+  `gh pr create`（可选 `--draft`）。不自动 push / merge；要求 patch 已应用、分支已
+  提交并推送、gh 已登录。Run 详情新增 PR 面板：预览、复制标题/正文、编辑后创建，
+  创建成功显示 PR 链接。
+- **验证**：`tests/test_pr.py` 覆盖标题/正文生成、草稿的 git 元数据、gh URL 解析、
+  未应用/无 patch 的拒绝；Playwright run-detail 用例断言 PR 草稿与“创建 PR”按钮；
+  后端全量、前端 typecheck、47 个 Vitest、23 条 Playwright 与构建全过。
+- **相关文件**：`backend/app/services/pr_service.py`、`backend/app/api/agents.py`、
+  `backend/app/schemas/agent.py`、`frontend/src/features/runs/PrPanel.tsx`、
+  `frontend/src/features/runs/RunDetailPage.tsx`、`frontend/src/lib/api.ts`、
+  `frontend/e2e/workbench.spec.ts`

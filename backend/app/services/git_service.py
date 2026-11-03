@@ -129,6 +129,24 @@ async def _branch(root: Path) -> str:
     return out.strip() if code == 0 else ""
 
 
+async def branch_name(root: Path) -> str:
+    return await _branch(root)
+
+
+async def remote_url(root: Path, name: str = "origin") -> str:
+    code, out, _ = await _run_git(["remote", "get-url", name], cwd=root)
+    return out.strip() if code == 0 else ""
+
+
+async def default_base(root: Path) -> str:
+    code, out, _ = await _run_git(
+        ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd=root
+    )
+    if code == 0 and out.strip():
+        return out.strip().removeprefix("origin/")
+    return "main"
+
+
 async def _commits(root: Path) -> list[dict[str, str]]:
     commits: list[dict[str, str]] = []
     log_code, log_out, _ = await _run_git(

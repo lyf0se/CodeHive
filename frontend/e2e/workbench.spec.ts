@@ -144,6 +144,20 @@ async function mockApi(
         },
       });
     }
+    if (/\/agent-runs\/[^/]+\/pr-draft$/.test(path)) {
+      return route.fulfill({
+        json: {
+          title: "Implement the change",
+          body: "## 目标\nImplement the change\n\n## 改动文件\n- `app.py`",
+          branch: "main",
+          base: "main",
+          remote: "https://github.com/example/repo.git",
+          files: ["app.py"],
+          can_create: true,
+          note: "创建前请先提交并推送当前分支；CodeHive 不会自动 push 或 merge",
+        },
+      });
+    }
     if (/\/agent-runs\/[^/]+\/diff$/.test(path)) {
       return route.fulfill({
         json: {
@@ -552,6 +566,8 @@ test("starts a change run from chat and links its patch files", async ({ page })
   await expect(page.getByText("The change works")).toBeVisible({
     timeout: 15_000,
   });
+  await expect(page.getByText("PR 草稿")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("button", { name: "创建 PR" })).toBeEnabled();
 });
 
 test("shows attention items in the activity bar inbox", async ({ page }) => {

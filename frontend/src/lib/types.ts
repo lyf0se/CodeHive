@@ -237,6 +237,23 @@ export interface AgentDiff {
   note: string;
 }
 
+export interface PrDraft {
+  title: string;
+  body: string;
+  branch: string;
+  base: string;
+  remote: string;
+  files: string[];
+  can_create: boolean;
+  note: string;
+}
+
+export interface PrCreateResult {
+  url: string;
+  number: number | null;
+  branch: string;
+}
+
 export interface AgentTestReport {
   run_id: string;
   status: string;
