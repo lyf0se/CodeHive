@@ -40,6 +40,7 @@ import type {
   SkillDetail,
   TestRun,
   Workspace,
+  Worktree,
 } from "@/lib/types";
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? "/api";
@@ -268,6 +269,17 @@ export const api = {
       `/workspaces/${id}/git/diff?path=${encodeURIComponent(path)}${
         base ? `&base=${encodeURIComponent(base)}` : ""
       }`,
+    ),
+  worktrees: (id: string) => request<Worktree[]>(`/workspaces/${id}/worktrees`),
+  createWorktree: (id: string, body: { name: string; base?: string }) =>
+    request<Worktree>(`/workspaces/${id}/worktrees`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  removeWorktree: (id: string, path: string, force = false) =>
+    request<void>(
+      `/workspaces/${id}/worktrees?path=${encodeURIComponent(path)}&force=${force}`,
+      { method: "DELETE" },
     ),
   symbols: (id: string, path: string) =>
     request<CodeSymbol[]>(`/workspaces/${id}/symbols${query({ path })}`),

@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     workspace_roots: str = "D:/Develop;D:/Code;D:/Projects"
     workspace_mode: str = "local"  # local | server
     clone_root: Path = Path("D:/CodeHiveWorkspaces/clones")
+    worktree_root: Path = Path("D:/CodeHiveWorkspaces/worktrees")
     max_file_bytes: int = 1_000_000
     max_workspace_files: int = 50_000
 
@@ -123,6 +124,7 @@ class Settings(BaseSettings):
 
     def ensure_dirs(self) -> None:
         self.clone_root.mkdir(parents=True, exist_ok=True)
+        self.worktree_root.mkdir(parents=True, exist_ok=True)
 
     @property
     def llm_configured(self) -> bool:

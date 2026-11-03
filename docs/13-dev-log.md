@@ -533,3 +533,22 @@
 - **相关文件**：`frontend/src/features/runs/SpecGraph.tsx`、
   `frontend/src/features/runs/SpecGraph.test.tsx`、
   `frontend/src/features/runs/RunDetailPage.tsx`、`frontend/src/i18n/messages.ts`
+
+## 2026-11-03 任务 worktree 生命周期
+
+- **现象**：ThinkRail 的每个任务可以开独立 worktree，CodeHive 只有单一工作区；
+  多任务并行时会互相污染未提交改动。
+- **根因**：没有 worktree 管理服务、API 与 UI；git 操作只覆盖 status/diff。
+- **解决**：`git_service` 新增 `list_worktrees` / `create_worktree` /
+  `remove_worktree`：在 `WORKTREE_ROOT`（默认 `D:/CodeHiveWorkspaces/worktrees`）
+  下创建 `codehive/<name>-<id>` 分支的 worktree，名称做 slug 与正则校验，移除路径
+  必须位于管理目录且不能是主工作区；移除用 `--force` 丢弃未提交改动、保留分支。
+  API 增加 `GET/POST/DELETE /workspaces/{id}/worktrees`；SCM 视图新增工作树区，
+  支持列表、创建、复制路径、确认移除。
+- **验证**：`tests/test_worktrees.py` 覆盖创建/列表/移除、脏 worktree 的 force
+  门控、非法名称/路径、非 git 目录；新增 Playwright `lists and creates worktrees
+  in SCM`；后端全量、前端 typecheck、47 个 Vitest、23 条 Playwright 与构建全过。
+- **相关文件**：`backend/app/services/git_service.py`、`backend/app/api/workspaces.py`、
+  `backend/app/schemas/git.py`、`backend/app/core/config.py`、
+  `frontend/src/components/layout/SidePanel.tsx`、`frontend/src/lib/api.ts`、
+  `frontend/src/lib/types.ts`、`frontend/e2e/workbench.spec.ts`

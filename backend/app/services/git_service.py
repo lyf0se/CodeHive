@@ -4,10 +4,13 @@ import asyncio
 import logging
 import os
 import re
+import shutil
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from app.core.config import settings
 from app.core.errors import AppError
 from app.core.security import PathEscapeError, is_binary_bytes, resolve_within
 
@@ -16,6 +19,8 @@ logger = logging.getLogger(__name__)
 CLONE_TIMEOUT_SECONDS = 300
 MAX_DIFF_CHARS = 1_000_000
 REF_PATTERN = re.compile(r"^[A-Za-z0-9._/~^-]+$")
+WORKTREE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$")
+WORKTREE_BRANCH_PREFIX = "codehive/"
 # 一轮对话只做两次轻量状态快照；超大仓库截断，避免拖慢回答。
 SNAPSHOT_MAX_FILES = 2000
 TURN_CHANGED_FILES_LIMIT = 50
@@ -521,3 +526,150 @@ async def changes_since(
         for item in await _committed_changes(root, before.head, current.head):
             changed.setdefault(item["path"], item)
     return sorted(changed.values(), key=lambda item: item["path"])[: max(1, limit)]
+
+
+def _worktree_root(value: Path | None = None) -> Path:
+    return (value or settings.worktree_root).expanduser().resolve()
+
+
+def _worktree_slug(value: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
+    return slug[:40] or "worktree"
+
+
+def _normalize_worktree(
+    item: dict[str, Any], root: Path, managed_root: Path
+) -> dict[str, Any]:
+    path = Path(item["path"]).expanduser().resolve()
+    managed = path.is_relative_to(managed_root)
+    branch = str(item.get("branch") or "")
+    name = path.name if managed else (branch.rsplit("/", 1)[-1] if branch else path.name)
+    return {
+        "path": str(path),
+        "branch": branch,
+        "head": str(item.get("head") or ""),
+        "name": name,
+        "primary": path == root.resolve(),
+        "detached": bool(item.get("detached")),
+        "locked": bool(item.get("locked")),
+        "bare": bool(item.get("bare")),
+        "managed": managed,
+    }
+
+
+async def list_worktrees(
+    root: Path, worktree_root: Path | None = None
+) -> list[dict[str, Any]]:
+    """列出仓库的 git worktree；非 git 目录返回空列表。"""
+    if not (root / ".git").exists():
+        return []
+    code, out, _ = await _run_git(["worktree", "list", "--porcelain"], cwd=root)
+    if code != 0:
+        return []
+    managed_root = _worktree_root(worktree_root)
+    result: list[dict[str, Any]] = []
+    current: dict[str, Any] = {}
+    for line in out.splitlines():
+        if not line.strip():
+            if current:
+                result.append(_normalize_worktree(current, root, managed_root))
+                current = {}
+            continue
+        key, _, value = line.partition(" ")
+        if key == "worktree":
+            current["path"] = value
+        elif key == "HEAD":
+            current["head"] = value
+        elif key == "branch":
+            current["branch"] = value.removeprefix("refs/heads/")
+        elif key in {"detached", "bare", "locked"}:
+            current[key] = True
+    if current:
+        result.append(_normalize_worktree(current, root, managed_root))
+    return result
+
+
+async def create_worktree(
+    root: Path,
+    name: str,
+    base: str = "",
+    worktree_root: Path | None = None,
+) -> dict[str, Any]:
+    """在 CodeHive 管理的目录下创建 worktree 和独立分支。
+
+    分支保留（不自动删除），移除 worktree 时只清理工作目录；放弃未提交改动
+    需要显式 ``force``。
+    """
+    if not (root / ".git").exists():
+        raise AppError(400, "not_a_git_repo", "当前工作区不是 git 仓库")
+    raw = name.strip()
+    if not WORKTREE_NAME_PATTERN.match(raw):
+        raise AppError(
+            400,
+            "invalid_worktree_name",
+            "worktree 名称只能包含字母、数字、点、下划线和短横线",
+        )
+    base_ref = (base or "HEAD").strip()
+    if base_ref.startswith("-") or not REF_PATTERN.match(base_ref):
+        raise AppError(400, "invalid_git_base", "invalid git base")
+
+    managed_root = _worktree_root(worktree_root)
+    managed_root.mkdir(parents=True, exist_ok=True)
+    slug = _worktree_slug(raw)
+    suffix = uuid.uuid4().hex[:6]
+    branch = f"{WORKTREE_BRANCH_PREFIX}{slug}-{suffix}"
+    target = managed_root / f"{_worktree_slug(root.name)}-{slug}-{suffix}"
+
+    code, _, stderr = await _run_git(
+        ["worktree", "add", "-b", branch, str(target), base_ref], cwd=root
+    )
+    if code != 0:
+        shutil.rmtree(target, ignore_errors=True)
+        await _run_git(["worktree", "prune"], cwd=root)
+        raise AppError(
+            400,
+            "worktree_create_failed",
+            (stderr.strip() or "git worktree add failed")[:500],
+        )
+    head_code, head_out, _ = await _run_git(["rev-parse", "HEAD"], cwd=target)
+    return {
+        "path": str(target),
+        "branch": branch,
+        "head": head_out.strip() if head_code == 0 else "",
+        "name": target.name,
+        "primary": False,
+        "detached": False,
+        "locked": False,
+        "bare": False,
+        "managed": True,
+    }
+
+
+async def remove_worktree(
+    root: Path,
+    path: str,
+    force: bool = False,
+    worktree_root: Path | None = None,
+) -> None:
+    """移除 CodeHive 管理目录下的 worktree；分支保留。"""
+    if not (root / ".git").exists():
+        raise AppError(400, "not_a_git_repo", "当前工作区不是 git 仓库")
+    managed_root = _worktree_root(worktree_root)
+    target = Path(path).expanduser().resolve()
+    if target == root.resolve() or not target.is_relative_to(managed_root):
+        raise AppError(
+            400,
+            "invalid_worktree_path",
+            "只能移除 CodeHive 管理的 worktree",
+        )
+    args = ["worktree", "remove"]
+    if force:
+        args.append("--force")
+    args.append(str(target))
+    code, out, stderr = await _run_git(args, cwd=root)
+    if code != 0:
+        raise AppError(
+            400,
+            "worktree_remove_failed",
+            (stderr.strip() or out.strip() or "git worktree remove failed")[:500],
+        )

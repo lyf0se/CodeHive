@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
 from app.models.workspace import Workspace
-from app.schemas.git import GitDiffOut, GitStatusOut
+from app.schemas.git import GitDiffOut, GitStatusOut, WorktreeCreate, WorktreeOut
 from app.schemas.workspace import (
     WorkspaceCloneCreate,
     WorkspaceLocalCreate,
@@ -76,6 +76,45 @@ async def workspace_git_diff(
     return GitDiffOut.model_validate(
         await git_service.file_diff(Path(workspace.root_path), path, base)
     )
+
+
+@router.get("/{workspace_id}/worktrees", response_model=list[WorktreeOut])
+async def workspace_worktrees(
+    workspace_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> list[WorktreeOut]:
+    """列出工作区的 git worktree，包含主工作区与 CodeHive 管理的任务 worktree。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    rows = await git_service.list_worktrees(Path(workspace.root_path))
+    return [WorktreeOut.model_validate(item) for item in rows]
+
+
+@router.post(
+    "/{workspace_id}/worktrees", response_model=WorktreeOut, status_code=201
+)
+async def create_workspace_worktree(
+    workspace_id: uuid.UUID,
+    payload: WorktreeCreate,
+    db: AsyncSession = Depends(get_db),
+) -> WorktreeOut:
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    return WorktreeOut.model_validate(
+        await git_service.create_worktree(
+            Path(workspace.root_path), payload.name, payload.base
+        )
+    )
+
+
+@router.delete("/{workspace_id}/worktrees", status_code=204)
+async def remove_workspace_worktree(
+    workspace_id: uuid.UUID,
+    path: str,
+    force: bool = False,
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    await git_service.remove_worktree(Path(workspace.root_path), path, force)
+    return Response(status_code=204)
 
 
 @router.patch("/{workspace_id}", response_model=WorkspaceOut)

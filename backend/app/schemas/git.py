@@ -38,3 +38,20 @@ class GitDiffOut(BaseModel):
     truncated: bool = False
     error: str = ""
     base: str = ""
+
+
+class WorktreeOut(BaseModel):
+    path: str
+    branch: str = ""
+    head: str = ""
+    name: str = ""
+    primary: bool = False
+    detached: bool = False
+    locked: bool = False
+    bare: bool = False
+    managed: bool = False
+
+
+class WorktreeCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    base: str = Field(default="", max_length=200)

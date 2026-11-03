@@ -1,28 +1,33 @@
 import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronRight,
+  Copy,
   FileCode2,
   FlaskConical,
   Folder,
   GitBranch,
+  Plus,
   Search as SearchIcon,
+  Trash2,
   Workflow,
   X,
 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { toast } from "sonner";
 
 import { FileTree } from "@/components/code/FileTree";
 import { SymbolPane } from "@/components/code/SymbolPane";
 import { DocsView } from "@/features/docs/DocsView";
 import { StatusBadge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
 import { PaneHeader, PaneHeaderButton } from "@/components/ui/PaneHeader";
 import { PageLoading, Spinner } from "@/components/ui/Spinner";
 import type { SideView } from "@/components/layout/ActivityBar";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
-import type { GitChange, Workspace } from "@/lib/types";
+import type { GitChange, Workspace, Worktree } from "@/lib/types";
 import { cn, timeAgo } from "@/lib/utils";
 
 export function SidePanel({
@@ -453,13 +458,49 @@ export function ScmView({
   onOpenDiff: (path: string, base?: string) => void;
 }) {
   const { t } = useI18n();
+  const queryClient = useQueryClient();
   const [base, setBase] = useState("");
   const [layout, setLayout] = useState<"list" | "tree">("list");
+  const [creatingWorktree, setCreatingWorktree] = useState(false);
+  const [worktreeName, setWorktreeName] = useState("");
   const git = useQuery({
     queryKey: base ? ["git", workspaceId, base] : ["git", workspaceId],
     queryFn: () => api.gitStatus(workspaceId, base || undefined),
     refetchInterval: 15_000,
   });
+  const worktrees = useQuery({
+    queryKey: ["worktrees", workspaceId],
+    queryFn: () => api.worktrees(workspaceId),
+    refetchInterval: 15_000,
+  });
+  const createWorktree = useMutation({
+    mutationFn: (name: string) => api.createWorktree(workspaceId, { name }),
+    onSuccess: () => {
+      toast.success(t("scm.worktreeCreated"));
+      setCreatingWorktree(false);
+      setWorktreeName("");
+      queryClient.invalidateQueries({ queryKey: ["worktrees", workspaceId] });
+    },
+    onError: (error: Error) =>
+      toast.error(t("scm.worktreeFailed"), { description: error.message }),
+  });
+  const removeWorktree = useMutation({
+    mutationFn: (path: string) => api.removeWorktree(workspaceId, path, true),
+    onSuccess: () => {
+      toast.success(t("scm.worktreeRemoved"));
+      queryClient.invalidateQueries({ queryKey: ["worktrees", workspaceId] });
+    },
+    onError: (error: Error) =>
+      toast.error(t("scm.worktreeFailed"), { description: error.message }),
+  });
+  const copyWorktreePath = async (path: string) => {
+    try {
+      await navigator.clipboard.writeText(path);
+      toast.success(t("scm.worktreeCopied"));
+    } catch {
+      toast.error(t("scm.worktreeFailed"));
+    }
+  };
 
   const statusText = (status: string) => {
     const key = status.trim() || "??";
@@ -565,6 +606,119 @@ export function ScmView({
           {base ? t("scm.cleanVs", { base }) : t("scm.clean")}
         </p>
       ) : null}
+
+      <div className="mt-3 border-t border-line pt-2">
+        <div className="flex items-center gap-1.5 px-1">
+          <GitBranch className="h-3 w-3 text-accent/60" />
+          <span className="mono-label">{t("scm.worktrees")}</span>
+          <span className="font-mono text-tiny text-slate-600">
+            {worktrees.data?.length ?? 0}
+          </span>
+          <button
+            type="button"
+            onClick={() => setCreatingWorktree((value) => !value)}
+            title={t("scm.worktreeNew")}
+            aria-label={t("scm.worktreeNew")}
+            className="ml-auto rounded p-0.5 text-slate-600 transition hover:text-slate-200"
+          >
+            <Plus className="h-3 w-3" />
+          </button>
+        </div>
+
+        {creatingWorktree ? (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (worktreeName.trim()) createWorktree.mutate(worktreeName.trim());
+            }}
+            className="flex items-center gap-1 px-1 pt-1"
+          >
+            <Input
+              autoFocus
+              value={worktreeName}
+              onChange={(event) => setWorktreeName(event.target.value)}
+              placeholder={t("scm.worktreeName")}
+              className="h-6 min-w-0 flex-1 text-tiny"
+            />
+            <Button
+              type="submit"
+              size="sm"
+              variant="primary"
+              loading={createWorktree.isPending}
+              disabled={!worktreeName.trim()}
+              className="h-6 px-2 text-tiny"
+            >
+              {t("scm.worktreeCreate")}
+            </Button>
+          </form>
+        ) : null}
+
+        {worktrees.isLoading ? (
+          <div className="px-1 py-2">
+            <Spinner />
+          </div>
+        ) : worktrees.data?.length ? (
+          worktrees.data.map((worktree: Worktree) => (
+            <div
+              key={worktree.path}
+              className="group flex items-start gap-1.5 rounded px-1 py-1 transition hover:bg-white/[0.03]"
+            >
+              <GitBranch className="mt-0.5 h-3 w-3 shrink-0 text-accent/60" />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1 font-mono text-tiny text-slate-300">
+                  <span className="truncate">
+                    {worktree.branch || t("scm.worktreeDetached")}
+                  </span>
+                  {worktree.primary ? (
+                    <span className="shrink-0 rounded border border-line px-1 text-tiny text-slate-600">
+                      {t("scm.worktreePrimary")}
+                    </span>
+                  ) : null}
+                </div>
+                <div
+                  className="truncate font-mono text-tiny text-slate-600"
+                  title={worktree.path}
+                >
+                  {worktree.path}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void copyWorktreePath(worktree.path)}
+                title={t("scm.worktreeCopy")}
+                aria-label={t("scm.worktreeCopy")}
+                className="rounded p-0.5 text-slate-600 opacity-0 transition hover:text-slate-200 focus-visible:opacity-100 group-hover:opacity-100"
+              >
+                <Copy className="h-3 w-3" />
+              </button>
+              {!worktree.primary ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const label = worktree.branch || worktree.name;
+                    if (
+                      window.confirm(
+                        t("scm.worktreeRemoveConfirm", { name: label }),
+                      )
+                    ) {
+                      removeWorktree.mutate(worktree.path);
+                    }
+                  }}
+                  title={t("scm.worktreeRemove")}
+                  aria-label={t("scm.worktreeRemove")}
+                  className="rounded p-0.5 text-slate-600 opacity-0 transition hover:text-rose focus-visible:opacity-100 group-hover:opacity-100"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              ) : null}
+            </div>
+          ))
+        ) : (
+          <p className="px-1.5 py-2 text-micro text-slate-600">
+            {t("scm.worktreeEmpty")}
+          </p>
+        )}
+      </div>
 
       <div className="mono-label mt-3 px-1 pb-1">{t("scm.commits")}</div>
       {data.commits.map((commit) => (

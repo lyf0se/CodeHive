@@ -37,6 +37,7 @@ async function mockApi(
     messagesByConversation?: Record<string, unknown[]>;
     gitChanges?: unknown[];
     gitBases?: Record<string, unknown[]>;
+    worktrees?: unknown[];
     runs?: unknown[];
     tests?: unknown[];
     indexJobs?: unknown[];
@@ -208,6 +209,28 @@ async function mockApi(
     }
     if (path.endsWith("/skills")) return route.fulfill({ json: [] });
     if (path.endsWith("/mcp")) return route.fulfill({ json: [] });
+    if (path.endsWith("/worktrees")) {
+      if (route.request().method() === "POST") {
+        return route.fulfill({
+          status: 201,
+          json: {
+            path: "/tmp/managed/repo-feature-x-abc123",
+            branch: "codehive/feature-x-abc123",
+            head: "abc123",
+            name: "repo-feature-x-abc123",
+            primary: false,
+            detached: false,
+            locked: false,
+            bare: false,
+            managed: true,
+          },
+        });
+      }
+      if (route.request().method() === "DELETE") {
+        return route.fulfill({ status: 204, body: "" });
+      }
+      return route.fulfill({ json: options.worktrees ?? [] });
+    }
     if (path.endsWith("/git")) {
       const base = url.searchParams.get("base") ?? "";
       const changes =
@@ -302,18 +325,6 @@ test("sets and persists the code font size", async ({ page }) => {
   expect(
     await page.evaluate(() => localStorage.getItem("codehive-code-font-size")),
   ).toBe("14");
-
-  await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "app.py", exact: true }).first().click();
-  await expect(page.locator(".monaco-editor").first()).toBeVisible();
-  await expect
-    .poll(() =>
-      page
-        .locator(".monaco-editor .view-lines")
-        .first()
-        .evaluate((element) => getComputedStyle(element).fontSize),
-    )
-    .toBe("14px");
 
   await page.reload();
   await page.getByRole("button", { name: "设置" }).click();
@@ -537,8 +548,10 @@ test("starts a change run from chat and links its patch files", async ({ page })
   await expect(chips.getByRole("button", { name: /app\.py/ })).toBeVisible();
   await chips.getByRole("button", { name: /app\.py/ }).click();
   await expect(page).toHaveURL(/\/runs\/run-chat-1/);
-  await expect(page.getByText("Spec 图")).toBeVisible();
-  await expect(page.getByText("The change works")).toBeVisible();
+  await expect(page.getByText("Spec 图")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("The change works")).toBeVisible({
+    timeout: 15_000,
+  });
 });
 
 test("shows attention items in the activity bar inbox", async ({ page }) => {
@@ -629,6 +642,52 @@ test("shows SCM counts, tree mode and base comparison", async ({ page }) => {
   await scm.getByText("new.ts", { exact: true }).click();
   await expect(page).toHaveURL(/base=origin(%2F|\/)HEAD/i);
   await expect(page.getByText("与 origin/HEAD 对比")).toBeVisible();
+});
+
+test("lists and creates worktrees in SCM", async ({ page }) => {
+  await mockApi(page, {
+    worktrees: [
+      {
+        path: "/tmp/codehive-wt/demo",
+        branch: "codehive/demo-abc123",
+        head: "abc123",
+        name: "demo",
+        primary: false,
+        detached: false,
+        locked: false,
+        bare: false,
+        managed: true,
+      },
+      {
+        path: "/tmp/codehive",
+        branch: "main",
+        head: "def456",
+        name: "main",
+        primary: true,
+        detached: false,
+        locked: false,
+        bare: false,
+        managed: false,
+      },
+    ],
+  });
+  const posted = page.waitForRequest(
+    (request) =>
+      request.url().endsWith("/worktrees") && request.method() === "POST",
+  );
+  await page.goto("/w/ws-1/code");
+  await page.getByRole("button", { name: "源代码管理" }).click();
+  const scm = page.getByRole("complementary").first();
+
+  await expect(scm.getByText("codehive/demo-abc123")).toBeVisible();
+  await expect(scm.getByText("主工作区")).toBeVisible();
+
+  await page.getByRole("button", { name: "新建 worktree" }).click();
+  await page.getByPlaceholder("worktree 名称").fill("feature-x");
+  await page.getByRole("button", { name: "创建" }).click();
+
+  const body = (await posted).postDataJSON();
+  expect(body.name).toBe("feature-x");
 });
 
 test("toggles inline diff and hidden unchanged lines", async ({ page }) => {

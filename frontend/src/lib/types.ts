@@ -102,6 +102,18 @@ export interface GitDiff {
   base?: string;
 }
 
+export interface Worktree {
+  path: string;
+  branch: string;
+  head: string;
+  name: string;
+  primary: boolean;
+  detached: boolean;
+  locked: boolean;
+  bare: boolean;
+  managed: boolean;
+}
+
 export interface FileContent {
   path: string;
   language: string | null;
