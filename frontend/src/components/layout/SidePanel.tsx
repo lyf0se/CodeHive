@@ -12,7 +12,6 @@ import {
   Search as SearchIcon,
   Trash2,
   Workflow,
-  X,
 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
@@ -23,7 +22,7 @@ import { DocsView } from "@/features/docs/DocsView";
 import { StatusBadge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
-import { PaneHeader, PaneHeaderButton } from "@/components/ui/PaneHeader";
+import { PaneHeader } from "@/components/ui/PaneHeader";
 import { PageLoading, Spinner } from "@/components/ui/Spinner";
 import type { SideView } from "@/components/layout/ActivityBar";
 import { useI18n } from "@/i18n";
@@ -35,12 +34,10 @@ export function SidePanel({
   workspace,
   view,
   width,
-  onClose,
 }: {
   workspace?: Workspace;
   view: SideView;
   width: number;
-  onClose: () => void;
 }) {
   const { t } = useI18n();
   const navigate = useNavigate();
@@ -98,13 +95,6 @@ export function SidePanel({
                   setExplorerTab(value === "outline" ? "outline" : "files"),
               }
             : undefined
-        }
-        actions={
-          view === "explorer" ? undefined : (
-            <PaneHeaderButton label={t("common.close")} onClick={onClose}>
-              <X className="h-3.5 w-3.5" />
-            </PaneHeaderButton>
-          )
         }
       />
 

@@ -261,7 +261,6 @@ export function AppShell() {
               workspace={current}
               view={layout.view}
               width={layout.sideWidth}
-              onClose={() => setLayout((value) => ({ ...value, sideOpen: false }))}
             />
             <Splitter
               onDrag={(clientX) =>
@@ -393,7 +392,6 @@ export function AppShell() {
               workspace={current}
               view={layout.view}
               width={280}
-              onClose={() => setMobileOpen(false)}
             />
           </div>
         </div>
