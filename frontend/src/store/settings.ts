@@ -9,8 +9,7 @@ export type SettingsSection =
   | "skills"
   | "mcp"
   | "sessions"
-  | "knowledge"
-  | "about";
+  | "knowledge";
 
 interface SettingsState {
   open: boolean;

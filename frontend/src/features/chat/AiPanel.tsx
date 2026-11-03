@@ -496,14 +496,6 @@ export function AiPanel({
         actions={
           <>
             <PaneHeaderButton
-              label={`${t("chat.contextTitle")} · ${
-                conversationId ? `${usedPct.toFixed(1)}%` : "—"
-              }`}
-              onClick={() => setContextOpen(true)}
-            >
-              <ContextRing pct={conversationId ? usedPct : 0} />
-            </PaneHeaderButton>
-            <PaneHeaderButton
               label={t(reviewMode ? "chat.reviewExit" : "chat.reviewEnter")}
               ariaLabel={t("chat.review")}
               onClick={onToggleReview}
@@ -969,6 +961,17 @@ export function AiPanel({
               <span className="max-w-[140px] truncate">
                 {aiConfig.data?.llm?.model || "—"}
               </span>
+              <button
+                type="button"
+                onClick={() => setContextOpen(true)}
+                title={`${t("chat.contextTitle")} · ${
+                  conversationId ? `${usedPct.toFixed(1)}%` : "—"
+                }`}
+                aria-label={t("chat.contextTitle")}
+                className="inline-flex shrink-0 items-center rounded p-0.5 transition hover:bg-white/[0.06]"
+              >
+                <ContextRing pct={conversationId ? usedPct : 0} size={12} />
+              </button>
               {pending ? (
                 <span className="hidden shrink-0 text-slate-600 md:inline">
                   {t(

@@ -58,7 +58,6 @@ const NAV: { key: SettingsSection; labelKey: string }[] = [
   { key: "mcp", labelKey: "set.nav.mcp" },
   { key: "sessions", labelKey: "set.nav.sessions" },
   { key: "knowledge", labelKey: "set.nav.knowledge" },
-  { key: "about", labelKey: "set.nav.about" },
 ];
 
 export function SettingsDialog({
@@ -621,21 +620,7 @@ export function SettingsDialog({
               </section>
             </div>
           </div>
-        ) : (
-          <section className="panel p-4">
-            <div className="mono-label">{t("set.nav.about")}</div>
-            <div className="mt-3 space-y-2">
-              <HealthRow
-                label={t("set.buildVersion")}
-                value={`v${health.data?.version ?? "0.1.0"} · ${health.data?.env ?? "dev"}`}
-                ok
-              />
-              <HealthRow label={t("set.backend")} value={health.data?.status ?? "unknown"} ok={health.data?.status === "ok"} />
-              <HealthRow label={t("set.llmGateway")} value={health.data?.llm_model ?? "—"} ok={Boolean(health.data?.llm_configured)} />
-              <HealthRow label={t("set.embedding")} value={health.data?.embedding_model ?? "—"} ok />
-            </div>
-          </section>
-        )}
+        ) : null}
       </div>
     </div>
   );
