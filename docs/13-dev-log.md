@@ -624,3 +624,21 @@
 - **验证**：PR #1 状态 CLOSED，两个检查 success；`tests/test_pr.py` 8 项通过；
   后端全量、前端 typecheck / 47 Vitest / 23 Playwright / 构建全过。
 - **相关文件**：`backend/app/services/pr_service.py`、`backend/tests/test_pr.py`
+
+## 2026-11-03 队列持久化与 worktree 运行位置
+
+- **现象**：刷新页面后排队消息丢失；新建 AgentRun 只能在主工作区，想在 worktree
+  里跑任务必须先手动“打开为工作区”再切换。
+- **根因**：队列只存在组件 state；RunsPage 的创建表单没有 worktree 选择，createRun
+  固定用当前 workspace_id。
+- **解决**：新增 `chatQueue` 存储，按“工作区 + 会话”把队列写入 `localStorage`，
+  刷新/打开同一会话时恢复并自动发送，停止时清空当前会话队列；队列 key 区分
+  `__new__` 与会话 id，避免串会话。RunsPage 新建运行增加“运行位置”选择：选中受
+  管理 worktree 时先调用 `openWorktree` 注册/复用工作区，再在新工作区创建 AgentRun
+  并跳转。
+- **验证**：新增 `chatQueue` 单测；Playwright 新增
+  `keeps a queued message across a reload` 与 `starts a run in a worktree`；
+  前端 typecheck、52 个 Vitest、25 条 Playwright 与构建全过。
+- **相关文件**：`frontend/src/features/chat/chatQueue.ts`、
+  `frontend/src/features/chat/useChatSession.ts`、`frontend/src/features/runs/RunsPage.tsx`、
+  `frontend/e2e/workbench.spec.ts`

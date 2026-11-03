@@ -996,6 +996,90 @@ test("interjects a message while an answer is streaming", async ({ page }) => {
   await expect(page.getByTestId("queued-message")).toHaveCount(0);
 });
 
+test("keeps a queued message across a reload", async ({ page }) => {
+  await mockApi(page);
+  const calls: string[] = [];
+  await page.route("**/api/workspaces/ws-1/chat/stream", async (route) => {
+    const body = route.request().postDataJSON() as { message: string };
+    calls.push(body.message);
+    if (calls.length === 1) {
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+    }
+    const messageId = `q${calls.length}`;
+    await route.fulfill({
+      status: 200,
+      contentType: "text/event-stream",
+      body: [
+        "event: meta",
+        `data: {"conversation_id":"conv-queue","message_id":"${messageId}","injection_warnings":[]}`,
+        "",
+        "event: delta",
+        `data: {"text":"Answer ${calls.length}"}`,
+        "",
+        "event: done",
+        `data: {"conversation_id":"conv-queue","message_id":"${messageId}","citations":[],"content":"Answer ${calls.length}"}`,
+        "",
+      ].join("\n"),
+    });
+  });
+  await page.goto("/w/ws-1/code");
+  await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
+  const composer = page.locator(".ai-panel textarea");
+  await composer.fill("persisted first");
+  await composer.press("Enter");
+  await expect(page.getByRole("button", { name: "排队" })).toBeVisible();
+  await composer.fill("persisted second");
+  await composer.press("Enter");
+  await expect(page.getByTestId("queued-message")).toContainText(
+    "persisted second",
+  );
+
+  await page.reload();
+  await expect
+    .poll(() => calls.includes("persisted second"), { timeout: 15_000 })
+    .toBe(true);
+});
+
+test("starts a run in a worktree", async ({ page }) => {
+  await mockApi(page, {
+    worktrees: [
+      {
+        path: "/tmp/codehive-wt/demo",
+        branch: "codehive/demo-abc123",
+        head: "abc123",
+        name: "demo",
+        primary: false,
+        detached: false,
+        locked: false,
+        bare: false,
+        managed: true,
+      },
+    ],
+  });
+  const opened = page.waitForRequest(
+    (request) =>
+      request.url().includes("/worktrees/open") && request.method() === "POST",
+  );
+  const created = page.waitForRequest(
+    (request) =>
+      request.url().endsWith("/workspaces/ws-wt/agent-runs") &&
+      request.method() === "POST",
+  );
+  await page.goto("/w/ws-1/runs");
+  await page.getByRole("button", { name: "新建运行" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog
+    .getByPlaceholder(/分析订单创建流程/)
+    .fill("Worktree task");
+  await expect(dialog.locator("select option")).toHaveCount(2);
+  await dialog.locator("select").selectOption({ index: 1 });
+  await dialog.getByRole("button", { name: "发起运行" }).click();
+
+  await opened;
+  await created;
+  await expect(page).toHaveURL(/\/w\/ws-wt\/runs\//);
+});
+
 test("renders a question inline and records the answer", async ({ page }) => {
   await mockApi(page);
   await page.route("**/api/workspaces/ws-1/chat/stream", (route) =>

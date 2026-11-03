@@ -35,6 +35,7 @@ export default function RunsPage() {
   const [goal, setGoal] = useState("");
   const [taskType, setTaskType] = useState("analysis");
   const [agentMode, setAgentMode] = useState<"multi" | "single" | "supervisor">("multi");
+  const [worktreePath, setWorktreePath] = useState("");
   const workspaceId = workspace?.id;
 
   const runs = useQuery({
@@ -43,20 +44,37 @@ export default function RunsPage() {
     enabled: Boolean(workspaceId),
     refetchInterval: 4000,
   });
+  const worktrees = useQuery({
+    queryKey: ["worktrees", workspaceId],
+    queryFn: () => api.worktrees(workspaceId!),
+    enabled: Boolean(workspaceId && open),
+  });
 
   const create = useMutation({
-    mutationFn: () =>
-      api.createRun(workspaceId!, {
+    mutationFn: async () => {
+      let targetWorkspaceId = workspaceId!;
+      if (worktreePath) {
+        const worktreeWorkspace = await api.openWorktree(
+          workspaceId!,
+          worktreePath,
+        );
+        targetWorkspaceId = worktreeWorkspace.id;
+        queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+      }
+      const run = await api.createRun(targetWorkspaceId, {
         goal: goal.trim(),
         task_type: taskType,
         agent_mode: agentMode,
-      }),
-    onSuccess: (run) => {
+      });
+      return { run, targetWorkspaceId };
+    },
+    onSuccess: ({ run, targetWorkspaceId }) => {
       toast.success(t("runs.submitted"), { description: t("runs.plannerWorking") });
-      queryClient.invalidateQueries({ queryKey: ["runs", workspaceId] });
+      queryClient.invalidateQueries({ queryKey: ["runs", targetWorkspaceId] });
       setOpen(false);
       setGoal("");
-      navigate(`/w/${workspaceId}/runs/${run.id}`);
+      setWorktreePath("");
+      navigate(`/w/${targetWorkspaceId}/runs/${run.id}`);
     },
     onError: (error: Error) => toast.error(t("runs.createFailed"), { description: error.message }),
   });
@@ -66,6 +84,9 @@ export default function RunsPage() {
   const items = runs.data ?? [];
   const completed = items.filter((run) => run.status === "completed").length;
   const waiting = items.filter((run) => run.status === "waiting_approval").length;
+  const managedWorktrees = (worktrees.data ?? []).filter(
+    (item) => item.managed && !item.primary,
+  );
 
   return (
     <div className="h-full overflow-y-auto">
@@ -188,6 +209,25 @@ export default function RunsPage() {
               placeholder={t("runs.goalPlaceholder")}
               className="min-h-28"
             />
+          </div>
+
+          <div>
+            <Label>{t("runs.location")}</Label>
+            <select
+              value={worktreePath}
+              onChange={(event) => setWorktreePath(event.target.value)}
+              className="mt-1 h-9 w-full rounded-lg border border-line bg-ink-950/40 px-2 text-ui text-slate-300 outline-none"
+            >
+              <option value="">{t("runs.locationMain")}</option>
+              {managedWorktrees.map((item) => (
+                <option key={item.path} value={item.path}>
+                  {item.branch || item.name} — {item.path}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-micro leading-relaxed text-slate-600">
+              {t("runs.locationHint")}
+            </p>
           </div>
 
           <div>

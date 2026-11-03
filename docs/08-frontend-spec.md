@@ -125,6 +125,7 @@ CodeHive
 - 文档视图：列出 `AGENT.md`、`.codehive/AGENT.md`、`.codehive/memory.md`、`README.md`、`SPEC.md` 和 `docs/*.md`；Markdown 默认只读预览，可切换源码，文件头标注“上下文 / 项目文档”。
 - 侧栏：资源管理器在「文件 / 大纲」之间切换，大纲选中符号后展示影响面；检索、源代码管理（git 分支 / 改动 / 最近提交）、运行各自成视图。
 - SCM 视图新增 worktree 区：列出主工作区与 CodeHive 管理的任务 worktree，可创建（独立分支 `codehive/<name>-<id>`）、复制路径、确认后移除；移除保留分支，未提交改动需确认丢弃。受管理的 worktree 可“打开为工作区”，注册为普通工作区并自动排队建索引。
+- RunsPage 新建运行可选择“运行位置”：主工作区或受管理 worktree；选择 worktree 时先自动打开为工作区，再在该工作区创建 AgentRun。
 - 侧栏、AI 助手、底部面板、代码主区标题栏与 Diff 评论抽屉共用 `PaneHeader`：36px 标题栏、标题 / 计数、可选 segmented、右侧图标按钮；文件 / 大纲 segmented 统一 24px 高、1px 边框、选中 `bg-white/[0.06]`，图标按钮统一走 `PaneHeaderButton`。
 - 编辑器：多标签页（`localStorage` 保留最近 12 个），面包屑 + Monaco。
 - AI 助手：右侧面板，无独立页面；引用 chip 点击直接跳到编辑器对应行。
@@ -134,7 +135,7 @@ CodeHive
 - 每条助手回答下方显示本轮工作区改动：`本轮改动` 卡片列出路径与 M/A/D/R/?? 短码，底部摘要显示 `N 个文件变更`；点 chip 直接打开主区 Diff。数据由提问前后的 `git status` 快照计算，随消息落库，刷新会话后仍可见。
 - 输入框右下角“运行”把当前输入作为 change 目标提交 AgentRun，并在会话里插入运行消息；消息顶部显示运行状态与“运行详情”，文件 chip 跳 Run 详情查看未应用的 patch。运行处于 pending / running / waiting approval 时每 4 秒刷新消息，终态后停止。
 - 用户消息使用整宽卡片（左侧 2px accent 边、“你”标签、右上角编辑），长 prompt 不再被压成窄条；助手步骤默认折叠为一行 `N 步 · 工具 ×次数`，点击展开时间线，运行中的步骤显示 spinner。
-- 回答生成中输入框保持可编辑：Enter 或“排队”把消息加入本地队列，当前流结束后自动发送下一条；点“插话”通过 `POST /chat/interject` 进入运行中的工具循环，下一轮模型调用前注入并落库，没有活跃循环时返回 409、前端回退为排队。队列在输入框上方可查看/移除，停止或切换会话时清空。
+- 回答生成中输入框保持可编辑：Enter 或“排队”把消息加入本地队列，当前流结束后自动发送下一条；点“插话”通过 `POST /chat/interject` 进入运行中的工具循环，下一轮模型调用前注入并落库，没有活跃循环时返回 409、前端回退为排队。队列按“工作区 + 会话”持久化到 `localStorage`，刷新后恢复；停止时清空当前会话队列。
 - 底部面板：测试输出，可拖拽高度。
 - 侧栏可拖拽调宽，宽度与开关存 `localStorage` 的 `codehive-layout`。
 - 快捷键：`Ctrl+K` 知识库检索，`Ctrl+P` 快速打开文件，`Ctrl+Shift+P` 命令面板，`Ctrl+I` AI 助手；macOS 上快捷键提示显示 `⌘`。

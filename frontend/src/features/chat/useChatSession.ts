@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -12,6 +12,13 @@ import {
 } from "@/lib/api";
 import type { ChangedFile, ChatMessage, Citation } from "@/lib/types";
 import { useChatInteractions } from "@/store/chatInteractions";
+import {
+  queueKey,
+  readQueues,
+  writeQueues,
+  type QueuedMessage,
+  type QueueMap,
+} from "./chatQueue";
 
 export type ChatInteraction =
   | { kind: "approval"; data: ChatApproval }
@@ -38,12 +45,6 @@ export interface UiMessage {
   runStatus?: string;
   failed?: boolean;
   streaming?: boolean;
-}
-
-export interface QueuedMessage {
-  id: string;
-  text: string;
-  workspaceId: string;
 }
 
 function toUiMessage(item: ChatMessage): UiMessage {
@@ -74,8 +75,48 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   const [conversationLimit, setConversationLimit] = useState(50);
   const [pending, setPending] = useState(false);
   const [interaction, setInteraction] = useState<ChatInteraction | null>(null);
-  const [queued, setQueued] = useState<QueuedMessage[]>([]);
+  const [queuedByKey, setQueuedByKey] = useState<QueueMap>(() => readQueues());
+  const currentQueueKey = queueKey(workspaceId, conversationId);
+  const queued = useMemo(
+    () =>
+      (queuedByKey[currentQueueKey] ?? []).filter(
+        (item) => item.workspaceId === workspaceId,
+      ),
+    [queuedByKey, currentQueueKey, workspaceId],
+  );
   const abortRef = useRef<AbortController | null>(null);
+  // 新会话第一轮结束时，把 __new__ 队列迁到真实会话 id，避免排队消息丢失。
+  const migrateQueueRef = useRef(false);
+
+  useEffect(() => {
+    writeQueues(queuedByKey);
+  }, [queuedByKey]);
+
+  useEffect(() => {
+    if (!conversationId || !workspaceId || !migrateQueueRef.current) return;
+    migrateQueueRef.current = false;
+    const fromKey = queueKey(workspaceId, null);
+    const toKey = queueKey(workspaceId, conversationId);
+    setQueuedByKey((prev) => {
+      const incoming = prev[fromKey] ?? [];
+      if (!incoming.length) return prev;
+      const next = {
+        ...prev,
+        [toKey]: [...incoming, ...(prev[toKey] ?? [])],
+      };
+      delete next[fromKey];
+      return next;
+    });
+  }, [conversationId, workspaceId]);
+
+  const updateCurrentQueue = (
+    updater: (items: QueuedMessage[]) => QueuedMessage[],
+  ) => {
+    setQueuedByKey((prev) => ({
+      ...prev,
+      [currentQueueKey]: updater(prev[currentQueueKey] ?? []),
+    }));
+  };
 
   const conversations = useQuery({
     queryKey: ["conversations", workspaceId, conversationQuery, conversationLimit],
@@ -90,9 +131,13 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   });
 
   const abort = () => {
-    setQueued([]);
     abortRef.current?.abort();
     abortRef.current = null;
+  };
+
+  const stopAll = () => {
+    updateCurrentQueue(() => []);
+    abort();
   };
 
   useEffect(() => {
@@ -100,15 +145,16 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     setConversationId(null);
     setInput("");
     setPending(false);
-    setQueued([]);
     setConversationQuery("");
     setConversationLimit(50);
+    migrateQueueRef.current = false;
     abortRef.current?.abort();
   }, [workspaceId]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const startNewSession = () => {
+    migrateQueueRef.current = false;
     abort();
     setMessages([]);
     setConversationId(null);
@@ -118,6 +164,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
 
   const openConversation = async (id: string) => {
     if (!workspaceId || pending) return;
+    migrateQueueRef.current = false;
     abort();
     try {
       const history = await api.messages(workspaceId, id);
@@ -194,6 +241,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     options: { regenerate?: boolean; editMessageId?: string } = {},
   ) => {
     if (!text || pending || !workspaceId) return;
+    if (conversationId === null) migrateQueueRef.current = true;
 
     const startedAt = performance.now();
     const assistantId = crypto.randomUUID();
@@ -348,25 +396,26 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   // 回答生成中继续输入：先入队，当前流结束后自动发送下一条。
   useEffect(() => {
     if (pending || !workspaceId || !queued.length) return;
-    const next = queued.find((item) => item.workspaceId === workspaceId);
-    if (!next) {
-      setQueued((prev) => prev.filter((item) => item.workspaceId === workspaceId));
-      return;
-    }
-    setQueued((prev) => prev.filter((item) => item.id !== next.id));
+    const next = queued[0];
+    updateCurrentQueue((items) => items.filter((item) => item.id !== next.id));
     void runStream(next.text);
     // runStream 读取当前渲染的最新状态，队列由 pending/queued 驱动。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pending, queued, workspaceId]);
+  }, [pending, queued, workspaceId, currentQueueKey]);
 
   const send = async (override?: string) => {
     const text = (override ?? input).trim();
     if (!text) return;
     if (pending) {
       if (!workspaceId) return;
-      setQueued((prev) => [
-        ...prev,
-        { id: crypto.randomUUID(), text, workspaceId },
+      updateCurrentQueue((items) => [
+        ...items,
+        {
+          id: crypto.randomUUID(),
+          text,
+          workspaceId,
+          conversationId: conversationId ?? undefined,
+        },
       ]);
       setInput("");
       return;
@@ -375,7 +424,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   };
 
   const removeQueued = (id: string) => {
-    setQueued((prev) => prev.filter((item) => item.id !== id));
+    updateCurrentQueue((items) => items.filter((item) => item.id !== id));
   };
 
   const interject = async (override?: string) => {
@@ -403,9 +452,14 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
       });
       setInput("");
     } catch (error) {
-      setQueued((prev) => [
-        ...prev,
-        { id: crypto.randomUUID(), text, workspaceId },
+      updateCurrentQueue((items) => [
+        ...items,
+        {
+          id: crypto.randomUUID(),
+          text,
+          workspaceId,
+          conversationId: conversationId ?? undefined,
+        },
       ]);
       setInput("");
       toast.info(t("chat.interjectQueued"), {
@@ -467,7 +521,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     removeQueued,
     interaction,
     resolveInteraction,
-    stop: abort,
+    stop: stopAll,
     conversationId,
     conversations,
     conversationQuery,
