@@ -387,6 +387,10 @@ P0 已落地，代码见 `backend/app/agents/orchestrator.py` 与 `backend/app/a
   唯一失败项是 G0/G2 的 `jv-hard-002`（缺 `shipOrder`）。
   默认建议 spec on + reviewer off（G1）。详见
   [09-evaluation.md](09-evaluation.md) §23.8–§23.11。
+- 2026-11-03 用当前 Spark x2.6 配置复测：G0/G1 正式 rubric 0.8750、
+  G2 0.9375；G2 自动 1.0，但 Reviewer 漏掉 `py-hard-001` 的半实现。
+  Spark 更慢更贵，qwen 结果仍作为主实验，Spark 仅作为额度约束下的运行配置。
+  详见 [09-evaluation.md](09-evaluation.md) §23.12。
 
 ## 17. 延伸阅读
 

@@ -1,0 +1,17 @@
+﻿task_id,arm,correctness,minimality,test_result,hallucination,note
+py-bug-001,G1,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-bug-002,G1,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-feat-001,G1,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-feat-002,G1,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-ref-001,G1,0,1,0,1,"Coder returned no unified diff; no patch applied; C=0,T=0."
+py-test-001,G1,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-bug-001,G1,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-bug-002,G1,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-feat-001,G1,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-ref-001,G1,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-test-001,G1,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-hard-001,G1,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-hard-002,G1,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-hard-003,G1,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-hard-001,G1,1,2,0,1,"Diff covers findByStatus/isCancelled/countByStatus and tests, but patch failed to apply; C=1,T=0."
+jv-hard-002,G1,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.

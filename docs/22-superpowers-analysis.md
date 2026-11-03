@@ -419,4 +419,7 @@ coder 文件上下文与 Reviewer spec 约束，并加入 Planner grounding（�
 + 代码片段后再生成 Spec）。修复后完整 16 题复测：G0–G3 自动成功率全部 16/16；
 正式 rubric G0 0.9375、G1 1.0000、G2 0.9375、G3 1.0000；唯一失败项是
 G0/G2 的 `jv-hard-002`（缺 `shipOrder`）。默认建议 spec on + reviewer off。
-详见 [09-evaluation.md](09-evaluation.md) §23.6–§23.11。
+2026-11-03 用当前 Spark x2.6 配置复测：G0/G1 正式 rubric 0.8750、G2 0.9375；
+G2 自动 1.0 但 Reviewer 漏掉 `py-hard-001` 的半实现，且 Spark 更慢更贵。
+qwen 结果仍作为主实验，Spark 仅作为额度约束下的运行配置。
+详见 [09-evaluation.md](09-evaluation.md) §23.6–§23.12。

@@ -1774,3 +1774,40 @@ targeted 数据集同 §23.7（4 题）：
 
 唯一失败行是 G0/G2 的 `jv-hard-002`（C=1、T=1）；其余 15 题均为 2/2/2/1。
 `agent_review_llm.csv` 保留为预标注草稿，便于复核差异。
+
+### 23.12 Spark x2.6 完整矩阵（2026-11-03）
+
+当前运行配置切到 `spark-x2.6`（关闭 thinking；普通/JSON 调用）后，用同一套 16 题、
+同一 DashScope embedding 索引重跑 G0–G2。G3 未单独跑：Spark 下所有角色都会是
+`spark-x2.6`，G3 与 G2 没有可区分的角色路由。
+
+| 臂 | 自动成功 | 自动成功率 | 正式 rubric | rubric 成功率 | tokens | 平均时延 | 平均返工 | Reviewer 驳回 | 测试失败 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| G0（spec off, reviewer off） | 14/16 | 0.8750 | 14/16 | 0.8750 | 136,376 | 46.5s | 0.25 | 0 | 5 |
+| G1（spec on, reviewer off） | 14/16 | 0.8750 | 14/16 | 0.8750 | 200,475 | 89.5s | 0.38 | 0 | 7 |
+| G2（spec on, reviewer on） | 16/16 | 1.0000 | 15/16 | 0.9375 | 375,238 | 87.3s | 0.44 | 6 | 6 |
+
+失败/高估：
+
+- **G0 / G1 的 `py-ref-001`**：coder 返回“no unified diff”，任务直接 failed；
+  两臂都少这一题。
+- **G0 的 `py-hard-001`**：patch 同时出现重复的 `discount_for` 和返回空列表的
+  `default_policies`，落盘测试失败。
+- **G1 的 `jv-hard-001`**：diff 逻辑和测试都齐全，但 patch 应用失败（patch_failed）；
+  rubric 记 C=1、T=0，不算成功。
+- **G2 的 `py-hard-001`**：只新增了 `TieredDiscount`，缺 `OrderService.default_policies`
+  和测试；Reviewer 给了 pass，自动成功 16/16，但 rubric 记 C=1、T=1，所以
+  G2 正式成功率是 15/16。
+
+结论：
+
+1. Spark 关闭 thinking 后，G0/G1 的自动与 rubric 成功率都降到 0.875；G2 的
+   Reviewer 把它拉回自动 1.0、rubric 0.9375，但 Reviewer 仍漏掉一个真实的
+   spec 缺口（`py-hard-001`）。
+2. 与 §23.9 的 qwen3.8-flash 相比，Spark 在这套任务上没有质量优势，且明显更慢、
+   更贵：G2 tokens 375k vs 245k，G0 平均 46.5s vs 20.1s。当前用 Spark 是额度
+   约束下的运行配置，不建议把它当作论文主实验模型。
+3. 若要继续用 Spark，优先修 `py-ref-001` 的 coder 输出格式/patch 生成，以及
+   Reviewer 对“只实现一半”的 feature 的拦截；这两类是本轮主要失败源。
+4. Spark 的正式 rubric 已写入各 run 的 `agent_review.csv` / `agent_score.md`；
+   自动口径与 rubric 口径都保留在表中。
