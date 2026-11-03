@@ -121,7 +121,19 @@ async function mockApi(
           status: "running",
           goal: "Implement the change",
           plan: [],
-          result: {},
+          result: {
+            spec: {
+              goal: "Implement the change",
+              acceptance: [
+                { behavior: "The change works", test: "pytest -q" },
+              ],
+              likely_files: { create: [], modify: ["app.py"], tests: [] },
+              review_focus: [
+                { input_or_condition: "empty input", expected: "reject" },
+              ],
+              constraints: ["no new dependencies"],
+            },
+          },
           budget: {},
           started_at: null,
           finished_at: null,
@@ -525,6 +537,8 @@ test("starts a change run from chat and links its patch files", async ({ page })
   await expect(chips.getByRole("button", { name: /app\.py/ })).toBeVisible();
   await chips.getByRole("button", { name: /app\.py/ }).click();
   await expect(page).toHaveURL(/\/runs\/run-chat-1/);
+  await expect(page.getByText("Spec 图")).toBeVisible();
+  await expect(page.getByText("The change works")).toBeVisible();
 });
 
 test("shows attention items in the activity bar inbox", async ({ page }) => {

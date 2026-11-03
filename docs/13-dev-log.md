@@ -518,3 +518,18 @@
   `backend/app/api/chat.py`、`backend/app/schemas/chat.py`、
   `frontend/src/features/chat/useChatSession.ts`、`frontend/src/features/chat/AiPanel.tsx`、
   `frontend/src/lib/api.ts`、`frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 Run 详情 SPEC 图
+
+- **现象**：Run 详情已有 Spec 卡片，但目标、验收、文件、评审重点、约束混在一段
+  文本里，演示时很难一眼看出“这次要改什么、怎么验收、看哪些文件”。
+- **根因**：Spec 只有纯文本渲染，没有把 `run.result.spec` 的结构关系可视化。
+- **解决**：新增 `SpecGraph`，用纵向节点图串联目标 → 验收（行为 + 测试）→
+  涉及文件（新建/修改/测试）→ 评审重点（输入 → 期望）→ 约束/非目标；空 section
+  自动省略，头部显示 `N 验收 · N 文件 · N 评审点`，替换 RunDetailPage 原 Spec 卡片。
+- **验证**：新增 `SpecGraph.test.tsx`（完整渲染、空 section、hasSpecContent）；
+  Playwright run-detail 用例断言 Spec 图与验收项可见；前端 typecheck、47 个
+  Vitest、22 条 Playwright 与生产构建全过。
+- **相关文件**：`frontend/src/features/runs/SpecGraph.tsx`、
+  `frontend/src/features/runs/SpecGraph.test.tsx`、
+  `frontend/src/features/runs/RunDetailPage.tsx`、`frontend/src/i18n/messages.ts`

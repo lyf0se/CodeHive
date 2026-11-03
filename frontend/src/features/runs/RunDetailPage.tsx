@@ -29,6 +29,7 @@ import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import type { Citation, RunDetail } from "@/lib/types";
 import { cn, formatDuration, timeAgo } from "@/lib/utils";
+import { SpecGraph, hasSpecContent, type RunSpec } from "./SpecGraph";
 
 interface ResultCitation extends Citation {}
 
@@ -185,27 +186,8 @@ export default function RunDetailPage() {
   const extraSuggestions = (review.suggestions ?? []).filter(
     (suggestion) => !findingIssues.has(suggestion),
   );
-  const spec = (detail.result.spec ?? {}) as {
-    goal?: string;
-    non_goals?: string[];
-    acceptance?: Array<{ behavior?: string; test?: string }>;
-    constraints?: string[];
-    likely_files?: { create?: string[]; modify?: string[]; tests?: string[] };
-    review_focus?: Array<{ input_or_condition?: string; expected?: string }>;
-  };
-  const specFiles = [
-    ...(spec.likely_files?.create ?? []),
-    ...(spec.likely_files?.modify ?? []),
-    ...(spec.likely_files?.tests ?? []),
-  ];
-  const hasSpec = Boolean(
-    spec.goal ||
-      spec.non_goals?.length ||
-      spec.acceptance?.length ||
-      spec.constraints?.length ||
-      specFiles.length ||
-      spec.review_focus?.length,
-  );
+  const spec = (detail.result.spec ?? {}) as RunSpec;
+  const hasSpec = hasSpecContent(spec);
   const ledger = (detail.result.ledger ?? {}) as {
     status?: string;
     phase?: string;
@@ -591,86 +573,7 @@ export default function RunDetailPage() {
           </div>
 
           <div className="space-y-4">
-            {hasSpec ? (
-              <section className="panel p-4">
-                <div className="flex items-center gap-2">
-                  <FileCode2 className="h-3.5 w-3.5 text-accent" />
-                  <span className="mono-label">Spec</span>
-                </div>
-                {spec.goal ? (
-                  <p className="mt-2 text-meta leading-relaxed text-slate-300">
-                    {spec.goal}
-                  </p>
-                ) : null}
-                {spec.acceptance?.length ? (
-                  <div className="mt-3">
-                    <div className="font-mono text-tiny uppercase tracking-wide text-slate-600">
-                      Acceptance
-                    </div>
-                    <ul className="mt-1 space-y-1 text-micro leading-relaxed text-slate-400">
-                      {spec.acceptance.map((item, index) => (
-                        <li key={index}>
-                          · {item.behavior ?? ""}
-                          {item.test ? (
-                            <span className="text-slate-600"> — {item.test}</span>
-                          ) : null}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ) : null}
-                {specFiles.length ? (
-                  <div className="mt-3">
-                    <div className="font-mono text-tiny uppercase tracking-wide text-slate-600">
-                      Files
-                    </div>
-                    <div className="mt-1 flex flex-wrap gap-1">
-                      {specFiles.map((file, index) => (
-                        <span
-                          key={`${file}-${index}`}
-                          className="max-w-full truncate rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-tiny text-slate-400"
-                        >
-                          {file}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-                {spec.review_focus?.length ? (
-                  <div className="mt-3">
-                    <div className="font-mono text-tiny uppercase tracking-wide text-slate-600">
-                      Review focus
-                    </div>
-                    <ul className="mt-1 space-y-1 text-micro leading-relaxed text-slate-400">
-                      {spec.review_focus.map((item, index) => (
-                        <li key={index}>
-                          · {item.input_or_condition ?? ""}
-                          {item.expected ? (
-                            <span className="text-slate-600"> → {item.expected}</span>
-                          ) : null}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ) : null}
-                {spec.non_goals?.length || spec.constraints?.length ? (
-                  <details className="group mt-3 border-t border-line pt-2">
-                    <summary className="flex cursor-pointer list-none items-center gap-1 text-micro text-slate-600 transition hover:text-slate-400">
-                      <ChevronDown className="h-3 w-3 transition group-open:rotate-180" />
-                      Constraints & non-goals
-                    </summary>
-                    <div className="mt-1.5 space-y-1 text-micro leading-relaxed text-slate-500">
-                      {spec.non_goals?.map((item, index) => (
-                        <div key={`non-goal-${index}`}>· Non-goal: {item}</div>
-                      ))}
-                      {spec.constraints?.map((item, index) => (
-                        <div key={`constraint-${index}`}>· Constraint: {item}</div>
-                      ))}
-                    </div>
-                  </details>
-                ) : null}
-              </section>
-            ) : null}
+            {hasSpec ? <SpecGraph spec={spec} /> : null}
 
             <section className="panel p-4">
               <div className="mono-label">{t("rd.plan")}</div>
