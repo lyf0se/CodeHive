@@ -100,9 +100,11 @@ export function SidePanel({
             : undefined
         }
         actions={
-          <PaneHeaderButton label={t("common.close")} onClick={onClose}>
-            <X className="h-3.5 w-3.5" />
-          </PaneHeaderButton>
+          view === "explorer" ? undefined : (
+            <PaneHeaderButton label={t("common.close")} onClick={onClose}>
+              <X className="h-3.5 w-3.5" />
+            </PaneHeaderButton>
+          )
         }
       />
 
