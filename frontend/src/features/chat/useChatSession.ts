@@ -10,7 +10,12 @@ import {
   type ChatStep,
   type ChatTodoItem,
 } from "@/lib/api";
-import type { Citation } from "@/lib/types";
+import type { ChangedFile, ChatMessage, Citation } from "@/lib/types";
+import { useChatInteractions } from "@/store/chatInteractions";
+
+export type ChatInteraction =
+  | { kind: "approval"; data: ChatApproval }
+  | { kind: "question"; data: ChatQuestion };
 import {
   consumePendingConversation,
   OPEN_CONVERSATION_EVENT,
@@ -28,8 +33,25 @@ export interface UiMessage {
   steps?: ChatStep[];
   elapsedMs?: number;
   todos?: ChatTodoItem[];
+  changedFiles?: ChangedFile[];
+  agentRunId?: string;
+  runStatus?: string;
   failed?: boolean;
   streaming?: boolean;
+}
+
+function toUiMessage(item: ChatMessage): UiMessage {
+  return {
+    id: item.id,
+    role: item.role === "user" ? "user" : "assistant",
+    content: item.content,
+    citations: item.citations,
+    steps: item.steps,
+    todos: item.todos,
+    changedFiles: item.changed_files ?? [],
+    agentRunId: item.agent_run_id ?? undefined,
+    runStatus: item.run_status ?? undefined,
+  };
 }
 
 /**
@@ -45,11 +67,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   const [conversationQuery, setConversationQuery] = useState("");
   const [conversationLimit, setConversationLimit] = useState(50);
   const [pending, setPending] = useState(false);
-  const [interaction, setInteraction] = useState<
-    | { kind: "approval"; data: ChatApproval }
-    | { kind: "question"; data: ChatQuestion }
-    | null
-  >(null);
+  const [interaction, setInteraction] = useState<ChatInteraction | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const conversations = useQuery({
@@ -95,16 +113,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     try {
       const history = await api.messages(workspaceId, id);
       setConversationId(id);
-      setMessages(
-        history.map((item) => ({
-          id: item.id,
-          role: item.role === "user" ? "user" : "assistant",
-          content: item.content,
-          citations: item.citations,
-          steps: item.steps,
-          todos: item.todos,
-        })),
-      );
+      setMessages(history.map(toUiMessage));
     } catch (error) {
       toast.error(t("chat.historyFailed"), {
         description: error instanceof Error ? error.message : undefined,
@@ -131,6 +140,45 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     // openConversation is intentionally read from the latest render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceId, pending]);
+
+  // 会话里挂着正在执行的 AgentRun 时，定期刷新消息，让状态与 patch 文件跟上。
+  const hasActiveRun = messages.some(
+    (item) =>
+      Boolean(item.agentRunId) &&
+      ["pending", "running", "waiting_approval"].includes(item.runStatus ?? ""),
+  );
+
+  useEffect(() => {
+    if (!workspaceId || !conversationId || pending || !hasActiveRun) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const history = await api.messages(workspaceId, conversationId);
+          if (cancelled) return;
+          setMessages((prev) => {
+            const local = new Map(prev.map((item) => [item.id, item]));
+            const mapped = history.map((item) => {
+              const next = toUiMessage(item);
+              const existing = local.get(next.id);
+              return existing ? { ...next, elapsedMs: existing.elapsedMs } : next;
+            });
+            const known = new Set(mapped.map((item) => item.id));
+            const unsaved = prev.filter(
+              (item) => !known.has(item.id) && (item.failed || item.streaming),
+            );
+            return [...mapped, ...unsaved];
+          });
+        } catch {
+          /* 轮询失败不打断当前会话 */
+        }
+      })();
+    }, 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [workspaceId, conversationId, pending, hasActiveRun]);
 
   const runStream = async (
     text: string,
@@ -243,6 +291,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
                       elapsedMs: Math.round(performance.now() - startedAt),
                       citations: done.citations,
                       unverified: done.unverified_refs ?? [],
+                      changedFiles: done.changed_files ?? [],
                       streaming: false,
                     }
                   : item,
@@ -304,6 +353,29 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   const resolveInteraction = async (body: { approved?: boolean; answer?: string }) => {
     if (!workspaceId || !interaction) return;
     const id = interaction.data.id;
+    if (conversationId) {
+      const record =
+        interaction.kind === "approval"
+          ? {
+              id,
+              workspaceId,
+              conversationId,
+              kind: "approval" as const,
+              tool: interaction.data.tool,
+              args: interaction.data.args,
+              approved: body.approved,
+            }
+          : {
+              id,
+              workspaceId,
+              conversationId,
+              kind: "question" as const,
+              question: interaction.data.question,
+              options: interaction.data.options,
+              answer: body.answer,
+            };
+      useChatInteractions.getState().add(record);
+    }
     setInteraction(null);
     try {
       await api.resolveInteraction(workspaceId, id, body);

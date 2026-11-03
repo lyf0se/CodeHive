@@ -11,6 +11,8 @@ class AgentRunCreate(BaseModel):
     goal: str = Field(min_length=1, max_length=8000)
     task_type: str = Field(default="change", max_length=32)
     conversation_id: uuid.UUID | None = None
+    # 从会话发起时把运行挂到会话；没有 conversation_id 就新建一个会话。
+    attach_conversation: bool = False
     dry_run: bool = False
     agent_mode: Literal["multi", "single", "supervisor", "direct"] = "multi"
     # AB-3：multi 模式下是否运行 Reviewer；single 模式始终没有 Reviewer。

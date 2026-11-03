@@ -17,7 +17,8 @@ from app.core.db import get_db
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.models.agent import AgentRun, AgentStep, ToolCall
 from app.kb.patch import PatchError, apply_patch
-from app.models.enums import RunStatus
+from app.models.chat import Conversation, Message
+from app.models.enums import MessageRole, RunStatus
 from app.models.workspace import Workspace
 from app.schemas.agent import (
     AgentDiffOut,
@@ -44,6 +45,16 @@ async def _load_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
     return run
 
 
+def _run_message_content(goal: str, task_type: str) -> str:
+    label = {
+        "change": "变更运行",
+        "analysis": "分析运行",
+        "review": "评审运行",
+    }.get(task_type, "智能体运行")
+    text = goal.strip()[:1000]
+    return f"已提交{label}：{text}\n\n运行状态和本轮改动会随执行更新。"
+
+
 @router.post(
     "/workspaces/{workspace_id}/agent-runs",
     response_model=AgentRunOut,
@@ -56,10 +67,29 @@ async def create_run(
     db: AsyncSession = Depends(get_db),
 ) -> AgentRunOut:
     await workspace_service.get_workspace(db, workspace_id)
+    conversation: Conversation | None = None
+    if payload.conversation_id is not None:
+        conversation = await db.get(Conversation, payload.conversation_id)
+        if conversation is None or conversation.workspace_id != workspace_id:
+            raise NotFoundError(
+                "conversation_not_found",
+                f"conversation {payload.conversation_id} not found",
+            )
+    elif payload.attach_conversation:
+        conversation = Conversation(
+            workspace_id=workspace_id,
+            title=payload.goal.strip()[:60] or "新会话",
+        )
+        db.add(conversation)
+        await db.flush()
+    if conversation is not None and conversation.title in ("", "新会话"):
+        conversation.title = payload.goal.strip()[:60] or "新会话"
+
+    task_type = "analysis" if payload.dry_run else payload.task_type
     run = AgentRun(
         workspace_id=workspace_id,
-        conversation_id=payload.conversation_id,
-        task_type="analysis" if payload.dry_run else payload.task_type,
+        conversation_id=conversation.id if conversation is not None else None,
+        task_type=task_type,
         agent_mode=payload.agent_mode,
         status=RunStatus.PENDING.value,
         goal=payload.goal,
@@ -74,6 +104,21 @@ async def create_run(
         },
     )
     db.add(run)
+    await db.flush()
+    if conversation is not None:
+        db.add(
+            Message(
+                conversation_id=conversation.id,
+                role=MessageRole.ASSISTANT.value,
+                content=_run_message_content(payload.goal, task_type),
+                citations=[],
+                steps=[],
+                todos=[],
+                changed_files=[],
+                agent_run_id=run.id,
+            )
+        )
+        conversation.updated_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(run)
     background_tasks.add_task(launch_run, run.id)

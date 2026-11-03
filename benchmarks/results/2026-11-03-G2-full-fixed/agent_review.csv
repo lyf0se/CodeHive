@@ -1,0 +1,17 @@
+﻿task_id,arm,correctness,minimality,test_result,hallucination,note
+py-bug-001,G2,2,2,2,1,next_id 在 app/repository.py 内用 threading.Lock 包裹 read-then-increment，并新增并发唯一性测试，落盘前后测试均通过，改动仅涉及相关文件与测试。
+py-bug-002,G2,2,2,2,1,diff 在已取消订单时抛出 InvalidOrderError 并保留 SHIPPED 校验，落盘后测试 passed 且新增回归测试覆盖重复取消，改动仅涉及 app/service.py 与测试文件。
+py-feat-001,G2,2,2,2,1,已新增 list_active_orders 过滤 OrderStatus.CANCELLED，未改动现有方法且落盘后测试通过，并补充了覆盖该行为的测试。
+py-feat-002,G2,2,2,2,1,实现满足 remove 后 get 返回 None、未知 id 抛 OrderNotFoundError，且新增测试覆盖并通过，改动仅限相关文件与函数。
+py-ref-001,G2,2,2,2,1,diff 仅在 app/service.py 中新增 _subtotal 并由 quote 复用，行为未变且落盘后测试全部通过，未见无关改动或编造。
+py-test-001,G2,2,2,2,1,新增两个边界测试分别覆盖等于阈值触发折扣和低于阈值不触发且金额断言正确，落盘前后测试均通过，改动仅集中在目标测试文件。
+jv-bug-001,G2,2,2,2,1,AtomicLong incrementAndGet is atomic; existing tests passed; notes do not require a new test.
+jv-bug-002,G2,2,2,2,1,OrderService.cancelOrder 新增 CANCELLED 状态抛 InvalidOrderException，SHIPPED 检查未被破坏，且新增重复取消测试并保持落盘后测试通过；改动仅涉及直接相关文件。
+jv-feat-001,G2,2,2,2,1,OrderService.countOrders 已实现并复用 OrderRepository.findByCustomer，落盘后测试通过且新增测试覆盖正常与未知客户计数，改动仅限相关文件与测试。
+jv-ref-001,G2,2,2,2,1,已按目标在 OrderService 中新增私有 subtotal(List<OrderItem>) 并让 quote 调用，行为未变且未改动无关文件；落盘后测试 passed 且覆盖验收行为，未编造证据。
+jv-test-001,G2,2,2,2,1,新增 OrderItemTest 覆盖数量为 0/负数抛 IllegalArgumentException 与合法数量 subtotal 正确，落盘后测试通过，且未改动无关文件。
+py-hard-001,G2,2,2,2,1,TieredDiscount 按总数量分级、OrderService(policies=None) 默认使用 default_policies 且原显式传入策略逻辑不变，落盘后测试通过且覆盖边界 2/3/5。
+py-hard-002,G2,2,2,2,1,diff 在 models.py 增加 REFUNDED，在 service.py 实现 refund_order 且非取消订单与不存在订单分别抛 InvalidOrderError/OrderNotFoundError，测试也覆盖成功与两类失败且落盘后测试通过。
+py-hard-003,G2,2,2,2,1,Order 新增默认空字符串 note，create_order 支持可选 note 并写入订单，查询侧通过 repository 读取保持可读，且未传 note 时行为不变；diff 仅涉及模型、服务与目标测试，新增带备注/不带备注两条测试且落盘前后测试均通过。
+jv-hard-001,G2,2,2,2,1,三个目标方法均已实现且行为正确，只改动相关文件，落盘后测试通过且新增测试覆盖三种状态计数。
+jv-hard-002,G2,1,2,1,1,Only Order.java changed; OrderService.shipOrder and its tests are missing.

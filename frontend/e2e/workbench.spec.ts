@@ -34,14 +34,19 @@ async function mockApi(
   options: {
     conversations?: unknown[];
     messages?: unknown[];
+    messagesByConversation?: Record<string, unknown[]>;
     gitChanges?: unknown[];
+    gitBases?: Record<string, unknown[]>;
     runs?: unknown[];
     tests?: unknown[];
     indexJobs?: unknown[];
+    trees?: Record<string, unknown>;
+    fileContent?: string;
   } = {},
 ) {
   await page.route("**/api/**", async (route) => {
-    const path = new URL(route.request().url()).pathname;
+    const url = new URL(route.request().url());
+    const path = url.pathname;
     if (path === "/api/workspaces") return route.fulfill({ json: [workspace] });
     if (path === "/api/ai/config") {
       return route.fulfill({ json: { llm: { model: "test-model" } } });
@@ -60,46 +65,151 @@ async function mockApi(
         },
       });
     }
-    if (path.endsWith("/tree")) return route.fulfill({ json: tree });
+    if (path.endsWith("/tree")) {
+      const treePath = url.searchParams.get("path") ?? "";
+      return route.fulfill({ json: options.trees?.[treePath] ?? tree });
+    }
+    if (path.endsWith("/file")) {
+      const filePath = url.searchParams.get("path") ?? "";
+      return route.fulfill({
+        json: {
+          path: filePath,
+          language: "markdown",
+          content: options.fileContent ?? "# Document\n\nContent.",
+          size_bytes: 20,
+          line_count: 3,
+          truncated: false,
+          is_binary: false,
+        },
+      });
+    }
     if (path.endsWith("/agent-runs")) {
+      if (route.request().method() === "POST") {
+        return route.fulfill({
+          status: 202,
+          json: {
+            id: "run-chat-1",
+            workspace_id: "ws-1",
+            conversation_id: "conv-run",
+            task_type: "change",
+            agent_mode: "multi",
+            status: "pending",
+            goal: "Implement the change",
+            plan: [],
+            result: {},
+            budget: {},
+            started_at: null,
+            finished_at: null,
+            created_at: new Date().toISOString(),
+          },
+        });
+      }
       return route.fulfill({ json: options.runs ?? [] });
     }
-    if (path.endsWith("/tests")) {
+    if (path.endsWith("/tests") && !path.includes("/agent-runs/")) {
       return route.fulfill({ json: options.tests ?? [] });
+    }
+    const runMatch = path.match(/\/agent-runs\/([^/]+)$/);
+    if (runMatch && route.request().method() === "GET") {
+      return route.fulfill({
+        json: {
+          id: runMatch[1],
+          workspace_id: "ws-1",
+          conversation_id: "conv-run",
+          task_type: "change",
+          agent_mode: "multi",
+          status: "running",
+          goal: "Implement the change",
+          plan: [],
+          result: {},
+          budget: {},
+          started_at: null,
+          finished_at: null,
+          created_at: new Date().toISOString(),
+          steps: [],
+          blackboard: {},
+        },
+      });
+    }
+    if (/\/agent-runs\/[^/]+\/diff$/.test(path)) {
+      return route.fulfill({
+        json: {
+          run_id: "run-chat-1",
+          status: "proposed",
+          diff: "",
+          files: [],
+          iterations: 0,
+          applied: false,
+          note: "",
+        },
+      });
+    }
+    if (/\/agent-runs\/[^/]+\/tests$/.test(path)) {
+      return route.fulfill({
+        json: {
+          run_id: "run-chat-1",
+          status: "none",
+          passed: false,
+          language: "",
+          exit_code: null,
+          summary: {},
+          stdout: "",
+          stderr: "",
+          duration_ms: 0,
+          affected_tests: [],
+          test_target: null,
+        },
+      });
     }
     if (path.endsWith("/index/jobs")) {
       return route.fulfill({ json: options.indexJobs ?? [] });
     }
     if (path.endsWith("/git/diff")) {
+      const requestedPath = url.searchParams.get("path") || "app.py";
       return route.fulfill({
         json: {
           available: true,
-          path: "app.py",
-          old_path: "app.py",
+          path: requestedPath,
+          old_path: requestedPath,
           status: "M",
           original: "def main():\n    print('hello')\n\nmain()\n",
           modified: "def main():\n    print('hello world')\n\nmain()\n",
           binary: false,
           truncated: false,
           error: "",
+          base: url.searchParams.get("base") || "HEAD",
         },
       });
     }
     if (path.endsWith("/messages")) {
-      return route.fulfill({ json: options.messages ?? [] });
+      const match = path.match(/\/conversations\/([^/]+)\/messages$/);
+      const id = match?.[1];
+      return route.fulfill({
+        json:
+          (id && options.messagesByConversation?.[id]) ??
+          options.messages ??
+          [],
+      });
     }
     if (path.endsWith("/conversations")) {
       return route.fulfill({ json: options.conversations ?? [] });
     }
     if (path.endsWith("/skills")) return route.fulfill({ json: [] });
+    if (path.endsWith("/mcp")) return route.fulfill({ json: [] });
     if (path.endsWith("/git")) {
+      const base = url.searchParams.get("base") ?? "";
+      const changes =
+        base && options.gitBases?.[base]
+          ? options.gitBases[base]
+          : options.gitChanges ?? [];
       return route.fulfill({
         json: {
           available: true,
           branch: "main",
-          changes: options.gitChanges ?? [],
+          changes,
           commits: [],
           error: "",
+          base: base || "HEAD",
         },
       });
     }
@@ -116,9 +226,88 @@ test("renders the workbench and opens settings", async ({ page }) => {
 
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
+  await expect(page.locator(".font-mono").first()).toHaveCSS(
+    "font-variant-numeric",
+    "tabular-nums",
+  );
+  await expect(page.locator(".panel").first()).toHaveCSS("border-radius", "12px");
   await expect(dialog.getByText("通用").first()).toBeVisible();
   await dialog.getByRole("button", { name: "技能" }).click();
   await expect(dialog.getByText("新建技能")).toBeVisible();
+});
+
+test("opens the command palette and runs a command", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/w/ws-1/code");
+
+  await page.keyboard.press("Control+Shift+P");
+  const palette = page.getByPlaceholder("输入命令…");
+  await expect(palette).toBeVisible();
+
+  await palette.fill("新建");
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByPlaceholder("询问实现细节、调用链、影响面…"),
+  ).toBeVisible();
+
+  await page.keyboard.press("Control+Shift+P");
+  await page.getByPlaceholder("输入命令…").fill("设置");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("通用").first()).toBeVisible();
+});
+
+test("switches the type scale and persists it", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/w/ws-1/code");
+  await expect(page.locator("html")).toHaveAttribute("data-type-scale", "compact");
+
+  await page.getByRole("button", { name: "设置" }).click();
+  await page.getByRole("button", { name: "外观" }).click();
+  await expect(page.getByText("字号", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "标准" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-type-scale", "standard");
+
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-type-scale", "standard");
+});
+
+test("sets and persists the code font size", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/w/ws-1/code");
+  await page.getByRole("button", { name: "设置" }).click();
+  await page.getByRole("button", { name: "外观" }).click();
+
+  const follow = page.getByRole("checkbox", { name: "跟随界面字号" });
+  const slider = page.getByRole("slider", { name: "代码字号" });
+  await expect(follow).toBeChecked();
+  await expect(slider).toBeDisabled();
+  await expect(page.getByTestId("code-font-preview")).toHaveCSS("font-size", "12px");
+
+  await follow.uncheck();
+  await expect(slider).toBeEnabled();
+  await slider.fill("14");
+  await expect(page.getByTestId("code-font-preview")).toHaveCSS("font-size", "14px");
+  expect(
+    await page.evaluate(() => localStorage.getItem("codehive-code-font-size")),
+  ).toBe("14");
+
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "app.py", exact: true }).first().click();
+  await expect(page.locator(".monaco-editor").first()).toBeVisible();
+  await expect
+    .poll(() =>
+      page
+        .locator(".monaco-editor .view-lines")
+        .first()
+        .evaluate((element) => getComputedStyle(element).fontSize),
+    )
+    .toBe("14px");
+
+  await page.reload();
+  await page.getByRole("button", { name: "设置" }).click();
+  await page.getByRole("button", { name: "外观" }).click();
+  await expect(page.getByRole("slider", { name: "代码字号" })).toHaveValue("14");
+  await expect(page.getByRole("checkbox", { name: "跟随界面字号" })).not.toBeChecked();
 });
 
 test("toggles presentation mode and persists it", async ({ page }) => {
@@ -162,7 +351,14 @@ test("shows the latest plan and workspace changes in the AI panel", async ({ pag
         role: "assistant",
         content: "Done",
         citations: [],
-        steps: [],
+        steps: [
+          {
+            id: "step-1",
+            tool: "run_subagent",
+            status: "running",
+            summary: "coder · 实现登录",
+          },
+        ],
         todos: [
           { content: "Read the entry point", status: "completed" },
           { content: "Trace the call chain", status: "in_progress" },
@@ -183,6 +379,152 @@ test("shows the latest plan and workspace changes in the AI panel", async ({ pag
 
   await page.getByRole("button", { name: "展开 / 收起计划" }).click();
   await expect(page.getByText("Read the entry point")).toBeVisible();
+
+  const runtime = page.getByRole("button", { name: "运行", exact: true });
+  await expect(runtime).toBeVisible();
+  await runtime.click();
+  await expect(page.getByText("子代理")).toBeVisible();
+  await expect(page.getByText("coder · 实现登录", { exact: true })).toBeVisible();
+});
+
+test("shows files changed during a turn and opens the diff", async ({ page }) => {
+  const now = new Date().toISOString();
+  await mockApi(page, {
+    conversations: [
+      { id: "conv-files", title: "Files demo", created_at: now, updated_at: now },
+    ],
+    messages: [
+      {
+        id: "msg-files",
+        role: "assistant",
+        content: "Updated the implementation",
+        citations: [],
+        steps: [],
+        todos: [],
+        changed_files: [
+          { path: "app.py", status: "M" },
+          { path: "docs/new.md", status: "??" },
+        ],
+        created_at: now,
+      },
+    ],
+  });
+  await page.goto("/w/ws-1/code");
+  await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
+  await page.getByRole("button", { name: "会话记录" }).click();
+  await page.getByText("Files demo").click();
+
+  await expect(page.getByText("本轮改动")).toBeVisible();
+  await expect(page.getByText("2 个文件变更")).toBeVisible();
+  const chips = page.getByTestId("turn-changes");
+  await expect(chips.getByRole("button", { name: /app\.py/ })).toBeVisible();
+  await expect(chips.getByRole("button", { name: /docs\/new\.md/ })).toBeVisible();
+
+  await chips.getByRole("button", { name: /app\.py/ }).click();
+  await expect(page).toHaveURL(/\/code\?path=app\.py&diff=1/);
+});
+
+test("collapses and expands message step details", async ({ page }) => {
+  const now = new Date().toISOString();
+  await mockApi(page, {
+    conversations: [
+      { id: "conv-steps", title: "Steps demo", created_at: now, updated_at: now },
+    ],
+    messages: [
+      {
+        id: "msg-steps",
+        role: "assistant",
+        content: "Answer",
+        citations: [],
+        steps: [
+          {
+            id: "s1",
+            tool: "read_file",
+            status: "done",
+            args: "path=app.py",
+            summary: "read 12 lines",
+          },
+          {
+            id: "s2",
+            tool: "search_code",
+            status: "error",
+            args: "query=login",
+            summary: "no matches",
+          },
+        ],
+        todos: [],
+        created_at: now,
+      },
+    ],
+  });
+  await page.goto("/w/ws-1/code");
+  await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
+  await page.getByRole("button", { name: "会话记录" }).click();
+  await page.getByText("Steps demo").click();
+
+  const toggle = page.getByRole("button", { name: "展开 / 收起步骤" });
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toContainText("2 步");
+  await expect(page.getByText("path=app.py")).not.toBeVisible();
+
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByText("path=app.py")).toBeVisible();
+  await expect(page.getByText("no matches")).toBeVisible();
+});
+
+test("starts a change run from chat and links its patch files", async ({ page }) => {
+  const now = new Date().toISOString();
+  await mockApi(page, {
+    conversations: [
+      { id: "conv-run", title: "Implement the change", created_at: now, updated_at: now },
+    ],
+    messagesByConversation: {
+      "conv-run": [
+        {
+          id: "run-msg-1",
+          role: "assistant",
+          content: "已提交变更运行：Implement the change",
+          citations: [],
+          steps: [],
+          todos: [],
+          changed_files: [
+            { path: "app.py", status: "M" },
+            { path: "app/new.py", status: "A" },
+          ],
+          agent_run_id: "run-chat-1",
+          run_status: "running",
+          created_at: now,
+        },
+      ],
+    },
+  });
+  const posted = page.waitForRequest(
+    (request) =>
+      request.url().endsWith("/agent-runs") && request.method() === "POST",
+  );
+  await page.goto("/w/ws-1/code");
+  await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
+  const composer = page.getByPlaceholder("询问实现细节、调用链、影响面…");
+  await composer.fill("Implement the change");
+  await page
+    .getByRole("button", { name: "用当前输入提交一个变更运行" })
+    .click();
+
+  const body = (await posted).postDataJSON();
+  expect(body.task_type).toBe("change");
+  expect(body.attach_conversation).toBe(true);
+
+  await expect(
+    page.getByText("已提交变更运行：Implement the change"),
+  ).toBeVisible();
+  await expect(page.getByText("智能体运行", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "运行详情" })).toBeVisible();
+
+  const chips = page.getByTestId("turn-changes");
+  await expect(chips.getByRole("button", { name: /app\.py/ })).toBeVisible();
+  await chips.getByRole("button", { name: /app\.py/ }).click();
+  await expect(page).toHaveURL(/\/runs\/run-chat-1/);
 });
 
 test("shows attention items in the activity bar inbox", async ({ page }) => {
@@ -244,6 +586,35 @@ test("enters and exits the focus review layout", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect(focus).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByRole("button", { name: "app.py M" })).toBeVisible();
+});
+
+test("shows SCM counts, tree mode and base comparison", async ({ page }) => {
+  await mockApi(page, {
+    gitChanges: [{ status: "M", path: "src/app.py", additions: 2, deletions: 1 }],
+    gitBases: {
+      "origin/HEAD": [
+        { status: "A", path: "src/new.ts", additions: 5, deletions: 0 },
+      ],
+    },
+  });
+  await page.goto("/w/ws-1/code");
+  await page.getByRole("button", { name: "源代码管理" }).click();
+  const scm = page.getByRole("complementary").first();
+
+  await expect(page.getByText("+2", { exact: true })).toBeVisible();
+  await expect(page.getByText("-1", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "树" }).click();
+  await expect(scm.getByText("src", { exact: true })).toBeVisible();
+  await expect(scm.getByText("app.py", { exact: true })).toBeVisible();
+
+  await page.getByLabel("对比基准").selectOption("origin/HEAD");
+  await expect(scm.getByText("new.ts", { exact: true })).toBeVisible();
+  await expect(page.getByText("+5", { exact: true })).toBeVisible();
+
+  await scm.getByText("new.ts", { exact: true }).click();
+  await expect(page).toHaveURL(/base=origin(%2F|\/)HEAD/i);
+  await expect(page.getByText("与 origin/HEAD 对比")).toBeVisible();
 });
 
 test("toggles inline diff and hidden unchanged lines", async ({ page }) => {
@@ -312,20 +683,166 @@ test("adds a diff comment and sends it to chat", async ({ page }) => {
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("添加 Diff 评论")).toBeVisible();
   await dialog.getByPlaceholder("写下你的问题或建议…").fill("这行改动需要补测试");
-  await page.screenshot({ path: "test-results/comment-modal.png" });
   await dialog.getByRole("button", { name: "保存" }).click();
 
   const commentsButton = page.getByRole("button", { name: "Diff 评论" });
   await expect(commentsButton).toBeVisible();
   await commentsButton.click();
   await expect(page.getByText("这行改动需要补测试")).toBeVisible();
-  await page.screenshot({ path: "test-results/comment-drawer.png" });
 
   await page.getByRole("button", { name: "发送到会话", exact: true }).click();
   const composer = page.getByPlaceholder("询问实现细节、调用链、影响面…");
   await expect(composer).toBeVisible();
   await expect(composer).toHaveValue(/这行改动需要补测试/);
   await expect(composer).toHaveValue(/print\('hello world'\)/);
+});
+
+test("switches conversation tabs and keeps drafts", async ({ page }) => {
+  const now = new Date().toISOString();
+  await mockApi(page, {
+    conversations: [
+      { id: "conv-1", title: "First task", created_at: now, updated_at: now },
+      { id: "conv-2", title: "Second task", created_at: now, updated_at: now },
+    ],
+    messagesByConversation: {
+      "conv-1": [
+        {
+          id: "m1",
+          role: "assistant",
+          content: "First answer",
+          citations: [],
+          steps: [],
+          todos: [],
+          created_at: now,
+        },
+      ],
+      "conv-2": [
+        {
+          id: "m2",
+          role: "assistant",
+          content: "Second answer",
+          citations: [],
+          steps: [],
+          todos: [],
+          created_at: now,
+        },
+      ],
+    },
+  });
+  await page.goto("/w/ws-1/code");
+  await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
+  const composer = page.getByPlaceholder("询问实现细节、调用链、影响面…");
+
+  await page.getByRole("button", { name: "会话记录" }).click();
+  await page.getByText("First task").click();
+  await expect(page.getByText("First answer")).toBeVisible();
+  await composer.fill("draft one");
+
+  await page.getByRole("button", { name: "会话记录" }).click();
+  await page.getByText("Second task").click();
+  await expect(page.getByText("Second answer")).toBeVisible();
+  await composer.fill("draft two");
+
+  await page.getByRole("button", { name: "First task" }).click();
+  await expect(page.getByText("First answer")).toBeVisible();
+  await expect(composer).toHaveValue("draft one");
+
+  await page.getByRole("button", { name: "Second task" }).click();
+  await expect(composer).toHaveValue("draft two");
+
+  await page.getByRole("button", { name: "关闭标签" }).last().click();
+  await expect(page.getByRole("button", { name: "Second task" })).not.toBeVisible();
+});
+
+test("renders a question inline and records the answer", async ({ page }) => {
+  await mockApi(page);
+  await page.route("**/api/workspaces/ws-1/chat/stream", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "text/event-stream",
+      body: [
+        "event: meta",
+        'data: {"conversation_id":"conv-1","message_id":"tmp-1","injection_warnings":[]}',
+        "",
+        "event: question",
+        'data: {"id":"int-1","question":"Which file should I change?","options":["a.py","b.py"],"allow_free_text":true}',
+        "",
+      ].join("\n"),
+    }),
+  );
+  await page.goto("/w/ws-1/code");
+  await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
+
+  const composer = page.getByPlaceholder("询问实现细节、调用链、影响面…");
+  await composer.fill("Please change something");
+  await composer.press("Enter");
+
+  const userCard = page.getByTestId("user-message");
+  await expect(userCard).toBeVisible();
+  await expect(userCard.getByText("你", { exact: true })).toBeVisible();
+  await expect(userCard.getByText("Please change something")).toBeVisible();
+
+  await expect(page.getByText("Which file should I change?")).toBeVisible();
+  await page.getByRole("button", { name: "a.py" }).click();
+
+  await expect(page.getByText("Which file should I change?")).toBeVisible();
+  await expect(page.getByText(/回答.*a\.py/)).toBeVisible();
+  await expect(page.locator(".absolute.inset-0.z-30")).toHaveCount(0);
+});
+
+test("opens a read-only doc preview with source toggle", async ({ page }) => {
+  const docsRoot = {
+    name: "codehive",
+    path: "",
+    type: "dir",
+    language: null,
+    size_bytes: 0,
+    children: [
+      { name: "AGENT.md", path: "AGENT.md", type: "file", language: "markdown", size_bytes: 20, children: null },
+      { name: "README.md", path: "README.md", type: "file", language: "markdown", size_bytes: 20, children: null },
+      { name: "docs", path: "docs", type: "dir", language: null, size_bytes: 0, children: null },
+      { name: ".codehive", path: ".codehive", type: "dir", language: null, size_bytes: 0, children: null },
+    ],
+  };
+  const docsTree = {
+    name: "docs",
+    path: "docs",
+    type: "dir",
+    language: null,
+    size_bytes: 0,
+    children: [
+      { name: "01-product.md", path: "docs/01-product.md", type: "file", language: "markdown", size_bytes: 20, children: null },
+    ],
+  };
+  const codehiveTree = {
+    name: ".codehive",
+    path: ".codehive",
+    type: "dir",
+    language: null,
+    size_bytes: 0,
+    children: [
+      { name: "AGENT.md", path: ".codehive/AGENT.md", type: "file", language: "markdown", size_bytes: 20, children: null },
+      { name: "memory.md", path: ".codehive/memory.md", type: "file", language: "markdown", size_bytes: 20, children: null },
+    ],
+  };
+  await mockApi(page, {
+    trees: { "": docsRoot, docs: docsTree, ".codehive": codehiveTree },
+    fileContent: "# AGENT\n\nProject rules.",
+  });
+  await page.goto("/w/ws-1/code");
+  await page.getByRole("button", { name: "文档" }).click();
+
+  await expect(page.getByText("01-product.md", { exact: true })).toBeVisible();
+  await page.getByText("AGENT.md", { exact: true }).first().click();
+
+  await expect(page.getByText("Project rules.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "预览" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("进入上下文").last()).toBeVisible();
+
+  await page.getByRole("button", { name: "源码" }).click();
+  await expect(page.getByRole("button", { name: "源码" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "预览" })).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator(".monaco-editor").first()).toBeVisible();
 });
 
 test("opens the AI panel and session history", async ({ page }) => {

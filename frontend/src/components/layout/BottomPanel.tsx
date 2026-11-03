@@ -3,6 +3,7 @@ import { ExternalLink, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
 import { StatusBadge } from "@/components/ui/Badge";
+import { PaneHeader, PaneHeaderButton } from "@/components/ui/PaneHeader";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 
@@ -29,31 +30,32 @@ export function BottomPanel({
       className="flex min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-line bg-ink-950"
       style={{ height }}
     >
-      <div className="flex h-8 shrink-0 items-center gap-2 border-b border-line px-2.5">
-        <span className="mono-label">{t("panel.output")}</span>
-        {latest ? <StatusBadge status={latest.status} /> : null}
-        {latest ? (
-          <span className="truncate font-mono text-tiny text-slate-600">{latest.command}</span>
-        ) : null}
-        <div className="ml-auto flex items-center gap-1">
-          <button
-            type="button"
-            title={t("panel.openTests")}
-            onClick={() => navigate(`/w/${workspaceId}/tests`)}
-            className="rounded p-1 text-slate-600 transition hover:text-slate-300"
-          >
-            <ExternalLink className="h-3 w-3" />
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded p-1 text-slate-600 transition hover:text-slate-300"
-            aria-label={t("common.close")}
-          >
-            <X className="h-3 w-3" />
-          </button>
-        </div>
-      </div>
+      <PaneHeader
+        title={t("panel.output")}
+        meta={
+          latest ? (
+            <>
+              <StatusBadge status={latest.status} />
+              <span className="min-w-0 flex-1 truncate font-mono text-tiny text-slate-600">
+                {latest.command}
+              </span>
+            </>
+          ) : undefined
+        }
+        actions={
+          <>
+            <PaneHeaderButton
+              label={t("panel.openTests")}
+              onClick={() => navigate(`/w/${workspaceId}/tests`)}
+            >
+              <ExternalLink className="h-3 w-3" />
+            </PaneHeaderButton>
+            <PaneHeaderButton label={t("common.close")} onClick={onClose}>
+              <X className="h-3 w-3" />
+            </PaneHeaderButton>
+          </>
+        }
+      />
 
       <div className="min-h-0 flex-1 overflow-auto bg-terminal p-3">
         {latest ? (

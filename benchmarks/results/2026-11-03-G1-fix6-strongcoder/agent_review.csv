@@ -1,0 +1,5 @@
+﻿task_id,arm,correctness,minimality,test_result,hallucination,note
+jv-bug-001,G1-fix6,,,,,
+jv-test-001,G1-fix6,,,,,
+py-hard-003,G1-fix6,,,,,
+jv-hard-001,G1-fix6,,,,,

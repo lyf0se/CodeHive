@@ -294,6 +294,15 @@ def _changed_files_from_steps(steps: list[dict[str, Any]]) -> list[str]:
     return files
 
 
+def _changed_files_from_records(records: Any) -> list[str]:
+    files: list[str] = []
+    for item in records or []:
+        value = item.get("path") if isinstance(item, dict) else item
+        if isinstance(value, str) and value.strip() and value not in files:
+            files.append(value.strip())
+    return files
+
+
 def _citation_paths(citations: Any) -> list[str]:
     paths: list[str] = []
     for item in citations or []:
@@ -369,7 +378,10 @@ async def run_extract_job(job_id: uuid.UUID) -> None:
                 return
 
             steps = list(assistant.steps or [])
-            changed_files = _changed_files_from_steps(steps)
+            # 优先用逐轮快照记录的真实改动，旧消息再退回工具参数里的路径。
+            changed_files = _changed_files_from_records(
+                assistant.changed_files
+            ) or _changed_files_from_steps(steps)
             citations = _citation_paths(assistant.citations)
             extraction = ExtractionInput(
                 user_message=user.content if user is not None else "",

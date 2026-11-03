@@ -6,6 +6,7 @@ import { Outlet, useLocation, useMatch, useNavigate } from "react-router-dom";
 import { ActivityBar, type SideView } from "@/components/layout/ActivityBar";
 import { AppShellSkeleton } from "@/components/layout/AppShellSkeleton";
 import { BottomPanel } from "@/components/layout/BottomPanel";
+import { CommandPalette } from "@/components/layout/CommandPalette";
 import { QuickOpenDialog } from "@/components/layout/QuickOpenDialog";
 import { SearchDialog } from "@/components/layout/SearchDialog";
 import { SidePanel } from "@/components/layout/SidePanel";
@@ -53,6 +54,7 @@ function readLayout(): LayoutState {
     return {
       view:
         parsed.view === "search" ||
+        parsed.view === "docs" ||
         parsed.view === "runs" ||
         parsed.view === "scm" ||
         parsed.view === "tests"
@@ -105,6 +107,7 @@ export function AppShell() {
   const location = useLocation();
   const [searchOpen, setSearchOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
+  const [commandOpen, setCommandOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [layout, setLayout] = useState<LayoutState>(readLayout);
   const [reviewMode, setReviewMode] = useState(false);
@@ -161,6 +164,11 @@ export function AppShell() {
         return;
       }
       if (!meta) return;
+      if (event.shiftKey && key === "p") {
+        event.preventDefault();
+        setCommandOpen(true);
+        return;
+      }
       if (key === "k") {
         event.preventDefault();
         if (current) setSearchOpen((value) => !value);
@@ -351,6 +359,27 @@ export function AppShell() {
 
       <StatusBar workspace={current} />
 
+      <CommandPalette
+        open={commandOpen}
+        onOpenChange={setCommandOpen}
+        current={current}
+        workspaces={workspaces.data ?? []}
+        onOpenAi={() =>
+          setLayout((value) => (value.aiOpen ? value : { ...value, aiOpen: true }))
+        }
+        onOpenDocs={() =>
+          setLayout((value) => ({ ...value, view: "docs", sideOpen: true }))
+        }
+        onToggleSide={() =>
+          setLayout((value) => ({ ...value, sideOpen: !value.sideOpen }))
+        }
+        onTogglePanel={() =>
+          setLayout((value) => ({ ...value, panelOpen: !value.panelOpen }))
+        }
+        onToggleAi={() =>
+          setLayout((value) => ({ ...value, aiOpen: !value.aiOpen }))
+        }
+      />
       <SearchDialog open={searchOpen} onOpenChange={setSearchOpen} workspaceId={current?.id} />
       <QuickOpenDialog
         open={quickOpen}

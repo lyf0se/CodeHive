@@ -380,7 +380,13 @@ P0 已落地，代码见 `backend/app/agents/orchestrator.py` 与 `backend/app/a
 - G 组首轮已跑（audit，每臂 1 次）：自动成功率 G0/G1 0.9375，G2 0.8750，
   G3 0.8125；人工复核后的 rubric 成功率 G0 0.8750，G1 0.8125，G2 0.8750，
   G3 0.8125。`py-hard-003` 为 infra-limited，剔除后 G0/G2 0.9333、G1/G3 0.8667。
-  详见 [09-evaluation.md](09-evaluation.md) §23。
+  r2 自动成功率 G0/G1 0.8125、G2 0.6875、G3 0.7500，失败以 `patch_failed` 为主；
+  下一步先修 coder 上下文与 Reviewer spec 约束。
+  修复后完整 16 题复测（2026-11-03）：G0–G3 自动成功率全部 16/16；
+  正式 rubric G0 0.9375、G1 1.0000、G2 0.9375、G3 1.0000，
+  唯一失败项是 G0/G2 的 `jv-hard-002`（缺 `shipOrder`）。
+  默认建议 spec on + reviewer off（G1）。详见
+  [09-evaluation.md](09-evaluation.md) §23.8–§23.11。
 
 ## 17. 延伸阅读
 

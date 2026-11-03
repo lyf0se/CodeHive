@@ -76,6 +76,8 @@ export interface GitChange {
   status: string;
   path: string;
   old_path?: string;
+  additions?: number;
+  deletions?: number;
 }
 
 export interface GitStatus {
@@ -84,6 +86,7 @@ export interface GitStatus {
   changes: GitChange[];
   commits: { sha: string; subject: string }[];
   error: string;
+  base?: string;
 }
 
 export interface GitDiff {
@@ -96,6 +99,7 @@ export interface GitDiff {
   binary: boolean;
   truncated: boolean;
   error: string;
+  base?: string;
 }
 
 export interface FileContent {
@@ -150,6 +154,12 @@ export interface Citation {
   symbol_name: string | null;
 }
 
+export interface ChangedFile {
+  path: string;
+  status: string;
+  old_path?: string;
+}
+
 export interface ChatResponse {
   conversation_id: string;
   message_id: string;
@@ -159,6 +169,7 @@ export interface ChatResponse {
   injection_warnings?: string[];
   skill?: string | null;
   agent_run_id: string | null;
+  changed_files?: ChangedFile[];
 }
 
 export interface Conversation {
@@ -182,6 +193,9 @@ export interface ChatMessage {
     summary?: string;
   }[];
   todos?: { content: string; status: "pending" | "in_progress" | "completed" }[];
+  changed_files?: ChangedFile[];
+  agent_run_id?: string | null;
+  run_status?: string | null;
   created_at: string;
 }
 

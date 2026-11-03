@@ -45,6 +45,10 @@ PLAN_PROMPT = """你是 CodeHive 的规划智能体。先把目标整理成可�
     }
   ]
 }
+规则：
+- 只能使用下面提供的工作区候选文件和代码片段；不要假设未出现的框架、包名或 API。
+- Spec.constraints 只能写代码或目标中可验证的事实；likely_files 只能从候选文件
+  或实际存在的文件里选。
 不要输出 Markdown。"""
 
 LEGACY_PLAN_PROMPT = """你是 CodeHive 的规划智能体。请把用户目标拆成 3-5 个可执行步骤。
@@ -178,6 +182,37 @@ def _normalize_spec(raw: Any, goal: str) -> dict[str, Any]:
         "likely_files": _as_file_map(data.get("likely_files")),
         "review_focus": _normalize_review_focus(data.get("review_focus")),
     }
+
+
+def _ground_spec(
+    spec: dict[str, Any],
+    workspace: Workspace,
+    candidate_paths: list[str],
+) -> dict[str, Any]:
+    """Keep only likely_files that exist or are plausible new files in-repo."""
+    root = Path(workspace.root_path)
+    allowed = set(candidate_paths)
+    files = spec.get("likely_files") or {}
+    if not isinstance(files, dict):
+        files = {"create": [], "modify": [], "tests": []}
+    for key in ("create", "modify", "tests"):
+        kept: list[str] = []
+        for raw in files.get(key) or []:
+            path = str(raw).strip().replace("\\", "/")
+            if not path:
+                continue
+            target = root / path
+            if path in allowed or target.exists():
+                kept.append(path)
+            elif key in ("create", "tests") and target.parent.is_dir():
+                # New test/source files are allowed only in an existing directory.
+                if target.suffix in {".py", ".java", ".ts", ".tsx", ".js", ".jsx"}:
+                    kept.append(path)
+        files[key] = kept
+    if not any(files.values()) and candidate_paths:
+        files["modify"] = candidate_paths[:5]
+    spec["likely_files"] = files
+    return spec
 
 
 def _fallback_spec(goal: str) -> dict[str, Any]:
@@ -570,13 +605,40 @@ async def _plan(db: AsyncSession, run: AgentRun, workspace: Workspace) -> None:
     tokens_in = tokens_out = 0
     mode = "heuristic"
     prompt = PLAN_PROMPT if spec_enabled else LEGACY_PLAN_PROMPT
+    candidate_paths: list[str] = []
+    plan_context = ""
+    active_index = getattr(workspace, "active_index_job_id", None)
+    if active_index is not None:
+        try:
+            hits = await hybrid_search(
+                db,
+                active_index,
+                run.goal,
+                top_k=RETRIEVAL_TOP_K,
+                rerank=rerank_preferred(),
+            )
+            candidate_paths = sorted({hit.path for hit in hits})
+            plan_context = pack_context(hits)[:6000]
+        except Exception:
+            logger.warning("planner grounding retrieval failed", exc_info=True)
+
+    planner_input = run.goal
+    if candidate_paths or plan_context:
+        planner_input = (
+            "工作区候选文件（likely_files 只能从这里或实际存在的文件里选）：\n"
+            + "\n".join(f"- {path}" for path in candidate_paths[:20])
+            + "\n\n相关代码片段（只作事实依据；不要假设未出现的框架/包名）：\n"
+            + (plan_context or "(none)")
+            + "\n\n目标：\n"
+            + run.goal
+        )
 
     if gateway.configured:
         try:
             result = await gateway.complete(
                 [
                     {"role": "system", "content": with_instructions(Path(workspace.root_path), prompt)},
-                    {"role": "user", "content": run.goal},
+                    {"role": "user", "content": planner_input},
                 ],
                 json_mode=True,
                 max_tokens=2400,
@@ -585,7 +647,11 @@ async def _plan(db: AsyncSession, run: AgentRun, workspace: Workspace) -> None:
             tokens_in, tokens_out = result.tokens_in, result.tokens_out
             payload = json.loads(result.content)
             spec = (
-                _normalize_spec(payload.get("spec"), run.goal)
+                _ground_spec(
+                    _normalize_spec(payload.get("spec"), run.goal),
+                    workspace,
+                    candidate_paths,
+                )
                 if spec_enabled
                 else {}
             )

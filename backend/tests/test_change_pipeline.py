@@ -624,3 +624,178 @@ async def test_coder_uses_coder_role(run: FakeRun) -> None:
 
     assert captured["role"] == "coder"
     assert patch["diff"].startswith("--- ")
+
+
+def test_planned_paths_include_spec_plan_and_detail(run: FakeRun) -> None:
+    run.result = {
+        "spec": {
+            "likely_files": {
+                "modify": ["app/models.py"],
+                "tests": ["tests/test_service.py"],
+            }
+        }
+    }
+    run.plan = [
+        {
+            "title": "改 app/service.py",
+            "files": {"modify": ["app/service.py"]},
+            "detail": "参考 app/discount.py 的实现",
+        }
+    ]
+
+    paths = change._planned_paths(run)
+
+    assert "app/models.py" in paths
+    assert "tests/test_service.py" in paths
+    assert "app/service.py" in paths
+    assert "app/discount.py" in paths
+
+
+def test_file_excerpts_includes_planned_file(workspace: FakeWorkspace) -> None:
+    models = Path(workspace.root_path, "app", "models.py")
+    models.write_text('class Order:\n    note: str = ""\n', encoding="utf-8")
+
+    text = change._file_excerpts(
+        workspace, [], ["app/models.py", "../secret.py"]
+    )
+
+    assert "### app/models.py" in text
+    assert "note: str" in text
+    assert "secret.py" not in text
+
+
+def test_filter_context_drops_target_file_blocks() -> None:
+    context = (
+        "### app/models.py:1-10\nold models content\n\n"
+        "### app/service.py:1-5\nservice content"
+    )
+
+    filtered = change._filter_context(context, ["app/models.py"])
+
+    assert "old models content" not in filtered
+    assert "service content" in filtered
+
+
+def test_review_demotes_ungrounded_spec_finding() -> None:
+    review = change._normalize_review_payload(
+        {
+            "findings": [
+                {
+                    "category": "spec",
+                    "severity": "critical",
+                    "issue": "缺少 OrderRepositoryIntegrationTest.java",
+                    "evidence": "diff:src/test/java/OrderServiceTest.java:1",
+                }
+            ]
+        },
+        {"passed": True},
+        goal="给订单查询加状态过滤",
+        spec={"acceptance": [{"behavior": "按状态计数"}]},
+        plan=[{"title": "实现 countByStatus"}],
+    )
+
+    assert review["blocking_issues"] == []
+    assert any(
+        "OrderRepositoryIntegrationTest" in item
+        for item in review["suggestions"]
+    )
+    assert review["findings"][0]["spec_grounded"] is False
+
+
+def test_review_keeps_grounded_spec_finding() -> None:
+    review = change._normalize_review_payload(
+        {
+            "findings": [
+                {
+                    "category": "spec",
+                    "severity": "important",
+                    "issue": "缺少 OrderService.countByStatus",
+                    "evidence": "diff:src/main/java/OrderService.java:1",
+                }
+            ]
+        },
+        {"passed": True},
+        goal="给订单查询加状态过滤：OrderService 增加 countByStatus(OrderStatus)",
+        spec={"acceptance": [{"behavior": "countByStatus 返回对应状态数量"}]},
+        plan=[{"title": "实现 countByStatus"}],
+    )
+
+    assert review["blocking_issues"] == ["缺少 OrderService.countByStatus"]
+    assert review["findings"][0]["spec_grounded"] is True
+
+
+@pytest.mark.asyncio
+async def test_coder_retries_invalid_json(run: FakeRun) -> None:
+    calls: list[list[dict[str, str]]] = []
+
+    class FakeGateway:
+        configured = True
+
+        async def complete(self, messages, **kwargs):
+            calls.append(messages)
+            if len(calls) == 1:
+                return SimpleNamespace(
+                    content="not-json", tokens_in=1, tokens_out=1, model="m"
+                )
+            return SimpleNamespace(
+                content=json.dumps(_patch_payload()),
+                tokens_in=2,
+                tokens_out=3,
+                model="m",
+            )
+
+    patch = await change._propose_patch(FakeGateway(), run, "context", None)
+
+    assert len(calls) == 2
+    assert patch["diff"].startswith("--- ")
+    assert patch["files"] == ["app/service.py"]
+    assert patch["tokens_in"] == 3
+    assert patch["attempts"] == 2
+
+
+@pytest.mark.asyncio
+async def test_checked_patch_retries_apply_error(
+    monkeypatch: pytest.MonkeyPatch, run: FakeRun, workspace: FakeWorkspace
+) -> None:
+    calls: list[dict[str, Any] | None] = []
+
+    async def fake_propose(gateway, run, context, feedback, files_context=""):
+        calls.append(feedback)
+        if len(calls) == 1:
+            return {
+                **_patch_payload(),
+                "diff": (
+                    "--- a/app/service.py\n"
+                    "+++ b/app/service.py\n"
+                    "@@ -1,3 +1,3 @@\n"
+                    " line one\n"
+                    "-wrong value\n"
+                    "+new value\n"
+                    " line three\n"
+                ),
+            }
+        return _patch_payload()
+
+    monkeypatch.setattr(change, "_propose_patch", fake_propose)
+
+    patch = await change._propose_patch_checked(
+        None, run, "", None, "", workspace
+    )
+
+    assert len(calls) == 2
+    assert calls[1] is not None
+    assert calls[1]["patch_error"]
+    assert calls[1]["patch_error_context"]
+    assert patch["diff"] == _patch_payload()["diff"]
+
+
+def test_patch_error_context_reads_current_file(workspace: FakeWorkspace) -> None:
+    path = Path(workspace.root_path, "app", "models.py")
+    path.write_text("line one\nline two\nline three\n", encoding="utf-8")
+
+    context = change._patch_error_context(
+        workspace, "app/models.py: context mismatch near line 2"
+    )
+
+    assert "app/models.py:1-3" in context
+    assert "line two" in context

@@ -32,6 +32,13 @@ import { getApiToken, setApiToken } from "@/lib/auth";
 import type { Conversation, Workspace } from "@/lib/types";
 import { cn, formatDateTime, formatNumber, languageLabel, timeAgo } from "@/lib/utils";
 import { THEME_MODES, useThemeStore } from "@/store/theme";
+import {
+  CODE_FONT_MAX,
+  CODE_FONT_MIN,
+  TYPE_SCALES,
+  presetCodeFont,
+  useTypeScaleStore,
+} from "@/store/typeScale";
 import { useWorkspaceStore } from "@/store/workspace";
 import { useSettingsStore, type SettingsSection } from "@/store/settings";
 import { AiSettingsPanel } from "./AiSettingsPanel";
@@ -63,6 +70,12 @@ export function SettingsDialog({
   const queryClient = useQueryClient();
   const themeMode = useThemeStore((state) => state.mode);
   const setThemeMode = useThemeStore((state) => state.setMode);
+  const typeScale = useTypeScaleStore((state) => state.scale);
+  const setTypeScale = useTypeScaleStore((state) => state.setScale);
+  const codeFontSize = useTypeScaleStore((state) => state.codeFontSize);
+  const setCodeFontSize = useTypeScaleStore((state) => state.setCodeFontSize);
+  const followCodeFont = codeFontSize === null;
+  const effectiveCodeFont = codeFontSize ?? presetCodeFont(typeScale);
   const setCurrentWorkspace = useWorkspaceStore((state) => state.setCurrentWorkspace);
   const { open, section, setSection, closeSettings } = useSettingsStore();
   const workspaceId = workspace?.id;
@@ -370,6 +383,82 @@ export function SettingsDialog({
                       </button>
                     );
                   })}
+                </div>
+              </div>
+              <div className="mt-5 border-t border-line pt-4">
+                <div className="mono-label">{t("set.typeScale")}</div>
+                <p className="mt-1 text-xs text-slate-500">{t("set.typeScaleHint")}</p>
+                <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                  {TYPE_SCALES.map((option) => {
+                    const isActive = typeScale === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        onClick={() => setTypeScale(option.value)}
+                        aria-pressed={isActive}
+                        className={cn(
+                          "rounded-xl border px-3 py-3 text-left transition",
+                          isActive
+                            ? "border-accent/40 bg-accent/[0.08] text-accent-soft"
+                            : "border-line bg-white/[0.02] text-slate-400 hover:border-line-strong hover:text-slate-200",
+                        )}
+                      >
+                        <span className="block text-ui font-medium">
+                          {t(option.labelKey)}
+                        </span>
+                        <span className="mt-0.5 block font-mono text-tiny uppercase tracking-[0.08em] opacity-70">
+                          {t(option.hintKey)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="mt-5 border-t border-line pt-4">
+                <div className="mono-label">{t("set.codeFont")}</div>
+                <p className="mt-1 text-xs text-slate-500">{t("set.codeFontHint")}</p>
+                <div className="mt-3 flex flex-wrap items-center gap-3">
+                  <input
+                    type="range"
+                    min={CODE_FONT_MIN}
+                    max={CODE_FONT_MAX}
+                    step={0.5}
+                    value={effectiveCodeFont}
+                    onChange={(event) =>
+                      setCodeFontSize(Number(event.target.value))
+                    }
+                    disabled={followCodeFont}
+                    aria-label={t("set.codeFont")}
+                    className="h-1.5 w-44 accent-[var(--color-accent)] disabled:opacity-40"
+                  />
+                  <span className="w-12 font-mono text-tiny text-slate-400">
+                    {effectiveCodeFont}px
+                  </span>
+                  <label className="flex items-center gap-1.5 text-meta text-slate-500">
+                    <input
+                      type="checkbox"
+                      checked={followCodeFont}
+                      onChange={(event) =>
+                        setCodeFontSize(
+                          event.target.checked ? null : effectiveCodeFont,
+                        )
+                      }
+                      className="h-3 w-3 accent-[var(--color-accent)]"
+                    />
+                    {t("set.codeFontFollow")}
+                  </label>
+                </div>
+                <div
+                  data-testid="code-font-preview"
+                  className="mt-2 rounded-lg border border-line bg-ink-950/40 px-3 py-2 font-mono text-slate-300"
+                  style={{
+                    fontSize: `${effectiveCodeFont}px`,
+                    lineHeight: 1.68,
+                  }}
+                >
+                  <span className="text-accent-soft">const</span> answer ={" "}
+                  <span className="text-amber">42</span>;
                 </div>
               </div>
             </section>

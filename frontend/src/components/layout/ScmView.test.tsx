@@ -58,7 +58,7 @@ describe("ScmView", () => {
 
     await userEvent.click(await screen.findByText("src/app.py"));
 
-    expect(onOpenDiff).toHaveBeenCalledWith("src/app.py");
+    expect(onOpenDiff).toHaveBeenCalledWith("src/app.py", undefined);
   });
 
   it("marks untracked files with ??", async () => {

@@ -5,6 +5,7 @@ import editorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 
 import { cn } from "@/lib/utils";
 import { useThemeStore } from "@/store/theme";
+import { useCodeFontMetrics } from "@/store/typeScale";
 
 (self as unknown as { MonacoEnvironment: unknown }).MonacoEnvironment = {
   getWorker: () => new editorWorker(),
@@ -102,6 +103,7 @@ export function CodeViewer({
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const readyRef = useRef(false);
   const resolvedTheme = useThemeStore((state) => state.resolved);
+  const { fontSize, lineHeight } = useCodeFontMetrics();
 
   const handleMount: OnMount = (editor) => {
     editorRef.current = editor;
@@ -135,8 +137,8 @@ export function CodeViewer({
           readOnly: !editable,
           minimap: { enabled: false },
           fontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
-          fontSize: 13,
-          lineHeight: 22,
+          fontSize,
+          lineHeight,
           letterSpacing: 0.2,
           scrollBeyondLastLine: false,
           smoothScrolling: true,

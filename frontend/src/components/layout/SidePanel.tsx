@@ -4,6 +4,7 @@ import {
   ChevronRight,
   FileCode2,
   FlaskConical,
+  Folder,
   GitBranch,
   Search as SearchIcon,
   Workflow,
@@ -13,13 +14,15 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { FileTree } from "@/components/code/FileTree";
 import { SymbolPane } from "@/components/code/SymbolPane";
+import { DocsView } from "@/features/docs/DocsView";
 import { StatusBadge } from "@/components/ui/Badge";
 import { Input } from "@/components/ui/Field";
+import { PaneHeader, PaneHeaderButton } from "@/components/ui/PaneHeader";
 import { PageLoading, Spinner } from "@/components/ui/Spinner";
 import type { SideView } from "@/components/layout/ActivityBar";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
-import type { Workspace } from "@/lib/types";
+import type { GitChange, Workspace } from "@/lib/types";
 import { cn, timeAgo } from "@/lib/utils";
 
 export function SidePanel({
@@ -47,9 +50,12 @@ export function SidePanel({
     navigate(`/w/${workspaceId}/code${query}`);
   };
 
-  const openDiff = (path: string) => {
+  const openDiff = (path: string, base?: string) => {
     if (!workspaceId) return;
-    navigate(`/w/${workspaceId}/code?path=${encodeURIComponent(path)}&diff=1`);
+    const query = `?path=${encodeURIComponent(path)}&diff=1${
+      base ? `&base=${encodeURIComponent(base)}` : ""
+    }`;
+    navigate(`/w/${workspaceId}/code${query}`);
   };
 
   return (
@@ -57,52 +63,42 @@ export function SidePanel({
       className="flex min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-line bg-ink-900/30"
       style={{ width }}
     >
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line px-2">
-        {view === "explorer" ? (
-          <div className="flex items-center gap-1">
-            {(
-              [
-                { key: "files" as const, label: t("panel.files") },
-                { key: "outline" as const, label: t("ex.outline") },
-              ]
-            ).map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => setExplorerTab(item.key)}
-                className={cn(
-                  "rounded px-1.5 py-0.5 text-micro transition",
-                  explorerTab === item.key
-                    ? "bg-white/[0.06] text-slate-200"
-                    : "text-slate-500 hover:text-slate-300",
-                )}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        ) : (
-          <span className="mono-label truncate">
-            {t(
-              view === "search"
-                ? "search.title"
-                : view === "scm"
-                  ? "nav.sourceControl"
-                  : view === "tests"
-                    ? "nav.tests"
-                    : "nav.runs",
-            )}
-          </span>
-        )}
-        <button
-          type="button"
-          onClick={onClose}
-          className="ml-auto rounded p-0.5 text-slate-600 transition hover:text-slate-300"
-          aria-label={t("common.close")}
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
-      </div>
+      <PaneHeader
+        title={
+          view === "explorer"
+            ? undefined
+            : t(
+                view === "search"
+                  ? "search.title"
+                  : view === "docs"
+                    ? "nav.docs"
+                    : view === "scm"
+                      ? "nav.sourceControl"
+                      : view === "tests"
+                        ? "nav.tests"
+                        : "nav.runs",
+              )
+        }
+        tabs={
+          view === "explorer"
+            ? {
+                value: explorerTab,
+                ariaLabel: t("nav.explorer"),
+                options: [
+                  { value: "files", label: t("panel.files") },
+                  { value: "outline", label: t("ex.outline") },
+                ],
+                onChange: (value) =>
+                  setExplorerTab(value === "outline" ? "outline" : "files"),
+              }
+            : undefined
+        }
+        actions={
+          <PaneHeaderButton label={t("common.close")} onClick={onClose}>
+            <X className="h-3.5 w-3.5" />
+          </PaneHeaderButton>
+        }
+      />
 
       <div className="min-h-0 flex-1 overflow-hidden">
         {!workspaceId ? (
@@ -122,6 +118,8 @@ export function SidePanel({
           )
         ) : view === "search" ? (
           <SearchView workspaceId={workspaceId} onOpen={openFile} />
+        ) : view === "docs" ? (
+          <DocsView workspaceId={workspaceId} />
         ) : view === "scm" ? (
           <ScmView workspaceId={workspaceId} onOpen={openFile} onOpenDiff={openDiff} />
         ) : view === "tests" ? (
@@ -280,6 +278,171 @@ function RunsView({ workspaceId }: { workspaceId: string }) {
   );
 }
 
+interface ChangeTreeNode {
+  name: string;
+  path: string;
+  children: Map<string, ChangeTreeNode>;
+  change?: GitChange;
+}
+
+function buildChangeTree(changes: GitChange[]): ChangeTreeNode {
+  const root: ChangeTreeNode = { name: "", path: "", children: new Map() };
+  for (const change of changes) {
+    const parts = change.path.split("/").filter(Boolean);
+    let node = root;
+    let current = "";
+    parts.forEach((part, index) => {
+      current = current ? `${current}/${part}` : part;
+      let child = node.children.get(part);
+      if (!child) {
+        child = { name: part, path: current, children: new Map() };
+        node.children.set(part, child);
+      }
+      node = child;
+      if (index === parts.length - 1) node.change = change;
+    });
+  }
+  return root;
+}
+
+function ScmChangeRow({
+  change,
+  label,
+  statusText,
+  level = 0,
+  base,
+  onOpen,
+  onOpenDiff,
+}: {
+  change: GitChange;
+  label: string;
+  statusText: (status: string) => string;
+  level?: number;
+  base: string;
+  onOpen: (path: string) => void;
+  onOpenDiff: (path: string, base?: string) => void;
+}) {
+  const { t } = useI18n();
+  const additions = change.additions ?? 0;
+  const deletions = change.deletions ?? 0;
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => onOpenDiff(change.path, base || undefined)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onOpenDiff(change.path, base || undefined);
+        }
+      }}
+      title={t("scm.viewDiff")}
+      className="group mb-0.5 flex w-full cursor-pointer items-center gap-2 rounded-md py-1 pr-1.5 text-left transition hover:bg-white/[0.04]"
+      style={{ paddingLeft: `${6 + level * 12}px` }}
+    >
+      <span
+        title={`${change.status} · ${statusText(change.status)}`}
+        className={cn(
+          "w-4 shrink-0 text-center font-mono text-tiny",
+          change.status.includes("D")
+            ? "text-rose"
+            : change.status.includes("A")
+              ? "text-mint"
+              : "text-amber",
+        )}
+      >
+        {change.status}
+      </span>
+      <span
+        className="min-w-0 flex-1 truncate font-mono text-micro text-slate-300"
+        title={change.old_path ? `${change.old_path} → ${change.path}` : change.path}
+      >
+        {label}
+      </span>
+      {additions || deletions ? (
+        <span className="flex shrink-0 items-center gap-1 font-mono text-tiny">
+          <span className="text-mint">+{additions}</span>
+          <span className="text-rose">-{deletions}</span>
+        </span>
+      ) : null}
+      <button
+        type="button"
+        aria-label={t("scm.openFile")}
+        title={t("scm.openFile")}
+        disabled={change.status.includes("D")}
+        onClick={(event) => {
+          event.stopPropagation();
+          onOpen(change.path);
+        }}
+        className={cn(
+          "shrink-0 rounded p-0.5 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-0",
+          !additions && !deletions && "ml-auto",
+        )}
+      >
+        <FileCode2 className="h-3 w-3" />
+      </button>
+    </div>
+  );
+}
+
+function ScmChangeTree({
+  node,
+  level,
+  statusText,
+  base,
+  onOpen,
+  onOpenDiff,
+}: {
+  node: ChangeTreeNode;
+  level: number;
+  statusText: (status: string) => string;
+  base: string;
+  onOpen: (path: string) => void;
+  onOpenDiff: (path: string, base?: string) => void;
+}) {
+  const children = [...node.children.values()].sort((a, b) => {
+    const aDir = a.change ? 1 : 0;
+    const bDir = b.change ? 1 : 0;
+    return aDir - bDir || a.name.localeCompare(b.name);
+  });
+  return (
+    <>
+      {children.map((child) =>
+        child.change ? (
+          <ScmChangeRow
+            key={child.path}
+            change={child.change}
+            label={child.name}
+            statusText={statusText}
+            level={level}
+            base={base}
+            onOpen={onOpen}
+            onOpenDiff={onOpenDiff}
+          />
+        ) : (
+          <div key={child.path}>
+            <div
+              className="flex items-center gap-1.5 py-0.5 font-mono text-tiny text-slate-500"
+              style={{ paddingLeft: `${6 + level * 12}px` }}
+            >
+              <Folder className="h-3 w-3 shrink-0 text-accent/60" />
+              <span className="truncate">{child.name}</span>
+            </div>
+            <ScmChangeTree
+              node={child}
+              level={level + 1}
+              statusText={statusText}
+              base={base}
+              onOpen={onOpen}
+              onOpenDiff={onOpenDiff}
+            />
+          </div>
+        ),
+      )}
+    </>
+  );
+}
+
 export function ScmView({
   workspaceId,
   onOpen,
@@ -287,12 +450,14 @@ export function ScmView({
 }: {
   workspaceId: string;
   onOpen: (path: string, line?: number) => void;
-  onOpenDiff: (path: string) => void;
+  onOpenDiff: (path: string, base?: string) => void;
 }) {
   const { t } = useI18n();
+  const [base, setBase] = useState("");
+  const [layout, setLayout] = useState<"list" | "tree">("list");
   const git = useQuery({
-    queryKey: ["git", workspaceId],
-    queryFn: () => api.gitStatus(workspaceId),
+    queryKey: base ? ["git", workspaceId, base] : ["git", workspaceId],
+    queryFn: () => api.gitStatus(workspaceId, base || undefined),
     refetchInterval: 15_000,
   });
 
@@ -311,6 +476,7 @@ export function ScmView({
   if (!data?.available) {
     return <p className="px-3 py-4 text-meta text-slate-600">{t("scm.unavailable")}</p>;
   }
+  const tree = buildChangeTree(data.changes);
 
   return (
     <div className="h-full overflow-y-auto p-2">
@@ -322,61 +488,82 @@ export function ScmView({
         </span>
       </div>
 
+      <div className="mb-1 flex items-center gap-1 px-1">
+        <select
+          value={base}
+          onChange={(event) => setBase(event.target.value)}
+          aria-label={t("scm.base")}
+          className="h-6 max-w-[112px] rounded border border-line bg-ink-950/40 px-1 font-mono text-tiny text-slate-400 outline-none"
+        >
+          <option value="">{t("scm.baseWorking")}</option>
+          <option value="HEAD">HEAD</option>
+          <option value="origin/HEAD">{t("scm.baseRemote")}</option>
+        </select>
+        <div className="ml-auto flex items-center rounded border border-line bg-ink-950/40 p-0.5 font-mono text-tiny">
+          <button
+            type="button"
+            aria-pressed={layout === "list"}
+            onClick={() => setLayout("list")}
+            className={cn(
+              "rounded px-1.5 py-0.5 transition",
+              layout === "list"
+                ? "bg-white/[0.08] text-slate-200"
+                : "text-slate-500 hover:text-slate-300",
+            )}
+          >
+            {t("scm.viewList")}
+          </button>
+          <button
+            type="button"
+            aria-pressed={layout === "tree"}
+            onClick={() => setLayout("tree")}
+            className={cn(
+              "rounded px-1.5 py-0.5 transition",
+              layout === "tree"
+                ? "bg-white/[0.08] text-slate-200"
+                : "text-slate-500 hover:text-slate-300",
+            )}
+          >
+            {t("scm.viewTree")}
+          </button>
+        </div>
+      </div>
+
+      {data.error ? (
+        <p className="px-1 pb-2 font-mono text-tiny text-rose">{data.error}</p>
+      ) : null}
+
       {data.changes.length ? (
         <p className="px-1 pb-1.5 font-mono text-tiny text-slate-600">{t("scm.legend")}</p>
       ) : null}
 
-      {data.changes.map((change) => (
-        <div
-          key={`${change.status}-${change.path}`}
-          role="button"
-          tabIndex={0}
-          onClick={() => onOpenDiff(change.path)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              onOpenDiff(change.path);
-            }
-          }}
-          title={t("scm.viewDiff")}
-          className="group mb-0.5 flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.04]"
-        >
-          <span
-            title={`${change.status} · ${statusText(change.status)}`}
-            className={cn(
-              "w-4 shrink-0 text-center font-mono text-tiny",
-              change.status.includes("D")
-                ? "text-rose"
-                : change.status.includes("A")
-                  ? "text-mint"
-                  : "text-amber",
-            )}
-          >
-            {change.status}
-          </span>
-          <span
-            className="min-w-0 flex-1 truncate font-mono text-micro text-slate-300"
-            title={change.old_path ? `${change.old_path} → ${change.path}` : change.path}
-          >
-            {change.path}
-          </span>
-          <button
-            type="button"
-            aria-label={t("scm.openFile")}
-            title={t("scm.openFile")}
-            disabled={change.status.includes("D")}
-            onClick={(event) => {
-              event.stopPropagation();
-              onOpen(change.path);
-            }}
-            className="shrink-0 rounded p-0.5 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-0"
-          >
-            <FileCode2 className="h-3 w-3" />
-          </button>
-        </div>
-      ))}
+      {layout === "list"
+        ? data.changes.map((change) => (
+            <ScmChangeRow
+              key={`${change.status}-${change.path}`}
+              change={change}
+              label={change.path}
+              statusText={statusText}
+              base={base}
+              onOpen={onOpen}
+              onOpenDiff={onOpenDiff}
+            />
+          ))
+        : (
+            <ScmChangeTree
+              node={tree}
+              level={0}
+              statusText={statusText}
+              base={base}
+              onOpen={onOpen}
+              onOpenDiff={onOpenDiff}
+            />
+          )}
+
       {!data.changes.length ? (
-        <p className="px-1.5 py-2 text-micro text-slate-600">{t("scm.clean")}</p>
+        <p className="px-1.5 py-2 text-micro text-slate-600">
+          {base ? t("scm.cleanVs", { base }) : t("scm.clean")}
+        </p>
       ) : null}
 
       <div className="mono-label mt-3 px-1 pb-1">{t("scm.commits")}</div>

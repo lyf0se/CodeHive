@@ -412,3 +412,11 @@ G3 0.8125。人工复核完成 12 条边界案例：10 条一致，2 条 minimal
 `py-hard-003` 为 infra-limited，剔除后 G0/G2 0.9333、G1/G3 0.8667。
 Reviewer 的拦截结论成立，但没有提升最终 rubric 成功率，成本为 3.2–3.4 倍；
 详细口径见 [09-evaluation.md](09-evaluation.md) §23。
+
+第二轮（r2，automatic）G0/G1 0.8125、G2 0.6875、G3 0.7500，方差显著；
+失败以 `patch_failed` 为主，说明 coder 上下文不足是当前瓶颈。已修
+coder 文件上下文与 Reviewer spec 约束，并加入 Planner grounding（检索候选文件
++ 代码片段后再生成 Spec）。修复后完整 16 题复测：G0–G3 自动成功率全部 16/16；
+正式 rubric G0 0.9375、G1 1.0000、G2 0.9375、G3 1.0000；唯一失败项是
+G0/G2 的 `jv-hard-002`（缺 `shipOrder`）。默认建议 spec on + reviewer off。
+详见 [09-evaluation.md](09-evaluation.md) §23.6–§23.11。

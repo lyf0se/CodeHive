@@ -54,23 +54,27 @@ async def get_workspace(
 @router.get("/{workspace_id}/git", response_model=GitStatusOut)
 async def workspace_git_status(
     workspace_id: uuid.UUID,
+    base: str = "",
     db: AsyncSession = Depends(get_db),
 ) -> GitStatusOut:
     """只读的 git 状态；非 git 工作区返回 available=false。"""
     workspace = await workspace_service.get_workspace(db, workspace_id)
-    return GitStatusOut.model_validate(await git_service.status(Path(workspace.root_path)))
+    return GitStatusOut.model_validate(
+        await git_service.status(Path(workspace.root_path), base)
+    )
 
 
 @router.get("/{workspace_id}/git/diff", response_model=GitDiffOut)
 async def workspace_git_diff(
     workspace_id: uuid.UUID,
     path: str,
+    base: str = "",
     db: AsyncSession = Depends(get_db),
 ) -> GitDiffOut:
-    """单个文件的 HEAD ↔ 工作区对比；路径必须落在工作区内。"""
+    """单个文件的 base ↔ 工作区对比；路径必须落在工作区内。"""
     workspace = await workspace_service.get_workspace(db, workspace_id)
     return GitDiffOut.model_validate(
-        await git_service.file_diff(Path(workspace.root_path), path)
+        await git_service.file_diff(Path(workspace.root_path), path, base)
     )
 
 

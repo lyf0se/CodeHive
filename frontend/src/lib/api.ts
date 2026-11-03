@@ -6,6 +6,7 @@ import type {
   AITestResult,
   AgentRun,
   BenchmarkRun,
+  ChangedFile,
   ChatMessage,
   ChatResponse,
   Citation,
@@ -58,6 +59,7 @@ export interface ChatStreamDone {
   /** 补全引用后的最终文本；流式过程中收到的是短路径版本。 */
   content?: string;
   rewritten_refs?: number;
+  changed_files?: ChangedFile[];
 }
 
 export interface ChatStep {
@@ -257,9 +259,16 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ content }),
     }),
-  gitStatus: (id: string) => request<GitStatus>(`/workspaces/${id}/git`),
-  gitDiff: (id: string, path: string) =>
-    request<GitDiff>(`/workspaces/${id}/git/diff?path=${encodeURIComponent(path)}`),
+  gitStatus: (id: string, base?: string) =>
+    request<GitStatus>(
+      `/workspaces/${id}/git${base ? `?base=${encodeURIComponent(base)}` : ""}`,
+    ),
+  gitDiff: (id: string, path: string, base?: string) =>
+    request<GitDiff>(
+      `/workspaces/${id}/git/diff?path=${encodeURIComponent(path)}${
+        base ? `&base=${encodeURIComponent(base)}` : ""
+      }`,
+    ),
   symbols: (id: string, path: string) =>
     request<CodeSymbol[]>(`/workspaces/${id}/symbols${query({ path })}`),
   searchSymbols: (id: string, q: string) =>
@@ -588,7 +597,17 @@ export const api = {
       `/workspaces/${id}/conversations/${conversationId}/messages`,
     ),
 
-  createRun: (id: string, body: { goal: string; task_type?: string; dry_run?: boolean; agent_mode?: "multi" | "single" | "supervisor" }) =>
+  createRun: (
+    id: string,
+    body: {
+      goal: string;
+      task_type?: string;
+      dry_run?: boolean;
+      agent_mode?: "multi" | "single" | "supervisor";
+      conversation_id?: string;
+      attach_conversation?: boolean;
+    },
+  ) =>
     request<AgentRun>(`/workspaces/${id}/agent-runs`, {
       method: "POST",
       body: JSON.stringify(body),

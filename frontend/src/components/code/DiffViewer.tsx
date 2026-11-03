@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import { useDiffComments, commentsFor } from "@/store/diffComments";
 import type { DiffLayout } from "@/store/diff";
 import { useThemeStore } from "@/store/theme";
+import { useCodeFontMetrics } from "@/store/typeScale";
 import { CODEHIVE_THEME_DARK, CODEHIVE_THEME_LIGHT } from "./CodeViewer";
 
 export interface DiffSelection {
@@ -48,6 +49,7 @@ export function DiffViewer({
 }) {
   const { t } = useI18n();
   const resolvedTheme = useThemeStore((state) => state.resolved);
+  const { fontSize, lineHeight } = useCodeFontMetrics();
   const comments = useDiffComments((state) => state.comments);
   const addComment = useDiffComments((state) => state.addComment);
   const pathComments = useMemo(
@@ -236,8 +238,8 @@ export function DiffViewer({
             minimap: { enabled: false },
             lineDecorationsWidth: 10,
             fontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
-            fontSize: 13,
-            lineHeight: 22,
+            fontSize,
+            lineHeight,
             letterSpacing: 0.2,
             scrollBeyondLastLine: false,
             smoothScrolling: true,

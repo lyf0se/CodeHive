@@ -26,6 +26,12 @@ class ChatRequest(BaseModel):
     edit_message_id: uuid.UUID | None = None
 
 
+class ChangedFileOut(BaseModel):
+    path: str
+    status: str = "M"
+    old_path: str = ""
+
+
 class ChatResponse(BaseModel):
     conversation_id: uuid.UUID
     message_id: uuid.UUID
@@ -35,6 +41,7 @@ class ChatResponse(BaseModel):
     injection_warnings: list[str] = Field(default_factory=list)
     skill: str | None = None
     agent_run_id: uuid.UUID | None = None
+    changed_files: list[ChangedFileOut] = Field(default_factory=list)
 
 
 class ConversationOut(BaseModel):
@@ -65,6 +72,9 @@ class MessageOut(BaseModel):
     citations: list[Citation] = Field(default_factory=list)
     steps: list[dict[str, Any]] = Field(default_factory=list)
     todos: list[dict[str, Any]] = Field(default_factory=list)
+    changed_files: list[ChangedFileOut] = Field(default_factory=list)
+    agent_run_id: uuid.UUID | None = None
+    run_status: str | None = None
     created_at: str
 
 class ArchivedPurgeOut(BaseModel):

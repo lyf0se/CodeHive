@@ -1,0 +1,40 @@
+{
+  "version": "v0.4-g-fix",
+  "description": "G 组 targeted rerun：coder 上下文与 Reviewer spec 约束修复后，复测 r2 中 patch_failed 的 4 个任务。",
+  "items": [
+    {
+      "id": "jv-bug-001",
+      "workspace": "examples/sample-java",
+      "task_type": "change",
+      "category": "bugfix",
+      "goal": "OrderRepository.nextId 用普通 long 自增，并发下可能重复。请改用 AtomicLong，并保持现有测试全部通过。",
+      "notes": "验收：nextId 使用 AtomicLong（getAndIncrement）；id 不重复；现有 13 个测试通过。相关文件 src/main/java/.../OrderRepository.java。"
+    },
+    {
+      "id": "jv-test-001",
+      "workspace": "examples/sample-java",
+      "task_type": "change",
+      "category": "test",
+      "goal": "为 OrderItem 补测试：数量为 0 或负数时构造应抛 IllegalArgumentException，并验证合法数量时 subtotal 正确。",
+      "notes": "验收：在现有测试类中新增测试方法；断言异常与金额；全部测试通过。相关文件 OrderItem.java、src/test/java/.../OrderServiceTest.java 或 DiscountTest.java。"
+    },
+    {
+      "id": "py-hard-003",
+      "workspace": "examples/sample-python",
+      "task_type": "change",
+      "category": "feature",
+      "difficulty": "hard",
+      "goal": "下单时允许带备注：Order 增加 note 字段（默认空字符串），OrderService.create_order 增加可选 note 参数并写入订单，查询订单时备注仍可读；补测试。",
+      "notes": "验收：Order.note 默认 ''；create_order(..., note=...) 保存备注；不传 note 时行为不变；新增带备注/不带备注两条测试；14+ 测试通过。相关文件 app/models.py、app/service.py、tests/test_order_service.py。"
+    },
+    {
+      "id": "jv-hard-001",
+      "workspace": "examples/sample-java",
+      "task_type": "change",
+      "category": "feature",
+      "difficulty": "hard",
+      "goal": "给订单查询加状态过滤：OrderRepository 增加 findByStatus(OrderStatus)，Order 增加 isCancelled()，OrderService 增加 countByStatus(OrderStatus)，并补测试。",
+      "notes": "验收：findByStatus 只返回对应状态订单；isCancelled 判断 CANCELLED；countByStatus 复用仓储；不改变现有行为；新增测试覆盖三种状态计数。相关文件 OrderRepository.java、Order.java、OrderService.java、OrderServiceTest.java。"
+    }
+  ]
+}

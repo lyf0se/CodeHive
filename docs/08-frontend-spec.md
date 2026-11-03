@@ -66,13 +66,17 @@
 --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
 ```
 
-字号已收口为语义 token（Tailwind v4 `@theme`）：`--text-ui: 13px`（正文/对话）、
-`--text-meta: 11.5px`（次级说明）、`--text-micro: 10.5px`（面板标签）、
-`--text-tiny: 9.5px`（键帽/极小状态）、`--text-code: 13px`（Monaco）。组件里优先用
+字号已收口为语义 token（Tailwind v4 `@theme`）：`--text-ui: 12px`（正文/对话）、
+`--text-meta: 11px`（次级说明）、`--text-micro: 10px`（面板标签）、
+`--text-tiny: 9px`（键帽/极小状态）、`--text-code: 12.5px`（Monaco）。组件里优先用
 `text-ui` / `text-meta` / `text-micro` / `text-tiny`，不再新增 `text-[12px]` 这类
-任意值。
+任意值。设置 → 外观提供 `紧凑 / 标准 / 舒适` 三档（默认紧凑），档位同时把根字号设为
+13 / 16 / 17px，以同步缩放 rem 间距与标题；AI 面板在紧凑档仍使用标准字号，保证
+对话可读；需要演示/投影放大时再用顶栏“演示模式”。设置 → 外观另有独立“代码字号”
+滑杆（12–16px、0.5 步进），默认勾选“跟随界面字号”；取消后覆盖值写入
+`localStorage`，Monaco 与 Diff 行高按字号 ×1.68 计算，设置页提供代码预览。
 
-间距：8px 网格。圆角：10px（卡片）、8px（按钮）、6px（标签）。阴影：`0 1px 0 rgba(255,255,255,0.03) inset, 0 8px 24px rgba(0,0,0,0.35)`。
+间距：8px 网格。圆角：12px（面板/卡片）、8px（按钮）、6px（标签）。等宽数字使用 `tabular-nums`，统计、耗时、行号和计数刷新时不跳动。阴影：`0 1px 0 rgba(255,255,255,0.03) inset, 0 8px 24px rgba(0,0,0,0.35)`。
 
 ### 2.3 动效
 
@@ -117,13 +121,22 @@ CodeHive
 ```
 
 - 顶栏右上角三个按钮分别开合 AI 助手、侧栏、底部面板（`Ctrl+I` / `Ctrl+B` / `Ctrl+J`），状态存 `localStorage`。
-- 活动栏（44px）：资源管理器、检索、源代码管理、运行、测试、指标，底部是设置；没有总览和 AI 入口。
+- 活动栏（44px）：资源管理器、检索、文档、源代码管理、运行、测试、指标，底部是设置；没有总览和 AI 入口。
+- 文档视图：列出 `AGENT.md`、`.codehive/AGENT.md`、`.codehive/memory.md`、`README.md`、`SPEC.md` 和 `docs/*.md`；Markdown 默认只读预览，可切换源码，文件头标注“上下文 / 项目文档”。
 - 侧栏：资源管理器在「文件 / 大纲」之间切换，大纲选中符号后展示影响面；检索、源代码管理（git 分支 / 改动 / 最近提交）、运行各自成视图。
+- 侧栏、AI 助手、底部面板共用 `PaneHeader`：36px 标题栏、标题 / 计数、可选 segmented、右侧图标按钮；文件 / 大纲 segmented 统一 24px 高、1px 边框、选中 `bg-white/[0.06]`，图标按钮统一走 `PaneHeaderButton`。
 - 编辑器：多标签页（`localStorage` 保留最近 12 个），面包屑 + Monaco。
 - AI 助手：右侧面板，无独立页面；引用 chip 点击直接跳到编辑器对应行。
+- AI 面板顶部有会话标签栏：最近打开的会话可切换/关闭/新建，切换保留输入草稿与滚动位置，未读会话显示圆点；回答生成中禁止切换。
+- 工具审批与向用户提问在会话内显示为内联卡片，不再全屏遮罩；处理结果按会话保存在浏览器本地。
+- AI 面板在计划 / 改动条下方提供可折叠“运行”条：子代理、后台命令与运行中测试、启用的 MCP 服务器和工具名。
+- 每条助手回答下方显示本轮工作区改动：`本轮改动` 卡片列出路径与 M/A/D/R/?? 短码，底部摘要显示 `N 个文件变更`；点 chip 直接打开主区 Diff。数据由提问前后的 `git status` 快照计算，随消息落库，刷新会话后仍可见。
+- 输入框右下角“运行”把当前输入作为 change 目标提交 AgentRun，并在会话里插入运行消息；消息顶部显示运行状态与“运行详情”，文件 chip 跳 Run 详情查看未应用的 patch。运行处于 pending / running / waiting approval 时每 4 秒刷新消息，终态后停止。
+- 用户消息使用整宽卡片（左侧 2px accent 边、“你”标签、右上角编辑），长 prompt 不再被压成窄条；助手步骤默认折叠为一行 `N 步 · 工具 ×次数`，点击展开时间线，运行中的步骤显示 spinner。
 - 底部面板：测试输出，可拖拽高度。
 - 侧栏可拖拽调宽，宽度与开关存 `localStorage` 的 `codehive-layout`。
-- 快捷键：`Ctrl+K` 知识库检索，`Ctrl+P` 快速打开文件，`Ctrl+I` AI 助手；macOS 上快捷键提示显示 `⌘`。
+- 快捷键：`Ctrl+K` 知识库检索，`Ctrl+P` 快速打开文件，`Ctrl+Shift+P` 命令面板，`Ctrl+I` AI 助手；macOS 上快捷键提示显示 `⌘`。
+- 命令面板：新会话、设置、文档、测试、重建索引、应用最近一次 Agent Diff、切换侧栏/底栏/AI、切换主题，以及最近会话/运行/工作区跳转。
 
 Topbar：
 

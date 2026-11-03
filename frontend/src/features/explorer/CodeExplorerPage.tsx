@@ -19,6 +19,7 @@ import { useWorkspaceContext } from "@/app/context";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { Markdown } from "@/components/ui/Markdown";
 import { PageLoading } from "@/components/ui/Spinner";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
@@ -50,6 +51,19 @@ export default function CodeExplorerPage() {
   const [params, setParams] = useSearchParams();
   const path = params.get("path") ?? "";
   const diffMode = params.get("diff") === "1";
+  const baseParam = params.get("base") ?? "";
+  const isDoc = /\.(md|mdx)$/i.test(path);
+  const isContextDoc = [
+    "AGENT.md",
+    ".codehive/AGENT.md",
+    ".codehive/memory.md",
+  ].includes(path);
+  const docMode = isDoc && params.get("view") !== "source";
+  const setDocMode = (mode: "doc" | "source") => {
+    const next = new URLSearchParams(params);
+    next.set("view", mode);
+    setParams(next);
+  };
   const lineParam = Number(params.get("line") ?? 0);
   const line = Number.isFinite(lineParam) && lineParam > 0 ? lineParam : undefined;
   const workspaceId = workspace?.id;
@@ -91,8 +105,8 @@ export default function CodeExplorerPage() {
   });
 
   const diff = useQuery({
-    queryKey: ["git-diff", workspaceId, path],
-    queryFn: () => api.gitDiff(workspaceId!, path),
+    queryKey: ["git-diff", workspaceId, path, baseParam],
+    queryFn: () => api.gitDiff(workspaceId!, path, baseParam || undefined),
     enabled: Boolean(workspaceId && path) && diffMode,
     retry: false,
   });
@@ -261,7 +275,11 @@ export default function CodeExplorerPage() {
         <div className="ml-auto flex items-center gap-1.5">
           {diffMode ? (
             <>
-              <Badge>{t("scm.diffHead")}</Badge>
+              <Badge>
+                {baseParam
+                  ? t("scm.diffBase", { base: baseParam })
+                  : t("scm.diffHead")}
+              </Badge>
               <div className="flex items-center rounded-md border border-line bg-ink-950/40 p-0.5 font-mono text-tiny">
                 {DIFF_LAYOUTS.map((item) => (
                   <button
@@ -322,6 +340,47 @@ export default function CodeExplorerPage() {
           ) : file.data ? (
             <>
               <Badge>{languageLabel(file.data.language)}</Badge>
+              {isDoc ? (
+                <>
+                  <Badge
+                    tone={
+                      isContextDoc
+                        ? "border-accent/25 bg-accent/10 text-accent-soft"
+                        : undefined
+                    }
+                  >
+                    {t(isContextDoc ? "docs.inContext" : "docs.project")}
+                  </Badge>
+                  <div className="flex items-center rounded-md border border-line bg-ink-950/40 p-0.5 font-mono text-tiny">
+                    <button
+                      type="button"
+                      aria-pressed={docMode}
+                      onClick={() => setDocMode("doc")}
+                      className={cn(
+                        "rounded px-1.5 py-0.5 transition",
+                        docMode
+                          ? "bg-white/[0.08] text-slate-200"
+                          : "text-slate-500 hover:text-slate-300",
+                      )}
+                    >
+                      {t("docs.preview")}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={!docMode}
+                      onClick={() => setDocMode("source")}
+                      className={cn(
+                        "rounded px-1.5 py-0.5 transition",
+                        !docMode
+                          ? "bg-white/[0.08] text-slate-200"
+                          : "text-slate-500 hover:text-slate-300",
+                      )}
+                    >
+                      {t("docs.source")}
+                    </button>
+                  </div>
+                </>
+              ) : null}
               <span
                 className="hidden font-mono text-micro text-slate-600 sm:inline"
                 data-presentation-hide
@@ -408,6 +467,15 @@ export default function CodeExplorerPage() {
         ) : file.data?.is_binary ? (
           <div className="flex h-full items-center justify-center p-6">
             <EmptyState icon={Braces} title={t("ex.binary")} description={t("ex.binaryDesc")} />
+          </div>
+        ) : isDoc && docMode ? (
+          <div className="h-full overflow-y-auto bg-ink-950 px-6 py-5">
+            <div className="mx-auto max-w-[880px]">
+              <Markdown
+                content={file.data?.content ?? ""}
+                className="text-ui leading-[1.8] text-slate-300"
+              />
+            </div>
           </div>
         ) : (
           <Suspense fallback={<PageLoading label={t("ex.loadingSource")} />}>

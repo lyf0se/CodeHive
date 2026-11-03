@@ -5,7 +5,7 @@ import json
 import logging
 import re
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -43,13 +43,16 @@ from app.core.config import settings
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.ai.runtime import current as current_ai
 from app.kb.citations import normalize_citations, verify_references
+from app.kb.patch import diff_file_changes
 from app.kb.retrieval import RetrievedChunk, hybrid_search, pack_context, rerank_preferred
+from app.models.agent import AgentRun
 from app.models.chat import Conversation, Message
 from app.models.enums import MessageRole
 from app.models.index import IndexJob
 from app.models.workspace import Workspace
 from app.kb.insights import render_repo_map
 from app.schemas.chat import (
+    ChangedFileOut,
     ChatRequest,
     ChatResponse,
     Citation,
@@ -57,6 +60,7 @@ from app.schemas.chat import (
     ConversationOut,
     MessageOut,
 )
+from app.services import git_service
 from app.skills.commands import (
     extract_commands,
     extract_mentions,
@@ -218,12 +222,14 @@ async def answer_question(
     check = await verify_references(
         db, prepared.index_job_id, content, Path(prepared.root)
     )
+    changed_files = await _collect_changed_files(prepared)
     assistant_message = await _save_assistant(
         db,
         prepared.conversation_id,
         content,
         prepared.citations,
         prepared.context_stats,
+        changed_files=changed_files,
     )
     memory_store.schedule_consolidation(Path(prepared.root))
     if prepared.memory_ids:
@@ -241,7 +247,7 @@ async def answer_question(
             user_message=prepared.question,
             assistant_message=content,
             steps=[],
-            changed_files=[],
+            changed_files=_changed_file_paths(changed_files),
         )
     ):
         try:
@@ -263,6 +269,7 @@ async def answer_question(
         unverified_refs=check.unverified,
         injection_warnings=prepared.injection_warnings,
         skill=prepared.skill,
+        changed_files=_changed_files_out(changed_files),
     )
 
 
@@ -295,6 +302,94 @@ class PreparedChat:
     tool_answer: str = ""
     # 本次请求的上下文用量估算（按类别），随回答落库。
     context_stats: dict[str, int] = field(default_factory=dict)
+    # 提问时刻的工作区快照；回答结束后据此计算本轮 changed_files。
+    changes_before: git_service.WorktreeSnapshot | None = None
+    changed_files: list[dict[str, str]] = field(default_factory=list)
+
+
+async def _snapshot_worktree(
+    root: Path,
+) -> git_service.WorktreeSnapshot | None:
+    try:
+        return await git_service.worktree_snapshot(root)
+    except Exception:
+        logger.warning("workspace snapshot failed", exc_info=True)
+        return None
+
+
+async def _collect_changed_files(
+    prepared: PreparedChat,
+) -> list[dict[str, str]]:
+    """回答结束后对比提问前快照；失败只影响展示，不影响回答。"""
+    if not prepared.root:
+        return []
+    try:
+        prepared.changed_files = await git_service.changes_since(
+            Path(prepared.root), prepared.changes_before
+        )
+    except Exception:
+        logger.warning("could not compute turn changed files", exc_info=True)
+        prepared.changed_files = []
+    return prepared.changed_files
+
+
+def _changed_file_paths(files: list[dict[str, str]]) -> list[str]:
+    return [item["path"] for item in files if item.get("path")]
+
+
+def _changed_files_out(values: Any) -> list[ChangedFileOut]:
+    result: list[ChangedFileOut] = []
+    for item in values or []:
+        if isinstance(item, str) and item.strip():
+            result.append(ChangedFileOut(path=item.strip()))
+        elif isinstance(item, dict) and str(item.get("path") or "").strip():
+            result.append(
+                ChangedFileOut(
+                    path=str(item["path"]).strip(),
+                    status=str(item.get("status") or "M"),
+                    old_path=str(item.get("old_path") or ""),
+                )
+            )
+    return result
+
+
+def _safe_run_path(value: Any) -> str:
+    text = str(value or "").strip().replace("\\", "/")
+    if not text:
+        return ""
+    pure = PurePosixPath(text)
+    if pure.is_absolute() or ".." in pure.parts:
+        return ""
+    return pure.as_posix()
+
+
+def _run_changed_files(run: AgentRun) -> list[ChangedFileOut]:
+    """从运行结果里的 patch 推导文件与状态，供会话消息展示。"""
+    patch = (run.result or {}).get("patch")
+    if not isinstance(patch, dict):
+        return []
+    try:
+        diff = str(patch.get("diff") or "")
+        changes = diff_file_changes(diff) if diff else []
+        if changes:
+            return [
+                ChangedFileOut(
+                    path=item["path"],
+                    status=item.get("status") or "M",
+                    old_path=item.get("old_path") or "",
+                )
+                for item in changes
+            ]
+        # diff 解析失败时退回 patch.files，至少让用户看到涉及的文件。
+        result: list[ChangedFileOut] = []
+        for raw in patch.get("files") or []:
+            path = _safe_run_path(raw)
+            if path and all(item.path != path for item in result):
+                result.append(ChangedFileOut(path=path, status="M"))
+        return result
+    except Exception:
+        logger.warning("could not derive run changed files", exc_info=True)
+        return []
 
 
 async def _last_user_message(
@@ -351,6 +446,9 @@ async def prepare_chat(
         )
 
     conversation = await _conversation_for(db, workspace, payload)
+    root = Path(workspace.root_path)
+    # 在任何技能命令/记忆写入之前记下工作区状态，回答结束后对比。
+    changes_before = await _snapshot_worktree(root)
     if payload.regenerate:
         if payload.conversation_id is None:
             raise AppError(400, "nothing_to_regenerate", "没有可重新生成的会话")
@@ -375,7 +473,6 @@ async def prepare_chat(
         message_text = payload.message
     history = await _load_history(db, conversation, user_message.id)
 
-    root = Path(workspace.root_path)
     stripped = message_text.strip()
     direct_answer = ""
     if stripped.lower().startswith("/remember "):
@@ -587,6 +684,7 @@ async def prepare_chat(
         compacted=bool(conversation.summary),
         direct_answer=direct_answer,
         context_stats=stats,
+        changes_before=changes_before,
     )
 
 
@@ -695,6 +793,7 @@ async def stream_answer(
 
     content = sanitize_model_text(content)
     citations = _merge_citations(prepared.citations, extra_citations)
+    changed_files: list[dict[str, str]] = []
     try:
         async with SessionLocal() as session:
             content, rewritten = await normalize_citations(
@@ -703,6 +802,7 @@ async def stream_answer(
             check = await verify_references(
                 session, prepared.index_job_id, content, Path(prepared.root)
             )
+            changed_files = await _collect_changed_files(prepared)
             message = await _save_assistant(
                 session,
                 prepared.conversation_id,
@@ -711,6 +811,7 @@ async def stream_answer(
                 prepared.context_stats,
                 steps,
                 todos,
+                changed_files,
             )
             if prepared.memory_ids:
                 try:
@@ -737,7 +838,7 @@ async def stream_answer(
             user_message=prepared.question,
             assistant_message=content,
             steps=steps,
-            changed_files=[],
+            changed_files=_changed_file_paths(changed_files),
         )
     ):
         try:
@@ -758,6 +859,7 @@ async def stream_answer(
         # 补全引用后的最终文本；前端用它替换流式过程中收到的短路径版本。
         "content": content,
         "rewritten_refs": len(rewritten),
+        "changed_files": changed_files,
     }
 
 
@@ -1315,6 +1417,7 @@ async def _save_assistant(
     stats: dict[str, int] | None = None,
     steps: list[dict[str, Any]] | None = None,
     todos: list[dict[str, Any]] | None = None,
+    changed_files: list[dict[str, str]] | None = None,
 ) -> Message:
     assistant_message = Message(
         conversation_id=conversation_id,
@@ -1323,6 +1426,7 @@ async def _save_assistant(
         citations=[citation.model_dump() for citation in citations],
         steps=steps or [],
         todos=todos or [],
+        changed_files=changed_files or [],
     )
     db.add(assistant_message)
     conversation = await db.get(Conversation, conversation_id)
@@ -1461,23 +1565,43 @@ async def list_messages(
         raise NotFoundError(
             "conversation_not_found", f"conversation {conversation_id} not found"
         )
-    rows = (
-        await db.execute(
-            select(Message)
-            .where(Message.conversation_id == conversation_id)
-            .order_by(Message.created_at)
-            .limit(200)
+    rows = list(
+        (
+            await db.execute(
+                select(Message)
+                .where(Message.conversation_id == conversation_id)
+                .order_by(Message.created_at)
+                .limit(200)
+            )
+        ).scalars()
+    )
+    run_ids = [item.agent_run_id for item in rows if item.agent_run_id is not None]
+    runs: dict[uuid.UUID, AgentRun] = {}
+    if run_ids:
+        runs = {
+            run.id: run
+            for run in (
+                await db.execute(select(AgentRun).where(AgentRun.id.in_(run_ids)))
+            ).scalars()
+        }
+    result: list[MessageOut] = []
+    for item in rows:
+        run = runs.get(item.agent_run_id) if item.agent_run_id else None
+        changed = _run_changed_files(run) if run is not None else []
+        if not changed:
+            changed = _changed_files_out(item.changed_files)
+        result.append(
+            MessageOut(
+                id=item.id,
+                role=item.role,
+                content=item.content,
+                citations=[Citation(**citation) for citation in item.citations or []],
+                steps=item.steps or [],
+                todos=item.todos or [],
+                changed_files=changed,
+                agent_run_id=item.agent_run_id,
+                run_status=run.status if run is not None else None,
+                created_at=item.created_at.isoformat(),
+            )
         )
-    ).scalars()
-    return [
-        MessageOut(
-            id=item.id,
-            role=item.role,
-            content=item.content,
-            citations=[Citation(**citation) for citation in item.citations or []],
-            steps=item.steps or [],
-            todos=item.todos or [],
-            created_at=item.created_at.isoformat(),
-        )
-        for item in rows
-    ]
+    return result

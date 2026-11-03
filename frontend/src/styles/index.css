@@ -23,11 +23,11 @@
   --font-sans: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
   /* Semantic type scale: body / secondary / labels / keycaps / code. */
-  --text-ui: 13px;
-  --text-meta: 11.5px;
-  --text-micro: 10.5px;
-  --text-tiny: 9.5px;
-  --text-code: 13px;
+  --text-ui: 12px;
+  --text-meta: 11px;
+  --text-micro: 10px;
+  --text-tiny: 9px;
+  --text-code: 12.5px;
 }
 
 /*
@@ -109,6 +109,48 @@
   --scrollbar-hover: rgba(31, 35, 40, 0.45);
   --shadow-accent: 0 0 24px -8px rgba(9, 105, 218, 0.45);
   --shadow-panel: 0 30px 90px -35px rgba(31, 35, 40, 0.35);
+}
+
+/* Type scale presets. The default tokens are "standard"; compact is smaller
+   and comfortable matches the earlier readability experiment. */
+:root[data-type-scale="compact"] {
+  --root-font-size: 13px;
+  --text-ui: 11px;
+  --text-meta: 10px;
+  --text-micro: 9px;
+  --text-tiny: 8.5px;
+  --text-code: 12px;
+}
+
+:root[data-type-scale="standard"] {
+  --root-font-size: 16px;
+}
+
+:root[data-type-scale="comfortable"] {
+  --root-font-size: 17px;
+  --text-ui: 13px;
+  --text-meta: 11.5px;
+  --text-micro: 10.5px;
+  --text-tiny: 9.5px;
+  --text-code: 13px;
+}
+
+/* The conversation panel stays at standard size even when the workbench uses
+   compact density; chat is the main reading surface here. */
+:root[data-type-scale="compact"] .ai-panel {
+  --text-ui: 12px;
+  --text-meta: 11px;
+  --text-micro: 10px;
+  --text-tiny: 9px;
+  --text-code: 12.5px;
+}
+
+:root[data-type-scale="compact"] .ai-panel .text-xs {
+  font-size: 11px;
+}
+
+:root[data-type-scale="compact"] .ai-panel .text-sm {
+  font-size: 12.5px;
 }
 
 /*
@@ -194,6 +236,10 @@
   border-color: var(--color-line);
 }
 
+html {
+  font-size: var(--root-font-size, 16px);
+}
+
 html,
 body,
 #root {
@@ -239,7 +285,7 @@ body {
 }
 
 @utility panel {
-  border-radius: 14px;
+  border-radius: 12px;
   border: 1px solid var(--color-line);
   background: linear-gradient(180deg, var(--panel-from), var(--panel-to));
   backdrop-filter: blur(14px);
@@ -255,6 +301,12 @@ body {
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--muted);
+}
+
+/* 等宽数字：统计、行号、耗时和计数在刷新时不会左右跳动。 */
+.font-mono,
+.mono-label {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Markdown answers rendered in the AI panel. Unlayered on purpose so it wins

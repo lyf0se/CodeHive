@@ -148,6 +148,11 @@ ThinkRail 的 `⌘K` 是统一入口。CodeHive 现在 `Ctrl+K` 是代码搜索�
 
 **价值/成本：** 中 / 低。
 
+**状态（2026-11-02）：已实现。** `Ctrl+Shift+P` 打开统一命令面板，支持新建 AI 会话、
+打开设置/文档/测试沙箱、重建索引、应用最近一次 Agent Diff（带确认）、切换侧栏/底栏/
+AI 面板、切换主题，以及跳转最近会话、最近运行和切换工作区；支持 ↑↓ 选择、Enter 执行、
+Esc 关闭，输入框实时过滤。
+
 ### 4.6 会话分组与“Settled”收纳（P2）
 
 ThinkRail 把工作区分为 `Recent activity` / `Settled`。CodeHive 已有归档，但列表还是平的。
@@ -306,11 +311,17 @@ CodeHive 目前 8–12px 占绝对多数：
 重新适配。单测与 Playwright `toggles presentation mode and persists it` 覆盖切换、
 持久化与 `aria-pressed`。
 
-语义字号：`@theme` 新增 `--text-ui: 13px` / `--text-meta: 11.5px` /
-`--text-micro: 10.5px` / `--text-tiny: 9.5px` / `--text-code: 13px`，高频
+语义字号：`@theme` 新增 `--text-ui: 12px` / `--text-meta: 11px` /
+`--text-micro: 10px` / `--text-tiny: 9px` / `--text-code: 12.5px`，高频
 `text-[12px]` / `text-[11px]` / `text-[10px]` / `text-[9px]` / `text-[8.5px]`
-已替换为 `text-ui` / `text-meta` / `text-micro` / `text-tiny`；Monaco 代码字号
-12.5 → 13、行高 21 → 22。
+已替换为 `text-ui` / `text-meta` / `text-micro` / `text-tiny`。设置 → 外观提供
+`紧凑 / 标准 / 舒适` 三档（11/10/9/8.5、12/11/10/9、13/11.5/10.5/9.5），并通过
+根字号 13/16/17px 同步缩放 rem 组件，默认紧凑；AI 面板在紧凑档仍使用标准 token，
+保证对话可读性；Monaco 随档位 12/12.5/13、行高 20/21/22。初版只放大固定 px 到
+13/11.5/10.5/9.5，实机反馈整体偏大且与标题反差明显，因此改为档位化并默认紧凑。
+设置 → 外观另有独立“代码字号”滑杆（12–16px、0.5 步进），默认勾选“跟随界面字号”；
+取消后覆盖值写入 `localStorage`，Monaco 与 Diff 的行高按字号 ×1.68 计算，设置页
+提供一行代码预览。
 
 ### 10.3 每栏自带标题与操作
 
@@ -330,6 +341,18 @@ CodeHive 的全局 Topbar 承担了太多开关（侧栏/底栏/AI/搜索/索引
 
 - 价值/成本：中 / 低。
 
+**状态（2026-11-03）：PaneHeader 已落地。** 新增 `components/ui/PaneHeader.tsx`，统一
+面板标题栏：36px 高、1px 下边框、标题 / 计数 / 可选 segmented / 右侧图标按钮；
+`SidePanel`（文件 / 大纲）、`AiPanel`（上下文 / 评审 / 历史 / 设置 / 新建 / 关闭）、
+`BottomPanel`（测试输出）都已改用。segmented 统一 24px 高、1px 边框、选中
+`bg-white/[0.06]`；图标按钮共用 `PaneHeaderButton`，`title` 与 `aria-label` 可分离
+（评审按钮的提示随状态变化，无障碍名保持“评审布局”）。后续面板操作优先放进
+PaneHeader，不再继续堆到 Topbar。
+
+**状态（2026-11-03）：圆角 / 数字细节已处理。** `.panel` 从 14px 统一到 12px，与
+工作台面板的 `rounded-xl` 对齐；`.font-mono` 与 `.mono-label` 加
+`font-variant-numeric: tabular-nums`，统计、耗时、行号和计数刷新时不再左右跳动。
+
 ### 10.4 对话呈现：整宽用户卡、无气泡回答、折叠步骤
 
 截图里用户消息是**整宽、绿色描边、绿色调填充的卡片**，不是右对齐气泡；助手回答直接
@@ -344,7 +367,8 @@ CodeHive 现在是右对齐气泡（`max-w-[88%]`）+ 左侧助手文本。AI �
 - 助手保持无气泡，引用 chip 与步骤摘要放在回答下方，形成“卡片 → 回答 → 证据”的节奏；
 - `Thinking N chars` / `N steps · read ×2, thinking ×2, edit, bash` 默认折叠成一行，
   点开再显示 chip / 时间线（与 §4.4 共用容器），不要把每个 step 都铺成 chip；
-- 页脚摘要加 `files changed`（本轮改动文件数；agent 模式取 `patch.files`，普通问答可为 0），
+- 页脚摘要加 `files changed`（本轮改动文件数；聊天取提问前后的工作区快照，
+  agent 运行可取 `patch.files`，纯问答可为 0），
   对齐 ThinkRail 的 `4 tool calls · 1 file changed · 6s`。
 
 **验收：** 同一段 200 字 prompt，在 360px 面板里不再出现 6–8 行窄条；步骤多时默认只占 1 行。
@@ -353,8 +377,38 @@ CodeHive 现在是右对齐气泡（`max-w-[88%]`）+ 左侧助手文本。AI �
 
 **状态（2026-11-02）：计划条与工作区改动条已实现。** 计划条取最近一条带 `todos`
 的消息，显示 `已完成/总数`、当前项和展开清单；工作区改动条取 `gitStatus` 的
-`changes`，点击文件直接打开 main 区的 diff。逐轮 `changed_files` 仍需要聊天编辑能力
-或 AgentRun 与会话关联；当前聊天是只读的，所以先展示工作区改动，不冒充“本轮改动”。
+`changes`，点击文件直接打开 main 区的 diff。逐轮 `changed_files` 当时还缺数据源，
+先展示工作区改动，不冒充“本轮改动”。
+
+**状态（2026-11-03）：逐轮 `changed_files` 已实现。** 提问前用
+`git status --porcelain=v1 -z` 记录工作区未提交文件（状态 + mtime/size）与 HEAD，
+回答结束后再拍一次快照：新增、修改、删除以及本轮内产生的提交都计入
+`messages.changed_files`，随回答落库，刷新会话后仍在。前端在回答下方显示
+`本轮改动` 卡片与状态短码 chip，底部摘要显示 `N 个文件变更`，点 chip 直接打开
+主区 Diff。聊天工具本身只读，纯问答时列表为空；技能命令、MCP 工具或并发编辑
+产生的真实改动才会出现，不把“工作区已有改动”冒充成“本轮改动”。
+
+**状态（2026-11-03）：整宽用户卡与折叠步骤已实现。** 用户消息改为整宽卡片：
+左侧 2px accent 边、顶部“你”标签、绿色调背景，编辑按钮放在卡片右上角；长 prompt
+不再被压成 360px 面板里的窄条。助手步骤默认只占一行（`N 步 · 工具 ×次数`），
+点击展开时间线，运行中的步骤显示 spinner；页脚只保留引用 / 文件 / 耗时，避免与
+步骤摘要重复。
+
+**状态（2026-11-03）：AgentRun 的 `patch.files` 也接入会话。** 输入框旁新增
+“运行”按钮，把当前输入作为 change 目标提交；后端用 `attach_conversation` 新建或
+复用会话，并写入一条带 `agent_run_id` 的助手消息。`list_messages` 读取运行当前的
+`patch.diff`，把文件与 A/M/D 状态填进 `changed_files`，所以待审批、执行中、完成后
+都会更新。前端每 4 秒刷新仍有 `pending / running / waiting_approval` 运行的会话，
+消息顶部显示运行状态与“运行详情”，文件 chip 跳到 Run 详情查看 patch——未应用的
+改动不在工作区 Diff 里，这样不会让用户误以为已经落盘。终态后轮询自动停止。
+
+**状态（2026-11-02）：会话标签已实现。** AI 面板标题下方显示最近打开的会话标签，
+可切换/关闭/新建；每个会话保留输入草稿和滚动位置，未读会话显示圆点；回答生成中
+标签显示 spinner 并禁止切换，避免流式消息串会话。
+
+**状态（2026-11-02）：内联问题卡已实现。** 审批/提问不再全屏遮罩，而是作为会话内
+卡片出现在最新消息下方；处理后写入本地互动记录，按会话展示，刷新/切换标签仍可见。
+互动记录存在浏览器本地，不写入后端消息表；对话正文仍由后端持久化。
 
 ### 10.5 Diff 与 Changes：折叠、Inline、List/Tree、vs origin
 
@@ -384,7 +438,11 @@ CodeHive 的 `DiffViewer` 目前固定并排（`renderSideBySide: true`）、
 `hideUnchangedRegions`（`contextLineCount: 3`），diff 头部有 `并排 | 行内` 切换和
 `折叠未改行 / 展开未改行` 按钮，偏好保存在 `localStorage`。文件树也已接入 git 标记：
 文件显示 `M/A/D/??/UU` 短码，目录显示聚合圆点（冲突/删除 > 新增 > 修改），与 SCM 共用
-`gitStatus`，每 15s 刷新。SCM 的 Tree / `+/-` / base 选择与 hunk 评论仍未做。
+`gitStatus`，每 15s 刷新。**hunk 评论也已实现：** modified 侧选区后点“评论”，保存到
+浏览器本地；Diff 头部显示数量并打开右侧评论抽屉，可删除或“发送到会话”（单条/全部），
+评论行在 Monaco gutter 显示琥珀标记。SCM 的 `List | Tree`、每文件 `+/-` 与 base 选择
+也已实现：后端 `status` / `diff` 接受 base，前端可选工作区 / HEAD / 远端默认
+（`origin/HEAD`），diff 头部显示与 base 对比。
 
 ### 10.6 注意力信号：绿点、TODO 0/0、Skills 点
 
@@ -452,34 +510,57 @@ ThinkRail 把“这次运行牵扯到的东西”放在会话旁边：MCP 服务
 
 - 价值/成本：中 / 中（数据已有，主要是聚合与折叠 UI）。
 
+**状态（2026-11-02）：已实现。** AI 面板在计划条/工作区改动条下方增加可折叠“运行”
+条：子代理（`run_subagent` / `spawn_subagent`）、后台命令（`skill_command` 与
+queued/running 测试）、启用的 MCP 服务器与工具名；回答生成中实时更新，展开后显示
+状态与摘要，测试命令可跳到 Tests 页。
+
+### 10.10 只读文档视图
+
+ThinkRail 的 Specs 把项目意图放在编辑器里只读渲染；CodeHive 已有 `docs/`、`AGENT.md`、
+`.codehive/memory.md`，但只能从文件树按路径找。
+
+**状态（2026-11-02）：已实现。** 活动栏新增“文档”入口，按“进入上下文 / 项目文档”
+分组列出 `AGENT.md`、`.codehive/AGENT.md`、`.codehive/memory.md`、`README.md`、
+`SPEC.md` 和 `docs/*.md`；打开 Markdown 默认只读预览，可在“预览 / 源码”间切换；
+文件头标注“上下文 / 项目文档”。预览复用现有 Markdown 渲染器，支持代码块与 Mermaid。
+
 ## 11. 页面级落地清单（v0.3）
 
 | # | 项目 | 优先级 | 价值/成本 | 落点 | 验收 |
 |---|---|---|---|---|---|
 | 1 | 语义字号 + 答辩演示模式 | P0 | 高 / 低–中 | `styles/index.css`、`Topbar`、布局 store | 1280×720 投影可读；开关不破 Monaco |
 | 2 | AI 面板计划条（TODO 2/5） | P0 | 高 / 低 | `AiPanel` + `messages.todos` | 最新 todo 固定在顶部，可展开；后续可勾选/改计划项 |
-| 3 | 本轮改动文件 chips | P0 | 高 / 低 | AgentRun `patch.files`、`messages.steps` | 回答下方显示 `N files changed`，点击开 Diff |
-| 4 | 折叠步骤摘要 | P1 | 中 / 低 | `AiPanel` + `MessageRow` | 默认一行，点开时间线/chips |
+| 3 | 本轮改动文件 chips ✅ | P0 | 高 / 低 | `messages.changed_files`（工作区快照 + AgentRun patch） | 回答下方显示 `N files changed`，点击开 Diff / Run 详情 |
+| 4 | 折叠步骤摘要 ✅ | P1 | 中 / 低 | `AiPanel` + `MessageRow` | 默认一行，点开时间线/chips |
 | 5 | Diff 折叠未修改行 + Inline | P1 | 高 / 低 | `DiffViewer` | 40+ 行改动默认只显示 hunk + 3 行上下文 |
 | 6 | Focus 评审布局 | P1 | 高 / 中 | `AppShell` + `AiPanel` | 对话与 Diff 同屏，退出恢复 |
 | 7 | 文件树 git 标记 | P1 | 中 / 低 | `FileTree` + `gitStatus` | M/A/D 颜色与目录聚合点 |
 | 8 | SCM List/Tree + +/- + base | P1 | 中 / 中 | `ScmView` + git API | 可切 tree、看 +/−、对比 origin/main |
 | 9 | Attention 收件箱 | P1 | 高 / 低–中 | ActivityBar / StatusBar / 命令面板 | 待审批、待回答、失败测试一屏可见 |
 | 10 | 会话标签与未读点 | P1 | 中 / 中 | `AiPanel` + conversations | 多会话切换保留草稿与滚动 |
-| 11 | 整宽用户消息卡 | P1 | 中 / 低 | `MessageRow` | 360px 面板长 prompt 不再窄条 |
+| 11 | 整宽用户消息卡 ✅ | P1 | 中 / 低 | `MessageRow` | 360px 面板长 prompt 不再窄条 |
 | 12 | 内联问题卡 | P2 | 中 / 中 | `interaction` + `MessageRow` | 问题/答案进入历史，不再全屏遮罩 |
 | 13 | 排队 / 插话 | P2 | 中高 / 中–高 | 后端 agent loop + composer | 运行中可排队，下一轮注入 |
 | 14 | 只读文档 / 规格视图 | P2 | 中 / 低 | `Markdown` + `docs/`、`AGENT.md` | Preview/Source，标注是否进上下文 |
 | 15 | 命令面板细节 | P2 | 中 / 低 | `QuickOpenDialog` / `SearchDialog` | 分区、快捷键、空态 Attention、跳转设置分区 |
-| 16 | 外观设置（代码字号/密度） | P2 | 中 / 低 | `SettingsDialog` + `CodeViewer` | 代码 12–16、密度 compact/comfortable |
-| 17 | PaneHeader / Segmented | P2 | 中 / 低 | `components/ui` + 各面板 | 面板头统一，Topbar 减负 |
-| 18 | 圆角 / 数字细节 | P3 | 低 / 低 | `styles/index.css` | 12px 面板、tabular numerals |
+| 16 | 外观设置（代码字号/密度） ✅ | P2 | 中 / 低 | `SettingsDialog` + `CodeViewer` | 代码 12–16、密度 compact/comfortable |
+| 17 | PaneHeader / Segmented ✅ | P2 | 中 / 低 | `components/ui` + 各面板 | 面板头统一，Topbar 减负 |
+| 18 | 圆角 / 数字细节 ✅ | P3 | 低 / 低 | `styles/index.css` | 12px 面板、tabular numerals |
 | 19 | 运行上下文条（子代理/MCP/后台命令） | P2 | 中 / 中 | `AiPanel` + steps/tool_calls/tests | 三类 chip 可折叠，与 Attention 合并 |
 
-> 第 1 项的“答辩演示模式 + 语义字号”、第 2 项“计划条”、第 3 项的“工作区改动”版本、
-> 第 5 项“Diff 折叠 + Split/Inline”、第 6 项“Focus 评审布局”、第 7 项“文件树 git
-> 标记”、第 9 项“Attention 收件箱”已于 2026-11-02 实现；另外 §4.1 的 Diff 选区 →
-> AI 也已实现。逐轮 `changed_files` 仍需要聊天编辑能力或 AgentRun 与会话关联。
+> 第 1 项的“答辩演示模式 + 语义字号”、第 2 项“计划条”、第 3 项“工作区改动”版本、
+> 第 5 项“Diff 折叠 + Split/Inline + hunk 评论”、第 6 项“Focus 评审布局”、第 7 项
+> “文件树 git 标记”、第 8 项“SCM List/Tree + `+/-` + base”、第 9 项“Attention 收件箱”、
+> 第 10 项“会话标签与未读点”、第 12 项“内联问题卡”、第 14 项“只读文档视图”、
+> 第 15 项“命令面板细节”、第 19 项“运行上下文条”已于 2026-11-02 实现；另外 §4.1
+> 的 Diff 选区 → AI 也已实现。第 3 项的逐轮 `changed_files` 于 2026-11-03 补齐：
+> 用提问前后的工作区快照计算本轮真实改动并随消息落库，不再依赖聊天编辑能力或
+> AgentRun 关联；第 4 项“折叠步骤摘要”与第 11 项“整宽用户消息卡”也于同日实现。
+> 第 16 项“外观设置（代码字号/密度）”于 2026-11-03 补齐独立代码字号滑杆（12–16px）；
+> 第 17 项“PaneHeader / Segmented”也在同日落地，SidePanel / AiPanel / BottomPanel
+> 共用统一标题栏与图标按钮；第 18 项圆角 / 数字细节把 `.panel` 统一到 12px，并给
+> `.font-mono` / `.mono-label` 加上 `tabular-nums`。
 
 ## 12. 更新后的优先级与演示顺序
 
@@ -487,9 +568,9 @@ ThinkRail 把“这次运行牵扯到的东西”放在会话旁边：MCP 服务
 
 | 批次 | 做什么 | 理由 |
 |---|---|---|
-| 第一批（P0） | 逐轮 `changed_files` | 语义字号、Diff 选区→AI、演示模式、计划条、工作区改动已完成 |
-| 第二批（P1） | Diff hunk 评论 | Diff 折叠/Inline、Attention、文件树标记、Focus 布局已完成；继续补 hunk 级评审闭环 |
-| 第三批（P2） | 会话标签 → 内联问题卡 → SCM tree → 只读文档 → 命令面板/外观 | 体验完整度，时间够再做 |
+| 第一批（P0） | 已完成：逐轮 `changed_files` | 语义字号、Diff 选区→AI、演示模式、计划条、工作区改动已完成 |
+| 第二批（P1） | 已完成：Diff 折叠/Inline、hunk 评论、Attention、文件树标记、Focus、SCM Tree/`+/-`/base、折叠步骤、整宽用户卡 | “看代码 / 评审”闭环已覆盖 |
+| 第三批（P2/P3） | 已完成：命令面板、运行上下文条、代码字号、PaneHeader、圆角/数字细节 | 体验完整度 |
 | 暂缓 | 排队/插话、worktree、SPEC 图、PR/CI | 需要后端/模型层改动，留作展望 |
 
 **如果只做一项：** 仍是 Diff 选区 → AI（§4.1）。

@@ -334,7 +334,14 @@
 - 文件树接入 git 标记：文件显示 M/A/D/??/UU 短码，目录显示聚合圆点（冲突/删除 > 新增 > 修改），与 SCM 共用 `gitStatus` 并每 15s 刷新；补单测与 e2e。
 - AI 面板新增 Focus 评审布局：隐藏侧栏/底栏、AI 面板 520–560px、主区自动切到改动文件 Diff，`Esc` 或再次点击退出并恢复布局与路由；补 e2e。
 - Diff 选区 → AI：modified 侧选区后显示“问 AI”浮动按钮，插入 `path:line` + fenced code 到 AI 输入框并自动打开面板，不自动发送；补 e2e。
-- 语义字号：新增 `--text-ui/meta/micro/tiny` tokens，高频 `text-[Npx]` 替换为 `text-ui/meta/micro/tiny`；Monaco 代码 12.5 → 13、行高 21 → 22。
+- 语义字号：新增 `--text-ui/meta/micro/tiny` 与三档字号（紧凑 11/10/9/8.5、标准 12/11/10/9、舒适 13/11.5/10.5/9.5），设置 → 外观可切换，默认紧凑；根字号 13/16/17px 同步缩放 rem 间距与标题，AI 面板在紧凑档保留标准字号。
+- Diff hunk 评论：modified 侧选区后可添加评论，评论本地持久化并在 Monaco gutter 标记；Diff 头部计数 + 右侧评论抽屉，支持删除与单条/全部发送到会话；补 store 单测与 e2e。
+- SCM 视图新增 `List | Tree`、每文件 `+/-` 与对比基准（工作区 / HEAD / `origin/HEAD`）；后端 `git status` / `git diff` 支持 base，扫描 numstat 与未跟踪行数；补后端测试与 e2e。
+- AI 面板新增会话标签：最近打开的会话可切换/关闭/新建，切换保留输入草稿与滚动位置，未读会话显示圆点；回答生成中禁止切换，补 e2e。
+- AI 面板把审批/提问改为内联卡片：不再全屏遮罩，处理后的问答写入本地互动记录，按会话展示，刷新/切换标签仍可见；补 store 单测与 e2e。
+- 新增只读文档视图：活动栏“文档”入口，按进入上下文/项目文档分组列出 `AGENT.md`、memory、README、SPEC、`docs/*.md`；Markdown 默认只读预览，可切源码，文件头标注上下文。
+- 新增 `Ctrl+Shift+P` 命令面板：新建会话、设置/文档/测试、重建索引、应用最近 Agent Diff（确认）、切换布局/主题、最近会话/运行/工作区跳转；补 e2e。
+- AI 面板新增可折叠“运行”条：子代理、后台命令与运行中测试、启用的 MCP 服务器和工具名；数据来自 `messages.steps` 与 tests/mcp 查询，补 e2e。
 
 ### 2026-11-02 · 代码图谱 M1–M4
 
@@ -354,3 +361,111 @@
   `backend.app...` 对不上，首次重建 import resolved 为 0。`_module_keys` 现在同时登记完整模块名
   与去掉前导段的后缀，重建后 resolved 1003。旧索引任务曾卡在 embedding 阶段，已标记 failed
   后重建；旧快照仍保留。
+
+## 2026-11-03 逐轮 changed_files：用工作区快照拿真实数据
+
+- **现象**：ThinkRail 每条回答下有 `N files changed` 与文件 chip；CodeHive 的聊天工具是
+  只读的，既没有聊天写文件的记录，也没有把 AgentRun 关联到具体一轮消息，直接拿
+  `git status` 会把用户之前就有的未提交改动冒充成“本轮改动”。
+- **根因**：缺少“这一轮开始/结束时工作区是什么样”的基线，`messages.steps` 只能看到
+  读文件与检索，不能判断文件内容是否真的变了。
+- **解决**：`git_service.worktree_snapshot` 用 `git status --porcelain=v1 -z
+  --untracked-files=all` 记录未提交文件的状态与 mtime/size，并记录 HEAD；
+  `prepare_chat` 在任何技能命令/记忆写入之前拍快照，回答落库前再拍一次，
+  `changes_since` 只返回新增、状态变化、mtime/size 变化的文件，HEAD 变化时补
+  `git diff --name-status` 的提交区间。结果写入 `messages.changed_files`，
+  `MessageOut`、流式 `done` 与非流式响应都带上；前端在回答下方渲染 chip，点击打开
+  主区 Diff，记忆提取也改用这批真实路径。无基线时返回空列表，不把整棵脏工作区算进来。
+- **验证**：`backend/tests/test_git_diff.py` 16 passed（新增修改/新增/删除、脏文件不计入、
+  重命名、本轮提交、无基线、非 git 目录）；前端 typecheck、40 个 Vitest、Playwright
+  `shows files changed during a turn and opens the diff` 通过；Playwright 全量 17 条通过。
+- **相关文件**：`backend/app/services/git_service.py`、`backend/app/services/chat_service.py`、
+  `backend/app/models/chat.py`、`backend/app/schemas/chat.py`、
+  `backend/alembic/versions/9f2b6c4d8a10_add_message_changed_files.py`、
+  `backend/app/agents/memory_extract.py`、`frontend/src/features/chat/AiPanel.tsx`、
+  `frontend/src/features/chat/useChatSession.ts`
+
+## 2026-11-03 AgentRun 的 patch.files 接入会话
+
+- **现象**：逐轮 `changed_files` 只覆盖“本轮工作区快照”，AgentRun 产出但尚未应用的
+  patch 文件看不到；RunsPage 发起的运行没有会话归属，也没有从会话发起运行的入口。
+- **根因**：`AgentRun` 虽有 `conversation_id`，但创建运行时不写消息，`messages` 接口
+  也不关联运行；聊天输入框只能问答，不能提交变更运行。
+- **解决**：`AgentRunCreate` 增加 `attach_conversation`；`create_run` 校验或新建会话，
+  写入一条带 `agent_run_id` 的助手消息；`list_messages` 按消息的 `agent_run_id`
+  批量查询运行，从 `result.patch.diff` 解析 A/M/D 状态并填入 `changed_files` 与
+  `run_status`。聊天输入框新增“运行”按钮；前端对 pending / running /
+  waiting_approval 的运行每 4 秒刷新消息，运行消息顶部显示状态与“运行详情”，文件
+  chip 跳 Run 详情（未应用的 patch 不在工作区 Diff 里，避免误导）。
+- **验证**：`tests/test_chat_runs.py` 2 个集成测试（会话/消息创建、patch 状态富化）、
+  `tests/test_patch.py` 新增 `diff_file_changes` 的 A/M/D 与越界路径测试；前端
+  typecheck、40 个 Vitest、18 条 Playwright 全通过，生产构建通过。
+- **相关文件**：`backend/app/api/agents.py`、`backend/app/services/chat_service.py`、
+  `backend/app/kb/patch.py`、`backend/app/schemas/agent.py`、
+  `backend/app/schemas/chat.py`、`frontend/src/features/chat/AiPanel.tsx`、
+  `frontend/src/features/chat/useChatSession.ts`、`frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 整宽用户卡与折叠步骤摘要
+
+- **现象**：AI 面板只有 360px，右对齐气泡把长 prompt 压成 6–8 行窄条；每条回答
+  的工具步骤又全部铺成 chip，步骤一多就挤占正文。
+- **根因**：用户消息用 `max-w-[88%]` 的右侧气泡；步骤区没有折叠状态，页脚又重复展示
+  一次步数统计。
+- **解决**：用户消息改为整宽卡片（左侧 2px accent 边、顶部“你”标签、右上角编辑），
+  不再限制宽度；助手步骤改为一行摘要按钮（`N 步 · 工具 ×次数`），点击展开工具、
+  参数、结果摘要与状态图标，运行中显示 spinner；页脚只保留引用 / 文件 / 耗时，
+  避免和步骤摘要重复。
+- **验证**：typecheck、40 个 Vitest、新增 Playwright
+  `collapses and expands message step details` 与用户卡断言通过；18 条 e2e 与生产
+  构建全过。
+- **相关文件**：`frontend/src/features/chat/AiPanel.tsx`、`frontend/src/i18n/messages.ts`、
+  `frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 独立代码字号（12–16px）
+
+- **现象**：Monaco 字号只能跟随界面三档预设（12/12.5/13），演示或高分屏下想单独
+  放大代码，但不想把整个工作台字号一起放大。
+- **根因**：`typeScale` 只有界面档位，`CodeViewer` / `DiffViewer` 直接从档位推导
+  fontSize 与 lineHeight，没有独立覆盖值。
+- **解决**：`typeScale` store 增加 `codeFontSize: number | null`（null 表示跟随档位）
+  与 `codeFontMetrics`：默认取 12/12.5/13，覆盖值按 0.5 步进夹在 12–16，行高按
+  字号 ×1.68 计算。设置 → 外观新增滑杆、“跟随界面字号”复选框和一行代码预览；
+  `CodeViewer` / `DiffViewer` 改用 `useCodeFontMetrics()`，覆盖值持久化到
+  `localStorage` 的 `codehive-code-font-size`。
+- **验证**：新增 store 单测（档位/覆盖/夹取/清除）与 Playwright
+  `sets and persists the code font size`（默认禁用滑杆、取消跟随后设 14px、
+  检查 Monaco `.view-lines` 计算字号、刷新后保留）；前端 typecheck、42 个 Vitest、
+  20 条 Playwright 与生产构建全过。
+- **相关文件**：`frontend/src/store/typeScale.ts`、`frontend/src/features/settings/SettingsDialog.tsx`、
+  `frontend/src/components/code/CodeViewer.tsx`、`frontend/src/components/code/DiffViewer.tsx`、
+  `frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 PaneHeader 统一面板标题栏
+
+- **现象**：侧栏、AI 面板、底部面板各自复制标题栏结构，高度（36/32px）、内边距、
+  图标按钮 hover 与 segmented 样式都不一致；文件/大纲切换只是两个文字按钮，
+  没有统一的选中态。
+- **根因**：缺少共享的 pane header 组件，每加一个面板就再写一遍 header 和按钮。
+- **解决**：新增 `components/ui/PaneHeader.tsx`：36px 高、1px 下边框，支持标题 / 计数 /
+  可选 segmented / `meta` / 右侧图标操作；新增 `PaneHeaderButton` 统一图标按钮，
+  `title` 与 `aria-label` 可分离。SidePanel（文件/大纲）、AiPanel（上下文/评审/历史/
+  设置/新建/关闭）、BottomPanel（测试输出）全部改用；segmented 统一 24px 高、
+  1px 边框、选中 `bg-white/[0.06]`。
+- **验证**：新增 `PaneHeader` 组件单测（标题/计数/meta/操作、segmented 切换、
+  aria-label 覆盖）；前端 typecheck、45 个 Vitest、20 条 Playwright 与生产构建全过。
+- **相关文件**：`frontend/src/components/ui/PaneHeader.tsx`、
+  `frontend/src/components/layout/SidePanel.tsx`、`frontend/src/components/layout/BottomPanel.tsx`、
+  `frontend/src/features/chat/AiPanel.tsx`、`frontend/src/components/ui/PaneHeader.test.tsx`
+
+## 2026-11-03 圆角与等宽数字收口
+
+- **现象**：`.panel` 用 14px 圆角，工作台面板用 `rounded-xl`（12px），设置/运行/指标页
+  与主工作台的卡片圆角不一致；统计数字刷新时（如耗时、计数）会因为字形宽度变化抖动。
+- **根因**：圆角散落在 utility 与 Tailwind 类里，没有统一基准；等宽字体只保证字符宽度，
+  数字默认仍不是 tabular 字形。
+- **解决**：`.panel` 圆角改为 12px，与工作台 `rounded-xl` 对齐；`.font-mono` 与
+  `.mono-label` 加 `font-variant-numeric: tabular-nums`，覆盖统计卡、耗时、行号与计数。
+- **验证**：Playwright 工作台用例新增 `.panel` 计算圆角 12px、`.font-mono` 计算
+  `font-variant-numeric: tabular-nums` 断言；前端 typecheck、45 个 Vitest、20 条
+  Playwright 与生产构建全过。
+- **相关文件**：`frontend/src/styles/index.css`、`frontend/e2e/workbench.spec.ts`

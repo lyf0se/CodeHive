@@ -892,6 +892,16 @@ def _git_restore(rel_path: str) -> None:
         raise SystemExit(f"git checkout -- {rel_path} failed: {result.stderr.strip()}")
 
 
+def _git_clean(rel_path: str) -> None:
+    """Remove untracked files created by an agent (e.g. new test files)."""
+    subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "clean", "-fd", "--", rel_path],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 def _drive_run(
     base_url: str,
     run_id: str,
@@ -1016,6 +1026,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
     run_ids: list[str] = []
     for task, workspace in selected:
         rel_path = _assert_agent_workspace(workspace)
+        _git_clean(rel_path)
         _clean_generated(rel_path)
         dirty = _git_status(rel_path)
         if dirty:
@@ -1151,6 +1162,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
         )
 
         _git_restore(rel_path)
+        _git_clean(rel_path)
         _clean_generated(rel_path)
         remaining = _git_status(rel_path)
         if remaining:

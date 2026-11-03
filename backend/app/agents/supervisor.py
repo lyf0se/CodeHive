@@ -25,6 +25,7 @@ from app.agents.blackboard import Blackboard
 from app.agents.change import (
     _file_excerpts,
     _next_step_index,
+    _planned_paths,
     _propose_patch,
     _review_patch,
     _run_tests_in_temp,
@@ -906,7 +907,7 @@ async def _subagent_coder(
     )
     state.add_citations(hits)
     context = pack_context(hits)
-    files_context = _file_excerpts(workspace, hits)
+    files_context = _file_excerpts(workspace, hits, _planned_paths(run))
     prompt_context = f"{context}\n\n附加说明：{hint}" if hint else context
     try:
         patch = await _propose_patch(

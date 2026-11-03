@@ -1,4 +1,4 @@
-import { BarChart3, FlaskConical, FolderTree, GitBranch, Network, Search, Settings, Workflow } from "lucide-react";
+import { BarChart3, BookOpen, FlaskConical, FolderTree, GitBranch, Network, Search, Settings, Workflow } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { AttentionInbox } from "@/components/layout/AttentionInbox";
@@ -6,11 +6,18 @@ import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/store/settings";
 
-export type SideView = "explorer" | "search" | "scm" | "runs" | "tests";
+export type SideView =
+  | "explorer"
+  | "search"
+  | "docs"
+  | "scm"
+  | "runs"
+  | "tests";
 
 const VIEWS: { view: SideView; icon: typeof Search; labelKey: string; path: string }[] = [
   { view: "explorer", icon: FolderTree, labelKey: "nav.explorer", path: "code" },
   { view: "search", icon: Search, labelKey: "search.title", path: "code" },
+  { view: "docs", icon: BookOpen, labelKey: "nav.docs", path: "code" },
   { view: "scm", icon: GitBranch, labelKey: "nav.sourceControl", path: "" },
   { view: "runs", icon: Workflow, labelKey: "nav.runs", path: "runs" },
 ];
@@ -48,7 +55,8 @@ export function ActivityBar({
   const handle = (view: SideView, path: string) => {
     onSelectView(view);
     if (!workspaceId || !path) return;
-    const target = view === "search" ? "code" : path;
+    const target =
+      view === "search" || view === "docs" ? "code" : path;
     if (segment !== target) navigate(`${base}/${target}`);
   };
 

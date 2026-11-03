@@ -104,6 +104,8 @@ def _infer_provider(base_url: str) -> str:
         return "qwen"
     if "dashscope" in url:
         return "qwen-dashscope"
+    if "xf-yun.com" in url or "xfyun" in url:
+        return "xfyun"
     if "deepseek" in url:
         return "deepseek"
     if "moonshot" in url:

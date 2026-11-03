@@ -7,6 +7,7 @@ import { Toaster } from "sonner";
 import App from "@/app/App";
 import { PresentationSync } from "@/components/layout/PresentationSync";
 import { ThemeSync } from "@/components/layout/ThemeSync";
+import { TypeScaleSync } from "@/components/layout/TypeScaleSync";
 import { useThemeStore } from "@/store/theme";
 import "@/styles/index.css";
 
@@ -44,6 +45,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
       <BrowserRouter>
         <ThemeSync />
         <PresentationSync />
+        <TypeScaleSync />
         <App />
         <ThemedToaster />
       </BrowserRouter>

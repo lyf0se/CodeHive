@@ -198,6 +198,32 @@ async def test_plan_stores_spec_and_extended_steps(
     assert captured_kwargs["role"] == "planner"
 
 
+def test_ground_spec_drops_hallucinated_paths(tmp_path) -> None:
+    root = tmp_path / "workspace"
+    (root / "app").mkdir(parents=True)
+    (root / "app" / "models.py").write_text("class Order:\n    pass\n", encoding="utf-8")
+    (root / "tests").mkdir()
+    workspace = SimpleNamespace(root_path=str(root))
+    spec = orchestrator._normalize_spec(
+        {
+            "goal": "给 Order 加 note",
+            "likely_files": {
+                "modify": [
+                    "app/models.py",
+                    "src/main/java/com/example/order/Order.java",
+                ],
+                "tests": ["tests/test_new.py"],
+            },
+        },
+        "给 Order 加 note",
+    )
+
+    grounded = orchestrator._ground_spec(spec, workspace, ["app/models.py"])
+
+    assert grounded["likely_files"]["modify"] == ["app/models.py"]
+    assert grounded["likely_files"]["tests"] == ["tests/test_new.py"]
+
+
 @pytest.mark.asyncio
 async def test_plan_can_disable_spec(
     monkeypatch: pytest.MonkeyPatch, tmp_path

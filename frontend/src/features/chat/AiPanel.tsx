@@ -7,18 +7,23 @@ import {
   ChevronRight,
   Database,
   FileCode2,
+  FileDiff,
   CheckCircle2,
   Clock3,
   Columns2,
   Gauge,
   History,
   Loader2,
+  MessageSquare,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
   Settings2,
+  ShieldCheck,
   Sparkles,
   User,
+  Workflow,
   Wrench,
   X,
 } from "lucide-react";
@@ -26,22 +31,52 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
-import { Badge } from "@/components/ui/Badge";
+import { Badge, StatusBadge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input, Textarea } from "@/components/ui/Field";
 import { Markdown } from "@/components/ui/Markdown";
 import { Modal } from "@/components/ui/Modal";
+import { PaneHeader, PaneHeaderButton } from "@/components/ui/PaneHeader";
 import { api } from "@/lib/api";
 import { useI18n } from "@/i18n";
 import type { Citation } from "@/lib/types";
 import { cn, formatDuration, timeAgo } from "@/lib/utils";
+import { useChatCommands } from "@/store/chatCommands";
 import { useChatDraftStore } from "@/store/chatDraft";
+import {
+  interactionsFor,
+  useChatInteractions,
+  type ChatInteractionRecord,
+} from "@/store/chatInteractions";
 import { useSettingsStore } from "@/store/settings";
 import { ContextBreakdown } from "./ContextBreakdown";
-import { ChangesStrip, PlanStrip, latestTodos } from "./TurnContext";
-import { useChatSession, type UiMessage } from "./useChatSession";
+import { ChangesStrip, PlanStrip, RuntimeStrip, latestSteps, latestTodos } from "./TurnContext";
+import {
+  useChatSession,
+  type ChatInteraction,
+  type UiMessage,
+} from "./useChatSession";
 
 const SUGGESTION_KEYS = ["chat.suggestion1", "chat.suggestion2", "chat.suggestion3"];
+const NEW_DRAFT_KEY = "__new__";
+const CHAT_READ_KEY = "codehive-chat-read";
+
+function readReadMap(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(CHAT_READ_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return Object.fromEntries(
+      Object.entries(parsed as Record<string, unknown>).filter(
+        (entry): entry is [string, string] => typeof entry[1] === "string",
+      ),
+    );
+  } catch {
+    return {};
+  }
+}
 
 export function AiPanel({
   workspaceId,
@@ -68,6 +103,13 @@ export function AiPanel({
   const openSettings = useSettingsStore((state) => state.openSettings);
   const chatDraft = useChatDraftStore((state) => state.draft);
   const clearChatDraft = useChatDraftStore((state) => state.clearDraft);
+  const newSessionTick = useChatCommands((state) => state.newSessionTick);
+  const requestedConversationId = useChatCommands(
+    (state) => state.requestedConversationId,
+  );
+  const consumeConversation = useChatCommands(
+    (state) => state.consumeConversation,
+  );
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const draftIdRef = useRef<number | null>(null);
   const [searchParams] = useSearchParams();
@@ -104,11 +146,77 @@ export function AiPanel({
 
   const [answer, setAnswer] = useState("");
   const [planOpen, setPlanOpen] = useState(false);
+  const [runtimeOpen, setRuntimeOpen] = useState(false);
   const plan = useMemo(() => latestTodos(messages), [messages]);
+  const runtimeSteps = useMemo(() => latestSteps(messages), [messages]);
+  const [openTabs, setOpenTabs] = useState<{ id: string; title: string }[]>([]);
+  const draftsRef = useRef<Record<string, string>>({});
+  const scrollPositionsRef = useRef<Record<string, number>>({});
+  const restoreScrollRef = useRef<string | null>(null);
+  const readMapRef = useRef<Record<string, string>>(readReadMap());
+  const conversationById = useMemo(
+    () => new Map((conversations.data ?? []).map((item) => [item.id, item])),
+    [conversations.data],
+  );
+  const interactionRecords = useChatInteractions((state) => state.records);
+  const storedInteractions = useMemo(
+    () =>
+      workspaceId && conversationId
+        ? interactionsFor(interactionRecords, workspaceId, conversationId)
+        : [],
+    [interactionRecords, workspaceId, conversationId],
+  );
+  const draftKey = conversationId ?? NEW_DRAFT_KEY;
 
   useEffect(() => {
     setAnswer("");
   }, [interaction?.data.id]);
+
+  useEffect(() => {
+    if (!interaction) return;
+    requestAnimationFrame(() => {
+      const scroller = scrollerRef.current;
+      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    });
+  }, [interaction]);
+
+  useEffect(() => {
+    setOpenTabs([]);
+    draftsRef.current = {};
+    scrollPositionsRef.current = {};
+  }, [workspaceId]);
+
+  useEffect(() => {
+    draftsRef.current[draftKey] = input;
+  }, [draftKey, input]);
+
+  useEffect(() => {
+    if (!conversationId) return;
+    setOpenTabs((prev) => {
+      const existing = prev.find((tab) => tab.id === conversationId);
+      const title =
+        conversationById.get(conversationId)?.title ??
+        existing?.title ??
+        t("chat.session");
+      return existing
+        ? prev.map((tab) =>
+            tab.id === conversationId ? { ...tab, title } : tab,
+          )
+        : [...prev, { id: conversationId, title }];
+    });
+  }, [conversationId, conversationById, t]);
+
+  useEffect(() => {
+    if (!conversationId) return;
+    const item = conversationById.get(conversationId);
+    if (!item) return;
+    readMapRef.current[item.id] = item.updated_at;
+    try {
+      window.localStorage.setItem(CHAT_READ_KEY, JSON.stringify(readMapRef.current));
+    } catch {
+      /* private mode */
+    }
+  }, [conversationId, conversationById]);
 
   // Diff 选区 → AI：只预填输入框，由用户确认后发送。
   useEffect(() => {
@@ -154,7 +262,21 @@ export function AiPanel({
     enabled: open,
     staleTime: 15_000,
   });
+  const liveTests = useQuery({
+    queryKey: ["side-tests", workspaceId],
+    queryFn: () => api.listTests(workspaceId),
+    enabled: open,
+    refetchInterval: 5_000,
+  });
+  const mcpServers = useQuery({
+    queryKey: ["mcp", workspaceId],
+    queryFn: () => api.mcpServers(workspaceId),
+    enabled: open,
+    staleTime: 60_000,
+  });
   const workspaceChanges = git.data?.available ? git.data.changes : [];
+  const runtimeTests = Array.isArray(liveTests.data) ? liveTests.data : [];
+  const runtimeServers = Array.isArray(mcpServers.data) ? mcpServers.data : [];
   const skillInfo = useQuery({
     queryKey: ["skill", workspaceId, skillDetail],
     queryFn: () => api.skill(workspaceId, skillDetail!),
@@ -164,6 +286,7 @@ export function AiPanel({
     mutationFn: (id: string) => api.archiveConversation(workspaceId, id),
     onSuccess: (_data, id) => {
       toast.success(t("chat.archived"));
+      setOpenTabs((tabs) => tabs.filter((tab) => tab.id !== id));
       if (id === conversationId) startNewSession();
       queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
     },
@@ -181,6 +304,27 @@ export function AiPanel({
     },
     onError: (error: Error) =>
       toast.error(t("chat.renameFailed"), { description: error.message }),
+  });
+
+  const startChangeRun = useMutation({
+    mutationFn: (goal: string) =>
+      api.createRun(workspaceId, {
+        goal,
+        task_type: "change",
+        agent_mode: "multi",
+        conversation_id: conversationId ?? undefined,
+        attach_conversation: true,
+      }),
+    onSuccess: (run) => {
+      toast.success(t("chat.runSubmitted"), {
+        description: t("chat.runSubmittedHint"),
+      });
+      setInput("");
+      if (run.conversation_id) void openConversation(run.conversation_id);
+      queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
+    },
+    onError: (error: Error) =>
+      toast.error(t("chat.runFailed"), { description: error.message }),
   });
 
   const usedTokens = context.data?.used ?? 0;
@@ -207,6 +351,12 @@ export function AiPanel({
   useEffect(() => {
     const scroller = scrollerRef.current;
     if (!scroller) return;
+    if (restoreScrollRef.current) {
+      const key = restoreScrollRef.current;
+      restoreScrollRef.current = null;
+      scroller.scrollTop = scrollPositionsRef.current[key] ?? scroller.scrollHeight;
+      return;
+    }
     const nearBottom =
       scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 140;
     if (nearBottom) scroller.scrollTop = scroller.scrollHeight;
@@ -217,6 +367,57 @@ export function AiPanel({
       `/w/${workspaceId}/code?path=${encodeURIComponent(citation.path)}&line=${citation.start_line}`,
     );
   };
+
+  const handleScroll = () => {
+    const key = conversationId ?? NEW_DRAFT_KEY;
+    scrollPositionsRef.current[key] = scrollerRef.current?.scrollTop ?? 0;
+  };
+
+  const switchTab = async (id: string) => {
+    if (id === conversationId || pending) return;
+    const currentKey = conversationId ?? NEW_DRAFT_KEY;
+    draftsRef.current[currentKey] = input;
+    scrollPositionsRef.current[currentKey] =
+      scrollerRef.current?.scrollTop ?? 0;
+    restoreScrollRef.current = id;
+    await openConversation(id);
+    setInput(draftsRef.current[id] ?? "");
+  };
+
+  const closeTab = (id: string) => {
+    if (pending && id === conversationId) return;
+    const remaining = openTabs.filter((tab) => tab.id !== id);
+    setOpenTabs(remaining);
+    if (id === conversationId) {
+      if (remaining.length) {
+        void switchTab(remaining[remaining.length - 1].id);
+      } else {
+        startNewSession();
+      }
+    }
+  };
+
+  const handleNewSession = () => {
+    const currentKey = conversationId ?? NEW_DRAFT_KEY;
+    draftsRef.current[currentKey] = input;
+    scrollPositionsRef.current[currentKey] =
+      scrollerRef.current?.scrollTop ?? 0;
+    startNewSession();
+  };
+
+  const lastNewSessionTick = useRef(newSessionTick);
+
+  useEffect(() => {
+    if (newSessionTick === lastNewSessionTick.current) return;
+    lastNewSessionTick.current = newSessionTick;
+    handleNewSession();
+  }, [newSessionTick]);
+
+  useEffect(() => {
+    if (!requestedConversationId) return;
+    void switchTab(requestedConversationId);
+    consumeConversation();
+  }, [requestedConversationId, consumeConversation]);
 
   const updateMenu = (value: string, caret: number) => {
     const before = value.slice(0, caret);
@@ -276,82 +477,57 @@ export function AiPanel({
   return (
     <aside
       className={cn(
-        "relative min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-line bg-ink-900/40",
+        "ai-panel relative min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-line bg-ink-900/40",
         open ? "flex" : "hidden",
       )}
       style={{ width }}
       aria-label={t("panel.assistant")}
     >
-      <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-line px-2.5">
-        <Sparkles className="h-3.5 w-3.5 text-accent" />
-        <span className="text-meta text-slate-200">{t("panel.assistant")}</span>
-        <div className="ml-auto flex items-center gap-0.5">
-          <button
-            type="button"
-            onClick={() => setContextOpen(true)}
-            title={t("chat.contextTitle")}
-            aria-label={t("chat.contextTitle")}
-            className="flex items-center gap-1 rounded p-1 text-slate-600 transition hover:text-slate-200"
-          >
-            <Gauge className="h-3.5 w-3.5" />
-            <span className="font-mono text-tiny text-slate-500">
-              {conversationId ? `${usedPct.toFixed(1)}%` : "—"}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={onToggleReview}
-            title={t(reviewMode ? "chat.reviewExit" : "chat.reviewEnter")}
-            aria-label={t("chat.review")}
-            aria-pressed={reviewMode}
-            className={cn(
-              "rounded p-1 transition",
-              reviewMode
-                ? "bg-accent/10 text-accent"
-                : "text-slate-600 hover:text-slate-200",
-            )}
-          >
-            <Columns2 className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setHistoryOpen((value) => !value)}
-            title={t("chat.history")}
-            aria-label={t("chat.history")}
-            aria-pressed={historyOpen}
-            className="rounded p-1 text-slate-600 transition hover:text-slate-200"
-          >
-            <History className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => openSettings("ai")}
-            title={t("chat.settings")}
-            aria-label={t("chat.settings")}
-            className="rounded p-1 text-slate-600 transition hover:text-slate-200"
-          >
-            <Settings2 className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={startNewSession}
-            title={t("chat.newSession")}
-            aria-label={t("chat.newSession")}
-            className="rounded p-1 text-slate-600 transition hover:text-slate-200"
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            title={t("common.close")}
-            aria-label={t("common.close")}
-            className="rounded p-1 text-slate-600 transition hover:text-slate-200"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      </div>
+      <PaneHeader
+        icon={<Sparkles className="h-3.5 w-3.5 text-accent" />}
+        title={t("panel.assistant")}
+        titleClassName="text-slate-200"
+        actions={
+          <>
+            <PaneHeaderButton
+              label={t("chat.contextTitle")}
+              onClick={() => setContextOpen(true)}
+            >
+              <Gauge className="h-3.5 w-3.5" />
+              <span className="font-mono text-tiny text-slate-500">
+                {conversationId ? `${usedPct.toFixed(1)}%` : "—"}
+              </span>
+            </PaneHeaderButton>
+            <PaneHeaderButton
+              label={t(reviewMode ? "chat.reviewExit" : "chat.reviewEnter")}
+              ariaLabel={t("chat.review")}
+              onClick={onToggleReview}
+              pressed={reviewMode}
+            >
+              <Columns2 className="h-3.5 w-3.5" />
+            </PaneHeaderButton>
+            <PaneHeaderButton
+              label={t("chat.history")}
+              onClick={() => setHistoryOpen((value) => !value)}
+              pressed={historyOpen}
+            >
+              <History className="h-3.5 w-3.5" />
+            </PaneHeaderButton>
+            <PaneHeaderButton
+              label={t("chat.settings")}
+              onClick={() => openSettings("ai")}
+            >
+              <Settings2 className="h-3.5 w-3.5" />
+            </PaneHeaderButton>
+            <PaneHeaderButton label={t("chat.newSession")} onClick={handleNewSession}>
+              <Plus className="h-3.5 w-3.5" />
+            </PaneHeaderButton>
+            <PaneHeaderButton label={t("common.close")} onClick={onClose}>
+              <X className="h-3.5 w-3.5" />
+            </PaneHeaderButton>
+          </>
+        }
+      />
 
       {historyOpen ? (
         <div className="absolute inset-x-2 top-9 z-20 max-h-64 overflow-y-auto rounded-lg border border-line bg-ink-900 p-1 shadow-xl">
@@ -377,7 +553,7 @@ export function AiPanel({
                 <button
                   type="button"
                   onClick={() => {
-                    void openConversation(item.id);
+                    void switchTab(item.id);
                     setHistoryOpen(false);
                   }}
                   className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-meta"
@@ -428,6 +604,66 @@ export function AiPanel({
         </div>
       ) : null}
 
+      {openTabs.length ? (
+        <div className="flex h-8 shrink-0 items-stretch overflow-x-auto border-b border-line bg-ink-900/40">
+          {openTabs.map((tab) => {
+            const active = tab.id === conversationId;
+            const item = conversationById.get(tab.id);
+            const unread =
+              !active &&
+              Boolean(item && item.updated_at !== readMapRef.current[tab.id]);
+            return (
+              <div
+                key={tab.id}
+                className={cn(
+                  "group flex max-w-[170px] shrink-0 items-center border-r border-line px-2 text-meta transition",
+                  active
+                    ? "bg-accent/[0.08] text-accent-soft"
+                    : "text-slate-500 hover:text-slate-300",
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => void switchTab(tab.id)}
+                  disabled={pending}
+                  title={pending ? t("chat.tabPendingHint") : tab.title}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left disabled:cursor-not-allowed"
+                >
+                  {pending && active ? (
+                    <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                  ) : unread ? (
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+                  ) : null}
+                  <span className="truncate">{tab.title}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => closeTab(tab.id)}
+                  disabled={pending && active}
+                  title={t("chat.tabClose")}
+                  aria-label={t("chat.tabClose")}
+                  className={cn(
+                    "ml-0.5 shrink-0 rounded p-0.5 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100 disabled:opacity-30",
+                    active && "opacity-100",
+                  )}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            onClick={handleNewSession}
+            title={t("chat.newSession")}
+            aria-label={t("chat.newSession")}
+            className="flex w-8 shrink-0 items-center justify-center text-slate-600 transition hover:text-slate-200"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
+
       <PlanStrip
         todos={plan.todos}
         open={planOpen}
@@ -442,9 +678,23 @@ export function AiPanel({
           )
         }
       />
+      <RuntimeStrip
+        steps={runtimeSteps}
+        tests={runtimeTests}
+        servers={runtimeServers}
+        open={runtimeOpen}
+        onToggle={() => setRuntimeOpen((value) => !value)}
+        onOpenTests={() => navigate(`/w/${workspaceId}/tests`)}
+      />
 
-      <div ref={scrollerRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-        {messages.length === 0 ? (
+      <div
+        ref={scrollerRef}
+        onScroll={handleScroll}
+        className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+      >
+        {messages.length === 0 &&
+        storedInteractions.length === 0 &&
+        !interaction ? (
           <div className="flex h-full flex-col justify-center gap-3">
             <div className="flex items-center gap-2">
               <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-accent/20 bg-accent/10">
@@ -504,91 +754,28 @@ export function AiPanel({
                     ? () => void regenerate()
                     : undefined
                 }
+                onOpenFile={(path) =>
+                  navigate(
+                    `/w/${workspaceId}/code?path=${encodeURIComponent(path)}&diff=1`,
+                  )
+                }
+                onOpenRun={(runId) => navigate(`/w/${workspaceId}/runs/${runId}`)}
               />
             ))}
+            {storedInteractions.map((item) => (
+              <ResolvedInteraction key={item.id} interaction={item} />
+            ))}
+            {interaction ? (
+              <InlineInteraction
+                interaction={interaction}
+                answer={answer}
+                setAnswer={setAnswer}
+                onResolve={resolveInteraction}
+              />
+            ) : null}
           </div>
         )}
       </div>
-
-      {interaction ? (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-[320px] rounded-xl border border-line bg-ink-900 p-3 shadow-2xl">
-            <div className="mono-label">
-              {t(interaction.kind === "approval" ? "chat.approvalTitle" : "chat.questionTitle")}
-            </div>
-            {interaction.kind === "approval" ? (
-              <>
-                <p className="mt-2 text-meta leading-relaxed text-slate-300">
-                  {t("chat.approvalBody", { tool: interaction.data.tool })}
-                </p>
-                {interaction.data.args ? (
-                  <pre className="mt-2 max-h-24 overflow-auto rounded-md border border-line bg-ink-950/70 p-2 font-mono text-tiny text-slate-400">
-                    {interaction.data.args}
-                  </pre>
-                ) : null}
-                <div className="mt-3 flex justify-end gap-2">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => void resolveInteraction({ approved: false })}
-                  >
-                    {t("chat.deny")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    onClick={() => void resolveInteraction({ approved: true })}
-                  >
-                    {t("chat.allow")}
-                  </Button>
-                </div>
-              </>
-            ) : (
-              <>
-                <p className="mt-2 text-meta leading-relaxed text-slate-300">
-                  {interaction.data.question}
-                </p>
-                <div className="mt-2 space-y-1">
-                  {interaction.data.options?.map((option) => (
-                    <button
-                      key={option}
-                      type="button"
-                      onClick={() => void resolveInteraction({ answer: option })}
-                      className="w-full rounded-md border border-line bg-white/[0.02] px-2 py-1.5 text-left text-meta text-slate-300 transition hover:border-accent/30 hover:text-slate-100"
-                    >
-                      {option}
-                    </button>
-                  ))}
-                </div>
-                {interaction.data.allow_free_text !== false ? (
-                  <div className="mt-2 flex items-center gap-1.5">
-                    <Input
-                      value={answer}
-                      onChange={(event) => setAnswer(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" && answer.trim()) {
-                          event.preventDefault();
-                          void resolveInteraction({ answer: answer.trim() });
-                        }
-                      }}
-                      placeholder={t("chat.answerPlaceholder")}
-                      className="h-8 text-meta"
-                    />
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      disabled={!answer.trim()}
-                      onClick={() => void resolveInteraction({ answer: answer.trim() })}
-                    >
-                      {t("chat.submit")}
-                    </Button>
-                  </div>
-                ) : null}
-              </>
-            )}
-          </div>
-        </div>
-      ) : null}
 
       <div className="shrink-0 border-t border-line p-2">
         <div className="relative rounded-lg border border-line bg-ink-950/60 p-1.5 transition focus-within:border-accent/35">
@@ -745,15 +932,30 @@ export function AiPanel({
                 {t("chat.stop")}
               </Button>
             ) : (
-              <Button
-                size="sm"
-                variant="primary"
-                className="ml-auto h-6 px-2 text-micro"
-                onClick={() => void send()}
-                disabled={!hasIndex || !input.trim()}
-              >
-                {t("chat.send")}
-              </Button>
+              <div className="ml-auto flex items-center gap-1">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="h-6 px-2 text-micro"
+                  onClick={() => startChangeRun.mutate(input.trim())}
+                  loading={startChangeRun.isPending}
+                  disabled={!hasIndex || !input.trim() || startChangeRun.isPending}
+                  title={t("chat.runHint")}
+                  aria-label={t("chat.runHint")}
+                >
+                  {startChangeRun.isPending ? null : <Play className="h-2.5 w-2.5" />}
+                  {t("chat.runAction")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="h-6 px-2 text-micro"
+                  onClick={() => void send()}
+                  disabled={!hasIndex || !input.trim() || startChangeRun.isPending}
+                >
+                  {t("chat.send")}
+                </Button>
+              </div>
             )}
           </div>
         </div>
@@ -867,40 +1069,73 @@ export function AiPanel({
   );
 }
 
+function changedFileTone(status: string) {
+  const code = status[0] ?? "M";
+  if (status === "??" || code === "A") return "text-mint";
+  if (code === "D") return "text-rose";
+  if (code === "R" || code === "C") return "text-accent-soft";
+  return "text-amber";
+}
+
 function MessageRow({
   message,
   onCitation,
   onRegenerate,
   onEdit,
+  onOpenFile,
+  onOpenRun,
   hideTodos,
 }: {
   message: UiMessage;
   onCitation: (citation: Citation) => void;
   onRegenerate?: () => void;
   onEdit?: () => void;
+  onOpenFile?: (path: string) => void;
+  onOpenRun?: (runId: string) => void;
   hideTodos?: boolean;
 }) {
   const { t } = useI18n();
+  const [stepsOpen, setStepsOpen] = useState(false);
+  const stepSummary = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const step of message.steps ?? []) {
+      counts.set(step.tool, (counts.get(step.tool) ?? 0) + 1);
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 3)
+      .map(([tool, count]) => (count > 1 ? `${tool} ×${count}` : tool))
+      .join(" · ");
+  }, [message.steps]);
+  const runningStep = message.steps?.find((step) => step.status === "running");
 
   if (message.role === "user") {
     return (
-      <div className="group flex justify-end gap-2">
-        <div className="max-w-[88%] whitespace-pre-wrap rounded-xl rounded-br-sm border border-accent/20 bg-accent/[0.08] px-2.5 py-1.5 text-ui leading-relaxed text-slate-100">
-          {message.content}
-        </div>
-        {onEdit ? (
-          <button
-            type="button"
-            onClick={onEdit}
-            title={t("chat.editMessage")}
-            aria-label={t("chat.editMessage")}
-            className="mt-0.5 h-6 w-6 shrink-0 rounded-md text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100"
-          >
-            <Pencil className="mx-auto h-3 w-3" />
-          </button>
-        ) : null}
-        <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-line bg-white/[0.04]">
-          <User className="h-3 w-3 text-slate-400" />
+      <div className="group">
+        <div
+          data-testid="user-message"
+          className="rounded-xl border border-accent/15 border-l-2 border-l-accent/60 bg-accent/[0.06] px-2.5 py-2"
+        >
+          <div className="mb-1 flex items-center gap-1.5">
+            <User className="h-2.5 w-2.5 shrink-0 text-accent-soft/80" />
+            <span className="font-mono text-tiny uppercase tracking-[0.12em] text-accent-soft/80">
+              {t("chat.you")}
+            </span>
+            {onEdit ? (
+              <button
+                type="button"
+                onClick={onEdit}
+                title={t("chat.editMessage")}
+                aria-label={t("chat.editMessage")}
+                className="ml-auto rounded-md p-0.5 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100"
+              >
+                <Pencil className="h-3 w-3" />
+              </button>
+            ) : null}
+          </div>
+          <div className="whitespace-pre-wrap text-ui leading-relaxed text-slate-100">
+            {message.content}
+          </div>
         </div>
       </div>
     );
@@ -912,6 +1147,25 @@ function MessageRow({
         <Bot className="h-3 w-3 text-accent" />
       </div>
       <div className="min-w-0 flex-1">
+        {message.agentRunId ? (
+          <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-accent/20 bg-accent/[0.04] px-2 py-1">
+            <Workflow className="h-3 w-3 shrink-0 text-accent" />
+            <span className="font-mono text-tiny uppercase tracking-[0.1em] text-accent-soft">
+              {t("chat.runMessage")}
+            </span>
+            <StatusBadge status={message.runStatus ?? "pending"} />
+            {onOpenRun ? (
+              <button
+                type="button"
+                onClick={() => onOpenRun(message.agentRunId!)}
+                className="ml-auto inline-flex items-center gap-0.5 text-tiny text-slate-500 transition hover:text-accent-soft"
+              >
+                {t("chat.openRun")}
+                <ArrowUpRight className="h-2.5 w-2.5" />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {message.todos?.length && !hideTodos ? (
           <div className="mb-2 space-y-1 rounded-lg border border-line bg-white/[0.02] p-2">
             {message.todos.map((item, index) => (
@@ -938,29 +1192,97 @@ function MessageRow({
           </div>
         ) : null}
         {message.steps?.length ? (
-          <div className="mb-2 flex flex-wrap gap-1">
-            {message.steps.map((step) => (
-              <span
-                key={step.id}
-                className={cn(
-                  "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-tiny",
-                  step.status === "running"
-                    ? "border-accent/30 text-accent"
-                    : step.status === "error"
-                      ? "border-rose/30 text-rose"
-                      : "border-line text-slate-500",
-                )}
-                title={step.args || step.summary || step.tool}
-              >
-                {step.status === "running" ? (
-                  <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                ) : (
-                  <CheckCircle2 className="h-2.5 w-2.5" />
-                )}
-                {step.tool}
-                {step.summary ? ` · ${step.summary}` : ""}
+          <div className="mb-2">
+            <button
+              type="button"
+              onClick={() => setStepsOpen((value) => !value)}
+              aria-expanded={stepsOpen}
+              aria-label={t("chat.toggleSteps")}
+              className="flex w-full items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2 py-1 text-left font-mono text-tiny text-slate-500 transition hover:border-accent/25 hover:text-slate-300"
+            >
+              {runningStep ? (
+                <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-accent" />
+              ) : (
+                <Wrench className="h-2.5 w-2.5 shrink-0" />
+              )}
+              <span className="shrink-0">
+                {t("chat.turnSteps", { count: message.steps.length })}
               </span>
-            ))}
+              {stepSummary ? (
+                <>
+                  <span className="text-slate-700">·</span>
+                  <span className="min-w-0 flex-1 truncate">{stepSummary}</span>
+                </>
+              ) : (
+                <span className="flex-1" />
+              )}
+              <ChevronRight
+                className={cn(
+                  "h-3 w-3 shrink-0 transition",
+                  stepsOpen && "rotate-90",
+                )}
+              />
+            </button>
+            {stepsOpen ? (
+              <div className="mt-1 space-y-1.5 rounded-lg border border-line bg-white/[0.02] p-2">
+                {message.steps.map((step) => (
+                  <div
+                    key={step.id}
+                    className="flex items-start gap-1.5 text-micro leading-relaxed"
+                  >
+                    <span
+                      className={cn(
+                        "mt-0.5 shrink-0",
+                        step.status === "running"
+                          ? "text-accent"
+                          : step.status === "error"
+                            ? "text-rose"
+                            : "text-slate-600",
+                      )}
+                    >
+                      {step.status === "running" ? (
+                        <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                      ) : step.status === "error" ? (
+                        <AlertTriangle className="h-2.5 w-2.5" />
+                      ) : (
+                        <CheckCircle2 className="h-2.5 w-2.5" />
+                      )}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1 font-mono text-tiny">
+                        <span
+                          className={cn(
+                            step.status === "error"
+                              ? "text-rose"
+                              : step.status === "running"
+                                ? "text-accent"
+                                : "text-slate-300",
+                          )}
+                        >
+                          {step.tool}
+                        </span>
+                        {step.summary ? (
+                          <span
+                            className="min-w-0 truncate text-slate-500"
+                            title={step.summary}
+                          >
+                            · {step.summary}
+                          </span>
+                        ) : null}
+                      </div>
+                      {step.args ? (
+                        <div
+                          className="mt-0.5 truncate font-mono text-tiny text-slate-600"
+                          title={step.args}
+                        >
+                          {step.args}
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : null}
           </div>
         ) : null}
         {message.skill ? (
@@ -1007,6 +1329,46 @@ function MessageRow({
             ))}
           </div>
         ) : null}
+        {message.changedFiles?.length ? (
+          <div
+            data-testid="turn-changes"
+            className="mt-2 rounded-lg border border-line bg-white/[0.02] px-2 py-1.5"
+          >
+            <div className="flex items-center gap-1 font-mono text-tiny text-slate-500">
+              <FileDiff className="h-2.5 w-2.5" />
+              {t("chat.turnChanges")}
+            </div>
+            <div className="mt-1 flex flex-wrap gap-1">
+              {message.changedFiles.map((file) => (
+                <button
+                  key={`${file.path}-${file.status}`}
+                  type="button"
+                  onClick={() => {
+                    if (message.agentRunId && onOpenRun) {
+                      onOpenRun(message.agentRunId);
+                    } else {
+                      onOpenFile?.(file.path);
+                    }
+                  }}
+                  disabled={message.agentRunId ? !onOpenRun : !onOpenFile}
+                  title={
+                    message.agentRunId
+                      ? t("chat.openRunDiff")
+                      : t("chat.openDiff")
+                  }
+                  className="inline-flex max-w-full items-center gap-1 rounded border border-line bg-ink-950/40 px-1.5 py-0.5 font-mono text-tiny transition hover:border-accent/30 disabled:cursor-default"
+                >
+                  <span className={cn("shrink-0", changedFileTone(file.status))}>
+                    {file.status}
+                  </span>
+                  <span className="max-w-[220px] truncate text-slate-400">
+                    {file.path}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
         {message.injection?.length ? (
           <div
             className="mt-1.5 flex items-start gap-1 text-micro leading-relaxed text-amber/90"
@@ -1026,24 +1388,20 @@ function MessageRow({
           </div>
         ) : null}
         {!message.streaming &&
-        (message.steps?.length || message.citations?.length || message.elapsedMs) ? (
+        (message.citations?.length ||
+          message.changedFiles?.length ||
+          message.elapsedMs) ? (
           <div className="mt-2 flex flex-wrap items-center gap-3 font-mono text-tiny text-slate-600">
-            {message.steps?.length ? (
-              <span className="flex items-center gap-1">
-                <Wrench className="h-2.5 w-2.5" />
-                {t("chat.turnSteps", { count: message.steps.length })}
-                <span className="text-slate-700">
-                  ·{" "}
-                  {t("chat.turnTools", {
-                    count: new Set(message.steps.map((step) => step.tool)).size,
-                  })}
-                </span>
-              </span>
-            ) : null}
             {message.citations?.length ? (
               <span className="flex items-center gap-1">
                 <FileCode2 className="h-2.5 w-2.5" />
                 {t("chat.turnRefs", { count: message.citations.length })}
+              </span>
+            ) : null}
+            {message.changedFiles?.length ? (
+              <span className="flex items-center gap-1">
+                <FileDiff className="h-2.5 w-2.5" />
+                {t("chat.turnFiles", { count: message.changedFiles.length })}
               </span>
             ) : null}
             {message.elapsedMs ? (
@@ -1065,6 +1423,157 @@ function MessageRow({
           </button>
         ) : null}
       </div>
+    </div>
+  );
+}
+
+function InlineInteraction({
+  interaction,
+  answer,
+  setAnswer,
+  onResolve,
+}: {
+  interaction: ChatInteraction;
+  answer: string;
+  setAnswer: (value: string) => void;
+  onResolve: (body: { approved?: boolean; answer?: string }) => Promise<void>;
+}) {
+  const { t } = useI18n();
+  if (interaction.kind === "approval") {
+    return (
+      <div className="rounded-xl border border-amber/30 bg-amber/[0.06] p-3">
+        <div className="flex items-center gap-1.5">
+          <ShieldCheck className="h-3.5 w-3.5 text-amber" />
+          <span className="mono-label text-amber/80">{t("chat.approvalTitle")}</span>
+          <span className="ml-auto h-1.5 w-1.5 animate-pulse rounded-full bg-amber" />
+        </div>
+        <p className="mt-2 text-meta leading-relaxed text-slate-300">
+          {t("chat.approvalBody", { tool: interaction.data.tool })}
+        </p>
+        {interaction.data.args ? (
+          <pre className="mt-2 max-h-24 overflow-auto rounded-md border border-line bg-ink-950/70 p-2 font-mono text-tiny text-slate-400">
+            {interaction.data.args}
+          </pre>
+        ) : null}
+        <div className="mt-2 flex justify-end gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => void onResolve({ approved: false })}
+          >
+            {t("chat.deny")}
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => void onResolve({ approved: true })}
+          >
+            {t("chat.allow")}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-xl border border-accent/25 bg-accent/[0.05] p-3">
+      <div className="flex items-center gap-1.5">
+        <MessageSquare className="h-3.5 w-3.5 text-accent" />
+        <span className="mono-label">{t("chat.questionTitle")}</span>
+        <span className="ml-auto h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
+      </div>
+      <p className="mt-2 text-meta leading-relaxed text-slate-300">
+        {interaction.data.question}
+      </p>
+      <div className="mt-2 space-y-1">
+        {interaction.data.options?.map((option) => (
+          <button
+            key={option}
+            type="button"
+            onClick={() => void onResolve({ answer: option })}
+            className="w-full rounded-md border border-line bg-white/[0.02] px-2 py-1.5 text-left text-meta text-slate-300 transition hover:border-accent/30 hover:text-slate-100"
+          >
+            {option}
+          </button>
+        ))}
+      </div>
+      {interaction.data.allow_free_text !== false ? (
+        <div className="mt-2 flex items-center gap-1.5">
+          <Input
+            value={answer}
+            onChange={(event) => setAnswer(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && answer.trim()) {
+                event.preventDefault();
+                void onResolve({ answer: answer.trim() });
+              }
+            }}
+            placeholder={t("chat.answerPlaceholder")}
+            className="h-8 text-meta"
+          />
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={!answer.trim()}
+            onClick={() => void onResolve({ answer: answer.trim() })}
+          >
+            {t("chat.submit")}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ResolvedInteraction({
+  interaction,
+}: {
+  interaction: ChatInteractionRecord;
+}) {
+  const { t } = useI18n();
+  const approval = interaction.kind === "approval";
+  const Icon = approval ? ShieldCheck : MessageSquare;
+
+  return (
+    <div className="rounded-xl border border-line bg-white/[0.02] p-3">
+      <div className="flex items-center gap-1.5">
+        <Icon className="h-3.5 w-3.5 text-slate-500" />
+        <span className="mono-label">
+          {t(approval ? "chat.approvalTitle" : "chat.questionTitle")}
+        </span>
+        <span className="ml-auto font-mono text-tiny text-slate-600">
+          {t("chat.interactionResolved")}
+        </span>
+      </div>
+      {approval ? (
+        <>
+          <p className="mt-2 text-meta leading-relaxed text-slate-300">
+            {t("chat.approvalBody", { tool: interaction.tool ?? "—" })}
+          </p>
+          {interaction.args ? (
+            <pre className="mt-1.5 max-h-24 overflow-auto rounded-md border border-line bg-ink-950/70 p-2 font-mono text-tiny text-slate-400">
+              {interaction.args}
+            </pre>
+          ) : null}
+          <p
+            className={cn(
+              "mt-1.5 text-meta",
+              interaction.approved ? "text-mint" : "text-rose",
+            )}
+          >
+            {t(interaction.approved ? "chat.allowed" : "chat.denied")}
+          </p>
+        </>
+      ) : (
+        <>
+          <p className="mt-2 text-meta leading-relaxed text-slate-300">
+            {interaction.question}
+          </p>
+          <p className="mt-1.5 text-meta text-slate-400">
+            {t("chat.answered")}: {interaction.answer ?? "—"}
+          </p>
+        </>
+      )}
     </div>
   );
 }

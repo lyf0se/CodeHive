@@ -223,6 +223,8 @@ class LLMGateway:
         if preset is not None:
             for key, value in preset.extra_body.items():
                 payload.setdefault(key, value)
+            # 工具调用可能需要与普通对话不同的开关（见 ProviderPreset）。
+            payload.update(preset.tool_extra_body)
 
         url = f"{config.llm_base_url.rstrip('/')}/chat/completions"
         headers = {"Authorization": f"Bearer {config.llm_api_key}"}

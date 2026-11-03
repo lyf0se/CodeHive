@@ -31,6 +31,9 @@ class ProviderPreset:
     custom: bool = False
     default_dim: int = 1024
     extra_body: dict[str, Any] = field(default_factory=dict)
+    # 工具调用专用覆盖：少数推理模型关闭思考链后不再发起 tool call，
+    # 这里只对 complete_with_tools 重新打开。
+    tool_extra_body: dict[str, Any] = field(default_factory=dict)
     # 重排序专用：dashscope 走原生 /services/rerank 请求体，openai 走 /rerank 兼容体。
     api_style: str = "openai"
 
@@ -67,6 +70,17 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
         default_model="qwen-plus",
         docs_url="https://help.aliyun.com/zh/model-studio/",
         extra_body={"enable_thinking": False},
+    ),
+    ProviderPreset(
+        id="xfyun",
+        label="讯飞星火 · 星辰 MaaS",
+        description="OpenAI 兼容接口；spark-x2.6 关闭思考链以稳定返回 JSON 与代码。",
+        base_url="https://maas-api.cn-huabei-1.xf-yun.com/v1",
+        models=(ModelPreset("spark-x2.6", "spark-x2.6 · 深度推理"),),
+        default_model="spark-x2.6",
+        docs_url="https://maas.xfyun.cn/",
+        extra_body={"enable_thinking": False},
+        tool_extra_body={"enable_thinking": True},
     ),
     ProviderPreset(
         id="deepseek",
