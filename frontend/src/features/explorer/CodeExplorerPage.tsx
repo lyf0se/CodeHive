@@ -20,6 +20,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Markdown } from "@/components/ui/Markdown";
+import { PaneHeader, PaneHeaderButton } from "@/components/ui/PaneHeader";
 import { PageLoading } from "@/components/ui/Spinner";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
@@ -244,35 +245,39 @@ export default function CodeExplorerPage() {
         </div>
       ) : null}
 
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line px-3">
-        {diffMode ? (
-          <ArrowLeftRight className="hidden h-3.5 w-3.5 shrink-0 text-amber/80 sm:block" />
-        ) : (
-          <FileCode2 className="hidden h-3.5 w-3.5 shrink-0 text-accent/70 sm:block" />
-        )}
-        <div className="flex min-w-0 items-center gap-0.5 overflow-hidden font-mono text-meta">
-          {path ? (
-            path.split("/").map((part, index, parts) => (
-              <span key={`${part}-${index}`} className="flex min-w-0 items-center gap-0.5">
-                <span
-                  className={cn(
-                    "truncate",
-                    index === parts.length - 1 ? "text-slate-200" : "text-slate-500",
-                  )}
-                >
-                  {part}
-                </span>
-                {index < parts.length - 1 ? (
-                  <ChevronRight className="h-3 w-3 shrink-0 text-slate-700" />
-                ) : null}
-              </span>
-            ))
+      <PaneHeader
+        icon={
+          diffMode ? (
+            <ArrowLeftRight className="hidden h-3.5 w-3.5 shrink-0 text-amber/80 sm:block" />
           ) : (
-            <span className="text-slate-600">{t("ex.selectFile")}</span>
-          )}
-        </div>
-
-        <div className="ml-auto flex items-center gap-1.5">
+            <FileCode2 className="hidden h-3.5 w-3.5 shrink-0 text-accent/70 sm:block" />
+          )
+        }
+        meta={
+          <div className="flex min-w-0 items-center gap-0.5 overflow-hidden font-mono text-meta">
+            {path ? (
+              path.split("/").map((part, index, parts) => (
+                <span key={`${part}-${index}`} className="flex min-w-0 items-center gap-0.5">
+                  <span
+                    className={cn(
+                      "truncate",
+                      index === parts.length - 1 ? "text-slate-200" : "text-slate-500",
+                    )}
+                  >
+                    {part}
+                  </span>
+                  {index < parts.length - 1 ? (
+                    <ChevronRight className="h-3 w-3 shrink-0 text-slate-700" />
+                  ) : null}
+                </span>
+              ))
+            ) : (
+              <span className="text-slate-600">{t("ex.selectFile")}</span>
+            )}
+          </div>
+        }
+        actions={
+          <div className="flex items-center gap-1.5">
           {diffMode ? (
             <>
               <Badge>
@@ -405,8 +410,9 @@ export default function CodeExplorerPage() {
               </Button>
             </>
           ) : null}
-        </div>
-      </div>
+          </div>
+        }
+      />
 
       <div className="relative min-h-0 flex-1">
         {!path ? (
@@ -492,19 +498,19 @@ export default function CodeExplorerPage() {
 
         {commentsOpen && diffMode ? (
         <aside className="absolute inset-y-0 right-0 z-30 flex w-[320px] flex-col border-l border-line bg-ink-900 shadow-2xl">
-          <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-line px-2.5">
-            <MessageSquare className="h-3.5 w-3.5 text-accent" />
-            <span className="mono-label">{t("diff.commentsTitle")}</span>
-            <span className="font-mono text-tiny text-slate-500">{pathComments.length}</span>
-            <button
-              type="button"
-              onClick={() => setCommentsOpen(false)}
-              aria-label={t("common.close")}
-              className="ml-auto rounded p-0.5 text-slate-600 transition hover:text-slate-200"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
+          <PaneHeader
+            icon={<MessageSquare className="h-3.5 w-3.5 text-accent" />}
+            title={t("diff.commentsTitle")}
+            count={pathComments.length}
+            actions={
+              <PaneHeaderButton
+                label={t("common.close")}
+                onClick={() => setCommentsOpen(false)}
+              >
+                <X className="h-3.5 w-3.5" />
+              </PaneHeaderButton>
+            }
+          />
           <div className="min-h-0 flex-1 overflow-y-auto p-2">
             {pathComments.length ? (
               pathComments.map((comment) => (

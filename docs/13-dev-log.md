@@ -485,3 +485,15 @@
 - **相关文件**：`frontend/src/features/chat/useChatSession.ts`、
   `frontend/src/features/chat/AiPanel.tsx`、`frontend/src/i18n/messages.ts`、
   `frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 代码主区与评论抽屉接入 PaneHeader
+
+- **现象**：`PaneHeader` 已覆盖侧栏/AI/底部面板，但代码主区的面包屑标题栏和 Diff
+  评论抽屉仍是手写 header，高度与内边距和其余面板不一致。
+- **根因**：主区标题栏同时有图标、面包屑、Diff/文档切换与保存等操作，最初没有抽
+  统一容器；评论抽屉只用了简单标题 + 关闭按钮。
+- **解决**：主区标题栏改为 `PaneHeader`：图标走 `icon`，面包屑走 `meta`，原有
+  Diff/文档操作原样放进 `actions`；评论抽屉改用 `icon + title + count + actions`，
+  关闭按钮走 `PaneHeaderButton`。
+- **验证**：typecheck 与 Diff 切换、Diff 选区、hunk 评论、只读文档 4 条相关 e2e 通过。
+- **相关文件**：`frontend/src/features/explorer/CodeExplorerPage.tsx`

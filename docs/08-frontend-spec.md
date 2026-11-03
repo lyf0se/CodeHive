@@ -124,7 +124,7 @@ CodeHive
 - 活动栏（44px）：资源管理器、检索、文档、源代码管理、运行、测试、指标，底部是设置；没有总览和 AI 入口。
 - 文档视图：列出 `AGENT.md`、`.codehive/AGENT.md`、`.codehive/memory.md`、`README.md`、`SPEC.md` 和 `docs/*.md`；Markdown 默认只读预览，可切换源码，文件头标注“上下文 / 项目文档”。
 - 侧栏：资源管理器在「文件 / 大纲」之间切换，大纲选中符号后展示影响面；检索、源代码管理（git 分支 / 改动 / 最近提交）、运行各自成视图。
-- 侧栏、AI 助手、底部面板共用 `PaneHeader`：36px 标题栏、标题 / 计数、可选 segmented、右侧图标按钮；文件 / 大纲 segmented 统一 24px 高、1px 边框、选中 `bg-white/[0.06]`，图标按钮统一走 `PaneHeaderButton`。
+- 侧栏、AI 助手、底部面板、代码主区标题栏与 Diff 评论抽屉共用 `PaneHeader`：36px 标题栏、标题 / 计数、可选 segmented、右侧图标按钮；文件 / 大纲 segmented 统一 24px 高、1px 边框、选中 `bg-white/[0.06]`，图标按钮统一走 `PaneHeaderButton`。
 - 编辑器：多标签页（`localStorage` 保留最近 12 个），面包屑 + Monaco。
 - AI 助手：右侧面板，无独立页面；引用 chip 点击直接跳到编辑器对应行。
 - AI 面板顶部有会话标签栏：最近打开的会话可切换/关闭/新建，切换保留输入草稿与滚动位置，未读会话显示圆点；回答生成中禁止切换。

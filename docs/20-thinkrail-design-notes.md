@@ -344,7 +344,8 @@ CodeHive 的全局 Topbar 承担了太多开关（侧栏/底栏/AI/搜索/索引
 **状态（2026-11-03）：PaneHeader 已落地。** 新增 `components/ui/PaneHeader.tsx`，统一
 面板标题栏：36px 高、1px 下边框、标题 / 计数 / 可选 segmented / 右侧图标按钮；
 `SidePanel`（文件 / 大纲）、`AiPanel`（上下文 / 评审 / 历史 / 设置 / 新建 / 关闭）、
-`BottomPanel`（测试输出）都已改用。segmented 统一 24px 高、1px 边框、选中
+`BottomPanel`（测试输出）、`CodeExplorerPage` 的主区标题栏与 Diff 评论抽屉都已改用。
+segmented 统一 24px 高、1px 边框、选中
 `bg-white/[0.06]`；图标按钮共用 `PaneHeaderButton`，`title` 与 `aria-label` 可分离
 （评审按钮的提示随状态变化，无障碍名保持“评审布局”）。后续面板操作优先放进
 PaneHeader，不再继续堆到 Topbar。
