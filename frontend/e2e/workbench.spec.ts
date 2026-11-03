@@ -385,6 +385,14 @@ test("opens the command palette and runs a command", async ({ page }) => {
   await expect(page.getByText("通用").first()).toBeVisible();
 });
 
+test("opens the command palette from the topbar", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/w/ws-1/code");
+
+  await page.getByRole("button", { name: "搜索命令" }).click();
+  await expect(page.getByPlaceholder("输入命令…")).toBeVisible();
+});
+
 test("switches the type scale and persists it", async ({ page }) => {
   await mockApi(page);
   await page.goto("/w/ws-1/code");

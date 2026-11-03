@@ -254,6 +254,7 @@ export function AppShell() {
         aiOpen={layout.aiOpen}
         panelOpen={layout.panelOpen}
         onMenu={() => setMobileOpen(true)}
+        onCommand={() => setCommandOpen(true)}
         onToggleSide={() => setLayout((value) => ({ ...value, sideOpen: !value.sideOpen }))}
         onToggleAi={() => setLayout((value) => ({ ...value, aiOpen: !value.aiOpen }))}
         onTogglePanel={() => setLayout((value) => ({ ...value, panelOpen: !value.panelOpen }))}

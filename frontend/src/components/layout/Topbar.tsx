@@ -5,6 +5,7 @@ import {
   PanelBottom,
   PanelLeft,
   Presentation,
+  Search,
   Sparkles,
 } from "lucide-react";
 
@@ -13,7 +14,7 @@ import { WorkspaceSwitcher } from "@/components/layout/WorkspaceSwitcher";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import type { Workspace } from "@/lib/types";
-import { altShortcut, cn } from "@/lib/utils";
+import { altShortcut, cn, shiftShortcut } from "@/lib/utils";
 import { usePresentationStore } from "@/store/presentation";
 
 export function Topbar({
@@ -23,6 +24,7 @@ export function Topbar({
   aiOpen,
   panelOpen,
   onMenu,
+  onCommand,
   onToggleSide,
   onToggleAi,
   onTogglePanel,
@@ -33,6 +35,7 @@ export function Topbar({
   aiOpen: boolean;
   panelOpen: boolean;
   onMenu: () => void;
+  onCommand: () => void;
   onToggleSide: () => void;
   onToggleAi: () => void;
   onTogglePanel: () => void;
@@ -71,6 +74,22 @@ export function Topbar({
         workspaces={workspaces}
         branch={git.data?.available ? git.data.branch : undefined}
       />
+
+      <button
+        type="button"
+        onClick={onCommand}
+        title={`${t("topbar.commandSearch")} (${shiftShortcut("P")})`}
+        aria-label={t("topbar.commandSearch")}
+        className="absolute left-1/2 top-1/2 hidden h-7 w-[min(420px,30vw)] -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 rounded-md border border-line bg-white/[0.03] px-2.5 text-micro text-slate-500 transition hover:border-line-strong hover:bg-white/[0.05] hover:text-slate-300 xl:flex"
+      >
+        <Search className="h-3 w-3 shrink-0" />
+        <span className="min-w-0 flex-1 truncate text-left">
+          {t("topbar.commandSearch")}
+        </span>
+        <span className="shrink-0 rounded border border-line bg-ink-950/60 px-1 py-0.5 font-mono text-tiny text-slate-600">
+          {shiftShortcut("P")}
+        </span>
+      </button>
 
       {current && git.data?.available && git.data.branch ? (
         <span

@@ -33,6 +33,11 @@ export function altShortcut(key: string): string {
   return IS_MAC ? `⌘⌥${key}` : `Ctrl+Alt+${key}`;
 }
 
+/** "P" -> "Ctrl+Shift+P" on Windows/Linux, "⇧⌘P" on macOS. */
+export function shiftShortcut(key: string): string {
+  return IS_MAC ? `⇧⌘${key}` : `Ctrl+Shift+${key}`;
+}
+
 function intlLocale() {
   return currentLocale() === "zh" ? "zh-CN" : "en-US";
 }
