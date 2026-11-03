@@ -67,7 +67,7 @@ export function ActivityBar({
     );
 
   return (
-    <nav className="flex w-11 shrink-0 flex-col items-center gap-1 rounded-xl border border-line bg-ink-900/40 py-2">
+    <nav className="flex w-11 shrink-0 flex-col items-center gap-1 border-r border-line bg-ink-900/20 py-2">
       {VIEWS.map((item) => {
         const active = activeView === item.view && sideOpen;
         return (

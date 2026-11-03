@@ -703,3 +703,17 @@
   构建全过。
 - **相关文件**：`frontend/src/features/chat/chatSuggestions.ts`、
   `frontend/src/features/chat/AiPanel.tsx`
+
+## 2026-11-03 顶栏精简
+
+- **现象**：顶栏是圆角卡片，带语言、索引状态、搜索入口，和工作区切换一起挤在一行，
+  顶部还留了一圈外边距。
+- **解决**：顶栏去掉卡片边框与圆角，用负外边距贴住窗口顶部和右侧；移除语言徽标、
+  索引状态（含重建按钮）和“搜索代码 Ctrl+K”按钮，只保留工作区切换、分支 chip 与
+  演示 / 侧栏 / 底栏 / AI 四个布局开关。`Ctrl+K` 检索和命令面板里的重建索引不受
+  影响。
+- 左侧活动栏与侧栏同样去掉圆角卡片，贴住窗口左 / 上 / 下边缘，仅保留右边框分隔。
+- **验证**：前端全量 Vitest、Playwright、typecheck 与构建全过；实际页面确认顶栏
+  不再有外框，四项文本不再显示，左侧栏顶满。
+- **相关文件**：`frontend/src/components/layout/Topbar.tsx`、
+  `frontend/src/components/layout/AppShell.tsx`

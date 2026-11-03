@@ -1,26 +1,19 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
-  Database,
   GitBranch,
-  Loader2,
   Menu,
   PanelBottom,
   PanelLeft,
   Presentation,
-  RefreshCw,
-  Search,
   Sparkles,
 } from "lucide-react";
-import { useNavigate } from "react-router-dom";
-import { toast } from "sonner";
 
 import { Logo } from "@/components/layout/Logo";
 import { WorkspaceSwitcher } from "@/components/layout/WorkspaceSwitcher";
-import { Badge, StatusBadge } from "@/components/ui/Badge";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import type { Workspace } from "@/lib/types";
-import { altShortcut, cn, formatNumber, languageLabel, shortcut } from "@/lib/utils";
+import { altShortcut, cn } from "@/lib/utils";
 import { usePresentationStore } from "@/store/presentation";
 
 export function Topbar({
@@ -30,7 +23,6 @@ export function Topbar({
   aiOpen,
   panelOpen,
   onMenu,
-  onSearch,
   onToggleSide,
   onToggleAi,
   onTogglePanel,
@@ -41,40 +33,19 @@ export function Topbar({
   aiOpen: boolean;
   panelOpen: boolean;
   onMenu: () => void;
-  onSearch: () => void;
   onToggleSide: () => void;
   onToggleAi: () => void;
   onTogglePanel: () => void;
 }) {
   const { t } = useI18n();
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const presentation = usePresentationStore((state) => state.enabled);
   const togglePresentation = usePresentationStore((state) => state.toggle);
 
-  const jobs = useQuery({
-    queryKey: ["index-jobs", current?.id],
-    queryFn: () => api.indexJobs(current!.id),
-    enabled: Boolean(current),
-    refetchInterval: 2500,
-  });
   const git = useQuery({
     queryKey: ["git", current?.id],
     queryFn: () => api.gitStatus(current!.id),
     enabled: Boolean(current),
     staleTime: 15_000,
-  });
-  const latest = jobs.data?.[0];
-  const isIndexing = latest?.status === "running" || latest?.status === "pending";
-
-  const startIndex = useMutation({
-    mutationFn: () => api.startIndex(current!.id),
-    onSuccess: () => {
-      toast.success(t("topbar.indexStarted"), { description: t("topbar.indexQueued") });
-      queryClient.invalidateQueries({ queryKey: ["index-jobs", current?.id] });
-      queryClient.invalidateQueries({ queryKey: ["index", current?.id] });
-    },
-    onError: (error: Error) => toast.error(t("topbar.indexFailed"), { description: error.message }),
   });
 
   const toggleClass = (active: boolean) =>
@@ -84,7 +55,7 @@ export function Topbar({
     );
 
   return (
-    <header className="relative z-30 flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-line bg-ink-900/40 px-2 backdrop-blur-xl">
+    <header className="relative z-30 flex h-10 shrink-0 items-center gap-1.5 px-3">
       <button
         className="rounded-md p-1.5 text-slate-400 hover:bg-white/5 hover:text-slate-100 lg:hidden"
         onClick={onMenu}
@@ -101,7 +72,6 @@ export function Topbar({
         branch={git.data?.available ? git.data.branch : undefined}
       />
 
-      {current ? <Badge className="hidden sm:inline-flex">{languageLabel(current.primary_language)}</Badge> : null}
       {current && git.data?.available && git.data.branch ? (
         <span
           className="hidden items-center gap-1.5 rounded-md border border-line bg-ink-950/40 px-2 py-1 font-mono text-tiny text-slate-500 md:flex"
@@ -115,105 +85,52 @@ export function Topbar({
         </span>
       ) : null}
 
-      <div className="ml-auto flex items-center gap-1">
-        {current ? (
-          latest ? (
-            <div className="hidden items-center gap-1.5 rounded-md border border-line bg-ink-950/40 px-2 py-1 sm:flex">
-              <Database className="h-3 w-3 text-slate-500" />
-              <StatusBadge status={latest.status} />
-              <span className="font-mono text-tiny text-slate-500">
-                {isIndexing
-                  ? `${formatNumber(latest.indexed_file_count)}/${formatNumber(latest.file_count)}`
-                  : `${formatNumber(latest.symbol_count)} ${t("topbar.symbols")}`}
-              </span>
-              {isIndexing ? (
-                <Loader2 className="h-3 w-3 animate-spin text-accent" />
-              ) : (
-                <button
-                  onClick={() => startIndex.mutate()}
-                  className="rounded p-0.5 text-slate-500 transition hover:text-accent"
-                  title={t("topbar.reindex")}
-                  aria-label={t("topbar.reindex")}
-                >
-                  <RefreshCw className={cn("h-3 w-3", startIndex.isPending && "animate-spin")} />
-                </button>
-              )}
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => startIndex.mutate()}
-              disabled={startIndex.isPending}
-              className="hidden items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2 py-1 font-mono text-tiny uppercase tracking-[0.08em] text-slate-500 transition hover:border-accent/30 hover:text-accent sm:flex"
-            >
-              <Sparkles className="h-3 w-3" />
-              {t("set.build")}
-            </button>
-          )
-        ) : null}
-
+      <div className="ml-auto flex items-center gap-0.5">
         <button
-          onClick={onSearch}
-          disabled={!current}
-          className="hidden h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-white/[0.02] px-2 text-micro text-slate-500 transition hover:border-line-strong hover:text-slate-300 disabled:opacity-40 sm:flex"
+          type="button"
+          onClick={togglePresentation}
+          title={t("topbar.presentationHint", {
+            shortcut: altShortcut("P"),
+          })}
+          aria-label={t("topbar.presentation")}
+          aria-pressed={presentation}
+          className={toggleClass(presentation)}
         >
-          <Search className="h-3 w-3 shrink-0" />
-          {t("topbar.search")}
-          <span
-            className="ml-1 flex items-center gap-0.5 rounded border border-line bg-ink-950/60 px-1 py-0.5 font-mono text-tiny text-slate-600"
-            data-presentation-hide
-          >
-            {shortcut("K")}
-          </span>
+          <Presentation className="h-3.5 w-3.5" />
         </button>
-
-        <div className="ml-0.5 flex items-center gap-0.5 border-l border-line pl-1.5">
-          <button
-            type="button"
-            onClick={togglePresentation}
-            title={t("topbar.presentationHint", {
-              shortcut: altShortcut("P"),
-            })}
-            aria-label={t("topbar.presentation")}
-            aria-pressed={presentation}
-            className={toggleClass(presentation)}
-          >
-            <Presentation className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={onToggleSide}
-            disabled={!current}
-            title={t("topbar.toggleSide")}
-            aria-label={t("topbar.toggleSide")}
-            aria-pressed={sideOpen}
-            className={toggleClass(sideOpen)}
-          >
-            <PanelLeft className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={onTogglePanel}
-            disabled={!current}
-            title={t("topbar.togglePanel")}
-            aria-label={t("topbar.togglePanel")}
-            aria-pressed={panelOpen}
-            className={toggleClass(panelOpen)}
-          >
-            <PanelBottom className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={onToggleAi}
-            disabled={!current}
-            title={t("topbar.toggleAi")}
-            aria-label={t("topbar.toggleAi")}
-            aria-pressed={aiOpen}
-            className={toggleClass(aiOpen)}
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onToggleSide}
+          disabled={!current}
+          title={t("topbar.toggleSide")}
+          aria-label={t("topbar.toggleSide")}
+          aria-pressed={sideOpen}
+          className={toggleClass(sideOpen)}
+        >
+          <PanelLeft className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={onTogglePanel}
+          disabled={!current}
+          title={t("topbar.togglePanel")}
+          aria-label={t("topbar.togglePanel")}
+          aria-pressed={panelOpen}
+          className={toggleClass(panelOpen)}
+        >
+          <PanelBottom className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={onToggleAi}
+          disabled={!current}
+          title={t("topbar.toggleAi")}
+          aria-label={t("topbar.toggleAi")}
+          aria-pressed={aiOpen}
+          className={toggleClass(aiOpen)}
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+        </button>
       </div>
     </header>
   );
