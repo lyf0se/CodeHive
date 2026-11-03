@@ -344,7 +344,7 @@ CodeHive 的全局 Topbar 承担了太多开关（侧栏/底栏/AI/搜索/索引
 **状态（2026-11-03）：PaneHeader 已落地。** 新增 `components/ui/PaneHeader.tsx`，统一
 面板标题栏：36px 高、1px 下边框、标题 / 计数 / 可选 segmented / 右侧图标按钮；
 `SidePanel`（文件 / 大纲）、`AiPanel`（上下文 / 评审 / 历史 / 设置 / 新建 / 关闭）、
-`BottomPanel`（测试输出）、`CodeExplorerPage` 的主区标题栏与 Diff 评论抽屉都已改用。
+`BottomPanel`（终端）、`CodeExplorerPage` 的主区标题栏与 Diff 评论抽屉都已改用。
 segmented 统一 24px 高、1px 边框、选中
 `bg-white/[0.06]`；图标按钮共用 `PaneHeaderButton`，`title` 与 `aria-label` 可分离
 （评审按钮的提示随状态变化，无障碍名保持“评审布局”）。后续面板操作优先放进
@@ -532,7 +532,7 @@ ThinkRail 把“这次运行牵扯到的东西”放在会话旁边：MCP 服务
 **建议：** 在 AI 面板底部或顶部加一条可折叠的“运行上下文”条，最多显示三类 chip：
 
 - 子代理：`coder · running` / `reviewer · done`，点开看 delegation 摘要；
-- 后台命令：`pytest · 12s`，点开跳到 BottomPanel / Tests；
+- 后台命令：`pytest · 12s`，点开跳到 Tests；
 - MCP / 工具：`mcp: filesystem · 3 calls`，点开看本轮调用。
 
 数据可从 `messages.steps` 的 delegation 输出、`tool_calls`、测试运行查询聚合；先只做

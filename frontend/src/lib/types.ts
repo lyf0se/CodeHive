@@ -388,6 +388,19 @@ export interface TestRun {
   created_at: string;
 }
 
+export interface ConsoleInfo {
+  shell: string;
+  version: string;
+  cwd: string;
+}
+
+export interface ConsoleDone {
+  exit_code: number | null;
+  cwd: string;
+  duration_ms: number;
+  timed_out: boolean;
+}
+
 export interface Health {
   status: string;
   version: string;

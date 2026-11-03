@@ -107,6 +107,21 @@ async function mockApi(
       }
       return route.fulfill({ json: options.runs ?? [] });
     }
+    if (path.endsWith("/console/stream")) {
+      const body = [
+        'event: meta\ndata: {"shell":"cmd.exe","cwd":"/tmp/codehive"}\n\n',
+        'event: stdout\ndata: {"text":"hello from console\\n"}\n\n',
+        'event: done\ndata: {"exit_code":0,"cwd":"/tmp/codehive","duration_ms":5,"timed_out":false}\n\n',
+      ].join("");
+      return route.fulfill({
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+        body,
+      });
+    }
+    if (path.endsWith("/console")) {
+      return route.fulfill({ json: { shell: "PowerShell", version: "7.6.9", cwd: "/tmp/codehive" } });
+    }
     if (path.endsWith("/tests") && !path.includes("/agent-runs/")) {
       return route.fulfill({ json: options.tests ?? [] });
     }
@@ -324,6 +339,30 @@ test("renders the workbench and opens settings", async ({ page }) => {
   await expect(dialog.getByText("通用").first()).toBeVisible();
   await dialog.getByRole("button", { name: "技能" }).click();
   await expect(dialog.getByText("新建技能")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "关于" })).toHaveCount(0);
+});
+
+test("runs commands in the bottom terminal", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/w/ws-1/code");
+
+  await page.getByTitle("显示 / 隐藏底部面板").click();
+  await expect(page.getByText("终端")).toBeVisible();
+  await expect(page.getByRole("button", { name: "本地" })).toBeVisible();
+  await expect(page.getByText("PowerShell 7.6.9")).toBeVisible();
+  await expect(page.getByRole("button", { name: "测试输出" })).toHaveCount(0);
+
+  const input = page.getByTestId("console-input");
+  await expect(input).toBeVisible();
+  await input.fill("echo hello");
+  await input.press("Enter");
+
+  const output = page.getByTestId("console-output");
+  await expect(output).toContainText("PS /tmp/codehive> echo hello");
+  await expect(output).toContainText("hello from console");
+
+  await page.getByRole("button", { name: "新建终端" }).click();
+  await expect(page.getByRole("button", { name: "本地" })).toHaveCount(2);
 });
 
 test("opens the command palette and runs a command", async ({ page }) => {

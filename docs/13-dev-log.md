@@ -642,3 +642,19 @@
 - **相关文件**：`frontend/src/features/chat/chatQueue.ts`、
   `frontend/src/features/chat/useChatSession.ts`、`frontend/src/features/runs/RunsPage.tsx`、
   `frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 底部面板改为终端
+
+- **现象**：底部面板只显示最近一次测试输出，无法在工作区里直接跑命令；测试输出在
+  Test Lab 已经能看到，面板里重复且默认占位。
+- **解决**：新增 `console_service` 与 `GET /console`、`POST /console/stream` 接口，
+  用系统默认 shell（Windows 优先 PowerShell 7 → Windows PowerShell → cmd）在工作区内
+  流式执行命令；支持 `cd` 切换目录（限制在工作区内）、超时 `taskkill` 终止、按块
+  解码 UTF-8 / OEM 输出。底部面板改为“终端”：本地标签页、+/×/下拉菜单、
+  `PowerShell 7.6.9` 版本行、`PS <cwd>>` 提示、命令历史、`Ctrl+L` 清空与停止按钮；
+  删除“测试输出”标签。
+- **验证**：真实环境执行 `Write-Output 你好`、`cd backend`、1 秒超时 kill；后端
+  单测、前端 typecheck / 58 Vitest / Playwright / 生产构建全过。
+- **相关文件**：`backend/app/services/console_service.py`、`backend/app/api/console.py`、
+  `backend/app/schemas/console.py`、`frontend/src/features/console/consoleStore.ts`、
+  `frontend/src/components/layout/BottomPanel.tsx`

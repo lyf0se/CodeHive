@@ -7,6 +7,7 @@ from app.api import (
     ai_settings,
     benchmarks,
     chat,
+    console,
     files,
     fs,
     health,
@@ -30,6 +31,7 @@ api_router.include_router(skills.router)
 api_router.include_router(mcp.router)
 api_router.include_router(memory.router)
 api_router.include_router(chat.router)
+api_router.include_router(console.router)
 api_router.include_router(agents.router)
 api_router.include_router(tests.router)
 api_router.include_router(metrics.router)

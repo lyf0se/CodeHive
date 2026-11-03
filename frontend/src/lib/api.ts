@@ -13,6 +13,8 @@ import type {
   CodeSymbol,
   ContextStats,
   Conversation,
+  ConsoleDone,
+  ConsoleInfo,
   FileContent,
   FileEntry,
   FileNode,
@@ -104,6 +106,14 @@ export interface ChatStreamHandlers {
   signal?: AbortSignal;
 }
 
+export interface ConsoleStreamHandlers {
+  onMeta?: (info: ConsoleInfo) => void;
+  onOutput?: (text: string, stream: "stdout" | "stderr") => void;
+  onDone?: (done: ConsoleDone) => void;
+  onError?: (message: string) => void;
+  signal?: AbortSignal;
+}
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -153,6 +163,93 @@ async function request<T>(
     throw new ApiError(response.status, error?.code ?? "request_failed", message);
   }
   return payload as T;
+}
+
+async function openEventStream(
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const url = `${API_BASE}${path}`;
+  const headers = () => ({
+    "Content-Type": "application/json",
+    Accept: "text/event-stream",
+    ...(getApiToken() ? { "X-API-Token": getApiToken() } : {}),
+  });
+  let response = await fetch(url, {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (response.status === 401) {
+    const token = await askApiToken();
+    if (token) {
+      response = await fetch(url, {
+        method: "POST",
+        headers: headers(),
+        body: JSON.stringify(body),
+        signal,
+      });
+    }
+  }
+  if (!response.ok) {
+    let message = `Request failed with ${response.status}`;
+    let code = "request_failed";
+    try {
+      const payload = await response.json();
+      message =
+        payload?.error?.message ??
+        (typeof payload?.detail === "string" ? payload.detail : message);
+      code = payload?.error?.code ?? code;
+    } catch {
+      /* non-JSON error body */
+    }
+    throw new ApiError(response.status, code, message);
+  }
+  if (!response.body) {
+    throw new ApiError(502, "stream_unavailable", "Streaming is not supported");
+  }
+  return response;
+}
+
+async function readEventStream(
+  response: Response,
+  onEvent: (event: string, payload: Record<string, unknown>) => void,
+): Promise<void> {
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const dispatch = (raw: string) => {
+    let event = "message";
+    const data: string[] = [];
+    for (const line of raw.split("\n")) {
+      if (line.startsWith("event:")) event = line.slice(6).trim();
+      else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
+    }
+    if (!data.length) return;
+    try {
+      onEvent(event, JSON.parse(data.join("\n")) as Record<string, unknown>);
+    } catch {
+      /* ignore malformed frames */
+    }
+  };
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      let index = buffer.indexOf("\n\n");
+      while (index !== -1) {
+        dispatch(buffer.slice(0, index));
+        buffer = buffer.slice(index + 2);
+        index = buffer.indexOf("\n\n");
+      }
+    }
+    if (buffer.trim()) dispatch(buffer);
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 function query(
@@ -680,6 +777,28 @@ export const api = {
       body: JSON.stringify(body),
     }),
   listTests: (id: string) => request<TestRun[]>(`/workspaces/${id}/tests`),
+  consoleInfo: (id: string) => request<ConsoleInfo>(`/workspaces/${id}/console`),
+  consoleStream: async (
+    id: string,
+    body: { command: string; cwd?: string; timeout_seconds?: number },
+    handlers: ConsoleStreamHandlers,
+  ) => {
+    const response = await openEventStream(
+      `/workspaces/${id}/console/stream`,
+      body,
+      handlers.signal,
+    );
+    await readEventStream(response, (event, payload) => {
+      if (event === "meta") handlers.onMeta?.(payload as unknown as ConsoleInfo);
+      else if (event === "stdout" || event === "stderr") {
+        handlers.onOutput?.(String(payload.text ?? ""), event);
+      } else if (event === "done") {
+        handlers.onDone?.(payload as unknown as ConsoleDone);
+      } else if (event === "error") {
+        handlers.onError?.(String(payload.message ?? "console failed"));
+      }
+    });
+  },
   generateTests: (id: string, body: { target: string; timeout_seconds?: number }) =>
     request<TestRun>(`/workspaces/${id}/tests/generate`, {
       method: "POST",
