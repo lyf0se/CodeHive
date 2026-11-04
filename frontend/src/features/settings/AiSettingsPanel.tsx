@@ -10,6 +10,7 @@ import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import type { AIConfig, AIProvider, AITestResult } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useSettingsStore } from "@/store/settings";
 import { ModelDirectorySection } from "./ModelDirectorySection";
 
 type Kind = "llm" | "embedding" | "rerank";
@@ -61,6 +62,7 @@ function localize(t: (key: string) => string, key: string, fallback: string): st
 }
 
 export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
+  const closeSettings = useSettingsStore((state) => state.closeSettings);
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const [llm, setLlm] = useState<Draft | null>(null);
@@ -237,20 +239,6 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
           <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-500">{t("ai.hint")}</p>
         </div>
         <div className="flex items-center gap-2">
-          <Badge tone={catalog.llm.configured ? "border-mint/25 bg-mint/10 text-mint" : "border-amber/25 bg-amber/10 text-amber"}>
-            {t("ai.llm")} · {catalog.llm.configured ? t("common.configured") : t("common.notConfigured")}
-          </Badge>
-          <Badge tone={catalog.embedding.configured ? "border-mint/25 bg-mint/10 text-mint" : "border-amber/25 bg-amber/10 text-amber"}>
-            {t("ai.embedding")} · {catalog.embedding.configured ? t("common.configured") : t("common.notConfigured")}
-          </Badge>
-          <Badge tone={catalog.rerank.configured && catalog.rerank.enabled ? "border-mint/25 bg-mint/10 text-mint" : "border-amber/25 bg-amber/10 text-amber"}>
-            {t("ai.rerank")} ·{" "}
-            {catalog.rerank.configured
-              ? catalog.rerank.enabled
-                ? t("common.configured")
-                : t("ai.rerankOff")
-              : t("common.notConfigured")}
-          </Badge>
         </div>
       </div>
 
@@ -432,7 +420,10 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
         )}
       </div>
 
-      <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-4">
+      <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-line pt-4">
+        <Button variant="secondary" onClick={() => closeSettings()}>
+          {t("common.cancel")}
+        </Button>
         <Button variant="primary" onClick={() => save.mutate()} loading={save.isPending}>
           <Check className="h-3.5 w-3.5" />
           {t("ai.save")}
@@ -485,7 +476,8 @@ function ProviderCard({
 }) {
   const { t } = useI18n();
   const isCustom = preset?.custom ?? false;
-  const showKey = preset?.requires_key ?? true;
+  // 自定义端点同样需要密钥（界面保持一致）
+  const showKey = isCustom ? true : (preset?.requires_key ?? true);
   const models = preset?.models ?? [];
 
   const datalistId = useMemo(() => `ai-models-${kind}`, [kind]);
@@ -496,7 +488,7 @@ function ProviderCard({
   return (
     <div className="rounded-xl border border-line bg-white/[0.02] p-4">
       <div className="flex items-center justify-between">
-        <span className="text-ui font-medium text-slate-200">{title}</span>
+        <span className="text-ui font-medium text-slate-200" style={{ display: "none" }}>{title}</span>
         {preset?.docs_url ? (
           <a
             href={preset.docs_url}
@@ -571,6 +563,19 @@ function ProviderCard({
               />
             </div>
             <div>
+              <Label>{t("ai.baseUrl")}</Label>
+              <Input
+                value={draft.baseUrl}
+                onChange={(event) => onChange({ ...draft, baseUrl: event.target.value })}
+                placeholder="https://gateway.example/v1"
+                className="h-9 font-mono text-meta"
+                spellCheck={false}
+              />
+              <p className="mt-1 text-micro leading-relaxed text-slate-500">
+                {t("ai.baseUrlHint")}
+              </p>
+            </div>
+            <div>
               <Label>{t("ai.protocol")}</Label>
               <select
                 value={protocol}
@@ -584,7 +589,7 @@ function ProviderCard({
           </div>
         ) : null}
 
-        <div>
+        <div className={isCustom ? "hidden" : undefined}>
           <Label>{t("ai.provider")}</Label>
           <div className="relative">
             <select
@@ -635,7 +640,7 @@ function ProviderCard({
         )}
 
         {/* 自定义设置（默认折叠）：模型、API 地址、采样参数 */}
-        <div className="rounded-lg border border-line/70">
+        <div className={cn("rounded-lg border border-line/70", isCustom && "hidden")}>
           <button
             type="button"
             onClick={() => setCustomOpen((value) => !value)}
