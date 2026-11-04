@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
@@ -135,7 +135,8 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
         offset,
       }),
   });
-  const items = entries.data?.items ?? [];
+  // 稳定数组身份：entries.data 未变时不再触发下方 effect（exhaustive-deps）。
+  const items = useMemo(() => entries.data?.items ?? [], [entries.data]);
   const total = entries.data?.total ?? 0;
   const selected = items.find((entry) => entry.id === selectedId) ?? null;
 

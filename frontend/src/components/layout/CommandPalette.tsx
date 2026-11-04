@@ -240,6 +240,9 @@ export function CommandPalette({
       });
     }
     return items;
+    // applyLatestDiff 刻意不进依赖：它是每次渲染新建的回调，
+    // 加入会让 commands 数组在无关渲染时全部重建。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     current,
     workspaces,

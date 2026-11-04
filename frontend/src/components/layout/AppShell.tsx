@@ -233,6 +233,9 @@ export function AppShell() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
+    // 刻意只依赖 reviewMode：handler 只在评审模式开启时注册，
+    // exitReview 的闭包内容由当前渲染保证最新（事件每次触发时读取）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reviewMode]);
 
   if (workspaces.isLoading) {

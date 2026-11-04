@@ -9,7 +9,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { PageLoading } from "@/components/ui/Spinner";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
-import type { RepoMapEntry, RepoMapNode } from "@/lib/types";
+import type { RepoMapNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export default function CodeMapPage() {

@@ -32,7 +32,7 @@ import { cn, formatDuration, timeAgo } from "@/lib/utils";
 import { PrPanel } from "./PrPanel";
 import { SpecGraph, hasSpecContent, type RunSpec } from "./SpecGraph";
 
-interface ResultCitation extends Citation {}
+type ResultCitation = Citation;
 
 function reviewTone(value?: string): string {
   if (value === "pass") return "border-mint/25 bg-mint/10 text-mint";

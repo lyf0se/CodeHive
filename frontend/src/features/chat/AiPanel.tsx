@@ -299,8 +299,15 @@ export function AiPanel({
     enabled: open,
     staleTime: 60_000,
   });
-  const workspaceChanges = git.data?.available ? git.data.changes : [];
-  const runtimeTests = Array.isArray(liveTests.data) ? liveTests.data : [];
+  // 稳定数组身份，避免下方 useMemo 每次渲染都重算（react-hooks/exhaustive-deps）。
+  const workspaceChanges = useMemo(
+    () => (git.data?.available ? git.data.changes : []),
+    [git.data],
+  );
+  const runtimeTests = useMemo(
+    () => (Array.isArray(liveTests.data) ? liveTests.data : []),
+    [liveTests.data],
+  );
   const runtimeServers = Array.isArray(mcpServers.data) ? mcpServers.data : [];
   const suggestions = useMemo(
     () =>
@@ -448,12 +455,18 @@ export function AiPanel({
     if (newSessionTick === lastNewSessionTick.current) return;
     lastNewSessionTick.current = newSessionTick;
     handleNewSession();
+    // 刻意只依赖 tick：handleNewSession 每次渲染都是新身份，
+    // 加进依赖会在无关渲染时重复开新会话。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [newSessionTick]);
 
   useEffect(() => {
     if (!requestedConversationId) return;
     void switchTab(requestedConversationId);
     consumeConversation();
+    // switchTab 闭包读取的 tab 状态由 requestedConversationId 驱动，
+    // 按需触发即可；加依赖会导致同一请求重复切换。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestedConversationId, consumeConversation]);
 
   const updateMenu = (value: string, caret: number) => {
@@ -463,7 +476,7 @@ export function AiPanel({
       setMenu({ kind: "skill", query: skill[1] });
       return;
     }
-    const file = /(?:^|\s)@([\w./\-]*)$/.exec(before);
+    const file = /(?:^|\s)@([\w./-]*)$/.exec(before);
     if (file) {
       setMenu({ kind: "file", query: file[1] });
       return;
@@ -477,7 +490,7 @@ export function AiPanel({
   };
 
   const pickFile = (path: string) => {
-    setInput((value) => value.replace(/@([\w./\-]*)$/, `@${path} `));
+    setInput((value) => value.replace(/@([\w./-]*)$/, `@${path} `));
     setMenu(null);
   };
 
