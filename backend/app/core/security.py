@@ -154,6 +154,29 @@ def contains_secret(text: str) -> bool:
     return any(pattern.search(sample) for pattern in SECRET_PATTERNS)
 
 
+def redact_secrets(text: str) -> str:
+    """Mask credential-looking spans so tool output can enter the LLM context."""
+    for pattern in SECRET_PATTERNS:
+        text = pattern.sub("[REDACTED]", text)
+    return text
+
+
+SENSITIVE_PATH_PARTS = {".git", ".svn", ".hg"}
+
+
+def is_sensitive_relative_path(relative: str) -> bool:
+    """True for VCS metadata and dot-env files the product keeps off-limits.
+
+    Single source of truth shared by the HTTP file API, the agent read tools
+    and the patch writer (audit finding: the agent tools bypassed the policy
+    that file_service enforced).
+    """
+    parts = re.split(r"[\\/]", relative)
+    if any(part in SENSITIVE_PATH_PARTS for part in parts):
+        return True
+    return bool(parts) and parts[-1].startswith(".env")
+
+
 def should_ignore_path(name: str, suffix: str = "", is_dir: bool = False) -> bool:
     parts = re.split(r"[\\/]", name)
     if any(part in IGNORED_DIRS for part in parts):

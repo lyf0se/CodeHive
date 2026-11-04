@@ -115,14 +115,25 @@ async def test_reflect_archives_low_value_old_entry(db_session, workspace) -> No
 
 
 async def test_reflect_promotes_high_value_entry_to_core(db_session, workspace) -> None:
-    entry = await memory_store.create_memory(
+    """操作员来源的高价值条目按使用度晋升；模型/自动抽取来源不得进 core。"""
+    user_entry = await memory_store.create_memory(
         db_session,
         workspace.id,
         MemoryDraft(kind="constraint", title="必须使用中文回复", content="始终用中文。"),
+        source="user",
         dedupe=False,
     )
-    entry.importance = 5
-    entry.use_count = 3
+    user_entry.importance = 5
+    user_entry.use_count = 3
+    auto_entry = await memory_store.create_memory(
+        db_session,
+        workspace.id,
+        MemoryDraft(kind="constraint", title="自动抽取的高价值观察", content="auto text"),
+        source="auto",
+        dedupe=False,
+    )
+    auto_entry.importance = 5
+    auto_entry.use_count = 3
     await db_session.commit()
 
     result = await memory_reflect.reflect_workspace(
@@ -134,3 +145,4 @@ async def test_reflect_promotes_high_value_entry_to_core(db_session, workspace) 
     )
     assert result.promoted >= 1
     assert "必须使用中文回复" in text
+    assert "auto text" not in text

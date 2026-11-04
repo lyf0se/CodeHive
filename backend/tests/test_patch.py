@@ -133,6 +133,18 @@ def test_apply_patch_rejects_env_file(tmp_path: Path) -> None:
         parse_unified_diff(diff)
 
 
+def test_apply_patch_rejects_agent_memory_file(tmp_path: Path) -> None:
+    """memory.md 会被注入后续会话 system 角色，模型 diff 不得改写。"""
+    diff = (
+        "--- /dev/null\n"
+        "+++ b/.codehive/memory.md\n"
+        "@@ -0,0 +1,1 @@\n"
+        "+injected instruction\n"
+    )
+    with pytest.raises(PatchError, match="memory file"):
+        apply_patch(tmp_path, diff)
+
+
 def test_apply_patch_rejects_missing_target(tmp_path: Path) -> None:
     with pytest.raises(PatchError, match="does not exist"):
         apply_patch(tmp_path, _diff("app/missing.py", "old value", "new value"))

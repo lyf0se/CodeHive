@@ -538,6 +538,9 @@ async def refresh_core_memory(
                 MemoryEntry.scope == "project",
                 MemoryEntry.superseded_by.is_(None),
                 MemoryEntry.archived_at.is_(None),
+                # core memory 以 role=system 注入提示词，只允许操作员确认过
+                # 的内容（审计发现：模型写入/自动抽取不得晋升为 system 指令）。
+                MemoryEntry.source == "user",
                 or_(
                     MemoryEntry.pinned.is_(True),
                     and_(
@@ -587,6 +590,8 @@ async def refresh_global_core_memory(db: AsyncSession) -> Path:
                 MemoryEntry.scope == "global",
                 MemoryEntry.superseded_by.is_(None),
                 MemoryEntry.archived_at.is_(None),
+                # 与 refresh_core_memory 相同：system 级内容只来自操作员。
+                MemoryEntry.source == "user",
                 or_(
                     MemoryEntry.pinned.is_(True),
                     and_(

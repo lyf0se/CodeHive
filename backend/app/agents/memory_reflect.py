@@ -198,6 +198,9 @@ async def reflect_entries(
         for entry in ordered
         if entry.superseded_by is None
         and entry.archived_at is None
+        # 晋升 = 进入 core memory（role=system）；只统计操作员来源，
+        # 与 memory_store.refresh_core_memory 的过滤保持一致。
+        and entry.source == "user"
         and (
             entry.pinned
             or (

@@ -60,6 +60,10 @@ def _clean_path(raw: str) -> str:
         raise PatchError(f"unsafe patch path: {raw}")
     if pure.name.startswith(".env"):
         raise PatchError(f"refusing to patch environment file: {value}")
+    if pure.parts[-2:] == (".codehive", "memory.md"):
+        # 记忆文件会被 load_memory 以 role=system 注入后续会话；模型 diff
+        # 不得改写这条通道（改写请走记忆 API / 让用户编辑）。
+        raise PatchError(f"refusing to patch agent memory file: {value}")
     return pure.as_posix()
 
 

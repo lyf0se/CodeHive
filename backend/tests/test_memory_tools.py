@@ -90,15 +90,13 @@ async def test_remember_tool_writes_kind_and_pinned(db_session, workspace) -> No
 
     assert result["ok"] is True
     rows = await memory_store.list_entries(db_session, workspace.id)
-    assert any(row.kind == "decision" and row.pinned for row in rows)
+    row = next(row for row in rows if row.kind == "decision" and row.pinned)
+    # 模型发起的写入不再伪装成用户输入（core memory 晋升只认 operator 来源）。
+    assert row.source == "model"
 
 
-async def test_remember_tool_supports_global_scope(
-    db_session, workspace, monkeypatch, tmp_path
-) -> None:
-    global_path = tmp_path / "home" / ".codehive" / "memory.md"
-    monkeypatch.setattr(memory, "global_memory_path", lambda: global_path)
-
+async def test_remember_tool_rejects_global_scope(db_session, workspace) -> None:
+    """跨工作区注入通道已关闭：模型只能写本工作区记忆。"""
     result, _ = await run_builtin(
         "remember",
         {"text": "全局偏好", "kind": "preference", "scope": "global"},
@@ -108,13 +106,31 @@ async def test_remember_tool_supports_global_scope(
         workspace_id=workspace.id,
     )
 
-    assert result["ok"] is True
-    assert "全局偏好" in global_path.read_text(encoding="utf-8")
-    rows = await memory_store.list_entries(db_session, workspace.id, scope="global")
-    try:
-        assert any(row.title == "全局偏好" for row in rows)
-    finally:
-        await db_session.execute(
-            delete(MemoryEntry).where(MemoryEntry.scope == "global")
-        )
-        await db_session.commit()
+    assert result["ok"] is False
+    assert "scope" in result["error"]
+
+
+async def test_core_memory_promotion_requires_operator_source(
+    db_session, workspace, tmp_path
+) -> None:
+    """core memory 以 role=system 注入：模型/自动抽取来源不得晋升。"""
+    await memory_store.create_memory(
+        db_session,
+        workspace.id,
+        MemoryDraft(kind="fact", title="模型写入", content="model text"),
+        source="model",
+        pinned=True,
+    )
+    await memory_store.create_memory(
+        db_session,
+        workspace.id,
+        MemoryDraft(kind="fact", title="用户确认", content="user text"),
+        source="user",
+        pinned=True,
+    )
+    await db_session.commit()
+
+    path = await memory_store.refresh_core_memory(db_session, workspace.id, tmp_path)
+    text = path.read_text(encoding="utf-8")
+    assert "用户确认" in text
+    assert "model text" not in text

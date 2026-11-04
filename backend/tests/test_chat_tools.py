@@ -39,6 +39,62 @@ async def test_read_file_blocks_path_escape(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_read_file_blocks_sensitive_paths(tmp_path: Path) -> None:
+    """审计发现 ReadFile.SensitivePathPolicyBypass：agent 读工具与文件 API 同策略。"""
+    (tmp_path / ".env").write_text("API_KEY=x\n", encoding="utf-8")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+
+    env_result, _ = await run_builtin(
+        "read_file",
+        {"path": ".env"},
+        db=None,  # type: ignore[arg-type]
+        index_job_id=None,
+        root=tmp_path,
+    )
+    git_result, _ = await run_builtin(
+        "read_file",
+        {"path": ".git/config"},
+        db=None,  # type: ignore[arg-type]
+        index_job_id=None,
+        root=tmp_path,
+    )
+
+    assert env_result["ok"] is False
+    assert "sensitive" in env_result["error"]
+    assert git_result["ok"] is False
+    assert "sensitive" in git_result["error"]
+
+
+@pytest.mark.asyncio
+async def test_grep_single_file_path_skips_sensitive_files(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("API_KEY=canary-token\n", encoding="utf-8")
+
+    result, _ = await run_builtin(
+        "grep",
+        {"pattern": "canary", "path": ".env"},
+        db=None,  # type: ignore[arg-type]
+        index_job_id=None,
+        root=tmp_path,
+    )
+
+    assert result["ok"] is True
+    assert result["matches"] == []
+
+
+def test_tool_message_content_redacts_secret_patterns() -> None:
+    from app.agents.chat_tools import tool_message_content
+
+    leaked = tool_message_content(
+        "read_file",
+        {"content": "aws key AKIAIOSFODNN7EXAMPLE and sk-" + "a" * 24},
+    )
+    assert "AKIAIOSFODNN7EXAMPLE" not in leaked
+    assert "[REDACTED]" in leaked
+    assert ("sk-" + "a" * 24) not in leaked
+
+
+@pytest.mark.asyncio
 async def test_todo_write_filters_empty_items() -> None:
     result, _ = await run_builtin(
         "todo_write",

@@ -1302,6 +1302,41 @@ async def _run_tool_loop(
                         )
                         continue
 
+                if call.name == "remember" and prepared.approval_mode != "full":
+                    # 审计发现 AgentMemory.CoreMemory.SystemPromptInjection：
+                    # 模型写入长期记忆（并可能进入 core memory / memory.md，
+                    # 以 role=system 回注）必须经用户确认；full 模式视为用户
+                    # 已整体授权。
+                    item = interactions.create(
+                        "approval", {"tool": "remember", "args": call.arguments}
+                    )
+                    yield "approval", {
+                        "id": item.id,
+                        "tool": "remember",
+                        "args": summarize_arguments(call.arguments),
+                        "server": "memory",
+                    }
+                    decision = await interactions.wait(item)
+                    if not decision or not decision.get("approved"):
+                        output = {
+                            "ok": False,
+                            "error": "user rejected the memory write",
+                        }
+                        yield "step", {
+                            "id": call.id,
+                            "tool": call.name,
+                            "status": "error",
+                            "summary": "rejected",
+                        }
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": call.id,
+                                "content": tool_message_content(call.name, output),
+                            }
+                        )
+                        continue
+
                 output, citations = await _execute_tool(
                     call.name, call.arguments, prepared, mapping
                 )

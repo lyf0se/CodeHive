@@ -18,6 +18,8 @@ from app.core.config import settings
 from app.core.security import (
     PathEscapeError,
     is_binary_bytes,
+    is_sensitive_relative_path,
+    redact_secrets,
     resolve_within,
     should_ignore_path,
 )
@@ -42,7 +44,9 @@ TOOL_OUTPUT_CHARS = {"explore_code": 30000}
 
 def tool_message_content(name: str, output: dict[str, Any]) -> str:
     """工具结果进入模型上下文前的截断；explore_code 需要比普通工具更宽。"""
-    return json.dumps(output, ensure_ascii=False)[: TOOL_OUTPUT_CHARS.get(name, 6000)]
+    text = json.dumps(output, ensure_ascii=False)
+    # 工具输出可能携带工作区文件内容（read_file/grep），进上下文前先脱敏。
+    return redact_secrets(text)[: TOOL_OUTPUT_CHARS.get(name, 6000)]
 
 
 BUILTIN_SCHEMAS: list[dict[str, Any]] = [
@@ -208,8 +212,8 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "remember",
             "description": (
-                "把一条长期有效的偏好、约束或事实写入长期记忆。"
-                "scope=project 写工作区，scope=global 写用户级；pinned=true 会进入 core memory。"
+                "把一条长期有效的偏好、约束或事实写入本工作区的长期记忆。"
+                "pinned=true 会进入 core memory；跨工作区的全局记忆由用户在界面里管理，模型不可写。"
             ),
             "parameters": {
                 "type": "object",
@@ -223,7 +227,7 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
                     },
                     "scope": {
                         "type": "string",
-                        "enum": ["project", "global"],
+                        "enum": ["project"],
                     },
                     "pinned": {"type": "boolean"},
                 },
@@ -362,7 +366,13 @@ def summarize_arguments(raw: str, limit: int = 80) -> str:
 def _iter_source_files(base: Path, root: Path) -> Any:
     """遍历工作区里的源码文件，跳过忽略目录与二进制/锁文件。"""
     if base.is_file():
-        yield base
+        try:
+            relative = base.relative_to(root).as_posix()
+        except ValueError:
+            return
+        # 指定单文件时也走同一敏感路径策略，防止 grep(path='.env') 直读。
+        if not is_sensitive_relative_path(relative):
+            yield base
         return
     stack = [base]
     seen = 0
@@ -511,6 +521,10 @@ async def run_builtin(
             target = resolve_within(root, raw_path)
         except PathEscapeError as exc:
             return {"ok": False, "error": str(exc)}, []
+        if is_sensitive_relative_path(raw_path):
+            # 与 HTTP 文件 API（file_service._guard）同一策略：VCS 元数据与
+            # .env* 不对模型开放（审计发现 ReadFile.SensitivePathPolicyBypass）。
+            return {"ok": False, "error": f"sensitive path is not accessible: {raw_path}"}, []
         if not target.is_file():
             return {"ok": False, "error": f"file not found: {raw_path}"}, []
         try:
@@ -629,8 +643,11 @@ async def run_builtin(
         pinned = bool(arguments.get("pinned", True))
         if kind not in MEMORY_KINDS or kind == "episode":
             return {"ok": False, "error": f"unknown kind: {kind}"}, []
-        if scope not in {"project", "global"}:
-            return {"ok": False, "error": f"unknown scope: {scope}"}, []
+        if scope != "project":
+            return {
+                "ok": False,
+                "error": "scope must be 'project': cross-workspace memories are operator-managed",
+            }, []
         try:
             path = append_memory(root, text, scope=scope)
         except (OSError, ValueError) as exc:
@@ -647,7 +664,9 @@ async def run_builtin(
                         content=text[:1500],
                     ),
                     scope=scope,
-                    source="user",
+                    # 模型发起的写入不再伪装成用户输入；core memory 晋升
+                    # 只接受 source="user"（见 memory_store.refresh_core_memory）。
+                    source="model",
                     pinned=pinned,
                 )
                 await db.commit()

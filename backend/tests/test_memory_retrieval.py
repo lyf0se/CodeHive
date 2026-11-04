@@ -168,6 +168,7 @@ async def test_refresh_global_core_memory_writes_global_file(
         None,
         MemoryDraft(kind="constraint", title="全局约束", content="始终使用中文。"),
         scope="global",
+        source="user",
         pinned=True,
     )
     await db_session.commit()
