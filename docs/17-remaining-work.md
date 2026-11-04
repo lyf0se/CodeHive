@@ -138,6 +138,9 @@
 - [x] **S13 · 部署加固（D 组部分）**（2026-11-04）：后端镜像加 HEALTHCHECK（curl /api/health，
   start-period 90s 覆盖冷启动迁移），compose 里前端改为 `depends_on: service_healthy`。
 
+- [x] **S15 · CR-20 文档索引**（2026-11-04）：`docs/00` 更新为 v0.5——
+  状态表对齐实现（Redis 已移除、509/74 测试、新增模型配置/用量观测/安全边界行），
+  新增 §9「代码导航（按职责找文件）」与"接手维护"阅读顺序。
 剩余：CR-12（异常治理）、CR-16（nested-transaction 测试隔离完整版）、
 CR-18 前端（AiPanel 拆分 + 消息分页 UI + SSE 统一）、CR-20（文档索引）、
 容器非 root 用户（需要真实镜像回归后再做）、评测面板增强、增量索引、多模态输入。
