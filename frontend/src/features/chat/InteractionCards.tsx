@@ -1,0 +1,159 @@
+import { MessageSquare, ShieldCheck } from "lucide-react";
+
+import { Button } from "@/components/ui/Button";
+import { Input } from "@/components/ui/Field";
+import { useI18n } from "@/i18n";
+import { cn } from "@/lib/utils";
+import type { ChatInteractionRecord } from "@/store/chatInteractions";
+import type { ChatInteraction } from "./useChatSession";
+
+export function InlineInteraction({
+  interaction,
+  answer,
+  setAnswer,
+  onResolve,
+}: {
+  interaction: ChatInteraction;
+  answer: string;
+  setAnswer: (value: string) => void;
+  onResolve: (body: { approved?: boolean; answer?: string }) => Promise<void>;
+}) {
+  const { t } = useI18n();
+  if (interaction.kind === "approval") {
+    return (
+      <div className="rounded-xl border border-amber/30 bg-amber/[0.06] p-3">
+        <div className="flex items-center gap-1.5">
+          <ShieldCheck className="h-3.5 w-3.5 text-amber" />
+          <span className="mono-label text-amber/80">{t("chat.approvalTitle")}</span>
+          <span className="ml-auto h-1.5 w-1.5 animate-pulse rounded-full bg-amber" />
+        </div>
+        <p className="mt-2 text-meta leading-relaxed text-slate-300">
+          {t("chat.approvalBody", { tool: interaction.data.tool })}
+        </p>
+        {interaction.data.args ? (
+          <pre className="mt-2 max-h-24 overflow-auto rounded-md border border-line bg-ink-950/70 p-2 font-mono text-tiny text-slate-400">
+            {interaction.data.args}
+          </pre>
+        ) : null}
+        <div className="mt-2 flex justify-end gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => void onResolve({ approved: false })}
+          >
+            {t("chat.deny")}
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => void onResolve({ approved: true })}
+          >
+            {t("chat.allow")}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-xl border border-accent/25 bg-accent/[0.05] p-3">
+      <div className="flex items-center gap-1.5">
+        <MessageSquare className="h-3.5 w-3.5 text-accent" />
+        <span className="mono-label">{t("chat.questionTitle")}</span>
+        <span className="ml-auto h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
+      </div>
+      <p className="mt-2 text-meta leading-relaxed text-slate-300">
+        {interaction.data.question}
+      </p>
+      <div className="mt-2 space-y-1">
+        {interaction.data.options?.map((option) => (
+          <button
+            key={option}
+            type="button"
+            onClick={() => void onResolve({ answer: option })}
+            className="w-full rounded-md border border-line bg-white/[0.02] px-2 py-1.5 text-left text-meta text-slate-300 transition hover:border-accent/30 hover:text-slate-100"
+          >
+            {option}
+          </button>
+        ))}
+      </div>
+      {interaction.data.allow_free_text !== false ? (
+        <div className="mt-2 flex items-center gap-1.5">
+          <Input
+            value={answer}
+            onChange={(event) => setAnswer(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && answer.trim()) {
+                event.preventDefault();
+                void onResolve({ answer: answer.trim() });
+              }
+            }}
+            placeholder={t("chat.answerPlaceholder")}
+            className="h-8 text-meta"
+          />
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={!answer.trim()}
+            onClick={() => void onResolve({ answer: answer.trim() })}
+          >
+            {t("chat.submit")}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function ResolvedInteraction({
+  interaction,
+}: {
+  interaction: ChatInteractionRecord;
+}) {
+  const { t } = useI18n();
+  const approval = interaction.kind === "approval";
+  const Icon = approval ? ShieldCheck : MessageSquare;
+
+  return (
+    <div className="rounded-xl border border-line bg-white/[0.02] p-3">
+      <div className="flex items-center gap-1.5">
+        <Icon className="h-3.5 w-3.5 text-slate-500" />
+        <span className="mono-label">
+          {t(approval ? "chat.approvalTitle" : "chat.questionTitle")}
+        </span>
+        <span className="ml-auto font-mono text-tiny text-slate-600">
+          {t("chat.interactionResolved")}
+        </span>
+      </div>
+      {approval ? (
+        <>
+          <p className="mt-2 text-meta leading-relaxed text-slate-300">
+            {t("chat.approvalBody", { tool: interaction.tool ?? "—" })}
+          </p>
+          {interaction.args ? (
+            <pre className="mt-1.5 max-h-24 overflow-auto rounded-md border border-line bg-ink-950/70 p-2 font-mono text-tiny text-slate-400">
+              {interaction.args}
+            </pre>
+          ) : null}
+          <p
+            className={cn(
+              "mt-1.5 text-meta",
+              interaction.approved ? "text-mint" : "text-rose",
+            )}
+          >
+            {t(interaction.approved ? "chat.allowed" : "chat.denied")}
+          </p>
+        </>
+      ) : (
+        <>
+          <p className="mt-2 text-meta leading-relaxed text-slate-300">
+            {interaction.question}
+          </p>
+          <p className="mt-1.5 text-meta text-slate-400">
+            {t("chat.answered")}: {interaction.answer ?? "—"}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}

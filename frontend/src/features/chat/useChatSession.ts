@@ -24,6 +24,9 @@ import {
 export type ChatInteraction =
   | { kind: "approval"; data: ChatApproval }
   | { kind: "question"; data: ChatQuestion };
+
+/** CR-18：消息分页页大小（首屏与"加载更早"共用）。 */
+const MESSAGE_PAGE_SIZE = 50;
 import {
   consumePendingConversation,
   OPEN_CONVERSATION_EVENT,
@@ -75,6 +78,9 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   const [conversationQuery, setConversationQuery] = useState("");
   const [conversationLimit, setConversationLimit] = useState(50);
   const [pending, setPending] = useState(false);
+  // CR-18：消息游标分页——首屏只拉一页，"加载更早"按 before 游标回补。
+  const [hasEarlier, setHasEarlier] = useState(false);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [interaction, setInteraction] = useState<ChatInteraction | null>(null);
   const [queuedByKey, setQueuedByKey] = useState<QueueMap>(() => readQueues());
   const currentQueueKey = queueKey(workspaceId, conversationId);
@@ -146,6 +152,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     setConversationId(null);
     setInput("");
     setPending(false);
+    setHasEarlier(false);
     setConversationQuery("");
     setConversationLimit(50);
     migrateQueueRef.current = false;
@@ -161,6 +168,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     setConversationId(null);
     setInput("");
     setPending(false);
+    setHasEarlier(false);
   };
 
   const openConversation = async (id: string) => {
@@ -168,13 +176,44 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     migrateQueueRef.current = false;
     abort();
     try {
-      const history = await api.messages(workspaceId, id);
+      const history = await api.messages(workspaceId, id, {
+        limit: MESSAGE_PAGE_SIZE,
+      });
       setConversationId(id);
       setMessages(history.map(toUiMessage));
+      setHasEarlier(history.length >= MESSAGE_PAGE_SIZE);
     } catch (error) {
       toast.error(t("chat.historyFailed"), {
         description: error instanceof Error ? error.message : undefined,
       });
+    }
+  };
+
+  /** CR-18：以当前最早一条为游标向前回补一页，插到列表头部。 */
+  const loadEarlier = async () => {
+    if (!workspaceId || !conversationId || pending || loadingEarlier) return;
+    const oldest = messages[0];
+    if (!oldest) return;
+    setLoadingEarlier(true);
+    try {
+      const older = await api.messages(workspaceId, conversationId, {
+        limit: MESSAGE_PAGE_SIZE,
+        before: oldest.id,
+      });
+      setMessages((prev) => {
+        const known = new Set(prev.map((item) => item.id));
+        const prepend = older
+          .map(toUiMessage)
+          .filter((item) => !known.has(item.id));
+        return [...prepend, ...prev];
+      });
+      setHasEarlier(older.length >= MESSAGE_PAGE_SIZE);
+    } catch (error) {
+      toast.error(t("chat.historyFailed"), {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      setLoadingEarlier(false);
     }
   };
 
@@ -211,7 +250,11 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     const timer = window.setInterval(() => {
       void (async () => {
         try {
-          const history = await api.messages(workspaceId, conversationId);
+          // CR-18：轮询固定取最大窗口（200）——比首屏页大，覆盖已加载的历史，
+          // 未匹配到的本地消息在下方按"更早"与"未落库"分别保留。
+          const history = await api.messages(workspaceId, conversationId, {
+            limit: 200,
+          });
           if (cancelled) return;
           setMessages((prev) => {
             const local = new Map(prev.map((item) => [item.id, item]));
@@ -221,10 +264,15 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
               return existing ? { ...next, elapsedMs: existing.elapsedMs } : next;
             });
             const known = new Set(mapped.map((item) => item.id));
+            // 比本次窗口更早的历史（用户翻过页）保留在头部。
+            const earlier = prev.filter(
+              (item) =>
+                !known.has(item.id) && !item.streaming && !item.failed,
+            );
             const unsaved = prev.filter(
               (item) => !known.has(item.id) && (item.failed || item.streaming),
             );
-            return [...mapped, ...unsaved];
+            return [...earlier, ...mapped, ...unsaved];
           });
         } catch {
           /* 轮询失败不打断当前会话 */
@@ -519,6 +567,10 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     input,
     setInput,
     pending,
+    // CR-18：消息游标分页（"加载更早"）。
+    hasEarlier,
+    loadingEarlier,
+    loadEarlier,
     queued,
     removeQueued,
     interaction,

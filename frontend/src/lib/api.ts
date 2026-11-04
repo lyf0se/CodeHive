@@ -1,4 +1,5 @@
 import { askApiToken, getApiToken } from "@/lib/auth";
+import { readSSE } from "@/lib/sse";
 import type {
   AIConfig,
   AgentDiff,
@@ -244,38 +245,12 @@ async function readEventStream(
   response: Response,
   onEvent: (event: string, payload: Record<string, unknown>) => void,
 ): Promise<void> {
-  const reader = response.body!.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  const dispatch = (raw: string) => {
-    let event = "message";
-    const data: string[] = [];
-    for (const line of raw.split("\n")) {
-      if (line.startsWith("event:")) event = line.slice(6).trim();
-      else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
-    }
-    if (!data.length) return;
+  for await (const message of readSSE(response)) {
     try {
-      onEvent(event, JSON.parse(data.join("\n")) as Record<string, unknown>);
+      onEvent(message.event, message.payload);
     } catch {
-      /* ignore malformed frames */
+      /* 保持既有语义：单个回调异常不影响后续帧 */
     }
-  };
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-      let index = buffer.indexOf("\n\n");
-      while (index !== -1) {
-        dispatch(buffer.slice(0, index));
-        buffer = buffer.slice(index + 2);
-        index = buffer.indexOf("\n\n");
-      }
-    }
-    if (buffer.trim()) dispatch(buffer);
-  } finally {
-    reader.releaseLock();
   }
 }
 
@@ -538,25 +513,9 @@ export const api = {
       throw new ApiError(502, "stream_unavailable", "Streaming is not supported");
     }
 
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
     let failure: Error | null = null;
 
-    const dispatch = (raw: string) => {
-      let event = "message";
-      const data: string[] = [];
-      for (const line of raw.split("\n")) {
-        if (line.startsWith("event:")) event = line.slice(6).trim();
-        else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
-      }
-      if (!data.length) return;
-      let payload: Record<string, unknown>;
-      try {
-        payload = JSON.parse(data.join("\n")) as Record<string, unknown>;
-      } catch {
-        return;
-      }
+    const dispatch = (event: string, payload: Record<string, unknown>) => {
       if (event === "meta") handlers.onMeta?.(payload as unknown as ChatStreamMeta);
       else if (event === "approval") handlers.onApproval?.(payload as unknown as ChatApproval);
       else if (event === "question") handlers.onQuestion?.(payload as unknown as ChatQuestion);
@@ -570,21 +529,8 @@ export const api = {
       }
     };
 
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-        let index = buffer.indexOf("\n\n");
-        while (index !== -1) {
-          dispatch(buffer.slice(0, index));
-          buffer = buffer.slice(index + 2);
-          index = buffer.indexOf("\n\n");
-        }
-      }
-      if (buffer.trim()) dispatch(buffer);
-    } finally {
-      reader.releaseLock();
+    for await (const message of readSSE(response)) {
+      dispatch(message.event, message.payload);
     }
 
     if (failure) throw failure;
@@ -787,9 +733,13 @@ export const api = {
     request<ContextStats>(
       `/workspaces/${id}/conversations/${conversationId}/context`,
     ),
-  messages: (id: string, conversationId: string) =>
+  messages: (
+    id: string,
+    conversationId: string,
+    opts: { limit?: number; before?: string } = {},
+  ) =>
     request<ChatMessage[]>(
-      `/workspaces/${id}/conversations/${conversationId}/messages`,
+      `/workspaces/${id}/conversations/${conversationId}/messages${query(opts)}`,
     ),
 
   createRun: (
