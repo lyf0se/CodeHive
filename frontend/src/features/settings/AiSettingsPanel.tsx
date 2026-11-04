@@ -10,6 +10,7 @@ import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import type { AIConfig, AIProvider, AITestResult } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { ModelDirectorySection } from "./ModelDirectorySection";
 
 type Kind = "llm" | "embedding" | "rerank";
 
@@ -284,6 +285,12 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
             </>
           }
         />
+      </div>
+
+      <div className="mt-4 border-t border-line pt-4">
+        <div className="mono-label mb-2">{t("ai.dirTitle")}</div>
+        <p className="mb-3 max-w-2xl text-xs leading-relaxed text-slate-500">{t("ai.dirHint")}</p>
+        <ModelDirectorySection providers={catalog.catalog.llm} />
       </div>
 
       <div className="mt-4 rounded-xl border border-line bg-white/[0.02] p-4">

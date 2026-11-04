@@ -96,9 +96,28 @@ async def load_into_runtime(session: AsyncSession) -> AIConfig:
     row = await session.get(AISettings, SINGLETON_ID)
     config = config_from_row(row) if row else env_config()
     config = replace(config, embedding_dim=settings.embedding_dim)
+    config = await _apply_model_directory(session, config)
     set_config(config)
     reset_embedder_cache()
     return config
+
+
+async def _apply_model_directory(session: AsyncSession, config: AIConfig) -> AIConfig:
+    """用模型目录里激活模型的元数据回填 context/output（CR·模型配置）。"""
+    from app.ai import model_directory
+
+    if not config.llm_model:
+        return config
+    entry = await model_directory.lookup_entry(
+        session, config.llm_provider, config.llm_model
+    )
+    if entry is None:
+        return config
+    return replace(
+        config,
+        llm_context_tokens=entry.context_tokens,
+        llm_max_output_tokens=entry.max_output_tokens,
+    )
 
 
 # ------------------------------------------------------------------ validation
@@ -286,6 +305,8 @@ async def update(session: AsyncSession, payload: AIConfigUpdate) -> AIConfig:
         session.add(row)
     _write_row(row, config)
     await session.commit()
+    # 激活模型变化后，从模型目录回填 context/output 元数据（CR·模型配置）。
+    config = await _apply_model_directory(session, config)
     set_config(config)
     reset_embedder_cache()
     return config

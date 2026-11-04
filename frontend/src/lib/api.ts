@@ -27,6 +27,8 @@ import type {
   ImpactResult,
   IndexJob,
   IndexStats,
+  ModelEntry,
+  ModelFetchResult,
   MCPServer,
   MemoryDeleteResult,
   MemoryEntry,
@@ -346,6 +348,32 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ trusted }),
     }),
+
+  modelEntries: (provider?: string) =>
+    request<ModelEntry[]>(`/ai/models${query({ provider })}`),
+  fetchModels: (body: { provider_id: string; base_url?: string; api_key?: string }) =>
+    request<ModelFetchResult>("/ai/models/fetch", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  upsertModels: (
+    provider_id: string,
+    items: Array<{
+      model_id: string;
+      display_name?: string;
+      modality: string;
+      context_tokens?: number | null;
+      max_output_tokens?: number | null;
+      enabled?: boolean;
+      source?: string;
+    }>,
+  ) =>
+    request<ModelEntry[]>("/ai/models", {
+      method: "PUT",
+      body: JSON.stringify({ provider_id, items }),
+    }),
+  deleteModelEntry: (entryId: string) =>
+    request<void>(`/ai/models/${entryId}`, { method: "DELETE" }),
 
   startIndex: (id: string, force = false) =>
     request<IndexJob>(`/workspaces/${id}/index`, {

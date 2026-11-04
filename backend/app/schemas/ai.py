@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class AIProviderModel(BaseModel):
@@ -97,6 +97,56 @@ class AIConfigUpdate(BaseModel):
 
 class AITestRequest(AIConfigUpdate):
     target: Literal["llm", "embedding", "rerank"]
+
+
+class ModelEntryIn(BaseModel):
+    model_id: str = Field(min_length=1, max_length=160)
+    display_name: str = Field(default="", max_length=160)
+    modality: Literal["chat", "vision", "embedding", "rerank"] = "chat"
+    context_tokens: int | None = Field(default=None, ge=256, le=10_000_000)
+    max_output_tokens: int | None = Field(default=None, ge=64, le=1_000_000)
+    enabled: bool = True
+    source: Literal["preset", "fetched", "manual"] = "manual"
+
+
+class ModelEntryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    provider_id: str
+    model_id: str
+    display_name: str
+    modality: str
+    context_tokens: int | None
+    max_output_tokens: int | None
+    enabled: bool
+    source: str
+
+
+class ModelUpsertRequest(BaseModel):
+    provider_id: str = Field(min_length=1, max_length=48)
+    items: list[ModelEntryIn] = Field(min_length=1, max_length=200)
+
+
+class ModelFetchRequest(BaseModel):
+    provider_id: str = Field(min_length=1, max_length=48)
+    base_url: str | None = Field(default=None, max_length=400)
+    api_key: str | None = Field(default=None, max_length=400)
+
+
+class ModelFetchItem(BaseModel):
+    model_id: str
+    known: bool = False
+    suggested_modality: str = "chat"
+    suggested_context_tokens: int | None = None
+    suggested_max_output_tokens: int | None = None
+
+
+class ModelFetchOut(BaseModel):
+    provider_id: str
+    base_url: str
+    models: list[ModelFetchItem] = Field(default_factory=list)
+    error: str = ""
 
 
 class AITestResult(BaseModel):

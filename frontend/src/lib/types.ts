@@ -30,6 +30,36 @@ export interface ExecTrustState {
   global_allow: boolean;
 }
 
+/** 模型目录（CR·模型配置）：供应商下已登记的模型与元数据。 */
+export type ModelModality = "chat" | "vision" | "embedding" | "rerank";
+
+export interface ModelEntry {
+  id: string;
+  provider_id: string;
+  model_id: string;
+  display_name: string;
+  modality: ModelModality;
+  context_tokens: number | null;
+  max_output_tokens: number | null;
+  enabled: boolean;
+  source: string;
+}
+
+export interface ModelFetchItem {
+  model_id: string;
+  known: boolean;
+  suggested_modality: ModelModality;
+  suggested_context_tokens: number | null;
+  suggested_max_output_tokens: number | null;
+}
+
+export interface ModelFetchResult {
+  provider_id: string;
+  base_url: string;
+  models: ModelFetchItem[];
+  error: string;
+}
+
 export interface IndexJob {
   id: string;
   workspace_id: string;
