@@ -19,6 +19,7 @@ from app.agents import memory as memory_store
 from app.agents import memory_store as archival_memory
 from app.agents.gateway import LLMGateway
 from app.agents.text_utils import sanitize_model_text
+from app.core import metrics
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.kb.citations import normalize_citations, verify_references
@@ -191,6 +192,7 @@ async def _stream_answer(
             except asyncio.CancelledError:
                 raise
             except Exception:
+                metrics.record("chat.tool_loop_failed")
                 logger.exception("chat tool loop failed")
 
         if prepared.tool_answer:
@@ -206,6 +208,7 @@ async def _stream_answer(
             except asyncio.CancelledError:
                 raise
             except Exception:
+                metrics.record("chat.stream_fallback")
                 logger.exception(
                     "chat stream failed; falling back to retrieval answer"
                 )
@@ -247,6 +250,7 @@ async def _stream_answer(
                         "could not mark memories used", exc_info=True
                     )
     except Exception:
+        metrics.record("chat.persist_failed")
         logger.exception("could not persist streamed assistant message")
         yield "error", {"message": "回答已生成，但保存失败。"}
         return
@@ -276,6 +280,7 @@ async def _stream_answer(
                 root=prepared.root,
             )
         except Exception:
+            metrics.record("chat.memory_extract_failed")
             logger.warning("could not schedule memory extraction", exc_info=True)
     yield "done", {
         "conversation_id": str(prepared.conversation_id),

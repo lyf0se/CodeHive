@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.ai.runtime import current
+from app.core import metrics
 from app.core.config import settings
 from app.core.db import check_db
 from app.schemas.common import HealthResponse
@@ -23,4 +24,6 @@ async def health() -> HealthResponse:
         embedding_provider=config.embedding_provider,
         llm_model=config.llm_model,
         embedding_model=config.embedding_model,
+        # CR-12：把静默降级（记忆/钩子/检索回退等）暴露出来。
+        degradations=metrics.snapshot(),
     )

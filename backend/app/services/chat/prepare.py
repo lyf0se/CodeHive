@@ -23,6 +23,7 @@ from app.agents.gateway import LLMGateway
 from app.agents.instructions import render_instructions
 from app.agents.memory import MemoryDraft, append_memory, load_memory
 from app.agents.prompt_guard import scan_untrusted, wrap_untrusted
+from app.core import metrics
 from app.core.config import settings
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.kb.insights import render_repo_map
@@ -106,6 +107,7 @@ async def _snapshot_worktree(
     try:
         return await git_service.worktree_snapshot(root)
     except Exception:
+        metrics.record("chat.worktree_snapshot_failed")
         logger.warning("workspace snapshot failed", exc_info=True)
         return None
 
@@ -336,7 +338,8 @@ async def prepare_chat(
             )
             memory_ids = [hit.entry.id for hit in memory_hits]
         except Exception:
-            logger.warning("memory retrieval failed", exc_info=True)
+            metrics.record("chat.memory_retrieval_failed")
+        logger.warning("memory retrieval failed", exc_info=True)
     if memory_index:
         memory_block = wrap_untrusted(memory_index, label="memory")
         systems.append(
@@ -437,6 +440,7 @@ async def _attach_hook_notes(
         )
         notes.extend(post.notes)
     except Exception:
+        metrics.record("chat.hook_failed")
         logger.warning("post_tool hook failed", exc_info=True)
     if not notes:
         return output
@@ -512,6 +516,7 @@ async def _load_history(
                     gateway, conversation.summary or "", older
                 )
             except Exception:
+                metrics.record("chat.compaction_failed")
                 logger.warning("history compaction failed", exc_info=True)
                 result = None
             if result is not None and result.text:

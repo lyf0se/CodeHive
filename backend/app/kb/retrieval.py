@@ -11,6 +11,7 @@ from typing import Any, Literal, Sequence
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import metrics
 from app.kb.embeddings import get_embedder, tokenize
 from app.models.index import Chunk, Relation, RepoFile, Symbol
 
@@ -187,6 +188,7 @@ async def hybrid_search(
             rows = _stable_vector_order(rows)
             _fuse(fused, rows, weight=1.0, source="vector")
         except Exception as exc:  # missing pgvector / embedder failure
+            metrics.record("retrieval.vector_fallback")
             logger.warning("vector search failed: %s", exc)
 
     if mode in ("hybrid", "keyword") and terms:
@@ -206,6 +208,7 @@ async def hybrid_search(
             )
             _fuse(fused, rows, weight=1.0, source="keyword")
         except Exception as exc:
+            metrics.record("retrieval.keyword_fallback")
             logger.warning("keyword search failed: %s", exc)
 
     if mode in ("hybrid", "keyword") and terms:
@@ -228,6 +231,7 @@ async def hybrid_search(
             )
             _fuse(fused, rows, weight=1.2, source="symbol")
         except Exception as exc:
+            metrics.record("retrieval.symbol_fallback")
             logger.warning("symbol search failed: %s", exc)
 
     if mode == "hybrid":
@@ -266,6 +270,7 @@ async def hybrid_search(
                     )
                     _fuse(fused, rows, weight=0.5, source="graph")
             except Exception as exc:
+                metrics.record("retrieval.graph_fallback")
                 logger.warning("graph expansion failed: %s", exc)
 
     ranked = sorted(fused.values(), key=lambda item: item["score"], reverse=True)

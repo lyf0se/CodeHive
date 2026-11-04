@@ -16,6 +16,8 @@ class HealthResponse(BaseModel):
     embedding_provider: str
     llm_model: str = ""
     embedding_model: str = ""
+    # CR-12：进程内降级计数（{name: {count, last_seen}}），排查"静默降级"用。
+    degradations: dict[str, Any] = Field(default_factory=dict)
 
 
 class Page(BaseModel, Generic[T]):
