@@ -43,6 +43,7 @@ import { useWorkspaceStore } from "@/store/workspace";
 import { SEND_BEHAVIORS, useSendBehavior } from "@/store/sendBehavior";
 import { useSettingsStore, type SettingsSection } from "@/store/settings";
 import { AiSettingsPanel } from "./AiSettingsPanel";
+import { AppSettingsRows } from "./AppSettingsRows";
 import { MemorySection } from "./MemorySection";
 import { SecuritySection } from "./SecuritySection";
 
@@ -237,6 +238,8 @@ export function SettingsDialog({
       >
         {section === "general" ? (
           <div className="space-y-4">
+            <AppSettingsRows />
+
             <section className="panel p-4">
               <div className="mono-label">{t("set.general")}</div>
               <div className="mt-3">

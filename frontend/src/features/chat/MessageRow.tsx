@@ -25,6 +25,7 @@ import { Markdown } from "@/components/ui/Markdown";
 import { useI18n } from "@/i18n";
 import type { Citation } from "@/lib/types";
 import { cn, formatDuration } from "@/lib/utils";
+import { useUiPrefs } from "@/store/uiPrefs";
 import type { UiMessage } from "./useChatSession";
 
 function changedFileTone(status: string) {
@@ -53,6 +54,9 @@ export function MessageRow({
   hideTodos?: boolean;
 }) {
   const { t } = useI18n();
+  const workSteps = useUiPrefs((state) => state.workSteps);
+  const collapseTiming = useUiPrefs((state) => state.collapseTiming);
+  const showCodeWork = useUiPrefs((state) => state.showCodeWork);
   const [processOpen, setProcessOpen] = useState(false);
   // 思考过程：流式时在 message.reasoning 上累积；历史消息从 thinking 步骤恢复。
   const persistedReasoning = useMemo(() => {
@@ -114,8 +118,17 @@ export function MessageRow({
     ? runningLabels[summary.running]
     : processTitle(summary, doneLabels, (rest) => t("chat.processMore", { rest }));
   const hasProcess = summary.total > 0 || Boolean(reasoning);
-  // 运行中且正文未开始时自动展开过程，正文出现后收起（保持界面安静）。
-  const showProcess = processOpen || (streaming && !message.content && hasProcess);
+  // 展示策略（对照 DSH「工作步骤展示 / 收起时机」两项设置）：
+  // - concise：只保留汇总行，不自动展开
+  // - standard：回答正文出现前展开，正文出现后自动收起（afterAnswer）
+  // - detailed：始终展开
+  const autoOpen =
+    workSteps === "detailed" ||
+    (workSteps === "standard" &&
+      streaming &&
+      !message.content &&
+      (collapseTiming === "afterAnswer" || !message.content));
+  const showProcess = hasProcess && (autoOpen || processOpen);
   if (message.role === "user") {
     return (
       <div className="group">
@@ -354,7 +367,7 @@ export function MessageRow({
             ))}
           </div>
         ) : null}
-        {message.changedFiles?.length ? (
+        {showCodeWork && message.changedFiles?.length ? (
           <div
             data-testid="turn-changes"
             className="mt-2 rounded-lg border border-line bg-white/[0.02] px-2 py-1.5"
@@ -414,7 +427,7 @@ export function MessageRow({
         ) : null}
         {!message.streaming &&
         (message.citations?.length ||
-          message.changedFiles?.length ||
+          (showCodeWork && message.changedFiles?.length) ||
           message.elapsedMs) ? (
           <div className="mt-2 flex flex-wrap items-center gap-3 font-mono text-tiny text-slate-600">
             {message.citations?.length ? (
@@ -423,7 +436,7 @@ export function MessageRow({
                 {t("chat.turnRefs", { count: message.citations.length })}
               </span>
             ) : null}
-            {message.changedFiles?.length ? (
+            {showCodeWork && message.changedFiles?.length ? (
               <span className="flex items-center gap-1">
                 <FileDiff className="h-2.5 w-2.5" />
                 {t("chat.turnFiles", { count: message.changedFiles.length })}
