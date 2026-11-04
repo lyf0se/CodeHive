@@ -1,19 +1,13 @@
-import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
+import { useRef, useState, type ChangeEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Activity,
   AlertTriangle,
-  Boxes,
   Check,
-  FolderGit2,
-  GitBranch,
-  HardDrive,
   Languages,
   Monitor,
   Moon,
   Pencil,
   RefreshCw,
-  Save,
   ShieldCheck,
   Sun,
   Trash2,
@@ -28,9 +22,8 @@ import { Modal } from "@/components/ui/Modal";
 import { PageLoading } from "@/components/ui/Spinner";
 import { useI18n, LOCALE_OPTIONS } from "@/i18n";
 import { api } from "@/lib/api";
-import { getApiToken, setApiToken } from "@/lib/auth";
 import type { Conversation, Workspace } from "@/lib/types";
-import { cn, formatDateTime, formatNumber, languageLabel, timeAgo } from "@/lib/utils";
+import { cn, formatDateTime, formatNumber, timeAgo } from "@/lib/utils";
 import { THEME_MODES, useThemeStore } from "@/store/theme";
 import {
   CODE_FONT_MAX,
@@ -85,14 +78,8 @@ export function SettingsDialog({
   const workspaceId = workspace?.id;
   const active = standalone ? Boolean(workspace) : open && Boolean(workspace);
 
-  const [name, setName] = useState(workspace?.name ?? "");
-  const [tokenValue, setTokenValue] = useState(getApiToken());
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Conversation | null>(null);
-
-  useEffect(() => {
-    if (workspace) setName(workspace.name);
-  }, [workspace]);
 
   const stats = useQuery({
     queryKey: ["index", workspaceId],
@@ -123,15 +110,6 @@ export function SettingsDialog({
     queryKey: ["conversations-archived", workspaceId],
     queryFn: () => api.conversations(workspaceId!, true),
     enabled: Boolean(workspaceId) && active && section === "sessions",
-  });
-
-  const rename = useMutation({
-    mutationFn: () => api.renameWorkspace(workspaceId!, name.trim()),
-    onSuccess: () => {
-      toast.success(t("set.nameSaved"));
-      queryClient.invalidateQueries({ queryKey: ["workspaces"] });
-    },
-    onError: (error: Error) => toast.error(t("set.nameFailed"), { description: error.message }),
   });
 
   const reindex = useMutation({
@@ -237,96 +215,6 @@ export function SettingsDialog({
         {section === "general" ? (
           <div className="space-y-4">
             <AppSettingsRows />
-
-            <section className="panel p-4">
-              <div className="mono-label">{t("set.general")}</div>
-              <div className="mt-3">
-                <Label hint="1–120">{t("set.displayName")}</Label>
-                <div className="flex gap-2">
-                  <Input value={name} onChange={(event) => setName(event.target.value)} maxLength={120} />
-                  <Button
-                    variant="secondary"
-                    loading={rename.isPending}
-                    disabled={!name.trim() || name.trim() === workspace.name}
-                    onClick={() => rename.mutate()}
-                  >
-                    <Save className="h-3.5 w-3.5" />
-                    {t("common.save")}
-                  </Button>
-                </div>
-              </div>
-              <div className="mt-4 space-y-2.5 border-t border-line pt-4">
-                <DetailRow icon={HardDrive} label={t("set.rootPath")}>
-                  <span className="break-all font-mono text-micro">{workspace.root_path}</span>
-                </DetailRow>
-                <DetailRow
-                  icon={workspace.source_type === "git" ? FolderGit2 : HardDrive}
-                  label={t("set.source")}
-                >
-                  <span className="font-mono text-micro uppercase">{workspace.source_type}</span>
-                </DetailRow>
-                {workspace.git_url ? (
-                  <DetailRow icon={GitBranch} label={t("set.repository")}>
-                    <a
-                      href={workspace.git_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="break-all font-mono text-micro text-accent/80 hover:text-accent"
-                    >
-                      {workspace.git_url}
-                    </a>
-                  </DetailRow>
-                ) : null}
-                <DetailRow icon={Boxes} label={t("set.languages")}>
-                  <div className="flex flex-wrap gap-1">
-                    {workspace.languages.length ? (
-                      workspace.languages.map((language) => (
-                        <Badge key={language}>{languageLabel(language)}</Badge>
-                      ))
-                    ) : (
-                      <span className="text-meta text-slate-600">{t("set.noLanguages")}</span>
-                    )}
-                  </div>
-                </DetailRow>
-                <DetailRow icon={Activity} label={t("set.registered")}>
-                  <span className="font-mono text-micro">{formatDateTime(workspace.created_at)}</span>
-                </DetailRow>
-              </div>
-            </section>
-
-            <section className="panel p-4">
-              <div className="mono-label">{t("set.apiToken")}</div>
-              <p className="mt-1 text-micro leading-relaxed text-slate-600">
-                {t("set.apiTokenHint")}
-              </p>
-              <div className="mt-2 flex gap-2">
-                <Input
-                  type="password"
-                  value={tokenValue}
-                  onChange={(event) => setTokenValue(event.target.value)}
-                  placeholder="API_TOKEN"
-                />
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    setApiToken(tokenValue);
-                    toast.success(t("set.apiTokenSaved"));
-                  }}
-                >
-                  {t("common.save")}
-                </Button>
-                <Button
-                  variant="ghost"
-                  onClick={() => {
-                    setTokenValue("");
-                    setApiToken("");
-                    toast.success(t("set.apiTokenCleared"));
-                  }}
-                >
-                  {t("set.apiTokenClear")}
-                </Button>
-              </div>
-            </section>
 
             <section className="panel border-rose/20 p-4">
               <div className="flex items-center gap-2">
@@ -1363,26 +1251,6 @@ function SessionsSection({
         <p className="mt-3 text-meta text-slate-600">{t("set.sessionsEmpty")}</p>
       )}
     </section>
-  );
-}
-
-function DetailRow({
-  icon: Icon,
-  label,
-  children,
-}: {
-  icon: typeof HardDrive;
-  label: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex items-start gap-2.5">
-      <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-600" />
-      <div className="min-w-0 flex-1">
-        <div className="text-micro uppercase tracking-[0.08em] text-slate-600">{label}</div>
-        <div className="mt-0.5 text-slate-400">{children}</div>
-      </div>
-    </div>
   );
 }
 

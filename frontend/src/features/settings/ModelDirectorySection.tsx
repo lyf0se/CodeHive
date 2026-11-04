@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Download, RotateCcw, Trash2, X } from "lucide-react";
+import { ChevronDown, Download, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/Button";
@@ -454,11 +454,38 @@ export function ModelDirectorySection({
         })}
 
         {rows.length === 0 ? (
-          <p className="rounded-lg border border-dashed border-line px-3 py-4 text-center text-meta text-slate-600">
-            {t("ai.dirEmptyTable")}
-          </p>
+          <div className="space-y-2">
+            <p className="rounded-lg border border-dashed border-line px-3 py-4 text-center text-meta text-slate-500">
+              {t("ai.dirEmptyTable")}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setFetching(true);
+                fetchModels.mutate();
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-[13px] text-slate-300 transition hover:border-line-strong hover:text-slate-100"
+            >
+              <Plus className="h-3 w-3" />
+              {t("ai.dirAddModel")}
+            </button>
+          </div>
         ) : null}
       </div>
+
+      {rows.length ? (
+        <button
+          type="button"
+          onClick={() => {
+            setFetching(true);
+            fetchModels.mutate();
+          }}
+          className="mt-2 inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-[13px] text-slate-300 transition hover:border-line-strong hover:text-slate-100"
+        >
+          <Plus className="h-3 w-3" />
+          {t("ai.dirAddModel")}
+        </button>
+      ) : null}
     </div>
   );
 }
