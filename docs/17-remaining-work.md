@@ -93,9 +93,8 @@
 
 - [x] **F1 · 索引 worker**（2026-11-02）：确认无引用，删除 `backend/app/workers/`；索引继续走 BackgroundTasks。
 - [x] **F2 · Overview 接口**（2026-11-02）：确认 `api.overview` 仍被 MetricsPage 使用，保留，不是死代码。
-- [~] **F3 · 拆分大文件**：安全审计后已把 `chat_service.py` 的可观察行为用
-  `tests/test_chat_contract.py`（7 个契约测试）锁定，拆分随时可安全进行；
-  `supervisor.py`、`SettingsDialog.tsx` 未动。
+- [~] **F3 · 拆分大文件**：`chat_service.py` 已完成拆分（144 行门面 + `app/services/chat/` 6 模块，
+  AST 证明纯移动，2026-11-04）；`AiPanel.tsx`、`supervisor.py`、`SettingsDialog.tsx` 待处理。
 
 ## 8. 安全审计与代码评审修复（2026-11-04 追加）
 
@@ -128,9 +127,17 @@
 - [x] **S11 · CR-14 AI 配置多 worker 同步**（2026-11-04）：`ensure_current` 按 TTL
   抽查 ai_settings 单例行版本，发现其他 worker 的保存立即重载（chat 两个端点 + 运行启动接入）。
 
-剩余：CR-01（chat_service 拆包本体，契约测试已就位）、CR-12（异常治理）、
-CR-16（nested-transaction 测试隔离完整版）、CR-18（AiPanel 拆分 + 消息分页虚拟化）、
-CR-20（文档索引）、Token/成本仪表盘前端、评测面板、增量索引、多模态输入。
+- [x] **S12 · CR-18 消息游标分页（后端）**（2026-11-04）：
+  `GET /conversations/{id}/messages?limit=&before=`，游标为消息 id 解析
+  `(created_at, id)` 元组比较（同秒写入不跳漏/不重复）；无游标返回最新一页。
+  前端“加载更早”按钮随后接入。
+- [x] **S13 · 部署加固（D 组部分）**（2026-11-04）：后端镜像加 HEALTHCHECK（curl /api/health，
+  start-period 90s 覆盖冷启动迁移），compose 里前端改为 `depends_on: service_healthy`。
+
+剩余：CR-12（异常治理）、CR-16（nested-transaction 测试隔离完整版）、
+CR-18 前端（AiPanel 拆分 + 消息分页 UI + SSE 统一）、CR-20（文档索引）、
+容器非 root 用户（需要真实镜像回归后再做）、Token/成本仪表盘前端、评测面板、
+增量索引、多模态输入。
 
 ## 7. 建议顺序
 

@@ -32,7 +32,9 @@ services:
     build:
       context: ./frontend
     depends_on:
-      - backend
+      backend:
+        # 后端健康后再起前端（nginx 反代 /api，早期请求不至于整页 502）
+        condition: service_healthy
     ports:
       - "127.0.0.1:8080:80"
     restart: unless-stopped
