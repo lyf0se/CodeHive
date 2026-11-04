@@ -192,6 +192,39 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
   };
 
   const llmPreset = providerOf(catalog, "llm", llm.provider);
+  const embeddingPreset = providerOf(catalog, "embedding", embedding.provider);
+  const rerankPreset = providerOf(catalog, "rerank", rerank.provider);
+
+  const roleRows: { kind: Kind; name: string; custom: boolean; ok: boolean }[] = [
+    {
+      kind: "llm",
+      name: localize(t, `prov.${llm.provider}.label`, llmPreset?.label ?? llm.provider),
+      custom: llmPreset?.custom ?? false,
+      ok: Boolean(catalog.llm.configured),
+    },
+    {
+      kind: "embedding",
+      name: localize(
+        t,
+        `prov.${embedding.provider}.label`,
+        embeddingPreset?.label ?? embedding.provider,
+      ),
+      custom: embeddingPreset?.custom ?? false,
+      ok: Boolean(catalog.embedding.configured),
+    },
+    {
+      kind: "rerank",
+      name: localize(t, `prov.${rerank.provider}.label`, rerankPreset?.label ?? rerank.provider),
+      custom: rerankPreset?.custom ?? false,
+      ok: Boolean(catalog.rerank.configured && catalog.rerank.enabled),
+    },
+  ];
+
+  /** 删除自定义供应商：回落到该角色的第一个内置预设。 */
+  const onDeleteCustom = (kind: Kind) => {
+    const preset = catalog.catalog[kind].find((provider) => !provider.custom);
+    if (preset) applyProvider(kind, preset.id);
+  };
 
   return (
     <section className="panel p-5">
@@ -219,6 +252,45 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
               : t("common.notConfigured")}
           </Badge>
         </div>
+      </div>
+
+      {/* 已配置的供应商列表（DSH 模型页顶部样式：名称 · 自定义标签 · 状态点 · 编辑/删除） */}
+      <div className="mt-3 space-y-2">
+        {roleRows.map((row) => (
+          <div
+            key={row.kind}
+            className="flex items-center gap-2 rounded-xl border border-line bg-white/[0.02] px-4 py-3"
+          >
+            <span className="text-[14px] text-slate-100">{row.name}</span>
+            {row.custom ? (
+              <span className="rounded border border-line px-1.5 py-0.5 text-tiny text-slate-400">
+                {t("ai.customTag")}
+              </span>
+            ) : null}
+            <span
+              className={cn("h-1.5 w-1.5 rounded-full", row.ok ? "bg-mint" : "bg-amber")}
+              title={row.ok ? t("common.configured") : t("common.notConfigured")}
+            />
+            <div className="ml-auto flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setRole(row.kind)}
+                className="rounded-lg border border-line bg-white/[0.04] px-2.5 py-1 text-[13px] text-slate-200 transition hover:border-line-strong hover:bg-white/[0.08]"
+              >
+                {t("common.edit")}
+              </button>
+              {row.custom ? (
+                <button
+                  type="button"
+                  onClick={() => onDeleteCustom(row.kind)}
+                  className="px-1 text-[13px] text-rose/80 transition hover:text-rose"
+                >
+                  {t("common.delete")}
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ))}
       </div>
 
       {/* 角色标签：一次只编辑一个角色（对齐 DSH 模型页的单编辑器结构） */}
@@ -418,6 +490,8 @@ function ProviderCard({
 
   const datalistId = useMemo(() => `ai-models-${kind}`, [kind]);
   const [customOpen, setCustomOpen] = useState(false);
+  const [customName, setCustomName] = useState("");
+  const [protocol, setProtocol] = useState("openai");
 
   return (
     <div className="rounded-xl border border-line bg-white/[0.02] p-4">
@@ -469,6 +543,44 @@ function ProviderCard({
                 </button>
               );
             })}
+          </div>
+        ) : null}
+
+        {isCustom ? (
+          <div className="space-y-2.5">
+            <div>
+              <Label>{t("ai.providerId")}</Label>
+              <Input
+                value={draft.provider}
+                onChange={(event) => onChange({ ...draft, provider: event.target.value })}
+                placeholder="acme-gateway"
+                className="h-9 font-mono text-meta"
+                spellCheck={false}
+              />
+              <p className="mt-1 text-micro leading-relaxed text-slate-500">
+                {t("ai.providerIdHint")}
+              </p>
+            </div>
+            <div>
+              <Label>{t("ai.displayName")}</Label>
+              <Input
+                value={customName}
+                onChange={(event) => setCustomName(event.target.value)}
+                placeholder={t("ai.displayName")}
+                className="h-9 text-meta"
+              />
+            </div>
+            <div>
+              <Label>{t("ai.protocol")}</Label>
+              <select
+                value={protocol}
+                onChange={(event) => setProtocol(event.target.value)}
+                className="h-9 w-full rounded-lg border border-line bg-white/[0.04] px-2.5 text-meta text-slate-200 outline-none focus:border-accent/40"
+              >
+                <option value="openai" className="bg-ink-850">OpenAI Chat Completions</option>
+                <option value="anthropic" className="bg-ink-850">Anthropic Messages</option>
+              </select>
+            </div>
           </div>
         ) : null}
 
