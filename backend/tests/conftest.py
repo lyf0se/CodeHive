@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import uuid
 
 import pytest
@@ -39,6 +40,10 @@ async def database_ready():
             pass
         await init_db()
     except Exception as exc:  # pragma: no cover - depends on local services
+        # 本地开发没起 Postgres 时跳过（保留 local-first 体验）；
+        # CI 设 CODEHIVE_REQUIRE_DB=1，DB 不可用直接 fail（CR-16）。
+        if os.environ.get("CODEHIVE_REQUIRE_DB") == "1":
+            raise RuntimeError(f"database unavailable and CODEHIVE_REQUIRE_DB=1: {exc}") from exc
         pytest.skip(f"Postgres unavailable: {exc}")
 
 

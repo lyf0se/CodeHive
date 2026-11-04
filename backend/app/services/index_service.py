@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import func, insert, select, update, bindparam
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -431,6 +431,9 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
                         language_counts[entry.language] = language_counts.get(entry.language, 0) + 1
 
                     symbol_map: dict[str, uuid.UUID] = {}
+                    # 批量插入：先 add 全部符号，再一次 flush 拿回所有 id
+                    # （审计后 CR-05：此前每个符号一次 flush，数千次往返）。
+                    pending_symbols: list[Symbol] = []
                     for parsed_symbol in parsed.symbols:
                         symbol = Symbol(
                             index_job_id=job.id,
@@ -446,7 +449,12 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
                             meta=parsed_symbol.meta,
                         )
                         db.add(symbol)
+                        pending_symbols.append(symbol)
+                    if pending_symbols:
                         await db.flush()
+                    for symbol, parsed_symbol in zip(
+                        pending_symbols, parsed.symbols, strict=False
+                    ):
                         symbol_map[parsed_symbol.qualified_name] = symbol.id
                         qualified.setdefault(parsed_symbol.qualified_name, symbol.id)
                         by_name.setdefault(parsed_symbol.name, []).append(symbol.id)
@@ -890,18 +898,32 @@ async def _embed_rows(db: AsyncSession, job_id: uuid.UUID, rows: list[Any]) -> N
             )
         await db.commit()
 
-    # 按内容哈希批量写入：增量索引下大量分块直接命中缓存，逐条 get 太慢。
-    for content_hash, vector in existing.items():
-        if content_hash not in chunk_ids_by_hash:
-            continue
+    # 按内容哈希批量回填：executemany 一次往返（审计后 CR-05，此前逐 hash 一条 UPDATE）。
+    updates = [
+        {"content_hash": content_hash, "embedding": vector}
+        for content_hash, vector in existing.items()
+        if content_hash in chunk_ids_by_hash
+    ]
+    if updates:
+        # 用 Core 表级 update（而非 ORM 实体）：executemany 批量回填 + 附加
+        # WHERE 条件在 ORM 模式下不被支持（bulk update by primary key）。
+        # bindparam 名不能用列名本身（SQLAlchemy 保留），加 b_ 前缀。
         await db.execute(
-            update(Chunk)
+            update(Chunk.__table__)
             .where(
-                Chunk.index_job_id == job_id,
-                Chunk.content_hash == content_hash,
-                Chunk.embedding.is_(None),
+                Chunk.__table__.c.index_job_id == job_id,
+                Chunk.__table__.c.content_hash == bindparam("b_content_hash"),
+                Chunk.__table__.c.embedding.is_(None),
             )
-            .values(embedding=vector)
+            .values(
+                embedding=bindparam(
+                    "b_embedding", type_=Chunk.embedding.type
+                )
+            ),
+            [
+                {"b_content_hash": u["content_hash"], "b_embedding": u["embedding"]}
+                for u in updates
+            ],
         )
     await db.commit()
 

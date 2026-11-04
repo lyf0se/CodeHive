@@ -129,6 +129,24 @@ export class ApiError extends Error {
   }
 }
 
+/** 非 JSON 错误页（代理返回 HTML 等）时的可读错误，而不是裸 SyntaxError。 */
+function parseJsonBody(text: string): unknown {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new ApiError(502, "non_json_response", `Unexpected non-JSON response: ${text.slice(0, 120)}`);
+  }
+}
+
+/** 请求默认超时：挂起的请求不再永久等待（审计后 CR-19）。 */
+const DEFAULT_TIMEOUT_MS = 60_000;
+
+function mergeTimeout(init?: RequestInit): RequestInit {
+  const timeout = AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
+  return { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout };
+}
+
 async function request<T>(
   path: string,
   init?: RequestInit,
@@ -136,7 +154,7 @@ async function request<T>(
 ): Promise<T> {
   const token = getApiToken();
   const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
+    ...mergeTimeout(init),
     headers: {
       "Content-Type": "application/json",
       ...(token ? { "X-API-Token": token } : {}),
@@ -154,11 +172,17 @@ async function request<T>(
   }
 
   const text = await response.text();
-  const payload = text ? JSON.parse(text) : null;
+  let payload: unknown;
+  try {
+    payload = parseJsonBody(text);
+  } catch (error) {
+    if (response.ok) throw error;
+    throw new ApiError(response.status, "request_failed", `Request failed with ${response.status}`);
+  }
 
   if (!response.ok) {
-    const detail = payload?.detail;
-    const error = payload?.error;
+    const detail = (payload as Record<string, any> | null)?.detail;
+    const error = (payload as Record<string, any> | null)?.error;
     const message =
       error?.message ??
       (typeof detail === "string" ? detail : Array.isArray(detail) ? detail[0]?.msg : null) ??
