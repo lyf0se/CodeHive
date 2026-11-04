@@ -41,14 +41,20 @@ class MCPServer:
 
 
 def _config_files(root: Path) -> list[Path]:
+    from app.core.config import settings
+
     home = Path.home()
-    return [
-        root / ".codehive" / "mcp.json",
-        root / ".agents" / "mcp.json",
-        home / ".codehive" / "mcp.json",
-        home / ".agents" / "mcp.json",
-        root / ".mcp.json",
-    ]
+    files: list[Path] = []
+    # 仓库级 MCP 配置受信任门控制（审计发现 8）：deny 时克隆进来的
+    # .codehive/mcp.json / .mcp.json 不会启动任何进程。
+    if settings.workspace_exec_config_allows_repo:
+        files.append(root / ".codehive" / "mcp.json")
+        files.append(root / ".agents" / "mcp.json")
+    files.append(home / ".codehive" / "mcp.json")
+    files.append(home / ".agents" / "mcp.json")
+    if settings.workspace_exec_config_allows_repo:
+        files.append(root / ".mcp.json")
+    return files
 
 
 def _read_config(path: Path) -> dict:

@@ -6,8 +6,18 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import delete
 
+from app.core.config import settings
 from app.core.db import SessionLocal, engine, init_db
 from app.models.workspace import Workspace
+
+
+@pytest.fixture(autouse=True)
+def _tests_allow_workspace_exec_config(monkeypatch: pytest.MonkeyPatch):
+    """生产默认 deny（仓库自带 hooks/mcp/skills 不生效），但存量测试大量
+    依赖工作区级配置——测试套件整体恢复 allow；deny 行为由
+    test_workspace_trust_gate.py 单独覆盖。
+    """
+    monkeypatch.setattr(settings, "workspace_exec_config", "allow")
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")

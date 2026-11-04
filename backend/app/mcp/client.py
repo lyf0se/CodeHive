@@ -3,12 +3,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 from typing import Any
 
 import httpx
 
 from app.mcp.config import MCPServer
+from app.sandbox.subprocess_runner import sanitized_environment
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +25,14 @@ class MCPError(RuntimeError):
     pass
 
 
+def _child_env(server: MCPServer) -> dict[str, str]:
+    """审计发现 8：MCP 子进程环境与 hooks/skills 一致使用
+    sanitized_environment（按名字过滤 KEY/TOKEN/SECRET/PASSWORD/CREDENTIAL）；
+    服务器自带的 env 仍然生效，但不能继承后端的全部明文密钥。
+    """
+    return {**sanitized_environment(), **server.env}
+
+
 class _StdioSession:
     """stdio MCP 客户端：一行一个 JSON-RPC 消息。"""
 
@@ -35,7 +43,6 @@ class _StdioSession:
         self.proc: asyncio.subprocess.Process | None = None
 
     async def __aenter__(self) -> "_StdioSession":
-        env = {**os.environ, **self.server.env}
         try:
             self.proc = await asyncio.create_subprocess_exec(
                 self.server.command,
@@ -43,7 +50,7 @@ class _StdioSession:
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
-                env=env,
+                env=_child_env(self.server),
             )
         except OSError as exc:
             raise MCPError(f"cannot start {self.server.name}: {exc}") from exc

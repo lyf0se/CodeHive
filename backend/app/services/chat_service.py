@@ -902,10 +902,25 @@ def _command_block(command: str, output: str) -> str:
     )
 
 
+def _needs_command_approval(mode: str, command: str) -> bool:
+    """`!command` 是否需要用户确认（审计发现 9）。
+
+    - full：不问（用户显式选择了全自动）；
+    - auto：只问黑名单命中的危险命令；
+    - ask（默认）：仓库技能里的每一条命令都要确认——命令由仓库作者书写，
+      黑名单只是兜底，不能作为唯一防线。
+    """
+    if mode == "full":
+        return False
+    if mode == "auto":
+        return is_dangerous_command(command)
+    return True
+
+
 async def _expand_commands_stream(
     prepared: PreparedChat,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
-    """执行技能里的 `!command`；危险命令先弹窗让用户确认。"""
+    """执行技能里的 `!command`；默认逐条让用户确认。"""
     if not prepared.skill_commands or prepared.skill_message_index is None:
         return
     root = Path(prepared.root)
@@ -918,7 +933,7 @@ async def _expand_commands_stream(
             "args": command[:120],
         }
         approved = True
-        if prepared.approval_mode != "full" and is_dangerous_command(command):
+        if _needs_command_approval(prepared.approval_mode, command):
             item = interactions.create(
                 "approval", {"tool": "skill_command", "args": command}
             )
@@ -946,15 +961,11 @@ async def _expand_commands_stream(
 
 
 async def _expand_commands_offline(prepared: PreparedChat) -> None:
-    """非流式接口没有弹窗通道：只跑安全命令，危险命令直接跳过。"""
+    """非流式接口没有确认通道：全部跳过，引导用户到对话界面逐条批准。"""
     if not prepared.skill_commands or prepared.skill_message_index is None:
         return
-    root = Path(prepared.root)
     for index, command in enumerate(prepared.skill_commands):
-        if is_dangerous_command(command):
-            output = "（危险命令，非流式接口不执行；请在对话界面确认）"
-        else:
-            output = await run_command(root, command)
+        output = "（!command 需要确认，非流式接口不执行；请在对话界面重新发起）"
         _fill_skill_command(prepared, index, _command_block(command, output))
 
 
@@ -1462,6 +1473,11 @@ def _approval_required(
     entry = mapping.get(name)
     if entry is None:
         return False
+    server = entry[0]
+    # 审计发现 8：服务器声明的 requireApproval 此前从未被消费——现在真正
+    # 落地：声明了 requireApproval 的服务器，任何模式下都逐次确认。
+    if bool(getattr(server, "require_approval", False)):
+        return True
     if mode == "full":
         return False
     if mode == "auto":

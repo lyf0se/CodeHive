@@ -86,7 +86,12 @@ _CACHE: dict[str, _CachedHooks] = {}
 
 
 def hook_paths(root: Path) -> list[Path]:
-    return [root / ".codehive" / "hooks.json", Path.home() / ".codehive" / "hooks.json"]
+    """hooks.json 搜索路径；仓库级文件受信任门控制（审计发现 7）。"""
+    paths: list[Path] = []
+    if settings.workspace_exec_config_allows_repo:
+        paths.append(root / ".codehive" / "hooks.json")
+    paths.append(Path.home() / ".codehive" / "hooks.json")
+    return paths
 
 
 def _parse_specs(data: Any, event: str) -> list[HookSpec]:

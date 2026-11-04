@@ -43,14 +43,18 @@ def _skill_roots(workspace_root: Path) -> list[tuple[Path, str]]:
     """项目级优先于用户级；同一级里 `.codehive` 优先于 `.agents`。
 
     技能统一放在 `skills/<name>/SKILL.md`；AGENT.md 只用于约束模型的规则。
+    仓库级技能受信任门控制（审计发现 9）：deny 时只加载用户 home 下的技能。
     """
+    from app.core.config import settings
+
     home = Path.home()
-    return [
-        (workspace_root / ".codehive" / "skills", "project"),
-        (workspace_root / ".agents" / "skills", "project"),
-        (home / ".codehive" / "skills", "user"),
-        (home / ".agents" / "skills", "user"),
-    ]
+    roots: list[tuple[Path, str]] = []
+    if settings.workspace_exec_config_allows_repo:
+        roots.append((workspace_root / ".codehive" / "skills", "project"))
+        roots.append((workspace_root / ".agents" / "skills", "project"))
+    roots.append((home / ".codehive" / "skills", "user"))
+    roots.append((home / ".agents" / "skills", "user"))
+    return roots
 
 
 def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:

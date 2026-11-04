@@ -74,6 +74,11 @@ class Settings(BaseSettings):
     llm_context_window: int = 1_000_000
 
     sandbox_mode: str = "subprocess"  # subprocess | docker
+    # 仓库级执行配置信任门（审计发现 7/8/9）：deny（默认）时，被摄取仓库
+    # 自带的 .codehive|agents 下的 hooks.json / mcp.json / skills 与
+    # .mcp.json 一律不生效，只有用户 home 目录下的配置会加载——克隆一个
+    # 恶意仓库不应获得执行命令的能力。设为 allow 恢复旧行为。
+    workspace_exec_config: str = "deny"  # deny | allow
     # MCP：总开关；单个服务器还要在 .mcp.json 里显式 enabled=true 才会被启动
     mcp_enabled: bool = True
     # Hooks：总开关；单个 hook 还要在 .codehive/hooks.json 里显式 enabled=true
@@ -126,6 +131,18 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+
+    @property
+    def clone_private_allowlist_set(self) -> set[str]:
+        return {
+            item.strip()
+            for item in self.clone_private_host_allowlist.split(",")
+            if item.strip()
+        }
+
+    @property
+    def workspace_exec_config_allows_repo(self) -> bool:
+        return self.workspace_exec_config.strip().lower() == "allow"
 
     def ensure_dirs(self) -> None:
         self.clone_root.mkdir(parents=True, exist_ok=True)
