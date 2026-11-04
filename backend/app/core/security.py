@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import socket
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -125,7 +126,7 @@ def validate_git_url(value: str) -> str:
     if not parts.path or parts.path == "/":
         raise ValueError("git url must contain a repository path")
 
-    host = parts.hostname.lower()
+    host = parts.hostname.rstrip(".").lower()
     if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
         raise ValueError("git url must reference a public host")
 
@@ -143,6 +144,59 @@ def validate_git_url(value: str) -> str:
         raise ValueError("git url must reference a public host")
 
     return raw
+
+
+def assert_public_clone_host(
+    url: str,
+    *,
+    resolve_hosts: bool = True,
+    private_allowlist: set[str] | frozenset[str] = frozenset(),
+) -> None:
+    """Second clone-target gate: the host must resolve to public addresses.
+
+    validate_git_url is purely lexical; this check resolves the hostname and
+    fails closed on resolution errors. IP literals are classified directly.
+    Operators behind fake-IP proxies (every name resolves into 198.18.0.0/15)
+    can set clone_resolve_hosts=false — the lexical gate still applies — and
+    internal git servers can be named in clone_private_host_allowlist.
+    """
+    host = (urlsplit(url).hostname or "").rstrip(".")
+    if not host:
+        return
+    allowlist = {item.strip().lower().rstrip(".") for item in private_allowlist if item.strip()}
+    if host in allowlist:
+        return
+    try:
+        literal: ipaddress.IPv4Address | ipaddress.IPv6Address | None = (
+            ipaddress.ip_address(host)
+        )
+    except ValueError:
+        literal = None
+    if literal is not None:
+        candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [literal]
+    elif not resolve_hosts:
+        return
+    else:
+        try:
+            infos = socket.getaddrinfo(host, None)
+            candidates = list(
+                dict.fromkeys(ipaddress.ip_address(info[4][0]) for info in infos)
+            )
+        except (OSError, ValueError) as exc:
+            raise ValueError(
+                f"clone host could not be resolved: {host}"
+            ) from exc
+    for ip in candidates:
+        if (
+            ip.is_loopback
+            or ip.is_private
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_unspecified
+        ):
+            raise ValueError(
+                f"clone host resolves to a non-public address ({ip}): {host}"
+            )
 
 
 def is_binary_bytes(data: bytes) -> bool:
@@ -169,9 +223,10 @@ def is_sensitive_relative_path(relative: str) -> bool:
 
     Single source of truth shared by the HTTP file API, the agent read tools
     and the patch writer (audit finding: the agent tools bypassed the policy
-    that file_service enforced).
+    that file_service enforced). Comparison is case-insensitive with trailing
+    dots/spaces stripped, matching Windows/macOS path semantics.
     """
-    parts = re.split(r"[\\/]", relative)
+    parts = [part.rstrip(". ").lower() for part in re.split(r"[\\/]", relative)]
     if any(part in SENSITIVE_PATH_PARTS for part in parts):
         return True
     return bool(parts) and parts[-1].startswith(".env")

@@ -22,6 +22,24 @@ _IGNORE_NAMES = shutil.ignore_patterns(
 )
 
 
+def stage_workspace(workspace_root: Path, workdir: Path) -> None:
+    """Copy the workspace into the sandbox staging directory.
+
+    symlinks=True keeps links as links: the default (dereferencing) would copy
+    the *targets* of repository symlinks into the container — including files
+    outside the workspace (audit finding 5). _IGNORE_NAMES still prunes
+    basenames; a preserved link simply dangles inside the container instead of
+    leaking host content into it.
+    """
+    shutil.copytree(
+        workspace_root,
+        workdir,
+        ignore=_IGNORE_NAMES,
+        dirs_exist_ok=True,
+        symlinks=True,
+    )
+
+
 class DockerRunner(SandboxRunner):
     """Runs the test command inside a throwaway container with no network."""
 
@@ -44,7 +62,7 @@ class DockerRunner(SandboxRunner):
         temp_dir = Path(tempfile.mkdtemp(prefix="codehive-sandbox-"))
         workdir = temp_dir / "workspace"
         try:
-            shutil.copytree(workspace_root, workdir, ignore=_IGNORE_NAMES, dirs_exist_ok=True)
+            stage_workspace(workspace_root, workdir)
             command = self._container_command(language, image, memory, target, workdir)
             started = time.perf_counter()
             timed_out = False

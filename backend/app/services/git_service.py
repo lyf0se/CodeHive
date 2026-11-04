@@ -57,7 +57,9 @@ async def _run_git(args: list[str], cwd: Path | None = None) -> tuple[int, str, 
 
 async def clone_repo(url: str, destination: Path, branch: str | None = None) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
-    args = ["clone", "--depth", "1", "--single-branch"]
+    # 显式关闭 HTTP 重定向跟随：审计发现 6 —— 校验过的主机不应能把你
+    # 302 到另一个（可能是内网的）地址；协议白名单由 git 自身默认兜底。
+    args = ["-c", "http.followRedirects=false", "clone", "--depth", "1", "--single-branch"]
     if branch:
         args.extend(["--branch", branch])
     args.extend([url, str(destination)])

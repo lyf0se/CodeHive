@@ -9,7 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.errors import AppError, NotFoundError
-from app.core.security import PathEscapeError, is_binary_bytes, resolve_within, should_ignore_path
+from app.core.security import (
+    PathEscapeError,
+    is_binary_bytes,
+    is_sensitive_relative_path,
+    resolve_within,
+    should_ignore_path,
+)
 from app.kb.registry import detect_language
 from app.kb.relation_meta import relation_confidence, relation_origin, relation_sites
 from app.models.index import Chunk, Relation, RepoFile, Symbol
@@ -24,11 +30,15 @@ def _guard(workspace: Workspace, relative: str) -> Path:
         path = resolve_within(Path(workspace.root_path), relative)
     except PathEscapeError as exc:
         raise AppError(400, "path_escape", str(exc)) from exc
-    parts = path.relative_to(Path(workspace.root_path).resolve()).parts
-    if any(part in {".git", ".svn", ".hg"} for part in parts):
-        raise AppError(403, "path_forbidden", "version control metadata is not accessible")
-    if parts and parts[-1].startswith(".env"):
-        raise AppError(403, "path_forbidden", "environment files are not accessible")
+    relative_normalized = path.relative_to(
+        Path(workspace.root_path).resolve()
+    ).as_posix()
+    if is_sensitive_relative_path(relative_normalized):
+        raise AppError(
+            403,
+            "path_forbidden",
+            "sensitive path is not accessible (VCS metadata or environment files)",
+        )
     return path
 
 

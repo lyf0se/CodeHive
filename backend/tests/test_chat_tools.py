@@ -67,6 +67,32 @@ async def test_read_file_blocks_sensitive_paths(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_read_file_blocks_case_and_trailing_dot_variants(tmp_path: Path) -> None:
+    """'.GIT/config'、'.env.' 在 Windows/APFS 上会命中真实敏感文件。"""
+    (tmp_path / ".env").write_text("API_KEY=x\n", encoding="utf-8")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+
+    upper, _ = await run_builtin(
+        "read_file",
+        {"path": ".GIT/config"},
+        db=None,  # type: ignore[arg-type]
+        index_job_id=None,
+        root=tmp_path,
+    )
+    trailing, _ = await run_builtin(
+        "read_file",
+        {"path": ".env."},
+        db=None,  # type: ignore[arg-type]
+        index_job_id=None,
+        root=tmp_path,
+    )
+
+    assert upper["ok"] is False
+    assert trailing["ok"] is False
+
+
+@pytest.mark.asyncio
 async def test_grep_single_file_path_skips_sensitive_files(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("API_KEY=canary-token\n", encoding="utf-8")
 

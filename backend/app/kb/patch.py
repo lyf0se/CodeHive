@@ -56,11 +56,14 @@ def _clean_path(raw: str) -> str:
     pure = PurePosixPath(value.replace("\\", "/"))
     if pure.is_absolute() or ".." in pure.parts:
         raise PatchError(f"unsafe patch path: {raw}")
-    if any(part in {"", ".", ".git"} for part in pure.parts):
+    # Windows/APFS 大小写不敏感，且会吞掉路径段结尾的点与空格——判定前先做
+    # 同样的规范化，否则 '.GIT/hooks/...'、'.ENV' 可以绕过黑名单（审计发现 4）。
+    normalized = [part.rstrip(". ").lower() for part in pure.parts]
+    if any(part in {"", ".", ".git"} for part in normalized):
         raise PatchError(f"unsafe patch path: {raw}")
-    if pure.name.startswith(".env"):
+    if normalized[-1].startswith(".env"):
         raise PatchError(f"refusing to patch environment file: {value}")
-    if pure.parts[-2:] == (".codehive", "memory.md"):
+    if normalized[-2:] == [".codehive", "memory.md"]:
         # 记忆文件会被 load_memory 以 role=system 注入后续会话；模型 diff
         # 不得改写这条通道（改写请走记忆 API / 让用户编辑）。
         raise PatchError(f"refusing to patch agent memory file: {value}")

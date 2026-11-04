@@ -25,6 +25,9 @@ def test_accepts_public_https(url: str) -> None:
         "https://user:token@github.com/owner/repo",
         "https://localhost/repo",
         "https://127.0.0.1/repo",
+        # 审计发现 6：尾点写法此前能绕过 IP 字面量检查（词法层修复）。
+        "https://127.0.0.1./repo",
+        "https://localhost./repo",
         "https://192.168.1.10/repo",
         "https://github.com:8443/owner/repo",
         "https://github.com/owner/repo?token=abc",

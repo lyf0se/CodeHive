@@ -14,7 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.errors import AppError, ConflictError, NotFoundError
-from app.core.security import PathEscapeError, should_ignore_path, validate_workspace_path
+from app.core.security import (
+    PathEscapeError,
+    assert_public_clone_host,
+    should_ignore_path,
+    validate_workspace_path,
+)
 from app.kb.registry import detect_languages
 from app.models.enums import WorkspaceSource, WorkspaceStatus
 from app.models.workspace import Workspace
@@ -148,6 +153,17 @@ async def create_local(db: AsyncSession, payload: WorkspaceLocalCreate) -> Works
 
 async def create_clone(db: AsyncSession, payload: WorkspaceCloneCreate) -> Workspace:
     destination = _clone_target(payload.git_url)
+    try:
+        # 审计发现 6：词法校验之外的解析级私网复查（fake-IP 代理可通过
+        # clone_resolve_hosts=false 关闭解析检查，IP 字面量仍被拒绝）。
+        assert_public_clone_host(
+            payload.git_url,
+            resolve_hosts=settings.clone_resolve_hosts,
+            private_allowlist=settings.clone_private_host_allowlist.split(","),
+        )
+    except ValueError as exc:
+        shutil.rmtree(destination, ignore_errors=True)
+        raise AppError(400, "clone_host_forbidden", str(exc)) from exc
     try:
         await git_service.clone_repo(payload.git_url, destination, payload.branch)
     except AppError:

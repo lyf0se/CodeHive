@@ -150,6 +150,21 @@ def test_apply_patch_rejects_missing_target(tmp_path: Path) -> None:
         apply_patch(tmp_path, _diff("app/missing.py", "old value", "new value"))
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".GIT/hooks/post-commit",  # 大小写变体（Windows/APFS 会命中真实 .git）
+        ".git./hooks/post-commit",  # NTFS/APFS 吞尾点
+        ".Git/config",
+        ".CODEHIVE/memory.md",  # 记忆注入通道的大小写变体
+    ],
+)
+def test_apply_patch_rejects_case_and_trailing_dot_variants(tmp_path: Path, path: str) -> None:
+    diff = f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,1 @@\n+payload\n"
+    with pytest.raises(PatchError):
+        apply_patch(tmp_path, diff)
+
+
 def test_apply_patch_creates_new_file_with_dev_null(tmp_path: Path) -> None:
     diff = (
         "--- /dev/null\n"

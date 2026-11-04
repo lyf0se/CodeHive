@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     workspace_mode: str = "local"  # local | server
     clone_root: Path = Path("D:/CodeHiveWorkspaces/clones")
     worktree_root: Path = Path("D:/CodeHiveWorkspaces/worktrees")
+    # clone 目标主机的私网检查：解析 DNS 并拒绝解析到私网/环回的地址。
+    # 开发机挂着 fake-IP 代理（所有域名解析到 198.18.0.0/15）时可设 false，
+    # 仅保留 IP 字面量检查；内部 Git 服务器用 allowlist 放行。
+    clone_resolve_hosts: bool = True
+    clone_private_host_allowlist: str = ""
     max_file_bytes: int = 1_000_000
     max_workspace_files: int = 50_000
 

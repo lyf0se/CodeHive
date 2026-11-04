@@ -247,6 +247,14 @@ async def apply_run_diff(
         raise ConflictError("no_patch", "run has no patch to apply")
     if result.get("applied"):
         raise ConflictError("already_applied", "patch is already applied")
+    approvals = result.get("approvals") or {}
+    diff_gate = approvals.get("diff") or {}
+    if diff_gate.get("approved") is False or run.status == RunStatus.CANCELLED:
+        # 审计发现 4：被用户拒绝的补丁不允许经此端点重放（绕过 diff 审批）。
+        raise ConflictError(
+            "diff_rejected",
+            "this run's diff was rejected; create a new run instead",
+        )
     workspace = await db.get(Workspace, run.workspace_id)
     if workspace is None:
         raise NotFoundError("workspace_not_found", "workspace not found")
