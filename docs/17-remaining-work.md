@@ -131,13 +131,16 @@
   `GET /conversations/{id}/messages?limit=&before=`，游标为消息 id 解析
   `(created_at, id)` 元组比较（同秒写入不跳漏/不重复）；无游标返回最新一页。
   前端“加载更早”按钮随后接入。
+- [x] **S14 · CR-16 测试隔离加固**（2026-11-04）：session 级 autouse fixture
+  在整轮测试前快照 `ai_settings` 单例行、结束后按需整行还原（独立临时引擎 +
+  raw SQL，避开 session-loop 连接）；曾发生过的"测试把真实 LLM key 覆盖成假值"
+  事故由此类污染被系统性挡住（已用故意污染测试实证还原生效）。
 - [x] **S13 · 部署加固（D 组部分）**（2026-11-04）：后端镜像加 HEALTHCHECK（curl /api/health，
   start-period 90s 覆盖冷启动迁移），compose 里前端改为 `depends_on: service_healthy`。
 
 剩余：CR-12（异常治理）、CR-16（nested-transaction 测试隔离完整版）、
 CR-18 前端（AiPanel 拆分 + 消息分页 UI + SSE 统一）、CR-20（文档索引）、
-容器非 root 用户（需要真实镜像回归后再做）、Token/成本仪表盘前端、评测面板、
-增量索引、多模态输入。
+容器非 root 用户（需要真实镜像回归后再做）、评测面板增强、增量索引、多模态输入。
 
 ## 7. 建议顺序
 

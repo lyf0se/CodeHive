@@ -29,6 +29,62 @@ def _tests_allow_workspace_exec_config(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "workspace_exec_config", "allow")
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _protect_real_ai_settings():
+    """保护开发库里的真实 AI 配置行（CR-16）。
+
+    测试与开发共用同一个库，历史上出现过测试把 ai_settings 单例行里的
+    LLM key 覆盖成假值、导致设置页 key 丢失的事故。这里在整轮测试开始前
+    快照该行、结束后按需整行还原。
+
+    实现细节：用独立的临时 async 引擎 + asyncio.run（不与测试的
+    session-loop 共享连接，避免把死连接带进/带出测试循环）；数据库不可用
+    时静默跳过。
+    """
+    import asyncio
+
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    async def _snapshot() -> dict | None:
+        engine = create_async_engine(settings.database_url)
+        try:
+            async with engine.connect() as connection:
+                result = await connection.execute(
+                    text("SELECT * FROM ai_settings WHERE id = 1")
+                )
+                row = result.mappings().first()
+                return dict(row) if row else None
+        finally:
+            await engine.dispose()
+
+    async def _restore(snapshot: dict) -> None:
+        columns = [column for column in snapshot if column != "id"]
+        assignments = ", ".join(f'"{column}" = :{column}' for column in columns)
+        engine = create_async_engine(settings.database_url)
+        try:
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text(f"UPDATE ai_settings SET {assignments} WHERE id = 1"),
+                    snapshot,
+                )
+        finally:
+            await engine.dispose()
+
+    try:
+        snapshot = asyncio.run(_snapshot())
+    except Exception:  # noqa: BLE001 - 没有数据库就不做保护
+        yield
+        return
+    yield
+    if not snapshot:
+        return
+    try:
+        asyncio.run(_restore(snapshot))
+    except Exception:  # noqa: BLE001 - 还原失败不掩盖测试结论
+        pass
+
+
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def database_ready():
     try:
