@@ -8,6 +8,7 @@ export type SettingsSection =
   | "memory"
   | "skills"
   | "mcp"
+  | "security"
   | "sessions"
   | "knowledge";
 

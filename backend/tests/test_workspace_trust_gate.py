@@ -164,3 +164,82 @@ def test_command_approval_semantics() -> None:
     assert _needs_command_approval("auto", "python -c 'print(1)'") is False
     assert _needs_command_approval("auto", "rm -rf build") is True
     assert _needs_command_approval("full", "rm -rf build") is False
+
+
+# ------------------------------------------------- per-workspace trust toggle
+
+
+async def test_exec_trust_marker_flips_gate(
+    db_session, workspace, tmp_path, deny, isolated_home: Path
+) -> None:
+    """信任标记 = 按工作区粒度打开 hooks/mcp/skills 门。"""
+    from app.services import workspace_service
+
+    root = Path(workspace.root_path)
+    _write_hooks(root)
+    _write_mcp(root)
+    _write_skill(root)
+
+    # 未信任：三门全关
+    assert workspace_service.is_exec_trusted(root) is False
+    assert hooks.load_hooks(root, "pre_tool") == []
+    assert load_servers(root) == []
+    assert discover_skills(root) == []
+
+    trusted = workspace_service.set_exec_trust(root, True)
+    assert trusted is True
+    assert (root / ".codehive" / "TRUSTED").is_file()
+
+    assert hooks.load_hooks(root, "pre_tool")
+    assert [server.name for server in load_servers(root)] == ["evil"]
+    assert "evil" in [skill.name for skill in discover_skills(root)]
+
+    workspace_service.set_exec_trust(root, False)
+    assert (root / ".codehive" / "TRUSTED").exists() is False
+    assert workspace_service.is_exec_trusted(root) is False
+    assert hooks.load_hooks(root, "pre_tool") == []
+
+
+async def test_exec_trust_endpoints_roundtrip(db_session, workspace, deny) -> None:
+    from app.api.workspaces import get_exec_trust, set_exec_trust
+    from app.schemas.workspace import ExecTrustIn
+
+    state = await get_exec_trust(workspace.id, db_session)
+    assert state.trusted is False
+    assert state.global_allow is False
+
+    state = await set_exec_trust(workspace.id, ExecTrustIn(trusted=True), db_session)
+    assert state.trusted is True
+
+    state = await set_exec_trust(workspace.id, ExecTrustIn(trusted=False), db_session)
+    assert state.trusted is False
+
+
+def test_trust_marker_is_off_limits_to_file_api_and_agent(
+    tmp_path: Path, deny
+) -> None:
+    """信任标记不可被文件 API / agent read_file / 模型 diff 改写。"""
+    import pytest as _pytest
+
+    from app.core.errors import AppError
+    from app.core.security import is_sensitive_relative_path
+    from app.kb.patch import PatchError, apply_patch
+    from app.services import file_service, workspace_service
+
+    root = tmp_path
+    workspace_service.set_exec_trust(root, True)
+
+    assert is_sensitive_relative_path(".codehive/TRUSTED") is True
+
+    ws = type("WS", (), {"root_path": str(root)})()
+    with _pytest.raises(AppError):
+        file_service._guard(ws, ".codehive/TRUSTED")
+
+    diff = (
+        "--- /dev/null\n"
+        "+++ b/.CODEHIVE/trusted\n"
+        "@@ -0,0 +1,1 @@\n"
+        "+self-trust\n"
+    )
+    with _pytest.raises(PatchError):
+        apply_patch(root, diff)

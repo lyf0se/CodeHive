@@ -6,6 +6,8 @@ import socket
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from app.core.config import settings
+
 SECRET_PATTERNS = [
     re.compile(r"AKIA[0-9A-Z]{16}"),
     re.compile(r"sk-[A-Za-z0-9]{20,}"),
@@ -229,7 +231,21 @@ def is_sensitive_relative_path(relative: str) -> bool:
     parts = [part.rstrip(". ").lower() for part in re.split(r"[\\/]", relative)]
     if any(part in SENSITIVE_PATH_PARTS for part in parts):
         return True
+    if parts[-2:] == [".codehive", "trusted"]:
+        # 执行配置信任标记：模型/文件 API 不得读写，否则可以自我授权。
+        return True
     return bool(parts) and parts[-1].startswith(".env")
+
+
+def is_repo_exec_config_trusted(root: str | Path) -> bool:
+    """信任门（审计发现 7/8/9）：全局 allow，或该工作区已有信任标记文件。
+
+    标记文件 `<root>/.codehive/TRUSTED` 由"信任此仓库执行配置"端点创建/删除，
+    文件 API、agent 工具与模型 diff 都被禁止改写它。
+    """
+    if settings.workspace_exec_config_allows_repo:
+        return True
+    return (Path(root) / ".codehive" / "TRUSTED").is_file()
 
 
 def should_ignore_path(name: str, suffix: str = "", is_dir: bool = False) -> bool:

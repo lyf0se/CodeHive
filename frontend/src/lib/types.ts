@@ -24,6 +24,12 @@ export interface Workspace {
   updated_at: string;
 }
 
+/** 仓库级执行配置（hooks/mcp/skills）的信任状态。 */
+export interface ExecTrustState {
+  trusted: boolean;
+  global_allow: boolean;
+}
+
 export interface IndexJob {
   id: string;
   workspace_id: string;

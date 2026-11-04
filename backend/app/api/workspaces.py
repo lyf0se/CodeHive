@@ -6,10 +6,13 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.db import get_db
 from app.models.workspace import Workspace
 from app.schemas.git import GitDiffOut, GitStatusOut, WorktreeCreate, WorktreeOut
 from app.schemas.workspace import (
+    ExecTrustIn,
+    ExecTrustOut,
     WorkspaceCloneCreate,
     WorkspaceLocalCreate,
     WorkspaceOut,
@@ -126,6 +129,36 @@ async def remove_workspace_worktree(
     workspace = await workspace_service.get_workspace(db, workspace_id)
     await git_service.remove_worktree(Path(workspace.root_path), path, force)
     return Response(status_code=204)
+
+
+@router.get("/{workspace_id}/exec-trust", response_model=ExecTrustOut)
+async def get_exec_trust(
+    workspace_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> ExecTrustOut:
+    """仓库级执行配置（hooks/mcp/skills）的信任状态。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    return ExecTrustOut(
+        trusted=workspace_service.is_exec_trusted(Path(workspace.root_path)),
+        global_allow=settings.workspace_exec_config_allows_repo,
+    )
+
+
+@router.post("/{workspace_id}/exec-trust", response_model=ExecTrustOut)
+async def set_exec_trust(
+    workspace_id: uuid.UUID,
+    payload: ExecTrustIn,
+    db: AsyncSession = Depends(get_db),
+) -> ExecTrustOut:
+    """创建/删除 `.codehive/TRUSTED` 信任标记（仅操作员可改）。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    trusted = workspace_service.set_exec_trust(
+        Path(workspace.root_path), payload.trusted
+    )
+    return ExecTrustOut(
+        trusted=trusted,
+        global_allow=settings.workspace_exec_config_allows_repo,
+    )
 
 
 @router.patch("/{workspace_id}", response_model=WorkspaceOut)

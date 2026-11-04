@@ -67,6 +67,9 @@ def _clean_path(raw: str) -> str:
         # 记忆文件会被 load_memory 以 role=system 注入后续会话；模型 diff
         # 不得改写这条通道（改写请走记忆 API / 让用户编辑）。
         raise PatchError(f"refusing to patch agent memory file: {value}")
+    if normalized[-2:] == [".codehive", "trusted"]:
+        # 执行配置信任标记：改掉它等于让模型自我授权（审计发现 7/8/9）。
+        raise PatchError(f"refusing to patch the execution-config trust marker: {value}")
     return pure.as_posix()
 
 

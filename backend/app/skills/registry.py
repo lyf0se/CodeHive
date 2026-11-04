@@ -43,13 +43,14 @@ def _skill_roots(workspace_root: Path) -> list[tuple[Path, str]]:
     """项目级优先于用户级；同一级里 `.codehive` 优先于 `.agents`。
 
     技能统一放在 `skills/<name>/SKILL.md`；AGENT.md 只用于约束模型的规则。
-    仓库级技能受信任门控制（审计发现 9）：deny 时只加载用户 home 下的技能。
+    仓库级技能受信任门控制（审计发现 9）：deny 时只加载用户 home 下的技能；
+    工作区被用户标记信任（.codehive/TRUSTED）后恢复加载。
     """
-    from app.core.config import settings
+    from app.core.security import is_repo_exec_config_trusted
 
     home = Path.home()
     roots: list[tuple[Path, str]] = []
-    if settings.workspace_exec_config_allows_repo:
+    if is_repo_exec_config_trusted(workspace_root):
         roots.append((workspace_root / ".codehive" / "skills", "project"))
         roots.append((workspace_root / ".agents" / "skills", "project"))
     roots.append((home / ".codehive" / "skills", "user"))

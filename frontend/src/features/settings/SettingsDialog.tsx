@@ -44,6 +44,7 @@ import { SEND_BEHAVIORS, useSendBehavior } from "@/store/sendBehavior";
 import { useSettingsStore, type SettingsSection } from "@/store/settings";
 import { AiSettingsPanel } from "./AiSettingsPanel";
 import { MemorySection } from "./MemorySection";
+import { SecuritySection } from "./SecuritySection";
 
 const THEME_ICONS = { system: Monitor, light: Sun, dark: Moon } as const;
 const LOCALE_ICONS = { zh: Languages, en: Languages } as const;
@@ -56,6 +57,7 @@ const NAV: { key: SettingsSection; labelKey: string }[] = [
   { key: "memory", labelKey: "set.nav.memory" },
   { key: "skills", labelKey: "set.nav.skills" },
   { key: "mcp", labelKey: "set.nav.mcp" },
+  { key: "security", labelKey: "set.nav.security" },
   { key: "sessions", labelKey: "set.nav.sessions" },
   { key: "knowledge", labelKey: "set.nav.knowledge" },
 ];
@@ -511,6 +513,8 @@ export function SettingsDialog({
           <SkillsSection workspaceId={workspaceId!} skills={skills.data ?? []} loading={skills.isLoading} />
         ) : section === "mcp" ? (
           <McpSection workspaceId={workspaceId!} servers={mcpServers.data ?? []} loading={mcpServers.isLoading} />
+        ) : section === "security" ? (
+          <SecuritySection workspaceId={workspaceId!} />
         ) : section === "sessions" ? (
           <SessionsSection
             sessions={archived.data ?? []}

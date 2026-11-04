@@ -426,8 +426,19 @@ export const zh: Record<string, string> = {
   "set.nav.memory": "记忆",
   "set.nav.skills": "技能",
   "set.nav.mcp": "MCP 服务器",
+  "set.nav.security": "安全",
   "set.nav.sessions": "归档会话",
   "set.nav.knowledge": "知识库",
+  "set.trustSection": "仓库执行配置",
+  "set.trustExec": "信任此仓库的执行配置",
+  "set.trustExecHint":
+    "开启后，该工作区仓库自带的 .codehive 配置（hooks、MCP 服务器、技能与 !command）才会被加载；关闭后仅加载你用户目录下的配置。标记文件只能由本开关创建或删除，模型与文件编辑都无法改写。",
+  "set.trustGlobalAllow":
+    "服务端已设置 WORKSPACE_EXEC_CONFIG=allow：所有工作区的仓库级执行配置都会加载，此开关仅控制本地标记文件。",
+  "set.trustExecScope":
+    "适用范围：hooks.json / mcp.json / .mcp.json / skills 与技能里的 !command。",
+  "set.trustSaved": "已更新信任状态",
+  "set.trustFailed": "更新信任状态失败",
   "mem.title": "长期记忆",
   "mem.total": "{count} 条归档记忆",
   "mem.new": "新建",
@@ -1351,8 +1362,19 @@ export const en: Record<string, string> = {
   "set.nav.memory": "Memory",
   "set.nav.skills": "Skills",
   "set.nav.mcp": "MCP servers",
+  "set.nav.security": "Security",
   "set.nav.sessions": "Archived sessions",
   "set.nav.knowledge": "Knowledge base",
+  "set.trustSection": "Repository execution config",
+  "set.trustExec": "Trust this repository's execution config",
+  "set.trustExecHint":
+    "When enabled, the .codehive config shipped by this workspace (hooks, MCP servers, skills and !command) is loaded; when disabled, only the config in your user directory applies. The marker file can only be created or removed by this switch — neither the model nor file editing can touch it.",
+  "set.trustGlobalAllow":
+    "The server runs with WORKSPACE_EXEC_CONFIG=allow: repository-level execution config loads for every workspace; this switch only controls the local marker file.",
+  "set.trustExecScope":
+    "Scope: hooks.json / mcp.json / .mcp.json / skills and the !command lines inside skills.",
+  "set.trustSaved": "Trust state updated",
+  "set.trustFailed": "Failed to update trust state",
   "mem.title": "Long-term memory",
   "mem.total": "{count} archived memories",
   "mem.new": "New",

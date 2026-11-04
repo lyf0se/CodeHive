@@ -17,6 +17,7 @@ from app.core.errors import AppError, ConflictError, NotFoundError
 from app.core.security import (
     PathEscapeError,
     assert_public_clone_host,
+    is_repo_exec_config_trusted,
     should_ignore_path,
     validate_workspace_path,
 )
@@ -205,3 +206,31 @@ async def delete_workspace(db: AsyncSession, workspace_id: uuid.UUID) -> None:
 async def touch(db: AsyncSession, workspace: Workspace) -> None:
     workspace.last_opened_at = datetime.now(timezone.utc)
     await db.commit()
+
+
+# ------------------------------------------------- 仓库执行配置信任门（7/8/9）
+
+
+def is_exec_trusted(root: str | Path) -> bool:
+    """该工作区的仓库级执行配置（hooks/mcp/skills）是否被信任。"""
+    return is_repo_exec_config_trusted(root)
+
+
+def set_exec_trust(root: str | Path, trusted: bool) -> bool:
+    """创建/删除 `.codehive/TRUSTED` 标记；返回操作后的实际信任状态。
+
+    全局 WORKSPACE_EXEC_CONFIG=allow 时始终返回 True（信任门整体放开）。
+    标记文件本身对文件 API、agent 工具与模型 diff 都不可写（见
+    is_sensitive_relative_path 与 patch._clean_path），因此只有操作员
+    能改变它。
+    """
+    marker = Path(root) / ".codehive" / "TRUSTED"
+    if trusted:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(
+            "operator acknowledged this workspace's execution config\n",
+            encoding="utf-8",
+        )
+    else:
+        marker.unlink(missing_ok=True)
+    return is_exec_trusted(root)

@@ -12,6 +12,7 @@ import type {
   Citation,
   CodeSymbol,
   ContextStats,
+  ExecTrustState,
   Conversation,
   ConsoleDone,
   ConsoleInfo,
@@ -337,6 +338,14 @@ export const api = {
     }),
   deleteWorkspace: (id: string) =>
     request<void>(`/workspaces/${id}`, { method: "DELETE" }),
+
+  execTrust: (id: string) =>
+    request<ExecTrustState>(`/workspaces/${id}/exec-trust`),
+  setExecTrust: (id: string, trusted: boolean) =>
+    request<ExecTrustState>(`/workspaces/${id}/exec-trust`, {
+      method: "POST",
+      body: JSON.stringify({ trusted }),
+    }),
 
   startIndex: (id: string, force = false) =>
     request<IndexJob>(`/workspaces/${id}/index`, {
