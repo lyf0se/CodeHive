@@ -181,8 +181,10 @@ python benchmarks/runner.py retrieval --variant vector --rerank --label 2026-10-
 
 `--workspace` 可以省略，runner 会按 `benchmarks/datasets/retrieval.json` 里的
 `workspace` 字段自动解析多个工作区（默认 30 题覆盖 sample-python / sample-java / CodeHive 自身）；
-`--top-k` 默认 10。检索 SQL 对同分结果统一按 `md5(chunk.content)` 稳定排序——
-这个并列键与文件路径无关，重复运行结果一致，也不会把 `app/` 排在 `tests/` 前面而抬高指标。
+`--top-k` 默认 10。向量召回的 SQL 只按 cosine distance 排序（保住 HNSW
+top-k 索引扫描），同分结果在 Python 侧按 `md5(chunk.content)` 稳定排序——
+这个并列键与文件路径无关，重复运行结果一致，也不会把 `app/` 排在 `tests/`
+前面而抬高指标。
 `--final` 会把该 run 在 `benchmarks/results/summary.csv` 里标为论文口径（默认 `audit`）。
 
 论文口径的 label 是 `2026-10-28-A-{vector,hybrid,keyword}-v02`、

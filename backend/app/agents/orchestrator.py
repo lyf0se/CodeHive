@@ -400,7 +400,7 @@ async def launch_run(run_id: uuid.UUID) -> None:
 
         run.status = RunStatus.RUNNING.value
         run.started_at = _now()
-        base_sha = ledger_lib.git_head(getattr(workspace, "root_path", None))
+        base_sha = await ledger_lib.git_head_async(getattr(workspace, "root_path", None))
         ledger_lib.update(
             run,
             status="running",
@@ -686,7 +686,7 @@ async def _decide_diff(
         run,
         status="completed",
         phase="approval",
-        head_sha=ledger_lib.git_head(workspace.root_path),
+        head_sha=await ledger_lib.git_head_async(workspace.root_path),
     )
     ledger_lib.event(run, "diff.applied", files=changed)
     await db.commit()

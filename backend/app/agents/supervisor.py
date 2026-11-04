@@ -250,7 +250,7 @@ async def execute_supervisor(
     max_tokens = int((run.budget or {}).get("max_tokens") or 60000)
     step_index = await _next_step_index(db, run)
     error = ""
-    base_sha = ledger_lib.git_head(getattr(workspace, "root_path", None))
+    base_sha = await ledger_lib.git_head_async(getattr(workspace, "root_path", None))
     ledger_lib.update(
         run,
         status="running",
@@ -521,7 +521,7 @@ async def execute_supervisor(
         phase="supervisor",
         iteration=state.tool_calls,
         error=error,
-        head_sha=ledger_lib.git_head(getattr(workspace, "root_path", None)),
+        head_sha=await ledger_lib.git_head_async(getattr(workspace, "root_path", None)),
     )
     ledger_lib.event(
         run,

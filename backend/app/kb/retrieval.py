@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import operator
 import uuid
@@ -103,6 +104,23 @@ def _select_columns():
     )
 
 
+def _stable_vector_order(rows: Sequence[Any]) -> list[Any]:
+    """向量召回的确定性排序：distance 升序，同分按 md5(content)。
+
+    SQL 侧只按 distance 排序（ORDER BY 里加任何次序键都会让 planner 放弃
+    pgvector HNSW 的 top-k 索引扫描，退化为全表排序——审计后 CR-03）；
+    tie-break 在 Python 侧做，结果序与旧的 SQL `ORDER BY distance, md5()`
+    完全一致，评测可复现性不受影响。
+    """
+    return sorted(
+        rows,
+        key=lambda row: (
+            row[7],
+            hashlib.md5(str(row[1]).encode("utf-8")).hexdigest(),
+        ),
+    )
+
+
 def rerank_preferred() -> bool:
     """Settings 打开重排序且配置完整时，检索默认带重排。"""
     from app.kb.rerank import Reranker
@@ -159,11 +177,14 @@ async def hybrid_search(
             distance = Chunk.embedding.cosine_distance(query_vector)
             rows = await _fetch_all(
                 db,
-                base.where(Chunk.embedding.is_not(None))
-                # 同分时按内容哈希排序：稳定、可复现，且与文件路径无关。
-                .order_by(distance, func.md5(Chunk.content))
+                # 只按 distance 排序（CR-03：次序键会击穿 HNSW 索引），
+                # 同分 tie-break 由 _stable_vector_order 在 Python 侧完成。
+                base.add_columns(distance.label("distance"))
+                .where(Chunk.embedding.is_not(None))
+                .order_by(distance)
                 .limit(40),
             )
+            rows = _stable_vector_order(rows)
             _fuse(fused, rows, weight=1.0, source="vector")
         except Exception as exc:  # missing pgvector / embedder failure
             logger.warning("vector search failed: %s", exc)

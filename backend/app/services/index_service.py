@@ -40,6 +40,9 @@ from app.services import git_service
 logger = logging.getLogger(__name__)
 
 _MAX_EMBED_CHUNKS = 5000
+# 单个 job 最多补算的 chunk 总量（页大小 × 循环）；超出部分计入
+# stats["embedding_missing"] 并告警，不再静默截断（审计后 CR-04）。
+_MAX_EMBED_TOTAL = 50_000
 _COMMIT_EVERY_FILES = 25
 _EMBED_BATCH = 32
 _EMBED_CONCURRENCY = 4
@@ -280,7 +283,7 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
             baseline = {row.path: row for row in rows}
 
     job.commit_sha = await git_service.current_commit(root)
-    files = list(iter_source_files(root, settings.max_workspace_files))
+    files = list(await asyncio.to_thread(lambda: list(iter_source_files(root, settings.max_workspace_files))))
     job.file_count = len(files)
     job.stats = {
         "phase": "parsing",
@@ -313,7 +316,7 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
 
         pending: list[_PendingFile] = []
         read_jobs: list[_PendingFile] = []
-        for (relative, absolute), (size, mtime_ns) in zip(batch, stats):
+        for (relative, absolute), (size, mtime_ns) in zip(batch, stats, strict=False):
             plugin = plugin_for_path(relative)
             entry = _PendingFile(
                 relative=relative,
@@ -341,7 +344,7 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
                     for entry in read_jobs
                 )
             )
-            for entry, (text, size, skip_reason, digest, mtime_ns) in zip(read_jobs, reads):
+            for entry, (text, size, skip_reason, digest, mtime_ns) in zip(read_jobs, reads, strict=False):
                 entry.text = text
                 entry.size = size
                 entry.skip_reason = skip_reason
@@ -365,7 +368,7 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
                     for entry in to_parse
                 )
             )
-            for entry, (parsed, chunks) in zip(to_parse, parsed_results):
+            for entry, (parsed, chunks) in zip(to_parse, parsed_results, strict=False):
                 entry.parsed = parsed
                 entry.chunks = chunks
 
@@ -547,7 +550,10 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
     job.symbol_count = symbol_count
     job.chunk_count = chunk_count
     await db.commit()
-    await _embed_chunks(db, job.id)
+    unembedded = await _embed_chunks(db, job.id)
+    if unembedded:
+        # CR-04：超过总量上限的剩余 chunk 显式记入 stats，不再静默丢失。
+        job.stats = {**(job.stats or {}), "embedding_missing": unembedded}
 
     job.stats = {**(job.stats or {}), "phase": "resolving"}
     await db.commit()
@@ -787,18 +793,48 @@ async def _reuse_file_snapshot(
     return len(symbol_rows), len(chunk_rows)
 
 
-async def _embed_chunks(db: AsyncSession, job_id: uuid.UUID) -> None:
-    rows = (
-        await db.execute(
-            select(Chunk.id, Chunk.content, Chunk.content_hash)
-            .where(Chunk.index_job_id == job_id, Chunk.embedding.is_(None))
-            .order_by(Chunk.id)
-            .limit(_MAX_EMBED_CHUNKS)
-        )
-    ).all()
-    if not rows:
-        return
+async def _embed_chunks(db: AsyncSession, job_id: uuid.UUID) -> int:
+    """为缺失向量的 chunk 补算 embedding，返回仍缺向量的 chunk 数。
 
+    `_MAX_EMBED_CHUNKS` 是页大小：按页循环直到补完或触及 `_MAX_EMBED_TOTAL`
+    总量上限（审计后 CR-04——旧实现只取前 5000 条，其余 chunk 永远没有
+    向量，job 却照常 COMPLETED）。超限时调用方把剩余数量写进 job.stats。
+    """
+    remaining = 0
+    embedded_total = 0
+    while True:
+        rows = (
+            await db.execute(
+                select(Chunk.id, Chunk.content, Chunk.content_hash)
+                .where(Chunk.index_job_id == job_id, Chunk.embedding.is_(None))
+                .order_by(Chunk.id)
+                .limit(_MAX_EMBED_CHUNKS)
+            )
+        ).all()
+        if not rows:
+            break
+        await _embed_rows(db, job_id, rows)
+        embedded_total += len(rows)
+        if embedded_total >= _MAX_EMBED_TOTAL:
+            remaining = (
+                await db.scalar(
+                    select(func.count())
+                    .select_from(Chunk)
+                    .where(Chunk.index_job_id == job_id, Chunk.embedding.is_(None))
+                )
+                or 0
+            )
+            if remaining:
+                logger.warning(
+                    "embedding cap reached for job %s: %s chunks remain without vectors",
+                    job_id,
+                    remaining,
+                )
+            break
+    return remaining
+
+
+async def _embed_rows(db: AsyncSession, job_id: uuid.UUID, rows: list[Any]) -> None:
     embedder = get_embedder()
     unique: dict[str, str] = {}
     chunk_ids_by_hash: dict[str, list[uuid.UUID]] = {}
@@ -834,7 +870,7 @@ async def _embed_chunks(db: AsyncSession, job_id: uuid.UUID) -> None:
             return batch_hashes, vectors
 
     for batch_hashes, vectors in await asyncio.gather(*(_embed_batch(batch) for batch in batches)):
-        for content_hash, vector in zip(batch_hashes, vectors):
+        for content_hash, vector in zip(batch_hashes, vectors, strict=False):
             existing[content_hash] = vector
         if vectors:
             await db.execute(
@@ -847,7 +883,7 @@ async def _embed_chunks(db: AsyncSession, job_id: uuid.UUID) -> None:
                             "dimension": len(vector),
                             "embedding": vector,
                         }
-                        for content_hash, vector in zip(batch_hashes, vectors)
+                        for content_hash, vector in zip(batch_hashes, vectors, strict=False)
                     ]
                 )
                 .on_conflict_do_nothing(index_elements=["content_hash", "model"])

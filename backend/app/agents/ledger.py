@@ -10,10 +10,16 @@ trace, the ledger is the recovery map.
 from __future__ import annotations
 
 import subprocess
+import time
 from datetime import datetime, timezone
 from typing import Any
 
 LEDGER_KEY = "ledger"
+
+# git_head 结果缓存：进程内 (root -> (到期时间, sha))。rev-parse 被多处
+# async 调用点同步执行会卡事件循环（CR-06），缓存 + to_thread 双管齐下。
+_HEAD_CACHE: dict[str, tuple[float, str]] = {}
+_HEAD_TTL_SECONDS = 30.0
 
 
 def _now() -> str:
@@ -35,6 +41,21 @@ def git_head(root_path: str | None) -> str:
     except (OSError, subprocess.SubprocessError):
         return ""
     return completed.stdout.strip() if completed.returncode == 0 else ""
+
+
+async def git_head_async(root_path: str | None) -> str:
+    """``git_head`` 的异步版：to_thread + 30s TTL 缓存，不阻塞事件循环。"""
+    import asyncio
+
+    if not root_path:
+        return ""
+    now = time.monotonic()
+    cached = _HEAD_CACHE.get(root_path)
+    if cached is not None and cached[0] > now:
+        return cached[1]
+    head = await asyncio.to_thread(git_head, root_path)
+    _HEAD_CACHE[root_path] = (now + _HEAD_TTL_SECONDS, head)
+    return head
 
 
 def ensure_ledger(run: Any) -> dict[str, Any]:
