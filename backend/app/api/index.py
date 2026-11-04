@@ -6,8 +6,6 @@ from fastapi import APIRouter, BackgroundTasks, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
-from app.models.enums import IndexStatus
-from app.models.workspace import Workspace
 from app.schemas.index import IndexJobOut, IndexStartRequest, IndexStats, RepoMapOut
 from app.services import index_service, workspace_service
 

@@ -41,7 +41,7 @@ class ReflectionResult:
 def cosine_similarity(first: Sequence[float], second: Sequence[float]) -> float:
     if not first or not second or len(first) != len(second):
         return 0.0
-    dot = sum(float(a) * float(b) for a, b in zip(first, second))
+    dot = sum(float(a) * float(b) for a, b in zip(first, second, strict=False))
     norm = math.sqrt(sum(float(value) ** 2 for value in first)) * math.sqrt(
         sum(float(value) ** 2 for value in second)
     )
