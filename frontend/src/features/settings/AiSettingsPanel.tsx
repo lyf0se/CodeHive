@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, ExternalLink, RefreshCw, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
@@ -478,9 +478,7 @@ function ProviderCard({
   const isCustom = preset?.custom ?? false;
   // 自定义端点同样需要密钥（界面保持一致）
   const showKey = isCustom ? true : (preset?.requires_key ?? true);
-  const models = preset?.models ?? [];
 
-  const datalistId = useMemo(() => `ai-models-${kind}`, [kind]);
   const [customOpen, setCustomOpen] = useState(false);
   const [customName, setCustomName] = useState("");
   const [protocol, setProtocol] = useState("openai");
@@ -657,24 +655,6 @@ function ProviderCard({
           </button>
           {customOpen ? (
             <div className="space-y-2.5 border-t border-line/60 px-3 py-2.5">
-              <div>
-                <Label>{t("ai.model")}</Label>
-                <Input
-                  value={draft.model}
-                  list={datalistId}
-                  onChange={(event) => onChange({ ...draft, model: event.target.value })}
-                  placeholder={t("ai.modelPlaceholder")}
-                  className="h-9 font-mono text-meta"
-                  spellCheck={false}
-                />
-                <datalist id={datalistId}>
-                  {models.map((model) => (
-                    <option key={model.id} value={model.id}>
-                      {model.label}
-                    </option>
-                  ))}
-                </datalist>
-              </div>
 
               <div>
                 <Label>{t("ai.baseUrl")}</Label>
@@ -689,29 +669,6 @@ function ProviderCard({
                   {t("ai.baseUrlHint")}
                 </p>
               </div>
-
-              {kind === "llm" ? (
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <Label>{t("ai.temperature")}</Label>
-                    <Input
-                      value={draft.temperature}
-                      onChange={(event) => onChange({ ...draft, temperature: event.target.value })}
-                      className="h-9 font-mono text-meta"
-                      inputMode="decimal"
-                    />
-                  </div>
-                  <div>
-                    <Label>{t("ai.maxTokens")}</Label>
-                    <Input
-                      value={draft.maxTokens}
-                      onChange={(event) => onChange({ ...draft, maxTokens: event.target.value })}
-                      className="h-9 font-mono text-meta"
-                      inputMode="numeric"
-                    />
-                  </div>
-                </div>
-              ) : null}
             </div>
           ) : null}
         </div>
