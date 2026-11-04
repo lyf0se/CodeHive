@@ -242,6 +242,9 @@ async def _run_tool_loop(
         stats = prepared.context_stats
         stats["tokens_in"] = stats.get("tokens_in", 0) + result.tokens_in
         stats["tokens_out"] = stats.get("tokens_out", 0) + result.tokens_out
+        # 推理模型的思考过程：交给上层记录/展示（落库为 "thinking" 步骤）。
+        if result.reasoning:
+            yield "reasoning", {"text": result.reasoning}
         calls = result.tool_calls or []
         if not calls:
             injected = (

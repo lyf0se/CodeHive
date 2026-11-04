@@ -80,7 +80,8 @@ async def test_stream_yields_content_deltas(monkeypatch: pytest.MonkeyPatch) -> 
         async for chunk in LLMGateway(config).stream([{"role": "user", "content": "hi"}])
     ]
 
-    assert chunks == ["你", "好"]
+    # 新协议：(kind, text)，kind 区分思考过程与正式回答
+    assert chunks == [("content", "你"), ("content", "好")]
     assert captured["payload"]["stream"] is True
     assert captured["payload"]["model"] == "test-model"
     assert captured["url"].endswith("/chat/completions")
@@ -135,3 +136,58 @@ async def test_stream_raises_on_http_error(monkeypatch: pytest.MonkeyPatch) -> N
     assert "401" in message
     assert "bad key" in message
     assert "llm_error" in getattr(excinfo.value, "code", "")
+
+
+@pytest.mark.asyncio
+async def test_stream_parses_reasoning_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    """推理模型的 reasoning_content 作为独立事件产出（前端折叠展示思考过程）。"""
+
+    class FakeResponse:
+        status_code = 200
+
+        async def aiter_lines(self):
+            for line in [
+                'data: {"choices":[{"delta":{"reasoning_content":"先想一下"}}]}',
+                'data: {"choices":[{"delta":{"reasoning_content":"再想一下"}}]}',
+                'data: {"choices":[{"delta":{"content":"答案"}}]}',
+                "data: [DONE]",
+            ]:
+                yield line
+
+        async def aread(self) -> bytes:
+            return b""
+
+    class FakeStreamContext:
+        async def __aenter__(self):
+            return FakeResponse()
+
+        async def __aexit__(self, *args):
+            return None
+
+    class FakeClient:
+        is_closed = False
+
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        async def aclose(self) -> None:
+            return None
+
+        def stream(self, method, url, headers, json):
+            return FakeStreamContext()
+
+    from app.ai import http as _ai_http
+
+    monkeypatch.setattr(_ai_http, "_client", FakeClient())
+    config = replace(env_config(), llm_api_key="sk-test", llm_model="test-model")
+
+    events = [
+        item
+        async for item in LLMGateway(config).stream([{"role": "user", "content": "hi"}])
+    ]
+
+    assert events == [
+        ("reasoning", "先想一下"),
+        ("reasoning", "再想一下"),
+        ("content", "答案"),
+    ]

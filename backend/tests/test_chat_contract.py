@@ -43,7 +43,7 @@ def _stub_gateway(
     async def _stream(*args, **kwargs):
         for piece in [content[:10], content[10:]]:
             if piece:
-                yield piece
+                yield "content", piece
 
     gateway.stream = _stream
     gateway.complete = AsyncMock(

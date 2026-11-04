@@ -139,6 +139,27 @@ async def _stream_answer(
                     steps[index] = {**existing, **entry}
                     return
             steps.append(entry)
+        elif event == "reasoning":
+            # 思考过程累积成一条 "thinking" 步骤，随消息落库；前端折叠展示。
+            text = str(payload.get("text") or "")
+            if not text:
+                return
+            for entry in steps:
+                if entry.get("tool") == "thinking":
+                    entry["args"] = {
+                        "text": str((entry.get("args") or {}).get("text") or "") + text
+                    }
+                    entry["summary"] = str(entry["args"]["text"])[-160:]
+                    return
+            steps.append(
+                {
+                    "id": "thinking",
+                    "tool": "thinking",
+                    "status": "completed",
+                    "args": {"text": text},
+                    "summary": text[-160:],
+                }
+            )
         elif event == "todo":
             todos.clear()
             todos.extend(payload.get("items") or [])
@@ -202,7 +223,11 @@ async def _stream_answer(
             yield "delta", {"text": content}
         else:
             try:
-                async for piece in gateway.stream(messages, role="chat"):
+                async for kind, piece in gateway.stream(messages, role="chat"):
+                    if kind == "reasoning":
+                        record("reasoning", {"text": piece})
+                        yield "reasoning", {"text": piece}
+                        continue
                     content += piece
                     yield "delta", {"text": piece}
             except asyncio.CancelledError:

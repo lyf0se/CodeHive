@@ -78,6 +78,8 @@ class ToolLLMResult:
     tokens_in: int = 0
     tokens_out: int = 0
     tool_calls: list[ToolCall] | None = None
+    # 推理模型的思考过程（deepseek-reasoner 的 reasoning_content 等）。
+    reasoning: str = ""
 
 
 def _json_payload(response: httpx.Response) -> dict[str, Any]:
@@ -223,7 +225,11 @@ class LLMGateway:
         max_tokens: int | None = None,
         role: str | None = None,
     ) -> AsyncIterator[str]:
-        """OpenAI-compatible ``stream: true`` call; yields content deltas.
+        """OpenAI-compatible ``stream: true`` call.
+
+        产出 ``(kind, text)``：``reasoning`` 是推理模型的思考过程
+        （deepseek-reasoner 等返回的 ``reasoning_content`` / ``reasoning``），
+        ``content`` 是正式回答的增量。
 
         Unlike :meth:`complete` this is not retried: once a token has been
         forwarded to the client a retry would duplicate the answer.
@@ -274,9 +280,13 @@ class LLMGateway:
                         choices = chunk.get("choices") or []
                         if not choices:
                             continue
-                        content = (choices[0].get("delta") or {}).get("content")
+                        delta = choices[0].get("delta") or {}
+                        reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                        if reasoning:
+                            yield "reasoning", str(reasoning)
+                        content = delta.get("content")
                         if content:
-                            yield content
+                            yield "content", content
         except httpx.HTTPError as exc:
             raise AppError(502, "llm_unreachable", f"LLM request failed: {exc}") from exc
 
@@ -318,7 +328,9 @@ class LLMGateway:
             raise AppError(
                 502,
                 "llm_error",
-                "LLM returned an error",
+                _upstream_error_detail(
+                    response.status_code, response.text[:1000], model
+                ),
                 {"status": response.status_code, "body": response.text[:1000]},
             )
 
@@ -344,6 +356,9 @@ class LLMGateway:
         usage = data.get("usage") or {}
         return ToolLLMResult(
             content=message.get("content") or "",
+            reasoning=str(
+                message.get("reasoning_content") or message.get("reasoning") or ""
+            ),
             model=data.get("model", model),
             tokens_in=int(usage.get("prompt_tokens") or 0),
             tokens_out=int(usage.get("completion_tokens") or 0),

@@ -238,12 +238,23 @@ def _provider_or_400(preset: ProviderPreset | None, provider_id: str) -> Provide
 
 
 def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
-    preset = _provider_or_400(get_llm_provider(data.provider), data.provider)
+    # 目录里没有的 provider id 允许当"自定义供应商"使用：只要给了 base_url，
+    # 就是合法的 OpenAI 兼容端点（前端可自由填供应商名，不再 400 拦下保存）。
+    preset = get_llm_provider(data.provider)
+    if preset is None and not (data.base_url or "").strip():
+        raise AppError(
+            400,
+            "unknown_provider",
+            f"Unknown provider: {data.provider}（自定义供应商需要填写 API 地址）",
+        )
     base_url = _validate_base_url(
-        data.base_url if data.base_url is not None else preset.base_url or config.llm_base_url,
+        data.base_url
+        if data.base_url is not None
+        else (preset.base_url if preset is not None else config.llm_base_url),
         allow_empty=False,
     )
-    model = (data.model or preset.default_model or config.llm_model).strip()
+    default_model = preset.default_model if preset is not None else ""
+    model = (data.model or default_model or config.llm_model).strip()
     if not model:
         raise AppError(400, "invalid_model", "Model id is required")
     key = config.llm_api_key if data.api_key is None else data.api_key.strip()
@@ -262,7 +273,7 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         max_tokens = min(32768, max(64, int(data.max_tokens)))
     return replace(
         config,
-        llm_provider=preset.id,
+        llm_provider=preset.id if preset is not None else data.provider.strip(),
         llm_base_url=base_url,
         llm_model=model,
         llm_api_key=key,
