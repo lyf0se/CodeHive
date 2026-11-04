@@ -235,14 +235,18 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
           onTest={() => test.mutate("llm")}
           keySet={catalog.llm.api_key_set}
           keyHint={catalog.llm.api_key_hint}
-        />
-        {llmPreset ? (
-          <ModelDirectorySection
-            provider={llmPreset}
-            activeModel={llm.model}
-            onPickActive={(modelId) => setLlm({ ...llm, model: modelId })}
-          />
-        ) : null}
+        >
+          {llmPreset ? (
+            <ModelDirectorySection
+              embedded
+              provider={llmPreset}
+              baseUrl={llm.baseUrl}
+              apiKey={llm.apiKey}
+              activeModel={llm.model}
+              onPickActive={(modelId) => setLlm({ ...llm, model: modelId })}
+            />
+          ) : null}
+        </ProviderCard>
       </div>
 
       {/* 向量与重排序：次要角色，保持紧凑的卡片式配置。 */}
@@ -358,6 +362,7 @@ function ProviderCard({
   keySet,
   keyHint,
   extra,
+  children,
 }: {
   kind: Kind;
   title: string;
@@ -372,6 +377,7 @@ function ProviderCard({
   keySet: boolean;
   keyHint: string | null;
   extra?: React.ReactNode;
+  children?: React.ReactNode;
 }) {
   const { t } = useI18n();
   const isCustom = preset?.custom ?? false;
@@ -518,6 +524,8 @@ function ProviderCard({
             </span>
           ) : null}
         </div>
+
+        {children}
       </div>
     </div>
   );

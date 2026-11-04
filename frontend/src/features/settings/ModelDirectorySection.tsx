@@ -34,10 +34,18 @@ export function ModelDirectorySection({
   provider,
   activeModel,
   onPickActive,
+  baseUrl,
+  apiKey,
+  embedded = false,
 }: {
   provider: AIProvider;
   activeModel: string;
   onPickActive: (modelId: string) => void;
+  /** 卡内已填写的 API 地址/密钥，拉取模型直接复用，不再重复输入。 */
+  baseUrl?: string;
+  apiKey?: string;
+  /** 内嵌到对话模型卡里时去掉自身边框，用分隔线衔接。 */
+  embedded?: boolean;
 }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
@@ -47,8 +55,6 @@ export function ModelDirectorySection({
   const [fetching, setFetching] = useState(false);
   const [preview, setPreview] = useState<ModelFetchItem[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [apiKey, setApiKey] = useState("");
-  const [baseUrl, setBaseUrl] = useState("");
 
   const rows = useMemo(
     () =>
@@ -82,8 +88,8 @@ export function ModelDirectorySection({
     mutationFn: () =>
       api.fetchModels({
         provider_id: provider.id,
-        base_url: baseUrl.trim() || undefined,
-        api_key: apiKey.trim() || undefined,
+        base_url: baseUrl?.trim() || undefined,
+        api_key: apiKey?.trim() || undefined,
       }),
     onSuccess: (result) => {
       if (result.error) {
@@ -167,7 +173,13 @@ export function ModelDirectorySection({
     ]);
 
   return (
-    <div className="rounded-xl border border-line bg-white/[0.02] p-4">
+    <div
+      className={cn(
+        embedded
+          ? "mt-1 border-t border-line pt-3"
+          : "rounded-xl border border-line bg-white/[0.02] p-4",
+      )}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="text-ui font-medium text-slate-200">{t("ai.dirTitle")}</div>
@@ -196,27 +208,6 @@ export function ModelDirectorySection({
       {fetching ? (
         <div className="mt-3 space-y-2.5 rounded-lg border border-line/70 bg-ink-950/40 p-3">
           <p className="text-micro leading-relaxed text-slate-500">{t("ai.dirFetchHint")}</p>
-          <div className="grid gap-2 sm:grid-cols-2">
-            <div>
-              <Label className="text-micro text-slate-500">{t("ai.dirApiKey")}</Label>
-              <Input
-                type="password"
-                value={apiKey}
-                onChange={(event) => setApiKey(event.target.value)}
-                placeholder={t("ai.dirApiKeyHint")}
-                className="mt-1 h-8 font-mono text-meta"
-              />
-            </div>
-            <div>
-              <Label className="text-micro text-slate-500">{t("ai.dirBaseUrl")}</Label>
-              <Input
-                value={baseUrl}
-                onChange={(event) => setBaseUrl(event.target.value)}
-                placeholder={provider.base_url || t("ai.dirBaseUrlHint")}
-                className="mt-1 h-8 font-mono text-meta"
-              />
-            </div>
-          </div>
           <div className="flex justify-end gap-2">
             <Button
               variant="secondary"
