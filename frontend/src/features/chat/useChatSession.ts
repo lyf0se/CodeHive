@@ -47,6 +47,8 @@ export interface UiMessage {
   changedFiles?: ChangedFile[];
   agentRunId?: string;
   runStatus?: string;
+  /** 推理模型的思考过程（流式累积；持久化版本在 steps 里的 thinking 步骤）。 */
+  reasoning?: string;
   failed?: boolean;
   streaming?: boolean;
 }
@@ -382,6 +384,14 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
             setMessages((prev) =>
               prev.map((item) =>
                 item.id === assistantId ? { ...item, content: item.content + piece } : item,
+              ),
+            ),
+          onReasoning: (piece) =>
+            setMessages((prev) =>
+              prev.map((item) =>
+                item.id === assistantId
+                  ? { ...item, reasoning: (item.reasoning ?? "") + piece }
+                  : item,
               ),
             ),
           onDone: (done) => {

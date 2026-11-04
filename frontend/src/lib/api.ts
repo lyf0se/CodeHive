@@ -77,7 +77,8 @@ export interface ChatStep {
   id: string;
   tool: string;
   status: "running" | "done" | "error";
-  args?: string;
+  /** 工具参数摘要（字符串）；thinking 步骤是 {text} 全文。 */
+  args?: string | { text?: string };
   summary?: string;
 }
 
@@ -107,6 +108,8 @@ export interface ChatStreamHandlers {
   onStep?: (step: ChatStep) => void;
   onTodo?: (items: ChatTodoItem[]) => void;
   onDelta?: (text: string) => void;
+  /** 推理模型的思考过程增量（折叠展示）。 */
+  onReasoning?: (text: string) => void;
   onDone?: (payload: ChatStreamDone) => void;
   signal?: AbortSignal;
 }
@@ -524,6 +527,7 @@ export const api = {
       else if (event === "todo") {
         handlers.onTodo?.((payload.items ?? []) as ChatTodoItem[]);
       } else if (event === "delta") handlers.onDelta?.(String(payload.text ?? ""));
+      else if (event === "reasoning") handlers.onReasoning?.(String(payload.text ?? ""));
       else if (event === "done") handlers.onDone?.(payload as unknown as ChatStreamDone);
       else if (event === "error") {
         failure = new Error(String(payload.message ?? "stream failed"));

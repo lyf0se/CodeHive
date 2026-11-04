@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
 import type { ChatInteractionRecord } from "@/store/chatInteractions";
 import type { ChatSuggestion, SuggestionIcon } from "./chatSuggestions";
-import { InlineInteraction, ResolvedInteraction } from "./InteractionCards";
+import { InlineInteraction } from "./InteractionCards";
 import { MessageRow } from "./MessageRow";
 import type { ChatInteraction, UiMessage } from "./useChatSession";
 
@@ -198,9 +198,7 @@ export function MessageList({
                 onOpenRun={onOpenRun}
               />
             ))}
-            {storedInteractions.map((item) => (
-              <ResolvedInteraction key={item.id} interaction={item} />
-            ))}
+            {/* 用户已作答的交互不再保留在页面上（反馈：给出选择后应消失）。 */}
             {interaction ? (
               <InlineInteraction
                 interaction={interaction}

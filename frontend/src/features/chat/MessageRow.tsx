@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Bot,
+  Brain,
   CheckCircle2,
   ChevronRight,
   Clock3,
@@ -51,9 +52,28 @@ export function MessageRow({
 }) {
   const { t } = useI18n();
   const [stepsOpen, setStepsOpen] = useState(false);
+  // 思考过程：流式时在 message.reasoning 上累积；历史消息从 thinking 步骤恢复。
+  const persistedReasoning = useMemo(() => {
+    for (const step of message.steps ?? []) {
+      if (step.tool === "thinking") {
+        const args = step.args;
+        const text =
+          typeof args === "object" && args !== null ? args.text : undefined;
+        if (text) return String(text);
+        if (step.summary) return String(step.summary);
+      }
+    }
+    return "";
+  }, [message.steps]);
+  const reasoning = (message.reasoning ?? "") || persistedReasoning;
+  const streaming = Boolean(message.streaming);
+  const [reasoningOpen, setReasoningOpen] = useState(false);
+  // 正在输出且还没有正文时自动展开；正文开始后收起（保持界面安静）。
+  const showReasoning = Boolean(reasoning) && (reasoningOpen || (streaming && !message.content));
   const stepSummary = useMemo(() => {
     const counts = new Map<string, number>();
     for (const step of message.steps ?? []) {
+      if (step.tool === "thinking") continue;
       counts.set(step.tool, (counts.get(step.tool) ?? 0) + 1);
     }
     return [...counts.entries()]
@@ -62,7 +82,10 @@ export function MessageRow({
       .map(([tool, count]) => (count > 1 ? `${tool} ×${count}` : tool))
       .join(" · ");
   }, [message.steps]);
-  const runningStep = message.steps?.find((step) => step.status === "running");
+  const runningStep = message.steps?.find(
+    (step) => step.status === "running" && step.tool !== "thinking",
+  );
+  const toolSteps = (message.steps ?? []).filter((step) => step.tool !== "thinking");
 
   if (message.role === "user") {
     return (
@@ -121,6 +144,33 @@ export function MessageRow({
             ) : null}
           </div>
         ) : null}
+        {reasoning ? (
+          <div className="mb-2 rounded-lg border border-violet/20 bg-violet/[0.04]">
+            <button
+              type="button"
+              onClick={() => setReasoningOpen((value) => !value)}
+              aria-expanded={reasoningOpen}
+              className="flex w-full items-center gap-1.5 px-2 py-1 text-left font-mono text-tiny text-violet/80 transition hover:text-violet"
+            >
+              <Brain className="h-2.5 w-2.5 shrink-0" />
+              <span className="shrink-0">{t("chat.thinking")}</span>
+              {streaming && !message.content ? (
+                <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" />
+              ) : null}
+              <span className="min-w-0 flex-1 truncate text-slate-600">
+                {reasoning.slice(-80)}
+              </span>
+              <ChevronRight
+                className={cn("h-3 w-3 shrink-0 transition", (showReasoning || reasoningOpen) && "rotate-90")}
+              />
+            </button>
+            {showReasoning ? (
+              <div className="max-h-64 overflow-y-auto whitespace-pre-wrap border-t border-violet/15 px-2 py-1.5 text-micro leading-relaxed text-slate-400">
+                {reasoning}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         {message.todos?.length && !hideTodos ? (
           <div className="mb-2 space-y-1 rounded-lg border border-line bg-white/[0.02] p-2">
             {message.todos.map((item, index) => (
@@ -146,7 +196,7 @@ export function MessageRow({
             ))}
           </div>
         ) : null}
-        {message.steps?.length ? (
+        {toolSteps.length ? (
           <div className="mb-2">
             <button
               type="button"
@@ -161,7 +211,7 @@ export function MessageRow({
                 <Wrench className="h-2.5 w-2.5 shrink-0" />
               )}
               <span className="shrink-0">
-                {t("chat.turnSteps", { count: message.steps.length })}
+                {t("chat.turnSteps", { count: toolSteps.length })}
               </span>
               {stepSummary ? (
                 <>
@@ -180,7 +230,7 @@ export function MessageRow({
             </button>
             {stepsOpen ? (
               <div className="mt-1 space-y-1.5 rounded-lg border border-line bg-white/[0.02] p-2">
-                {message.steps.map((step) => (
+                {toolSteps.map((step) => (
                   <div
                     key={step.id}
                     className="flex items-start gap-1.5 text-micro leading-relaxed"
@@ -225,7 +275,7 @@ export function MessageRow({
                           </span>
                         ) : null}
                       </div>
-                      {step.args ? (
+                      {typeof step.args === "string" && step.args ? (
                         <div
                           className="mt-0.5 truncate font-mono text-tiny text-slate-600"
                           title={step.args}

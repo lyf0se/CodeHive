@@ -17,6 +17,13 @@ import type { GitChange, MCPServer, TestRun } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 /** 找到最近一条带 todo 的助手消息；旧消息里的计划只在历史里保留。 */
+/** args 既可能是参数字符串，也可能是 thinking 步骤的 {text} 对象。 */
+function stepText(step: { args?: string | { text?: string }; summary?: string; tool: string }): string {
+  const args = step.args;
+  const text = typeof args === "string" ? args : args?.text;
+  return step.summary || text || step.tool;
+}
+
 export function latestTodos(
   messages: { todos?: ChatTodoItem[] }[],
 ): { index: number; todos: ChatTodoItem[] } {
@@ -350,7 +357,7 @@ export function StatusPopover({
                   <div
                     key={step.id}
                     className="flex items-center gap-1.5 text-micro text-slate-300"
-                    title={step.args}
+                    title={stepText(step)}
                   >
                     {step.status === "running" ? (
                       <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-accent" />
@@ -358,7 +365,7 @@ export function StatusPopover({
                       <Users className="h-2.5 w-2.5 shrink-0 text-slate-500" />
                     )}
                     <span className="min-w-0 flex-1 truncate">
-                      {step.summary || step.args || step.tool}
+                      {stepText(step)}
                     </span>
                     <span className="shrink-0 font-mono text-tiny text-slate-600">
                       {step.status}
@@ -375,7 +382,7 @@ export function StatusPopover({
                   <div
                     key={step.id}
                     className="flex items-center gap-1.5 text-micro text-slate-300"
-                    title={step.args}
+                    title={stepText(step)}
                   >
                     {step.status === "running" ? (
                       <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-accent" />
@@ -383,7 +390,7 @@ export function StatusPopover({
                       <Terminal className="h-2.5 w-2.5 shrink-0 text-slate-500" />
                     )}
                     <span className="min-w-0 flex-1 truncate">
-                      {step.summary || step.args || step.tool}
+                      {stepText(step)}
                     </span>
                     <span className="shrink-0 font-mono text-tiny text-slate-600">
                       {step.status}
