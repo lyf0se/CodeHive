@@ -7,7 +7,6 @@ import time
 from pathlib import Path
 
 from app.core.config import settings
-from app.core.security import should_ignore_path
 from app.sandbox.base import (
     SandboxResult,
     SandboxRunner,

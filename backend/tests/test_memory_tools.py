@@ -4,12 +4,10 @@ import uuid
 from pathlib import Path
 
 import pytest
-from sqlalchemy import delete
 
-from app.agents import memory, memory_store
+from app.agents import memory_store
 from app.agents.chat_tools import run_builtin
 from app.agents.memory import MemoryDraft
-from app.models.memory import MemoryEntry
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 

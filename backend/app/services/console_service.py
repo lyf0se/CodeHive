@@ -223,7 +223,7 @@ async def stream_command(
     started = time.perf_counter()
     yield "meta", {
         "shell": shell_label(shell),
-        "version": shell_version(shell),
+        "version": await shell_version_async(shell),
         "cwd": str(workdir),
     }
 
@@ -307,5 +307,19 @@ def console_info(root: Path) -> dict[str, str]:
     return {
         "shell": shell_label(shell),
         "version": shell_version(shell),
+        "cwd": str(root.expanduser().resolve()),
+    }
+
+
+async def shell_version_async(shell: str | None = None) -> str:
+    """版本探测走线程池：pwsh 首启可能要数秒，别卡事件循环（CR-06）。"""
+    return await asyncio.to_thread(shell_version, shell)
+
+
+async def console_info_async(root: Path) -> dict[str, str]:
+    shell = default_shell()
+    return {
+        "shell": shell_label(shell),
+        "version": await shell_version_async(shell),
         "cwd": str(root.expanduser().resolve()),
     }

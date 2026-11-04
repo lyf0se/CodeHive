@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -96,7 +97,7 @@ async def open_worktree(
     )
     if existing is not None:
         return existing
-    languages = scan_languages(target)
+    languages = await asyncio.to_thread(scan_languages, target)
     if not languages:
         raise AppError(
             400,
@@ -130,7 +131,7 @@ async def create_local(db: AsyncSession, payload: WorkspaceLocalCreate) -> Works
             "workspace_exists", f"workspace already registered: {existing.name}"
         )
 
-    languages = scan_languages(root)
+    languages = await asyncio.to_thread(scan_languages, root)
     if not languages:
         raise AppError(
             400,
@@ -171,7 +172,7 @@ async def create_clone(db: AsyncSession, payload: WorkspaceCloneCreate) -> Works
         shutil.rmtree(destination, ignore_errors=True)
         raise
 
-    languages = scan_languages(destination)
+    languages = await asyncio.to_thread(scan_languages, destination)
     workspace = Workspace(
         name=payload.name or destination.name.rsplit("-", 1)[0],
         root_path=str(destination),

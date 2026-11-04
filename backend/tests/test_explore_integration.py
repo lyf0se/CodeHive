@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from app.agents.chat_tools import run_builtin
 from app.kb.explore import explore
-from app.models.index import FileImport, IndexJob, Relation, RepoFile, Symbol
+from app.models.index import FileImport, Relation, RepoFile, Symbol
 from app.services import affected_service, index_service
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")

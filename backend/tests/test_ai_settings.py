@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import ipaddress
 
 import pytest
 
 from app.ai.catalog import RERANK_PROVIDERS
 from app.ai.runtime import AIConfig
 from app.schemas.ai import AIConfigUpdate, EmbeddingConfigIn, LLMConfigIn, RerankConfigIn
-from app.services import ai_settings_service
 from app.services.ai_settings_service import build_draft, view_of
 
 
