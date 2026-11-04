@@ -3,6 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -23,10 +24,12 @@ class Settings(BaseSettings):
         dotenv_settings,
         file_secret_settings,
     ):
-        """Prefer the project .env over ambient shell variables.
+        """Prefer the project .env over ambient shell variables (CR-13 决策).
 
-        A local-first app should not silently inherit another project's
-        DATABASE_URL from the user's shell profile.
+        环境变量优先是 pydantic 默认顺序，但对本机开发不安全：shell 里可能
+        有其他项目的 DATABASE_URL（真实发生过）。本地优先 = .env 赢；
+        容器场景不受影响，因为 Docker Compose 的 environment: 本来就
+        覆盖 env_file:。
         """
 
         return (init_settings, dotenv_settings, env_settings, file_secret_settings)
@@ -39,13 +42,15 @@ class Settings(BaseSettings):
     database_url: str = (
         "postgresql+asyncpg://codehive:codehive@localhost:5433/codehive"
     )
-    redis_url: str = "redis://localhost:6380/0"
 
     # 分号分隔的允许根目录；浏览器只能浏览这些目录。
-    workspace_roots: str = "D:/Develop;D:/Code;D:/Projects"
+    # 默认为空（平台无关）：示例目录始终自动可用，其他根请显式配置。
+    workspace_roots: str = ""
     workspace_mode: str = "local"  # local | server
-    clone_root: Path = Path("D:/CodeHiveWorkspaces/clones")
-    worktree_root: Path = Path("D:/CodeHiveWorkspaces/worktrees")
+    clone_root: Path = Field(default_factory=lambda: Path.home() / ".codehive" / "clones")
+    worktree_root: Path = Field(
+        default_factory=lambda: Path.home() / ".codehive" / "worktrees"
+    )
     # clone 目标主机的私网检查：解析 DNS 并拒绝解析到私网/环回的地址。
     # 开发机挂着 fake-IP 代理（所有域名解析到 198.18.0.0/15）时可设 false，
     # 仅保留 IP 字面量检查；内部 Git 服务器用 allowlist 放行。

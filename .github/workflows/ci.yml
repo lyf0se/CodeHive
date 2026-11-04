@@ -27,18 +27,8 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6380:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 20
     env:
       DATABASE_URL: postgresql+asyncpg://codehive:codehive@localhost:5433/codehive
-      REDIS_URL: redis://localhost:6380/0
       # CI 里 DB 必须可用：跳过会让"全绿"掩盖真实回归（CR-16）。
       CODEHIVE_REQUIRE_DB: "1"
     defaults:

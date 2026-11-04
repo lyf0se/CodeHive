@@ -68,6 +68,8 @@ class ContextStatsOut(BaseModel):
     model: str = ""
     limit: int = 1_000_000
     used: int = 0
+    tokens_in: int = 0
+    tokens_out: int = 0
     breakdown: dict[str, int] = Field(default_factory=dict)
     updated_at: str | None = None
 

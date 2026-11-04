@@ -22,7 +22,7 @@ CodeHive 是一个 **local-first** 的研发协同平台：接入本地项目或
 ```text
 前端   React 19 · TypeScript · Vite · Tailwind v4 · Monaco · React Flow
 后端   Python 3.12 · FastAPI · SQLAlchemy 2 · tree-sitter
-存储   PostgreSQL 16 + pgvector · Redis（可选）
+存储   PostgreSQL 16 + pgvector
 沙箱   Docker（Python / Java）
 模型   OpenAI 兼容网关（DeepSeek / Qwen / Ollama）
 ```
@@ -82,7 +82,7 @@ EMBEDDING_DIM=1024
 ### 手动启动
 
 ```bash
-docker compose up -d postgres redis
+docker compose up -d postgres
 
 cd backend
 uv sync
@@ -102,7 +102,7 @@ python scripts/verify_all.py                   # 端到端检查，需要后端�
 ```
 
 GitHub Actions（`.github/workflows/ci.yml`）在 push / PR 时跑后端 pytest 与前端
-typecheck、Vitest、Playwright、构建；CI 自带 pgvector 与 Redis 服务容器，不需要本地环境。
+typecheck、Vitest、Playwright、构建；CI 自带 pgvector 服务容器，不需要本地环境。
 Vitest 覆盖 Markdown 安全渲染、弹窗、SCM 面板和上下文用量；Playwright 在真实浏览器里
 跑工作台、设置、AI 面板与历史（API 用 route mock，不依赖后端）。
 
@@ -247,7 +247,7 @@ EMBEDDING_PROVIDER=hash
 LLM_API_KEY=
 ```
 
-> Compose 将 PostgreSQL 映射到 **5433**、Redis 映射到 **6380**，避免和本机已有服务冲突。
+> Compose 将 PostgreSQL 映射到 **5433**，避免和本机已有服务冲突。
 
 `EMBEDDING_PROVIDER=hash` 是开发用的确定性向量，不需要网络；正式评测切 `openai` 并配置 `bge-m3`。
 

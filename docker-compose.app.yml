@@ -16,13 +16,10 @@ services:
       - .env
     environment:
       DATABASE_URL: postgresql+asyncpg://codehive:${POSTGRES_PASSWORD:-codehive}@postgres:5432/codehive
-      REDIS_URL: redis://redis:6379/0
       WORKSPACE_ROOTS: /workspaces
       CLONE_ROOT: /workspaces/clones
     depends_on:
       postgres:
-        condition: service_healthy
-      redis:
         condition: service_healthy
     volumes:
       - ./examples:/workspaces/examples:ro

@@ -210,6 +210,10 @@ async def answer_question(
         try:
             result = await gateway.complete(prepared.messages, role="chat")
             content = result.content
+            # CR-09：非流式路径也把 usage 记进 context_stats。
+            stats = prepared.context_stats
+            stats["tokens_in"] = stats.get("tokens_in", 0) + result.tokens_in
+            stats["tokens_out"] = stats.get("tokens_out", 0) + result.tokens_out
         except Exception:
             content = ""
     if not content:
@@ -1202,6 +1206,10 @@ async def _run_tool_loop(
         result = await gateway.complete_with_tools(
             messages, tools, tool_choice="auto", temperature=0, role="chat"
         )
+        # CR-09：工具循环每轮的 usage 累计进 context_stats（随消息落库）。
+        stats = prepared.context_stats
+        stats["tokens_in"] = stats.get("tokens_in", 0) + result.tokens_in
+        stats["tokens_out"] = stats.get("tokens_out", 0) + result.tokens_out
         calls = result.tool_calls or []
         if not calls:
             injected = (
@@ -1745,6 +1753,9 @@ async def conversation_context(
         # CR·模型配置：优先用模型目录登记的上下文长度，回退全局默认。
         limit=await model_directory.effective_context_window(db),
         used=used,
+        # CR-09：token 用量（工具循环 + 最终回答，实际计费口径）。
+        tokens_in=int(stats.pop("tokens_in", 0) or 0),
+        tokens_out=int(stats.pop("tokens_out", 0) or 0),
         breakdown={key: int(value or 0) for key, value in stats.items()},
         updated_at=conversation.updated_at.isoformat(),
     )
