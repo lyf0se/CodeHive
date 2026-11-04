@@ -206,16 +206,37 @@ async def answer_question(
 
     gateway = LLMGateway()
     content = prepared.direct_answer
+    # CR-02：非流式路径复用工具循环——同一个问题不再因接口不同而质量不同。
+    # 仅在 approval_mode="full" 时启用：非流式没有交互审批通道，ask/auto
+    # 模式走工具循环会在 interactions.wait 上永久挂起。
+    steps: list[dict[str, Any]] = []
+    extra_citations: list[dict[str, Any]] = []
     if not content and gateway.configured and prepared.messages:
-        try:
-            result = await gateway.complete(prepared.messages, role="chat")
-            content = result.content
-            # CR-09：非流式路径也把 usage 记进 context_stats。
-            stats = prepared.context_stats
-            stats["tokens_in"] = stats.get("tokens_in", 0) + result.tokens_in
-            stats["tokens_out"] = stats.get("tokens_out", 0) + result.tokens_out
-        except Exception:
-            content = ""
+        tools, mapping = await _chat_tool_set(
+            Path(prepared.root), prepared.allowed_tools
+        )
+        if tools and prepared.approval_mode == "full":
+            async for _event, step_payload in _run_tool_loop(
+                gateway,
+                prepared.messages,
+                tools,
+                mapping,
+                prepared,
+                extra_citations,
+            ):
+                if _event == "step":
+                    steps.append(step_payload)
+            content = prepared.tool_answer
+        if not content:
+            try:
+                result = await gateway.complete(prepared.messages, role="chat")
+                content = result.content
+                # CR-09：非流式路径也把 usage 记进 context_stats。
+                stats = prepared.context_stats
+                stats["tokens_in"] = stats.get("tokens_in", 0) + result.tokens_in
+                stats["tokens_out"] = stats.get("tokens_out", 0) + result.tokens_out
+            except Exception:
+                content = ""
     if not content:
         content = _fallback_answer(prepared.hits)
     content = sanitize_model_text(content)
@@ -231,8 +252,9 @@ async def answer_question(
         db,
         prepared.conversation_id,
         content,
-        prepared.citations,
+        _merge_citations(prepared.citations, extra_citations),
         prepared.context_stats,
+        steps=steps,
         changed_files=changed_files,
     )
     memory_store.schedule_consolidation(Path(prepared.root))
