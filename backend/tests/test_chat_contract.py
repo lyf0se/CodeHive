@@ -15,7 +15,8 @@ import pytest
 
 from app.agents.gateway import LLMGateway, LLMResult, ToolLLMResult, ToolCall
 from app.ai.runtime import env_config
-from app.services import chat_service
+from app.services.chat import answer as chat_answer
+from app.services.chat import stream as chat_stream
 from app.services.chat_service import (
     PreparedChat,
     answer_question,
@@ -105,12 +106,13 @@ async def test_stream_event_sequence_without_tools(db_session, workspace) -> Non
     conv_id = await _make_conversation(db_session, workspace.id)
     prepared = _stub_prepared(workspace, conv_id)
     gateway = _stub_gateway(content="这是从 LLM 返回的一段完整回答内容，超过十个字符以确保分段。")
-    original = chat_service.LLMGateway
-    chat_service.LLMGateway = lambda: gateway
+    # 拆分后 _stream_answer 位于 app.services.chat.stream，打桩指向真实所在模块
+    original = chat_stream.LLMGateway
+    chat_stream.LLMGateway = lambda: gateway
     try:
         events = await _collect(prepared)
     finally:
-        chat_service.LLMGateway = original
+        chat_stream.LLMGateway = original
 
     event_names = [event for event, _ in events]
     assert event_names[0] == "meta"
@@ -142,12 +144,12 @@ async def test_stream_with_tool_loop_yields_tool_steps(db_session, workspace) ->
             ToolLLMResult(content="工具回答", tokens_in=20, tokens_out=10),
         ]
     )
-    original = chat_service.LLMGateway
-    chat_service.LLMGateway = lambda: gateway
+    original = chat_stream.LLMGateway
+    chat_stream.LLMGateway = lambda: gateway
     try:
         events = await _collect(prepared)
     finally:
-        chat_service.LLMGateway = original
+        chat_stream.LLMGateway = original
 
     event_names = [event for event, _ in events]
     assert "step" in event_names
@@ -166,12 +168,12 @@ async def test_stream_fallback_when_llm_not_configured(db_session, workspace) ->
     prepared.messages = []  # 无 messages → 不进 LLM 分支
     gateway = _stub_gateway()
     gateway.configured = False
-    original = chat_service.LLMGateway
-    chat_service.LLMGateway = lambda: gateway
+    original = chat_stream.LLMGateway
+    chat_stream.LLMGateway = lambda: gateway
     try:
         events = await _collect(prepared)
     finally:
-        chat_service.LLMGateway = original
+        chat_stream.LLMGateway = original
 
     event_names = [event for event, _ in events]
     assert event_names[0] == "meta"
@@ -187,8 +189,8 @@ async def test_answer_question_with_llm(db_session, workspace) -> None:
     """非流式路径：LLM 配置了就返回 content（CR-02 目标：复用 tool loop）。"""
     await _setup_active_index(db_session, workspace)
     gateway = _stub_gateway(content="非流式回答")
-    original = chat_service.LLMGateway
-    chat_service.LLMGateway = lambda: gateway
+    original = chat_answer.LLMGateway
+    chat_answer.LLMGateway = lambda: gateway
     try:
         from app.schemas.chat import ChatRequest
 
@@ -196,7 +198,7 @@ async def test_answer_question_with_llm(db_session, workspace) -> None:
             db_session, workspace, ChatRequest(message="测试问题")
         )
     finally:
-        chat_service.LLMGateway = original
+        chat_answer.LLMGateway = original
 
     assert "非流式回答" in result.content
     gateway.complete.assert_awaited_once()
@@ -206,8 +208,8 @@ async def test_answer_question_fallback_without_llm(db_session, workspace) -> No
     await _setup_active_index(db_session, workspace)
     gateway = _stub_gateway()
     gateway.configured = False
-    original = chat_service.LLMGateway
-    chat_service.LLMGateway = lambda: gateway
+    original = chat_answer.LLMGateway
+    chat_answer.LLMGateway = lambda: gateway
     try:
         from app.schemas.chat import ChatRequest
 
@@ -215,7 +217,7 @@ async def test_answer_question_fallback_without_llm(db_session, workspace) -> No
             db_session, workspace, ChatRequest(message="测试问题")
         )
     finally:
-        chat_service.LLMGateway = original
+        chat_answer.LLMGateway = original
 
     assert result.content  # fallback 也有内容
 
