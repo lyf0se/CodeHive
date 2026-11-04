@@ -3,6 +3,10 @@
 #
 # 前端 8080 → 容器 80（nginx 反代 /api 到 backend）
 # 后端 8000 仍可直连；工作区根目录挂载为 /workspaces。
+#
+# 安全默认：端口只绑定到 127.0.0.1。API_TOKEN 为空时 /api 完全不鉴权，
+# 且 console 端点可以执行任意命令——绝不能默认发布到局域网。
+# 需要局域网访问时：先在 .env 设置 API_TOKEN，再去掉 127.0.0.1: 前缀。
 
 services:
   backend:
@@ -24,7 +28,7 @@ services:
       - ./examples:/workspaces/examples:ro
       - codehive_clones:/workspaces/clones
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     restart: unless-stopped
 
   frontend:
@@ -33,7 +37,7 @@ services:
     depends_on:
       - backend
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
     restart: unless-stopped
 
 volumes:

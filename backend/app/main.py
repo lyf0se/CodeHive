@@ -22,6 +22,12 @@ logger = logging.getLogger(__name__)
 async def lifespan(_: FastAPI):
     configure_logging()
     settings.ensure_dirs()
+    if not settings.api_token.strip():
+        logger.warning(
+            "API_TOKEN is not set: every /api route is unauthenticated. The "
+            "console endpoint executes arbitrary commands — keep the service "
+            "on loopback only, or set API_TOKEN before exposing it."
+        )
     try:
         await init_db()
         logger.info("database initialized")
