@@ -190,6 +190,8 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
     setResults((prev) => ({ ...prev, [kind]: undefined }));
   };
 
+  const llmPreset = providerOf(catalog, "llm", llm.provider);
+
   return (
     <section className="panel p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -218,12 +220,13 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
         </div>
       </div>
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
+      {/* 对话模型：先配连接（供应商/key/地址），再管理该供应商的模型目录。 */}
+      <div className="mt-4 space-y-4">
         <ProviderCard
           kind="llm"
           title={t("ai.llm")}
           draft={llm}
-          preset={providerOf(catalog, "llm", llm.provider)}
+          preset={llmPreset}
           providers={catalog.catalog.llm}
           result={results.llm}
           testing={test.isPending && test.variables === "llm"}
@@ -233,6 +236,17 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
           keySet={catalog.llm.api_key_set}
           keyHint={catalog.llm.api_key_hint}
         />
+        {llmPreset ? (
+          <ModelDirectorySection
+            provider={llmPreset}
+            activeModel={llm.model}
+            onPickActive={(modelId) => setLlm({ ...llm, model: modelId })}
+          />
+        ) : null}
+      </div>
+
+      {/* 向量与重排序：次要角色，保持紧凑的卡片式配置。 */}
+      <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <ProviderCard
           kind="embedding"
           title={t("ai.embedding")}
@@ -285,12 +299,6 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
             </>
           }
         />
-      </div>
-
-      <div className="mt-4 border-t border-line pt-4">
-        <div className="mono-label mb-2">{t("ai.dirTitle")}</div>
-        <p className="mb-3 max-w-2xl text-xs leading-relaxed text-slate-500">{t("ai.dirHint")}</p>
-        <ModelDirectorySection providers={catalog.catalog.llm} />
       </div>
 
       <div className="mt-4 rounded-xl border border-line bg-white/[0.02] p-4">

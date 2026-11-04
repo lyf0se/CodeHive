@@ -1,154 +1,248 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Trash2 } from "lucide-react";
+import { ChevronDown, Download, RotateCcw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/Button";
 import { Input, Label } from "@/components/ui/Field";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
-import type { ModelEntry, ModelFetchItem } from "@/lib/types";
+import type { AIProvider, ModelEntry, ModelFetchItem } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
-const MODALITIES = ["chat", "vision", "embedding", "rerank"] as const;
+/** 接受 "128K" / "1M" / 纯数字；无效输入返回 null。 */
+export function parseTokenCount(raw: string): number | null {
+  const text = raw.trim().toUpperCase().replace(/[,_\s]/g, "");
+  if (!text) return null;
+  const match = /^(\d+(?:\.\d+)?)([KMG])?$/.exec(text);
+  if (!match) return null;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value)) return null;
+  const scale =
+    match[2] === "K" ? 1_000 : match[2] === "M" ? 1_000_000 : match[2] === "G" ? 1_000_000_000 : 1;
+  return Math.round(value * scale);
+}
+
+const CHAT_MODALITIES = ["chat", "vision"] as const;
 
 /**
- * 模型目录（CR·模型配置）：填 key → 拉取远端模型列表 → 勾选导入 →
- * 行内编辑类型 / 上下文长度 / 输出上限；这些元数据会驱动用量统计与输出上限。
+ * 模型目录编辑器（对话模型页）：
+ * 每个模型一行（模型 ID + 显示名），展开后编辑 上下文窗口 / 最大输出 / 输入类型。
+ * 标题右侧提供「恢复默认模型」与「获取可用模型」。
  */
-export function ModelDirectorySection({ providers }: { providers: Array<{ id: string; label: string; base_url: string }> }) {
+export function ModelDirectorySection({
+  provider,
+  activeModel,
+  onPickActive,
+}: {
+  provider: AIProvider;
+  activeModel: string;
+  onPickActive: (modelId: string) => void;
+}) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-
   const entries = useQuery({ queryKey: ["ai-models"], queryFn: () => api.modelEntries() });
 
-  const [providerId, setProviderId] = useState(providers[0]?.id ?? "");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [fetched, setFetched] = useState<ModelFetchItem[]>([]);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [fetching, setFetching] = useState(false);
+  const [preview, setPreview] = useState<ModelFetchItem[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [apiKey, setApiKey] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
+
+  const rows = useMemo(
+    () =>
+      (entries.data ?? []).filter(
+        (entry) =>
+          entry.provider_id === provider.id &&
+          (CHAT_MODALITIES as readonly string[]).includes(entry.modality),
+      ),
+    [entries.data, provider.id],
+  );
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["ai-models"] });
+    void queryClient.invalidateQueries({ queryKey: ["ai-config"] });
+  };
+
+  const upsert = useMutation({
+    mutationFn: (items: Parameters<typeof api.upsertModels>[1]) =>
+      api.upsertModels(provider.id, items),
+    onSuccess: () => invalidate(),
+    onError: (error: Error) => toast.error(t("ai.dirSaveFailed"), { description: error.message }),
+  });
+
+  const remove = useMutation({
+    mutationFn: (id: string) => api.deleteModelEntry(id),
+    onSuccess: () => invalidate(),
+    onError: (error: Error) => toast.error(t("ai.dirSaveFailed"), { description: error.message }),
+  });
 
   const fetchModels = useMutation({
     mutationFn: () =>
       api.fetchModels({
-        provider_id: providerId,
-        base_url: baseUrl || undefined,
-        api_key: apiKey || undefined,
+        provider_id: provider.id,
+        base_url: baseUrl.trim() || undefined,
+        api_key: apiKey.trim() || undefined,
       }),
     onSuccess: (result) => {
       if (result.error) {
         toast.error(t("ai.dirFetchFailed"), { description: result.error });
-        setFetched([]);
         return;
       }
-      setFetched(result.models);
+      setPreview(result.models);
       setSelected(new Set(result.models.map((item) => item.model_id)));
-      toast.success(t("ai.dirFetched", { count: result.models.length }));
+      if (!result.models.length) toast.info(t("ai.dirEmpty"));
     },
     onError: (error: Error) => toast.error(t("ai.dirFetchFailed"), { description: error.message }),
   });
 
   const importSelected = useMutation({
-    mutationFn: () =>
-      api.upsertModels(
-        providerId,
-        fetched
-          .filter((item) => selected.has(item.model_id))
-          .map((item) => ({
-            model_id: item.model_id,
-            display_name: item.model_id,
-            modality: item.suggested_modality,
-            context_tokens: item.suggested_context_tokens,
-            max_output_tokens: item.suggested_max_output_tokens,
-            enabled: true,
-            source: "fetched",
-          })),
-      ),
-    onSuccess: (rows) => {
-      toast.success(t("ai.dirImported", { count: rows.length }));
-      setFetched([]);
-      void queryClient.invalidateQueries({ queryKey: ["ai-models"] });
+    mutationFn: () => {
+      const known = new Set(rows.map((row) => row.model_id));
+      const items = preview
+        .filter((item) => selected.has(item.model_id) && !known.has(item.model_id))
+        .map((item) => ({
+          model_id: item.model_id,
+          display_name: item.model_id,
+          modality: item.suggested_modality === "vision" ? "vision" : "chat",
+          context_tokens: item.suggested_context_tokens,
+          max_output_tokens: item.suggested_max_output_tokens,
+          enabled: true,
+          source: "fetched",
+        }));
+      if (!items.length) throw new Error(t("ai.dirNothingNew"));
+      return api.upsertModels(provider.id, items);
+    },
+    onSuccess: (created) => {
+      toast.success(t("ai.dirImported", { count: created.length }));
+      setPreview([]);
+      setFetching(false);
+      invalidate();
     },
     onError: (error: Error) => toast.error(t("ai.dirSaveFailed"), { description: error.message }),
   });
 
-  const updateEntry = useMutation({
-    mutationFn: (entry: ModelEntry) =>
-      api.upsertModels(entry.provider_id, [
-        {
-          model_id: entry.model_id,
-          display_name: entry.display_name,
-          modality: entry.modality,
-          context_tokens: entry.context_tokens,
-          max_output_tokens: entry.max_output_tokens,
-          enabled: entry.enabled,
-          source: entry.source,
-        },
-      ]),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["ai-models"] }),
-    onError: (error: Error) => toast.error(t("ai.dirSaveFailed"), { description: error.message }),
+  /** 恢复默认模型：把该供应商内置预设补进目录（已有条目不覆盖）。 */
+  const restoreDefaults = useMutation({
+    mutationFn: () => {
+      const known = new Set(rows.map((row) => row.model_id));
+      const items = (provider.models ?? [])
+        .filter((model) => !known.has(model.id))
+        .map((model) => ({
+          model_id: model.id,
+          display_name: model.label || model.id,
+          modality: "chat" as const,
+          context_tokens: null,
+          max_output_tokens: null,
+          enabled: true,
+          source: "preset",
+        }));
+      if (!items.length) throw new Error(t("ai.dirNothingNew"));
+      return api.upsertModels(provider.id, items);
+    },
+    onSuccess: (created) => {
+      toast.success(t("ai.dirRestored", { count: created.length }));
+      invalidate();
+    },
+    onError: (error: Error) =>
+      toast.error(t("ai.dirRestoredNone"), { description: error.message }),
   });
 
-  const removeEntry = useMutation({
-    mutationFn: (id: string) => api.deleteModelEntry(id),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["ai-models"] }),
-    onError: (error: Error) => toast.error(t("ai.dirSaveFailed"), { description: error.message }),
-  });
-
-  const patchRow = (entry: ModelEntry, patch: Partial<ModelEntry>) =>
-    updateEntry.mutate({ ...entry, ...patch });
+  const patch = (entry: ModelEntry, change: Partial<ModelEntry>) =>
+    upsert.mutate([
+      {
+        model_id: change.model_id ?? entry.model_id,
+        display_name: change.display_name ?? entry.display_name,
+        modality: change.modality ?? entry.modality,
+        context_tokens:
+          change.context_tokens !== undefined ? change.context_tokens : entry.context_tokens,
+        max_output_tokens:
+          change.max_output_tokens !== undefined
+            ? change.max_output_tokens
+            : entry.max_output_tokens,
+        enabled: change.enabled ?? entry.enabled,
+        source: entry.source,
+      },
+    ]);
 
   return (
-    <div className="space-y-3">
-      <div className="rounded-xl border border-line bg-white/[0.02] p-3">
-        <div className="flex flex-wrap items-end gap-2">
-          <div className="min-w-[10rem] flex-1">
-            <Label className="text-micro text-slate-500">{t("ai.dirProvider")}</Label>
-            <select
-              value={providerId}
-              onChange={(event) => setProviderId(event.target.value)}
-              className="mt-1 w-full rounded-lg border border-line bg-ink-900 px-2.5 py-1.5 text-ui text-slate-200"
-            >
-              {providers.map((provider) => (
-                <option key={provider.id} value={provider.id}>
-                  {provider.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="min-w-[12rem] flex-[2]">
-            <Label className="text-micro text-slate-500">{t("ai.dirBaseUrl")}</Label>
-            <Input
-              value={baseUrl}
-              onChange={(event) => setBaseUrl(event.target.value)}
-              placeholder={t("ai.dirBaseUrlHint")}
-              className="mt-1"
-            />
-          </div>
-          <div className="min-w-[10rem] flex-1">
-            <Label className="text-micro text-slate-500">{t("ai.dirApiKey")}</Label>
-            <Input
-              type="password"
-              value={apiKey}
-              onChange={(event) => setApiKey(event.target.value)}
-              placeholder={t("ai.dirApiKeyHint")}
-              className="mt-1"
-            />
-          </div>
-          <Button variant="secondary" onClick={() => fetchModels.mutate()} loading={fetchModels.isPending}>
-            <Download className="h-3.5 w-3.5" />
+    <div className="rounded-xl border border-line bg-white/[0.02] p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-ui font-medium text-slate-200">{t("ai.dirTitle")}</div>
+          <p className="mt-0.5 text-micro text-slate-600">
+            {rows.length ? t("ai.dirCustom") : t("ai.dirPreset")}
+          </p>
+        </div>
+        <div className="flex items-center gap-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => restoreDefaults.mutate()}
+            loading={restoreDefaults.isPending}
+            title={t("ai.dirRestoreHint")}
+          >
+            <RotateCcw className="h-3 w-3" />
+            {t("ai.dirRestore")}
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => setFetching((value) => !value)}>
+            <Download className="h-3 w-3" />
             {t("ai.dirFetch")}
           </Button>
         </div>
+      </div>
 
-        {fetchModels.data && !fetchModels.data.error ? (
-          <div className="mt-3 max-h-56 overflow-auto rounded-lg border border-line">
-            {fetchModels.data.models.length === 0 ? (
-              <p className="p-3 text-meta text-slate-500">{t("ai.dirEmpty")}</p>
-            ) : (
-              fetchModels.data.models.map((item) => (
+      {fetching ? (
+        <div className="mt-3 space-y-2.5 rounded-lg border border-line/70 bg-ink-950/40 p-3">
+          <p className="text-micro leading-relaxed text-slate-500">{t("ai.dirFetchHint")}</p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div>
+              <Label className="text-micro text-slate-500">{t("ai.dirApiKey")}</Label>
+              <Input
+                type="password"
+                value={apiKey}
+                onChange={(event) => setApiKey(event.target.value)}
+                placeholder={t("ai.dirApiKeyHint")}
+                className="mt-1 h-8 font-mono text-meta"
+              />
+            </div>
+            <div>
+              <Label className="text-micro text-slate-500">{t("ai.dirBaseUrl")}</Label>
+              <Input
+                value={baseUrl}
+                onChange={(event) => setBaseUrl(event.target.value)}
+                placeholder={provider.base_url || t("ai.dirBaseUrlHint")}
+                className="mt-1 h-8 font-mono text-meta"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => fetchModels.mutate()}
+              loading={fetchModels.isPending}
+            >
+              {t("ai.dirFetchNow")}
+            </Button>
+            {preview.length ? (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => importSelected.mutate()}
+                loading={importSelected.isPending}
+              >
+                {t("ai.dirImport", { count: selected.size })}
+              </Button>
+            ) : null}
+          </div>
+          {preview.length ? (
+            <div className="max-h-52 overflow-auto rounded-lg border border-line">
+              {preview.map((item) => (
                 <label
                   key={item.model_id}
-                  className="flex cursor-pointer items-center gap-2.5 border-b border-line/60 px-3 py-1.5 last:border-b-0 hover:bg-white/[0.03]"
+                  className="flex cursor-pointer items-center gap-2 border-b border-line/60 px-2.5 py-1.5 last:border-b-0 hover:bg-white/[0.03]"
                 >
                   <input
                     type="checkbox"
@@ -163,135 +257,185 @@ export function ModelDirectorySection({ providers }: { providers: Array<{ id: st
                   />
                   <span className="font-mono text-tiny text-slate-200">{item.model_id}</span>
                   <span className="ml-auto text-micro text-slate-500">
-                    {item.suggested_modality} · {fmtTokens(item.suggested_context_tokens)}
+                    {item.suggested_modality === "vision" ? t("ai.dirVision") : t("ai.dirText")} ·{" "}
+                    {item.suggested_context_tokens
+                      ? `${Math.round(item.suggested_context_tokens / 1000)}K`
+                      : "-"}
                   </span>
                 </label>
-              ))
-            )}
-          </div>
-        ) : null}
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
-        {fetched.length > 0 ? (
-          <div className="mt-2 flex justify-end">
-            <Button variant="primary" onClick={() => importSelected.mutate()} loading={importSelected.isPending}>
-              {t("ai.dirImport", { count: selected.size })}
-            </Button>
-          </div>
-        ) : null}
-      </div>
+      <div className="mt-3 space-y-2">
+        {rows.map((entry) => {
+          const open = expanded === entry.id;
+          const isActive = entry.model_id === activeModel;
+          return (
+            <div
+              key={entry.id}
+              className={cn(
+                "rounded-lg border transition",
+                isActive ? "border-accent/40 bg-accent/[0.04]" : "border-line bg-white/[0.015]",
+              )}
+            >
+              <div className="flex items-center gap-1.5 p-1.5">
+                <Input
+                  value={entry.model_id}
+                  onChange={(event) => patch(entry, { model_id: event.target.value })}
+                  className="h-8 flex-[1.2] font-mono text-meta"
+                  spellCheck={false}
+                />
+                <Input
+                  value={entry.display_name}
+                  onChange={(event) => patch(entry, { display_name: event.target.value })}
+                  placeholder={t("ai.dirDisplayName")}
+                  className="h-8 flex-1 text-meta"
+                />
+                <button
+                  type="button"
+                  onClick={() => onPickActive(entry.model_id)}
+                  title={t("ai.dirUseAsChat")}
+                  className={cn(
+                    "shrink-0 rounded px-1.5 py-1 text-micro transition",
+                    isActive
+                      ? "bg-accent/15 text-accent"
+                      : "text-slate-500 hover:bg-white/[0.06] hover:text-slate-200",
+                  )}
+                >
+                  {isActive ? t("ai.dirActive") : t("ai.dirUse")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExpanded(open ? null : entry.id)}
+                  className="shrink-0 rounded p-1 text-slate-500 transition hover:bg-white/[0.06] hover:text-slate-200"
+                  aria-label={t("ai.dirExpand")}
+                >
+                  <ChevronDown className={cn("h-3.5 w-3.5 transition", open && "rotate-180")} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => remove.mutate(entry.id)}
+                  className="shrink-0 rounded p-1 text-slate-500 transition hover:bg-rose/10 hover:text-rose"
+                  aria-label={t("common.delete")}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
 
-      <div className="overflow-hidden rounded-xl border border-line">
-        <table className="w-full text-left text-ui">
-          <thead className="bg-white/[0.03] text-micro uppercase tracking-wide text-slate-500">
-            <tr>
-              <th className="px-3 py-2">{t("ai.dirModel")}</th>
-              <th className="px-3 py-2">{t("ai.dirModality")}</th>
-              <th className="px-3 py-2">{t("ai.dirContext")}</th>
-              <th className="px-3 py-2">{t("ai.dirMaxOut")}</th>
-              <th className="px-3 py-2">{t("ai.dirEnabled")}</th>
-              <th className="px-3 py-2" />
-            </tr>
-          </thead>
-          <tbody>
-            {(entries.data ?? []).map((entry) => (
-              <tr key={entry.id} className="border-t border-line/60">
-                <td className="px-3 py-1.5">
-                  <span className="font-mono text-tiny text-slate-200">{entry.model_id}</span>
-                  <span className="ml-2 text-micro uppercase text-slate-600">{entry.source}</span>
-                </td>
-                <td className="px-3 py-1.5">
-                  <select
-                    value={entry.modality}
-                    onChange={(event) => patchRow(entry, { modality: event.target.value as ModelEntry["modality"] })}
-                    className="rounded border border-line bg-ink-900 px-1.5 py-1 text-tiny text-slate-200"
-                  >
-                    {MODALITIES.map((value) => (
-                      <option key={value} value={value}>
-                        {value}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-                <td className="px-3 py-1.5">
-                  <NumberCell
-                    value={entry.context_tokens}
-                    placeholder={t("ai.dirAuto")}
-                    onCommit={(value) => patchRow(entry, { context_tokens: value })}
-                  />
-                </td>
-                <td className="px-3 py-1.5">
-                  <NumberCell
-                    value={entry.max_output_tokens}
-                    placeholder={t("ai.dirAuto")}
-                    onCommit={(value) => patchRow(entry, { max_output_tokens: value })}
-                  />
-                </td>
-                <td className="px-3 py-1.5">
-                  <input
-                    type="checkbox"
-                    checked={entry.enabled}
-                    onChange={(event) => patchRow(entry, { enabled: event.target.checked })}
-                    className="h-3.5 w-3.5 accent-accent"
-                  />
-                </td>
-                <td className="px-3 py-1.5 text-right">
-                  <button
-                    type="button"
-                    onClick={() => removeEntry.mutate(entry.id)}
-                    className="rounded p-1 text-slate-500 transition hover:bg-red-500/10 hover:text-red-400"
-                    aria-label={t("common.delete")}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </td>
-              </tr>
-            ))}
-            {(entries.data ?? []).length === 0 ? (
-              <tr>
-                <td colSpan={6} className="px-3 py-3 text-meta text-slate-500">
-                  {t("ai.dirEmptyTable")}
-                </td>
-              </tr>
-            ) : null}
-          </tbody>
-        </table>
+              {open ? (
+                <div className="space-y-2.5 border-t border-line/60 p-2.5">
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <div>
+                      <Label className="text-micro text-slate-500">{t("ai.dirContext")}</Label>
+                      <TokenField
+                        value={entry.context_tokens}
+                        onCommit={(value) => patch(entry, { context_tokens: value })}
+                        placeholder="128K / 1M"
+                      />
+                    </div>
+                    <div>
+                      <Label className="text-micro text-slate-500">{t("ai.dirMaxOut")}</Label>
+                      <TokenField
+                        value={entry.max_output_tokens}
+                        onCommit={(value) => patch(entry, { max_output_tokens: value })}
+                        placeholder="4K / 8K"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <Label className="text-micro text-slate-500">{t("ai.dirInputType")}</Label>
+                    <div className="mt-1 flex flex-wrap items-center gap-4">
+                      <label className="flex items-center gap-1.5 text-meta text-slate-400">
+                        <input
+                          type="checkbox"
+                          checked
+                          disabled
+                          className="h-3.5 w-3.5 accent-accent"
+                        />
+                        {t("ai.dirText")}
+                      </label>
+                      <label className="flex cursor-pointer items-center gap-1.5 text-meta text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={entry.modality === "vision"}
+                          onChange={(event) =>
+                            patch(entry, { modality: event.target.checked ? "vision" : "chat" })
+                          }
+                          className="h-3.5 w-3.5 accent-accent"
+                        />
+                        {t("ai.dirVision")}
+                      </label>
+                      <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-meta text-slate-400">
+                        <input
+                          type="checkbox"
+                          checked={entry.enabled}
+                          onChange={(event) => patch(entry, { enabled: event.target.checked })}
+                          className="h-3.5 w-3.5 accent-accent"
+                        />
+                        {t("ai.dirEnabled")}
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
+
+        {rows.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-line px-3 py-4 text-center text-meta text-slate-600">
+            {t("ai.dirEmptyTable")}
+          </p>
+        ) : null}
       </div>
     </div>
   );
 }
 
-function NumberCell({
+/** 支持 `128K` / `1M` / 纯数字的数值输入；回车或失焦提交。 */
+function TokenField({
   value,
-  placeholder,
   onCommit,
+  placeholder,
 }: {
   value: number | null;
-  placeholder: string;
   onCommit: (value: number | null) => void;
+  placeholder: string;
 }) {
   const [draft, setDraft] = useState(value === null ? "" : String(value));
+  const [focused, setFocused] = useState(false);
+  const shown = focused ? draft : value === null ? "" : String(value);
   const commit = () => {
-    const trimmed = draft.trim();
-    if (trimmed === "") {
+    setFocused(false);
+    const text = draft.trim();
+    if (!text) {
       if (value !== null) onCommit(null);
       return;
     }
-    const parsed = Number(trimmed);
-    if (Number.isFinite(parsed) && parsed !== value) onCommit(Math.round(parsed));
+    const parsed = parseTokenCount(text);
+    if (parsed === null) {
+      setDraft(value === null ? "" : String(value));
+      return;
+    }
+    if (parsed !== value) onCommit(parsed);
+    setDraft(String(parsed));
   };
   return (
-    <input
-      value={draft}
+    <Input
+      value={shown}
       placeholder={placeholder}
-      onChange={(event) => setDraft(event.target.value.replace(/[^0-9]/g, ""))}
+      onFocus={() => {
+        setFocused(true);
+        setDraft(value === null ? "" : String(value));
+      }}
+      onChange={(event) => setDraft(event.target.value)}
       onBlur={commit}
       onKeyDown={(event) => event.key === "Enter" && commit()}
-      className="w-24 rounded border border-line bg-ink-900 px-1.5 py-1 text-tiny text-slate-200"
+      className="mt-1 h-8 font-mono text-meta"
+      spellCheck={false}
     />
   );
-}
-
-function fmtTokens(value: number | null): string {
-  if (!value) return "-";
-  return value >= 1000 ? `${Math.round(value / 1000)}k` : String(value);
 }
