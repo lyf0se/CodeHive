@@ -92,7 +92,9 @@ class Settings(BaseSettings):
     # 可选的 API Token；为空时不做鉴权（local-first 默认）。
     api_token: str = ""
     # Agent 工具循环与子代理轮次上限。
-    agent_max_tool_rounds: int = 4
+    # 工具循环轮数：一轮 = 模型一次工具调用回合。4 轮对"读几个文件再总结"
+    # 这类任务偏紧，模型常在半路被强制收尾（表现为回答只写了一半）。
+    agent_max_tool_rounds: int = 8
     agent_subagent_rounds: int = 4
     # 分层记忆：core memory 保留在 memory.md，归档记忆进 Postgres。
     memory_v2_enabled: bool = True

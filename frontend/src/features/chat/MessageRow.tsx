@@ -1,4 +1,6 @@
 import { useMemo, useState } from "react";
+
+import { processTitle, summarizeSteps, type ProcessKind } from "./processSummary";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -51,7 +53,7 @@ export function MessageRow({
   hideTodos?: boolean;
 }) {
   const { t } = useI18n();
-  const [stepsOpen, setStepsOpen] = useState(false);
+  const [processOpen, setProcessOpen] = useState(false);
   // 思考过程：流式时在 message.reasoning 上累积；历史消息从 thinking 步骤恢复。
   const persistedReasoning = useMemo(() => {
     for (const step of message.steps ?? []) {
@@ -67,26 +69,53 @@ export function MessageRow({
   }, [message.steps]);
   const reasoning = (message.reasoning ?? "") || persistedReasoning;
   const streaming = Boolean(message.streaming);
-  const [reasoningOpen, setReasoningOpen] = useState(false);
-  // 正在输出且还没有正文时自动展开；正文开始后收起（保持界面安静）。
-  const showReasoning = Boolean(reasoning) && (reasoningOpen || (streaming && !message.content));
-  const stepSummary = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const step of message.steps ?? []) {
-      if (step.tool === "thinking") continue;
-      counts.set(step.tool, (counts.get(step.tool) ?? 0) + 1);
-    }
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .slice(0, 3)
-      .map(([tool, count]) => (count > 1 ? `${tool} ×${count}` : tool))
-      .join(" · ");
-  }, [message.steps]);
-  const runningStep = message.steps?.find(
-    (step) => step.status === "running" && step.tool !== "thinking",
+  // 过程行：思考 + 工具调用合并成一条（对照 DSH 的 turn-process 设计）。
+  const toolSteps = useMemo(
+    () => (message.steps ?? []).filter((step) => step.tool !== "thinking"),
+    [message.steps],
   );
-  const toolSteps = (message.steps ?? []).filter((step) => step.tool !== "thinking");
-
+  const summary = useMemo(
+    () => summarizeSteps(message.steps, Boolean(reasoning)),
+    [message.steps, reasoning],
+  );
+  const doneLabels = useMemo(
+    () => ({
+      thinking: t("chat.kind.thinking"),
+      read: t("chat.kind.read"),
+      write: t("chat.kind.write"),
+      search: t("chat.kind.search"),
+      edit: t("chat.kind.edit"),
+      commands: t("chat.kind.commands"),
+      code: t("chat.kind.code"),
+      memory: t("chat.kind.memory"),
+      subagents: t("chat.kind.subagents"),
+      plan: t("chat.kind.plan"),
+      tools: t("chat.kind.tools"),
+    }) as Record<ProcessKind, string>,
+    [t],
+  );
+  const runningLabels = useMemo(
+    () => ({
+      thinking: t("chat.kindRunning.thinking"),
+      read: t("chat.kindRunning.read"),
+      write: t("chat.kindRunning.write"),
+      search: t("chat.kindRunning.search"),
+      edit: t("chat.kindRunning.edit"),
+      commands: t("chat.kindRunning.commands"),
+      code: t("chat.kindRunning.code"),
+      memory: t("chat.kindRunning.memory"),
+      subagents: t("chat.kindRunning.subagents"),
+      plan: t("chat.kindRunning.plan"),
+      tools: t("chat.kindRunning.tools"),
+    }) as Record<ProcessKind, string>,
+    [t],
+  );
+  const processLabel = summary.running
+    ? runningLabels[summary.running]
+    : processTitle(summary, doneLabels, (rest) => t("chat.processMore", { rest }));
+  const hasProcess = summary.total > 0 || Boolean(reasoning);
+  // 运行中且正文未开始时自动展开过程，正文出现后收起（保持界面安静）。
+  const showProcess = processOpen || (streaming && !message.content && hasProcess);
   if (message.role === "user") {
     return (
       <div className="group">
@@ -144,29 +173,112 @@ export function MessageRow({
             ) : null}
           </div>
         ) : null}
-        {reasoning ? (
-          <div className="mb-2 rounded-lg border border-violet/20 bg-violet/[0.04]">
+        {hasProcess ? (
+          <div className="mb-2 rounded-lg border border-line bg-white/[0.02]">
             <button
               type="button"
-              onClick={() => setReasoningOpen((value) => !value)}
-              aria-expanded={reasoningOpen}
-              className="flex w-full items-center gap-1.5 px-2 py-1 text-left font-mono text-tiny text-violet/80 transition hover:text-violet"
+              onClick={() => setProcessOpen((value) => !value)}
+              aria-expanded={showProcess}
+              aria-label={t("chat.toggleSteps")}
+              className="flex w-full items-center gap-1.5 px-2 py-1 text-left font-mono text-tiny text-slate-500 transition hover:border-accent/25 hover:text-slate-300"
             >
-              <Brain className="h-2.5 w-2.5 shrink-0" />
-              <span className="shrink-0">{t("chat.thinking")}</span>
               {streaming && !message.content ? (
-                <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" />
+                <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-accent" />
+              ) : summary.running ? (
+                <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-accent" />
+              ) : (
+                <Wrench className="h-2.5 w-2.5 shrink-0" />
+              )}
+              <span className="shrink-0">{processLabel}</span>
+              <span className="flex-1" />
+              {message.elapsedMs ? (
+                <span className="shrink-0 text-slate-600">
+                  {formatDuration(message.elapsedMs)}
+                </span>
               ) : null}
-              <span className="min-w-0 flex-1 truncate text-slate-600">
-                {reasoning.slice(-80)}
-              </span>
+              {message.citations?.length ? (
+                <>
+                  <span className="text-slate-700">·</span>
+                  <span className="shrink-0">
+                    {t("chat.citationCount", { count: message.citations.length })}
+                  </span>
+                </>
+              ) : null}
               <ChevronRight
-                className={cn("h-3 w-3 shrink-0 transition", (showReasoning || reasoningOpen) && "rotate-90")}
+                className={cn("h-3 w-3 shrink-0 transition", showProcess && "rotate-90")}
               />
             </button>
-            {showReasoning ? (
-              <div className="max-h-64 overflow-y-auto whitespace-pre-wrap border-t border-violet/15 px-2 py-1.5 text-micro leading-relaxed text-slate-400">
-                {reasoning}
+
+            {showProcess ? (
+              <div className="space-y-2 border-t border-line/60 px-2 py-1.5">
+                {reasoning ? (
+                  <div>
+                    <div className="mb-0.5 flex items-center gap-1 font-mono text-tiny uppercase tracking-[0.08em] text-violet/80">
+                      <Brain className="h-2.5 w-2.5" />
+                      {t("chat.thinking")}
+                    </div>
+                    <div className="max-h-56 overflow-y-auto whitespace-pre-wrap text-micro leading-relaxed text-slate-400">
+                      {reasoning}
+                    </div>
+                  </div>
+                ) : null}
+                {toolSteps.length ? (
+                  <div className="space-y-1.5">
+                    {toolSteps.map((step, index) => (
+                      <div key={step.id} className="flex items-start gap-1.5 text-micro leading-relaxed">
+                        <span className="w-3 shrink-0 text-right font-mono text-tiny text-slate-700">
+                          {index + 1}
+                        </span>
+                        <span
+                          className={cn(
+                            "mt-0.5 shrink-0",
+                            step.status === "running"
+                              ? "text-accent"
+                              : step.status === "error"
+                                ? "text-rose"
+                                : "text-slate-600",
+                          )}
+                        >
+                          {step.status === "running" ? (
+                            <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                          ) : step.status === "error" ? (
+                            <AlertTriangle className="h-2.5 w-2.5" />
+                          ) : (
+                            <CheckCircle2 className="h-2.5 w-2.5" />
+                          )}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1 font-mono text-tiny">
+                            <span
+                              className={cn(
+                                step.status === "error"
+                                  ? "text-rose"
+                                  : step.status === "running"
+                                    ? "text-accent"
+                                    : "text-slate-300",
+                              )}
+                            >
+                              {step.tool}
+                            </span>
+                            {step.summary ? (
+                              <span className="min-w-0 truncate text-slate-500" title={step.summary}>
+                                · {step.summary}
+                              </span>
+                            ) : null}
+                          </div>
+                          {typeof step.args === "string" && step.args ? (
+                            <div
+                              className="mt-0.5 truncate font-mono text-tiny text-slate-600"
+                              title={step.args}
+                            >
+                              {step.args}
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -187,107 +299,15 @@ export function MessageRow({
                 />
                 <span
                   className={cn(
-                    item.status === "completed" ? "text-slate-600 line-through" : "text-slate-300",
+                    item.status === "completed"
+                      ? "text-slate-600 line-through"
+                      : "text-slate-300",
                   )}
                 >
                   {item.content}
                 </span>
               </div>
             ))}
-          </div>
-        ) : null}
-        {toolSteps.length ? (
-          <div className="mb-2">
-            <button
-              type="button"
-              onClick={() => setStepsOpen((value) => !value)}
-              aria-expanded={stepsOpen}
-              aria-label={t("chat.toggleSteps")}
-              className="flex w-full items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2 py-1 text-left font-mono text-tiny text-slate-500 transition hover:border-accent/25 hover:text-slate-300"
-            >
-              {runningStep ? (
-                <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-accent" />
-              ) : (
-                <Wrench className="h-2.5 w-2.5 shrink-0" />
-              )}
-              <span className="shrink-0">
-                {t("chat.turnSteps", { count: toolSteps.length })}
-              </span>
-              {stepSummary ? (
-                <>
-                  <span className="text-slate-700">·</span>
-                  <span className="min-w-0 flex-1 truncate">{stepSummary}</span>
-                </>
-              ) : (
-                <span className="flex-1" />
-              )}
-              <ChevronRight
-                className={cn(
-                  "h-3 w-3 shrink-0 transition",
-                  stepsOpen && "rotate-90",
-                )}
-              />
-            </button>
-            {stepsOpen ? (
-              <div className="mt-1 space-y-1.5 rounded-lg border border-line bg-white/[0.02] p-2">
-                {toolSteps.map((step) => (
-                  <div
-                    key={step.id}
-                    className="flex items-start gap-1.5 text-micro leading-relaxed"
-                  >
-                    <span
-                      className={cn(
-                        "mt-0.5 shrink-0",
-                        step.status === "running"
-                          ? "text-accent"
-                          : step.status === "error"
-                            ? "text-rose"
-                            : "text-slate-600",
-                      )}
-                    >
-                      {step.status === "running" ? (
-                        <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                      ) : step.status === "error" ? (
-                        <AlertTriangle className="h-2.5 w-2.5" />
-                      ) : (
-                        <CheckCircle2 className="h-2.5 w-2.5" />
-                      )}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1 font-mono text-tiny">
-                        <span
-                          className={cn(
-                            step.status === "error"
-                              ? "text-rose"
-                              : step.status === "running"
-                                ? "text-accent"
-                                : "text-slate-300",
-                          )}
-                        >
-                          {step.tool}
-                        </span>
-                        {step.summary ? (
-                          <span
-                            className="min-w-0 truncate text-slate-500"
-                            title={step.summary}
-                          >
-                            · {step.summary}
-                          </span>
-                        ) : null}
-                      </div>
-                      {typeof step.args === "string" && step.args ? (
-                        <div
-                          className="mt-0.5 truncate font-mono text-tiny text-slate-600"
-                          title={step.args}
-                        >
-                          {step.args}
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : null}
           </div>
         ) : null}
         {message.skill ? (
