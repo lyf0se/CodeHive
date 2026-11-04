@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import logging
 import time
 from dataclasses import replace
@@ -103,6 +104,34 @@ async def load_into_runtime(session: AsyncSession) -> AIConfig:
 # ------------------------------------------------------------------ validation
 
 
+def _assert_routable_base_url(value: str) -> None:
+    """Reject IP-literal base URLs that target non-loopback private ranges.
+
+    Loopback is allowed on purpose: local providers such as Ollama listen on
+    127.0.0.1. Cloud metadata (169.254.169.254) and LAN-IP spellings are
+    rejected deterministically. Hostnames are intentionally NOT resolved here:
+    developer machines frequently run fake-IP proxies (every name resolves to
+    a 198.18.0.0/15 address) and DNS-then-connect is TOCTOU-prone anyway — the
+    key-required rule below is the boundary that matters for this endpoint.
+    """
+    parsed = urlparse(value)
+    host = (parsed.hostname or "").rstrip(".")
+    if not host:
+        return
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return
+    if ip.is_loopback or ip.is_global:
+        return
+    raise AppError(
+        400,
+        "invalid_base_url",
+        "Base URL must not target private, link-local or otherwise "
+        f"non-routable addresses ({ip})",
+    )
+
+
 def _validate_base_url(value: str, *, allow_empty: bool) -> str:
     value = value.strip().rstrip("/")
     if not value:
@@ -114,7 +143,30 @@ def _validate_base_url(value: str, *, allow_empty: bool) -> str:
         raise AppError(400, "invalid_base_url", "Base URL must be an http(s) address")
     if parsed.username or parsed.password:
         raise AppError(400, "invalid_base_url", "Base URL must not embed credentials")
+    _assert_routable_base_url(value)
     return value
+
+
+def _require_key_for_base_url_change(
+    *,
+    old_base_url: str,
+    new_base_url: str,
+    key_provided: bool,
+    stored_key: str,
+    label: str,
+) -> None:
+    """A stored provider key must never be sent to a caller-chosen new host.
+
+    Changing a provider's Base URL while keeping the stored key would transmit
+    that key to the new host (see audit finding ai-settings.base-url.key-exfiltration),
+    so the same request must carry an explicit api_key.
+    """
+    if new_base_url and new_base_url != old_base_url and not key_provided and stored_key:
+        raise AppError(
+            400,
+            "base_url_key_required",
+            f"Changing the {label} Base URL requires an explicit api_key in the same request",
+        )
 
 
 def _provider_or_400(preset: ProviderPreset | None, provider_id: str) -> ProviderPreset:
@@ -133,6 +185,13 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
     if not model:
         raise AppError(400, "invalid_model", "Model id is required")
     key = config.llm_api_key if data.api_key is None else data.api_key.strip()
+    _require_key_for_base_url_change(
+        old_base_url=config.llm_base_url,
+        new_base_url=base_url,
+        key_provided=data.api_key is not None,
+        stored_key=config.llm_api_key,
+        label="LLM",
+    )
     temperature = config.llm_temperature
     if data.temperature is not None:
         temperature = min(2.0, max(0.0, float(data.temperature)))
@@ -161,6 +220,13 @@ def _apply_embedding(config: AIConfig, data: EmbeddingConfigIn) -> AIConfig:
     if not model:
         raise AppError(400, "invalid_model", "Embedding model id is required")
     key = config.embedding_api_key if data.api_key is None else data.api_key.strip()
+    _require_key_for_base_url_change(
+        old_base_url=config.embedding_base_url,
+        new_base_url=base_url,
+        key_provided=data.api_key is not None,
+        stored_key=config.embedding_api_key,
+        label="embedding",
+    )
     return replace(
         config,
         embedding_provider=preset.id,
@@ -181,6 +247,16 @@ def _apply_rerank(config: AIConfig, data: RerankConfigIn) -> AIConfig:
     )
     model = (data.model or preset.default_model or config.rerank_model).strip()
     key = config.rerank_api_key if data.api_key is None else data.api_key.strip()
+    # The rerank call falls back to the LLM key when no rerank key is stored
+    # (kb/rerank.py), so a URL change without an explicit key could leak that
+    # fallback secret too.
+    _require_key_for_base_url_change(
+        old_base_url=config.rerank_base_url,
+        new_base_url=base_url,
+        key_provided=bool(data.api_key is not None and data.api_key.strip()),
+        stored_key=config.rerank_api_key or config.llm_api_key,
+        label="rerank",
+    )
     return replace(
         config,
         rerank_provider=preset.id,
