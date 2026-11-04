@@ -22,6 +22,8 @@ class AIProviderView(BaseModel):
     default_model: str
     supports_dimensions: bool = False
     custom: bool = False
+    # 未填密钥时依次尝试的环境变量名（界面提示用）。
+    env_keys: list[str] = []
 
 
 class LLMConfigView(BaseModel):

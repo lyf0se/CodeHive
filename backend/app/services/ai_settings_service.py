@@ -50,23 +50,47 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------- persistence
 
 
+def _env_api_key(provider_id: str, kind: str = "llm") -> str:
+    """未在界面填写密钥时，按供应商的 env_keys 依次读取环境变量。
+
+    对齐 DeepSeek Harness：凭据可以来自环境（如 DASHSCOPE_API_KEY /
+    DEEPSEEK_API_KEY），界面留空并不等于没有凭据。
+    """
+    import os
+
+    lookup = {
+        "llm": get_llm_provider,
+        "embedding": get_embedding_provider,
+        "rerank": get_rerank_provider,
+    }[kind]
+    preset = lookup(provider_id)
+    if preset is None:
+        return ""
+    for name in preset.env_keys:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return ""
+
+
 def config_from_row(row: AISettings) -> AIConfig:
     return AIConfig(
         llm_provider=row.llm_provider,
         llm_base_url=row.llm_base_url,
         llm_model=row.llm_model,
-        llm_api_key=row.llm_api_key,
+        llm_api_key=row.llm_api_key or _env_api_key(row.llm_provider, "llm"),
         llm_temperature=row.llm_temperature,
         llm_max_tokens=row.llm_max_tokens,
         embedding_provider=row.embedding_provider,
         embedding_base_url=row.embedding_base_url,
         embedding_model=row.embedding_model,
-        embedding_api_key=row.embedding_api_key,
+        embedding_api_key=row.embedding_api_key
+        or _env_api_key(row.embedding_provider, "embedding"),
         embedding_dim=row.embedding_dim,
         rerank_provider=row.rerank_provider,
         rerank_base_url=row.rerank_base_url,
         rerank_model=row.rerank_model,
-        rerank_api_key=row.rerank_api_key,
+        rerank_api_key=row.rerank_api_key or _env_api_key(row.rerank_provider, "rerank"),
         rerank_enabled=row.rerank_enabled,
         # 角色模型只从 .env 读取；数据库设置页仍管理全局默认模型。
         role_models=parse_role_models(settings.llm_role_models),
@@ -392,6 +416,7 @@ def _provider_view(preset: ProviderPreset) -> AIProviderView:
         default_model=preset.default_model,
         supports_dimensions=preset.supports_dimensions,
         custom=preset.custom,
+        env_keys=list(preset.env_keys),
     )
 
 

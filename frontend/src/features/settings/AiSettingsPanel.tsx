@@ -482,6 +482,9 @@ function ProviderCard({
   const [customOpen, setCustomOpen] = useState(false);
   const [customName, setCustomName] = useState("");
   const [protocol, setProtocol] = useState("openai");
+  // 对齐 DSH：界面留空时凭据可由环境变量提供，提示里写出变量名。
+  const envKeys = preset?.env_keys ?? [];
+  const envHint = envKeys.length ? envKeys[0] : "";
 
   return (
     <div className="rounded-xl border border-line bg-white/[0.02] p-4">
@@ -622,15 +625,28 @@ function ProviderCard({
               type="password"
               value={draft.apiKey}
               onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
-              placeholder={keySet ? "••••••••" : t("ai.keyEnvPlaceholder")}
+              placeholder={
+                keySet
+                  ? "••••••••"
+                  : envHint
+                    ? t("ai.keyEnvPlaceholderNamed", { env: envHint })
+                    : t("ai.keyEnvPlaceholder")
+              }
               className="h-9 font-mono text-meta"
               autoComplete="off"
               spellCheck={false}
             />
-            <p className="mt-1 text-micro leading-relaxed text-slate-500">
+            <p
+              className={cn(
+                "mt-1 text-micro leading-relaxed",
+                keySet ? "text-slate-500" : envHint ? "text-amber/80" : "text-slate-500",
+              )}
+            >
               {keySet
                 ? t("ai.keyEnvHintSaved", { hint: keyHint ?? "••••" })
-                : t("ai.keyEnvHint")}
+                : envHint
+                  ? t("ai.keyEnvWarn", { env: envHint })
+                  : t("ai.keyEnvHint")}
             </p>
           </div>
         ) : (

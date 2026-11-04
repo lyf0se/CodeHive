@@ -481,6 +481,8 @@ export interface AIProvider {
   default_model: string;
   supports_dimensions: boolean;
   custom: boolean;
+  /** 未填密钥时依次尝试的环境变量名。 */
+  env_keys?: string[];
 }
 
 export interface LLMConfigView {

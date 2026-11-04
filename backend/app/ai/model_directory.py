@@ -94,16 +94,26 @@ async def fetch_provider_models(
     from app.ai.runtime import current
 
     resolved_base = _resolve_base_url(provider_id, base_url)
-    # 显式传入的 key 优先；否则复用存储的 LLM key（同供应商语义）。
-    resolved_key = (api_key or "").strip() or current().llm_api_key
+    # 显式传入的 key 优先；其次只复用"同一供应商"的存储密钥（凭据按供应商
+    # 隔离，跨供应商复用只会换来 401）；最后回落到该供应商声明的环境变量。
+    from app.services.ai_settings_service import _env_api_key
+
+    stored = current()
+    resolved_key = (api_key or "").strip()
+    if not resolved_key and stored.llm_provider == provider_id:
+        resolved_key = stored.llm_api_key
+    if not resolved_key:
+        resolved_key = _env_api_key(provider_id, "llm")
 
     # 对齐 DeepSeek Harness 的做法：模型清单是随供应商适配器打包的静态目录
     # （"正在使用适配器默认模型"），没有凭据时直接返回它，不发起网络请求；
     # 只有拿到 key 才会去问远端的 /models。这样"获取可用模型"在未配置
     # 密钥时也能列出内置模型，而不是报 401。
-    if not resolved_key:
-        preset = get_llm_provider(provider_id)
-        builtin = list(preset.models) if preset is not None else []
+    preset = get_llm_provider(provider_id)
+    # 需要认证的供应商才用内置目录兜底；Ollama 本地、自定义端点无需认证，
+    # 即使没有密钥也要照常向端点要列表。
+    if not resolved_key and preset is not None and preset.requires_key:
+        builtin = list(preset.models)
         if builtin:
             return {
                 "provider_id": provider_id,
@@ -112,9 +122,13 @@ async def fetch_provider_models(
                     {
                         "model_id": model.id,
                         "known": True,
-                        "suggested_modality": suggest_modality(model.id, provider_id),
-                        "suggested_context_tokens": suggest_context_tokens(model.id),
-                        "suggested_max_output_tokens": suggest_max_output_tokens(model.id),
+                        "suggested_modality": model.modality
+                        if model.modality != "chat"
+                        else suggest_modality(model.id, provider_id),
+                        "suggested_context_tokens": model.context_tokens
+                        or suggest_context_tokens(model.id),
+                        "suggested_max_output_tokens": model.max_output_tokens
+                        or suggest_max_output_tokens(model.id),
                     }
                     for model in builtin
                 ],

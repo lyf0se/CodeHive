@@ -212,3 +212,15 @@ def test_loopback_base_url_stays_allowed_for_ollama() -> None:
         ),
     )
     assert config.llm_base_url == "http://127.0.0.1:11434/v1"
+
+
+def test_env_api_key_falls_back_to_provider_env(monkeypatch) -> None:
+    """界面留空时按供应商的 env_keys 读取环境变量（对齐 DSH 的环境凭据）。"""
+    from app.services.ai_settings_service import _env_api_key
+
+    monkeypatch.delenv("XFYUN_API_KEY", raising=False)
+    monkeypatch.setenv("SPARK_API_KEY", "sk-from-env")
+
+    assert _env_api_key("xfyun") == "sk-from-env"
+    assert _env_api_key("openai") == ""          # 该供应商没有声明 env_keys
+    assert _env_api_key("not-a-provider") == ""

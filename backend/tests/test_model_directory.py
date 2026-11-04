@@ -278,6 +278,13 @@ async def test_fetch_resolves_key_from_stored_config(monkeypatch) -> None:
             captured["auth"] = (headers or {}).get("Authorization", "")
             return _FakeResponse(200, {"data": []})
 
+    from app.ai import runtime
+
+    class StoredConfig:
+        llm_provider = "deepseek"
+        llm_api_key = "sk-stored"
+
+    monkeypatch.setattr(runtime, "current", lambda: StoredConfig())
     monkeypatch.setattr(model_directory, "get_http_client", lambda: _CapturingClient([]))
     await model_directory.fetch_provider_models(
         "deepseek", base_url="https://api.deepseek.com/v1"
@@ -352,9 +359,12 @@ async def test_fetch_without_key_returns_builtin_catalog(monkeypatch) -> None:
     from app.ai import runtime
 
     class NoKeyConfig:
+        llm_provider = "xfyun"
         llm_api_key = ""
 
     monkeypatch.setattr(runtime, "current", lambda: NoKeyConfig())
+    monkeypatch.delenv("XFYUN_API_KEY", raising=False)
+    monkeypatch.delenv("SPARK_API_KEY", raising=False)
 
     def explode() -> None:
         raise AssertionError("built-in catalog must not hit the network")
@@ -367,3 +377,24 @@ async def test_fetch_without_key_returns_builtin_catalog(monkeypatch) -> None:
     ids = [item["model_id"] for item in result["models"]]
     assert ids, "built-in catalog should list models"
     assert all(item["known"] for item in result["models"])
+
+
+async def test_builtin_catalog_carries_preset_metadata(monkeypatch) -> None:
+    """内置目录带真实的上下文/输出长度，不用靠命名猜测。"""
+    from app.ai import runtime
+
+    class NoKeyConfig:
+        llm_provider = "deepseek"
+        llm_api_key = ""
+
+    monkeypatch.setattr(runtime, "current", lambda: NoKeyConfig())
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr(
+        model_directory, "get_http_client", lambda: (_ for _ in ()).throw(AssertionError())
+    )
+
+    result = await model_directory.fetch_provider_models("deepseek")
+    entry = next(item for item in result["models"] if item["model_id"] == "deepseek-reasoner")
+
+    assert entry["suggested_context_tokens"] == 131_072
+    assert entry["suggested_max_output_tokens"] == 65_536

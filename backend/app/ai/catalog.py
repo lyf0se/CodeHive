@@ -13,8 +13,14 @@ from typing import Any
 
 @dataclass(frozen=True)
 class ModelPreset:
+    """内置目录的一条模型记录（离线元数据，不需要密钥即可列出）。"""
+
     id: str
     label: str
+    # 0 表示未知，交由 model_directory 的 suggest_* 按命名推断。
+    context_tokens: int = 0
+    max_output_tokens: int = 0
+    modality: str = "chat"
 
 
 @dataclass(frozen=True)
@@ -36,14 +42,19 @@ class ProviderPreset:
     tool_extra_body: dict[str, Any] = field(default_factory=dict)
     # 重排序专用：dashscope 走原生 /services/rerank 请求体，openai 走 /rerank 兼容体。
     api_style: str = "openai"
+    # 未在界面填写密钥时依次尝试的环境变量（第一个非空值生效）。
+    env_keys: tuple[str, ...] = ()
 
 
 _QWEN_MODELS = (
-    ModelPreset("qwen3.8-max", "qwen3.8-max · 旗舰"),
-    ModelPreset("qwen3.7-plus", "qwen3.7-plus · 均衡"),
-    ModelPreset("qwen3.8-flash", "qwen3.8-flash · 快速"),
-    ModelPreset("qwen3-coder-flash", "qwen3-coder-flash · 代码"),
-    ModelPreset("qwen-plus", "qwen-plus · 稳定通用"),
+    ModelPreset("qwen3.8-max", "qwen3.8-max · 旗舰", 256_000, 32_768),
+    ModelPreset("qwen3.7-plus", "qwen3.7-plus · 均衡", 131_072, 16_384),
+    ModelPreset("qwen3.8-flash", "qwen3.8-flash · 快速", 131_072, 8_192),
+    ModelPreset("qwen3-coder-flash", "qwen3-coder-flash · 代码", 131_072, 16_384),
+    ModelPreset("qwen-plus", "qwen-plus · 稳定通用", 131_072, 8_192),
+    ModelPreset("deepseek-v3.2", "deepseek-v3.2 · 通用", 131_072, 8_192),
+    ModelPreset("kimi-k2", "kimi-k2 · 长上下文", 262_144, 8_192),
+    ModelPreset("glm-4.6", "glm-4.6 · 智谱", 200_000, 16_384),
 )
 
 LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
@@ -54,6 +65,7 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
         base_url="https://maas.qianwenaiapi.com/compatible-mode/v1",
         models=_QWEN_MODELS,
         default_model="qwen3.7-plus",
+        env_keys=("QWEN_API_KEY", "DASHSCOPE_API_KEY"),
         extra_body={"enable_thinking": False},
     ),
     ProviderPreset(
@@ -62,13 +74,19 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
         description="阿里云官方 DashScope 兼容模式，模型名以控制台为准。",
         base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         models=(
-            ModelPreset("qwen3-max", "qwen3-max"),
-            ModelPreset("qwen-plus", "qwen-plus"),
-            ModelPreset("qwen-flash", "qwen-flash"),
-            ModelPreset("qwen3-coder-plus", "qwen3-coder-plus"),
+            ModelPreset("qwen3-max", "qwen3-max · 旗舰", 262_144, 32_768),
+            ModelPreset("qwen3-plus", "qwen3-plus · 均衡", 131_072, 16_384),
+            ModelPreset("qwen3-flash", "qwen3-flash · 快速", 131_072, 8_192),
+            ModelPreset("qwen3-coder-plus", "qwen3-coder-plus · 代码", 131_072, 16_384),
+            ModelPreset("qwen-plus", "qwen-plus", 131_072, 8_192),
+            ModelPreset("qwen-turbo", "qwen-turbo", 131_072, 8_192),
+            ModelPreset("qwq-plus", "qwq-plus · 推理", 131_072, 16_384),
+            ModelPreset("qwen-vl-max", "qwen-vl-max · 多模态", 32_768, 8_192, "vision"),
+            ModelPreset("qwen-vl-plus", "qwen-vl-plus · 多模态", 32_768, 8_192, "vision"),
         ),
         default_model="qwen-plus",
         docs_url="https://help.aliyun.com/zh/model-studio/",
+        env_keys=("DASHSCOPE_API_KEY", "QWEN_API_KEY"),
         extra_body={"enable_thinking": False},
     ),
     ProviderPreset(
@@ -76,9 +94,16 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
         label="讯飞星火 · 星辰 MaaS",
         description="OpenAI 兼容接口；spark-x2.6 关闭思考链以稳定返回 JSON 与代码。",
         base_url="https://maas-api.cn-huabei-1.xf-yun.com/v1",
-        models=(ModelPreset("spark-x2.6", "spark-x2.6 · 深度推理"),),
+        models=(
+            ModelPreset("spark-x2.6", "spark-x2.6 · 深度推理", 131_072, 16_384),
+            ModelPreset("spark-x1.5", "spark-x1.5 · 通用", 131_072, 8_192),
+            ModelPreset("spark-pro", "spark-pro · 快速", 32_768, 8_192),
+            ModelPreset("spark-lite", "spark-lite · 轻量", 8_192, 4_096),
+            ModelPreset("spark-vision", "spark-vision · 多模态", 32_768, 4_096, "vision"),
+        ),
         default_model="spark-x2.6",
         docs_url="https://maas.xfyun.cn/",
+        env_keys=("XFYUN_API_KEY", "SPARK_API_KEY"),
         extra_body={"enable_thinking": False},
         tool_extra_body={"enable_thinking": True},
     ),
@@ -87,9 +112,13 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
         label="讯飞星火 · 思考模式",
         description="spark-x2.6 开启思考链，适合复杂代码任务，但更慢更贵。",
         base_url="https://maas-api.cn-huabei-1.xf-yun.com/v1",
-        models=(ModelPreset("spark-x2.6", "spark-x2.6 · 深度推理"),),
+        models=(
+            ModelPreset("spark-x2.6", "spark-x2.6 · 深度推理", 131_072, 16_384),
+            ModelPreset("spark-x1.5", "spark-x1.5 · 通用", 131_072, 8_192),
+        ),
         default_model="spark-x2.6",
         docs_url="https://maas.xfyun.cn/",
+        env_keys=("XFYUN_API_KEY", "SPARK_API_KEY"),
         extra_body={"enable_thinking": True},
         tool_extra_body={"enable_thinking": True},
     ),
@@ -99,11 +128,12 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
         description="OpenAI 兼容接口，deepseek-chat 通用、deepseek-reasoner 推理。",
         base_url="https://api.deepseek.com/v1",
         models=(
-            ModelPreset("deepseek-chat", "deepseek-chat"),
-            ModelPreset("deepseek-reasoner", "deepseek-reasoner"),
+            ModelPreset("deepseek-chat", "deepseek-chat · 通用", 131_072, 8_192),
+            ModelPreset("deepseek-reasoner", "deepseek-reasoner · 推理", 131_072, 65_536),
         ),
         default_model="deepseek-chat",
         docs_url="https://api-docs.deepseek.com/",
+        env_keys=("DEEPSEEK_API_KEY",),
     ),
     ProviderPreset(
         id="moonshot",
@@ -111,12 +141,16 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
         description="Moonshot 开放平台，长上下文场景友好。",
         base_url="https://api.moonshot.cn/v1",
         models=(
-            ModelPreset("kimi-latest", "kimi-latest"),
-            ModelPreset("kimi-k2-0905-preview", "kimi-k2-0905-preview"),
-            ModelPreset("moonshot-v1-32k", "moonshot-v1-32k"),
+            ModelPreset("kimi-latest", "kimi-latest · 最新", 262_144, 8_192),
+            ModelPreset("kimi-k2-turbo-preview", "kimi-k2-turbo · 快速", 262_144, 8_192),
+            ModelPreset("kimi-k2-0905-preview", "kimi-k2-0905 · 推理", 262_144, 16_384),
+            ModelPreset("moonshot-v1-128k", "moonshot-v1-128k", 131_072, 8_192),
+            ModelPreset("moonshot-v1-32k", "moonshot-v1-32k", 32_768, 8_192),
+            ModelPreset("moonshot-v1-8k", "moonshot-v1-8k", 8_192, 4_096),
         ),
         default_model="kimi-latest",
         docs_url="https://platform.moonshot.cn/docs/",
+        env_keys=("MOONSHOT_API_KEY", "KIMI_API_KEY"),
     ),
     ProviderPreset(
         id="zhipu",
@@ -124,12 +158,15 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
         description="BigModel 开放平台，glm-4.6 通用、glm-4-flash 免费额度较多。",
         base_url="https://open.bigmodel.cn/api/paas/v4",
         models=(
-            ModelPreset("glm-4.6", "glm-4.6"),
-            ModelPreset("glm-4.5-air", "glm-4.5-air"),
-            ModelPreset("glm-4-flash", "glm-4-flash"),
+            ModelPreset("glm-4.6", "glm-4.6 · 旗舰", 204_800, 16_384),
+            ModelPreset("glm-4.5", "glm-4.5 · 通用", 131_072, 16_384),
+            ModelPreset("glm-4.5-air", "glm-4.5-air · 轻量", 131_072, 8_192),
+            ModelPreset("glm-4-flash", "glm-4-flash · 免费额度", 131_072, 4_096),
+            ModelPreset("glm-4v-plus", "glm-4v-plus · 多模态", 8_192, 4_096, "vision"),
         ),
         default_model="glm-4.6",
         docs_url="https://open.bigmodel.cn/dev/api",
+        env_keys=("ZHIPU_API_KEY", "GLM_API_KEY"),
     ),
     ProviderPreset(
         id="openai",
@@ -149,10 +186,14 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
         description="国内聚合平台，模型 id 形如 Qwen/Qwen3-32B。",
         base_url="https://api.siliconflow.cn/v1",
         models=(
-            ModelPreset("Qwen/Qwen3-32B", "Qwen/Qwen3-32B"),
-            ModelPreset("deepseek-ai/DeepSeek-V3", "deepseek-ai/DeepSeek-V3"),
+            ModelPreset("Qwen/Qwen3-32B", "Qwen/Qwen3-32B", 131_072, 8_192),
+            ModelPreset("Qwen/Qwen2.5-72B-Instruct", "Qwen2.5-72B-Instruct", 32_768, 4_096),
+            ModelPreset("deepseek-ai/DeepSeek-V3", "DeepSeek-V3", 131_072, 8_192),
+            ModelPreset("deepseek-ai/DeepSeek-R1", "DeepSeek-R1 · 推理", 131_072, 16_384),
+            ModelPreset("THUDM/glm-4-9b-chat", "GLM-4-9B", 131_072, 4_096),
         ),
         default_model="Qwen/Qwen3-32B",
+        env_keys=("SILICONFLOW_API_KEY",),
     ),
     ProviderPreset(
         id="ollama",
