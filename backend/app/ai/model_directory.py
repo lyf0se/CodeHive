@@ -96,6 +96,30 @@ async def fetch_provider_models(
     resolved_base = _resolve_base_url(provider_id, base_url)
     # 显式传入的 key 优先；否则复用存储的 LLM key（同供应商语义）。
     resolved_key = (api_key or "").strip() or current().llm_api_key
+
+    # 对齐 DeepSeek Harness 的做法：模型清单是随供应商适配器打包的静态目录
+    # （"正在使用适配器默认模型"），没有凭据时直接返回它，不发起网络请求；
+    # 只有拿到 key 才会去问远端的 /models。这样"获取可用模型"在未配置
+    # 密钥时也能列出内置模型，而不是报 401。
+    if not resolved_key:
+        preset = get_llm_provider(provider_id)
+        builtin = list(preset.models) if preset is not None else []
+        if builtin:
+            return {
+                "provider_id": provider_id,
+                "base_url": resolved_base,
+                "models": [
+                    {
+                        "model_id": model.id,
+                        "known": True,
+                        "suggested_modality": suggest_modality(model.id, provider_id),
+                        "suggested_context_tokens": suggest_context_tokens(model.id),
+                        "suggested_max_output_tokens": suggest_max_output_tokens(model.id),
+                    }
+                    for model in builtin
+                ],
+                "error": "",
+            }
     # 与 /ai/test 相同的边界：私网 IP 字面量拒绝（审计后修复的复用）。
     from app.services.ai_settings_service import _validate_base_url
 

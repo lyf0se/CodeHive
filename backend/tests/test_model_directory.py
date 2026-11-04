@@ -345,3 +345,25 @@ async def test_models_endpoints_serialize_uuid_ids(db_session) -> None:
 
     await delete_model_entry(listed[0].id, db_session)
     assert await list_model_entries(provider=provider, modality=None, db=db_session) == []
+
+
+async def test_fetch_without_key_returns_builtin_catalog(monkeypatch) -> None:
+    """没有密钥时按 DSH 的做法直接返回供应商内置目录，不发网络请求。"""
+    from app.ai import runtime
+
+    class NoKeyConfig:
+        llm_api_key = ""
+
+    monkeypatch.setattr(runtime, "current", lambda: NoKeyConfig())
+
+    def explode() -> None:
+        raise AssertionError("built-in catalog must not hit the network")
+
+    monkeypatch.setattr(model_directory, "get_http_client", explode)
+
+    result = await model_directory.fetch_provider_models("xfyun")
+
+    assert result["error"] == ""
+    ids = [item["model_id"] for item in result["models"]]
+    assert ids, "built-in catalog should list models"
+    assert all(item["known"] for item in result["models"])
