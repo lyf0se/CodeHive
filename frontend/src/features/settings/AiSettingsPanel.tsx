@@ -669,6 +669,7 @@ function ProviderCard({
                   {t("ai.baseUrlHint")}
                 </p>
               </div>
+              {children}
             </div>
           ) : null}
         </div>
@@ -698,8 +699,6 @@ function ProviderCard({
             </span>
           ) : null}
         </div>
-
-        {children}
       </div>
     </div>
   );
