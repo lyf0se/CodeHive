@@ -3,6 +3,7 @@ import { Monitor, Moon, Settings2, Sun } from "lucide-react";
 
 import { Modal } from "@/components/ui/Modal";
 import { useI18n, useLocaleStore } from "@/i18n";
+import { SEND_BEHAVIORS, useSendBehavior } from "@/store/sendBehavior";
 import { CHAT_FONT_MAX, CHAT_FONT_MIN, useUiPrefs } from "@/store/uiPrefs";
 import { useThemeStore, type ThemeMode } from "@/store/theme";
 import { cn } from "@/lib/utils";
@@ -90,6 +91,8 @@ export function AppSettingsRows() {
   const themeMode = useThemeStore((state) => state.mode);
   const setThemeMode = useThemeStore((state) => state.setMode);
   const prefs = useUiPrefs();
+  const sendBehavior = useSendBehavior((state) => state.behavior);
+  const setSendBehavior = useSendBehavior((state) => state.setBehavior);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const fontOptions = [];
@@ -166,6 +169,17 @@ export function AppSettingsRows() {
               />
               <span className="font-mono text-[13px] text-slate-500">px</span>
             </div>
+          </SectionRow>
+
+          <SectionRow title={t("set.sendBehavior")} hint={t("set.sendBehaviorHint")}>
+            <Dropdown
+              value={sendBehavior}
+              onChange={(value) => setSendBehavior(value as "queue" | "interject")}
+              options={SEND_BEHAVIORS.map((item) => ({
+                value: item.value,
+                label: t(item.labelKey),
+              }))}
+            />
           </SectionRow>
 
           <SectionRow title={t("set.workSteps")} hint={t("set.workStepsHint")}>

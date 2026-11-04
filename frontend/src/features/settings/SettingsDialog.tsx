@@ -52,8 +52,6 @@ const LOCALE_ICONS = { zh: Languages, en: Languages } as const;
 
 const NAV: { key: SettingsSection; labelKey: string }[] = [
   { key: "general", labelKey: "set.nav.general" },
-  { key: "appearance", labelKey: "set.nav.appearance" },
-  { key: "chat", labelKey: "set.nav.chat" },
   { key: "ai", labelKey: "set.nav.ai" },
   { key: "memory", labelKey: "set.nav.memory" },
   { key: "skills", labelKey: "set.nav.skills" },
