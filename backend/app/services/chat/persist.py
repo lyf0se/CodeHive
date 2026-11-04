@@ -145,6 +145,9 @@ async def _save_assistant(
         steps=steps or [],
         todos=todos or [],
         changed_files=changed_files or [],
+        # CR-09/Phase 4：把本轮真实用量落到消息上，供 /metrics/usage 聚合。
+        tokens_in=int((stats or {}).get("tokens_in", 0) or 0),
+        tokens_out=int((stats or {}).get("tokens_out", 0) or 0),
     )
     db.add(assistant_message)
     conversation = await db.get(Conversation, conversation_id)

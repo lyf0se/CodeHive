@@ -13,6 +13,7 @@ from app.models.enums import RunStatus, TestStatus
 from app.models.test import TestRun
 from app.models.workspace import Workspace
 from app.schemas.agent import AgentRunOut
+from app.services import usage_service
 
 router = APIRouter(prefix="/metrics", tags=["metrics"])
 
@@ -99,3 +100,13 @@ async def overview(
         "languages": languages,
         "recent_runs": [AgentRunOut.model_validate(run).model_dump(mode="json") for run in recent],
     }
+
+
+@router.get("/usage")
+async def usage(
+    workspace_id: uuid.UUID | None = Query(default=None),
+    days: int = Query(default=30, ge=1, le=365),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Token 用量（Phase 4 仪表盘）：对话与多智能体两条链路按天聚合。"""
+    return await usage_service.usage_summary(db, workspace_id, days=days)

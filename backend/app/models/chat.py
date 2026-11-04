@@ -53,5 +53,8 @@ class Message(Base, TimestampMixin):
         JSON, nullable=False, default=list
     )
     agent_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    # 本轮的 LLM 用量（CR-09 采集，Phase 4 仪表盘聚合用）；用户消息恒为 0。
+    tokens_in: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    tokens_out: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     __table_args__ = (Index("ix_messages_conversation", "conversation_id", "created_at"),)
