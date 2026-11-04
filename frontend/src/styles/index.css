@@ -604,3 +604,9 @@ body {
 .monaco-editor .cursors-layer > .cursor {
   background-color: var(--color-accent) !important;
 }
+
+/* 会话正文字号：由「通用设置 → 字号大小」写入 --chat-font-size。 */
+.chat-body {
+  font-size: var(--chat-font-size, 14px);
+  line-height: 1.7;
+}

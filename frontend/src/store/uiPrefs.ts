@@ -11,6 +11,8 @@ export type CollapseTiming = "afterAnswer" | "manual";
 export type PreferredApproval = "ask" | "auto" | "full";
 
 export interface UiPrefs {
+  /** 会话正文的字号（px，12–18），对齐 DSH 的「字号大小」。 */
+  chatFontSize: number;
   /** 新会话默认权限模式（与对话输入框的权限选择一致）。 */
   approvalMode: PreferredApproval;
   /** 工作步骤展示：简洁 / 标准 / 详细。 */
@@ -24,11 +26,26 @@ export interface UiPrefs {
 const STORAGE_KEY = "codehive-ui-prefs";
 
 export const UI_PREFS_DEFAULTS: UiPrefs = {
+  chatFontSize: 14,
   approvalMode: "ask",
   workSteps: "standard",
   collapseTiming: "afterAnswer",
   showCodeWork: true,
 };
+
+export const CHAT_FONT_MIN = 12;
+export const CHAT_FONT_MAX = 18;
+
+function clampFont(value: unknown): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return UI_PREFS_DEFAULTS.chatFontSize;
+  return Math.min(CHAT_FONT_MAX, Math.max(CHAT_FONT_MIN, Math.round(parsed)));
+}
+
+function applyChatFont(size: number) {
+  if (typeof document === "undefined") return;
+  document.documentElement.style.setProperty("--chat-font-size", `${size}px`);
+}
 
 function readPrefs(): UiPrefs {
   if (typeof window === "undefined") return UI_PREFS_DEFAULTS;
@@ -41,6 +58,7 @@ function readPrefs(): UiPrefs {
         parsed.approvalMode === "auto" || parsed.approvalMode === "full"
           ? parsed.approvalMode
           : "ask",
+      chatFontSize: clampFont(parsed.chatFontSize),
       workSteps:
         parsed.workSteps === "concise" || parsed.workSteps === "detailed"
           ? parsed.workSteps
@@ -55,6 +73,7 @@ function readPrefs(): UiPrefs {
 
 interface UiPrefsState extends UiPrefs {
   setApprovalMode: (mode: PreferredApproval) => void;
+  setChatFontSize: (size: number) => void;
   setWorkSteps: (mode: WorkStepsMode) => void;
   setCollapseTiming: (timing: CollapseTiming) => void;
   setShowCodeWork: (value: boolean) => void;
@@ -62,6 +81,7 @@ interface UiPrefsState extends UiPrefs {
 }
 
 const initial = typeof window === "undefined" ? UI_PREFS_DEFAULTS : readPrefs();
+if (typeof window !== "undefined") applyChatFont(initial.chatFontSize);
 
 function persist(next: UiPrefs) {
   try {
@@ -76,6 +96,7 @@ export const useUiPrefs = create<UiPrefsState>((set, get) => {
     const next = { ...get(), ...patch };
     const snapshot: UiPrefs = {
       approvalMode: next.approvalMode,
+      chatFontSize: next.chatFontSize,
       workSteps: next.workSteps,
       collapseTiming: next.collapseTiming,
       showCodeWork: next.showCodeWork,
@@ -86,10 +107,16 @@ export const useUiPrefs = create<UiPrefsState>((set, get) => {
   return {
     ...initial,
     setApprovalMode: (approvalMode) => commit({ approvalMode }),
+    setChatFontSize: (size) => {
+      const chatFontSize = clampFont(size);
+      applyChatFont(chatFontSize);
+      commit({ chatFontSize });
+    },
     setWorkSteps: (workSteps) => commit({ workSteps }),
     setCollapseTiming: (collapseTiming) => commit({ collapseTiming }),
     setShowCodeWork: (showCodeWork) => commit({ showCodeWork }),
     reset: () => {
+      applyChatFont(UI_PREFS_DEFAULTS.chatFontSize);
       persist(UI_PREFS_DEFAULTS);
       set(UI_PREFS_DEFAULTS);
     },

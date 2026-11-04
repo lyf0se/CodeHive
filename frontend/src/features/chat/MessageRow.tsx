@@ -345,7 +345,7 @@ export function MessageRow({
             content={message.content}
             streaming={message.streaming}
             className={cn(
-              "text-ui leading-[1.7]",
+              "chat-body",
               message.failed ? "text-rose" : "text-slate-300",
             )}
           />
