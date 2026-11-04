@@ -166,10 +166,15 @@ async def conversation_context(
 async def messages(
     workspace_id: uuid.UUID,
     conversation_id: uuid.UUID,
+    limit: int = 200,
+    before: uuid.UUID | None = None,
     db: AsyncSession = Depends(get_db),
 ) -> list[MessageOut]:
+    """消息列表；游标分页（CR-18）：``before`` 传当前已知最老一条的 id。"""
     await workspace_service.get_workspace(db, workspace_id)
-    return await chat_service.list_messages(db, workspace_id, conversation_id)
+    return await chat_service.list_messages(
+        db, workspace_id, conversation_id, limit=limit, before=before
+    )
 
 
 @router.post("/chat/interject")

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import interjections
@@ -311,23 +311,48 @@ async def interject(
 
 
 async def list_messages(
-    db: AsyncSession, workspace_id: uuid.UUID, conversation_id: uuid.UUID
+    db: AsyncSession,
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    *,
+    limit: int = 200,
+    before: uuid.UUID | None = None,
 ) -> list[MessageOut]:
+    """会话消息列表，按时间升序返回。
+
+    游标分页（CR-18）：不给 ``before`` 时返回**最新** ``limit`` 条（长会话
+    截断时保留最近上下文）；给 ``before`` 时返回该消息之前的一页。
+    游标用消息 id 解析出 ``(created_at, id)`` 元组比较——同秒写入的消息
+    不会跳漏或重复。
+    """
     conversation = await db.get(Conversation, conversation_id)
     if conversation is None or conversation.workspace_id != workspace_id:
         raise NotFoundError(
             "conversation_not_found", f"conversation {conversation_id} not found"
         )
+    statement = select(Message).where(Message.conversation_id == conversation_id)
+    if before is not None:
+        cursor = await db.get(Message, before)
+        if cursor is not None and cursor.conversation_id == conversation_id:
+            statement = statement.where(
+                or_(
+                    Message.created_at < cursor.created_at,
+                    and_(
+                        Message.created_at == cursor.created_at,
+                        Message.id < cursor.id,
+                    ),
+                )
+            )
     rows = list(
         (
             await db.execute(
-                select(Message)
-                .where(Message.conversation_id == conversation_id)
-                .order_by(Message.created_at)
-                .limit(200)
+                statement.order_by(
+                    Message.created_at.desc(), Message.id.desc()
+                ).limit(max(1, min(limit, 200)))
             )
         ).scalars()
     )
+    rows.reverse()
     run_ids = [item.agent_run_id for item in rows if item.agent_run_id is not None]
     runs: dict[uuid.UUID, AgentRun] = {}
     if run_ids:
