@@ -584,6 +584,7 @@ function ProviderCard({
                 className="h-9 w-full rounded-lg border border-line bg-white/[0.04] px-2.5 text-meta text-slate-200 outline-none focus:border-accent/40"
               >
                 <option value="openai" className="bg-ink-850">OpenAI Chat Completions</option>
+                <option value="responses" className="bg-ink-850">OpenAI Responses</option>
                 <option value="anthropic" className="bg-ink-850">Anthropic Messages</option>
               </select>
             </div>
