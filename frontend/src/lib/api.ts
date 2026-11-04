@@ -37,6 +37,7 @@ import type {
   MemoryReflectResult,
   MemorySearchResult,
   Overview,
+  UsageSummary,
   PrChecks,
   PrCreateResult,
   PrDraft,
@@ -825,6 +826,8 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  usage: (workspaceId?: string, days = 30) =>
+    request<UsageSummary>(`/metrics/usage${query({ workspace_id: workspaceId, days })}`),
   overview: (workspaceId?: string) =>
     request<Overview>(`/metrics/overview${query({ workspace_id: workspaceId })}`),
 };

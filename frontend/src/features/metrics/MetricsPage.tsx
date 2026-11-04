@@ -61,6 +61,12 @@ export default function MetricsPage() {
     queryFn: () => api.benchmarkRuns(),
     staleTime: 60_000,
   });
+  const usage = useQuery({
+    queryKey: ["usage", workspaceId],
+    queryFn: () => api.usage(workspaceId),
+    enabled: Boolean(workspaceId),
+    staleTime: 60_000,
+  });
   const latestBySuite = useMemo(() => {
     const map: Record<string, BenchmarkRun> = {};
     for (const run of benchmarkRuns.data ?? []) {
@@ -133,6 +139,84 @@ export default function MetricsPage() {
         </div>
 
         <div className="grid gap-4 lg:grid-cols-3">
+          <div className="panel p-4 lg:col-span-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="mono-label">{t("me.usageTitle")}</div>
+              <span className="font-mono text-tiny uppercase tracking-wide text-slate-600">
+                {t("me.usageWindow", { days: usage.data?.days ?? 30 })}
+              </span>
+            </div>
+            <div className="mt-3 grid grid-cols-3 gap-3">
+              <div>
+                <div className="text-micro uppercase tracking-wide text-slate-500">
+                  {t("me.usageIn")}
+                </div>
+                <div className="mt-0.5 font-mono text-lg text-slate-100">
+                  {formatNumber(usage.data?.totals.tokens_in ?? 0)}
+                </div>
+                <div className="text-micro text-slate-600">
+                  {t("me.usageChatAgent", {
+                    chat: formatNumber(usage.data?.chat.tokens_in ?? 0),
+                    agent: formatNumber(usage.data?.agent.tokens_in ?? 0),
+                  })}
+                </div>
+              </div>
+              <div>
+                <div className="text-micro uppercase tracking-wide text-slate-500">
+                  {t("me.usageOut")}
+                </div>
+                <div className="mt-0.5 font-mono text-lg text-slate-100">
+                  {formatNumber(usage.data?.totals.tokens_out ?? 0)}
+                </div>
+                <div className="text-micro text-slate-600">
+                  {t("me.usageChatAgent", {
+                    chat: formatNumber(usage.data?.chat.tokens_out ?? 0),
+                    agent: formatNumber(usage.data?.agent.tokens_out ?? 0),
+                  })}
+                </div>
+              </div>
+              <div>
+                <div className="text-micro uppercase tracking-wide text-slate-500">
+                  {t("me.usageTotal")}
+                </div>
+                <div className="mt-0.5 font-mono text-lg text-accent">
+                  {formatNumber(usage.data?.totals.total ?? 0)}
+                </div>
+              </div>
+            </div>
+            {(usage.data?.series.length ?? 0) > 0 ? (
+              <div className="mt-3 h-40">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={(usage.data?.series ?? []).map((item) => ({
+                      name: item.date.slice(5),
+                      in: item.chat_in + item.agent_in,
+                      out: item.chat_out + item.agent_out,
+                    }))}
+                    margin={{ top: 4, right: 8, bottom: 0, left: -18 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke={palette.grid} vertical={false} />
+                    <XAxis dataKey="name" tick={{ fontSize: 10 }} stroke={palette.muted} />
+                    <YAxis tick={{ fontSize: 10 }} stroke={palette.muted} />
+                    <Tooltip
+                      cursor={{ fill: palette.cursor }}
+                      contentStyle={{
+                        background: palette.tooltip,
+                        border: `1px solid ${palette.border}`,
+                        borderRadius: 8,
+                        fontSize: 12,
+                        color: palette.tick,
+                      }}
+                    />
+                    <Bar dataKey="in" name={t("me.usageIn")} fill={palette.accent} radius={[2, 2, 0, 0]} />
+                    <Bar dataKey="out" name={t("me.usageOut")} fill={palette.mint} radius={[2, 2, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            ) : (
+              <p className="mt-3 text-meta text-slate-600">{t("me.usageEmpty")}</p>
+            )}
+          </div>
           <section className="panel p-5 lg:col-span-2">
             <div className="mono-label">{t("me.runOutcomes")}</div>
             <div className="mt-1 text-sm text-slate-200">{t("me.runDist")}</div>

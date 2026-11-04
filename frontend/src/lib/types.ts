@@ -30,6 +30,23 @@ export interface ExecTrustState {
   global_allow: boolean;
 }
 
+/** Token 用量（/metrics/usage）：对话与多智能体两条链路按天聚合。 */
+export interface UsageBucket {
+  date: string;
+  chat_in: number;
+  chat_out: number;
+  agent_in: number;
+  agent_out: number;
+}
+
+export interface UsageSummary {
+  days: number;
+  totals: { tokens_in: number; tokens_out: number; total: number };
+  chat: { tokens_in: number; tokens_out: number };
+  agent: { tokens_in: number; tokens_out: number };
+  series: UsageBucket[];
+}
+
 /** 模型目录（CR·模型配置）：供应商下已登记的模型与元数据。 */
 export type ModelModality = "chat" | "vision" | "embedding" | "rerank";
 
