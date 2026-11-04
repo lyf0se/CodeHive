@@ -23,6 +23,7 @@ from app.schemas.chat import (
     MessageOut,
 )
 from app.services import chat_service, workspace_service
+from app.services import ai_settings_service
 
 
 class InteractionDecision(BaseModel):
@@ -43,6 +44,8 @@ async def chat(
     payload: ChatRequest,
     db: AsyncSession = Depends(get_db),
 ) -> ChatResponse:
+    # CR-14：多 worker 下先对齐 AI 配置（TTL 抽查，命中缓存时零额外开销）。
+    await ai_settings_service.ensure_current(db)
     workspace = await workspace_service.get_workspace(db, workspace_id)
     return await chat_service.answer_question(db, workspace, payload)
 
@@ -53,6 +56,8 @@ async def chat_stream(
     payload: ChatRequest,
     db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
+    # CR-14：同 /chat，先对齐 AI 配置再准备上下文。
+    await ai_settings_service.ensure_current(db)
     workspace = await workspace_service.get_workspace(db, workspace_id)
     prepared = await chat_service.prepare_chat(db, workspace, payload)
 

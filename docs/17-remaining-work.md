@@ -93,8 +93,44 @@
 
 - [x] **F1 · 索引 worker**（2026-11-02）：确认无引用，删除 `backend/app/workers/`；索引继续走 BackgroundTasks。
 - [x] **F2 · Overview 接口**（2026-11-02）：确认 `api.overview` 仍被 MetricsPage 使用，保留，不是死代码。
-- [ ] **F3 · 拆分大文件**：`chat_service.py` 1179 行、`SettingsDialog.tsx` 1007 行、
-  `supervisor.py` 957 行。
+- [~] **F3 · 拆分大文件**：安全审计后已把 `chat_service.py` 的可观察行为用
+  `tests/test_chat_contract.py`（7 个契约测试）锁定，拆分随时可安全进行；
+  `supervisor.py`、`SettingsDialog.tsx` 未动。
+
+## 8. 安全审计与代码评审修复（2026-11-04 追加）
+
+依据 `security-audit` run-1（10 项发现）与 CODE-REVIEW.md（CR-01..CR-20）：
+
+- [x] **S1 · 审计 10/10 修复**（2026-11-04）：key 泄露、记忆注入、敏感路径、补丁规范化、
+  symlink 解引用、clone SSRF、hooks/MCP/skills 信任门（`WORKSPACE_EXEC_CONFIG` +
+  按工作区信任开关）、部署加固；`REMEDIATION.md` 有逐项 commit 对照。
+- [x] **S2 · 仓库 AGENT.md 纳入信任门 + 根 compose 加固**（2026-11-04）。
+- [x] **S3 · 性能组 CR-03/04/05/06/07**（2026-11-04）：HNSW top-k 保序、embedding 分页补算
+  （`stats.embedding_missing`）、索引批量写（每文件 flush + executemany）、四处 to_thread。
+- [x] **S4 · 健壮组 CR-08/10/11**（2026-11-04）：共享 AsyncClient + 429 退避 + JSON 守卫、
+  启动僵尸回收（`services/recovery.py`）、运行取消（`POST /agent-runs/{id}/cancel` +
+  change 迭代检查点 + chat 断连/取消部分落库）。
+- [x] **S5 · 质量组 CR-17/19/16-lite**（2026-11-04）：后端 ruff + 覆盖率门（CI）、
+  前端 eslint flat config + CI lint 门、api.ts 60s 超时 + JSON 守卫、
+  `CODEHIVE_REQUIRE_DB=1` 让 CI 的 DB 不可用从 skip 变 fail。
+- [x] **S6 · 新功能：模型目录**（2026-11-04）：`ai_model_entries` 表（迁移 c7d1e5a93b42）、
+  填 key 拉取远端模型列表（OpenAI /models、Ollama /api/tags）、按模型登记
+  类型/上下文长度/输出上限；消费点：会话用量统计用真实窗口、默认 max_tokens 被目录上限收紧、
+  `AIConfig` 携带元数据。设置 → AI 模型 有目录 UI（拉取弹窗 + 行编辑）。
+- [x] **S7 · CR-02 统一双管道**（2026-11-04）：非流式 `/chat` 复用 `_run_tool_loop`
+  （仅 `approval_mode="full"`，工具步骤随消息落库），消除流式/非流式回答质量漂移。
+- [x] **S8 · CR-13 配置清理**（2026-11-04）：删除死配置 `redis_url`（compose/CI/README 同步）、
+  workspace/clone/worktree 默认路径平台无关、`.env` 优先级确认为 local-first 正确设计并记录原因。
+- [x] **S9 · CR-09 token 记账（后端）**（2026-11-04）：工具循环与非流式路径的
+  `tokens_in/tokens_out` 累计进 `context_stats` 并经 `/conversations/{id}/context` 暴露。
+- [x] **S10 · CR-15 迁移并发保护**（2026-11-04）：启动迁移用 Postgres 会话级
+  advisory lock 串行化，多 worker 同时启动不再竞态。
+- [x] **S11 · CR-14 AI 配置多 worker 同步**（2026-11-04）：`ensure_current` 按 TTL
+  抽查 ai_settings 单例行版本，发现其他 worker 的保存立即重载（chat 两个端点 + 运行启动接入）。
+
+剩余：CR-01（chat_service 拆包本体，契约测试已就位）、CR-12（异常治理）、
+CR-16（nested-transaction 测试隔离完整版）、CR-18（AiPanel 拆分 + 消息分页虚拟化）、
+CR-20（文档索引）、Token/成本仪表盘前端、评测面板、增量索引、多模态输入。
 
 ## 7. 建议顺序
 

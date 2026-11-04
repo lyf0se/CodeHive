@@ -38,7 +38,7 @@ from app.schemas.agent import (
     RunEvent,
     ToolCallOut,
 )
-from app.services import pr_service, workspace_service
+from app.services import ai_settings_service, pr_service, workspace_service
 
 router = APIRouter(tags=["agents"])
 
@@ -78,6 +78,8 @@ async def create_run(
     background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ) -> AgentRunOut:
+    # CR-14：多 worker 下先对齐 AI 配置，再启动会用到 LLM 的运行。
+    await ai_settings_service.ensure_current(db)
     await workspace_service.get_workspace(db, workspace_id)
     conversation: Conversation | None = None
     if payload.conversation_id is not None:

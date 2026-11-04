@@ -4,6 +4,7 @@ import ipaddress
 import logging
 import time
 from dataclasses import replace
+from datetime import datetime
 from urllib.parse import urlparse
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -91,15 +92,57 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
     row.rerank_enabled = config.rerank_enabled
 
 
+# 进程内运行时配置的新鲜度记账（CR-14）：
+# - _runtime_row_updated_at 记录加载时 ai_settings 单例行的 updated_at；
+# - _runtime_refreshed_at 是上次检查的 monotonic 时间戳。
+# 多 worker 部署下，A worker 保存的新配置 B worker 感知不到——
+# ensure_current 按 TTL 抽查行版本，发现更新立即重载。
+_runtime_row_updated_at: datetime | None = None
+_runtime_refreshed_at: float = 0.0
+RUNTIME_REFRESH_INTERVAL_SECONDS = 30.0
+
+
 async def load_into_runtime(session: AsyncSession) -> AIConfig:
     """Called once at startup; falls back to `.env` when nothing is stored."""
+    global _runtime_row_updated_at, _runtime_refreshed_at
     row = await session.get(AISettings, SINGLETON_ID)
     config = config_from_row(row) if row else env_config()
     config = replace(config, embedding_dim=settings.embedding_dim)
     config = await _apply_model_directory(session, config)
     set_config(config)
     reset_embedder_cache()
+    _runtime_row_updated_at = row.updated_at if row is not None else None
+    _runtime_refreshed_at = time.monotonic()
     return config
+
+
+async def ensure_current(
+    session: AsyncSession,
+    *,
+    max_age_seconds: float = RUNTIME_REFRESH_INTERVAL_SECONDS,
+) -> AIConfig:
+    """多 worker 同步（CR-14）：TTL 内直接返回缓存；过期后比对行版本。
+
+    其他 worker 通过 PUT /ai/config 保存配置会更新单例行的 updated_at；
+    本进程发现行版本比自己加载时的更新，就整份重载（含模型目录元数据）。
+    返回当前生效配置。
+    """
+    global _runtime_refreshed_at
+    now = time.monotonic()
+    if now - _runtime_refreshed_at < max_age_seconds:
+        return current()
+    _runtime_refreshed_at = now
+    row = await session.get(AISettings, SINGLETON_ID)
+    if row is None:
+        return current()
+    if (
+        _runtime_row_updated_at is not None
+        and row.updated_at is not None
+        and row.updated_at <= _runtime_row_updated_at
+    ):
+        return current()
+    logger.info("ai settings changed by another worker; reloading runtime config")
+    return await load_into_runtime(session)
 
 
 async def _apply_model_directory(session: AsyncSession, config: AIConfig) -> AIConfig:
@@ -297,6 +340,7 @@ def build_draft(config: AIConfig, payload: AIConfigUpdate) -> AIConfig:
 
 
 async def update(session: AsyncSession, payload: AIConfigUpdate) -> AIConfig:
+    global _runtime_row_updated_at, _runtime_refreshed_at
     row = await session.get(AISettings, SINGLETON_ID)
     base = config_from_row(row) if row else current()
     config = build_draft(base, payload)
@@ -309,6 +353,10 @@ async def update(session: AsyncSession, payload: AIConfigUpdate) -> AIConfig:
     config = await _apply_model_directory(session, config)
     set_config(config)
     reset_embedder_cache()
+    # 取回服务器端 onupdate 写入的 updated_at，供 ensure_current 做版本比对。
+    await session.refresh(row, ["updated_at"])
+    _runtime_row_updated_at = row.updated_at
+    _runtime_refreshed_at = time.monotonic()
     return config
 
 

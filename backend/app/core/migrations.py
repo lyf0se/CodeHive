@@ -15,13 +15,18 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
 
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
+
+# CR-15：alembic 自身不做并发保护，多 worker 同时启动会并发跑 upgrade
+# 造成重复迁移冲突。用会话级 advisory lock 串行化（锁由本连接持有，
+# alembic 在自己的连接里执行迁移；持有锁的连接先等迁移完成再释放）。
+_ADVISORY_LOCK_KEY = 0x436F646548697665  # b"CodeHive" 的整数值
 
 
 def alembic_config() -> Config:
@@ -39,27 +44,35 @@ async def upgrade_database() -> None:
 
     config = alembic_config()
     async with engine.connect() as connection:
-        has_version = await connection.run_sync(
-            lambda sync: inspect(sync).has_table("alembic_version")
+        await connection.execute(
+            text("SELECT pg_advisory_lock(:key)"), {"key": _ADVISORY_LOCK_KEY}
         )
-        has_schema = await connection.run_sync(
-            lambda sync: inspect(sync).has_table("workspaces")
-        )
-        has_steps = (
-            await connection.run_sync(
-                lambda sync: any(
-                    column["name"] == "steps"
-                    for column in inspect(sync).get_columns("messages")
-                )
+        try:
+            has_version = await connection.run_sync(
+                lambda sync: inspect(sync).has_table("alembic_version")
             )
-            if has_schema
-            else False
-        )
+            has_schema = await connection.run_sync(
+                lambda sync: inspect(sync).has_table("workspaces")
+            )
+            has_steps = (
+                await connection.run_sync(
+                    lambda sync: any(
+                        column["name"] == "steps"
+                        for column in inspect(sync).get_columns("messages")
+                    )
+                )
+                if has_schema
+                else False
+            )
 
-    if not has_version and has_schema:
-        base = ScriptDirectory.from_config(config).get_base()
-        target = "head" if has_steps else base
-        logger.info("existing database without alembic_version; stamping %s", target)
-        await asyncio.to_thread(command.stamp, config, target)
+            if not has_version and has_schema:
+                base = ScriptDirectory.from_config(config).get_base()
+                target = "head" if has_steps else base
+                logger.info("existing database without alembic_version; stamping %s", target)
+                await asyncio.to_thread(command.stamp, config, target)
 
-    await asyncio.to_thread(command.upgrade, config, "head")
+            await asyncio.to_thread(command.upgrade, config, "head")
+        finally:
+            await connection.execute(
+                text("SELECT pg_advisory_unlock(:key)"), {"key": _ADVISORY_LOCK_KEY}
+            )
