@@ -192,8 +192,18 @@ export function SettingsDialog({
   }
 
   const body = (
-    <div className="flex min-h-[520px] flex-col gap-0 md:flex-row">
-      <nav className="flex shrink-0 gap-1 overflow-x-auto border-b border-line p-2 md:w-48 md:flex-col md:overflow-visible md:border-b-0 md:border-r">
+    <div
+      className={cn(
+        "flex flex-col gap-0 md:flex-row",
+        // 弹窗固定高度、整页撑满：左导航与右内容各自滚动，互不牵连。
+        standalone ? "h-full min-h-0" : "h-[min(70vh,720px)]",
+      )}
+    >
+      {/* 左导航与右内容各自滚动：两块区域互不牵连，各自的滚动条独立。 */}
+      <nav
+        data-testid="settings-nav"
+        className="flex shrink-0 gap-1 overflow-x-auto overscroll-contain border-b border-line p-2 md:h-full md:w-48 md:min-h-0 md:flex-col md:overflow-x-visible md:overflow-y-auto md:border-b-0 md:border-r"
+      >
         {NAV.map((item) => (
           <button
             key={item.key}
@@ -221,7 +231,10 @@ export function SettingsDialog({
         ) : null}
       </nav>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+      <div
+        data-testid="settings-content"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5"
+      >
         {section === "general" ? (
           <div className="space-y-4">
             <section className="panel p-4">
@@ -702,7 +715,7 @@ export function SettingsDialog({
         open={open && Boolean(workspace)}
         onOpenChange={(value) => !value && closeSettings()}
         title={t("set.title")}
-        bodyClassName="p-0"
+        bodyClassName="p-0 overflow-hidden"
         className="max-w-5xl"
       >
         {body}

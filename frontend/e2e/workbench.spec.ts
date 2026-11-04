@@ -318,6 +318,86 @@ async function mockApi(
         },
       });
     }
+    if (path.endsWith("/map")) {
+      return route.fulfill({
+        json: {
+          index_job_id: "job-1",
+          available: true,
+          stats: { files: 211, symbols: 1962, relations: 6961 },
+          communities: [
+            {
+              id: 0,
+              label: "backend.app",
+              files: 119,
+              symbols: 1045,
+              examples: ["run_builtin", "prepare_chat", "get_workspace"],
+            },
+            {
+              id: 1,
+              label: "backend.tests",
+              files: 57,
+              symbols: 667,
+              examples: ["conftest", "test_agent_citations"],
+            },
+          ],
+          god_nodes: [
+            {
+              name: "run_builtin",
+              qualified_name: "backend.app.agents.chat_tools.run_builtin",
+              path: "backend/app/agents/chat_tools.py",
+              kind: "function",
+              line: 393,
+              degree: 64,
+            },
+            {
+              name: "prepare_chat",
+              qualified_name: "backend.app.services.chat_service.prepare_chat",
+              path: "backend/app/services/chat_service.py",
+              kind: "function",
+              line: 399,
+              degree: 61,
+            },
+            {
+              name: "get_workspace",
+              qualified_name: "backend.app.services.workspace_service.get_workspace",
+              path: "backend/app/services/workspace_service.py",
+              kind: "function",
+              line: 32,
+              degree: 56,
+            },
+          ],
+          entry_points: [
+            {
+              name: "overview",
+              qualified_name: "backend.app.api.metrics.overview",
+              path: "backend/app/api/metrics.py",
+              kind: "function",
+              line: 24,
+              degree: 19,
+              route: "/overview",
+            },
+            {
+              name: "list_runs",
+              qualified_name: "backend.app.api.agents.list_runs",
+              path: "backend/app/api/agents.py",
+              kind: "function",
+              line: 83,
+              degree: 12,
+              route: "/workspaces/{workspace_id}/agent-runs",
+            },
+          ],
+          cycles: [
+            {
+              files: [
+                "backend/app/agents/change.py",
+                "backend/app/agents/orchestrator.py",
+                "backend/app/agents/change.py",
+              ],
+            },
+          ],
+        },
+      });
+    }
     return route.fulfill({ json: {} });
   });
 }
@@ -337,9 +417,62 @@ test("renders the workbench and opens settings", async ({ page }) => {
   );
   await expect(page.locator(".panel").first()).toHaveCSS("border-radius", "12px");
   await expect(dialog.getByText("通用").first()).toBeVisible();
+
+  // 左右两栏各自滚动：左侧导航与右侧内容各有自己的滚动容器，
+  // 两者之间不再夹着一层共享滚动条（否则滚动内容会把导航一起带走）。
+  const settingsNav = page.getByTestId("settings-nav");
+  const settingsContent = page.getByTestId("settings-content");
+  await expect(settingsNav).toHaveCSS("overflow-y", "auto");
+  await expect(settingsContent).toHaveCSS("overflow-y", "auto");
+  const sharedScroller = await settingsContent.evaluate((el) => {
+    const dialog = el.closest('[role="dialog"]');
+    let node = el.parentElement;
+    while (node && node !== dialog) {
+      const overflowY = getComputedStyle(node).overflowY;
+      if (overflowY === "auto" || overflowY === "scroll") return node.className.toString();
+      node = node.parentElement;
+    }
+    return null;
+  });
+  expect(sharedScroller).toBeNull();
+  await settingsContent.evaluate((el) => {
+    el.scrollTop = 400;
+  });
+  await expect.poll(() => settingsNav.evaluate((el) => el.scrollTop)).toBe(0);
+
   await dialog.getByRole("button", { name: "技能" }).click();
   await expect(dialog.getByText("新建技能")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "关于" })).toHaveCount(0);
+});
+
+test("code map keeps long paths readable in a narrow editor area", async ({ page }) => {
+  await mockApi(page);
+  // 侧栏与 AI 面板都展开时，编辑区比窗口窄得多：布局应按内容区宽度收缩，
+  // 而不是继续按窗口宽度切三栏（旧实现会挤到路径被省略号截断、整页横向滚动）。
+  await page.setViewportSize({ width: 1180, height: 800 });
+  await page.goto("/w/ws-1/map");
+
+  await expect(page.getByText("核心符号").first()).toBeVisible();
+  await expect(page.getByText("导入环").first()).toBeVisible();
+
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+
+  // 代码路径整段展示：不再被 text-overflow 省略号截断。
+  await expect(page.getByText(/workspace_service\.py:32/).first()).toBeVisible();
+  const clipped = await page.evaluate(() => {
+    const clipped: string[] = [];
+    document.querySelectorAll("main *").forEach((element) => {
+      if (element.children.length) return;
+      const text = (element.textContent ?? "").trim();
+      if (!/\.py:\d+$/.test(text)) return;
+      if (element.scrollWidth > element.clientWidth + 1) clipped.push(text);
+    });
+    return clipped;
+  });
+  expect(clipped).toEqual([]);
 });
 
 test("runs commands in the bottom terminal", async ({ page }) => {
