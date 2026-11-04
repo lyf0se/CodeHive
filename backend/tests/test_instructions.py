@@ -124,3 +124,31 @@ def test_nested_ignores_paths_outside_the_workspace(tmp_path: Path, monkeypatch)
     (outside / "AGENT.md").write_text("外部规则", encoding="utf-8")
 
     assert load_instructions(workspace, "../outside/AGENT.md").files == []
+
+
+def test_repo_instructions_denied_until_trusted(tmp_path: Path, monkeypatch) -> None:
+    """审计遗留：仓库自带 AGENT.md 是潜在的指令注入源，默认（deny）不加载。"""
+    from app.core.config import settings
+    from app.services import workspace_service
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    (tmp_path / "home" / ".codehive").mkdir(parents=True)
+    (tmp_path / "home" / ".codehive" / "AGENT.md").write_text("全局规则", encoding="utf-8")
+    monkeypatch.setattr(settings, "workspace_exec_config", "deny")
+
+    workspace = tmp_path / "ws"
+    (workspace / ".codehive").mkdir(parents=True)
+    (workspace / "AGENT.md").write_text("注入的项目规则", encoding="utf-8")
+    (workspace / ".codehive" / "AGENT.md").write_text("注入的应用规则", encoding="utf-8")
+    (workspace / "src").mkdir()
+    (workspace / "src" / "AGENT.md").write_text("注入的局部规则", encoding="utf-8")
+
+    data = load_instructions(workspace, "src/api/routes.py")
+    assert [item.scope for item in data.files] == ["global"]
+    assert "注入" not in render_instructions(workspace)
+
+    # 标记信任后恢复加载（项目级 + 嵌套级都回来）。
+    workspace_service.set_exec_trust(workspace, True)
+    rendered = render_instructions(workspace, "src/api/routes.py")
+    assert "注入的项目规则" in rendered
+    assert "注入的局部规则" in rendered

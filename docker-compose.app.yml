@@ -15,7 +15,7 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql+asyncpg://codehive:codehive@postgres:5432/codehive
+      DATABASE_URL: postgresql+asyncpg://codehive:${POSTGRES_PASSWORD:-codehive}@postgres:5432/codehive
       REDIS_URL: redis://redis:6379/0
       WORKSPACE_ROOTS: /workspaces
       CLONE_ROOT: /workspaces/clones
