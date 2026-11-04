@@ -1,10 +1,11 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Download, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { ChevronDown, Download, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/Button";
 import { Input, Label } from "@/components/ui/Field";
+import { Modal } from "@/components/ui/Modal";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import type { AIProvider, ModelEntry, ModelFetchItem } from "@/lib/types";
@@ -228,114 +229,94 @@ export function ModelDirectorySection({
         </div>
       </div>
 
-      {fetching ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t("ai.dirPickTitle")}
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setFetching(false);
-          }}
-        >
-          <div className="flex max-h-[80vh] w-full max-w-lg flex-col rounded-xl border border-line bg-ink-900 shadow-xl">
-            <div className="flex items-start justify-between gap-3 border-b border-line px-4 py-3">
-              <div>
-                <div className="text-ui font-medium text-slate-100">{t("ai.dirPickTitle")}</div>
-                <p className="mt-0.5 text-micro text-slate-500">{t("ai.dirPickHint")}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setFetching(false)}
-                className="rounded p-1 text-slate-500 transition hover:bg-white/[0.06] hover:text-slate-200"
-                aria-label={t("common.close")}
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2 px-4 py-2.5">
-              <Input
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder={t("ai.dirSearchModels")}
-                className="h-8 flex-1 font-mono text-meta"
-              />
-              <button
-                type="button"
-                onClick={() => setSelected(nextSelectionFor(filteredPreview, selected))}
-                className="shrink-0 text-micro text-slate-400 transition hover:text-accent"
-              >
-                {filteredPreview.every((item) => selected.has(item.model_id))
-                  ? t("ai.dirSelectNone")
-                  : t("ai.dirSelectAll")}
-              </button>
-            </div>
-
-            <div className="min-h-0 flex-1 overflow-y-auto border-y border-line">
-              {filteredPreview.length === 0 ? (
-                <p className="px-4 py-6 text-center text-meta text-slate-500">
-                  {fetchModels.isPending ? t("ai.dirFetching") : t("ai.dirNoMatch")}
-                </p>
-              ) : (
-                filteredPreview.map((item) => (
-                  <label
-                    key={item.model_id}
-                    className="flex cursor-pointer items-center gap-2 border-b border-line/60 px-4 py-1.5 last:border-b-0 hover:bg-white/[0.03]"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={selected.has(item.model_id)}
-                      onChange={(event) => {
-                        const next = new Set(selected);
-                        if (event.target.checked) next.add(item.model_id);
-                        else next.delete(item.model_id);
-                        setSelected(next);
-                      }}
-                      className="h-3.5 w-3.5 accent-accent"
-                    />
-                    <span className="min-w-0 flex-1 truncate font-mono text-tiny text-slate-200">
-                      {item.model_id}
-                    </span>
-                    <span className="shrink-0 text-micro text-slate-500">
-                      {item.suggested_modality === "vision" ? t("ai.dirVision") : t("ai.dirText")} ·{" "}
-                      {item.suggested_context_tokens
-                        ? `${Math.round(item.suggested_context_tokens / 1000)}K`
-                        : "-"}
-                    </span>
-                  </label>
-                ))
-              )}
-            </div>
-
-            <div className="flex items-center justify-between gap-2 px-4 py-3">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => fetchModels.mutate()}
-                loading={fetchModels.isPending}
-              >
-                <RotateCcw className="h-3 w-3" />
-                {t("ai.dirFetchNow")}
-              </Button>
-              <div className="flex gap-2">
-                <Button variant="secondary" size="sm" onClick={() => setFetching(false)}>
-                  {t("common.cancel")}
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={!selected.size}
-                  onClick={() => importSelected.mutate()}
-                  loading={importSelected.isPending}
-                >
-                  {t("ai.dirAddSelected", { count: selected.size })}
-                </Button>
-              </div>
-            </div>
-          </div>
+      <Modal
+        open={fetching}
+        onOpenChange={setFetching}
+        title={t("ai.dirPickTitle")}
+        description={t("ai.dirPickHint")}
+        className="z-[70] max-w-lg"
+        bodyClassName="p-0"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => fetchModels.mutate()}
+              loading={fetchModels.isPending}
+            >
+              <RotateCcw className="h-3 w-3" />
+              {t("ai.dirFetchNow")}
+            </Button>
+            <span className="flex-1" />
+            <Button variant="secondary" size="sm" onClick={() => setFetching(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={!selected.size}
+              onClick={() => importSelected.mutate()}
+              loading={importSelected.isPending}
+            >
+              {t("ai.dirAddSelected", { count: selected.size })}
+            </Button>
+          </>
+        }
+      >
+        <div className="flex items-center gap-2 px-4 py-2.5">
+          <Input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t("ai.dirSearchModels")}
+            className="h-8 flex-1 font-mono text-meta"
+          />
+          <button
+            type="button"
+            onClick={() => setSelected(nextSelectionFor(filteredPreview, selected))}
+            className="shrink-0 text-micro text-slate-400 transition hover:text-accent"
+          >
+            {filteredPreview.length && filteredPreview.every((item) => selected.has(item.model_id))
+              ? t("ai.dirSelectNone")
+              : t("ai.dirSelectAll")}
+          </button>
         </div>
-      ) : null}
+
+        <div className="border-t border-line">
+          {filteredPreview.length === 0 ? (
+            <p className="px-4 py-6 text-center text-meta text-slate-500">
+              {fetchModels.isPending ? t("ai.dirFetching") : t("ai.dirNoMatch")}
+            </p>
+          ) : (
+            filteredPreview.map((item) => (
+              <label
+                key={item.model_id}
+                className="flex cursor-pointer items-center gap-2 border-b border-line/60 px-4 py-1.5 last:border-b-0 hover:bg-white/[0.03]"
+              >
+                <input
+                  type="checkbox"
+                  checked={selected.has(item.model_id)}
+                  onChange={(event) => {
+                    const next = new Set(selected);
+                    if (event.target.checked) next.add(item.model_id);
+                    else next.delete(item.model_id);
+                    setSelected(next);
+                  }}
+                  className="h-3.5 w-3.5 accent-accent"
+                />
+                <span className="min-w-0 flex-1 truncate font-mono text-tiny text-slate-200">
+                  {item.model_id}
+                </span>
+                <span className="shrink-0 text-micro text-slate-500">
+                  {item.suggested_modality === "vision" ? t("ai.dirVision") : t("ai.dirText")} ·{" "}
+                  {item.suggested_context_tokens
+                    ? `${Math.round(item.suggested_context_tokens / 1000)}K`
+                    : "-"}
+                </span>
+              </label>
+            ))
+          )}
+        </div>
+      </Modal>
 
       <div className="mt-3 space-y-2">
         {rows.map((entry) => {
