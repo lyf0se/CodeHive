@@ -4,7 +4,6 @@ from dataclasses import replace
 
 import pytest
 
-from app.agents import gateway as gateway_module
 from app.agents.gateway import LLMGateway
 from app.ai.runtime import env_config
 
@@ -48,8 +47,13 @@ async def test_complete_with_tools_parses_tool_calls(monkeypatch: pytest.MonkeyP
             }
 
     class FakeClient:
+        is_closed = False
+
         def __init__(self, **kwargs) -> None:
             pass
+
+        async def aclose(self) -> None:
+            return None
 
         async def __aenter__(self):
             return self
@@ -61,7 +65,8 @@ async def test_complete_with_tools_parses_tool_calls(monkeypatch: pytest.MonkeyP
             captured.update({"url": url, "headers": headers, "payload": json})
             return FakeResponse()
 
-    monkeypatch.setattr(gateway_module.httpx, "AsyncClient", FakeClient)
+    from app.ai import http as _ai_http
+    monkeypatch.setattr(_ai_http, "_client", FakeClient())
     config = replace(env_config(), llm_api_key="sk-test", llm_model="test-model")
     tools = [{"type": "function", "function": {"name": "search_code"}}]
 

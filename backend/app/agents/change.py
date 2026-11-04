@@ -1171,7 +1171,7 @@ async def execute_change(
     gateway = LLMGateway()
     reviewer_enabled = bool((run.budget or {}).get("reviewer", True))
     step_index = await _next_step_index(db, run)
-    base_sha = ledger_lib.git_head(workspace.root_path)
+    base_sha = await ledger_lib.git_head_async(workspace.root_path)
     ledger_lib.update(
         run,
         status="running",
@@ -1224,6 +1224,30 @@ async def execute_change(
         blackboard.note("retrieval returned no chunks; coder works from the goal only")
 
     for iteration in range(start_iteration, MAX_REWORK + 1):
+        # 审计后 CR-11：每个迭代边界检查取消标记（POST /agent-runs/{id}/cancel
+        # 写入 result.cancel_requested），优雅收尾而不是把用户挂在假 RUNNING 上。
+        try:
+            await db.refresh(run, attribute_names=["result", "status"])
+        except Exception:
+            pass
+        if (run.result or {}).get("cancel_requested") or run.status == RunStatus.CANCELLED.value:
+            run.status = RunStatus.CANCELLED.value
+            run.finished_at = _now()
+            run.result = {
+                **(run.result or {}),
+                "patch": last_patch,
+                "test_report": last_report,
+                "review": last_review,
+                "review_history": review_history,
+                "rework_history": rework_history,
+                "iterations": iteration,
+                "applied": False,
+                "error": "cancelled_by_user",
+            }
+            ledger_lib.update(run, status="cancelled", phase="cancelled")
+            ledger_lib.event(run, "run.cancelled", iteration=iteration)
+            await db.commit()
+            return
         reused_patch = resume_patch is not None and iteration == start_iteration
         if reused_patch:
             patch = resume_patch or {}
@@ -1497,7 +1521,7 @@ async def execute_change(
                 status="waiting_approval",
                 phase="approval",
                 iteration=iteration,
-                head_sha=ledger_lib.git_head(workspace.root_path),
+                head_sha=await ledger_lib.git_head_async(workspace.root_path),
             )
             ledger_lib.event(run, "approval.required", gate="diff", iteration=iteration)
             await db.commit()
@@ -1567,7 +1591,7 @@ async def execute_single_change(
 
     blackboard = Blackboard(goal=run.goal, task_type=run.task_type, plan=[])
     gateway = LLMGateway()
-    base_sha = ledger_lib.git_head(workspace.root_path)
+    base_sha = await ledger_lib.git_head_async(workspace.root_path)
     ledger_lib.update(
         run,
         status="running",
@@ -1706,7 +1730,7 @@ async def execute_single_change(
             run,
             status="waiting_approval",
             phase="approval",
-            head_sha=ledger_lib.git_head(workspace.root_path),
+            head_sha=await ledger_lib.git_head_async(workspace.root_path),
         )
         ledger_lib.event(run, "approval.required", gate="diff")
     else:

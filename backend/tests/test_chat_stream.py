@@ -6,7 +6,6 @@ from typing import Any
 
 import pytest
 
-from app.agents import gateway as gateway_module
 from app.agents.gateway import LLMGateway
 from app.ai.runtime import env_config
 from app.api.chat import format_sse
@@ -54,8 +53,13 @@ async def test_stream_yields_content_deltas(monkeypatch: pytest.MonkeyPatch) -> 
             return None
 
     class FakeClient:
+        is_closed = False
+
         def __init__(self, **kwargs) -> None:
             pass
+
+        async def aclose(self) -> None:
+            return None
 
         async def __aenter__(self):
             return self
@@ -67,7 +71,8 @@ async def test_stream_yields_content_deltas(monkeypatch: pytest.MonkeyPatch) -> 
             captured.update({"url": url, "payload": json})
             return FakeStreamContext(FakeResponse())
 
-    monkeypatch.setattr(gateway_module.httpx, "AsyncClient", FakeClient)
+    from app.ai import http as _ai_http
+    monkeypatch.setattr(_ai_http, "_client", FakeClient())
     config = replace(env_config(), llm_api_key="sk-test", llm_model="test-model")
 
     chunks = [
@@ -100,8 +105,13 @@ async def test_stream_raises_on_http_error(monkeypatch: pytest.MonkeyPatch) -> N
             return None
 
     class FakeClient:
+        is_closed = False
+
         def __init__(self, **kwargs) -> None:
             pass
+
+        async def aclose(self) -> None:
+            return None
 
         async def __aenter__(self):
             return self
@@ -112,7 +122,8 @@ async def test_stream_raises_on_http_error(monkeypatch: pytest.MonkeyPatch) -> N
         def stream(self, method, url, headers, json):
             return FakeStreamContext()
 
-    monkeypatch.setattr(gateway_module.httpx, "AsyncClient", FakeClient)
+    from app.ai import http as _ai_http
+    monkeypatch.setattr(_ai_http, "_client", FakeClient())
     config = replace(env_config(), llm_api_key="sk-test", llm_model="test-model")
 
     with pytest.raises(Exception) as excinfo:

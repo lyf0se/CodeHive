@@ -10,13 +10,16 @@ from typing import Any, Sequence
 import httpx
 
 from app.ai.catalog import get_llm_provider
+from app.ai.http import get_http_client, parse_retry_after
 from app.ai.runtime import AIConfig, current
+from app.core.errors import AppError
 
 # 网关偶发断连（Server disconnected）会直接让一次 coder 调用失败，
-# 进而污染整臂实验。传输层失败与 5xx 重试一次，4xx 立即返回。
+# 进而污染整臂实验。传输层失败与 5xx 重试一次，429 按 Retry-After 退避
+# （至多再等 2 次），4xx 立即返回。
 LLM_MAX_ATTEMPTS = 2
 LLM_RETRY_BACKOFF = 1.0
-from app.core.errors import AppError
+LLM_MAX_RATE_LIMIT_RETRIES = 2
 
 logger = logging.getLogger(__name__)
 
@@ -45,23 +48,61 @@ class ToolLLMResult:
     tool_calls: list[ToolCall] | None = None
 
 
+def _json_payload(response: httpx.Response) -> dict[str, Any]:
+    """解析 JSON；网关返回 HTML 错误页时给出可读错误而不是裸 ValueError。"""
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise AppError(
+            502,
+            "llm_bad_response",
+            "LLM gateway returned a non-JSON response",
+            {"body": response.text[:300]},
+        ) from exc
+    if not isinstance(data, dict):
+        raise AppError(
+            502,
+            "llm_bad_response",
+            "LLM gateway returned an unexpected JSON shape",
+        )
+    return data
+
+
 async def _post_chat(
     url: str, headers: dict[str, str], payload: dict[str, Any]
 ) -> httpx.Response:
-    """POST 一次 chat 请求，传输层失败或 5xx 时重试一次。"""
+    """POST 一次 chat 请求：共享客户端；传输层失败或 5xx 重试一次；
+    429 按 Retry-After 退避（至多 2 次）。"""
+    client = get_http_client()
     last_error: Exception | None = None
-    for attempt in range(LLM_MAX_ATTEMPTS):
+    rate_limit_retries = 0
+    attempt = 0
+    while True:
         try:
-            async with httpx.AsyncClient(timeout=120.0) as client:
-                response = await client.post(url, headers=headers, json=payload)
+            response = await client.post(url, headers=headers, json=payload)
         except httpx.HTTPError as exc:
             last_error = exc
+            response = None
         else:
-            if response.status_code < 500 or attempt + 1 >= LLM_MAX_ATTEMPTS:
+            if response.status_code == 429:
+                if rate_limit_retries >= LLM_MAX_RATE_LIMIT_RETRIES:
+                    return response
+                rate_limit_retries += 1
+                await asyncio.sleep(
+                    max(parse_retry_after(response), LLM_RETRY_BACKOFF)
+                )
+                attempt += 1
+                continue
+            if response.status_code < 500:
                 return response
             last_error = None
-        if attempt + 1 < LLM_MAX_ATTEMPTS:
+            if attempt + 1 >= LLM_MAX_ATTEMPTS:
+                return response
+        if attempt + 1 >= LLM_MAX_ATTEMPTS + LLM_MAX_RATE_LIMIT_RETRIES:
+            break
+        if last_error is not None or response is None:
             await asyncio.sleep(LLM_RETRY_BACKOFF)
+        attempt += 1
     raise AppError(502, "llm_unreachable", f"LLM request failed: {last_error}")
 
 
@@ -81,6 +122,13 @@ class LLMGateway:
             return self.config.role_models.get(role) or self.config.llm_model
         return self.config.llm_model
 
+    def _default_max_tokens(self) -> int:
+        """默认输出上限：模型目录登记的 max_output_tokens 会收紧全局值。"""
+        limit = self.config.llm_max_tokens
+        if self.config.llm_max_output_tokens:
+            limit = min(limit, self.config.llm_max_output_tokens)
+        return max(64, limit)
+
     async def complete(
         self,
         messages: Sequence[dict[str, str]],
@@ -98,7 +146,7 @@ class LLMGateway:
             "model": model,
             "messages": list(messages),
             "temperature": config.llm_temperature if temperature is None else temperature,
-            "max_tokens": config.llm_max_tokens if max_tokens is None else max_tokens,
+            "max_tokens": max_tokens if max_tokens is not None else self._default_max_tokens(),
         }
         preset = get_llm_provider(config.llm_provider)
         if preset is not None:
@@ -121,7 +169,7 @@ class LLMGateway:
                 {"status": response.status_code, "body": response.text[:1000]},
             )
 
-        data = response.json()
+        data = _json_payload(response)
         try:
             content = data["choices"][0]["message"]["content"] or ""
         except (KeyError, IndexError, TypeError) as exc:
@@ -155,7 +203,7 @@ class LLMGateway:
             "model": model,
             "messages": list(messages),
             "temperature": config.llm_temperature if temperature is None else temperature,
-            "max_tokens": config.llm_max_tokens if max_tokens is None else max_tokens,
+            "max_tokens": max_tokens if max_tokens is not None else self._default_max_tokens(),
             "stream": True,
         }
         preset = get_llm_provider(config.llm_provider)
@@ -167,8 +215,8 @@ class LLMGateway:
         headers = {"Authorization": f"Bearer {config.llm_api_key}"}
 
         try:
-            async with httpx.AsyncClient(timeout=120.0) as client:
-                async with client.stream("POST", url, headers=headers, json=payload) as response:
+            client = get_http_client()
+            async with client.stream("POST", url, headers=headers, json=payload) as response:
                     if response.status_code >= 400:
                         body = (await response.aread()).decode("utf-8", "replace")[:1000]
                         raise AppError(
@@ -217,7 +265,7 @@ class LLMGateway:
             "tools": list(tools),
             "tool_choice": tool_choice,
             "temperature": config.llm_temperature if temperature is None else temperature,
-            "max_tokens": config.llm_max_tokens if max_tokens is None else max_tokens,
+            "max_tokens": max_tokens if max_tokens is not None else self._default_max_tokens(),
         }
         preset = get_llm_provider(config.llm_provider)
         if preset is not None:
@@ -238,7 +286,7 @@ class LLMGateway:
                 {"status": response.status_code, "body": response.text[:1000]},
             )
 
-        data = response.json()
+        data = _json_payload(response)
         try:
             message = data["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as exc:

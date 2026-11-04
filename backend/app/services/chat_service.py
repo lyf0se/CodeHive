@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import uuid
 from pathlib import Path, PurePosixPath
 from collections.abc import AsyncIterator
@@ -695,13 +694,71 @@ async def prepare_chat(
 async def stream_answer(
     prepared: PreparedChat,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
-    """注册会话级插话队列，并保证流结束/取消时清理。"""
+    """注册会话级插话队列，并保证流结束/取消时清理。
+
+    审计后 CR-11：客户端断连 / 取消会把 CancelledError 注入到当前 yield 点，
+    这里在外层观察事件流——收到 done 之前流中断（断连、异常、用户关页）时，
+    把**已经生成的部分回答**连同 steps/todos 落库，不再让这一轮凭空丢失。
+    内部正常落库后会 yield "persisted" 事件，避免重复写。
+    """
     stream = interjections.register(str(prepared.conversation_id))
+    content = prepared.direct_answer or ""
+    steps: list[dict[str, Any]] = []
+    todos: list[dict[str, Any]] = []
+    persisted = False
     try:
         async for event, payload in _stream_answer(prepared, stream):
+            if event == "delta":
+                content += str(payload.get("text") or "")
+            elif event == "step":
+                steps.append(
+                    {
+                        key: payload.get(key)
+                        for key in ("id", "tool", "status", "args", "summary")
+                        if payload.get(key) is not None
+                    }
+                )
+            elif event == "persisted":
+                persisted = True
             yield event, payload
+    except asyncio.CancelledError:
+        await _persist_partial_answer(prepared, content, steps, todos, persisted)
+        raise
     finally:
+        if not persisted:
+            await _persist_partial_answer(prepared, content, steps, todos, persisted)
         interjections.unregister(str(prepared.conversation_id), stream)
+
+
+async def _persist_partial_answer(
+    prepared: PreparedChat,
+    content: str,
+    steps: list[dict[str, Any]],
+    todos: list[dict[str, Any]],
+    already_persisted: bool,
+) -> None:
+    """把未完成回合的部分回答落库；幂等（已正常落库时跳过）。"""
+    if already_persisted or not prepared.conversation_id:
+        return
+    content = sanitize_model_text(content)
+    if not content.strip() and not steps:
+        return
+    content = f"{content}\n\n_(连接中断，回答可能不完整)_"
+    try:
+        async with SessionLocal() as session:
+            await _save_assistant(
+                session,
+                prepared.conversation_id,
+                content,
+                _merge_citations(prepared.citations, []),
+                prepared.context_stats,
+                steps,
+                todos,
+                [],
+            )
+            await session.commit()
+    except Exception:
+        logger.exception("could not persist partial streamed answer")
 
 
 async def _stream_answer(
@@ -850,6 +907,9 @@ async def _stream_answer(
         logger.exception("could not persist streamed assistant message")
         yield "error", {"message": "回答已生成，但保存失败。"}
         return
+
+    # 告诉外层包装器“已正常落库”，流中断时不再写部分回答（CR-11）。
+    yield "persisted", {"message_id": str(message.id)}
 
     memory_store.schedule_consolidation(Path(prepared.root))
     if (
@@ -1674,13 +1734,16 @@ async def delete_conversation(
 async def conversation_context(
     db: AsyncSession, workspace_id: uuid.UUID, conversation_id: uuid.UUID
 ) -> ContextStatsOut:
+    from app.ai import model_directory
+
     conversation = await _conversation_for_workspace(db, workspace_id, conversation_id)
     stats = dict(conversation.context_stats or {})
     used = int(stats.pop("total", 0) or 0)
     return ContextStatsOut(
         conversation_id=conversation.id,
         model=current_ai().llm_model,
-        limit=settings.llm_context_window,
+        # CR·模型配置：优先用模型目录登记的上下文长度，回退全局默认。
+        limit=await model_directory.effective_context_window(db),
         used=used,
         breakdown={key: int(value or 0) for key, value in stats.items()},
         updated_at=conversation.updated_at.isoformat(),

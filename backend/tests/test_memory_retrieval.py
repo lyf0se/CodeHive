@@ -280,8 +280,19 @@ async def test_get_entries_by_ids_preserves_order(db_session, workspace) -> None
 
 
 async def test_update_entry_recomputes_hash_and_fields(
-    db_session, workspace
+    db_session, workspace, monkeypatch
 ) -> None:
+    # 本机 .env 可能配置了真实 embedding 供应商：这条测试必须离线确定。
+    from app.core.config import settings as app_settings
+    from app.kb.embeddings import HashEmbedder
+
+    monkeypatch.setattr(
+        memory_store,
+        "get_embedder",
+        lambda config=None: HashEmbedder(
+            dimension=app_settings.embedding_dim, model="hash-v1"
+        ),
+    )
     entry = await memory_store.create_memory(
         db_session,
         workspace.id,

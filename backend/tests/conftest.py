@@ -12,6 +12,14 @@ from app.models.workspace import Workspace
 
 
 @pytest.fixture(autouse=True)
+def _fresh_http_client(monkeypatch: pytest.MonkeyPatch):
+    """共享 HTTP 单例不跨测试复用，避免某个测试的 Fake 泄漏到下一个。"""
+    from app.ai import http as ai_http
+
+    monkeypatch.setattr(ai_http, "_client", None)
+
+
+@pytest.fixture(autouse=True)
 def _tests_allow_workspace_exec_config(monkeypatch: pytest.MonkeyPatch):
     """生产默认 deny（仓库自带 hooks/mcp/skills 不生效），但存量测试大量
     依赖工作区级配置——测试套件整体恢复 allow；deny 行为由

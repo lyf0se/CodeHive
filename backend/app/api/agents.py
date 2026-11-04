@@ -3,6 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends
 from sqlalchemy import select
@@ -267,6 +268,42 @@ async def apply_run_diff(
     run.result = result
     await db.commit()
     return ApplyDiffOut(run_id=run.id, applied=True, files=files)
+
+
+@router.post("/agent-runs/{run_id}/cancel")
+async def cancel_run(
+    run_id: uuid.UUID, db: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    """取消一次运行（审计后 CR-11）。
+
+    - PENDING：直接标 CANCELLED，不会被执行；
+    - RUNNING：写入 cancel_requested 标志，change 流水线在下一个迭代边界
+      检查并优雅收尾；COMPLETED/FAILED/CANCELLED 返回 409。
+    """
+    run = await _load_run(db, run_id)
+    terminal = {
+        RunStatus.COMPLETED.value,
+        RunStatus.FAILED.value,
+        RunStatus.CANCELLED.value,
+    }
+    if run.status in terminal:
+        raise ConflictError("run_finished", f"run already finished: {run.status}")
+    result = dict(run.result or {})
+    if run.status == RunStatus.PENDING.value:
+        run.status = RunStatus.CANCELLED.value
+        run.finished_at = datetime.now(timezone.utc)
+        result["error"] = "cancelled_by_user"
+        requested = False
+    else:
+        result["cancel_requested"] = True
+        requested = True
+    run.result = result
+    await db.commit()
+    return {
+        "run_id": str(run.id),
+        "status": run.status,
+        "cancel_requested": requested,
+    }
 
 
 @router.get("/agent-runs/{run_id}/diff", response_model=AgentDiffOut)
