@@ -130,4 +130,8 @@ async def test_stream_raises_on_http_error(monkeypatch: pytest.MonkeyPatch) -> N
         async for _ in LLMGateway(config).stream([{"role": "user", "content": "hi"}]):
             pass
 
-    assert "LLM returned an error" in str(excinfo.value)
+    # 错误信息现在直接带上游原因（401 → 密钥无效提示 + 上游 message）。
+    message = str(excinfo.value)
+    assert "401" in message
+    assert "bad key" in message
+    assert "llm_error" in getattr(excinfo.value, "code", "")

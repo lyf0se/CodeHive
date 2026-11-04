@@ -23,6 +23,38 @@ LLM_MAX_RATE_LIMIT_RETRIES = 2
 
 logger = logging.getLogger(__name__)
 
+def _upstream_error_detail(status: int, body: str, model: str) -> str:
+    """把上游错误体压成一行人话，便于在 UI/日志里直接定位。
+
+    典型情况：401 invalid key、402 余额不足、404 model not found、429 限流。
+    只保留上游 message 字段，去掉噪音字段。
+    """
+    message = ""
+    try:
+        payload = json.loads(body)
+        error = payload.get("error") if isinstance(payload, dict) else None
+        if isinstance(error, dict):
+            message = str(error.get("message") or error.get("code") or "")
+        elif isinstance(error, str):
+            message = error
+        if not message and isinstance(payload, dict):
+            message = str(payload.get("message") or "")
+    except (ValueError, TypeError):
+        message = body.strip()
+    message = " ".join(message.split())[:240]
+    hint = ""
+    if status == 401:
+        hint = "（API 密钥无效或已过期，请在设置 → AI 模型 里重新填写）"
+    elif status == 402:
+        hint = "（账户余额不足）"
+    elif status == 404:
+        hint = "（模型不存在或该账号无权访问）"
+    elif status == 429:
+        hint = "（触发限流，请稍后重试）"
+    return f"上游返回 HTTP {status}{hint}：{message or '无响应体'} [model={model}]"
+
+
+
 
 @dataclass(slots=True)
 class LLMResult:
@@ -165,7 +197,9 @@ class LLMGateway:
             raise AppError(
                 502,
                 "llm_error",
-                "LLM returned an error",
+                _upstream_error_detail(
+                    response.status_code, response.text[:1000], self.config.llm_model
+                ),
                 {"status": response.status_code, "body": response.text[:1000]},
             )
 
@@ -222,7 +256,9 @@ class LLMGateway:
                         raise AppError(
                             502,
                             "llm_error",
-                            "LLM returned an error",
+                            _upstream_error_detail(
+                                response.status_code, body, config.llm_model
+                            ),
                             {"status": response.status_code, "body": body},
                         )
                     async for line in response.aiter_lines():

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
 from app.ai import model_directory
@@ -308,3 +310,38 @@ def test_embedder_hash_is_offline() -> None:
 def test_preset_catalog_still_loads() -> None:
     preset = get_llm_provider("deepseek")
     assert preset is not None and preset.base_url.endswith("/v1")
+
+
+# ------------------------------------------------- API 层（序列化回归）
+
+
+async def test_models_endpoints_serialize_uuid_ids(db_session) -> None:
+    """回归：目录非空时 GET /ai/models 曾因 id 声明成 str 而 500。
+
+    这里直接走端点函数，验证 ModelEntryOut 能把 ORM 的 UUID 序列化出来。
+    """
+    from app.api.ai_settings import (
+        delete_model_entry,
+        list_model_entries,
+        upsert_model_entries,
+    )
+    from app.schemas.ai import ModelEntryIn, ModelUpsertRequest
+
+    provider = f"api-test-{uuid.uuid4().hex[:6]}"
+    created = await upsert_model_entries(
+        ModelUpsertRequest(
+            provider_id=provider,
+            items=[ModelEntryIn(model_id="m-1", modality="chat", context_tokens=1000)],
+        ),
+        db_session,
+    )
+    assert created and isinstance(created[0].id, uuid.UUID)
+
+    listed = await list_model_entries(provider=provider, modality=None, db=db_session)
+    assert len(listed) == 1
+    assert listed[0].model_id == "m-1"
+    # 前端要的是字符串（pydantic 序列化后）
+    assert isinstance(listed[0].model_dump(mode="json")["id"], str)
+
+    await delete_model_entry(listed[0].id, db_session)
+    assert await list_model_entries(provider=provider, modality=None, db=db_session) == []

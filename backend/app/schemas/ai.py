@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import uuid
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -112,7 +113,8 @@ class ModelEntryIn(BaseModel):
 class ModelEntryOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: str
+    # ORM 行给的是 uuid.UUID；pydantic 序列化成字符串（前端按 string 用）。
+    id: uuid.UUID
     provider_id: str
     model_id: str
     display_name: str
