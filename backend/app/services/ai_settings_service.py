@@ -18,6 +18,7 @@ from app.ai.catalog import (
     get_llm_provider,
     get_rerank_provider,
 )
+from app.ai.protocols import normalize_protocol
 from app.ai.runtime import (
     AIConfig,
     current,
@@ -79,6 +80,7 @@ def config_from_row(row: AISettings) -> AIConfig:
         llm_base_url=row.llm_base_url,
         llm_model=row.llm_model,
         llm_api_key=row.llm_api_key or _env_api_key(row.llm_provider, "llm"),
+        llm_protocol=getattr(row, "llm_protocol", "openai") or "openai",
         llm_temperature=row.llm_temperature,
         llm_max_tokens=row.llm_max_tokens,
         embedding_provider=row.embedding_provider,
@@ -102,6 +104,7 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
     row.llm_base_url = config.llm_base_url
     row.llm_model = config.llm_model
     row.llm_api_key = config.llm_api_key
+    row.llm_protocol = config.llm_protocol
     row.llm_temperature = config.llm_temperature
     row.llm_max_tokens = config.llm_max_tokens
     row.embedding_provider = config.embedding_provider
@@ -298,6 +301,7 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
     return replace(
         config,
         llm_provider=preset.id if preset is not None else data.provider.strip(),
+        llm_protocol=normalize_protocol(data.protocol or config.llm_protocol),
         llm_base_url=base_url,
         llm_model=model,
         llm_api_key=key,
@@ -431,6 +435,7 @@ def view_of(config: AIConfig) -> AIConfigView:
             temperature=config.llm_temperature,
             max_tokens=config.llm_max_tokens,
             configured=config.llm_configured,
+            protocol=config.llm_protocol,
             role_models=config.role_models,
         ),
         embedding=EmbeddingConfigView(

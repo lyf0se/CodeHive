@@ -35,6 +35,7 @@ class LLMConfigView(BaseModel):
     temperature: float
     max_tokens: int
     configured: bool
+    protocol: str = "openai"
     role_models: dict[str, str] = Field(default_factory=dict)
 
 
@@ -75,6 +76,10 @@ class LLMConfigIn(BaseModel):
     )
     temperature: float | None = None
     max_tokens: int | None = None
+    protocol: str | None = Field(
+        default=None,
+        description="Wire protocol: openai | responses | anthropic.",
+    )
 
 
 class EmbeddingConfigIn(BaseModel):

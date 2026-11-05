@@ -10,6 +10,13 @@ from typing import Any, Sequence
 import httpx
 
 from app.ai.catalog import get_llm_provider
+from app.ai.protocols import (
+    WireRequest,
+    build_request,
+    normalize_protocol,
+    parse_response,
+    parse_stream_event,
+)
 from app.ai.http import get_http_client, parse_retry_after
 from app.ai.runtime import AIConfig, current
 from app.core.errors import AppError
@@ -156,6 +163,42 @@ class LLMGateway:
             return self.config.role_models.get(role) or self.config.llm_model
         return self.config.llm_model
 
+    @property
+    def _protocol(self):
+        return normalize_protocol(getattr(self.config, "llm_protocol", "openai"))
+
+    def _wire(
+        self,
+        *,
+        messages,
+        model: str,
+        temperature: float | None,
+        max_tokens: int | None,
+        stream: bool,
+        tools=None,
+        tool_choice=None,
+        extra: dict | None = None,
+    ) -> WireRequest:
+        """按当前协议构造 URL/头/请求体（三种 wire 差异都在 protocols 里）。"""
+        config = self.config
+        preset = get_llm_provider(config.llm_provider)
+        extra_body = dict(preset.extra_body) if preset is not None else {}
+        if extra:
+            extra_body.update(extra)
+        return build_request(
+            self._protocol,
+            base_url=config.llm_base_url,
+            api_key=config.llm_api_key,
+            model=model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=stream,
+            tools=tools,
+            tool_choice=tool_choice,
+            extra_body=extra_body,
+        )
+
     def _default_max_tokens(self) -> int:
         """默认输出上限：模型目录登记的 max_output_tokens 会收紧全局值。"""
         limit = self.config.llm_max_tokens
@@ -176,24 +219,15 @@ class LLMGateway:
             raise AppError(503, "llm_not_configured", "No LLM API key is configured")
 
         model = self.model_for(role)
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": list(messages),
-            "temperature": config.llm_temperature if temperature is None else temperature,
-            "max_tokens": max_tokens if max_tokens is not None else self._default_max_tokens(),
-        }
-        preset = get_llm_provider(config.llm_provider)
-        if preset is not None:
-            # Provider-specific switches (e.g. Qwen's enable_thinking) ride along
-            # as extra request fields and never override the core ones.
-            for key, value in preset.extra_body.items():
-                payload.setdefault(key, value)
-        if json_mode:
-            payload["response_format"] = {"type": "json_object"}
-
-        url = f"{config.llm_base_url.rstrip('/')}/chat/completions"
-        headers = {"Authorization": f"Bearer {config.llm_api_key}"}
-        response = await _post_chat(url, headers, payload)
+        wire = self._wire(
+            messages=messages,
+            model=model,
+            temperature=config.llm_temperature if temperature is None else temperature,
+            max_tokens=max_tokens if max_tokens is not None else self._default_max_tokens(),
+            stream=False,
+            extra={"response_format": {"type": "json_object"}} if json_mode else None,
+        )
+        response = await _post_chat(wire.url, wire.headers, wire.payload)
 
         if response.status_code >= 400:
             raise AppError(
@@ -206,16 +240,14 @@ class LLMGateway:
             )
 
         data = _json_payload(response)
-        try:
-            content = data["choices"][0]["message"]["content"] or ""
-        except (KeyError, IndexError, TypeError) as exc:
-            raise AppError(502, "llm_bad_response", "unexpected LLM response shape") from exc
-        usage = data.get("usage") or {}
+        parsed = parse_response(self._protocol, data)
+        if not parsed.content and not parsed.tool_calls:
+            raise AppError(502, "llm_bad_response", "unexpected LLM response shape")
         return LLMResult(
-            content=content,
-            model=data.get("model", model),
-            tokens_in=int(usage.get("prompt_tokens") or 0),
-            tokens_out=int(usage.get("completion_tokens") or 0),
+            content=parsed.content,
+            model=str(data.get("model") or model),
+            tokens_in=parsed.tokens_in,
+            tokens_out=parsed.tokens_out,
         )
 
     async def stream(
@@ -239,24 +271,20 @@ class LLMGateway:
             raise AppError(503, "llm_not_configured", "No LLM API key is configured")
 
         model = self.model_for(role)
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": list(messages),
-            "temperature": config.llm_temperature if temperature is None else temperature,
-            "max_tokens": max_tokens if max_tokens is not None else self._default_max_tokens(),
-            "stream": True,
-        }
-        preset = get_llm_provider(config.llm_provider)
-        if preset is not None:
-            for key, value in preset.extra_body.items():
-                payload.setdefault(key, value)
-
-        url = f"{config.llm_base_url.rstrip('/')}/chat/completions"
-        headers = {"Authorization": f"Bearer {config.llm_api_key}"}
+        wire = self._wire(
+            messages=messages,
+            model=model,
+            temperature=config.llm_temperature if temperature is None else temperature,
+            max_tokens=max_tokens if max_tokens is not None else self._default_max_tokens(),
+            stream=True,
+        )
+        protocol = self._protocol
 
         try:
             client = get_http_client()
-            async with client.stream("POST", url, headers=headers, json=payload) as response:
+            async with client.stream(
+                "POST", wire.url, headers=wire.headers, json=wire.payload
+            ) as response:
                     if response.status_code >= 400:
                         body = (await response.aread()).decode("utf-8", "replace")[:1000]
                         raise AppError(
@@ -270,23 +298,14 @@ class LLMGateway:
                     async for line in response.aiter_lines():
                         if not line or not line.startswith("data:"):
                             continue
-                        data = line[5:].strip()
-                        if data == "[DONE]":
+                        raw = line[5:].strip()
+                        if raw == "[DONE]":
                             break
-                        try:
-                            chunk = json.loads(data)
-                        except json.JSONDecodeError:
-                            continue
-                        choices = chunk.get("choices") or []
-                        if not choices:
-                            continue
-                        delta = choices[0].get("delta") or {}
-                        reasoning = delta.get("reasoning_content") or delta.get("reasoning")
-                        if reasoning:
-                            yield "reasoning", str(reasoning)
-                        content = delta.get("content")
-                        if content:
-                            yield "content", content
+                        for kind, value in parse_stream_event(protocol, raw):
+                            if kind == "content" and value:
+                                yield "content", value
+                            elif kind == "reasoning" and value:
+                                yield "reasoning", value
         except httpx.HTTPError as exc:
             raise AppError(502, "llm_unreachable", f"LLM request failed: {exc}") from exc
 
@@ -305,24 +324,19 @@ class LLMGateway:
             raise AppError(503, "llm_not_configured", "No LLM API key is configured")
 
         model = self.model_for(role)
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": list(messages),
-            "tools": list(tools),
-            "tool_choice": tool_choice,
-            "temperature": config.llm_temperature if temperature is None else temperature,
-            "max_tokens": max_tokens if max_tokens is not None else self._default_max_tokens(),
-        }
         preset = get_llm_provider(config.llm_provider)
-        if preset is not None:
-            for key, value in preset.extra_body.items():
-                payload.setdefault(key, value)
-            # 工具调用可能需要与普通对话不同的开关（见 ProviderPreset）。
-            payload.update(preset.tool_extra_body)
-
-        url = f"{config.llm_base_url.rstrip('/')}/chat/completions"
-        headers = {"Authorization": f"Bearer {config.llm_api_key}"}
-        response = await _post_chat(url, headers, payload)
+        extra = dict(preset.tool_extra_body) if preset is not None else {}
+        wire = self._wire(
+            messages=messages,
+            model=model,
+            temperature=config.llm_temperature if temperature is None else temperature,
+            max_tokens=max_tokens if max_tokens is not None else self._default_max_tokens(),
+            stream=False,
+            tools=tools,
+            tool_choice=tool_choice,
+            extra=extra,
+        )
+        response = await _post_chat(wire.url, wire.headers, wire.payload)
 
         if response.status_code >= 400:
             raise AppError(
@@ -335,32 +349,21 @@ class LLMGateway:
             )
 
         data = _json_payload(response)
-        try:
-            message = data["choices"][0]["message"]
-        except (KeyError, IndexError, TypeError) as exc:
-            raise AppError(502, "llm_bad_response", "unexpected LLM response shape") from exc
-
-        calls: list[ToolCall] = []
-        for item in message.get("tool_calls") or []:
-            function = item.get("function") or {}
-            arguments = function.get("arguments")
-            if not isinstance(arguments, str):
-                arguments = json.dumps(arguments or {}, ensure_ascii=False)
-            calls.append(
-                ToolCall(
-                    id=str(item.get("id") or ""),
-                    name=str(function.get("name") or ""),
-                    arguments=arguments,
-                )
+        parsed = parse_response(self._protocol, data)
+        calls = [
+            ToolCall(
+                id=str(item.get("id") or ""),
+                name=str(item.get("name") or ""),
+                arguments=item.get("arguments") if isinstance(item.get("arguments"), str)
+                else json.dumps(item.get("arguments") or {}, ensure_ascii=False),
             )
-        usage = data.get("usage") or {}
+            for item in parsed.tool_calls
+        ]
         return ToolLLMResult(
-            content=message.get("content") or "",
-            reasoning=str(
-                message.get("reasoning_content") or message.get("reasoning") or ""
-            ),
-            model=data.get("model", model),
-            tokens_in=int(usage.get("prompt_tokens") or 0),
-            tokens_out=int(usage.get("completion_tokens") or 0),
+            content=parsed.content,
+            reasoning=parsed.reasoning,
+            model=str(data.get("model") or model),
+            tokens_in=parsed.tokens_in,
+            tokens_out=parsed.tokens_out,
             tool_calls=calls,
         )

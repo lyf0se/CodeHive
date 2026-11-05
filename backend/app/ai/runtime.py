@@ -35,6 +35,8 @@ class AIConfig:
     rerank_api_key: str = ""
     rerank_enabled: bool = False
     role_models: dict[str, str] = field(default_factory=dict)
+    # wire 协议：openai（/chat/completions）/ responses（/responses）/ anthropic（/messages）
+    llm_protocol: str = "openai"
     # 模型目录元数据（CR·模型配置）：激活模型的上下文长度与输出上限；
     # None 表示目录未登记，消费点回退到全局默认。
     llm_context_tokens: int | None = None

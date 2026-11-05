@@ -23,6 +23,8 @@ interface Draft {
   temperature: string;
   maxTokens: string;
   enabled: boolean;
+  /** wire 协议：openai | responses | anthropic（仅 LLM 角色使用）。 */
+  protocol: string;
 }
 
 function draftFrom(config: AIConfig, kind: Kind): Draft {
@@ -38,6 +40,7 @@ function draftFrom(config: AIConfig, kind: Kind): Draft {
       temperature: "",
       maxTokens: "",
       enabled: false,
+      protocol: "openai",
     };
   }
   return {
@@ -48,6 +51,7 @@ function draftFrom(config: AIConfig, kind: Kind): Draft {
     temperature: kind === "llm" ? String(config.llm.temperature) : "",
     maxTokens: kind === "llm" ? String(config.llm.max_tokens) : "",
     enabled: kind === "rerank" ? config.rerank.enabled : false,
+    protocol: kind === "llm" ? config.llm.protocol ?? "openai" : "openai",
   };
 }
 
@@ -92,6 +96,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
           api_key: llm.apiKey ? llm.apiKey : undefined,
           temperature: Number(llm.temperature) || 0,
           max_tokens: Number(llm.maxTokens) || 2048,
+          protocol: llm.protocol,
         },
         embedding: {
           provider: embedding.provider,
@@ -182,6 +187,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
       temperature: kind === "llm" ? llm.temperature : "",
       maxTokens: kind === "llm" ? llm.maxTokens : "",
       enabled: kind === "rerank" ? (previous?.enabled ?? true) : false,
+      protocol: previous?.protocol ?? "openai",
     };
     if (kind === "llm") setLlm(update);
     else if (kind === "embedding") {
@@ -481,7 +487,7 @@ function ProviderCard({
 
   const [customOpen, setCustomOpen] = useState(false);
   const [customName, setCustomName] = useState("");
-  const [protocol, setProtocol] = useState("openai");
+
   // 对齐 DSH：界面留空时凭据可由环境变量提供，提示里写出变量名。
   const envKeys = preset?.env_keys ?? [];
   const envHint = envKeys.length ? envKeys[0] : "";
@@ -579,8 +585,8 @@ function ProviderCard({
             <div>
               <Label>{t("ai.protocol")}</Label>
               <select
-                value={protocol}
-                onChange={(event) => setProtocol(event.target.value)}
+                value={draft.protocol}
+                onChange={(event) => onChange({ ...draft, protocol: event.target.value })}
                 className="h-9 w-full rounded-lg border border-line bg-white/[0.04] px-2.5 text-meta text-slate-200 outline-none focus:border-accent/40"
               >
                 <option value="openai" className="bg-ink-850">OpenAI Chat Completions</option>

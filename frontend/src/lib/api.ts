@@ -283,6 +283,7 @@ export const api = {
       api_key?: string;
       temperature?: number;
       max_tokens?: number;
+      protocol?: string;
     };
     embedding?: { provider: string; base_url?: string; model?: string; api_key?: string };
     rerank?: {

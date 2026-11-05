@@ -494,6 +494,8 @@ export interface LLMConfigView {
   temperature: number;
   max_tokens: number;
   configured: boolean;
+  /** wire 协议：openai | responses | anthropic */
+  protocol: string;
   role_models?: Record<string, string>;
 }
 

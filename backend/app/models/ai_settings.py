@@ -25,6 +25,8 @@ class AISettings(Base, TimestampMixin):
     llm_provider: Mapped[str] = mapped_column(String(48), nullable=False, default="qwen")
     llm_base_url: Mapped[str] = mapped_column(String(400), nullable=False, default="")
     llm_model: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    # OpenAI Chat Completions / OpenAI Responses / Anthropic Messages
+    llm_protocol: Mapped[str] = mapped_column(String(24), nullable=False, default="openai")
     llm_api_key: Mapped[str] = mapped_column(Text, nullable=False, default="")
     llm_temperature: Mapped[float] = mapped_column(nullable=False, default=0.1)
     llm_max_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=2048)
