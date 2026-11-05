@@ -136,6 +136,25 @@ export function AiPanel({
     resolveInteraction,
   } = useChatSession(workspaceId, activePath);
 
+
+  // Esc Esc 停止生成（与参考实现一致：两次 Esc 间隔小于 800ms）。
+  useEffect(() => {
+    let last = 0;
+    const handler = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !pending) return;
+      const now = Date.now();
+      if (now - last < 800) {
+        event.preventDefault();
+        last = 0;
+        stop();
+        return;
+      }
+      last = now;
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [pending, stop]);
+
   const [answer, setAnswer] = useState("");
   const [planOpen, setPlanOpen] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);

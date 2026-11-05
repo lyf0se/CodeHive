@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { MessageSquare, ShieldCheck } from "lucide-react";
 
 import { Button } from "@/components/ui/Button";
@@ -19,6 +20,26 @@ export function InlineInteraction({
   onResolve: (body: { approved?: boolean; answer?: string }) => Promise<void>;
 }) {
   const { t } = useI18n();
+
+  // 审批区键盘操作：Enter 允许一次，Esc 拒绝（输入框内不抢 Enter）。
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      const element = event.target as HTMLElement | null;
+      const typing = Boolean(element && /^(INPUT|TEXTAREA)$/.test(element.tagName));
+      if (event.key === "Escape") {
+        event.preventDefault();
+        void onResolve({ approved: false });
+        return;
+      }
+      if (event.key === "Enter" && interaction.kind === "approval" && !typing) {
+        event.preventDefault();
+        void onResolve({ approved: true });
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [interaction.kind, onResolve]);
+
   if (interaction.kind === "approval") {
     return (
       <div className="rounded-xl border border-amber/30 bg-amber/[0.06] p-3">
