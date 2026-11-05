@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Monitor, Moon, Settings2, Sun } from "lucide-react";
 
-import { Modal } from "@/components/ui/Modal";
+import { ShortcutsDialog } from "@/features/shortcuts/ShortcutsDialog";
 import { useI18n, useLocaleStore } from "@/i18n";
 import { SEND_BEHAVIORS, useSendBehavior } from "@/store/sendBehavior";
 import { CHAT_FONT_MAX, CHAT_FONT_MIN, useUiPrefs } from "@/store/uiPrefs";
@@ -237,31 +237,7 @@ export function AppSettingsRows() {
         </div>
       </section>
 
-      <Modal
-        open={shortcutsOpen}
-        onOpenChange={setShortcutsOpen}
-        title={t("set.shortcuts")}
-      >
-        <div className="space-y-1.5">
-          {[
-            ["Ctrl / ⌘ + K", t("set.scCommandPalette")],
-            ["Ctrl / ⌘ + S", t("set.scSaveFile")],
-            ["Enter", t("set.scSend")],
-            ["Shift + Enter", t("set.scNewline")],
-            ["Esc", t("set.scClose")],
-          ].map(([keys, label]) => (
-            <div
-              key={keys}
-              className="flex items-center justify-between gap-3 rounded-lg border border-line bg-white/[0.02] px-2.5 py-1.5"
-            >
-              <span className="text-meta text-slate-300">{label}</span>
-              <kbd className="rounded border border-line bg-ink-950/60 px-1.5 py-0.5 font-mono text-tiny text-slate-400">
-                {keys}
-              </kbd>
-            </div>
-          ))}
-        </div>
-      </Modal>
+      <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
     </>
   );
 }

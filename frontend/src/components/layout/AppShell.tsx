@@ -18,6 +18,7 @@ import { SettingsDialog } from "@/features/settings/SettingsDialog";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { useChatDraftStore } from "@/store/chatDraft";
+import { loadBindings, matchShortcut } from "@/lib/shortcuts";
 import { usePresentationStore } from "@/store/presentation";
 import { useWorkspaceStore } from "@/store/workspace";
 
@@ -155,34 +156,34 @@ export function AppShell() {
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      const meta = event.metaKey || event.ctrlKey;
-      const key = event.key.toLowerCase();
-      if (meta && event.altKey && key === "p") {
-        event.preventDefault();
-        usePresentationStore.getState().toggle();
-        return;
-      }
-      if (!meta) return;
-      if (event.shiftKey && key === "p") {
-        event.preventDefault();
-        setCommandOpen(true);
-        return;
-      }
-      if (key === "k") {
-        event.preventDefault();
-        if (current) setSearchOpen((value) => !value);
-      } else if (key === "p") {
-        event.preventDefault();
-        if (current) setQuickOpen(true);
-      } else if (key === "b") {
-        event.preventDefault();
-        setLayout((value) => ({ ...value, sideOpen: !value.sideOpen }));
-      } else if (key === "j") {
-        event.preventDefault();
-        setLayout((value) => ({ ...value, panelOpen: !value.panelOpen }));
-      } else if (key === "i") {
-        event.preventDefault();
-        if (current) setLayout((value) => ({ ...value, aiOpen: !value.aiOpen }));
+      // 键位来自快捷键注册表（设置里可改，存 localStorage）。
+      const id = matchShortcut(event, loadBindings());
+      if (!id) return;
+      event.preventDefault();
+      switch (id) {
+        case "commandPalette":
+          setCommandOpen(true);
+          break;
+        case "search":
+          if (current) setSearchOpen((value) => !value);
+          break;
+        case "quickOpen":
+          if (current) setQuickOpen(true);
+          break;
+        case "toggleSidebar":
+          setLayout((value) => ({ ...value, sideOpen: !value.sideOpen }));
+          break;
+        case "togglePanel":
+          setLayout((value) => ({ ...value, panelOpen: !value.panelOpen }));
+          break;
+        case "toggleAi":
+          if (current) setLayout((value) => ({ ...value, aiOpen: !value.aiOpen }));
+          break;
+        case "presentation":
+          usePresentationStore.getState().toggle();
+          break;
+        default:
+          break;
       }
     };
     window.addEventListener("keydown", handler);
