@@ -390,6 +390,41 @@ async def _run_tool_loop(
                     )
                     continue
 
+                if (
+                    stream is not None
+                    and _builtin_approval_required(
+                        call.name, call.arguments, prepared.approval_mode
+                    )
+                ):
+                    item = interactions.create(
+                        "approval", {"tool": call.name, "args": call.arguments}
+                    )
+                    yield "approval", {
+                        "id": item.id,
+                        "tool": call.name,
+                        "args": summarize_arguments(call.arguments),
+                    }
+                    decision = await interactions.wait(item)
+                    if not decision or not decision.get("approved"):
+                        output = {
+                            "ok": False,
+                            "error": "user rejected the tool call",
+                        }
+                        yield "step", {
+                            "id": call.id,
+                            "tool": call.name,
+                            "status": "error",
+                            "summary": "rejected",
+                        }
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": call.id,
+                                "content": tool_message_content(call.name, output),
+                            }
+                        )
+                        continue
+
                 if _approval_required(call.name, mapping, prepared.approval_mode):
                     entry = mapping[call.name]
                     item = interactions.create(
@@ -548,6 +583,36 @@ def _tool_is_read_only(name: str) -> bool:
     # MCP 工具名是 ``server__tool``，只看工具本身的名字。
     tool = name.split("__", 1)[-1] if "__" in name else name
     return tool.lower().startswith(_READ_ONLY_TOOL_PREFIXES)
+
+
+# 会改动工作区或执行进程的内置工具：与 MCP 工具一样按权限模式区分。
+_WRITE_TOOLS = frozenset({"write_file", "apply_patch", "edit_file", "patch"})
+_EXEC_TOOLS = frozenset({"run_command", "run_tests", "run_python", "shell"})
+
+
+def _builtin_approval_required(name: str, arguments: str, mode: str) -> bool:
+    """内置工具是否需要人工批准。
+
+    - ask：写文件、执行命令/测试都要确认（默认最保守）；
+    - auto：仅危险命令（删除、强推、sudo 等）确认；
+    - full：不确认。
+    只读工具（read_file / search_code / 记忆读取等）从不拦截。
+    """
+    if name not in _WRITE_TOOLS and name not in _EXEC_TOOLS:
+        return False
+    if mode == "full":
+        return False
+    if mode == "auto":
+        if name not in _EXEC_TOOLS:
+            return False
+        from app.skills.commands import is_dangerous_command
+
+        try:
+            command = str(json.loads(arguments or "{}").get("command") or "")
+        except (ValueError, TypeError, AttributeError):
+            command = ""
+        return is_dangerous_command(command)
+    return True
 
 
 def _approval_required(
