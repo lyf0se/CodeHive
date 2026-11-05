@@ -1,11 +1,23 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai import model_directory
 from app.ai.runtime import current
 from app.core.db import get_db
-from app.schemas.ai import AIConfigUpdate, AIConfigView, AITestRequest, AITestResult
+from app.schemas.ai import (
+    AIConfigUpdate,
+    AIConfigView,
+    AITestRequest,
+    AITestResult,
+    ModelEntryOut,
+    ModelFetchRequest,
+    ModelFetchOut,
+    ModelUpsertRequest,
+)
 from app.services import ai_settings_service
 
 router = APIRouter(prefix="/ai", tags=["ai"])
@@ -23,6 +35,48 @@ async def update_ai_config(
 ) -> AIConfigView:
     config = await ai_settings_service.update(db, payload)
     return ai_settings_service.view_of(config)
+
+
+@router.get("/models", response_model=list[ModelEntryOut])
+async def list_model_entries(
+    provider: str | None = None,
+    modality: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> list[ModelEntryOut]:
+    rows = await model_directory.list_entries(db, provider_id=provider, modality=modality)
+    return [ModelEntryOut.model_validate(row) for row in rows]
+
+
+@router.post("/models/fetch", response_model=ModelFetchOut)
+async def fetch_provider_model_list(payload: ModelFetchRequest) -> ModelFetchOut:
+    """用供应商 key 拉取远端模型列表（预览，不落库）。"""
+    try:
+        result = await model_directory.fetch_provider_models(
+            payload.provider_id,
+            base_url=payload.base_url,
+            api_key=payload.api_key,
+        )
+    except Exception as exc:  # base_url 非法 / 供应商未知等
+        raise HTTPException(status_code=400, detail=str(exc)[:300]) from exc
+    return ModelFetchOut.model_validate(result)
+
+
+@router.put("/models", response_model=list[ModelEntryOut])
+async def upsert_model_entries(
+    payload: ModelUpsertRequest,
+    db: AsyncSession = Depends(get_db),
+) -> list[ModelEntryOut]:
+    rows = await model_directory.upsert_entries(
+        db, payload.provider_id, [item.model_dump() for item in payload.items]
+    )
+    return [ModelEntryOut.model_validate(row) for row in rows]
+
+
+@router.delete("/models/{entry_id}", status_code=204)
+async def delete_model_entry(entry_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> None:
+    deleted = await model_directory.delete_entry(db, entry_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="model entry not found")
 
 
 @router.post("/test", response_model=AITestResult)

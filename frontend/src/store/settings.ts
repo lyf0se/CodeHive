@@ -3,12 +3,14 @@ import { create } from "zustand";
 export type SettingsSection =
   | "general"
   | "appearance"
+  | "chat"
   | "ai"
+  | "memory"
   | "skills"
   | "mcp"
+  | "security"
   | "sessions"
-  | "knowledge"
-  | "about";
+  | "knowledge";
 
 interface SettingsState {
   open: boolean;

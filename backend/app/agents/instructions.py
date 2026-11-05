@@ -10,6 +10,10 @@
 
 不读取 `~/.agents/AGENT.md`。单文件与合计都有上限（合计 32 KiB，与 Codex 的
 project_doc_max_bytes 默认值一致）。
+
+信任门（审计遗留·wave-2 instructions 单元）：2–5 读的都是被摄取仓库的内容，
+可能携带指令注入——与 hooks/mcp/skills 共用同一信任门：全局
+WORKSPACE_EXEC_CONFIG=deny 且工作区未标记信任时，只加载第 1 级。
 """
 
 from __future__ import annotations
@@ -17,7 +21,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.core.security import PathEscapeError, resolve_within
+from app.core.security import (
+    PathEscapeError,
+    is_repo_exec_config_trusted,
+    resolve_within,
+)
 
 MAX_TOTAL_CHARS = 32 * 1024
 OVERRIDE_NAME = "AGENT.override.md"
@@ -106,11 +114,19 @@ def load_instructions(root: Path, focus: str | None = None) -> AgentInstructions
     home = Path.home()
     candidates: list[InstructionFile | None] = [
         _read(home / ".codehive" / DEFAULT_NAME, "global"),
-        _pick(root, "project"),
-        _read(root / ".agents" / DEFAULT_NAME, "project"),
-        _read(root / ".codehive" / DEFAULT_NAME, "project"),
     ]
-    candidates.extend(_pick(item, "nested") for item in nested_directories(root, focus))
+    # 仓库级指令受信任门控制：未信任的工作区只注入用户全局文件。
+    if is_repo_exec_config_trusted(root):
+        candidates.extend(
+            [
+                _pick(root, "project"),
+                _read(root / ".agents" / DEFAULT_NAME, "project"),
+                _read(root / ".codehive" / DEFAULT_NAME, "project"),
+            ]
+        )
+        candidates.extend(
+            _pick(item, "nested") for item in nested_directories(root, focus)
+        )
 
     files: list[InstructionFile] = []
     remaining = MAX_TOTAL_CHARS

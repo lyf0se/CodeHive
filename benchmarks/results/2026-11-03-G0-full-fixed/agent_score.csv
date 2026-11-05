@@ -1,0 +1,3 @@
+﻿arm,tasks,correctness_mean,minimality_mean,test_result_mean,hallucination_rate,successes,success_rate
+G0,16,1.9375,2.0000,1.9375,0.0000,15,0.9375
+ALL,16,1.9375,2.0000,1.9375,0.0000,15,0.9375

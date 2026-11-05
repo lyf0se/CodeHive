@@ -4,10 +4,13 @@ services:
     container_name: codehive-postgres
     environment:
       POSTGRES_USER: codehive
-      POSTGRES_PASSWORD: codehive
+      # 密码走 .env 插值（compose 自动读取项目根目录的 .env），默认与
+      # DATABASE_URL 里的 codehive 保持一致；不要把真实密码提交进仓库。
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-codehive}
       POSTGRES_DB: codehive
     ports:
-      - "5433:5432"
+      # 只绑定回环：数据库里存着明文的 provider key（审计遗留项）。
+      - "127.0.0.1:5433:5432"
     volumes:
       - codehive_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -16,19 +19,5 @@ services:
       timeout: 5s
       retries: 20
 
-  redis:
-    image: redis:7-alpine
-    container_name: codehive-redis
-    ports:
-      - "6380:6379"
-    volumes:
-      - codehive_redis:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-
 volumes:
   codehive_pgdata:
-  codehive_redis:

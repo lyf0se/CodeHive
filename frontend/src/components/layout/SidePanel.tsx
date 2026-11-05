@@ -1,37 +1,43 @@
 import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronRight,
+  Copy,
   FileCode2,
   FlaskConical,
+  Folder,
+  FolderOpen,
   GitBranch,
+  Plus,
   Search as SearchIcon,
+  Trash2,
   Workflow,
-  X,
 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { toast } from "sonner";
 
 import { FileTree } from "@/components/code/FileTree";
 import { SymbolPane } from "@/components/code/SymbolPane";
+import { DocsView } from "@/features/docs/DocsView";
 import { StatusBadge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
+import { PaneHeader } from "@/components/ui/PaneHeader";
 import { PageLoading, Spinner } from "@/components/ui/Spinner";
 import type { SideView } from "@/components/layout/ActivityBar";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
-import type { Workspace } from "@/lib/types";
+import type { GitChange, Workspace, Worktree } from "@/lib/types";
 import { cn, timeAgo } from "@/lib/utils";
 
 export function SidePanel({
   workspace,
   view,
   width,
-  onClose,
 }: {
   workspace?: Workspace;
   view: SideView;
   width: number;
-  onClose: () => void;
 }) {
   const { t } = useI18n();
   const navigate = useNavigate();
@@ -47,9 +53,12 @@ export function SidePanel({
     navigate(`/w/${workspaceId}/code${query}`);
   };
 
-  const openDiff = (path: string) => {
+  const openDiff = (path: string, base?: string) => {
     if (!workspaceId) return;
-    navigate(`/w/${workspaceId}/code?path=${encodeURIComponent(path)}&diff=1`);
+    const query = `?path=${encodeURIComponent(path)}&diff=1${
+      base ? `&base=${encodeURIComponent(base)}` : ""
+    }`;
+    navigate(`/w/${workspaceId}/code${query}`);
   };
 
   return (
@@ -57,58 +66,41 @@ export function SidePanel({
       className="flex min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-line bg-ink-900/30"
       style={{ width }}
     >
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line px-2">
-        {view === "explorer" ? (
-          <div className="flex items-center gap-1">
-            {(
-              [
-                { key: "files" as const, label: t("panel.files") },
-                { key: "outline" as const, label: t("ex.outline") },
-              ]
-            ).map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => setExplorerTab(item.key)}
-                className={cn(
-                  "rounded px-1.5 py-0.5 text-[10px] transition",
-                  explorerTab === item.key
-                    ? "bg-white/[0.06] text-slate-200"
-                    : "text-slate-500 hover:text-slate-300",
-                )}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        ) : (
-          <span className="mono-label truncate">
-            {t(
-              view === "search"
-                ? "search.title"
-                : view === "scm"
-                  ? "nav.sourceControl"
-                  : view === "tests"
-                    ? "nav.tests"
-                    : "nav.runs",
-            )}
-          </span>
-        )}
-        {view === "explorer" ? null : (
-          <button
-            type="button"
-            onClick={onClose}
-            className="ml-auto rounded p-0.5 text-slate-600 transition hover:text-slate-300"
-            aria-label={t("common.close")}
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        )}
-      </div>
+      <PaneHeader
+        title={
+          view === "explorer"
+            ? undefined
+            : t(
+                view === "search"
+                  ? "search.title"
+                  : view === "docs"
+                    ? "nav.docs"
+                    : view === "scm"
+                      ? "nav.sourceControl"
+                      : view === "tests"
+                        ? "nav.tests"
+                        : "nav.runs",
+              )
+        }
+        tabs={
+          view === "explorer"
+            ? {
+                value: explorerTab,
+                ariaLabel: t("nav.explorer"),
+                options: [
+                  { value: "files", label: t("panel.files") },
+                  { value: "outline", label: t("ex.outline") },
+                ],
+                onChange: (value) =>
+                  setExplorerTab(value === "outline" ? "outline" : "files"),
+              }
+            : undefined
+        }
+      />
 
       <div className="min-h-0 flex-1 overflow-hidden">
         {!workspaceId ? (
-          <p className="px-3 py-4 text-[11px] text-slate-600">{t("panel.noWorkspace")}</p>
+          <p className="px-3 py-4 text-meta text-slate-600">{t("panel.noWorkspace")}</p>
         ) : view === "explorer" ? (
           explorerTab === "outline" ? (
             <SymbolPane
@@ -124,6 +116,8 @@ export function SidePanel({
           )
         ) : view === "search" ? (
           <SearchView workspaceId={workspaceId} onOpen={openFile} />
+        ) : view === "docs" ? (
+          <DocsView workspaceId={workspaceId} />
         ) : view === "scm" ? (
           <ScmView workspaceId={workspaceId} onOpen={openFile} onOpenDiff={openDiff} />
         ) : view === "tests" ? (
@@ -167,17 +161,17 @@ function SearchView({
             value={term}
             onChange={(event) => setTerm(event.target.value)}
             placeholder={t("ex.searchKb")}
-            className="h-8 pl-8 text-[11.5px]"
+            className="h-8 pl-8 text-meta"
           />
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-1">
         {results.isFetching ? (
-          <div className="flex items-center gap-2 px-2 py-3 text-[10.5px] text-slate-500">
+          <div className="flex items-center gap-2 px-2 py-3 text-micro text-slate-500">
             <Spinner className="h-3 w-3" /> {t("ex.retrieving")}
           </div>
         ) : debounced.length > 1 && !results.data?.length ? (
-          <p className="px-2 py-3 text-[10.5px] text-slate-600">{t("ex.noHits")}</p>
+          <p className="px-2 py-3 text-micro text-slate-600">{t("ex.noHits")}</p>
         ) : null}
         {(results.data ?? []).map((hit) => (
           <button
@@ -188,13 +182,13 @@ function SearchView({
           >
             <div className="flex items-center gap-1.5">
               <FileCode2 className="h-3 w-3 shrink-0 text-accent/60" />
-              <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-300">
+              <span className="min-w-0 flex-1 truncate font-mono text-micro text-slate-300">
                 {hit.path}:{hit.start_line}
               </span>
               <ChevronRight className="h-3 w-3 shrink-0 text-slate-600 opacity-0 transition group-hover:opacity-100" />
             </div>
             {hit.symbol_name ? (
-              <div className="truncate font-mono text-[9px] text-slate-600">{hit.symbol_name}</div>
+              <div className="truncate font-mono text-tiny text-slate-600">{hit.symbol_name}</div>
             ) : null}
           </button>
         ))}
@@ -226,10 +220,10 @@ function TestsView({ workspaceId }: { workspaceId: string }) {
           >
             <StatusBadge status={run.status} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate font-mono text-[10px] text-slate-300">
+              <span className="block truncate font-mono text-micro text-slate-300">
                 {run.command || t("nav.tests")}
               </span>
-              <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[9px] text-slate-600">
+              <span className="mt-0.5 flex items-center gap-1.5 font-mono text-tiny text-slate-600">
                 <FlaskConical className="h-2.5 w-2.5" />
                 {timeAgo(run.created_at)}
                 {run.summary?.passed ? ` · ${run.summary.passed} passed` : ""}
@@ -238,7 +232,7 @@ function TestsView({ workspaceId }: { workspaceId: string }) {
           </button>
         ))
       ) : (
-        <p className="px-2 py-3 text-[10.5px] text-slate-600">{t("panel.noTests")}</p>
+        <p className="px-2 py-3 text-micro text-slate-600">{t("panel.noTests")}</p>
       )}
     </div>
   );
@@ -267,8 +261,8 @@ function RunsView({ workspaceId }: { workspaceId: string }) {
           >
             <StatusBadge status={run.status} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[11px] text-slate-300">{run.goal}</span>
-              <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[9px] text-slate-600">
+              <span className="block truncate text-meta text-slate-300">{run.goal}</span>
+              <span className="mt-0.5 flex items-center gap-1.5 font-mono text-tiny text-slate-600">
                 <Workflow className="h-2.5 w-2.5" />
                 {timeAgo(run.created_at)}
               </span>
@@ -276,9 +270,174 @@ function RunsView({ workspaceId }: { workspaceId: string }) {
           </button>
         ))
       ) : (
-        <p className={cn("px-2 py-3 text-[10.5px] text-slate-600")}>{t("runs.emptyTitle")}</p>
+        <p className={cn("px-2 py-3 text-micro text-slate-600")}>{t("runs.emptyTitle")}</p>
       )}
     </div>
+  );
+}
+
+interface ChangeTreeNode {
+  name: string;
+  path: string;
+  children: Map<string, ChangeTreeNode>;
+  change?: GitChange;
+}
+
+function buildChangeTree(changes: GitChange[]): ChangeTreeNode {
+  const root: ChangeTreeNode = { name: "", path: "", children: new Map() };
+  for (const change of changes) {
+    const parts = change.path.split("/").filter(Boolean);
+    let node = root;
+    let current = "";
+    parts.forEach((part, index) => {
+      current = current ? `${current}/${part}` : part;
+      let child = node.children.get(part);
+      if (!child) {
+        child = { name: part, path: current, children: new Map() };
+        node.children.set(part, child);
+      }
+      node = child;
+      if (index === parts.length - 1) node.change = change;
+    });
+  }
+  return root;
+}
+
+function ScmChangeRow({
+  change,
+  label,
+  statusText,
+  level = 0,
+  base,
+  onOpen,
+  onOpenDiff,
+}: {
+  change: GitChange;
+  label: string;
+  statusText: (status: string) => string;
+  level?: number;
+  base: string;
+  onOpen: (path: string) => void;
+  onOpenDiff: (path: string, base?: string) => void;
+}) {
+  const { t } = useI18n();
+  const additions = change.additions ?? 0;
+  const deletions = change.deletions ?? 0;
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => onOpenDiff(change.path, base || undefined)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onOpenDiff(change.path, base || undefined);
+        }
+      }}
+      title={t("scm.viewDiff")}
+      className="group mb-0.5 flex w-full cursor-pointer items-center gap-2 rounded-md py-1 pr-1.5 text-left transition hover:bg-white/[0.04]"
+      style={{ paddingLeft: `${6 + level * 12}px` }}
+    >
+      <span
+        title={`${change.status} · ${statusText(change.status)}`}
+        className={cn(
+          "w-4 shrink-0 text-center font-mono text-tiny",
+          change.status.includes("D")
+            ? "text-rose"
+            : change.status.includes("A")
+              ? "text-mint"
+              : "text-amber",
+        )}
+      >
+        {change.status}
+      </span>
+      <span
+        className="min-w-0 flex-1 truncate font-mono text-micro text-slate-300"
+        title={change.old_path ? `${change.old_path} → ${change.path}` : change.path}
+      >
+        {label}
+      </span>
+      {additions || deletions ? (
+        <span className="flex shrink-0 items-center gap-1 font-mono text-tiny">
+          <span className="text-mint">+{additions}</span>
+          <span className="text-rose">-{deletions}</span>
+        </span>
+      ) : null}
+      <button
+        type="button"
+        aria-label={t("scm.openFile")}
+        title={t("scm.openFile")}
+        disabled={change.status.includes("D")}
+        onClick={(event) => {
+          event.stopPropagation();
+          onOpen(change.path);
+        }}
+        className={cn(
+          "shrink-0 rounded p-0.5 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-0",
+          !additions && !deletions && "ml-auto",
+        )}
+      >
+        <FileCode2 className="h-3 w-3" />
+      </button>
+    </div>
+  );
+}
+
+function ScmChangeTree({
+  node,
+  level,
+  statusText,
+  base,
+  onOpen,
+  onOpenDiff,
+}: {
+  node: ChangeTreeNode;
+  level: number;
+  statusText: (status: string) => string;
+  base: string;
+  onOpen: (path: string) => void;
+  onOpenDiff: (path: string, base?: string) => void;
+}) {
+  const children = [...node.children.values()].sort((a, b) => {
+    const aDir = a.change ? 1 : 0;
+    const bDir = b.change ? 1 : 0;
+    return aDir - bDir || a.name.localeCompare(b.name);
+  });
+  return (
+    <>
+      {children.map((child) =>
+        child.change ? (
+          <ScmChangeRow
+            key={child.path}
+            change={child.change}
+            label={child.name}
+            statusText={statusText}
+            level={level}
+            base={base}
+            onOpen={onOpen}
+            onOpenDiff={onOpenDiff}
+          />
+        ) : (
+          <div key={child.path}>
+            <div
+              className="flex items-center gap-1.5 py-0.5 font-mono text-tiny text-slate-500"
+              style={{ paddingLeft: `${6 + level * 12}px` }}
+            >
+              <Folder className="h-3 w-3 shrink-0 text-accent/60" />
+              <span className="truncate">{child.name}</span>
+            </div>
+            <ScmChangeTree
+              node={child}
+              level={level + 1}
+              statusText={statusText}
+              base={base}
+              onOpen={onOpen}
+              onOpenDiff={onOpenDiff}
+            />
+          </div>
+        ),
+      )}
+    </>
   );
 }
 
@@ -289,14 +448,73 @@ export function ScmView({
 }: {
   workspaceId: string;
   onOpen: (path: string, line?: number) => void;
-  onOpenDiff: (path: string) => void;
+  onOpenDiff: (path: string, base?: string) => void;
 }) {
   const { t } = useI18n();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [base, setBase] = useState("");
+  const [layout, setLayout] = useState<"list" | "tree">("list");
+  const [creatingWorktree, setCreatingWorktree] = useState(false);
+  const [worktreeName, setWorktreeName] = useState("");
   const git = useQuery({
-    queryKey: ["git", workspaceId],
-    queryFn: () => api.gitStatus(workspaceId),
+    queryKey: base ? ["git", workspaceId, base] : ["git", workspaceId],
+    queryFn: () => api.gitStatus(workspaceId, base || undefined),
     refetchInterval: 15_000,
   });
+  const worktrees = useQuery({
+    queryKey: ["worktrees", workspaceId],
+    queryFn: () => api.worktrees(workspaceId),
+    refetchInterval: 15_000,
+  });
+  const createWorktree = useMutation({
+    mutationFn: (name: string) => api.createWorktree(workspaceId, { name }),
+    onSuccess: () => {
+      toast.success(t("scm.worktreeCreated"));
+      setCreatingWorktree(false);
+      setWorktreeName("");
+      queryClient.invalidateQueries({ queryKey: ["worktrees", workspaceId] });
+    },
+    onError: (error: Error) =>
+      toast.error(t("scm.worktreeFailed"), { description: error.message }),
+  });
+  const removeWorktree = useMutation({
+    mutationFn: (path: string) => api.removeWorktree(workspaceId, path, true),
+    onSuccess: () => {
+      toast.success(t("scm.worktreeRemoved"));
+      queryClient.invalidateQueries({ queryKey: ["worktrees", workspaceId] });
+    },
+    onError: (error: Error) =>
+      toast.error(t("scm.worktreeFailed"), { description: error.message }),
+  });
+  const openWorktree = useMutation({
+    mutationFn: async (worktree: Worktree) => {
+      const workspace = await api.openWorktree(workspaceId, worktree.path);
+      if (!workspace.active_index_job_id) {
+        try {
+          await api.startIndex(workspace.id);
+        } catch {
+          /* 索引可以稍后手动建立 */
+        }
+      }
+      return workspace;
+    },
+    onSuccess: (workspace) => {
+      queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+      toast.success(t("scm.worktreeOpened", { name: workspace.name }));
+      navigate(`/w/${workspace.id}/code`);
+    },
+    onError: (error: Error) =>
+      toast.error(t("scm.worktreeFailed"), { description: error.message }),
+  });
+  const copyWorktreePath = async (path: string) => {
+    try {
+      await navigator.clipboard.writeText(path);
+      toast.success(t("scm.worktreeCopied"));
+    } catch {
+      toast.error(t("scm.worktreeFailed"));
+    }
+  };
 
   const statusText = (status: string) => {
     const key = status.trim() || "??";
@@ -311,12 +529,13 @@ export function ScmView({
   if (git.isLoading) return <PageLoading label={t("common.loading")} />;
   const data = git.data;
   if (!data?.available) {
-    return <p className="px-3 py-4 text-[11px] text-slate-600">{t("scm.unavailable")}</p>;
+    return <p className="px-3 py-4 text-meta text-slate-600">{t("scm.unavailable")}</p>;
   }
+  const tree = buildChangeTree(data.changes);
 
   return (
     <div className="h-full overflow-y-auto p-2">
-      <div className="flex items-center gap-1.5 px-1 pb-2 font-mono text-[10px] text-slate-400">
+      <div className="flex items-center gap-1.5 px-1 pb-2 font-mono text-micro text-slate-400">
         <GitBranch className="h-3 w-3" />
         <span className="truncate">{data.branch || "—"}</span>
         <span className="ml-auto shrink-0 text-slate-600">
@@ -324,68 +543,213 @@ export function ScmView({
         </span>
       </div>
 
-      {data.changes.length ? (
-        <p className="px-1 pb-1.5 font-mono text-[9px] text-slate-600">{t("scm.legend")}</p>
-      ) : null}
-
-      {data.changes.map((change) => (
-        <div
-          key={`${change.status}-${change.path}`}
-          role="button"
-          tabIndex={0}
-          onClick={() => onOpenDiff(change.path)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              onOpenDiff(change.path);
-            }
-          }}
-          title={t("scm.viewDiff")}
-          className="group mb-0.5 flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.04]"
+      <div className="mb-1 flex items-center gap-1 px-1">
+        <select
+          value={base}
+          onChange={(event) => setBase(event.target.value)}
+          aria-label={t("scm.base")}
+          className="h-6 max-w-[112px] rounded border border-line bg-ink-950/40 px-1 font-mono text-tiny text-slate-400 outline-none"
         >
-          <span
-            title={`${change.status} · ${statusText(change.status)}`}
+          <option value="">{t("scm.baseWorking")}</option>
+          <option value="HEAD">HEAD</option>
+          <option value="origin/HEAD">{t("scm.baseRemote")}</option>
+        </select>
+        <div className="ml-auto flex items-center rounded border border-line bg-ink-950/40 p-0.5 font-mono text-tiny">
+          <button
+            type="button"
+            aria-pressed={layout === "list"}
+            onClick={() => setLayout("list")}
             className={cn(
-              "w-4 shrink-0 text-center font-mono text-[9px]",
-              change.status.includes("D")
-                ? "text-rose"
-                : change.status.includes("A")
-                  ? "text-mint"
-                  : "text-amber",
+              "rounded px-1.5 py-0.5 transition",
+              layout === "list"
+                ? "bg-white/[0.08] text-slate-200"
+                : "text-slate-500 hover:text-slate-300",
             )}
           >
-            {change.status}
-          </span>
-          <span
-            className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-300"
-            title={change.old_path ? `${change.old_path} → ${change.path}` : change.path}
+            {t("scm.viewList")}
+          </button>
+          <button
+            type="button"
+            aria-pressed={layout === "tree"}
+            onClick={() => setLayout("tree")}
+            className={cn(
+              "rounded px-1.5 py-0.5 transition",
+              layout === "tree"
+                ? "bg-white/[0.08] text-slate-200"
+                : "text-slate-500 hover:text-slate-300",
+            )}
           >
-            {change.path}
+            {t("scm.viewTree")}
+          </button>
+        </div>
+      </div>
+
+      {data.error ? (
+        <p className="px-1 pb-2 font-mono text-tiny text-rose">{data.error}</p>
+      ) : null}
+
+      {data.changes.length ? (
+        <p className="px-1 pb-1.5 font-mono text-tiny text-slate-600">{t("scm.legend")}</p>
+      ) : null}
+
+      {layout === "list"
+        ? data.changes.map((change) => (
+            <ScmChangeRow
+              key={`${change.status}-${change.path}`}
+              change={change}
+              label={change.path}
+              statusText={statusText}
+              base={base}
+              onOpen={onOpen}
+              onOpenDiff={onOpenDiff}
+            />
+          ))
+        : (
+            <ScmChangeTree
+              node={tree}
+              level={0}
+              statusText={statusText}
+              base={base}
+              onOpen={onOpen}
+              onOpenDiff={onOpenDiff}
+            />
+          )}
+
+      {!data.changes.length ? (
+        <p className="px-1.5 py-2 text-micro text-slate-600">
+          {base ? t("scm.cleanVs", { base }) : t("scm.clean")}
+        </p>
+      ) : null}
+
+      <div className="mt-3 border-t border-line pt-2">
+        <div className="flex items-center gap-1.5 px-1">
+          <GitBranch className="h-3 w-3 text-accent/60" />
+          <span className="mono-label">{t("scm.worktrees")}</span>
+          <span className="font-mono text-tiny text-slate-600">
+            {worktrees.data?.length ?? 0}
           </span>
           <button
             type="button"
-            aria-label={t("scm.openFile")}
-            title={t("scm.openFile")}
-            disabled={change.status.includes("D")}
-            onClick={(event) => {
-              event.stopPropagation();
-              onOpen(change.path);
-            }}
-            className="shrink-0 rounded p-0.5 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-0"
+            onClick={() => setCreatingWorktree((value) => !value)}
+            title={t("scm.worktreeNew")}
+            aria-label={t("scm.worktreeNew")}
+            className="ml-auto rounded p-0.5 text-slate-600 transition hover:text-slate-200"
           >
-            <FileCode2 className="h-3 w-3" />
+            <Plus className="h-3 w-3" />
           </button>
         </div>
-      ))}
-      {!data.changes.length ? (
-        <p className="px-1.5 py-2 text-[10.5px] text-slate-600">{t("scm.clean")}</p>
-      ) : null}
+
+        {creatingWorktree ? (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (worktreeName.trim()) createWorktree.mutate(worktreeName.trim());
+            }}
+            className="flex items-center gap-1 px-1 pt-1"
+          >
+            <Input
+              autoFocus
+              value={worktreeName}
+              onChange={(event) => setWorktreeName(event.target.value)}
+              placeholder={t("scm.worktreeName")}
+              className="h-6 min-w-0 flex-1 text-tiny"
+            />
+            <Button
+              type="submit"
+              size="sm"
+              variant="primary"
+              loading={createWorktree.isPending}
+              disabled={!worktreeName.trim()}
+              className="h-6 px-2 text-tiny"
+            >
+              {t("scm.worktreeCreate")}
+            </Button>
+          </form>
+        ) : null}
+
+        {worktrees.isLoading ? (
+          <div className="px-1 py-2">
+            <Spinner />
+          </div>
+        ) : worktrees.data?.length ? (
+          worktrees.data.map((worktree: Worktree) => (
+            <div
+              key={worktree.path}
+              className="group flex items-start gap-1.5 rounded px-1 py-1 transition hover:bg-white/[0.03]"
+            >
+              <GitBranch className="mt-0.5 h-3 w-3 shrink-0 text-accent/60" />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1 font-mono text-tiny text-slate-300">
+                  <span className="truncate">
+                    {worktree.branch || t("scm.worktreeDetached")}
+                  </span>
+                  {worktree.primary ? (
+                    <span className="shrink-0 rounded border border-line px-1 text-tiny text-slate-600">
+                      {t("scm.worktreePrimary")}
+                    </span>
+                  ) : null}
+                </div>
+                <div
+                  className="truncate font-mono text-tiny text-slate-600"
+                  title={worktree.path}
+                >
+                  {worktree.path}
+                </div>
+              </div>
+              {!worktree.primary ? (
+                <button
+                  type="button"
+                  onClick={() => openWorktree.mutate(worktree)}
+                  title={t("scm.worktreeOpen")}
+                  aria-label={t("scm.worktreeOpen")}
+                  className="rounded p-0.5 text-slate-600 opacity-0 transition hover:text-accent-soft focus-visible:opacity-100 group-hover:opacity-100"
+                >
+                  <FolderOpen className="h-3 w-3" />
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => void copyWorktreePath(worktree.path)}
+                title={t("scm.worktreeCopy")}
+                aria-label={t("scm.worktreeCopy")}
+                className="rounded p-0.5 text-slate-600 opacity-0 transition hover:text-slate-200 focus-visible:opacity-100 group-hover:opacity-100"
+              >
+                <Copy className="h-3 w-3" />
+              </button>
+              {!worktree.primary ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const label = worktree.branch || worktree.name;
+                    if (
+                      window.confirm(
+                        t("scm.worktreeRemoveConfirm", { name: label }),
+                      )
+                    ) {
+                      removeWorktree.mutate(worktree.path);
+                    }
+                  }}
+                  title={t("scm.worktreeRemove")}
+                  aria-label={t("scm.worktreeRemove")}
+                  className="rounded p-0.5 text-slate-600 opacity-0 transition hover:text-rose focus-visible:opacity-100 group-hover:opacity-100"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              ) : null}
+            </div>
+          ))
+        ) : (
+          <p className="px-1.5 py-2 text-micro text-slate-600">
+            {t("scm.worktreeEmpty")}
+          </p>
+        )}
+      </div>
 
       <div className="mono-label mt-3 px-1 pb-1">{t("scm.commits")}</div>
       {data.commits.map((commit) => (
         <div key={commit.sha} className="flex items-start gap-2 px-1.5 py-1">
-          <span className="shrink-0 font-mono text-[9px] text-accent/70">{commit.sha}</span>
-          <span className="min-w-0 flex-1 truncate text-[10.5px] text-slate-400">
+          <span className="shrink-0 font-mono text-tiny text-accent/70">{commit.sha}</span>
+          <span className="min-w-0 flex-1 truncate text-micro text-slate-400">
             {commit.subject}
           </span>
         </div>

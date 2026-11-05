@@ -24,6 +24,59 @@ export interface Workspace {
   updated_at: string;
 }
 
+/** 仓库级执行配置（hooks/mcp/skills）的信任状态。 */
+export interface ExecTrustState {
+  trusted: boolean;
+  global_allow: boolean;
+}
+
+/** Token 用量（/metrics/usage）：对话与多智能体两条链路按天聚合。 */
+export interface UsageBucket {
+  date: string;
+  chat_in: number;
+  chat_out: number;
+  agent_in: number;
+  agent_out: number;
+}
+
+export interface UsageSummary {
+  days: number;
+  totals: { tokens_in: number; tokens_out: number; total: number };
+  chat: { tokens_in: number; tokens_out: number };
+  agent: { tokens_in: number; tokens_out: number };
+  series: UsageBucket[];
+}
+
+/** 模型目录（CR·模型配置）：供应商下已登记的模型与元数据。 */
+export type ModelModality = "chat" | "vision" | "embedding" | "rerank";
+
+export interface ModelEntry {
+  id: string;
+  provider_id: string;
+  model_id: string;
+  display_name: string;
+  modality: ModelModality;
+  context_tokens: number | null;
+  max_output_tokens: number | null;
+  enabled: boolean;
+  source: string;
+}
+
+export interface ModelFetchItem {
+  model_id: string;
+  known: boolean;
+  suggested_modality: ModelModality;
+  suggested_context_tokens: number | null;
+  suggested_max_output_tokens: number | null;
+}
+
+export interface ModelFetchResult {
+  provider_id: string;
+  base_url: string;
+  models: ModelFetchItem[];
+  error: string;
+}
+
 export interface IndexJob {
   id: string;
   workspace_id: string;
@@ -76,6 +129,8 @@ export interface GitChange {
   status: string;
   path: string;
   old_path?: string;
+  additions?: number;
+  deletions?: number;
 }
 
 export interface GitStatus {
@@ -84,6 +139,7 @@ export interface GitStatus {
   changes: GitChange[];
   commits: { sha: string; subject: string }[];
   error: string;
+  base?: string;
 }
 
 export interface GitDiff {
@@ -96,6 +152,19 @@ export interface GitDiff {
   binary: boolean;
   truncated: boolean;
   error: string;
+  base?: string;
+}
+
+export interface Worktree {
+  path: string;
+  branch: string;
+  head: string;
+  name: string;
+  primary: boolean;
+  detached: boolean;
+  locked: boolean;
+  bare: boolean;
+  managed: boolean;
 }
 
 export interface FileContent {
@@ -150,6 +219,12 @@ export interface Citation {
   symbol_name: string | null;
 }
 
+export interface ChangedFile {
+  path: string;
+  status: string;
+  old_path?: string;
+}
+
 export interface ChatResponse {
   conversation_id: string;
   message_id: string;
@@ -159,6 +234,7 @@ export interface ChatResponse {
   injection_warnings?: string[];
   skill?: string | null;
   agent_run_id: string | null;
+  changed_files?: ChangedFile[];
 }
 
 export interface Conversation {
@@ -182,6 +258,9 @@ export interface ChatMessage {
     summary?: string;
   }[];
   todos?: { content: string; status: "pending" | "in_progress" | "completed" }[];
+  changed_files?: ChangedFile[];
+  agent_run_id?: string | null;
+  run_status?: string | null;
   created_at: string;
 }
 
@@ -211,6 +290,41 @@ export interface AgentDiff {
   note: string;
 }
 
+export interface PrDraft {
+  title: string;
+  body: string;
+  branch: string;
+  base: string;
+  remote: string;
+  files: string[];
+  can_create: boolean;
+  note: string;
+  pr_url: string;
+  pr_number: number | null;
+}
+
+export interface PrCheck {
+  name: string;
+  status: string;
+  conclusion: string;
+  url: string;
+  started_at: string;
+  completed_at: string;
+}
+
+export interface PrChecks {
+  available: boolean;
+  url: string;
+  checks: PrCheck[];
+  note: string;
+}
+
+export interface PrCreateResult {
+  url: string;
+  number: number | null;
+  branch: string;
+}
+
 export interface AgentTestReport {
   run_id: string;
   status: string;
@@ -221,6 +335,8 @@ export interface AgentTestReport {
   stdout: string;
   stderr: string;
   duration_ms: number;
+  affected_tests?: { path: string; distance: number; via: string }[];
+  test_target?: string | null;
 }
 
 export interface ToolCall {
@@ -325,6 +441,19 @@ export interface TestRun {
   created_at: string;
 }
 
+export interface ConsoleInfo {
+  shell: string;
+  version: string;
+  cwd: string;
+}
+
+export interface ConsoleDone {
+  exit_code: number | null;
+  cwd: string;
+  duration_ms: number;
+  timed_out: boolean;
+}
+
 export interface Health {
   status: string;
   version: string;
@@ -352,6 +481,8 @@ export interface AIProvider {
   default_model: string;
   supports_dimensions: boolean;
   custom: boolean;
+  /** 未填密钥时依次尝试的环境变量名。 */
+  env_keys?: string[];
 }
 
 export interface LLMConfigView {
@@ -363,6 +494,9 @@ export interface LLMConfigView {
   temperature: number;
   max_tokens: number;
   configured: boolean;
+  /** wire 协议：openai | responses | anthropic */
+  protocol: string;
+  role_models?: Record<string, string>;
 }
 
 export interface EmbeddingConfigView {
@@ -477,4 +611,93 @@ export interface Overview {
   };
   languages: Record<string, number>;
   recent_runs: AgentRun[];
+}
+
+export type MemoryKind =
+  | "preference"
+  | "constraint"
+  | "decision"
+  | "fact"
+  | "bugfix"
+  | "todo"
+  | "episode";
+
+export type MemoryScope = "project" | "global";
+
+export interface MemoryEntry {
+  id: string;
+  scope: MemoryScope;
+  kind: MemoryKind;
+  title: string;
+  content: string;
+  files: string[];
+  tags: string[];
+  source: string;
+  importance: number;
+  confidence: number;
+  pinned: boolean;
+  use_count: number;
+  conversation_id: string | null;
+  created_at: string;
+  last_used_at: string | null;
+}
+
+export interface MemoryList {
+  items: MemoryEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface MemorySearchResult {
+  items: MemoryEntry[];
+  index: string;
+}
+
+export interface MemoryDeleteResult {
+  archived: boolean;
+  deleted: boolean;
+}
+
+export interface MemoryReflectResult {
+  merged: number;
+  superseded: number;
+  archived: number;
+  promoted: number;
+  skipped: boolean;
+}
+
+export interface RepoMapCommunity {
+  id: number;
+  label: string;
+  files: number;
+  symbols: number;
+  examples: string[];
+}
+
+export interface RepoMapNode {
+  name: string;
+  qualified_name: string;
+  path: string;
+  kind: string;
+  line: number;
+  degree: number;
+}
+
+export interface RepoMapEntry extends RepoMapNode {
+  route: string | null;
+}
+
+export interface RepoMapCycle {
+  files: string[];
+}
+
+export interface RepoMap {
+  index_job_id: string | null;
+  available: boolean;
+  communities: RepoMapCommunity[];
+  god_nodes: RepoMapNode[];
+  entry_points: RepoMapEntry[];
+  cycles: RepoMapCycle[];
+  stats: Record<string, number>;
 }

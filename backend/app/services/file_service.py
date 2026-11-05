@@ -9,11 +9,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.errors import AppError, NotFoundError
-from app.core.security import PathEscapeError, is_binary_bytes, resolve_within, should_ignore_path
+from app.core.security import (
+    PathEscapeError,
+    is_binary_bytes,
+    is_sensitive_relative_path,
+    resolve_within,
+    should_ignore_path,
+)
 from app.kb.registry import detect_language
+from app.kb.relation_meta import relation_confidence, relation_origin, relation_sites
 from app.models.index import Chunk, Relation, RepoFile, Symbol
 from app.models.workspace import Workspace
-from app.schemas.file import FileContent, FileEntry, ReferenceOut, SymbolOut, TreeNode
+from app.schemas.file import FileContent, FileEntry, ReferenceOut, ReferenceSite, SymbolOut, TreeNode
 
 MAX_EDITOR_CHARS = 400_000
 
@@ -23,11 +30,15 @@ def _guard(workspace: Workspace, relative: str) -> Path:
         path = resolve_within(Path(workspace.root_path), relative)
     except PathEscapeError as exc:
         raise AppError(400, "path_escape", str(exc)) from exc
-    parts = path.relative_to(Path(workspace.root_path).resolve()).parts
-    if any(part in {".git", ".svn", ".hg"} for part in parts):
-        raise AppError(403, "path_forbidden", "version control metadata is not accessible")
-    if parts and parts[-1].startswith(".env"):
-        raise AppError(403, "path_forbidden", "environment files are not accessible")
+    relative_normalized = path.relative_to(
+        Path(workspace.root_path).resolve()
+    ).as_posix()
+    if is_sensitive_relative_path(relative_normalized):
+        raise AppError(
+            403,
+            "path_forbidden",
+            "sensitive path is not accessible (VCS metadata or environment files)",
+        )
     return path
 
 
@@ -201,18 +212,25 @@ async def references_for(
             .limit(200)
         )
     ).all()
-    return [
-        ReferenceOut(
-            relation_type=relation.type,
-            resolution_status=relation.resolution_status,
-            path=path,
-            symbol_name=symbol.name,
-            qualified_name=symbol.qualified_name,
-            start_line=symbol.start_line,
-            end_line=symbol.end_line,
+    result: list[ReferenceOut] = []
+    for relation, symbol, path in rows:
+        sites = [ReferenceSite(**site) for site in relation_sites(relation.meta)]
+        result.append(
+            ReferenceOut(
+                relation_type=relation.type,
+                resolution_status=relation.resolution_status,
+                path=path,
+                symbol_name=symbol.name,
+                qualified_name=symbol.qualified_name,
+                start_line=symbol.start_line,
+                end_line=symbol.end_line,
+                line=sites[0].line if sites else None,
+                sites=sites,
+                origin=relation_origin(relation.meta),
+                confidence=relation_confidence(relation.meta),
+            )
         )
-        for relation, symbol, path in rows
-    ]
+    return result
 
 
 async def search_symbols(

@@ -9,7 +9,8 @@ the lifespan hook loads it once at startup.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, field
 
 from app.ai.catalog import get_embedding_provider, get_llm_provider, get_rerank_provider
 from app.core.config import settings
@@ -33,6 +34,13 @@ class AIConfig:
     rerank_model: str = ""
     rerank_api_key: str = ""
     rerank_enabled: bool = False
+    role_models: dict[str, str] = field(default_factory=dict)
+    # wire 协议：openai（/chat/completions）/ responses（/responses）/ anthropic（/messages）
+    llm_protocol: str = "openai"
+    # 模型目录元数据（CR·模型配置）：激活模型的上下文长度与输出上限；
+    # None 表示目录未登记，消费点回退到全局默认。
+    llm_context_tokens: int | None = None
+    llm_max_output_tokens: int | None = None
 
     @property
     def llm_requires_key(self) -> bool:
@@ -79,12 +87,31 @@ class AIConfig:
         return preset.api_style if preset else "openai"
 
 
+def parse_role_models(raw: str) -> dict[str, str]:
+    """Parse the ``LLM_ROLE_MODELS`` JSON map; malformed input is ignored."""
+    if not raw or not raw.strip():
+        return {}
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    models: dict[str, str] = {}
+    for role, model in payload.items():
+        if isinstance(role, str) and isinstance(model, str) and model.strip():
+            models[role.strip().lower()] = model.strip()
+    return models
+
+
 def _infer_provider(base_url: str) -> str:
     url = (base_url or "").lower()
     if "qianwenaiapi" in url:
         return "qwen"
     if "dashscope" in url:
         return "qwen-dashscope"
+    if "xf-yun.com" in url or "xfyun" in url:
+        return "xfyun"
     if "deepseek" in url:
         return "deepseek"
     if "moonshot" in url:
@@ -123,6 +150,7 @@ def env_config() -> AIConfig:
         rerank_model="",
         rerank_api_key="",
         rerank_enabled=False,
+        role_models=parse_role_models(settings.llm_role_models),
     )
 
 

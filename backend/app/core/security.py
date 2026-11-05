@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import socket
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from app.core.config import settings
 
 SECRET_PATTERNS = [
     re.compile(r"AKIA[0-9A-Z]{16}"),
@@ -125,7 +128,7 @@ def validate_git_url(value: str) -> str:
     if not parts.path or parts.path == "/":
         raise ValueError("git url must contain a repository path")
 
-    host = parts.hostname.lower()
+    host = parts.hostname.rstrip(".").lower()
     if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
         raise ValueError("git url must reference a public host")
 
@@ -145,6 +148,59 @@ def validate_git_url(value: str) -> str:
     return raw
 
 
+def assert_public_clone_host(
+    url: str,
+    *,
+    resolve_hosts: bool = True,
+    private_allowlist: set[str] | frozenset[str] = frozenset(),
+) -> None:
+    """Second clone-target gate: the host must resolve to public addresses.
+
+    validate_git_url is purely lexical; this check resolves the hostname and
+    fails closed on resolution errors. IP literals are classified directly.
+    Operators behind fake-IP proxies (every name resolves into 198.18.0.0/15)
+    can set clone_resolve_hosts=false — the lexical gate still applies — and
+    internal git servers can be named in clone_private_host_allowlist.
+    """
+    host = (urlsplit(url).hostname or "").rstrip(".")
+    if not host:
+        return
+    allowlist = {item.strip().lower().rstrip(".") for item in private_allowlist if item.strip()}
+    if host in allowlist:
+        return
+    try:
+        literal: ipaddress.IPv4Address | ipaddress.IPv6Address | None = (
+            ipaddress.ip_address(host)
+        )
+    except ValueError:
+        literal = None
+    if literal is not None:
+        candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [literal]
+    elif not resolve_hosts:
+        return
+    else:
+        try:
+            infos = socket.getaddrinfo(host, None)
+            candidates = list(
+                dict.fromkeys(ipaddress.ip_address(info[4][0]) for info in infos)
+            )
+        except (OSError, ValueError) as exc:
+            raise ValueError(
+                f"clone host could not be resolved: {host}"
+            ) from exc
+    for ip in candidates:
+        if (
+            ip.is_loopback
+            or ip.is_private
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_unspecified
+        ):
+            raise ValueError(
+                f"clone host resolves to a non-public address ({ip}): {host}"
+            )
+
+
 def is_binary_bytes(data: bytes) -> bool:
     return b"\x00" in data[:8192]
 
@@ -152,6 +208,44 @@ def is_binary_bytes(data: bytes) -> bool:
 def contains_secret(text: str) -> bool:
     sample = text[:65536]
     return any(pattern.search(sample) for pattern in SECRET_PATTERNS)
+
+
+def redact_secrets(text: str) -> str:
+    """Mask credential-looking spans so tool output can enter the LLM context."""
+    for pattern in SECRET_PATTERNS:
+        text = pattern.sub("[REDACTED]", text)
+    return text
+
+
+SENSITIVE_PATH_PARTS = {".git", ".svn", ".hg"}
+
+
+def is_sensitive_relative_path(relative: str) -> bool:
+    """True for VCS metadata and dot-env files the product keeps off-limits.
+
+    Single source of truth shared by the HTTP file API, the agent read tools
+    and the patch writer (audit finding: the agent tools bypassed the policy
+    that file_service enforced). Comparison is case-insensitive with trailing
+    dots/spaces stripped, matching Windows/macOS path semantics.
+    """
+    parts = [part.rstrip(". ").lower() for part in re.split(r"[\\/]", relative)]
+    if any(part in SENSITIVE_PATH_PARTS for part in parts):
+        return True
+    if parts[-2:] == [".codehive", "trusted"]:
+        # 执行配置信任标记：模型/文件 API 不得读写，否则可以自我授权。
+        return True
+    return bool(parts) and parts[-1].startswith(".env")
+
+
+def is_repo_exec_config_trusted(root: str | Path) -> bool:
+    """信任门（审计发现 7/8/9）：全局 allow，或该工作区已有信任标记文件。
+
+    标记文件 `<root>/.codehive/TRUSTED` 由"信任此仓库执行配置"端点创建/删除，
+    文件 API、agent 工具与模型 diff 都被禁止改写它。
+    """
+    if settings.workspace_exec_config_allows_repo:
+        return True
+    return (Path(root) / ".codehive" / "TRUSTED").is_file()
 
 
 def should_ignore_path(name: str, suffix: str = "", is_dir: bool = False) -> bool:

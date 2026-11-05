@@ -97,12 +97,12 @@ export function AgentFlow({ steps, status }: { steps: AgentStep[]; status: strin
                   className="h-1.5 w-1.5 rounded-full"
                   style={{ backgroundColor: color }}
                 />
-                <span className="text-[11px] font-medium text-slate-200">{role.label}</span>
-                <span className="ml-auto font-mono text-[8px] uppercase tracking-wide text-slate-500">
+                <span className="text-meta font-medium text-slate-200">{role.label}</span>
+                <span className="ml-auto font-mono text-tiny uppercase tracking-wide text-slate-500">
                   {stepStatus}
                 </span>
               </div>
-              <span className="font-mono text-[9px] text-slate-500">{t(role.subKey)}</span>
+              <span className="font-mono text-tiny text-slate-500">{t(role.subKey)}</span>
             </div>
           ),
         },

@@ -1,0 +1,17 @@
+﻿task_id,arm,correctness,minimality,test_result,hallucination,note
+py-bug-001,multi,2,2,1,1,改动仅在 app/repository.py 的 OrderRepository 中为 next_id 加 threading.Lock，正确实现 read-then-increment 原子化，落盘后测试通过；但依据可见信息未发现新增并发测试，因此未完全覆盖目标行为。
+py-bug-002,multi,2,2,2,1,代码仅在 cancel_order 中新增已取消订单抛 InvalidOrderError 的检查并补了回归测试，验收要求的 SHIPPED 分支与重复取消均已覆盖且落盘后测试通过，未编造证据。
+py-feat-001,multi,2,2,2,1,新增方法存在且正确过滤 CANCELLED 并保持仓储返回顺序，未改动现有方法，落盘后测试通过并新增覆盖该行为的测试。
+py-feat-002,multi,1,2,1,1,remove/remove_order 主路径可用，但 repository.remove 未对未知 id 抛 OrderNotFoundError，且测试结果与引用未覆盖该验收行为。
+py-ref-001,multi,2,2,1,1,diff 正确抽取并在 quote 中复用 _subtotal，未改无关文件且落盘后测试 passed，但未见新增针对 _subtotal 的测试，测试通过但该补的测试没补。
+py-test-001,multi,2,2,2,1,diff 仅在 tests/test_discount.py 新增两个边界测试，分别验证等于阈值触发折扣和低于阈值不触发，落盘前后测试均通过，未编造相关内容。
+jv-bug-001,multi,2,2,2,1,OrderRepository.nextId 已改为 AtomicLong(1).getAndIncrement() 保证 id 不重复，且落盘后测试通过，改动仅限相关文件与函数。
+jv-bug-002,multi,2,2,2,1,diff 在 OrderService.cancelOrder 中对 CANCELLED 状态抛出 InvalidOrderException 且未改动 SHIPPED 分支，落盘后测试通过，引用文件均存在。
+jv-feat-001,multi,2,2,2,1,新增 countOrders(String) 并复用 repository.findByCustomer 返回 int，现有测试通过且新测试覆盖正常、无订单客户等场景，改动仅限相关文件与函数。
+jv-ref-001,multi,2,2,2,1,已新增私有 subtotal 且 quote 调用它，未改变计算逻辑与无关文件，落盘后测试通过。
+jv-test-001,multi,2,2,2,1,新增 OrderItemTest 覆盖非法数量异常与合法 subtotal，落盘后测试通过，且未改动无关文件。
+py-hard-001,multi,2,2,2,1,TieredDiscount 按 quantity 分级、OrderService(policies=None) 默认使用 default_policies、显式 policies 逻辑不变，且新增 2/3/5 边界与默认策略测试均通过。
+py-hard-002,multi,2,2,2,1,diff 在相关文件仅新增 REFUNDED 与 refund_order，校验/异常/状态更新符合验收，且新增成功、非取消、不存在三类测试并通过；未编造文件或测试结论。
+py-hard-003,multi,2,2,2,1,diff 在 Order 增加默认空字符串 note、create_order 增加可选 note 并写入订单，且新增带/不带备注测试，落盘前后测试均通过，改动仅限目标文件与函数。
+jv-hard-001,multi,2,2,2,1,diff 在指定文件实现了 findByStatus、isCancelled、countByStatus，测试覆盖三种状态计数且落盘后测试通过，未发现无关改动或编造。
+jv-hard-002,multi,2,2,2,1,diff 将 Order.ship()/cancel() 收敛到 Order.transitionTo 并限制仅允许 CREATED→SHIPPED/CANCELLED，拒绝非法迁移，落盘前后测试均通过，相关改动集中在任务涉及文件。

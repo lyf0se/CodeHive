@@ -1334,3 +1334,564 @@ v5（`2026-11-01-F-harness-v5`，`harness-v4`）做了两处修正：
 - v5 修正后 12 题 × 3 次全部通过，未核实引用与工具标记泄漏均为 0，stability 1.0；
 - 工具调用继续保持在 5.67 次/题（v2 为 6.67），说明收敛提示可以和引用准确性同时成立；
 - 仍有多轮 0 工具调用（5/36）直接基于检索上下文作答，但引用校验与自动补全把风险兜住了。
+
+## 22. 记忆评测（Phase 3）
+
+### 22.1 F 组记忆题
+
+`benchmarks/datasets/agent_harness.json`（v0.4）新增 3 题：
+
+| 题号 | 场景 | 期望 |
+|---|---|---|
+| `h-memory-002` | 种子偏好“流式接口用 SSE” | 回答提到 SSE 与 `backend/app/api/chat.py` |
+| `h-memory-003` | 种子决策“上下文压缩落库摘要” | 回答提到摘要与 `backend/app/agents/compaction.py` |
+| `h-memory-004` | 同题旧/新两条决策，先反思 | 回答用 SSE，不出现旧标记 `WS-OLD` |
+
+评测器支持 `seed_memory`、`seed_reflect`、`expect_contains`、`forbid_contains`：
+每个用例前通过 API 写入种子记忆，必要时先调用 `/memory/reflect`，结束后硬删除种子。
+`score()` 在原有 pass 条件上增加 `content_ok`（必须包含期望文本、不得包含禁用文本）。
+
+### 22.2 记忆检索指标
+
+`benchmarks/memory_eval.py` 使用 `benchmarks/datasets/memory_retrieval.json`，
+对每个用例计算：
+
+- `recall@k`：检索结果命中的相关标题 / 全部相关标题；
+- `precision@k`：命中标题 / 返回标题数；
+- `stale_rate`：返回条目中包含旧事实标记的比例；
+- `index_chars`：注入索引字符数（近似 token 成本）。
+
+```bash
+python benchmarks/memory_eval.py --label 2026-11-02-memory-eval --top-k 5
+```
+
+结果写入 `benchmarks/results/<label>/memory_summary.json`。
+
+### 22.3 对比实验口径
+
+同一模型、索引、prompt 下跑两轮：
+
+1. 扁平 `memory.md`（关闭 `MEMORY_V2_ENABLED`）；
+2. 分层记忆（开启自动提取、检索注入、工具、反思）。
+
+对比 `pass_rate`、`content_match_rate`、`recall@k`、`precision@k`、`stale_rate`、
+`avg_index_chars` 与平均延迟。当前尚未执行真实 LLM 对比，数字不写入论文。
+
+### 22.4 首轮结果（2026-11-02）
+
+检索指标（`2026-11-02-memory-eval-phase3`，5 个用例，k=5）：
+
+| 指标 | 值 |
+|---|---|
+| recall@5 | 1.0000 |
+| precision@5 | 1.0000 |
+| stale_rate | 0.0000 |
+| avg_index_chars | 54 |
+
+F 组记忆题（`2026-11-02-F-memory-phase3-r3`，真实 LLM，各 1 次）：
+
+| 题号 | pass | path_recall | tool_calls | latency |
+|---|---|---|---|---|
+| h-memory-002 | ✅ | 1.0 | 8 | 12.6s |
+| h-memory-003 | ✅ | 1.0 | 8 | 14.5s |
+| h-memory-004 | ✅ | 1.0 | 8 | 15.4s |
+
+合计 pass_rate 1.0、path_recall 1.0、avg_tool_calls 8.0、avg_latency 14.2s。
+
+首轮曾出现 `h-memory-004` 因工具预算 8 超限失败、`h-memory-002` 因模型额外引用未读代码行失败；
+调整记忆题预算到 12，并在提示中要求“只根据长期记忆回答、不需要读代码/不要给行号”后复测通过。
+这说明记忆题应衡量“是否召回并使用记忆”，而不是再次考察代码引用能力。
+
+仍未执行：关闭自动提取与检索注入的扁平 `memory.md` 对照组，因此暂不给出“分层记忆带来多少提升”的结论。
+
+### 22.5 扁平 memory.md vs 分层记忆（2026-11-02，n=1）
+
+同一模型、同一索引、同一 3 道记忆题；flat 模式设置 `MEMORY_V2_ENABLED=false`，
+种子只写入 `.codehive/memory.md`；tiered 模式把种子写入归档记忆并按需检索/反思。
+
+| 指标 | flat | tiered |
+|---|---|---|
+| pass_rate | 0.6667 | **1.0000** |
+| content_match_rate | 0.6667 | **1.0000** |
+| path_recall | 1.0000 | 1.0000 |
+| avg_tool_calls | 0.0 | 6.67 |
+| avg_latency_ms | **4,044** | 9,857 |
+| unverified_refs | 0 | 0 |
+
+唯一失败是 `h-memory-004`：flat 的 `memory.md` 同时保留旧/新两条接口方案，
+模型回答里带出了旧标记 `WS-OLD`；tiered 的反思先取代旧条目，回答只保留 SSE。
+
+结论：分层记忆用约 2.4 倍延迟和 6.7 次工具调用换取冲突场景的通过率提升；
+简单偏好召回 flat 更快，存在冲突或多来源时 tiered 更可靠。
+
+限制：当前每臂只跑 1 次，`stability` 未测；论文引用前应重复 2–3 次并报告方差。
+结果目录：`benchmarks/results/2026-11-02-F-memory-compare-flat`、
+`benchmarks/results/2026-11-02-F-memory-compare-tiered`。
+
+### 22.6 三轮重复（2026-11-02）
+
+每臂 3 题 × 3 次 = 9 次运行；同一数据集 v0.4、同一模型与索引。
+
+| 指标 | flat | tiered |
+|---|---|---|
+| pass_rate | 0.7778（7/9） | **1.0000（9/9）** |
+| content_match_rate | 0.7778 | **1.0000** |
+| avg_tool_calls | 1.33 | 5.11 |
+| avg_latency_ms | **4,394** | 9,002 |
+| latency_stddev_ms | 2,154.0 | 3,532.3 |
+| stability | 0.6667 | **1.0000** |
+
+flat 的失败集中在 `h-memory-004`（3 次中 2 次带出旧标记 `WS-OLD`），说明 `memory.md`
+无法处理同题冲突；tiered 的反思把旧条目 supersede 后 9 次全部通过。
+tiered 的延迟方差也更大，主要来自是否调用 `search_memory` / `get_memory`。
+
+结果目录：`benchmarks/results/2026-11-02-F-memory-compare-flat-r3`、
+`benchmarks/results/2026-11-02-F-memory-compare-tiered-r3`。
+
+## 23. G 组：Spec / 证据化 Reviewer / 模型分层首轮（audit）
+
+日期：2026-11-02。数据集 `agent_tasks.json` v0.4（16 题），同一索引快照、同一全局模型
+`qwen3.8-flash`；每臂只跑 1 次，全部标 `status=audit`，不能宣称统计显著。
+
+### 23.1 四臂结果
+
+| 臂 | 配置 | run_label | 成功 | 成功率 | tokens | 平均返工 | Reviewer 驳回 | 测试失败 | 平均时延 |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| G0 | multi，Reviewer off，Spec off | `2026-11-02-G0-multi-noreview-nospec-v2` | 15/16 | 0.9375 | 109,339 | 0.25 | 0 | 5 | 17.7s |
+| G1 | multi，Reviewer off，Spec on | `2026-11-02-G1-multi-noreview-spec` | 15/16 | 0.9375 | 143,646 | 0.31 | 0 | 6 | 28.9s |
+| G2 | multi，Reviewer on，Spec on | `2026-11-02-G2-multi-spec-v3` | 14/16 | 0.8750 | 352,861 | 0.69 | 7 | 10 | 34.3s |
+| G3 | G2 + 角色模型：planner/reviewer=`qwen3.7-plus`，coder/analyzer=`qwen3.8-flash` | `2026-11-02-G3-multi-spec-routing-v4` | 13/16 | 0.8125 | 377,165 | 0.88 | 13 | 9 | 45.3s |
+
+作废记录：G0 首跑使用旧 runner（post-apply 测试异步返回 `queued`，成功率 0.0）；
+G2 的 v1/v2 与 G3 的 v1–v3 受并发 runner、重复批准或 `.codehive` 未跟踪文件污染，
+均保留为 audit，不作为对照。正式对照使用上表 label。
+
+本轮同时修正了 runner 的三个实验口径问题：落盘后测试改为轮询到终态；
+同一 gate 只自动批准一次；每个任务前后清理 app 生成的 `.codehive/`。
+
+### 23.2 结论（自动口径）
+
+1. **Spec 单独不提升自动成功率**：G1 = G0 0.9375，但 tokens +31%、平均时延 +63%。
+2. **证据化 Reviewer 仍降低自动成功率**：G2 0.875 < G0 0.9375，tokens 3.2 倍；
+   G3 0.8125，tokens 3.4 倍，并有 4 个任务触发 Reviewer 振荡。
+3. **更强 planner/reviewer 没有带来收益**：G3 的自动成功率低于 G2，驳回次数和时延更高。
+4. 四臂共同失败点是 `py-hard-003`（patch context mismatch）；G2/G3 另有 spec
+   compliance 驳回。
+
+### 23.3 口径警告：自动成功率不是 rubric 成功率
+
+`success_rate` 只看“已落盘 + 落盘后测试通过”，不检查是否实现任务验收点。首轮抽查：
+
+- G0 的 `jv-hard-001` 自动成功，但 diff 只加了 `Order.isCancelled` 与
+  `OrderRepository.findByStatus`，**没有实现 `OrderService.countByStatus`**；
+  G2 的 Reviewer 正确拦下了同类缺失。
+- G3 的 `jv-hard-002` 被 Reviewer 以“缺少 `shipOrder(long)`”驳回；检查 diff 后该判断成立。
+- 因此 G2/G3 自动成功率下降，部分来自 Reviewer 拦截了 G0/G1 会误判为成功的
+  **不完整 patch**，不一定是误报。rubric 首轮已完成，见 §23.5：Reviewer 拦截成立，
+  但没有提升最终 rubric 成功率（G2 与 G0 持平，G3 与 G1 持平）。
+
+### 23.4 下一步
+
+- rubric 首轮已完成；人工复核确认 2 条 `minimality` 调整（`py-hard-003` G0/G2）；
+- 按流程回写正式 `agent_review.csv`，再每臂重复 2–3 次并报告方差；
+- 若重复实验显示 Reviewer 提升 correctness，则保留 Reviewer 但优化成本
+  （只审 diff、分级重审、模型分层）；若没有提升，则默认关闭 Reviewer。
+
+### 23.5 Rubric 首轮（assistant 预标注 + 人工复核）
+
+评分文件：各 run 的 `agent_review.csv`（2026-11-02 人工复核后写入）；
+`benchmarks/results/2026-11-02-G-rubric/agent_review_llm.csv` 保留为预标注。
+汇总由 `python benchmarks/score.py benchmarks/results/<label>` 生成；
+每个臂目录也各有一份 `agent_review_llm.csv` 与 `agent_score.md`。
+
+人工复核于 2026-11-02 完成：12 条边界案例中 10 条预标注一致，2 条 `minimality`
+调整（`py-hard-003` G0/G2 均从 2 改为 1）；证据与口径修正见
+`benchmarks/results/2026-11-02-G-rubric/spotcheck.md`。
+
+| 臂 | correctness | minimality | test_result | hallucination_rate | 成功 | 成功率 |
+|---|---:|---:|---:|---:|---:|---:|
+| G0 | 1.8125 | 1.9375 | 1.8125 | 0.0000 | 14/16 | 0.8750 |
+| G1 | 1.7500 | 2.0000 | 1.8125 | 0.0000 | 13/16 | 0.8125 |
+| G2 | 1.7500 | 1.8750 | 1.7500 | 0.0000 | 14/16 | 0.8750 |
+| G3 | 1.6875 | 1.9375 | 1.6250 | 0.0000 | 13/16 | 0.8125 |
+
+关键修正：
+
+1. **自动成功率 ≠ rubric 成功率**：G0 从 0.9375 降到 0.875（`jv-hard-001`
+   缺 `OrderService.countByStatus`），G1 从 0.9375 降到 0.8125
+   （`jv-hard-001` 缺 `isCancelled`，`jv-hard-002` 缺 `shipOrder`）。
+   G2/G3 的自动成功率与 rubric 一致（0.875 / 0.8125）。
+2. **Reviewer 拦截结论成立，但并非无可指摘**：G2 的 `jv-hard-001` 最终 diff
+   只加了测试 import；G3 的 `jv-hard-002` 缺 `shipOrder(long)`；G3 的
+   `py-feat-002` 新文件 `app/exceptions.py` 不被 patch 工具支持。三处拦截结论都成立。
+   但 G2 `jv-hard-001` 的第二条 blocking 要求新增 `OrderRepositoryIntegrationTest.java`
+   属编造，任务 notes 没有该要求；后续 prompt 应要求 blocking 必须能指向 spec / diff / 测试。
+3. **Reviewer 没有把不完整 patch 修回来**：G2 rubric 成功率与 G0 持平，
+   G3 与 G1 持平，成本却是 3.2–3.4 倍。结论应从“Reviewer 负收益”修正为
+   “Reviewer 能拦住不完整 patch，但首轮没有提升最终成功率，成本显著”。
+4. **Spec 单独在本轮 rubric 上略低**（G1 0.8125 vs G0 0.875），只有 1 题差异，
+   不能据此下结论；需要重复。
+5. **模型分层**（G3）没有改善 rubric 成功率，correctness/test_result 均为四臂最低；
+   当前配置（planner/reviewer 换成 qwen3.7-plus）不划算。
+6. **证据元数据修正**：`files` / `test_files_changed` 之前取自 coder 自报，
+   现改为解析 diff 的 `--- a/` / `+++ b/` 路径；涉及 G0 `jv-hard-001`、
+   G1/G3 `jv-hard-002`。`spotcheck.md §4` 的 `--- /dev/null` 也改为实际的
+   `--- a/app/exceptions.py`，失败点是 `patch.py:194` 的目标文件存在性检查。
+7. **`py-hard-003` 标记 infra-limited**：coder 上下文缺 `app/models.py`，四臂各自
+   编了行号/字段；G3 内容基本正确，但 hunk 偏移约 25 行，超出 `patch.py:145`
+   的 ±20 搜索窗口。建议臂间成功率比较时剔除该题（每臂 1/16，合计 4/64）。
+8. **hallucination 口径**：H 面向结论/事实陈述；未落盘/工具限制由 correctness/
+   test_result 记 0，不重复记 H=0。本轮全部 H=1。
+
+剔除 `py-hard-003` 后的 rubric 成功率：
+
+| 臂 | 原始 | 剔除 infra-limited |
+|---|---:|---:|
+| G0 | 14/16 = 0.8750 | 14/15 = 0.9333 |
+| G1 | 13/16 = 0.8125 | 13/15 = 0.8667 |
+| G2 | 14/16 = 0.8750 | 14/15 = 0.9333 |
+| G3 | 13/16 = 0.8125 | 13/15 = 0.8667 |
+
+下一步：正式 `agent_review.csv` 已写入；每臂重复 2–3 次并报告方差；
+后续 Reviewer prompt 增加“blocking 必须能指向 spec / diff / 测试”的约束。
+
+### 23.6 第二轮重复（r2，automatic 口径）
+
+日期：2026-11-02。每臂在相同配置下再跑 1 次（r2），r2 的 rubric 尚未逐题填写；
+下表只比较自动成功率与成本。
+
+| 臂 | r1 自动 | r2 自动 | 均值 | r1 tokens | r2 tokens | r2 失败任务 |
+|---|---:|---:|---:|---:|---:|---|
+| G0 | 0.9375 | 0.8125 | 0.8750 | 109,339 | 121,741 | jv-bug-001 / py-hard-003 / jv-hard-001 |
+| G1 | 0.9375 | 0.8125 | 0.8750 | 143,646 | 153,559 | jv-bug-001 / jv-test-001 / py-hard-003 |
+| G2 | 0.8750 | 0.6875 | 0.7813 | 352,861 | 374,071 | py-bug-001 / jv-bug-001 / py-hard-003 / jv-hard-001 / jv-hard-002 |
+| G3 | 0.8125 | 0.7500 | 0.7813 | 377,165 | 406,162 | py-bug-001 / jv-bug-001 / py-hard-003 / jv-hard-002 |
+
+结论：
+
+1. **方差很大**：G0/G1 两轮差 0.125，G2 差 0.1875，G3 差 0.0625。
+   16 题、每臂 2 次仍不足以宣称统计显著，论文需要更多重复。
+2. **r2 的失败主要是 `patch_failed`（context mismatch）**，集中在
+   `jv-bug-001`、`jv-test-001`、`jv-hard-001`、`py-hard-003`；不是 Reviewer 误报，
+   而是 coder 上下文不足/行号漂移。G2/G3 的 `py-bug-001`、`jv-hard-002`
+   出现“测试通过但 Reviewer revise”，需 rubric/抽查确认。
+3. **成本稳定**：G2/G3 仍在 G0/G1 的 3.3–3.5 倍 tokens；r2 没有改变
+   “Reviewer 成本高、收益不稳定”的结论。
+4. **不应继续盲跑第三轮**。r2 暴露的是系统性问题：coder 拿不到足够的目标文件原文，
+   patch 行号/上下文漂移导致应用失败；Reviewer 又可能附带 spec 之外的要求。
+   继续重复只会重复同样的 `patch_failed` 噪声。
+
+下一步（优先级从高到低）：
+
+1. **修 coder 上下文**：把 Plan 的 `likely_files`、diff 目标文件、以及
+   `files_context` 中缺失的必要文件（如 `app/models.py`）纳入 coder 输入；
+   对未命中但被 Plan 点名的文件单独读取。
+2. **修 Reviewer spec 约束**：blocking 只能引用 Spec / Plan 中明确写出的要求，
+   不得新增验收点；每条 blocking 必须带 `path:line` 或测试输出证据。
+3. 修完后先跑受影响任务（`jv-bug-001`、`jv-test-001`、`jv-hard-001`、
+   `py-hard-003`）的 targeted rerun，再决定是否跑完整第三轮。
+
+### 23.7 修复后的 targeted rerun（2026-11-02）
+
+针对 §23.6 的 systemic 失败，做了两项修复：
+
+1. **coder 文件上下文**：`_planned_paths()` 从 Spec `likely_files`、Plan `files`、
+   Plan 的 `title/detail` 以及 goal 中提取目标文件；`_file_excerpts()` 优先放入这些
+   文件，再补检索命中，最多 8 个文件、每个 12k 字符。multi / supervisor coder 都使用。
+2. **Reviewer spec 约束**：prompt 明确 blocking 只能引用 Spec/Plan/目标中写出的验收点；
+   新增 `spec_grounded` 检查——spec finding 的标识符/路径若在 goal/spec/plan 中找不到，
+   自动降级为 minor suggestion。新增单元测试覆盖这两条。
+
+targeted 数据集：`agent_tasks_g_fix.json` v0.4-g-fix（4 题：
+`jv-bug-001`、`jv-test-001`、`py-hard-003`、`jv-hard-001`）。
+
+| 臂 | 成功 | 详情 |
+|---|---:|---|
+| G0-fix（reviewer off, spec off） | 3/4 | jv-bug-001 / jv-test-001 / jv-hard-001 成功；py-hard-003 仍 patch_failed |
+| G1-fix（reviewer off, spec on） | 1/4 | 仅 jv-bug-001 成功；jv-test-001 coder JSON 失败；py-hard-003 / jv-hard-001 patch_failed |
+| G2-fix（reviewer on, spec on） | 0/4 | 全部 patch_failed；Reviewer blocking 均基于 patch_failed，判断成立；jv-test-001 尝试新建 `OrderItemTest.java`，平台不支持新建文件 |
+
+解读：
+
+- **上下文修复对 spec-off 有效**：G0-fix 把 r2 中同 4 题的 1/4 提升到 3/4，
+  jv-bug-001 / jv-test-001 / jv-hard-001 的 patch_failed 消失。
+- **spec-on 没有同步改善**：G1/G2 仍出现 coder JSON 失败、new-file 限制和
+  py-hard-003 的 models.py 行号漂移。样本只有 4 题，不能排除方差，但至少说明
+  “把更多文件塞进 coder 上下文”不是充分条件。
+- **Reviewer spec grounding 生效但救不了 patch**：本轮没有再次出现
+  `OrderRepositoryIntegrationTest.java` 这类编造 blocking；但 Reviewer 的 blocking
+  大量来自 `patch_failed`，说明瓶颈在 coder / patch 工具，不在评审。
+- **新建文件仍是独立限制**：`jv-test-001` 的 coder 选择新建测试文件，
+  `apply_patch` 直接拒绝；需要支持新建文件，或 prompt 要求追加到已有测试类。
+- **py-hard-003 仍失败**：即使 models.py 已进入上下文，coder 仍写出错误 hunk；
+  需要在生成后做 patch 自检，或对 context mismatch 做一次“带精确行号重试”。
+
+下一步（优先级）：
+
+1. **支持新建文件**（限定工作区内的文本文件，测试目录优先），或在 coder prompt
+   中明确“新增测试必须追加到已有测试类，不能新建文件”。
+2. **coder 生成后自检**：把 diff 先应用到临时副本；失败时把 `path:line` 与
+   文件原文片段回灌，重试一次，而不是直接进入 Reviewer。
+3. **控制上下文预算**：目标文件优先、限制 4–6 个文件；调高 coder 输出
+   `max_tokens`（当前 4096），并对 JSON 解析失败做一次重试。
+4. 以上修完再跑同一 targeted 数据集；达到 4/4 或 3/4 后再考虑完整第三轮。
+
+### 23.8 第二轮修复与 targeted rerun（2026-11-03）
+
+本轮修复：
+
+1. **`apply_patch` 支持新建文本文件**：同时接受 `--- /dev/null` 和
+   `@@ -0,0 +1,N @@` 两种形式；仍拒绝删除/重命名，路径必须落在工作区内，
+   目标已存在时拒绝。`jv-test-001` 的 new-file patch 现在可以落盘。
+2. **coder 输出加固**：JSON 解析失败自动重试一次；`max_tokens` 4096→8192；
+   `files` 改为从 diff 的 `+++ b/` 路径解析，不再相信 coder 自报。
+3. **coder 自检**：生成后先在临时副本 `validate_patch`；失败时把精确
+   `patch_error` 与失败位置的实际文件片段回灌，再重试一次。两次仍失败则
+   返回最后一个 patch，让外层 `MAX_REWORK` 继续兜底，避免直接
+   `coder_failed` 提前终止。
+4. **上下文纠偏**：`files_context` 放到检索片段之前，并标记为唯一事实源；
+   目标文件从检索片段中剔除（旧索引 chunk 不再与当前文件冲突）；
+   实验前重建了 sample-python / sample-java 索引。
+5. **runner**：每个任务前后 `git clean -fd`，清理 agent 新建的未跟踪文件。
+
+targeted 数据集同 §23.7（4 题）：
+
+| 臂 | 成功 | 详情 |
+|---|---:|---|
+| G0-fix5（reviewer off, spec off） | **3/4** | jv-bug-001 / jv-test-001 / jv-hard-001 成功；py-hard-003 仍 patch_failed |
+| G1-fix5（reviewer off, spec on） | **2/4** | jv-bug-001 / jv-test-001 成功；py-hard-003、jv-hard-001 patch_failed |
+| G2-fix4（reviewer on, spec on） | **2/4** | jv-bug-001 / jv-test-001 成功；py-hard-003、jv-hard-001 patch_failed |
+
+解读：
+
+- **spec-off 路径已基本修好**：G0-fix5 只剩 `py-hard-003`，而该题在 §23.5
+  已标记 infra-limited，可剔除；其余 3 题全部稳定通过。
+- **新建文件支持有效**：`jv-test-001` 在 G0/G1/G2 都从“new file 不支持”
+  变为成功。
+- **spec-on 仍有模型能力瓶颈**：G1-fix5 的 `jv-hard-001` patch 仍按旧版
+  `Order`（`final class`、6 参数构造器）生成测试，和当前 `Order.java` 不一致；
+  即使文件原文已置前、索引已重建，coder 仍会凭记忆写旧 API。这不是上下文缺失，
+  而是 coder 模型（qwen3.8-flash）未严格使用提供的文件。
+- **py-hard-003 仍是已知 infra-limited**：models.py 的 hunk 仍偏旧版本；
+  不再继续为单题投入，建议按 §23.5 剔除或换更强 coder。
+- **不要在未换 coder 的情况下跑完整第三轮**：spec-on 的失败会重复出现。
+
+下一步（二选一）：
+
+1. **spec-on targeted 用更强 coder**：`LLM_ROLE_MODELS` 把 `coder` 设为
+   `qwen3.7-plus`（planner/reviewer 保持），只跑 `agent_tasks_g_fix.json`；
+   若 `jv-hard-001` 通过，再考虑完整第三轮。
+2. **把 Spec 降级为 checklist**：coder prompt 只保留验收点，不把 Spec/Plan
+   的完整 JSON 塞进生成上下文；观察是否减少“按旧 API 写代码”。
+
+### 23.9 修复后完整 16 题复测（2026-11-03）
+
+关键修复是 **Planner grounding**：规划前先用当前索引检索候选文件与代码片段，
+把候选路径和上下文放进 Planner 输入；Spec 的 `likely_files` 再按工作区实际文件
+过滤。此前 Spec 会把示例项目误判成 Spring Data JPA / `com.example.order`，
+导致 coder 按错误结构生成 patch。
+
+| 臂 | 自动成功 | 成功率 | tokens | 平均返工 | Reviewer 驳回 | 测试失败 | 平均时延 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| G0（reviewer off, spec off） | 16/16 | 1.0000 | 104,362 | 0.06 | 0 | 1 | 20.1s |
+| G1（reviewer off, spec on） | 16/16 | 1.0000 | 131,609 | 0.06 | 0 | 1 | 32.9s |
+| G2（reviewer on, spec on） | 16/16 | 1.0000 | 244,943 | 0.12 | 2 | 0 | 36.9s |
+| G3（G2 + 角色模型） | 16/16 | 1.0000 | 247,052 | 0.12 | 2 | 0 | 41.7s |
+
+自动成功率全部 1.0，但正式 rubric 复核发现一处自动口径高估：
+
+- **G0 / G2 的 `jv-hard-002` 只改了 `Order.java`**（`transitionTo` / `cancel` /
+  `ship`），**没有 `OrderService.shipOrder(long)` 与新增测试**；落盘后测试仍通过，
+  所以自动成功。按 rubric 为 C=1、T=1，不是成功。
+- G1 / G3 的同一题改 3 个文件，`shipOrder` 与测试齐全。
+- G0/G1/G2/G3 的 `jv-hard-001`、`py-hard-003`、`jv-test-001` 抽查均完整。
+- 正式 rubric 已逐题填写（各 run 的 `agent_review.csv` / `agent_score.md`）：
+  G0 15/16=0.9375、G1 16/16=1.0000、G2 15/16=0.9375、G3 16/16=1.0000；
+  correctness / test_result 均值 G0/G2 为 1.9375，G1/G3 为 2.0000。
+- G2 的 Reviewer 对 `jv-hard-002` 给了 pass，**漏掉了一个真实的 spec 缺口**；
+  本轮没有观察到 Reviewer false block，但也不是全覆盖。
+
+结论：
+
+1. **Spec grounding 是本轮的决定性修复**：修前 spec-on 的 G1/G2 只有 0.5 / 0.5，
+   修后完整 16 题到 1.0（自动口径）；没有出现新的 `com.example` / Spring 幻觉。
+2. **Reviewer 不再是瓶颈也不再显著增益**：G2 与 G1 的自动成功率相同，tokens
+   约 1.86 倍；G3 与 G1 相同，tokens 约 1.88 倍。默认建议仍是
+   **spec on + reviewer off（G1）**，Reviewer 作为可选复核，而不是必经闸门。
+3. **模型分层不划算**：G3 与 G1 同为 16/16，但 247k vs 131k tokens；
+   当前 planner/reviewer 换 qwen3.7-plus 的配置没有收益。
+4. **自动成功率仍不能替代 rubric**：G0/G2 的 `jv-hard-002` 是明确反例；
+   正式 rubric 已把该题按 C=1/T=1 修正，G0/G2 因此各少 1 个成功。
+
+下一步：
+
+- 每臂重复 2–3 次，报告自动成功率与 rubric 成功率的方差；
+- 若把 Spark 作为正式实验模型，重跑 G0–G3 并在表中标注模型；
+- 若继续优化，只考虑降低 Reviewer/模型分层成本，不再为 `py-hard-003` 单独投入。
+
+### 23.10 运行配置迁移：Spark x2.6 + DashScope embedding（2026-11-03）
+
+- 原千问 MaaS 额度耗尽，LLM 切到讯飞星辰 MaaS：
+  `xfyun / spark-x2.6`，base URL `https://maas-api.cn-huabei-1.xf-yun.com/v1`，
+  `max_tokens=8192`。
+- Spark Key 的 `/v1/models` 只有 `spark-x2.6`，没有 embedding；DashScope 账户充值后
+  恢复原 embedding：`qwen-dashscope / text-embedding-v4 / 1024` 维，并强制重建
+  sample-python、sample-java、CodeHive 三个索引。CodeHive 新索引 1918 chunks。
+- `xfyun` provider 预设对普通/JSON 调用发送 `enable_thinking=false`，避免推理内容
+  耗尽 `max_tokens` 后 `content` 为空；tool calling 单独发送
+  `enable_thinking=true`，否则 Spark 在关闭思考时不会发起工具调用。
+- Spark 下的 change 冒烟（sample-python）通过：目标为给 `OrderService.quote`
+  补“折扣大于小计时返回 0.0”的测试；Planner / Coder / Tester / Reviewer 全部
+  completed，patch 新增 `test_quote_floor_with_excessive_discount`，使用
+  `PercentageDiscount(1.0)`，落盘后测试通过；Reviewer 仅给出一条 fixture
+  使用建议的 minor finding。
+- 这只是一次冒烟，不是完整矩阵。§23.9 的 G0–G3 full fixed 结果仍来自
+  `qwen3.8-flash`；若把 Spark 作为正式实验模型，需要重跑矩阵并在表中标注模型。
+  完整 16 题正式 rubric 已填写，见 §23.11。
+
+### 23.11 Full fixed 正式 rubric（2026-11-03）
+
+用 `benchmarks/rubric_llm.py` 为四臂 full fixed 生成 `agent_review_llm.csv` 草稿。
+草稿汇总为 G0 13/16、G1 16/16、G2 15/16、G3 16/16，但与 diff 对照后有两类误判：
+
+- **漏判**：G0/G2 的 `jv-hard-002` 只有 `Order.java`，缺
+  `OrderService.shipOrder` 与测试；草稿仍给了 2/2/2/1。按 rubric 为
+  C=1、T=1，不算成功。
+- **过严**：G0 的 `py-bug-001`、`py-ref-001`、`py-feat-002` 与 G2 的
+  `jv-bug-001` 被草稿以“没有新增测试”为由给了 `test_result=1`。这些任务的
+  notes 只要求现有测试通过 + diff 覆盖验收；按第一轮人工 rubric 口径，
+  落盘后测试通过且 diff 覆盖验收即可 `test_result=2`。
+
+逐题人工确认后，正式 `agent_review.csv` 已写入各 run 目录，并由
+`benchmarks/score.py` 生成 `agent_score.csv` / `agent_score.md`：
+
+| 臂 | 成功数 | 成功率 | correctness | minimality | test_result | hallucination_rate |
+|---|---:|---:|---:|---:|---:|---:|
+| G0 | 15/16 | 0.9375 | 1.9375 | 2.0000 | 1.9375 | 0.0000 |
+| G1 | 16/16 | 1.0000 | 2.0000 | 2.0000 | 2.0000 | 0.0000 |
+| G2 | 15/16 | 0.9375 | 1.9375 | 2.0000 | 1.9375 | 0.0000 |
+| G3 | 16/16 | 1.0000 | 2.0000 | 2.0000 | 2.0000 | 0.0000 |
+
+唯一失败行是 G0/G2 的 `jv-hard-002`（C=1、T=1）；其余 15 题均为 2/2/2/1。
+`agent_review_llm.csv` 保留为预标注草稿，便于复核差异。
+
+### 23.12 Spark x2.6 完整矩阵（2026-11-03）
+
+当前运行配置切到 `spark-x2.6`（关闭 thinking；普通/JSON 调用）后，用同一套 16 题、
+同一 DashScope embedding 索引重跑 G0–G2。G3 未单独跑：Spark 下所有角色都会是
+`spark-x2.6`，G3 与 G2 没有可区分的角色路由。
+
+| 臂 | 自动成功 | 自动成功率 | 正式 rubric | rubric 成功率 | tokens | 平均时延 | 平均返工 | Reviewer 驳回 | 测试失败 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| G0（spec off, reviewer off） | 14/16 | 0.8750 | 14/16 | 0.8750 | 136,376 | 46.5s | 0.25 | 0 | 5 |
+| G1（spec on, reviewer off） | 14/16 | 0.8750 | 14/16 | 0.8750 | 200,475 | 89.5s | 0.38 | 0 | 7 |
+| G2（spec on, reviewer on） | 16/16 | 1.0000 | 15/16 | 0.9375 | 375,238 | 87.3s | 0.44 | 6 | 6 |
+
+失败/高估：
+
+- **G0 / G1 的 `py-ref-001`**：coder 返回“no unified diff”，任务直接 failed；
+  两臂都少这一题。
+- **G0 的 `py-hard-001`**：patch 同时出现重复的 `discount_for` 和返回空列表的
+  `default_policies`，落盘测试失败。
+- **G1 的 `jv-hard-001`**：diff 逻辑和测试都齐全，但 patch 应用失败（patch_failed）；
+  rubric 记 C=1、T=0，不算成功。
+- **G2 的 `py-hard-001`**：只新增了 `TieredDiscount`，缺 `OrderService.default_policies`
+  和测试；Reviewer 给了 pass，自动成功 16/16，但 rubric 记 C=1、T=1，所以
+  G2 正式成功率是 15/16。
+
+结论：
+
+1. Spark 关闭 thinking 后，G0/G1 的自动与 rubric 成功率都降到 0.875；G2 的
+   Reviewer 把它拉回自动 1.0、rubric 0.9375，但 Reviewer 仍漏掉一个真实的
+   spec 缺口（`py-hard-001`）。
+2. 与 §23.9 的 qwen3.8-flash 相比，Spark 在这套任务上没有质量优势，且明显更慢、
+   更贵：G2 tokens 375k vs 245k，G0 平均 46.5s vs 20.1s。当前用 Spark 是额度
+   约束下的运行配置，不建议把它当作论文主实验模型。
+3. 若要继续用 Spark，优先修 `py-ref-001` 的 coder 输出格式/patch 生成，以及
+   Reviewer 对“只实现一半”的 feature 的拦截；这两类是本轮主要失败源。
+4. Spark 的正式 rubric 已写入各 run 的 `agent_review.csv` / `agent_score.md`；
+   自动口径与 rubric 口径都保留在表中。
+
+### 23.13 Spark 失败项修复（2026-11-03，targeted）
+
+针对 §23.12 的三类失败做了管线修复：
+
+- **Planner goal grounding**：从目标文本解析被点名的文件（如 `service.py` /
+  `discount.py`），按实际工作区路径加入候选文件；fallback spec 也做 grounding，
+  并把目标文件加入 `likely_files`、移除矛盾的非目标条目。Planner 解析支持
+  Markdown 围栏/前后缀 JSON，`max_tokens` 2400 → 4096。
+- **Coder 输出兜底**：支持 `file_contents` 返回完整文件内容，由服务端与当前文件
+  求 diff，绕开 Spark 写不准 context 的问题；连续失败会强制要求完整文件内容，
+  并重复提示“返回原文等于没有完成”。还加入测试失败 expected/actual 摘要和
+  “优先修测试期望”的提示。
+- **Reviewer 覆盖门禁**：确定性地检查 Spec/目标点名的文件与要求的测试是否出现在
+  diff 中；缺失时强制 `revise`，不再完全依赖 Reviewer 判断。
+
+targeted 结果（3 题：`py-ref-001` / `py-hard-001` / `jv-hard-001`）：
+
+| 臂 | 通过 | 通过项 | 失败项 |
+|---|---:|---|---|
+| G0（spec off） | 2/3 | `py-ref-001`、`jv-hard-001` | `py-hard-001` |
+| G1（spec on） | 2/3 | `py-ref-001`、`jv-hard-001` | `py-hard-001` |
+| G2（reviewer on） | 2/3 | `py-ref-001`、`jv-hard-001` | `py-hard-001` |
+
+- `py-ref-001` 的 “no unified diff” 已通过 `file_contents` 兜底解决。
+- `jv-hard-001` 的 patch context mismatch 已通过完整文件内容/上下文回灌解决。
+- `py-hard-001` 仍失败，但原因变成 **Spark 自己写的测试期望错误**：
+  `3*100*0.1=30` 被写成期望 10，`5*100*0.2=100` 被写成期望 20；生产实现符合
+  Spec，Coder 在多轮里重复错误测试期望。Reviewer 还会编造部分 expected/actual
+  （例如 3.25/3.5），说明这是模型算术/测试生成能力问题，不是上下文或应用链路问题。
+- 尝试 `xfyun-thinking`（开启思考链）时后端 LLM 请求失败/超时，未得到有效结果；
+  已恢复 `xfyun` 关闭思考的配置。
+- 修复后未重跑完整 16 题矩阵，只做了上述 targeted；全量后端 pytest 通过。
+
+### 23.14 修复后 Spark 完整矩阵（2026-11-03）
+
+在 §23.13 的管线修复后，用 16 题重跑 G0–G2（Spark 关闭 thinking；G3 不跑）：
+
+| 臂 | 自动成功 | 正式 rubric | tokens | 平均时延 | 主要失败 |
+|---|---:|---:|---:|---:|---|
+| G0（spec off） | 15/16 | 15/16 = 0.9375 | 131,663 | 51.9s | `py-ref-001`：file_contents 与原文相同 |
+| G1（spec on） | 15/16 | 15/16 = 0.9375 | 234,537 | 92.5s | `py-hard-001`：Spark 自己写错测试期望 |
+| G2（reviewer on） | 14/16 | 14/16 = 0.8750 | 436,888 | 108.0s | `py-hard-001`、`py-hard-003`：后者缺 `Order.note`，Reviewer 拦住了但 Coder 3 轮没补齐 |
+
+对比 §23.12 修复前：G0/G1 从 14/16 提升到 15/16；G2 从 rubric 15/16 降到
+14/16。修复不是单调的——Reviewer 覆盖率门禁能抓到更多半实现，但 Spark
+在 3 轮内修不回来，反而把 G2 的 `py-hard-003` 变成了失败。
+
+G0/G1 的失败仍是模型自身能力问题：G0 Coder 返回了与原文相同的完整文件；
+G1 Coder 的测试期望算错（3 件应为 30 却写 10，5 件应为 100 却写 20）。
+G2 的 `py-hard-003` 是 Planner/Spec 没把 `Order.note` 所在的 `app/models.py`
+纳入目标，Reviewer 正确拦截，但 Coder 未补齐。
+
+正式 rubric 已写入三个 `agent_review.csv` / `agent_score.md`。§23.15 记录
+第二轮重复结果；完整 Spark 矩阵仍不建议作为论文主实验，主实验仍是 qwen
+§23.9。
+
+### 23.15 Spark 修复后第二轮（r2）与方差
+
+同一配置再跑一轮 16 题（automatic；r2 未做正式 rubric）：
+
+| 臂 | 第一轮 | 第二轮 | 均值 | tokens（两轮） | 时延（两轮） |
+|---|---:|---:|---:|---:|---:|
+| G0 | 15/16 = 0.9375 | 12/16 = 0.7500 | 13.5/16 = 0.8438 | 131,663 / 160,960 | 51.9s / 63.6s |
+| G1 | 15/16 = 0.9375 | 15/16 = 0.9375 | 15/16 = 0.9375 | 234,537 / 219,889 | 92.5s / 88.8s |
+| G2 | 14/16 = 0.8750 | 14/16 = 0.8750 | 14/16 = 0.8750 | 436,888 / 422,082 | 108.0s / 102.8s |
+
+r2 失败集：
+
+- G0：`py-ref-001`（file_contents 与原文相同）、`py-test-001`、`py-hard-001`、
+  `jv-hard-001`。
+- G1：`py-hard-001`。
+- G2：`py-feat-002`、`py-hard-001`。
+
+结论：
+
+1. **G1/G2 的成功数两轮一致**，但失败题会换（G2 的 `py-hard-003` 换成
+   `py-feat-002`），说明 Spark 的稳定性主要差在“哪道难题失败”，而不是总体
+   是否接近 qwen。
+2. **G0 方差最大**（0.75–0.9375），无 Reviewer 的单闸门更容易被模型输出波动
+   放大。
+3. 即使按较好一轮，Spark 也低于 qwen 的 15–16/16；按两轮均值更明显。
+   qwen 仍是主实验模型，Spark 是额度约束下的运行配置。
+4. r2 仅记录 automatic 结果；正式 rubric 仍只对第一轮（§23.14）填写。

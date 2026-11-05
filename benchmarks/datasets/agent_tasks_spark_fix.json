@@ -1,0 +1,31 @@
+{
+  "version": "0.1-spark-fix",
+  "items": [
+    {
+      "id": "py-ref-001",
+      "workspace": "examples/sample-python",
+      "task_type": "change",
+      "category": "refactor",
+      "goal": "OrderService.quote 中在计算 items 小计；请抽成私有方法 _subtotal(items) 并在 quote 中复用，行为保持不变，现有测试必须全绿。",
+      "notes": "验收：新增 _subtotal 并被 quote 复用；返回金额与原来一致；不修改无关文件；14 个测试通过。相关文件 app/service.py。"
+    },
+    {
+      "id": "py-hard-001",
+      "workspace": "examples/sample-python",
+      "task_type": "change",
+      "category": "feature",
+      "difficulty": "hard",
+      "goal": "新增阶梯折扣策略 TieredDiscount：订单总数量 >=3 时打 9 折，>=5 时打 8 折，低于 3 不打折。在 discount.py 实现该策略，并在 service.py 增加 default_policies() 让 OrderService 在未传入 policies 时默认使用它；补测试。",
+      "notes": "验收：TieredDiscount 按总 quantity 分级；OrderService(policies=None) 使用 default_policies；原有显式传入 policies 的测试不变；新增边界测试（2/3/5 件）；14+ 测试通过。相关文件 app/discount.py、app/service.py、tests/test_discount.py。"
+    },
+    {
+      "id": "jv-hard-001",
+      "workspace": "examples/sample-java",
+      "task_type": "change",
+      "category": "feature",
+      "difficulty": "hard",
+      "goal": "给订单查询加状态过滤：OrderRepository 增加 findByStatus(OrderStatus)，Order 增加 isCancelled()，OrderService 增加 countByStatus(OrderStatus)，并补测试。",
+      "notes": "验收：findByStatus 只返回对应状态订单；isCancelled 判断 CANCELLED；countByStatus 复用仓储；不改变现有行为；新增测试覆盖三种状态计数。相关文件 OrderRepository.java、Order.java、OrderService.java、OrderServiceTest.java。"
+    }
+  ]
+}

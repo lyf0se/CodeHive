@@ -1,0 +1,39 @@
+{
+  "label": "2026-11-02-F-memory-phase3",
+  "created_at": "2026-11-02T10:06:20.155675+00:00",
+  "dataset_version": "v0.4",
+  "prompt_version": "harness-v4",
+  "index_job_id": "814d541b-3040-47b9-b756-224b5190eb4c",
+  "git_commit": "65515741e59b7a6ed4b03a3ccc6c18e0fcb19f0a",
+  "repeat": 1,
+  "ai": {
+    "llm_provider": "qwen",
+    "llm_model": "qwen3.8-flash",
+    "llm_temperature": 0.1
+  },
+  "tasks": 3,
+  "runs": 3,
+  "pass_rate": 0.6667,
+  "path_recall": 1.0,
+  "content_match_rate": 1.0,
+  "tool_match_rate": 1.0,
+  "avg_tool_calls": 8.67,
+  "avg_latency_ms": 16885,
+  "avg_chars": 1418,
+  "unverified_refs": 0,
+  "rewritten_answers": 0,
+  "malformed_answers": 0,
+  "interventions": 0,
+  "stability": null,
+  "trace_hashes": {
+    "h-memory-002": [
+      "7ff8f687f782e088945c09f096e7f206abc192e8141949be03f7352f76222684"
+    ],
+    "h-memory-003": [
+      "9161d0f654115e6d355400322541fc62284d8c786e6d611b3bbd7afb384a04b3"
+    ],
+    "h-memory-004": [
+      "cab18c460fd2c7574171f71db4a6858e37c7f5b6686bb26b7b2f5c914133b9a5"
+    ]
+  }
+}

@@ -47,6 +47,17 @@
   Run 详情提供“应用改动”确认弹窗，已落盘的文件可跳到编辑器对比。
 - [x] **C6 · 全局记忆整理**（2026-11-02）：`consolidate_all` 同时整理项目与全局记忆；
   `/memory` 与 `POST /memory/consolidate` 都返回两边结果。
+- [x] **C7 · 分层记忆 v2**（Phase 1–3 完成，对比首轮 2026-11-02）：见
+  [21 · 分层记忆设计](21-memory-design.md)。已完成记忆表、自动提取、检索注入、工具与 CRUD API、
+  “设置 → 记忆”面板、反思（合并/冲突/衰减/提升）、AgentRun episode、3 道记忆题与
+  `benchmarks/memory_eval.py`；真实 LLM 记忆题 3/3 通过，扁平 vs 分层 3 轮对比
+  flat 0.7778 / stability 0.6667、tiered 1.0000 / 1.0000；设置 → 记忆的列表、分页、新建、
+  来源跳转已完成 UI 走查。
+- [~] **C8 · 代码图查询与图情报**（方案见 [23 · 代码知识图谱借鉴](23-code-graph-borrowings.md)）：
+  M1–M4 已完成（2026-11-02）：调用点/provenance/sites、import 两遍解析、新鲜度检查、
+  `explore_code` 单工具、仓库地图（子系统/god nodes/入口点/导入环）、`/map` 接口与 Code Map 页面、
+  受影响测试服务与 change 流水线收窄、Run Detail 展示；后端 355 项与前端 34 项测试通过。
+  剩余：前端 SymbolPane 调用点展示、F 组与新增 G 组基准对比、M5 可选报告/wiki/理由节点。
 
 ## 4. 工程化
 
@@ -82,8 +93,57 @@
 
 - [x] **F1 · 索引 worker**（2026-11-02）：确认无引用，删除 `backend/app/workers/`；索引继续走 BackgroundTasks。
 - [x] **F2 · Overview 接口**（2026-11-02）：确认 `api.overview` 仍被 MetricsPage 使用，保留，不是死代码。
-- [ ] **F3 · 拆分大文件**：`chat_service.py` 1179 行、`SettingsDialog.tsx` 1007 行、
-  `supervisor.py` 957 行。
+- [~] **F3 · 拆分大文件**：`chat_service.py` 已完成拆分（144 行门面 + `app/services/chat/` 6 模块，
+  AST 证明纯移动，2026-11-04）；`AiPanel.tsx`、`supervisor.py`、`SettingsDialog.tsx` 待处理。
+
+## 8. 安全审计与代码评审修复（2026-11-04 追加）
+
+依据 `security-audit` run-1（10 项发现）与 CODE-REVIEW.md（CR-01..CR-20）：
+
+- [x] **S1 · 审计 10/10 修复**（2026-11-04）：key 泄露、记忆注入、敏感路径、补丁规范化、
+  symlink 解引用、clone SSRF、hooks/MCP/skills 信任门（`WORKSPACE_EXEC_CONFIG` +
+  按工作区信任开关）、部署加固；`REMEDIATION.md` 有逐项 commit 对照。
+- [x] **S2 · 仓库 AGENT.md 纳入信任门 + 根 compose 加固**（2026-11-04）。
+- [x] **S3 · 性能组 CR-03/04/05/06/07**（2026-11-04）：HNSW top-k 保序、embedding 分页补算
+  （`stats.embedding_missing`）、索引批量写（每文件 flush + executemany）、四处 to_thread。
+- [x] **S4 · 健壮组 CR-08/10/11**（2026-11-04）：共享 AsyncClient + 429 退避 + JSON 守卫、
+  启动僵尸回收（`services/recovery.py`）、运行取消（`POST /agent-runs/{id}/cancel` +
+  change 迭代检查点 + chat 断连/取消部分落库）。
+- [x] **S5 · 质量组 CR-17/19/16-lite**（2026-11-04）：后端 ruff + 覆盖率门（CI）、
+  前端 eslint flat config + CI lint 门、api.ts 60s 超时 + JSON 守卫、
+  `CODEHIVE_REQUIRE_DB=1` 让 CI 的 DB 不可用从 skip 变 fail。
+- [x] **S6 · 新功能：模型目录**（2026-11-04）：`ai_model_entries` 表（迁移 c7d1e5a93b42）、
+  填 key 拉取远端模型列表（OpenAI /models、Ollama /api/tags）、按模型登记
+  类型/上下文长度/输出上限；消费点：会话用量统计用真实窗口、默认 max_tokens 被目录上限收紧、
+  `AIConfig` 携带元数据。设置 → AI 模型 有目录 UI（拉取弹窗 + 行编辑）。
+- [x] **S7 · CR-02 统一双管道**（2026-11-04）：非流式 `/chat` 复用 `_run_tool_loop`
+  （仅 `approval_mode="full"`，工具步骤随消息落库），消除流式/非流式回答质量漂移。
+- [x] **S8 · CR-13 配置清理**（2026-11-04）：删除死配置 `redis_url`（compose/CI/README 同步）、
+  workspace/clone/worktree 默认路径平台无关、`.env` 优先级确认为 local-first 正确设计并记录原因。
+- [x] **S9 · CR-09 token 记账（后端）**（2026-11-04）：工具循环与非流式路径的
+  `tokens_in/tokens_out` 累计进 `context_stats` 并经 `/conversations/{id}/context` 暴露。
+- [x] **S10 · CR-15 迁移并发保护**（2026-11-04）：启动迁移用 Postgres 会话级
+  advisory lock 串行化，多 worker 同时启动不再竞态。
+- [x] **S11 · CR-14 AI 配置多 worker 同步**（2026-11-04）：`ensure_current` 按 TTL
+  抽查 ai_settings 单例行版本，发现其他 worker 的保存立即重载（chat 两个端点 + 运行启动接入）。
+
+- [x] **S12 · CR-18 消息游标分页（后端）**（2026-11-04）：
+  `GET /conversations/{id}/messages?limit=&before=`，游标为消息 id 解析
+  `(created_at, id)` 元组比较（同秒写入不跳漏/不重复）；无游标返回最新一页。
+  前端“加载更早”按钮随后接入。
+- [x] **S14 · CR-16 测试隔离加固**（2026-11-04）：session 级 autouse fixture
+  在整轮测试前快照 `ai_settings` 单例行、结束后按需整行还原（独立临时引擎 +
+  raw SQL，避开 session-loop 连接）；曾发生过的"测试把真实 LLM key 覆盖成假值"
+  事故由此类污染被系统性挡住（已用故意污染测试实证还原生效）。
+- [x] **S13 · 部署加固（D 组部分）**（2026-11-04）：后端镜像加 HEALTHCHECK（curl /api/health，
+  start-period 90s 覆盖冷启动迁移），compose 里前端改为 `depends_on: service_healthy`。
+
+- [x] **S15 · CR-20 文档索引**（2026-11-04）：`docs/00` 更新为 v0.5——
+  状态表对齐实现（Redis 已移除、509/74 测试、新增模型配置/用量观测/安全边界行），
+  新增 §9「代码导航（按职责找文件）」与"接手维护"阅读顺序。
+剩余：CR-12（异常治理）、CR-16（nested-transaction 测试隔离完整版）、
+CR-18 前端（AiPanel 拆分 + 消息分页 UI + SSE 统一）、CR-20（文档索引）、
+容器非 root 用户（需要真实镜像回归后再做）、评测面板增强、增量索引、多模态输入。
 
 ## 7. 建议顺序
 
@@ -91,4 +151,6 @@
 2. **A1 / A2** → 答辩刚需
 3. **C1 / C3 / C4** → 产品完成度最明显的缺口
 4. **D1 / D2 / D3** → 只在要部署或局域网演示时需要
-5. **A3 / A4、D4 / D5、E、F** → 按剩余时间取舍
+5. **C7** → 论文创新点，至少完成 Phase 1；Phase 2 / 3 按剩余时间取舍
+6. **A3 / A4、D4 / D5、E、F** → 按剩余时间取舍
+7. **C8** → 图能力是论文差异化点；先 M1+M2，M3/M4 视剩余时间

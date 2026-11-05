@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +14,85 @@ def _write_memory(root: Path, lines: list[str]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
+
+
+def test_load_memory_keeps_global_entries_when_project_is_long(tmp_path: Path) -> None:
+    _write_memory(tmp_path, [f"- 2026-10-30: {'项' * 100}" for _ in range(38)])
+    global_path = tmp_path / "home" / ".codehive" / "memory.md"
+    global_path.parent.mkdir(parents=True)
+    global_path.write_text("- 2026-10-30: 全局偏好不能丢\n", encoding="utf-8")
+
+    from app.agents import memory as memory_module
+
+    original = memory_module.global_memory_path
+    memory_module.global_memory_path = lambda: global_path
+    try:
+        text = memory_module.load_memory(tmp_path)
+    finally:
+        memory_module.global_memory_path = original
+
+    assert "全局偏好不能丢" in text
+    assert len(text) <= memory_module.MEMORY_LIMIT
+
+
+def test_append_memory_supports_global_scope(tmp_path: Path, monkeypatch) -> None:
+    global_path = tmp_path / "home" / ".codehive" / "memory.md"
+    monkeypatch.setattr(memory, "global_memory_path", lambda: global_path)
+
+    path = memory.append_memory(tmp_path, "全局偏好", scope="global")
+
+    assert path == global_path
+    assert "全局偏好" in global_path.read_text(encoding="utf-8")
+    assert not (tmp_path / ".codehive" / "memory.md").exists()
+
+
+def test_read_entries_can_include_auto_block(tmp_path: Path) -> None:
+    path = _write_memory(
+        tmp_path,
+        [
+            "- 2026-10-01: 手工条目",
+            memory.CORE_AUTO_START,
+            "- 2026-10-30: 自动条目",
+            memory.CORE_AUTO_END,
+        ],
+    )
+
+    assert memory.read_entries(path) == ["手工条目"]
+    assert memory.read_entries(path, include_auto=True) == ["手工条目", "自动条目"]
+
+
+def test_write_entries_preserves_auto_block(tmp_path: Path) -> None:
+    path = _write_memory(
+        tmp_path,
+        [
+            "- 2026-10-01: 手工条目",
+            memory.CORE_AUTO_START,
+            "- 2026-10-30: 自动条目",
+            memory.CORE_AUTO_END,
+        ],
+    )
+
+    memory.write_entries(path, ["手工条目", "新条目"])
+
+    text = path.read_text(encoding="utf-8")
+    assert memory.CORE_AUTO_START in text
+    assert "自动条目" in text
+    assert "- 2026-10-01: 手工条目" in text
+    assert "新条目" in text
+
+
+def test_write_entries_preserves_original_dates(tmp_path: Path) -> None:
+    path = _write_memory(
+        tmp_path,
+        ["- 2026-10-01: 旧条目", "- 2026-10-02: 另一条"],
+    )
+
+    memory.write_entries(path, ["旧条目", "另一条", "新条目"])
+
+    text = path.read_text(encoding="utf-8")
+    assert "- 2026-10-01: 旧条目" in text
+    assert "- 2026-10-02: 另一条" in text
+    assert text.count(date.today().isoformat()) == 1
 
 
 def test_read_entries_parses_dated_and_plain_lines(tmp_path: Path) -> None:

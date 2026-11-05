@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -24,6 +24,21 @@ class ChatRequest(BaseModel):
     regenerate: bool = False
     # 编辑某条用户消息并重发：更新该消息，删除其后的所有消息。
     edit_message_id: uuid.UUID | None = None
+    # 访问权限：ask 全部询问，auto 只问风险操作，full 不再询问。
+    approval_mode: Literal["ask", "auto", "full"] = "ask"
+    # 计划模式：只做只读研究并输出计划，不修改任何文件、不执行命令。
+    plan_mode: bool = False
+
+
+class ChangedFileOut(BaseModel):
+    path: str
+    status: str = "M"
+    old_path: str = ""
+
+
+class InterjectRequest(BaseModel):
+    conversation_id: uuid.UUID
+    message: str = Field(min_length=1, max_length=4000)
 
 
 class ChatResponse(BaseModel):
@@ -35,11 +50,13 @@ class ChatResponse(BaseModel):
     injection_warnings: list[str] = Field(default_factory=list)
     skill: str | None = None
     agent_run_id: uuid.UUID | None = None
+    changed_files: list[ChangedFileOut] = Field(default_factory=list)
 
 
 class ConversationOut(BaseModel):
     id: uuid.UUID
     title: str
+    goal: str = ""
     created_at: str
     updated_at: str
     archived_at: str | None = None
@@ -54,6 +71,8 @@ class ContextStatsOut(BaseModel):
     model: str = ""
     limit: int = 1_000_000
     used: int = 0
+    tokens_in: int = 0
+    tokens_out: int = 0
     breakdown: dict[str, int] = Field(default_factory=dict)
     updated_at: str | None = None
 
@@ -65,6 +84,9 @@ class MessageOut(BaseModel):
     citations: list[Citation] = Field(default_factory=list)
     steps: list[dict[str, Any]] = Field(default_factory=list)
     todos: list[dict[str, Any]] = Field(default_factory=list)
+    changed_files: list[ChangedFileOut] = Field(default_factory=list)
+    agent_run_id: uuid.UUID | None = None
+    run_status: str | None = None
     created_at: str
 
 class ArchivedPurgeOut(BaseModel):

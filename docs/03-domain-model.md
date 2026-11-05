@@ -31,6 +31,12 @@ erDiagram
     AGENT_RUNS ||--o{ AGENT_STEPS : has
     AGENT_STEPS ||--o{ TOOL_CALLS : has
     AGENT_RUNS ||--o{ TEST_RUNS : triggers
+    WORKSPACES ||--o{ MEMORY_ENTRIES : owns
+    CONVERSATIONS ||--o{ MEMORY_ENTRIES : sources
+    MESSAGES ||--o{ MEMORY_ENTRIES : sources
+    AGENT_RUNS ||--o{ MEMORY_ENTRIES : sources
+    MEMORY_ENTRIES ||--o| MEMORY_ENTRIES : supersedes
+    WORKSPACES ||--o{ MEMORY_JOBS : queues
 ```
 
 ## 3. 枚举
@@ -49,6 +55,10 @@ MessageRole       user | assistant | system
 TestStatus        passed | failed | error | timeout
 ApprovalGate      plan | diff
 ApprovalDecision  approved | rejected
+MemoryScope       project | global
+MemoryKind        preference | constraint | decision | fact | bugfix | todo | episode
+MemoryJobKind     extract_turn | extract_run | reflect
+MemoryJobStatus   pending | running | done | failed | skipped
 ```
 
 ## 4. 表结构
@@ -233,6 +243,57 @@ id、suite（A/B/C/D/E）、version、model、prompt_version、index_job_id、me
 
 用于跨索引代复用未变更 chunk 的向量。
 
+### 4.13 memory_entries
+
+分层记忆的归档层；core memory 仍在 `.codehive/memory.md`。
+
+| 字段 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| id | UUID | PK | |
+| workspace_id | UUID | FK workspaces, null, cascade | 全局记忆为 null |
+| scope | enum | not null | project / global |
+| kind | enum | not null | preference / constraint / decision / fact / bugfix / todo / episode |
+| title | varchar(200) | not null | 一行摘要 |
+| content | text | not null | 完整内容；自动提取 ≤ 300 字 |
+| files | jsonb | not null, default [] | 涉及路径 |
+| tags | jsonb | not null, default [] | 主题标签 |
+| metadata | jsonb | not null, default {} | episode 扩展字段 |
+| source | varchar(16) | not null | user / agent / auto |
+| conversation_id / message_id / agent_run_id | UUID | FK, null, set null | 来源，删除来源后置空 |
+| importance | int | not null, default 3 | 1–5 |
+| confidence | float | not null, default 1.0 | 0–1 |
+| pinned | bool | not null, default false | 置顶，进入 core memory |
+| archived_at | timestamptz | null | 归档时间；非空时不再注入 |
+| superseded_by | UUID | FK memory_entries, null | 被新事实取代 |
+| use_count | int | not null, default 0 | 被注入/读取次数 |
+| last_used_at | timestamptz | null | |
+| embedding | vector(1024) | null | 语义检索 |
+| embedding_model | varchar(120) | null | 换模型时重建 |
+| content_hash | varchar(64) | not null | 精确去重 |
+| created_at / updated_at | timestamptz | not null | 原始时间，整理不重写 |
+
+索引：`(workspace_id, scope, kind, created_at)`、`(workspace_id, content_hash)`、`(superseded_by)`、`files/tags` GIN、`embedding` HNSW、`(workspace_id, created_at) WHERE superseded_by IS NULL AND archived_at IS NULL`。
+
+约束：`project` 必须有 `workspace_id`，`global` 必须为 null。
+
+### 4.14 memory_jobs
+
+自动提取与反思任务；先落库再执行，启动时恢复未完成任务。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | UUID PK | |
+| workspace_id | UUID null | 全局任务为 null |
+| kind | enum | extract_turn / extract_run / reflect |
+| status | enum | pending / running / done / failed / skipped |
+| payload | jsonb | conversation_id / user_message_id / assistant_message_id / root |
+| dedupe_key | varchar(160) | 幂等键，唯一 |
+| attempts | int | 重试次数 |
+| error | text | 最近失败原因 |
+| created_at / started_at / finished_at | timestamptz | |
+
+索引：`(status, created_at)`、`(workspace_id, created_at)`、唯一 `(dedupe_key)`。
+
 ## 5. 快照语义
 
 ```text
@@ -304,6 +365,8 @@ SELECT * FROM impacted;
 | 会话 / 消息 | 用户删除前保留 |
 | AgentRun / Trace | 180 天或手动清理 |
 | TestRun | 90 天 |
+| MemoryEntry | 归档不物理删除；`memory_retention_days`（默认 180 天）后低价值条目降权 |
+| MemoryJob | 完成后保留 30 天，失败任务保留供排查 |
 | BenchmarkRun | 永久（论文证据） |
 
 ## 8. 迁移策略

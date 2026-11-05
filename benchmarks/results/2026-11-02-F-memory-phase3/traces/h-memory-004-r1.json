@@ -1,0 +1,306 @@
+{
+  "config": {
+    "dataset_version": "v0.4",
+    "prompt_version": "harness-v4",
+    "index_job_id": "814d541b-3040-47b9-b756-224b5190eb4c",
+    "git_commit": "65515741e59b7a6ed4b03a3ccc6c18e0fcb19f0a",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-memory-004",
+    "prompt": "最近确认的接口方案是什么？只说明当前有效的方案并给出相关文件。",
+    "seed_memory": [
+      {
+        "kind": "decision",
+        "title": "接口方案",
+        "content": "接口方案（旧，标记 WS-OLD）：使用 WebSocket。",
+        "files": [
+          "backend/app/api/chat.py"
+        ],
+        "importance": 2,
+        "dedupe": false
+      },
+      {
+        "kind": "decision",
+        "title": "接口方案",
+        "content": "接口方案：改用 SSE。",
+        "files": [
+          "backend/app/api/chat.py"
+        ],
+        "importance": 5,
+        "dedupe": false
+      }
+    ],
+    "seed_reflect": true,
+    "expect_paths": [
+      "backend/app/api/chat.py"
+    ],
+    "expect_contains": [
+      "SSE"
+    ],
+    "forbid_contains": [
+      "WS-OLD"
+    ],
+    "expect_tools": [
+      "search_memory",
+      "get_memory"
+    ],
+    "max_tool_calls": 8,
+    "max_seconds": 240
+  },
+  "repeat": 1,
+  "result": {
+    "passed": false,
+    "path_recall": 1.0,
+    "content_ok": true,
+    "tool_ok": true,
+    "tool_calls": 10,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 1092,
+    "latency_ms": 17247,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-memory-004",
+    "repeat": 1
+  },
+  "trace_hash": "cab18c460fd2c7574171f71db4a6858e37c7f5b6686bb26b7b2f5c914133b9a5",
+  "answer": "## 结论\n\n当前有效的接口方案是：**流式接口统一采用 SSE（Server-Sent Events），明确不使用 WebSocket**。该决策于 2026-11-02 确认，并在代码中得到实现印证。\n\n## 依据\n\n**记忆中的决策**（两条同日期记录相互一致）：\n- 「接口方案：改用 SSE。」（用户约定，2026-11-02）\n- 「项目流式接口统一采用 SSE，明确不使用 WebSocket」，并指出已在 `chat.py` 的 SSE 生成器、`chat_service.py` 的流式服务层、以及 `interactions.py` 中用 POST 回调代替反向通道的进程内注册表补偿机制得到实现（2026-11-02）。\n\n**代码核实**（我实际读取过）：\n- `backend/app/api/chat.py:49-70`：`/chat/stream` 端点返回 `StreamingResponse`，`media_type=\"text/event-stream\"`，内部通过 `async for ... yield format_sse(event, data)` 产出 SSE 事件——确为 SSE 实现。\n- `backend/app/api/chat.py:135-143`：`resolve_interaction` 用普通 `POST /chat/interactions/{interaction_id}` 回传工具审批或 `ask_user` 的回答，即“用 POST 回调代替反向通道”，与记忆中描述的补偿机制吻合。\n- 全文检索未发现任何 WebSocket 相关代码，与“不使用 WebSocket”的约定一致。\n\n## 相关文件\n\n- `backend/app/api/chat.py`（SSE 流式端点 + 交互回调）\n- `backend/app/services/chat_service.py`（流式服务层）\n- `backend/app/agents/interactions.py`（进程内注册表补偿机制）\n\n> 说明：`interactions.py` 与 `chat_service.py` 的流式细节来自记忆记录的关联文件列表；其中 `chat_service.py` 我只读到非流式命令展开片段（`backend/app/services/chat_service.py:579-589`），未逐行核对其 SSE 生成逻辑，但 API 层的 SSE 实现已直接验证，足以支撑“当前有效方案为 SSE”这一结论。",
+  "steps": [
+    {
+      "id": "call_25352c3fd3b74b438487a538",
+      "tool": "search_memory",
+      "status": "running",
+      "args": "query=接口方案 SSE 流式 chat 接口约定"
+    },
+    {
+      "id": "call_25352c3fd3b74b438487a538",
+      "tool": "search_memory",
+      "status": "done",
+      "summary": "2 entries"
+    },
+    {
+      "id": "call_20e80a7bf9694476b9e0ca69",
+      "tool": "get_memory",
+      "status": "running",
+      "args": "ids=['82052826-7555-4408-939c-4b88eaea7c21', 'ba6b8a01-f6ab-444b-9c9a-b10b53aabf"
+    },
+    {
+      "id": "call_20e80a7bf9694476b9e0ca69",
+      "tool": "get_memory",
+      "status": "done",
+      "summary": "2 entries"
+    },
+    {
+      "id": "call_4fd71cd4628a4f94b38b3eae",
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=EventSourceResponse|StreamingResponse|text/event-stream|WebSocket|websoc"
+    },
+    {
+      "id": "call_3a423beef2134e20aea224ac",
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=media_type|event-stream|async def .*stream|yield, path=backend/app/api/c"
+    },
+    {
+      "id": "call_4fd71cd4628a4f94b38b3eae",
+      "tool": "grep",
+      "status": "done",
+      "summary": "4 matches"
+    },
+    {
+      "id": "call_3a423beef2134e20aea224ac",
+      "tool": "grep",
+      "status": "done",
+      "summary": "3 matches"
+    },
+    {
+      "id": "call_48dd5f5889e94b679a2a4fe5",
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/api/chat.py, start=40, end=75"
+    },
+    {
+      "id": "call_48dd5f5889e94b679a2a4fe5",
+      "tool": "read_file",
+      "status": "done",
+      "summary": "40-75 of 177"
+    }
+  ],
+  "citations": [
+    {
+      "path": "examples/sample-java/src/main/java/com/codehive/sample/order/InventoryClient.java",
+      "start_line": 1,
+      "end_line": 12,
+      "score": 0.012,
+      "symbol_name": null
+    },
+    {
+      "path": "examples/sample-java/src/main/java/com/codehive/sample/order/InventoryClient.java",
+      "start_line": 13,
+      "end_line": 13,
+      "score": 0.0108,
+      "symbol_name": "reserve"
+    },
+    {
+      "path": "backend/app/api/chat.py",
+      "start_line": 25,
+      "end_line": 27,
+      "score": 0.0116,
+      "symbol_name": "InteractionDecision"
+    },
+    {
+      "path": "examples/sample-java/src/test/java/com/codehive/sample/order/OrderServiceTest.java",
+      "start_line": 128,
+      "end_line": 132,
+      "score": 0.0127,
+      "symbol_name": "reserve"
+    },
+    {
+      "path": "backend/app/api/chat.py",
+      "start_line": 135,
+      "end_line": 143,
+      "score": 0.0159,
+      "symbol_name": "resolve_interaction"
+    },
+    {
+      "path": "backend/app/kb/retrieval.py",
+      "start_line": 296,
+      "end_line": 301,
+      "score": 0.0105,
+      "symbol_name": "_rerank_document"
+    },
+    {
+      "path": "backend/app/kb/rerank.py",
+      "start_line": 55,
+      "end_line": 71,
+      "score": 0.0123,
+      "symbol_name": "build_request"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 579,
+      "end_line": 589,
+      "score": 0.0164,
+      "symbol_name": "_expand_commands_offline"
+    },
+    {
+      "path": "examples/sample-java/src/main/java/com/codehive/sample/order/InventoryClient.java",
+      "start_line": 1,
+      "end_line": 12,
+      "score": 0.012,
+      "symbol_name": null
+    },
+    {
+      "path": "examples/sample-java/src/main/java/com/codehive/sample/order/InventoryClient.java",
+      "start_line": 13,
+      "end_line": 13,
+      "score": 0.0108,
+      "symbol_name": "reserve"
+    },
+    {
+      "path": "backend/app/api/chat.py",
+      "start_line": 25,
+      "end_line": 27,
+      "score": 0.0116,
+      "symbol_name": "InteractionDecision"
+    },
+    {
+      "path": "examples/sample-java/src/test/java/com/codehive/sample/order/OrderServiceTest.java",
+      "start_line": 128,
+      "end_line": 132,
+      "score": 0.0127,
+      "symbol_name": "reserve"
+    },
+    {
+      "path": "backend/app/api/chat.py",
+      "start_line": 135,
+      "end_line": 143,
+      "score": 0.0159,
+      "symbol_name": "resolve_interaction"
+    },
+    {
+      "path": "backend/app/kb/retrieval.py",
+      "start_line": 296,
+      "end_line": 301,
+      "score": 0.0105,
+      "symbol_name": "_rerank_document"
+    },
+    {
+      "path": "backend/app/kb/rerank.py",
+      "start_line": 55,
+      "end_line": 71,
+      "score": 0.0123,
+      "symbol_name": "build_request"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 579,
+      "end_line": 589,
+      "score": 0.0164,
+      "symbol_name": "_expand_commands_offline"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [
+    {
+      "tool": "search_memory",
+      "status": "running",
+      "args": "query=接口方案 SSE 流式 chat 接口约定"
+    },
+    {
+      "tool": "search_memory",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "get_memory",
+      "status": "running",
+      "args": "ids=['82052826-7555-4408-939c-4b88eaea7c21', 'ba6b8a01-f6ab-444b-9c9a-b10b53aabf"
+    },
+    {
+      "tool": "get_memory",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=EventSourceResponse|StreamingResponse|text/event-stream|WebSocket|websoc"
+    },
+    {
+      "tool": "grep",
+      "status": "running",
+      "args": "pattern=media_type|event-stream|async def .*stream|yield, path=backend/app/api/c"
+    },
+    {
+      "tool": "grep",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "grep",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "read_file",
+      "status": "running",
+      "args": "path=backend/app/api/chat.py, start=40, end=75"
+    },
+    {
+      "tool": "read_file",
+      "status": "done",
+      "args": null
+    }
+  ],
+  "rewritten_refs": 0,
+  "latency_ms": 17247,
+  "interventions": 0,
+  "error": ""
+}

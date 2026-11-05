@@ -5,12 +5,18 @@ import editorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 
 import { cn } from "@/lib/utils";
 import { useThemeStore } from "@/store/theme";
+import { useCodeFontMetrics } from "@/store/typeScale";
 
 (self as unknown as { MonacoEnvironment: unknown }).MonacoEnvironment = {
   getWorker: () => new editorWorker(),
 };
 
 loader.config({ monaco });
+
+// Handy for debugging and Playwright selection tests; stripped from production builds.
+if (import.meta.env.DEV) {
+  (window as unknown as { monaco: typeof monaco }).monaco = monaco;
+}
 
 export const CODEHIVE_THEME_DARK = "codehive-dark";
 export const CODEHIVE_THEME_LIGHT = "codehive-light";
@@ -97,6 +103,7 @@ export function CodeViewer({
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const readyRef = useRef(false);
   const resolvedTheme = useThemeStore((state) => state.resolved);
+  const { fontSize, lineHeight } = useCodeFontMetrics();
 
   const handleMount: OnMount = (editor) => {
     editorRef.current = editor;
@@ -130,8 +137,8 @@ export function CodeViewer({
           readOnly: !editable,
           minimap: { enabled: false },
           fontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
-          fontSize: 12.5,
-          lineHeight: 21,
+          fontSize,
+          lineHeight,
           letterSpacing: 0.2,
           scrollBeyondLastLine: false,
           smoothScrolling: true,

@@ -1,0 +1,17 @@
+﻿task_id,arm,correctness,minimality,test_result,hallucination,note
+py-bug-001,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-bug-002,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-feat-001,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-feat-002,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-ref-001,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-test-001,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-bug-001,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-bug-002,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-feat-001,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-ref-001,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-test-001,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-hard-001,G2,1,2,1,1,"Only TieredDiscount in discount.py; OrderService.default_policies and tests are missing; post-apply tests passed; C=1,T=1."
+py-hard-002,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+py-hard-003,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-hard-001,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.
+jv-hard-002,G2,2,2,2,1,Diff covers acceptance; post-apply tests passed; no fabricated evidence.

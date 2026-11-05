@@ -22,9 +22,27 @@ logger = logging.getLogger(__name__)
 async def lifespan(_: FastAPI):
     configure_logging()
     settings.ensure_dirs()
+    if not settings.api_token.strip():
+        logger.warning(
+            "API_TOKEN is not set: every /api route is unauthenticated. The "
+            "console endpoint executes arbitrary commands — keep the service "
+            "on loopback only, or set API_TOKEN before exposing it."
+        )
     try:
         await init_db()
         logger.info("database initialized")
+        from app.core.db import SessionLocal
+        from app.services.recovery import recover_interrupted
+
+        async with SessionLocal() as session:
+            recovered_runs, recovered_jobs = await recover_interrupted(session)
+        if recovered_runs or recovered_jobs:
+            logger.warning(
+                "recovered interrupted work on startup: %s agent runs and "
+                "%s index jobs marked failed (CR-10)",
+                recovered_runs,
+                recovered_jobs,
+            )
     except Exception:
         logger.exception("database initialization failed; API starts in degraded mode")
 
@@ -43,7 +61,17 @@ async def lifespan(_: FastAPI):
         )
     except Exception:
         logger.exception("could not load the stored AI settings; falling back to .env")
+
+    try:
+        from app.agents import memory_extract
+
+        await memory_extract.recover_pending_jobs()
+    except Exception:
+        logger.exception("could not recover pending memory jobs")
     yield
+    from app.ai.http import close_http_client
+
+    await close_http_client()
     await dispose_db()
 
 

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import ipaddress
 import logging
 import time
 from dataclasses import replace
+from datetime import datetime
 from urllib.parse import urlparse
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,7 +18,14 @@ from app.ai.catalog import (
     get_llm_provider,
     get_rerank_provider,
 )
-from app.ai.runtime import AIConfig, current, env_config, set_config
+from app.ai.protocols import normalize_protocol
+from app.ai.runtime import (
+    AIConfig,
+    current,
+    env_config,
+    parse_role_models,
+    set_config,
+)
 from app.core.config import settings
 from app.core.errors import AppError
 from app.kb.embeddings import get_embedder, reset_embedder_cache
@@ -42,24 +51,51 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------- persistence
 
 
+def _env_api_key(provider_id: str, kind: str = "llm") -> str:
+    """未在界面填写密钥时，按供应商的 env_keys 依次读取环境变量。
+
+    对齐 DeepSeek Harness：凭据可以来自环境（如 DASHSCOPE_API_KEY /
+    DEEPSEEK_API_KEY），界面留空并不等于没有凭据。
+    """
+    import os
+
+    lookup = {
+        "llm": get_llm_provider,
+        "embedding": get_embedding_provider,
+        "rerank": get_rerank_provider,
+    }[kind]
+    preset = lookup(provider_id)
+    if preset is None:
+        return ""
+    for name in preset.env_keys:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return ""
+
+
 def config_from_row(row: AISettings) -> AIConfig:
     return AIConfig(
         llm_provider=row.llm_provider,
         llm_base_url=row.llm_base_url,
         llm_model=row.llm_model,
-        llm_api_key=row.llm_api_key,
+        llm_api_key=row.llm_api_key or _env_api_key(row.llm_provider, "llm"),
+        llm_protocol=getattr(row, "llm_protocol", "openai") or "openai",
         llm_temperature=row.llm_temperature,
         llm_max_tokens=row.llm_max_tokens,
         embedding_provider=row.embedding_provider,
         embedding_base_url=row.embedding_base_url,
         embedding_model=row.embedding_model,
-        embedding_api_key=row.embedding_api_key,
+        embedding_api_key=row.embedding_api_key
+        or _env_api_key(row.embedding_provider, "embedding"),
         embedding_dim=row.embedding_dim,
         rerank_provider=row.rerank_provider,
         rerank_base_url=row.rerank_base_url,
         rerank_model=row.rerank_model,
-        rerank_api_key=row.rerank_api_key,
+        rerank_api_key=row.rerank_api_key or _env_api_key(row.rerank_provider, "rerank"),
         rerank_enabled=row.rerank_enabled,
+        # 角色模型只从 .env 读取；数据库设置页仍管理全局默认模型。
+        role_models=parse_role_models(settings.llm_role_models),
     )
 
 
@@ -68,6 +104,7 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
     row.llm_base_url = config.llm_base_url
     row.llm_model = config.llm_model
     row.llm_api_key = config.llm_api_key
+    row.llm_protocol = config.llm_protocol
     row.llm_temperature = config.llm_temperature
     row.llm_max_tokens = config.llm_max_tokens
     row.embedding_provider = config.embedding_provider
@@ -82,17 +119,106 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
     row.rerank_enabled = config.rerank_enabled
 
 
+# 进程内运行时配置的新鲜度记账（CR-14）：
+# - _runtime_row_updated_at 记录加载时 ai_settings 单例行的 updated_at；
+# - _runtime_refreshed_at 是上次检查的 monotonic 时间戳。
+# 多 worker 部署下，A worker 保存的新配置 B worker 感知不到——
+# ensure_current 按 TTL 抽查行版本，发现更新立即重载。
+_runtime_row_updated_at: datetime | None = None
+_runtime_refreshed_at: float = 0.0
+RUNTIME_REFRESH_INTERVAL_SECONDS = 30.0
+
+
 async def load_into_runtime(session: AsyncSession) -> AIConfig:
     """Called once at startup; falls back to `.env` when nothing is stored."""
+    global _runtime_row_updated_at, _runtime_refreshed_at
     row = await session.get(AISettings, SINGLETON_ID)
     config = config_from_row(row) if row else env_config()
     config = replace(config, embedding_dim=settings.embedding_dim)
+    config = await _apply_model_directory(session, config)
     set_config(config)
     reset_embedder_cache()
+    _runtime_row_updated_at = row.updated_at if row is not None else None
+    _runtime_refreshed_at = time.monotonic()
     return config
 
 
+async def ensure_current(
+    session: AsyncSession,
+    *,
+    max_age_seconds: float = RUNTIME_REFRESH_INTERVAL_SECONDS,
+) -> AIConfig:
+    """多 worker 同步（CR-14）：TTL 内直接返回缓存；过期后比对行版本。
+
+    其他 worker 通过 PUT /ai/config 保存配置会更新单例行的 updated_at；
+    本进程发现行版本比自己加载时的更新，就整份重载（含模型目录元数据）。
+    返回当前生效配置。
+    """
+    global _runtime_refreshed_at
+    now = time.monotonic()
+    if now - _runtime_refreshed_at < max_age_seconds:
+        return current()
+    _runtime_refreshed_at = now
+    row = await session.get(AISettings, SINGLETON_ID)
+    if row is None:
+        return current()
+    if (
+        _runtime_row_updated_at is not None
+        and row.updated_at is not None
+        and row.updated_at <= _runtime_row_updated_at
+    ):
+        return current()
+    logger.info("ai settings changed by another worker; reloading runtime config")
+    return await load_into_runtime(session)
+
+
+async def _apply_model_directory(session: AsyncSession, config: AIConfig) -> AIConfig:
+    """用模型目录里激活模型的元数据回填 context/output（CR·模型配置）。"""
+    from app.ai import model_directory
+
+    if not config.llm_model:
+        return config
+    entry = await model_directory.lookup_entry(
+        session, config.llm_provider, config.llm_model
+    )
+    if entry is None:
+        return config
+    return replace(
+        config,
+        llm_context_tokens=entry.context_tokens,
+        llm_max_output_tokens=entry.max_output_tokens,
+    )
+
+
 # ------------------------------------------------------------------ validation
+
+
+def _assert_routable_base_url(value: str) -> None:
+    """Reject IP-literal base URLs that target non-loopback private ranges.
+
+    Loopback is allowed on purpose: local providers such as Ollama listen on
+    127.0.0.1. Cloud metadata (169.254.169.254) and LAN-IP spellings are
+    rejected deterministically. Hostnames are intentionally NOT resolved here:
+    developer machines frequently run fake-IP proxies (every name resolves to
+    a 198.18.0.0/15 address) and DNS-then-connect is TOCTOU-prone anyway — the
+    key-required rule below is the boundary that matters for this endpoint.
+    """
+    parsed = urlparse(value)
+    host = (parsed.hostname or "").rstrip(".")
+    if not host:
+        return
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return
+    if ip.is_loopback or ip.is_global:
+        return
+    raise AppError(
+        400,
+        "invalid_base_url",
+        "Base URL must not target private, link-local or otherwise "
+        f"non-routable addresses ({ip})",
+    )
 
 
 def _validate_base_url(value: str, *, allow_empty: bool) -> str:
@@ -106,7 +232,30 @@ def _validate_base_url(value: str, *, allow_empty: bool) -> str:
         raise AppError(400, "invalid_base_url", "Base URL must be an http(s) address")
     if parsed.username or parsed.password:
         raise AppError(400, "invalid_base_url", "Base URL must not embed credentials")
+    _assert_routable_base_url(value)
     return value
+
+
+def _require_key_for_base_url_change(
+    *,
+    old_base_url: str,
+    new_base_url: str,
+    key_provided: bool,
+    stored_key: str,
+    label: str,
+) -> None:
+    """A stored provider key must never be sent to a caller-chosen new host.
+
+    Changing a provider's Base URL while keeping the stored key would transmit
+    that key to the new host (see audit finding ai-settings.base-url.key-exfiltration),
+    so the same request must carry an explicit api_key.
+    """
+    if new_base_url and new_base_url != old_base_url and not key_provided and stored_key:
+        raise AppError(
+            400,
+            "base_url_key_required",
+            f"Changing the {label} Base URL requires an explicit api_key in the same request",
+        )
 
 
 def _provider_or_400(preset: ProviderPreset | None, provider_id: str) -> ProviderPreset:
@@ -116,15 +265,33 @@ def _provider_or_400(preset: ProviderPreset | None, provider_id: str) -> Provide
 
 
 def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
-    preset = _provider_or_400(get_llm_provider(data.provider), data.provider)
+    # 目录里没有的 provider id 允许当"自定义供应商"使用：只要给了 base_url，
+    # 就是合法的 OpenAI 兼容端点（前端可自由填供应商名，不再 400 拦下保存）。
+    preset = get_llm_provider(data.provider)
+    if preset is None and not (data.base_url or "").strip():
+        raise AppError(
+            400,
+            "unknown_provider",
+            f"Unknown provider: {data.provider}（自定义供应商需要填写 API 地址）",
+        )
     base_url = _validate_base_url(
-        data.base_url if data.base_url is not None else preset.base_url or config.llm_base_url,
+        data.base_url
+        if data.base_url is not None
+        else (preset.base_url if preset is not None else config.llm_base_url),
         allow_empty=False,
     )
-    model = (data.model or preset.default_model or config.llm_model).strip()
+    default_model = preset.default_model if preset is not None else ""
+    model = (data.model or default_model or config.llm_model).strip()
     if not model:
         raise AppError(400, "invalid_model", "Model id is required")
     key = config.llm_api_key if data.api_key is None else data.api_key.strip()
+    _require_key_for_base_url_change(
+        old_base_url=config.llm_base_url,
+        new_base_url=base_url,
+        key_provided=data.api_key is not None,
+        stored_key=config.llm_api_key,
+        label="LLM",
+    )
     temperature = config.llm_temperature
     if data.temperature is not None:
         temperature = min(2.0, max(0.0, float(data.temperature)))
@@ -133,7 +300,8 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         max_tokens = min(32768, max(64, int(data.max_tokens)))
     return replace(
         config,
-        llm_provider=preset.id,
+        llm_provider=preset.id if preset is not None else data.provider.strip(),
+        llm_protocol=normalize_protocol(data.protocol or config.llm_protocol),
         llm_base_url=base_url,
         llm_model=model,
         llm_api_key=key,
@@ -153,6 +321,13 @@ def _apply_embedding(config: AIConfig, data: EmbeddingConfigIn) -> AIConfig:
     if not model:
         raise AppError(400, "invalid_model", "Embedding model id is required")
     key = config.embedding_api_key if data.api_key is None else data.api_key.strip()
+    _require_key_for_base_url_change(
+        old_base_url=config.embedding_base_url,
+        new_base_url=base_url,
+        key_provided=data.api_key is not None,
+        stored_key=config.embedding_api_key,
+        label="embedding",
+    )
     return replace(
         config,
         embedding_provider=preset.id,
@@ -173,6 +348,16 @@ def _apply_rerank(config: AIConfig, data: RerankConfigIn) -> AIConfig:
     )
     model = (data.model or preset.default_model or config.rerank_model).strip()
     key = config.rerank_api_key if data.api_key is None else data.api_key.strip()
+    # The rerank call falls back to the LLM key when no rerank key is stored
+    # (kb/rerank.py), so a URL change without an explicit key could leak that
+    # fallback secret too.
+    _require_key_for_base_url_change(
+        old_base_url=config.rerank_base_url,
+        new_base_url=base_url,
+        key_provided=bool(data.api_key is not None and data.api_key.strip()),
+        stored_key=config.rerank_api_key or config.llm_api_key,
+        label="rerank",
+    )
     return replace(
         config,
         rerank_provider=preset.id,
@@ -194,6 +379,7 @@ def build_draft(config: AIConfig, payload: AIConfigUpdate) -> AIConfig:
 
 
 async def update(session: AsyncSession, payload: AIConfigUpdate) -> AIConfig:
+    global _runtime_row_updated_at, _runtime_refreshed_at
     row = await session.get(AISettings, SINGLETON_ID)
     base = config_from_row(row) if row else current()
     config = build_draft(base, payload)
@@ -202,8 +388,14 @@ async def update(session: AsyncSession, payload: AIConfigUpdate) -> AIConfig:
         session.add(row)
     _write_row(row, config)
     await session.commit()
+    # 激活模型变化后，从模型目录回填 context/output 元数据（CR·模型配置）。
+    config = await _apply_model_directory(session, config)
     set_config(config)
     reset_embedder_cache()
+    # 取回服务器端 onupdate 写入的 updated_at，供 ensure_current 做版本比对。
+    await session.refresh(row, ["updated_at"])
+    _runtime_row_updated_at = row.updated_at
+    _runtime_refreshed_at = time.monotonic()
     return config
 
 
@@ -228,6 +420,7 @@ def _provider_view(preset: ProviderPreset) -> AIProviderView:
         default_model=preset.default_model,
         supports_dimensions=preset.supports_dimensions,
         custom=preset.custom,
+        env_keys=list(preset.env_keys),
     )
 
 
@@ -242,6 +435,8 @@ def view_of(config: AIConfig) -> AIConfigView:
             temperature=config.llm_temperature,
             max_tokens=config.llm_max_tokens,
             configured=config.llm_configured,
+            protocol=config.llm_protocol,
+            role_models=config.role_models,
         ),
         embedding=EmbeddingConfigView(
             provider=config.embedding_provider,

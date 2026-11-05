@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -14,7 +15,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.errors import AppError, ConflictError, NotFoundError
-from app.core.security import PathEscapeError, should_ignore_path, validate_workspace_path
+from app.core.security import (
+    PathEscapeError,
+    assert_public_clone_host,
+    is_repo_exec_config_trusted,
+    should_ignore_path,
+    validate_workspace_path,
+)
 from app.kb.registry import detect_languages
 from app.models.enums import WorkspaceSource, WorkspaceStatus
 from app.models.workspace import Workspace
@@ -72,6 +79,46 @@ def _clone_target(git_url: str) -> Path:
     return Path(settings.clone_root).resolve() / f"{_slug(repo_name)}-{uuid.uuid4().hex[:8]}"
 
 
+async def open_worktree(
+    db: AsyncSession,
+    parent: Workspace,
+    path: str,
+    worktree_root: Path | None = None,
+) -> Workspace:
+    """把 CodeHive 管理的 worktree 注册成普通工作区，便于建索引和跑 AgentRun。"""
+    target = Path(path).expanduser().resolve()
+    managed = (worktree_root or settings.worktree_root).expanduser().resolve()
+    if not target.is_dir() or not target.is_relative_to(managed):
+        raise AppError(
+            400, "invalid_worktree_path", "只能打开 CodeHive 管理的 worktree"
+        )
+    existing = await db.scalar(
+        select(Workspace).where(Workspace.root_path == str(target))
+    )
+    if existing is not None:
+        return existing
+    languages = await asyncio.to_thread(scan_languages, target)
+    if not languages:
+        raise AppError(
+            400,
+            "unsupported_workspace",
+            "no supported Python or Java source files found in this folder",
+        )
+    workspace = Workspace(
+        name=f"{parent.name} · {target.name}"[:120],
+        root_path=str(target),
+        source_type=WorkspaceSource.LOCAL.value,
+        status=WorkspaceStatus.READY.value,
+        primary_language=max(languages, key=languages.get),
+        languages=sorted(languages, key=languages.get, reverse=True),
+        last_opened_at=datetime.now(timezone.utc),
+    )
+    db.add(workspace)
+    await db.commit()
+    await db.refresh(workspace)
+    return workspace
+
+
 async def create_local(db: AsyncSession, payload: WorkspaceLocalCreate) -> Workspace:
     try:
         root = validate_workspace_path(payload.path, settings.workspace_root_paths)
@@ -84,7 +131,7 @@ async def create_local(db: AsyncSession, payload: WorkspaceLocalCreate) -> Works
             "workspace_exists", f"workspace already registered: {existing.name}"
         )
 
-    languages = scan_languages(root)
+    languages = await asyncio.to_thread(scan_languages, root)
     if not languages:
         raise AppError(
             400,
@@ -109,12 +156,23 @@ async def create_local(db: AsyncSession, payload: WorkspaceLocalCreate) -> Works
 async def create_clone(db: AsyncSession, payload: WorkspaceCloneCreate) -> Workspace:
     destination = _clone_target(payload.git_url)
     try:
+        # 审计发现 6：词法校验之外的解析级私网复查（fake-IP 代理可通过
+        # clone_resolve_hosts=false 关闭解析检查，IP 字面量仍被拒绝）。
+        assert_public_clone_host(
+            payload.git_url,
+            resolve_hosts=settings.clone_resolve_hosts,
+            private_allowlist=settings.clone_private_host_allowlist.split(","),
+        )
+    except ValueError as exc:
+        shutil.rmtree(destination, ignore_errors=True)
+        raise AppError(400, "clone_host_forbidden", str(exc)) from exc
+    try:
         await git_service.clone_repo(payload.git_url, destination, payload.branch)
     except AppError:
         shutil.rmtree(destination, ignore_errors=True)
         raise
 
-    languages = scan_languages(destination)
+    languages = await asyncio.to_thread(scan_languages, destination)
     workspace = Workspace(
         name=payload.name or destination.name.rsplit("-", 1)[0],
         root_path=str(destination),
@@ -149,3 +207,31 @@ async def delete_workspace(db: AsyncSession, workspace_id: uuid.UUID) -> None:
 async def touch(db: AsyncSession, workspace: Workspace) -> None:
     workspace.last_opened_at = datetime.now(timezone.utc)
     await db.commit()
+
+
+# ------------------------------------------------- 仓库执行配置信任门（7/8/9）
+
+
+def is_exec_trusted(root: str | Path) -> bool:
+    """该工作区的仓库级执行配置（hooks/mcp/skills）是否被信任。"""
+    return is_repo_exec_config_trusted(root)
+
+
+def set_exec_trust(root: str | Path, trusted: bool) -> bool:
+    """创建/删除 `.codehive/TRUSTED` 标记；返回操作后的实际信任状态。
+
+    全局 WORKSPACE_EXEC_CONFIG=allow 时始终返回 True（信任门整体放开）。
+    标记文件本身对文件 API、agent 工具与模型 diff 都不可写（见
+    is_sensitive_relative_path 与 patch._clean_path），因此只有操作员
+    能改变它。
+    """
+    marker = Path(root) / ".codehive" / "TRUSTED"
+    if trusted:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(
+            "operator acknowledged this workspace's execution config\n",
+            encoding="utf-8",
+        )
+    else:
+        marker.unlink(missing_ok=True)
+    return is_exec_trusted(root)

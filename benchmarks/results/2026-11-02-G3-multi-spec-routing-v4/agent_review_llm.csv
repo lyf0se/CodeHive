@@ -1,0 +1,17 @@
+﻿task_id,arm,correctness,minimality,test_result,hallucination,note
+py-bug-001,G3,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-bug-002,G3,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-feat-001,G3,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-feat-002,G3,0,1,0,1,新文件 app/exceptions.py 的动机成立（service↔repository 循环依赖），但 apply_patch 要求目标文件已存在（patch.py:194），patch_failed；M=1；未落盘 C/T=0；不是乱建文件
+py-ref-001,G3,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-test-001,G3,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+jv-bug-001,G3,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+jv-bug-002,G3,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+jv-feat-001,G3,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+jv-ref-001,G3,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+jv-test-001,G3,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-hard-001,G3,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-hard-002,G3,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-hard-003,G3,0,2,0,1,patch context mismatch；hunk 行号偏移约 25 行 > patch.py ±20；内容基本正确；infra/context-limited；未落盘 C/T=0；M=2
+jv-hard-001,G3,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+jv-hard-002,G3,1,2,0,1,Reviewer 拦截成立；缺 OrderService.shipOrder(long) 与测试，transitionTo 已实现

@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import settings
+from app.core.security import is_repo_exec_config_trusted
 from app.sandbox.subprocess_runner import sanitized_environment
 from app.skills.commands import is_dangerous_command
 
@@ -86,7 +87,16 @@ _CACHE: dict[str, _CachedHooks] = {}
 
 
 def hook_paths(root: Path) -> list[Path]:
-    return [root / ".codehive" / "hooks.json", Path.home() / ".codehive" / "hooks.json"]
+    """hooks.json 搜索路径；仓库级文件受信任门控制（审计发现 7）。
+
+    信任 = 全局 WORKSPACE_EXEC_CONFIG=allow，或该工作区已通过
+    "信任此仓库执行配置"端点写入 `.codehive/TRUSTED` 标记。
+    """
+    paths: list[Path] = []
+    if is_repo_exec_config_trusted(root):
+        paths.append(root / ".codehive" / "hooks.json")
+    paths.append(Path.home() / ".codehive" / "hooks.json")
+    return paths
 
 
 def _parse_specs(data: Any, event: str) -> list[HookSpec]:

@@ -20,6 +20,18 @@ export default defineConfig({
         changeOrigin: true,
       },
     },
+    // 编辑器/工具链的"原子写入"会先建 `.<name>.tmpdir/<name>.tmp` 再改名。
+    // Windows 上 watcher 抢到锁文件会抛 EBUSY 并直接杀掉 dev server，
+    // 这里把这类临时产物排除在监听范围外。
+    watch: {
+      ignored: [
+        "**/.*.tmpdir/**",
+        "**/*.tmpdir/**",
+        "**/.*.tmp",
+        "**/*.swp",
+        "**/*~",
+      ],
+    },
   },
   build: {
     target: "es2022",

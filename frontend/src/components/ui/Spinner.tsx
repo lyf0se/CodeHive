@@ -10,7 +10,7 @@ export function PageLoading({ label = "Loading" }: { label?: string }) {
   return (
     <div className="flex h-full min-h-64 flex-col items-center justify-center gap-3 text-slate-500">
       <Spinner className="h-5 w-5" />
-      <span className="font-mono text-[11px] uppercase tracking-[0.16em]">{label}</span>
+      <span className="font-mono text-meta uppercase tracking-[0.16em]">{label}</span>
     </div>
   );
 }

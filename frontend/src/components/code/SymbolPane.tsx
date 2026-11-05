@@ -74,7 +74,7 @@ function SymbolOutline({
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
         <Sparkles className="h-5 w-5 text-slate-600" />
-        <div className="text-[11.5px] text-slate-500">{t("ex.symbolsEmpty")}</div>
+        <div className="text-meta text-slate-500">{t("ex.symbolsEmpty")}</div>
       </div>
     );
   }
@@ -82,19 +82,19 @@ function SymbolOutline({
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
         <Sparkles className="h-5 w-5 text-amber/70" />
-        <div className="text-[11.5px] text-slate-500">{t("ex.symbolsNeedIndex")}</div>
+        <div className="text-meta text-slate-500">{t("ex.symbolsNeedIndex")}</div>
       </div>
     );
   }
   if (loading) {
     return (
-      <div className="flex items-center gap-2 px-4 py-4 text-[11px] text-slate-500">
+      <div className="flex items-center gap-2 px-4 py-4 text-meta text-slate-500">
         <Spinner className="h-3 w-3" /> {t("ex.resolving")}
       </div>
     );
   }
   if (!symbols.length) {
-    return <div className="px-4 py-6 text-center text-[11px] text-slate-500">{t("ex.noSymbols")}</div>;
+    return <div className="px-4 py-6 text-center text-meta text-slate-500">{t("ex.noSymbols")}</div>;
   }
   return (
     <div className="p-2">
@@ -107,17 +107,17 @@ function SymbolOutline({
           <div className="flex items-center gap-2">
             <span
               className={cn(
-                "rounded border px-1 py-0 font-mono text-[8.5px] uppercase tracking-wide",
+                "rounded border px-1 py-0 font-mono text-tiny uppercase tracking-wide",
                 KIND_TONE[symbol.kind] ?? KIND_TONE.module,
               )}
             >
               {symbol.kind}
             </span>
-            <span className="truncate text-[12px] text-slate-200">{symbol.name}</span>
-            <span className="ml-auto font-mono text-[9.5px] text-slate-600">L{symbol.start_line}</span>
+            <span className="truncate text-ui text-slate-200">{symbol.name}</span>
+            <span className="ml-auto font-mono text-tiny text-slate-600">L{symbol.start_line}</span>
           </div>
           {symbol.signature ? (
-            <div className="mt-1 truncate font-mono text-[10px] text-slate-500">{symbol.signature}</div>
+            <div className="mt-1 truncate font-mono text-micro text-slate-500">{symbol.signature}</div>
           ) : null}
         </button>
       ))}
@@ -154,7 +154,7 @@ function ImpactPanel({
               type="button"
               onClick={() => setDepth(value)}
               className={cn(
-                "rounded border px-1.5 py-0.5 font-mono text-[9px] transition",
+                "rounded border px-1.5 py-0.5 font-mono text-tiny transition",
                 depth === value
                   ? "border-accent/40 bg-accent/[0.08] text-accent-soft"
                   : "border-line text-slate-500 hover:text-slate-300",
@@ -165,10 +165,10 @@ function ImpactPanel({
           ))}
         </div>
       </div>
-      <div className="mt-1 truncate font-mono text-[9.5px] text-slate-600">{symbol.qualified_name}</div>
+      <div className="mt-1 truncate font-mono text-tiny text-slate-600">{symbol.qualified_name}</div>
 
       {impact.isLoading ? (
-        <div className="flex items-center gap-2 py-3 text-[10.5px] text-slate-500">
+        <div className="flex items-center gap-2 py-3 text-micro text-slate-500">
           <Spinner className="h-3 w-3" /> {t("ex.impactLoading")}
         </div>
       ) : nodes.length ? (
@@ -186,22 +186,22 @@ function ImpactPanel({
                   node.depth === 1 ? "bg-accent" : "bg-slate-600",
                 )}
               />
-              <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-300">
+              <span className="min-w-0 flex-1 truncate font-mono text-micro text-slate-300">
                 {node.name}
               </span>
-              <span className="shrink-0 font-mono text-[8.5px] text-slate-600">d{node.depth}</span>
+              <span className="shrink-0 font-mono text-tiny text-slate-600">d{node.depth}</span>
             </button>
           ))}
           {nodes.length > 15 ? (
-            <div className="px-1.5 pt-1 font-mono text-[9px] text-slate-600">+{nodes.length - 15}</div>
+            <div className="px-1.5 pt-1 font-mono text-tiny text-slate-600">+{nodes.length - 15}</div>
           ) : null}
         </div>
       ) : (
-        <p className="py-3 text-[10.5px] text-slate-600">{t("ex.noImpact")}</p>
+        <p className="py-3 text-micro text-slate-600">{t("ex.noImpact")}</p>
       )}
 
       {impact.data?.unresolved.length ? (
-        <p className="mt-2 font-mono text-[9px] text-amber/80">
+        <p className="mt-2 font-mono text-tiny text-amber/80">
           {t("ex.unresolved", { count: impact.data.unresolved.length })}
         </p>
       ) : null}

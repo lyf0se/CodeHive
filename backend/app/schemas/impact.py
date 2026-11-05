@@ -28,6 +28,10 @@ class ImpactEdge(BaseModel):
     type: str
     resolution_status: str
     depth: int
+    line: int | None = None
+    sites: list[dict[str, int]] = Field(default_factory=list)
+    origin: str | None = None
+    confidence: float | None = None
 
 
 class ImpactUnresolved(BaseModel):
@@ -36,6 +40,9 @@ class ImpactUnresolved(BaseModel):
     type: str
     resolution_status: str
     depth: int
+    line: int | None = None
+    origin: str | None = None
+    confidence: float | None = None
 
 
 class ImpactOut(BaseModel):

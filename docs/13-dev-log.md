@@ -326,3 +326,395 @@
 - E/F 收尾：工具步骤与任务清单随消息落库（刷新可恢复）；工具/子代理轮次改为配置项；归档会话支持按 30 天清理；删除未使用的 index_worker。
 - D3b：启动迁移改由 Alembic 接管（`app/core/migrations.py`），空库 upgrade、老库自动 stamp；`init_db` 不再 create_all，启动时的幂等 light migration 已移除；空库与老库两条路径均实测。
 - 参考 JetBrains ThinkRail 的工作台设计：回答底部加紧凑摘要（步数/工具/引用/耗时），输入框底部显示模型与上下文占比，顶栏显示分支与改动数；分析文档见 docs/20。
+- `docs/20` 升到 v0.3：按 2880×1800 截图补充视觉/布局/对话呈现分析（Agent 主列、字号基准、整宽用户卡、Diff 折叠/Inline、注意力信号、运行上下文条），新增 19 项页面级落地清单与 3–5 分钟演示脚本 v2。
+- 演示模式：顶栏 Presentation 图标 + `Ctrl+Alt+P` 切换，`data-presentation` + 1.12× 缩放、隐藏次要状态信息、`localStorage` 持久化；补 store 单测与 Playwright e2e。
+- AI 面板新增计划条与工作区改动条：计划条取最近一条带 todos 的消息（进度/当前项/展开清单），改动条取 git status（点击打开 diff）；补组件单测与 e2e。
+- Diff 视图新增 Split/Inline 切换与“折叠未改行”（Monaco `hideUnchangedRegions`，3 行上下文），偏好写入 `localStorage`；补 store 单测与 e2e。
+- 活动栏新增 Attention 收件箱：聚合待审批运行、近 7 天失败运行 / 测试与最近一次失败索引，徽标计数、分组弹层、直达 Run / Tests / 知识库；补 e2e。
+- 文件树接入 git 标记：文件显示 M/A/D/??/UU 短码，目录显示聚合圆点（冲突/删除 > 新增 > 修改），与 SCM 共用 `gitStatus` 并每 15s 刷新；补单测与 e2e。
+- AI 面板新增 Focus 评审布局：隐藏侧栏/底栏、AI 面板 520–560px、主区自动切到改动文件 Diff，`Esc` 或再次点击退出并恢复布局与路由；补 e2e。
+- Diff 选区 → AI：modified 侧选区后显示“问 AI”浮动按钮，插入 `path:line` + fenced code 到 AI 输入框并自动打开面板，不自动发送；补 e2e。
+- 语义字号：新增 `--text-ui/meta/micro/tiny` 与三档字号（紧凑 11/10/9/8.5、标准 12/11/10/9、舒适 13/11.5/10.5/9.5），设置 → 外观可切换，默认紧凑；根字号 13/16/17px 同步缩放 rem 间距与标题，AI 面板在紧凑档保留标准字号。
+- Diff hunk 评论：modified 侧选区后可添加评论，评论本地持久化并在 Monaco gutter 标记；Diff 头部计数 + 右侧评论抽屉，支持删除与单条/全部发送到会话；补 store 单测与 e2e。
+- SCM 视图新增 `List | Tree`、每文件 `+/-` 与对比基准（工作区 / HEAD / `origin/HEAD`）；后端 `git status` / `git diff` 支持 base，扫描 numstat 与未跟踪行数；补后端测试与 e2e。
+- AI 面板新增会话标签：最近打开的会话可切换/关闭/新建，切换保留输入草稿与滚动位置，未读会话显示圆点；回答生成中禁止切换，补 e2e。
+- AI 面板把审批/提问改为内联卡片：不再全屏遮罩，处理后的问答写入本地互动记录，按会话展示，刷新/切换标签仍可见；补 store 单测与 e2e。
+- 新增只读文档视图：活动栏“文档”入口，按进入上下文/项目文档分组列出 `AGENT.md`、memory、README、SPEC、`docs/*.md`；Markdown 默认只读预览，可切源码，文件头标注上下文。
+- 新增 `Ctrl+Shift+P` 命令面板：新建会话、设置/文档/测试、重建索引、应用最近 Agent Diff（确认）、切换布局/主题、最近会话/运行/工作区跳转；补 e2e。
+- AI 面板新增可折叠“运行”条：子代理、后台命令与运行中测试、启用的 MCP 服务器和工具名；数据来自 `messages.steps` 与 tests/mcp 查询，补 e2e。
+
+### 2026-11-02 · 代码图谱 M1–M4
+
+- M1：`relations.meta` 写入调用点 `line/col`、`origin/confidence` 与合并后的 `sites`；`file_imports`
+  新增 `module/local_name`，索引收尾做两遍 import 解析并回填 `target_file_id`；查询侧新增有界
+  freshness 检查，过期文件在 `search_code` / `explore_code` 输出顶部提示。
+- M2：新增 `kb/graph.py` 与 `kb/explore.py`，注册 `explore_code` 单工具，一次返回带行号源码、
+  调用路径、影响面与未解析引用；系统提示明确“explore 返回源码视为已读”，工具结果上限放宽到 30k 字符。
+- M3：新增 `kb/insights.py`（文件图、子系统、god nodes、入口点、导入环），写入
+  `IndexJob.stats["insights"]`；新增 `GET /workspaces/{id}/map`、聊天 repo map 注入与前端 Code Map 页面。
+- M4：新增 `affected_service` 与 `POST /workspaces/{id}/affected-tests`；change 流水线在 Tester 前
+  计算受影响测试并收窄沙箱 target，收不窄回退全量；Run Detail 展示影响测试与 target。
+- 真实索引验证：CodeHive 全量重建 210 文件 / 1900 符号 / 6684 关系，耗时约 12.7s；
+  import 解析 1003 resolved / 9 ambiguous / 920 unresolved；情报 12 个子系统、20 个 god nodes、
+  20 个入口点、2 个导入环；`/map` HTTP 200。
+- 发现并修复：仓库根下多一层源码根（`backend/`）时，源码里的 `from app...` 与索引里的
+  `backend.app...` 对不上，首次重建 import resolved 为 0。`_module_keys` 现在同时登记完整模块名
+  与去掉前导段的后缀，重建后 resolved 1003。旧索引任务曾卡在 embedding 阶段，已标记 failed
+  后重建；旧快照仍保留。
+
+## 2026-11-03 逐轮 changed_files：用工作区快照拿真实数据
+
+- **现象**：ThinkRail 每条回答下有 `N files changed` 与文件 chip；CodeHive 的聊天工具是
+  只读的，既没有聊天写文件的记录，也没有把 AgentRun 关联到具体一轮消息，直接拿
+  `git status` 会把用户之前就有的未提交改动冒充成“本轮改动”。
+- **根因**：缺少“这一轮开始/结束时工作区是什么样”的基线，`messages.steps` 只能看到
+  读文件与检索，不能判断文件内容是否真的变了。
+- **解决**：`git_service.worktree_snapshot` 用 `git status --porcelain=v1 -z
+  --untracked-files=all` 记录未提交文件的状态与 mtime/size，并记录 HEAD；
+  `prepare_chat` 在任何技能命令/记忆写入之前拍快照，回答落库前再拍一次，
+  `changes_since` 只返回新增、状态变化、mtime/size 变化的文件，HEAD 变化时补
+  `git diff --name-status` 的提交区间。结果写入 `messages.changed_files`，
+  `MessageOut`、流式 `done` 与非流式响应都带上；前端在回答下方渲染 chip，点击打开
+  主区 Diff，记忆提取也改用这批真实路径。无基线时返回空列表，不把整棵脏工作区算进来。
+- **验证**：`backend/tests/test_git_diff.py` 16 passed（新增修改/新增/删除、脏文件不计入、
+  重命名、本轮提交、无基线、非 git 目录）；前端 typecheck、40 个 Vitest、Playwright
+  `shows files changed during a turn and opens the diff` 通过；Playwright 全量 17 条通过。
+- **相关文件**：`backend/app/services/git_service.py`、`backend/app/services/chat_service.py`、
+  `backend/app/models/chat.py`、`backend/app/schemas/chat.py`、
+  `backend/alembic/versions/9f2b6c4d8a10_add_message_changed_files.py`、
+  `backend/app/agents/memory_extract.py`、`frontend/src/features/chat/AiPanel.tsx`、
+  `frontend/src/features/chat/useChatSession.ts`
+
+## 2026-11-03 AgentRun 的 patch.files 接入会话
+
+- **现象**：逐轮 `changed_files` 只覆盖“本轮工作区快照”，AgentRun 产出但尚未应用的
+  patch 文件看不到；RunsPage 发起的运行没有会话归属，也没有从会话发起运行的入口。
+- **根因**：`AgentRun` 虽有 `conversation_id`，但创建运行时不写消息，`messages` 接口
+  也不关联运行；聊天输入框只能问答，不能提交变更运行。
+- **解决**：`AgentRunCreate` 增加 `attach_conversation`；`create_run` 校验或新建会话，
+  写入一条带 `agent_run_id` 的助手消息；`list_messages` 按消息的 `agent_run_id`
+  批量查询运行，从 `result.patch.diff` 解析 A/M/D 状态并填入 `changed_files` 与
+  `run_status`。聊天输入框新增“运行”按钮；前端对 pending / running /
+  waiting_approval 的运行每 4 秒刷新消息，运行消息顶部显示状态与“运行详情”，文件
+  chip 跳 Run 详情（未应用的 patch 不在工作区 Diff 里，避免误导）。
+- **验证**：`tests/test_chat_runs.py` 2 个集成测试（会话/消息创建、patch 状态富化）、
+  `tests/test_patch.py` 新增 `diff_file_changes` 的 A/M/D 与越界路径测试；前端
+  typecheck、40 个 Vitest、18 条 Playwright 全通过，生产构建通过。
+- **相关文件**：`backend/app/api/agents.py`、`backend/app/services/chat_service.py`、
+  `backend/app/kb/patch.py`、`backend/app/schemas/agent.py`、
+  `backend/app/schemas/chat.py`、`frontend/src/features/chat/AiPanel.tsx`、
+  `frontend/src/features/chat/useChatSession.ts`、`frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 整宽用户卡与折叠步骤摘要
+
+- **现象**：AI 面板只有 360px，右对齐气泡把长 prompt 压成 6–8 行窄条；每条回答
+  的工具步骤又全部铺成 chip，步骤一多就挤占正文。
+- **根因**：用户消息用 `max-w-[88%]` 的右侧气泡；步骤区没有折叠状态，页脚又重复展示
+  一次步数统计。
+- **解决**：用户消息改为整宽卡片（左侧 2px accent 边、顶部“你”标签、右上角编辑），
+  不再限制宽度；助手步骤改为一行摘要按钮（`N 步 · 工具 ×次数`），点击展开工具、
+  参数、结果摘要与状态图标，运行中显示 spinner；页脚只保留引用 / 文件 / 耗时，
+  避免和步骤摘要重复。
+- **验证**：typecheck、40 个 Vitest、新增 Playwright
+  `collapses and expands message step details` 与用户卡断言通过；18 条 e2e 与生产
+  构建全过。
+- **相关文件**：`frontend/src/features/chat/AiPanel.tsx`、`frontend/src/i18n/messages.ts`、
+  `frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 独立代码字号（12–16px）
+
+- **现象**：Monaco 字号只能跟随界面三档预设（12/12.5/13），演示或高分屏下想单独
+  放大代码，但不想把整个工作台字号一起放大。
+- **根因**：`typeScale` 只有界面档位，`CodeViewer` / `DiffViewer` 直接从档位推导
+  fontSize 与 lineHeight，没有独立覆盖值。
+- **解决**：`typeScale` store 增加 `codeFontSize: number | null`（null 表示跟随档位）
+  与 `codeFontMetrics`：默认取 12/12.5/13，覆盖值按 0.5 步进夹在 12–16，行高按
+  字号 ×1.68 计算。设置 → 外观新增滑杆、“跟随界面字号”复选框和一行代码预览；
+  `CodeViewer` / `DiffViewer` 改用 `useCodeFontMetrics()`，覆盖值持久化到
+  `localStorage` 的 `codehive-code-font-size`。
+- **验证**：新增 store 单测（档位/覆盖/夹取/清除）与 Playwright
+  `sets and persists the code font size`（默认禁用滑杆、取消跟随后设 14px、
+  检查 Monaco `.view-lines` 计算字号、刷新后保留）；前端 typecheck、42 个 Vitest、
+  20 条 Playwright 与生产构建全过。
+- **相关文件**：`frontend/src/store/typeScale.ts`、`frontend/src/features/settings/SettingsDialog.tsx`、
+  `frontend/src/components/code/CodeViewer.tsx`、`frontend/src/components/code/DiffViewer.tsx`、
+  `frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 PaneHeader 统一面板标题栏
+
+- **现象**：侧栏、AI 面板、底部面板各自复制标题栏结构，高度（36/32px）、内边距、
+  图标按钮 hover 与 segmented 样式都不一致；文件/大纲切换只是两个文字按钮，
+  没有统一的选中态。
+- **根因**：缺少共享的 pane header 组件，每加一个面板就再写一遍 header 和按钮。
+- **解决**：新增 `components/ui/PaneHeader.tsx`：36px 高、1px 下边框，支持标题 / 计数 /
+  可选 segmented / `meta` / 右侧图标操作；新增 `PaneHeaderButton` 统一图标按钮，
+  `title` 与 `aria-label` 可分离。SidePanel（文件/大纲）、AiPanel（上下文/评审/历史/
+  设置/新建/关闭）、BottomPanel（测试输出）全部改用；segmented 统一 24px 高、
+  1px 边框、选中 `bg-white/[0.06]`。
+- **验证**：新增 `PaneHeader` 组件单测（标题/计数/meta/操作、segmented 切换、
+  aria-label 覆盖）；前端 typecheck、45 个 Vitest、20 条 Playwright 与生产构建全过。
+- **相关文件**：`frontend/src/components/ui/PaneHeader.tsx`、
+  `frontend/src/components/layout/SidePanel.tsx`、`frontend/src/components/layout/BottomPanel.tsx`、
+  `frontend/src/features/chat/AiPanel.tsx`、`frontend/src/components/ui/PaneHeader.test.tsx`
+
+## 2026-11-03 圆角与等宽数字收口
+
+- **现象**：`.panel` 用 14px 圆角，工作台面板用 `rounded-xl`（12px），设置/运行/指标页
+  与主工作台的卡片圆角不一致；统计数字刷新时（如耗时、计数）会因为字形宽度变化抖动。
+- **根因**：圆角散落在 utility 与 Tailwind 类里，没有统一基准；等宽字体只保证字符宽度，
+  数字默认仍不是 tabular 字形。
+- **解决**：`.panel` 圆角改为 12px，与工作台 `rounded-xl` 对齐；`.font-mono` 与
+  `.mono-label` 加 `font-variant-numeric: tabular-nums`，覆盖统计卡、耗时、行号与计数。
+- **验证**：Playwright 工作台用例新增 `.panel` 计算圆角 12px、`.font-mono` 计算
+  `font-variant-numeric: tabular-nums` 断言；前端 typecheck、45 个 Vitest、20 条
+  Playwright 与生产构建全过。
+- **相关文件**：`frontend/src/styles/index.css`、`frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 回答生成中排队下一条消息
+
+- **现象**：回答流式生成时输入框被禁用，只能点“停止”；想追问只能等当前回答结束再输入，
+  长回答或多轮任务时体验被打断。
+- **根因**：`pending` 同时控制输入框禁用与发送短路，没有“本轮结束后再发”的队列。
+- **解决**：`useChatSession` 增加本地队列：pending 时 `send()` 把消息入队并清空输入；
+  pending 变 false 的 effect 自动取下一条发送。队列项带 workspaceId，换工作区/停止/
+  切换会话时清空，避免串会话。输入框在 pending 时保持可编辑，按钮变为“停止 + 排队”，
+  输入框上方列出排队消息，可单条移除。真正的“插话”到执行中的工具循环仍未做。
+- **验证**：新增 Playwright `queues a message while an answer is streaming`：延迟首轮
+  SSE，输入第二条并排队，断言队列项出现、首轮结束后自动发出第二条、队列清空；
+  前端 typecheck、45 个 Vitest、21 条 Playwright 与生产构建全过。
+- **相关文件**：`frontend/src/features/chat/useChatSession.ts`、
+  `frontend/src/features/chat/AiPanel.tsx`、`frontend/src/i18n/messages.ts`、
+  `frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 代码主区与评论抽屉接入 PaneHeader
+
+- **现象**：`PaneHeader` 已覆盖侧栏/AI/底部面板，但代码主区的面包屑标题栏和 Diff
+  评论抽屉仍是手写 header，高度与内边距和其余面板不一致。
+- **根因**：主区标题栏同时有图标、面包屑、Diff/文档切换与保存等操作，最初没有抽
+  统一容器；评论抽屉只用了简单标题 + 关闭按钮。
+- **解决**：主区标题栏改为 `PaneHeader`：图标走 `icon`，面包屑走 `meta`，原有
+  Diff/文档操作原样放进 `actions`；评论抽屉改用 `icon + title + count + actions`，
+  关闭按钮走 `PaneHeaderButton`。
+- **验证**：typecheck 与 Diff 切换、Diff 选区、hunk 评论、只读文档 4 条相关 e2e 通过。
+- **相关文件**：`frontend/src/features/explorer/CodeExplorerPage.tsx`
+
+## 2026-11-03 运行中插话（工具循环下一轮注入）
+
+- **现象**：排队只能等当前回答结束；用户发现模型走错方向时，无法在工具循环中途
+  追加“先看 app.py”“不要改测试”之类的约束。
+- **根因**：聊天是单向 SSE，没有反向通道；工具循环每轮只读 `messages`，不接受
+  运行期新增的用户消息。
+- **解决**：新增进程内 `interjections` 注册表（每个会话一个队列 + `accepting` 标志）。
+  `stream_answer` 注册/清理；`_run_tool_loop` 每轮模型调用前、以及模型给出最终
+  回答前 drain 队列，把插话作为 user 消息追加到上下文，并产生 `interjection` step。
+  `POST /chat/interject` 校验会话、入队并落库 user 消息；没有活跃工具循环时返回
+  409。前端 pending 时新增“插话”按钮：成功则把消息插到流式占位消息之前，失败
+  自动回退到排队。
+- **验证**：`tests/test_interjections.py` 覆盖 accepting 门控、drain、消息构造；
+  `test_chat_runs.py` 覆盖插话落库、无流 409、空白内容 400；新增 Playwright
+  `interjects a message while an answer is streaming`；后端全量、前端 typecheck、
+  45 个 Vitest、22 条 Playwright 与构建全过。
+- **相关文件**：`backend/app/agents/interjections.py`、`backend/app/services/chat_service.py`、
+  `backend/app/api/chat.py`、`backend/app/schemas/chat.py`、
+  `frontend/src/features/chat/useChatSession.ts`、`frontend/src/features/chat/AiPanel.tsx`、
+  `frontend/src/lib/api.ts`、`frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 Run 详情 SPEC 图
+
+- **现象**：Run 详情已有 Spec 卡片，但目标、验收、文件、评审重点、约束混在一段
+  文本里，演示时很难一眼看出“这次要改什么、怎么验收、看哪些文件”。
+- **根因**：Spec 只有纯文本渲染，没有把 `run.result.spec` 的结构关系可视化。
+- **解决**：新增 `SpecGraph`，用纵向节点图串联目标 → 验收（行为 + 测试）→
+  涉及文件（新建/修改/测试）→ 评审重点（输入 → 期望）→ 约束/非目标；空 section
+  自动省略，头部显示 `N 验收 · N 文件 · N 评审点`，替换 RunDetailPage 原 Spec 卡片。
+- **验证**：新增 `SpecGraph.test.tsx`（完整渲染、空 section、hasSpecContent）；
+  Playwright run-detail 用例断言 Spec 图与验收项可见；前端 typecheck、47 个
+  Vitest、22 条 Playwright 与生产构建全过。
+- **相关文件**：`frontend/src/features/runs/SpecGraph.tsx`、
+  `frontend/src/features/runs/SpecGraph.test.tsx`、
+  `frontend/src/features/runs/RunDetailPage.tsx`、`frontend/src/i18n/messages.ts`
+
+## 2026-11-03 任务 worktree 生命周期
+
+- **现象**：ThinkRail 的每个任务可以开独立 worktree，CodeHive 只有单一工作区；
+  多任务并行时会互相污染未提交改动。
+- **根因**：没有 worktree 管理服务、API 与 UI；git 操作只覆盖 status/diff。
+- **解决**：`git_service` 新增 `list_worktrees` / `create_worktree` /
+  `remove_worktree`：在 `WORKTREE_ROOT`（默认 `D:/CodeHiveWorkspaces/worktrees`）
+  下创建 `codehive/<name>-<id>` 分支的 worktree，名称做 slug 与正则校验，移除路径
+  必须位于管理目录且不能是主工作区；移除用 `--force` 丢弃未提交改动、保留分支。
+  API 增加 `GET/POST/DELETE /workspaces/{id}/worktrees`；SCM 视图新增工作树区，
+  支持列表、创建、复制路径、确认移除。
+- **验证**：`tests/test_worktrees.py` 覆盖创建/列表/移除、脏 worktree 的 force
+  门控、非法名称/路径、非 git 目录；新增 Playwright `lists and creates worktrees
+  in SCM`；后端全量、前端 typecheck、47 个 Vitest、23 条 Playwright 与构建全过。
+- **相关文件**：`backend/app/services/git_service.py`、`backend/app/api/workspaces.py`、
+  `backend/app/schemas/git.py`、`backend/app/core/config.py`、
+  `frontend/src/components/layout/SidePanel.tsx`、`frontend/src/lib/api.ts`、
+  `frontend/src/lib/types.ts`、`frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 PR 草稿与 gh 创建
+
+- **现象**：Run 详情能看 patch 和测试，但要把改动交付成 PR 仍要手工复制 goal、测试
+  结果和文件列表；ThinkRail 的 PR/CI 集成一直是暂缓项。
+- **根因**：没有从 AgentRun 生成 PR 描述的服务，也没有调用 GitHub CLI 的入口。
+- **解决**：新增 `pr_service`：从 `run.result.spec/patch/test_report/review` 生成标题与
+  Markdown 正文，读取当前分支、默认基准与 origin；`GET /agent-runs/{id}/pr-draft`
+  返回草稿与 `can_create/note`，`POST /agent-runs/{id}/pr` 在确认后调用
+  `gh pr create`（可选 `--draft`）。不自动 push / merge；要求 patch 已应用、分支已
+  提交并推送、gh 已登录。Run 详情新增 PR 面板：预览、复制标题/正文、编辑后创建，
+  创建成功显示 PR 链接。
+- **验证**：`tests/test_pr.py` 覆盖标题/正文生成、草稿的 git 元数据、gh URL 解析、
+  未应用/无 patch 的拒绝；Playwright run-detail 用例断言 PR 草稿与“创建 PR”按钮；
+  后端全量、前端 typecheck、47 个 Vitest、23 条 Playwright 与构建全过。
+- **相关文件**：`backend/app/services/pr_service.py`、`backend/app/api/agents.py`、
+  `backend/app/schemas/agent.py`、`frontend/src/features/runs/PrPanel.tsx`、
+  `frontend/src/features/runs/RunDetailPage.tsx`、`frontend/src/lib/api.ts`、
+  `frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 worktree 打开为工作区
+
+- **现象**：worktree 只能在 SCM 里创建/复制路径，想在任务 worktree 里跑 AgentRun
+  还得手工去“管理工作区”添加路径；而且默认 `WORKSPACE_ROOTS` 不包含 worktree 根目录，
+  本地添加会被路径守卫拒绝。
+- **根因**：worktree 路径是 CodeHive 管理的目录，但没有注册成 Workspace 的入口；
+  AgentRun/索引都依赖 workspace_id。
+- **解决**：新增 `workspace_service.open_worktree` 与
+  `POST /workspaces/{id}/worktrees/open`：校验路径在 `WORKTREE_ROOT` 下、扫描语言，
+  已注册则直接返回，否则创建普通 Workspace 行；SCM 工作树行新增“打开为工作区”，
+  打开后自动排队建索引并跳转，之后可按普通工作区跑 AgentRun。
+- **验证**：`tests/test_worktree_workspace.py` 覆盖注册、幂等与非法路径；
+  Playwright worktree 用例断言打开请求与跳转；后端全量、前端 typecheck、47 个
+  Vitest、23 条 Playwright 与构建全过。
+- **相关文件**：`backend/app/services/workspace_service.py`、
+  `backend/app/api/workspaces.py`、`backend/tests/test_worktree_workspace.py`、
+  `frontend/src/components/layout/SidePanel.tsx`、`frontend/src/lib/api.ts`、
+  `frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 PR 链接持久化与 CI 检查状态
+
+- **现象**：PR 创建成功后只在当前会话显示链接，刷新 Run 详情就丢；CI 状态完全看不到。
+- **根因**：创建结果没有写回 `run.result`；也没有读取 `gh pr checks` 的服务与面板。
+- **解决**：`create_pr` 成功后把 `{url, number, branch}` 写入 `run.result.pr`，草稿
+  返回 `pr_url/pr_number`；新增 `pr_service.get_pr_checks` 与
+  `GET /agent-runs/{id}/checks`，用 `gh pr checks <url> --json` 解析 name/state/link
+  等字段，映射 completed / in_progress 与 success / failure。PR 面板新增 CI 区：
+  成功/失败/进行中图标与颜色、检查链接、20 秒轮询和手动刷新；没有 PR 或未登录时
+  显示说明。
+- **验证**：`tests/test_pr.py` 新增 CI JSON 解析、草稿携带 PR URL、无 PR 时不可用；
+  Playwright run-detail 用例断言 PR 草稿、CI 区与 pytest 检查；后端全量、前端
+  typecheck、47 个 Vitest、23 条 Playwright 与构建全过。
+- **相关文件**：`backend/app/services/pr_service.py`、`backend/app/api/agents.py`、
+  `backend/app/schemas/agent.py`、`frontend/src/features/runs/PrPanel.tsx`、
+  `frontend/src/lib/api.ts`、`frontend/src/lib/types.ts`、
+  `frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 真实 GitHub PR/CI 验证
+
+- **现象**：`gh pr create` / `gh pr checks` 只有单测和 mock e2e，无法确认真实 GitHub
+  仓库上的行为；第一次在临时浅克隆里创建 PR 时 gh 报
+  `you must first push the current branch to a remote, or use the --head flag`，
+  但分支其实已经 push 并设置了 upstream。
+- **根因**：浅克隆/未完整 fetch 的场景下 `gh pr create` 不能可靠推断当前 head
+  分支；只靠 upstream 不够。
+- **解决**：创建 PR 时显式传 `--head <branch>`，并把参数组装抽成
+  `build_pr_create_args` 加回归测试。随后在私有仓库 `lyf0se/CodeHive` 的临时分支
+  `codehive/pr-smoke-20261103` 上真实创建 PR #1，轮询到 `Backend tests` 和
+  `Frontend checks` 两个 job 均 success；验证后已关闭 PR、删除分支并清理临时克隆。
+- **验证**：PR #1 状态 CLOSED，两个检查 success；`tests/test_pr.py` 8 项通过；
+  后端全量、前端 typecheck / 47 Vitest / 23 Playwright / 构建全过。
+- **相关文件**：`backend/app/services/pr_service.py`、`backend/tests/test_pr.py`
+
+## 2026-11-03 队列持久化与 worktree 运行位置
+
+- **现象**：刷新页面后排队消息丢失；新建 AgentRun 只能在主工作区，想在 worktree
+  里跑任务必须先手动“打开为工作区”再切换。
+- **根因**：队列只存在组件 state；RunsPage 的创建表单没有 worktree 选择，createRun
+  固定用当前 workspace_id。
+- **解决**：新增 `chatQueue` 存储，按“工作区 + 会话”把队列写入 `localStorage`，
+  刷新/打开同一会话时恢复并自动发送，停止时清空当前会话队列；队列 key 区分
+  `__new__` 与会话 id，避免串会话。RunsPage 新建运行增加“运行位置”选择：选中受
+  管理 worktree 时先调用 `openWorktree` 注册/复用工作区，再在新工作区创建 AgentRun
+  并跳转。
+- **验证**：新增 `chatQueue` 单测；Playwright 新增
+  `keeps a queued message across a reload` 与 `starts a run in a worktree`；
+  前端 typecheck、52 个 Vitest、25 条 Playwright 与构建全过。
+- **相关文件**：`frontend/src/features/chat/chatQueue.ts`、
+  `frontend/src/features/chat/useChatSession.ts`、`frontend/src/features/runs/RunsPage.tsx`、
+  `frontend/e2e/workbench.spec.ts`
+
+## 2026-11-03 底部面板改为终端
+
+- **现象**：底部面板只显示最近一次测试输出，无法在工作区里直接跑命令；测试输出在
+  Test Lab 已经能看到，面板里重复且默认占位。
+- **解决**：新增 `console_service` 与 `GET /console`、`POST /console/stream` 接口，
+  用系统默认 shell（Windows 优先 PowerShell 7 → Windows PowerShell → cmd）在工作区内
+  流式执行命令；支持 `cd` 切换目录（限制在工作区内）、超时 `taskkill` 终止、按块
+  解码 UTF-8 / OEM 输出。底部面板改为“终端”：本地标签页、+/×/下拉菜单、
+  `PowerShell 7.6.9` 版本行、`PS <cwd>>` 提示、命令历史、`Ctrl+L` 清空与停止按钮；
+  删除“测试输出”标签。
+- **验证**：真实环境执行 `Write-Output 你好`、`cd backend`、1 秒超时 kill；后端
+  单测、前端 typecheck / 58 Vitest / Playwright / 生产构建全过。
+- **相关文件**：`backend/app/services/console_service.py`、`backend/app/api/console.py`、
+  `backend/app/schemas/console.py`、`frontend/src/features/console/consoleStore.ts`、
+  `frontend/src/components/layout/BottomPanel.tsx`
+
+## 2026-11-03 输入框改版与访问权限模式
+
+- **现象**：聊天输入框是功能按钮堆叠的窄条，没有访问权限的概念；MCP 工具默认一律
+  弹窗，危险技能命令也总是打断。
+- **解决**：输入框改为圆角卡片：`+` 技能菜单、访问权限 pill、上下文环、模型设置入口、
+  运行与圆形发送按钮。新增三种权限：请求批准（所有 MCP 工具弹窗）、帮我批准
+  （只对非只读工具弹窗，工具名按 `server__tool` 取后半段前缀判断）、完全访问
+  （不再弹窗，危险技能命令直接执行）。选择完全访问先弹出确认框，取消不改状态；
+  模式存 `localStorage` 并随聊天请求发送 `approval_mode`。
+- **验证**：新增 `ApprovalModeControl` 单测（立即切换 / 完全访问需确认 / 确认后生效）、
+  后端 `test_approval_mode.py`（ask / auto / full 策略与只读前缀）、Playwright
+  `requires confirmation before enabling full access`；前端 61 个 Vitest、27 条
+  Playwright、后端全量、生产构建全过。
+- **相关文件**：`frontend/src/features/chat/ApprovalModeControl.tsx`、
+  `frontend/src/store/approvalMode.ts`、`frontend/src/features/chat/AiPanel.tsx`、
+  `backend/app/services/chat_service.py`、`backend/app/schemas/chat.py`
+
+## 2026-11-03 改动与运行收进状态卡片
+
+- **现象**：AI 面板标题下方常驻“工作区改动”条和“运行”条，占用会话高度；两者
+  都是低频查看信息。
+- **解决**：标题栏新增“状态”按钮，点开一张与 Environment 卡片同风格的弹层：工作区
+  改动段显示分支与文件 chip，运行段显示子代理、后台命令/测试、MCP 与工具；两段
+  可折叠，点文件 chip 打开 diff，点运行测试跳 Test Lab，点弹层外部关闭。常驻的
+  ChangesStrip / RuntimeStrip 删除。
+- **验证**：TurnContext 单测改为 StatusPopover（改动 chip 与运行项）、Playwright
+  “shows the latest plan and workspace changes” 改为先打开状态卡片；前端全量
+  Vitest、Playwright、typecheck 与构建全过。
+- **相关文件**：`frontend/src/features/chat/TurnContext.tsx`、
+  `frontend/src/features/chat/AiPanel.tsx`
+
+## 2026-11-03 AI 面板标题与首页推荐
+
+- **现象**：AI 面板标题固定为“AI 助手”；空状态只有三个固定问题，和工作区当前状态
+  无关。
+- **解决**：标题改为当前工作区名。空状态改成首页卡片：渐变标题区展示工作区名、
+  当前分支、未提交改动数与索引状态；推荐问题按真实数据挑选（未提交改动 → 失败测试
+  → 运行中测试 → 非主干分支 → 最近会话 → 通用问题），点击直接发送，最近会话项
+  直接打开；无索引时禁用发送类推荐。推荐逻辑抽成 `buildChatSuggestions` 便于测试。
+- **验证**：新增 `chatSuggestions` 单测（改动/分支优先、失败测试、最近会话、兜底）；
+  Playwright 断言“推荐问题”与工作区标题；前端全量 Vitest、Playwright、typecheck、
+  构建全过。
+- **相关文件**：`frontend/src/features/chat/chatSuggestions.ts`、
+  `frontend/src/features/chat/AiPanel.tsx`
+
+## 2026-11-03 顶栏精简
+
+- **现象**：顶栏是圆角卡片，带语言、索引状态、搜索入口，和工作区切换一起挤在一行，
+  顶部还留了一圈外边距。
+- **解决**：顶栏去掉卡片边框与圆角，上移到窗口最顶部并横跨整个宽度（左侧栏上方）；移除语言徽标、
+  索引状态（含重建按钮）和“搜索代码 Ctrl+K”按钮，只保留工作区切换、分支 chip 与
+  演示 / 侧栏 / 底栏 / AI 四个布局开关。`Ctrl+K` 检索和命令面板里的重建索引不受
+  影响。
+- 左侧活动栏与侧栏保持圆角卡片，位于顶栏下方；顶栏正中加入“搜索命令 / Ctrl+Shift+P”
+  命令栏按钮，点击打开命令面板。
+- **验证**：前端全量 Vitest、Playwright、typecheck 与构建全过；实际页面确认顶栏
+  横跨全宽、不再有外框，四项文本不再显示，左侧圆角保留。
+- **相关文件**：`frontend/src/components/layout/Topbar.tsx`、
+  `frontend/src/components/layout/AppShell.tsx`

@@ -15,7 +15,6 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Sequence
 
-import httpx
 
 from app.ai.catalog import get_rerank_provider
 from app.ai.runtime import AIConfig, current
@@ -120,16 +119,20 @@ class Reranker:
         if not self.config.rerank_configured:
             raise RuntimeError("reranker is not configured")
         url, body = self.build_request(query, documents, top_n)
+        from app.ai.http import get_http_client
+
+        response = await get_http_client().post(url, headers=self._headers(), json=body)
+        if response.status_code >= 400:
+            raise RuntimeError(
+                f"rerank request failed ({response.status_code}): {response.text[:300]}"
+            )
         try:
-            async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT) as client:
-                response = await client.post(url, headers=self._headers(), json=body)
-            if response.status_code >= 400:
-                raise RuntimeError(
-                    f"rerank request failed ({response.status_code}): {response.text[:300]}"
-                )
-            return self.parse_response(response.json(), len(documents))
-        except Exception:
-            raise
+            payload = response.json()
+        except ValueError as exc:
+            raise RuntimeError(
+                f"rerank endpoint returned non-JSON: {response.text[:200]}"
+            ) from exc
+        return self.parse_response(payload, len(documents))
 
     async def reorder(
         self,

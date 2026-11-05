@@ -151,6 +151,7 @@ class JavaLanguage(LanguagePlugin):
                     target_name=base,
                     type=RelationType.EXTENDS.value,
                     line=node.start_point[0] + 1,
+                    column=node.start_point[1] + 1,
                 )
             )
         for iface in self._implements(node, src):
@@ -160,6 +161,7 @@ class JavaLanguage(LanguagePlugin):
                     target_name=iface,
                     type=RelationType.IMPLEMENTS.value,
                     line=node.start_point[0] + 1,
+                    column=node.start_point[1] + 1,
                 )
             )
 
@@ -220,6 +222,7 @@ class JavaLanguage(LanguagePlugin):
                     target_name=name,
                     type=RelationType.OVERRIDES.value,
                     line=node.start_point[0] + 1,
+                    column=node.start_point[1] + 1,
                     meta={"via": "annotation"},
                 )
             )
@@ -305,13 +308,18 @@ class JavaLanguage(LanguagePlugin):
         start_line: int,
     ) -> list[ParsedRelation]:
         relations: list[ParsedRelation] = []
-        seen: set[tuple[str, int]] = set()
+        seen: set[tuple[str, int, int]] = set()
 
-        def add(target: str, line: int, receiver: str | None = None) -> None:
+        def add(
+            target: str,
+            line: int,
+            column: int,
+            receiver: str | None = None,
+        ) -> None:
             target = _strip_generics(target)
-            if not target or (target, line) in seen:
+            if not target or (target, line, column) in seen:
                 return
-            seen.add((target, line))
+            seen.add((target, line, column))
             meta: dict[str, Any] = {"line": line}
             if receiver:
                 meta["receiver"] = receiver[:120]
@@ -321,6 +329,7 @@ class JavaLanguage(LanguagePlugin):
                     target_name=target,
                     type=RelationType.CALLS.value,
                     line=line,
+                    column=column,
                     meta=meta,
                 )
             )
@@ -343,13 +352,19 @@ class JavaLanguage(LanguagePlugin):
                     add(
                         _text(name_node, src),
                         node.start_point[0] + 1,
+                        node.start_point[1] + 1,
                         _text(obj, src) if obj is not None else None,
                     )
             elif node.type == "object_creation_expression":
                 type_node = node.child_by_field_name("type")
                 if type_node is not None:
                     raw = _text(type_node, src)
-                    add(raw.split(".")[-1], node.start_point[0] + 1, None)
+                    add(
+                        raw.split(".")[-1],
+                        node.start_point[0] + 1,
+                        node.start_point[1] + 1,
+                        None,
+                    )
             for child in node.named_children:
                 visit(child)
 
@@ -362,6 +377,7 @@ class JavaLanguage(LanguagePlugin):
         name = value.split(".")[-1] if value else value
         return ParsedImport(
             module=value,
-            name=name if name != "*" else "*",
+            name=None,
             line=node.start_point[0] + 1,
+            local_name=name,
         )

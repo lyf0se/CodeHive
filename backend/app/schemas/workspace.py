@@ -45,3 +45,12 @@ class WorkspaceOut(BaseModel):
 
 class WorkspaceUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
+
+
+class ExecTrustIn(BaseModel):
+    trusted: bool
+
+
+class ExecTrustOut(BaseModel):
+    trusted: bool
+    global_allow: bool

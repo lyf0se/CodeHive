@@ -1,0 +1,5 @@
+﻿id,workspace,category,task_type,agent_mode,reviewer,spec,approve,status,applied,success,iterations,interventions,diff_lines,duration_s,tokens_in,tokens_out,tokens_total,citations,steps,test_before,test_after,test_passed_after_apply,review_verdict,reviewer_rejections,test_failures,rework_sources,reviewer_unstable,tool_calls,delegations,subagent_roles,budget_exhausted,run_id,error
+jv-bug-001,examples/sample-java,bugfix,change,multi,on,on,auto,completed,1,1,0,2,29,26.50,11387,1068,12455,8,5,passed,passed,1,pass,0,0,,0,0,0,{},0,eae877cb-0d66-4070-beca-af8a1a83728a,
+jv-test-001,examples/sample-java,test,change,multi,on,on,auto,completed,1,1,0,2,36,54.70,12388,2892,15280,8,5,passed,passed,1,pass,0,0,,0,0,0,{},0,0bf9a409-a131-4b6b-a36f-7347501da9fc,
+py-hard-003,examples/sample-python,feature,change,multi,on,on,auto,completed,1,1,0,2,52,42.83,11412,2280,13692,8,5,passed,passed,1,pass,0,0,,0,0,0,{},0,66cf4d57-15fc-4cfe-9f57-86b74bb6fb10,
+jv-hard-001,examples/sample-java,feature,change,multi,on,on,auto,completed,1,1,1,2,108,70.90,30623,4256,34879,8,8,passed,passed,1,pass,1,1,both,0,0,0,{},0,ffed26bd-5f5a-49b5-bbd4-19123b7d7342,

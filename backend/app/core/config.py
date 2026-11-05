@@ -24,10 +24,12 @@ class Settings(BaseSettings):
         dotenv_settings,
         file_secret_settings,
     ):
-        """Prefer the project .env over ambient shell variables.
+        """Prefer the project .env over ambient shell variables (CR-13 决策).
 
-        A local-first app should not silently inherit another project's
-        DATABASE_URL from the user's shell profile.
+        环境变量优先是 pydantic 默认顺序，但对本机开发不安全：shell 里可能
+        有其他项目的 DATABASE_URL（真实发生过）。本地优先 = .env 赢；
+        容器场景不受影响，因为 Docker Compose 的 environment: 本来就
+        覆盖 env_file:。
         """
 
         return (init_settings, dotenv_settings, env_settings, file_secret_settings)
@@ -40,12 +42,20 @@ class Settings(BaseSettings):
     database_url: str = (
         "postgresql+asyncpg://codehive:codehive@localhost:5433/codehive"
     )
-    redis_url: str = "redis://localhost:6380/0"
 
     # 分号分隔的允许根目录；浏览器只能浏览这些目录。
-    workspace_roots: str = "D:/Develop;D:/Code;D:/Projects"
+    # 默认为空（平台无关）：示例目录始终自动可用，其他根请显式配置。
+    workspace_roots: str = ""
     workspace_mode: str = "local"  # local | server
-    clone_root: Path = Path("D:/CodeHiveWorkspaces/clones")
+    clone_root: Path = Field(default_factory=lambda: Path.home() / ".codehive" / "clones")
+    worktree_root: Path = Field(
+        default_factory=lambda: Path.home() / ".codehive" / "worktrees"
+    )
+    # clone 目标主机的私网检查：解析 DNS 并拒绝解析到私网/环回的地址。
+    # 开发机挂着 fake-IP 代理（所有域名解析到 198.18.0.0/15）时可设 false，
+    # 仅保留 IP 字面量检查；内部 Git 服务器用 allowlist 放行。
+    clone_resolve_hosts: bool = True
+    clone_private_host_allowlist: str = ""
     max_file_bytes: int = 1_000_000
     max_workspace_files: int = 50_000
 
@@ -60,12 +70,19 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://api.deepseek.com/v1"
     llm_api_key: str = ""
     llm_model: str = "deepseek-chat"
+    # 按角色覆盖对话模型；JSON，例如 {"planner":"qwen-max","coder":"qwen-plus"}。
+    llm_role_models: str = ""
     llm_temperature: float = 0.1
     llm_max_tokens: int = 2048
     # 上下文窗口大小（token），用于在 AI 面板展示用量；按所用模型调整。
     llm_context_window: int = 1_000_000
 
     sandbox_mode: str = "subprocess"  # subprocess | docker
+    # 仓库级执行配置信任门（审计发现 7/8/9）：deny（默认）时，被摄取仓库
+    # 自带的 .codehive|agents 下的 hooks.json / mcp.json / skills 与
+    # .mcp.json 一律不生效，只有用户 home 目录下的配置会加载——克隆一个
+    # 恶意仓库不应获得执行命令的能力。设为 allow 恢复旧行为。
+    workspace_exec_config: str = "deny"  # deny | allow
     # MCP：总开关；单个服务器还要在 .mcp.json 里显式 enabled=true 才会被启动
     mcp_enabled: bool = True
     # Hooks：总开关；单个 hook 还要在 .codehive/hooks.json 里显式 enabled=true
@@ -75,8 +92,20 @@ class Settings(BaseSettings):
     # 可选的 API Token；为空时不做鉴权（local-first 默认）。
     api_token: str = ""
     # Agent 工具循环与子代理轮次上限。
-    agent_max_tool_rounds: int = 4
+    # 工具循环轮数：一轮 = 模型一次工具调用回合。4 轮对"读几个文件再总结"
+    # 这类任务偏紧，模型常在半路被强制收尾（表现为回答只写了一半）。
+    agent_max_tool_rounds: int = 8
     agent_subagent_rounds: int = 4
+    # 分层记忆：core memory 保留在 memory.md，归档记忆进 Postgres。
+    memory_v2_enabled: bool = True
+    memory_auto_extract_enabled: bool = True
+    memory_extract_model: str = ""
+    memory_extract_max_chars: int = 8000
+    memory_retrieval_top_k: int = 8
+    memory_inject_max_chars: int = 1200
+    memory_core_limit: int = 4000
+    memory_reflect_interval_hours: int = 24
+    memory_retention_days: int = 180
     sandbox_python_image: str = "codehive/sandbox-python:0.1"
     sandbox_java_image: str = "codehive/sandbox-java:0.1"
     sandbox_java_cache_volume: str = "codehive-m2"
@@ -109,8 +138,21 @@ class Settings(BaseSettings):
     def cors_origin_list(self) -> list[str]:
         return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
 
+    @property
+    def clone_private_allowlist_set(self) -> set[str]:
+        return {
+            item.strip()
+            for item in self.clone_private_host_allowlist.split(",")
+            if item.strip()
+        }
+
+    @property
+    def workspace_exec_config_allows_repo(self) -> bool:
+        return self.workspace_exec_config.strip().lower() == "allow"
+
     def ensure_dirs(self) -> None:
         self.clone_root.mkdir(parents=True, exist_ok=True)
+        self.worktree_root.mkdir(parents=True, exist_ok=True)
 
     @property
     def llm_configured(self) -> bool:

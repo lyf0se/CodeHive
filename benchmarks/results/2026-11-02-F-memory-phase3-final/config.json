@@ -1,0 +1,17 @@
+{
+  "label": "2026-11-02-F-memory-phase3-final",
+  "created_at": "2026-11-02T10:08:12.057840+00:00",
+  "dataset": "benchmarks\\datasets\\agent_harness.json",
+  "dataset_version": "v0.4",
+  "prompt_version": "harness-v4",
+  "workspace": "CodeHive",
+  "workspace_id": "11fead9d-2b50-4871-a151-6134484e91f1",
+  "index_job_id": "814d541b-3040-47b9-b756-224b5190eb4c",
+  "git_commit": "65515741e59b7a6ed4b03a3ccc6c18e0fcb19f0a",
+  "repeat": 1,
+  "ai": {
+    "llm_provider": "qwen",
+    "llm_model": "qwen3.8-flash",
+    "llm_temperature": 0.1
+  }
+}

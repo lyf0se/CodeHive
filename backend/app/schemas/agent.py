@@ -11,10 +11,14 @@ class AgentRunCreate(BaseModel):
     goal: str = Field(min_length=1, max_length=8000)
     task_type: str = Field(default="change", max_length=32)
     conversation_id: uuid.UUID | None = None
+    # 从会话发起时把运行挂到会话；没有 conversation_id 就新建一个会话。
+    attach_conversation: bool = False
     dry_run: bool = False
     agent_mode: Literal["multi", "single", "supervisor", "direct"] = "multi"
     # AB-3：multi 模式下是否运行 Reviewer；single 模式始终没有 Reviewer。
     reviewer: bool = True
+    # G 组：是否生成 Spec 工件；关闭时退回旧的 steps-only 计划。
+    spec: bool = True
 
 
 class AgentRunOut(BaseModel):
@@ -97,6 +101,8 @@ class AgentTestReportOut(BaseModel):
     stdout: str = ""
     stderr: str = ""
     duration_ms: int = 0
+    affected_tests: list[dict[str, Any]] = Field(default_factory=list)
+    test_target: str | None = None
 
 
 class RunEvent(BaseModel):
@@ -110,4 +116,46 @@ class ApplyDiffOut(BaseModel):
     run_id: uuid.UUID
     applied: bool = False
     files: list[str] = Field(default_factory=list)
+
+
+class PrDraftOut(BaseModel):
+    title: str
+    body: str
+    branch: str = ""
+    base: str = "main"
+    remote: str = ""
+    files: list[str] = Field(default_factory=list)
+    can_create: bool = False
+    note: str = ""
+    pr_url: str = ""
+    pr_number: int | None = None
+
+
+class PrCheckOut(BaseModel):
+    name: str
+    status: str = ""
+    conclusion: str = ""
+    url: str = ""
+    started_at: str = ""
+    completed_at: str = ""
+
+
+class PrChecksOut(BaseModel):
+    available: bool = False
+    url: str = ""
+    checks: list[PrCheckOut] = Field(default_factory=list)
+    note: str = ""
+
+
+class PrCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(default="", max_length=20_000)
+    base: str = Field(default="main", max_length=200)
+    draft: bool = False
+
+
+class PrCreateOut(BaseModel):
+    url: str
+    number: int | None = None
+    branch: str = ""
 

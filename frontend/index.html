@@ -16,6 +16,12 @@
             (mode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
           document.documentElement.dataset.theme = dark ? "dark" : "light";
           document.documentElement.style.colorScheme = dark ? "dark" : "light";
+          if (localStorage.getItem("codehive-presentation") === "true") {
+            document.documentElement.dataset.presentation = "true";
+          }
+          var scale = localStorage.getItem("codehive-type-scale");
+          if (scale !== "standard" && scale !== "comfortable") scale = "compact";
+          document.documentElement.dataset.typeScale = scale;
         } catch (error) {
           document.documentElement.dataset.theme = "dark";
         }

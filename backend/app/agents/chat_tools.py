@@ -3,21 +3,32 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import uuid
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.memory import append_memory
+from app.agents import memory_store as archival_memory
+from app.agents.memory import MEMORY_KINDS, MemoryDraft, append_memory
+from app.core.config import settings
 from app.core.security import (
     PathEscapeError,
     is_binary_bytes,
+    is_sensitive_relative_path,
+    redact_secrets,
     resolve_within,
     should_ignore_path,
 )
+from app.kb.explore import explore
+from app.kb.freshness import FreshnessReport, check_files
 from app.kb.retrieval import hybrid_search, rerank_preferred
+from app.models.index import RepoFile
+
+logger = logging.getLogger(__name__)
 
 MAX_READ_LINES = 120
 MAX_READ_CHARS = 20_000
@@ -28,7 +39,69 @@ MAX_GREP_BYTES = 1_000_000
 
 TODO_STATUSES = {"pending", "in_progress", "completed"}
 
+TOOL_OUTPUT_CHARS = {"explore_code": 30000}
+
+
+def tool_message_content(name: str, output: dict[str, Any]) -> str:
+    """工具结果进入模型上下文前的截断；explore_code 需要比普通工具更宽。"""
+    text = json.dumps(output, ensure_ascii=False)
+    # 工具输出可能携带工作区文件内容（read_file/grep），进上下文前先脱敏。
+    return redact_secrets(text)[: TOOL_OUTPUT_CHARS.get(name, 6000)]
+
+
 BUILTIN_SCHEMAS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "explore_code",
+            "description": (
+                "结构性问题优先用这个工具：一次返回相关符号的带行号源码、调用路径和影响面。"
+                "适合“X 在哪 / 怎么工作 / 改它会坏什么 / A 到 B 怎么走”。"
+                "返回的源码带行号且来自当前工作区，视为已经读过，不要再用 read_file 验证；"
+                "只有它报告文件过期或未返回源码时，才用 read_file 补读。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "自然语言问题，或符号/文件名的组合",
+                    },
+                    "symbols": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "可选的精确符号名/限定名，例如 AuthService.login",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "可选的文件或目录",
+                    },
+                    "from_symbol": {
+                        "type": "string",
+                        "description": "可选：调用路径起点",
+                    },
+                    "to_symbol": {
+                        "type": "string",
+                        "description": "可选：调用路径终点",
+                    },
+                    "depth": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 3,
+                        "default": 2,
+                    },
+                    "include_source": {"type": "boolean", "default": True},
+                    "token_budget": {
+                        "type": "integer",
+                        "minimum": 1000,
+                        "maximum": 16000,
+                        "default": 6000,
+                    },
+                },
+                "required": [],
+            },
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -138,11 +211,70 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "remember",
-            "description": "把一条长期有效的偏好或事实写入工作区记忆（.codehive/memory.md）。",
+            "description": (
+                "把一条长期有效的偏好、约束或事实写入本工作区的长期记忆。"
+                "pinned=true 会进入 core memory；跨工作区的全局记忆由用户在界面里管理，模型不可写。"
+            ),
             "parameters": {
                 "type": "object",
-                "properties": {"text": {"type": "string"}},
+                "properties": {
+                    "text": {"type": "string"},
+                    "kind": {
+                        "type": "string",
+                        "enum": [
+                            kind for kind in MEMORY_KINDS if kind != "episode"
+                        ],
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["project"],
+                    },
+                    "pinned": {"type": "boolean"},
+                },
                 "required": ["text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_memory",
+            "description": (
+                "检索项目与全局长期记忆，返回紧凑索引（ID、类型、标题、日期、来源）。"
+                "需要完整内容时再用 get_memory 按 ID 读取。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "kind": {"type": "string", "enum": list(MEMORY_KINDS)},
+                    "scope": {
+                        "type": "string",
+                        "enum": ["project", "global"],
+                    },
+                    "file": {"type": "string", "description": "可选的当前文件路径"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_memory",
+            "description": "按 ID 读取完整记忆，最多 5 条；先用 search_memory 获得 ID。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 1,
+                        "maxItems": 5,
+                    }
+                },
+                "required": ["ids"],
             },
         },
     },
@@ -172,9 +304,35 @@ SUBAGENT_SCHEMA: dict[str, Any] = {
 }
 
 
+async def _freshness_for_paths(
+    db: AsyncSession | None,
+    index_job_id: uuid.UUID | None,
+    paths: list[str],
+    root: Path,
+) -> FreshnessReport:
+    if db is None or index_job_id is None or not paths:
+        return FreshnessReport()
+    unique = list(dict.fromkeys(path for path in paths if path))
+    if not unique:
+        return FreshnessReport()
+    rows = list(
+        (
+            await db.execute(
+                select(RepoFile).where(
+                    RepoFile.index_job_id == index_job_id,
+                    RepoFile.path.in_(unique),
+                )
+            )
+        ).scalars()
+    )
+    return await check_files(root, rows)
+
+
 def tool_summary(output: dict[str, Any]) -> str:
     if not output.get("ok"):
         return str(output.get("error") or "failed")[:160]
+    if "context" in output:
+        return str(output.get("summary") or f"{len(str(output['context']))} chars")[:160]
     if "hits" in output:
         return f"{len(output['hits'])} hits"
     if "matches" in output:
@@ -208,7 +366,13 @@ def summarize_arguments(raw: str, limit: int = 80) -> str:
 def _iter_source_files(base: Path, root: Path) -> Any:
     """遍历工作区里的源码文件，跳过忽略目录与二进制/锁文件。"""
     if base.is_file():
-        yield base
+        try:
+            relative = base.relative_to(root).as_posix()
+        except ValueError:
+            return
+        # 指定单文件时也走同一敏感路径策略，防止 grep(path='.env') 直读。
+        if not is_sensitive_relative_path(relative):
+            yield base
         return
     stack = [base]
     seen = 0
@@ -243,8 +407,65 @@ async def run_builtin(
     db: AsyncSession,
     index_job_id: uuid.UUID | None,
     root: Path,
+    workspace_id: uuid.UUID | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """返回 (工具结果, 追加的引用)。"""
+    if name == "explore_code":
+        if index_job_id is None:
+            return {"ok": False, "error": "workspace has no active index"}, []
+        query = str(arguments.get("query") or "").strip()
+        raw_symbols = arguments.get("symbols") or []
+        if isinstance(raw_symbols, str):
+            raw_symbols = [raw_symbols]
+        symbols = [str(item).strip() for item in raw_symbols if str(item).strip()][:12]
+        path = str(arguments.get("path") or "").strip() or None
+        from_symbol = str(arguments.get("from_symbol") or "").strip() or None
+        to_symbol = str(arguments.get("to_symbol") or "").strip() or None
+        if not query and not symbols and not path and not (from_symbol and to_symbol):
+            return {
+                "ok": False,
+                "error": "query, symbols, path, or from_symbol+to_symbol is required",
+            }, []
+        depth = min(max(int(arguments.get("depth") or 2), 0), 3)
+        token_budget = min(max(int(arguments.get("token_budget") or 6000), 1000), 16000)
+        try:
+            result = await explore(
+                db,
+                index_job_id,
+                root,
+                query=query,
+                symbols=symbols,
+                path=path,
+                from_symbol=from_symbol,
+                to_symbol=to_symbol,
+                depth=depth,
+                include_source=bool(arguments.get("include_source", True)),
+                token_budget=token_budget,
+            )
+        except Exception as exc:
+            logger.exception("explore_code failed")
+            return {"ok": False, "error": f"explore failed: {exc}"}, []
+        summary = (
+            f"{len(result.anchors)} symbols / {len(result.citations)} source ranges"
+            if result.found
+            else "no matching symbol"
+        )
+        output: dict[str, Any] = {
+            "ok": True,
+            "query": query,
+            "found": result.found,
+            "summary": summary,
+            "context": result.context,
+            "truncated": result.truncated,
+        }
+        if result.omitted:
+            output["omitted"] = result.omitted[:20]
+        if result.freshness.stale:
+            output["stale"] = result.freshness.stale[:20]
+        if result.freshness.unchecked:
+            output["unchecked"] = result.freshness.unchecked[:20]
+        return output, result.citations
+
     if name == "search_code":
         if index_job_id is None:
             return {"ok": False, "error": "workspace has no active index"}, []
@@ -269,7 +490,10 @@ async def run_builtin(
             }
             for hit in hits
         ]
-        return {
+        freshness = await _freshness_for_paths(
+            db, index_job_id, [hit.path for hit in hits], root
+        )
+        output: dict[str, Any] = {
             "ok": True,
             "hits": [
                 {
@@ -281,7 +505,13 @@ async def run_builtin(
                 }
                 for hit in hits
             ],
-        }, citations
+        }
+        if freshness.stale:
+            output["stale"] = freshness.stale[:20]
+            output["warning"] = freshness.notice()
+        if freshness.unchecked:
+            output["unchecked"] = freshness.unchecked[:20]
+        return output, citations
 
     if name == "read_file":
         raw_path = str(arguments.get("path") or arguments.get("file_path") or "").strip()
@@ -291,6 +521,10 @@ async def run_builtin(
             target = resolve_within(root, raw_path)
         except PathEscapeError as exc:
             return {"ok": False, "error": str(exc)}, []
+        if is_sensitive_relative_path(raw_path):
+            # 与 HTTP 文件 API（file_service._guard）同一策略：VCS 元数据与
+            # .env* 不对模型开放（审计发现 ReadFile.SensitivePathPolicyBypass）。
+            return {"ok": False, "error": f"sensitive path is not accessible: {raw_path}"}, []
         if not target.is_file():
             return {"ok": False, "error": f"file not found: {raw_path}"}, []
         try:
@@ -404,10 +638,124 @@ async def run_builtin(
         text = str(arguments.get("text") or "").strip()
         if not text:
             return {"ok": False, "error": "text is required"}, []
+        kind = str(arguments.get("kind") or "preference").strip().lower()
+        scope = str(arguments.get("scope") or "project").strip().lower()
+        pinned = bool(arguments.get("pinned", True))
+        if kind not in MEMORY_KINDS or kind == "episode":
+            return {"ok": False, "error": f"unknown kind: {kind}"}, []
+        if scope != "project":
+            return {
+                "ok": False,
+                "error": "scope must be 'project': cross-workspace memories are operator-managed",
+            }, []
         try:
-            path = append_memory(root, text)
+            path = append_memory(root, text, scope=scope)
         except (OSError, ValueError) as exc:
             return {"ok": False, "error": str(exc)}, []
-        return {"ok": True, "path": str(path), "text": text}, []
+        entry_id: str | None = None
+        if db is not None and workspace_id is not None and settings.memory_v2_enabled:
+            try:
+                entry = await archival_memory.create_memory(
+                    db,
+                    workspace_id,
+                    MemoryDraft(
+                        kind=kind,
+                        title=text[:40],
+                        content=text[:1500],
+                    ),
+                    scope=scope,
+                    # 模型发起的写入不再伪装成用户输入；core memory 晋升
+                    # 只接受 source="user"（见 memory_store.refresh_core_memory）。
+                    source="model",
+                    pinned=pinned,
+                )
+                await db.commit()
+                entry_id = str(entry.id)
+                if pinned:
+                    try:
+                        if scope == "global":
+                            await archival_memory.refresh_global_core_memory(
+                                db
+                            )
+                        else:
+                            await archival_memory.refresh_core_memory(
+                                db, workspace_id, root
+                            )
+                        await db.commit()
+                    except Exception:
+                        logger.warning(
+                            "could not refresh core memory", exc_info=True
+                        )
+            except Exception:
+                logger.warning(
+                    "could not persist remember tool memory", exc_info=True
+                )
+                await db.rollback()
+        return {
+            "ok": True,
+            "path": str(path),
+            "text": text,
+            "id": entry_id,
+        }, []
+
+    if name == "search_memory":
+        if not settings.memory_v2_enabled:
+            return {"ok": False, "error": "memory v2 is disabled"}, []
+        if db is None or workspace_id is None:
+            return {"ok": False, "error": "memory search needs a workspace"}, []
+        query = str(arguments.get("query") or "").strip()
+        if not query:
+            return {"ok": False, "error": "query is required"}, []
+        kind = str(arguments.get("kind") or "").strip().lower() or None
+        if kind and kind not in MEMORY_KINDS:
+            return {"ok": False, "error": f"unknown kind: {kind}"}, []
+        scope = str(arguments.get("scope") or "").strip().lower() or None
+        if scope and scope not in {"project", "global"}:
+            return {"ok": False, "error": f"unknown scope: {scope}"}, []
+        try:
+            limit = int(arguments.get("limit") or 8)
+        except (TypeError, ValueError):
+            limit = 8
+        limit = min(max(limit, 1), 20)
+        file_path = str(arguments.get("file") or "").strip() or None
+        hits = await archival_memory.search_entries(
+            db,
+            workspace_id,
+            query,
+            limit=limit,
+            kind=kind,
+            scope=scope,
+            path=file_path,
+        )
+        rows = [hit.entry for hit in hits]
+        return {
+            "ok": True,
+            "entries": [archival_memory.entry_index_dict(row) for row in rows],
+            "index": archival_memory.render_memory_index(rows),
+        }, []
+
+    if name == "get_memory":
+        if not settings.memory_v2_enabled:
+            return {"ok": False, "error": "memory v2 is disabled"}, []
+        if db is None or workspace_id is None:
+            return {"ok": False, "error": "memory read needs a workspace"}, []
+        raw_ids = arguments.get("ids")
+        if not isinstance(raw_ids, list) or not raw_ids:
+            return {"ok": False, "error": "ids is required"}, []
+        if len(raw_ids) > 5:
+            return {"ok": False, "error": "at most 5 ids per call"}, []
+        ids: list[uuid.UUID] = []
+        for raw in raw_ids:
+            try:
+                ids.append(uuid.UUID(str(raw)))
+            except (ValueError, TypeError, AttributeError):
+                return {"ok": False, "error": f"invalid id: {raw}"}, []
+        rows = await archival_memory.get_entries_by_ids(
+            db, workspace_id, ids
+        )
+        return {
+            "ok": True,
+            "entries": [archival_memory.entry_full_dict(row) for row in rows],
+        }, []
 
     return {"ok": False, "error": f"unknown tool: {name}"}, []

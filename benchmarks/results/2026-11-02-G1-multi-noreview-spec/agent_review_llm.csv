@@ -1,0 +1,17 @@
+﻿task_id,arm,correctness,minimality,test_result,hallucination,note
+py-bug-001,G1,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-bug-002,G1,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-feat-001,G1,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-feat-002,G1,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-ref-001,G1,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-test-001,G1,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+jv-bug-001,G1,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+jv-bug-002,G1,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+jv-feat-001,G1,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+jv-ref-001,G1,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+jv-test-001,G1,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-hard-001,G1,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-hard-002,G1,2,2,2,1,applied；落盘后测试通过；diff 满足任务验收点
+py-hard-003,G1,0,2,0,1,patch context mismatch；字段顺序/上下文缺失；infra/context-limited；未落盘 C/T=0；M=2
+jv-hard-001,G1,1,2,2,1,缺 Order.isCancelled；countByStatus 与三态测试已实现
+jv-hard-002,G1,1,2,1,1,只改 Order.java，缺 OrderService.shipOrder 与新增测试

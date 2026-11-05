@@ -34,8 +34,12 @@ target_metadata = Base.metadata
 
 
 def include_object(object, name, type_, reflected, compare_to):
-    """HNSW 索引由迁移里的原生 SQL 创建，不在模型 metadata 中，跳过比较。"""
-    if type_ == "index" and name == "ix_chunks_embedding_hnsw":
+    """HNSW / partial 索引由迁移里的原生 SQL 创建，不在模型 metadata 中，跳过比较。"""
+    if type_ == "index" and name in {
+        "ix_chunks_embedding_hnsw",
+        "ix_memory_embedding_hnsw",
+        "ix_memory_active",
+    }:
         return False
     return True
 

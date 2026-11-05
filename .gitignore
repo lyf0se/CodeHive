@@ -49,6 +49,8 @@ logs/
 .codehive/mcp.json
 .codehive/memory.md
 .codehive/cache/
+# 每台机器各自的"信任此仓库执行配置"标记：不入库，也不随克隆传播
+.codehive/TRUSTED
 
 # Playwright
 frontend/test-results/

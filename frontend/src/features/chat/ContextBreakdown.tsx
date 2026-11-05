@@ -10,6 +10,8 @@ const CTX_ROWS: { key: string; color: string }[] = [
   { key: "system_prompt", color: "#d29922" },
   { key: "skills", color: "#db61a2" },
   { key: "instructions", color: "#8b949e" },
+  { key: "memory_core", color: "#a371f7" },
+  { key: "memory_retrieved", color: "#c297ff" },
   { key: "memory", color: "#a371f7" },
   { key: "user_message", color: "#79c0ff" },
 ];
@@ -31,10 +33,10 @@ export function ContextBreakdown({ stats }: { stats: ContextStats }) {
   return (
     <div className="space-y-3">
       <div className="flex items-baseline justify-between">
-        <span className="text-[12px] text-slate-200">
+        <span className="text-ui text-slate-200">
           {formatNumber(stats.used)} / {formatNumber(limit)} tokens
         </span>
-        <span className="font-mono text-[10px] text-slate-500">
+        <span className="font-mono text-micro text-slate-500">
           {((stats.used / limit) * 100).toFixed(1)}%
         </span>
       </div>
@@ -50,7 +52,7 @@ export function ContextBreakdown({ stats }: { stats: ContextStats }) {
       </div>
       <div className="space-y-1">
         {rows.map((row) => (
-          <div key={row.key} className="flex items-center gap-2 text-[11px]">
+          <div key={row.key} className="flex items-center gap-2 text-meta">
             <span className="h-2 w-2 rounded-sm" style={{ backgroundColor: row.color }} />
             <span className="text-slate-400">
               {(() => {
@@ -59,24 +61,24 @@ export function ContextBreakdown({ stats }: { stats: ContextStats }) {
                 return label === key ? row.key : label;
               })()}
             </span>
-            <span className="ml-auto font-mono text-[10px] text-slate-500">
+            <span className="ml-auto font-mono text-micro text-slate-500">
               {formatNumber(row.tokens)}
             </span>
-            <span className="w-10 text-right font-mono text-[10px] text-slate-600">
+            <span className="w-10 text-right font-mono text-micro text-slate-600">
               {pct(row.tokens).toFixed(1)}%
             </span>
           </div>
         ))}
-        <div className="flex items-center gap-2 border-t border-line pt-1 text-[11px]">
+        <div className="flex items-center gap-2 border-t border-line pt-1 text-meta">
           <span className="h-2 w-2 rounded-sm bg-white/10" />
           <span className="text-slate-500">{t("ctx.free")}</span>
-          <span className="ml-auto font-mono text-[10px] text-slate-500">{formatNumber(free)}</span>
-          <span className="w-10 text-right font-mono text-[10px] text-slate-600">
+          <span className="ml-auto font-mono text-micro text-slate-500">{formatNumber(free)}</span>
+          <span className="w-10 text-right font-mono text-micro text-slate-600">
             {pct(free).toFixed(1)}%
           </span>
         </div>
       </div>
-      <p className="font-mono text-[10px] text-slate-600">
+      <p className="font-mono text-micro text-slate-600">
         {stats.model || "—"} · {stats.conversation_id.slice(0, 8)}
       </p>
     </div>

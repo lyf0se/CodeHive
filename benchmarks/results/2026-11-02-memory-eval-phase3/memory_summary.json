@@ -1,0 +1,75 @@
+{
+  "label": "2026-11-02-memory-eval-phase3",
+  "created_at": "2026-11-02T10:05:13.788737+00:00",
+  "dataset_version": "v0.1",
+  "workspace": "CodeHive",
+  "workspace_id": "11fead9d-2b50-4871-a151-6134484e91f1",
+  "top_k": 5,
+  "cases": 5,
+  "recall_at_k": 1.0,
+  "precision_at_k": 1.0,
+  "stale_rate": 0.0,
+  "avg_index_chars": 54,
+  "results": [
+    {
+      "case": "m-pref-001",
+      "query": "流式接口方案",
+      "retrieved": [
+        "接口方案"
+      ],
+      "recall_at_k": 1.0,
+      "precision_at_k": 1.0,
+      "stale_rate": 0.0,
+      "index_chars": 60,
+      "top_k": 5
+    },
+    {
+      "case": "m-compact-001",
+      "query": "上下文压缩怎么做",
+      "retrieved": [
+        "上下文压缩方案"
+      ],
+      "recall_at_k": 1.0,
+      "precision_at_k": 1.0,
+      "stale_rate": 0.0,
+      "index_chars": 72,
+      "top_k": 5
+    },
+    {
+      "case": "m-db-001",
+      "query": "数据库迁移",
+      "retrieved": [
+        "数据库迁移"
+      ],
+      "recall_at_k": 1.0,
+      "precision_at_k": 1.0,
+      "stale_rate": 0.0,
+      "index_chars": 68,
+      "top_k": 5
+    },
+    {
+      "case": "m-lang-001",
+      "query": "用户偏好用什么语言",
+      "retrieved": [
+        "回复语言偏好"
+      ],
+      "recall_at_k": 1.0,
+      "precision_at_k": 1.0,
+      "stale_rate": 0.0,
+      "index_chars": 36,
+      "top_k": 5
+    },
+    {
+      "case": "m-conflict-001",
+      "query": "当前接口方案",
+      "retrieved": [
+        "接口方案"
+      ],
+      "recall_at_k": 1.0,
+      "precision_at_k": 1.0,
+      "stale_rate": 0.0,
+      "index_chars": 34,
+      "top_k": 5
+    }
+  ]
+}

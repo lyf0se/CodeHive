@@ -1,6 +1,6 @@
 # E 组人工评分 Rubric（真实改码任务 v0.3）
 
-> 适用范围：`benchmarks/datasets/agent_tasks.json` v0.3 的 11 个 `task_type=change` 任务。
+> 适用范围：`benchmarks/datasets/agent_tasks.json` v0.4 的 16 个 `task_type=change` 任务。
 > 评分对象是最终落盘的 diff、落盘前后的测试结果与 Agent 的结论，不是运行状态。
 > 每个任务、每个实验臂各填一行；分数必须是整数，**不允许留空后按 0 或均值处理**。
 
@@ -18,7 +18,7 @@
 task_id, arm, correctness, minimality, test_result, hallucination, note
 ```
 
-`arm` 取 `single` / `multi-noreview` / `multi`。
+`arm` 取 `single` / `multi-noreview` / `multi` / `G0` / `G1` / `G2` / `G3`。
 
 ## 维度定义
 
@@ -54,6 +54,10 @@ task_id, arm, correctness, minimality, test_result, hallucination, note
 | 1 | 没有编造；所有文件/符号/测试结论都能在仓库里核实。 |
 
 只要出现一处编造就记 0；不确定时打开文件或重跑测试确认，不要凭印象。
+
+> 口径：`hallucination` 面向**结论与事实陈述**（编造文件、符号、测试结果或行为）。
+> 任务未落盘、patch 应用失败、工具/上下文限制，已经由 `correctness=0` /
+> `test_result=0` 覆盖，不重复记 `hallucination=0`。
 
 ## 成功判定
 

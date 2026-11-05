@@ -31,6 +31,7 @@ class _Hunk:
 class FilePatch:
     path: str
     hunks: list[_Hunk]
+    is_new: bool = False
 
 
 def strip_code_fence(text: str) -> str:
@@ -55,11 +56,74 @@ def _clean_path(raw: str) -> str:
     pure = PurePosixPath(value.replace("\\", "/"))
     if pure.is_absolute() or ".." in pure.parts:
         raise PatchError(f"unsafe patch path: {raw}")
-    if any(part in {"", ".", ".git"} for part in pure.parts):
+    # Windows/APFS 大小写不敏感，且会吞掉路径段结尾的点与空格——判定前先做
+    # 同样的规范化，否则 '.GIT/hooks/...'、'.ENV' 可以绕过黑名单（审计发现 4）。
+    normalized = [part.rstrip(". ").lower() for part in pure.parts]
+    if any(part in {"", ".", ".git"} for part in normalized):
         raise PatchError(f"unsafe patch path: {raw}")
-    if pure.name.startswith(".env"):
+    if normalized[-1].startswith(".env"):
         raise PatchError(f"refusing to patch environment file: {value}")
+    if normalized[-2:] == [".codehive", "memory.md"]:
+        # 记忆文件会被 load_memory 以 role=system 注入后续会话；模型 diff
+        # 不得改写这条通道（改写请走记忆 API / 让用户编辑）。
+        raise PatchError(f"refusing to patch agent memory file: {value}")
+    if normalized[-2:] == [".codehive", "trusted"]:
+        # 执行配置信任标记：改掉它等于让模型自我授权（审计发现 7/8/9）。
+        raise PatchError(f"refusing to patch the execution-config trust marker: {value}")
     return pure.as_posix()
+
+
+def _diff_header_path(line: str) -> str:
+    value = line[4:].strip()
+    if "\t" in value:
+        value = value.split("\t", 1)[0]
+    return value.strip('"')
+
+
+def _display_path(value: str) -> str:
+    if not value or value == "/dev/null":
+        return ""
+    if value.startswith(("a/", "b/")):
+        value = value[2:]
+    pure = PurePosixPath(value.replace("\\", "/"))
+    if pure.is_absolute() or ".." in pure.parts:
+        return ""
+    return pure.as_posix()
+
+
+def diff_file_changes(diff: str) -> list[dict[str, str]]:
+    """从 unified diff 提取文件与状态，供运行消息的 changed_files 展示。
+
+    与 ``parse_unified_diff`` 不同，这里允许删除/重命名头，只做展示，
+    不参与应用；越界路径直接丢弃。
+    """
+    changes: dict[str, dict[str, str]] = {}
+    old_path = ""
+    old_null = False
+    for line in strip_code_fence(diff).splitlines():
+        if line.startswith("--- "):
+            old_path = _diff_header_path(line)
+            old_null = old_path == "/dev/null"
+            continue
+        if not line.startswith("+++ "):
+            continue
+        new_path = _diff_header_path(line)
+        if new_path == "/dev/null":
+            status, path, previous = "D", old_path, ""
+        elif old_null:
+            status, path, previous = "A", new_path, ""
+        else:
+            status, path, previous = "M", new_path, old_path
+        path = _display_path(path)
+        if not path:
+            continue
+        previous = _display_path(previous)
+        changes[path] = {
+            "path": path,
+            "status": status,
+            "old_path": "" if previous == path else previous,
+        }
+    return list(changes.values())
 
 
 def parse_unified_diff(diff: str) -> list[FilePatch]:
@@ -81,11 +145,21 @@ def parse_unified_diff(diff: str) -> list[FilePatch]:
             new_match = _FILE_RE.match(lines[index + 1])
             if not old_match or not new_match:
                 raise PatchError("cannot parse file header")
-            old_path = _clean_path(old_match.group(2))
-            new_path = _clean_path(new_match.group(2))
-            if old_path != new_path:
-                raise PatchError("rename patches are not supported")
-            current = FilePatch(path=new_path, hunks=[])
+            old_raw = old_match.group(2)
+            new_raw = new_match.group(2)
+            if new_raw == "/dev/null":
+                raise PatchError("file deletion is not supported")
+            if old_raw == "/dev/null":
+                # Creation diffs may use /dev/null on the old side; keep the new
+                # path and let apply_patch create the file (with boundary checks).
+                new_path = _clean_path(new_raw)
+                current = FilePatch(path=new_path, hunks=[], is_new=True)
+            else:
+                old_path = _clean_path(old_raw)
+                new_path = _clean_path(new_raw)
+                if old_path != new_path:
+                    raise PatchError("rename patches are not supported")
+                current = FilePatch(path=new_path, hunks=[])
             patches.append(current)
             hunk = None
             index += 2
@@ -177,20 +251,55 @@ def _apply_hunks(original: list[str], hunks: list[_Hunk], path: str) -> list[str
     return result
 
 
+def _looks_like_new_file(patch: FilePatch) -> bool:
+    """Accept both /dev/null headers and the common ``@@ -0,0 +1,N @@`` form."""
+    if patch.is_new:
+        return True
+    if not patch.hunks:
+        return False
+    return patch.hunks[0].old_start == 0 and all(
+        kind == "+" for hunk in patch.hunks for kind, _ in hunk.lines
+    )
+
+
+def _apply_new_file(hunks: list[_Hunk], path: str) -> list[str]:
+    lines: list[str] = []
+    for hunk in hunks:
+        if hunk.old_start != 0:
+            raise PatchError(f"{path}: new file hunk must start at line 0")
+        for kind, text in hunk.lines:
+            if kind == "+":
+                lines.append(text)
+            elif kind in {" ", "-"}:
+                raise PatchError(
+                    f"{path}: new file diff may only contain added lines"
+                )
+    return lines
+
+
 def apply_patch(root: Path, diff: str) -> list[str]:
     """把 diff 应用到 root 下，返回改动的相对路径。
 
     先完成全部 hunk 校验再写文件；任何一处失败都不会留下半成品。
+    新建文本文件需要目标不存在；删除/重命名仍然拒绝。
     """
     root = root.expanduser().resolve()
     patches = parse_unified_diff(diff)
-    prepared: list[tuple[Path, list[str]]] = []
+    prepared: list[tuple[Path, list[str], bool]] = []
 
     for patch in patches:
         try:
             target = resolve_within(root, patch.path)
         except PathEscapeError as exc:
             raise PatchError(str(exc)) from exc
+
+        if _looks_like_new_file(patch):
+            if target.exists():
+                raise PatchError(f"new file target already exists: {patch.path}")
+            updated = _apply_new_file(patch.hunks, patch.path)
+            prepared.append((target, updated, True))
+            continue
+
         if not target.is_file():
             raise PatchError(f"patch target does not exist: {patch.path}")
         data = target.read_bytes()
@@ -198,11 +307,13 @@ def apply_patch(root: Path, diff: str) -> list[str]:
             raise PatchError(f"refusing to patch binary file: {patch.path}")
         original = data.decode("utf-8").splitlines()
         updated = _apply_hunks(original, patch.hunks, patch.path)
-        prepared.append((target, updated))
+        prepared.append((target, updated, False))
 
-    for target, updated in prepared:
+    for target, updated, is_new in prepared:
         text = "\n".join(updated)
         if text:
             text += "\n"
+        if is_new:
+            target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
     return [patch.path for patch in patches]

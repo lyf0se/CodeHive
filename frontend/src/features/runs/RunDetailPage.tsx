@@ -12,6 +12,7 @@ import {
   FileDiff,
   FlaskConical,
   Network,
+  RotateCcw,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -26,10 +27,38 @@ import { Modal } from "@/components/ui/Modal";
 import { PageLoading } from "@/components/ui/Spinner";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
-import type { Citation } from "@/lib/types";
+import type { Citation, RunDetail } from "@/lib/types";
 import { cn, formatDuration, timeAgo } from "@/lib/utils";
+import { PrPanel } from "./PrPanel";
+import { SpecGraph, hasSpecContent, type RunSpec } from "./SpecGraph";
 
-interface ResultCitation extends Citation {}
+type ResultCitation = Citation;
+
+function reviewTone(value?: string): string {
+  if (value === "pass") return "border-mint/25 bg-mint/10 text-mint";
+  if (value === "revise") return "border-amber/25 bg-amber/10 text-amber";
+  return "border-line bg-white/[0.03] text-slate-500";
+}
+
+function severityTone(severity?: string): string {
+  if (severity === "critical") return "border-rose/30 bg-rose/10 text-rose";
+  if (severity === "important") return "border-amber/30 bg-amber/10 text-amber";
+  return "border-line bg-white/[0.03] text-slate-500";
+}
+
+function ledgerTone(value?: string): string {
+  if (value === "completed" || value === "waiting_approval") {
+    return reviewTone("pass");
+  }
+  if (value === "failed" || value === "cancelled") {
+    return reviewTone("revise");
+  }
+  return "border-line bg-white/[0.03] text-slate-500";
+}
+
+function shortSha(value?: string): string {
+  return value ? value.slice(0, 8) : "—";
+}
 
 export default function RunDetailPage() {
   const { t } = useI18n();
@@ -85,6 +114,22 @@ export default function RunDetailPage() {
       toast.error(t("rd.applyDiffFailed"), { description: error.message }),
   });
 
+  const resume = useMutation({
+    mutationFn: () => api.resumeRun(runId!),
+    onSuccess: () => {
+      toast.success("Run resumed");
+      // 后端在 background task 里改状态；先乐观置为 running，让轮询继续。
+      queryClient.setQueryData<RunDetail>(["run", runId], (old) =>
+        old ? { ...old, status: "running" } : old,
+      );
+      queryClient.invalidateQueries({ queryKey: ["run-diff", runId] });
+      queryClient.invalidateQueries({ queryKey: ["run-tests", runId] });
+      queryClient.invalidateQueries({ queryKey: ["runs", workspaceId] });
+    },
+    onError: (error: Error) =>
+      toast.error("Resume failed", { description: error.message }),
+  });
+
   if (run.isLoading) return <PageLoading label={t("common.loading")} />;
   if (run.isError || !run.data) {
     return (
@@ -122,9 +167,46 @@ export default function RunDetailPage() {
   const testInfo = tests.data;
   const review = (detail.result.review ?? {}) as {
     verdict?: string;
+    spec_compliance?: string;
+    code_quality?: string;
+    findings?: Array<{
+      category?: string;
+      severity?: string;
+      issue?: string;
+      evidence?: string;
+      suggestion?: string;
+    }>;
     issues?: string[];
     suggestions?: string[];
   };
+  const findingIssues = new Set(
+    (review.findings ?? [])
+      .map((finding) => finding.issue)
+      .filter((issue): issue is string => Boolean(issue)),
+  );
+  const extraSuggestions = (review.suggestions ?? []).filter(
+    (suggestion) => !findingIssues.has(suggestion),
+  );
+  const spec = (detail.result.spec ?? {}) as RunSpec;
+  const hasSpec = hasSpecContent(spec);
+  const ledger = (detail.result.ledger ?? {}) as {
+    status?: string;
+    phase?: string;
+    base_sha?: string;
+    head_sha?: string;
+    resume_count?: number;
+    tasks?: Array<{
+      id?: string;
+      title?: string;
+      agent?: string;
+      status?: string;
+    }>;
+    rulings?: Array<{ decision?: string; why?: string; cost_if_wrong?: string }>;
+    events?: Array<{ at?: string; kind?: string }>;
+  };
+  const hasLedger = Boolean(
+    ledger.status || ledger.phase || ledger.tasks?.length || ledger.events?.length,
+  );
   const tokens = detail.steps.reduce(
     (total, step) => total + step.tokens_in + step.tokens_out,
     0,
@@ -139,7 +221,7 @@ export default function RunDetailPage() {
       <div className="mx-auto max-w-[1280px] @container space-y-4 p-4 sm:p-6">
         <Link
           to={`/w/${workspaceId}/runs`}
-          className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 transition hover:text-accent"
+          className="inline-flex items-center gap-1.5 text-meta text-slate-500 transition hover:text-accent"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
           {t("nav.runs")}
@@ -152,14 +234,14 @@ export default function RunDetailPage() {
                 <StatusBadge status={detail.status} />
                 <Badge>{detail.task_type}</Badge>
                 <Badge>{detail.agent_mode}</Badge>
-                <span className="font-mono text-[10px] text-slate-600">
+                <span className="font-mono text-micro text-slate-600">
                   id {detail.id.slice(0, 8)}
                 </span>
               </div>
               <h1 className="mt-2 text-lg font-medium leading-relaxed text-slate-100">
                 {detail.goal}
               </h1>
-              <div className="mt-3 flex flex-wrap items-center gap-4 font-mono text-[10px] text-slate-600">
+              <div className="mt-3 flex flex-wrap items-center gap-4 font-mono text-micro text-slate-600">
                 <span className="inline-flex items-center gap-1">
                   <Clock3 className="h-3 w-3" /> {timeAgo(detail.created_at)}
                 </span>
@@ -173,7 +255,7 @@ export default function RunDetailPage() {
 
             {detail.status === "waiting_approval" ? (
               <div className="flex flex-wrap items-center justify-end gap-2">
-                <span className="font-mono text-[9.5px] uppercase tracking-[0.08em] text-amber/80">
+                <span className="font-mono text-tiny uppercase tracking-[0.08em] text-amber/80">
                   {approvalGate === "diff" ? t("rd.gateDiff") : t("rd.gatePlan")}
                 </span>
                 <Button
@@ -194,6 +276,22 @@ export default function RunDetailPage() {
                 </Button>
               </div>
             ) : null}
+
+            {detail.status === "failed" ? (
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <span className="font-mono text-tiny uppercase tracking-[0.08em] text-rose/80">
+                  failed
+                </span>
+                <Button
+                  variant="secondary"
+                  onClick={() => resume.mutate()}
+                  loading={resume.isPending}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Resume
+                </Button>
+              </div>
+            ) : null}
           </div>
         </section>
 
@@ -206,7 +304,7 @@ export default function RunDetailPage() {
                 <div className="flex items-center gap-2">
                   <Network className="h-4 w-4 text-accent" />
                   <span className="mono-label">{t("rd.delegations")}</span>
-                  <span className="ml-auto font-mono text-[9.5px] text-slate-600">
+                  <span className="ml-auto font-mono text-tiny text-slate-600">
                     {t("rd.delegationCount", { count: delegations.length })}
                   </span>
                 </div>
@@ -228,23 +326,23 @@ export default function RunDetailPage() {
                       >
                         <div className="flex flex-wrap items-center gap-2">
                           <Badge>{role}</Badge>
-                          <span className="font-mono text-[9.5px] text-slate-600">
+                          <span className="font-mono text-tiny text-slate-600">
                             {t("rd.parentStep", {
                               index: output.parent_step ?? step.step_index,
                             })}
                           </span>
                           {citations ? (
-                            <span className="ml-auto font-mono text-[9.5px] text-slate-600">
+                            <span className="ml-auto font-mono text-tiny text-slate-600">
                               {t("rd.delegationCitations", { count: citations })}
                             </span>
                           ) : null}
                         </div>
                         {output.arguments?.goal ? (
-                          <div className="mt-1.5 text-[11.5px] leading-relaxed text-slate-300">
+                          <div className="mt-1.5 text-meta leading-relaxed text-slate-300">
                             {output.arguments.goal}
                           </div>
                         ) : null}
-                        <p className="mt-1 max-h-24 overflow-hidden whitespace-pre-wrap text-[11px] leading-relaxed text-slate-500">
+                        <p className="mt-1 max-h-24 overflow-hidden whitespace-pre-wrap text-meta leading-relaxed text-slate-500">
                           {output.result?.summary || "-"}
                         </p>
                       </div>
@@ -280,7 +378,7 @@ export default function RunDetailPage() {
                       {t("rd.applyDiff")}
                     </Button>
                   ) : null}
-                  <span className="ml-auto font-mono text-[9.5px] text-slate-600">
+                  <span className="ml-auto font-mono text-tiny text-slate-600">
                     {t("rd.diffFiles", { count: diffInfo.files.length })} ·{" "}
                     {t("rd.iterations", { count: diffInfo.iterations })}
                   </span>
@@ -298,7 +396,7 @@ export default function RunDetailPage() {
                               `/w/${workspaceId}/code?path=${encodeURIComponent(file)}&diff=1`,
                             )
                           }
-                          className="max-w-full truncate rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[9.5px] text-slate-400 transition hover:border-accent/30 hover:text-accent-soft"
+                          className="max-w-full truncate rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-tiny text-slate-400 transition hover:border-accent/30 hover:text-accent-soft"
                         >
                           {file}
                         </button>
@@ -306,7 +404,7 @@ export default function RunDetailPage() {
                         <span
                           key={file}
                           title={file}
-                          className="max-w-full truncate rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[9.5px] text-slate-400"
+                          className="max-w-full truncate rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-tiny text-slate-400"
                         >
                           {file}
                         </span>
@@ -314,11 +412,11 @@ export default function RunDetailPage() {
                     )}
                   </div>
                 ) : null}
-                <pre className="mt-3 max-h-[420px] w-full max-w-full overflow-auto whitespace-pre rounded-lg border border-line bg-ink-950/70 p-3 font-mono text-[10.5px] leading-relaxed text-slate-300">
+                <pre className="mt-3 max-h-[420px] w-full max-w-full overflow-auto whitespace-pre rounded-lg border border-line bg-ink-950/70 p-3 font-mono text-micro leading-relaxed text-slate-300">
                   {diffInfo.diff}
                 </pre>
                 {diffInfo.note ? (
-                  <p className="mt-2 text-[11px] leading-relaxed text-amber/90">{diffInfo.note}</p>
+                  <p className="mt-2 text-meta leading-relaxed text-amber/90">{diffInfo.note}</p>
                 ) : null}
               </section>
             ) : null}
@@ -337,23 +435,57 @@ export default function RunDetailPage() {
                   >
                     {testInfo.status}
                   </Badge>
-                  <span className="ml-auto font-mono text-[9.5px] text-slate-600">
+                  <span className="ml-auto font-mono text-tiny text-slate-600">
                     {testInfo.language} · {testInfo.duration_ms}ms
                     {testInfo.exit_code !== null ? ` · exit ${testInfo.exit_code}` : ""}
                   </span>
                 </div>
-                <div className="mt-2 flex flex-wrap gap-3 font-mono text-[10px] text-slate-500">
+                <div className="mt-2 flex flex-wrap gap-3 font-mono text-micro text-slate-500">
                   <span>passed {String(testInfo.summary.passed ?? 0)}</span>
                   <span>failed {String(testInfo.summary.failed ?? 0)}</span>
                   <span>errors {String(testInfo.summary.errors ?? 0)}</span>
                 </div>
+                {testInfo.affected_tests?.length ? (
+                  <div className="mt-3 rounded-lg border border-line/70 p-2.5">
+                    <div className="mono-label">
+                      {t("rd.affectedTests", { count: testInfo.affected_tests.length })}
+                    </div>
+                    <ul className="mt-1.5 space-y-1">
+                      {testInfo.affected_tests.slice(0, 6).map((item) => (
+                        <li key={`${item.path}:${item.distance}`}>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigate(
+                                `/w/${workspaceId}/code?path=${encodeURIComponent(item.path)}`,
+                              )
+                            }
+                            className="flex w-full items-center justify-between gap-2 rounded px-1 py-0.5 text-left transition hover:bg-white/[0.04]"
+                          >
+                            <span className="truncate font-mono text-micro text-slate-400">
+                              {item.path}
+                            </span>
+                            <span className="shrink-0 font-mono text-tiny text-slate-600">
+                              d{item.distance}
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                    {testInfo.test_target ? (
+                      <div className="mt-1.5 font-mono text-tiny text-slate-600">
+                        {t("rd.testTarget", { target: testInfo.test_target })}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
                 {testInfo.stdout || testInfo.stderr ? (
                   <details className="group mt-3">
-                    <summary className="flex cursor-pointer list-none items-center gap-1 text-[10.5px] text-slate-600 transition hover:text-slate-400">
+                    <summary className="flex cursor-pointer list-none items-center gap-1 text-micro text-slate-600 transition hover:text-slate-400">
                       <ChevronDown className="h-3 w-3 transition group-open:rotate-180" />
                       {t("rd.testOutput")}
                     </summary>
-                    <pre className="mt-1.5 max-h-72 w-full max-w-full overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-ink-950/70 p-3 font-mono text-[10px] leading-relaxed text-slate-400">
+                    <pre className="mt-1.5 max-h-72 w-full max-w-full overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-ink-950/70 p-3 font-mono text-micro leading-relaxed text-slate-400">
                       {testInfo.stderr || testInfo.stdout}
                     </pre>
                   </details>
@@ -372,7 +504,7 @@ export default function RunDetailPage() {
                 </div>
                 {unverifiedRefs.length ? (
                   <div
-                    className="mt-2 flex items-start gap-1.5 text-[11px] leading-relaxed text-amber/90"
+                    className="mt-2 flex items-start gap-1.5 text-meta leading-relaxed text-amber/90"
                     title={unverifiedRefs.join(", ")}
                   >
                     <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
@@ -404,27 +536,27 @@ export default function RunDetailPage() {
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[12.5px] font-medium capitalize text-slate-200">
+                        <span className="text-ui font-medium capitalize text-slate-200">
                           {step.agent}
                         </span>
                         <StatusBadge status={step.status} />
-                        <span className="font-mono text-[9.5px] text-slate-600">
+                        <span className="font-mono text-tiny text-slate-600">
                           {t("rd.tokens", { count: step.tokens_in + step.tokens_out })}
                         </span>
-                        <span className="ml-auto font-mono text-[9.5px] text-slate-700">
+                        <span className="ml-auto font-mono text-tiny text-slate-700">
                           {t("rd.step", { index: step.step_index })}
                         </span>
                       </div>
-                      <p className="mt-1 line-clamp-2 break-words text-[11px] leading-relaxed text-slate-500">
+                      <p className="mt-1 line-clamp-2 break-words text-meta leading-relaxed text-slate-500">
                         {step.input_summary}
                       </p>
                       {Object.keys(step.output ?? {}).length ? (
                         <details className="group mt-2">
-                          <summary className="flex cursor-pointer list-none items-center gap-1 text-[10.5px] text-slate-600 transition hover:text-slate-400">
+                          <summary className="flex cursor-pointer list-none items-center gap-1 text-micro text-slate-600 transition hover:text-slate-400">
                             <ChevronDown className="h-3 w-3 transition group-open:rotate-180" />
                             {t("rd.structured")}
                           </summary>
-                          <pre className="mt-1.5 max-h-64 w-full max-w-full overflow-auto rounded-lg border border-line bg-ink-950/70 p-3 font-mono text-[10px] leading-relaxed text-slate-400">
+                          <pre className="mt-1.5 max-h-64 w-full max-w-full overflow-auto rounded-lg border border-line bg-ink-950/70 p-3 font-mono text-micro leading-relaxed text-slate-400">
                             {JSON.stringify(step.output, null, 2)}
                           </pre>
                         </details>
@@ -433,7 +565,7 @@ export default function RunDetailPage() {
                   </div>
                 ))}
                 {detail.steps.length === 0 ? (
-                  <div className="py-4 text-center text-[11px] text-slate-500">
+                  <div className="py-4 text-center text-meta text-slate-500">
                     {detail.status === "pending" ? t("rd.queued") : t("rd.noSteps")}
                   </div>
                 ) : null}
@@ -442,34 +574,100 @@ export default function RunDetailPage() {
           </div>
 
           <div className="space-y-4">
+            {hasSpec ? <SpecGraph spec={spec} /> : null}
+
             <section className="panel p-4">
               <div className="mono-label">{t("rd.plan")}</div>
               <div className="mt-3 space-y-2">
                 {detail.plan.map((step, index) => (
                   <div key={index} className="flex gap-2.5">
-                    <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border border-line bg-white/[0.03] font-mono text-[9px] text-slate-500">
+                    <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border border-line bg-white/[0.03] font-mono text-tiny text-slate-500">
                       {index + 1}
                     </span>
                     <div>
-                      <div className="text-[11.5px] leading-relaxed text-slate-300">
+                      <div className="text-meta leading-relaxed text-slate-300">
                         {String(step.title ?? step.detail ?? "step")}
                       </div>
-                      <div className="font-mono text-[9px] uppercase tracking-wide text-slate-600">
+                      <div className="font-mono text-tiny uppercase tracking-wide text-slate-600">
                         {String(step.agent ?? "")}
                       </div>
                     </div>
                   </div>
                 ))}
                 {!detail.plan.length ? (
-                  <div className="text-[11px] text-slate-600">{t("rd.noPlan")}</div>
+                  <div className="text-meta text-slate-600">{t("rd.noPlan")}</div>
                 ) : null}
               </div>
             </section>
 
+            {hasLedger ? (
+              <section className="panel p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="mono-label">Ledger</span>
+                  <Badge tone={ledgerTone(ledger.status)}>
+                    {ledger.status ?? "running"}
+                  </Badge>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 font-mono text-tiny text-slate-600">
+                  <span>phase {ledger.phase || "—"}</span>
+                  <span>base {shortSha(ledger.base_sha)}</span>
+                  <span>head {shortSha(ledger.head_sha)}</span>
+                  {ledger.resume_count ? (
+                    <span>resume ×{ledger.resume_count}</span>
+                  ) : null}
+                </div>
+                {ledger.tasks?.length ? (
+                  <div className="mt-3 space-y-1.5">
+                    {ledger.tasks.map((task, index) => (
+                      <div
+                        key={`${task.id ?? index}`}
+                        className="flex items-center gap-2"
+                      >
+                        <span
+                          className={cn(
+                            "h-1.5 w-1.5 shrink-0 rounded-full",
+                            task.status === "done"
+                              ? "bg-mint"
+                              : task.status === "failed"
+                                ? "bg-rose"
+                                : "bg-slate-600",
+                          )}
+                        />
+                        <span className="min-w-0 flex-1 truncate text-micro text-slate-400">
+                          {task.title || task.id}
+                        </span>
+                        <span className="font-mono text-tiny uppercase text-slate-600">
+                          {task.agent || task.status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                {ledger.rulings?.length ? (
+                  <details className="group mt-3 border-t border-line pt-2">
+                    <summary className="flex cursor-pointer list-none items-center gap-1 text-micro text-slate-600 transition hover:text-slate-400">
+                      <ChevronDown className="h-3 w-3 transition group-open:rotate-180" />
+                      Rulings ({ledger.rulings.length})
+                    </summary>
+                    <div className="mt-1.5 space-y-1 text-micro leading-relaxed text-slate-500">
+                      {ledger.rulings.map((ruling, index) => (
+                        <div key={index}>
+                          · {ruling.decision}
+                          {ruling.why ? (
+                            <span className="text-slate-600"> — {ruling.why}</span>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                ) : null}
+              </section>
+            ) : null}
+
             <section className="panel p-4">
               <div className="flex items-center justify-between">
                 <span className="mono-label">{t("rd.evidence")}</span>
-                <span className="font-mono text-[9.5px] text-slate-600">
+                <span className="font-mono text-tiny text-slate-600">
                   {t("rd.sources", { count: citations.length })}
                 </span>
               </div>
@@ -486,11 +684,11 @@ export default function RunDetailPage() {
                   >
                     <FileCode2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent/60" />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate font-mono text-[10.5px] text-slate-300">
+                      <div className="truncate font-mono text-micro text-slate-300">
                         {citation.path}:{citation.start_line}-{citation.end_line}
                       </div>
                       {citation.symbol_name ? (
-                        <div className="truncate font-mono text-[9.5px] text-slate-600">
+                        <div className="truncate font-mono text-tiny text-slate-600">
                           {citation.symbol_name}
                         </div>
                       ) : null}
@@ -499,40 +697,79 @@ export default function RunDetailPage() {
                   </button>
                 ))}
                 {!citations.length ? (
-                  <div className="py-2 text-[11px] text-slate-600">{t("rd.noCitations")}</div>
+                  <div className="py-2 text-meta text-slate-600">{t("rd.noCitations")}</div>
                 ) : null}
               </div>
             </section>
 
             <section className="panel p-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="mono-label">Reviewer</span>
-                <Badge
-                  tone={
-                    review.verdict === "pass"
-                      ? "border-mint/25 bg-mint/10 text-mint"
-                      : "border-amber/25 bg-amber/10 text-amber"
-                  }
-                >
-                  {review.verdict ?? "pending"}
-                </Badge>
+                <div className="flex flex-wrap items-center justify-end gap-1">
+                  {review.spec_compliance ? (
+                    <Badge tone={reviewTone(review.spec_compliance)}>
+                      spec {review.spec_compliance}
+                    </Badge>
+                  ) : null}
+                  {review.code_quality ? (
+                    <Badge tone={reviewTone(review.code_quality)}>
+                      quality {review.code_quality}
+                    </Badge>
+                  ) : null}
+                  <Badge tone={reviewTone(review.verdict)}>
+                    {review.verdict ?? "pending"}
+                  </Badge>
+                </div>
               </div>
-              {review.issues?.length ? (
-                <ul className="mt-2 space-y-1 text-[11px] leading-relaxed text-amber/90">
+              {review.findings?.length ? (
+                <ul className="mt-2 space-y-2">
+                  {review.findings.map((finding, index) => (
+                    <li
+                      key={index}
+                      className="rounded-lg border border-line bg-white/[0.02] p-2"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge tone={severityTone(finding.severity)}>
+                          {finding.severity ?? "minor"}
+                        </Badge>
+                        {finding.category ? (
+                          <span className="font-mono text-tiny uppercase tracking-wide text-slate-600">
+                            {finding.category}
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="mt-1 text-meta leading-relaxed text-slate-300">
+                        {finding.issue}
+                      </p>
+                      {finding.evidence ? (
+                        <p className="mt-1 break-words font-mono text-tiny leading-relaxed text-slate-500">
+                          {finding.evidence}
+                        </p>
+                      ) : null}
+                      {finding.suggestion ? (
+                        <p className="mt-1 text-micro leading-relaxed text-slate-500">
+                          {finding.suggestion}
+                        </p>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              ) : review.issues?.length ? (
+                <ul className="mt-2 space-y-1 text-meta leading-relaxed text-amber/90">
                   {review.issues.map((issue, index) => (
                     <li key={index}>· {issue}</li>
                   ))}
                 </ul>
               ) : (
-                <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
+                <p className="mt-2 text-meta leading-relaxed text-slate-600">
                   {detail.status === "completed" ? t("rd.reviewOk") : t("rd.reviewPending")}
                 </p>
               )}
-              {review.suggestions?.length ? (
+              {extraSuggestions.length ? (
                 <div className="mt-3 border-t border-line pt-2">
                   <div className="mono-label mb-1">{t("rd.suggestions")}</div>
-                  <ul className="space-y-1 text-[11px] leading-relaxed text-slate-500">
-                    {review.suggestions.map((suggestion, index) => (
+                  <ul className="space-y-1 text-meta leading-relaxed text-slate-500">
+                    {extraSuggestions.map((suggestion, index) => (
                       <li key={index}>· {suggestion}</li>
                     ))}
                   </ul>
@@ -542,10 +779,12 @@ export default function RunDetailPage() {
 
             <section className="panel p-4">
               <div className="mono-label">{t("rd.budget")}</div>
-              <pre className="mt-2 w-full max-w-full overflow-auto rounded-lg border border-line bg-ink-950/60 p-2.5 font-mono text-[10px] leading-relaxed text-slate-500">
+              <pre className="mt-2 w-full max-w-full overflow-auto rounded-lg border border-line bg-ink-950/60 p-2.5 font-mono text-micro leading-relaxed text-slate-500">
                 {JSON.stringify(detail.budget ?? {}, null, 2)}
               </pre>
             </section>
+
+            {runId ? <PrPanel runId={runId} /> : null}
           </div>
         </div>
       </div>
@@ -566,7 +805,7 @@ export default function RunDetailPage() {
           </>
         }
       >
-        <pre className="max-h-60 overflow-auto whitespace-pre-wrap font-mono text-[10.5px] text-slate-400">
+        <pre className="max-h-60 overflow-auto whitespace-pre-wrap font-mono text-micro text-slate-400">
           {(diffInfo?.files ?? []).join("\n")}
         </pre>
       </Modal>

@@ -205,7 +205,7 @@ export function Markdown({
                 >
                   <Minus className="h-3.5 w-3.5" />
                 </button>
-                <span className="w-10 text-center font-mono text-[10px] text-slate-500">
+                <span className="w-10 text-center font-mono text-micro text-slate-500">
                   {Math.round(zoom * 100)}%
                 </span>
                 <button

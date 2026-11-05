@@ -70,7 +70,7 @@ export default function WorkspacesPage() {
       <div className="mx-auto max-w-[1100px] space-y-3 p-5">
         <header className="flex items-center gap-3">
           <h1 className="text-[15px] font-medium text-slate-100">{t("ws.title")}</h1>
-          <span className="font-mono text-[10px] text-slate-600">
+          <span className="font-mono text-micro text-slate-600">
             {items.length} · {indexed} {t("status.indexed")}
           </span>
           <Button
@@ -125,7 +125,7 @@ export default function WorkspacesPage() {
                         </h2>
                         <StatusBadge status={indexedWorkspace ? workspace.status || "ready" : "none"} />
                       </div>
-                      <div className="mt-1 truncate font-mono text-[10px] text-slate-600">
+                      <div className="mt-1 truncate font-mono text-micro text-slate-600">
                         {workspace.root_path}
                       </div>
                     </div>
@@ -141,12 +141,12 @@ export default function WorkspacesPage() {
                   </div>
 
                   {workspace.error_message ? (
-                    <div className="mt-2 rounded-md border border-rose/20 bg-rose/[0.05] px-2 py-1.5 text-[10.5px] leading-relaxed text-rose/80">
+                    <div className="mt-2 rounded-md border border-rose/20 bg-rose/[0.05] px-2 py-1.5 text-micro leading-relaxed text-rose/80">
                       {workspace.error_message}
                     </div>
                   ) : null}
 
-                  <div className="mt-3 flex items-center gap-2 border-t border-line pt-2.5 font-mono text-[9.5px] text-slate-600">
+                  <div className="mt-3 flex items-center gap-2 border-t border-line pt-2.5 font-mono text-tiny text-slate-600">
                     <Database className="h-3 w-3" />
                     <span>{indexedWorkspace ? t("ws.indexReady") : t("ws.noIndex")}</span>
                     <span>·</span>
@@ -214,10 +214,10 @@ export default function WorkspacesPage() {
           </>
         }
       >
-        <div className="space-y-3 text-[12px] leading-relaxed text-slate-400">
+        <div className="space-y-3 text-ui leading-relaxed text-slate-400">
           <p>{t("ws.removeBody")}</p>
           {pendingDelete?.source_type === "git" ? (
-            <div className="rounded-lg border border-amber/20 bg-amber/[0.05] px-3 py-2 text-[11px] text-amber/90">
+            <div className="rounded-lg border border-amber/20 bg-amber/[0.05] px-3 py-2 text-meta text-amber/90">
               {t("ws.removeCloneBody")}
             </div>
           ) : null}

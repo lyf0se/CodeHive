@@ -194,6 +194,9 @@ class FileImport(Base, CreatedAtMixin):
         Uuid, ForeignKey("files.id", ondelete="CASCADE"), nullable=False
     )
     imported_name: Mapped[str] = mapped_column(Text, nullable=False)
+    # 原样保留模块/命名空间，以及源文件里真正绑定的本地名（可能是 alias）。
+    module: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    local_name: Mapped[str] = mapped_column(Text, nullable=False, default="")
     target_file_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("files.id", ondelete="SET NULL"), nullable=True
     )

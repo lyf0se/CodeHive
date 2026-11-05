@@ -88,25 +88,25 @@ export function SearchDialog({
               className="group w-full rounded-lg border border-transparent px-3 py-2.5 text-left transition hover:border-line hover:bg-white/[0.035]"
             >
               <div className="flex items-center gap-2">
-                <span className="truncate font-mono text-[11.5px] text-accent-soft">
+                <span className="truncate font-mono text-meta text-accent-soft">
                   {hit.path}:{hit.start_line}-{hit.end_line}
                 </span>
                 {hit.symbol_name ? (
-                  <span className="truncate font-mono text-[10px] text-slate-500">
+                  <span className="truncate font-mono text-micro text-slate-500">
                     {hit.symbol_name}
                   </span>
                 ) : null}
-                <span className="ml-auto shrink-0 font-mono text-[10px] text-slate-600">
+                <span className="ml-auto shrink-0 font-mono text-micro text-slate-600">
                   {hit.score.toFixed(3)}
                 </span>
                 <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-600 transition group-hover:translate-x-0.5 group-hover:text-accent" />
               </div>
-              <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-[11.5px] leading-relaxed text-slate-500">
+              <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-meta leading-relaxed text-slate-500">
                 {hit.preview}
               </p>
               <div className="mt-1.5 flex items-center gap-1">
                 {hit.sources.map((source) => (
-                  <Badge key={source} className="px-1.5 py-0 text-[9px]">
+                  <Badge key={source} className="px-1.5 py-0 text-tiny">
                     {source}
                   </Badge>
                 ))}
@@ -117,7 +117,7 @@ export function SearchDialog({
       </div>
 
       {debounced.length <= 1 ? (
-        <div className="mt-3 flex items-center gap-2 border-t border-line pt-3 text-[11px] text-slate-600">
+        <div className="mt-3 flex items-center gap-2 border-t border-line pt-3 text-meta text-slate-600">
           <Sparkles className="h-3.5 w-3.5 text-accent/60" />
           {t("search.hint")}
         </div>

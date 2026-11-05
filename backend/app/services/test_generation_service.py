@@ -270,6 +270,7 @@ async def _generate_payload(
         ],
         temperature=0,
         max_tokens=1500,
+        role="test_generation",
     )
     code = _strip_fence(result.content)
     if not code:

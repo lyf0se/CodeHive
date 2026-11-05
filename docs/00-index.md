@@ -1,9 +1,9 @@
 # CodeHive 文档索引
 
 > 项目：基于多智能体与代码知识库的软件研发协同智能平台
-> 版本：v0.3
-> 更新：2026-11-02
-> 状态：Phase 1–3 与 Agent Harness 已完成，剩余工作见 [17 · 剩余工作清单](17-remaining-work.md)
+> 版本：v0.5
+> 更新：2026-11-04
+> 状态：Phase 1–3 与 Agent Harness 已完成，安全审计与代码评审整改完毕，剩余工作见 [17 · 剩余工作清单](17-remaining-work.md)
 
 ## 1. 一句话定义
 
@@ -33,6 +33,10 @@ CodeHive 是一个 **local-first** 的研发协同平台：接入本地项目或
 | 17 | [剩余工作清单](17-remaining-work.md) | 还有哪些没做、按什么顺序做 | 项目管理 / 答辩 |
 | 18 | [Rubric 人工抽查](18-rubric-spotcheck.md) | 哪 3 道题要人工复核、证据在哪 | 答辩 / 论文 |
 | 19 | [演示检查清单](19-demo-checklist.md) | 演示前中后各检查什么 | 答辩 |
+| 20 | [ThinkRail 设计分析](20-thinkrail-design-notes.md) | 别人的工作台设计有哪些可借鉴 | 前端 / 产品 |
+| 21 | [分层记忆设计](21-memory-design.md) | 记忆怎么从 4 KB 便签升级为可检索的分层记忆 | 开发 / 论文 |
+| 22 | [Superpowers 方法论分析](22-superpowers-analysis.md) | 外部 agent 方法论对多智能体设计有什么可借鉴 | 产品 / 后端 / 论文 |
+| 23 | [代码知识图谱借鉴](23-code-graph-borrowings.md) | Graphify / CodeGraph 有哪些可落地的图能力 | 后端 / 算法 / 论文 |
 
 ## 3. 推荐阅读顺序
 
@@ -51,6 +55,12 @@ CodeHive 是一个 **local-first** 的研发协同平台：接入本地项目或
 
 准备论文与答辩:
 09 → 11 → 01
+
+研究外部设计与方法论:
+20 → 22 → 23
+
+接手维护 / 找代码入口:
+17 → 本文档 §9 代码导航 → 13（踩坑记录）
 ```
 
 ## 4. 核心决策（不可在实现中悄悄改变）
@@ -134,17 +144,41 @@ Kubernetes 部署
 
 | 模块 | 设计 | 代码 | 备注 |
 |---|---|---|---|
-| 文档 | ✅ | — | 本套 20 份（含 14–19） |
-| 后端 API | ✅ | ✅ | FastAPI + PostgreSQL/pgvector + Redis |
+| 文档 | ✅ | — | 本套 24 份（含 14–23） |
+| 后端 API | ✅ | ✅ | FastAPI + PostgreSQL/pgvector（Redis 已移除：代码零引用） |
 | 前端工作台 | ✅ | ✅ | VS Code 式布局、浅/深色、设置弹窗 |
-| 工作区接入 | ✅ | ✅ | 本地 + Git 克隆（HTTPS 守卫） |
-| 代码索引 | ✅ | ✅ | Python / Java，AST 切块、增量、HNSW |
+| 工作区接入 | ✅ | ✅ | 本地 + Git 克隆（HTTPS 守卫 + SSRF 防护） |
+| 代码索引 | ✅ | ✅ | Python / Java，AST 切块、增量、HNSW top-k |
 | 多智能体 | ✅ | ✅ | single / multi / supervisor / direct 四臂 |
 | 沙箱测试 | ✅ | ✅ | pytest / Maven，subprocess / Docker |
 | 评测 | ✅ | ✅ | A / B / D / E / F 组，结果在 `benchmarks/results` |
 | Agent Harness | ✅ | ✅ | 技能、MCP、工具循环、hooks、记忆、子代理 |
-| CI 与测试 | ✅ | ✅ | GitHub Actions + 240 项后端测试 + 19 项前端测试 |
-| 部署与鉴权 | ✅ | ✅ | 容器化（D2）+ 可选 API Token（D1）；Alembic 基线已接入（D3） |
+| 长期记忆 v2 | ✅ | ✅ | Phase 1–3 已实现（表、提取、检索、工具、API、面板、反思、episode、评测）；3 轮扁平/分层对比与 UI 走查完成，见 [21](21-memory-design.md) |
+| 安全边界 | ✅ | ✅ | 审计 10/10 修复：仓库执行配置信任门、敏感路径、clone SSRF、部署加固（见 17 §8） |
+| 模型配置 | ✅ | ✅ | 供应商 key + 模型目录（类型/上下文/输出上限），设置 → AI 模型 |
+| 用量观测 | ✅ | ✅ | 每轮 token 落库 + `/metrics/usage` 聚合 + 仪表盘卡片；`/api/health` 暴露降级计数 |
+| CI 与测试 | ✅ | ✅ | GitHub Actions：ruff + 覆盖率门 + eslint + tsc + vitest + Playwright；后端 509 / 前端 74 |
+| 部署与鉴权 | ✅ | ✅ | 容器化（D2）+ 可选 API Token（D1）+ Alembic 自动迁移（advisory lock） |
 
 图例：✅ 完成 / 🚧 进行中 / ⏳ 未开始。未完成项的详细说明与优先级见
 [17 · 剩余工作清单](17-remaining-work.md)。
+
+## 9. 代码导航（按职责找文件）
+
+> 只在找不到入口时用；契约以 `04-api-spec.md` 为准，表结构以 `03-domain-model.md` 为准。
+
+| 想做的事 | 从这里开始 |
+|---|---|
+| 改对话/流式回答 | `backend/app/services/chat_service.py`（门面）→ `app/services/chat/{prepare,stream,tools,persist,answer}.py` |
+| 改检索/排序 | `backend/app/kb/retrieval.py`（向量/关键词/符号/图四路 + RRF 融合） |
+| 改索引流水线 | `backend/app/services/index_service.py`（解析、切块、嵌入、关系解析、增量） |
+| 改多智能体编排 | `backend/app/agents/{orchestrator,supervisor,change}.py` + `ledger.py`（黑板与步骤） |
+| 改 LLM 调用/重试 | `backend/app/agents/gateway.py` + `app/ai/http.py`（共享连接池）+ `app/ai/runtime.py`（运行配置） |
+| 改模型配置/目录 | `backend/app/services/ai_settings_service.py` + `app/ai/model_directory.py` + `app/ai/catalog.py` |
+| 改安全边界 | `backend/app/core/security.py`（敏感路径/密钥脱敏/仓库信任标记）、`app/kb/patch.py`（路径规范化） |
+| 改用量/健康指标 | `backend/app/services/usage_service.py`、`app/core/metrics.py`、`app/api/{metrics,health}.py` |
+| 改启动/迁移/恢复 | `backend/app/main.py`、`app/core/migrations.py`（advisory lock）、`app/services/recovery.py` |
+| 改前端对话面板 | `frontend/src/features/chat/AiPanel.tsx` → `MessageList/MessageRow/InteractionCards.tsx`、`useChatSession.ts` |
+| 改前端 API 客户端 | `frontend/src/lib/api.ts`（超时 + JSON 守卫）、`lib/sse.ts`（共享 SSE 解析） |
+| 改设置页 | `frontend/src/features/settings/*.tsx`（AI 模型 / 模型目录 / 安全与信任 / 记忆） |
+| 加后端测试 | `backend/tests/`；用 `db_session`/`workspace` fixture 的文件须按字母序排在 `test_chat_runs.py` 之后 |

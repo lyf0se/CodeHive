@@ -1,4 +1,5 @@
 import { askApiToken, getApiToken } from "@/lib/auth";
+import { readSSE } from "@/lib/sse";
 import type {
   AIConfig,
   AgentDiff,
@@ -6,12 +7,16 @@ import type {
   AITestResult,
   AgentRun,
   BenchmarkRun,
+  ChangedFile,
   ChatMessage,
   ChatResponse,
   Citation,
   CodeSymbol,
   ContextStats,
+  ExecTrustState,
   Conversation,
+  ConsoleDone,
+  ConsoleInfo,
   FileContent,
   FileEntry,
   FileNode,
@@ -23,9 +28,21 @@ import type {
   ImpactResult,
   IndexJob,
   IndexStats,
+  ModelEntry,
+  ModelFetchResult,
   MCPServer,
+  MemoryDeleteResult,
+  MemoryEntry,
+  MemoryList,
+  MemoryReflectResult,
+  MemorySearchResult,
   Overview,
+  UsageSummary,
+  PrChecks,
+  PrCreateResult,
+  PrDraft,
   Reference,
+  RepoMap,
   RunDetail,
   RunEvent,
   SearchHit,
@@ -33,6 +50,7 @@ import type {
   SkillDetail,
   TestRun,
   Workspace,
+  Worktree,
 } from "@/lib/types";
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? "/api";
@@ -52,13 +70,18 @@ export interface ChatStreamDone {
   /** 补全引用后的最终文本；流式过程中收到的是短路径版本。 */
   content?: string;
   rewritten_refs?: number;
+  changed_files?: ChangedFile[];
 }
 
 export interface ChatStep {
+  /** 有序过程片段：reasoning / text 片段带有 kind 与 text，工具步骤没有。 */
+  kind?: "reasoning" | "text";
+  text?: string;
   id: string;
   tool: string;
   status: "running" | "done" | "error";
-  args?: string;
+  /** 工具参数摘要（字符串）；thinking 步骤是 {text} 全文。 */
+  args?: string | { text?: string };
   summary?: string;
 }
 
@@ -88,7 +111,19 @@ export interface ChatStreamHandlers {
   onStep?: (step: ChatStep) => void;
   onTodo?: (items: ChatTodoItem[]) => void;
   onDelta?: (text: string) => void;
+  /** 推理模型的思考过程增量（折叠展示）。 */
+  onReasoning?: (text: string) => void;
+  /** 有序过程片段（思考 / 中间正文），用于交错展示。 */
+  onPart?: (part: { kind: "reasoning" | "text"; text: string }) => void;
   onDone?: (payload: ChatStreamDone) => void;
+  signal?: AbortSignal;
+}
+
+export interface ConsoleStreamHandlers {
+  onMeta?: (info: ConsoleInfo) => void;
+  onOutput?: (text: string, stream: "stdout" | "stderr") => void;
+  onDone?: (done: ConsoleDone) => void;
+  onError?: (message: string) => void;
   signal?: AbortSignal;
 }
 
@@ -104,6 +139,24 @@ export class ApiError extends Error {
   }
 }
 
+/** 非 JSON 错误页（代理返回 HTML 等）时的可读错误，而不是裸 SyntaxError。 */
+function parseJsonBody(text: string): unknown {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new ApiError(502, "non_json_response", `Unexpected non-JSON response: ${text.slice(0, 120)}`);
+  }
+}
+
+/** 请求默认超时：挂起的请求不再永久等待（审计后 CR-19）。 */
+const DEFAULT_TIMEOUT_MS = 60_000;
+
+function mergeTimeout(init?: RequestInit): RequestInit {
+  const timeout = AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
+  return { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout };
+}
+
 async function request<T>(
   path: string,
   init?: RequestInit,
@@ -111,7 +164,7 @@ async function request<T>(
 ): Promise<T> {
   const token = getApiToken();
   const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
+    ...mergeTimeout(init),
     headers: {
       "Content-Type": "application/json",
       ...(token ? { "X-API-Token": token } : {}),
@@ -129,11 +182,17 @@ async function request<T>(
   }
 
   const text = await response.text();
-  const payload = text ? JSON.parse(text) : null;
+  let payload: unknown;
+  try {
+    payload = parseJsonBody(text);
+  } catch (error) {
+    if (response.ok) throw error;
+    throw new ApiError(response.status, "request_failed", `Request failed with ${response.status}`);
+  }
 
   if (!response.ok) {
-    const detail = payload?.detail;
-    const error = payload?.error;
+    const detail = (payload as Record<string, any> | null)?.detail;
+    const error = (payload as Record<string, any> | null)?.error;
     const message =
       error?.message ??
       (typeof detail === "string" ? detail : Array.isArray(detail) ? detail[0]?.msg : null) ??
@@ -143,7 +202,70 @@ async function request<T>(
   return payload as T;
 }
 
-function query(params: Record<string, string | number | undefined>): string {
+async function openEventStream(
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const url = `${API_BASE}${path}`;
+  const headers = () => ({
+    "Content-Type": "application/json",
+    Accept: "text/event-stream",
+    ...(getApiToken() ? { "X-API-Token": getApiToken() } : {}),
+  });
+  let response = await fetch(url, {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (response.status === 401) {
+    const token = await askApiToken();
+    if (token) {
+      response = await fetch(url, {
+        method: "POST",
+        headers: headers(),
+        body: JSON.stringify(body),
+        signal,
+      });
+    }
+  }
+  if (!response.ok) {
+    let message = `Request failed with ${response.status}`;
+    let code = "request_failed";
+    try {
+      const payload = await response.json();
+      message =
+        payload?.error?.message ??
+        (typeof payload?.detail === "string" ? payload.detail : message);
+      code = payload?.error?.code ?? code;
+    } catch {
+      /* non-JSON error body */
+    }
+    throw new ApiError(response.status, code, message);
+  }
+  if (!response.body) {
+    throw new ApiError(502, "stream_unavailable", "Streaming is not supported");
+  }
+  return response;
+}
+
+async function readEventStream(
+  response: Response,
+  onEvent: (event: string, payload: Record<string, unknown>) => void,
+): Promise<void> {
+  for await (const message of readSSE(response)) {
+    try {
+      onEvent(message.event, message.payload);
+    } catch {
+      /* 保持既有语义：单个回调异常不影响后续帧 */
+    }
+  }
+}
+
+function query(
+  params: Record<string, string | number | boolean | undefined>,
+): string {
   const search = new URLSearchParams();
   Object.entries(params).forEach(([key, value]) => {
     if (value !== undefined && value !== "") search.set(key, String(value));
@@ -166,6 +288,7 @@ export const api = {
       api_key?: string;
       temperature?: number;
       max_tokens?: number;
+      protocol?: string;
     };
     embedding?: { provider: string; base_url?: string; model?: string; api_key?: string };
     rerank?: {
@@ -227,12 +350,47 @@ export const api = {
   deleteWorkspace: (id: string) =>
     request<void>(`/workspaces/${id}`, { method: "DELETE" }),
 
+  execTrust: (id: string) =>
+    request<ExecTrustState>(`/workspaces/${id}/exec-trust`),
+  setExecTrust: (id: string, trusted: boolean) =>
+    request<ExecTrustState>(`/workspaces/${id}/exec-trust`, {
+      method: "POST",
+      body: JSON.stringify({ trusted }),
+    }),
+
+  modelEntries: (provider?: string) =>
+    request<ModelEntry[]>(`/ai/models${query({ provider })}`),
+  fetchModels: (body: { provider_id: string; base_url?: string; api_key?: string }) =>
+    request<ModelFetchResult>("/ai/models/fetch", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  upsertModels: (
+    provider_id: string,
+    items: Array<{
+      model_id: string;
+      display_name?: string;
+      modality: string;
+      context_tokens?: number | null;
+      max_output_tokens?: number | null;
+      enabled?: boolean;
+      source?: string;
+    }>,
+  ) =>
+    request<ModelEntry[]>("/ai/models", {
+      method: "PUT",
+      body: JSON.stringify({ provider_id, items }),
+    }),
+  deleteModelEntry: (entryId: string) =>
+    request<void>(`/ai/models/${entryId}`, { method: "DELETE" }),
+
   startIndex: (id: string, force = false) =>
     request<IndexJob>(`/workspaces/${id}/index`, {
       method: "POST",
       body: JSON.stringify({ force }),
     }),
   indexStats: (id: string) => request<IndexStats>(`/workspaces/${id}/index`),
+  repoMap: (id: string) => request<RepoMap>(`/workspaces/${id}/map`),
   indexJobs: (id: string) => request<IndexJob[]>(`/workspaces/${id}/index/jobs`),
   indexJob: (id: string, jobId: string) =>
     request<IndexJob>(`/workspaces/${id}/index/jobs/${jobId}`),
@@ -248,9 +406,32 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ content }),
     }),
-  gitStatus: (id: string) => request<GitStatus>(`/workspaces/${id}/git`),
-  gitDiff: (id: string, path: string) =>
-    request<GitDiff>(`/workspaces/${id}/git/diff?path=${encodeURIComponent(path)}`),
+  gitStatus: (id: string, base?: string) =>
+    request<GitStatus>(
+      `/workspaces/${id}/git${base ? `?base=${encodeURIComponent(base)}` : ""}`,
+    ),
+  gitDiff: (id: string, path: string, base?: string) =>
+    request<GitDiff>(
+      `/workspaces/${id}/git/diff?path=${encodeURIComponent(path)}${
+        base ? `&base=${encodeURIComponent(base)}` : ""
+      }`,
+    ),
+  worktrees: (id: string) => request<Worktree[]>(`/workspaces/${id}/worktrees`),
+  createWorktree: (id: string, body: { name: string; base?: string }) =>
+    request<Worktree>(`/workspaces/${id}/worktrees`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  removeWorktree: (id: string, path: string, force = false) =>
+    request<void>(
+      `/workspaces/${id}/worktrees?path=${encodeURIComponent(path)}&force=${force}`,
+      { method: "DELETE" },
+    ),
+  openWorktree: (id: string, path: string) =>
+    request<Workspace>(
+      `/workspaces/${id}/worktrees/open?path=${encodeURIComponent(path)}`,
+      { method: "POST" },
+    ),
   symbols: (id: string, path: string) =>
     request<CodeSymbol[]>(`/workspaces/${id}/symbols${query({ path })}`),
   searchSymbols: (id: string, q: string) =>
@@ -266,11 +447,28 @@ export const api = {
   searchCode: (id: string, q: string, topK = 8) =>
     request<SearchHit[]>(`/workspaces/${id}/search${query({ q, top_k: topK })}`),
 
-  chat: (id: string, body: { message: string; conversation_id?: string; top_k?: number }) =>
+  chat: (
+    id: string,
+    body: {
+      message: string;
+      conversation_id?: string;
+      top_k?: number;
+      approval_mode?: "ask" | "auto" | "full";
+      plan_mode?: boolean;
+    },
+  ) =>
     request<ChatResponse>(`/workspaces/${id}/chat`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  interject: (id: string, conversationId: string, message: string) =>
+    request<{ ok: boolean; message_id: string }>(
+      `/workspaces/${id}/chat/interject`,
+      {
+        method: "POST",
+        body: JSON.stringify({ conversation_id: conversationId, message }),
+      },
+    ),
   chatStream: async (
     id: string,
     body: {
@@ -280,6 +478,8 @@ export const api = {
       path?: string;
       regenerate?: boolean;
       edit_message_id?: string;
+      approval_mode?: "ask" | "auto" | "full";
+      plan_mode?: boolean;
     },
     handlers: ChatStreamHandlers,
   ): Promise<void> => {
@@ -325,25 +525,9 @@ export const api = {
       throw new ApiError(502, "stream_unavailable", "Streaming is not supported");
     }
 
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
     let failure: Error | null = null;
 
-    const dispatch = (raw: string) => {
-      let event = "message";
-      const data: string[] = [];
-      for (const line of raw.split("\n")) {
-        if (line.startsWith("event:")) event = line.slice(6).trim();
-        else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
-      }
-      if (!data.length) return;
-      let payload: Record<string, unknown>;
-      try {
-        payload = JSON.parse(data.join("\n")) as Record<string, unknown>;
-      } catch {
-        return;
-      }
+    const dispatch = (event: string, payload: Record<string, unknown>) => {
       if (event === "meta") handlers.onMeta?.(payload as unknown as ChatStreamMeta);
       else if (event === "approval") handlers.onApproval?.(payload as unknown as ChatApproval);
       else if (event === "question") handlers.onQuestion?.(payload as unknown as ChatQuestion);
@@ -351,31 +535,105 @@ export const api = {
       else if (event === "todo") {
         handlers.onTodo?.((payload.items ?? []) as ChatTodoItem[]);
       } else if (event === "delta") handlers.onDelta?.(String(payload.text ?? ""));
+      else if (event === "reasoning") handlers.onReasoning?.(String(payload.text ?? ""));
+      else if (event === "part") {
+        const kind = String(payload.kind ?? "");
+        if (kind === "reasoning" || kind === "text") {
+          handlers.onPart?.({ kind, text: String(payload.text ?? "") });
+        }
+      }
       else if (event === "done") handlers.onDone?.(payload as unknown as ChatStreamDone);
       else if (event === "error") {
         failure = new Error(String(payload.message ?? "stream failed"));
       }
     };
 
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-        let index = buffer.indexOf("\n\n");
-        while (index !== -1) {
-          dispatch(buffer.slice(0, index));
-          buffer = buffer.slice(index + 2);
-          index = buffer.indexOf("\n\n");
-        }
-      }
-      if (buffer.trim()) dispatch(buffer);
-    } finally {
-      reader.releaseLock();
+    for await (const message of readSSE(response)) {
+      dispatch(message.event, message.payload);
     }
 
     if (failure) throw failure;
   },
+  memoryEntries: (
+    id: string,
+    params: {
+      query?: string;
+      kind?: string;
+      scope?: string;
+      pinned?: boolean;
+      limit?: number;
+      offset?: number;
+    } = {},
+  ) =>
+    request<MemoryList>(
+      `/workspaces/${id}/memory/entries${query({
+        query: params.query,
+        kind: params.kind,
+        scope: params.scope,
+        pinned: params.pinned,
+        limit: params.limit,
+        offset: params.offset,
+      })}`,
+    ),
+  createMemory: (
+    id: string,
+    body: {
+      kind: string;
+      title: string;
+      content: string;
+      files?: string[];
+      tags?: string[];
+      importance?: number;
+      pinned?: boolean;
+      scope?: string;
+    },
+  ) =>
+    request<MemoryEntry>(`/workspaces/${id}/memory/entries`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateMemory: (
+    id: string,
+    entryId: string,
+    body: {
+      kind?: string;
+      title?: string;
+      content?: string;
+      files?: string[];
+      tags?: string[];
+      importance?: number;
+      pinned?: boolean;
+    },
+  ) =>
+    request<MemoryEntry>(`/workspaces/${id}/memory/entries/${entryId}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteMemory: (id: string, entryId: string, hard = false) =>
+    request<MemoryDeleteResult>(
+      `/workspaces/${id}/memory/entries/${entryId}${query({ hard })}`,
+      { method: "DELETE" },
+    ),
+  searchMemory: (
+    id: string,
+    body: {
+      query: string;
+      kind?: string;
+      scope?: string;
+      pinned?: boolean;
+      limit?: number;
+    },
+  ) =>
+    request<MemorySearchResult>(`/workspaces/${id}/memory/search`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  reflectMemory: (id: string, force = true) =>
+    request<MemoryReflectResult>(
+      `/workspaces/${id}/memory/reflect${query({ force })}`,
+      { method: "POST" },
+    ),
+
   skills: (id: string) => request<Skill[]>(`/workspaces/${id}/skills`),
   skill: (id: string, name: string) =>
     request<SkillDetail>(`/workspaces/${id}/skills/${encodeURIComponent(name)}`),
@@ -476,6 +734,35 @@ export const api = {
       `/workspaces/${id}/conversations/${conversationId}`,
       { method: "PATCH", body: JSON.stringify({ title }) },
     ),
+  compactConversation: (id: string, conversationId: string) =>
+    request<{ compacted: number; summary_count: number; summary: string }>(
+      `/workspaces/${id}/conversations/${conversationId}/compact`,
+      { method: "POST" },
+    ),
+  exportConversation: async (id: string, conversationId: string, format: "md" | "json" = "md") => {
+    const token = getApiToken();
+    const response = await fetch(
+      `${API_BASE}/workspaces/${id}/conversations/${conversationId}/export?fmt=${format}`,
+      { headers: token ? { "X-API-Token": token } : {} },
+    );
+    if (!response.ok) throw new Error(`export failed: ${response.status}`);
+    return response.text();
+  },
+  setConversationGoal: (id: string, conversationId: string, goal: string) =>
+    request<Conversation>(`/workspaces/${id}/conversations/${conversationId}/goal`, {
+      method: "PUT",
+      body: JSON.stringify({ goal }),
+    }),
+  sendFeedback: (id: string, message: string, conversationId?: string, rating = "") =>
+    request<{ ok: boolean; path: string }>(`/workspaces/${id}/feedback`, {
+      method: "POST",
+      body: JSON.stringify({ conversation_id: conversationId ?? null, message, rating }),
+    }),
+  forkConversation: (id: string, conversationId: string, messageId?: string) =>
+    request<Conversation>(
+      `/workspaces/${id}/conversations/${conversationId}/fork`,
+      { method: "POST", body: JSON.stringify({ message_id: messageId ?? null }) },
+    ),
   archiveConversation: (id: string, conversationId: string, archived = true) =>
     request<Conversation>(
       `/workspaces/${id}/conversations/${conversationId}/archive`,
@@ -494,12 +781,26 @@ export const api = {
     request<ContextStats>(
       `/workspaces/${id}/conversations/${conversationId}/context`,
     ),
-  messages: (id: string, conversationId: string) =>
+  messages: (
+    id: string,
+    conversationId: string,
+    opts: { limit?: number; before?: string } = {},
+  ) =>
     request<ChatMessage[]>(
-      `/workspaces/${id}/conversations/${conversationId}/messages`,
+      `/workspaces/${id}/conversations/${conversationId}/messages${query(opts)}`,
     ),
 
-  createRun: (id: string, body: { goal: string; task_type?: string; dry_run?: boolean; agent_mode?: "multi" | "single" | "supervisor" }) =>
+  createRun: (
+    id: string,
+    body: {
+      goal: string;
+      task_type?: string;
+      dry_run?: boolean;
+      agent_mode?: "multi" | "single" | "supervisor";
+      conversation_id?: string;
+      attach_conversation?: boolean;
+    },
+  ) =>
     request<AgentRun>(`/workspaces/${id}/agent-runs`, {
       method: "POST",
       body: JSON.stringify(body),
@@ -516,7 +817,20 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ approve, comment, gate }),
     }),
+  resumeRun: (runId: string) =>
+    request<AgentRun>(`/agent-runs/${runId}/resume`, { method: "POST" }),
   getRunDiff: (runId: string) => request<AgentDiff>(`/agent-runs/${runId}/diff`),
+  getPrDraft: (runId: string) => request<PrDraft>(`/agent-runs/${runId}/pr-draft`),
+  getPrChecks: (runId: string) =>
+    request<PrChecks>(`/agent-runs/${runId}/checks`),
+  createPr: (
+    runId: string,
+    body: { title: string; body: string; base: string; draft: boolean },
+  ) =>
+    request<PrCreateResult>(`/agent-runs/${runId}/pr`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   applyRunDiff: (runId: string) =>
     request<{ run_id: string; applied: boolean; files: string[] }>(
       `/agent-runs/${runId}/apply`,
@@ -531,12 +845,36 @@ export const api = {
       body: JSON.stringify(body),
     }),
   listTests: (id: string) => request<TestRun[]>(`/workspaces/${id}/tests`),
+  consoleInfo: (id: string) => request<ConsoleInfo>(`/workspaces/${id}/console`),
+  consoleStream: async (
+    id: string,
+    body: { command: string; cwd?: string; timeout_seconds?: number },
+    handlers: ConsoleStreamHandlers,
+  ) => {
+    const response = await openEventStream(
+      `/workspaces/${id}/console/stream`,
+      body,
+      handlers.signal,
+    );
+    await readEventStream(response, (event, payload) => {
+      if (event === "meta") handlers.onMeta?.(payload as unknown as ConsoleInfo);
+      else if (event === "stdout" || event === "stderr") {
+        handlers.onOutput?.(String(payload.text ?? ""), event);
+      } else if (event === "done") {
+        handlers.onDone?.(payload as unknown as ConsoleDone);
+      } else if (event === "error") {
+        handlers.onError?.(String(payload.message ?? "console failed"));
+      }
+    });
+  },
   generateTests: (id: string, body: { target: string; timeout_seconds?: number }) =>
     request<TestRun>(`/workspaces/${id}/tests/generate`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
 
+  usage: (workspaceId?: string, days = 30) =>
+    request<UsageSummary>(`/metrics/usage${query({ workspace_id: workspaceId, days })}`),
   overview: (workspaceId?: string) =>
     request<Overview>(`/metrics/overview${query({ workspace_id: workspaceId })}`),
 };

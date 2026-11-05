@@ -35,6 +35,7 @@ export default function RunsPage() {
   const [goal, setGoal] = useState("");
   const [taskType, setTaskType] = useState("analysis");
   const [agentMode, setAgentMode] = useState<"multi" | "single" | "supervisor">("multi");
+  const [worktreePath, setWorktreePath] = useState("");
   const workspaceId = workspace?.id;
 
   const runs = useQuery({
@@ -43,20 +44,37 @@ export default function RunsPage() {
     enabled: Boolean(workspaceId),
     refetchInterval: 4000,
   });
+  const worktrees = useQuery({
+    queryKey: ["worktrees", workspaceId],
+    queryFn: () => api.worktrees(workspaceId!),
+    enabled: Boolean(workspaceId && open),
+  });
 
   const create = useMutation({
-    mutationFn: () =>
-      api.createRun(workspaceId!, {
+    mutationFn: async () => {
+      let targetWorkspaceId = workspaceId!;
+      if (worktreePath) {
+        const worktreeWorkspace = await api.openWorktree(
+          workspaceId!,
+          worktreePath,
+        );
+        targetWorkspaceId = worktreeWorkspace.id;
+        queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+      }
+      const run = await api.createRun(targetWorkspaceId, {
         goal: goal.trim(),
         task_type: taskType,
         agent_mode: agentMode,
-      }),
-    onSuccess: (run) => {
+      });
+      return { run, targetWorkspaceId };
+    },
+    onSuccess: ({ run, targetWorkspaceId }) => {
       toast.success(t("runs.submitted"), { description: t("runs.plannerWorking") });
-      queryClient.invalidateQueries({ queryKey: ["runs", workspaceId] });
+      queryClient.invalidateQueries({ queryKey: ["runs", targetWorkspaceId] });
       setOpen(false);
       setGoal("");
-      navigate(`/w/${workspaceId}/runs/${run.id}`);
+      setWorktreePath("");
+      navigate(`/w/${targetWorkspaceId}/runs/${run.id}`);
     },
     onError: (error: Error) => toast.error(t("runs.createFailed"), { description: error.message }),
   });
@@ -66,6 +84,9 @@ export default function RunsPage() {
   const items = runs.data ?? [];
   const completed = items.filter((run) => run.status === "completed").length;
   const waiting = items.filter((run) => run.status === "waiting_approval").length;
+  const managedWorktrees = (worktrees.data ?? []).filter(
+    (item) => item.managed && !item.primary,
+  );
 
   return (
     <div className="h-full overflow-y-auto">
@@ -98,7 +119,7 @@ export default function RunsPage() {
         <div className="panel overflow-hidden">
           <div className="flex items-center justify-between border-b border-line px-4 py-3">
             <span className="mono-label">{t("runs.history")}</span>
-            <span className="font-mono text-[10px] text-slate-600">
+            <span className="font-mono text-micro text-slate-600">
               {runs.isFetching ? t("runs.syncing") : t("runs.live")}
             </span>
           </div>
@@ -134,10 +155,10 @@ export default function RunsPage() {
                   >
                     <StatusBadge status={run.status} />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[12.5px] text-slate-300 group-hover:text-slate-100">
+                      <div className="truncate text-ui text-slate-300 group-hover:text-slate-100">
                         {run.goal}
                       </div>
-                      <div className="mt-1 flex items-center gap-3 font-mono text-[10px] text-slate-600">
+                      <div className="mt-1 flex items-center gap-3 font-mono text-micro text-slate-600">
                         <span>{run.task_type}</span>
                         <span>{t("runs.planSteps", { count: run.plan.length })}</span>
                         <span className="inline-flex items-center gap-1">
@@ -191,6 +212,25 @@ export default function RunsPage() {
           </div>
 
           <div>
+            <Label>{t("runs.location")}</Label>
+            <select
+              value={worktreePath}
+              onChange={(event) => setWorktreePath(event.target.value)}
+              className="mt-1 h-9 w-full rounded-lg border border-line bg-ink-950/40 px-2 text-ui text-slate-300 outline-none"
+            >
+              <option value="">{t("runs.locationMain")}</option>
+              {managedWorktrees.map((item) => (
+                <option key={item.path} value={item.path}>
+                  {item.branch || item.name} — {item.path}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-micro leading-relaxed text-slate-600">
+              {t("runs.locationHint")}
+            </p>
+          </div>
+
+          <div>
             <Label>{t("runs.type")}</Label>
             <div className="grid grid-cols-2 gap-2">
               {TASK_TYPES.map((item) => (
@@ -204,8 +244,8 @@ export default function RunsPage() {
                       : "border-line bg-white/[0.02] hover:border-line-strong",
                   )}
                 >
-                  <div className="text-[12px] text-slate-200">{t(item.labelKey)}</div>
-                  <div className="mt-0.5 text-[10.5px] leading-relaxed text-slate-500">
+                  <div className="text-ui text-slate-200">{t(item.labelKey)}</div>
+                  <div className="mt-0.5 text-micro leading-relaxed text-slate-500">
                     {t(item.hintKey)}
                   </div>
                 </button>
@@ -227,8 +267,8 @@ export default function RunsPage() {
                       : "border-line bg-white/[0.02] hover:border-line-strong",
                   )}
                 >
-                  <div className="text-[12px] text-slate-200">{t(item.labelKey)}</div>
-                  <div className="mt-0.5 text-[10.5px] leading-relaxed text-slate-500">
+                  <div className="text-ui text-slate-200">{t(item.labelKey)}</div>
+                  <div className="mt-0.5 text-micro leading-relaxed text-slate-500">
                     {t(item.hintKey)}
                   </div>
                 </button>
@@ -236,7 +276,7 @@ export default function RunsPage() {
             </div>
           </div>
 
-          <div className="rounded-lg border border-line bg-ink-950/40 px-3 py-2 text-[11px] leading-relaxed text-slate-500">
+          <div className="rounded-lg border border-line bg-ink-950/40 px-3 py-2 text-meta leading-relaxed text-slate-500">
             {t("runs.note")}
           </div>
         </div>

@@ -38,9 +38,12 @@ class OrderService:
     def quote(self, items: list[OrderItem]) -> float:
         """Price an order without reserving inventory."""
 
-        subtotal = sum(item.subtotal for item in items)
+        subtotal = self._subtotal(items)
         discount = best_discount(self.policies, items)
         return round(max(subtotal - discount, 0.0), 2)
+
+    def _subtotal(self, items: list[OrderItem]) -> float:
+        return sum(item.subtotal for item in items)
 
     def create_order(self, customer_id: str, items: list[OrderItem]) -> Order:
         if not customer_id:

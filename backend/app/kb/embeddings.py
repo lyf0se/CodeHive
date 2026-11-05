@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import math
@@ -7,7 +8,8 @@ import re
 from functools import lru_cache
 from typing import Any, Sequence
 
-import httpx
+
+from app.ai.http import get_http_client, parse_retry_after
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +71,8 @@ class HashEmbedder:
         return vector
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
-        return [self._embed_one(text) for text in texts]
+        # 纯 CPU 的特征哈希放到线程池，避免建索引期间卡住事件循环（CR-07）。
+        return await asyncio.to_thread(lambda: [self._embed_one(text) for text in texts])
 
 
 class OpenAIEmbedder:
@@ -98,34 +101,47 @@ class OpenAIEmbedder:
             raise RuntimeError("the embedding provider has no API key configured")
         results: list[list[float]] = []
         headers = {"Authorization": f"Bearer {self.api_key}"}
-        async with httpx.AsyncClient(timeout=90.0) as client:
-            for start in range(0, len(texts), self.batch_size):
-                batch = list(texts[start : start + self.batch_size])
-                body: dict[str, Any] = {"model": self.name, "input": batch}
-                if self.supports_dimensions:
-                    # Ask for the index column's width so a 1536/3072-dim model
-                    # still fits; providers that cannot resize simply omit it.
-                    body["dimensions"] = self.dimension
+        client = get_http_client()
+        for start in range(0, len(texts), self.batch_size):
+            batch = list(texts[start : start + self.batch_size])
+            body: dict[str, Any] = {"model": self.name, "input": batch}
+            if self.supports_dimensions:
+                # Ask for the index column's width so a 1536/3072-dim model
+                # still fits; providers that cannot resize simply omit it.
+                body["dimensions"] = self.dimension
+            # 429 按 Retry-After 退避（至多 2 次）；其余 4xx 直接报错。
+            for attempt in range(3):
                 response = await client.post(
                     f"{self.base_url}/embeddings",
                     headers=headers,
                     json=body,
                 )
-                if response.status_code >= 400:
-                    raise RuntimeError(
-                        f"embedding request failed ({response.status_code}): "
-                        f"{response.text[:300]}"
-                    )
+                if response.status_code == 429 and attempt < 2:
+                    import asyncio as _asyncio
+
+                    await _asyncio.sleep(max(parse_retry_after(response), 1.0))
+                    continue
+                break
+            if response.status_code >= 400:
+                raise RuntimeError(
+                    f"embedding request failed ({response.status_code}): "
+                    f"{response.text[:300]}"
+                )
+            try:
                 payload = response.json()
-                ordered = sorted(payload["data"], key=lambda item: item["index"])
-                for item in ordered:
-                    vector = item["embedding"]
-                    if len(vector) != self.dimension:
-                        raise RuntimeError(
-                            f"embedding model {self.name} returned {len(vector)} dims, "
-                            f"but the index column is {self.dimension}"
-                        )
-                    results.append(vector)
+            except ValueError as exc:
+                raise RuntimeError(
+                    f"embedding endpoint returned non-JSON: {response.text[:200]}"
+                ) from exc
+            ordered = sorted(payload["data"], key=lambda item: item["index"])
+            for item in ordered:
+                vector = item["embedding"]
+                if len(vector) != self.dimension:
+                    raise RuntimeError(
+                        f"embedding model {self.name} returned {len(vector)} dims, "
+                        f"but the index column is {self.dimension}"
+                    )
+                results.append(vector)
         return results
 
 
@@ -140,7 +156,10 @@ class LocalEmbedder:
         self._model = SentenceTransformer(model)
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
-        vectors = self._model.encode(list(texts), normalize_embeddings=True)
+        # sentence-transformers 的 encode 是同步 CPU 计算，放线程池（CR-07）。
+        vectors = await asyncio.to_thread(
+            lambda: self._model.encode(list(texts), normalize_embeddings=True)
+        )
         return [list(map(float, row)) for row in vectors]
 
 

@@ -20,6 +20,8 @@ class Conversation(Base, TimestampMixin):
         Uuid, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
     )
     title: Mapped[str] = mapped_column(String(200), nullable=False, default="新会话")
+    # 长期任务目标（输入框「+ → 目标」写入，随会话注入提示词）。
+    goal: Mapped[str] = mapped_column(Text, nullable=False, default="")
     # 上下文压缩：summary 覆盖前 summary_count 条消息（按时间从旧到新）。
     summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
     summary_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -48,6 +50,13 @@ class Message(Base, TimestampMixin):
     # 工具步骤与任务清单随回答落库，刷新/重开会话后仍能看到执行过程。
     steps: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     todos: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    # 本轮对话期间工作区新增/修改/删除的文件（含状态码），回答下方展示。
+    changed_files: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
     agent_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    # 本轮的 LLM 用量（CR-09 采集，Phase 4 仪表盘聚合用）；用户消息恒为 0。
+    tokens_in: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    tokens_out: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     __table_args__ = (Index("ix_messages_conversation", "conversation_id", "created_at"),)

@@ -42,6 +42,19 @@ Agent 正文，会作为系统提示注入。$ARGUMENTS 是 /code-review 后面�
 - `/memory` 强制整理并直接返回整理结果；
 - `GET /api/workspaces/{id}/memory` 查看项目/全局条目与生效的 hooks。
 
+Phase 1–2（2026-11-02）起，`memory.md` 是 core memory；归档记忆另存
+`memory_entries`，回答前按当前问题检索并注入紧凑索引：
+
+- `/remember` 与 `remember` 工具同时写 core 和归档记忆；
+- `remember` 支持 `kind`、`scope`（project/global）与 `pinned`；
+- 助手可用 `search_memory` 搜索记忆索引，再用 `get_memory` 按 ID 取全文；
+- `GET /api/workspaces/{id}/memory` 的 `entries` 返回结构化归档记忆；
+- 设置 → 记忆 可搜索、筛选、置顶、编辑、归档、永久删除与“整理记忆”；
+- 反思会合并相似条目、保留同题最新内容、归档低价值旧条目，并重新渲染 core memory；
+- AgentRun 结束会生成一条 `episode` 记忆（目标、结论、评审、涉及文件）；
+- 自动提取开关：`MEMORY_V2_ENABLED`、`MEMORY_AUTO_EXTRACT_ENABLED`；
+- 自动块用 `<!-- codehive:auto:start/end -->` 隔离，不会覆盖手工内容。
+
 `memory.md` 已加入 `.gitignore`。
 
 ## hooks.json

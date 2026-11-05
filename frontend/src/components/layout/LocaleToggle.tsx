@@ -13,7 +13,7 @@ export function LocaleToggle({ className }: { className?: string }) {
       title={title}
       aria-label={title}
       className={cn(
-        "flex h-8 items-center justify-center rounded-lg border border-line bg-white/[0.02] px-2 font-mono text-[10px] uppercase tracking-[0.08em] text-slate-400 transition hover:border-line-strong hover:text-slate-100",
+        "flex h-8 items-center justify-center rounded-lg border border-line bg-white/[0.02] px-2 font-mono text-micro uppercase tracking-[0.08em] text-slate-400 transition hover:border-line-strong hover:text-slate-100",
         className,
       )}
     >

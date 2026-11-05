@@ -16,6 +16,7 @@ class Blackboard:
     review: dict[str, Any] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     attempts: int = 0
+    spec: dict[str, Any] = field(default_factory=dict)
 
     def add_finding(self, agent: str, summary: str, data: dict[str, Any] | None = None) -> None:
         self.findings.append({"agent": agent, "summary": summary, "data": data or {}})
@@ -28,6 +29,7 @@ class Blackboard:
             "goal": self.goal,
             "task_type": self.task_type,
             "plan": self.plan,
+            "spec": self.spec,
             "findings": self.findings,
             "context": self.context[:4000],
             "review": self.review,
@@ -41,6 +43,7 @@ class Blackboard:
             goal=payload.get("goal", ""),
             task_type=payload.get("task_type", "analysis"),
             plan=payload.get("plan", []),
+            spec=payload.get("spec", {}),
             findings=payload.get("findings", []),
             context=payload.get("context", ""),
             review=payload.get("review", {}),

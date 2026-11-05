@@ -27,18 +27,10 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6380:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 20
     env:
       DATABASE_URL: postgresql+asyncpg://codehive:codehive@localhost:5433/codehive
-      REDIS_URL: redis://localhost:6380/0
+      # CI 里 DB 必须可用：跳过会让"全绿"掩盖真实回归（CR-16）。
+      CODEHIVE_REQUIRE_DB: "1"
     defaults:
       run:
         working-directory: backend
@@ -57,8 +49,14 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
-      - name: Run pytest
-        run: uv run pytest -q
+      - name: Lint (ruff)
+        run: |
+          uv run ruff check app tests
+          uv run ruff format --check app tests
+
+      - name: Run pytest with coverage
+        run: |
+          uv run pytest -q --cov=app --cov-report=term-missing --cov-fail-under=35
 
   frontend:
     name: Frontend checks
@@ -77,6 +75,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Lint (eslint)
+        run: npm run lint
 
       - name: Typecheck
         run: npm run typecheck

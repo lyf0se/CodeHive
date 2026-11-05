@@ -22,7 +22,7 @@ CodeHive 是一个 **local-first** 的研发协同平台：接入本地项目或
 ```text
 前端   React 19 · TypeScript · Vite · Tailwind v4 · Monaco · React Flow
 后端   Python 3.12 · FastAPI · SQLAlchemy 2 · tree-sitter
-存储   PostgreSQL 16 + pgvector · Redis（可选）
+存储   PostgreSQL 16 + pgvector
 沙箱   Docker（Python / Java）
 模型   OpenAI 兼容网关（DeepSeek / Qwen / Ollama）
 ```
@@ -68,6 +68,9 @@ EMBEDDING_DIM=1024
 说明：
 
 - 对话与向量都走 OpenAI 兼容协议，任何 `/chat/completions`、`/embeddings` 端点都能接入；Ollama 不需要 Key。
+- 需要按角色分模型时，在 `.env` 设置 `LLM_ROLE_MODELS`（JSON）；未列出的角色使用 `LLM_MODEL`。
+  例如 `{"planner":"qwen3.7-plus","coder":"qwen3.7-plus","reviewer":"qwen3.7-plus"}`。
+  Settings → AI 模型 会只读展示当前映射。
 - 向量列按 `EMBEDDING_DIM` 建表（默认 1024）。换成非 1024 维的模型需要重建数据库表并重新索引。
 - 更换向量模型后要在 Settings 里点「重建索引」，否则检索仍使用旧快照的向量。
 - 未配置 Key 时系统自动回退到启发式回答与哈希向量，功能可演示但结论质量有限。
@@ -79,7 +82,7 @@ EMBEDDING_DIM=1024
 ### 手动启动
 
 ```bash
-docker compose up -d postgres redis
+docker compose up -d postgres
 
 cd backend
 uv sync
@@ -99,7 +102,7 @@ python scripts/verify_all.py                   # 端到端检查，需要后端�
 ```
 
 GitHub Actions（`.github/workflows/ci.yml`）在 push / PR 时跑后端 pytest 与前端
-typecheck、Vitest、Playwright、构建；CI 自带 pgvector 与 Redis 服务容器，不需要本地环境。
+typecheck、Vitest、Playwright、构建；CI 自带 pgvector 服务容器，不需要本地环境。
 Vitest 覆盖 Markdown 安全渲染、弹窗、SCM 面板和上下文用量；Playwright 在真实浏览器里
 跑工作台、设置、AI 面板与历史（API 用 route mock，不依赖后端）。
 
@@ -178,8 +181,10 @@ python benchmarks/runner.py retrieval --variant vector --rerank --label 2026-10-
 
 `--workspace` 可以省略，runner 会按 `benchmarks/datasets/retrieval.json` 里的
 `workspace` 字段自动解析多个工作区（默认 30 题覆盖 sample-python / sample-java / CodeHive 自身）；
-`--top-k` 默认 10。检索 SQL 对同分结果统一按 `md5(chunk.content)` 稳定排序——
-这个并列键与文件路径无关，重复运行结果一致，也不会把 `app/` 排在 `tests/` 前面而抬高指标。
+`--top-k` 默认 10。向量召回的 SQL 只按 cosine distance 排序（保住 HNSW
+top-k 索引扫描），同分结果在 Python 侧按 `md5(chunk.content)` 稳定排序——
+这个并列键与文件路径无关，重复运行结果一致，也不会把 `app/` 排在 `tests/`
+前面而抬高指标。
 `--final` 会把该 run 在 `benchmarks/results/summary.csv` 里标为论文口径（默认 `audit`）。
 
 论文口径的 label 是 `2026-10-28-A-{vector,hybrid,keyword}-v02`、
@@ -242,9 +247,12 @@ EMBEDDING_PROVIDER=hash
 LLM_API_KEY=
 ```
 
-> Compose 将 PostgreSQL 映射到 **5433**、Redis 映射到 **6380**，避免和本机已有服务冲突。
+> Compose 将 PostgreSQL 映射到 **5433**，避免和本机已有服务冲突。
 
 `EMBEDDING_PROVIDER=hash` 是开发用的确定性向量，不需要网络；正式评测切 `openai` 并配置 `bge-m3`。
+
+`MEMORY_V2_ENABLED` / `MEMORY_AUTO_EXTRACT_ENABLED` 控制分层记忆；默认开启，
+出问题可关闭回退到纯 `memory.md`。
 
 ## 文档
 
@@ -268,6 +276,8 @@ LLM_API_KEY=
 - [Rubric 人工抽查](docs/18-rubric-spotcheck.md)
 - [演示检查清单](docs/19-demo-checklist.md)
 - [ThinkRail 设计分析](docs/20-thinkrail-design-notes.md)
+- [分层记忆设计](docs/21-memory-design.md)
+- [Superpowers 方法论分析](docs/22-superpowers-analysis.md)
 
 ## 示例项目
 

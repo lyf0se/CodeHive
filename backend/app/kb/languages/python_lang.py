@@ -179,6 +179,7 @@ def _handle_definition(
                     target_name=base,
                     type=RelationType.EXTENDS.value,
                     line=node.start_point[0] + 1,
+                    column=node.start_point[1] + 1,
                 )
             )
         if body is not None:
@@ -236,7 +237,7 @@ def _collect_calls(
     start_line: int,
 ) -> list[ParsedRelation]:
     relations: list[ParsedRelation] = []
-    seen: set[tuple[str, int]] = set()
+    seen: set[tuple[str, int, int]] = set()
 
     def visit(node: Node) -> None:
         if node.type in ("function_definition", "class_definition", "lambda", "decorated_definition"):
@@ -247,7 +248,8 @@ def _collect_calls(
                 target, receiver = _call_target(func, src)
                 if target:
                     line = node.start_point[0] + 1
-                    key = (target, line)
+                    column = node.start_point[1] + 1
+                    key = (target, line, column)
                     if key not in seen:
                         seen.add(key)
                         meta: dict[str, Any] = {"line": line}
@@ -259,6 +261,7 @@ def _collect_calls(
                                 target_name=target,
                                 type=RelationType.CALLS.value,
                                 line=line,
+                                column=column,
                                 meta=meta,
                             )
                         )

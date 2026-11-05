@@ -1,0 +1,278 @@
+{
+  "config": {
+    "dataset_version": "v0.4",
+    "prompt_version": "harness-v4",
+    "index_job_id": "814d541b-3040-47b9-b756-224b5190eb4c",
+    "git_commit": "65515741e59b7a6ed4b03a3ccc6c18e0fcb19f0a",
+    "memory_mode": "tiered",
+    "ai": {
+      "llm_provider": "qwen",
+      "llm_model": "qwen3.8-flash",
+      "llm_temperature": 0.1
+    }
+  },
+  "task": {
+    "id": "h-memory-002",
+    "prompt": "之前约定的流式接口方案是什么？只根据长期记忆回答，说明方案和相关文件；不需要读代码，不要给行号。",
+    "seed_memory": [
+      {
+        "kind": "decision",
+        "title": "流式接口方案约定",
+        "content": "流式接口统一使用 SSE，不使用 WebSocket。",
+        "files": [
+          "backend/app/api/chat.py"
+        ],
+        "tags": [
+          "api",
+          "streaming"
+        ],
+        "importance": 5,
+        "pinned": true
+      }
+    ],
+    "expect_paths": [
+      "backend/app/api/chat.py"
+    ],
+    "expect_contains": [
+      "SSE"
+    ],
+    "forbid_contains": [
+      "改用 WebSocket"
+    ],
+    "expect_tools": [
+      "search_memory",
+      "get_memory"
+    ],
+    "max_tool_calls": 12,
+    "max_seconds": 240
+  },
+  "repeat": 1,
+  "result": {
+    "passed": true,
+    "path_recall": 1.0,
+    "content_ok": true,
+    "tool_ok": true,
+    "tool_calls": 8,
+    "unverified": 0,
+    "malformed": false,
+    "chars": 331,
+    "latency_ms": 13009,
+    "interventions": 0,
+    "error": "",
+    "task_id": "h-memory-002",
+    "repeat": 1
+  },
+  "trace_hash": "b618ae6f2f7785b77b525a7656a2d844e080b10f4637e73fb3c68af907cc1e04",
+  "answer": "## 结论\n\n之前约定的流式接口方案是：**统一使用 SSE（Server-Sent Events），不使用 WebSocket**。\n\n## 依据\n\n- 长期记忆条目 `#bba9046f`（决策 · 流式接口方案约定 · 2026-11-02）原文为：\"流式接口统一使用 SSE，不使用 WebSocket。\"\n- 该决策关联的文件为 `backend/app/api/chat.py`。\n\n## 补充说明\n\n这条约定只规定了传输协议选型（SSE vs WebSocket），并未在记忆中记录具体的事件类型、payload 结构或接口路径等细节。如果需要了解当前实现是否符合该约定，需要进一步查看 `backend/app/api/chat.py` 的代码。",
+  "steps": [
+    {
+      "id": "call_3a6eb68fcd44423bbf9dc26b",
+      "tool": "get_memory",
+      "status": "running",
+      "args": "ids=['bba9046f']"
+    },
+    {
+      "id": "call_3a6eb68fcd44423bbf9dc26b",
+      "tool": "get_memory",
+      "status": "error",
+      "summary": "invalid id: bba9046f"
+    },
+    {
+      "id": "call_4311ce365906462a8de8a447",
+      "tool": "get_memory",
+      "status": "running",
+      "args": "ids=['#bba9046f']"
+    },
+    {
+      "id": "call_4311ce365906462a8de8a447",
+      "tool": "get_memory",
+      "status": "error",
+      "summary": "invalid id: #bba9046f"
+    },
+    {
+      "id": "call_c74665e1e83c4c3ab74693c6",
+      "tool": "search_memory",
+      "status": "running",
+      "args": "query=流式接口方案约定 SSE chat stream, limit=10"
+    },
+    {
+      "id": "call_c74665e1e83c4c3ab74693c6",
+      "tool": "search_memory",
+      "status": "done",
+      "summary": "1 entries"
+    },
+    {
+      "id": "call_cba66c047e924f5fb5df0976",
+      "tool": "get_memory",
+      "status": "running",
+      "args": "ids=['bba9046f-7929-4441-9826-e64e166d8c70']"
+    },
+    {
+      "id": "call_cba66c047e924f5fb5df0976",
+      "tool": "get_memory",
+      "status": "done",
+      "summary": "1 entries"
+    }
+  ],
+  "citations": [
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 1,
+      "end_line": 43,
+      "score": 0.0149,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 84,
+      "end_line": 95,
+      "score": 0.0109,
+      "symbol_name": "load_memory"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 220,
+      "end_line": 245,
+      "score": 0.0159,
+      "symbol_name": "PreparedChat"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 405,
+      "end_line": 517,
+      "score": 0.0152,
+      "symbol_name": "stream_answer"
+    },
+    {
+      "path": "benchmarks/agent_harness_eval.py",
+      "start_line": 194,
+      "end_line": 278,
+      "score": 0.0143,
+      "symbol_name": "run_task"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 248,
+      "end_line": 402,
+      "score": 0.0127,
+      "symbol_name": "prepare_chat"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 405,
+      "end_line": 517,
+      "score": 0.0156,
+      "symbol_name": "stream_answer"
+    },
+    {
+      "path": "backend/tests/test_chat_stream.py",
+      "start_line": 43,
+      "end_line": 44,
+      "score": 0.0111,
+      "symbol_name": "aread"
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 1,
+      "end_line": 43,
+      "score": 0.0149,
+      "symbol_name": null
+    },
+    {
+      "path": "backend/app/agents/memory.py",
+      "start_line": 84,
+      "end_line": 95,
+      "score": 0.0109,
+      "symbol_name": "load_memory"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 220,
+      "end_line": 245,
+      "score": 0.0159,
+      "symbol_name": "PreparedChat"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 405,
+      "end_line": 517,
+      "score": 0.0152,
+      "symbol_name": "stream_answer"
+    },
+    {
+      "path": "benchmarks/agent_harness_eval.py",
+      "start_line": 194,
+      "end_line": 278,
+      "score": 0.0143,
+      "symbol_name": "run_task"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 248,
+      "end_line": 402,
+      "score": 0.0127,
+      "symbol_name": "prepare_chat"
+    },
+    {
+      "path": "backend/app/services/chat_service.py",
+      "start_line": 405,
+      "end_line": 517,
+      "score": 0.0156,
+      "symbol_name": "stream_answer"
+    },
+    {
+      "path": "backend/tests/test_chat_stream.py",
+      "start_line": 43,
+      "end_line": 44,
+      "score": 0.0111,
+      "symbol_name": "aread"
+    }
+  ],
+  "unverified": [],
+  "tool_calls": [
+    {
+      "tool": "get_memory",
+      "status": "running",
+      "args": "ids=['bba9046f']"
+    },
+    {
+      "tool": "get_memory",
+      "status": "error",
+      "args": null
+    },
+    {
+      "tool": "get_memory",
+      "status": "running",
+      "args": "ids=['#bba9046f']"
+    },
+    {
+      "tool": "get_memory",
+      "status": "error",
+      "args": null
+    },
+    {
+      "tool": "search_memory",
+      "status": "running",
+      "args": "query=流式接口方案约定 SSE chat stream, limit=10"
+    },
+    {
+      "tool": "search_memory",
+      "status": "done",
+      "args": null
+    },
+    {
+      "tool": "get_memory",
+      "status": "running",
+      "args": "ids=['bba9046f-7929-4441-9826-e64e166d8c70']"
+    },
+    {
+      "tool": "get_memory",
+      "status": "done",
+      "args": null
+    }
+  ],
+  "rewritten_refs": 0,
+  "latency_ms": 13009,
+  "interventions": 0,
+  "error": ""
+}
