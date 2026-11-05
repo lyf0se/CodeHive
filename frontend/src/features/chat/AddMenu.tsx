@@ -89,6 +89,7 @@ export const COMMAND_NAMES: Record<AddMenuAction, string> = {
 export function AddMenu({
   open,
   query = "",
+  scope = "slash",
   skills = [],
   onClose,
   onSelect,
@@ -97,6 +98,8 @@ export function AddMenu({
   open: boolean;
   /** 斜杠命令的过滤词（`/comp` 只留 compact）。 */
   query?: string;
+  /** 加号只显示「添加 / 指令」；斜杠显示全部（含上下文与技能）。 */
+  scope?: "plus" | "slash";
   /** 技能作为菜单最后一组（原 `/` 菜单的能力不丢）。 */
   skills?: { name: string; description?: string }[];
   onClose: () => void;
@@ -107,7 +110,9 @@ export function AddMenu({
   if (!open) return null;
 
   const needle = query.trim().toLowerCase();
-  const visible = GROUPS.map((group) => ({
+  const groups =
+    scope === "plus" ? GROUPS.filter((group) => group.labelKey !== "chat.add.group.context") : GROUPS;
+  const visible = groups.map((group) => ({
     ...group,
     items: group.items.filter((item) => {
       if (!needle) return true;
@@ -153,7 +158,7 @@ export function AddMenu({
             })}
           </div>
         ))}
-        {skills.length && onSkill ? (
+        {scope === "slash" && skills.length && onSkill ? (
           <div className="border-t border-line/60 py-1.5">
             <div className="px-3 pb-1 pt-1 font-mono text-tiny uppercase tracking-[0.1em] text-slate-500">
               {t("chat.skillMenu")}

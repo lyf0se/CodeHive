@@ -36,7 +36,7 @@ import { useChatDraftStore } from "@/store/chatDraft";
 import { interactionsFor, useChatInteractions } from "@/store/chatInteractions";
 import { useSendBehavior, type SendBehavior } from "@/store/sendBehavior";
 import { useSettingsStore } from "@/store/settings";
-import { AddMenu, type AddMenuAction } from "./AddMenu";
+import { AddMenu, COMMAND_NAMES, type AddMenuAction } from "./AddMenu";
 import { PromptDialog } from "./PromptDialog";
 import { usePlanModeStore } from "@/store/planMode";
 import { useApprovalMode } from "@/store/approvalMode";
@@ -137,7 +137,36 @@ export function AiPanel({
       .catch((error: Error) => toast.error(error.message));
   };
 
-  // 「+」菜单：能用现有能力接的直接执行，其余给出明确提示。
+  // 选中菜单项：把 `/命令 ` 填进输入框，回车才真正执行（与参考实现一致）。
+  const insertCommand = (action: AddMenuAction) => {
+    setInput(`/${COMMAND_NAMES[action]} `);
+    setMenu(null);
+    composerRef.current?.focus();
+  };
+
+  // 回车或点发送时先看是不是裸命令，是则执行而不是发消息。
+  const handleSend = () => {
+    const bare = /^\/([\w-]+)\s*$/.exec(input.trim());
+    if (bare) {
+      const name = bare[1];
+      const action = (Object.keys(COMMAND_NAMES) as AddMenuAction[]).find(
+        (key) => COMMAND_NAMES[key] === name,
+      );
+      if (action) {
+        setInput("");
+        onAddAction(action);
+        return;
+      }
+      if (skills.data?.some((item) => item.name === name)) {
+        setInput("");
+        void send();
+        return;
+      }
+    }
+    void send();
+  };
+
+  // 命令的实际执行体。
   const onAddAction = (action: AddMenuAction) => {
     if (action === "file") {
       setMenu({ kind: "file", query: "" });
@@ -471,7 +500,7 @@ export function AiPanel({
   const contextLimit = context.data?.limit ?? 1_000_000;
   const usedPct = contextLimit ? Math.min(100, (usedTokens / contextLimit) * 100) : 0;
 
-  const [menu, setMenu] = useState<{ kind: "skill" | "file" | "command"; query: string } | null>(null);
+  const [menu, setMenu] = useState<{ kind: "skill" | "file" | "command"; query: string; scope?: "plus" | "slash" } | null>(null);
   const [menuIndex, setMenuIndex] = useState(0);
   const menuListRef = useRef<HTMLDivElement>(null);
   const skills = useQuery({
@@ -599,7 +628,7 @@ export function AiPanel({
     // `/` 打开命令菜单（与参考实现一致：+ 与 / 是同一个候选列表）。
     const slash = /^\/([\w-]*)$/.exec(before);
     if (slash) {
-      setMenu({ kind: "command", query: slash[1] });
+      setMenu({ kind: "command", query: slash[1], scope: "slash" });
       return;
     }
     const file = /(?:^|\s)@([\w./-]*)$/.exec(before);
@@ -930,12 +959,13 @@ export function AiPanel({
             <AddMenu
               open
               query={menu.query}
+              scope={menu.scope ?? "slash"}
               skills={(skills.data ?? []).map((item) => ({
                 name: item.name,
                 description: item.description,
               }))}
               onClose={() => setMenu(null)}
-              onSelect={onAddAction}
+              onSelect={insertCommand}
               onSkill={pickSkill}
             />
           ) : null}
@@ -1091,7 +1121,7 @@ export function AiPanel({
                 event.preventDefault();
                 setMenu(null);
                 if (!pending) {
-                  void send();
+                  handleSend();
                   return;
                 }
                 const secondary = event.ctrlKey || event.metaKey;
@@ -1101,7 +1131,7 @@ export function AiPanel({
                     : "queue"
                   : sendBehavior;
                 if (mode === "queue") {
-                  void send();
+                  handleSend();
                 } else {
                   void interject();
                 }
@@ -1123,7 +1153,9 @@ export function AiPanel({
               type="button"
               onClick={() => {
                 setMenu((current) =>
-                  current?.kind === "command" ? null : { kind: "command", query: "" },
+                  current?.kind === "command"
+                    ? null
+                    : { kind: "command", query: "", scope: "plus" },
                 );
                 composerRef.current?.focus();
               }}
@@ -1203,7 +1235,7 @@ export function AiPanel({
                     size="sm"
                     variant={sendBehavior === "queue" ? "primary" : "secondary"}
                     className="h-6 px-2 text-micro"
-                    onClick={() => void send()}
+                    onClick={handleSend}
                     disabled={!input.trim()}
                     title={t("chat.queueAction")}
                     aria-label={t("chat.queueAction")}
