@@ -113,13 +113,18 @@ export function MessageRow({
     return -1;
   }, [partGroups]);
 
-  // 默认展开策略（沿用「工作步骤展示 / 收起时机」两项设置）：
-  // detailed 全部展开；standard 流式中展开当前组；concise 一律折叠。
+  // 与「通用设置 → 工作步骤展示 / 工作步骤收起时机」联动：
+  // - detailed：过程始终展开（用户要求看全部细节）
+  // - concise：默认折叠，只看结论
+  // - standard：流式中展开正在跑的那组；回答结束后按收起时机处理
+  const autoCollapsed =
+    !streaming && collapseTiming === "afterAnswer" && Boolean(message.content);
   const isGroupOpen = (index: number) => {
-    if (openGroups.has(index)) return true;
     if (workSteps === "detailed") return true;
+    if (openGroups.has(index)) return true; // 用户手动点开的保持打开
+    if (autoCollapsed) return false; // 回答结束 + "回答结束后"：全部收起
     if (workSteps === "concise") return false;
-    return streaming && index === lastProcessIndex && collapseTiming === "afterAnswer";
+    return streaming && index === lastProcessIndex;
   };
 
   if (message.role === "user") {
