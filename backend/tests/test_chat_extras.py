@@ -27,7 +27,6 @@ async def test_export_rejects_unknown_conversation(db_session, workspace) -> Non
 
 
 async def test_goal_is_stored_and_capped(db_session, workspace) -> None:
-    import uuid
 
     from app.models.chat import Conversation
     from app.services.chat.extras import set_conversation_goal
