@@ -14,6 +14,14 @@ export interface ShortcutCommand {
 }
 
 export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
+  { id: "shortcutHelp", labelKey: "set.scShortcutHelp", defaults: "Ctrl+/" },
+  { id: "newConversation", labelKey: "set.scNewConversation", defaults: "Ctrl+N" },
+  { id: "openSettings", labelKey: "set.scOpenSettings", defaults: "Ctrl+," },
+  { id: "fontIncrease", labelKey: "set.scFontIncrease", defaults: "Ctrl+=" },
+  { id: "fontDecrease", labelKey: "set.scFontDecrease", defaults: "Ctrl+-" },
+  { id: "renameConversation", labelKey: "set.scRenameConversation", defaults: "Ctrl+Alt+G" },
+  { id: "archiveConversation", labelKey: "set.scArchiveConversation", defaults: "Ctrl+Shift+A" },
+  { id: "addWorkspace", labelKey: "set.scAddWorkspace", defaults: "Ctrl+O" },
   { id: "commandPalette", labelKey: "set.scCommandPalette", defaults: "Ctrl+Shift+P" },
   { id: "search", labelKey: "set.scSearch", defaults: "Ctrl+K" },
   { id: "quickOpen", labelKey: "set.scQuickOpen", defaults: "Ctrl+P" },

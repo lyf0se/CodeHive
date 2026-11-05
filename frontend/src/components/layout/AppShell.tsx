@@ -19,6 +19,11 @@ import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { useChatDraftStore } from "@/store/chatDraft";
 import { loadBindings, matchShortcut } from "@/lib/shortcuts";
+import { TYPE_SCALES, useTypeScaleStore } from "@/store/typeScale";
+import { useSettingsStore } from "@/store/settings";
+import { useShortcutsDialog } from "@/store/shortcutsDialog";
+import { ShortcutsDialog } from "@/features/shortcuts/ShortcutsDialog";
+import { AddWorkspaceDialog } from "@/features/workspaces/AddWorkspaceDialog";
 import { usePresentationStore } from "@/store/presentation";
 import { useWorkspaceStore } from "@/store/workspace";
 
@@ -154,6 +159,9 @@ export function AppShell() {
     window.dispatchEvent(new Event("resize"));
   }, [layout]);
 
+  const shortcutsOpen = useShortcutsDialog((state) => state.open);
+  const [addWorkspaceOpen, setAddWorkspaceOpen] = useState(false);
+
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       // 键位来自快捷键注册表（设置里可改，存 localStorage）。
@@ -181,6 +189,27 @@ export function AppShell() {
           break;
         case "presentation":
           usePresentationStore.getState().toggle();
+          break;
+        case "shortcutHelp":
+          useShortcutsDialog.getState().setOpen(true);
+          break;
+        case "openSettings":
+          useSettingsStore.getState().openSettings("general");
+          break;
+        case "fontIncrease":
+        case "fontDecrease": {
+          const scales = TYPE_SCALES.map((item) => item.value);
+          const current = useTypeScaleStore.getState().scale;
+          const index = scales.indexOf(current);
+          const next = scales[Math.min(scales.length - 1, Math.max(0, index + (id === "fontIncrease" ? 1 : -1)))];
+          useTypeScaleStore.getState().setScale(next);
+          break;
+        }
+        // 会话与工作区动作由对应组件监听执行（它们持有上下文）。
+        case "newConversation":
+        case "renameConversation":
+        case "archiveConversation":
+          setAddWorkspaceOpen(true);
           break;
         default:
           break;
@@ -384,6 +413,11 @@ export function AppShell() {
         workspaceId={current?.id}
       />
       <SettingsDialog workspace={current} />
+      <AddWorkspaceDialog open={addWorkspaceOpen} onOpenChange={setAddWorkspaceOpen} />
+      <ShortcutsDialog
+        open={shortcutsOpen}
+        onOpenChange={useShortcutsDialog.getState().setOpen}
+      />
 
       {mobileOpen ? (
         <div className="fixed inset-0 z-50 flex lg:hidden">

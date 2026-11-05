@@ -1,7 +1,6 @@
-import { useState } from "react";
 import { Monitor, Moon, Settings2, Sun } from "lucide-react";
 
-import { ShortcutsDialog } from "@/features/shortcuts/ShortcutsDialog";
+import { useShortcutsDialog } from "@/store/shortcutsDialog";
 import { useI18n, useLocaleStore } from "@/i18n";
 import { SEND_BEHAVIORS, useSendBehavior } from "@/store/sendBehavior";
 import { CHAT_FONT_MAX, CHAT_FONT_MIN, useUiPrefs } from "@/store/uiPrefs";
@@ -93,7 +92,6 @@ export function AppSettingsRows() {
   const prefs = useUiPrefs();
   const sendBehavior = useSendBehavior((state) => state.behavior);
   const setSendBehavior = useSendBehavior((state) => state.setBehavior);
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const fontOptions = [];
   for (let size = CHAT_FONT_MIN; size <= CHAT_FONT_MAX; size += 1) {
@@ -228,7 +226,7 @@ export function AppSettingsRows() {
           <SectionRow title={t("set.shortcuts")} hint={t("set.shortcutsHint")} last>
             <button
               type="button"
-              onClick={() => setShortcutsOpen(true)}
+              onClick={() => useShortcutsDialog.getState().setOpen(true)}
               className="rounded-lg border border-line bg-white/[0.04] px-3 py-1.5 text-[13px] text-slate-200 transition hover:border-line-strong hover:bg-white/[0.08]"
             >
               {t("set.editShortcuts")}
@@ -237,7 +235,6 @@ export function AppSettingsRows() {
         </div>
       </section>
 
-      <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
     </>
   );
 }

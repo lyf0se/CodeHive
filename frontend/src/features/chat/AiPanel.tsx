@@ -305,6 +305,27 @@ export function AiPanel({
       toast.error(t("chat.archiveFailed"), { description: error.message }),
   });
 
+  // 全局快捷键派发的会话动作（注册表在 lib/shortcuts.ts）。
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const command = (event as CustomEvent<string>).detail;
+      if (command === "newConversation") {
+        startNewSession();
+        return;
+      }
+      if (!conversationId) return;
+      if (command === "archiveConversation") {
+        archiveSession.mutate(conversationId);
+      } else if (command === "renameConversation") {
+        const list = conversations.data ?? [];
+        const active = list.find((item) => item.id === conversationId);
+        setRenameTarget({ id: conversationId, title: active?.title ?? "" });
+      }
+    };
+    window.addEventListener("codehive:command", handler);
+    return () => window.removeEventListener("codehive:command", handler);
+  }, [conversationId, conversations.data, startNewSession, archiveSession, setRenameTarget]);
+
   const renameSession = useMutation({
     mutationFn: () =>
       api.renameConversation(workspaceId, renameTarget!.id, renameTitle.trim()),
