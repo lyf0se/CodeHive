@@ -47,6 +47,16 @@ export function BottomPanel({
   const workspace = useConsoleStore((store) => store.byWorkspace[workspaceId]);
   const ensureSession = useConsoleStore((store) => store.ensureSession);
   const addSession = useConsoleStore((store) => store.addSession);
+
+  // Ctrl+` ：新建一个终端会话（快捷键由注册表派发到这里）。
+  useEffect(() => {
+    const handler = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== "newTerminal") return;
+      if (workspaceId) addSession(workspaceId);
+    };
+    window.addEventListener("codehive:command", handler);
+    return () => window.removeEventListener("codehive:command", handler);
+  }, [workspaceId, addSession]);
   const closeSession = useConsoleStore((store) => store.closeSession);
   const setActive = useConsoleStore((store) => store.setActive);
   const patchSession = useConsoleStore((store) => store.patchSession);

@@ -315,28 +315,6 @@ export function AiPanel({
     onError: (error: Error) => toast.error(error.message),
   });
 
-  // 全局快捷键派发的会话动作（注册表在 lib/shortcuts.ts）。
-  useEffect(() => {
-    const handler = (event: Event) => {
-      const command = (event as CustomEvent<string>).detail;
-      if (command === "newConversation") {
-        startNewSession();
-        return;
-      }
-      if (!conversationId) return;
-      if (command === "archiveConversation") {
-        archiveSession.mutate(conversationId);
-      } else if (command === "forkConversation") {
-        forkSession.mutate(conversationId);
-      } else if (command === "renameConversation") {
-        const list = conversations.data ?? [];
-        const active = list.find((item) => item.id === conversationId);
-        setRenameTarget({ id: conversationId, title: active?.title ?? "" });
-      }
-    };
-    window.addEventListener("codehive:command", handler);
-    return () => window.removeEventListener("codehive:command", handler);
-  }, [conversationId, conversations.data, startNewSession, archiveSession, forkSession, setRenameTarget, openConversation]);
 
   const renameSession = useMutation({
     mutationFn: () =>
@@ -440,6 +418,35 @@ export function AiPanel({
       }
     }
   };
+
+  // 监听器用 ref 拿最新的 closeTab，避免 useCallback 依赖链一路蔓延。
+  const closeTabRef = useRef(closeTab);
+  closeTabRef.current = closeTab;
+
+  // 全局快捷键派发的会话动作（注册表在 lib/shortcuts.ts）。
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const command = (event as CustomEvent<string>).detail;
+      if (command === "newConversation") {
+        startNewSession();
+        return;
+      }
+      if (!conversationId) return;
+      if (command === "archiveConversation") {
+        archiveSession.mutate(conversationId);
+      } else if (command === "forkConversation") {
+        forkSession.mutate(conversationId);
+      } else if (command === "closeTab" && conversationId) {
+        closeTabRef.current(conversationId);
+      } else if (command === "renameConversation") {
+        const list = conversations.data ?? [];
+        const active = list.find((item) => item.id === conversationId);
+        setRenameTarget({ id: conversationId, title: active?.title ?? "" });
+      }
+    };
+    window.addEventListener("codehive:command", handler);
+    return () => window.removeEventListener("codehive:command", handler);
+  }, [conversationId, conversations.data, startNewSession, archiveSession, forkSession, setRenameTarget, openConversation]);
 
   const handleNewSession = () => {
     const currentKey = conversationId ?? NEW_DRAFT_KEY;
