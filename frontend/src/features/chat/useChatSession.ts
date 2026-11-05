@@ -386,6 +386,26 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
                 item.id === assistantId ? { ...item, content: item.content + piece } : item,
               ),
             ),
+          onPart: (part) =>
+            setMessages((prev) =>
+              prev.map((item) => {
+                if (item.id !== assistantId) return item;
+                const steps = [...(item.steps ?? [])];
+                const last = steps[steps.length - 1];
+                if (last && last.kind === part.kind) {
+                  steps[steps.length - 1] = { ...last, text: (last.text ?? "") + part.text };
+                } else {
+                  steps.push({
+                    id: `part-${steps.length}`,
+                    tool: part.kind,
+                    kind: part.kind,
+                    text: part.text,
+                    status: "done",
+                  });
+                }
+                return { ...item, steps };
+              }),
+            ),
           onReasoning: (piece) =>
             setMessages((prev) =>
               prev.map((item) =>

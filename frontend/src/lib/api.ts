@@ -74,6 +74,9 @@ export interface ChatStreamDone {
 }
 
 export interface ChatStep {
+  /** 有序过程片段：reasoning / text 片段带有 kind 与 text，工具步骤没有。 */
+  kind?: "reasoning" | "text";
+  text?: string;
   id: string;
   tool: string;
   status: "running" | "done" | "error";
@@ -110,6 +113,8 @@ export interface ChatStreamHandlers {
   onDelta?: (text: string) => void;
   /** 推理模型的思考过程增量（折叠展示）。 */
   onReasoning?: (text: string) => void;
+  /** 有序过程片段（思考 / 中间正文），用于交错展示。 */
+  onPart?: (part: { kind: "reasoning" | "text"; text: string }) => void;
   onDone?: (payload: ChatStreamDone) => void;
   signal?: AbortSignal;
 }
@@ -529,6 +534,12 @@ export const api = {
         handlers.onTodo?.((payload.items ?? []) as ChatTodoItem[]);
       } else if (event === "delta") handlers.onDelta?.(String(payload.text ?? ""));
       else if (event === "reasoning") handlers.onReasoning?.(String(payload.text ?? ""));
+      else if (event === "part") {
+        const kind = String(payload.kind ?? "");
+        if (kind === "reasoning" || kind === "text") {
+          handlers.onPart?.({ kind, text: String(payload.text ?? "") });
+        }
+      }
       else if (event === "done") handlers.onDone?.(payload as unknown as ChatStreamDone);
       else if (event === "error") {
         failure = new Error(String(payload.message ?? "stream failed"));

@@ -74,10 +74,16 @@ export function MessageRow({
   const reasoning = (message.reasoning ?? "") || persistedReasoning;
   const streaming = Boolean(message.streaming);
   // 过程行：思考 + 工具调用合并成一条（对照 DSH 的 turn-process 设计）。
-  const toolSteps = useMemo(
-    () => (message.steps ?? []).filter((step) => step.tool !== "thinking"),
-    [message.steps],
-  );
+  // 交错渲染用的有序片段；旧消息只有 reasoning 字段时补一个思考块。
+  const orderedParts = useMemo(() => {
+    const steps = message.steps ?? [];
+    const hasKind = steps.some((step) => step.kind === "reasoning" || step.kind === "text");
+    if (!hasKind && persistedReasoning) {
+      return [{ id: "legacy-reasoning", tool: "thinking", kind: "reasoning" as const, text: persistedReasoning, status: "done" as const }];
+    }
+    return steps;
+  }, [message.steps, persistedReasoning]);
+
   const summary = useMemo(
     () => summarizeSteps(message.steps, Boolean(reasoning)),
     [message.steps, reasoning],
@@ -114,9 +120,12 @@ export function MessageRow({
     }) as Record<ProcessKind, string>,
     [t],
   );
+  // 流式中显示"正在做什么"；结束后像参考实现那样收成"已完成 + 用时"。
   const processLabel = summary.running
     ? runningLabels[summary.running]
-    : processTitle(summary, doneLabels, (rest) => t("chat.processMore", { rest }));
+    : streaming
+      ? processTitle(summary, doneLabels, (rest) => t("chat.processMore", { rest }))
+      : t("chat.processDone");
   const hasProcess = summary.total > 0 || Boolean(reasoning);
   // 展示策略（对照 DSH「工作步骤展示 / 收起时机」两项设置）：
   // - concise：只保留汇总行，不自动展开
@@ -224,75 +233,81 @@ export function MessageRow({
 
             {showProcess ? (
               <div className="space-y-2 border-t border-line/60 px-2 py-1.5">
-                {reasoning ? (
-                  <div>
-                    <div className="mb-0.5 flex items-center gap-1 font-mono text-tiny uppercase tracking-[0.08em] text-violet/80">
-                      <Brain className="h-2.5 w-2.5" />
-                      {t("chat.thinking")}
+                {/* 有序执行过程：思考 / 中间发言 / 工具调用 按发生顺序交错渲染 */}
+                {orderedParts.map((step, index) =>
+                  step.kind === "reasoning" ? (
+                    <div key={`p-${index}`}>
+                      <div className="mb-0.5 flex items-center gap-1 font-mono text-tiny uppercase tracking-[0.08em] text-violet/80">
+                        <Brain className="h-2.5 w-2.5" />
+                        {t("chat.thinking")}
+                      </div>
+                      <div className="max-h-56 overflow-y-auto whitespace-pre-wrap text-micro leading-relaxed text-slate-400">
+                        {step.text}
+                      </div>
                     </div>
-                    <div className="max-h-56 overflow-y-auto whitespace-pre-wrap text-micro leading-relaxed text-slate-400">
-                      {reasoning}
-                    </div>
-                  </div>
-                ) : null}
-                {toolSteps.length ? (
-                  <div className="space-y-1.5">
-                    {toolSteps.map((step, index) => (
-                      <div key={step.id} className="flex items-start gap-1.5 text-micro leading-relaxed">
-                        <span className="w-3 shrink-0 text-right font-mono text-tiny text-slate-700">
-                          {index + 1}
-                        </span>
-                        <span
-                          className={cn(
-                            "mt-0.5 shrink-0",
-                            step.status === "running"
-                              ? "text-accent"
-                              : step.status === "error"
+                  ) : step.kind === "text" ? (
+                    <p
+                      key={`p-${index}`}
+                      className="whitespace-pre-wrap text-ui leading-relaxed text-slate-300"
+                    >
+                      {step.text}
+                    </p>
+                  ) : (
+                    <div key={step.id} className="flex items-start gap-1.5 text-micro leading-relaxed">
+                      <span className="w-3 shrink-0 text-right font-mono text-tiny text-slate-700">
+                        {index + 1}
+                      </span>
+                      <span
+                        className={cn(
+                          "mt-0.5 shrink-0",
+                          step.status === "running"
+                            ? "text-accent"
+                            : step.status === "error"
+                              ? "text-rose"
+                              : "text-slate-600",
+                        )}
+                      >
+                        {step.status === "running" ? (
+                          <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                        ) : step.status === "error" ? (
+                          <AlertTriangle className="h-2.5 w-2.5" />
+                        ) : (
+                          <CheckCircle2 className="h-2.5 w-2.5" />
+                        )}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1 font-mono text-tiny">
+                          <span
+                            className={cn(
+                              step.status === "error"
                                 ? "text-rose"
-                                : "text-slate-600",
-                          )}
-                        >
-                          {step.status === "running" ? (
-                            <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                          ) : step.status === "error" ? (
-                            <AlertTriangle className="h-2.5 w-2.5" />
-                          ) : (
-                            <CheckCircle2 className="h-2.5 w-2.5" />
-                          )}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1 font-mono text-tiny">
-                            <span
-                              className={cn(
-                                step.status === "error"
-                                  ? "text-rose"
-                                  : step.status === "running"
-                                    ? "text-accent"
-                                    : "text-slate-300",
-                              )}
-                            >
-                              {step.tool}
+                                : step.status === "running"
+                                  ? "text-accent"
+                                  : "text-slate-300",
+                            )}
+                          >
+                            {step.tool}
+                          </span>
+                          {step.summary ? (
+                            <span className="min-w-0 truncate text-slate-500" title={step.summary}>
+                              · {step.summary}
                             </span>
-                            {step.summary ? (
-                              <span className="min-w-0 truncate text-slate-500" title={step.summary}>
-                                · {step.summary}
-                              </span>
-                            ) : null}
-                          </div>
-                          {typeof step.args === "string" && step.args ? (
-                            <div
-                              className="mt-0.5 truncate font-mono text-tiny text-slate-600"
-                              title={step.args}
-                            >
-                              {step.args}
-                            </div>
                           ) : null}
                         </div>
+                        {typeof step.args === "string" && step.args ? (
+                          <div
+                            className="mt-0.5 truncate font-mono text-tiny text-slate-600"
+                            title={step.args}
+                          >
+                            {step.args}
+                          </div>
+                        ) : null}
                       </div>
-                    ))}
-                  </div>
-                ) : null}
+                    </div>
+                  ),
+                )}
               </div>
+
             ) : null}
           </div>
         ) : null}

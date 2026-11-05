@@ -242,9 +242,12 @@ async def _run_tool_loop(
         stats = prepared.context_stats
         stats["tokens_in"] = stats.get("tokens_in", 0) + result.tokens_in
         stats["tokens_out"] = stats.get("tokens_out", 0) + result.tokens_out
-        # 推理模型的思考过程：交给上层记录/展示（落库为 "thinking" 步骤）。
+        # 推理模型的思考过程：交给上层记录/展示（按到达顺序记为 reasoning part）。
         if result.reasoning:
-            yield "reasoning", {"text": result.reasoning}
+            yield "part", {"kind": "reasoning", "text": result.reasoning}
+        # 与工具调用同一轮返回的正文：要保留在对话里（思考→说一句→调工具→再说）。
+        if result.content and result.tool_calls:
+            yield "part", {"kind": "text", "text": result.content}
         calls = result.tool_calls or []
         if not calls:
             injected = (

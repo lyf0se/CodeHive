@@ -128,6 +128,18 @@ async def _stream_answer(
     todos: list[dict[str, Any]] = []
 
     def record(event: str, payload: dict[str, Any]) -> None:
+        if event == "part":
+            # 有序片段：思考与正文按到达顺序存储，相邻同类合并。
+            # 工具步骤（step）直接追加在同一数组里，形成交错的执行过程。
+            kind = payload.get("kind")
+            text = str(payload.get("text") or "")
+            if kind not in {"reasoning", "text"} or not text:
+                return
+            if steps and steps[-1].get("kind") == kind:
+                steps[-1]["text"] = str(steps[-1].get("text") or "") + text
+            else:
+                steps.append({"kind": kind, "text": text})
+            return
         if event == "step":
             entry = {
                 key: payload.get(key)
@@ -140,26 +152,7 @@ async def _stream_answer(
                     return
             steps.append(entry)
         elif event == "reasoning":
-            # 思考过程累积成一条 "thinking" 步骤，随消息落库；前端折叠展示。
-            text = str(payload.get("text") or "")
-            if not text:
-                return
-            for entry in steps:
-                if entry.get("tool") == "thinking":
-                    entry["args"] = {
-                        "text": str((entry.get("args") or {}).get("text") or "") + text
-                    }
-                    entry["summary"] = str(entry["args"]["text"])[-160:]
-                    return
-            steps.append(
-                {
-                    "id": "thinking",
-                    "tool": "thinking",
-                    "status": "completed",
-                    "args": {"text": text},
-                    "summary": text[-160:],
-                }
-            )
+            record("part", {"kind": "reasoning", "text": payload.get("text")})
         elif event == "todo":
             todos.clear()
             todos.extend(payload.get("items") or [])
@@ -225,7 +218,7 @@ async def _stream_answer(
             try:
                 async for kind, piece in gateway.stream(messages, role="chat"):
                     if kind == "reasoning":
-                        record("reasoning", {"text": piece})
+                        record("part", {"kind": "reasoning", "text": piece})
                         yield "reasoning", {"text": piece}
                         continue
                     content += piece
