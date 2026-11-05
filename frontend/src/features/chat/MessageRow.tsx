@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 
-import { processTitle, summarizeSteps, type ProcessKind } from "./processSummary";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -57,7 +56,7 @@ export function MessageRow({
   const workSteps = useUiPrefs((state) => state.workSteps);
   const collapseTiming = useUiPrefs((state) => state.collapseTiming);
   const showCodeWork = useUiPrefs((state) => state.showCodeWork);
-  const [processOpen, setProcessOpen] = useState(false);
+  const [openGroups, setOpenGroups] = useState<Set<number>>(new Set());
   // 思考过程：流式时在 message.reasoning 上累积；历史消息从 thinking 步骤恢复。
   const persistedReasoning = useMemo(() => {
     for (const step of message.steps ?? []) {
@@ -71,73 +70,58 @@ export function MessageRow({
     }
     return "";
   }, [message.steps]);
-  const reasoning = (message.reasoning ?? "") || persistedReasoning;
   const streaming = Boolean(message.streaming);
-  // 过程行：思考 + 工具调用合并成一条（对照 DSH 的 turn-process 设计）。
-  // 交错渲染用的有序片段；旧消息只有 reasoning 字段时补一个思考块。
-  const orderedParts = useMemo(() => {
+  // 连续的过程片段（思考/工具）各自成组，中间的正文单独成段。
+  const partGroups = useMemo(() => {
     const steps = message.steps ?? [];
-    const hasKind = steps.some((step) => step.kind === "reasoning" || step.kind === "text");
-    if (!hasKind && persistedReasoning) {
-      return [{ id: "legacy-reasoning", tool: "thinking", kind: "reasoning" as const, text: persistedReasoning, status: "done" as const }];
+    const normalized = steps.map((step) =>
+      step.kind || step.tool !== "thinking"
+        ? step
+        : { ...step, kind: "reasoning" as const, text: step.summary ?? "" },
+    );
+    const legacy =
+      !normalized.some((step) => step.kind) && persistedReasoning
+        ? [{ id: "legacy", tool: "thinking", kind: "reasoning" as const, status: "done" as const, text: persistedReasoning }]
+        : normalized;
+    type Group =
+      | { kind: "process"; parts: typeof legacy; hasTool: boolean; running: boolean }
+      | { kind: "text"; text: string };
+    const groups: Group[] = [];
+    for (const step of legacy) {
+      const last = groups[groups.length - 1];
+      if (step.kind === "text") {
+        if (last && last.kind === "text") last.text += step.text ?? "";
+        else groups.push({ kind: "text", text: step.text ?? "" });
+        continue;
+      }
+      const isTool = step.kind !== "reasoning";
+      if (last && last.kind === "process") {
+        last.parts.push(step);
+        last.hasTool = last.hasTool || isTool;
+        last.running = last.running || step.status === "running";
+      } else {
+        groups.push({ kind: "process", parts: [step], hasTool: isTool, running: step.status === "running" });
+      }
     }
-    return steps;
+    return groups;
   }, [message.steps, persistedReasoning]);
 
-  const summary = useMemo(
-    () => summarizeSteps(message.steps, Boolean(reasoning)),
-    [message.steps, reasoning],
-  );
-  const doneLabels = useMemo(
-    () => ({
-      thinking: t("chat.kind.thinking"),
-      read: t("chat.kind.read"),
-      write: t("chat.kind.write"),
-      search: t("chat.kind.search"),
-      edit: t("chat.kind.edit"),
-      commands: t("chat.kind.commands"),
-      code: t("chat.kind.code"),
-      memory: t("chat.kind.memory"),
-      subagents: t("chat.kind.subagents"),
-      plan: t("chat.kind.plan"),
-      tools: t("chat.kind.tools"),
-    }) as Record<ProcessKind, string>,
-    [t],
-  );
-  const runningLabels = useMemo(
-    () => ({
-      thinking: t("chat.kindRunning.thinking"),
-      read: t("chat.kindRunning.read"),
-      write: t("chat.kindRunning.write"),
-      search: t("chat.kindRunning.search"),
-      edit: t("chat.kindRunning.edit"),
-      commands: t("chat.kindRunning.commands"),
-      code: t("chat.kindRunning.code"),
-      memory: t("chat.kindRunning.memory"),
-      subagents: t("chat.kindRunning.subagents"),
-      plan: t("chat.kindRunning.plan"),
-      tools: t("chat.kindRunning.tools"),
-    }) as Record<ProcessKind, string>,
-    [t],
-  );
-  // 流式中显示"正在做什么"；结束后像参考实现那样收成"已完成 + 用时"。
-  const processLabel = summary.running
-    ? runningLabels[summary.running]
-    : streaming
-      ? processTitle(summary, doneLabels, (rest) => t("chat.processMore", { rest }))
-      : t("chat.processDone");
-  const hasProcess = summary.total > 0 || Boolean(reasoning);
-  // 展示策略（对照 DSH「工作步骤展示 / 收起时机」两项设置）：
-  // - concise：只保留汇总行，不自动展开
-  // - standard：回答正文出现前展开，正文出现后自动收起（afterAnswer）
-  // - detailed：始终展开
-  const autoOpen =
-    workSteps === "detailed" ||
-    (workSteps === "standard" &&
-      streaming &&
-      !message.content &&
-      (collapseTiming === "afterAnswer" || !message.content));
-  const showProcess = hasProcess && (autoOpen || processOpen);
+  const lastProcessIndex = useMemo(() => {
+    for (let index = partGroups.length - 1; index >= 0; index -= 1) {
+      if (partGroups[index].kind === "process") return index;
+    }
+    return -1;
+  }, [partGroups]);
+
+  // 默认展开策略（沿用「工作步骤展示 / 收起时机」两项设置）：
+  // detailed 全部展开；standard 流式中展开当前组；concise 一律折叠。
+  const isGroupOpen = (index: number) => {
+    if (openGroups.has(index)) return true;
+    if (workSteps === "detailed") return true;
+    if (workSteps === "concise") return false;
+    return streaming && index === lastProcessIndex && collapseTiming === "afterAnswer";
+  };
+
   if (message.role === "user") {
     return (
       <div className="group">
@@ -195,122 +179,117 @@ export function MessageRow({
             ) : null}
           </div>
         ) : null}
-        {hasProcess ? (
-          <div className="mb-2 rounded-lg border border-line bg-white/[0.02]">
-            <button
-              type="button"
-              onClick={() => setProcessOpen((value) => !value)}
-              aria-expanded={showProcess}
-              aria-label={t("chat.toggleSteps")}
-              className="flex w-full items-center gap-1.5 px-2 py-1 text-left font-mono text-tiny text-slate-500 transition hover:border-accent/25 hover:text-slate-300"
+        {/* 执行过程按"连续过程段落"分组成折叠框，中间的回答正常显示 */}
+        {partGroups.map((group, groupIndex) =>
+          group.kind === "text" ? (
+            <p
+              key={`g-${groupIndex}`}
+              className="mb-2 whitespace-pre-wrap text-ui leading-relaxed text-slate-300"
             >
-              {streaming && !message.content ? (
-                <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-accent" />
-              ) : summary.running ? (
-                <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-accent" />
-              ) : (
-                <Wrench className="h-2.5 w-2.5 shrink-0" />
-              )}
-              <span className="shrink-0">{processLabel}</span>
-              <span className="flex-1" />
-              {message.elapsedMs ? (
-                <span className="shrink-0 text-slate-600">
-                  {formatDuration(message.elapsedMs)}
+              {group.text}
+            </p>
+          ) : (
+            <div
+              key={`g-${groupIndex}`}
+              className="mb-2 rounded-lg border border-line bg-white/[0.02]"
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  setOpenGroups((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(groupIndex)) next.delete(groupIndex);
+                    else next.add(groupIndex);
+                    return next;
+                  })
+                }
+                aria-expanded={isGroupOpen(groupIndex)}
+                aria-label={t("chat.toggleSteps")}
+                className="flex w-full items-center gap-1.5 px-2 py-1 text-left font-mono text-tiny text-slate-500 transition hover:text-slate-300"
+              >
+                {group.running ? (
+                  <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-accent" />
+                ) : (
+                  <Wrench className="h-2.5 w-2.5 shrink-0" />
+                )}
+                <span className="shrink-0">
+                  {group.hasTool ? t("chat.kind.tools") : t("chat.kind.thinking")}
                 </span>
-              ) : null}
-              {message.citations?.length ? (
-                <>
-                  <span className="text-slate-700">·</span>
-                  <span className="shrink-0">
-                    {t("chat.citationCount", { count: message.citations.length })}
-                  </span>
-                </>
-              ) : null}
-              <ChevronRight
-                className={cn("h-3 w-3 shrink-0 transition", showProcess && "rotate-90")}
-              />
-            </button>
+                <span className="flex-1" />
+                <ChevronRight
+                  className={cn("h-3 w-3 shrink-0 transition", isGroupOpen(groupIndex) && "rotate-90")}
+                />
+              </button>
 
-            {showProcess ? (
-              <div className="space-y-2 border-t border-line/60 px-2 py-1.5">
-                {/* 有序执行过程：思考 / 中间发言 / 工具调用 按发生顺序交错渲染 */}
-                {orderedParts.map((step, index) =>
-                  step.kind === "reasoning" ? (
-                    <div key={`p-${index}`}>
-                      <div className="mb-0.5 flex items-center gap-1 font-mono text-tiny uppercase tracking-[0.08em] text-violet/80">
-                        <Brain className="h-2.5 w-2.5" />
-                        {t("chat.thinking")}
+              {isGroupOpen(groupIndex) ? (
+                <div className="space-y-2 border-t border-line/60 px-2 py-1.5">
+                  {group.parts.map((step, index) =>
+                    step.kind === "reasoning" ? (
+                      <div key={`r-${index}`}>
+                        <div className="mb-0.5 flex items-center gap-1 font-mono text-tiny uppercase tracking-[0.08em] text-violet/80">
+                          <Brain className="h-2.5 w-2.5" />
+                          {t("chat.thinking")}
+                        </div>
+                        <div className="max-h-56 overflow-y-auto whitespace-pre-wrap text-micro leading-relaxed text-slate-400">
+                          {step.text}
+                        </div>
                       </div>
-                      <div className="max-h-56 overflow-y-auto whitespace-pre-wrap text-micro leading-relaxed text-slate-400">
-                        {step.text}
-                      </div>
-                    </div>
-                  ) : step.kind === "text" ? (
-                    <p
-                      key={`p-${index}`}
-                      className="whitespace-pre-wrap text-ui leading-relaxed text-slate-300"
-                    >
-                      {step.text}
-                    </p>
-                  ) : (
-                    <div key={step.id} className="flex items-start gap-1.5 text-micro leading-relaxed">
-                      <span className="w-3 shrink-0 text-right font-mono text-tiny text-slate-700">
-                        {index + 1}
-                      </span>
-                      <span
-                        className={cn(
-                          "mt-0.5 shrink-0",
-                          step.status === "running"
-                            ? "text-accent"
-                            : step.status === "error"
-                              ? "text-rose"
-                              : "text-slate-600",
-                        )}
-                      >
-                        {step.status === "running" ? (
-                          <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                        ) : step.status === "error" ? (
-                          <AlertTriangle className="h-2.5 w-2.5" />
-                        ) : (
-                          <CheckCircle2 className="h-2.5 w-2.5" />
-                        )}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1 font-mono text-tiny">
-                          <span
-                            className={cn(
-                              step.status === "error"
+                    ) : (
+                      <div key={step.id} className="flex items-start gap-1.5 text-micro leading-relaxed">
+                        <span
+                          className={cn(
+                            "mt-0.5 shrink-0",
+                            step.status === "running"
+                              ? "text-accent"
+                              : step.status === "error"
                                 ? "text-rose"
-                                : step.status === "running"
-                                  ? "text-accent"
-                                  : "text-slate-300",
-                            )}
-                          >
-                            {step.tool}
-                          </span>
-                          {step.summary ? (
-                            <span className="min-w-0 truncate text-slate-500" title={step.summary}>
-                              · {step.summary}
+                                : "text-slate-600",
+                          )}
+                        >
+                          {step.status === "running" ? (
+                            <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                          ) : step.status === "error" ? (
+                            <AlertTriangle className="h-2.5 w-2.5" />
+                          ) : (
+                            <CheckCircle2 className="h-2.5 w-2.5" />
+                          )}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1 font-mono text-tiny">
+                            <span
+                              className={cn(
+                                step.status === "error"
+                                  ? "text-rose"
+                                  : step.status === "running"
+                                    ? "text-accent"
+                                    : "text-slate-300",
+                              )}
+                            >
+                              {step.tool}
                             </span>
+                            {step.summary ? (
+                              <span className="min-w-0 truncate text-slate-500" title={step.summary}>
+                                · {step.summary}
+                              </span>
+                            ) : null}
+                          </div>
+                          {typeof step.args === "string" && step.args ? (
+                            <div
+                              className="mt-0.5 truncate font-mono text-tiny text-slate-600"
+                              title={step.args}
+                            >
+                              {step.args}
+                            </div>
                           ) : null}
                         </div>
-                        {typeof step.args === "string" && step.args ? (
-                          <div
-                            className="mt-0.5 truncate font-mono text-tiny text-slate-600"
-                            title={step.args}
-                          >
-                            {step.args}
-                          </div>
-                        ) : null}
                       </div>
-                    </div>
-                  ),
-                )}
-              </div>
-
-            ) : null}
-          </div>
-        ) : null}
+                    ),
+                  )}
+                </div>
+              ) : null}
+            </div>
+          ),
+        )}
         {message.todos?.length && !hideTodos ? (
           <div className="mb-2 space-y-1 rounded-lg border border-line bg-white/[0.02] p-2">
             {message.todos.map((item, index) => (
