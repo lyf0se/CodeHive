@@ -119,7 +119,7 @@ export function AddMenu({
   return (
     <>
       <div className="fixed inset-0 z-30" onClick={onClose} aria-hidden />
-      <div className="absolute bottom-full left-0 z-40 mb-2 w-[26rem] max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-line-strong bg-ink-850/98 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)] backdrop-blur">
+      <div className="absolute bottom-full left-0 z-40 mb-2 w-[26rem] max-w-[calc(100vw-2rem)] max-h-[min(60vh,28rem)] overflow-y-auto rounded-xl border border-line-strong bg-ink-850/98 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)] backdrop-blur">
         {visible.map((group, groupIndex) => (
           <div
             key={group.labelKey}
@@ -158,7 +158,7 @@ export function AddMenu({
             <div className="px-3 pb-1 pt-1 font-mono text-tiny uppercase tracking-[0.1em] text-slate-500">
               {t("chat.skillMenu")}
             </div>
-            {skills.map((skill) => (
+            {skills.slice(0, 6).map((skill) => (
               <button
                 key={skill.name}
                 type="button"
@@ -175,6 +175,11 @@ export function AddMenu({
                 </span>
               </button>
             ))}
+            {skills.length > 6 ? (
+              <div className="px-3 py-1 text-micro text-slate-600">
+                {t("chat.menuMore", { count: skills.length - 6 })}
+              </div>
+            ) : null}
           </div>
         ) : null}
       </div>
