@@ -278,6 +278,7 @@ LLM_API_KEY=
 - [ThinkRail 设计分析](docs/20-thinkrail-design-notes.md)
 - [分层记忆设计](docs/21-memory-design.md)
 - [Superpowers 方法论分析](docs/22-superpowers-analysis.md)
+- [DSH 整体设计对齐](docs/24-dsh-architecture-alignment.md)
 
 ## 示例项目
 

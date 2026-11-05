@@ -37,6 +37,7 @@ CodeHive 是一个 **local-first** 的研发协同平台：接入本地项目或
 | 21 | [分层记忆设计](21-memory-design.md) | 记忆怎么从 4 KB 便签升级为可检索的分层记忆 | 开发 / 论文 |
 | 22 | [Superpowers 方法论分析](22-superpowers-analysis.md) | 外部 agent 方法论对多智能体设计有什么可借鉴 | 产品 / 后端 / 论文 |
 | 23 | [代码知识图谱借鉴](23-code-graph-borrowings.md) | Graphify / CodeGraph 有哪些可落地的图能力 | 后端 / 算法 / 论文 |
+| 24 | [DSH 整体设计对齐](24-dsh-architecture-alignment.md) | DSH 全系统架构怎么映射到 CodeHive AI 侧边栏 | 开发 / 架构 / 答辩 |
 
 ## 3. 推荐阅读顺序
 
