@@ -139,9 +139,17 @@ export function AiPanel({
 
   // 选中菜单项：把 `/命令 ` 填进输入框，回车才真正执行（与参考实现一致）。
   const insertCommand = (action: AddMenuAction) => {
-    setInput(`/${COMMAND_NAMES[action]} `);
+    const text = `/${COMMAND_NAMES[action]} `;
+    setInput(text);
     setMenu(null);
-    composerRef.current?.focus();
+    // 受控组件偶尔会吞掉一次更新：把值直接写进 textarea 兜底，保证可见。
+    requestAnimationFrame(() => {
+      const element = composerRef.current;
+      if (!element) return;
+      element.value = text;
+      element.focus();
+      element.setSelectionRange(text.length, text.length);
+    });
   };
 
   // 回车或点发送时先看是不是裸命令，是则执行而不是发消息。
