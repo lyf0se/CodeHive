@@ -143,12 +143,15 @@ export function AiPanel({
     setInput(text);
     setMenu(null);
     // 受控组件偶尔会吞掉一次更新：把值直接写进 textarea 兜底，保证可见。
+    // 点击按钮后浏览器会把焦点留在按钮上，双帧后再抢回来。
     requestAnimationFrame(() => {
-      const element = composerRef.current;
-      if (!element) return;
-      element.value = text;
-      element.focus();
-      element.setSelectionRange(text.length, text.length);
+      requestAnimationFrame(() => {
+        const element = composerRef.current;
+        if (!element) return;
+        element.value = text;
+        element.focus();
+        element.setSelectionRange(text.length, text.length);
+      });
     });
   };
 
