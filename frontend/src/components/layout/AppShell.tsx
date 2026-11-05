@@ -209,6 +209,7 @@ export function AppShell() {
         case "newConversation":
         case "renameConversation":
         case "archiveConversation":
+        case "forkConversation":
           setAddWorkspaceOpen(true);
           break;
         default:

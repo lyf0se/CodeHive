@@ -13,6 +13,7 @@ from __future__ import annotations
 from app.agents.gateway import LLMGateway
 
 from .chat.answer import answer_question
+from .chat.fork import fork_conversation
 from .chat.persist import (
     _conversation_for,
     _conversation_for_workspace,
@@ -139,6 +140,7 @@ __all__ = [
     "purge_archived_conversations",
     "rename_conversation",
     "set_conversation_archived",
+    "fork_conversation",
     "stream_answer",
     "trim_history",
 ]

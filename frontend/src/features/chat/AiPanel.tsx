@@ -305,6 +305,16 @@ export function AiPanel({
       toast.error(t("chat.archiveFailed"), { description: error.message }),
   });
 
+  const forkSession = useMutation({
+    mutationFn: (id: string) => api.forkConversation(workspaceId, id),
+    onSuccess: (forked) => {
+      toast.success(t("chat.forked"));
+      queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
+      void openConversation(forked.id);
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
   // 全局快捷键派发的会话动作（注册表在 lib/shortcuts.ts）。
   useEffect(() => {
     const handler = (event: Event) => {
@@ -316,6 +326,8 @@ export function AiPanel({
       if (!conversationId) return;
       if (command === "archiveConversation") {
         archiveSession.mutate(conversationId);
+      } else if (command === "forkConversation") {
+        forkSession.mutate(conversationId);
       } else if (command === "renameConversation") {
         const list = conversations.data ?? [];
         const active = list.find((item) => item.id === conversationId);
@@ -324,7 +336,7 @@ export function AiPanel({
     };
     window.addEventListener("codehive:command", handler);
     return () => window.removeEventListener("codehive:command", handler);
-  }, [conversationId, conversations.data, startNewSession, archiveSession, setRenameTarget]);
+  }, [conversationId, conversations.data, startNewSession, archiveSession, forkSession, setRenameTarget, openConversation]);
 
   const renameSession = useMutation({
     mutationFn: () =>

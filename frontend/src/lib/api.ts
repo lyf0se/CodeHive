@@ -732,6 +732,11 @@ export const api = {
       `/workspaces/${id}/conversations/${conversationId}`,
       { method: "PATCH", body: JSON.stringify({ title }) },
     ),
+  forkConversation: (id: string, conversationId: string, messageId?: string) =>
+    request<Conversation>(
+      `/workspaces/${id}/conversations/${conversationId}/fork`,
+      { method: "POST", body: JSON.stringify({ message_id: messageId ?? null }) },
+    ),
   archiveConversation: (id: string, conversationId: string, archived = true) =>
     request<Conversation>(
       `/workspaces/${id}/conversations/${conversationId}/archive`,

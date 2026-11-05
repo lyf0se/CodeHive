@@ -123,6 +123,25 @@ async def archive_conversation(
     )
 
 
+class ForkRequest(BaseModel):
+    message_id: uuid.UUID | None = None
+
+
+@router.post("/conversations/{conversation_id}/fork", response_model=ConversationOut)
+async def fork_conversation_route(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    payload: ForkRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> ConversationOut:
+    """把会话（或到某条消息为止）复制成新会话，用于从该点探索另一条路。"""
+    await workspace_service.get_workspace(db, workspace_id)
+    forked = await chat_service.fork_conversation(
+        db, workspace_id, conversation_id, message_id=payload.message_id if payload else None
+    )
+    return chat_service._conversation_out(forked)
+
+
 @router.delete("/conversations/archived", response_model=ArchivedPurgeOut)
 async def purge_archived(
     workspace_id: uuid.UUID,
