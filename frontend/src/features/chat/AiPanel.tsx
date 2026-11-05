@@ -677,6 +677,8 @@ export function AiPanel({
       const target = event.target as HTMLElement | null;
       if (!target) return;
       if (menuListRef.current?.contains(target)) return;
+      if (target.closest("[data-command-menu]")) return;
+      if (target.closest("[data-command-trigger]")) return;
       if (target.closest("[data-skill-trigger]")) return;
       setMenu(null);
     };
@@ -1162,6 +1164,7 @@ export function AiPanel({
           <div className="relative mt-1 flex items-center gap-1.5">
             <button
               type="button"
+              data-command-trigger
               onClick={() => {
                 setMenu((current) =>
                   current?.kind === "command"

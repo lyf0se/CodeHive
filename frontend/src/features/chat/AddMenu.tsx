@@ -10,6 +10,8 @@ import {
   ListTodo,
 } from "lucide-react";
 
+import { useEffect, useRef } from "react";
+
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 
@@ -107,6 +109,19 @@ export function AddMenu({
   onSkill?: (name: string) => void;
 }) {
   const { t } = useI18n();
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  // 点击面板外部才关闭；不用全屏遮罩，否则真实点击会被它吃掉。
+  useEffect(() => {
+    if (!open) return;
+    const handler = (event: MouseEvent) => {
+      if (panelRef.current?.contains(event.target as Node)) return;
+      onClose();
+    };
+    document.addEventListener("mousedown", handler, true);
+    return () => document.removeEventListener("mousedown", handler, true);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const needle = query.trim().toLowerCase();
@@ -123,8 +138,7 @@ export function AddMenu({
 
   return (
     <>
-      <div className="fixed inset-0 z-30" onClick={onClose} aria-hidden />
-      <div className="absolute bottom-full left-0 z-40 mb-2 w-[26rem] max-w-[calc(100vw-2rem)] max-h-[min(60vh,28rem)] overflow-y-auto rounded-xl border border-line-strong bg-ink-850/98 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)] backdrop-blur">
+      <div ref={panelRef} data-command-menu className="absolute bottom-full left-0 z-40 mb-2 w-[26rem] max-w-[calc(100vw-2rem)] max-h-[min(60vh,28rem)] overflow-y-auto rounded-xl border border-line-strong bg-ink-850/98 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)] backdrop-blur">
         {visible.map((group, groupIndex) => (
           <div
             key={group.labelKey}
@@ -139,6 +153,7 @@ export function AddMenu({
                 <button
                   key={item.id}
                   type="button"
+                  onMouseDown={(event) => event.preventDefault()}
                   onClick={() => {
                     onSelect(item.id);
                     onClose();
@@ -167,6 +182,7 @@ export function AddMenu({
               <button
                 key={skill.name}
                 type="button"
+                onMouseDown={(event) => event.preventDefault()}
                 onClick={() => {
                   onSkill(skill.name);
                   onClose();
