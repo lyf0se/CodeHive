@@ -56,6 +56,7 @@ class ChatResponse(BaseModel):
 class ConversationOut(BaseModel):
     id: uuid.UUID
     title: str
+    goal: str = ""
     created_at: str
     updated_at: str
     archived_at: str | None = None

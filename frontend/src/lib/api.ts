@@ -734,6 +734,30 @@ export const api = {
       `/workspaces/${id}/conversations/${conversationId}`,
       { method: "PATCH", body: JSON.stringify({ title }) },
     ),
+  compactConversation: (id: string, conversationId: string) =>
+    request<{ compacted: number; summary_count: number; summary: string }>(
+      `/workspaces/${id}/conversations/${conversationId}/compact`,
+      { method: "POST" },
+    ),
+  exportConversation: async (id: string, conversationId: string, format: "md" | "json" = "md") => {
+    const token = getApiToken();
+    const response = await fetch(
+      `${API_BASE}/workspaces/${id}/conversations/${conversationId}/export?fmt=${format}`,
+      { headers: token ? { "X-API-Token": token } : {} },
+    );
+    if (!response.ok) throw new Error(`export failed: ${response.status}`);
+    return response.text();
+  },
+  setConversationGoal: (id: string, conversationId: string, goal: string) =>
+    request<Conversation>(`/workspaces/${id}/conversations/${conversationId}/goal`, {
+      method: "PUT",
+      body: JSON.stringify({ goal }),
+    }),
+  sendFeedback: (id: string, message: string, conversationId?: string, rating = "") =>
+    request<{ ok: boolean; path: string }>(`/workspaces/${id}/feedback`, {
+      method: "POST",
+      body: JSON.stringify({ conversation_id: conversationId ?? null, message, rating }),
+    }),
   forkConversation: (id: string, conversationId: string, messageId?: string) =>
     request<Conversation>(
       `/workspaces/${id}/conversations/${conversationId}/fork`,

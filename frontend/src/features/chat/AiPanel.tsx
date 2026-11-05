@@ -37,6 +37,7 @@ import { interactionsFor, useChatInteractions } from "@/store/chatInteractions";
 import { useSendBehavior, type SendBehavior } from "@/store/sendBehavior";
 import { useSettingsStore } from "@/store/settings";
 import { AddMenu, type AddMenuAction } from "./AddMenu";
+import { PromptDialog } from "./PromptDialog";
 import { usePlanModeStore } from "@/store/planMode";
 import { useApprovalMode } from "@/store/approvalMode";
 import { ApprovalModeControl } from "./ApprovalModeControl";
@@ -111,8 +112,31 @@ export function AiPanel({
   const [skillDetail, setSkillDetail] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [promptDialog, setPromptDialog] = useState<"goal" | "feedback" | null>(null);
   const planMode = usePlanModeStore((state) => state.enabled);
   const togglePlanMode = usePlanModeStore((state) => state.toggle);
+
+  // 目标 / 反馈的输入弹窗提交
+  const submitPrompt = (value: string) => {
+    const kind = promptDialog;
+    setPromptDialog(null);
+    if (!value.trim()) return;
+    if (kind === "goal") {
+      if (!conversationId) {
+        toast.info(t("chat.compactNoConversation"));
+        return;
+      }
+      void api
+        .setConversationGoal(workspaceId, conversationId, value.trim())
+        .then(() => toast.success(t("chat.goalSaved")))
+        .catch((error: Error) => toast.error(error.message));
+      return;
+    }
+    void api
+      .sendFeedback(workspaceId, value.trim(), conversationId ?? undefined)
+      .then(() => toast.success(t("chat.feedbackSent")))
+      .catch((error: Error) => toast.error(error.message));
+  };
 
   // 「+」菜单：能用现有能力接的直接执行，其余给出明确提示。
   const onAddAction = (action: AddMenuAction) => {
@@ -133,6 +157,47 @@ export function AiPanel({
     }
     if (action === "model") {
       openSettings("ai");
+      return;
+    }
+    if (action === "compact") {
+      if (!conversationId) {
+        toast.info(t("chat.compactNoConversation"));
+        return;
+      }
+      void api
+        .compactConversation(workspaceId, conversationId)
+        .then((result) => {
+          if (result.compacted) {
+            toast.success(t("chat.compacted", { count: result.compacted }));
+            queryClient.invalidateQueries({ queryKey: ["messages", workspaceId] });
+          } else {
+            toast.info(t("chat.compactTooShort"));
+          }
+        })
+        .catch((error: Error) => toast.error(error.message));
+      return;
+    }
+    if (action === "export") {
+      if (!conversationId) {
+        toast.info(t("chat.compactNoConversation"));
+        return;
+      }
+      void api
+        .exportConversation(workspaceId, conversationId, "md")
+        .then((text) => {
+          const blob = new Blob([text], { type: "text/markdown;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const anchor = document.createElement("a");
+          anchor.href = url;
+          anchor.download = `conversation-${conversationId}.md`;
+          anchor.click();
+          URL.revokeObjectURL(url);
+        })
+        .catch((error: Error) => toast.error(error.message));
+      return;
+    }
+    if (action === "goal" || action === "feedback") {
+      setPromptDialog(action);
       return;
     }
     toast.info(t("chat.add.unsupported"));
@@ -1047,7 +1112,23 @@ export function AiPanel({
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
-            <AddMenu
+            <PromptDialog
+        open={promptDialog === "goal"}
+        title={t("chat.add.goal")}
+        hint={t("chat.add.goalHint")}
+        placeholder={t("chat.goalPlaceholder")}
+        onClose={() => setPromptDialog(null)}
+        onSubmit={submitPrompt}
+      />
+      <PromptDialog
+        open={promptDialog === "feedback"}
+        title={t("chat.add.feedback")}
+        hint={t("chat.add.feedbackHint")}
+        placeholder={t("chat.feedbackPlaceholder")}
+        onClose={() => setPromptDialog(null)}
+        onSubmit={submitPrompt}
+      />
+                    <AddMenu
               open={addOpen}
               onClose={() => setAddOpen(false)}
               onSelect={onAddAction}

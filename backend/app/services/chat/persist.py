@@ -164,6 +164,7 @@ def _conversation_out(item: Conversation) -> ConversationOut:
     return ConversationOut(
         id=item.id,
         title=item.title,
+        goal=getattr(item, "goal", "") or "",
         created_at=item.created_at.isoformat(),
         updated_at=item.updated_at.isoformat(),
         archived_at=item.archived_at.isoformat() if item.archived_at else None,

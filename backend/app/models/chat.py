@@ -20,6 +20,8 @@ class Conversation(Base, TimestampMixin):
         Uuid, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
     )
     title: Mapped[str] = mapped_column(String(200), nullable=False, default="新会话")
+    # 长期任务目标（输入框「+ → 目标」写入，随会话注入提示词）。
+    goal: Mapped[str] = mapped_column(Text, nullable=False, default="")
     # 上下文压缩：summary 覆盖前 summary_count 条消息（按时间从旧到新）。
     summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
     summary_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

@@ -13,6 +13,12 @@ from __future__ import annotations
 from app.agents.gateway import LLMGateway
 
 from .chat.answer import answer_question
+from .chat.extras import (
+    compact_conversation,
+    export_conversation,
+    record_feedback,
+    set_conversation_goal,
+)
 from .chat.fork import fork_conversation
 from .chat.persist import (
     _conversation_for,
@@ -141,6 +147,10 @@ __all__ = [
     "rename_conversation",
     "set_conversation_archived",
     "fork_conversation",
+    "compact_conversation",
+    "export_conversation",
+    "set_conversation_goal",
+    "record_feedback",
     "stream_answer",
     "trim_history",
 ]

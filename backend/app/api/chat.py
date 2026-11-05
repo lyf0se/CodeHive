@@ -5,8 +5,9 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
+from fastapi import Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -121,6 +122,79 @@ async def archive_conversation(
     return await chat_service.set_conversation_archived(
         db, workspace_id, conversation_id, payload.archived
     )
+
+
+class GoalRequest(BaseModel):
+    goal: str = Field(default="", max_length=2000)
+
+
+class FeedbackRequest(BaseModel):
+    conversation_id: uuid.UUID | None = None
+    message: str = Field(min_length=1, max_length=4000)
+    rating: str = Field(default="", max_length=32)
+
+
+@router.post("/conversations/{conversation_id}/compact")
+async def compact_conversation_route(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """把较早的对话压缩成摘要（写回 summary / summary_count）。"""
+    await workspace_service.get_workspace(db, workspace_id)
+    return await chat_service.compact_conversation(db, workspace_id, conversation_id)
+
+
+@router.get("/conversations/{conversation_id}/export")
+async def export_conversation_route(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    fmt: str = Query(default="md"),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """导出整段对话（md 或 json）。"""
+    await workspace_service.get_workspace(db, workspace_id)
+    content, media_type = await chat_service.export_conversation(
+        db, workspace_id, conversation_id, fmt=fmt
+    )
+    return Response(
+        content=content,
+        media_type=f"{media_type}; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="conversation-{conversation_id}.{fmt}"'
+        },
+    )
+
+
+@router.put("/conversations/{conversation_id}/goal", response_model=ConversationOut)
+async def set_goal_route(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    payload: GoalRequest,
+    db: AsyncSession = Depends(get_db),
+) -> ConversationOut:
+    await workspace_service.get_workspace(db, workspace_id)
+    conversation = await chat_service.set_conversation_goal(
+        db, workspace_id, conversation_id, payload.goal
+    )
+    return chat_service._conversation_out(conversation)
+
+
+@router.post("/feedback", status_code=201)
+async def feedback_route(
+    workspace_id: uuid.UUID,
+    payload: FeedbackRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """记录一条会话反馈（追加到 .codehive/feedback.jsonl）。"""
+    path = await chat_service.record_feedback(
+        db,
+        workspace_id,
+        payload.conversation_id,
+        message=payload.message,
+        rating=payload.rating,
+    )
+    return {"ok": True, "path": str(path)}
 
 
 class ForkRequest(BaseModel):
