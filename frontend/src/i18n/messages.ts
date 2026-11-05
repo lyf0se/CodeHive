@@ -275,6 +275,9 @@ export const zh: Record<string, string> = {
   "chat.compactNoConversation": "当前还没有会话可操作",
 
   "chat.planModeHint": "计划模式：只读研究并输出计划，不修改文件",
+  "chat.add.group.context": "上下文",
+  "chat.add.context": "上下文",
+  "chat.add.contextHint": "查看当前上下文构成，浏览各步骤组成",
   "chat.add.group.add": "添加",
   "chat.add.group.commands": "指令",
   "chat.add.file": "文件",
@@ -1395,6 +1398,9 @@ export const en: Record<string, string> = {
   "chat.compactNoConversation": "No conversation yet",
 
   "chat.planModeHint": "Plan mode: research read-only and produce a plan without editing files",
+  "chat.add.group.context": "Context",
+  "chat.add.context": "Context",
+  "chat.add.contextHint": "Inspect what goes into the current context",
   "chat.add.group.add": "Add",
   "chat.add.group.commands": "Commands",
   "chat.add.file": "File",

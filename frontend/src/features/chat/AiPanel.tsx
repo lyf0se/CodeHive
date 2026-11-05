@@ -111,7 +111,6 @@ export function AiPanel({
   const [contextOpen, setContextOpen] = useState(false);
   const [skillDetail, setSkillDetail] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null);
-  const [addOpen, setAddOpen] = useState(false);
   const [promptDialog, setPromptDialog] = useState<"goal" | "feedback" | null>(null);
   const planMode = usePlanModeStore((state) => state.enabled);
   const togglePlanMode = usePlanModeStore((state) => state.toggle);
@@ -194,6 +193,10 @@ export function AiPanel({
           URL.revokeObjectURL(url);
         })
         .catch((error: Error) => toast.error(error.message));
+      return;
+    }
+    if (action === "context") {
+      setContextOpen(true);
       return;
     }
     if (action === "goal" || action === "feedback") {
@@ -468,13 +471,13 @@ export function AiPanel({
   const contextLimit = context.data?.limit ?? 1_000_000;
   const usedPct = contextLimit ? Math.min(100, (usedTokens / contextLimit) * 100) : 0;
 
-  const [menu, setMenu] = useState<{ kind: "skill" | "file"; query: string } | null>(null);
+  const [menu, setMenu] = useState<{ kind: "skill" | "file" | "command"; query: string } | null>(null);
   const [menuIndex, setMenuIndex] = useState(0);
   const menuListRef = useRef<HTMLDivElement>(null);
   const skills = useQuery({
     queryKey: ["skills", workspaceId],
     queryFn: () => api.skills(workspaceId!),
-    enabled: Boolean(workspaceId) && menu?.kind === "skill",
+    enabled: Boolean(workspaceId) && (menu?.kind === "skill" || menu?.kind === "command"),
     staleTime: 60_000,
   });
   const mentionFiles = useQuery({
@@ -593,9 +596,10 @@ export function AiPanel({
 
   const updateMenu = (value: string, caret: number) => {
     const before = value.slice(0, caret);
-    const skill = /^\/([\w-]*)$/.exec(before);
-    if (skill) {
-      setMenu({ kind: "skill", query: skill[1] });
+    // `/` 打开命令菜单（与参考实现一致：+ 与 / 是同一个候选列表）。
+    const slash = /^\/([\w-]*)$/.exec(before);
+    if (slash) {
+      setMenu({ kind: "command", query: slash[1] });
       return;
     }
     const file = /(?:^|\s)@([\w./-]*)$/.exec(before);
@@ -922,7 +926,20 @@ export function AiPanel({
 
       <div className="shrink-0 border-t border-line p-2">
         <div className="relative rounded-2xl border border-line bg-ink-950/60 p-2 transition focus-within:border-accent/35">
-          {menu ? (
+          {menu?.kind === "command" ? (
+            <AddMenu
+              open
+              query={menu.query}
+              skills={(skills.data ?? []).map((item) => ({
+                name: item.name,
+                description: item.description,
+              }))}
+              onClose={() => setMenu(null)}
+              onSelect={onAddAction}
+              onSkill={pickSkill}
+            />
+          ) : null}
+          {menu && menu.kind !== "command" ? (
             <div
               ref={menuListRef}
               className="absolute bottom-full left-0 right-0 z-20 mb-1.5 max-h-64 overflow-y-auto rounded-lg border border-line bg-ink-900 p-1 shadow-2xl"
@@ -1104,10 +1121,14 @@ export function AiPanel({
           <div className="relative mt-1 flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setAddOpen((value) => !value)}
+              onClick={() => {
+                setMenu((current) =>
+                  current?.kind === "command" ? null : { kind: "command", query: "" },
+                );
+                composerRef.current?.focus();
+              }}
               title={t("chat.addMenu")}
               aria-label={t("chat.addMenu")}
-              aria-expanded={addOpen}
               className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-line text-slate-500 transition hover:border-line-strong hover:text-slate-200"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -1128,11 +1149,6 @@ export function AiPanel({
         onClose={() => setPromptDialog(null)}
         onSubmit={submitPrompt}
       />
-                    <AddMenu
-              open={addOpen}
-              onClose={() => setAddOpen(false)}
-              onSelect={onAddAction}
-            />
             <ApprovalModeControl />
             <button
               type="button"
