@@ -1,5 +1,6 @@
 import { Monitor, Moon, Settings2, Sun } from "lucide-react";
 
+import { APPROVAL_MODES, useApprovalMode } from "@/store/approvalMode";
 import { useShortcutsDialog } from "@/store/shortcutsDialog";
 import { useI18n, useLocaleStore } from "@/i18n";
 import { SEND_BEHAVIORS, useSendBehavior } from "@/store/sendBehavior";
@@ -90,6 +91,8 @@ export function AppSettingsRows() {
   const themeMode = useThemeStore((state) => state.mode);
   const setThemeMode = useThemeStore((state) => state.setMode);
   const prefs = useUiPrefs();
+  const approvalMode = useApprovalMode((state) => state.mode);
+  const setApprovalMode = useApprovalMode((state) => state.setMode);
   const sendBehavior = useSendBehavior((state) => state.behavior);
   const setSendBehavior = useSendBehavior((state) => state.setBehavior);
 
@@ -109,13 +112,12 @@ export function AppSettingsRows() {
         <div className="border-t border-line/50">
           <SectionRow title={t("set.permission")} hint={t("set.permissionHint")}>
             <Dropdown
-              value={prefs.approvalMode}
-              onChange={(value) => prefs.setApprovalMode(value as "ask" | "auto" | "full")}
-              options={[
-                { value: "ask", label: t("set.permissionAsk") },
-                { value: "auto", label: t("set.permissionAuto") },
-                { value: "full", label: t("set.permissionFull") },
-              ]}
+              value={approvalMode}
+              onChange={(value) => setApprovalMode(value as "ask" | "auto" | "full")}
+              options={APPROVAL_MODES.map((item) => ({
+                value: item.value,
+                label: t(item.labelKey),
+              }))}
             />
           </SectionRow>
 

@@ -8,13 +8,10 @@ import { create } from "zustand";
 
 export type WorkStepsMode = "concise" | "standard" | "detailed";
 export type CollapseTiming = "afterAnswer" | "manual";
-export type PreferredApproval = "ask" | "auto" | "full";
 
 export interface UiPrefs {
   /** 会话正文的字号（px，12–18），对齐 DSH 的「字号大小」。 */
   chatFontSize: number;
-  /** 新会话默认权限模式（与对话输入框的权限选择一致）。 */
-  approvalMode: PreferredApproval;
   /** 工作步骤展示：简洁 / 标准 / 详细。 */
   workSteps: WorkStepsMode;
   /** 工作步骤何时自动收起。 */
@@ -27,7 +24,6 @@ const STORAGE_KEY = "codehive-ui-prefs";
 
 export const UI_PREFS_DEFAULTS: UiPrefs = {
   chatFontSize: 14,
-  approvalMode: "ask",
   workSteps: "standard",
   collapseTiming: "afterAnswer",
   showCodeWork: true,
@@ -54,10 +50,6 @@ function readPrefs(): UiPrefs {
     if (!raw) return UI_PREFS_DEFAULTS;
     const parsed = JSON.parse(raw) as Partial<UiPrefs>;
     return {
-      approvalMode:
-        parsed.approvalMode === "auto" || parsed.approvalMode === "full"
-          ? parsed.approvalMode
-          : "ask",
       chatFontSize: clampFont(parsed.chatFontSize),
       workSteps:
         parsed.workSteps === "concise" || parsed.workSteps === "detailed"
@@ -72,7 +64,6 @@ function readPrefs(): UiPrefs {
 }
 
 interface UiPrefsState extends UiPrefs {
-  setApprovalMode: (mode: PreferredApproval) => void;
   setChatFontSize: (size: number) => void;
   setWorkSteps: (mode: WorkStepsMode) => void;
   setCollapseTiming: (timing: CollapseTiming) => void;
@@ -95,7 +86,6 @@ export const useUiPrefs = create<UiPrefsState>((set, get) => {
   const commit = (patch: Partial<UiPrefs>) => {
     const next = { ...get(), ...patch };
     const snapshot: UiPrefs = {
-      approvalMode: next.approvalMode,
       chatFontSize: next.chatFontSize,
       workSteps: next.workSteps,
       collapseTiming: next.collapseTiming,
@@ -106,7 +96,6 @@ export const useUiPrefs = create<UiPrefsState>((set, get) => {
   };
   return {
     ...initial,
-    setApprovalMode: (approvalMode) => commit({ approvalMode }),
     setChatFontSize: (size) => {
       const chatFontSize = clampFont(size);
       applyChatFont(chatFontSize);
