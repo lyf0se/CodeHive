@@ -12,6 +12,7 @@ import {
   MessageSquarePlus,
   Pencil,
   Play,
+  ListTodo,
   Plus,
   Settings2,
   Sparkles,
@@ -36,6 +37,7 @@ import { interactionsFor, useChatInteractions } from "@/store/chatInteractions";
 import { useSendBehavior, type SendBehavior } from "@/store/sendBehavior";
 import { useSettingsStore } from "@/store/settings";
 import { AddMenu, type AddMenuAction } from "./AddMenu";
+import { usePlanModeStore } from "@/store/planMode";
 import { useApprovalMode } from "@/store/approvalMode";
 import { ApprovalModeControl } from "./ApprovalModeControl";
 import { buildChatSuggestions } from "./chatSuggestions";
@@ -109,6 +111,8 @@ export function AiPanel({
   const [skillDetail, setSkillDetail] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const planMode = usePlanModeStore((state) => state.enabled);
+  const togglePlanMode = usePlanModeStore((state) => state.toggle);
 
   // 「+」菜单：能用现有能力接的直接执行，其余给出明确提示。
   const onAddAction = (action: AddMenuAction) => {
@@ -1049,6 +1053,21 @@ export function AiPanel({
               onSelect={onAddAction}
             />
             <ApprovalModeControl />
+            <button
+              type="button"
+              onClick={togglePlanMode}
+              aria-pressed={planMode}
+              title={t("chat.planModeHint")}
+              className={cn(
+                "flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-tiny transition",
+                planMode
+                  ? "border-accent/50 bg-accent/15 text-accent"
+                  : "border-line text-slate-500 hover:border-line-strong hover:text-slate-200",
+              )}
+            >
+              <ListTodo className="h-3 w-3" />
+              {t("chat.planMode")}
+            </button>
             <div className="ml-auto flex min-w-0 items-center gap-1.5">
               <button
                 type="button"

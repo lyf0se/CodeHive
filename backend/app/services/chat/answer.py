@@ -50,7 +50,9 @@ async def answer_question(
     extra_citations: list[dict[str, Any]] = []
     if not content and gateway.configured and prepared.messages:
         tools, mapping = await _chat_tool_set(
-            Path(prepared.root), prepared.allowed_tools
+            Path(prepared.root),
+            prepared.allowed_tools,
+            plan_mode=prepared.plan_mode,
         )
         if tools and prepared.approval_mode == "full":
             async for _event, step_payload in _run_tool_loop(

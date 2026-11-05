@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { usePlanModeStore } from "@/store/planMode";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -350,6 +351,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
           path: activePath,
           regenerate: options.regenerate,
           edit_message_id: options.editMessageId,
+          plan_mode: usePlanModeStore.getState().enabled,
           approval_mode: useApprovalMode.getState().mode,
         },
         {

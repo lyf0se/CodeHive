@@ -175,7 +175,9 @@ async def _stream_answer(
     elif prepared.messages:
         messages = list(prepared.messages)
         tools, mapping = await _chat_tool_set(
-            Path(prepared.root), prepared.allowed_tools
+            Path(prepared.root),
+            prepared.allowed_tools,
+            plan_mode=prepared.plan_mode,
         )
         if mapping:
             mcp_schema = json.dumps(

@@ -26,6 +26,8 @@ class ChatRequest(BaseModel):
     edit_message_id: uuid.UUID | None = None
     # 访问权限：ask 全部询问，auto 只问风险操作，full 不再询问。
     approval_mode: Literal["ask", "auto", "full"] = "ask"
+    # 计划模式：只做只读研究并输出计划，不修改任何文件、不执行命令。
+    plan_mode: bool = False
 
 
 class ChangedFileOut(BaseModel):

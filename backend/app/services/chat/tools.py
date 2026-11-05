@@ -99,10 +99,30 @@ async def _run_fork_skill(
         yield "delta", {"text": text}
 
 
+# 计划模式下禁止使用的能力：会改动工作区或执行进程。
+PLAN_MODE_BLOCKED = frozenset(
+    {
+        "write_file",
+        "apply_patch",
+        "edit_file",
+        "patch",
+        "run_command",
+        "run_tests",
+        "run_python",
+        "shell",
+        "remember",
+    }
+)
+
+
 async def _chat_tool_set(
-    root: Path, allowed: list[str] | None = None
+    root: Path, allowed: list[str] | None = None, *, plan_mode: bool = False
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """按技能的 `allowed-tools` 过滤工具；为空表示不限制。"""
+    """按技能的 `allowed-tools` 过滤工具；为空表示不限制。
+
+    计划模式（对齐 DSH 的 /plan：只读研究 + 输出计划）下再剔除所有写文件、
+    执行命令与写记忆的工具，模型只能读取与思考。
+    """
     names = _allowed_tool_names(allowed or [])
     lower_allowed = {item.strip().lower() for item in allowed or []}
     hidden = (
@@ -110,17 +130,19 @@ async def _chat_tool_set(
         if settings.memory_v2_enabled
         else {"search_memory", "get_memory"}
     )
+    blocked = PLAN_MODE_BLOCKED if plan_mode else frozenset()
     tools: list[dict[str, Any]] = [
         schema
         for schema in BUILTIN_SCHEMAS
         if schema["function"]["name"] not in hidden
+        and schema["function"]["name"] not in blocked
         and (
             names is None
             or schema["function"]["name"] in names
             or schema["function"]["name"] in ALWAYS_AVAILABLE_TOOLS
         )
     ]
-    if names is None or "run_subagent" in names:
+    if not plan_mode and (names is None or "run_subagent" in names):
         tools.append(SUBAGENT_SCHEMA)
 
     mapping: dict[str, Any] = {}

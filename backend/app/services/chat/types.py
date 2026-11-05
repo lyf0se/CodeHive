@@ -63,6 +63,7 @@ class PreparedChat:
     changes_before: git_service.WorktreeSnapshot | None = None
     # 本次请求的访问权限，决定 MCP 工具与危险技能命令是否弹窗。
     approval_mode: str = "ask"
+    plan_mode: bool = False
     changed_files: list[dict[str, str]] = field(default_factory=list)
 
 

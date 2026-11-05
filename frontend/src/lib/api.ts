@@ -454,6 +454,7 @@ export const api = {
       conversation_id?: string;
       top_k?: number;
       approval_mode?: "ask" | "auto" | "full";
+      plan_mode?: boolean;
     },
   ) =>
     request<ChatResponse>(`/workspaces/${id}/chat`, {
@@ -478,6 +479,7 @@ export const api = {
       regenerate?: boolean;
       edit_message_id?: string;
       approval_mode?: "ask" | "auto" | "full";
+      plan_mode?: boolean;
     },
     handlers: ChatStreamHandlers,
   ): Promise<void> => {

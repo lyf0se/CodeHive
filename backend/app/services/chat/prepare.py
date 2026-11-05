@@ -314,6 +314,12 @@ async def prepare_chat(
             if repo_map:
                 systems.append({"role": "system", "content": repo_map})
     instructions = render_instructions(root, payload.path)
+    if payload.plan_mode:
+        # 计划模式（对齐 DSH 的 /plan）：只读研究 + 输出计划，工具集已被裁剪。
+        instructions += (
+
+            "【计划模式】你只能读取与思考，不能修改文件、不能执行命令。请先调研相关代码，然后输出可执行的分步计划（Markdown）：每一步要改哪个文件、改哪里、为什么。"
+        )
     if instructions:
         systems.append({"role": "system", "content": instructions})
     memory = load_memory(root, limit=settings.memory_core_limit)
@@ -423,6 +429,7 @@ async def prepare_chat(
         context_stats=stats,
         changes_before=changes_before,
         approval_mode=payload.approval_mode,
+        plan_mode=payload.plan_mode,
     )
 
 
