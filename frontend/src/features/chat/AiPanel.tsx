@@ -35,6 +35,8 @@ import { useChatDraftStore } from "@/store/chatDraft";
 import { interactionsFor, useChatInteractions } from "@/store/chatInteractions";
 import { useSendBehavior, type SendBehavior } from "@/store/sendBehavior";
 import { useSettingsStore } from "@/store/settings";
+import { AddMenu, type AddMenuAction } from "./AddMenu";
+import { useApprovalMode } from "@/store/approvalMode";
 import { ApprovalModeControl } from "./ApprovalModeControl";
 import { buildChatSuggestions } from "./chatSuggestions";
 import { ContextBreakdown } from "./ContextBreakdown";
@@ -106,6 +108,31 @@ export function AiPanel({
   const [contextOpen, setContextOpen] = useState(false);
   const [skillDetail, setSkillDetail] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+
+  // 「+」菜单：能用现有能力接的直接执行，其余给出明确提示。
+  const onAddAction = (action: AddMenuAction) => {
+    if (action === "file") {
+      setMenu({ kind: "file", query: "" });
+      return;
+    }
+    if (action === "plan") {
+      setPlanOpen((value) => !value);
+      return;
+    }
+    if (action === "permission") {
+      const modes: Array<"ask" | "auto" | "full"> = ["ask", "auto", "full"];
+      const next = modes[(modes.indexOf(useApprovalMode.getState().mode) + 1) % modes.length];
+      useApprovalMode.getState().setMode(next);
+      toast.success(t(`chat.approval${next === "ask" ? "Ask" : next === "auto" ? "Auto" : "Full"}`));
+      return;
+    }
+    if (action === "model") {
+      openSettings("ai");
+      return;
+    }
+    toast.info(t("chat.add.unsupported"));
+  };
   const [renameTitle, setRenameTitle] = useState("");
   const [editTarget, setEditTarget] = useState<UiMessage | null>(null);
   const [editText, setEditText] = useState("");
@@ -1005,22 +1032,22 @@ export function AiPanel({
             disabled={!hasIndex}
             className="min-h-[56px] resize-none border-0 bg-transparent px-1 py-1 text-ui focus:ring-0"
           />
-          <div className="mt-1 flex items-center gap-1.5">
+          <div className="relative mt-1 flex items-center gap-1.5">
             <button
               type="button"
-              data-skill-trigger
-              onClick={() => {
-                setMenu((current) =>
-                  current?.kind === "skill" ? null : { kind: "skill", query: "" },
-                );
-                composerRef.current?.focus();
-              }}
-              title={t("chat.skillMenu")}
-              aria-label={t("chat.skillMenu")}
+              onClick={() => setAddOpen((value) => !value)}
+              title={t("chat.addMenu")}
+              aria-label={t("chat.addMenu")}
+              aria-expanded={addOpen}
               className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-line text-slate-500 transition hover:border-line-strong hover:text-slate-200"
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
+            <AddMenu
+              open={addOpen}
+              onClose={() => setAddOpen(false)}
+              onSelect={onAddAction}
+            />
             <ApprovalModeControl />
             <div className="ml-auto flex min-w-0 items-center gap-1.5">
               <button
