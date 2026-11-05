@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, ExternalLink, RefreshCw, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 
-import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input, Label } from "@/components/ui/Field";
 import { useI18n } from "@/i18n";
@@ -199,6 +198,19 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
     setResults((prev) => ({ ...prev, [kind]: undefined }));
   };
 
+  // 取消 / 保存放在测试连接旁边（卡片内），切换角色时同一个按钮组生效。
+  const formActions = (
+    <>
+      <Button variant="secondary" size="sm" onClick={() => closeSettings()}>
+        {t("common.cancel")}
+      </Button>
+      <Button variant="primary" size="sm" onClick={() => save.mutate()} loading={save.isPending}>
+        <Check className="h-3.5 w-3.5" />
+        {t("ai.save")}
+      </Button>
+    </>
+  );
+
   const llmPreset = providerOf(catalog, "llm", llm.provider);
   const embeddingPreset = providerOf(catalog, "embedding", embedding.provider);
   const rerankPreset = providerOf(catalog, "rerank", rerank.provider);
@@ -325,6 +337,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
               onChange={setLlm}
               onProvider={(id) => applyProvider("llm", id)}
               onTest={() => test.mutate("llm")}
+          actions={formActions}
               keySet={catalog.llm.api_key_set}
               keyHint={catalog.llm.api_key_hint}
             >
@@ -357,6 +370,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
               }}
               onProvider={(id) => applyProvider("embedding", id)}
               onTest={() => test.mutate("embedding")}
+          actions={formActions}
               keySet={catalog.embedding.api_key_set}
               keyHint={catalog.embedding.api_key_hint}
               extra={
@@ -380,6 +394,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
               onChange={setRerank}
               onProvider={(id) => applyProvider("rerank", id)}
               onTest={() => test.mutate("rerank")}
+          actions={formActions}
               keySet={catalog.rerank.api_key_set}
               keyHint={catalog.rerank.api_key_hint}
               extra={
@@ -403,48 +418,14 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
         ) : null}
       </div>
 
-      <div className="mt-4 rounded-xl border border-line bg-white/[0.02] p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="mono-label">Role models</span>
-          <span className="font-mono text-tiny uppercase tracking-wide text-slate-600">
-            from LLM_ROLE_MODELS
-          </span>
-        </div>
-        {Object.keys(catalog.llm.role_models ?? {}).length ? (
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {Object.entries(catalog.llm.role_models ?? {}).map(([role, model]) => (
-              <Badge key={role}>
-                {role} · {model}
-              </Badge>
-            ))}
-          </div>
-        ) : (
-          <p className="mt-2 text-micro leading-relaxed text-slate-600">
-            Set <span className="font-mono">LLM_ROLE_MODELS</span> in .env to route
-            planner / coder / reviewer to different models.
-          </p>
-        )}
-      </div>
-
-      <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-line pt-4">
-        <Button variant="secondary" onClick={() => closeSettings()}>
-          {t("common.cancel")}
-        </Button>
-        <Button variant="primary" onClick={() => save.mutate()} loading={save.isPending}>
-          <Check className="h-3.5 w-3.5" />
-          {t("ai.save")}
-        </Button>
-        {embeddingDirty && workspaceId ? (
+      {embeddingDirty && workspaceId ? (
+        <div className="mt-4 flex items-center gap-2 border-t border-line pt-4">
           <Button variant="secondary" onClick={() => reindex.mutate()} loading={reindex.isPending}>
             <RefreshCw className="h-3.5 w-3.5" />
             {t("ai.reindex")}
           </Button>
-        ) : null}
-        <span className="ml-auto font-mono text-tiny uppercase tracking-[0.1em] text-slate-600">
-          {t("ai.active")}: {catalog.llm.provider} / {catalog.embedding.provider}
-          {catalog.rerank.provider ? ` / ${catalog.rerank.provider}` : ""}
-        </span>
-      </div>
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -464,6 +445,7 @@ function ProviderCard({
   keyHint,
   extra,
   children,
+  actions,
 }: {
   kind: Kind;
   title: string;
@@ -479,6 +461,7 @@ function ProviderCard({
   keyHint: string | null;
   extra?: React.ReactNode;
   children?: React.ReactNode;
+  actions?: React.ReactNode;
 }) {
   const { t } = useI18n();
   const isCustom = preset?.custom ?? false;
@@ -721,6 +704,7 @@ function ProviderCard({
                 : `${t("ai.testFailed")} · ${result.detail}`}
             </span>
           ) : null}
+          {actions ? <span className="ml-auto flex items-center gap-2">{actions}</span> : null}
         </div>
       </div>
     </div>
