@@ -21,7 +21,6 @@ import { api } from "@/lib/api";
 import type { Conversation, Workspace } from "@/lib/types";
 import { cn, formatDateTime, formatNumber, timeAgo } from "@/lib/utils";
 import { useWorkspaceStore } from "@/store/workspace";
-import { SEND_BEHAVIORS, useSendBehavior } from "@/store/sendBehavior";
 import { useSettingsStore, type SettingsSection } from "@/store/settings";
 import { AiSettingsPanel } from "./AiSettingsPanel";
 import { AppSettingsRows } from "./AppSettingsRows";
@@ -48,8 +47,6 @@ export function SettingsDialog({
 }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const sendBehavior = useSendBehavior((state) => state.behavior);
-  const setSendBehavior = useSendBehavior((state) => state.setBehavior);
   const setCurrentWorkspace = useWorkspaceStore((state) => state.setCurrentWorkspace);
   const { open, section, setSection, closeSettings } = useSettingsStore();
   const workspaceId = workspace?.id;
@@ -205,43 +202,6 @@ export function SettingsDialog({
                   {t("set.removeWorkspace")}
                 </Button>
               </div>
-            </section>
-          </div>
-        ) : section === "chat" ? (
-          <div className="space-y-4">
-            <section className="panel p-4">
-              <div className="mono-label">{t("set.chat")}</div>
-              <p className="mt-1 text-xs text-slate-500">{t("set.chatHint")}</p>
-              <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                {SEND_BEHAVIORS.map((option) => {
-                  const isActive = sendBehavior === option.value;
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      onClick={() => setSendBehavior(option.value)}
-                      aria-pressed={isActive}
-                      className={cn(
-                        "rounded-xl border px-3 py-3 text-left transition",
-                        isActive
-                          ? "border-accent/40 bg-accent/[0.08] text-accent-soft"
-                          : "border-line bg-white/[0.02] text-slate-400 hover:border-line-strong hover:text-slate-200",
-                      )}
-                    >
-                      <span className="flex items-center gap-2">
-                        <span className="text-ui font-medium">{t(option.labelKey)}</span>
-                        {isActive ? <Check className="ml-auto h-3.5 w-3.5" /> : null}
-                      </span>
-                      <span className="mt-0.5 block text-meta text-slate-500">
-                        {t(option.hintKey)}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="mt-4 border-t border-line pt-3 text-meta text-slate-500">
-                {t("set.sendShortcutHint")}
-              </p>
             </section>
           </div>
         ) : section === "ai" ? (

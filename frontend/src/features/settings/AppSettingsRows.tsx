@@ -252,14 +252,17 @@ export function AppSettingsRows() {
           </SectionRow>
 
           <SectionRow title={t("set.sendBehavior")} hint={t("set.sendBehaviorHint")}>
-            <Dropdown
-              value={sendBehavior}
-              onChange={(value) => setSendBehavior(value as "queue" | "interject")}
-              options={SEND_BEHAVIORS.map((item) => ({
-                value: item.value,
-                label: t(item.labelKey),
-              }))}
-            />
+            <div className="flex flex-col items-end gap-1">
+              <Dropdown
+                value={sendBehavior}
+                onChange={(value) => setSendBehavior(value as "queue" | "interject")}
+                options={SEND_BEHAVIORS.map((item) => ({
+                  value: item.value,
+                  label: t(item.labelKey),
+                }))}
+              />
+              <span className="text-meta text-slate-500">{t("set.sendShortcutHint")}</span>
+            </div>
           </SectionRow>
 
           <SectionRow title={t("set.workSteps")} hint={t("set.workStepsHint")}>

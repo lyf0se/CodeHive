@@ -2,8 +2,6 @@ import { create } from "zustand";
 
 export type SettingsSection =
   | "general"
-  | "appearance"
-  | "chat"
   | "ai"
   | "memory"
   | "skills"
