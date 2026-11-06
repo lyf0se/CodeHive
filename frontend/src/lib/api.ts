@@ -24,6 +24,8 @@ import type {
   FsRoot,
   GitDiff,
   GitStatus,
+  HarnessProjectionResponse,
+  HarnessProjectionTarget,
   Health,
   ImpactResult,
   IndexJob,
@@ -49,6 +51,7 @@ import type {
   Skill,
   SkillDetail,
   TestRun,
+  TrajectoryProjectionResponse,
   Workspace,
   Worktree,
 } from "@/lib/types";
@@ -838,6 +841,20 @@ export const api = {
     ),
   getRunTests: (runId: string) => request<AgentTestReport>(`/agent-runs/${runId}/tests`),
   runEvents: (runId: string) => request<RunEvent[]>(`/agent-runs/${runId}/events`),
+
+  // Harness v2 H5：投影只读查询（docs/54）。run 流的 stream_id == run_id。
+  // target 为 "trajectory" 时返回精确的 TrajectoryProjectionState 类型；
+  // 其余 target 返回通用 envelope（chat / session-list 的 state 形状另行定义）。
+  harnessProjection: ((
+    streamId: string,
+    target: HarnessProjectionTarget = "trajectory",
+  ): Promise<HarnessProjectionResponse> =>
+    request<HarnessProjectionResponse>(
+      `/harness/streams/${encodeURIComponent(streamId)}/projection/${target}`,
+    )) as {
+    (streamId: string, target: "trajectory"): Promise<TrajectoryProjectionResponse>;
+    (streamId: string, target: HarnessProjectionTarget): Promise<HarnessProjectionResponse>;
+  },
 
   runTests: (id: string, body: { target?: string; timeout_seconds?: number }) =>
     request<TestRun>(`/workspaces/${id}/tests/run`, {

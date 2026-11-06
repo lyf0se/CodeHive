@@ -22,9 +22,16 @@ from app.agents.text_utils import sanitize_model_text
 from app.core import metrics
 from app.core.config import settings
 from app.core.db import SessionLocal
+from app.harness.knowledge import verify_answer_refs
+from app.harness.ledger_store import LedgerStore
+from app.harness.sse_ingest import (
+    WRITE_SIDE_INGEST_EVENTS,
+    v1_event_to_ledger_events,
+)
 from app.kb.citations import normalize_citations, verify_references
 from app.skills.commands import fill_command, is_dangerous_command, run_command
 
+from .ledger_hook import record_turn_safely
 from .persist import _save_assistant
 from .prepare import _collect_changed_files, _fallback_answer, _merge_citations
 from .tools import _chat_tool_set, _run_fork_skill, _run_tool_loop
@@ -33,6 +40,9 @@ from .types import PreparedChat, _changed_file_paths
 logger = logging.getLogger(__name__)
 
 SKILL_COMMAND_OUTPUT_CHARS = 4000
+
+# H2：SSE 事件登记进 ledger 失败时的降级计数（app/core/metrics.py 约定）。
+INGEST_FAILURE_METRIC = "chat.sse_ingest_failed"
 
 
 async def stream_answer(
@@ -64,6 +74,10 @@ async def stream_answer(
                 )
             elif event == "persisted":
                 persisted = True
+            # H2：每个 yield 点（_stream_answer 的全部事件都经此处转发）之后
+            # 登记进 ledger；只登记 WRITE_SIDE_INGEST_EVENTS，失败静默降级，
+            # 不改变 wire 形状与事件顺序。
+            await _ingest_event(event, payload, prepared)
             yield event, payload
     except asyncio.CancelledError:
         await _persist_partial_answer(prepared, content, steps, todos, persisted)
@@ -72,6 +86,48 @@ async def stream_answer(
         if not persisted:
             await _persist_partial_answer(prepared, content, steps, todos, persisted)
         interjections.unregister(str(prepared.conversation_id), stream)
+
+
+async def _ingest_event(
+    event: str, payload: dict[str, Any], prepared: PreparedChat
+) -> None:
+    """把一个 v1 SSE 事件在事件边界登记进 ledger（H2 写侧收口）。
+
+    只登记 :data:`WRITE_SIDE_INGEST_EVENTS` 中的事件（step/todo/approval/
+    question/error）；事件到 ledger 事件的翻译由纯函数
+    :func:`app.harness.sse_ingest.v1_event_to_ledger_events` 完成。其余事件：
+
+    - ``meta`` / ``done``：终态事实已由 ``record_turn_safely`` 的 2 条
+      ``user/message`` / ``assistant/message`` 覆盖，重复登记会双写；
+    - ``delta``：逐 token 瞬态片段，docs/25 §6.1「逐 token delta 不入库」；
+    - ``persisted`` / ``reasoning``：非 v1 事件，翻译函数返回空列表。
+
+    fail-closed 方向：每个事件用独立短事务（不复用调用方 session），任何
+    异常只记 warning + ``chat.sse_ingest_failed`` 降级计数，**绝不影响 SSE
+    流本身**，也不改变任何既有 yield / payload。
+    """
+    if event not in WRITE_SIDE_INGEST_EVENTS:
+        return
+    if prepared.workspace_id is None:
+        # ledger 事件的 workspace_id 是非空标识；缺失时跳过，不编造。
+        return
+    stream_id = str(prepared.conversation_id)
+    try:
+        async with SessionLocal() as session:
+            store = LedgerStore(session)
+            seq = await store.latest_seq(stream_id) + 1
+            for ledger_event in v1_event_to_ledger_events(
+                event,
+                payload,
+                stream_id=stream_id,
+                workspace_id=str(prepared.workspace_id),
+                seq=seq,
+            ):
+                await store.append(ledger_event)
+            await session.commit()
+    except Exception:  # noqa: BLE001 - ingest 失败绝不影响 SSE 流
+        metrics.record(INGEST_FAILURE_METRIC)
+        logger.warning("could not ingest SSE event to ledger", exc_info=True)
 
 
 async def _persist_partial_answer(
@@ -248,6 +304,23 @@ async def _stream_answer(
             check = await verify_references(
                 session, prepared.index_job_id, content, Path(prepared.root)
             )
+            # 第 2 刀（R2）：verify_references 之后追加并存旁路计算。
+            # 结果只记 debug 日志，不写回 done；done 既有字段值与语义不变。
+            if prepared.evidence_pack is not None:
+                # debug-only 旁路校验：位于落库临界区内，异常绝不能让整轮丢失。
+                try:
+                    verified_refs, unverified_refs = verify_answer_refs(
+                        content, prepared.evidence_pack
+                    )
+                    logger.debug(
+                        "evidence pack refs: verified=%d unverified=%d",
+                        len(verified_refs),
+                        len(unverified_refs),
+                    )
+                except Exception:  # noqa: BLE001 - debug-only side check must never break /chat
+                    logger.debug(
+                        "evidence pack ref check failed", exc_info=True
+                    )
             changed_files = await _collect_changed_files(prepared)
             message = await _save_assistant(
                 session,
@@ -259,6 +332,20 @@ async def _stream_answer(
                 todos,
                 changed_files,
             )
+            # H2：落库之后、通知「persisted」之前，把本轮写成 2 条 session 事件
+            # 并刷新 chat 投影。失败只在内部记警告/计数，不改变既有事件序列。
+            recorded = await record_turn_safely(
+                session,
+                conversation_id=prepared.conversation_id,
+                workspace_id=prepared.workspace_id,
+                question=prepared.question,
+                answer=content,
+                answer_message_id=message.id,
+                snapshot_id=str(prepared.index_job_id)
+                if prepared.index_job_id
+                else None,
+            )
+            logger.debug("chat ledger turn recorded=%s", recorded)
             if prepared.memory_ids:
                 try:
                     await archival_memory.mark_used(
@@ -302,14 +389,36 @@ async def _stream_answer(
         except Exception:
             metrics.record("chat.memory_extract_failed")
             logger.warning("could not schedule memory extraction", exc_info=True)
-    yield "done", {
-        "conversation_id": str(prepared.conversation_id),
-        "message_id": str(message.id),
+    yield "done", _done_payload(
+        conversation_id=prepared.conversation_id,
+        message_id=message.id,
+        citations=citations,
+        unverified_refs=check.unverified,
+        content=content,
+        rewritten_refs=len(rewritten),
+        changed_files=changed_files,
+    )
+
+
+def _done_payload(
+    *,
+    conversation_id: uuid.UUID,
+    message_id: uuid.UUID,
+    citations: list[Any],
+    unverified_refs: list[str],
+    content: str,
+    rewritten_refs: int,
+    changed_files: list[dict[str, str]],
+) -> dict[str, Any]:
+    """构造 SSE ``done`` 事件 payload（纯函数，便于无 DB 锁字段集合）。"""
+    return {
+        "conversation_id": str(conversation_id),
+        "message_id": str(message_id),
         "citations": [citation.model_dump() for citation in citations],
-        "unverified_refs": check.unverified,
+        "unverified_refs": unverified_refs,
         # 补全引用后的最终文本；前端用它替换流式过程中收到的短路径版本。
         "content": content,
-        "rewritten_refs": len(rewritten),
+        "rewritten_refs": rewritten_refs,
         "changed_files": changed_files,
     }
 

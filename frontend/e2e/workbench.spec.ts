@@ -41,6 +41,7 @@ async function mockApi(
     runs?: unknown[];
     tests?: unknown[];
     indexJobs?: unknown[];
+    skills?: unknown[];
     trees?: Record<string, unknown>;
     fileContent?: string;
   } = {},
@@ -257,7 +258,7 @@ async function mockApi(
     if (path.endsWith("/conversations")) {
       return route.fulfill({ json: options.conversations ?? [] });
     }
-    if (path.endsWith("/skills")) return route.fulfill({ json: [] });
+    if (path.endsWith("/skills")) return route.fulfill({ json: options.skills ?? [] });
     if (path.endsWith("/mcp")) return route.fulfill({ json: [] });
     if (/\/worktrees\/open$/.test(path)) {
       return route.fulfill({
@@ -315,6 +316,25 @@ async function mockApi(
           commits: [],
           error: "",
           base: base || "HEAD",
+        },
+      });
+    }
+    // Harness v2 H5：run 详情页会查询 trajectory 投影（docs/54/61）。返回空投影
+    // envelope（state 合法为空），避免页面因缺该接口拿到 {} 后取值崩溃。
+    if (/\/harness\/streams\/[^/]+\/projection\/trajectory$/.test(path)) {
+      return route.fulfill({
+        json: {
+          stream_id: "run-chat-1",
+          target: "trajectory",
+          last_seq: 0,
+          schema_version: 1,
+          state: {
+            run_id: "run-chat-1",
+            status: null,
+            nodes: {},
+            settlement: null,
+            last_seq: 0,
+          },
         },
       });
     }
@@ -509,7 +529,7 @@ test("opens the command palette and runs a command", async ({ page }) => {
   await palette.fill("新建");
   await page.keyboard.press("Enter");
   await expect(
-    page.getByPlaceholder("和 CodeHive 一起工作"),
+    page.getByPlaceholder("描述你想要构建的内容，/ 调用指令，@ 文件或对话"),
   ).toBeVisible();
 
   await page.keyboard.press("Control+Shift+P");
@@ -526,29 +546,46 @@ test("opens the command palette from the topbar", async ({ page }) => {
   await expect(page.getByPlaceholder("输入命令…")).toBeVisible();
 });
 
-test("switches the type scale and persists it", async ({ page }) => {
+test("switches the type scale from General settings and persists it", async ({ page }) => {
   await mockApi(page);
   await page.goto("/w/ws-1/code");
   await expect(page.locator("html")).toHaveAttribute("data-type-scale", "compact");
 
   await page.getByRole("button", { name: "设置" }).click();
-  await page.getByRole("button", { name: "外观" }).click();
+  await page.getByRole("button", { name: "通用" }).click();
   await expect(page.getByText("字号", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "标准" }).click();
+
+  const standard = page.getByTestId("type-scale-option-standard");
+  await expect(standard).toHaveAttribute("aria-pressed", "false");
+  await standard.click();
+  await expect(standard).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("type-scale-option-compact")).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
   await expect(page.locator("html")).toHaveAttribute("data-type-scale", "standard");
+  expect(
+    await page.evaluate(() => localStorage.getItem("codehive-type-scale")),
+  ).toBe("standard");
 
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-type-scale", "standard");
+  await page.getByRole("button", { name: "设置" }).click();
+  await page.getByRole("button", { name: "通用" }).click();
+  await expect(page.getByTestId("type-scale-option-standard")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
 });
 
-test("sets and persists the code font size", async ({ page }) => {
+test("sets and persists the code font size from General settings", async ({ page }) => {
   await mockApi(page);
   await page.goto("/w/ws-1/code");
   await page.getByRole("button", { name: "设置" }).click();
-  await page.getByRole("button", { name: "外观" }).click();
+  await page.getByRole("button", { name: "通用" }).click();
 
-  const follow = page.getByRole("checkbox", { name: "跟随界面字号" });
-  const slider = page.getByRole("slider", { name: "代码字号" });
+  const follow = page.getByTestId("code-font-follow");
+  const slider = page.getByTestId("code-font-slider");
   await expect(follow).toBeChecked();
   await expect(slider).toBeDisabled();
   await expect(page.getByTestId("code-font-preview")).toHaveCSS("font-size", "12px");
@@ -563,9 +600,17 @@ test("sets and persists the code font size", async ({ page }) => {
 
   await page.reload();
   await page.getByRole("button", { name: "设置" }).click();
-  await page.getByRole("button", { name: "外观" }).click();
-  await expect(page.getByRole("slider", { name: "代码字号" })).toHaveValue("14");
-  await expect(page.getByRole("checkbox", { name: "跟随界面字号" })).not.toBeChecked();
+  await page.getByRole("button", { name: "通用" }).click();
+  await expect(page.getByTestId("code-font-slider")).toHaveValue("14");
+  await expect(page.getByTestId("code-font-follow")).not.toBeChecked();
+  await expect(page.getByTestId("code-font-preview")).toHaveCSS("font-size", "14px");
+
+  // 重新勾选「跟随界面字号」：清除本地覆盖，回到当前档位（compact → 12px）的预设值。
+  await page.getByTestId("code-font-follow").check();
+  await expect(page.getByTestId("code-font-preview")).toHaveCSS("font-size", "12px");
+  expect(
+    await page.evaluate(() => localStorage.getItem("codehive-code-font-size")),
+  ).toBeNull();
 });
 
 test("toggles presentation mode and persists it", async ({ page }) => {
@@ -580,7 +625,7 @@ test("toggles presentation mode and persists it", async ({ page }) => {
 
   // 缩放后的布局仍能正常命中点击目标。
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
-  await expect(page.getByPlaceholder("和 CodeHive 一起工作")).toBeVisible();
+  await expect(page.getByPlaceholder("描述你想要构建的内容，/ 调用指令，@ 文件或对话")).toBeVisible();
 
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-presentation", "true");
@@ -721,7 +766,8 @@ test("collapses and expands message step details", async ({ page }) => {
 
   const toggle = page.getByRole("button", { name: "展开 / 收起步骤" });
   await expect(toggle).toBeVisible();
-  await expect(toggle).toContainText("2 步");
+  // 折叠头现在是「过程类型标签」而非步数：两步都是工具调用，故显示“已调用工具”。
+  await expect(toggle).toContainText("已调用工具");
   await expect(page.getByText("path=app.py")).not.toBeVisible();
 
   await toggle.click();
@@ -762,7 +808,7 @@ test("starts a change run from chat and links its patch files", async ({ page })
   );
   await page.goto("/w/ws-1/code");
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
-  const composer = page.getByPlaceholder("和 CodeHive 一起工作");
+  const composer = page.getByPlaceholder("描述你想要构建的内容，/ 调用指令，@ 文件或对话");
   await composer.fill("Implement the change");
   await page
     .getByRole("button", { name: "用当前输入提交一个变更运行" })
@@ -978,7 +1024,7 @@ test("inserts a diff selection into the AI composer", async ({ page }) => {
   await expect(ask).toBeVisible();
   await ask.click();
 
-  const composer = page.getByPlaceholder("和 CodeHive 一起工作");
+  const composer = page.getByPlaceholder("描述你想要构建的内容，/ 调用指令，@ 文件或对话");
   await expect(composer).toBeVisible();
   await expect(composer).toHaveValue(/app\.py:2/);
   await expect(composer).toHaveValue(/print\('hello world'\)/);
@@ -1011,7 +1057,7 @@ test("adds a diff comment and sends it to chat", async ({ page }) => {
   await expect(page.getByText("这行改动需要补测试")).toBeVisible();
 
   await page.getByRole("button", { name: "发送到会话", exact: true }).click();
-  const composer = page.getByPlaceholder("和 CodeHive 一起工作");
+  const composer = page.getByPlaceholder("描述你想要构建的内容，/ 调用指令，@ 文件或对话");
   await expect(composer).toBeVisible();
   await expect(composer).toHaveValue(/这行改动需要补测试/);
   await expect(composer).toHaveValue(/print\('hello world'\)/);
@@ -1051,7 +1097,7 @@ test("switches conversation tabs and keeps drafts", async ({ page }) => {
   });
   await page.goto("/w/ws-1/code");
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
-  const composer = page.getByPlaceholder("和 CodeHive 一起工作");
+  const composer = page.getByPlaceholder("描述你想要构建的内容，/ 调用指令，@ 文件或对话");
 
   await page.getByRole("button", { name: "会话记录" }).click();
   await page.getByRole("button", { name: /^First task/ }).click();
@@ -1278,7 +1324,7 @@ test("renders a question inline and records the answer", async ({ page }) => {
   await page.goto("/w/ws-1/code");
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
 
-  const composer = page.getByPlaceholder("和 CodeHive 一起工作");
+  const composer = page.getByPlaceholder("描述你想要构建的内容，/ 调用指令，@ 文件或对话");
   await composer.fill("Please change something");
   await composer.press("Enter");
 
@@ -1290,9 +1336,15 @@ test("renders a question inline and records the answer", async ({ page }) => {
   await expect(page.getByText("Which file should I change?")).toBeVisible();
   await page.getByRole("button", { name: "a.py" }).click();
 
-  await expect(page.getByText("Which file should I change?")).toBeVisible();
-  await expect(page.getByText(/回答.*a\.py/)).toBeVisible();
+  // 已作答的内联提问会从页面移除（MessageList.tsx 注释：给出选择后应消失），
+  // 但答案仍会写入 chatInteractions store 并持久化。
+  await expect(page.getByText("Which file should I change?")).toHaveCount(0);
   await expect(page.locator(".absolute.inset-0.z-30")).toHaveCount(0);
+  const storedInteractions = await page.evaluate(() =>
+    localStorage.getItem("codehive-chat-interactions"),
+  );
+  expect(storedInteractions).toContain("int-1");
+  expect(storedInteractions).toContain("a.py");
 });
 
 test("opens a read-only doc preview with source toggle", async ({ page }) => {
@@ -1355,7 +1407,7 @@ test("opens the AI panel and session history", async ({ page }) => {
   await page.goto("/w/ws-1/code");
 
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
-  await expect(page.getByPlaceholder("和 CodeHive 一起工作")).toBeVisible();
+  await expect(page.getByPlaceholder("描述你想要构建的内容，/ 调用指令，@ 文件或对话")).toBeVisible();
   await expect(page.getByText("推荐问题")).toBeVisible();
   await expect(
     page.getByRole("complementary", { name: "AI 助手" }).getByText("CodeHive").first(),
@@ -1369,15 +1421,25 @@ test("opens the AI panel and session history", async ({ page }) => {
 });
 
 test("closes the skill menu when clicking outside", async ({ page }) => {
-  await mockApi(page);
+  // bdc11fb 起「智能体」独立按钮已被「+」添加菜单取代，斜杠/加号共用同一命令
+  // 菜单（6bbf652）；技能分组「智能体」由工作区技能列表填充。这里注入一个技能
+  // 以覆盖「打开技能菜单 → 点击外部收起」的行为。
+  await mockApi(page, {
+    skills: [{ name: "review", description: "审查改动" }],
+  });
   await page.goto("/w/ws-1/code");
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
 
-  await page.getByRole("button", { name: "智能体", exact: true }).click();
-  await expect(page.getByText("/remember")).toBeVisible();
+  const composer = page.getByPlaceholder("描述你想要构建的内容，/ 调用指令，@ 文件或对话");
+  await composer.click();
+  // 输入「/」打开命令菜单，技能分组「智能体」列出该技能。
+  await composer.fill("/");
+  await expect(page.getByText("智能体", { exact: true })).toBeVisible();
+  await expect(page.getByText("review", { exact: true })).toBeVisible();
 
-  await page.getByPlaceholder("和 CodeHive 一起工作").click();
-  await expect(page.getByText("/remember")).toHaveCount(0);
+  // 点击输入框（菜单之外）收起菜单。
+  await composer.click();
+  await expect(page.getByText("review", { exact: true })).toHaveCount(0);
 });
 
 test("requires confirmation before enabling full access", async ({ page }) => {

@@ -280,6 +280,17 @@ LLM_API_KEY=
 - [Superpowers 方法论分析](docs/22-superpowers-analysis.md)
 - [DSH 整体设计对齐](docs/24-dsh-architecture-alignment.md)
 
+### Harness v2（docs/25–32）
+
+- [Harness v2 总体设计](docs/25-codehive-harness-v2.md)
+- [切片合订（一）H0–H2：契约冻结 / D07 ADR / 不变量 / EvidencePack / 数据表 / Ledger repository](docs/26-harness-v2-slices-h0-h2.md)
+- [切片合订（二）H2–H3：ToolPipeline / 审批 / 沙箱 / follow-page / GraphCompiler / 并发治理](docs/27-harness-v2-slices-h2-h3.md)
+- [切片合订（三）H3–H4：测试卫生 / 投影端点 / 装配治理 / run 四表 / 重放 e2e / 工具桥](docs/28-harness-v2-slices-h3-h4.md)
+- [切片合订（四）H4–H5：benchmark v2 / 写链闭环 / api/v2 / 前端 trajectory / ModelMessage 投影](docs/29-harness-v2-slices-h4-h5.md)
+- [切片合订（五）H5–H7：follow header / ImpactGraph / messages 投影 / SessionClient / node provider](docs/30-harness-v2-slices-h5-h7.md)
+- [最终验证：build + Playwright e2e / 多 worker 零副作用 / v1 SSE 逐字段 / 增量投影 / Alembic 演练](docs/31-harness-v2-final-verification.md)
+- [Harness v2 完成度终审报告（23 条 Phase 退出条件）](docs/32-harness-v2-completion-audit.md)
+
 ## 示例项目
 
 | 项目 | 语言 | 内容 | 测试 |
@@ -311,7 +322,9 @@ Settings → Appearance 中切换。
 3.9 倍。结论是「固定分工足够、自适应委派当前不划算」，详见 `docs/09-evaluation.md`
 第 16 节，包括负面结果与失败分类。
 
-尚未实现：无（Phase 1–3 的核心链路均已落地；未做的只有更大规模的实验复核）。
+Harness v2 切片进度见 docs/26–32；各阶段未实现项见对应文档『明确未完成』节。Phase 级完成度与残留项见 [docs/32 审计](docs/32-harness-v2-completion-audit.md)（23/23 完全满足）。
+
+尚未实现：v1 功能无已知未实现项（更大规模的实验复核除外）；Harness v2 残留见 [docs/32 审计](docs/32-harness-v2-completion-audit.md)（Phase 级退出条件 23/23 完全满足；唯一残留是四臂 LLM 编排质量对比——环境依赖，本仓无可用 LLM 评测环境，管级可比与真实检索指标均已实证）。
 
 ## 许可
 

@@ -6,6 +6,13 @@ import { useI18n, useLocaleStore } from "@/i18n";
 import { SEND_BEHAVIORS, useSendBehavior } from "@/store/sendBehavior";
 import { CHAT_FONT_MAX, CHAT_FONT_MIN, useUiPrefs } from "@/store/uiPrefs";
 import { useThemeStore, type ThemeMode } from "@/store/theme";
+import {
+  CODE_FONT_MAX,
+  CODE_FONT_MIN,
+  TYPE_SCALES,
+  presetCodeFont,
+  useTypeScaleStore,
+} from "@/store/typeScale";
 import { cn } from "@/lib/utils";
 
 /**
@@ -95,6 +102,12 @@ export function AppSettingsRows() {
   const setApprovalMode = useApprovalMode((state) => state.setMode);
   const sendBehavior = useSendBehavior((state) => state.behavior);
   const setSendBehavior = useSendBehavior((state) => state.setBehavior);
+  const typeScale = useTypeScaleStore((state) => state.scale);
+  const setTypeScale = useTypeScaleStore((state) => state.setScale);
+  const codeFontSize = useTypeScaleStore((state) => state.codeFontSize);
+  const setCodeFontSize = useTypeScaleStore((state) => state.setCodeFontSize);
+  const followCodeFont = codeFontSize === null;
+  const effectiveCodeFont = codeFontSize ?? presetCodeFont(typeScale);
 
   const fontOptions = [];
   for (let size = CHAT_FONT_MIN; size <= CHAT_FONT_MAX; size += 1) {
@@ -158,6 +171,73 @@ export function AppSettingsRows() {
               })}
             </div>
           </div>
+
+          <SectionRow title={t("set.typeScale")} hint={t("set.typeScaleHint")}>
+            <div className="flex flex-wrap gap-2">
+              {TYPE_SCALES.map((option) => {
+                const active = typeScale === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    onClick={() => setTypeScale(option.value)}
+                    aria-pressed={active}
+                    data-testid={`type-scale-option-${option.value}`}
+                    className={cn(
+                      "rounded-lg border px-3 py-1.5 text-[13px] transition",
+                      active
+                        ? "border-accent/50 bg-accent/[0.08] text-slate-100"
+                        : "border-line/70 bg-transparent text-slate-300 hover:border-line-strong hover:bg-white/[0.04]",
+                    )}
+                  >
+                    {t(option.labelKey)}
+                  </button>
+                );
+              })}
+            </div>
+          </SectionRow>
+
+          <SectionRow title={t("set.codeFont")} hint={t("set.codeFontHint")}>
+            <div className="flex flex-col items-end gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-3">
+                <input
+                  type="range"
+                  min={CODE_FONT_MIN}
+                  max={CODE_FONT_MAX}
+                  step={0.5}
+                  value={effectiveCodeFont}
+                  onChange={(event) => setCodeFontSize(Number(event.target.value))}
+                  disabled={followCodeFont}
+                  aria-label={t("set.codeFont")}
+                  data-testid="code-font-slider"
+                  className="h-1.5 w-40 accent-[var(--color-accent)] disabled:opacity-40"
+                />
+                <span className="w-12 text-right font-mono text-[13px] text-slate-500">
+                  {effectiveCodeFont}px
+                </span>
+                <label className="flex items-center gap-1.5 text-[13px] text-slate-500">
+                  <input
+                    type="checkbox"
+                    checked={followCodeFont}
+                    onChange={(event) =>
+                      setCodeFontSize(event.target.checked ? null : effectiveCodeFont)
+                    }
+                    data-testid="code-font-follow"
+                    className="h-3 w-3 accent-[var(--color-accent)]"
+                  />
+                  {t("set.codeFontFollow")}
+                </label>
+              </div>
+              <div
+                data-testid="code-font-preview"
+                className="w-[20rem] max-w-full rounded-lg border border-line bg-ink-950/40 px-3 py-2 font-mono text-slate-300"
+                style={{ fontSize: `${effectiveCodeFont}px`, lineHeight: 1.68 }}
+              >
+                <span className="text-accent-soft">const</span> answer ={" "}
+                <span className="text-amber">42</span>;
+              </div>
+            </div>
+          </SectionRow>
 
           <SectionRow title={t("set.fontSize")} hint={t("set.fontSizeHint")}>
             <div className="flex items-center gap-2">

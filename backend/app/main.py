@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 
+from app.api import harness_commands, harness_events
 from app.api.router import api_router
 from app.core.auth import require_api_token
 from app.core.config import settings
@@ -100,6 +101,8 @@ app.add_exception_handler(AppError, app_error_handler)
 app.add_exception_handler(Exception, unhandled_error_handler)
 
 app.include_router(api_router, prefix=settings.api_prefix)
+app.include_router(harness_events.router)
+app.include_router(harness_commands.router)
 
 
 @app.get("/", include_in_schema=False)

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from app.agents.chat_tools import run_builtin
+from app.agents.chat_tools import BUILTIN_NAMES, BUILTIN_SCHEMAS, run_builtin
 
 
 @pytest.mark.asyncio
@@ -193,3 +193,22 @@ async def test_grep_respects_max_results_and_invalid_pattern(tmp_path: Path) -> 
         root=tmp_path,
     )
     assert broken["ok"] is False
+
+
+def test_apply_patch_is_declared_in_builtin_schemas() -> None:
+    """H3 终收口防回归：apply_patch 必须保留在 BUILTIN_SCHEMAS（写链闭环的模型入口）。"""
+    assert "apply_patch" in BUILTIN_NAMES
+    schema = next(
+        item
+        for item in BUILTIN_SCHEMAS
+        if item["function"]["name"] == "apply_patch"
+    )
+    function = schema["function"]
+    # 参数契约：必填且只有一个字符串参数 patch。
+    assert function["parameters"]["required"] == ["patch"]
+    assert set(function["parameters"]["properties"]) == {"patch"}
+    assert function["parameters"]["properties"]["patch"]["type"] == "string"
+    # 描述必须向模型声明「需人工批准、未批准前零副作用」。
+    description = function["description"]
+    assert "Requires human approval before any disk write" in description
+    assert "零副作用" in description

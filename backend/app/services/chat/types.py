@@ -10,6 +10,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.harness.contracts import EvidencePack
 from app.kb.retrieval import RetrievedChunk
 from app.schemas.chat import ChangedFileOut, Citation
 from app.services import git_service
@@ -65,6 +66,8 @@ class PreparedChat:
     approval_mode: str = "ask"
     plan_mode: bool = False
     changed_files: list[dict[str, str]] = field(default_factory=list)
+    # 第 2 刀：EvidencePack 接入检索链路；默认 None，旧调用点零改动。
+    evidence_pack: EvidencePack | None = None
 
 
 def _changed_file_paths(files: list[dict[str, str]]) -> list[str]:

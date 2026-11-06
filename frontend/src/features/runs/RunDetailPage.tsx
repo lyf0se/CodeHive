@@ -31,6 +31,26 @@ import type { Citation, RunDetail } from "@/lib/types";
 import { cn, formatDuration, timeAgo } from "@/lib/utils";
 import { PrPanel } from "./PrPanel";
 import { SpecGraph, hasSpecContent, type RunSpec } from "./SpecGraph";
+import { TrajectoryPanel } from "./TrajectoryPanel";
+
+/** trajectory projection 的 run 终态（trajectory_fold 白名单），终态后停止轮询。 */
+const TRAJECTORY_TERMINAL = ["completed", "failed", "cancelled", "superseded", "needs_human"];
+
+/**
+ * Harness v2 H5（docs/61）：trajectory 投影轮询节奏。
+ *
+ * - 非终态（`running` / `pending` / `needs_human` 之外的未知值，或 `null`）→ 1.8s
+ *   继续轮询，与既有 `api.getRun` 的节奏对齐；
+ * - 进入终态（`completed` / `failed` / `cancelled` / `superseded` / `needs_human`）→
+ *   返回 `false` 停止 refetch，避免 run 结束后空转。
+ *
+ * 抽成纯函数便于单测覆盖「终态停止 refetch」而不依赖假计时器。
+ */
+export function trajectoryRefetchInterval(
+  status: string | null | undefined,
+): number | false {
+  return status && TRAJECTORY_TERMINAL.includes(status) ? false : 1800;
+}
 
 type ResultCitation = Citation;
 
@@ -87,6 +107,16 @@ export default function RunDetailPage() {
     queryKey: ["run-tests", runId],
     queryFn: () => api.getRunTests(runId!),
     enabled: Boolean(runId),
+  });
+
+  // Harness v2 H5（docs/54 / docs/61）：trajectory 投影只读查询。run 流的
+  // stream_id == run_id（run_engine.py:1383）。轮询节奏对齐既有 run 轮询的
+  // 1.8s；投影进入终态后停止。数据经 props 注入 TrajectoryPanel（组件本身不发请求）。
+  const trajectory = useQuery({
+    queryKey: ["trajectory", runId],
+    queryFn: () => api.harnessProjection(runId!, "trajectory"),
+    enabled: Boolean(runId),
+    refetchInterval: (query) => trajectoryRefetchInterval(query.state.data?.state.status),
   });
 
   const approve = useMutation({
@@ -149,6 +179,13 @@ export default function RunDetailPage() {
   }
 
   const detail = run.data;
+  // Harness v2 H5（docs/61）：优先消费 trajectory projection 的 run 状态。
+  // `state.status` 非空（投影有数据）时用它渲染「状态徽章 / Trajectory 区」；
+  // 为空（历史 run / 引擎未接线 → `status: null`、`last_seq: 0`）时回退到
+  // `api.getRun` 的 `detail.status`，其余区块与 fallback 渲染保持改动前一致。
+  const projectionState = trajectory.data?.state ?? null;
+  const projectionStatus = projectionState?.status ?? null;
+  const runStatus = projectionStatus ?? detail.status;
   const answer = typeof detail.result.answer === "string" ? detail.result.answer : "";
   const citations = Array.isArray(detail.result.citations)
     ? (detail.result.citations as ResultCitation[])
@@ -231,7 +268,9 @@ export default function RunDetailPage() {
           <div className="flex flex-wrap items-start gap-3">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
-                <StatusBadge status={detail.status} />
+                <span data-testid="run-status-badge">
+                  <StatusBadge status={runStatus} />
+                </span>
                 <Badge>{detail.task_type}</Badge>
                 <Badge>{detail.agent_mode}</Badge>
                 <span className="font-mono text-micro text-slate-600">
@@ -298,6 +337,12 @@ export default function RunDetailPage() {
         <div className="grid gap-4 @5xl:grid-cols-[minmax(0,1fr)_340px]">
           <div className="min-w-0 space-y-4">
             <AgentFlow steps={detail.steps} status={detail.status} />
+
+            <TrajectoryPanel
+              state={projectionState}
+              lastSeq={trajectory.data?.last_seq ?? 0}
+              isLoading={trajectory.isLoading}
+            />
 
             {delegations.length ? (
               <section className="panel p-5">

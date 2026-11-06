@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import uuid
@@ -26,8 +27,10 @@ from app.agents.prompt_guard import scan_untrusted, wrap_untrusted
 from app.core import metrics
 from app.core.config import settings
 from app.core.errors import AppError, ConflictError, NotFoundError
+from app.harness.contracts import EvidencePack
+from app.harness.knowledge import build_evidence_pack, build_query_plan
 from app.kb.insights import render_repo_map
-from app.kb.retrieval import hybrid_search, pack_context, rerank_preferred
+from app.kb.retrieval import RetrievedChunk, hybrid_search, pack_context, rerank_preferred
 from app.models.chat import Conversation, Message
 from app.models.enums import MessageRole
 from app.models.index import IndexJob
@@ -99,6 +102,46 @@ def _fallback_answer(hits) -> str:
         lines.append(f"- {label} · 融合得分 {hit.score:.4f} · 来源 {'/'.join(hit.sources)}")
     lines.append("\n配置 `LLM_API_KEY` 后可获得生成式回答。")
     return "\n".join(lines)
+
+
+def _fallback_artifact_hash(hit: Any) -> str:
+    """``content_hash`` 缺/空时的兜底：与 ``Chunk.content_hash`` 同构的正文摘要。
+
+    ``build_evidence_pack`` 要求每个 hit 都有非空 ``artifact_hash``；真实召回里
+    ``Chunk.content_hash`` 是 ``sha256(正文)``（kb/chunking.py:23），缺列时用同一
+    算法补齐，既不改变正常路径，也保证单条空 hash 不会让 ``/chat`` 抛 500（R7）。
+    """
+    content = getattr(hit, "content", "") or ""
+    return hashlib.sha256(str(content).encode("utf-8")).hexdigest()
+
+
+def _build_chat_evidence_pack(
+    hits: list[RetrievedChunk],
+    *,
+    query_id: str,
+    pack_id: str,
+    snapshot_id: str,
+    query: str,
+    top_k: int,
+) -> EvidencePack | None:
+    """构造 EvidencePack；任何异常降级为 ``None``，绝不让 ``/chat`` 500（R7）。
+
+    K1/K4 只绑定现有活动代 ``workspace.active_index_job_id``，不建表、不写库、
+    不引入 feature flag（R5/R6）。独立成函数便于无 DB 直接验证保护路径。
+    """
+    try:
+        plan = build_query_plan(query_id, "locate", snapshot_id, query, top_k=top_k)
+        return build_evidence_pack(
+            pack_id,
+            plan.query_id,
+            snapshot_id,
+            hits,
+            artifact_hash_resolver=_fallback_artifact_hash,
+        )
+    except Exception:
+        metrics.record("chat.evidence_pack_failed")
+        logger.warning("could not build evidence pack", exc_info=True)
+        return None
 
 
 async def _snapshot_worktree(
@@ -294,6 +337,23 @@ async def prepare_chat(
         for hit in hits
     ]
 
+    # 第 2 刀（R5/R7）：把本次召回装订成 EvidencePack，绑定现有活动代
+    # str(workspace.active_index_job_id)；纯内存构造，不改下面的上下文渲染（R3）。
+    snapshot_id = str(workspace.active_index_job_id)
+    query_key = hashlib.sha256(f"{snapshot_id}:{question}".encode("utf-8")).hexdigest()[:16]
+    # 活动代缺失时不构造指向字面量 "None" 的假快照（prepare_chat 上游已拒绝，
+    # 这里只做防御，不改 str(...) 口径）。
+    evidence_pack: EvidencePack | None = None
+    if workspace.active_index_job_id is not None:
+        evidence_pack = _build_chat_evidence_pack(
+            hits,
+            query_id=f"chat:{query_key}",
+            pack_id=f"pack:{query_key}",
+            snapshot_id=snapshot_id,
+            query=question,
+            top_k=payload.top_k,
+        )
+
     parts: list[str] = []
     mention_block = render_mentions(mentions)
     if mention_block:
@@ -430,6 +490,7 @@ async def prepare_chat(
         changes_before=changes_before,
         approval_mode=payload.approval_mode,
         plan_mode=payload.plan_mode,
+        evidence_pack=evidence_pack,
     )
 
 

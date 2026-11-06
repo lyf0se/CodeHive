@@ -36,12 +36,17 @@ class RetrievedChunk:
     symbol_name: str | None = None
     symbol_id: uuid.UUID | None = None
     content: str = ""
+    # 对应 Chunk.content_hash（models/index.py:137）。build_evidence_pack 把它当
+    # artifact_hash 用；空串表示该 hit 未带哈希，由 prepare 侧 resolver 兜底。
+    content_hash: str = ""
 
     @property
     def preview(self) -> str:
         return _preview(self.content)
 
     def to_dict(self) -> dict[str, Any]:
+        # content_hash 刻意不进 to_dict：该字典是 agent-run step payload 的可观察
+        # 形状（app/agents/orchestrator.py），R1–R10 未要求改变它。
         return {
             "chunk_id": str(self.chunk_id),
             "symbol_id": str(self.symbol_id) if self.symbol_id else None,
@@ -94,6 +99,7 @@ def _fuse(
 
 
 def _select_columns():
+    # content_hash 追加在末尾，保持 row[0..6] 的既有语义不变（第 2 刀 R7）。
     return (
         Chunk.id,
         Chunk.content,
@@ -102,7 +108,17 @@ def _select_columns():
         RepoFile.path,
         Symbol.name,
         Chunk.symbol_id,
+        Chunk.content_hash,
     )
+
+
+def _row_content_hash(row: Any) -> str:
+    """从检索行取 ``Chunk.content_hash``；兼容不含该列的桩行 / 旧形状行。"""
+    if len(row) > 7:
+        value = row[7]
+        if isinstance(value, str) and value:
+            return value
+    return ""
 
 
 def _stable_vector_order(rows: Sequence[Any]) -> list[Any]:
@@ -113,10 +129,12 @@ def _stable_vector_order(rows: Sequence[Any]) -> list[Any]:
     tie-break 在 Python 侧做，结果序与旧的 SQL `ORDER BY distance, md5()`
     完全一致，评测可复现性不受影响。
     """
+    # add_columns 追加的 distance/kw_score 永远是最后一列；用负索引读取，
+    # 这样 _select_columns() 增选 content_hash 后该键仍指向同一列。
     return sorted(
         rows,
         key=lambda row: (
-            row[7],
+            row[-1],
             hashlib.md5(str(row[1]).encode("utf-8")).hexdigest(),
         ),
     )
@@ -290,6 +308,7 @@ async def hybrid_search(
                 symbol_name=row[5],
                 symbol_id=row[6],
                 content=row[1],
+                content_hash=_row_content_hash(row),
             )
         )
     if rerank and results:

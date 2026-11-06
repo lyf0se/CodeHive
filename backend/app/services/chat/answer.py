@@ -18,10 +18,12 @@ from app.agents import memory_store as archival_memory
 from app.agents.gateway import LLMGateway
 from app.agents.text_utils import sanitize_model_text
 from app.core.config import settings
+from app.harness.knowledge import verify_answer_refs
 from app.kb.citations import normalize_citations, verify_references
 from app.models.workspace import Workspace
 from app.schemas.chat import ChatRequest, ChatResponse
 
+from .ledger_hook import record_turn_safely
 from .persist import _save_assistant
 from .prepare import (
     _collect_changed_files,
@@ -86,6 +88,22 @@ async def answer_question(
     check = await verify_references(
         db, prepared.index_job_id, content, Path(prepared.root)
     )
+    # 第 2 刀（R2）：verify_references 之后追加并存旁路计算 verify_answer_refs。
+    # 结果只记 debug 日志，不写回 ChatResponse；unverified_refs 的值与语义、
+    # 以及 citations / content 等既有字段全部保持原样（不改 wire 形状）。
+    if prepared.evidence_pack is not None:
+        # debug-only 旁路校验：任何异常都不得影响 /chat 主链路。
+        try:
+            verified_refs, unverified_refs = verify_answer_refs(
+                content, prepared.evidence_pack
+            )
+            logger.debug(
+                "evidence pack refs: verified=%d unverified=%d",
+                len(verified_refs),
+                len(unverified_refs),
+            )
+        except Exception:  # noqa: BLE001 - debug-only side check must never break /chat
+            logger.debug("evidence pack ref check failed", exc_info=True)
     changed_files = await _collect_changed_files(prepared)
     assistant_message = await _save_assistant(
         db,
@@ -96,6 +114,18 @@ async def answer_question(
         steps=steps,
         changed_files=changed_files,
     )
+    # H2：把本轮问答写成 2 条 session 事件并刷新 chat 投影。
+    # 返回值只用于调试；任何失败都在 record_turn_safely 内部消化，不影响 /chat。
+    recorded = await record_turn_safely(
+        db,
+        conversation_id=prepared.conversation_id,
+        workspace_id=prepared.workspace_id,
+        question=prepared.question,
+        answer=content,
+        answer_message_id=assistant_message.id,
+        snapshot_id=str(prepared.index_job_id) if prepared.index_job_id else None,
+    )
+    logger.debug("chat ledger turn recorded=%s", recorded)
     memory_store.schedule_consolidation(Path(prepared.root))
     if prepared.memory_ids:
         try:

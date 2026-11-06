@@ -376,6 +376,51 @@ export interface RunEvent {
   at: string;
 }
 
+// ---- Harness v2 H5：投影只读接口（docs/54）----
+// 后端：GET /api/harness/streams/{stream_id}/projection/{target}（只读，不落库）。
+// state 字段与 backend/app/harness/projections.py 的 trajectory_fold 产出对齐。
+
+export type HarnessProjectionTarget = "chat" | "trajectory" | "session-list";
+
+export interface TrajectoryProjectionNode {
+  /** pending/running/completed/failed/cancelled/blocked/superseded/needs_human */
+  status: string;
+  /** node/started 次数（含失败重试） */
+  attempts?: number;
+  started_at_seq?: number | null;
+  finished_seq?: number | null;
+  error?: string | null;
+}
+
+export interface TrajectoryProjectionState {
+  run_id: string | null;
+  status:
+    | "running"
+    | "completed"
+    | "failed"
+    | "cancelled"
+    | "superseded"
+    | "needs_human"
+    | null;
+  nodes: Record<string, TrajectoryProjectionNode>;
+  /** 最近一次 run/settled 的 payload（附 _seq 锚点）；无结算时为 null */
+  settlement: (Record<string, unknown> & { _seq?: number }) | null;
+  last_seq: number;
+}
+
+export interface HarnessProjectionResponse {
+  stream_id: string;
+  target: HarnessProjectionTarget;
+  last_seq: number;
+  schema_version: number;
+  /** 通用 envelope：state 形状随 target 不同，具体投影用子接口窄化。 */
+  state: unknown;
+}
+
+export interface TrajectoryProjectionResponse extends HarnessProjectionResponse {
+  state: TrajectoryProjectionState;
+}
+
 export interface Skill {
   name: string;
   description: string;

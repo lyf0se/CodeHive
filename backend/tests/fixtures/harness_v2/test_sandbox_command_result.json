@@ -1,0 +1,65 @@
+{
+  "schema": "codehive.harness.v2.h0.test_sandbox",
+  "round": "R10",
+  "purpose": "冻结受控进程执行的结果契约：CommandResult 的字段顺序与类型、SubprocessSandbox 的 enforcement=partial、成功与超时两条真实执行路径的判定值",
+  "boundary": "结构性 golden（执行边界）：只冻结 CommandResult 的字段集合/顺序/类型、ok 派生语义、超时映射（timed_out=True 且 returncode=-1）与 SubprocessSandbox 的能力事实；不冻结具体命令的输出文本与耗时数值，也不覆盖 DockerSandbox（本仓无 Docker 环境）。测试用 python -c \"print(1)\" 真实跑一次来比对形状，输出 1 是这次真实执行的产物，不是承诺任何业务输出。",
+  "sources": {
+    "enforcement_enum": "backend/app/harness/contracts.py:83",
+    "probe_sandbox": "backend/app/harness/sandbox.py:121",
+    "command_result": "backend/app/harness/sandbox.py:177",
+    "execute": "backend/app/harness/sandbox.py:222",
+    "subprocess_availability": "backend/app/harness/sandbox.py:312",
+    "subprocess_run_command": "backend/app/harness/sandbox.py:322",
+    "ssot": "docs/26-harness-v2-slices-h0-h2.md:2105"
+  },
+  "result_fields": [
+    {"name": "returncode", "type": "int"},
+    {"name": "stdout", "type": "str"},
+    {"name": "stderr", "type": "str"},
+    {"name": "duration_s", "type": "float"},
+    {"name": "enforcement", "type": "Enforcement"},
+    {"name": "timed_out", "type": "bool"}
+  ],
+  "derived_properties": ["ok"],
+  "enforcement_values": {
+    "full": "full",
+    "partial": "partial",
+    "not_applicable": "not_applicable"
+  },
+  "provider": {
+    "name": "subprocess",
+    "availability": {
+      "full": false,
+      "partial": true,
+      "enforcement": "partial"
+    }
+  },
+  "cases": [
+    {
+      "name": "success",
+      "argv": ["{python}", "-c", "print(1)"],
+      "timeout_s": null,
+      "expected": {
+        "returncode": 0,
+        "stdout": "1\n",
+        "stderr": "",
+        "timed_out": false,
+        "enforcement": "partial",
+        "ok": true
+      }
+    },
+    {
+      "name": "timeout",
+      "argv": ["{python}", "-c", "import time; time.sleep(30)"],
+      "timeout_s": 0.2,
+      "expected": {
+        "returncode": -1,
+        "stdout": "",
+        "stderr": "command timed out after 0.2s",
+        "timed_out": true,
+        "enforcement": "partial",
+        "ok": false
+      }
+    }
+  ]
+}

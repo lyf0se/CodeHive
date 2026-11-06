@@ -88,7 +88,7 @@ PENDING
 
 规则：
 
-- 黑板是唯一事实源；Agent 之间不直接传自然语言消息。
+- **v2 决策（D07 已批准）**：append-only `Evidence Ledger` 是 Session/Run 的唯一事实源；黑板降级为由事件投影出的阶段性只读快照/缓存。Agent 之间不直接传自然语言消息。
 - 每次写入追加 `revision`，便于回放。
 - 上下文包只放检索到的 chunk，不把整个仓库塞进去。
 - `budget` 超限立即终止，返回部分结果。

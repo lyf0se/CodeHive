@@ -1,4 +1,4 @@
-"""问答里内置的 Agent 工具：检索、读文件、列目录、grep、任务清单、记忆。"""
+"""问答里内置的 Agent 工具：检索、读文件、列目录、grep、任务清单、记忆、apply_patch。"""
 
 from __future__ import annotations
 
@@ -23,6 +23,9 @@ from app.core.security import (
     resolve_within,
     should_ignore_path,
 )
+from app.harness.chat_tool_bridge import run_search_code_via_pipeline
+from app.harness.sandbox import PatchOverlay, ReadOnlyView
+from app.harness.write_gate_bridge import run_apply_patch_via_pipeline
 from app.kb.explore import explore
 from app.kb.freshness import FreshnessReport, check_files
 from app.kb.retrieval import hybrid_search, rerank_preferred
@@ -262,6 +265,32 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "apply_patch",
+            "description": (
+                "把补丁应用到当前工作区（支持新增文件与整文件替换）。"
+                "Requires human approval before any disk write: "
+                "调用本工具不会立即写盘——它会先进入待审批状态并返回 request_id，"
+                "用户批准（allowed-once）后才会真正落盘；未批准前零副作用。"
+                "补丁格式不支持或与当前文件内容冲突时会被直接拒绝。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "patch": {
+                        "type": "string",
+                        "description": (
+                            "补丁全文，格式为 *** Begin Patch / "
+                            "*** Update File | *** Add File / *** End Patch"
+                        ),
+                    },
+                },
+                "required": ["patch"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "get_memory",
             "description": "按 ID 读取完整记忆，最多 5 条；先用 search_memory 获得 ID。",
             "parameters": {
@@ -400,6 +429,60 @@ def _iter_source_files(base: Path, root: Path) -> Any:
                 return
 
 
+async def _search_code_core(
+    db: AsyncSession | None,
+    index_job_id: uuid.UUID | None,
+    root: Path | None,
+    query: str,
+    top_k: int,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """search_code 的真实检索核心（H3 第二刀抽出，行为与原分支逐行一致）。
+
+    被 ``app.harness.chat_tool_bridge.run_search_code_via_pipeline`` 作为
+    executor 的底层调用；签名带 ``db`` / ``index_job_id`` / ``root`` 依赖，
+    由 pipeline executor 闭包捕获。
+    """
+    hits = await hybrid_search(
+        db,  # type: ignore[arg-type]
+        index_job_id,  # type: ignore[arg-type]
+        query,
+        top_k=top_k,
+        rerank=rerank_preferred(),
+    )
+    citations = [
+        {
+            "path": hit.path,
+            "start_line": hit.start_line,
+            "end_line": hit.end_line,
+            "score": round(hit.score, 4),
+            "symbol_name": hit.symbol_name,
+        }
+        for hit in hits
+    ]
+    freshness = await _freshness_for_paths(
+        db, index_job_id, [hit.path for hit in hits], root  # type: ignore[arg-type]
+    )
+    output: dict[str, Any] = {
+        "ok": True,
+        "hits": [
+            {
+                "path": hit.path,
+                "start_line": hit.start_line,
+                "end_line": hit.end_line,
+                "symbol_name": hit.symbol_name,
+                "preview": hit.preview[:400],
+            }
+            for hit in hits
+        ],
+    }
+    if freshness.stale:
+        output["stale"] = freshness.stale[:20]
+        output["warning"] = freshness.notice()
+    if freshness.unchecked:
+        output["unchecked"] = freshness.unchecked[:20]
+    return output, citations
+
+
 async def run_builtin(
     name: str,
     arguments: dict[str, Any],
@@ -467,51 +550,60 @@ async def run_builtin(
         return output, result.citations
 
     if name == "search_code":
+        # H3 第二刀：分发路径改为「先评估 effect → 走 ToolPipeline → 取 output」。
+        # 前置参数检查保持原顺序与原文案；真实检索只在 pipeline EXECUTE 阶段发生。
         if index_job_id is None:
             return {"ok": False, "error": "workspace has no active index"}, []
         query = str(arguments.get("query") or "").strip()
         if not query:
             return {"ok": False, "error": "query is required"}, []
-        top_k = min(max(int(arguments.get("top_k") or 5), 1), 10)
-        hits = await hybrid_search(
-            db,
-            index_job_id,
-            query,
-            top_k=top_k,
-            rerank=rerank_preferred(),
+        output, citations, _frozen = await run_search_code_via_pipeline(
+            arguments,
+            db=db,
+            index_job_id=index_job_id,
+            root=root,
+            core=_search_code_core,
         )
-        citations = [
-            {
-                "path": hit.path,
-                "start_line": hit.start_line,
-                "end_line": hit.end_line,
-                "score": round(hit.score, 4),
-                "symbol_name": hit.symbol_name,
-            }
-            for hit in hits
-        ]
-        freshness = await _freshness_for_paths(
-            db, index_job_id, [hit.path for hit in hits], root
-        )
-        output: dict[str, Any] = {
-            "ok": True,
-            "hits": [
-                {
-                    "path": hit.path,
-                    "start_line": hit.start_line,
-                    "end_line": hit.end_line,
-                    "symbol_name": hit.symbol_name,
-                    "preview": hit.preview[:400],
-                }
-                for hit in hits
-            ],
-        }
-        if freshness.stale:
-            output["stale"] = freshness.stale[:20]
-            output["warning"] = freshness.notice()
-        if freshness.unchecked:
-            output["unchecked"] = freshness.unchecked[:20]
         return output, citations
+
+    if name == "apply_patch":
+        # H3 收口 2：写类工具走「先评估 effect（needs_approval=True）→ 无已决定
+        # 审批时不落盘、返回待审批形状」。patch 解析只进内存 PatchOverlay（I7）；
+        # 真实落盘不由本分支执行——外部决定流程（后续 /api/v2 刀）在审批
+        # allowed-once 后经 write_gate_bridge.execute_approved_apply 进行。
+        patch_text = str(arguments.get("patch") or "").strip()
+        if not patch_text:
+            return {"ok": False, "error": "patch is required"}, []
+        try:
+            overlay = PatchOverlay(base=ReadOnlyView(root))
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": str(exc)}, []
+        try:
+            frozen, request_id = await run_apply_patch_via_pipeline(
+                patch_text,
+                overlay=overlay,
+                workspace_root=root,
+            )
+        except (ValueError, OSError) as exc:
+            # UnsupportedPatchError / PatchConflictError（ValueError 子类）、
+            # 越界与 base 读取失败（OSError / UnicodeDecodeError）全部 fail-closed。
+            return {"ok": False, "error": f"patch rejected: {exc}"}, []
+        if frozen.status != "needs_approval":
+            # 本分支不持有审批决定：guard 唯一可能的非拒绝终态是 needs_approval；
+            # 其它终态（failed 等）按错误返回，绝不落盘。
+            return {
+                "ok": False,
+                "error": frozen.error or f"apply_patch {frozen.status}",
+            }, []
+        return {
+            "ok": False,
+            "pending_approval": True,
+            "request_id": request_id,
+            "tool": "apply_patch",
+            "paths": overlay.changed_paths(),
+            "error": frozen.error
+            or "approval required before apply_patch writes the workspace",
+        }, []
 
     if name == "read_file":
         raw_path = str(arguments.get("path") or arguments.get("file_path") or "").strip()

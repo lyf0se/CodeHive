@@ -1,0 +1,164 @@
+{
+  "schema": "codehive.harness.v2.h0.fork_compact_export",
+  "round": "R9",
+  "purpose": "冻结 fork / compact / export 三个真实服务端行为的请求→响应形状；H0 原仅覆盖静态契约，本 fixture 由实现与真实 Postgres 驱动断言",
+  "sources": {
+    "fork_service": "backend/app/services/chat/fork.py:18",
+    "compact_service": "backend/app/services/chat/extras.py:48",
+    "export_service": "backend/app/services/chat/extras.py:92",
+    "routes": "backend/app/api/chat.py:137",
+    "fork_route": "backend/app/api/chat.py:204",
+    "export_route": "backend/app/api/chat.py:148",
+    "conversation_out": "backend/app/schemas/chat.py:56",
+    "error_envelope": "backend/app/core/errors.py:36"
+  },
+  "error_envelope": {
+    "body_keys": ["error"],
+    "error_keys": ["code", "message", "details"],
+    "details_default": {}
+  },
+  "timestamp_format": "datetime.isoformat()（带 UTC 偏移，如 2026-11-06T12:00:00+00:00）",
+  "fork": {
+    "endpoint": {
+      "method": "POST",
+      "path": "/workspaces/{workspace_id}/conversations/{conversation_id}/fork",
+      "status": 200,
+      "response_model": "ConversationOut"
+    },
+    "request": {
+      "body_required": false,
+      "fields": {"message_id": "uuid|null"}
+    },
+    "response_fields": ["id", "title", "goal", "created_at", "updated_at", "archived_at"],
+    "title": {
+      "prefix": "分叉 · ",
+      "max_len": 200,
+      "prefix_is_idempotent": true,
+      "rule": "original.title 以「分叉 ·」开头则原样复用，否则拼接前缀后截断到 200"
+    },
+    "reset": {
+      "goal": "",
+      "summary": "",
+      "summary_count": 0,
+      "archived_at": null,
+      "agent_run_id": null
+    },
+    "copied_message_fields": [
+      "role",
+      "content",
+      "citations",
+      "steps",
+      "todos",
+      "changed_files",
+      "tokens_in",
+      "tokens_out",
+      "created_at",
+      "updated_at"
+    ],
+    "message_order": "created_at, id 升序（与原会话一致）",
+    "truncation": {
+      "without_message_id": "复制全部消息",
+      "with_message_id": "复制到该消息为止（含该条）"
+    },
+    "errors": [
+      {
+        "status": 404,
+        "code": "conversation_not_found",
+        "when": "会话不存在，或 conversation.workspace_id != 路径里的 workspace_id"
+      },
+      {
+        "status": 404,
+        "code": "message_not_found",
+        "when": "message_id 不属于该会话（含其它会话的消息）"
+      }
+    ]
+  },
+  "compact": {
+    "endpoint": {
+      "method": "POST",
+      "path": "/workspaces/{workspace_id}/conversations/{conversation_id}/compact",
+      "status": 200,
+      "response_is_plain_object": true
+    },
+    "request": {"body_required": false},
+    "response_fields": ["compacted", "summary_count", "summary", "reason"],
+    "keep_recent_default": 4,
+    "too_short": {
+      "condition": "len(messages) <= keep_recent",
+      "compacted": 0,
+      "reason": "too_short",
+      "summary": "原样返回既有 conversation.summary（不写库）",
+      "summary_count": "原样返回既有 conversation.summary_count（不写库）"
+    },
+    "compacted": {
+      "condition": "len(messages) > keep_recent",
+      "compacted": "len(messages) - keep_recent",
+      "summary_count": "len(messages) - keep_recent",
+      "reason": "",
+      "summary": "模型返回文本 strip() 后写回 conversation.summary",
+      "transcript_format": "{role}: {content} 逐行以 \\n 连接，只取被压缩的头部消息",
+      "transcript_max_chars": 12000,
+      "llm_call": {"temperature": 0, "system_prompt_constant": "COMPACT_SYSTEM"}
+    },
+    "errors": [
+      {
+        "status": 404,
+        "code": "conversation_not_found",
+        "when": "会话不存在或不属于该 workspace"
+      },
+      {
+        "status": 502,
+        "code": "compact_failed",
+        "when": "模型返回空摘要（或全空白）"
+      }
+    ]
+  },
+  "export": {
+    "endpoint": {
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/conversations/{conversation_id}/export",
+      "status": 200,
+      "query": {"fmt": {"default": "md", "values": ["md", "json"]}}
+    },
+    "headers": {
+      "content_disposition": "attachment; filename=\"conversation-{conversation_id}.{fmt}\""
+    },
+    "formats": {
+      "json": {
+        "media_type": "application/json; charset=utf-8",
+        "service_media_type": "application/json",
+        "top_level_fields": [
+          "id",
+          "title",
+          "goal",
+          "summary",
+          "summary_count",
+          "created_at",
+          "messages"
+        ],
+        "message_fields": ["role", "content", "created_at", "citations"],
+        "encoding": "json.dumps(ensure_ascii=False, indent=2)"
+      },
+      "md": {
+        "media_type": "text/markdown; charset=utf-8",
+        "service_media_type": "text/markdown",
+        "title_line": "# {title}",
+        "goal_line": "> 目标：{goal}",
+        "role_labels": {"user": "你", "assistant": "CodeHive", "system": "系统"},
+        "unknown_role": "原样输出 role",
+        "layout": "行列表以 \\n 连接：标题、空行、[目标、空行]、每条消息（## 标签、空行、正文、空行）"
+      }
+    },
+    "unknown_fmt": {
+      "renders": "md",
+      "note": "fmt 只有等于 json 才走 JSON 分支；其它值一律渲染 Markdown，但 filename 后缀仍用传入的 fmt"
+    },
+    "errors": [
+      {
+        "status": 404,
+        "code": "conversation_not_found",
+        "when": "会话不存在或不属于该 workspace"
+      }
+    ]
+  }
+}

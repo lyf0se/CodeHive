@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import interjections
 from app.ai.runtime import current as current_ai
+from app.core.config import settings
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.kb.patch import diff_file_changes
 from app.models.agent import AgentRun
@@ -137,6 +138,25 @@ async def _save_assistant(
     todos: list[dict[str, Any]] | None = None,
     changed_files: list[dict[str, str]] | None = None,
 ) -> Message:
+    # H2 收口 6（docs/65）：feature flag 分支。默认 False = 现有 persist 直写，
+    # 下面的默认路径**逐行行为不变**；True = 不直接插 Message 行，改由 ledger
+    # 投影（MessageProjector.project）生成 messages 行，与 persist 互斥、不双写。
+    if settings.chat_ledger_projection_writer:
+        projected = await _save_assistant_via_projection(
+            db,
+            conversation_id,
+            content,
+            citations,
+            stats,
+            steps=steps,
+            todos=todos,
+            changed_files=changed_files,
+        )
+        if projected is not None:
+            return projected
+        # 投影路径不可用（缺少用户消息 / ledger 写入失败）时落回默认直插，
+        # 保证消息不丢；这仍是单一写入，不会与投影产生双写。
+
     assistant_message = Message(
         conversation_id=conversation_id,
         role=MessageRole.ASSISTANT.value,
@@ -158,6 +178,103 @@ async def _save_assistant(
     await db.commit()
     await db.refresh(assistant_message)
     return assistant_message
+
+
+async def _save_assistant_via_projection(
+    db: AsyncSession,
+    conversation_id: uuid.UUID,
+    content: str,
+    citations: list[Citation],
+    stats: dict[str, int] | None = None,
+    *,
+    steps: list[dict[str, Any]] | None = None,
+    todos: list[dict[str, Any]] | None = None,
+    changed_files: list[dict[str, str]] | None = None,
+) -> Message | None:
+    """True 模式下用「ledger 投影」写 assistant 行（docs/65，单一 writer）。
+
+    流程：先 ``record_turn_safely(commit=False)`` 把本轮写成 2 条 session 事件
+    （用户消息在 ``prepare_chat`` 已落库，此处事件若尚未写才写），再
+    ``MessageProjector.project`` 从 ledger 重放生成 messages 行（用户行按位置
+    matched、assistant 行 created）。投影生成行后，在同一事务内补齐事件
+    payload 不携带的展示字段（citations / steps / todos / changed_files /
+    tokens），使 True 模式与默认 writer 写出的行**字段一致**。
+
+    返回新写入/匹配到的 assistant ``Message``（供上游 ``message.id`` 使用）；
+    无法对齐（无用户消息 / ledger 写入失败）时返回 ``None``，由调用方落回默认
+    直插。实体插入只由 projector 完成一次，故不存在双写。
+    """
+    from app.harness.messages_projection import MessageProjector
+
+    from .ledger_hook import record_turn_safely
+
+    conversation = await db.get(Conversation, conversation_id)
+    if conversation is None:
+        return None
+    user_row = (
+        await db.execute(
+            select(Message)
+            .where(
+                Message.conversation_id == conversation_id,
+                Message.role == MessageRole.USER.value,
+            )
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if user_row is None:
+        # 没有用户消息时无法按位置对齐投影（会凭空造出 user 行）；落回默认直插。
+        return None
+
+    recorded = await record_turn_safely(
+        db,
+        conversation_id=conversation_id,
+        workspace_id=conversation.workspace_id,
+        question=user_row.content or "",
+        answer=content,
+        question_message_id=user_row.id,
+        commit=False,
+    )
+    if not recorded:
+        # ledger 不可用：不写投影、不留半轮事件，交回默认直插兜底。
+        return None
+
+    # 用「用户行的 created_at」作投影基准时间，使新建的 assistant 行与用户行
+    # 落在同一时钟坐标系内（避免应用时钟与 DB 时钟偏差导致行序错乱）。
+    await MessageProjector(db).project(
+        str(conversation_id), created_at=user_row.created_at
+    )
+
+    assistant_row = (
+        await db.execute(
+            select(Message)
+            .where(
+                Message.conversation_id == conversation_id,
+                Message.role == MessageRole.ASSISTANT.value,
+            )
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if assistant_row is None:
+        return None
+
+    # 事件 payload 目前只带 text，projector 不重建这些展示字段；此处同事务补齐，
+    # 与默认 writer 的字段保持一致（仍是 projector 的一次 INSERT，不是双写）。
+    assistant_row.citations = [citation.model_dump() for citation in citations]
+    assistant_row.steps = steps or []
+    assistant_row.todos = todos or []
+    assistant_row.changed_files = changed_files or []
+    assistant_row.tokens_in = int((stats or {}).get("tokens_in", 0) or 0)
+    assistant_row.tokens_out = int((stats or {}).get("tokens_out", 0) or 0)
+
+    conversation.updated_at = datetime.now(timezone.utc)
+    if stats:
+        conversation.context_stats = stats
+
+    await db.commit()
+    await db.refresh(assistant_row)
+    return assistant_row
 
 
 def _conversation_out(item: Conversation) -> ConversationOut:

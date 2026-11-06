@@ -94,6 +94,14 @@ async def _remember_episode(run: AgentRun | None) -> None:
         await memory_episode.schedule_run_episode(run.id)
     except Exception:
         logger.warning("could not schedule run episode", exc_info=True)
+    # H4 生产接线：run 已结束时把 RunSpec/RunNode/run ledger 留档（fail-safe，
+    # 内部独立 session + 整体 try/except，绝不影响上面/既有的 run 行为）。
+    try:
+        from app.harness.run_recorder import record_agent_run_safely
+
+        await record_agent_run_safely(getattr(run, "id", None))
+    except Exception:
+        logger.warning("could not record finished run to harness", exc_info=True)
 
 
 def _heuristic_plan(goal: str) -> list[dict[str, Any]]:

@@ -94,6 +94,36 @@ async def _make_conversation(db_session, workspace_id: uuid.UUID) -> uuid.UUID:
     return conv.id
 
 
+async def _delete_ledger_rows(db_session, conversation_id: uuid.UUID) -> None:
+    """按本用例唯一的会话 id 精确清理它写进 ledger 的行。
+
+    ledger 钩子会把 2 条事件与 1 条投影以独立提交真实写进开发库
+    （``stream_id == 会话 id``），而本文件的用例原本只清理 workspace /
+    gateway stub，留下孤儿行。清理方式与
+    ``tests/test_harness_v2_chat_ledger_hook.py`` 的 fixture 一致：只删
+    ``stream_id == 本会话 id`` 的行（含同前缀 event_id），不做全表删除。
+    """
+    from sqlalchemy import delete, or_
+
+    from app.models.ledger import LedgerEventRecord, ProjectionSnapshotRecord
+
+    stream_id = str(conversation_id)
+    await db_session.execute(
+        delete(LedgerEventRecord).where(
+            or_(
+                LedgerEventRecord.stream_id == stream_id,
+                LedgerEventRecord.event_id.like(f"{stream_id}:%"),
+            )
+        )
+    )
+    await db_session.execute(
+        delete(ProjectionSnapshotRecord).where(
+            ProjectionSnapshotRecord.stream_id == stream_id
+        )
+    )
+    await db_session.commit()
+
+
 async def _collect(prepared: PreparedChat) -> list[tuple[str, dict[str, Any]]]:
     return [item async for item in stream_answer(prepared)]
 
@@ -113,6 +143,7 @@ async def test_stream_event_sequence_without_tools(db_session, workspace) -> Non
         events = await _collect(prepared)
     finally:
         chat_stream.LLMGateway = original
+        await _delete_ledger_rows(db_session, conv_id)
 
     event_names = [event for event, _ in events]
     assert event_names[0] == "meta"
@@ -150,6 +181,7 @@ async def test_stream_with_tool_loop_yields_tool_steps(db_session, workspace) ->
         events = await _collect(prepared)
     finally:
         chat_stream.LLMGateway = original
+        await _delete_ledger_rows(db_session, conv_id)
 
     event_names = [event for event, _ in events]
     assert "step" in event_names
@@ -174,6 +206,7 @@ async def test_stream_fallback_when_llm_not_configured(db_session, workspace) ->
         events = await _collect(prepared)
     finally:
         chat_stream.LLMGateway = original
+        await _delete_ledger_rows(db_session, conv_id)
 
     event_names = [event for event, _ in events]
     assert event_names[0] == "meta"
@@ -191,14 +224,18 @@ async def test_answer_question_with_llm(db_session, workspace) -> None:
     gateway = _stub_gateway(content="非流式回答")
     original = chat_answer.LLMGateway
     chat_answer.LLMGateway = lambda: gateway
+    conv_id: uuid.UUID | None = None
     try:
         from app.schemas.chat import ChatRequest
 
         result = await answer_question(
             db_session, workspace, ChatRequest(message="测试问题")
         )
+        conv_id = result.conversation_id
     finally:
         chat_answer.LLMGateway = original
+    if conv_id is not None:
+        await _delete_ledger_rows(db_session, conv_id)
 
     assert "非流式回答" in result.content
     gateway.complete.assert_awaited_once()
@@ -210,14 +247,18 @@ async def test_answer_question_fallback_without_llm(db_session, workspace) -> No
     gateway.configured = False
     original = chat_answer.LLMGateway
     chat_answer.LLMGateway = lambda: gateway
+    conv_id: uuid.UUID | None = None
     try:
         from app.schemas.chat import ChatRequest
 
         result = await answer_question(
             db_session, workspace, ChatRequest(message="测试问题")
         )
+        conv_id = result.conversation_id
     finally:
         chat_answer.LLMGateway = original
+    if conv_id is not None:
+        await _delete_ledger_rows(db_session, conv_id)
 
     assert result.content  # fallback 也有内容
 

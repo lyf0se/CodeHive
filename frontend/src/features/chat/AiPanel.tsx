@@ -1,18 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
-  Archive,
-  ArrowUp,
-  ChevronRight,
-  Clock3,
   Columns2,
-  FileCode2,
   History,
-  Loader2,
-  MessageSquarePlus,
-  Pencil,
-  Play,
-  ListTodo,
   Plus,
   Settings2,
   Sparkles,
@@ -29,24 +19,25 @@ import { Modal } from "@/components/ui/Modal";
 import { PaneHeader, PaneHeaderButton } from "@/components/ui/PaneHeader";
 import { api } from "@/lib/api";
 import { useI18n } from "@/i18n";
-import type { Citation } from "@/lib/types";
-import { cn, timeAgo } from "@/lib/utils";
+import type { Citation, Conversation } from "@/lib/types";
+import { cn } from "@/lib/utils";
 import { useChatCommands } from "@/store/chatCommands";
 import { useChatDraftStore } from "@/store/chatDraft";
 import { interactionsFor, useChatInteractions } from "@/store/chatInteractions";
-import { useSendBehavior, type SendBehavior } from "@/store/sendBehavior";
+import { useSendBehavior } from "@/store/sendBehavior";
 import { useSettingsStore } from "@/store/settings";
-import { AddMenu, COMMAND_NAMES, type AddMenuAction } from "./AddMenu";
-import { PromptDialog } from "./PromptDialog";
+import { COMMAND_NAMES, type AddMenuAction } from "./AddMenu";
 import { usePlanModeStore } from "@/store/planMode";
 import { useApprovalMode } from "@/store/approvalMode";
-import { ApprovalModeControl } from "./ApprovalModeControl";
 import { buildChatSuggestions } from "./chatSuggestions";
 import { ContextBreakdown } from "./ContextBreakdown";
-import { ContextRing } from "./ContextRing";
-import { MessageList } from "./MessageList";
-import { PlanStrip, StatusPopover, latestSteps, latestTodos } from "./TurnContext";
+import { PlanStrip, latestSteps, latestTodos } from "./TurnContext";
 import { useChatSession, type UiMessage } from "./useChatSession";
+import { ComposerSeat, type ComposerMenu } from "./seats/ComposerSeat";
+import { HistorySeat } from "./seats/HistorySeat";
+import { MessageListSeat } from "./seats/MessageListSeat";
+import { SessionTabsSeat } from "./seats/SessionTabsSeat";
+import { StatusSeat } from "./seats/StatusSeat";
 
 const NEW_DRAFT_KEY = "__new__";
 const CHAT_READ_KEY = "codehive-chat-read";
@@ -511,7 +502,7 @@ export function AiPanel({
   const contextLimit = context.data?.limit ?? 1_000_000;
   const usedPct = contextLimit ? Math.min(100, (usedTokens / contextLimit) * 100) : 0;
 
-  const [menu, setMenu] = useState<{ kind: "skill" | "file" | "command"; query: string; scope?: "plus" | "slash" } | null>(null);
+  const [menu, setMenu] = useState<ComposerMenu | null>(null);
   const [menuIndex, setMenuIndex] = useState(0);
   const menuListRef = useRef<HTMLDivElement>(null);
   const skills = useQuery({
@@ -650,6 +641,12 @@ export function AiPanel({
     setMenu(null);
   };
 
+  // ComposerSeat 的输入 onChange 统一入口：写回草稿 + 探测菜单（顺序不变）。
+  const handleComposerChange = (value: string, caret: number) => {
+    setInput(value);
+    updateMenu(value, caret);
+  };
+
   const pickSkill = (name: string) => {
     setInput(`/${name} `);
     setMenu(null);
@@ -760,164 +757,58 @@ export function AiPanel({
       />
 
       {statusOpen ? (
-        <>
-          <div
-            className="absolute inset-x-0 bottom-0 top-9 z-10"
-            onClick={() => setStatusOpen(false)}
-          />
-          <StatusPopover
-            changes={workspaceChanges}
-            branch={git.data?.branch}
-            steps={runtimeSteps}
-            tests={runtimeTests}
-            servers={runtimeServers}
-            onOpenChange={(change) => {
-              setStatusOpen(false);
-              navigate(
-                `/w/${workspaceId}/code?path=${encodeURIComponent(change.path)}&diff=1`,
-              );
-            }}
-            onOpenTests={() => {
-              setStatusOpen(false);
-              navigate(`/w/${workspaceId}/tests`);
-            }}
-          />
-        </>
+        <StatusSeat
+          changes={workspaceChanges}
+          branch={git.data?.branch}
+          steps={runtimeSteps}
+          tests={runtimeTests}
+          servers={runtimeServers}
+          onOpenChange={(change) => {
+            setStatusOpen(false);
+            navigate(
+              `/w/${workspaceId}/code?path=${encodeURIComponent(change.path)}&diff=1`,
+            );
+          }}
+          onOpenTests={() => {
+            setStatusOpen(false);
+            navigate(`/w/${workspaceId}/tests`);
+          }}
+          onDismiss={() => setStatusOpen(false)}
+        />
       ) : null}
 
       {historyOpen ? (
-        <div className="absolute inset-x-2 top-9 z-20 max-h-64 overflow-y-auto rounded-lg border border-line bg-ink-900 p-1 shadow-xl">
-          <div className="sticky top-0 z-10 bg-ink-900 px-1 pb-1.5 pt-1">
-            <Input
-              value={conversationQuery}
-              onChange={(event) => setConversationQuery(event.target.value)}
-              placeholder={t("chat.searchSessions")}
-              className="h-7 text-micro"
-            />
-          </div>
-          {conversations.data?.length ? (
-            conversations.data.map((item) => (
-              <div
-                key={item.id}
-                className={cn(
-                  "group flex items-center gap-1 rounded-md transition",
-                  conversationId === item.id
-                    ? "bg-accent/10 text-accent-soft"
-                    : "text-slate-400 hover:bg-white/[0.05] hover:text-slate-200",
-                )}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    void switchTab(item.id);
-                    setHistoryOpen(false);
-                  }}
-                  className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-meta"
-                >
-                  <span className="min-w-0 flex-1 truncate">{item.title}</span>
-                  <span className="shrink-0 font-mono text-tiny text-slate-600">
-                    {timeAgo(item.updated_at)}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  title={t("chat.rename")}
-                  aria-label={t("chat.rename")}
-                  onClick={() => {
-                    setRenameTarget({ id: item.id, title: item.title });
-                    setRenameTitle(item.title);
-                  }}
-                  className="rounded p-1 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100"
-                >
-                  <Pencil className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  title={t("chat.archive")}
-                  aria-label={t("chat.archive")}
-                  disabled={archiveSession.isPending}
-                  onClick={() => archiveSession.mutate(item.id)}
-                  className="mr-1 rounded p-1 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100 disabled:opacity-40"
-                >
-                  <Archive className="h-3 w-3" />
-                </button>
-              </div>
-            ))
-          ) : (
-            <p className="px-2 py-3 text-center text-micro text-slate-600">
-              {t("chat.noHistory")}
-            </p>
-          )}
-          {(conversations.data?.length ?? 0) >= conversationLimit ? (
-            <button
-              type="button"
-              onClick={loadMoreConversations}
-              className="w-full rounded-md px-2 py-1.5 text-center text-micro text-slate-500 transition hover:bg-white/[0.05]"
-            >
-              {t("chat.loadMore")}
-            </button>
-          ) : null}
-        </div>
+        <HistorySeat
+          query={conversationQuery}
+          onQueryChange={setConversationQuery}
+          conversations={conversations.data ?? []}
+          conversationId={conversationId}
+          onSwitchTab={(id) => {
+            void switchTab(id);
+            setHistoryOpen(false);
+          }}
+          onRename={(item) => {
+            setRenameTarget({ id: item.id, title: item.title });
+            setRenameTitle(item.title);
+          }}
+          onArchive={(id) => archiveSession.mutate(id)}
+          archivePending={archiveSession.isPending}
+          canLoadMore={(conversations.data?.length ?? 0) >= conversationLimit}
+          onLoadMore={loadMoreConversations}
+        />
       ) : null}
 
       {openTabs.length ? (
-        <div className="flex h-8 shrink-0 items-stretch overflow-x-auto border-b border-line bg-ink-900/40">
-          {openTabs.map((tab) => {
-            const active = tab.id === conversationId;
-            const item = conversationById.get(tab.id);
-            const unread =
-              !active &&
-              Boolean(item && item.updated_at !== readMapRef.current[tab.id]);
-            return (
-              <div
-                key={tab.id}
-                className={cn(
-                  "group flex max-w-[170px] shrink-0 items-center border-r border-line px-2 text-meta transition",
-                  active
-                    ? "bg-accent/[0.08] text-accent-soft"
-                    : "text-slate-500 hover:text-slate-300",
-                )}
-              >
-                <button
-                  type="button"
-                  onClick={() => void switchTab(tab.id)}
-                  disabled={pending}
-                  title={pending ? t("chat.tabPendingHint") : tab.title}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left disabled:cursor-not-allowed"
-                >
-                  {pending && active ? (
-                    <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
-                  ) : unread ? (
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
-                  ) : null}
-                  <span className="truncate">{tab.title}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => closeTab(tab.id)}
-                  disabled={pending && active}
-                  title={t("chat.tabClose")}
-                  aria-label={t("chat.tabClose")}
-                  className={cn(
-                    "ml-0.5 shrink-0 rounded p-0.5 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100 disabled:opacity-30",
-                    active && "opacity-100",
-                  )}
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            );
-          })}
-          <button
-            type="button"
-            onClick={handleNewSession}
-            title={t("chat.newSession")}
-            aria-label={t("chat.newSession")}
-            className="flex w-8 shrink-0 items-center justify-center text-slate-600 transition hover:text-slate-200"
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </button>
-        </div>
+        <SessionTabsSeat
+          tabs={openTabs}
+          conversationById={conversationById}
+          readMap={readMapRef.current}
+          conversationId={conversationId}
+          pending={pending}
+          onSwitchTab={(id) => void switchTab(id)}
+          onCloseTab={closeTab}
+          onNewSession={handleNewSession}
+        />
       ) : null}
 
       <PlanStrip
@@ -925,377 +816,84 @@ export function AiPanel({
         open={planOpen}
         onToggle={() => setPlanOpen((value) => !value)}
       />
-      <div
-        ref={scrollerRef}
+      <MessageListSeat
+        scrollerRef={scrollerRef}
         onScroll={handleScroll}
-        className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
-      >
-        <MessageList
-          messages={messages}
-          storedInteractions={storedInteractions}
-          interaction={interaction}
-          answer={answer}
-          setAnswer={setAnswer}
-          onResolve={resolveInteraction}
-          pending={pending}
-          hideTodosIndex={plan.index}
-          hasEarlier={hasEarlier}
-          loadingEarlier={loadingEarlier}
-          onLoadEarlier={() => void loadEarlier()}
-          onCitation={openCitation}
-          onEdit={(message) => {
-            setEditTarget(message);
-            setEditText(message.content);
-          }}
-          onRegenerate={() => void regenerate()}
-          onOpenFile={(path) =>
-            navigate(
-              `/w/${workspaceId}/code?path=${encodeURIComponent(path)}&diff=1`,
-            )
-          }
-          onOpenRun={(runId) => navigate(`/w/${workspaceId}/runs/${runId}`)}
-          home={{
-            workspaceName,
-            hasIndex,
-            branch: git.data?.available ? git.data.branch : undefined,
-            changesCount: workspaceChanges.length,
-            suggestions,
-            onOpenConversation: openConversation,
-            onSend: send,
-          }}
-        />
-      </div>
+        messages={messages}
+        storedInteractions={storedInteractions}
+        interaction={interaction}
+        answer={answer}
+        setAnswer={setAnswer}
+        onResolve={resolveInteraction}
+        pending={pending}
+        hideTodosIndex={plan.index}
+        hasEarlier={hasEarlier}
+        loadingEarlier={loadingEarlier}
+        onLoadEarlier={() => void loadEarlier()}
+        onCitation={openCitation}
+        onEdit={(message) => {
+          setEditTarget(message);
+          setEditText(message.content);
+        }}
+        onRegenerate={() => void regenerate()}
+        onOpenFile={(path) =>
+          navigate(
+            `/w/${workspaceId}/code?path=${encodeURIComponent(path)}&diff=1`,
+          )
+        }
+        onOpenRun={(runId) => navigate(`/w/${workspaceId}/runs/${runId}`)}
+        home={{
+          workspaceName,
+          hasIndex,
+          branch: git.data?.available ? git.data.branch : undefined,
+          changesCount: workspaceChanges.length,
+          suggestions,
+          onOpenConversation: openConversation,
+          onSend: send,
+        }}
+      />
 
-      <div className="shrink-0 border-t border-line p-2">
-        <div className="relative rounded-2xl border border-line bg-ink-950/60 p-2 transition focus-within:border-accent/35">
-          {menu?.kind === "command" ? (
-            <AddMenu
-              open
-              query={menu.query}
-              scope={menu.scope ?? "slash"}
-              skills={(skills.data ?? []).map((item) => ({
-                name: item.name,
-                description: item.description,
-              }))}
-              onClose={() => setMenu(null)}
-              onSelect={insertCommand}
-              onSkill={pickSkill}
-            />
-          ) : null}
-          {menu && menu.kind !== "command" ? (
-            <div
-              ref={menuListRef}
-              className="absolute bottom-full left-0 right-0 z-20 mb-1.5 max-h-64 overflow-y-auto rounded-lg border border-line bg-ink-900 p-1 shadow-2xl"
-            >
-              <div className="px-1.5 pb-1 font-mono text-tiny uppercase tracking-[0.12em] text-slate-600">
-                {t(menu.kind === "skill" ? "chat.skillMenu" : "chat.fileMenu")}
-              </div>
-              {menuOptions.length ? (
-                menu.kind === "skill" ? (
-                  (menuOptions as { name: string; description: string }[]).map((skill, index) => {
-                    const builtin = skill.name === "remember" || skill.name === "memory";
-                    return (
-                      <div
-                        key={skill.name}
-                        className={cn(
-                          "flex items-center rounded-md transition hover:bg-white/[0.05]",
-                          index === menuIndex && "bg-white/[0.06]",
-                        )}
-                      >
-                        <button
-                          type="button"
-                          data-menu-index={index}
-                          onClick={() => pickSkill(skill.name)}
-                          className="flex min-w-0 flex-1 items-start gap-2 px-1.5 py-1 text-left"
-                        >
-                          <span className="shrink-0 font-mono text-meta text-slate-200">
-                            /{skill.name}
-                          </span>
-                          <span className="min-w-0 flex-1 truncate text-micro text-slate-500">
-                            {skill.description}
-                          </span>
-                        </button>
-                        {!builtin ? (
-                          <button
-                            type="button"
-                            title={t("chat.skillDetail")}
-                            aria-label={t("chat.skillDetail")}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              setSkillDetail(skill.name);
-                              setMenu(null);
-                            }}
-                            className="mr-1 rounded p-0.5 text-slate-600 transition hover:text-slate-200"
-                          >
-                            <ChevronRight className="h-3 w-3" />
-                          </button>
-                        ) : null}
-                      </div>
-                    );
-                  })
-                ) : (
-                  (menuOptions as { path: string }[]).map((file, index) => (
-                    <button
-                      key={file.path}
-                      type="button"
-                      data-menu-index={index}
-                      onClick={() => pickFile(file.path)}
-                      className={cn(
-                        "flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.05]",
-                        index === menuIndex && "bg-white/[0.06]",
-                      )}
-                    >
-                      <FileCode2 className="h-3 w-3 shrink-0 text-slate-600" />
-                      <span className="min-w-0 flex-1 truncate font-mono text-micro text-slate-300">
-                        {file.path}
-                      </span>
-                    </button>
-                  ))
-                )
-              ) : (
-                <p className="px-1.5 py-2 text-micro text-slate-600">
-                  {menu.kind === "file" && !menu.query
-                    ? t("chat.fileMenuHint")
-                    : t("chat.menuEmpty")}
-                </p>
-              )}
-              {menuTotal > menuOptions.length ? (
-                <p className="px-1.5 pb-0.5 pt-1 text-tiny text-slate-600">
-                  {t("chat.menuMore", { count: menuTotal - menuOptions.length })}
-                </p>
-              ) : null}
-            </div>
-          ) : null}
-          {queued.length ? (
-            <div className="mb-1 max-h-20 space-y-1 overflow-y-auto">
-              {queued.map((item) => (
-                <div
-                  key={item.id}
-                  data-testid="queued-message"
-                  className="flex items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-1.5 py-1 text-micro text-slate-400"
-                >
-                  <Clock3 className="h-2.5 w-2.5 shrink-0 text-slate-600" />
-                  <span className="min-w-0 flex-1 truncate" title={item.text}>
-                    {item.text}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => removeQueued(item.id)}
-                    aria-label={t("chat.removeQueued")}
-                    title={t("chat.removeQueued")}
-                    className="rounded p-0.5 text-slate-600 transition hover:text-slate-300"
-                  >
-                    <X className="h-2.5 w-2.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : null}
-          <Textarea
-            ref={composerRef}
-            value={input}
-            onChange={(event) => {
-              setInput(event.target.value);
-              updateMenu(
-                event.target.value,
-                event.target.selectionStart ?? event.target.value.length,
-              );
-            }}
-            onKeyDown={(event) => {
-              if (menu) {
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  setMenu(null);
-                  return;
-                }
-                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                  event.preventDefault();
-                  if (menuOptions.length) {
-                    const step = event.key === "ArrowDown" ? 1 : -1;
-                    setMenuIndex(
-                      (index) => (index + step + menuOptions.length) % menuOptions.length,
-                    );
-                  }
-                  return;
-                }
-                if (event.key === "Enter" && menuOptions.length) {
-                  event.preventDefault();
-                  const option = menuOptions[menuIndex];
-                  if (menu.kind === "skill") {
-                    pickSkill((option as { name: string }).name);
-                  } else {
-                    pickFile((option as { path: string }).path);
-                  }
-                  return;
-                }
-              }
-              if (event.nativeEvent.isComposing) return;
-              if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                setMenu(null);
-                if (!pending) {
-                  handleSend();
-                  return;
-                }
-                const secondary = event.ctrlKey || event.metaKey;
-                const mode: SendBehavior = secondary
-                  ? sendBehavior === "queue"
-                    ? "interject"
-                    : "queue"
-                  : sendBehavior;
-                if (mode === "queue") {
-                  handleSend();
-                } else {
-                  void interject();
-                }
-              }
-            }}
-            rows={2}
-            placeholder={
-              !hasIndex
-                ? t("chat.placeholderNoIndex")
-                : pending
-                  ? t("chat.queueInterjectPlaceholder")
-                  : t("chat.composerPlaceholder")
-            }
-            disabled={!hasIndex}
-            className="min-h-[56px] resize-none border-0 bg-transparent px-1 py-1 text-ui focus:ring-0"
-          />
-          <div className="relative mt-1 flex items-center gap-1.5">
-            <button
-              type="button"
-              data-command-trigger
-              onClick={() => {
-                setMenu((current) =>
-                  current?.kind === "command"
-                    ? null
-                    : { kind: "command", query: "", scope: "plus" },
-                );
-                composerRef.current?.focus();
-              }}
-              title={t("chat.addMenu")}
-              aria-label={t("chat.addMenu")}
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-line text-slate-500 transition hover:border-line-strong hover:text-slate-200"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
-            <PromptDialog
-        open={promptDialog === "goal"}
-        title={t("chat.add.goal")}
-        hint={t("chat.add.goalHint")}
-        placeholder={t("chat.goalPlaceholder")}
-        onClose={() => setPromptDialog(null)}
-        onSubmit={submitPrompt}
+      <ComposerSeat
+        input={input}
+        composerRef={composerRef}
+        onInputChange={handleComposerChange}
+        pending={pending}
+        hasIndex={hasIndex}
+        hasConversation={Boolean(conversationId)}
+        sendBehavior={sendBehavior}
+        queued={queued}
+        removeQueued={removeQueued}
+        menu={menu}
+        setMenu={setMenu}
+        menuIndex={menuIndex}
+        setMenuIndex={setMenuIndex}
+        menuListRef={menuListRef}
+        menuOptions={menuOptions}
+        menuTotal={menuTotal}
+        addMenuSkills={(skills.data ?? []).map((item) => ({
+          name: item.name,
+          description: item.description,
+        }))}
+        onInsertCommand={insertCommand}
+        onPickSkill={pickSkill}
+        onPickFile={pickFile}
+        onOpenSkillDetail={(name) => setSkillDetail(name)}
+        onSend={handleSend}
+        onSendPlain={() => void send()}
+        onInterject={() => void interject()}
+        onStop={stop}
+        onStartRun={(goal) => startChangeRun.mutate(goal)}
+        runPending={startChangeRun.isPending}
+        planMode={planMode}
+        onTogglePlanMode={togglePlanMode}
+        promptDialog={promptDialog}
+        onPromptDialogChange={setPromptDialog}
+        onSubmitPrompt={submitPrompt}
+        usedPct={usedPct}
+        modelLabel={aiConfig.data?.llm?.model}
+        onOpenContext={() => setContextOpen(true)}
+        onOpenModelSettings={() => openSettings("ai")}
       />
-      <PromptDialog
-        open={promptDialog === "feedback"}
-        title={t("chat.add.feedback")}
-        hint={t("chat.add.feedbackHint")}
-        placeholder={t("chat.feedbackPlaceholder")}
-        onClose={() => setPromptDialog(null)}
-        onSubmit={submitPrompt}
-      />
-            <ApprovalModeControl />
-            <button
-              type="button"
-              onClick={togglePlanMode}
-              aria-pressed={planMode}
-              title={t("chat.planModeHint")}
-              className={cn(
-                "flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-tiny transition",
-                planMode
-                  ? "border-accent/50 bg-accent/15 text-accent"
-                  : "border-line text-slate-500 hover:border-line-strong hover:text-slate-200",
-              )}
-            >
-              <ListTodo className="h-3 w-3" />
-              {t("chat.planMode")}
-            </button>
-            <div className="ml-auto flex min-w-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setContextOpen(true)}
-                title={`${t("chat.contextTitle")} · ${
-                  conversationId ? `${usedPct.toFixed(1)}%` : "—"
-                }`}
-                aria-label={t("chat.contextTitle")}
-                className="hidden shrink-0 items-center rounded p-0.5 transition hover:bg-white/[0.06] sm:inline-flex"
-              >
-                <ContextRing pct={conversationId ? usedPct : 0} size={12} />
-              </button>
-              <button
-                type="button"
-                onClick={() => openSettings("ai")}
-                title={t("chat.modelSettings")}
-                aria-label={t("chat.modelSettings")}
-                className="hidden min-w-0 items-center gap-0.5 font-mono text-tiny text-slate-500 transition hover:text-slate-200 sm:flex"
-              >
-                <span className="max-w-[130px] truncate">
-                  {aiConfig.data?.llm?.model || "—"}
-                </span>
-                <ChevronRight className="h-3 w-3 shrink-0 rotate-90 text-slate-600" />
-              </button>
-              {pending ? (
-                <>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="h-6 px-2 text-micro"
-                    onClick={stop}
-                  >
-                    {t("chat.stop")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant={sendBehavior === "queue" ? "primary" : "secondary"}
-                    className="h-6 px-2 text-micro"
-                    onClick={handleSend}
-                    disabled={!input.trim()}
-                    title={t("chat.queueAction")}
-                    aria-label={t("chat.queueAction")}
-                  >
-                    <Clock3 className="h-2.5 w-2.5" />
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant={sendBehavior === "interject" ? "primary" : "secondary"}
-                    className="h-6 px-2 text-micro"
-                    onClick={() => void interject()}
-                    disabled={!input.trim() || !conversationId}
-                    title={t("chat.interjectHint")}
-                    aria-label={t("chat.interjectAction")}
-                  >
-                    <MessageSquarePlus className="h-2.5 w-2.5" />
-                  </Button>
-                </>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  className="h-6 px-2 text-micro"
-                  onClick={() => startChangeRun.mutate(input.trim())}
-                  loading={startChangeRun.isPending}
-                  disabled={!hasIndex || !input.trim() || startChangeRun.isPending}
-                  title={t("chat.runHint")}
-                  aria-label={t("chat.runHint")}
-                >
-                  {startChangeRun.isPending ? null : <Play className="h-2.5 w-2.5" />}
-                </Button>
-              )}
-              <button
-                type="button"
-                onClick={() => void send()}
-                disabled={!hasIndex || !input.trim() || startChangeRun.isPending}
-                title={t("chat.send")}
-                aria-label={t("chat.send")}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent text-ink-950 transition hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <ArrowUp className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
 
       <Modal
         open={contextOpen}

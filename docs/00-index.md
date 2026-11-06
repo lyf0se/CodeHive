@@ -2,7 +2,7 @@
 
 > 项目：基于多智能体与代码知识库的软件研发协同智能平台
 > 版本：v0.5
-> 更新：2026-11-04
+> 更新：2026-11-06
 > 状态：Phase 1–3 与 Agent Harness 已完成，安全审计与代码评审整改完毕，剩余工作见 [17 · 剩余工作清单](17-remaining-work.md)
 
 ## 1. 一句话定义
@@ -38,6 +38,14 @@ CodeHive 是一个 **local-first** 的研发协同平台：接入本地项目或
 | 22 | [Superpowers 方法论分析](22-superpowers-analysis.md) | 外部 agent 方法论对多智能体设计有什么可借鉴 | 产品 / 后端 / 论文 |
 | 23 | [代码知识图谱借鉴](23-code-graph-borrowings.md) | Graphify / CodeGraph 有哪些可落地的图能力 | 后端 / 算法 / 论文 |
 | 24 | [DSH 整体设计对齐](24-dsh-architecture-alignment.md) | DSH 全系统架构怎么映射到 CodeHive AI 侧边栏 | 开发 / 架构 / 答辩 |
+| 25 | [Harness v2 总体设计](25-codehive-harness-v2.md) | 代码知识库与多智能体如何组成统一研发内核 | 开发 / 架构 / 论文 |
+| 26 | [Harness v2 切片合订（一）· H0–H2](26-harness-v2-slices-h0-h2.md) | H0 契约冻结 → H2 证据账本：契约冻结、D07 ADR、K1–K7 不变量、EvidencePack 接入、数据表与 Ledger repository、chat 事件投影 | 开发 / 架构 |
+| 27 | [Harness v2 切片合订（二）· H2–H3](27-harness-v2-slices-h2-h3.md) | ToolPipeline / 审批 / 沙箱执行世界与 ApplyGate、follow-page 与 SSE 兼容、GraphCompiler + RunEngine、并发治理、preset 映射 | 开发 / 架构 / 安全 |
+| 28 | [Harness v2 切片合订（三）· H3–H4](28-harness-v2-slices-h3-h4.md) | 测试数据卫生、H5/H6 投影与装配、run 四表迁移、重放与 /chat 端到端、RunStore、SSE 写侧、search_code 工具桥 | 后端 / 前端 / 测试 |
+| 29 | [Harness v2 切片合订（四）· H4–H5](29-harness-v2-slices-h4-h5.md) | benchmark v2、apply_patch 写链闭环、/api/v2、前端 trajectory 面板与拆 seats、ModelMessage 投影、run recorder | 后端 / 前端 / 测试 |
+| 30 | [Harness v2 切片合订（五）· H5–H7](30-harness-v2-slices-h5-h7.md) | follow header/generation、ImpactGraph、run 状态投影、messages 投影与 writer 切换、SessionClient、node provider | 后端 / 前端 / 开发 |
+| 31 | [Harness v2 最终验证（build / e2e / 并发 / SSE / 迁移）](31-harness-v2-final-verification.md) | H5 build+e2e 审计、多 worker 零副作用、v1 SSE 逐字段兼容、增量投影一致性、Alembic 升降级演练 | 前端 / 后端 / 测试 |
+| 32 | [Harness v2 完成度终审报告](32-harness-v2-completion-audit.md) | 23 条 Phase 退出条件的完成度审计结论与残留清单 | 开发 / 答辩 |
 
 ## 3. 推荐阅读顺序
 
@@ -58,7 +66,7 @@ CodeHive 是一个 **local-first** 的研发协同平台：接入本地项目或
 09 → 11 → 01
 
 研究外部设计与方法论:
-20 → 22 → 23
+20 → 22 → 23 → 24 → 25 → 26
 
 接手维护 / 找代码入口:
 17 → 本文档 §9 代码导航 → 13（踩坑记录）
@@ -74,7 +82,7 @@ CodeHive 是一个 **local-first** 的研发协同平台：接入本地项目或
 | D04 | 工作区 = 路径注册，不复制文件 | 与 DeepSeek Harness / OpenHands 一致，切换成本低 |
 | D05 | Python + Java 一等公民，其他语言后置 | 覆盖主流毕设仓库，避免语言矩阵失控 |
 | D06 | 索引使用单活动快照（active_index_job_id） | 查询不跨代混用，实验可复现 |
-| D07 | 自研编排器 + 共享黑板，不套 CrewAI | 答辩能讲清机制，框架只作为对比基线 |
+| D07 | 自研 GraphCompiler/RunEngineCore + append-only Evidence Ledger；黑板降级为事件投影/缓存，不套 CrewAI | 可恢复、可审计、可回放；保留答辩可解释性 |
 | D08 | 所有 AI 结论必须带 `file:line` 引用 | 没有引用的结论不作为确定回答 |
 | D09 | 写文件、执行命令、合并变更必须人工审批 | 人机协同是题目的一部分，也是安全边界 |
 | D10 | 前端按产品级设计，不套管理后台模板 | 答辩第一印象，且不影响后端契约 |
@@ -128,7 +136,10 @@ Kubernetes 部署
 | Symbol | 代码符号：module / class / interface / function / method |
 | Chunk | 检索单元，通常是函数 / 方法级代码片段 |
 | Relation | 符号间关系：CALLS / IMPORTS / EXTENDS / IMPLEMENTS / OVERRIDES |
-| Blackboard | 多智能体共享的结构化工作区 |
+| Blackboard | 由 Evidence Ledger 投影出的阶段性只读快照/缓存，不再是权威状态 |
+| Evidence Ledger | Session/Run 的仅追加事件真源，模型可见即已记录 |
+| RunSpec | 冻结、可编译、可回放的类型化协同 Agent 执行图 |
+| EvidencePack | 绑定快照且带 `file:line`/hash 的代码证据包 |
 | AgentRun | 一次多智能体任务执行 |
 | Trace | AgentRun 的步骤、工具调用、耗时、token 记录 |
 | Citation | `file:line` 形式的证据引用 |
@@ -145,7 +156,7 @@ Kubernetes 部署
 
 | 模块 | 设计 | 代码 | 备注 |
 |---|---|---|---|
-| 文档 | ✅ | — | 本套 24 份（含 14–23） |
+| 文档 | ✅ | — | 本套 33 份（00–32）；Harness v2 系列为 25–32，其中 26–31 为切片合订、32 为完成度终审 |
 | 后端 API | ✅ | ✅ | FastAPI + PostgreSQL/pgvector（Redis 已移除：代码零引用） |
 | 前端工作台 | ✅ | ✅ | VS Code 式布局、浅/深色、设置弹窗 |
 | 工作区接入 | ✅ | ✅ | 本地 + Git 克隆（HTTPS 守卫 + SSRF 防护） |
@@ -158,10 +169,11 @@ Kubernetes 部署
 | 安全边界 | ✅ | ✅ | 审计 10/10 修复：仓库执行配置信任门、敏感路径、clone SSRF、部署加固（见 17 §8） |
 | 模型配置 | ✅ | ✅ | 供应商 key + 模型目录（类型/上下文/输出上限），设置 → AI 模型 |
 | 用量观测 | ✅ | ✅ | 每轮 token 落库 + `/metrics/usage` 聚合 + 仪表盘卡片；`/api/health` 暴露降级计数 |
-| CI 与测试 | ✅ | ✅ | GitHub Actions：ruff + 覆盖率门 + eslint + tsc + vitest + Playwright；后端 509 / 前端 74 |
+| CI 与测试 | ✅ | ✅ | GitHub Actions：ruff + 覆盖率门 + eslint + tsc + vitest + Playwright；后端 1052 / 前端 124（2026-11-06 终局复验） |
 | 部署与鉴权 | ✅ | ✅ | 容器化（D2）+ 可选 API Token（D1）+ Alembic 自动迁移（advisory lock） |
+| Harness v2 | ◐ | ◐ | H0–H7 核心切片已落地（切片文档 docs/26–32；后端 1000+ 用例、前端 124 + e2e）；Phase 级退出条件 23/23 完全满足、0 部分、0 未做，详见 docs/32 审计。唯一残留：四臂 LLM 质量对比（环境依赖），见 docs/32 |
 
-图例：✅ 完成 / 🚧 进行中 / ⏳ 未开始。未完成项的详细说明与优先级见
+图例：✅ 完成 / ◐ 部分完成 / 🚧 进行中 / ⏳ 未开始。未完成项的详细说明与优先级见
 [17 · 剩余工作清单](17-remaining-work.md)。
 
 ## 9. 代码导航（按职责找文件）

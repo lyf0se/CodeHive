@@ -1,0 +1,10 @@
+{
+  "schema": "codehive.run.v1.presets",
+  "benchmark_isolation": "v1 results must never be mixed with harness_version=v2 results",
+  "presets": [
+    {"name": "single", "description": "One agent handles the task directly", "v1_benchmark_arm": true},
+    {"name": "direct", "description": "Fixed pipeline without reviewer rework", "v1_benchmark_arm": true},
+    {"name": "fixed", "description": "Planner, retriever, coder, tester, reviewer with bounded rework", "v1_benchmark_arm": true, "aliases": ["multi"]},
+    {"name": "supervisor", "description": "Coordinator delegates bounded read-only subtasks", "v1_benchmark_arm": true}
+  ]
+}

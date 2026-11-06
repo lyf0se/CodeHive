@@ -1,0 +1,91 @@
+{
+  "suite": "A",
+  "harness_version": "v2",
+  "run_label": "2026-11-06-A-hybrid-v2-round9-repeat",
+  "dataset": "benchmarks\\datasets\\retrieval.json",
+  "dataset_version": "v0.2",
+  "mode": "hybrid",
+  "variant": "hybrid",
+  "rerank": false,
+  "top_k": 10,
+  "tie_break": "md5(content)",
+  "workspace_scope": "agent_develop/CodeHive+examples/sample-java+examples/sample-python",
+  "workspaces": {
+    "examples/sample-python": {
+      "id": "a503a610-9093-4ef5-abfc-857056630dcc",
+      "root_path": "D:\\Develop\\Code project\\agent_develop\\CodeHive\\examples\\sample-python",
+      "index_job_id": "10f87293-29e9-4bae-a8a0-065d56979d6f",
+      "chunk_count": 50,
+      "embedding_model": null
+    },
+    "examples/sample-java": {
+      "id": "31e48ea2-f30b-405e-8db2-fa96d36c8771",
+      "root_path": "D:\\Develop\\Code project\\agent_develop\\CodeHive\\examples\\sample-java",
+      "index_job_id": "3cf4176e-a1b3-40a2-bb33-279dbdac3b28",
+      "chunk_count": 61,
+      "embedding_model": null
+    },
+    "agent_develop/CodeHive": {
+      "id": "11fead9d-2b50-4871-a151-6134484e91f1",
+      "root_path": "D:\\Develop\\Code project\\agent_develop\\CodeHive",
+      "index_job_id": "6d843fb4-520d-4fd9-be89-f6fa1044547a",
+      "chunk_count": 1918,
+      "embedding_model": null
+    }
+  },
+  "embedding": {
+    "provider": "qwen-dashscope",
+    "model": "text-embedding-v4",
+    "dim": 1024
+  },
+  "items": 30,
+  "errors": 0,
+  "recall_at_5": 0.8,
+  "recall_at_10": 0.9,
+  "mrr": 0.7089,
+  "top1": 0.6,
+  "hit_at_5": 0.8,
+  "hit_at_10": 0.9,
+  "symbol_hit_at_10": 0.9,
+  "avg_latency_ms": 286.5,
+  "workspace_summary": {
+    "agent_develop/CodeHive": {
+      "items": 10,
+      "errors": 0,
+      "recall_at_5": 0.6,
+      "recall_at_10": 0.8,
+      "mrr": 0.5267,
+      "top1": 0.4,
+      "hit_at_5": 0.6,
+      "hit_at_10": 0.8,
+      "symbol_hit_at_10": 0.7,
+      "avg_latency_ms": 320.6
+    },
+    "examples/sample-java": {
+      "items": 10,
+      "errors": 0,
+      "recall_at_5": 0.8,
+      "recall_at_10": 0.9,
+      "mrr": 0.8167,
+      "top1": 0.8,
+      "hit_at_5": 0.8,
+      "hit_at_10": 0.9,
+      "symbol_hit_at_10": 1.0,
+      "avg_latency_ms": 273.3
+    },
+    "examples/sample-python": {
+      "items": 10,
+      "errors": 0,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr": 0.7833,
+      "top1": 0.6,
+      "hit_at_5": 1.0,
+      "hit_at_10": 1.0,
+      "symbol_hit_at_10": 1.0,
+      "avg_latency_ms": 265.5
+    }
+  },
+  "detail_csv": "benchmarks\\results\\2026-11-06-A-hybrid-v2-round9-repeat\\retrieval_v2_detail.csv",
+  "generated_at": "2026-11-06T05:16:51.073251+00:00"
+}

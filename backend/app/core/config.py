@@ -91,6 +91,11 @@ class Settings(BaseSettings):
     request_log_slow_ms: int = 500
     # 可选的 API Token；为空时不做鉴权（local-first 默认）。
     api_token: str = ""
+    # H2 收口 6（docs/65）：messages writer feature flag。
+    # False（默认）= 现有 persist 直写 messages，生产行为与切换前逐行一致；
+    # True = 不直接插 Message 行，改由 ledger 投影（MessageProjector.project）生成，
+    # 避免 persist 与 projector 双写。默认关闭，仅作迁移准备，不代表 H2 完成。
+    chat_ledger_projection_writer: bool = False
     # Agent 工具循环与子代理轮次上限。
     # 工具循环轮数：一轮 = 模型一次工具调用回合。4 轮对"读几个文件再总结"
     # 这类任务偏紧，模型常在半路被强制收尾（表现为回答只写了一半）。
