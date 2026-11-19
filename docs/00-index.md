@@ -46,6 +46,7 @@ CodeHive 是一个 **local-first** 的研发协同平台：接入本地项目或
 | 30 | [Harness v2 切片合订（五）· H5–H7](30-harness-v2-slices-h5-h7.md) | follow header/generation、ImpactGraph、run 状态投影、messages 投影与 writer 切换、SessionClient、node provider | 后端 / 前端 / 开发 |
 | 31 | [Harness v2 最终验证（build / e2e / 并发 / SSE / 迁移）](31-harness-v2-final-verification.md) | H5 build+e2e 审计、多 worker 零副作用、v1 SSE 逐字段兼容、增量投影一致性、Alembic 升降级演练 | 前端 / 后端 / 测试 |
 | 32 | [Harness v2 完成度终审报告](32-harness-v2-completion-audit.md) | 23 条 Phase 退出条件的完成度审计结论与残留清单 | 开发 / 答辩 |
+| 33 | [Coding Agent 架构设计](33-coding-agent-design.md) | Coding Agent 的核心范式、实时图谱、验证闭环、长程上下文与分阶段路线 | 开发 / 架构 |
 
 ## 3. 推荐阅读顺序
 
@@ -156,7 +157,7 @@ Kubernetes 部署
 
 | 模块 | 设计 | 代码 | 备注 |
 |---|---|---|---|
-| 文档 | ✅ | — | 本套 33 份（00–32）；Harness v2 系列为 25–32，其中 26–31 为切片合订、32 为完成度终审 |
+| 文档 | ✅ | — | 本套 34 份（00–33）；Harness v2 系列为 25–32，Coding Agent 设计见 [33](33-coding-agent-design.md) |
 | 后端 API | ✅ | ✅ | FastAPI + PostgreSQL/pgvector（Redis 已移除：代码零引用） |
 | 前端工作台 | ✅ | ✅ | VS Code 式布局、浅/深色、设置弹窗 |
 | 工作区接入 | ✅ | ✅ | 本地 + Git 克隆（HTTPS 守卫 + SSRF 防护） |
@@ -172,6 +173,7 @@ Kubernetes 部署
 | CI 与测试 | ✅ | ✅ | GitHub Actions：ruff + 覆盖率门 + eslint + tsc + vitest + Playwright；后端 1052 / 前端 124（2026-11-06 终局复验） |
 | 部署与鉴权 | ✅ | ✅ | 容器化（D2）+ 可选 API Token（D1）+ Alembic 自动迁移（advisory lock） |
 | Harness v2 | ◐ | ◐ | H0–H7 核心切片已落地（切片文档 docs/26–32；后端 1000+ 用例、前端 124 + e2e）；Phase 级退出条件 23/23 完全满足、0 部分、0 未做，详见 docs/32 审计。唯一残留：四臂 LLM 质量对比（环境依赖），见 docs/32 |
+| Coding Agent 架构 | ✅ | 🚧 | 设计已定稿（Phase 1–4 规划），见 [33](33-coding-agent-design.md) |
 
 图例：✅ 完成 / ◐ 部分完成 / 🚧 进行中 / ⏳ 未开始。未完成项的详细说明与优先级见
 [17 · 剩余工作清单](17-remaining-work.md)。
@@ -185,7 +187,7 @@ Kubernetes 部署
 | 改对话/流式回答 | `backend/app/services/chat_service.py`（门面）→ `app/services/chat/{prepare,stream,tools,persist,answer}.py` |
 | 改检索/排序 | `backend/app/kb/retrieval.py`（向量/关键词/符号/图四路 + RRF 融合） |
 | 改索引流水线 | `backend/app/services/index_service.py`（解析、切块、嵌入、关系解析、增量） |
-| 改多智能体编排 | `backend/app/agents/{orchestrator,supervisor,change}.py` + `ledger.py`（黑板与步骤） |
+| 改 Coding Agent / 工具循环 | `backend/app/services/chat/{prepare,tools,stream,session_runner}.py`、`backend/app/agents/{chat_tools,subagents,diagnostics}.py`、`backend/app/harness/execution.py` |
 | 改 LLM 调用/重试 | `backend/app/agents/gateway.py` + `app/ai/http.py`（共享连接池）+ `app/ai/runtime.py`（运行配置） |
 | 改模型配置/目录 | `backend/app/services/ai_settings_service.py` + `app/ai/model_directory.py` + `app/ai/catalog.py` |
 | 改安全边界 | `backend/app/core/security.py`（敏感路径/密钥脱敏/仓库信任标记）、`app/kb/patch.py`（路径规范化） |
