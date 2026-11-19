@@ -19,36 +19,43 @@ def _row(role: str, content: str) -> Any:
 
 
 def test_keeps_only_the_latest_messages() -> None:
+    total = HISTORY_MESSAGES + 4
     rows = [
-        _row("user" if index % 2 == 0 else "assistant", f"m{index}") for index in range(10)
+        _row("user" if index % 2 == 0 else "assistant", f"m{index}")
+        for index in range(total)
     ]
 
     kept = trim_history(rows)
 
     assert [message["content"] for message in kept] == [
-        f"m{index}" for index in range(10 - HISTORY_MESSAGES, 10)
+        f"m{index}" for index in range(total - HISTORY_MESSAGES, total)
     ]
 
 
 def test_truncates_long_messages() -> None:
-    kept = trim_history([_row("user", "x" * 5000)])
+    kept = trim_history([_row("user", "x" * (HISTORY_ITEM_CHARS + 500))])
 
     assert len(kept[0]["content"]) == HISTORY_ITEM_CHARS
 
 
 def test_respects_the_total_budget_and_keeps_the_newest() -> None:
+    # 每条超过 HISTORY_ITEM_CHARS，确保单条截断后总字数仍超出 HISTORY_TOTAL_CHARS（7 * 3000 = 21000 > 16000）。
+    chunk_len = HISTORY_ITEM_CHARS + 500
     rows = [
-        _row("user", "a" * 1500),
-        _row("assistant", "b" * 1500),
-        _row("user", "c" * 1500),
-        _row("assistant", "d" * 1500),
-        _row("user", "e" * 1500),
+        _row("user", "a" * chunk_len),
+        _row("assistant", "b" * chunk_len),
+        _row("user", "c" * chunk_len),
+        _row("assistant", "d" * chunk_len),
+        _row("user", "e" * chunk_len),
+        _row("assistant", "f" * chunk_len),
+        _row("user", "g" * chunk_len),
     ]
 
     kept = trim_history(rows)
 
+    assert len(kept) < len(rows)
     assert sum(len(message["content"]) for message in kept) <= HISTORY_TOTAL_CHARS
-    assert kept[-1]["content"].startswith("e")
+    assert kept[-1]["content"].startswith("g")
 
 
 def test_history_starts_with_a_user_message() -> None:

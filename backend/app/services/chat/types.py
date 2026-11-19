@@ -16,19 +16,10 @@ from app.schemas.chat import ChangedFileOut, Citation
 from app.services import git_service
 from app.skills.registry import Skill
 
-# 多轮上下文：只带最近几轮，避免把整个会话塞进 prompt。
-
-
-HISTORY_MESSAGES = 6
-
-
-# 多轮上下文：只带最近几轮，避免把整个会话塞进 prompt。
-
-
-HISTORY_TOTAL_CHARS = 4000
-
-
-HISTORY_ITEM_CHARS = 1200
+# 多轮上下文：扩大历史窗口容量以支撑 Coding Agent 多步连续上下文。
+HISTORY_MESSAGES = 12
+HISTORY_TOTAL_CHARS = 16000
+HISTORY_ITEM_CHARS = 3000
 
 
 @dataclass(slots=True)

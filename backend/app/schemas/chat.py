@@ -28,6 +28,8 @@ class ChatRequest(BaseModel):
     approval_mode: Literal["ask", "auto", "full"] = "ask"
     # 计划模式：只做只读研究并输出计划，不修改任何文件、不执行命令。
     plan_mode: bool = False
+    # 是否强制开启/关闭前置代码混合检索；为 None 时回落 settings.chat_auto_rag_enabled（默认 False）。
+    auto_retrieve: bool | None = None
 
 
 class ChangedFileOut(BaseModel):

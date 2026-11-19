@@ -1178,6 +1178,63 @@ def check_file_read(session_key: str, path: str, current_mtime_ns: int) -> tuple
     return True, ""
 
 
+async def _run_exec_tool(
+    arguments: dict[str, Any],
+    *,
+    root: Path,
+    origin: Any,
+    default_timeout: float,
+    error_prefix: str,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """统一执行 run_tests / run_command，收口命令解析、沙箱调用与结果字段。"""
+    from app.harness.execution import (
+        ExecutionRequest,
+        get_execution_service,
+        normalize_command,
+    )
+
+    raw_cmd = arguments.get("command")
+    if not isinstance(raw_cmd, (str, list)):
+        return {"ok": False, "error": "command must be a list of strings or string"}, []
+
+    try:
+        cmd = normalize_command(raw_cmd)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, []
+
+    try:
+        timeout_s = float(arguments.get("timeout_s") or default_timeout)
+    except (ValueError, TypeError):
+        timeout_s = default_timeout
+    timeout_s = min(max(timeout_s, 1.0), 300.0)
+
+    try:
+        exec_res = await get_execution_service().execute(
+            ExecutionRequest(
+                command=cmd,
+                cwd=root,
+                origin=origin,
+                timeout_s=timeout_s,
+            )
+        )
+        result: dict[str, Any] = {
+            "ok": exec_res.ok,
+            "returncode": exec_res.returncode,
+            "stdout": exec_res.stdout[:5000],
+            "stderr": exec_res.stderr[:3000],
+            "timed_out": exec_res.timed_out,
+            "enforcement": exec_res.enforcement.value,
+            "duration_s": exec_res.duration_s,
+            "warning": exec_res.warning,
+            "risk_level": exec_res.risk_level.value,
+        }
+        if exec_res.log_path is not None:
+            result["log_path"] = exec_res.log_path
+        return result, []
+    except Exception as exc:
+        return {"ok": False, "error": f"{error_prefix}: {exc}"}, []
+
+
 async def run_builtin(
 
     name: str,
@@ -2122,46 +2179,15 @@ async def run_builtin(
 
 
     if name == "run_tests":
-        raw_cmd = arguments.get("command")
-        if isinstance(raw_cmd, str):
-            import shlex
-            cmd = shlex.split(raw_cmd)
-        elif isinstance(raw_cmd, list):
-            cmd = [str(x) for x in raw_cmd]
-        else:
-            return {"ok": False, "error": "command must be a list of strings or string"}, []
-        if not cmd:
-            return {"ok": False, "error": "command is empty"}, []
+        from app.harness.execution import ExecutionOrigin
 
-        try:
-            timeout_s = float(arguments.get("timeout_s") or 60.0)
-        except (ValueError, TypeError):
-            timeout_s = 60.0
-        timeout_s = min(max(timeout_s, 1.0), 300.0)
-
-        from app.harness.execution import ExecutionOrigin, ExecutionRequest, get_execution_service
-        try:
-            exec_res = await get_execution_service().execute(
-                ExecutionRequest(
-                    command=cmd,
-                    cwd=root,
-                    origin=ExecutionOrigin.TEST,
-                    timeout_s=timeout_s,
-                )
-            )
-            return {
-                "ok": exec_res.ok,
-                "returncode": exec_res.returncode,
-                "stdout": exec_res.stdout[:5000],
-                "stderr": exec_res.stderr[:3000],
-                "timed_out": exec_res.timed_out,
-                "enforcement": exec_res.enforcement.value,
-                "duration_s": exec_res.duration_s,
-                "warning": exec_res.warning,
-            }, []
-        except Exception as exc:
-            return {"ok": False, "error": f"test execution failed: {exc}"}, []
-
+        return await _run_exec_tool(
+            arguments,
+            root=root,
+            origin=ExecutionOrigin.TEST,
+            default_timeout=60.0,
+            error_prefix="test execution failed",
+        )
 
     if name == "edit_file":
         raw_path = str(arguments.get("path") or "").strip()
@@ -2191,6 +2217,7 @@ async def run_builtin(
             overlay = PatchOverlay(base=ReadOnlyView(root))
             diff_text = overlay.edit(raw_path, old_string, new_string, replace_all=replace_all)
         except Exception as exc:
+            # 完整保留 EditMatchError / PatchConflictError 的诊断信息（行号列表与最接近片段），不截断。
             return {"ok": False, "error": f"edit failed: {exc}"}, []
 
         if not human_gate_passed:
@@ -2307,45 +2334,15 @@ async def run_builtin(
             return {"ok": False, "error": f"apply failed: {exc}"}, []
 
     if name == "run_command":
-        raw_cmd = arguments.get("command")
-        if isinstance(raw_cmd, str):
-            import shlex
-            cmd = shlex.split(raw_cmd)
-        elif isinstance(raw_cmd, list):
-            cmd = [str(x) for x in raw_cmd]
-        else:
-            return {"ok": False, "error": "command must be a list of strings or string"}, []
-        if not cmd:
-            return {"ok": False, "error": "command is empty"}, []
+        from app.harness.execution import ExecutionOrigin
 
-        try:
-            timeout_s = float(arguments.get("timeout_s") or 30.0)
-        except (ValueError, TypeError):
-            timeout_s = 30.0
-        timeout_s = min(max(timeout_s, 1.0), 300.0)
-
-        from app.harness.execution import ExecutionOrigin, ExecutionRequest, get_execution_service
-        try:
-            exec_res = await get_execution_service().execute(
-                ExecutionRequest(
-                    command=cmd,
-                    cwd=root,
-                    origin=ExecutionOrigin.COMMAND,
-                    timeout_s=timeout_s,
-                )
-            )
-            return {
-                "ok": exec_res.ok,
-                "returncode": exec_res.returncode,
-                "stdout": exec_res.stdout[:5000],
-                "stderr": exec_res.stderr[:3000],
-                "timed_out": exec_res.timed_out,
-                "enforcement": exec_res.enforcement.value,
-                "duration_s": exec_res.duration_s,
-                "warning": exec_res.warning,
-            }, []
-        except Exception as exc:
-            return {"ok": False, "error": f"command execution failed: {exc}"}, []
+        return await _run_exec_tool(
+            arguments,
+            root=root,
+            origin=ExecutionOrigin.COMMAND,
+            default_timeout=30.0,
+            error_prefix="command execution failed",
+        )
 
 
     return {"ok": False, "error": f"unknown tool: {name}"}, []

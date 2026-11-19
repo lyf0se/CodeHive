@@ -9,7 +9,9 @@ from typing import Any, Sequence
 
 import httpx
 
+from app.ai.capabilities import ModelCapabilities, resolve_capabilities
 from app.ai.catalog import get_llm_provider
+from app.ai.credentials import CredentialProvider, resolve_credential_provider
 from app.ai.protocols import (
     WireRequest,
     build_request,
@@ -150,18 +152,43 @@ async def _post_chat(
 class LLMGateway:
     """Thin OpenAI-compatible chat client (Qwen, DeepSeek, Kimi, GLM, Ollama, ...)."""
 
-    def __init__(self, config: AIConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: AIConfig | None = None,
+        credential_provider: CredentialProvider | None = None,
+    ) -> None:
         self.config = config or current()
+        self._credential_provider = credential_provider
+
+    def credential_provider(self) -> CredentialProvider:
+        """返回当前网关使用的凭证提供器（优先注入实例，否则按配置推导）。"""
+        if self._credential_provider is None:
+            self._credential_provider = resolve_credential_provider(self.config)
+        return self._credential_provider
 
     @property
     def configured(self) -> bool:
-        return self.config.llm_configured
+        return self.credential_provider().is_configured()
 
     def model_for(self, role: str | None = None) -> str:
         """Resolve a role-specific model, falling back to the global default."""
         if role:
             return self.config.role_models.get(role) or self.config.llm_model
         return self.config.llm_model
+
+    def capabilities_for(self, role: str | None = None) -> ModelCapabilities:
+        """推导指定角色（或默认模型）的通用能力画像。"""
+        model = self.model_for(role)
+        is_primary_model = model == self.config.llm_model
+        return resolve_capabilities(
+            model,
+            provider=self.config.llm_provider,
+            protocol=self._protocol,
+            catalog_context=self.config.llm_context_tokens if is_primary_model else None,
+            catalog_max_output=(
+                self.config.llm_max_output_tokens if is_primary_model else None
+            ),
+        )
 
     @property
     def _protocol(self):
@@ -178,6 +205,8 @@ class LLMGateway:
         tools=None,
         tool_choice=None,
         extra: dict | None = None,
+        auth_headers: dict[str, str] | None = None,
+        capabilities: ModelCapabilities | None = None,
     ) -> WireRequest:
         """按当前协议构造 URL/头/请求体（三种 wire 差异都在 protocols 里）。"""
         config = self.config
@@ -197,12 +226,51 @@ class LLMGateway:
             tools=tools,
             tool_choice=tool_choice,
             extra_body=extra_body,
+            auth_headers=auth_headers,
+            capabilities=capabilities,
         )
 
-    def _default_max_tokens(self) -> int:
-        """默认输出上限：模型目录登记的 max_output_tokens 会收紧全局值。"""
-        limit = self.config.llm_max_tokens
-        if self.config.llm_max_output_tokens:
+    async def _prepare_wire(
+        self,
+        *,
+        messages,
+        role: str | None,
+        temperature: float | None,
+        max_tokens: int | None,
+        stream: bool,
+        tools=None,
+        tool_choice=None,
+        extra: dict | None = None,
+    ) -> tuple[str, WireRequest]:
+        """异步获取鉴权头与模型能力画像，构造完整的 wire 请求。"""
+        model = self.model_for(role)
+        capabilities = self.capabilities_for(role)
+        auth_headers = await self.credential_provider().get_headers(self._protocol)
+        resolved_max_tokens = (
+            max_tokens if max_tokens is not None else self._default_max_tokens(role)
+        )
+        wire = self._wire(
+            messages=messages,
+            model=model,
+            temperature=self.config.llm_temperature if temperature is None else temperature,
+            max_tokens=resolved_max_tokens,
+            stream=stream,
+            tools=tools,
+            tool_choice=tool_choice,
+            extra=extra,
+            auth_headers=auth_headers,
+            capabilities=capabilities,
+        )
+        return model, wire
+
+    def _default_max_tokens(self, role: str | None = None) -> int:
+        """默认输出上限：综合全局配置与模型能力画像，并受目录显式上限约束。"""
+        capabilities = self.capabilities_for(role)
+        limit = max(self.config.llm_max_tokens, capabilities.max_output_tokens)
+        if (
+            self.config.llm_max_output_tokens
+            and self.model_for(role) == self.config.llm_model
+        ):
             limit = min(limit, self.config.llm_max_output_tokens)
         return max(64, limit)
 
@@ -214,16 +282,14 @@ class LLMGateway:
         json_mode: bool = False,
         role: str | None = None,
     ) -> LLMResult:
-        config = self.config
-        if not config.llm_configured:
+        if not self.configured:
             raise AppError(503, "llm_not_configured", "No LLM API key is configured")
 
-        model = self.model_for(role)
-        wire = self._wire(
+        model, wire = await self._prepare_wire(
             messages=messages,
-            model=model,
-            temperature=config.llm_temperature if temperature is None else temperature,
-            max_tokens=max_tokens if max_tokens is not None else self._default_max_tokens(),
+            role=role,
+            temperature=temperature,
+            max_tokens=max_tokens,
             stream=False,
             extra={"response_format": {"type": "json_object"}} if json_mode else None,
         )
@@ -267,15 +333,14 @@ class LLMGateway:
         forwarded to the client a retry would duplicate the answer.
         """
         config = self.config
-        if not config.llm_configured:
+        if not self.configured:
             raise AppError(503, "llm_not_configured", "No LLM API key is configured")
 
-        model = self.model_for(role)
-        wire = self._wire(
+        _, wire = await self._prepare_wire(
             messages=messages,
-            model=model,
-            temperature=config.llm_temperature if temperature is None else temperature,
-            max_tokens=max_tokens if max_tokens is not None else self._default_max_tokens(),
+            role=role,
+            temperature=temperature,
+            max_tokens=max_tokens,
             stream=True,
         )
         protocol = self._protocol
@@ -285,27 +350,27 @@ class LLMGateway:
             async with client.stream(
                 "POST", wire.url, headers=wire.headers, json=wire.payload
             ) as response:
-                    if response.status_code >= 400:
-                        body = (await response.aread()).decode("utf-8", "replace")[:1000]
-                        raise AppError(
-                            502,
-                            "llm_error",
-                            _upstream_error_detail(
-                                response.status_code, body, config.llm_model
-                            ),
-                            {"status": response.status_code, "body": body},
-                        )
-                    async for line in response.aiter_lines():
-                        if not line or not line.startswith("data:"):
-                            continue
-                        raw = line[5:].strip()
-                        if raw == "[DONE]":
-                            break
-                        for kind, value in parse_stream_event(protocol, raw):
-                            if kind == "content" and value:
-                                yield "content", value
-                            elif kind == "reasoning" and value:
-                                yield "reasoning", value
+                if response.status_code >= 400:
+                    body = (await response.aread()).decode("utf-8", "replace")[:1000]
+                    raise AppError(
+                        502,
+                        "llm_error",
+                        _upstream_error_detail(
+                            response.status_code, body, config.llm_model
+                        ),
+                        {"status": response.status_code, "body": body},
+                    )
+                async for line in response.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if raw == "[DONE]":
+                        break
+                    for kind, value in parse_stream_event(protocol, raw):
+                        if kind == "content" and value:
+                            yield "content", value
+                        elif kind == "reasoning" and value:
+                            yield "reasoning", value
         except httpx.HTTPError as exc:
             raise AppError(502, "llm_unreachable", f"LLM request failed: {exc}") from exc
 
@@ -320,17 +385,16 @@ class LLMGateway:
     ) -> ToolLLMResult:
         """OpenAI 兼容的 tool calling；``complete()`` 的行为保持不变。"""
         config = self.config
-        if not config.llm_configured:
+        if not self.configured:
             raise AppError(503, "llm_not_configured", "No LLM API key is configured")
 
-        model = self.model_for(role)
         preset = get_llm_provider(config.llm_provider)
         extra = dict(preset.tool_extra_body) if preset is not None else {}
-        wire = self._wire(
+        model, wire = await self._prepare_wire(
             messages=messages,
-            model=model,
-            temperature=config.llm_temperature if temperature is None else temperature,
-            max_tokens=max_tokens if max_tokens is not None else self._default_max_tokens(),
+            role=role,
+            temperature=temperature,
+            max_tokens=max_tokens,
             stream=False,
             tools=tools,
             tool_choice=tool_choice,
@@ -382,17 +446,16 @@ class LLMGateway:
         若流式调用失败且未产出任何数据，自动 fallback 回 complete_with_tools。
         """
         config = self.config
-        if not config.llm_configured:
+        if not self.configured:
             raise AppError(503, "llm_not_configured", "No LLM API key is configured")
 
-        model = self.model_for(role)
         preset = get_llm_provider(config.llm_provider)
         extra = dict(preset.tool_extra_body) if preset is not None else {}
-        wire = self._wire(
+        model, wire = await self._prepare_wire(
             messages=messages,
-            model=model,
-            temperature=config.llm_temperature if temperature is None else temperature,
-            max_tokens=max_tokens if max_tokens is not None else self._default_max_tokens(),
+            role=role,
+            temperature=temperature,
+            max_tokens=max_tokens,
             stream=True,
             tools=tools,
             tool_choice=tool_choice,

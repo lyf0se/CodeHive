@@ -14,7 +14,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-from app.agents import hooks, interactions, interjections, subagents
+from app.agents import context_budget, hooks, interactions, interjections, subagents
 from app.agents.chat_tools import (
     BUILTIN_NAMES,
     BUILTIN_SCHEMAS,
@@ -29,6 +29,7 @@ from app.agents.instructions import render_instructions
 from app.agents.text_utils import FINAL_ANSWER_NUDGE, sanitize_model_text
 from app.core.config import settings
 from app.core.db import SessionLocal
+from app.harness.execution import CommandRiskLevel, classify_command
 
 from .prepare import _attach_hook_notes
 from .types import PreparedChat
@@ -259,6 +260,20 @@ def _interjection_step(item: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 
 
 
+def _resolve_context_window(gateway: Any) -> int:
+    """从网关安全解析模型上下文窗口上限；在 Mock 或旧网关替身上自动回退 128_000。"""
+    cap_fn = getattr(gateway, "capabilities_for", None)
+    if callable(cap_fn):
+        try:
+            caps = cap_fn("chat")
+            cw = getattr(caps, "context_window", None)
+            if isinstance(cw, int) and not isinstance(cw, bool) and cw > 0:
+                return cw
+        except Exception:
+            logger.debug("failed to resolve context window from gateway", exc_info=True)
+    return 128_000
+
+
 def _mask_stale_tool_observations(messages: list[dict[str, Any]], keep_recent_rounds: int = 2) -> None:
     """单轮内滑动窗口折叠：将早于最近 N 轮的超长工具输出压缩为紧凑占位符。"""
     assistant_indices = [i for i, m in enumerate(messages) if m.get("role") == "assistant"]
@@ -288,7 +303,13 @@ async def _run_tool_loop(
     stream: interjections.InterjectionStream | None = None,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     for _ in range(max(1, settings.agent_max_tool_rounds)):
-        _mask_stale_tool_observations(messages)
+        window = _resolve_context_window(gateway)
+        context_budget.prune_tool_observations(messages, context_window=window)
+        compacted_messages, _compacted = await context_budget.compact_loop_messages(
+            gateway, messages, context_window=window
+        )
+        if _compacted:
+            messages[:] = compacted_messages
         if stream is not None:
             interjections.set_accepting(stream, True)
             for item in _apply_interjections(messages, stream):
@@ -724,34 +745,59 @@ _WRITE_TOOLS = frozenset({"write_file", "apply_patch", "edit_file", "patch"})
 _EXEC_TOOLS = frozenset({"run_command", "run_tests", "run_python", "shell"})
 
 
+def _extract_command_arg(arguments: str) -> tuple[str | list[str] | None, bool]:
+    """从工具参数 JSON 中提取 ``command`` 字段，同时标记参数是否畸形。"""
+    if not arguments or not arguments.strip():
+        return None, False
+    try:
+        raw = json.loads(arguments)
+    except (ValueError, TypeError):
+        return None, True
+    if not isinstance(raw, dict):
+        return None, True
+    cmd = raw.get("command")
+    if cmd is None:
+        return None, False
+    if isinstance(cmd, list):
+        return [str(item) for item in cmd], False
+    if isinstance(cmd, str):
+        return cmd, False
+    return str(cmd), False
+
+
 def _builtin_approval_required(name: str, arguments: str, mode: str) -> bool:
     """内置工具是否需要人工批准。
 
-    - ask：写文件、执行命令/测试都要确认（默认最保守）；
-    - auto：常规文件编辑/测试自动放行，仅拦截危险命令（删除、强推、sudo 等）；
-    - full：不确认。
-    只读工具（read_file / search_code / 记忆读取等）从不拦截。
+    结合 ``classify_command`` 三级风险分级与会话权限模式：
+    - 写工具（_WRITE_TOOLS）：``ask`` 询问，``auto``/``full`` 免批；
+    - 执行工具（_EXEC_TOOLS）：
+      - ``full``：一律免批；
+      - ``READ_ONLY``（只读探测命令）：``ask`` / ``auto`` / ``full`` 下均免批；
+      - ``DANGEROUS``（破坏性/链式命令）：``ask`` / ``auto`` 下均强制审批；
+      - ``STANDARD``（含命令为空）：``ask`` 询问，``auto`` / ``full`` 免批。
     """
     if name not in _WRITE_TOOLS and name not in _EXEC_TOOLS:
         return False
     if mode == "full":
         return False
-    if mode == "auto":
-        if name in _WRITE_TOOLS:
-            return False
-        from app.skills.commands import is_dangerous_command
+    if name in _WRITE_TOOLS:
+        return mode == "ask"
 
-        try:
-            raw = json.loads(arguments or "{}")
-            cmd = raw.get("command")
-            if isinstance(cmd, list):
-                command = " ".join(str(x) for x in cmd)
-            else:
-                command = str(cmd or "")
-        except (ValueError, TypeError, AttributeError):
-            command = ""
-        return is_dangerous_command(command)
-    return True
+    cmd, malformed = _extract_command_arg(arguments)
+    if malformed:
+        # auto 模式下畸形 JSON 不崩溃且沿用既有免拦截容错，执行期会按参数非法拒绝。
+        return mode == "ask"
+
+    if cmd is None or (isinstance(cmd, str) and not cmd.strip()) or (isinstance(cmd, list) and not cmd):
+        risk = CommandRiskLevel.STANDARD
+    else:
+        risk = classify_command(cmd)
+
+    if risk == CommandRiskLevel.READ_ONLY:
+        return False
+    if risk == CommandRiskLevel.DANGEROUS:
+        return True
+    return mode == "ask"
 
 
 def _approval_required(

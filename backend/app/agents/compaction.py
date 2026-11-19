@@ -11,16 +11,16 @@ from typing import Any
 
 from app.agents.gateway import LLMGateway
 
-MAX_SUMMARY_CHARS = 3200
-TRANSCRIPT_CHARS = 12000
-SUMMARY_SYSTEM = """你在对一段软件工程对话进行结构化工作集交接压缩。用中文输出结构化工程交接单，必须包含以下四段，严禁遗漏具体文件路径与函数名：
+MAX_SUMMARY_CHARS = 4800
+TRANSCRIPT_CHARS = 16000
+SUMMARY_SYSTEM = """你在为 CodeHive Coding Agent 编写可直接续跑的「工程工作现场交接单」。用中文输出结构化摘要，必须严格包含以下四段，严禁遗漏文件路径、符号坐标与失败记录：
 
-1. 【核心目标与约束】：用户原始目标、业务逻辑约束与技术选型约定。
-2. 【关键文件与符号坐标】：涉及的核心文件完整相对路径、关键类名与函数签名（严禁省略具体路径）。
-3. 【已完成变更与验证结论】：已经修改或测试过的文件，单元测试通过/失败情况或关键报错。
-4. 【待办事项与下一步】：尚未完成的计划与当前正在攻坚的问题。
+1. 【核心目标与约束】：用户原始需求、业务/架构约束与已确认的决策边界。
+2. 【Todo 进度与已完成变更】：当前 Todo 状态、已完成修改的文件列表以及对应的 Checkpoint ID（如有）。
+3. 【关键文件与符号坐标】：Working Set 中涉及的核心文件相对路径、关键类名、函数签名与行号范围（严禁省略具体路径）。
+4. 【排障台账与下一步】：当前未解决报错、**已尝试但失败的方案（明确写清原因，避免后续重复踩坑）**，以及紧接着要执行的下一步行动。
 
-不要编造未出现的内容，不要输出废话，直接输出四段正文。"""
+不要编造未出现过的内容或测试结论，不要输出废话，直接输出四段正文。"""
 
 
 @dataclass(slots=True)
@@ -36,8 +36,8 @@ def render_transcript(rows: list[Any]) -> str:
         content = str(getattr(row, "content", "") or "").strip()
         if not content:
             continue
-        label = "用户" if role == "user" else "助手"
-        lines.append(f"{label}：{content[:1200]}")
+        label = "用户" if role == "user" else "工具" if role == "tool" else "助手"
+        lines.append(f"{label}：{content[:2000]}")
     text = "\n".join(lines)
     if len(text) > TRANSCRIPT_CHARS:
         text = text[-TRANSCRIPT_CHARS:]
@@ -61,7 +61,7 @@ async def summarize(
             {"role": "user", "content": "\n\n".join(parts)},
         ],
         temperature=0,
-        max_tokens=1000,
+        max_tokens=1600,
         role="compaction",
     )
     text = (result.content or "").strip()

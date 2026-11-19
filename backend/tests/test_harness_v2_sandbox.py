@@ -260,6 +260,77 @@ async def test_docker_sandbox_uses_network_none_and_full_enforcement(
     assert "codehive-tests:local" in argv
 
 
+async def test_subprocess_sandbox_timeout_kills_child_process_tree(
+    tmp_path: Path,
+) -> None:
+    lock_file = tmp_path / "held_by_grandchild.txt"
+    grandchild_script = tmp_path / "grandchild.py"
+    grandchild_script.write_text(
+        "import pathlib, sys, time\n"
+        "f = pathlib.Path(sys.argv[1]).open('w', encoding='utf-8')\n"
+        "f.write('locked')\n"
+        "f.flush()\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    parent_script = tmp_path / "parent.py"
+    parent_script.write_text(
+        "import pathlib, subprocess, sys, time\n"
+        "lock = pathlib.Path(sys.argv[2])\n"
+        "p = subprocess.Popen([sys.executable, sys.argv[1], str(lock)])\n"
+        "while not (lock.exists() and lock.stat().st_size > 0):\n"
+        "    time.sleep(0.02)\n"
+        "print(f'CHILD_PID={p.pid}', flush=True)\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+
+    sandbox = SubprocessSandbox()
+    result = await sandbox.run_command(
+        [sys.executable, str(parent_script), str(grandchild_script), str(lock_file)],
+        cwd=str(tmp_path),
+        timeout_s=1.0,
+    )
+
+    assert result.timed_out is True
+    assert result.returncode == -1
+    assert result.duration_s < 5.0
+    assert "CHILD_PID=" in result.stdout
+    # 孙进程必须已被整棵树清理，Windows 下已释放文件独占句柄可立即 unlink。
+    assert lock_file.exists()
+    lock_file.unlink()
+
+
+async def test_docker_sandbox_injects_env_flags_only_when_provided(
+    tmp_path: Path,
+) -> None:
+    captured: list[tuple[list[str], dict[str, Any]]] = []
+
+    def runner(argv: list[str], **kwargs: Any) -> SimpleNamespace:
+        captured.append((argv, kwargs))
+        return _completed(0, stdout="ok")
+
+    sandbox = DockerSandbox(
+        image="codehive-tests:local",
+        probe_runner=lambda *args, **kwargs: _completed(0),
+        runner=runner,
+    )
+
+    await sandbox.run_command(
+        ["python", "-c", "print(1)"],
+        cwd=str(tmp_path),
+        env={"CI": "true", "CUSTOM_KEY": "val"},
+    )
+    assert len(captured) == 1
+    argv, kwargs = captured[0]
+    image_idx = argv.index("codehive-tests:local")
+    prefix = argv[:image_idx]
+    assert "-e" in prefix
+    assert "CI=true" in prefix
+    assert "CUSTOM_KEY=val" in prefix
+    assert kwargs["env"] == {"CI": "true", "CUSTOM_KEY": "val"}
+
+
 # ---------------------------------------------------------------------------
 # 5. ReadOnlyView：只读 + 路径守卫（绝对路径 / .. / symlink 逃逸）
 # ---------------------------------------------------------------------------

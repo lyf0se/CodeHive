@@ -19,6 +19,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Literal, Sequence
 
+from app.ai.capabilities import ModelCapabilities
+
 Protocol = Literal["openai", "responses", "anthropic"]
 
 PROTOCOLS: tuple[Protocol, ...] = ("openai", "responses", "anthropic")
@@ -75,6 +77,21 @@ def _split_system(messages: Sequence[dict[str, Any]]) -> tuple[str, list[dict[st
     return "\n\n".join(system_parts), rest
 
 
+def _apply_auth_headers(
+    headers: dict[str, str], auth_headers: dict[str, str] | None
+) -> dict[str, str]:
+    """用外部凭证头覆盖默认鉴权头；传入空字典时清空旧鉴权头，防止残留空头或冲突头。"""
+    if auth_headers is None:
+        return headers
+    merged = {
+        key: value
+        for key, value in headers.items()
+        if key.lower() not in {"authorization", "x-api-key"}
+    }
+    merged.update(auth_headers)
+    return merged
+
+
 def build_request(
     protocol: Protocol,
     *,
@@ -88,9 +105,17 @@ def build_request(
     tools: Sequence[dict[str, Any]] | None = None,
     tool_choice: str | dict[str, Any] | None = None,
     extra_body: dict[str, Any] | None = None,
+    auth_headers: dict[str, str] | None = None,
+    capabilities: ModelCapabilities | None = None,
 ) -> WireRequest:
     """把统一请求翻译成指定协议的 URL / 头 / 请求体。"""
     extra = dict(extra_body or {})
+    # 推理模型通常不支持或禁止自由温度参数，按能力画像剥除 temperature。
+    effective_temperature = (
+        None
+        if (capabilities is not None and capabilities.is_reasoning_model)
+        else temperature
+    )
 
     if protocol == "anthropic":
         system, rest = _split_system(messages)
@@ -101,9 +126,18 @@ def build_request(
             "max_tokens": max_tokens or 4096,
         }
         if system:
-            payload["system"] = system
-        if temperature is not None:
-            payload["temperature"] = temperature
+            if capabilities is not None and capabilities.supports_prompt_cache:
+                payload["system"] = [
+                    {
+                        "type": "text",
+                        "text": system,
+                        "cache_control": {"type": "ephemeral"},
+                    }
+                ]
+            else:
+                payload["system"] = system
+        if effective_temperature is not None:
+            payload["temperature"] = effective_temperature
         if stream:
             payload["stream"] = True
         if tools:
@@ -122,11 +156,14 @@ def build_request(
                     else {"type": "auto"}
                 )
         payload.update(extra)
-        headers = {
-            "x-api-key": api_key,
-            "anthropic-version": ANTHROPIC_VERSION,
-            "content-type": "application/json",
-        }
+        headers = _apply_auth_headers(
+            {
+                "x-api-key": api_key,
+                "anthropic-version": ANTHROPIC_VERSION,
+                "content-type": "application/json",
+            },
+            auth_headers,
+        )
         return WireRequest(_endpoint(base_url, "/v1/messages"), headers, payload)
 
     if protocol == "responses":
@@ -134,8 +171,8 @@ def build_request(
             "model": model,
             "input": _responses_input(messages),
         }
-        if temperature is not None:
-            payload["temperature"] = temperature
+        if effective_temperature is not None:
+            payload["temperature"] = effective_temperature
         if max_tokens is not None:
             payload["max_output_tokens"] = max_tokens
         if stream:
@@ -153,7 +190,10 @@ def build_request(
             if tool_choice is not None and tool_choice != "auto":
                 payload["tool_choice"] = tool_choice
         payload.update(extra)
-        headers = {"Authorization": f"Bearer {api_key}", "content-type": "application/json"}
+        headers = _apply_auth_headers(
+            {"Authorization": f"Bearer {api_key}", "content-type": "application/json"},
+            auth_headers,
+        )
         return WireRequest(_endpoint(base_url, "/v1/responses"), headers, payload)
 
     payload = {
@@ -161,8 +201,8 @@ def build_request(
         "messages": list(messages),
         "stream": stream,
     }
-    if temperature is not None:
-        payload["temperature"] = temperature
+    if effective_temperature is not None:
+        payload["temperature"] = effective_temperature
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
     if tools:
@@ -170,7 +210,10 @@ def build_request(
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
     payload.update(extra)
-    headers = {"Authorization": f"Bearer {api_key}", "content-type": "application/json"}
+    headers = _apply_auth_headers(
+        {"Authorization": f"Bearer {api_key}", "content-type": "application/json"},
+        auth_headers,
+    )
     return WireRequest(_endpoint(base_url, "/v1/chat/completions"), headers, payload)
 
 

@@ -36,8 +36,10 @@ TestSandbox / ApplyGate）。
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -47,6 +49,7 @@ from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
+from app.agents.file_editing import EditMatchError, fuzzy_replace
 from app.core.security import PathEscapeError
 from app.harness.contracts import (
     ApprovalDecision,
@@ -225,27 +228,97 @@ def _validate_timeout(timeout_s: float) -> float:
     return float(timeout_s)
 
 
-def _execute(
+def _kill_process_tree(proc: subprocess.Popen[Any]) -> None:
+    """尽力杀掉超时子进程及其派生出的整棵进程树，避免孙进程锁死文件或句柄。"""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(  # noqa: S603 - 固定参数清理指定 PID 进程树
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=5.0,
+                check=False,
+            )
+        except Exception:  # noqa: BLE001 - taskkill 不可用或异常时退回直接 kill
+            pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        return
+
+    killpg_fn = getattr(os, "killpg", None)
+    sigkill = getattr(signal, "SIGKILL", None)
+    if killpg_fn is not None and sigkill is not None:
+        try:
+            killpg_fn(proc.pid, sigkill)
+            return
+        except OSError:
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def _close_pipes_quietly(proc: subprocess.Popen[Any]) -> None:
+    for pipe in (proc.stdin, proc.stdout, proc.stderr):
+        if pipe is not None:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+
+def _collect_timed_out_output(
+    proc: subprocess.Popen[Any],
+    exc: subprocess.TimeoutExpired,
+) -> tuple[str, str]:
+    """清理超时进程树并回收已捕获的部分 stdout / stderr。"""
+    _kill_process_tree(proc)
+    rest_out: Any = ""
+    rest_err: Any = ""
+    try:
+        rest_out, rest_err = proc.communicate(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        _close_pipes_quietly(proc)
+        try:
+            proc.wait(timeout=1.0)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+    except OSError:
+        _close_pipes_quietly(proc)
+
+    stdout = _text(exc.stdout) + _text(rest_out)
+    stderr = _text(exc.stderr) + _text(rest_err)
+    return stdout, stderr
+
+
+def _execute_with_runner(
     argv: list[str],
     *,
     cwd: str | None,
     timeout_s: float,
     enforcement: Enforcement,
-    runner: Callable[..., Any] | None = None,
+    runner: Callable[..., Any],
     stdin: str | None = None,
+    env: dict[str, str] | None = None,
+    started: float,
 ) -> CommandResult:
-    """同步执行（由 ``asyncio.to_thread`` 调用）；``shell=False`` 是硬约束。
-
-    ``runner`` 只在测试里注入，默认就是 ``subprocess.run``。
-    """
-    started = time.monotonic()
-    run = runner if runner is not None else subprocess.run
-    # 仅在显式提供 stdin 时透传 input，保持与无参替身 runner 的兼容。
+    """使用测试注入的 runner 执行，保持与旧签名的兼容性。"""
     extra_kwargs: dict[str, Any] = {}
     if stdin is not None:
         extra_kwargs["input"] = stdin
+    if env is not None:
+        extra_kwargs["env"] = env
     try:
-        completed = run(  # noqa: S603 - 参数为 argv 列表且 shell=False
+        completed = runner(
             argv,
             cwd=cwd,
             capture_output=True,
@@ -286,6 +359,80 @@ def _execute(
     )
 
 
+def _execute(
+    argv: list[str],
+    *,
+    cwd: str | None,
+    timeout_s: float,
+    enforcement: Enforcement,
+    runner: Callable[..., Any] | None = None,
+    stdin: str | None = None,
+    env: dict[str, str] | None = None,
+) -> CommandResult:
+    """同步执行（由 ``asyncio.to_thread`` 调用）；``shell=False`` 是硬约束。
+
+    ``runner`` 只在测试里注入；默认走 ``subprocess.Popen`` 并在超时时清理整棵进程树。
+    """
+    started = time.monotonic()
+    if runner is not None:
+        return _execute_with_runner(
+            argv,
+            cwd=cwd,
+            timeout_s=timeout_s,
+            enforcement=enforcement,
+            runner=runner,
+            stdin=stdin,
+            env=env,
+            started=started,
+        )
+
+    popen_kwargs: dict[str, Any] = {
+        "cwd": cwd,
+        "stdin": subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "shell": False,
+    }
+    if env is not None:
+        popen_kwargs["env"] = env
+    if os.name == "nt":
+        # Windows 独立进程组配合 taskkill /F /T 确保清理子进程树。
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    proc = subprocess.Popen(argv, **popen_kwargs)  # noqa: S603 - 参数为 argv 列表且 shell=False
+    try:
+        stdout_text, stderr_text = proc.communicate(input=stdin, timeout=timeout_s)
+    except subprocess.TimeoutExpired as exc:
+        partial_stdout, partial_stderr = _collect_timed_out_output(proc, exc)
+        return CommandResult(
+            returncode=-1,
+            stdout=partial_stdout,
+            stderr=partial_stderr or f"command timed out after {timeout_s:g}s",
+            duration_s=time.monotonic() - started,
+            enforcement=enforcement,
+            timed_out=True,
+        )
+    except BaseException:
+        _kill_process_tree(proc)
+        _close_pipes_quietly(proc)
+        raise
+
+    returncode = proc.returncode if isinstance(proc.returncode, int) else -1
+    return CommandResult(
+        returncode=returncode,
+        stdout=_text(stdout_text),
+        stderr=_text(stderr_text),
+        duration_s=time.monotonic() - started,
+        enforcement=enforcement,
+        timed_out=False,
+    )
+
+
 class SandboxProvider(ABC):
     """执行世界的抽象：subprocess（partial）或 Docker（full）。"""
 
@@ -303,6 +450,7 @@ class SandboxProvider(ABC):
         cwd: str | None = None,
         timeout_s: float = 30.0,
         stdin: str | None = None,
+        env: dict[str, str] | None = None,
     ) -> CommandResult:
         """在受控世界执行一条 argv 命令。"""
 
@@ -339,6 +487,7 @@ class SubprocessSandbox(SandboxProvider):
         cwd: str | None = None,
         timeout_s: float = 30.0,
         stdin: str | None = None,
+        env: dict[str, str] | None = None,
     ) -> CommandResult:
         argv = _validated_command(command)
         timeout = _validate_timeout(timeout_s)
@@ -350,6 +499,7 @@ class SubprocessSandbox(SandboxProvider):
                 timeout_s=timeout,
                 enforcement=Enforcement.PARTIAL,
                 stdin=stdin,
+                env=env,
             )
         except OSError as exc:
             return CommandResult(
@@ -412,6 +562,7 @@ class DockerSandbox(SandboxProvider):
         *,
         cwd: str | None,
         interactive_stdin: bool = False,
+        env: dict[str, str] | None = None,
     ) -> list[str]:
         if cwd is None:
             raise ValueError(
@@ -436,6 +587,18 @@ class DockerSandbox(SandboxProvider):
                 f"{resolved}:/workspace",
                 "-w",
                 "/workspace",
+            ]
+        )
+        # 仅在显式提供容器环境变量时添加 -e 参数，不改变未传 env 时的既有 _argv。
+        if env:
+            for key, value in env.items():
+                key_str = str(key)
+                val_str = str(value)
+                if not key_str or "=" in key_str or "\x00" in key_str or "\x00" in val_str:
+                    raise ValueError(f"invalid environment variable: {key_str!r}")
+                argv.extend(["-e", f"{key_str}={val_str}"])
+        argv.extend(
+            [
                 self._image,
                 *command,
             ]
@@ -443,8 +606,15 @@ class DockerSandbox(SandboxProvider):
         return argv
 
     async def _run(
-        self, argv: list[str], *, timeout_s: float, stdin: str | None = None
+        self,
+        argv: list[str],
+        *,
+        timeout_s: float,
+        stdin: str | None = None,
+        env: dict[str, str] | None = None,
     ) -> CommandResult:
+        # 容器内环境已通过 _argv 的 -e 传入；宿主机 docker CLI 不应被局部容器 env 覆盖 PATH。
+        runner_env = env if self._runner is not None else None
         try:
             return await asyncio.to_thread(
                 _execute,
@@ -454,6 +624,7 @@ class DockerSandbox(SandboxProvider):
                 enforcement=Enforcement.FULL,
                 runner=self._runner,
                 stdin=stdin,
+                env=runner_env,
             )
         except OSError as exc:
             raise SandboxUnavailableError(
@@ -468,6 +639,7 @@ class DockerSandbox(SandboxProvider):
         cwd: str | None = None,
         timeout_s: float = 30.0,
         stdin: str | None = None,
+        env: dict[str, str] | None = None,
     ) -> CommandResult:
         availability = self.availability()
         if not availability.full:
@@ -478,9 +650,15 @@ class DockerSandbox(SandboxProvider):
         argv = _validated_command(command)
         timeout = _validate_timeout(timeout_s)
         return await self._run(
-            self._argv(argv, cwd=cwd, interactive_stdin=(stdin is not None)),
+            self._argv(
+                argv,
+                cwd=cwd,
+                interactive_stdin=(stdin is not None),
+                env=env,
+            ),
             timeout_s=timeout,
             stdin=stdin,
+            env=env,
         )
 
     async def run_tests(
@@ -648,6 +826,14 @@ def _make_unified_diff(path: str, old_content: str, new_content: str) -> str:
     return "".join(diff)
 
 
+def _patch_conflict_from_match_error(exc: EditMatchError) -> PatchConflictError:
+    """将 file_editing 的诊断异常转为 PatchConflictError，并确保歧义错误含 disambiguate。"""
+    msg = str(exc)
+    if exc.candidate_lines and "disambiguate" not in msg:
+        msg = f"{msg}; provide more surrounding context to disambiguate or set replace_all=True"
+    return PatchConflictError(msg)
+
+
 def _fuzzy_replace(
     content: str,
     old_string: str,
@@ -656,59 +842,17 @@ def _fuzzy_replace(
     replace_all: bool = False,
     path: str = "",
 ) -> str:
-    """三级容错代码块替换：精确匹配 -> 忽略行尾空白匹配 -> 去除首尾空白行匹配。"""
-    if not old_string:
-        raise ValueError("old_string cannot be empty")
-
-    # 1. 精确匹配
-    count = content.count(old_string)
-    if count == 1:
-        return content.replace(old_string, new_string, 1)
-    if count > 1:
-        if replace_all:
-            return content.replace(old_string, new_string)
-        raise PatchConflictError(
-            f"old_string occurs {count} times in {path!r}; provide more surrounding context lines to disambiguate"
+    """向后兼容委托：复用 ``app.agents.file_editing.fuzzy_replace`` 四级容错引擎。"""
+    try:
+        return fuzzy_replace(
+            content,
+            old_string,
+            new_string,
+            replace_all=replace_all,
+            path=path,
         )
-
-    # 2. 忽略每行末尾空白容错（trailing whitespace tolerance）
-    content_lines = content.splitlines(keepends=False)
-    old_lines = old_string.splitlines(keepends=False)
-    new_lines = new_string.splitlines(keepends=False)
-
-    matches: list[int] = []
-    old_stripped = [line.rstrip() for line in old_lines]
-    for i in range(len(content_lines) - len(old_lines) + 1):
-        window = [content_lines[i + j].rstrip() for j in range(len(old_lines))]
-        if window == old_stripped:
-            matches.append(i)
-
-    if len(matches) == 1:
-        idx = matches[0]
-        updated_lines = content_lines[:idx] + new_lines + content_lines[idx + len(old_lines) :]
-        trailing_nl = "\n" if content.endswith("\n") or not content else ""
-        return "\n".join(updated_lines) + trailing_nl
-    if len(matches) > 1:
-        if replace_all:
-            lines = list(content_lines)
-            for idx in reversed(matches):
-                lines = lines[:idx] + new_lines + lines[idx + len(old_lines) :]
-            trailing_nl = "\n" if content.endswith("\n") or not content else ""
-            return "\n".join(lines) + trailing_nl
-        raise PatchConflictError(
-            f"old_string (ignoring trailing whitespace) occurs {len(matches)} times in {path!r}; provide more context"
-        )
-
-    # 3. 容错首尾换行符
-    old_trimmed = old_string.strip("\r\n")
-    if old_trimmed and old_trimmed != old_string and old_trimmed in content:
-        trimmed_count = content.count(old_trimmed)
-        if trimmed_count == 1:
-            return content.replace(old_trimmed, new_string.strip("\r\n"), 1)
-        if trimmed_count > 1 and replace_all:
-            return content.replace(old_trimmed, new_string.strip("\r\n"))
-
-    raise PatchConflictError(f"old_string not found in {path!r}")
+    except EditMatchError as exc:
+        raise _patch_conflict_from_match_error(exc) from exc
 
 
 class PatchOverlay:
@@ -752,9 +896,12 @@ class PatchOverlay:
         current = self._known_content(normalized)
         if current is None:
             raise FileNotFoundError(f"cannot edit non-existent file in overlay: {normalized!r}")
-        updated = _fuzzy_replace(
-            current, old_string, new_string, replace_all=replace_all, path=normalized
-        )
+        try:
+            updated = fuzzy_replace(
+                current, old_string, new_string, replace_all=replace_all, path=normalized
+            )
+        except EditMatchError as exc:
+            raise _patch_conflict_from_match_error(exc) from exc
         self._files[normalized] = updated
         return _make_unified_diff(normalized, current, updated)
 

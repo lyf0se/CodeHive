@@ -73,7 +73,7 @@ class Settings(BaseSettings):
     # 按角色覆盖对话模型；JSON，例如 {"planner":"qwen-max","coder":"qwen-plus"}。
     llm_role_models: str = ""
     llm_temperature: float = 0.1
-    llm_max_tokens: int = 2048
+    llm_max_tokens: int = 8192
     # 上下文窗口大小（token），用于在 AI 面板展示用量；按所用模型调整。
     llm_context_window: int = 1_000_000
 
@@ -96,10 +96,11 @@ class Settings(BaseSettings):
     # True = 不直接插 Message 行，改由 ledger 投影（MessageProjector.project）生成，
     # 避免 persist 与 projector 双写。默认关闭，仅作迁移准备，不代表 H2 完成。
     chat_ledger_projection_writer: bool = False
+    # Coding 模式默认不每轮前置自动 hybrid_search（由 Agent 按需调用检索工具）。
+    chat_auto_rag_enabled: bool = False
     # Agent 工具循环与子代理轮次上限。
-    # 工具循环轮数：一轮 = 模型一次工具调用回合。4 轮对"读几个文件再总结"
-    # 这类任务偏紧，模型常在半路被强制收尾（表现为回答只写了一半）。
-    agent_max_tool_rounds: int = 8
+    # 工具循环轮数：一轮 = 模型一次工具调用回合。35 轮用于支撑 Coding 多步探查与修复闭环。
+    agent_max_tool_rounds: int = 35
     agent_subagent_rounds: int = 4
     # 分层记忆：core memory 保留在 memory.md，归档记忆进 Postgres。
     memory_v2_enabled: bool = True
