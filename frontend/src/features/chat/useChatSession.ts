@@ -95,6 +95,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     [queuedByKey, currentQueueKey, workspaceId],
   );
   const abortRef = useRef<AbortController | null>(null);
+  const lastEventIdRef = useRef<string | null>(null);
   // 新会话第一轮结束时，把 __new__ 队列迁到真实会话 id，避免排队消息丢失。
   const migrateQueueRef = useRef(false);
 
@@ -141,6 +142,9 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   });
 
   const abort = () => {
+    if (workspaceId && conversationId) {
+      void api.abortConversation(workspaceId, conversationId).catch(() => {});
+    }
     abortRef.current?.abort();
     abortRef.current = null;
   };
@@ -338,7 +342,22 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
       setMessages((prev) =>
         prev.flatMap((item) => {
           if (item.id !== assistantId) return [item];
-          return item.content ? [{ ...item, streaming: false }] : [];
+          const hasContentOrSteps = Boolean(
+            item.content ||
+            (item.steps && item.steps.length > 0) ||
+            item.reasoning,
+          );
+          if (!hasContentOrSteps) return [];
+          return [
+            {
+              ...item,
+              streaming: false,
+              failed: true,
+              steps: (item.steps ?? []).map((s) =>
+                s.status === "running" ? { ...s, status: "error" as const } : s,
+              ),
+            },
+          ];
         }),
       );
 
@@ -351,11 +370,17 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
           path: activePath,
           regenerate: options.regenerate,
           edit_message_id: options.editMessageId,
-          plan_mode: usePlanModeStore.getState().enabled,
+          plan_mode:
+            usePlanModeStore.getState().enabled ||
+            /^\/(?:plan|计划)(?:\s+|$)/i.test(text),
           approval_mode: useApprovalMode.getState().mode,
         },
         {
           signal: controller.signal,
+          lastEventId: lastEventIdRef.current ?? undefined,
+          onEventId: (id) => {
+            lastEventIdRef.current = id;
+          },
           onMeta: (meta) => {
             setConversationId(meta.conversation_id);
             if (meta.injection_warnings?.length) {
@@ -369,17 +394,21 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
           onQuestion: (question) => setInteraction({ kind: "question", data: question }),
           onStep: (step) =>
             setMessages((prev) =>
-              prev.map((item) =>
-                item.id === assistantId
-                  ? {
-                      ...item,
-                      steps: [
-                        ...(item.steps ?? []).filter((existing) => existing.id !== step.id),
-                        step,
-                      ],
-                    }
-                  : item,
-              ),
+              prev.map((item) => {
+                if (item.id !== assistantId) return item;
+                const steps = (item.steps ?? []).map((s) =>
+                  s.status === "running" && (s.kind === "reasoning" || s.tool === "thinking")
+                    ? { ...s, status: "done" as const }
+                    : s,
+                );
+                return {
+                  ...item,
+                  steps: [
+                    ...steps.filter((existing) => existing.id !== step.id),
+                    step,
+                  ],
+                };
+              }),
             ),
           onTodo: (items) => patch({ todos: items }),
           onDelta: (piece) =>
@@ -395,14 +424,21 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
                 const steps = [...(item.steps ?? [])];
                 const last = steps[steps.length - 1];
                 if (last && last.kind === part.kind) {
-                  steps[steps.length - 1] = { ...last, text: (last.text ?? "") + part.text };
+                  steps[steps.length - 1] = {
+                    ...last,
+                    text: (last.text ?? "") + part.text,
+                    status: "running",
+                  };
                 } else {
+                  if (last && last.status === "running") {
+                    steps[steps.length - 1] = { ...last, status: "done" };
+                  }
                   steps.push({
                     id: `part-${steps.length}`,
-                    tool: part.kind,
+                    tool: part.kind === "reasoning" ? "thinking" : part.kind,
                     kind: part.kind,
                     text: part.text,
-                    status: "done",
+                    status: "running",
                   });
                 }
                 return { ...item, steps };
@@ -432,6 +468,9 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
                       unverified: done.unverified_refs ?? [],
                       changedFiles: done.changed_files ?? [],
                       streaming: false,
+                      steps: (item.steps ?? []).map((s) =>
+                        s.status === "running" ? { ...s, status: "done" as const } : s,
+                      ),
                     }
                   : item,
               ),
@@ -465,6 +504,9 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
                 streaming: false,
                 failed: true,
                 content: item.content || t("chat.failedMessage", { message }),
+                steps: (item.steps ?? []).map((s) =>
+                  s.status === "running" ? { ...s, status: "error" as const } : s,
+                ),
               }
             : item,
         ),

@@ -28,7 +28,6 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import delete, func, select, text
 
-from app.agents import orchestrator
 from app.core import metrics
 from app.core.db import SessionLocal
 from app.harness.contracts import LedgerEvent, NodeStatus
@@ -368,10 +367,3 @@ async def test_record_agent_run_safely_writes_from_real_agent_run(
 
 
 # ---------------------------------------------------------------------------
-# 7. orchestrator 接线存在性（静态）
-# ---------------------------------------------------------------------------
-
-
-async def test_orchestrator_still_calls_run_recorder() -> None:
-    source = inspect.getsource(orchestrator._remember_episode)
-    assert "record_agent_run_safely" in source

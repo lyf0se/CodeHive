@@ -380,12 +380,29 @@ def make_planner_handler(*, planner: PlannerFn | None = None) -> NodeHandler:
 
 
 # ---------------------------------------------------------------------------
-# reviewer：确定性审批策略
+# reviewer：结构化与确定性审批策略
 # ---------------------------------------------------------------------------
 
 
-def _collect_evidence(inputs: Mapping[str, Any]) -> dict[str, list[Any]]:
-    """从上游 ``NodeResult`` 投影里收集 citations / evidence_pack_ids。
+class ReviewSeverity:
+    BLOCKER = "BLOCKER"
+    MAJOR = "MAJOR"
+    MINOR = "MINOR"
+    NIT = "NIT"
+    CLEAN = "CLEAN"
+
+
+_SEVERITY_ORDER = {
+    ReviewSeverity.BLOCKER: 4,
+    ReviewSeverity.MAJOR: 3,
+    ReviewSeverity.MINOR: 2,
+    ReviewSeverity.NIT: 1,
+    ReviewSeverity.CLEAN: 0,
+}
+
+
+def _collect_evidence(inputs: Mapping[str, Any]) -> dict[str, Any]:
+    """从上游 ``NodeResult`` 投影里收集 citations / evidence_pack_ids / test_results。
 
     读两处：``NodeResult.citations``（契约字段）与 ``NodeResult.output.result``
     里的同名键（coder 未带 snapshot/hash 时引用只存在于这里）。按 node_id 排序
@@ -394,9 +411,14 @@ def _collect_evidence(inputs: Mapping[str, Any]) -> dict[str, list[Any]]:
 
     citations: list[Any] = []
     pack_ids: list[Any] = []
+    test_results: list[dict[str, Any]] = []
     upstream = inputs.get("upstream")
     if not isinstance(upstream, Mapping):
-        return {"citations": citations, "evidence_pack_ids": pack_ids}
+        return {
+            "citations": citations,
+            "evidence_pack_ids": pack_ids,
+            "test_results": test_results,
+        }
     for node_id in sorted(upstream, key=str):
         entry = upstream[node_id]
         if not isinstance(entry, Mapping):
@@ -409,15 +431,32 @@ def _collect_evidence(inputs: Mapping[str, Any]) -> dict[str, list[Any]]:
             source = result if isinstance(result, Mapping) else output
             citations.extend(_as_list(source.get("citations")))
             pack_ids.extend(_as_list(source.get("evidence_pack_ids")))
-    return {"citations": citations, "evidence_pack_ids": pack_ids}
+            if "returncode" in source:
+                test_results.append({
+                    "node_id": str(node_id),
+                    "returncode": source.get("returncode"),
+                    "ok": bool(source.get("ok", False)),
+                    "timed_out": bool(source.get("timed_out", False)),
+                    "enforcement": source.get("enforcement"),
+                })
+    return {
+        "citations": citations,
+        "evidence_pack_ids": pack_ids,
+        "test_results": test_results,
+    }
 
 
 def make_reviewer_handler(*, reviewer: ReviewerFn | None = None) -> NodeHandler:
-    """确定性 reviewer handler：上游有证据 → approve，否则 reject。
+    """结构化确定性 reviewer handler：结合硬测试证据与结构化 severity 判定。
 
-    默认策略：``citations`` 与 ``evidence_pack_ids`` 任一非空即 approve，空则
-    reject 并给出原因。注入 ``reviewer``（``evidence -> bool``）时以其结论为准；
-    注入策略抛异常按 reject 处理，**不抛**。
+    判定规则：
+    1. **硬测试证据优先**：若上游包含失败的测试（returncode != 0 或 timed_out），
+       直接判定为 BLOCKER，必须 reject。
+    2. **结构化分级（BLOCKER/MAJOR/MINOR/NIT）**：
+       - BLOCKER / MAJOR：阻断合并（verdict = reject）
+       - MINOR / NIT：软建议与代码风格改进，不阻断合并（verdict = approve）
+       - 彻底消除传统子串模糊匹配（如 'null', 'style'）导致的误报误杀。
+    3. **向后兼容**：保留 output.result.verdict / reasons，并扩充 issues / severity / evidence_summary。
     """
 
     async def handler(node: AgentNode, inputs: dict[str, Any]) -> dict[str, Any]:
@@ -426,29 +465,106 @@ def make_reviewer_handler(*, reviewer: ReviewerFn | None = None) -> NodeHandler:
             evidence = _collect_evidence(inputs)
         except Exception as exc:  # noqa: BLE001 - 证据结构异常按无证据处理，不抛
             logger.warning("reviewer evidence scan failed: %s", exc)
-            evidence = {"citations": [], "evidence_pack_ids": []}
+            evidence = {"citations": [], "evidence_pack_ids": [], "test_results": []}
 
-        citations = evidence["citations"]
-        pack_ids = evidence["evidence_pack_ids"]
+        citations = evidence.get("citations", [])
+        pack_ids = evidence.get("evidence_pack_ids", [])
+        test_results = evidence.get("test_results", [])
         reasons: list[str] = []
+        issues: list[dict[str, Any]] = []
+
+        # 1. 硬证据优先：检查测试执行是否通过
+        for test in test_results:
+            if not test.get("ok", False):
+                issues.append({
+                    "severity": ReviewSeverity.BLOCKER,
+                    "category": "test_failure",
+                    "message": (
+                        f"Upstream test on node '{test.get('node_id')}' failed "
+                        f"(returncode={test.get('returncode')}, timed_out={test.get('timed_out')})"
+                    ),
+                    "node_id": test.get("node_id"),
+                })
+                reasons.append(f"upstream test on node '{test.get('node_id')}' failed")
+            else:
+                reasons.append(f"upstream test on node '{test.get('node_id')}' passed")
+
+        # 2. 外部审查策略评估
         if reviewer is not None:
             try:
-                approved = bool(await _awaited(reviewer(dict(evidence))))
-                reasons.append(f"reviewer policy returned {approved}")
+                res = await _awaited(reviewer(dict(evidence)))
+                if isinstance(res, Mapping):
+                    # 结构化返回策略
+                    custom_issues = res.get("issues")
+                    if isinstance(custom_issues, (list, tuple)):
+                        for issue in custom_issues:
+                            if isinstance(issue, Mapping):
+                                issues.append(dict(issue))
+                    custom_reasons = res.get("reasons")
+                    if isinstance(custom_reasons, (list, tuple)):
+                        reasons.extend(str(r) for r in custom_reasons)
+                    if "verdict" in res and res["verdict"] == "reject" and not custom_issues:
+                        issues.append({
+                            "severity": ReviewSeverity.MAJOR,
+                            "category": "policy",
+                            "message": "Review policy rejected without specific issues",
+                        })
+                elif isinstance(res, bool):
+                    if not res:
+                        issues.append({
+                            "severity": ReviewSeverity.MAJOR,
+                            "category": "policy",
+                            "message": "Reviewer policy returned false",
+                        })
+                    reasons.append(f"reviewer policy returned {res}")
             except Exception as exc:  # noqa: BLE001 - 策略失败按 reject 处理，不抛
-                approved = False
+                issues.append({
+                    "severity": ReviewSeverity.MAJOR,
+                    "category": "policy_error",
+                    "message": f"Reviewer policy raised {type(exc).__name__}: {exc}"[:300],
+                })
                 reasons.append(f"reviewer policy raised {type(exc).__name__}: {exc}"[:300])
         else:
-            approved = bool(citations or pack_ids)
+            # 默认证据检查：有 citations 或 evidence_pack_ids
+            has_evidence = bool(citations or pack_ids)
             reasons.append(f"upstream citations={len(citations)}")
             reasons.append(f"upstream evidence_pack_ids={len(pack_ids)}")
-            if not approved:
+            if not has_evidence and not test_results:
+                issues.append({
+                    "severity": ReviewSeverity.MAJOR,
+                    "category": "missing_evidence",
+                    "message": "No upstream citations or evidence_pack_ids found",
+                })
                 reasons.append("no upstream citations or evidence_pack_ids")
 
+        # 3. 统计最高 severity 并得出 verdict
+        highest_severity = ReviewSeverity.CLEAN
+        for issue in issues:
+            sev = issue.get("severity", ReviewSeverity.MAJOR)
+            if _SEVERITY_ORDER.get(sev, 0) > _SEVERITY_ORDER.get(highest_severity, 0):
+                highest_severity = sev
+
+        # BLOCKER / MAJOR 阻断合并；MINOR / NIT / CLEAN 允许通过
+        approved = _SEVERITY_ORDER.get(highest_severity, 0) < _SEVERITY_ORDER[ReviewSeverity.MAJOR]
         verdict = "approve" if approved else "reject"
+
+        evidence_summary = {
+            "citations_count": len(citations),
+            "evidence_pack_count": len(pack_ids),
+            "tests_count": len(test_results),
+            "tests_passed": all(t.get("ok", False) for t in test_results) if test_results else None,
+        }
+
         return {
-            "summary": f"review verdict: {verdict}",
-            "result": {"verdict": verdict, "reasons": reasons},
+            "summary": f"review verdict: {verdict} (severity={highest_severity})",
+            "result": {
+                "verdict": verdict,
+                "severity": highest_severity,
+                "passed": approved,
+                "issues": issues,
+                "reasons": reasons,
+                "evidence_summary": evidence_summary,
+            },
         }
 
     return handler

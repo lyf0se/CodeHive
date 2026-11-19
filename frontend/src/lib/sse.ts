@@ -4,24 +4,29 @@
  * 语义与拆分前逐字保持一致：
  * - 帧之间以空行（`\n\n`）分隔，兼容 `\r\n`；
  * - 忽略没有 `data:` 的帧；
+ * - 支持解析标准 SSE 的 `id:` 字段（用于断线增量续订）；
  * - `data` 不是合法 JSON 时静默跳过，不抛裸 `SyntaxError`；
  * - 解码 / 读取 / 释放 reader 锁的顺序不变。
  */
 export interface SSEMessage {
+  id?: string;
   event: string;
   payload: Record<string, unknown>;
 }
 
 function parseSSEFrame(raw: string): SSEMessage | null {
+  let id: string | undefined = undefined;
   let event = "message";
   const data: string[] = [];
   for (const line of raw.split("\n")) {
-    if (line.startsWith("event:")) event = line.slice(6).trim();
+    if (line.startsWith("id:")) id = line.slice(3).trim();
+    else if (line.startsWith("event:")) event = line.slice(6).trim();
     else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
   }
   if (!data.length) return null;
   try {
     return {
+      id,
       event,
       payload: JSON.parse(data.join("\n")) as Record<string, unknown>,
     };

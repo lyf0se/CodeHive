@@ -401,6 +401,29 @@ def test_patch_overlay_unified_diff_whole_file_replacement(tmp_path: Path) -> No
     assert base_file.read_text(encoding="utf-8") == "old\n"
 
 
+def test_patch_overlay_multi_hunk_partial_patch(tmp_path: Path) -> None:
+    base_file = tmp_path / "calc.py"
+    base_file.write_text("def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n", encoding="utf-8")
+    overlay = PatchOverlay(ReadOnlyView(tmp_path))
+
+    patch = """--- a/calc.py
++++ b/calc.py
+@@ -1,2 +1,3 @@
+ def add(a, b):
++    # add comment
+     return a + b
+@@ -4,2 +5,3 @@
+ def sub(a, b):
++    # sub comment
+     return a - b
+"""
+    changed = overlay.apply_patch(patch)
+    assert changed == ["calc.py"]
+    expected = "def add(a, b):\n    # add comment\n    return a + b\n\ndef sub(a, b):\n    # sub comment\n    return a - b\n"
+    assert overlay.read("calc.py") == expected
+    # verify base not touched
+    assert "add comment" not in base_file.read_text(encoding="utf-8")
+
 def test_patch_overlay_rejects_unsupported_patch_atomically(tmp_path: Path) -> None:
     overlay = PatchOverlay()
     overlay.write("keep.txt", "keep\n")

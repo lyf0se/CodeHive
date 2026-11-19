@@ -5,10 +5,10 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, Field
-from fastapi import Response
 from fastapi.responses import StreamingResponse
+from app.services.chat import session_runner
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import interactions
@@ -34,9 +34,10 @@ class InteractionDecision(BaseModel):
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["chat"])
 
 
-def format_sse(event: str, payload: dict[str, Any]) -> str:
-    """One Server-Sent Event frame. Data is single-line JSON."""
-    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+def format_sse(event: str, payload: dict[str, Any], seq: int | str | None = None) -> str:
+    """One Server-Sent Event frame. Data is single-line JSON with optional id."""
+    id_part = f"id: {seq}\n" if seq is not None else ""
+    return f"{id_part}event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
 @router.post("/chat", response_model=ChatResponse)
@@ -55,16 +56,23 @@ async def chat(
 async def chat_stream(
     workspace_id: uuid.UUID,
     payload: ChatRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
-    # CR-14：同 /chat，先对齐 AI 配置再准备上下文。
     await ai_settings_service.ensure_current(db)
     workspace = await workspace_service.get_workspace(db, workspace_id)
     prepared = await chat_service.prepare_chat(db, workspace, payload)
 
+    header_last_id = request.headers.get("last-event-id") or request.headers.get("Last-Event-ID")
+    last_event_id: int | None = None
+    if header_last_id and header_last_id.isdigit():
+        last_event_id = int(header_last_id)
+
+    run = await session_runner.get_or_start_run(prepared)
+
     async def events() -> AsyncIterator[str]:
-        async for event, data in chat_service.stream_answer(prepared):
-            yield format_sse(event, data)
+        async for seq, event, data in session_runner.subscribe_run(run, last_event_id=last_event_id):
+            yield format_sse(event, data, seq=seq)
 
     return StreamingResponse(
         events(),
@@ -75,6 +83,15 @@ async def chat_stream(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.post("/conversations/{conversation_id}/abort")
+async def abort_conversation(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+) -> dict[str, bool]:
+    aborted = await session_runner.abort_run(str(conversation_id))
+    return {"aborted": aborted}
 
 
 @router.get("/conversations", response_model=list[ConversationOut])
@@ -293,3 +310,38 @@ async def resolve_interaction(
     """前端回传工具审批或 ask_user 的回答。"""
     ok = interactions.resolve(interaction_id, payload.approved, payload.answer)
     return {"ok": ok}
+
+
+@router.get("/conversations/{conversation_id}/checkpoints")
+async def list_checkpoints_route(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """列出当前会话的所有工作区检查点。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    from app.services import checkpoint_service
+    from pathlib import Path
+    return checkpoint_service.list_checkpoints(Path(workspace.root_path), str(conversation_id))
+
+
+@router.post("/conversations/{conversation_id}/checkpoints/{checkpoint_id}/restore")
+async def restore_checkpoint_route(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    checkpoint_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """一键回滚工作区文件至指定检查点。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    from app.services import checkpoint_service
+    from pathlib import Path
+    try:
+        restored = checkpoint_service.restore_checkpoint(
+            Path(workspace.root_path), str(conversation_id), checkpoint_id
+        )
+        return {"ok": True, "restored_files": restored, "checkpoint_id": checkpoint_id}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))

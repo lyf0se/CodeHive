@@ -43,7 +43,10 @@ TOOL_ALIASES = {
     "readfile": "read_file",
     "read_file": "read_file",
     "grep": "grep",
-    "glob": "search_code",
+    "glob": "glob",
+    "find_files": "glob",
+    "list_skills": "list_skills",
+    "skills": "list_skills",
     "search": "search_code",
     "search_code": "search_code",
     "explore": "explore_code",
@@ -62,6 +65,15 @@ TOOL_ALIASES = {
     "memory_get": "get_memory",
     "task": "run_subagent",
     "run_subagent": "run_subagent",
+    "run_tests": "run_tests",
+    "test": "run_tests",
+    "pytest": "run_tests",
+    "edit": "edit_file",
+    "edit_file": "edit_file",
+    "write": "write_file",
+    "write_file": "write_file",
+    "run": "run_command",
+    "run_command": "run_command",
 }
 
 
@@ -187,6 +199,7 @@ async def _execute_tool(
     arguments: str,
     prepared: PreparedChat,
     mapping: dict[str, Any],
+    human_gate_passed: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     try:
         parsed = json.loads(arguments or "{}")
@@ -204,6 +217,8 @@ async def _execute_tool(
                 index_job_id=prepared.index_job_id,
                 root=Path(prepared.root),
                 workspace_id=prepared.workspace_id,
+                conversation_id=prepared.conversation_id,
+                human_gate_passed=human_gate_passed,
             )
     if name in mapping:
         from app.mcp.registry import call_chat_tool
@@ -243,6 +258,26 @@ def _interjection_step(item: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     )
 
 
+
+def _mask_stale_tool_observations(messages: list[dict[str, Any]], keep_recent_rounds: int = 2) -> None:
+    """单轮内滑动窗口折叠：将早于最近 N 轮的超长工具输出压缩为紧凑占位符。"""
+    assistant_indices = [i for i, m in enumerate(messages) if m.get("role") == "assistant"]
+    if len(assistant_indices) <= keep_recent_rounds:
+        return
+    cutoff_idx = assistant_indices[-keep_recent_rounds]
+    for i in range(cutoff_idx):
+        msg = messages[i]
+        if msg.get("role") == "tool":
+            content_str = str(msg.get("content") or "")
+            if len(content_str) > 1200:
+                first_line = content_str.splitlines()[0][:200] if content_str else ""
+                msg["content"] = json.dumps({
+                    "ok": True,
+                    "_masked": True,
+                    "summary": f"{first_line}... [Earlier tool output folded ({len(content_str)} chars); re-read if exact lines needed]",
+                }, ensure_ascii=False)
+
+
 async def _run_tool_loop(
     gateway: LLMGateway,
     messages: list[dict[str, Any]],
@@ -253,25 +288,45 @@ async def _run_tool_loop(
     stream: interjections.InterjectionStream | None = None,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     for _ in range(max(1, settings.agent_max_tool_rounds)):
+        _mask_stale_tool_observations(messages)
         if stream is not None:
             interjections.set_accepting(stream, True)
             for item in _apply_interjections(messages, stream):
                 yield _interjection_step(item)
-        result = await gateway.complete_with_tools(
-            messages, tools, tool_choice="auto", temperature=0, role="chat"
-        )
+        result = None
+        has_yielded_reasoning = False
+        buffered_content: list[str] = []
+
+        if hasattr(gateway, "stream_with_tools"):
+            async for event_kind, event_data in gateway.stream_with_tools(
+                messages, tools, tool_choice="auto", temperature=0, role="chat"
+            ):
+                if event_kind == "reasoning":
+                    has_yielded_reasoning = True
+                    yield "part", {"kind": "reasoning", "text": event_data}
+                elif event_kind == "content":
+                    buffered_content.append(event_data)
+                elif event_kind == "result":
+                    result = event_data
+
+        if result is None:
+            result = await gateway.complete_with_tools(
+                messages, tools, tool_choice="auto", temperature=0, role="chat"
+            )
+            if not has_yielded_reasoning and result.reasoning:
+                yield "part", {"kind": "reasoning", "text": result.reasoning}
+
         # CR-09：工具循环每轮的 usage 累计进 context_stats（随消息落库）。
         stats = prepared.context_stats
         stats["tokens_in"] = stats.get("tokens_in", 0) + result.tokens_in
         stats["tokens_out"] = stats.get("tokens_out", 0) + result.tokens_out
-        # 推理模型的思考过程：交给上层记录/展示（按到达顺序记为 reasoning part）。
-        if result.reasoning:
-            yield "part", {"kind": "reasoning", "text": result.reasoning}
-        # 与工具调用同一轮返回的正文：要保留在对话里（思考→说一句→调工具→再说）。
-        if result.content and result.tool_calls:
-            yield "part", {"kind": "text", "text": result.content}
+
         calls = result.tool_calls or []
-        if not calls:
+        if calls:
+            # 与工具调用同一轮返回的正文：直接推送
+            if result.content and result.content.strip():
+                yield "part", {"kind": "text", "text": result.content.strip()}
+        else:
             injected = (
                 _apply_interjections(messages, stream)
                 if stream is not None
@@ -283,8 +338,15 @@ async def _run_tool_loop(
                 continue
             if stream is not None:
                 interjections.set_accepting(stream, False)
-            if result.content.strip():
+            if result.content and result.content.strip():
                 prepared.tool_answer = sanitize_model_text(result.content.strip())
+                if buffered_content:
+                    for piece in buffered_content:
+                        clean_piece = sanitize_model_text(piece)
+                        if clean_piece:
+                            yield "delta", {"text": clean_piece}
+                else:
+                    yield "delta", {"text": prepared.tool_answer}
             return
         messages.append(
             {
@@ -307,6 +369,7 @@ async def _run_tool_loop(
                 "status": "running",
                 "args": summarize_arguments(call.arguments),
             }
+            await asyncio.sleep(0.03)
 
         # 同一批里的多个子代理并发执行，结果按 tool_call_id 回收。
         subagent_tasks = {
@@ -349,6 +412,8 @@ async def _run_tool_loop(
                         "tool": call.name,
                         "status": "done" if output.get("ok") else "error",
                         "summary": tool_summary(output),
+                        "agent_type": output.get("agent_type"),
+                        "metrics": output.get("metrics"),
                     }
                     messages.append(
                         {
@@ -412,25 +477,54 @@ async def _run_tool_loop(
                     )
                     continue
 
+                human_gate_passed = (prepared.approval_mode == "full") or (not _builtin_approval_required(call.name, call.arguments, prepared.approval_mode))
                 if (
                     stream is not None
                     and _builtin_approval_required(
                         call.name, call.arguments, prepared.approval_mode
                     )
                 ):
+                    approval_args = summarize_arguments(call.arguments)
+                    if call.name in _WRITE_TOOLS:
+                        try:
+                            from app.harness.sandbox import PatchOverlay, ReadOnlyView
+                            ov = PatchOverlay(base=ReadOnlyView(Path(prepared.root)))
+                            parsed_args = json.loads(call.arguments or "{}")
+                            if call.name == "edit_file":
+                                diff_preview = ov.edit(
+                                    parsed_args.get("path", ""),
+                                    parsed_args.get("old_string", ""),
+                                    parsed_args.get("new_string", ""),
+                                    replace_all=parsed_args.get("replace_all", False),
+                                )
+                            elif call.name == "write_file":
+                                ov.write(parsed_args.get("path", ""), parsed_args.get("content", ""))
+                                diff_preview = ov.unified_diff()
+                            elif call.name == "apply_patch":
+                                ov.apply_patch(parsed_args.get("patch", ""))
+                                diff_preview = ov.unified_diff()
+                            else:
+                                diff_preview = ""
+                            if diff_preview:
+                                approval_args = diff_preview
+                        except Exception:
+                            pass
+
                     item = interactions.create(
                         "approval", {"tool": call.name, "args": call.arguments}
                     )
                     yield "approval", {
                         "id": item.id,
                         "tool": call.name,
-                        "args": summarize_arguments(call.arguments),
+                        "args": approval_args,
                     }
                     decision = await interactions.wait(item)
                     if not decision or not decision.get("approved"):
+                        reason = str(decision.get("answer") or "").strip() if decision else ""
+                        err_msg = f"user rejected the tool call: {reason}" if reason else "user rejected the tool call"
                         output = {
                             "ok": False,
-                            "error": "user rejected the tool call",
+                            "error": err_msg,
                         }
                         yield "step", {
                             "id": call.id,
@@ -446,6 +540,7 @@ async def _run_tool_loop(
                             }
                         )
                         continue
+                    human_gate_passed = True
 
                 if _approval_required(call.name, mapping, prepared.approval_mode):
                     entry = mapping[call.name]
@@ -460,7 +555,9 @@ async def _run_tool_loop(
                     }
                     decision = await interactions.wait(item)
                     if not decision or not decision.get("approved"):
-                        output = {"ok": False, "error": "user rejected the tool call"}
+                        reason = str(decision.get("answer") or "").strip() if decision else ""
+                        err_msg = f"user rejected the tool call: {reason}" if reason else "user rejected the tool call"
+                        output = {"ok": False, "error": err_msg}
                         yield "step", {
                             "id": call.id,
                             "tool": call.name,
@@ -512,18 +609,31 @@ async def _run_tool_loop(
                         continue
 
                 output, citations = await _execute_tool(
-                    call.name, call.arguments, prepared, mapping
+                    call.name, call.arguments, prepared, mapping, human_gate_passed=human_gate_passed
                 )
                 output = await _attach_hook_notes(
                     prepared, call, output, pre_hook.notes
                 )
                 extra_citations.extend(citations)
-                yield "step", {
+                step_payload = {
                     "id": call.id,
                     "tool": call.name,
                     "status": "done" if output.get("ok") else "error",
                     "summary": tool_summary(output),
                 }
+                if output.get("checkpoint_id"):
+                    step_payload["checkpoint_id"] = output["checkpoint_id"]
+                if output.get("diff"):
+                    step_payload["diff"] = output["diff"]
+                if output.get("diagnostics"):
+                    step_payload["diagnostics"] = output["diagnostics"]
+                if output.get("enforcement"):
+                    step_payload["enforcement"] = output["enforcement"]
+                if output.get("duration_s") is not None:
+                    step_payload["duration_s"] = output["duration_s"]
+                if output.get("returncode") is not None:
+                    step_payload["returncode"] = output["returncode"]
+                yield "step", step_payload
                 if call.name == "todo_write" and output.get("ok"):
                     yield "todo", {"items": output.get("items") or []}
                 messages.append(
@@ -573,6 +683,7 @@ async def _run_subagent(
     prompt = str(arguments.get("prompt") or "").strip()
     if not prompt:
         return {"ok": False, "error": "prompt is required"}
+    agent_type = str(arguments.get("agent_type") or "explorer").strip().lower()
     result = await subagents.run_task(
         gateway,
         root=Path(prepared.root),
@@ -580,6 +691,7 @@ async def _run_subagent(
         prompt=prompt,
         description=str(arguments.get("description") or "").strip()[:120],
         extra_system=render_instructions(Path(prepared.root)),
+        agent_type=agent_type,
     )
     return result.as_tool_output()
 
@@ -616,7 +728,7 @@ def _builtin_approval_required(name: str, arguments: str, mode: str) -> bool:
     """内置工具是否需要人工批准。
 
     - ask：写文件、执行命令/测试都要确认（默认最保守）；
-    - auto：仅危险命令（删除、强推、sudo 等）确认；
+    - auto：常规文件编辑/测试自动放行，仅拦截危险命令（删除、强推、sudo 等）；
     - full：不确认。
     只读工具（read_file / search_code / 记忆读取等）从不拦截。
     """
@@ -625,12 +737,17 @@ def _builtin_approval_required(name: str, arguments: str, mode: str) -> bool:
     if mode == "full":
         return False
     if mode == "auto":
-        if name not in _EXEC_TOOLS:
+        if name in _WRITE_TOOLS:
             return False
         from app.skills.commands import is_dangerous_command
 
         try:
-            command = str(json.loads(arguments or "{}").get("command") or "")
+            raw = json.loads(arguments or "{}")
+            cmd = raw.get("command")
+            if isinstance(cmd, list):
+                command = " ".join(str(x) for x in cmd)
+            else:
+                command = str(cmd or "")
         except (ValueError, TypeError, AttributeError):
             command = ""
         return is_dangerous_command(command)

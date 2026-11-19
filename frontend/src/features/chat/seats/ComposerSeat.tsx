@@ -1,18 +1,16 @@
-import type { Dispatch, RefObject, SetStateAction } from "react";
+import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import {
   ArrowUp,
   ChevronRight,
   Clock3,
   FileCode2,
   ListTodo,
-  MessageSquarePlus,
-  Play,
   Plus,
+  Sparkles,
+  Square,
   X,
 } from "lucide-react";
 
-import { Button } from "@/components/ui/Button";
-import { Textarea } from "@/components/ui/Field";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { SendBehavior } from "@/store/sendBehavior";
@@ -78,6 +76,8 @@ export function ComposerSeat({
   modelLabel,
   onOpenContext,
   onOpenModelSettings,
+  activeMode,
+  onClearMode,
 }: {
   input: string;
   /** 输入框 ref（编排层持有：草稿预填焦点 / 插入命令后抢焦点都用到）。 */
@@ -96,7 +96,7 @@ export function ComposerSeat({
   menuIndex: number;
   setMenuIndex: Dispatch<SetStateAction<number>>;
   menuListRef: RefObject<HTMLDivElement | null>;
-  menuOptions: Array<{ name: string; description: string } | { path: string }>;
+  menuOptions: Array<any>;
   menuTotal: number;
   /** 「+」菜单里的技能列表（编排层已把内置项与远端技能合并好）。 */
   addMenuSkills: { name: string; description: string }[];
@@ -112,8 +112,8 @@ export function ComposerSeat({
   onStop: () => void;
   onStartRun: (goal: string) => void;
   runPending: boolean;
-  planMode: boolean;
-  onTogglePlanMode: () => void;
+  planMode?: boolean;
+  onTogglePlanMode?: () => void;
   promptDialog: "goal" | "feedback" | null;
   onPromptDialogChange: (next: "goal" | "feedback" | null) => void;
   onSubmitPrompt: (value: string) => void;
@@ -122,8 +122,20 @@ export function ComposerSeat({
   modelLabel: string | undefined;
   onOpenContext: () => void;
   onOpenModelSettings: () => void;
+  activeMode?: { type: "plan" | "goal" | "skill"; name?: string } | null;
+  onClearMode?: () => void;
 }) {
   const { t } = useI18n();
+  const [deleteArmed, setDeleteArmed] = useState(false);
+  const deleteArmedTimeoutRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (deleteArmedTimeoutRef.current) {
+        window.clearTimeout(deleteArmedTimeoutRef.current);
+      }
+    };
+  }, []);
   return (
     <div className="shrink-0 border-t border-line p-2">
       <div className="relative rounded-2xl border border-line bg-ink-950/60 p-2 transition focus-within:border-accent/35">
@@ -133,6 +145,7 @@ export function ComposerSeat({
             query={menu.query}
             scope={menu.scope ?? "slash"}
             skills={addMenuSkills}
+            selectedIndex={menuIndex}
             onClose={() => setMenu(null)}
             onSelect={onInsertCommand}
             onSkill={onPickSkill}
@@ -154,8 +167,8 @@ export function ComposerSeat({
                     <div
                       key={skill.name}
                       className={cn(
-                        "flex items-center rounded-md transition hover:bg-white/[0.05]",
-                        index === menuIndex && "bg-white/[0.06]",
+                        "flex items-center rounded-md transition hover:bg-black/[0.05] dark:hover:bg-white/[0.05]",
+                        index === menuIndex && "bg-black/[0.08] dark:bg-white/[0.08]",
                       )}
                     >
                       <button
@@ -197,8 +210,8 @@ export function ComposerSeat({
                     data-menu-index={index}
                     onClick={() => onPickFile(file.path)}
                     className={cn(
-                      "flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.05]",
-                      index === menuIndex && "bg-white/[0.06]",
+                      "flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-black/[0.05] dark:hover:bg-white/[0.05]",
+                      index === menuIndex && "bg-black/[0.08] dark:bg-white/[0.08]",
                     )}
                   >
                     <FileCode2 className="h-3 w-3 shrink-0 text-slate-600" />
@@ -247,75 +260,153 @@ export function ComposerSeat({
             ))}
           </div>
         ) : null}
-        <Textarea
-          ref={composerRef}
-          value={input}
-          onChange={(event) => {
-            onInputChange(
-              event.target.value,
-              event.target.selectionStart ?? event.target.value.length,
-            );
+        <div
+          className="relative flex min-h-[56px] w-full flex-wrap items-start gap-x-1.5 gap-y-1 p-1 cursor-text"
+          onClick={(e) => {
+            if (e.target !== composerRef.current) {
+              composerRef.current?.focus();
+            }
           }}
-          onKeyDown={(event) => {
-            if (menu) {
-              if (event.key === "Escape") {
+        >
+          {activeMode ? (
+            <span
+              data-testid="composer-mode-chip"
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-0.5 font-mono text-tiny select-none transition mt-0.5",
+                deleteArmed
+                  ? "border border-rose-500/60 bg-rose-500/20 text-rose-500 dark:text-rose-300 ring-1 ring-rose-500/30 scale-95"
+                  : activeMode.type === "plan"
+                    ? "border border-accent/40 bg-accent/15 text-accent font-medium"
+                    : activeMode.type === "goal"
+                      ? "border border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-300 font-medium"
+                      : "border border-violet-500/40 bg-violet-500/15 text-violet-600 dark:text-violet-300 font-medium",
+              )}
+            >
+              {activeMode.type === "plan" ? (
+                <ListTodo className="h-3 w-3" />
+              ) : activeMode.type === "goal" ? (
+                <Clock3 className="h-3 w-3" />
+              ) : (
+                <Sparkles className="h-3 w-3" />
+              )}
+              <span>
+                {activeMode.type === "plan"
+                  ? "plan"
+                  : activeMode.type === "goal"
+                    ? "goal"
+                    : activeMode.name ?? "skill"}
+              </span>
+            </span>
+          ) : null}
+          <textarea
+            ref={composerRef}
+            value={input}
+            disabled={!hasIndex}
+            onChange={(event) => {
+              if (deleteArmed) setDeleteArmed(false);
+              onInputChange(
+                event.target.value,
+                event.target.selectionStart ?? event.target.value.length,
+              );
+            }}
+            onKeyDown={(event) => {
+              if (menu) {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setMenu(null);
+                  return;
+                }
+                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                  event.preventDefault();
+                  if (menuOptions.length) {
+                    const step = event.key === "ArrowDown" ? 1 : -1;
+                    setMenuIndex(
+                      (index) => (index + step + menuOptions.length) % menuOptions.length,
+                    );
+                  }
+                  return;
+                }
+                if (event.key === "Enter" && menuOptions.length) {
+                  event.preventDefault();
+                  const option = menuOptions[menuIndex];
+                  if (menu.kind === "command") {
+                    const item = option as unknown as {
+                      type: "action" | "skill";
+                      id?: AddMenuAction;
+                      name?: string;
+                    };
+                    if (item.type === "action" && item.id) {
+                      onInsertCommand(item.id);
+                    } else if (item.name) {
+                      onPickSkill(item.name);
+                    }
+                    return;
+                  }
+                  if (menu.kind === "skill") {
+                    onPickSkill((option as { name: string }).name);
+                  } else {
+                    onPickFile((option as { path: string }).path);
+                  }
+                  return;
+                }
+                if (event.key === "Enter" && !menuOptions.length && menu.kind === "command") {
+                  event.preventDefault();
+                  return;
+                }
+              }
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Backspace" && !input && activeMode && onClearMode) {
+                event.preventDefault();
+                if (deleteArmed) {
+                  setDeleteArmed(false);
+                  if (deleteArmedTimeoutRef.current) {
+                    window.clearTimeout(deleteArmedTimeoutRef.current);
+                    deleteArmedTimeoutRef.current = null;
+                  }
+                  onClearMode();
+                } else {
+                  setDeleteArmed(true);
+                  if (deleteArmedTimeoutRef.current) {
+                    window.clearTimeout(deleteArmedTimeoutRef.current);
+                  }
+                  deleteArmedTimeoutRef.current = window.setTimeout(() => {
+                    setDeleteArmed(false);
+                  }, 1800);
+                }
+                return;
+              }
+              if (event.key !== "Backspace" && deleteArmed) {
+                setDeleteArmed(false);
+              }
+              if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 setMenu(null);
-                return;
-              }
-              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                event.preventDefault();
-                if (menuOptions.length) {
-                  const step = event.key === "ArrowDown" ? 1 : -1;
-                  setMenuIndex(
-                    (index) => (index + step + menuOptions.length) % menuOptions.length,
-                  );
-                }
-                return;
-              }
-              if (event.key === "Enter" && menuOptions.length) {
-                event.preventDefault();
-                const option = menuOptions[menuIndex];
-                if (menu.kind === "skill") {
-                  onPickSkill((option as { name: string }).name);
-                } else {
-                  onPickFile((option as { path: string }).path);
-                }
-                return;
-              }
-            }
-            if (event.nativeEvent.isComposing) return;
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-              setMenu(null);
-              if (!pending) {
+                if (!input.trim() && !activeMode) return;
                 onSend();
-                return;
               }
-              const secondary = event.ctrlKey || event.metaKey;
-              const mode: SendBehavior = secondary
-                ? sendBehavior === "queue"
-                  ? "interject"
-                  : "queue"
-                : sendBehavior;
-              if (mode === "queue") {
-                onSend();
-              } else {
-                void onInterject();
-              }
+            }}
+            rows={1}
+            placeholder={
+              !hasIndex
+                ? t("chat.placeholderNoIndex")
+                : pending
+                  ? t("chat.queueInterjectPlaceholder")
+                  : activeMode?.type === "plan"
+                    ? "与智能体讨论实现方案，完成后将输出执行计划文档..."
+                    : activeMode?.type === "goal"
+                      ? "输入长程自主运行目标，智能体将自主推进直到目标达成..."
+                      : activeMode?.type === "skill"
+                        ? `针对 /${activeMode.name} 技能提出具体需求...`
+                        : t("chat.composerPlaceholder")
             }
-          }}
-          rows={2}
-          placeholder={
-            !hasIndex
-              ? t("chat.placeholderNoIndex")
-              : pending
-                ? t("chat.queueInterjectPlaceholder")
-                : t("chat.composerPlaceholder")
-          }
-          disabled={!hasIndex}
-          className="min-h-[56px] resize-none border-0 bg-transparent px-1 py-1 text-ui focus:ring-0"
-        />
+            className={cn(
+              "flex-1 min-w-[120px] resize-none border-0 bg-transparent px-1 py-0.5 text-ui leading-relaxed outline-none shadow-none",
+              "text-slate-800 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-600",
+              "focus:outline-none focus:ring-0 focus:border-transparent",
+              activeMode ? "min-h-[28px]" : "min-h-[56px]",
+            )}
+          />
+        </div>
         <div className="relative mt-1 flex items-center gap-1.5">
           <button
             type="button"
@@ -351,21 +442,6 @@ export function ComposerSeat({
             onSubmit={onSubmitPrompt}
           />
           <ApprovalModeControl />
-          <button
-            type="button"
-            onClick={onTogglePlanMode}
-            aria-pressed={planMode}
-            title={t("chat.planModeHint")}
-            className={cn(
-              "flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-tiny transition",
-              planMode
-                ? "border-accent/50 bg-accent/15 text-accent"
-                : "border-line text-slate-500 hover:border-line-strong hover:text-slate-200",
-            )}
-          >
-            <ListTodo className="h-3 w-3" />
-            {t("chat.planMode")}
-          </button>
           <div className="ml-auto flex min-w-0 items-center gap-1.5">
             <button
               type="button"
@@ -391,62 +467,39 @@ export function ComposerSeat({
               <ChevronRight className="h-3 w-3 shrink-0 rotate-90 text-slate-600" />
             </button>
             {pending ? (
-              <>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  className="h-6 px-2 text-micro"
+              !input.trim() ? (
+                <button
+                  type="button"
                   onClick={onStop}
+                  title={t("chat.stop")}
+                  aria-label={t("chat.stop")}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent text-ink-950 transition hover:bg-accent-soft active:scale-95"
                 >
-                  {t("chat.stop")}
-                </Button>
-                <Button
-                  size="sm"
-                  variant={sendBehavior === "queue" ? "primary" : "secondary"}
-                  className="h-6 px-2 text-micro"
+                  <Square className="h-3 w-3 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="button"
                   onClick={onSend}
-                  disabled={!input.trim()}
                   title={t("chat.queueAction")}
                   aria-label={t("chat.queueAction")}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent text-ink-950 transition hover:bg-accent-soft"
                 >
-                  <Clock3 className="h-2.5 w-2.5" />
-                </Button>
-                <Button
-                  size="sm"
-                  variant={sendBehavior === "interject" ? "primary" : "secondary"}
-                  className="h-6 px-2 text-micro"
-                  onClick={() => void onInterject()}
-                  disabled={!input.trim() || !hasConversation}
-                  title={t("chat.interjectHint")}
-                  aria-label={t("chat.interjectAction")}
-                >
-                  <MessageSquarePlus className="h-2.5 w-2.5" />
-                </Button>
-              </>
+                  <ArrowUp className="h-3.5 w-3.5" />
+                </button>
+              )
             ) : (
-              <Button
-                size="sm"
-                variant="secondary"
-                className="h-6 px-2 text-micro"
-                onClick={() => onStartRun(input.trim())}
-                loading={runPending}
-                disabled={!hasIndex || !input.trim() || runPending}
-                title={t("chat.runHint")}
-                aria-label={t("chat.runHint")}
+              <button
+                type="button"
+                onClick={onSendPlain}
+                disabled={!hasIndex || (!input.trim() && !activeMode) || runPending}
+                title={t("chat.send")}
+                aria-label={t("chat.send")}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent text-ink-950 transition hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-40"
               >
-                {runPending ? null : <Play className="h-2.5 w-2.5" />}
-              </Button>
+                <ArrowUp className="h-3.5 w-3.5" />
+              </button>
             )}
-            <button
-              type="button"
-              onClick={onSendPlain}
-              disabled={!hasIndex || !input.trim() || runPending}
-              title={t("chat.send")}
-              aria-label={t("chat.send")}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent text-ink-950 transition hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <ArrowUp className="h-3.5 w-3.5" />
-            </button>
           </div>
         </div>
       </div>

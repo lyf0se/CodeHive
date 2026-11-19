@@ -54,6 +54,12 @@ from app.harness.contracts import (
     Enforcement,
 )
 from app.harness.knowledge_invariants import ensure_test_target
+from app.kb.patch import (
+    PatchError as KBPatchError,
+    _apply_hunks,
+    parse_unified_diff,
+    strip_code_fence,
+)
 
 # ---------------------------------------------------------------------------
 # 异常
@@ -226,6 +232,7 @@ def _execute(
     timeout_s: float,
     enforcement: Enforcement,
     runner: Callable[..., Any] | None = None,
+    stdin: str | None = None,
 ) -> CommandResult:
     """同步执行（由 ``asyncio.to_thread`` 调用）；``shell=False`` 是硬约束。
 
@@ -233,6 +240,10 @@ def _execute(
     """
     started = time.monotonic()
     run = runner if runner is not None else subprocess.run
+    # 仅在显式提供 stdin 时透传 input，保持与无参替身 runner 的兼容。
+    extra_kwargs: dict[str, Any] = {}
+    if stdin is not None:
+        extra_kwargs["input"] = stdin
     try:
         completed = run(  # noqa: S603 - 参数为 argv 列表且 shell=False
             argv,
@@ -244,6 +255,7 @@ def _execute(
             errors="replace",
             check=False,
             shell=False,
+            **extra_kwargs,
         )
     except subprocess.TimeoutExpired as exc:
         return CommandResult(
@@ -290,6 +302,7 @@ class SandboxProvider(ABC):
         *,
         cwd: str | None = None,
         timeout_s: float = 30.0,
+        stdin: str | None = None,
     ) -> CommandResult:
         """在受控世界执行一条 argv 命令。"""
 
@@ -325,6 +338,7 @@ class SubprocessSandbox(SandboxProvider):
         *,
         cwd: str | None = None,
         timeout_s: float = 30.0,
+        stdin: str | None = None,
     ) -> CommandResult:
         argv = _validated_command(command)
         timeout = _validate_timeout(timeout_s)
@@ -335,6 +349,7 @@ class SubprocessSandbox(SandboxProvider):
                 cwd=cwd,
                 timeout_s=timeout,
                 enforcement=Enforcement.PARTIAL,
+                stdin=stdin,
             )
         except OSError as exc:
             return CommandResult(
@@ -391,7 +406,13 @@ class DockerSandbox(SandboxProvider):
             docker_bin=self._docker_bin, runner=self._probe_runner
         )
 
-    def _argv(self, command: list[str], *, cwd: str | None) -> list[str]:
+    def _argv(
+        self,
+        command: list[str],
+        *,
+        cwd: str | None,
+        interactive_stdin: bool = False,
+    ) -> list[str]:
         if cwd is None:
             raise ValueError(
                 "DockerSandbox requires an explicit cwd to mount into the container"
@@ -399,22 +420,30 @@ class DockerSandbox(SandboxProvider):
         resolved = Path(cwd).expanduser().resolve()
         if not resolved.is_dir():
             raise ValueError(f"docker cwd is not a directory: {cwd}")
-        return [
+        argv = [
             self._docker_bin,
             "run",
             "--rm",
-            "--network",
-            "none",
-            "-v",
-            f"{resolved}:/workspace",
-            "-w",
-            "/workspace",
-            self._image,
-            *command,
         ]
+        # 仅在需要透传标准输入时附加 -i，保持默认非交互 argv 与现有契约一致。
+        if interactive_stdin:
+            argv.append("-i")
+        argv.extend(
+            [
+                "--network",
+                "none",
+                "-v",
+                f"{resolved}:/workspace",
+                "-w",
+                "/workspace",
+                self._image,
+                *command,
+            ]
+        )
+        return argv
 
     async def _run(
-        self, argv: list[str], *, timeout_s: float
+        self, argv: list[str], *, timeout_s: float, stdin: str | None = None
     ) -> CommandResult:
         try:
             return await asyncio.to_thread(
@@ -424,6 +453,7 @@ class DockerSandbox(SandboxProvider):
                 timeout_s=timeout_s,
                 enforcement=Enforcement.FULL,
                 runner=self._runner,
+                stdin=stdin,
             )
         except OSError as exc:
             raise SandboxUnavailableError(
@@ -437,6 +467,7 @@ class DockerSandbox(SandboxProvider):
         *,
         cwd: str | None = None,
         timeout_s: float = 30.0,
+        stdin: str | None = None,
     ) -> CommandResult:
         availability = self.availability()
         if not availability.full:
@@ -446,7 +477,11 @@ class DockerSandbox(SandboxProvider):
             )
         argv = _validated_command(command)
         timeout = _validate_timeout(timeout_s)
-        return await self._run(self._argv(argv, cwd=cwd), timeout_s=timeout)
+        return await self._run(
+            self._argv(argv, cwd=cwd, interactive_stdin=(stdin is not None)),
+            timeout_s=timeout,
+            stdin=stdin,
+        )
 
     async def run_tests(
         self,
@@ -598,18 +633,91 @@ def _strip_diff_path(raw: str, prefix: str) -> str:
     return candidate
 
 
+def _make_unified_diff(path: str, old_content: str, new_content: str) -> str:
+    """为单个文件变更生成标准 unified diff。"""
+    import difflib
+
+    old_lines = old_content.splitlines(keepends=True)
+    new_lines = new_content.splitlines(keepends=True)
+    diff = difflib.unified_diff(
+        old_lines,
+        new_lines,
+        fromfile=f"a/{path}",
+        tofile=f"b/{path}",
+    )
+    return "".join(diff)
+
+
+def _fuzzy_replace(
+    content: str,
+    old_string: str,
+    new_string: str,
+    *,
+    replace_all: bool = False,
+    path: str = "",
+) -> str:
+    """三级容错代码块替换：精确匹配 -> 忽略行尾空白匹配 -> 去除首尾空白行匹配。"""
+    if not old_string:
+        raise ValueError("old_string cannot be empty")
+
+    # 1. 精确匹配
+    count = content.count(old_string)
+    if count == 1:
+        return content.replace(old_string, new_string, 1)
+    if count > 1:
+        if replace_all:
+            return content.replace(old_string, new_string)
+        raise PatchConflictError(
+            f"old_string occurs {count} times in {path!r}; provide more surrounding context lines to disambiguate"
+        )
+
+    # 2. 忽略每行末尾空白容错（trailing whitespace tolerance）
+    content_lines = content.splitlines(keepends=False)
+    old_lines = old_string.splitlines(keepends=False)
+    new_lines = new_string.splitlines(keepends=False)
+
+    matches: list[int] = []
+    old_stripped = [line.rstrip() for line in old_lines]
+    for i in range(len(content_lines) - len(old_lines) + 1):
+        window = [content_lines[i + j].rstrip() for j in range(len(old_lines))]
+        if window == old_stripped:
+            matches.append(i)
+
+    if len(matches) == 1:
+        idx = matches[0]
+        updated_lines = content_lines[:idx] + new_lines + content_lines[idx + len(old_lines) :]
+        trailing_nl = "\n" if content.endswith("\n") or not content else ""
+        return "\n".join(updated_lines) + trailing_nl
+    if len(matches) > 1:
+        if replace_all:
+            lines = list(content_lines)
+            for idx in reversed(matches):
+                lines = lines[:idx] + new_lines + lines[idx + len(old_lines) :]
+            trailing_nl = "\n" if content.endswith("\n") or not content else ""
+            return "\n".join(lines) + trailing_nl
+        raise PatchConflictError(
+            f"old_string (ignoring trailing whitespace) occurs {len(matches)} times in {path!r}; provide more context"
+        )
+
+    # 3. 容错首尾换行符
+    old_trimmed = old_string.strip("\r\n")
+    if old_trimmed and old_trimmed != old_string and old_trimmed in content:
+        trimmed_count = content.count(old_trimmed)
+        if trimmed_count == 1:
+            return content.replace(old_trimmed, new_string.strip("\r\n"), 1)
+        if trimmed_count > 1 and replace_all:
+            return content.replace(old_trimmed, new_string.strip("\r\n"))
+
+    raise PatchConflictError(f"old_string not found in {path!r}")
+
+
 class PatchOverlay:
     """纯内存覆盖层：``write`` 只改内存字典，绝不落盘（I7）。
 
-    读取顺序是 overlay → base（``ReadOnlyView``）。``apply_patch`` 只支持：
-
-    - ``*** Begin Patch`` 风格里的 ``*** Add File:``（新增）与
-      ``*** Update File:``（整文件替换）；
-    - unified diff 的单个「整文件替换」hunk（``@@ -1,N +1,M @@`` 或新增文件的
-      ``@@ -0,0 +1,M @@``）。
-
-    其它格式（删除、重命名、多 hunk 局部修改、二进制）一律
-    ``UnsupportedPatchError``，绝不静默忽略。
+    读取顺序是 overlay → base（``ReadOnlyView``）。支持：
+    - 精确与缩进容错代码块编辑：``edit(path, old_string, new_string)``；
+    - 快速全量 Unified Diff 导出：``unified_diff()``；
+    - 补丁导入：``apply_patch`` 支持 ``*** Begin Patch`` 与 unified diff。
     """
 
     def __init__(self, base: ReadOnlyView | None = None) -> None:
@@ -630,6 +738,38 @@ class PatchOverlay:
             raise TypeError("overlay content must be str")
         normalized = _normalize_relative(relative_path)
         self._files[normalized] = content
+
+    def edit(
+        self,
+        relative_path: str,
+        old_string: str,
+        new_string: str,
+        *,
+        replace_all: bool = False,
+    ) -> str:
+        """在 overlay 中对既有文件执行精确或容错代码块替换，返回对应文件的 unified diff。"""
+        normalized = _normalize_relative(relative_path)
+        current = self._known_content(normalized)
+        if current is None:
+            raise FileNotFoundError(f"cannot edit non-existent file in overlay: {normalized!r}")
+        updated = _fuzzy_replace(
+            current, old_string, new_string, replace_all=replace_all, path=normalized
+        )
+        self._files[normalized] = updated
+        return _make_unified_diff(normalized, current, updated)
+
+    def unified_diff(self) -> str:
+        """生成当前 overlay 所有改动相对于 base 的完整 unified diff。"""
+        diffs: list[str] = []
+        for path in self.changed_paths():
+            current = self._files[path]
+            original = ""
+            if self._base is not None and self._base.exists(path):
+                original = self._base.read(path)
+            diff_text = _make_unified_diff(path, original, current)
+            if diff_text:
+                diffs.append(diff_text)
+        return "\n".join(diffs)
 
     def read(self, relative_path: str) -> str:
         normalized = _normalize_relative(relative_path)
@@ -687,12 +827,13 @@ class PatchOverlay:
         return None
 
     def _parse_patch(self, patch_text: str) -> list[tuple[str, str]]:
-        lines = patch_text.splitlines()
+        stripped = strip_code_fence(patch_text)
+        lines = stripped.splitlines()
         first = next((line for line in lines if line.strip()), "")
         if first.startswith(_BEGIN_PATCH):
             return self._parse_star_patch(lines)
-        if first.startswith("--- ") or first.startswith("diff --git "):
-            return self._parse_unified_diff(lines)
+        if first.startswith("--- ") or first.startswith("diff --git ") or any(line.startswith("--- ") for line in lines):
+            return self._apply_unified_diff(stripped)
         raise UnsupportedPatchError(
             "unsupported patch format: expected '*** Begin Patch' or a unified diff "
             "starting with '--- a/<path>'"
@@ -700,7 +841,6 @@ class PatchOverlay:
 
     def _parse_star_patch(self, lines: Sequence[str]) -> list[tuple[str, str]]:
         index = 0
-        # 跳过 Begin Patch 之前的空行
         while index < len(lines) and not lines[index].strip():
             index += 1
         if index >= len(lines) or not lines[index].startswith(_BEGIN_PATCH):
@@ -735,7 +875,6 @@ class PatchOverlay:
                 if body.startswith("+"):
                     content_lines.append(body[1:])
                 elif not body.strip():
-                    # 空行只是分段分隔，不进入内容（内容空行必须写成 '+'）
                     pass
                 else:
                     raise UnsupportedPatchError(
@@ -756,147 +895,78 @@ class PatchOverlay:
             changes.append((path, _join_lines(content_lines)))
         raise UnsupportedPatchError("missing '*** End Patch' marker")
 
-    def _parse_unified_diff(self, lines: Sequence[str]) -> list[tuple[str, str]]:
-        index = 0
-        total = len(lines)
-        changes: list[tuple[str, str]] = []
-        while index < total:
-            line = lines[index]
-            if not line.strip():
-                index += 1
-                continue
-            if line.startswith("diff --git "):
-                index += 1
-                continue
-            if line.startswith(("index ", "new file mode ")):
-                index += 1
-                continue
-            if line.startswith(
-                ("rename from ", "rename to ", "deleted file mode ", "Binary files ")
-            ):
-                raise UnsupportedPatchError(
-                    f"rename/delete/binary patches are not supported: {line!r}"
-                )
-            if not line.startswith("--- "):
-                raise UnsupportedPatchError(
-                    f"unexpected line outside a unified diff file section: {line!r}"
-                )
-            if index + 1 >= total or not lines[index + 1].startswith("+++ "):
-                raise UnsupportedPatchError(
-                    "unified diff '---' header is not followed by a '+++' header"
-                )
-            old_header = line[4:].strip()
-            new_header = lines[index + 1][4:].strip()
-            index += 2
-            if new_header == "/dev/null":
-                raise UnsupportedPatchError("file deletion is not supported")
-            new_path = _normalize_relative(_strip_diff_path(new_header, "b"))
-            old_path = (
-                None
-                if old_header == "/dev/null"
-                else _normalize_relative(_strip_diff_path(old_header, "a"))
-            )
-            if old_path is not None and old_path != new_path:
-                raise UnsupportedPatchError(
-                    "rename/move patches are not supported: "
-                    f"{old_path!r} -> {new_path!r}"
-                )
-            content, index = self._parse_unified_hunk(
-                lines, index, path=new_path, is_add=old_path is None
-            )
-            changes.append((new_path, content))
-        return changes
+    def _apply_unified_diff(self, patch_text: str) -> list[tuple[str, str]]:
+        try:
+            file_patches = parse_unified_diff(patch_text)
+        except KBPatchError as exc:
+            msg = str(exc)
+            if any(term in msg for term in ("deletion", "rename", "empty diff", "unsafe patch", "unexpected diff line", "missing")):
+                raise UnsupportedPatchError(msg) from exc
+            raise PatchConflictError(msg) from exc
 
-    def _parse_unified_hunk(
-        self,
-        lines: Sequence[str],
-        index: int,
-        *,
-        path: str,
-        is_add: bool,
-    ) -> tuple[str, int]:
-        total = len(lines)
-        if index >= total or not lines[index].startswith("@@"):
-            raise UnsupportedPatchError(f"file section {path!r} has no hunk")
-        match = _HUNK_RE.match(lines[index])
-        if match is None:
-            raise UnsupportedPatchError(f"malformed hunk header: {lines[index]!r}")
-        old_start = int(match.group(1))
-        old_count = int(match.group(2) or 1)
-        new_start = int(match.group(3))
-        new_count = int(match.group(4) or 1)
-        if old_start not in (0, 1) or new_start not in (0, 1):
-            raise UnsupportedPatchError(
-                "only whole-file hunks starting at line 1 are supported"
-            )
-        if old_start == 0 and old_count != 0:
-            raise UnsupportedPatchError(
-                "'@@ -0,0' requires an empty old side"
-            )
-        index += 1
-        old_side: list[str] = []
-        new_side: list[str] = []
-        while index < total:
-            body = lines[index]
-            if body.startswith(("@@", "--- ", "+++ ", "diff --git ")):
-                break
-            if body.startswith("\\"):
-                # "\ No newline at end of file"：本子集统一规范成带结尾换行，跳过。
-                index += 1
-                continue
-            if body.startswith("+"):
-                new_side.append(body[1:])
-            elif body.startswith("-"):
-                old_side.append(body[1:])
-            elif body.startswith(" "):
-                old_side.append(body[1:])
-                new_side.append(body[1:])
-            elif body == "":
-                # 标准 diff 的空行应写作 " "；这里宽容地当作空上下文行。
-                old_side.append("")
-                new_side.append("")
-            else:
-                raise UnsupportedPatchError(f"unsupported hunk line: {body!r}")
-            index += 1
-        if index < total and lines[index].startswith("@@"):
-            raise UnsupportedPatchError(
-                "only one whole-file hunk per file is supported"
-            )
-        if len(old_side) != old_count:
-            raise UnsupportedPatchError(
-                f"hunk old side has {len(old_side)} line(s), header says {old_count}"
-            )
-        if len(new_side) != new_count:
-            raise UnsupportedPatchError(
-                f"hunk new side has {len(new_side)} line(s), header says {new_count}"
-            )
-        if is_add:
-            if old_side:
-                raise UnsupportedPatchError(
-                    "'--- /dev/null' patches must not remove old lines"
-                )
-            if self._known_content(path) is not None:
-                raise PatchConflictError(
-                    f"new-file patch target already exists: {path!r}"
-                )
-        else:
+        changes: list[tuple[str, str]] = []
+        for fp in file_patches:
+            path = _normalize_relative(fp.path)
             current = self._known_content(path)
-            if current is None:
-                raise PatchConflictError(
-                    f"update patch target does not exist: {path!r}"
-                )
-            existing = _content_lines(current)
-            if old_start != 1 or existing != old_side:
-                raise UnsupportedPatchError(
-                    "only whole-file replacement is supported: the hunk old side must "
-                    f"match the entire current file {path!r}"
-                )
-        return _join_lines(new_side), index
+            if fp.is_new:
+                if current is not None:
+                    raise PatchConflictError(
+                        f"new-file patch target already exists: {path!r}"
+                    )
+                original_lines: list[str] = []
+            else:
+                if current is None:
+                    raise PatchConflictError(
+                        f"update patch target does not exist: {path!r}"
+                    )
+                original_lines = _content_lines(current)
+
+            try:
+                new_lines = _apply_hunks(original_lines, fp.hunks, path)
+            except KBPatchError as exc:
+                raise PatchConflictError(str(exc)) from exc
+
+            changes.append((path, _join_lines(new_lines)))
+        return changes
 
 
 # ---------------------------------------------------------------------------
 # TestSandbox
 # ---------------------------------------------------------------------------
+
+
+def _copy_base_tree(source: Path, target: Path) -> None:
+    """将工作区源码文件轻量镜像到临时沙箱，跳过版本控制与缓存目录。"""
+    ignored_names = {
+        ".git",
+        ".venv",
+        "venv",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "dist",
+        "build",
+        ".codehive",
+    }
+    try:
+        for item in source.iterdir():
+            if item.name in ignored_names:
+                continue
+            dest = target / item.name
+            if item.is_dir():
+                shutil.copytree(
+                    item,
+                    dest,
+                    ignore=shutil.ignore_patterns(*ignored_names, "*.pyc", "*.pyo"),
+                    symlinks=True,
+                    dirs_exist_ok=True,
+                )
+            elif item.is_file():
+                shutil.copy2(item, dest)
+    except OSError as exc:
+        logger.warning("failed to copy base tree to test sandbox: %s", exc)
 
 
 class TestSandbox:
@@ -916,6 +986,8 @@ class TestSandbox:
         ensure_test_target(target)
         directory = Path(tempfile.mkdtemp(prefix="codehive-test-sandbox-")).resolve()
         try:
+            if self._overlay.base is not None and self._overlay.base.root.is_dir():
+                _copy_base_tree(self._overlay.base.root, directory)
             for relative_path, content in self._overlay.files().items():
                 destination = _resolve_in_root(directory, relative_path)
                 destination.parent.mkdir(parents=True, exist_ok=True)

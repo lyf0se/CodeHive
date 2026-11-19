@@ -285,3 +285,24 @@ async def test_tool_loop_dispatches_subagent_calls(tmp_path: Path, monkeypatch) 
     statuses = [payload["status"] for name, payload in events if name == "step"]
     assert "error" not in statuses
     assert prepared.tool_answer == "汇总完成"
+
+
+@pytest.mark.asyncio
+async def test_run_task_supports_agent_types_and_metrics(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("print('hi')\n", encoding="utf-8")
+
+    result = await run_task(
+        FakeGateway("app.py"),
+        root=tmp_path,
+        index_job_id=None,
+        prompt="定位 app.py 中的打印语句",
+        description="定位代码",
+        agent_type="locator",
+    )
+
+    assert result.ok
+    assert result.agent_type == "locator"
+    output = result.as_tool_output()
+    assert output["agent_type"] == "locator"
+    assert "metrics" in output
+    assert "compression_ratio" in output["metrics"]

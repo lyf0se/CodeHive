@@ -48,6 +48,9 @@ export function MessageList({
   onRegenerate,
   onOpenFile,
   onOpenRun,
+  workspaceId,
+  conversationId,
+  onProceedPlan,
   home,
 }: {
   messages: UiMessage[];
@@ -67,6 +70,9 @@ export function MessageList({
   onRegenerate: () => void;
   onOpenFile: (path: string) => void;
   onOpenRun: (runId: string) => void;
+  workspaceId?: string;
+  conversationId?: string;
+  onProceedPlan?: (goal: string) => void;
   home: {
     workspaceName?: string;
     hasIndex: boolean;
@@ -179,6 +185,8 @@ export function MessageList({
               <MessageRow
                 key={message.id}
                 message={message}
+                workspaceId={workspaceId}
+                conversationId={conversationId}
                 onCitation={onCitation}
                 hideTodos={index === hideTodosIndex}
                 onEdit={
@@ -196,6 +204,7 @@ export function MessageList({
                 }
                 onOpenFile={onOpenFile}
                 onOpenRun={onOpenRun}
+                onProceedPlan={onProceedPlan}
               />
             ))}
             {/* 用户已作答的交互不再保留在页面上（反馈：给出选择后应消失）。 */}

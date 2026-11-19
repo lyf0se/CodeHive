@@ -1,11 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   GitBranch,
   Menu,
   PanelBottom,
   PanelLeft,
   Presentation,
   Search,
+  ShieldCheck,
   Sparkles,
 } from "lucide-react";
 
@@ -49,6 +51,12 @@ export function Topbar({
     queryFn: () => api.gitStatus(current!.id),
     enabled: Boolean(current),
     staleTime: 15_000,
+  });
+
+  const sandbox = useQuery({
+    queryKey: ["sandbox-status"],
+    queryFn: () => api.sandboxStatus(),
+    staleTime: 30_000,
   });
 
   const toggleClass = (active: boolean) =>
@@ -101,6 +109,31 @@ export function Topbar({
           {git.data.changes.length ? (
             <span className="text-amber">{git.data.changes.length}</span>
           ) : null}
+        </span>
+      ) : null}
+
+      {sandbox.data ? (
+        <span
+          data-testid="sandbox-badge"
+          className={cn(
+            "hidden items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-tiny md:flex",
+            sandbox.data.mode === "docker" && sandbox.data.full
+              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
+              : "border-amber-500/30 bg-amber-500/10 text-amber-400",
+          )}
+          title={sandbox.data.warning || "Docker 容器隔离沙箱"}
+        >
+          {sandbox.data.mode === "docker" && sandbox.data.full ? (
+            <>
+              <ShieldCheck className="h-3 w-3 shrink-0" />
+              <span>Docker 隔离</span>
+            </>
+          ) : (
+            <>
+              <AlertTriangle className="h-3 w-3 shrink-0" />
+              <span>宿主机 (非隔离)</span>
+            </>
+          )}
         </span>
       ) : null}
 

@@ -750,3 +750,130 @@ async def test_planner_is_deterministic_and_degrades_when_hook_fails() -> None:
     )
     assert injected["result"]["steps"] == ["only step"]
 
+
+# ---------------------------------------------------------------------------
+# 17. reviewer 进阶：结构化 severity 判定与测试硬证据阻断
+# ---------------------------------------------------------------------------
+
+
+async def test_reviewer_blocks_on_failed_upstream_test_hard_evidence() -> None:
+    """硬测试证据阻断：即使有 citations，若上游 tester 执行失败（exit code != 0），必判 reject。"""
+    handler = make_reviewer_handler()
+    node = make_node("reviewer", "reviewer")
+
+    inputs = {
+        "upstream": {
+            "coder": {
+                "citations": [make_citation()],
+                "evidence_pack_ids": [],
+                "output": {"result": {"citations": [make_citation()]}},
+            },
+            "tester": {
+                "output": {
+                    "result": {
+                        "returncode": 1,
+                        "ok": False,
+                        "timed_out": False,
+                        "enforcement": "partial",
+                    }
+                }
+            },
+        }
+    }
+
+    res = await handler(node, inputs)
+    result = res["result"]
+    assert result["verdict"] == "reject"
+    assert result["passed"] is False
+    assert result["severity"] == "BLOCKER"
+    assert any(i["category"] == "test_failure" and i["severity"] == "BLOCKER" for i in result["issues"])
+    assert result["evidence_summary"]["tests_passed"] is False
+
+
+async def test_reviewer_allows_minor_and_nit_without_false_positives() -> None:
+    """消除子串误杀：包含 'nullable' 或 'style' 字样但只是 NIT/MINOR 软建议时，必须 approve。"""
+    async def review_policy(evidence: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "issues": [
+                {
+                    "severity": "NIT",
+                    "category": "style",
+                    "message": "Consider renaming nullable field 'description' to 'optional_desc'",
+                },
+                {
+                    "severity": "MINOR",
+                    "category": "docstring",
+                    "message": "Missing docstring on helper function",
+                },
+            ],
+            "reasons": ["minor style improvements suggested"],
+        }
+
+    handler = make_reviewer_handler(reviewer=review_policy)
+    node = make_node("reviewer", "reviewer")
+
+    inputs = {
+        "upstream": {
+            "coder": {
+                "citations": [make_citation()],
+                "evidence_pack_ids": [],
+                "output": {"result": {"citations": [make_citation()]}},
+            },
+            "tester": {
+                "output": {
+                    "result": {
+                        "returncode": 0,
+                        "ok": True,
+                        "timed_out": False,
+                        "enforcement": "full",
+                    }
+                }
+            },
+        }
+    }
+
+    res = await handler(node, inputs)
+    result = res["result"]
+    # 关键：不再因为包含 'nullable' 或 'style' 关键字而被误杀为 reject！
+    assert result["verdict"] == "approve"
+    assert result["passed"] is True
+    assert result["severity"] == "MINOR"
+    assert len(result["issues"]) == 2
+    assert result["evidence_summary"]["tests_passed"] is True
+
+
+async def test_reviewer_rejects_on_major_issues() -> None:
+    """逻辑缺陷 MAJOR 级别正确阻断合并。"""
+    async def review_policy(evidence: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "issues": [
+                {
+                    "severity": "MAJOR",
+                    "category": "logic_error",
+                    "message": "User balance check does not account for pending transactions",
+                }
+            ],
+            "reasons": ["unhandled race condition detected"],
+        }
+
+    handler = make_reviewer_handler(reviewer=review_policy)
+    node = make_node("reviewer", "reviewer")
+
+    inputs = {
+        "upstream": {
+            "coder": {
+                "citations": [make_citation()],
+                "evidence_pack_ids": [],
+                "output": {"result": {"citations": [make_citation()]}},
+            }
+        }
+    }
+
+    res = await handler(node, inputs)
+    result = res["result"]
+    assert result["verdict"] == "reject"
+    assert result["passed"] is False
+    assert result["severity"] == "MAJOR"
+    assert any(i["category"] == "logic_error" for i in result["issues"])
+
+

@@ -212,3 +212,215 @@ def test_apply_patch_is_declared_in_builtin_schemas() -> None:
     description = function["description"]
     assert "Requires human approval before any disk write" in description
     assert "零副作用" in description
+
+
+@pytest.mark.asyncio
+async def test_read_file_directory_gives_actionable_error(tmp_path: Path) -> None:
+    (tmp_path / "mydir").mkdir()
+    result, _ = await run_builtin(
+        "read_file",
+        {"path": "mydir"},
+        db=None,  # type: ignore[arg-type]
+        index_job_id=None,
+        root=tmp_path,
+    )
+    assert result["ok"] is False
+    assert "directory, not a file" in result["error"]
+    assert "Use list_dir" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_list_dir_file_gives_actionable_error_and_depth(tmp_path: Path) -> None:
+    (tmp_path / "myfile.txt").write_text("hello", encoding="utf-8")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "child.txt").write_text("world", encoding="utf-8")
+
+    file_result, _ = await run_builtin(
+        "list_dir",
+        {"path": "myfile.txt"},
+        db=None,  # type: ignore[arg-type]
+        index_job_id=None,
+        root=tmp_path,
+    )
+    assert file_result["ok"] is False
+    assert "file, not a directory" in file_result["error"]
+    assert "Use read_file" in file_result["error"]
+
+    depth_result, _ = await run_builtin(
+        "list_dir",
+        {"path": ".", "depth": 2},
+        db=None,  # type: ignore[arg-type]
+        index_job_id=None,
+        root=tmp_path,
+    )
+    assert depth_result["ok"] is True
+    names = [e["name"] for e in depth_result["entries"]]
+    assert "myfile.txt" in names
+    assert "sub/child.txt" in names
+
+
+@pytest.mark.asyncio
+async def test_glob_finds_files_matching_patterns(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "index.ts").write_text("export const a = 1;", encoding="utf-8")
+    (tmp_path / "src" / "util.ts").write_text("export const b = 2;", encoding="utf-8")
+    (tmp_path / "README.md").write_text("# Hello", encoding="utf-8")
+
+    res, _ = await run_builtin(
+        "glob",
+        {"pattern": "**/*.ts"},
+        db=None,  # type: ignore[arg-type]
+        index_job_id=None,
+        root=tmp_path,
+    )
+    assert res["ok"] is True
+    assert res["count"] == 2
+    assert "src/index.ts" in res["files"]
+    assert "src/util.ts" in res["files"]
+
+
+@pytest.mark.asyncio
+async def test_list_skills_returns_registered_skills(tmp_path: Path) -> None:
+    res, _ = await run_builtin(
+        "list_skills",
+        {},
+        db=None,  # type: ignore[arg-type]
+        index_job_id=None,
+        root=tmp_path,
+    )
+    assert res["ok"] is True
+    assert "skills" in res
+
+
+@pytest.mark.asyncio
+async def test_run_tests_tool_declared_and_executes(tmp_path: Path) -> None:
+    assert "run_tests" in BUILTIN_NAMES
+    schema = next(s for s in BUILTIN_SCHEMAS if s["function"]["name"] == "run_tests")
+    assert schema["function"]["parameters"]["required"] == ["command"]
+
+    res, _ = await run_builtin(
+        "run_tests",
+        {"command": ["python", "-c", "print('test_sandbox_ok')"]},
+        db=None,  # type: ignore[arg-type]
+        index_job_id=None,
+        root=tmp_path,
+    )
+    if not res.get("ok"):
+        print("DEBUG res:", res)
+    assert res["ok"] is True
+    assert res["returncode"] == 0
+    assert "test_sandbox_ok" in res["stdout"]
+    assert res["enforcement"] == "partial"
+
+
+@pytest.mark.asyncio
+async def test_apply_patch_approval_and_execution_lifecycle(tmp_path: Path) -> None:
+    target_file = tmp_path / "hello.py"
+    target_file.write_text("print('old')\n", encoding="utf-8")
+
+    patch = """--- a/hello.py
++++ b/hello.py
+@@ -1,1 +1,1 @@
+-print('old')
++print('new')
+"""
+    # 1. 未通过审批：返回 pending_approval，磁盘未改动
+    pending_res, _ = await run_builtin(
+        "apply_patch",
+        {"patch": patch},
+        db=None,  # type: ignore[arg-type]
+        index_job_id=None,
+        root=tmp_path,
+        human_gate_passed=False,
+    )
+    assert pending_res["ok"] is False
+    assert pending_res["pending_approval"] is True
+    assert pending_res["paths"] == ["hello.py"]
+    assert target_file.read_text(encoding="utf-8") == "print('old')\n"
+
+    # 2. 通过审批：经 ApplyGate 真实落盘
+    approved_res, _ = await run_builtin(
+        "apply_patch",
+        {"patch": patch},
+        db=None,  # type: ignore[arg-type]
+        index_job_id=None,
+        root=tmp_path,
+        human_gate_passed=True,
+    )
+    assert approved_res["ok"] is True
+    assert approved_res["paths"] == ["hello.py"]
+    assert target_file.read_text(encoding="utf-8") == "print('new')\n"
+
+
+def test_subagent_schema_supports_agent_types() -> None:
+    from app.agents.chat_tools import SUBAGENT_SCHEMA
+
+    props = SUBAGENT_SCHEMA["function"]["parameters"]["properties"]
+    assert "agent_type" in props
+    assert set(props["agent_type"]["enum"]) == {"explorer", "locator", "verifier"}
+
+
+@pytest.mark.asyncio
+async def test_tool_loop_streams_reasoning_and_tools(tmp_path: Path) -> None:
+    from app.agents.gateway import ToolCall, ToolLLMResult
+    from app.services.chat.tools import _run_tool_loop
+    from app.services.chat.types import PreparedChat
+    import uuid
+
+    class StreamingGateway:
+        def __init__(self):
+            self.rounds = 0
+
+        async def stream_with_tools(self, messages, tools, **kwargs):
+            self.rounds += 1
+            if self.rounds == 1:
+                yield "reasoning", "Thinking step 1... "
+                yield "reasoning", "Thinking step 2..."
+                yield "result", ToolLLMResult(
+                    content="",
+                    reasoning="Thinking step 1... Thinking step 2...",
+                    tool_calls=[
+                        ToolCall(
+                            id="c1",
+                            name="list_dir",
+                            arguments='{"path": "."}',
+                        )
+                    ],
+                )
+            else:
+                yield "reasoning", "Thinking step 3"
+                yield "content", "Done"
+                yield "result", ToolLLMResult(content="Done", reasoning="Thinking step 3")
+
+    prepared = PreparedChat(
+        conversation_id=uuid.uuid4(),
+        index_job_id=uuid.uuid4(),
+        citations=[],
+        hits=[],
+        messages=[{"role": "user", "content": "test"}],
+        injection_warnings=[],
+        root=str(tmp_path),
+    )
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "list_dir", "parameters": {"type": "object"}},
+        }
+    ]
+
+    events = []
+    async for event in _run_tool_loop(
+        StreamingGateway(), prepared.messages, tools, {}, prepared, []
+    ):
+        events.append(event)
+
+    # 验证是否流式产出了 reasoning part
+    reasoning_parts = [p for e, p in events if e == "part" and p.get("kind") == "reasoning"]
+    assert len(reasoning_parts) == 3
+    assert reasoning_parts[0]["text"] == "Thinking step 1... "
+    assert reasoning_parts[1]["text"] == "Thinking step 2..."
+
+    # 验证工具调用 step
+    steps = [p for e, p in events if e == "step" and p.get("id") == "c1"]
+    assert len(steps) >= 1
+    assert steps[0]["tool"] == "list_dir"

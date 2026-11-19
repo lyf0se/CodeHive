@@ -14,6 +14,8 @@
 from __future__ import annotations
 
 import json
+import re
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Literal, Sequence
 
@@ -330,6 +332,83 @@ def parse_stream_event(protocol: Protocol, data: str) -> list[tuple[str, Any]]:
     return events
 
 
+def strip_tool_call_markup(text: str) -> str:
+    """清理混入思考或正文中的 XML / DSML 工具调用标签，防止内部协议泄露到前端。"""
+    if not text:
+        return ""
+    # 清除 < | DSML | | calls> ... </invokes> 等块
+    cleaned = re.sub(
+        r"<\s*\|\s*DSML\s*\|\s*\|\s*calls\s*>[\s\S]*?(?:</\s*\|\s*DSML\s*\|\s*\|\s*calls\s*>|</invokes>|$)",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    # 清除残留的单个 DSML / invoke 标签
+    cleaned = re.sub(
+        r"</?\s*\|\s*DSML\s*\|\s*\|[^>]*>",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"</?(?:invoke|invokes|invokelement|tool_call|tool_calls|parameter)[^>]*>",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    return cleaned.strip()
+
+
+def extract_xml_tool_calls(text: str) -> list[dict[str, Any]]:
+    """从可能混在文本或思考中的 XML / DSML 标签提取 tool calls（兼容 Claude / Qwen / Spark DSML 等格式）。"""
+    if not text:
+        return []
+    # 归一化 DSML 标签
+    normalized = re.sub(r"<\s*\|\s*DSML\s*\|\s*\|\s*invoke\b", "<invoke", text, flags=re.IGNORECASE)
+    normalized = re.sub(r"<\s*\|\s*DSML\s*\|\s*\|\s*parameter\b", "<parameter", normalized, flags=re.IGNORECASE)
+    normalized = re.sub(r"</\s*\|\s*DSML\s*\|\s*\|\s*parameter>", "</parameter>", normalized, flags=re.IGNORECASE)
+    normalized = re.sub(r"</\s*\|\s*DSML\s*\|\s*\|\s*invoke>", "</invoke>", normalized, flags=re.IGNORECASE)
+
+    if "<invoke" not in normalized and "<tool_call" not in normalized:
+        return []
+    pattern = re.compile(
+        r'<invoke\s+name=[\x22\x27]([^\x22\x27]+)[\x22\x27]>([\s\S]*?)(?:</invoke>|</invokelement>|</tool_call>|$)',
+        re.IGNORECASE,
+    )
+    calls = []
+    param_pattern = re.compile(
+        r'<parameter\s+name=[\x22\x27]([^\x22\x27]+)[\x22\x27][^>]*>([\s\S]*?)(?:</parameter>|</arg_value>|</arg>|(?=<parameter)|$)',
+        re.IGNORECASE,
+    )
+    for match in pattern.finditer(normalized):
+        name = match.group(1).strip()
+        body = match.group(2)
+        args: dict[str, Any] = {}
+        for pmatch in param_pattern.finditer(body):
+            pname = pmatch.group(1).strip()
+            pval = pmatch.group(2).strip()
+            pval = re.sub(
+                r"</?(?:parameter|arg_value|arg|invoke|invokelement|tool_call)[^>]*>", "", pval
+            ).strip()
+            # 清理 1999_null 这种模型幻觉后缀
+            if pval.endswith("_null"):
+                clean_num = pval[:-5].strip()
+                if clean_num.isdigit():
+                    pval = clean_num
+            elif pval.lower() == "null" or (pval.lower() == "false" and pname in {"start", "end"}):
+                continue
+            try:
+                args[pname] = json.loads(pval)
+            except Exception:
+                args[pname] = pval
+        calls.append({
+            "id": f"call_{uuid.uuid4().hex[:8]}",
+            "name": name,
+            "arguments": json.dumps(args, ensure_ascii=False),
+        })
+    return calls
+
+
 def parse_response(protocol: Protocol, payload: dict[str, Any]) -> ParsedResponse:
     """解析非流式响应。"""
     if protocol == "anthropic":
@@ -399,10 +478,22 @@ def parse_response(protocol: Protocol, payload: dict[str, Any]) -> ParsedRespons
                 "arguments": function.get("arguments") or "{}",
             }
         )
+    content_text = message.get("content") or ""
+    reasoning_text = str(message.get("reasoning_content") or message.get("reasoning") or "")
+    if not tool_calls:
+        # 容错：若模型在内容或思考中输出了 XML / DSML tool call，自动补全
+        fallback_calls = extract_xml_tool_calls(content_text) or extract_xml_tool_calls(reasoning_text)
+        if fallback_calls:
+            tool_calls = fallback_calls
+
+    # 剥离泄露到文本与思考中的内部协议标记
+    content_text = strip_tool_call_markup(content_text)
+    reasoning_text = strip_tool_call_markup(reasoning_text)
+
     usage = payload.get("usage") or {}
     return ParsedResponse(
-        content=message.get("content") or "",
-        reasoning=str(message.get("reasoning_content") or message.get("reasoning") or ""),
+        content=content_text,
+        reasoning=reasoning_text,
         tool_calls=tool_calls,
         tokens_in=int(usage.get("prompt_tokens") or 0),
         tokens_out=int(usage.get("completion_tokens") or 0),

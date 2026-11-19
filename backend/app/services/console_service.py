@@ -227,6 +227,11 @@ async def stream_command(
         "cwd": str(workdir),
     }
 
+    from app.skills.commands import is_dangerous_command
+    if is_dangerous_command(command):
+        yield "error", {"message": f"危险命令已被安全策略拦截: {command}"}
+        return
+
     target = parse_cd(command)
     if target is not None:
         new_dir = change_directory(root, workdir, target)

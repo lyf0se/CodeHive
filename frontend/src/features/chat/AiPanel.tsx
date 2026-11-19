@@ -26,7 +26,11 @@ import { useChatDraftStore } from "@/store/chatDraft";
 import { interactionsFor, useChatInteractions } from "@/store/chatInteractions";
 import { useSendBehavior } from "@/store/sendBehavior";
 import { useSettingsStore } from "@/store/settings";
-import { COMMAND_NAMES, type AddMenuAction } from "./AddMenu";
+import {
+  COMMAND_NAMES,
+  getVisibleMenuItems,
+  type AddMenuAction,
+} from "./AddMenu";
 import { usePlanModeStore } from "@/store/planMode";
 import { useApprovalMode } from "@/store/approvalMode";
 import { buildChatSuggestions } from "./chatSuggestions";
@@ -106,6 +110,17 @@ export function AiPanel({
   const planMode = usePlanModeStore((state) => state.enabled);
   const togglePlanMode = usePlanModeStore((state) => state.toggle);
 
+  type ComposerMode =
+    | { type: "plan" }
+    | { type: "goal" }
+    | { type: "skill"; name: string };
+
+  const [composerMode, setComposerMode] = useState<ComposerMode | null>(null);
+
+  const handleClearMode = () => {
+    setComposerMode(null);
+  };
+
   // 目标 / 反馈的输入弹窗提交
   const submitPrompt = (value: string) => {
     const kind = promptDialog;
@@ -128,50 +143,130 @@ export function AiPanel({
       .catch((error: Error) => toast.error(error.message));
   };
 
-  // 选中菜单项：把 `/命令 ` 填进输入框，回车才真正执行（与参考实现一致）。
+  // 选中菜单项或斜杠命令项：激活对应胶囊模式（无需常驻多余按钮）
   const insertCommand = (action: AddMenuAction) => {
-    const text = `/${COMMAND_NAMES[action]} `;
-    setInput(text);
+    if (action === "plan") {
+      setMenu(null);
+      setComposerMode({ type: "plan" });
+      requestAnimationFrame(() => composerRef.current?.focus());
+      return;
+    }
+    if (action === "goal") {
+      setMenu(null);
+      setComposerMode({ type: "goal" });
+      requestAnimationFrame(() => composerRef.current?.focus());
+      return;
+    }
+    if (action === "todos") {
+      setMenu(null);
+      setPlanOpen((v) => !v);
+      return;
+    }
+    if (action === "file") {
+      // 保持 file 菜单开启并填充 @，不提前清空为 null
+      onAddAction("file");
+      return;
+    }
     setMenu(null);
-    // 受控组件偶尔会吞掉一次更新：把值直接写进 textarea 兜底，保证可见。
-    // 点击按钮后浏览器会把焦点留在按钮上，双帧后再抢回来。
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        const element = composerRef.current;
-        if (!element) return;
-        element.value = text;
-        element.focus();
-        element.setSelectionRange(text.length, text.length);
-      });
-    });
+    setInput("");
+    onAddAction(action);
   };
 
-  // 回车或点发送时先看是不是裸命令，是则执行而不是发消息。
+  // 发送时处理：胶囊模式优先分派，同时兼容内联指令
   const handleSend = () => {
-    const bare = /^\/([\w-]+)\s*$/.exec(input.trim());
-    if (bare) {
-      const name = bare[1];
-      const action = (Object.keys(COMMAND_NAMES) as AddMenuAction[]).find(
-        (key) => COMMAND_NAMES[key] === name,
-      );
-      if (action) {
-        setInput("");
-        onAddAction(action);
-        return;
-      }
-      if (skills.data?.some((item) => item.name === name)) {
-        setInput("");
-        void send();
-        return;
-      }
+    const trimmed = input.trim();
+
+    // 1. 如果激活了 goal 目标胶囊
+    if (composerMode?.type === "goal") {
+      if (!trimmed) return;
+      setInput("");
+      setComposerMode(null);
+      startChangeRun.mutate(trimmed);
+      return;
     }
+
+    // 2. 如果激活了技能胶囊
+    if (composerMode?.type === "skill") {
+      if (!trimmed) return;
+      const skillName = composerMode.name;
+      setInput("");
+      setComposerMode(null);
+      void send(`/${skillName} ${trimmed}`);
+      return;
+    }
+
+    // 3. 如果激活了 plan 计划胶囊
+    if (composerMode?.type === "plan") {
+      if (!trimmed) return;
+      setInput("");
+      setComposerMode(null);
+      void send(`/plan ${trimmed}`);
+      return;
+    }
+
+    if (!trimmed) return;
+
+    // 4. 用户键盘键入的 /goal
+    const goalMatch = /^\/(?:goal|目标)(?:\s+([\s\S]*))?$/i.exec(trimmed);
+    if (goalMatch) {
+      const goalText = goalMatch[1]?.trim();
+      if (goalText) {
+        setInput("");
+        startChangeRun.mutate(goalText);
+        return;
+      }
+      setComposerMode({ type: "goal" });
+      setInput("");
+      return;
+    }
+
+    // 5. 用户键盘键入的纯 /plan 或 /计划
+    const planMatch = /^\/(?:plan|计划)(?:\s+([\s\S]*))?$/i.exec(trimmed);
+    if (planMatch && !planMatch[1]?.trim()) {
+      setComposerMode({ type: "plan" });
+      setInput("");
+      return;
+    }
+
+    // 6. 本地指令快捷切换
+    if (/^\/todos$/i.test(trimmed)) {
+      setPlanOpen((v) => !v);
+      setInput("");
+      return;
+    }
+    const feedbackMatch = /^\/feedback(?:\s+([\s\S]*))?$/i.exec(trimmed);
+    if (feedbackMatch) {
+      const fbText = feedbackMatch[1]?.trim();
+      if (fbText) {
+        setInput("");
+        void api
+          .sendFeedback(workspaceId, fbText, conversationId ?? undefined)
+          .then(() => toast.success(t("chat.feedbackSent")))
+          .catch((error: Error) => toast.error(error.message));
+        return;
+      }
+      setPromptDialog("feedback");
+      setInput("");
+      return;
+    }
+
+    // 7. 普通发送（包含 /plan 正文 等，后端自动识别）
     void send();
   };
 
   // 命令的实际执行体。
   const onAddAction = (action: AddMenuAction) => {
     if (action === "file") {
+      setInput((prev) => (prev ? (prev.endsWith(" ") ? `${prev}@` : `${prev} @`) : "@"));
       setMenu({ kind: "file", query: "" });
+      requestAnimationFrame(() => {
+        const el = composerRef.current;
+        if (el) {
+          el.focus();
+          const end = el.value.length;
+          el.setSelectionRange(end, end);
+        }
+      });
       return;
     }
     if (action === "plan") {
@@ -514,7 +609,7 @@ export function AiPanel({
   const mentionFiles = useQuery({
     queryKey: ["mention-files", workspaceId, menu?.query],
     queryFn: () => api.files(workspaceId!, menu?.query ?? "", 8),
-    enabled: Boolean(workspaceId) && menu?.kind === "file" && (menu?.query.length ?? 0) > 0,
+    enabled: Boolean(workspaceId) && menu?.kind === "file",
   });
 
   // Follow the stream only while the reader is already at the bottom, so
@@ -529,7 +624,7 @@ export function AiPanel({
       return;
     }
     const nearBottom =
-      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 140;
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 280;
     if (nearBottom) scroller.scrollTop = scroller.scrollHeight;
   }, [messages]);
 
@@ -648,8 +743,9 @@ export function AiPanel({
   };
 
   const pickSkill = (name: string) => {
-    setInput(`/${name} `);
     setMenu(null);
+    setComposerMode({ type: "skill", name });
+    requestAnimationFrame(() => composerRef.current?.focus());
   };
 
   const pickFile = (path: string) => {
@@ -689,19 +785,33 @@ export function AiPanel({
     ...(skills.data ?? []),
   ].filter((skill) => skill.name.toLowerCase().includes(menu?.query.toLowerCase() ?? ""));
 
+  const commandItems = useMemo(() => {
+    if (menu?.kind !== "command") return [];
+    return getVisibleMenuItems(
+      menu.scope ?? "slash",
+      menu.query,
+      skills.data ?? [],
+      t,
+    );
+  }, [menu?.kind, menu?.scope, menu?.query, skills.data, t]);
+
   const menuTotal =
-    menu?.kind === "skill"
-      ? skillChoices.length
-      : menu?.kind === "file"
-        ? (mentionFiles.data ?? []).length
-        : 0;
+    menu?.kind === "command"
+      ? commandItems.length
+      : menu?.kind === "skill"
+        ? skillChoices.length
+        : menu?.kind === "file"
+          ? (mentionFiles.data ?? []).length
+          : 0;
 
   const menuOptions =
-    menu?.kind === "skill"
-      ? skillChoices.slice(0, 30)
-      : menu?.kind === "file"
-        ? (mentionFiles.data ?? []).slice(0, 8)
-        : [];
+    menu?.kind === "command"
+      ? commandItems
+      : menu?.kind === "skill"
+        ? skillChoices.slice(0, 30)
+        : menu?.kind === "file"
+          ? (mentionFiles.data ?? []).slice(0, 8)
+          : [];
 
   return (
     <aside
@@ -879,16 +989,16 @@ export function AiPanel({
         onPickFile={pickFile}
         onOpenSkillDetail={(name) => setSkillDetail(name)}
         onSend={handleSend}
-        onSendPlain={() => void send()}
+        onSendPlain={handleSend}
         onInterject={() => void interject()}
         onStop={stop}
         onStartRun={(goal) => startChangeRun.mutate(goal)}
         runPending={startChangeRun.isPending}
-        planMode={planMode}
-        onTogglePlanMode={togglePlanMode}
         promptDialog={promptDialog}
         onPromptDialogChange={setPromptDialog}
         onSubmitPrompt={submitPrompt}
+        activeMode={composerMode}
+        onClearMode={handleClearMode}
         usedPct={usedPct}
         modelLabel={aiConfig.data?.llm?.model}
         onOpenContext={() => setContextOpen(true)}

@@ -77,15 +77,33 @@ export interface ChatStreamDone {
 }
 
 export interface ChatStep {
-  /** 有序过程片段：reasoning / text 片段带有 kind 与 text，工具步骤没有。 */
+  /** 片段粒度：reasoning / text 片段带 kind 与 text；工具步骤没有。 */
   kind?: "reasoning" | "text";
   text?: string;
   id: string;
   tool: string;
   status: "running" | "done" | "error";
-  /** 工具参数摘要（字符串）；thinking 步骤是 {text} 全文。 */
+  /** 工具步骤摘要或参数（thinking 存 {text} 全文）。 */
   args?: string | { text?: string };
   summary?: string;
+  agent_type?: "explorer" | "locator" | "verifier" | string;
+  checkpoint_id?: string;
+  diff?: string;
+  diagnostics?: Array<{
+    file?: string;
+    line?: number;
+    col?: number;
+    message?: string;
+    severity?: "error" | "warning";
+  }>;
+  enforcement?: string;
+  duration_s?: number;
+  returncode?: number;
+  metrics?: {
+    tokens_consumed?: number;
+    tokens_returned?: number;
+    compression_ratio?: string;
+  };
 }
 
 export interface ChatTodoItem {
@@ -119,6 +137,8 @@ export interface ChatStreamHandlers {
   /** 有序过程片段（思考 / 中间正文），用于交错展示。 */
   onPart?: (part: { kind: "reasoning" | "text"; text: string }) => void;
   onDone?: (payload: ChatStreamDone) => void;
+  onEventId?: (id: string) => void;
+  lastEventId?: string | number;
   signal?: AbortSignal;
 }
 
@@ -490,6 +510,7 @@ export const api = {
     const headers = () => ({
       "Content-Type": "application/json",
       Accept: "text/event-stream",
+      ...(handlers.lastEventId ? { "Last-Event-ID": String(handlers.lastEventId) } : {}),
       ...(getApiToken() ? { "X-API-Token": getApiToken() } : {}),
     });
     let response = await fetch(url, {
@@ -552,6 +573,9 @@ export const api = {
     };
 
     for await (const message of readSSE(response)) {
+      if (message.id && handlers.onEventId) {
+        handlers.onEventId(message.id);
+      }
       dispatch(message.event, message.payload);
     }
 
@@ -756,6 +780,11 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ goal }),
     }),
+  abortConversation: (id: string, conversationId: string) =>
+    request<{ aborted: boolean }>(
+      `/workspaces/${id}/conversations/${conversationId}/abort`,
+      { method: "POST" },
+    ),
   sendFeedback: (id: string, message: string, conversationId?: string, rating = "") =>
     request<{ ok: boolean; path: string }>(`/workspaces/${id}/feedback`, {
       method: "POST",
@@ -894,4 +923,36 @@ export const api = {
     request<UsageSummary>(`/metrics/usage${query({ workspace_id: workspaceId, days })}`),
   overview: (workspaceId?: string) =>
     request<Overview>(`/metrics/overview${query({ workspace_id: workspaceId })}`),
+  sandboxStatus: () =>
+    request<{
+      mode: string;
+      full: boolean;
+      enforcement: string;
+      reason: string;
+      warning: string | null;
+    }>("/sandbox/status"),
+
+  restoreCheckpoint: (
+    workspaceId: string,
+    conversationId: string,
+    checkpointId: string,
+  ) =>
+    request<{
+      status: string;
+      restored: string[];
+      message: string;
+    }>(
+      `/workspaces/${workspaceId}/conversations/${conversationId}/checkpoints/${checkpointId}/restore`,
+      { method: "POST" },
+    ),
+
+  checkpoints: (workspaceId: string, conversationId: string) =>
+    request<{
+      checkpoints: Array<{
+        checkpoint_id: string;
+        files: string[];
+        created_at: number;
+        reason?: string;
+      }>;
+    }>(`/workspaces/${workspaceId}/conversations/${conversationId}/checkpoints`),
 };

@@ -367,3 +367,131 @@ class LLMGateway:
             tokens_out=parsed.tokens_out,
             tool_calls=calls,
         )
+
+    async def stream_with_tools(
+        self,
+        messages: Sequence[dict[str, Any]],
+        tools: Sequence[dict[str, Any]],
+        tool_choice: str | dict[str, Any] = "auto",
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        role: str | None = None,
+    ) -> AsyncIterator[tuple[str, Any]]:
+        """流式调用带工具的大模型，实时 yield ("reasoning", text) 或 ("content", text)，
+        结束时 yield ("result", ToolLLMResult)。
+        若流式调用失败且未产出任何数据，自动 fallback 回 complete_with_tools。
+        """
+        config = self.config
+        if not config.llm_configured:
+            raise AppError(503, "llm_not_configured", "No LLM API key is configured")
+
+        model = self.model_for(role)
+        preset = get_llm_provider(config.llm_provider)
+        extra = dict(preset.tool_extra_body) if preset is not None else {}
+        wire = self._wire(
+            messages=messages,
+            model=model,
+            temperature=config.llm_temperature if temperature is None else temperature,
+            max_tokens=max_tokens if max_tokens is not None else self._default_max_tokens(),
+            stream=True,
+            tools=tools,
+            tool_choice=tool_choice,
+            extra=extra,
+        )
+        protocol = self._protocol
+
+        reasoning_pieces: list[str] = []
+        content_pieces: list[str] = []
+        tool_calls_map: dict[int, dict[str, str]] = {}
+        tokens_in = 0
+        tokens_out = 0
+        yielded_any = False
+
+        try:
+            client = get_http_client()
+            async with client.stream(
+                "POST", wire.url, headers=wire.headers, json=wire.payload
+            ) as response:
+                if response.status_code >= 400:
+                    body = (await response.aread()).decode("utf-8", "replace")[:1000]
+                    raise AppError(
+                        502,
+                        "llm_error",
+                        _upstream_error_detail(
+                            response.status_code, body, model
+                        ),
+                        {"status": response.status_code, "body": body},
+                    )
+                async for line in response.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if raw == "[DONE]":
+                        break
+                    for kind, value in parse_stream_event(protocol, raw):
+                        if kind == "reasoning" and value:
+                            reasoning_pieces.append(value)
+                            yielded_any = True
+                            yield "reasoning", value
+                        elif kind == "content" and value:
+                            content_pieces.append(value)
+                            yielded_any = True
+                            yield "content", value
+                        elif kind == "tool" and isinstance(value, dict):
+                            idx = value.get("index", 0)
+                            entry = tool_calls_map.setdefault(
+                                idx, {"id": "", "name": "", "arguments": ""}
+                            )
+                            if value.get("id"):
+                                entry["id"] = value["id"]
+                            if value.get("name"):
+                                entry["name"] = value["name"]
+                            if value.get("arguments"):
+                                entry["arguments"] += value["arguments"]
+                        elif kind == "usage" and isinstance(value, dict):
+                            tokens_in = int(value.get("tokens_in") or 0)
+                            tokens_out = int(value.get("tokens_out") or 0)
+        except Exception as exc:
+            if not yielded_any:
+                logger.warning(
+                    "stream_with_tools failed before yielding; falling back to complete_with_tools: %s",
+                    exc,
+                )
+                fallback_res = await self.complete_with_tools(
+                    messages=messages,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    role=role,
+                )
+                if fallback_res.reasoning:
+                    yield "reasoning", fallback_res.reasoning
+                if fallback_res.content:
+                    yield "content", fallback_res.content
+                yield "result", fallback_res
+                return
+            raise
+
+        calls: list[ToolCall] = []
+        for idx, entry in sorted(tool_calls_map.items()):
+            if entry["name"]:
+                calls.append(
+                    ToolCall(
+                        id=entry["id"] or f"call_{idx}",
+                        name=entry["name"],
+                        arguments=entry["arguments"] or "{}",
+                    )
+                )
+
+        full_content = "".join(content_pieces)
+        full_reasoning = "".join(reasoning_pieces)
+        res = ToolLLMResult(
+            content=full_content,
+            reasoning=full_reasoning,
+            model=model,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            tool_calls=calls if calls else None,
+        )
+        yield "result", res

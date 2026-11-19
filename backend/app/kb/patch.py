@@ -138,6 +138,12 @@ def parse_unified_diff(diff: str) -> list[FilePatch]:
 
     while index < len(lines):
         line = lines[index]
+        if line.startswith("diff --git ") or line.startswith(("index ", "new file mode ", "old mode ", "new mode ")):
+            index += 1
+            continue
+        if line.startswith(("deleted file mode ", "similarity index ", "rename from ", "rename to ", "Binary files ")):
+            raise PatchError("file deletion, rename, or binary patches are not supported")
+
         if line.startswith("--- "):
             if index + 1 >= len(lines) or not lines[index + 1].startswith("+++ "):
                 raise PatchError("diff is missing the +++ header")
@@ -211,7 +217,7 @@ def _find_start(
 ) -> int:
     """行号允许小幅漂移，但上下文必须逐字匹配。"""
     expected = [text for kind, text in hunk.lines if kind in {" ", "-"}]
-    start = hunk.old_start - 1
+    start = max(0, hunk.old_start - 1)
     if not expected:
         return start
     if _matches(original, start, expected, cursor):

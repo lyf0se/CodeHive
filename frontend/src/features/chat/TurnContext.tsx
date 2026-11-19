@@ -161,7 +161,12 @@ function summarizeRuntime(
   const subagents = steps.filter(
     (step) => step.tool === "run_subagent" || step.tool === "spawn_subagent",
   );
-  const commands = steps.filter((step) => step.tool === "skill_command");
+  const commands = steps.filter(
+    (step) =>
+      step.tool === "skill_command" ||
+      step.tool === "run_command" ||
+      step.tool === "run_tests",
+  );
   const runningTests = tests.filter(
     (test) => test.status === "queued" || test.status === "running",
   );
@@ -170,6 +175,8 @@ function summarizeRuntime(
     "run_subagent",
     "spawn_subagent",
     "skill_command",
+    "run_command",
+    "run_tests",
     "todo_write",
     "ask_user",
     "remember",

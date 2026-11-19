@@ -25,6 +25,7 @@ export type ProcessKind =
 const TOOL_KINDS: Record<string, ProcessKind> = {
   read_file: "read",
   read_files: "read",
+  list_dir: "read",
   list_files: "read",
   file_tree: "read",
   open_file: "read",
@@ -41,15 +42,21 @@ const TOOL_KINDS: Record<string, ProcessKind> = {
   edit_file: "edit",
   run_command: "commands",
   shell: "commands",
+  skill_command: "commands",
+  interjection: "commands",
   run_tests: "code",
   run_python: "code",
   get_memory: "memory",
   remember: "memory",
   memory_search: "memory",
+  search_memory: "memory",
   consolidate_memory: "memory",
   spawn_subagent: "subagents",
+  run_subagent: "subagents",
   subagent: "subagents",
   update_todos: "plan",
+  todo_write: "plan",
+  ask_user: "tools",
 };
 
 export function kindOf(tool: string): ProcessKind {
@@ -62,6 +69,8 @@ export interface ProcessSummary {
   /** 正在运行的活动类型（没有则在跑思考）。 */
   running: ProcessKind | null;
   total: number;
+  /** 执行失败的步骤数。 */
+  errorCount: number;
 }
 
 /** 汇总一个回合的步骤（thinking 步骤单独由 reasoning 文本展示，不计入）。 */
@@ -69,6 +78,7 @@ export function summarizeSteps(steps: ChatStep[] | undefined, thinking: boolean)
   const buckets = new Map<ProcessKind, { kind: ProcessKind; count: number; tools: string[] }>();
   let running: ProcessKind | null = null;
   let total = 0;
+  let errorCount = 0;
   for (const step of steps ?? []) {
     if (step.tool === "thinking") continue;
     const kind = kindOf(step.tool);
@@ -78,12 +88,13 @@ export function summarizeSteps(steps: ChatStep[] | undefined, thinking: boolean)
     buckets.set(kind, bucket);
     total += 1;
     if (step.status === "running") running = kind;
+    if (step.status === "error") errorCount += 1;
   }
   const counts = [...buckets.values()].sort(
     (a, b) => b.count - a.count || a.kind.localeCompare(b.kind),
   );
   if (!running && thinking && total === 0) running = "thinking";
-  return { counts, running, total };
+  return { counts, running, total, errorCount };
 }
 
 /**
@@ -93,12 +104,23 @@ export function summarizeSteps(steps: ChatStep[] | undefined, thinking: boolean)
 export function processTitle(
   summary: ProcessSummary,
   labels: Record<ProcessKind, string>,
+  labelsRunning: Record<ProcessKind, string>,
   more: (rest: number) => string,
+  failedLabel?: (count: number) => string,
   join = "、",
 ): string {
+  if (summary.running) {
+    return labelsRunning[summary.running] ?? labels[summary.running] ?? labels.thinking;
+  }
   const picked = summary.counts.slice(0, 3).map((item) => labels[item.kind]);
   if (picked.length === 0) return labels.thinking;
   const rest = summary.counts.length - picked.length;
-  const title = picked.join(join);
-  return rest > 0 ? `${title}${more(rest)}` : title;
+  let title = picked.join(join);
+  if (rest > 0) {
+    title = `${title}${more(rest)}`;
+  }
+  if (summary.errorCount > 0 && failedLabel) {
+    title = `${title} ${failedLabel(summary.errorCount)}`;
+  }
+  return title;
 }

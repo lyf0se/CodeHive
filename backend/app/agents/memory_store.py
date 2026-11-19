@@ -693,23 +693,65 @@ async def search_entries(
 
 
 async def get_entries_by_ids(
-    db: AsyncSession, workspace_id: uuid.UUID, ids: Sequence[uuid.UUID]
+    db: AsyncSession,
+    workspace_id: uuid.UUID,
+    ids: Sequence[uuid.UUID | str],
 ) -> list[MemoryEntry]:
-    wanted = [item for item in ids if item is not None]
-    if not wanted:
+    wanted_full: list[uuid.UUID] = []
+    wanted_prefixes: list[str] = []
+    order: list[str] = []
+
+    for item in ids:
+        if item is None:
+            continue
+        if isinstance(item, uuid.UUID):
+            wanted_full.append(item)
+            order.append(str(item))
+        else:
+            raw = str(item).lstrip('#').strip().lower()
+            if not raw:
+                continue
+            try:
+                parsed = uuid.UUID(raw)
+                wanted_full.append(parsed)
+                order.append(str(parsed))
+            except ValueError:
+                wanted_prefixes.append(raw)
+                order.append(raw)
+
+    if not wanted_full and not wanted_prefixes:
         return []
+
     rows = (
         await db.scalars(
             select(MemoryEntry).where(
-                MemoryEntry.id.in_(wanted),
                 _active_scope_filter(workspace_id),
                 MemoryEntry.superseded_by.is_(None),
                 MemoryEntry.archived_at.is_(None),
             )
         )
     ).all()
-    by_id = {row.id: row for row in rows}
-    return [by_id[item] for item in wanted if item in by_id]
+
+    found: dict[str, MemoryEntry] = {}
+    for row in rows:
+        row_uuid_str = str(row.id).lower()
+        row_hex = row.id.hex.lower()
+        for u in wanted_full:
+            if row.id == u:
+                found[str(u)] = row
+        for prefix in wanted_prefixes:
+            if row_hex.startswith(prefix) or row_uuid_str.startswith(prefix):
+                found[prefix] = row
+
+    res: list[MemoryEntry] = []
+    seen: set[uuid.UUID] = set()
+    for key in order:
+        if key in found:
+            entry = found[key]
+            if entry.id not in seen:
+                seen.add(entry.id)
+                res.append(entry)
+    return res
 
 
 async def update_entry(

@@ -33,7 +33,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import fnmatch
 import json
 import logging
@@ -43,8 +42,6 @@ from typing import Any
 
 from app.core.config import settings
 from app.core.security import is_repo_exec_config_trusted
-from app.sandbox.subprocess_runner import sanitized_environment
-from app.skills.commands import is_dangerous_command
 
 logger = logging.getLogger(__name__)
 
@@ -170,29 +167,22 @@ def _payload(event: str, tool: str, arguments: str, root: Path) -> str:
 
 
 async def _run_spec(spec: HookSpec, stdin_data: str, root: Path) -> tuple[int, str]:
-    if is_dangerous_command(spec.command):
+    from app.harness.execution import ExecutionOrigin, ExecutionRequest, get_execution_service
+
+    svc = get_execution_service()
+    res = await svc.execute(
+        ExecutionRequest(
+            command=spec.command,
+            cwd=root,
+            origin=ExecutionOrigin.HOOK,
+            timeout_s=spec.timeout,
+            stdin=stdin_data,
+        )
+    )
+    if not res.ok and res.returncode == -1 and "dangerous command pattern" in res.stderr:
         return -1, "危险命令，已跳过"
-    try:
-        process = await asyncio.create_subprocess_shell(
-            spec.command,
-            cwd=str(root),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            env=sanitized_environment(),
-        )
-    except OSError as exc:
-        return -1, f"启动失败：{exc}"
-    try:
-        output, _ = await asyncio.wait_for(
-            process.communicate(stdin_data.encode("utf-8")), timeout=spec.timeout
-        )
-    except asyncio.TimeoutError:
-        process.kill()
-        await process.communicate()
-        return -1, f"超时（{spec.timeout:g}s）"
-    text = output.decode("utf-8", "replace").strip()
-    return process.returncode or 0, text[:MAX_OUTPUT_CHARS]
+    text = (res.stdout + (("\n" + res.stderr) if res.stderr else "")).strip()
+    return res.returncode, text[:MAX_OUTPUT_CHARS]
 
 
 def _blocked(text: str) -> str:

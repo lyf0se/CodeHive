@@ -392,7 +392,6 @@ async def test_ingest_failure_is_fail_closed(
 #: 其中 ``services/chat/persist.py`` 是唯一生产主 writer（``_save_assistant`` +
 #: interject）；其余为既有行为写点。生产路径「同一字段只有一个 writer」仍成立。
 _PRODUCTION_MESSAGE_WRITERS = {
-    "api/agents.py",  # AgentRun 占位 assistant 消息（既有行为）
     "services/chat/fork.py",  # fork 复制消息
     "services/chat/persist.py",  # _save_assistant + interject（生产唯一主 writer）
     "services/chat/prepare.py",  # prepare_chat 写 user 消息

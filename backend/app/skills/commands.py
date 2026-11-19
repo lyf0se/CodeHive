@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import asyncio
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from app.core.security import PathEscapeError, resolve_within
-from app.sandbox.subprocess_runner import sanitized_environment
 from app.skills.registry import Skill, find_skill
 
 MAX_MENTION_FILES = 3
@@ -117,27 +115,24 @@ def is_dangerous_command(command: str) -> bool:
 
 async def run_command(root: Path, command: str, timeout: float = COMMAND_TIMEOUT) -> str:
     """在技能调用时执行一条 `!command`，输出截断后作为不可信数据返回。"""
-    try:
-        process = await asyncio.create_subprocess_shell(
-            command,
-            cwd=str(root),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            env=sanitized_environment(),
+    from app.harness.execution import ExecutionOrigin, ExecutionRequest, get_execution_service
+
+    svc = get_execution_service()
+    res = await svc.execute(
+        ExecutionRequest(
+            command=command,
+            cwd=root,
+            origin=ExecutionOrigin.SKILL_COMMAND,
+            timeout_s=timeout,
         )
-    except OSError as exc:
-        return f"命令启动失败：{exc}"
-    try:
-        output, _ = await asyncio.wait_for(process.communicate(), timeout=timeout)
-        code = process.returncode
-    except asyncio.TimeoutError:
-        process.kill()
-        await process.communicate()
-        return f"命令超时（{timeout:g}s）：{command}"
-    text = output.decode("utf-8", "replace").strip()
+    )
+    if not res.ok and res.returncode == -1 and "blocked by security policy" in res.stderr:
+        return f"危险命令，已跳过：{res.stderr}"
+
+    text = (res.stdout + (("\n" + res.stderr) if res.stderr else "")).strip()
     if len(text) > COMMAND_OUTPUT_CHARS:
         text = text[:COMMAND_OUTPUT_CHARS] + "\n…（输出已截断）"
-    return text or f"（无输出，退出码 {code}）"
+    return text or f"（无输出，退出码 {res.returncode}）"
 
 
 def load_mentions(root: Path, paths: list[str]) -> list[MentionFile]:

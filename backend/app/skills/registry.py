@@ -188,3 +188,5 @@ def delete_project_skill(workspace_root: Path, name: str) -> Path:
         raise FileNotFoundError(f"技能不存在：{name}")
     shutil.rmtree(folder)
     return folder
+
+list_skills = discover_skills

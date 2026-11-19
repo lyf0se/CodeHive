@@ -3,7 +3,6 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.api import (
-    agents,
     ai_settings,
     benchmarks,
     chat,
@@ -32,7 +31,6 @@ api_router.include_router(mcp.router)
 api_router.include_router(memory.router)
 api_router.include_router(chat.router)
 api_router.include_router(console.router)
-api_router.include_router(agents.router)
 api_router.include_router(tests.router)
 api_router.include_router(metrics.router)
 api_router.include_router(benchmarks.router)

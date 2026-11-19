@@ -33,6 +33,9 @@ export function MessageListSeat({
   onRegenerate,
   onOpenFile,
   onOpenRun,
+  onProceedPlan,
+  workspaceId,
+  conversationId,
   home,
 }: {
   /** 滚动容器 ref（编排层持有，用于跟随流式输出与滚动位置恢复）。 */
@@ -55,6 +58,9 @@ export function MessageListSeat({
   onRegenerate: () => void;
   onOpenFile: (path: string) => void;
   onOpenRun: (runId: string) => void;
+  onProceedPlan?: (goal: string) => void;
+  workspaceId?: string;
+  conversationId?: string;
   home: ComponentProps<typeof MessageList>["home"];
 }) {
   return (
@@ -76,10 +82,13 @@ export function MessageListSeat({
         loadingEarlier={loadingEarlier}
         onLoadEarlier={onLoadEarlier}
         onCitation={onCitation}
+        workspaceId={workspaceId}
+        conversationId={conversationId}
         onEdit={onEdit}
         onRegenerate={onRegenerate}
         onOpenFile={onOpenFile}
         onOpenRun={onOpenRun}
+        onProceedPlan={onProceedPlan}
         home={home}
       />
     </div>
