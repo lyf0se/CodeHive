@@ -306,3 +306,335 @@ async def test_run_task_supports_agent_types_and_metrics(tmp_path: Path) -> None
     assert output["agent_type"] == "locator"
     assert "metrics" in output
     assert "compression_ratio" in output["metrics"]
+
+
+@pytest.mark.asyncio
+async def test_subagent_readonly_tools_include_glob_lsp_and_affected_tests(tmp_path: Path) -> None:
+    from app.agents.subagents import READONLY_TOOLS, _tools
+
+    expected = {
+        "explore_code",
+        "search_code",
+        "read_file",
+        "list_dir",
+        "grep",
+        "glob",
+        "lsp_definition",
+        "lsp_references",
+        "find_affected_tests",
+        "web_fetch",
+    }
+    assert set(READONLY_TOOLS) == expected
+    exposed_names = {schema["function"]["name"] for schema in _tools()}
+    assert exposed_names == expected
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "order.py").write_text("def create_order():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_order.py").write_text("def test_create_order():\n    assert True\n", encoding="utf-8")
+
+    class MultiReadonlyGateway:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def complete_with_tools(self, messages, tools, **kwargs) -> ToolLLMResult:
+            self.calls += 1
+            if self.calls == 1:
+                return ToolLLMResult(
+                    content="",
+                    tool_calls=[
+                        ToolCall(
+                            id="g1",
+                            name="glob",
+                            arguments=json.dumps({"pattern": "**/*.py"}),
+                        ),
+                        ToolCall(
+                            id="a1",
+                            name="find_affected_tests",
+                            arguments=json.dumps({"paths": ["src/order.py"]}),
+                        ),
+                    ],
+                )
+            return ToolLLMResult(content="找到 src/order.py 及关联测试 tests/test_order.py")
+
+    res = await run_task(
+        MultiReadonlyGateway(),  # type: ignore[arg-type]
+        root=tmp_path,
+        index_job_id=None,
+        prompt="查找所有 py 文件并定位 src/order.py 关联测试",
+        description="只读工具补齐验证",
+        agent_type="verifier",
+    )
+    assert res.ok is True
+    assert [step["tool"] for step in res.steps] == ["glob", "find_affected_tests"]
+    assert res.steps[0]["summary"] == "2 files"
+    assert res.steps[1]["summary"] == "1 affected tests"
+
+
+@pytest.mark.asyncio
+async def test_pwsh_tool_shell_resolution_approval_and_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.agents.approval_session import get_session_approvals
+    from app.agents.chat_tools import (
+        BUILTIN_NAMES,
+        BUILTIN_SCHEMAS,
+        normalize_terminal_shell,
+        resolve_terminal_shell_argv,
+        run_builtin,
+    )
+    from app.schemas.chat import ChatRequest
+    from app.services.chat.tools import (
+        PLAN_MODE_BLOCKED,
+        TOOL_ALIASES,
+        _builtin_approval_required,
+        _resolve_approval_risk_level,
+    )
+
+    # 1. Schema 与别名注册验证
+    assert "pwsh" in BUILTIN_NAMES
+    pwsh_schema = next(s for s in BUILTIN_SCHEMAS if s["function"]["name"] == "pwsh")
+    assert pwsh_schema["function"]["parameters"]["required"] == ["command"]
+    assert "shell" in pwsh_schema["function"]["parameters"]["properties"]
+    assert TOOL_ALIASES["pwsh"] == "pwsh"
+    assert TOOL_ALIASES["powershell"] == "pwsh"
+    assert TOOL_ALIASES["git_bash"] == "pwsh"
+    assert TOOL_ALIASES["cmd"] == "pwsh"
+    assert "pwsh" in PLAN_MODE_BLOCKED
+
+    # 2. Shell 归一化与 argv 解析验证
+    assert normalize_terminal_shell(None) == "powershell"
+    assert normalize_terminal_shell("PowerShell") == "powershell"
+    assert normalize_terminal_shell("pwsh") == "pwsh"
+    assert normalize_terminal_shell("git-bash") == "git_bash"
+    assert normalize_terminal_shell("cmd.exe") == "cmd"
+    with pytest.raises(ValueError, match="unsupported shell"):
+        normalize_terminal_shell("fish_unknown")
+
+    argv_ps, shell_ps = resolve_terminal_shell_argv("git status", "powershell")
+    assert shell_ps == "powershell"
+    assert argv_ps[-1] == "git status"
+
+    argv_bash, shell_bash = resolve_terminal_shell_argv("echo hello", "bash")
+    assert shell_bash == "bash"
+    assert argv_bash[-2:] == ["-c", "echo hello"]
+
+    argv_git_bash, shell_git_bash = resolve_terminal_shell_argv("echo git_bash_ok", "git_bash")
+    assert shell_git_bash == "git_bash"
+    assert argv_git_bash[-2:] == ["-c", "echo git_bash_ok"]
+
+    # 3. 风险分级与会话审批联动验证
+    # 只读命令在 ask/auto 下均免批
+    assert _builtin_approval_required("pwsh", json.dumps({"command": "git status"}), "ask") is False
+    assert _resolve_approval_risk_level("pwsh", json.dumps({"command": "git status"})) == "read_only"
+    # 常规命令在 ask 下需审批、auto 下免批，且支持会话级命令前缀白名单
+    std_args = json.dumps({"command": "pytest tests/test_subagents.py"})
+    assert _builtin_approval_required("pwsh", std_args, "ask") is True
+    assert _builtin_approval_required("pwsh", std_args, "auto") is False
+    assert _resolve_approval_risk_level("pwsh", std_args) == "standard"
+
+    approvals = get_session_approvals()
+    conv_id = f"conv-pwsh-{uuid.uuid4().hex[:8]}"
+    assert approvals.can_allow_session("pwsh", std_args) is True
+    rule = approvals.allow_for_session(conv_id, "pwsh", std_args)
+    assert rule is not None and rule.pattern == "pytest"
+    assert approvals.is_allowed_in_session(
+        conv_id, "pwsh", json.dumps({"command": "pytest tests/other.py"})
+    ) is True
+
+    # 危险命令在 ask/auto 下均强制审批且绝不可加入会话白名单
+    danger_args = json.dumps({"command": "Remove-Item -Recurse build"})
+    assert _builtin_approval_required("pwsh", danger_args, "ask") is True
+    assert _builtin_approval_required("pwsh", danger_args, "auto") is True
+    assert _resolve_approval_risk_level("pwsh", danger_args) == "dangerous"
+    assert approvals.can_allow_session("pwsh", danger_args) is False
+
+    # 4. ChatRequest.terminal_shell 默认值与校验
+    req_default = ChatRequest(message="跑一下测试")
+    assert req_default.terminal_shell == "powershell"
+    req_git_bash = ChatRequest(message="跑一下测试", terminal_shell="git_bash")
+    assert req_git_bash.terminal_shell == "git_bash"
+
+    # 5. run_builtin("pwsh") 透传默认 terminal_shell 及参数显式覆盖验证
+    captured_requests = []
+
+    class FakeExecSvc:
+        async def execute(self, req):
+            captured_requests.append(req)
+            return SimpleNamespace(
+                ok=True,
+                returncode=0,
+                stdout="pwsh_output_ok\n",
+                stderr="",
+                timed_out=False,
+                enforcement=SimpleNamespace(value="partial"),
+                sandbox_mode="subprocess",
+                duration_s=0.01,
+                warning=None,
+                log_path=None,
+                risk_level=SimpleNamespace(value="standard"),
+                isolation_reason=None,
+            )
+
+    monkeypatch.setattr("app.harness.execution.get_execution_service", lambda: FakeExecSvc())
+
+    # 使用会话传入的 terminal_shell="bash" 执行只读 git status
+    out_ro, _ = await run_builtin(
+        "pwsh",
+        {"command": "git status"},
+        db=None,  # type: ignore[arg-type]
+        index_job_id=None,
+        root=tmp_path,
+        terminal_shell="bash",
+    )
+    assert out_ro["ok"] is True
+    assert out_ro["shell"] == "bash"
+    assert out_ro["risk_level"] == "read_only"
+    assert list(captured_requests[-1].command)[-2:] == ["-c", "git status"]
+
+    # 参数显式传 shell="powershell" 覆盖会话默认 terminal_shell="bash"
+    out_override, _ = await run_builtin(
+        "pwsh",
+        {"command": "pytest -q", "shell": "powershell"},
+        db=None,  # type: ignore[arg-type]
+        index_job_id=None,
+        root=tmp_path,
+        terminal_shell="bash",
+    )
+    assert out_override["ok"] is True
+    assert out_override["shell"] == "powershell"
+    assert out_override["risk_level"] == "standard"
+    assert list(captured_requests[-1].command)[-1] == "pytest -q"
+
+
+@pytest.mark.asyncio
+async def test_web_fetch_tool_deepseek_api_ssrf_guard_and_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    import httpx
+
+    from app.agents.chat_tools import (
+        BUILTIN_NAMES,
+        BUILTIN_SCHEMAS,
+        execute_web_fetch,
+        run_builtin,
+        tool_summary,
+    )
+    from app.ai.runtime import current, normalize_web_fetch_url, set_config
+    from app.schemas.ai import AIConfigUpdate, WebFetchConfigIn
+    from app.services import ai_settings_service
+    from app.services.chat.tools import (
+        PLAN_MODE_BLOCKED,
+        TOOL_ALIASES,
+        _builtin_approval_required,
+    )
+
+    # 1. Schema 与只读属性验证
+    assert "web_fetch" in BUILTIN_NAMES
+    wf_schema = next(s for s in BUILTIN_SCHEMAS if s["function"]["name"] == "web_fetch")
+    assert wf_schema["function"]["parameters"]["required"] == ["url"]
+    assert TOOL_ALIASES["web_fetch"] == "web_fetch"
+    assert TOOL_ALIASES["webfetch"] == "web_fetch"
+    assert TOOL_ALIASES["fetch_url"] == "web_fetch"
+    assert TOOL_ALIASES["read_url"] == "web_fetch"
+    assert "web_fetch" not in PLAN_MODE_BLOCKED
+    assert _builtin_approval_required("web_fetch", json.dumps({"url": "https://example.com"}), "ask") is False
+
+    # 2. URL 规范化：默认与 /v1 自动补全 /tools/fetch
+    assert normalize_web_fetch_url("") == "https://api.deepseek.com/v1/tools/fetch"
+    assert normalize_web_fetch_url("https://api.deepseek.com") == "https://api.deepseek.com/v1/tools/fetch"
+    assert normalize_web_fetch_url("https://api.deepseek.com/v1") == "https://api.deepseek.com/v1/tools/fetch"
+    assert (
+        normalize_web_fetch_url("https://custom.example.com/api/fetch")
+        == "https://custom.example.com/api/fetch"
+    )
+
+    # 3. SSRF 与非法 URL 拦截
+    for bad_url in (
+        "",
+        "ftp://example.com/file",
+        "https://user:pass@example.com/doc",
+        "http://localhost:8000/api",
+        "http://127.0.0.1:8000/api",
+        "http://169.254.169.254/latest/meta-data",
+        "http://192.168.1.1/admin",
+    ):
+        bad_res = await execute_web_fetch(bad_url)
+        assert bad_res["ok"] is False
+
+    # 4. 模拟 DeepSeek Fetch API（POST https://api.deepseek.com/v1/tools/fetch）请求与响应
+    captured_http: list[dict] = []
+
+    class FakeAsyncClient:
+        def __init__(self, **kwargs) -> None:
+            self.timeout = kwargs.get("timeout")
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url: str, *, headers: dict, json: dict):
+            captured_http.append({"url": url, "headers": headers, "json": json})
+            return httpx.Response(
+                200,
+                json={
+                    "title": "网页搜索与抓取",
+                    "content": "# 网页搜索与抓取\n\nFetch 接口抓取单个网页，以 Markdown 文本返回页面内容。",
+                },
+            )
+
+    monkeypatch.setattr("app.agents.chat_tools.httpx.AsyncClient", FakeAsyncClient)
+
+    prev_cfg = current()
+    try:
+        draft_cfg = ai_settings_service.build_draft(
+            replace(prev_cfg, web_fetch_url="https://api.deepseek.com/v1", web_fetch_api_key=""),
+            AIConfigUpdate(
+                web_fetch=WebFetchConfigIn(
+                    url="https://api.deepseek.com/v1",
+                    api_key="sk-test-deepseek-fetch-key",
+                )
+            ),
+        )
+        set_config(draft_cfg)
+        assert draft_cfg.effective_web_fetch_url == "https://api.deepseek.com/v1/tools/fetch"
+        assert draft_cfg.effective_web_fetch_api_key == "sk-test-deepseek-fetch-key"
+        assert draft_cfg.web_fetch_configured is True
+
+        view = ai_settings_service.view_of(draft_cfg)
+        assert view.web_fetch.url == "https://api.deepseek.com/v1/tools/fetch"
+        assert view.web_fetch.api_key_set is True
+        assert view.web_fetch.api_key_hint == "••••-key"
+        assert view.web_fetch.configured is True
+
+        res, cits = await run_builtin(
+            "web_fetch",
+            {"url": "https://api-docs.deepseek.com/zh-cn/guides/search", "max_chars": 500},
+            db=None,  # type: ignore[arg-type]
+            index_job_id=None,
+            root=tmp_path,
+        )
+        assert cits == []
+        assert res["ok"] is True
+        assert res["title"] == "网页搜索与抓取"
+        assert "Fetch 接口抓取单个网页" in res["content"]
+        assert res["truncated"] is False
+        assert captured_http == [
+            {
+                "url": "https://api.deepseek.com/v1/tools/fetch",
+                "headers": {
+                    "Authorization": "Bearer sk-test-deepseek-fetch-key",
+                    "Content-Type": "application/json",
+                },
+                "json": {"url": "https://api-docs.deepseek.com/zh-cn/guides/search"},
+            }
+        ]
+        assert "网页搜索与抓取" in tool_summary(res)
+    finally:
+        set_config(prev_cfg)
+
+

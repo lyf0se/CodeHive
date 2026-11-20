@@ -60,10 +60,20 @@ class RerankConfigView(BaseModel):
     configured: bool
 
 
+class WebFetchConfigView(BaseModel):
+    """网页/文档抓取（web_fetch）配置视图。"""
+
+    url: str = "https://api.deepseek.com/v1/tools/fetch"
+    api_key_set: bool = False
+    api_key_hint: str | None = None
+    configured: bool = False
+
+
 class AIConfigView(BaseModel):
     llm: LLMConfigView
     embedding: EmbeddingConfigView
     rerank: RerankConfigView
+    web_fetch: WebFetchConfigView = Field(default_factory=WebFetchConfigView)
     catalog: dict[str, list[AIProviderView]]
 
 
@@ -106,14 +116,29 @@ class RerankConfigIn(BaseModel):
     enabled: bool | None = None
 
 
+class WebFetchConfigIn(BaseModel):
+    """网页/文档抓取（web_fetch）配置输入。"""
+
+    url: str | None = Field(
+        default=None,
+        max_length=400,
+        description="网页抓取 API 地址，留空恢复默认 https://api.deepseek.com/v1/tools/fetch。",
+    )
+    api_key: str | None = Field(
+        default=None,
+        description="省略保持原密钥，传空字符串清空独立密钥。",
+    )
+
+
 class AIConfigUpdate(BaseModel):
     llm: LLMConfigIn | None = None
     embedding: EmbeddingConfigIn | None = None
     rerank: RerankConfigIn | None = None
+    web_fetch: WebFetchConfigIn | None = None
 
 
 class AITestRequest(AIConfigUpdate):
-    target: Literal["llm", "embedding", "rerank"]
+    target: Literal["llm", "embedding", "rerank", "web_fetch"]
 
 
 class ModelEntryIn(BaseModel):

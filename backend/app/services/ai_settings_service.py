@@ -21,10 +21,12 @@ from app.ai.catalog import (
 )
 from app.ai.protocols import normalize_protocol
 from app.ai.runtime import (
+    DEFAULT_WEB_FETCH_URL,
     AIConfig,
     current,
     env_config,
     normalize_role_models,
+    normalize_web_fetch_url,
     parse_role_models,
     set_config,
 )
@@ -45,6 +47,8 @@ from app.schemas.ai import (
     LLMConfigView,
     RerankConfigIn,
     RerankConfigView,
+    WebFetchConfigIn,
+    WebFetchConfigView,
 )
 
 logger = logging.getLogger(__name__)
@@ -131,6 +135,12 @@ def config_from_row(row: AISettings) -> AIConfig:
         rerank_api_key=row.rerank_api_key or _env_api_key(row.rerank_provider, "rerank"),
         rerank_enabled=row.rerank_enabled,
         role_models=role_models,
+        web_fetch_url=normalize_web_fetch_url(
+            getattr(row, "web_fetch_url", "") or settings.web_fetch_url
+        ),
+        web_fetch_api_key=(
+            getattr(row, "web_fetch_api_key", "") or settings.web_fetch_api_key
+        ),
     )
 
 
@@ -158,6 +168,8 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
     row.rerank_model = config.rerank_model
     row.rerank_api_key = config.rerank_api_key
     row.rerank_enabled = config.rerank_enabled
+    row.web_fetch_url = normalize_web_fetch_url(config.web_fetch_url)
+    row.web_fetch_api_key = config.web_fetch_api_key
 
 
 # 进程内运行时配置的新鲜度记账（CR-14）：
@@ -421,6 +433,29 @@ def _apply_rerank(config: AIConfig, data: RerankConfigIn) -> AIConfig:
     )
 
 
+def _apply_web_fetch(config: AIConfig, data: WebFetchConfigIn) -> AIConfig:
+    raw_url = (
+        data.url.strip()
+        if data.url is not None
+        else (config.web_fetch_url or DEFAULT_WEB_FETCH_URL)
+    )
+    validated = _validate_base_url(raw_url or DEFAULT_WEB_FETCH_URL, allow_empty=False)
+    url = normalize_web_fetch_url(validated)
+    key = config.web_fetch_api_key if data.api_key is None else data.api_key.strip()
+    _require_key_for_base_url_change(
+        old_base_url=normalize_web_fetch_url(config.web_fetch_url),
+        new_base_url=url,
+        key_provided=bool(data.api_key is not None and data.api_key.strip()),
+        stored_key=config.web_fetch_api_key or config.effective_web_fetch_api_key,
+        label="web_fetch",
+    )
+    return replace(
+        config,
+        web_fetch_url=url,
+        web_fetch_api_key=key,
+    )
+
+
 def build_draft(config: AIConfig, payload: AIConfigUpdate) -> AIConfig:
     if payload.llm is not None:
         config = _apply_llm(config, payload.llm)
@@ -428,6 +463,8 @@ def build_draft(config: AIConfig, payload: AIConfigUpdate) -> AIConfig:
         config = _apply_embedding(config, payload.embedding)
     if payload.rerank is not None:
         config = _apply_rerank(config, payload.rerank)
+    if payload.web_fetch is not None:
+        config = _apply_web_fetch(config, payload.web_fetch)
     return config
 
 
@@ -510,6 +547,12 @@ def view_of(config: AIConfig) -> AIConfigView:
             enabled=config.rerank_enabled,
             configured=config.rerank_configured,
         ),
+        web_fetch=WebFetchConfigView(
+            url=config.effective_web_fetch_url,
+            api_key_set=bool(config.web_fetch_api_key or config.effective_web_fetch_api_key),
+            api_key_hint=_mask(config.web_fetch_api_key or config.effective_web_fetch_api_key),
+            configured=config.web_fetch_configured,
+        ),
         catalog={
             "llm": [_provider_view(item) for item in LLM_PROVIDERS],
             "embedding": [_provider_view(item) for item in EMBEDDING_PROVIDERS],
@@ -540,6 +583,33 @@ async def test_connection(payload: AITestRequest) -> AITestResult:
                 latency_ms=elapsed,
                 model=result.model,
                 detail=(result.content or "").strip()[:160] or "connected",
+            )
+
+        if payload.target == "web_fetch":
+            from app.agents.chat_tools import execute_web_fetch
+
+            fetch_res = await execute_web_fetch(
+                "https://api-docs.deepseek.com/zh-cn/guides/search",
+                config=config,
+                max_chars=1200,
+            )
+            elapsed = int((time.perf_counter() - started) * 1000)
+            if not fetch_res.get("ok"):
+                return AITestResult(
+                    ok=False,
+                    target="web_fetch",
+                    latency_ms=elapsed,
+                    model="web_fetch",
+                    detail=str(fetch_res.get("error") or "web_fetch failed")[:240],
+                )
+            title = str(fetch_res.get("title") or "ok").strip()
+            total_chars = int(fetch_res.get("total_chars") or len(str(fetch_res.get("content") or "")))
+            return AITestResult(
+                ok=True,
+                target="web_fetch",
+                latency_ms=elapsed,
+                model="web_fetch",
+                detail=f"{title} · {total_chars} chars",
             )
 
         if payload.target == "rerank":
@@ -619,4 +689,6 @@ def _test_model(config: AIConfig, target: str) -> str:
         return config.llm_model
     if target == "rerank":
         return config.rerank_model
+    if target == "web_fetch":
+        return "web_fetch"
     return config.embedding_model

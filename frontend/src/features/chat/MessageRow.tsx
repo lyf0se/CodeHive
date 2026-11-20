@@ -751,9 +751,14 @@ export function MessageRow({
                               📝 全量写入
                             </span>
                           ) : null}
-                          {step.tool === "run_command" ? (
+                          {step.tool === "run_command" || step.tool === "pwsh" ? (
                             <span className="rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-tiny text-emerald-400">
                               ⌨️ 终端指令
+                            </span>
+                          ) : null}
+                          {step.tool === "web_fetch" ? (
+                            <span className="rounded border border-cyan-500/25 bg-cyan-500/10 px-1.5 py-0.5 font-mono text-tiny text-cyan-400">
+                              🌐 网页抓取
                             </span>
                           ) : null}
                           {step.enforcement ? (

@@ -70,6 +70,9 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://api.deepseek.com/v1"
     llm_api_key: str = ""
     llm_model: str = "deepseek-chat"
+    # 网页/文档抓取（web_fetch）默认使用 DeepSeek Fetch API（POST https://api.deepseek.com/v1/tools/fetch）
+    web_fetch_url: str = "https://api.deepseek.com/v1/tools/fetch"
+    web_fetch_api_key: str = ""
     # 按角色覆盖对话模型；JSON，例如 {"planner":"qwen-max","coder":"qwen-plus"}。
     llm_role_models: str = ""
     llm_temperature: float = 0.1
@@ -78,6 +81,8 @@ class Settings(BaseSettings):
     llm_context_window: int = 1_000_000
 
     sandbox_mode: str = "subprocess"  # subprocess | docker
+    # Agent 终端命令工具（pwsh）默认使用的终端 Shell：powershell | pwsh | bash | git_bash | cmd | sh
+    default_terminal_shell: str = "powershell"
     # 仓库级执行配置信任门（审计发现 7/8/9）：deny（默认）时，被摄取仓库
     # 自带的 .codehive|agents 下的 hooks.json / mcp.json / skills 与
     # .mcp.json 一律不生效，只有用户 home 目录下的配置会加载——克隆一个

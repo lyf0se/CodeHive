@@ -86,6 +86,14 @@ _DESTRUCTIVE_COMMANDS = frozenset(
         "runas",
         "su",
         "dd",
+        "remove-item",
+        "ri",
+        "iex",
+        "invoke-expression",
+        "stop-computer",
+        "restart-computer",
+        "format-volume",
+        "clear-disk",
     }
 )
 _SHELL_WRAPPERS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "cmd", "powershell", "pwsh"})

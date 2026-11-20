@@ -6,14 +6,21 @@ from __future__ import annotations
 
 
 
+import ipaddress
 import json
 import logging
+import os
 import re
+import shutil
+import subprocess
 import time
 import uuid
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import urlparse
+
+import httpx
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -756,6 +763,38 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "pwsh",
+            "description": (
+                "在工作区受限终端 Shell 中运行命令（默认使用用户在设置中选择的终端 Shell，默认为 powershell，"
+                "支持 powershell、pwsh、bash、git_bash、cmd、sh）。适合需要特定终端 Shell 语法或内置命令的开发与探查操作。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "要在终端 Shell 中执行的命令字符串（也兼容字符串数组）",
+                    },
+                    "shell": {
+                        "type": "string",
+                        "enum": ["powershell", "pwsh", "bash", "git_bash", "cmd", "sh"],
+                        "description": (
+                            "可选：覆盖本次命令使用的终端 Shell；未传时使用用户在通用设置中选择的默认终端 Shell（默认 powershell）"
+                        ),
+                    },
+                    "timeout_s": {
+                        "type": "number",
+                        "default": 30.0,
+                        "description": "超时时间（秒），默认 30s",
+                    },
+                },
+                "required": ["command"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "find_affected_tests",
             "description": (
                 "根据改动文件路径反向分析受影响的测试文件。"
@@ -842,6 +881,34 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
                     },
                 },
                 "required": ["path", "line", "col"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "web_fetch",
+            "description": (
+                "抓取指定 HTTP/HTTPS 网页或在线技术文档，并返回页面标题与转换后的 Markdown 正文。"
+                "默认使用 DeepSeek 官方 Fetch API（https://api.deepseek.com/v1/tools/fetch），"
+                "也可在设置中自定义 API 路径与密钥。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "description": "要抓取的完整 HTTP/HTTPS 网页地址（长度不超过 8192，不含用户名或密码）",
+                    },
+                    "max_chars": {
+                        "type": "integer",
+                        "minimum": 500,
+                        "maximum": 30000,
+                        "default": 12000,
+                        "description": "返回的最大 Markdown 字符数（500-30000，默认 12000）",
+                    },
+                },
+                "required": ["url"],
             },
         },
     },
@@ -989,6 +1056,11 @@ def tool_summary(output: dict[str, Any]) -> str:
     if "path" in output and "content" in output:
 
         return f"{output.get('start')}-{output.get('end')} of {output.get('total_lines')}"
+
+    if "url" in output and "content" in output:
+
+        label = str(output.get("title") or output.get("url") or "fetched").strip()
+        return f"{label[:80]} ({len(str(output['content']))} chars)"
 
     if "items" in output:
 
@@ -1624,6 +1696,321 @@ async def _run_exec_tool(
         return {"ok": False, "error": f"{error_prefix}: {exc}"}, []
 
 
+TERMINAL_SHELL_ALIASES: dict[str, str] = {
+    "powershell": "powershell",
+    "powershell.exe": "powershell",
+    "winps": "powershell",
+    "pwsh": "pwsh",
+    "pwsh.exe": "pwsh",
+    "powershell7": "pwsh",
+    "ps7": "pwsh",
+    "bash": "bash",
+    "bash.exe": "bash",
+    "git_bash": "git_bash",
+    "git-bash": "git_bash",
+    "gitbash": "git_bash",
+    "git bash": "git_bash",
+    "cmd": "cmd",
+    "cmd.exe": "cmd",
+    "command": "cmd",
+    "sh": "sh",
+    "/bin/sh": "sh",
+    "zsh": "zsh",
+    "/bin/zsh": "zsh",
+}
+
+
+def normalize_terminal_shell(shell: str | None, *, default: str = "powershell") -> str:
+    """将终端 Shell 名称归一化为受支持的标准标识；未知值抛出 ValueError。"""
+    raw = (shell or "").strip().lower()
+    if not raw:
+        fallback = (default or "powershell").strip().lower()
+        return TERMINAL_SHELL_ALIASES.get(fallback, "powershell")
+    canonical = TERMINAL_SHELL_ALIASES.get(raw)
+    if canonical is None:
+        raise ValueError(
+            f"unsupported shell '{shell}'; expected one of: powershell, pwsh, bash, git_bash, cmd, sh"
+        )
+    return canonical
+
+
+def _find_git_bash() -> str:
+    """在 Windows 下优先探测 Git for Windows 的 bash.exe，未命中时回退至 PATH 中的 bash。"""
+    if os.name == "nt":
+        candidates: list[Path] = []
+        git_bin = shutil.which("git")
+        if git_bin:
+            try:
+                git_path = Path(git_bin).resolve()
+                # git.exe 通常位于 <GitRoot>/cmd/git.exe 或 <GitRoot>/mingw64/bin/git.exe
+                for parent in (git_path.parent.parent, git_path.parent.parent.parent):
+                    candidates.append(parent / "bin" / "bash.exe")
+                    candidates.append(parent / "usr" / "bin" / "bash.exe")
+            except OSError:
+                pass
+        for env_key in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            base = os.environ.get(env_key)
+            if not base:
+                continue
+            base_path = Path(base)
+            candidates.extend(
+                [
+                    base_path / "Git" / "bin" / "bash.exe",
+                    base_path / "Git" / "usr" / "bin" / "bash.exe",
+                    base_path / "Programs" / "Git" / "bin" / "bash.exe",
+                    base_path / "Programs" / "Git" / "usr" / "bin" / "bash.exe",
+                ]
+            )
+        for cand in candidates:
+            try:
+                if cand.is_file():
+                    return str(cand)
+            except OSError:
+                continue
+    return shutil.which("bash") or "bash"
+
+
+def resolve_terminal_shell_argv(
+    command: str | Sequence[str],
+    shell_type: str | None = None,
+) -> tuple[list[str], str]:
+    """根据所选终端 Shell 将命令构造为受控的非交互 argv 数组，返回 `(argv, canonical_shell)`。"""
+    canonical = normalize_terminal_shell(
+        shell_type, default=getattr(settings, "default_terminal_shell", "powershell")
+    )
+    if isinstance(command, str):
+        cmd_str = command.strip()
+    elif isinstance(command, Sequence):
+        parts = [str(item) for item in command if str(item).strip()]
+        if not parts:
+            cmd_str = ""
+        elif len(parts) == 1:
+            cmd_str = parts[0].strip()
+        else:
+            cmd_str = subprocess.list2cmdline(parts)
+    else:
+        raise ValueError("command must be a non-empty string or list of strings")
+
+    if not cmd_str:
+        raise ValueError("command must not be empty")
+
+    is_windows = os.name == "nt"
+
+    if canonical == "powershell":
+        if is_windows:
+            exe = (
+                "powershell"
+                if shutil.which("powershell") or shutil.which("powershell.exe")
+                else ("pwsh" if shutil.which("pwsh") or shutil.which("pwsh.exe") else "powershell")
+            )
+            return [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", cmd_str], canonical
+        if shutil.which("pwsh") or shutil.which("powershell"):
+            exe = "pwsh" if shutil.which("pwsh") else "powershell"
+            return [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", cmd_str], canonical
+        exe = "bash" if shutil.which("bash") else "sh"
+        return [exe, "-c", cmd_str], canonical
+
+    if canonical == "pwsh":
+        if shutil.which("pwsh") or shutil.which("pwsh.exe"):
+            exe = "pwsh"
+        elif is_windows and (shutil.which("powershell") or shutil.which("powershell.exe")):
+            exe = "powershell"
+        else:
+            exe = "pwsh"
+        return [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", cmd_str], canonical
+
+    if canonical == "git_bash":
+        exe = _find_git_bash()
+        return [exe, "-c", cmd_str], canonical
+
+    if canonical == "bash":
+        exe = "bash" if (shutil.which("bash") or not is_windows) else _find_git_bash()
+        return [exe, "-c", cmd_str], canonical
+
+    if canonical == "cmd":
+        if is_windows:
+            return ["cmd", "/d", "/s", "/c", cmd_str], canonical
+        return ["sh", "-c", cmd_str], canonical
+
+    if canonical == "zsh":
+        return ["zsh", "-c", cmd_str], canonical
+
+    return ["sh", "-c", cmd_str], canonical
+
+
+async def _run_pwsh_tool(
+    arguments: dict[str, Any],
+    *,
+    root: Path,
+    terminal_shell: str | None = None,
+    workspace_root: Path | None = None,
+    require_isolation: bool = False,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """执行 pwsh 终端命令工具：按指定或会话默认终端 Shell 包装后统一交由 ExecutionService 执行。"""
+    from app.harness.execution import (
+        CommandRiskLevel,
+        ExecutionOrigin,
+        classify_command,
+    )
+
+    raw_cmd = arguments.get("command")
+    if not isinstance(raw_cmd, (str, list)):
+        return {"ok": False, "error": "command must be a non-empty string or list of strings"}, []
+
+    requested_shell = arguments.get("shell") or terminal_shell or settings.default_terminal_shell
+    try:
+        argv, canonical_shell = resolve_terminal_shell_argv(raw_cmd, str(requested_shell or "powershell"))
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, []
+
+    inner_risk = classify_command(raw_cmd)
+    exec_args: dict[str, Any] = {
+        "command": argv,
+        "timeout_s": arguments.get("timeout_s"),
+    }
+    res, citations = await _run_exec_tool(
+        exec_args,
+        root=root,
+        origin=ExecutionOrigin.COMMAND,
+        default_timeout=30.0,
+        error_prefix="terminal command execution failed",
+        workspace_root=workspace_root,
+        require_isolation=require_isolation,
+    )
+    res["shell"] = canonical_shell
+    if "risk_level" in res:
+        if inner_risk == CommandRiskLevel.DANGEROUS or res.get("risk_level") == CommandRiskLevel.DANGEROUS.value:
+            res["risk_level"] = CommandRiskLevel.DANGEROUS.value
+        elif inner_risk == CommandRiskLevel.READ_ONLY:
+            res["risk_level"] = CommandRiskLevel.READ_ONLY.value
+    return res, citations
+
+
+def _validate_web_fetch_target_url(raw_url: str) -> tuple[bool, str]:
+    """校验待抓取的目标网页 URL（对齐 DeepSeek Fetch API 约束并阻断内网/环回 SSRF）。"""
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        return False, "url is required"
+    if len(cleaned) > 8192:
+        return False, "url exceeds maximum length of 8192 characters"
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
+        return False, "url must be a valid http or https URL with a host"
+    if parsed.username or parsed.password:
+        return False, "url must not contain embedded username or password"
+    host = parsed.hostname.rstrip(".").lower()
+    if host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
+        return False, f"url host '{host}' is not allowed (local/private address)"
+    try:
+        ip = ipaddress.ip_address(host)
+        if not ip.is_global or ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved:
+            return False, f"url target IP '{ip}' is not allowed (non-public address)"
+    except ValueError:
+        pass
+    return True, cleaned
+
+
+async def execute_web_fetch(
+    url: str,
+    *,
+    config: Any | None = None,
+    max_chars: int = 12000,
+    timeout_s: float = 25.0,
+) -> dict[str, Any]:
+    """调用配置的网页抓取接口（默认 DeepSeek Fetch API：POST /v1/tools/fetch）并返回 Markdown 正文。"""
+    from app.ai.runtime import current as current_ai_config
+
+    ok_url, validated_or_err = _validate_web_fetch_target_url(url)
+    if not ok_url:
+        return {"ok": False, "url": url, "error": validated_or_err}
+    clean_url = validated_or_err
+
+    active_cfg = config if config is not None else current_ai_config()
+    endpoint = active_cfg.effective_web_fetch_url
+    api_key = active_cfg.effective_web_fetch_api_key
+    if not api_key:
+        return {
+            "ok": False,
+            "url": clean_url,
+            "error": (
+                "web_fetch API key is not configured; please configure Web Fetch API Key in "
+                "Settings -> Models -> Web Fetch (or set WEB_FETCH_API_KEY / DEEPSEEK_API_KEY)."
+            ),
+        }
+
+    safe_max_chars = min(max(int(max_chars or 12000), 500), 30000)
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=timeout_s) as client:
+            resp = await client.post(endpoint, headers=headers, json={"url": clean_url})
+    except httpx.TimeoutException:
+        return {
+            "ok": False,
+            "url": clean_url,
+            "error": f"web_fetch timed out after {timeout_s}s",
+        }
+    except httpx.HTTPError as exc:
+        return {
+            "ok": False,
+            "url": clean_url,
+            "error": f"web_fetch network error: {exc}",
+        }
+
+    if resp.status_code != 200:
+        err_detail = ""
+        try:
+            err_json = resp.json()
+            if isinstance(err_json, dict):
+                err_obj = err_json.get("error")
+                if isinstance(err_obj, dict) and err_obj.get("message"):
+                    err_detail = str(err_obj["message"])
+                elif err_json.get("message"):
+                    err_detail = str(err_json["message"])
+        except Exception:
+            err_detail = ""
+        if not err_detail:
+            err_detail = (resp.text or "").strip()[:240] or f"HTTP {resp.status_code}"
+        return {
+            "ok": False,
+            "url": clean_url,
+            "status_code": resp.status_code,
+            "error": f"web_fetch failed (HTTP {resp.status_code}): {err_detail}",
+        }
+
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "url": clean_url,
+            "error": f"web_fetch returned invalid JSON: {exc}",
+        }
+
+    if not isinstance(payload, dict):
+        return {
+            "ok": False,
+            "url": clean_url,
+            "error": "web_fetch response must be a JSON object",
+        }
+
+    title = redact_secrets(str(payload.get("title") or "").strip())
+    raw_content = redact_secrets(str(payload.get("content") or ""))
+    total_chars = len(raw_content)
+    truncated = total_chars > safe_max_chars
+    content = raw_content[:safe_max_chars]
+    return {
+        "ok": True,
+        "url": clean_url,
+        "title": title,
+        "content": content,
+        "truncated": truncated,
+        "total_chars": total_chars,
+    }
+
+
 def _record_pre_write_checkpoints(
     root: Path,
     session_key: str,
@@ -1778,6 +2165,7 @@ async def run_builtin(
     turn_checkpoint_id: str | None = None,
     workspace_root: Path | None = None,
     require_isolation: bool = False,
+    terminal_shell: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
 
     """返回 (工具结果, 追加的引用)。"""
@@ -3006,6 +3394,20 @@ async def run_builtin(
             require_isolation=require_isolation,
         )
 
+    if name == "pwsh":
+        return await _run_pwsh_tool(
+            arguments,
+            root=root,
+            terminal_shell=terminal_shell,
+            workspace_root=workspace_root,
+            require_isolation=require_isolation,
+        )
+
+    if name == "web_fetch":
+        raw_url = str(arguments.get("url") or "").strip()
+        max_chars = _safe_int(arguments.get("max_chars"), 12000)
+        result = await execute_web_fetch(raw_url, max_chars=max_chars)
+        return result, []
 
     return {"ok": False, "error": f"unknown tool: {name}"}, []
 

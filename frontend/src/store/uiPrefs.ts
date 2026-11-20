@@ -8,6 +8,25 @@ import { create } from "zustand";
 
 export type WorkStepsMode = "concise" | "standard" | "detailed";
 export type CollapseTiming = "afterAnswer" | "manual";
+export type TerminalShellMode = "powershell" | "pwsh" | "bash" | "git_bash" | "cmd";
+
+export const TERMINAL_SHELL_MODES: readonly TerminalShellMode[] = [
+  "powershell",
+  "pwsh",
+  "bash",
+  "git_bash",
+  "cmd",
+] as const;
+
+function normalizeTerminalShell(value: unknown): TerminalShellMode {
+  if (
+    typeof value === "string" &&
+    (TERMINAL_SHELL_MODES as readonly string[]).includes(value)
+  ) {
+    return value as TerminalShellMode;
+  }
+  return "powershell";
+}
 
 export interface UiPrefs {
   /** 会话正文的字号（px，12–18），对齐 DSH 的「字号大小」。 */
@@ -18,6 +37,8 @@ export interface UiPrefs {
   collapseTiming: CollapseTiming;
   /** 回答下方是否展示代码工作视图（改动文件 / 运行卡片）。 */
   showCodeWork: boolean;
+  /** Agent 终端命令工具（pwsh）默认使用的终端 Shell（默认 powershell）。 */
+  terminalShell: TerminalShellMode;
 }
 
 const STORAGE_KEY = "codehive-ui-prefs";
@@ -27,6 +48,7 @@ export const UI_PREFS_DEFAULTS: UiPrefs = {
   workSteps: "standard",
   collapseTiming: "afterAnswer",
   showCodeWork: true,
+  terminalShell: "powershell",
 };
 
 export const CHAT_FONT_MIN = 12;
@@ -57,6 +79,7 @@ function readPrefs(): UiPrefs {
           : "standard",
       collapseTiming: parsed.collapseTiming === "manual" ? "manual" : "afterAnswer",
       showCodeWork: parsed.showCodeWork !== false,
+      terminalShell: normalizeTerminalShell(parsed.terminalShell),
     };
   } catch {
     return UI_PREFS_DEFAULTS;
@@ -68,6 +91,7 @@ interface UiPrefsState extends UiPrefs {
   setWorkSteps: (mode: WorkStepsMode) => void;
   setCollapseTiming: (timing: CollapseTiming) => void;
   setShowCodeWork: (value: boolean) => void;
+  setTerminalShell: (shell: TerminalShellMode) => void;
   reset: () => void;
 }
 
@@ -90,6 +114,7 @@ export const useUiPrefs = create<UiPrefsState>((set, get) => {
       workSteps: next.workSteps,
       collapseTiming: next.collapseTiming,
       showCodeWork: next.showCodeWork,
+      terminalShell: next.terminalShell,
     };
     persist(snapshot);
     set(patch);
@@ -104,6 +129,7 @@ export const useUiPrefs = create<UiPrefsState>((set, get) => {
     setWorkSteps: (workSteps) => commit({ workSteps }),
     setCollapseTiming: (collapseTiming) => commit({ collapseTiming }),
     setShowCodeWork: (showCodeWork) => commit({ showCodeWork }),
+    setTerminalShell: (shell) => commit({ terminalShell: normalizeTerminalShell(shell) }),
     reset: () => {
       applyChatFont(UI_PREFS_DEFAULTS.chatFontSize);
       persist(UI_PREFS_DEFAULTS);

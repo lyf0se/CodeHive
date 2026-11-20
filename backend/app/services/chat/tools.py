@@ -78,12 +78,21 @@ TOOL_ALIASES = {
     "write_file": "write_file",
     "run": "run_command",
     "run_command": "run_command",
+    "pwsh": "pwsh",
+    "powershell": "pwsh",
+    "git_bash": "pwsh",
+    "cmd": "pwsh",
+    "terminal": "pwsh",
     "find_affected_tests": "find_affected_tests",
     "affected_tests": "find_affected_tests",
     "lsp_definition": "lsp_definition",
     "definition": "lsp_definition",
     "lsp_references": "lsp_references",
     "references": "lsp_references",
+    "web_fetch": "web_fetch",
+    "webfetch": "web_fetch",
+    "fetch_url": "web_fetch",
+    "read_url": "web_fetch",
 }
 
 
@@ -129,6 +138,7 @@ PLAN_MODE_BLOCKED = frozenset(
         "edit_file",
         "patch",
         "run_command",
+        "pwsh",
         "run_tests",
         "run_python",
         "shell",
@@ -234,6 +244,7 @@ async def _execute_tool(
                     else None
                 ),
                 "require_isolation": bool(prepared.require_isolation),
+                "terminal_shell": str(getattr(prepared, "terminal_shell", None) or "powershell"),
             }
             if turn_checkpoint_id is not None:
                 builtin_kwargs["turn_checkpoint_id"] = turn_checkpoint_id
@@ -323,7 +334,7 @@ def _extract_tool_target(
     tool_name: str, parsed_args: dict[str, Any], output: dict[str, Any]
 ) -> str:
     """提取用于按目标聚合工具报错的目标标识。"""
-    for key in ("path", "file_path", "query", "pattern"):
+    for key in ("path", "file_path", "query", "pattern", "url"):
         val = parsed_args.get(key)
         if isinstance(val, str) and val.strip():
             return val.strip()
@@ -392,7 +403,7 @@ def _record_tracker_outcome(
             tool_name, target, str(output.get("error") or "write failed")
         )
 
-    if tool_name in {"run_tests", "run_command"}:
+    if tool_name in {"run_tests", "run_command", "pwsh"}:
         stderr_text = str(output.get("stderr") or "")
         if not ok and not stderr_text and not output.get("stdout"):
             stderr_text = str(output.get("error") or "")
@@ -899,7 +910,7 @@ def _tool_is_read_only(name: str) -> bool:
 # 会改动工作区或执行进程的内置工具：与 MCP 工具一样按权限模式区分。
 _WRITE_TOOLS = frozenset({"write_file", "apply_patch", "edit_file", "patch"})
 _FILE_WRITE_TOOLS = frozenset({"edit_file", "write_file", "apply_patch"})
-_EXEC_TOOLS = frozenset({"run_command", "run_tests", "run_python", "shell"})
+_EXEC_TOOLS = frozenset({"run_command", "pwsh", "run_tests", "run_python", "shell"})
 
 
 def _ensure_turn_checkpoint(prepared: PreparedChat) -> str:
@@ -921,7 +932,7 @@ def _ensure_turn_checkpoint(prepared: PreparedChat) -> str:
 
 def _resolve_approval_risk_level(tool_name: str, arguments: str) -> str:
     """为审批弹窗事件计算风险分级标识。"""
-    if tool_name in {"run_command", "run_tests"}:
+    if tool_name in {"run_command", "run_tests", "pwsh"}:
         cmd, malformed = _extract_command_arg(arguments)
         if malformed:
             return CommandRiskLevel.DANGEROUS.value

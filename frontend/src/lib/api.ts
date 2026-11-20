@@ -564,6 +564,7 @@ export const api = {
       approval_mode?: "ask" | "auto" | "full";
       plan_mode?: boolean;
       require_isolation?: boolean;
+      terminal_shell?: "powershell" | "pwsh" | "bash" | "git_bash" | "cmd" | "sh" | "zsh";
     },
   ) =>
     request<ChatResponse>(`/workspaces/${id}/chat`, {
@@ -590,6 +591,7 @@ export const api = {
       approval_mode?: "ask" | "auto" | "full";
       plan_mode?: boolean;
       require_isolation?: boolean;
+      terminal_shell?: "powershell" | "pwsh" | "bash" | "git_bash" | "cmd" | "sh" | "zsh";
     },
     handlers: ChatStreamHandlers,
   ): Promise<void> => {

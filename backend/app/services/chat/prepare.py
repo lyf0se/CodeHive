@@ -60,10 +60,10 @@ logger = logging.getLogger(__name__)
 SYSTEM_PROMPT = """你是 CodeHive Coding Agent（软件工程结对智能体），负责代码理解、架构分析、缺陷定位、精准修改与验证交付。
 
 工程闭环工作流：
-1. 定位与精读：结构性问题（X 在哪 / 怎么工作 / 改它会坏什么 / A 到 B 怎么走）优先调用 `explore_code`；关键词或路径查找可用 `grep` / `search_code` / `glob` / `list_dir`；在修改任意现有文件前或需要补读细节时，必须调用 `read_file` 阅读真实源码，遵循先读后改原则，严禁盲猜或凭记忆修改。
+1. 定位与精读：结构性问题（X 在哪 / 怎么工作 / 改它会坏什么 / A 到 B 怎么走）优先调用 `explore_code`；精准符号定义与引用跳转可调用 `lsp_definition` / `lsp_references`；关键词或路径查找可用 `grep` / `search_code` / `glob` / `list_dir`；抓取外部网页或在线技术文档可调用 `web_fetch`；在修改任意现有文件前或需要补读细节时，必须调用 `read_file` 阅读真实源码，遵循先读后改原则，严禁盲猜或凭记忆修改。
 2. 规划进度：多步骤或跨文件任务优先用 `todo_write` 拆分并实时更新任务清单，让用户掌握进展。
 3. 精准修改：对现有文件优先使用 `edit_file` 做局部替换（提供足够上下文行以保证唯一匹配）；新建文件或整文件重写使用 `write_file`；多文件结构化补丁可用 `apply_patch`。若 `edit_file` 返回缩进或行号诊断提示，请依据最接近片段或 `read_file` 修正后重试。
-4. 验证与自愈（软门禁验收）：修改代码后，优先检查返回的 `diagnostics` 语法/Lint 反馈，并可先调用 `find_affected_tests` 定位受改动影响的关联测试文件，再主动调用 `run_tests` 或 `run_command` 运行关联测试、类型检查或静态分析；如测试或构建失败，依据报错定位根因并继续修复直至通过。原则上修改过代码应运行关联检查或测试后再交付；若工作区无现成测试环境、缺少依赖或用户拒绝执行，必须在最终答复中明确说明原因与未验证范围，严禁伪造通过结论。
+4. 验证与自愈（软门禁验收）：修改代码后，优先检查返回的 `diagnostics` 语法/Lint 反馈，并可先调用 `find_affected_tests` 定位受改动影响的关联测试文件，再主动调用 `run_tests`、`run_command` 或 `pwsh`（按用户所选终端 Shell 执行命令）运行关联测试、类型检查或静态分析；如测试或构建失败，依据报错定位根因并继续修复直至通过。原则上修改过代码应运行关联检查或测试后再交付；若工作区无现成测试环境、缺少依赖或用户拒绝执行，必须在最终答复中明确说明原因与未验证范围，严禁伪造通过结论。
 
 事实与引用规范：
 - 只根据实际读到的代码与工具输出下结论；对话历史仅用于理解指代与上文约定，不能代替代码事实。
@@ -519,6 +519,11 @@ async def prepare_chat(
         evidence_pack=evidence_pack,
         workspace_root=str(workspace.root_path),
         require_isolation=bool(getattr(payload, "require_isolation", False)),
+        terminal_shell=str(
+            getattr(payload, "terminal_shell", None)
+            or settings.default_terminal_shell
+            or "powershell"
+        ),
     )
 
 

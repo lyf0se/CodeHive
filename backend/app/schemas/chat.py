@@ -32,6 +32,10 @@ class ChatRequest(BaseModel):
     auto_retrieve: bool | None = None
     # Phase 4：显式强制要求在 Docker 容器隔离环境中执行命令。
     require_isolation: bool = False
+    # 终端命令工具（pwsh）默认使用的终端 Shell（默认 powershell，支持 powershell/pwsh/bash/git_bash/cmd/sh/zsh）。
+    terminal_shell: Literal[
+        "powershell", "pwsh", "bash", "git_bash", "cmd", "sh", "zsh"
+    ] = "powershell"
 
 
 class ChangedFileOut(BaseModel):

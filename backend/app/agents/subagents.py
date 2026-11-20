@@ -26,12 +26,23 @@ from app.core.db import SessionLocal
 MAX_ROUNDS = 4
 MAX_PROMPT_CHARS = 8000
 MAX_RESULT_CHARS = 6000
-READONLY_TOOLS = ("explore_code", "search_code", "read_file", "list_dir", "grep")
+READONLY_TOOLS = (
+    "explore_code",
+    "search_code",
+    "read_file",
+    "list_dir",
+    "grep",
+    "glob",
+    "lsp_definition",
+    "lsp_references",
+    "find_affected_tests",
+    "web_fetch",
+)
 
 SUBAGENT_SYSTEM = """你是 CodeHive 派出的只读子代理，负责处理一个独立的调研/分析任务。
-你可以调用 explore_code、search_code、grep、read_file、list_dir 查看代码，但不要修改任何文件。
-结构性问题优先 explore_code；它返回的带行号源码视为已经读过，不要再 read_file 验证；
-只有它报告文件过期/未返回源码时，才用 read_file 补读。
+你可以调用 explore_code、search_code、grep、glob、read_file、list_dir、lsp_definition、lsp_references、find_affected_tests、web_fetch 查看代码与在线技术文档，但不要修改任何文件、不能执行命令。
+结构性问题优先 explore_code；精准符号定义与跨文件引用跳转优先 lsp_definition / lsp_references；按文件名通配查找优先 glob；评估改动影响的测试优先 find_affected_tests；查阅外部 HTTP/HTTPS 网页或官方文档优先 web_fetch。
+explore_code 返回的带行号源码视为已经读过，不要再 read_file 验证；只有它报告文件过期/未返回源码时，才用 read_file 补读。
 只返回结论：关键文件与行号、事实依据、风险或待确认点；不要复述工具输出。
 引用位置必须是相对工作区根的完整路径（如 backend/app/services/chat_service.py:120-140），
 不能只写文件名；行号必须来自 explore_code 返回的源码块或你实际 read_file 读过的内容，
@@ -41,17 +52,17 @@ ROLE_PROMPTS = {
     "explorer": (
         "【角色：全景架构探索者 (Explorer)】\n"
         "你的主要目标是快速理清系统架构、代码分层、模块依赖及整体调用链路。\n"
-        "优先调用 explore_code 或 list_dir 概览目录与核心抽象；重点给出涉及的核心文件清单、模块职责划分及顶层数据流向。"
+        "优先调用 explore_code、glob、list_dir 或 lsp_references 概览目录与核心抽象；重点给出涉及的核心文件清单、模块职责划分及顶层数据流向。"
     ),
     "locator": (
         "【角色：精确定位专家 (Locator)】\n"
         "你的主要目标是根据特定错误、功能点或符号，精确定位到具体的定义文件、类、函数和行号范围（如 path/to/file.py:12-45）。\n"
-        "优先调用 grep、search_code 或 read_file，严格提取相关上下文代码片段，给出直接修改候选点。"
+        "优先调用 lsp_definition、lsp_references、grep、glob、search_code 或 read_file，严格提取相关上下文代码片段，给出直接修改候选点。"
     ),
     "verifier": (
         "【角色：假设与方案检验员 (Verifier)】\n"
         "你的主要目标是对现有的改动思路或假设进行批判性推演与边界检验。\n"
-        "重点检查：改动是否会破坏已有调用契约、边界用例（空值、异常、并发）、以及需要补充的测试用例建议。"
+        "优先结合 find_affected_tests、lsp_references 与 read_file，重点检查：改动是否会破坏已有调用契约、边界用例（空值、异常、并发）、以及需要补充的受影响测试用例建议。"
     ),
 }
 

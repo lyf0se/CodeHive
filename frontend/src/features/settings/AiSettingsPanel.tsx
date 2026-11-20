@@ -13,6 +13,14 @@ import { useSettingsStore } from "@/store/settings";
 import { ModelDirectorySection } from "./ModelDirectorySection";
 
 type Kind = "llm" | "embedding" | "rerank";
+type RoleTab = Kind | "web_fetch";
+
+const DEFAULT_WEB_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch";
+
+interface WebFetchDraft {
+  url: string;
+  apiKey: string;
+}
 
 interface RoleModelsDraft {
   subagent: string;
@@ -120,9 +128,13 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
   const [llm, setLlm] = useState<Draft | null>(null);
   const [embedding, setEmbedding] = useState<Draft | null>(null);
   const [rerank, setRerank] = useState<Draft | null>(null);
+  const [webFetch, setWebFetch] = useState<WebFetchDraft>({
+    url: DEFAULT_WEB_FETCH_URL,
+    apiKey: "",
+  });
   const [embeddingDirty, setEmbeddingDirty] = useState(false);
-  const [results, setResults] = useState<Partial<Record<Kind, AITestResult>>>({});
-  const [role, setRole] = useState<Kind>("llm");
+  const [results, setResults] = useState<Partial<Record<RoleTab, AITestResult>>>({});
+  const [role, setRole] = useState<RoleTab>("llm");
 
   const config = useQuery({ queryKey: ["ai-config"], queryFn: api.aiConfig });
 
@@ -131,6 +143,10 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
     setLlm((value) => value ?? draftFrom(config.data, "llm"));
     setEmbedding((value) => value ?? draftFrom(config.data, "embedding"));
     setRerank((value) => value ?? draftFrom(config.data, "rerank"));
+    setWebFetch((prev) => ({
+      url: config.data.web_fetch?.url || prev.url || DEFAULT_WEB_FETCH_URL,
+      apiKey: "",
+    }));
   }, [config.data]);
 
   const save = useMutation({
@@ -164,12 +180,20 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
               enabled: rerank.enabled,
             }
           : undefined,
+        web_fetch: {
+          url: webFetch.url.trim() || DEFAULT_WEB_FETCH_URL,
+          api_key: webFetch.apiKey ? webFetch.apiKey : undefined,
+        },
       });
     },
     onSuccess: (data) => {
       setLlm(draftFrom(data, "llm"));
       setEmbedding(draftFrom(data, "embedding"));
       setRerank(draftFrom(data, "rerank"));
+      setWebFetch({
+        url: data.web_fetch?.url || DEFAULT_WEB_FETCH_URL,
+        apiKey: "",
+      });
       queryClient.setQueryData(["ai-config"], data);
       queryClient.invalidateQueries({ queryKey: ["health"] });
       toast.success(t("ai.saved"));
@@ -178,7 +202,16 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
   });
 
   const test = useMutation({
-    mutationFn: (kind: Kind) => {
+    mutationFn: (kind: RoleTab) => {
+      if (kind === "web_fetch") {
+        return api.testAIConfig({
+          target: "web_fetch",
+          web_fetch: {
+            url: webFetch.url.trim() || DEFAULT_WEB_FETCH_URL,
+            api_key: webFetch.apiKey ? webFetch.apiKey : undefined,
+          },
+        });
+      }
       const draft = kind === "llm" ? llm : kind === "embedding" ? embedding : rerank;
       if (!draft) throw new Error("not ready");
       const apiKey =
@@ -285,7 +318,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
   const embeddingPreset = providerOf(catalog, "embedding", embedding.provider);
   const rerankPreset = providerOf(catalog, "rerank", rerank.provider);
 
-  const roleRows: { kind: Kind; name: string; custom: boolean; ok: boolean }[] = [
+  const roleRows: { kind: RoleTab; name: string; custom: boolean; ok: boolean }[] = [
     {
       kind: "llm",
       name: localize(t, `prov.${llm.provider}.label`, llmPreset?.label ?? llm.provider),
@@ -308,10 +341,20 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
       custom: rerankPreset?.custom ?? false,
       ok: Boolean(catalog.rerank.configured && catalog.rerank.enabled),
     },
+    {
+      kind: "web_fetch",
+      name: `${t("ai.webFetch")} · DeepSeek Fetch API`,
+      custom: (webFetch.url.trim() || DEFAULT_WEB_FETCH_URL) !== DEFAULT_WEB_FETCH_URL,
+      ok: Boolean(catalog.web_fetch?.configured),
+    },
   ];
 
   /** 删除自定义供应商：回落到该角色的第一个内置预设。 */
-  const onDeleteCustom = (kind: Kind) => {
+  const onDeleteCustom = (kind: RoleTab) => {
+    if (kind === "web_fetch") {
+      setWebFetch((prev) => ({ ...prev, url: DEFAULT_WEB_FETCH_URL }));
+      return;
+    }
     const preset = catalog.catalog[kind].find((provider) => !provider.custom);
     if (preset) applyProvider(kind, preset.id);
   };
@@ -370,11 +413,12 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
       </div>
 
       {/* 角色标签：一次只编辑一个角色（对齐 DSH 模型页的单编辑器结构） */}
-      <div className="mt-4 inline-flex rounded-lg border border-line bg-white/[0.03] p-0.5">
+      <div className="mt-4 inline-flex flex-wrap rounded-lg border border-line bg-white/[0.03] p-0.5">
         {([
           { kind: "llm" as const, label: t("ai.llm") },
           { kind: "embedding" as const, label: t("ai.embedding") },
           { kind: "rerank" as const, label: t("ai.rerank") },
+          { kind: "web_fetch" as const, label: t("ai.webFetch") },
         ]).map((item) => (
           <button
             key={item.kind}
@@ -485,6 +529,87 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
               }
             />
           </>
+        ) : null}
+        {role === "web_fetch" ? (
+          <div className="rounded-xl border border-line bg-white/[0.02] p-4 space-y-3">
+            <div>
+              <div className="text-[14px] font-medium text-slate-100">{t("ai.webFetch")}</div>
+              <p className="mt-1 text-micro leading-relaxed text-slate-500">
+                {t("ai.webFetchHint")}
+              </p>
+            </div>
+
+            <div className="grid gap-3 md:grid-cols-2">
+              <div>
+                <Label>{t("ai.webFetchUrl")}</Label>
+                <Input
+                  data-testid="web-fetch-url-input"
+                  value={webFetch.url}
+                  onChange={(e) => {
+                    setWebFetch({ ...webFetch, url: e.target.value });
+                    setResults((prev) => ({ ...prev, web_fetch: undefined }));
+                  }}
+                  placeholder={DEFAULT_WEB_FETCH_URL}
+                  className="font-mono"
+                />
+                <p className="mt-1 text-micro text-slate-500">{t("ai.webFetchUrlHint")}</p>
+              </div>
+
+              <div>
+                <Label>{t("ai.apiKey")}</Label>
+                <Input
+                  type="password"
+                  data-testid="web-fetch-key-input"
+                  value={webFetch.apiKey}
+                  onChange={(e) => {
+                    setWebFetch({ ...webFetch, apiKey: e.target.value });
+                    setResults((prev) => ({ ...prev, web_fetch: undefined }));
+                  }}
+                  placeholder={
+                    catalog.web_fetch?.api_key_set && catalog.web_fetch?.api_key_hint
+                      ? t("ai.keySaved", { hint: catalog.web_fetch.api_key_hint })
+                      : t("ai.webFetchKeyPlaceholder")
+                  }
+                  className="font-mono"
+                />
+                <p className="mt-1 text-micro text-slate-500">
+                  {catalog.web_fetch?.api_key_set && catalog.web_fetch?.api_key_hint
+                    ? t("ai.keyEnvHintSaved", { hint: catalog.web_fetch.api_key_hint })
+                    : t("ai.webFetchKeyFallbackHint")}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="web-fetch-test-btn"
+                  onClick={() => test.mutate("web_fetch")}
+                  loading={test.isPending && test.variables === "web_fetch"}
+                >
+                  {t("ai.test")}
+                </Button>
+                {results.web_fetch ? (
+                  <span
+                    className={cn(
+                      "text-micro font-mono",
+                      results.web_fetch.ok ? "text-mint" : "text-rose",
+                    )}
+                  >
+                    {results.web_fetch.ok
+                      ? t("ai.testOk", {
+                          ms: results.web_fetch.latency_ms,
+                          detail: results.web_fetch.detail,
+                        })
+                      : `${t("ai.testFailed")}: ${results.web_fetch.detail}`}
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex items-center gap-2">{formActions}</div>
+            </div>
+          </div>
         ) : null}
       </div>
 

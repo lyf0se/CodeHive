@@ -67,6 +67,8 @@ class PreparedChat:
     workspace_root: str = ""
     # Phase 4：是否对本次对话强制要求 Docker 强隔离执行命令。
     require_isolation: bool = False
+    # 终端命令工具（pwsh）默认使用的终端 Shell。
+    terminal_shell: str = "powershell"
 
 
 def _changed_file_paths(files: list[dict[str, str]]) -> list[str]:

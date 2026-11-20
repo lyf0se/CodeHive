@@ -4,12 +4,14 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { useLocaleStore } from "@/i18n";
 import { useTypeScaleStore } from "@/store/typeScale";
+import { UI_PREFS_DEFAULTS, useUiPrefs } from "@/store/uiPrefs";
 import { AppSettingsRows } from "./AppSettingsRows";
 
 beforeEach(() => {
   useLocaleStore.setState({ locale: "zh" });
   window.localStorage.clear();
   useTypeScaleStore.setState({ scale: "compact", codeFontSize: null });
+  useUiPrefs.setState(UI_PREFS_DEFAULTS);
 });
 
 describe("AppSettingsRows", () => {
@@ -66,5 +68,21 @@ describe("AppSettingsRows", () => {
     expect(useTypeScaleStore.getState().codeFontSize).toBeNull();
     expect(window.localStorage.getItem("codehive-code-font-size")).toBeNull();
     expect(preview).toHaveStyle({ fontSize: "12px" });
+  });
+
+  it("默认终端 Shell 为 powershell，支持切换为 git_bash / pwsh / bash 等并持久化", async () => {
+    const user = userEvent.setup();
+    render(<AppSettingsRows />);
+
+    expect(useUiPrefs.getState().terminalShell).toBe("powershell");
+    const select = screen.getByTestId("terminal-shell-select");
+    expect(select).toHaveValue("powershell");
+
+    await user.selectOptions(select, "git_bash");
+
+    expect(select).toHaveValue("git_bash");
+    expect(useUiPrefs.getState().terminalShell).toBe("git_bash");
+    const stored = JSON.parse(window.localStorage.getItem("codehive-ui-prefs") ?? "{}");
+    expect(stored.terminalShell).toBe("git_bash");
   });
 });

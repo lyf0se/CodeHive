@@ -31,7 +31,7 @@ from app.harness.execution import (
 
 ApprovalScope = Literal["command_prefix", "write_dir", "tool"]
 
-_COMMAND_TOOLS = frozenset({"run_command", "run_tests"})
+_COMMAND_TOOLS = frozenset({"run_command", "run_tests", "pwsh"})
 _WRITE_TOOLS = frozenset({"edit_file", "write_file", "apply_patch"})
 _PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
 

@@ -4,7 +4,12 @@ import { APPROVAL_MODES, useApprovalMode } from "@/store/approvalMode";
 import { useShortcutsDialog } from "@/store/shortcutsDialog";
 import { useI18n, useLocaleStore } from "@/i18n";
 import { SEND_BEHAVIORS, useSendBehavior } from "@/store/sendBehavior";
-import { CHAT_FONT_MAX, CHAT_FONT_MIN, useUiPrefs } from "@/store/uiPrefs";
+import {
+  CHAT_FONT_MAX,
+  CHAT_FONT_MIN,
+  type TerminalShellMode,
+  useUiPrefs,
+} from "@/store/uiPrefs";
 import { useThemeStore, type ThemeMode } from "@/store/theme";
 import {
   CODE_FONT_MAX,
@@ -53,16 +58,22 @@ function Dropdown({
   onChange,
   options,
   width = "min-w-[9rem]",
+  ariaLabel,
+  testId,
 }: {
   value: string;
   onChange: (value: string) => void;
   options: { value: string; label: string }[];
   width?: string;
+  ariaLabel?: string;
+  testId?: string;
 }) {
   return (
     <div className="relative">
       <select
         value={value}
+        aria-label={ariaLabel}
+        data-testid={testId}
         onChange={(event) => onChange(event.target.value)}
         className={cn(
           "appearance-none rounded-lg border border-line bg-white/[0.04] py-1.5 pl-3 pr-8 text-[13px] text-slate-200 outline-none transition hover:border-line-strong focus:border-accent/50",
@@ -131,6 +142,22 @@ export function AppSettingsRows() {
                 value: item.value,
                 label: t(item.labelKey),
               }))}
+            />
+          </SectionRow>
+
+          <SectionRow title={t("set.terminalShell")} hint={t("set.terminalShellHint")}>
+            <Dropdown
+              value={prefs.terminalShell}
+              ariaLabel={t("set.terminalShell")}
+              testId="terminal-shell-select"
+              onChange={(value) => prefs.setTerminalShell(value as TerminalShellMode)}
+              options={[
+                { value: "powershell", label: t("set.shellPowershell") },
+                { value: "pwsh", label: t("set.shellPwsh") },
+                { value: "bash", label: t("set.shellBash") },
+                { value: "git_bash", label: t("set.shellGitBash") },
+                { value: "cmd", label: t("set.shellCmd") },
+              ]}
             />
           </SectionRow>
 

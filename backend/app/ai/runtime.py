@@ -10,10 +10,33 @@ the lifespan hook loads it once at startup.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 
 from app.ai.catalog import get_embedding_provider, get_llm_provider, get_rerank_provider
 from app.core.config import settings
+
+DEFAULT_WEB_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch"
+
+
+def normalize_web_fetch_url(raw_url: str | None) -> str:
+    """规范化网页抓取 API 地址。
+
+    - 留空时默认回退到 DeepSeek 官方 Fetch 接口 ``https://api.deepseek.com/v1/tools/fetch``；
+    - 若用户填写了 ``https://api.deepseek.com`` 或 ``.../v1`` 基础路径，自动补齐为 ``.../v1/tools/fetch``；
+    - 若用户已填写具体接口路径（如 ``.../v1/tools/fetch`` 或自定义抓取服务 URL），原样保留。
+    """
+    cleaned = (raw_url or "").strip().rstrip("/")
+    if not cleaned:
+        return DEFAULT_WEB_FETCH_URL
+    parsed = urlparse(cleaned)
+    path = (parsed.path or "").rstrip("/")
+    if not path:
+        return f"{cleaned}/v1/tools/fetch"
+    if path == "/v1":
+        return f"{cleaned}/tools/fetch"
+    return cleaned
 
 
 @dataclass(frozen=True)
@@ -43,6 +66,38 @@ class AIConfig:
     llm_max_output_tokens: int | None = None
     # 模型鉴权方式：api_key（静态密钥）/ oauth（Bearer 令牌）/ none（无鉴权）
     llm_auth_type: str = "api_key"
+    # 网页/文档抓取（web_fetch）配置：默认使用 DeepSeek Fetch API
+    web_fetch_url: str = DEFAULT_WEB_FETCH_URL
+    web_fetch_api_key: str = ""
+
+    @property
+    def effective_web_fetch_url(self) -> str:
+        return normalize_web_fetch_url(self.web_fetch_url or settings.web_fetch_url)
+
+    @property
+    def effective_web_fetch_api_key(self) -> str:
+        if self.web_fetch_api_key and self.web_fetch_api_key.strip():
+            return self.web_fetch_api_key.strip()
+        if settings.web_fetch_api_key and settings.web_fetch_api_key.strip():
+            return settings.web_fetch_api_key.strip()
+        for env_name in ("WEB_FETCH_API_KEY", "DEEPSEEK_API_KEY"):
+            env_val = os.environ.get(env_name, "").strip()
+            if env_val:
+                return env_val
+        # 当主对话模型配置为 DeepSeek 或与 web_fetch 同域名时，允许自动复用对话模型 Key
+        fetch_host = (urlparse(self.effective_web_fetch_url).hostname or "").lower()
+        llm_host = (urlparse(self.llm_base_url or "").hostname or "").lower()
+        if (
+            self.llm_provider == "deepseek"
+            or "deepseek" in (self.llm_base_url or "").lower()
+            or (fetch_host and fetch_host == llm_host)
+        ) and self.llm_api_key.strip():
+            return self.llm_api_key.strip()
+        return ""
+
+    @property
+    def web_fetch_configured(self) -> bool:
+        return bool(self.effective_web_fetch_url and self.effective_web_fetch_api_key)
 
     @property
     def llm_requires_key(self) -> bool:
@@ -168,6 +223,8 @@ def env_config() -> AIConfig:
         rerank_api_key="",
         rerank_enabled=False,
         role_models=parse_role_models(settings.llm_role_models),
+        web_fetch_url=normalize_web_fetch_url(settings.web_fetch_url),
+        web_fetch_api_key=settings.web_fetch_api_key,
     )
 
 

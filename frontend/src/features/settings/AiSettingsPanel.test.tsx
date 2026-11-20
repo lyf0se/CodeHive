@@ -293,4 +293,64 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
       );
     });
   });
+
+  it("支持切换到网页抓取 (web_fetch) 标签页配置自定义 API 地址与密钥并测试/保存", async () => {
+    const user = userEvent.setup();
+    const initial = {
+      ...makeConfig(),
+      web_fetch: {
+        url: "https://api.deepseek.com/v1/tools/fetch",
+        api_key_set: true,
+        api_key_hint: "••••c117",
+        configured: true,
+      },
+    };
+    mockedAiConfig.mockResolvedValue(initial);
+    mockedTestAiConfig.mockResolvedValue({
+      ok: true,
+      target: "web_fetch",
+      latency_ms: 42,
+      model: "web_fetch",
+      detail: "网页搜索与抓取 · 5929 chars",
+    });
+    mockedUpdateAiConfig.mockResolvedValue(initial);
+
+    renderPanel();
+
+    const tabBtn = await screen.findByRole("button", { name: "网页抓取 (web_fetch)" });
+    await user.click(tabBtn);
+
+    const urlInput = screen.getByTestId("web-fetch-url-input");
+    const keyInput = screen.getByTestId("web-fetch-key-input");
+    expect(urlInput).toHaveValue("https://api.deepseek.com/v1/tools/fetch");
+    expect(keyInput).toHaveAttribute("placeholder", "已保存 ••••c117，留空保持不变");
+
+    await user.clear(urlInput);
+    await user.type(urlInput, "https://api.deepseek.com/v1/tools/fetch");
+    await user.type(keyInput, "sk-custom-fetch-key");
+
+    await user.click(screen.getByTestId("web-fetch-test-btn"));
+    await waitFor(() => {
+      expect(mockedTestAiConfig).toHaveBeenCalledWith({
+        target: "web_fetch",
+        web_fetch: {
+          url: "https://api.deepseek.com/v1/tools/fetch",
+          api_key: "sk-custom-fetch-key",
+        },
+      });
+    });
+    expect(await screen.findByText(/网页搜索与抓取 · 5929 chars/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => {
+      expect(mockedUpdateAiConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          web_fetch: {
+            url: "https://api.deepseek.com/v1/tools/fetch",
+            api_key: "sk-custom-fetch-key",
+          },
+        }),
+      );
+    });
+  });
 });

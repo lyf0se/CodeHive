@@ -571,10 +571,14 @@ export interface AIConfigUpdate {
     api_key?: string;
     enabled?: boolean;
   };
+  web_fetch?: {
+    url?: string;
+    api_key?: string;
+  };
 }
 
 export interface AITestRequest extends AIConfigUpdate {
-  target: "llm" | "embedding" | "rerank";
+  target: "llm" | "embedding" | "rerank" | "web_fetch";
 }
 
 export interface EmbeddingConfigView {
@@ -597,10 +601,18 @@ export interface RerankConfigView {
   configured: boolean;
 }
 
+export interface WebFetchConfigView {
+  url: string;
+  api_key_set: boolean;
+  api_key_hint: string | null;
+  configured: boolean;
+}
+
 export interface AIConfig {
   llm: LLMConfigView;
   embedding: EmbeddingConfigView;
   rerank: RerankConfigView;
+  web_fetch?: WebFetchConfigView;
   catalog: { llm: AIProvider[]; embedding: AIProvider[]; rerank: AIProvider[] };
 }
 

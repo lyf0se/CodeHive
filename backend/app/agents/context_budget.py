@@ -30,12 +30,17 @@ _WRITE_OVERRIDE_TOOLS = frozenset({"edit_file", "write_file"})
 _LOW_VALUE_TOOLS = frozenset(
     {
         "run_command",
+        "pwsh",
         "run_tests",
         "grep",
         "search_code",
         "list_dir",
         "explore_code",
         "glob",
+        "lsp_definition",
+        "lsp_references",
+        "find_affected_tests",
+        "web_fetch",
     }
 )
 _PATH_SCOPED_TOOLS = frozenset({"read_file", "edit_file", "write_file"})

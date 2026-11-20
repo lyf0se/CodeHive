@@ -106,7 +106,8 @@ CodeHive 早期围绕“代码知识库问答与多智能体实验”建设了�
 **进程执行必需护栏（Phase 1）**：
 1. **防卡死环境注入**：默认注入 `CI=true`、`GIT_TERMINAL_PROMPT=0`、`PIP_NO_INPUT=1`、`NPM_CONFIG_YES=true`，防止交互式命令提示挂死整轮任务；
 2. **整棵进程树清理**：Windows 与 POSIX 下超时或中止时强制终止子进程树，防止后台测试残留进程锁死文件；
-3. **输出智能截断与落盘**：单次命令回传模型仅保留首部概要 + 尾部关键报错/失败用例摘要，完整输出写入会话临时日志文件路径供按需 `read_file`。
+3. **输出智能截断与落盘**：单次命令回传模型仅保留首部概要 + 尾部关键报错/失败用例摘要，完整输出写入会话临时日志文件路径供按需 `read_file`；
+4. **可配置终端 Shell 执行工具（`pwsh`）**：除 argv 直跑的 `run_command` / `run_tests` 外，提供 `pwsh` 工具支持按用户在「设置 → 通用 → 终端 Shell」中所选的默认 Shell（默认 `powershell`，支持切换 `powershell`、`pwsh`、`bash`、`git_bash`、`cmd` 等，或由单次参数 `shell` 覆盖）包装为受控非交互命令交由 `ExecutionService` 执行，并共享同一套三级命令风险分级与会话同类审批机制。
 
 ---
 
@@ -214,7 +215,7 @@ Agent 改写文件 (edit_file / write_file)
      3. **Working Set**：本轮已修改文件清单、对应 Checkpoint ID、核心符号坐标；
      4. **排障台账**：当前未决错误及**已尝试过但失败的方案**（防止压缩后失忆重复踩坑）。
 3. **Level 3 · Subagent 上下文卸载（主动预防）**
-   - 大范围跨目录阅读与假设校验强制建议通过 `run_subagent` 卸载到独立短上下文执行，主上下文仅吸纳高密度结论。
+   - 大范围跨目录阅读与假设校验强制建议通过 `run_subagent` 卸载到独立短上下文执行（子代理共享完整只读工具集：`explore_code`、`search_code`、`read_file`、`list_dir`、`grep`、`glob`、`lsp_definition`、`lsp_references`、`find_affected_tests`），主上下文仅吸纳高密度结论。
 
 ### 7.3 Memory v2 的编码化调优（Phase 2）
 

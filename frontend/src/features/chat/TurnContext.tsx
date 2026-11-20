@@ -165,6 +165,7 @@ function summarizeRuntime(
     (step) =>
       step.tool === "skill_command" ||
       step.tool === "run_command" ||
+      step.tool === "pwsh" ||
       step.tool === "run_tests",
   );
   const runningTests = tests.filter(
@@ -176,6 +177,7 @@ function summarizeRuntime(
     "spawn_subagent",
     "skill_command",
     "run_command",
+    "pwsh",
     "run_tests",
     "todo_write",
     "ask_user",

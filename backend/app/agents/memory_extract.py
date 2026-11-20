@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 SEARCH_TOOLS = {"search_code", "grep", "list_dir"}
 _WRITE_TOOLS = frozenset({"write_file", "edit_file", "apply_patch", "patch"})
 _VERIFY_TOOLS = frozenset(
-    {"run_tests", "run_command", "run_python", "shell", "skill_command"}
+    {"run_tests", "run_command", "pwsh", "run_python", "shell", "skill_command"}
 )
 _COMPLETED_STATUSES = frozenset({"", "completed", "done", "ok", "success", "passed"})
 _BLOCKED_OR_PENDING_STATUSES = frozenset(
