@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import shlex
+import subprocess
 import time
 import uuid
 from dataclasses import dataclass
@@ -24,7 +25,7 @@ from pathlib import Path
 from typing import Any, Literal, Sequence
 
 from app.core.config import settings
-from app.core.security import is_repo_exec_config_trusted
+from app.core.security import find_sensitive_read_argument, is_repo_exec_config_trusted
 from app.harness.contracts import Enforcement
 from app.harness.sandbox import (
     DockerSandbox,
@@ -243,7 +244,7 @@ def _has_unquoted_shell_operators(command: str) -> bool:
         two = command[i : i + 2]
         if two in ("&&", "||", ">>", "$("):
             return True
-        if ch in (";", "|", ">", "`"):
+        if ch in (";", "|", ">", "`", "&", "\n", "\r"):
             return True
         i += 1
     return False
@@ -458,6 +459,11 @@ def classify_command(command: Sequence[str] | str) -> CommandRiskLevel:
         return _classify_argv(argv)
 
     argv = [str(arg) for arg in command]
+    # 终端工具最终会用 list2cmdline 把 argv 拼成一条字符串交给 shell 重新解析
+    # （见 chat_tools.resolve_terminal_shell_argv），因此换行、孤立 `&` 这类
+    # 链式操作符在 list 形式里同样必须视为 DANGEROUS。
+    if _has_unquoted_shell_operators(subprocess.list2cmdline(argv)):
+        return CommandRiskLevel.DANGEROUS
     return _classify_argv(argv)
 
 
@@ -674,6 +680,33 @@ class ExecutionService:
             )
 
         cmd_repr = " ".join(argv)
+
+        # 2a. 敏感路径读取拦截：只读命令同样不得读取工作区内的 VCS 元数据与
+        # .env，也不得读取 /proc 下的进程环境（与文件工具同一策略，硬拒而非询问）。
+        sensitive_arg = find_sensitive_read_argument(
+            argv, req.workspace_root if req.workspace_root is not None else cwd_path
+        )
+        if sensitive_arg is not None:
+            logger.warning(
+                "Execution blocked sensitive path read: %s (origin=%s)",
+                cmd_repr,
+                req.origin,
+            )
+            return ExecutionResult(
+                ok=False,
+                returncode=-1,
+                stdout="",
+                stderr=(
+                    "blocked by security policy: sensitive path is not readable "
+                    f"by commands ('{sensitive_arg}')"
+                ),
+                duration_s=time.monotonic() - started,
+                timed_out=False,
+                enforcement=Enforcement.FULL if self._mode == "docker" else Enforcement.PARTIAL,
+                sandbox_mode=self._mode,
+                warning="敏感路径已被安全策略拦截",
+                risk_level=risk_level,
+            )
 
         # 2. 危险命令策略拦截
         if not req.allow_dangerous and is_dangerous_command(cmd_repr):

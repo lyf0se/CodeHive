@@ -18,7 +18,11 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from app.core.security import PathEscapeError, resolve_within
+from app.core.security import (
+    PathEscapeError,
+    is_write_protected_relative_path,
+    resolve_within,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -273,6 +277,18 @@ def restore_checkpoint(
 
         try:
             target = resolve_within(root, rel_path)
+            # 快照文件可以被仓库内工具写入：恢复前必须同时校验快照里记录的
+            # 原始路径与解析后的真实相对路径，避免借快照改写 .env/.git 等。
+            resolved_rel = target.relative_to(root.resolve()).as_posix()
+            if is_write_protected_relative_path(rel_path) or is_write_protected_relative_path(
+                resolved_rel
+            ):
+                logger.warning(
+                    "skip restoring protected path %s from checkpoint %s",
+                    rel_path,
+                    checkpoint_id,
+                )
+                continue
             if existed:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(content, encoding="utf-8", newline="")
@@ -282,7 +298,7 @@ def restore_checkpoint(
                 target.unlink()
                 restored.append(rel_path)
                 _sync_hot_graph(root, rel_path, existed=False)
-        except (PathEscapeError, OSError) as exc:
+        except (PathEscapeError, OSError, ValueError) as exc:
             logger.error("failed to restore file %s from checkpoint: %s", rel_path, exc)
 
     return restored

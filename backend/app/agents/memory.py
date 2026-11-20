@@ -23,6 +23,8 @@ from pathlib import Path
 from uuid import UUID
 
 from app.agents.gateway import LLMGateway
+from app.agents.prompt_guard import wrap_untrusted
+from app.core.security import is_repo_exec_config_trusted
 
 logger = logging.getLogger(__name__)
 
@@ -176,11 +178,25 @@ def _memory_part(label: str, text: str, text_budget: int) -> str:
     return f"记忆（{label}）：\n" + text[:text_budget]
 
 
-def load_memory(root: Path, *, limit: int = MEMORY_LIMIT) -> str:
-    """注入项目与全局记忆；两边独立限额，避免项目记忆挤掉全局记忆。"""
+def load_memory(
+    root: Path, *, limit: int = MEMORY_LIMIT, trusted: bool | None = None
+) -> str:
+    """注入项目与全局记忆；两边独立限额，避免项目记忆挤掉全局记忆。
+
+    项目记忆来自工作区内的 `.codehive/memory.md`。未被操作员信任的工作区里，
+    这份文件可能源自克隆来的仓库内容或模型写入，因此以"不可信数据"定界符
+    包裹后再进系统提示，避免仓库文本被当成系统指令（审计发现：项目记忆
+    未经信任门直接以 role=system 注入）。
+    """
     project_path = project_memory_path(root)
     global_path = global_memory_path()
     project_text = _read_text(project_path)
+    if project_text:
+        is_trusted = (
+            is_repo_exec_config_trusted(root) if trusted is None else bool(trusted)
+        )
+        if not is_trusted:
+            project_text = wrap_untrusted(project_text, label="project-memory")
     global_text = _read_text(global_path)
     if not project_text and not global_text:
         return ""

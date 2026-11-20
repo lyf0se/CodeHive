@@ -390,7 +390,11 @@ async def prepare_chat(
         if insights and (active_job.indexed_file_count or 0) > 30:
             repo_map = render_repo_map(insights)
             if repo_map:
-                systems.append({"role": "system", "content": repo_map})
+                # 仓库地图由仓库文件名/符号名拼成，属于不可信内容：包定界符后
+                # 再进系统提示，避免仓库里构造的符号名被当作指令（审计发现）。
+                systems.append(
+                    {"role": "system", "content": wrap_untrusted(repo_map, label="repo-map")}
+                )
     instructions = render_instructions(root, payload.path)
     if payload.plan_mode:
         # 计划模式（对齐 DSH 的 /plan）：只读研究 + 输出计划，工具集已被裁剪。

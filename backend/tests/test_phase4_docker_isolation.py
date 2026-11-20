@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from app.core.config import settings
+from app.core.security import trust_marker_content
 from app.harness.contracts import Enforcement
 from app.harness.execution import (
     ExecutionOrigin,
@@ -142,10 +143,12 @@ class SpySubprocessProvider(SandboxProvider):
 
 
 def _mark_trusted(workspace_root: Path) -> None:
-    """在工作区下创建信任标记 `.codehive/TRUSTED`。"""
+    """在工作区下创建签名信任标记 `.codehive/TRUSTED`。"""
     marker_dir = workspace_root / ".codehive"
     marker_dir.mkdir(parents=True, exist_ok=True)
-    (marker_dir / "TRUSTED").write_text("trusted\n", encoding="utf-8")
+    (marker_dir / "TRUSTED").write_text(
+        trust_marker_content(workspace_root), encoding="utf-8"
+    )
 
 
 @pytest.fixture

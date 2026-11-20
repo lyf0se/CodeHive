@@ -50,7 +50,8 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from app.agents.file_editing import EditMatchError, fuzzy_replace
-from app.core.security import PathEscapeError
+from app.core.config import settings
+from app.core.security import PathEscapeError, is_write_protected_relative_path
 from app.harness.contracts import (
     ApprovalDecision,
     ApprovalOutcome,
@@ -594,8 +595,28 @@ class DockerSandbox(SandboxProvider):
         # 仅在需要透传标准输入时附加 -i，保持默认非交互 argv 与现有契约一致。
         if interactive_stdin:
             argv.append("-i")
+        # 审计发现 14：容器此前只有 --rm + --network none，工作区以可写方式挂入
+        # 且没有任何资源或能力约束。这里补齐最小化的容器硬化参数；不加
+        # --read-only，因为 java 镜像需要写 ${HOME}/.m2。
+        memory_limit = (
+            settings.sandbox_memory_java
+            if "java" in str(self._image).lower()
+            else settings.sandbox_memory_python
+        )
         argv.extend(
             [
+                "--pids-limit",
+                "512",
+                "--memory",
+                memory_limit,
+                "--cpus",
+                "2",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges",
+                "--tmpfs",
+                "/tmp:rw,size=256m",
                 "--network",
                 "none",
                 "-v",
@@ -1028,6 +1049,12 @@ class PatchOverlay:
             if not raw_path:
                 raise UnsupportedPatchError(f"missing path after {marker!r}")
             path = _normalize_relative(raw_path)
+            if is_write_protected_relative_path(path):
+                # 星形补丁必须与 unified diff 共用同一套写入策略，否则模型可以
+                # 借 `*** Add File: .git/hooks/...` 绕过敏感路径黑名单。
+                raise UnsupportedPatchError(
+                    f"unsafe patch path (protected by policy): {path!r}"
+                )
             index += 1
             content_lines: list[str] = []
             while index < len(lines):
@@ -1242,6 +1269,11 @@ class ApplyGate:
         # 所有目标路径先预检（含 symlink 逃逸），任何一条越界都一个字节也不写。
         targets: dict[str, Path] = {}
         for relative_path in sorted(files):
+            if is_write_protected_relative_path(relative_path):
+                raise ApplyRejectedError(
+                    "apply rejected: path is protected by the write policy: "
+                    f"{relative_path!r}"
+                )
             try:
                 targets[relative_path] = _resolve_in_root(
                     self._workspace_root, relative_path

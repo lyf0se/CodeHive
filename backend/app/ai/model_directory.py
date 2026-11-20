@@ -105,6 +105,24 @@ async def fetch_provider_models(
     if not resolved_key:
         resolved_key = _env_api_key(provider_id, "llm")
 
+    # 审计发现：本函数会复用已存密钥去请求调用方可控的 base_url（等于把该
+    # 密钥送给新主机）。与 /ai/config、/ai/test 保持同一约束——换主机必须在
+    # 同一请求里显式带 key，否则拒绝。
+    from app.services.ai_settings_service import _require_key_for_base_url_change
+
+    if getattr(stored, "llm_provider", "") == provider_id:
+        old_base = (getattr(stored, "llm_base_url", "") or "").strip().rstrip("/")
+        if not old_base:
+            preset_for_guard = get_llm_provider(provider_id)
+            old_base = (preset_for_guard.base_url or "").rstrip("/") if preset_for_guard else ""
+        _require_key_for_base_url_change(
+            old_base_url=old_base,
+            new_base_url=resolved_base,
+            key_provided=bool((api_key or "").strip()),
+            stored_key=getattr(stored, "llm_api_key", ""),
+            label="LLM",
+        )
+
     # 对齐 DeepSeek Harness 的做法：模型清单是随供应商适配器打包的静态目录
     # （"正在使用适配器默认模型"），没有凭据时直接返回它，不发起网络请求；
     # 只有拿到 key 才会去问远端的 /models。这样"获取可用模型"在未配置

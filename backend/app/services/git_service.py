@@ -13,6 +13,7 @@ from typing import Any
 from app.core.config import settings
 from app.core.errors import AppError
 from app.core.security import PathEscapeError, is_binary_bytes, resolve_within
+from app.harness.sandbox import sanitized_environment
 
 logger = logging.getLogger(__name__)
 
@@ -25,13 +26,30 @@ WORKTREE_BRANCH_PREFIX = "codehive/"
 SNAPSHOT_MAX_FILES = 2000
 TURN_CHANGED_FILES_LIMIT = 50
 
+# 仓库自带 git 配置里的 hooks / fsmonitor 都可能指向仓库内脚本：克隆一个恶意
+# 仓库后执行 `git status`/`commit` 就会在宿主跑它的代码（审计发现 12）。
+# 所有 git 调用统一覆盖这些配置，hooks 目录指向空设备等于禁用。
+_GIT_SAFETY_ARGS = (
+    "-c",
+    f"core.hooksPath={os.devnull}",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.pager=cat",
+)
+
 
 async def _run_git(args: list[str], cwd: Path | None = None) -> tuple[int, str, str]:
-    environment = os.environ.copy()
+    # 复用统一脱敏（丢弃 *KEY*/*TOKEN*/*SECRET*/*PASSWORD* 等），避免 DB 口令
+    # 与供应商密钥进入仓库可控的 git 子进程。
+    environment = sanitized_environment()
     environment["GIT_TERMINAL_PROMPT"] = "0"
+    environment["GIT_CONFIG_NOSYSTEM"] = "1"
+    environment["GIT_OPTIONAL_LOCKS"] = "0"
     try:
         process = await asyncio.create_subprocess_exec(
             "git",
+            *_GIT_SAFETY_ARGS,
             *args,
             cwd=str(cwd) if cwd else None,
             stdout=asyncio.subprocess.PIPE,

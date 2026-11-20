@@ -23,6 +23,7 @@ from app.ai import http as ai_http
 from app.core.config import settings
 from app.core.db import get_db
 from app.core.errors import NotFoundError
+from app.core.security import trust_marker_content
 from app.harness.contracts import Enforcement
 from app.harness.execution import ExecutionService
 from app.harness.sandbox import (
@@ -483,7 +484,9 @@ async def test_execute_tool_untrusted_worktree_forces_docker_and_fail_closed(
 
     # 2b. 仅在主工作区写入 .codehive/TRUSTED（Worktree 内不写入），通过 workspace_root 透传放行
     (ws_root / ".codehive").mkdir(parents=True, exist_ok=True)
-    (ws_root / ".codehive" / "TRUSTED").write_text("trusted\n", encoding="utf-8")
+    (ws_root / ".codehive" / "TRUSTED").write_text(
+        trust_marker_content(ws_root), encoding="utf-8"
+    )
     assert not (wt_root / ".codehive" / "TRUSTED").exists()
 
     out_trusted, _ = await chat_tools_svc._execute_tool(
@@ -509,7 +512,9 @@ async def test_chat_request_require_isolation_propagates_to_docker_execution(
     ws_root.mkdir()
     wt_root.mkdir()
     (ws_root / ".codehive").mkdir(parents=True, exist_ok=True)
-    (ws_root / ".codehive" / "TRUSTED").write_text("trusted\n", encoding="utf-8")
+    (ws_root / ".codehive" / "TRUSTED").write_text(
+        trust_marker_content(ws_root), encoding="utf-8"
+    )
 
     monkeypatch.setattr(settings, "workspace_exec_config", "deny")
 

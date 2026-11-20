@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import ipaddress
+import os
 import re
 import socket
+from collections.abc import Iterable
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -220,6 +225,11 @@ def redact_secrets(text: str) -> str:
 SENSITIVE_PATH_PARTS = {".git", ".svn", ".hg"}
 
 
+def _normalized_parts(relative: str) -> list[str]:
+    """按 Windows/APFS 语义拆分路径并归一化大小写与尾随点/空格。"""
+    return [part.rstrip(". ").lower() for part in re.split(r"[\\/]", relative)]
+
+
 def is_sensitive_relative_path(relative: str) -> bool:
     """True for VCS metadata and dot-env files the product keeps off-limits.
 
@@ -228,7 +238,7 @@ def is_sensitive_relative_path(relative: str) -> bool:
     that file_service enforced). Comparison is case-insensitive with trailing
     dots/spaces stripped, matching Windows/macOS path semantics.
     """
-    parts = [part.rstrip(". ").lower() for part in re.split(r"[\\/]", relative)]
+    parts = _normalized_parts(relative)
     if any(part in SENSITIVE_PATH_PARTS for part in parts):
         return True
     if parts[-2:] == [".codehive", "trusted"]:
@@ -237,15 +247,129 @@ def is_sensitive_relative_path(relative: str) -> bool:
     return bool(parts) and parts[-1].startswith(".env")
 
 
+def is_write_protected_relative_path(relative: str) -> bool:
+    """写入侧策略：在敏感路径之外，agent 记忆文件同样不可由补丁改写。
+
+    与 `app/kb/patch.py::_clean_path` 保持同一口径（unified diff 与
+    `*** Begin Patch` 两条写入路径必须遵守同一套规则）。
+    """
+    if is_sensitive_relative_path(relative):
+        return True
+    return _normalized_parts(relative)[-2:] == [".codehive", "memory.md"]
+
+
+_PROC_CREDENTIAL_PATH = re.compile(r"^/proc/(?:self|\d+)/(?:environ|cmdline)$")
+
+
+def sensitive_read_target(token: str, workspace_root: str | Path) -> str | None:
+    """判断单个命令行参数是否指向命令不可读取的敏感路径。
+
+    返回命中的原始参数（用于错误消息）；不敏感或无法判定时返回 None。
+    工作区内的路径复用统一敏感策略，工作区外只拦最明确的凭据文件与
+    /proc 下的进程环境（避免误伤扫码/构建等正常命令）。
+    """
+    raw = token.strip()
+    if not raw:
+        return None
+    cleaned = raw.strip("'\"").replace("\\", "/")
+    if _PROC_CREDENTIAL_PATH.match(cleaned):
+        return token
+    try:
+        root = Path(workspace_root).expanduser().resolve()
+        candidate = Path(cleaned).expanduser()
+        resolved = (candidate if candidate.is_absolute() else root / candidate).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    try:
+        relative = resolved.relative_to(root).as_posix()
+    except ValueError:
+        parts = _normalized_parts(resolved.as_posix())
+        return token if parts and parts[-1].startswith(".env") else None
+    return token if is_sensitive_relative_path(relative) else None
+
+
+def find_sensitive_read_argument(
+    argv: Iterable[str], workspace_root: str | Path
+) -> str | None:
+    """扫描 argv 中的路径参数，返回第一个命中的敏感读取目标。"""
+    for token in argv:
+        candidate = token
+        if candidate.startswith("-"):
+            # `--flag=value` 形式取等号右侧；纯开关（-n、--color）跳过。
+            if "=" not in candidate:
+                continue
+            candidate = candidate.split("=", 1)[1]
+        hit = sensitive_read_target(candidate, workspace_root)
+        if hit is not None:
+            return hit
+    return None
+
+
+TRUST_MARKER_VERSION = "v1"
+TRUST_KEY_FILENAME = "trust.key"
+
+
+def _trust_key_path() -> Path:
+    """签名密钥位置：默认与 clone 根同级（`~/.codehive/trust.key`）。"""
+    return Path(settings.clone_root).expanduser().parent / TRUST_KEY_FILENAME
+
+
+@lru_cache(maxsize=8)
+def _load_trust_key(key_path: str) -> bytes:
+    """读取（或首次生成）本机信任签名密钥。
+
+    密钥不属于仓库内容，克隆来的工作区无法读取它，因此无法自签信任标记。
+    """
+    path = Path(key_path)
+    try:
+        data = path.read_bytes().strip()
+        if data:
+            return data
+    except OSError:
+        pass
+    key = os.urandom(32)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(key)
+        os.chmod(path, 0o600)
+    except OSError:
+        # 只读文件系统等场景退化为进程内密钥：本次运行仍可用，重启需重新信任。
+        return key
+    return key
+
+
+def _trust_signature(root: Path, key: bytes) -> str:
+    payload = f"{TRUST_MARKER_VERSION}:{root}".encode("utf-8")
+    return hmac.new(key, payload, hashlib.sha256).hexdigest()
+
+
+def trust_marker_content(root: str | Path) -> str:
+    """生成绑定工作区绝对路径的签名标记内容。
+
+    只有本机密钥持有者（即操作员）能为某个根目录生成合法签名。
+    """
+    resolved = Path(root).expanduser().resolve()
+    key = _load_trust_key(str(_trust_key_path()))
+    return f"{TRUST_MARKER_VERSION}:{_trust_signature(resolved, key)}\n"
+
+
 def is_repo_exec_config_trusted(root: str | Path) -> bool:
-    """信任门（审计发现 7/8/9）：全局 allow，或该工作区已有信任标记文件。
+    """信任门（审计发现 7/8/9）：全局 allow，或该工作区持有合法签名标记。
 
     标记文件 `<root>/.codehive/TRUSTED` 由"信任此仓库执行配置"端点创建/删除，
-    文件 API、agent 工具与模型 diff 都被禁止改写它。
+    文件 API、agent 工具与模型 diff 都被禁止改写它。仅判断"文件存在"不足以
+    区分操作员确认与仓库自带内容，故要求内容是对该根目录的 HMAC 签名：
+    克隆进来的仓库即使自带 `TRUSTED` 也无法通过校验（fail-closed）。
     """
     if settings.workspace_exec_config_allows_repo:
         return True
-    return (Path(root) / ".codehive" / "TRUSTED").is_file()
+    marker = Path(root) / ".codehive" / "TRUSTED"
+    try:
+        content = marker.read_text(encoding="utf-8").strip()
+        expected = trust_marker_content(root).strip()
+    except (OSError, UnicodeDecodeError):
+        return False
+    return hmac.compare_digest(content, expected)
 
 
 def should_ignore_path(name: str, suffix: str = "", is_dir: bool = False) -> bool:

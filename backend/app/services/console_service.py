@@ -14,6 +14,7 @@ from typing import Any
 
 from app.core.errors import AppError
 from app.core.security import PathEscapeError, resolve_within
+from app.harness.sandbox import sanitized_environment
 
 READ_CHUNK = 4096
 _CD_PATTERN = re.compile(r"^\s*cd(?:\s+(?P<target>.*?))?\s*$", re.IGNORECASE)
@@ -81,7 +82,14 @@ def build_argv(shell: str, command: str, *, windows: bool | None = None) -> list
 
 
 def child_env() -> dict[str, str]:
-    env = os.environ.copy()
+    """构造终端子进程环境：脱敏后传入，避免密钥随命令泄漏。
+
+    审计发现 9：这里原先用 ``os.environ.copy()``，导致 API_TOKEN、数据库口令
+    与供应商密钥被继承进可执行任意命令的终端会话。改为复用统一的
+    ``sanitized_environment()``（丢弃键名含 KEY/TOKEN/SECRET/PASSWORD/
+    CREDENTIAL 的变量），仅保留终端需要的编码相关补充。
+    """
+    env = sanitized_environment()
     env.setdefault("PYTHONUNBUFFERED", "1")
     env["PYTHONIOENCODING"] = "utf-8"
     if os.name == "nt":

@@ -23,6 +23,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from app.core.config import settings
+from app.core.security import is_repo_exec_config_trusted
 from app.harness.execution import build_execution_env
 
 logger = logging.getLogger(__name__)
@@ -186,7 +187,11 @@ def _candidate_server_paths(workspace_root: Path, bin_name: str) -> list[Path]:
 
 
 def resolve_server_command(workspace_root: Path, language: str) -> tuple[list[str], str] | None:
-    """解析指定工作区与语言的 Language Server 启动命令与服务名称。"""
+    """解析指定工作区与语言的 Language Server 启动命令与服务名称。
+
+    工作区内的 `.venv`/`node_modules` 服务端二进制属于仓库自带代码，只有
+    该工作区被操作员信任后才会被采用，否则回落到 PATH。
+    """
     normalized_lang = language.strip().lower()
     custom = _CUSTOM_SERVER_COMMANDS.get(normalized_lang)
     if custom is not None:
@@ -198,12 +203,14 @@ def resolve_server_command(workspace_root: Path, language: str) -> tuple[list[st
         return None
 
     resolved_root = Path(workspace_root).expanduser().resolve()
+    trusted = is_repo_exec_config_trusted(resolved_root)
     for bin_name, extra_args in candidates:
         resolved_bin: str | None = None
-        for candidate in _candidate_server_paths(resolved_root, bin_name):
-            if candidate.is_file():
-                resolved_bin = str(candidate)
-                break
+        if trusted:
+            for candidate in _candidate_server_paths(resolved_root, bin_name):
+                if candidate.is_file():
+                    resolved_bin = str(candidate)
+                    break
         if resolved_bin is None:
             resolved_bin = shutil.which(bin_name)
         if resolved_bin:

@@ -21,6 +21,7 @@ from typing import Any
 
 from app.agents.lsp_client import get_lsp_manager
 from app.core.config import settings
+from app.core.security import is_repo_exec_config_trusted
 from app.harness.execution import build_execution_env
 
 logger = logging.getLogger(__name__)
@@ -87,19 +88,26 @@ def _candidate_tool_paths(workspace_root: Path, tool_name: str) -> list[Path]:
 
 
 def resolve_diagnostic_tool(tool_name: str, *, root: Path | None = None) -> str | None:
-    """按工作区根目录探测并缓存单文件诊断工具路径。"""
+    """按工作区根目录探测并缓存单文件诊断工具路径。
+
+    工作区内的 `.venv`/`node_modules` 二进制等价于仓库自带代码，只有在该
+    工作区被操作员信任后才会被采用；否则一律回落到 PATH（审计发现：
+    未信任仓库可通过伪造 ruff/pyright 在宿主执行）。
+    """
     workspace_root = (
         Path(root).expanduser().resolve() if root is not None else Path.cwd().resolve()
     )
-    cache_key = (str(workspace_root), tool_name)
+    trusted = is_repo_exec_config_trusted(workspace_root)
+    cache_key = (str(workspace_root), tool_name, trusted)
     if cache_key in _TOOL_BIN_CACHE:
         return _TOOL_BIN_CACHE[cache_key]
 
     resolved: str | None = None
-    for candidate in _candidate_tool_paths(workspace_root, tool_name):
-        if candidate.is_file():
-            resolved = str(candidate)
-            break
+    if trusted:
+        for candidate in _candidate_tool_paths(workspace_root, tool_name):
+            if candidate.is_file():
+                resolved = str(candidate)
+                break
 
     if resolved is None:
         resolved = shutil.which(tool_name)

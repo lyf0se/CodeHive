@@ -127,7 +127,9 @@ async def execute_test_run(run_id: uuid.UUID) -> None:
         test_root = resolve_test_root(Path(workspace.root_path), run.language, target)
 
         try:
-            result = await get_runner().run(test_root, run.language, target, timeout_seconds)
+            result = await get_runner(Path(workspace.root_path)).run(
+                test_root, run.language, target, timeout_seconds
+            )
         except Exception as exc:  # 沙箱层面失败也要落库，避免记录卡在 running
             run.status = TestStatus.ERROR.value
             run.stderr = str(exc)[:2000]

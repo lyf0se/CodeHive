@@ -416,7 +416,9 @@ async def _run_in_temp(
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(code, encoding="utf-8")
 
-        result = await get_runner().run(checkout, language, run_target, timeout_seconds)
+        result = await get_runner(root).run(
+            checkout, language, run_target, timeout_seconds
+        )
         return {
             "status": result.status,
             "exit_code": result.exit_code,

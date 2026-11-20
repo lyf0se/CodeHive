@@ -1082,6 +1082,21 @@ def tool_summary(output: dict[str, Any]) -> str:
 
 
 
+def _resolve_tool_path(root: Path, raw_path: str) -> tuple[Path, str]:
+    """解析工具传入的路径，返回 (绝对路径, 工作区相对路径)。
+
+    敏感路径策略必须同时检查「用户原文」与「解析后的实际路径」：只检查原文时
+    `.env/`、`.codehive/./TRUSTED` 之类写法能通过字符串判定，而 resolve 之后
+    仍会落到真实目标（审计发现 RawPathSensitivePolicyBypass）。
+    """
+    resolved_root = root.expanduser().resolve()
+    target = resolve_within(resolved_root, raw_path)
+    rel_path = (
+        target.relative_to(resolved_root).as_posix() if target != resolved_root else "."
+    )
+    return target, rel_path
+
+
 def summarize_arguments(raw: str, limit: int = 80) -> str:
 
     try:
@@ -2405,13 +2420,13 @@ async def run_builtin(
 
         try:
 
-            target = resolve_within(root, raw_path)
+            target, rel_path = _resolve_tool_path(root, raw_path)
 
         except PathEscapeError as exc:
 
             return {"ok": False, "error": str(exc)}, []
 
-        if is_sensitive_relative_path(raw_path):
+        if is_sensitive_relative_path(raw_path) or is_sensitive_relative_path(rel_path):
 
             # 与 HTTP 文件 API（file_service._guard）同一策略：VCS 元数据与
 
@@ -3126,11 +3141,11 @@ async def run_builtin(
             return {"ok": False, "error": "path and old_string are required"}, []
 
         try:
-            target = resolve_within(root, raw_path)
+            target, rel_path = _resolve_tool_path(root, raw_path)
         except PathEscapeError as exc:
             return {"ok": False, "error": str(exc)}, []
 
-        if is_sensitive_relative_path(raw_path):
+        if is_sensitive_relative_path(raw_path) or is_sensitive_relative_path(rel_path):
             return {"ok": False, "error": f"sensitive path is not accessible: {raw_path}"}, []
 
         if not target.exists() or not target.is_file():
@@ -3206,11 +3221,11 @@ async def run_builtin(
             return {"ok": False, "error": "path is required"}, []
 
         try:
-            target = resolve_within(root, raw_path)
+            target, rel_path = _resolve_tool_path(root, raw_path)
         except PathEscapeError as exc:
             return {"ok": False, "error": str(exc)}, []
 
-        if is_sensitive_relative_path(raw_path):
+        if is_sensitive_relative_path(raw_path) or is_sensitive_relative_path(rel_path):
             return {"ok": False, "error": f"sensitive path is not accessible: {raw_path}"}, []
 
         session_key = str(conversation_id or workspace_id or root)

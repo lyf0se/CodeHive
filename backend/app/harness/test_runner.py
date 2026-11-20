@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import get_settings, settings
+from app.core.security import is_repo_exec_config_trusted
 from app.harness.sandbox import (
     SandboxUnavailableError,
     _kill_process_tree,
@@ -421,8 +422,13 @@ class DockerRunner(SandboxRunner):
         ]
 
 
-def get_runner() -> SandboxRunner:
-    """按配置返回测试运行器；Docker 模式不可用时 fail-closed 抛异常。"""
+def get_runner(workspace_root: Path | str | None = None) -> SandboxRunner:
+    """按配置返回测试运行器；未信任仓库禁止回落到宿主 subprocess。
+
+    测试端点会执行仓库自带的 pytest/mvn 配置（conftest.py、pom 插件），
+    等价于执行仓库代码，因此必须与 hooks/mcp/skills 共用同一道信任门：
+    deny 且无签名标记时 fail-closed，不再默认跑在宿主进程里。
+    """
     mode = get_settings().sandbox_mode.lower()
     if mode == "docker":
         probe = probe_sandbox()
@@ -431,4 +437,9 @@ def get_runner() -> SandboxRunner:
                 f"Docker sandbox unavailable (fail-closed): {probe.reason}"
             )
         return DockerRunner()
+    if workspace_root is not None and not is_repo_exec_config_trusted(workspace_root):
+        raise SandboxUnavailableError(
+            "workspace execution config is not trusted: refusing to run repository "
+            "tests on the host (fail-closed); trust the workspace or enable docker mode"
+        )
     return SubprocessRunner()
