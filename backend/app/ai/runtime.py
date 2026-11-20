@@ -41,6 +41,8 @@ class AIConfig:
     # None 表示目录未登记，消费点回退到全局默认。
     llm_context_tokens: int | None = None
     llm_max_output_tokens: int | None = None
+    # 模型鉴权方式：api_key（静态密钥）/ oauth（Bearer 令牌）/ none（无鉴权）
+    llm_auth_type: str = "api_key"
 
     @property
     def llm_requires_key(self) -> bool:
@@ -49,6 +51,8 @@ class AIConfig:
 
     @property
     def llm_configured(self) -> bool:
+        if (self.llm_auth_type or "").strip().lower() == "none":
+            return True
         return bool(self.llm_api_key.strip()) or not self.llm_requires_key
 
     @property
@@ -87,6 +91,23 @@ class AIConfig:
         return preset.api_style if preset else "openai"
 
 
+def normalize_role_models(raw_map: dict[str, str] | None) -> dict[str, str]:
+    """规范化角色模型路由映射：key 转小写、去首尾空白、过滤空值并限制键值长度。"""
+    if not raw_map or not isinstance(raw_map, dict):
+        return {}
+    models: dict[str, str] = {}
+    for raw_role, raw_model in raw_map.items():
+        if not isinstance(raw_role, str) or not isinstance(raw_model, str):
+            continue
+        role = raw_role.strip().lower()[:64]
+        model = raw_model.strip()[:160]
+        if role and model:
+            models[role] = model
+            if len(models) >= 32:
+                break
+    return models
+
+
 def parse_role_models(raw: str) -> dict[str, str]:
     """Parse the ``LLM_ROLE_MODELS`` JSON map; malformed input is ignored."""
     if not raw or not raw.strip():
@@ -97,11 +118,7 @@ def parse_role_models(raw: str) -> dict[str, str]:
         return {}
     if not isinstance(payload, dict):
         return {}
-    models: dict[str, str] = {}
-    for role, model in payload.items():
-        if isinstance(role, str) and isinstance(model, str) and model.strip():
-            models[role.strip().lower()] = model.strip()
-    return models
+    return normalize_role_models(payload)
 
 
 def _infer_provider(base_url: str) -> str:

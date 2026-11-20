@@ -163,17 +163,17 @@ Kubernetes 部署
 | 工作区接入 | ✅ | ✅ | 本地 + Git 克隆（HTTPS 守卫 + SSRF 防护） |
 | 代码索引 | ✅ | ✅ | Python / Java，AST 切块、增量、HNSW top-k |
 | 多智能体 | ✅ | ✅ | single / multi / supervisor / direct 四臂 |
-| 沙箱测试 | ✅ | ✅ | pytest / Maven，subprocess / Docker |
+| 沙箱测试 | ✅ | ✅ | pytest / Maven，subprocess / Docker（已统一收敛至 `app/harness/{sandbox,test_runner}.py`） |
 | 评测 | ✅ | ✅ | A / B / D / E / F 组，结果在 `benchmarks/results` |
 | Agent Harness | ✅ | ✅ | 技能、MCP、工具循环、hooks、记忆、子代理 |
-| 长期记忆 v2 | ✅ | ✅ | Phase 1–3 已实现（表、提取、检索、工具、API、面板、反思、episode、评测）；3 轮扁平/分层对比与 UI 走查完成，见 [21](21-memory-design.md) |
+| 长期记忆 v2 | ✅ | ✅ | Phase 1–3 已实现（表、提取、检索、工具、API、面板、反思、评测；旧 `AgentRun` episode 已退役）；3 轮扁平/分层对比与 UI 走查完成，见 [21](21-memory-design.md) |
 | 安全边界 | ✅ | ✅ | 审计 10/10 修复：仓库执行配置信任门、敏感路径、clone SSRF、部署加固（见 17 §8） |
-| 模型配置 | ✅ | ✅ | 供应商 key + 模型目录（类型/上下文/输出上限），设置 → AI 模型 |
+| 模型配置 | ✅ | ✅ | 供应商 key + 模型目录（类型/上下文/输出上限）+ 全栈 `llm_auth_type`（`api_key` / `oauth` / `none`）与 `llm_role_models` 按角色路由配置，设置 → AI 模型 |
 | 用量观测 | ✅ | ✅ | 每轮 token 落库 + `/metrics/usage` 聚合 + 仪表盘卡片；`/api/health` 暴露降级计数 |
 | CI 与测试 | ✅ | ✅ | GitHub Actions：ruff + 覆盖率门 + eslint + tsc + vitest + Playwright；后端 1052 / 前端 124（2026-11-06 终局复验） |
 | 部署与鉴权 | ✅ | ✅ | 容器化（D2）+ 可选 API Token（D1）+ Alembic 自动迁移（advisory lock） |
 | Harness v2 | ◐ | ◐ | H0–H7 核心切片已落地（切片文档 docs/26–32；后端 1000+ 用例、前端 124 + e2e）；Phase 级退出条件 23/23 完全满足、0 部分、0 未做，详见 docs/32 审计。唯一残留：四臂 LLM 质量对比（环境依赖），见 docs/32 |
-| Coding Agent 架构 | ✅ | ✅ | Phase 1–4 核心能力已落地（通用模型层/四级编辑、实时热图谱/L1-L2 验证、协同审批/Turn 回滚/Execution Pass@1、Worktree 隔离/未信任强制 Docker/常驻 LSP），详见 [33](33-coding-agent-design.md) |
+| Coding Agent 架构 | ✅ | ✅ | Phase 1–4 核心能力已落地（鉴权/角色路由配置、四级编辑、实时热图谱/L1-L2 验证、协同审批/Turn 回滚/Execution Pass@1、Worktree 隔离/容器强隔离开关与未信任强制 Docker/常驻 LSP 及 `lsp_definition` / `lsp_references` 符号导航工具），并完成历史 Runs UI/API、旧 `app/sandbox/` 与 `memory_episode.py` 清理收口，详见 [33](33-coding-agent-design.md) |
 
 图例：✅ 完成 / ◐ 部分完成 / 🚧 进行中 / ⏳ 未开始。未完成项的详细说明与优先级见
 [17 · 剩余工作清单](17-remaining-work.md)。
@@ -187,9 +187,9 @@ Kubernetes 部署
 | 改对话/流式回答 | `backend/app/services/chat_service.py`（门面）→ `app/services/chat/{prepare,stream,tools,persist,answer}.py` |
 | 改检索/排序 | `backend/app/kb/retrieval.py`（向量/关键词/符号/图四路 + RRF 融合） |
 | 改索引流水线 | `backend/app/services/index_service.py`（解析、切块、嵌入、关系解析、增量） |
-| 改 Coding Agent / 工具循环 | `backend/app/services/chat/{prepare,tools,stream,session_runner}.py`、`backend/app/agents/{chat_tools,subagents,diagnostics}.py`、`backend/app/harness/execution.py` |
+| 改 Coding Agent / 工具循环 | `backend/app/services/chat/{prepare,tools,stream,session_runner}.py`、`backend/app/agents/{chat_tools,subagents,diagnostics,lsp_client}.py`、`backend/app/harness/{execution,sandbox,test_runner}.py` |
 | 改 LLM 调用/重试 | `backend/app/agents/gateway.py` + `app/ai/http.py`（共享连接池）+ `app/ai/runtime.py`（运行配置） |
-| 改模型配置/目录 | `backend/app/services/ai_settings_service.py` + `app/ai/model_directory.py` + `app/ai/catalog.py` |
+| 改模型配置/目录 | `backend/app/services/ai_settings_service.py` + `app/models/ai_settings.py` + `app/ai/model_directory.py` + `app/ai/catalog.py` |
 | 改安全边界 | `backend/app/core/security.py`（敏感路径/密钥脱敏/仓库信任标记）、`app/kb/patch.py`（路径规范化） |
 | 改用量/健康指标 | `backend/app/services/usage_service.py`、`app/core/metrics.py`、`app/api/{metrics,health}.py` |
 | 改启动/迁移/恢复 | `backend/app/main.py`、`app/core/migrations.py`（advisory lock）、`app/services/recovery.py` |

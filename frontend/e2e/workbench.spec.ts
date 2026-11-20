@@ -38,7 +38,6 @@ async function mockApi(
     gitChanges?: unknown[];
     gitBases?: Record<string, unknown[]>;
     worktrees?: unknown[];
-    runs?: unknown[];
     tests?: unknown[];
     indexJobs?: unknown[];
     skills?: unknown[];
@@ -85,29 +84,6 @@ async function mockApi(
         },
       });
     }
-    if (path.endsWith("/agent-runs")) {
-      if (route.request().method() === "POST") {
-        return route.fulfill({
-          status: 202,
-          json: {
-            id: "run-chat-1",
-            workspace_id: "ws-1",
-            conversation_id: "conv-run",
-            task_type: "change",
-            agent_mode: "multi",
-            status: "pending",
-            goal: "Implement the change",
-            plan: [],
-            result: {},
-            budget: {},
-            started_at: null,
-            finished_at: null,
-            created_at: new Date().toISOString(),
-          },
-        });
-      }
-      return route.fulfill({ json: options.runs ?? [] });
-    }
     if (path.endsWith("/console/stream")) {
       const body = [
         'event: meta\ndata: {"shell":"cmd.exe","cwd":"/tmp/codehive"}\n\n',
@@ -123,107 +99,8 @@ async function mockApi(
     if (path.endsWith("/console")) {
       return route.fulfill({ json: { shell: "PowerShell", version: "7.6.9", cwd: "/tmp/codehive" } });
     }
-    if (path.endsWith("/tests") && !path.includes("/agent-runs/")) {
+    if (path.endsWith("/tests")) {
       return route.fulfill({ json: options.tests ?? [] });
-    }
-    const runMatch = path.match(/\/agent-runs\/([^/]+)$/);
-    if (runMatch && route.request().method() === "GET") {
-      return route.fulfill({
-        json: {
-          id: runMatch[1],
-          workspace_id: "ws-1",
-          conversation_id: "conv-run",
-          task_type: "change",
-          agent_mode: "multi",
-          status: "running",
-          goal: "Implement the change",
-          plan: [],
-          result: {
-            spec: {
-              goal: "Implement the change",
-              acceptance: [
-                { behavior: "The change works", test: "pytest -q" },
-              ],
-              likely_files: { create: [], modify: ["app.py"], tests: [] },
-              review_focus: [
-                { input_or_condition: "empty input", expected: "reject" },
-              ],
-              constraints: ["no new dependencies"],
-            },
-          },
-          budget: {},
-          started_at: null,
-          finished_at: null,
-          created_at: new Date().toISOString(),
-          steps: [],
-          blackboard: {},
-        },
-      });
-    }
-    if (/\/agent-runs\/[^/]+\/pr-draft$/.test(path)) {
-      return route.fulfill({
-        json: {
-          title: "Implement the change",
-          body: "## 目标\nImplement the change\n\n## 改动文件\n- `app.py`",
-          branch: "main",
-          base: "main",
-          remote: "https://github.com/example/repo.git",
-          files: ["app.py"],
-          can_create: true,
-          note: "创建前请先提交并推送当前分支；CodeHive 不会自动 push 或 merge",
-          pr_url: "https://github.com/example/repo/pull/1",
-          pr_number: 1,
-        },
-      });
-    }
-    if (/\/agent-runs\/[^/]+\/checks$/.test(path)) {
-      return route.fulfill({
-        json: {
-          available: true,
-          url: "https://github.com/example/repo/pull/1",
-          checks: [
-            {
-              name: "pytest",
-              status: "completed",
-              conclusion: "success",
-              url: "https://github.com/example/repo/actions/1",
-              started_at: "",
-              completed_at: "",
-            },
-          ],
-          note: "",
-        },
-      });
-    }
-    if (/\/agent-runs\/[^/]+\/diff$/.test(path)) {
-      return route.fulfill({
-        json: {
-          run_id: "run-chat-1",
-          status: "proposed",
-          diff: "",
-          files: [],
-          iterations: 0,
-          applied: false,
-          note: "",
-        },
-      });
-    }
-    if (/\/agent-runs\/[^/]+\/tests$/.test(path)) {
-      return route.fulfill({
-        json: {
-          run_id: "run-chat-1",
-          status: "none",
-          passed: false,
-          language: "",
-          exit_code: null,
-          summary: {},
-          stdout: "",
-          stderr: "",
-          duration_ms: 0,
-          affected_tests: [],
-          test_target: null,
-        },
-      });
     }
     if (path.endsWith("/index/jobs")) {
       return route.fulfill({ json: options.indexJobs ?? [] });
@@ -397,13 +274,13 @@ async function mockApi(
               route: "/overview",
             },
             {
-              name: "list_runs",
-              qualified_name: "backend.app.api.agents.list_runs",
-              path: "backend/app/api/agents.py",
+              name: "list_conversations",
+              qualified_name: "backend.app.api.chat.list_conversations",
+              path: "backend/app/api/chat.py",
               kind: "function",
               line: 83,
               degree: 12,
-              route: "/workspaces/{workspace_id}/agent-runs",
+              route: "/workspaces/{workspace_id}/conversations",
             },
           ],
           cycles: [
@@ -766,85 +643,64 @@ test("collapses and expands message step details", async ({ page }) => {
 
   const toggle = page.getByRole("button", { name: "展开 / 收起步骤" });
   await expect(toggle).toBeVisible();
-  // 折叠头现在是「过程类型标签」而非步数：两步都是工具调用，故显示“已调用工具”。
-  await expect(toggle).toContainText("已调用工具");
-  await expect(page.getByText("path=app.py")).not.toBeVisible();
+  // 折叠头展示统一执行过程与工具调用计数。
+  await expect(toggle).toContainText("2 个工具");
+  await expect(page.getByText("read 12 lines")).not.toBeVisible();
 
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  await expect(page.getByText("path=app.py")).toBeVisible();
+  await expect(page.getByText("read 12 lines")).toBeVisible();
+  await expect(page.getByText("query=login")).toBeVisible();
   await expect(page.getByText("no matches")).toBeVisible();
 });
 
-test("starts a change run from chat and links its patch files", async ({ page }) => {
-  const now = new Date().toISOString();
-  await mockApi(page, {
-    conversations: [
-      { id: "conv-run", title: "Implement the change", created_at: now, updated_at: now },
-    ],
-    messagesByConversation: {
-      "conv-run": [
-        {
-          id: "run-msg-1",
-          role: "assistant",
-          content: "已提交变更运行：Implement the change",
-          citations: [],
-          steps: [],
-          todos: [],
-          changed_files: [
-            { path: "app.py", status: "M" },
-            { path: "app/new.py", status: "A" },
-          ],
-          agent_run_id: "run-chat-1",
-          run_status: "running",
-          created_at: now,
-        },
-      ],
-    },
+test("toggles container isolation and sends require_isolation in chatStream", async ({
+  page,
+}) => {
+  await mockApi(page);
+  let capturedBody: { message?: string; require_isolation?: boolean } | null = null;
+  await page.route("**/api/workspaces/ws-1/chat/stream", async (route) => {
+    capturedBody = route.request().postDataJSON() as {
+      message?: string;
+      require_isolation?: boolean;
+    };
+    await route.fulfill({
+      status: 200,
+      contentType: "text/event-stream",
+      body: [
+        "event: meta",
+        'data: {"conversation_id":"conv-iso","message_id":"m-iso","injection_warnings":[]}',
+        "",
+        "event: delta",
+        'data: {"text":"Isolated ok"}',
+        "",
+        "event: done",
+        'data: {"conversation_id":"conv-iso","message_id":"m-iso","citations":[],"content":"Isolated ok"}',
+        "",
+      ].join("\n"),
+    });
   });
-  const posted = page.waitForRequest(
-    (request) =>
-      request.url().endsWith("/agent-runs") && request.method() === "POST",
-  );
+
   await page.goto("/w/ws-1/code");
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
+
+  const isoToggle = page.getByRole("button", { name: "容器强隔离" });
+  await expect(isoToggle).toHaveAttribute("aria-pressed", "false");
+  await isoToggle.click();
+  await expect(isoToggle).toHaveAttribute("aria-pressed", "true");
+
   const composer = page.getByPlaceholder("描述你想要构建的内容，/ 调用指令，@ 文件或对话");
-  await composer.fill("Implement the change");
-  await page
-    .getByRole("button", { name: "用当前输入提交一个变更运行" })
-    .click();
+  await composer.fill("Run tests inside sandbox");
+  await composer.press("Enter");
 
-  const body = (await posted).postDataJSON();
-  expect(body.task_type).toBe("change");
-  expect(body.attach_conversation).toBe(true);
-
-  await expect(
-    page.getByText("已提交变更运行：Implement the change"),
-  ).toBeVisible();
-  await expect(page.getByText("智能体运行", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "运行详情" })).toBeVisible();
-
-  const chips = page.getByTestId("turn-changes");
-  await expect(chips.getByRole("button", { name: /app\.py/ })).toBeVisible();
-  await chips.getByRole("button", { name: /app\.py/ }).click();
-  await expect(page).toHaveURL(/\/runs\/run-chat-1/);
-  await expect(page.getByText("Spec 图")).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText("The change works")).toBeVisible({
-    timeout: 15_000,
-  });
-  await expect(page.getByText("PR 草稿")).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByRole("button", { name: "创建 PR" })).toBeEnabled();
-  await expect(page.getByText("CI 检查")).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText("pytest", { exact: true })).toBeVisible();
+  await expect.poll(() => capturedBody?.require_isolation).toBe(true);
+  expect(capturedBody?.message).toBe("Run tests inside sandbox");
+  await expect(page.getByText("Isolated ok")).toBeVisible();
 });
 
 test("shows attention items in the activity bar inbox", async ({ page }) => {
   const now = new Date().toISOString();
   await mockApi(page, {
-    runs: [
-      { id: "run-1", status: "waiting_approval", goal: "Apply the migration", created_at: now },
-      { id: "run-2", status: "failed", goal: "Broken run", created_at: now },
-    ],
     tests: [
       { id: "test-1", status: "failed", command: "pytest -q", created_at: now, summary: { failed: 2 } },
     ],
@@ -856,15 +712,11 @@ test("shows attention items in the activity bar inbox", async ({ page }) => {
 
   const inbox = page.getByRole("button", { name: "待处理" });
   await expect(inbox).toBeVisible();
-  await expect(inbox.getByText("4")).toBeVisible();
+  await expect(inbox.getByText("2")).toBeVisible();
 
   await inbox.click();
   const dialog = page.getByRole("dialog", { name: "待处理" });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByText("待审批运行")).toBeVisible();
-  await expect(dialog.getByText("Apply the migration")).toBeVisible();
-  await expect(dialog.getByText("运行失败")).toBeVisible();
-  await expect(dialog.getByText("Broken run")).toBeVisible();
   await expect(dialog.getByText("测试失败")).toBeVisible();
   await expect(dialog.getByText("pytest -q")).toBeVisible();
   await expect(dialog.getByText("索引失败")).toBeVisible();
@@ -1152,9 +1004,10 @@ test("queues a message while an answer is streaming", async ({ page }) => {
   await composer.fill("first question");
   await composer.press("Enter");
 
-  await expect(page.getByRole("button", { name: "排队" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "停止生成" })).toBeVisible();
   await expect(composer).toBeEnabled();
   await composer.fill("second question");
+  await expect(page.getByRole("button", { name: "排队" })).toBeVisible();
   await composer.press("Enter");
 
   const queued = page.getByTestId("queued-message");
@@ -1252,8 +1105,9 @@ test("keeps a queued message across a reload", async ({ page }) => {
   const composer = page.locator(".ai-panel textarea");
   await composer.fill("persisted first");
   await composer.press("Enter");
-  await expect(page.getByRole("button", { name: "排队" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "停止生成" })).toBeVisible();
   await composer.fill("persisted second");
+  await expect(page.getByRole("button", { name: "排队" })).toBeVisible();
   await composer.press("Enter");
   await expect(page.getByTestId("queued-message")).toContainText(
     "persisted second",
@@ -1265,44 +1119,11 @@ test("keeps a queued message across a reload", async ({ page }) => {
     .toBe(true);
 });
 
-test("starts a run in a worktree", async ({ page }) => {
-  await mockApi(page, {
-    worktrees: [
-      {
-        path: "/tmp/codehive-wt/demo",
-        branch: "codehive/demo-abc123",
-        head: "abc123",
-        name: "demo",
-        primary: false,
-        detached: false,
-        locked: false,
-        bare: false,
-        managed: true,
-      },
-    ],
-  });
-  const opened = page.waitForRequest(
-    (request) =>
-      request.url().includes("/worktrees/open") && request.method() === "POST",
-  );
-  const created = page.waitForRequest(
-    (request) =>
-      request.url().endsWith("/workspaces/ws-wt/agent-runs") &&
-      request.method() === "POST",
-  );
+test("redirects retired /runs route to code explorer", async ({ page }) => {
+  await mockApi(page);
   await page.goto("/w/ws-1/runs");
-  await page.getByRole("button", { name: "新建运行" }).click();
-  const dialog = page.getByRole("dialog");
-  await dialog
-    .getByPlaceholder(/分析订单创建流程/)
-    .fill("Worktree task");
-  await expect(dialog.locator("select option")).toHaveCount(2);
-  await dialog.locator("select").selectOption({ index: 1 });
-  await dialog.getByRole("button", { name: "发起运行" }).click();
-
-  await opened;
-  await created;
-  await expect(page).toHaveURL(/\/w\/ws-wt\/runs\//);
+  await expect(page).toHaveURL(/\/w\/ws-1\/code$/);
+  await expect(page.getByText("打开一个源文件")).toBeVisible();
 });
 
 test("renders a question inline and records the answer", async ({ page }) => {
@@ -1435,11 +1256,11 @@ test("closes the skill menu when clicking outside", async ({ page }) => {
   // 输入「/」打开命令菜单，技能分组「智能体」列出该技能。
   await composer.fill("/");
   await expect(page.getByText("智能体", { exact: true })).toBeVisible();
-  await expect(page.getByText("review", { exact: true })).toBeVisible();
+  await expect(page.getByText("/review", { exact: true })).toBeVisible();
 
   // 点击输入框（菜单之外）收起菜单。
   await composer.click();
-  await expect(page.getByText("review", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("/review", { exact: true })).toHaveCount(0);
 });
 
 test("requires confirmation before enabling full access", async ({ page }) => {

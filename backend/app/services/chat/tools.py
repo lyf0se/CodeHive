@@ -80,6 +80,10 @@ TOOL_ALIASES = {
     "run_command": "run_command",
     "find_affected_tests": "find_affected_tests",
     "affected_tests": "find_affected_tests",
+    "lsp_definition": "lsp_definition",
+    "definition": "lsp_definition",
+    "lsp_references": "lsp_references",
+    "references": "lsp_references",
 }
 
 

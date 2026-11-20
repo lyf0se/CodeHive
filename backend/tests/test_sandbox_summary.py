@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.sandbox.base import parse_summary, status_for, validate_target
+from app.harness.test_runner import build_command, parse_summary, status_for, validate_target
 
 
 def test_pytest_summary() -> None:
@@ -70,8 +70,6 @@ def test_validate_target_rejects_escapes_and_shell_metacharacters(target: str) -
 
 
 def test_maven_command_is_resolvable_on_windows() -> None:
-    from app.sandbox.subprocess_runner import build_command
-
     command = build_command("java", "OrderServiceTest")
     assert "test" in command
     assert "OrderServiceTest" in command[-1] or "-Dtest=OrderServiceTest" in command

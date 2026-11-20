@@ -2,10 +2,9 @@ import { askApiToken, getApiToken } from "@/lib/auth";
 import { readSSE } from "@/lib/sse";
 import type {
   AIConfig,
-  AgentDiff,
-  AgentTestReport,
+  AIConfigUpdate,
+  AITestRequest,
   AITestResult,
-  AgentRun,
   BenchmarkRun,
   ChangedFile,
   ChatMessage,
@@ -40,13 +39,8 @@ import type {
   MemorySearchResult,
   Overview,
   UsageSummary,
-  PrChecks,
-  PrCreateResult,
-  PrDraft,
   Reference,
   RepoMap,
-  RunDetail,
-  RunEvent,
   SearchHit,
   Skill,
   SkillDetail,
@@ -430,48 +424,12 @@ export const api = {
   aiConfig: () => request<AIConfig>("/ai/config"),
   benchmarkRuns: (suite?: string) =>
     request<BenchmarkRun[]>(`/benchmarks/runs${query({ suite })}`),
-  updateAIConfig: (body: {
-    llm?: {
-      provider: string;
-      base_url?: string;
-      model?: string;
-      api_key?: string;
-      temperature?: number;
-      max_tokens?: number;
-      protocol?: string;
-    };
-    embedding?: { provider: string; base_url?: string; model?: string; api_key?: string };
-    rerank?: {
-      provider: string;
-      base_url?: string;
-      model?: string;
-      api_key?: string;
-      enabled?: boolean;
-    };
-  }) =>
+  updateAIConfig: (body: AIConfigUpdate) =>
     request<AIConfig>("/ai/config", {
       method: "PUT",
       body: JSON.stringify(body),
     }),
-  testAIConfig: (body: {
-    target: "llm" | "embedding" | "rerank";
-    llm?: {
-      provider: string;
-      base_url?: string;
-      model?: string;
-      api_key?: string;
-      temperature?: number;
-      max_tokens?: number;
-    };
-    embedding?: { provider: string; base_url?: string; model?: string; api_key?: string };
-    rerank?: {
-      provider: string;
-      base_url?: string;
-      model?: string;
-      api_key?: string;
-      enabled?: boolean;
-    };
-  }) =>
+  testAIConfig: (body: AITestRequest) =>
     request<AITestResult>("/ai/test", {
       method: "POST",
       body: JSON.stringify(body),
@@ -605,6 +563,7 @@ export const api = {
       top_k?: number;
       approval_mode?: "ask" | "auto" | "full";
       plan_mode?: boolean;
+      require_isolation?: boolean;
     },
   ) =>
     request<ChatResponse>(`/workspaces/${id}/chat`, {
@@ -630,6 +589,7 @@ export const api = {
       edit_message_id?: string;
       approval_mode?: "ask" | "auto" | "full";
       plan_mode?: boolean;
+      require_isolation?: boolean;
     },
     handlers: ChatStreamHandlers,
   ): Promise<void> => {
@@ -926,55 +886,6 @@ export const api = {
     request<ChatMessage[]>(
       `/workspaces/${id}/conversations/${conversationId}/messages${query(opts)}`,
     ),
-
-  createRun: (
-    id: string,
-    body: {
-      goal: string;
-      task_type?: string;
-      dry_run?: boolean;
-      agent_mode?: "multi" | "single" | "supervisor";
-      conversation_id?: string;
-      attach_conversation?: boolean;
-    },
-  ) =>
-    request<AgentRun>(`/workspaces/${id}/agent-runs`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
-  listRuns: (id: string) => request<AgentRun[]>(`/workspaces/${id}/agent-runs`),
-  getRun: (runId: string) => request<RunDetail>(`/agent-runs/${runId}`),
-  approveRun: (
-    runId: string,
-    approve: boolean,
-    comment?: string,
-    gate: "plan" | "diff" = "plan",
-  ) =>
-    request<AgentRun>(`/agent-runs/${runId}/approve`, {
-      method: "POST",
-      body: JSON.stringify({ approve, comment, gate }),
-    }),
-  resumeRun: (runId: string) =>
-    request<AgentRun>(`/agent-runs/${runId}/resume`, { method: "POST" }),
-  getRunDiff: (runId: string) => request<AgentDiff>(`/agent-runs/${runId}/diff`),
-  getPrDraft: (runId: string) => request<PrDraft>(`/agent-runs/${runId}/pr-draft`),
-  getPrChecks: (runId: string) =>
-    request<PrChecks>(`/agent-runs/${runId}/checks`),
-  createPr: (
-    runId: string,
-    body: { title: string; body: string; base: string; draft: boolean },
-  ) =>
-    request<PrCreateResult>(`/agent-runs/${runId}/pr`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
-  applyRunDiff: (runId: string) =>
-    request<{ run_id: string; applied: boolean; files: string[] }>(
-      `/agent-runs/${runId}/apply`,
-      { method: "POST" },
-    ),
-  getRunTests: (runId: string) => request<AgentTestReport>(`/agent-runs/${runId}/tests`),
-  runEvents: (runId: string) => request<RunEvent[]>(`/agent-runs/${runId}/events`),
 
   // Harness v2 H5：投影只读查询（docs/54）。run 流的 stream_id == run_id。
   // target 为 "trajectory" 时返回精确的 TrajectoryProjectionState 类型；

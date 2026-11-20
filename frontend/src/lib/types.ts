@@ -530,6 +530,8 @@ export interface AIProvider {
   env_keys?: string[];
 }
 
+export type LLMAuthType = "api_key" | "oauth" | "none";
+
 export interface LLMConfigView {
   provider: string;
   base_url: string;
@@ -541,7 +543,38 @@ export interface LLMConfigView {
   configured: boolean;
   /** wire 协议：openai | responses | anthropic */
   protocol: string;
+  /** 鉴权方式：api_key | oauth | none */
+  auth_type?: LLMAuthType;
+  /** 按角色覆写的模型路由映射（subagent / compaction / memory_extract） */
   role_models?: Record<string, string>;
+}
+
+export interface LLMConfig {
+  provider: string;
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+  temperature?: number;
+  max_tokens?: number;
+  protocol?: string;
+  auth_type?: LLMAuthType;
+  role_models?: Record<string, string>;
+}
+
+export interface AIConfigUpdate {
+  llm?: LLMConfig;
+  embedding?: { provider: string; base_url?: string; model?: string; api_key?: string };
+  rerank?: {
+    provider: string;
+    base_url?: string;
+    model?: string;
+    api_key?: string;
+    enabled?: boolean;
+  };
+}
+
+export interface AITestRequest extends AIConfigUpdate {
+  target: "llm" | "embedding" | "rerank";
 }
 
 export interface EmbeddingConfigView {

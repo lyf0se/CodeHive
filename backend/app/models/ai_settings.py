@@ -27,9 +27,13 @@ class AISettings(Base, TimestampMixin):
     llm_model: Mapped[str] = mapped_column(String(160), nullable=False, default="")
     # OpenAI Chat Completions / OpenAI Responses / Anthropic Messages
     llm_protocol: Mapped[str] = mapped_column(String(24), nullable=False, default="openai")
+    # 模型鉴权方式：api_key / oauth / none
+    llm_auth_type: Mapped[str] = mapped_column(String(24), nullable=False, default="api_key")
     llm_api_key: Mapped[str] = mapped_column(Text, nullable=False, default="")
     llm_temperature: Mapped[float] = mapped_column(nullable=False, default=0.1)
     llm_max_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=2048)
+    # 按角色覆写的模型路由 JSON 映射（例如 subagent / compaction / planner）
+    llm_role_models: Mapped[str] = mapped_column(Text, nullable=False, default="")
 
     embedding_provider: Mapped[str] = mapped_column(String(48), nullable=False, default="hash")
     embedding_base_url: Mapped[str] = mapped_column(String(400), nullable=False, default="")

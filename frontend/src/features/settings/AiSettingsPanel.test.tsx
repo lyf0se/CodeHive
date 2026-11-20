@@ -1,0 +1,296 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { useLocaleStore } from "@/i18n";
+import { api } from "@/lib/api";
+import type { AIConfig } from "@/lib/types";
+import { useSettingsStore } from "@/store/settings";
+import { AiSettingsPanel } from "./AiSettingsPanel";
+
+vi.mock("@/lib/api", () => ({
+  api: {
+    aiConfig: vi.fn(),
+    updateAIConfig: vi.fn(),
+    testAIConfig: vi.fn(),
+    modelEntries: vi.fn(),
+    startIndex: vi.fn(),
+  },
+}));
+
+const mockedAiConfig = vi.mocked(api.aiConfig);
+const mockedUpdateAiConfig = vi.mocked(api.updateAIConfig);
+const mockedTestAiConfig = vi.mocked(api.testAIConfig);
+const mockedModelEntries = vi.mocked(api.modelEntries);
+
+function makeConfig(overrides: Partial<AIConfig["llm"]> = {}): AIConfig {
+  return {
+    llm: {
+      provider: "openai",
+      base_url: "https://api.openai.com/v1",
+      model: "gpt-4o",
+      api_key_set: true,
+      api_key_hint: "sk-••••1234",
+      temperature: 0.1,
+      max_tokens: 4096,
+      configured: true,
+      protocol: "openai",
+      auth_type: "api_key",
+      role_models: {},
+      ...overrides,
+    },
+    embedding: {
+      provider: "hash",
+      base_url: "",
+      model: "hash-1024",
+      api_key_set: false,
+      api_key_hint: null,
+      dim: 1024,
+      configured: true,
+    },
+    rerank: {
+      provider: "",
+      base_url: "",
+      model: "",
+      api_key_set: false,
+      api_key_hint: null,
+      enabled: false,
+      configured: false,
+    },
+    catalog: {
+      llm: [
+        {
+          id: "openai",
+          label: "OpenAI",
+          description: "OpenAI official API",
+          base_url: "https://api.openai.com/v1",
+          docs_url: "",
+          requires_key: true,
+          models: [{ id: "gpt-4o", label: "GPT-4o" }],
+          default_model: "gpt-4o",
+          supports_dimensions: false,
+          custom: false,
+          env_keys: ["OPENAI_API_KEY"],
+        },
+        {
+          id: "ollama",
+          label: "Ollama 本地",
+          description: "Local endpoint",
+          base_url: "http://127.0.0.1:11434/v1",
+          docs_url: "",
+          requires_key: false,
+          models: [{ id: "qwen2.5-coder:7b", label: "Qwen 2.5 Coder" }],
+          default_model: "qwen2.5-coder:7b",
+          supports_dimensions: false,
+          custom: false,
+          env_keys: [],
+        },
+        {
+          id: "custom",
+          label: "自定义兼容接口",
+          description: "Custom OpenAI compatible endpoint",
+          base_url: "",
+          docs_url: "",
+          requires_key: true,
+          models: [],
+          default_model: "",
+          supports_dimensions: false,
+          custom: true,
+          env_keys: [],
+        },
+      ],
+      embedding: [
+        {
+          id: "hash",
+          label: "Hash",
+          description: "Dev hash",
+          base_url: "",
+          docs_url: "",
+          requires_key: false,
+          models: [{ id: "hash-1024", label: "hash-1024" }],
+          default_model: "hash-1024",
+          supports_dimensions: true,
+          custom: false,
+        },
+      ],
+      rerank: [],
+    },
+  };
+}
+
+function renderPanel() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  return render(
+    <QueryClientProvider client={client}>
+      <AiSettingsPanel workspaceId="ws-1" />
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useLocaleStore.setState({ locale: "zh" });
+  useSettingsStore.setState({ open: true, section: "ai" });
+  mockedModelEntries.mockResolvedValue([]);
+});
+
+describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", () => {
+  it("加载时回显 auth_type、protocol 与 role_models", async () => {
+    mockedAiConfig.mockResolvedValue(
+      makeConfig({
+        auth_type: "oauth",
+        protocol: "responses",
+        role_models: {
+          subagent: "gpt-4o-mini",
+          compaction: "gpt-4.1-nano",
+        },
+      }),
+    );
+
+    renderPanel();
+
+    expect(await screen.findByTestId("auth-type-oauth")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("auth-type-api_key")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByLabelText("OAuth Bearer 令牌")).toBeInTheDocument();
+    expect(screen.getByText(/已保存 OAuth 令牌/)).toBeInTheDocument();
+
+    // 有已保存的角色模型覆写时自动展开，正确回显对应输入框
+    expect(screen.getByTestId("role-model-subagent")).toHaveValue("gpt-4o-mini");
+    expect(screen.getByTestId("role-model-compaction")).toHaveValue("gpt-4.1-nano");
+    expect(screen.getByTestId("role-model-memory_extract")).toHaveValue("");
+
+    // 展开自定义设置回显线协议
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "自定义设置" }));
+    expect(screen.getByTestId("llm-protocol-select")).toHaveValue("responses");
+  });
+
+  it("切换为无鉴权（none）时隐藏密钥输入框并在测试/保存时传 auth_type=none", async () => {
+    const user = userEvent.setup();
+    const initial = makeConfig({ api_key_set: false, api_key_hint: null });
+    mockedAiConfig.mockResolvedValue(initial);
+    mockedTestAiConfig.mockResolvedValue({
+      ok: true,
+      target: "llm",
+      latency_ms: 12,
+      model: "gpt-4o",
+      detail: "ok",
+    });
+    mockedUpdateAiConfig.mockResolvedValue(makeConfig({ auth_type: "none" }));
+
+    renderPanel();
+
+    const apiKeyBtn = await screen.findByTestId("auth-type-api_key");
+    expect(apiKeyBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("API Key")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("auth-type-none"));
+
+    expect(screen.queryByLabelText("API Key")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("OAuth Bearer 令牌")).not.toBeInTheDocument();
+    expect(screen.getByTestId("auth-none-hint")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "测试连接" }));
+    await waitFor(() => {
+      expect(mockedTestAiConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          target: "llm",
+          llm: expect.objectContaining({
+            auth_type: "none",
+            api_key: undefined,
+            protocol: "openai",
+            role_models: {},
+          }),
+        }),
+      );
+    });
+
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => {
+      expect(mockedUpdateAiConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          llm: expect.objectContaining({
+            auth_type: "none",
+            api_key: undefined,
+          }),
+        }),
+      );
+    });
+  });
+
+  it("切换为 oauth、配置预设模式 protocol 与 role_models 后保存精确载荷，并支持全空清空", async () => {
+    const user = userEvent.setup();
+    const initial = makeConfig({ api_key_set: false, api_key_hint: null });
+    mockedAiConfig.mockResolvedValue(initial);
+    mockedUpdateAiConfig.mockImplementation(async (body) =>
+      makeConfig({
+        auth_type: body.llm?.auth_type ?? "api_key",
+        protocol: body.llm?.protocol ?? "openai",
+        role_models: body.llm?.role_models ?? {},
+      }),
+    );
+
+    renderPanel();
+
+    await user.click(await screen.findByTestId("auth-type-oauth"));
+    const tokenInput = screen.getByLabelText("OAuth Bearer 令牌");
+    expect(tokenInput).toHaveAttribute(
+      "placeholder",
+      "粘贴 OAuth Bearer 令牌（留空保留已保存令牌）",
+    );
+    await user.type(tokenInput, "oauth-secret-token");
+
+    // 预设模式展开自定义设置切换线协议为 anthropic
+    await user.click(screen.getByRole("button", { name: "自定义设置" }));
+    await user.selectOptions(screen.getByTestId("llm-protocol-select"), "anthropic");
+
+    // 展开按角色模型路由填写三个角色
+    await user.click(screen.getByRole("button", { name: "按角色模型路由（可选）" }));
+    await user.type(screen.getByTestId("role-model-subagent"), " claude-haiku-4-5 ");
+    await user.type(screen.getByTestId("role-model-compaction"), "gpt-4o-mini");
+    await user.type(screen.getByTestId("role-model-memory_extract"), "deepseek-chat");
+
+    await user.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() => {
+      expect(mockedUpdateAiConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          llm: {
+            provider: "openai",
+            base_url: "https://api.openai.com/v1",
+            model: "gpt-4o",
+            api_key: "oauth-secret-token",
+            temperature: 0.1,
+            max_tokens: 4096,
+            protocol: "anthropic",
+            auth_type: "oauth",
+            role_models: {
+              subagent: "claude-haiku-4-5",
+              compaction: "gpt-4o-mini",
+              memory_extract: "deepseek-chat",
+            },
+          },
+        }),
+      );
+    });
+
+    // 清空所有角色模型后再次保存：提交空对象 {} 以清空数据库覆盖
+    await user.clear(screen.getByTestId("role-model-subagent"));
+    await user.clear(screen.getByTestId("role-model-compaction"));
+    await user.clear(screen.getByTestId("role-model-memory_extract"));
+    await user.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() => {
+      expect(mockedUpdateAiConfig).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          llm: expect.objectContaining({
+            role_models: {},
+          }),
+        }),
+      );
+    });
+  });
+});

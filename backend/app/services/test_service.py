@@ -13,8 +13,7 @@ from app.kb.registry import detect_language
 from app.models.enums import TestStatus
 from app.models.test import TestRun
 from app.models.workspace import Workspace
-from app.sandbox.base import validate_target
-from app.sandbox.runner import get_runner
+from app.harness.test_runner import get_runner, validate_target
 from app.schemas.test import TestRunRequest
 
 # 超过这个时间仍是 queued/running 的记录，多半是服务重启后没跑完，列表里标为超时。

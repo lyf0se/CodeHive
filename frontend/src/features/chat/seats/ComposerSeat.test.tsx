@@ -1,13 +1,23 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useLocaleStore } from "@/i18n";
+import { api } from "@/lib/api";
+import { useIsolationModeStore } from "@/store/isolationMode";
 
+import { useChatSession } from "../useChatSession";
 import { ComposerSeat } from "./ComposerSeat";
 
 beforeEach(() => {
   useLocaleStore.setState({ locale: "zh" });
+  useIsolationModeStore.setState({ enabled: false });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 function renderSeat(overrides: {
@@ -16,10 +26,13 @@ function renderSeat(overrides: {
   removeQueued?: (id: string) => void;
   onSendPlain?: () => void;
   onSend?: () => void;
+  onInterject?: () => void;
   onStop?: () => void;
   pending?: boolean;
   activeMode?: { type: "plan" | "goal" | "skill"; name?: string } | null;
   onClearMode?: () => void;
+  requireIsolation?: boolean;
+  onToggleIsolation?: () => void;
 } = {}) {
   return render(
     <ComposerSeat
@@ -48,10 +61,10 @@ function renderSeat(overrides: {
       onOpenSkillDetail={vi.fn()}
       onSend={overrides.onSend ?? vi.fn()}
       onSendPlain={overrides.onSendPlain ?? vi.fn()}
-      onInterject={vi.fn()}
+      onInterject={overrides.onInterject ?? vi.fn()}
       onStop={overrides.onStop ?? vi.fn()}
-      onStartRun={vi.fn()}
-      runPending={false}
+      requireIsolation={overrides.requireIsolation}
+      onToggleIsolation={overrides.onToggleIsolation}
       promptDialog={null}
       onPromptDialogChange={vi.fn()}
       onSubmitPrompt={vi.fn()}
@@ -128,10 +141,11 @@ describe("ComposerSeat", () => {
     expect(onClearMode).toHaveBeenCalledTimes(1);
   });
 
-  it("运行中无字显示暂停按钮，点击走 onStop；有字显示发送箭头，点击走 onSend 排队", async () => {
+  it("运行中无字显示暂停按钮，点击走 onStop；有字显示排队与插话按钮，Ctrl+Enter 走 onInterject", async () => {
     const user = userEvent.setup();
     const onStop = vi.fn();
     const onSend = vi.fn();
+    const onInterject = vi.fn();
 
     // 1. pending 且无字 -> 仅显示暂停/停止按钮
     const { rerender } = renderSeat({
@@ -139,6 +153,7 @@ describe("ComposerSeat", () => {
       input: "",
       onStop,
       onSend,
+      onInterject,
     });
     const stopBtn = screen.getByRole("button", { name: "停止生成" });
     expect(stopBtn).toBeInTheDocument();
@@ -146,7 +161,7 @@ describe("ComposerSeat", () => {
     await user.click(stopBtn);
     expect(onStop).toHaveBeenCalledTimes(1);
 
-    // 2. pending 且有字 -> 仅显示排队发送箭头
+    // 2. pending 且有字 -> 显示排队发送箭头与插话按钮
     rerender(
       <ComposerSeat
         input="排队提问"
@@ -172,10 +187,8 @@ describe("ComposerSeat", () => {
         onOpenSkillDetail={vi.fn()}
         onSend={onSend}
         onSendPlain={vi.fn()}
-        onInterject={vi.fn()}
+        onInterject={onInterject}
         onStop={onStop}
-        onStartRun={vi.fn()}
-        runPending={false}
         promptDialog={null}
         onPromptDialogChange={vi.fn()}
         onSubmitPrompt={vi.fn()}
@@ -190,5 +203,164 @@ describe("ComposerSeat", () => {
     expect(queueBtn).toBeInTheDocument();
     await user.click(queueBtn);
     expect(onSend).toHaveBeenCalledTimes(1);
+
+    const interjectBtn = screen.getByRole("button", { name: "插话" });
+    await user.click(interjectBtn);
+    expect(onInterject).toHaveBeenCalledTimes(1);
+
+    const textarea = screen.getByRole("textbox");
+    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+    expect(onInterject).toHaveBeenCalledTimes(2);
+  });
+
+  it("强隔离开关（requireIsolation）严格通过 props 控制显隐、状态与切换回调", async () => {
+    const user = userEvent.setup();
+    const onToggleIsolation = vi.fn();
+
+    // 未传入 onToggleIsolation 时不渲染
+    const { rerender } = renderSeat();
+    expect(screen.queryByTestId("isolation-toggle")).toBeNull();
+
+    // 传入后按 requireIsolation 渲染 aria-pressed，点击调用 onToggleIsolation
+    rerender(
+      <ComposerSeat
+        input=""
+        composerRef={{ current: null }}
+        onInputChange={vi.fn()}
+        pending={false}
+        hasIndex
+        hasConversation={false}
+        sendBehavior="queue"
+        queued={[]}
+        removeQueued={vi.fn()}
+        menu={null}
+        setMenu={vi.fn()}
+        menuIndex={0}
+        setMenuIndex={vi.fn()}
+        menuListRef={{ current: null }}
+        menuOptions={[]}
+        menuTotal={0}
+        addMenuSkills={[]}
+        onInsertCommand={vi.fn()}
+        onPickSkill={vi.fn()}
+        onPickFile={vi.fn()}
+        onOpenSkillDetail={vi.fn()}
+        onSend={vi.fn()}
+        onSendPlain={vi.fn()}
+        onInterject={vi.fn()}
+        onStop={vi.fn()}
+        requireIsolation={false}
+        onToggleIsolation={onToggleIsolation}
+        promptDialog={null}
+        onPromptDialogChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        usedPct={0}
+        modelLabel={undefined}
+        onOpenContext={vi.fn()}
+        onOpenModelSettings={vi.fn()}
+      />,
+    );
+
+    const btn = screen.getByRole("button", { name: "容器强隔离" });
+    expect(btn).toHaveAttribute("aria-pressed", "false");
+    await user.click(btn);
+    expect(onToggleIsolation).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ComposerSeat
+        input=""
+        composerRef={{ current: null }}
+        onInputChange={vi.fn()}
+        pending={false}
+        hasIndex
+        hasConversation={false}
+        sendBehavior="queue"
+        queued={[]}
+        removeQueued={vi.fn()}
+        menu={null}
+        setMenu={vi.fn()}
+        menuIndex={0}
+        setMenuIndex={vi.fn()}
+        menuListRef={{ current: null }}
+        menuOptions={[]}
+        menuTotal={0}
+        addMenuSkills={[]}
+        onInsertCommand={vi.fn()}
+        onPickSkill={vi.fn()}
+        onPickFile={vi.fn()}
+        onOpenSkillDetail={vi.fn()}
+        onSend={vi.fn()}
+        onSendPlain={vi.fn()}
+        onInterject={vi.fn()}
+        onStop={vi.fn()}
+        requireIsolation={true}
+        onToggleIsolation={onToggleIsolation}
+        promptDialog={null}
+        onPromptDialogChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        usedPct={0}
+        modelLabel={undefined}
+        onOpenContext={vi.fn()}
+        onOpenModelSettings={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "容器强隔离" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+});
+
+describe("useIsolationModeStore & useChatSession require_isolation 联动", () => {
+  it("开启强隔离开关后调用 send，向 api.chatStream 透传 require_isolation=true", async () => {
+    vi.spyOn(api, "conversations").mockResolvedValue([]);
+    const streamSpy = vi
+      .spyOn(api, "chatStream")
+      .mockImplementation(async (_wsId, _body, handlers) => {
+        handlers.onDone?.({
+          conversation_id: "conv-iso-1",
+          message_id: "m-iso-1",
+          citations: [],
+          content: "ok",
+        });
+      });
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+
+    const { result } = renderHook(() => useChatSession("ws-1"), { wrapper });
+
+    await act(async () => {
+      await result.current.send("普通模式消息");
+    });
+    expect(streamSpy).toHaveBeenLastCalledWith(
+      "ws-1",
+      expect.objectContaining({
+        message: "普通模式消息",
+        require_isolation: false,
+      }),
+      expect.any(Object),
+    );
+
+    act(() => {
+      useIsolationModeStore.getState().toggle();
+    });
+    expect(useIsolationModeStore.getState().enabled).toBe(true);
+
+    await act(async () => {
+      await result.current.send("隔离模式消息");
+    });
+    expect(streamSpy).toHaveBeenLastCalledWith(
+      "ws-1",
+      expect.objectContaining({
+        message: "隔离模式消息",
+        require_isolation: true,
+      }),
+      expect.any(Object),
+    );
   });
 });

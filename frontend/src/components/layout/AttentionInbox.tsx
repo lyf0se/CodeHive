@@ -6,15 +6,13 @@ import {
   Database,
   FlaskConical,
   Inbox,
-  ShieldCheck,
-  Workflow,
   X,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
-import type { AgentRun, IndexJob, TestRun } from "@/lib/types";
+import type { IndexJob, TestRun } from "@/lib/types";
 import { cn, timeAgo } from "@/lib/utils";
 import { useSettingsStore } from "@/store/settings";
 
@@ -31,7 +29,7 @@ function Group({
   count,
   children,
 }: {
-  icon: typeof ShieldCheck;
+  icon: typeof FlaskConical;
   label: string;
   tone: string;
   count: number;
@@ -82,7 +80,7 @@ function Row({
   );
 }
 
-/** 活动栏底部的“待处理”收件箱：汇总待审批运行、失败运行 / 测试 / 索引。 */
+/** 活动栏底部的“待处理”收件箱：汇总最近失败的测试与失败的索引任务。 */
 export function AttentionInbox({ workspaceId }: { workspaceId?: string }) {
   const { t } = useI18n();
   const navigate = useNavigate();
@@ -90,12 +88,6 @@ export function AttentionInbox({ workspaceId }: { workspaceId?: string }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  const runs = useQuery({
-    queryKey: ["runs", workspaceId],
-    queryFn: () => api.listRuns(workspaceId!),
-    enabled: Boolean(workspaceId),
-    refetchInterval: 5_000,
-  });
   const tests = useQuery({
     queryKey: ["side-tests", workspaceId],
     queryFn: () => api.listTests(workspaceId!),
@@ -127,16 +119,9 @@ export function AttentionInbox({ workspaceId }: { workspaceId?: string }) {
 
   if (!workspaceId) return null;
 
-  const runList = Array.isArray(runs.data) ? runs.data : [];
   const testList = Array.isArray(tests.data) ? tests.data : [];
   const jobList = Array.isArray(jobs.data) ? jobs.data : [];
 
-  const approvals: AgentRun[] = runList
-    .filter((run) => run.status === "waiting_approval")
-    .slice(0, 5);
-  const failedRuns: AgentRun[] = runList
-    .filter((run) => run.status === "failed" && isRecent(run.created_at))
-    .slice(0, 3);
   const failedTests: TestRun[] = testList
     .filter(
       (run) =>
@@ -146,13 +131,8 @@ export function AttentionInbox({ workspaceId }: { workspaceId?: string }) {
     .slice(0, 3);
   const latestJob: IndexJob | undefined = jobList[0];
   const failedJob = latestJob?.status === "failed" ? latestJob : null;
-  const total =
-    approvals.length + failedRuns.length + failedTests.length + (failedJob ? 1 : 0);
+  const total = failedTests.length + (failedJob ? 1 : 0);
 
-  const openRun = (runId: string) => {
-    setOpen(false);
-    navigate(`/w/${workspaceId}/runs/${runId}`);
-  };
   const openTests = () => {
     setOpen(false);
     navigate(`/w/${workspaceId}/tests`);
@@ -215,44 +195,6 @@ export function AttentionInbox({ workspaceId }: { workspaceId?: string }) {
                   {t("attention.emptyHint")}
                 </p>
               </div>
-            ) : null}
-
-            {approvals.length ? (
-              <Group
-                icon={ShieldCheck}
-                label={t("attention.approval")}
-                tone="text-amber"
-                count={approvals.length}
-              >
-                {approvals.map((run) => (
-                  <Row
-                    key={run.id}
-                    title={run.goal}
-                    meta={timeAgo(run.created_at)}
-                    tone="bg-amber"
-                    onClick={() => openRun(run.id)}
-                  />
-                ))}
-              </Group>
-            ) : null}
-
-            {failedRuns.length ? (
-              <Group
-                icon={Workflow}
-                label={t("attention.runFailed")}
-                tone="text-rose"
-                count={failedRuns.length}
-              >
-                {failedRuns.map((run) => (
-                  <Row
-                    key={run.id}
-                    title={run.goal}
-                    meta={timeAgo(run.created_at)}
-                    tone="bg-rose"
-                    onClick={() => openRun(run.id)}
-                  />
-                ))}
-              </Group>
             ) : null}
 
             {failedTests.length ? (

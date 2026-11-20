@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BookOpen,
-  FileDiff,
   FlaskConical,
   Folder,
   MessageSquare,
@@ -13,7 +12,6 @@ import {
   Settings,
   Sparkles,
   SunMoon,
-  Workflow,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
@@ -72,39 +70,6 @@ export function CommandPalette({
     queryFn: () => api.conversations(current!.id, false, "", 6),
     enabled: open && Boolean(current),
   });
-  const runs = useQuery({
-    queryKey: ["runs", current?.id],
-    queryFn: () => api.listRuns(current!.id),
-    enabled: open && Boolean(current),
-  });
-
-  const applyLatestDiff = async () => {
-    if (!current) return;
-    const latest = runs.data?.[0];
-    if (!latest) {
-      toast.info(t("cmd.noRuns"));
-      return;
-    }
-    try {
-      const diff = await api.getRunDiff(latest.id);
-      if (diff.status !== "proposed") {
-        toast.info(t("cmd.noDiff"));
-        return;
-      }
-      if (!window.confirm(t("cmd.applyConfirm", { count: diff.files.length }))) {
-        return;
-      }
-      const result = await api.applyRunDiff(latest.id);
-      toast.success(t("cmd.diffApplied", { count: result.files.length }));
-      queryClient.invalidateQueries({ queryKey: ["runs", current.id] });
-      queryClient.invalidateQueries({ queryKey: ["run", latest.id] });
-      queryClient.invalidateQueries({ queryKey: ["run-diff", latest.id] });
-    } catch (error) {
-      toast.error(t("cmd.applyFailed"), {
-        description: error instanceof Error ? error.message : undefined,
-      });
-    }
-  };
 
   const commands = useMemo<CommandItem[]>(() => {
     const items: CommandItem[] = [];
@@ -160,13 +125,6 @@ export function CommandPalette({
               });
             }
           },
-        },
-        {
-          id: "apply-diff",
-          group: t("cmd.actions"),
-          label: t("cmd.applyDiff"),
-          icon: FileDiff,
-          action: applyLatestDiff,
         },
       );
     }
@@ -229,25 +187,11 @@ export function CommandPalette({
         },
       });
     }
-    for (const run of (runs.data ?? []).slice(0, 5)) {
-      items.push({
-        id: `run-${run.id}`,
-        group: t("cmd.runs"),
-        label: run.goal,
-        hint: timeAgo(run.created_at),
-        icon: Workflow,
-        action: () => navigate(`/w/${current?.id}/runs/${run.id}`),
-      });
-    }
     return items;
-    // applyLatestDiff 刻意不进依赖：它是每次渲染新建的回调，
-    // 加入会让 commands 数组在无关渲染时全部重建。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     current,
     workspaces,
     conversations.data,
-    runs.data,
     t,
     navigate,
     openSettings,

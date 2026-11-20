@@ -11,7 +11,6 @@ import {
   Plus,
   Search as SearchIcon,
   Trash2,
-  Workflow,
 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
@@ -77,9 +76,7 @@ export function SidePanel({
                     ? "nav.docs"
                     : view === "scm"
                       ? "nav.sourceControl"
-                      : view === "tests"
-                        ? "nav.tests"
-                        : "nav.runs",
+                      : "nav.tests",
               )
         }
         tabs={
@@ -120,10 +117,8 @@ export function SidePanel({
           <DocsView workspaceId={workspaceId} />
         ) : view === "scm" ? (
           <ScmView workspaceId={workspaceId} onOpen={openFile} onOpenDiff={openDiff} />
-        ) : view === "tests" ? (
-          <TestsView workspaceId={workspaceId} />
         ) : (
-          <RunsView workspaceId={workspaceId} />
+          <TestsView workspaceId={workspaceId} />
         )}
       </div>
     </aside>
@@ -234,65 +229,6 @@ function TestsView({ workspaceId }: { workspaceId: string }) {
       ) : (
         <p className="px-2 py-3 text-micro text-slate-600">{t("panel.noTests")}</p>
       )}
-    </div>
-  );
-}
-
-function RunsView({ workspaceId }: { workspaceId: string }) {
-  const navigate = useNavigate();
-
-  return (
-    <div className="h-full overflow-y-auto p-3 space-y-4">
-      <div className="rounded-xl border border-accent/20 bg-accent/[0.04] p-3 space-y-2">
-        <div className="flex items-center gap-1.5 font-semibold text-meta text-slate-200">
-          <Workflow className="h-4 w-4 text-accent" />
-          <span>智能体与沙箱工作台</span>
-        </div>
-        <p className="text-micro text-slate-400 leading-relaxed">
-          CodeHive 采用基于 Chat 对话的流式多智能体与执行沙箱体系，保障代码研发的高效与安全。
-        </p>
-      </div>
-
-      <div className="space-y-2.5">
-        <div className="rounded-lg border border-line bg-ink-950/60 p-2.5 space-y-1">
-          <div className="flex items-center gap-1.5 text-tiny font-semibold text-purple-400">
-            <span className="h-1.5 w-1.5 rounded-full bg-purple-400" />
-            <span>多智能体并发 (Subagents)</span>
-          </div>
-          <p className="text-micro text-slate-400">
-            Explorer 探索架构、Locator 精确定位、Verifier 校验方案，在独立上下文并行分析。
-          </p>
-        </div>
-
-        <div className="rounded-lg border border-line bg-ink-950/60 p-2.5 space-y-1">
-          <div className="flex items-center gap-1.5 text-tiny font-semibold text-emerald-400">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            <span>受限测试沙箱 (TestSandbox)</span>
-          </div>
-          <p className="text-micro text-slate-400">
-            使用独立子进程执行自动化测试，避免代码改动破坏既有逻辑。
-          </p>
-        </div>
-
-        <div className="rounded-lg border border-line bg-ink-950/60 p-2.5 space-y-1">
-          <div className="flex items-center gap-1.5 text-tiny font-semibold text-accent-soft">
-            <span className="h-1.5 w-1.5 rounded-full bg-accent-soft" />
-            <span>补丁门禁与落盘 (ApplyGate)</span>
-          </div>
-          <p className="text-micro text-slate-400">
-            内存补丁预览，用户审批后原子落盘并支持安全回滚。
-          </p>
-        </div>
-      </div>
-
-      <Button
-        variant="primary"
-        size="sm"
-        className="w-full"
-        onClick={() => navigate(`/w/${workspaceId}/code`)}
-      >
-        进入 AI 助手对话
-      </Button>
     </div>
   );
 }

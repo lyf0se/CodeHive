@@ -19,18 +19,15 @@ import { Modal } from "@/components/ui/Modal";
 import { PaneHeader, PaneHeaderButton } from "@/components/ui/PaneHeader";
 import { api } from "@/lib/api";
 import { useI18n } from "@/i18n";
-import type { Citation, Conversation } from "@/lib/types";
+import type { Citation } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useChatCommands } from "@/store/chatCommands";
 import { useChatDraftStore } from "@/store/chatDraft";
 import { interactionsFor, useChatInteractions } from "@/store/chatInteractions";
 import { useSendBehavior } from "@/store/sendBehavior";
 import { useSettingsStore } from "@/store/settings";
-import {
-  COMMAND_NAMES,
-  getVisibleMenuItems,
-  type AddMenuAction,
-} from "./AddMenu";
+import { getVisibleMenuItems, type AddMenuAction } from "./AddMenu";
+import { useIsolationModeStore } from "@/store/isolationMode";
 import { usePlanModeStore } from "@/store/planMode";
 import { useApprovalMode } from "@/store/approvalMode";
 import { buildChatSuggestions } from "./chatSuggestions";
@@ -109,7 +106,8 @@ export function AiPanel({
   const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null);
   const [promptDialog, setPromptDialog] = useState<"goal" | "feedback" | null>(null);
   const planMode = usePlanModeStore((state) => state.enabled);
-  const togglePlanMode = usePlanModeStore((state) => state.toggle);
+  const requireIsolation = useIsolationModeStore((state) => state.enabled);
+  const toggleIsolation = useIsolationModeStore((state) => state.toggle);
 
   type ComposerMode =
     | { type: "plan" }
@@ -177,12 +175,17 @@ export function AiPanel({
   const handleSend = () => {
     const trimmed = input.trim();
 
-    // 1. 如果激活了 goal 目标胶囊
+    // 1. 如果激活了 goal 目标胶囊：以 Coding Agent 主会话长程推进（不发废弃 /agent-runs）
     if (composerMode?.type === "goal") {
       if (!trimmed) return;
       setInput("");
       setComposerMode(null);
-      startChangeRun.mutate(trimmed);
+      if (conversationId) {
+        void api
+          .setConversationGoal(workspaceId, conversationId, trimmed)
+          .catch(() => {});
+      }
+      void send(trimmed);
       return;
     }
 
@@ -213,7 +216,12 @@ export function AiPanel({
       const goalText = goalMatch[1]?.trim();
       if (goalText) {
         setInput("");
-        startChangeRun.mutate(goalText);
+        if (conversationId) {
+          void api
+            .setConversationGoal(workspaceId, conversationId, goalText)
+            .catch(() => {});
+        }
+        void send(goalText);
         return;
       }
       setComposerMode({ type: "goal" });
@@ -424,7 +432,12 @@ export function AiPanel({
     scrollPositionsRef.current = {};
   }, [workspaceId]);
 
+  const prevDraftKeyRef = useRef(draftKey);
   useEffect(() => {
+    if (prevDraftKeyRef.current !== draftKey) {
+      prevDraftKeyRef.current = draftKey;
+      return;
+    }
     draftsRef.current[draftKey] = input;
   }, [draftKey, input]);
 
@@ -620,27 +633,6 @@ export function AiPanel({
       toast.error(t("chat.renameFailed"), { description: error.message }),
   });
 
-  const startChangeRun = useMutation({
-    mutationFn: (goal: string) =>
-      api.createRun(workspaceId, {
-        goal,
-        task_type: "change",
-        agent_mode: "multi",
-        conversation_id: conversationId ?? undefined,
-        attach_conversation: true,
-      }),
-    onSuccess: (run) => {
-      toast.success(t("chat.runSubmitted"), {
-        description: t("chat.runSubmittedHint"),
-      });
-      setInput("");
-      if (run.conversation_id) void openConversation(run.conversation_id);
-      queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
-    },
-    onError: (error: Error) =>
-      toast.error(t("chat.runFailed"), { description: error.message }),
-  });
-
   const usedTokens = context.data?.used ?? 0;
   const contextLimit = context.data?.limit ?? 1_000_000;
   const usedPct = contextLimit ? Math.min(100, (usedTokens / contextLimit) * 100) : 0;
@@ -691,11 +683,13 @@ export function AiPanel({
     if (id === conversationId || pending) return;
     const currentKey = conversationId ?? NEW_DRAFT_KEY;
     draftsRef.current[currentKey] = input;
+    const nextDraft = draftsRef.current[id] ?? "";
     scrollPositionsRef.current[currentKey] =
       scrollerRef.current?.scrollTop ?? 0;
     restoreScrollRef.current = id;
     await openConversation(id);
-    setInput(draftsRef.current[id] ?? "");
+    draftsRef.current[id] = nextDraft;
+    setInput(nextDraft);
   };
 
   const closeTab = (id: string) => {
@@ -1062,8 +1056,8 @@ export function AiPanel({
         onSendPlain={handleSend}
         onInterject={() => void interject()}
         onStop={stop}
-        onStartRun={(goal) => startChangeRun.mutate(goal)}
-        runPending={startChangeRun.isPending}
+        requireIsolation={requireIsolation}
+        onToggleIsolation={toggleIsolation}
         promptDialog={promptDialog}
         onPromptDialogChange={setPromptDialog}
         onSubmitPrompt={submitPrompt}

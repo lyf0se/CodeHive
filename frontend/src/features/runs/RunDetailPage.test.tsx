@@ -5,89 +5,21 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useLocaleStore } from "@/i18n";
 import { api } from "@/lib/api";
-import type {
-  AgentDiff,
-  AgentTestReport,
-  RunDetail,
-  TrajectoryProjectionResponse,
-} from "@/lib/types";
+import type { TrajectoryProjectionResponse } from "@/lib/types";
 
-// 重组件与网络子面板做最小 stub：本刀只验 RunDetailPage 的
-// 「projection 优先 / getRun fallback」状态选择逻辑，不重测子组件。
-vi.mock("@/components/agents/AgentFlow", () => ({
-  AgentFlow: () => <div data-testid="agent-flow-stub" />,
-}));
-vi.mock("./PrPanel", () => ({
-  PrPanel: () => <div data-testid="pr-panel-stub" />,
-}));
-vi.mock("./SpecGraph", () => ({
-  SpecGraph: () => null,
-  hasSpecContent: () => false,
-}));
 vi.mock("@/lib/api", () => ({
   api: {
-    getRun: vi.fn(),
-    getRunDiff: vi.fn(),
-    getRunTests: vi.fn(),
     harnessProjection: vi.fn(),
-    approveRun: vi.fn(),
-    applyRunDiff: vi.fn(),
-    resumeRun: vi.fn(),
-    getPrDraft: vi.fn(),
-    getPrChecks: vi.fn(),
   },
 }));
 
 import RunDetailPage, { trajectoryRefetchInterval } from "./RunDetailPage";
 
-const mockedGetRun = vi.mocked(api.getRun);
-const mockedGetRunDiff = vi.mocked(api.getRunDiff);
-const mockedGetRunTests = vi.mocked(api.getRunTests);
 const mockedProjection = vi.mocked(api.harnessProjection);
 
 const RUN_ID = "run-abc123";
 
-const baseRun: RunDetail = {
-  id: RUN_ID,
-  workspace_id: "ws-1",
-  conversation_id: null,
-  task_type: "code",
-  agent_mode: "multi",
-  status: "running",
-  goal: "ship the feature",
-  plan: [],
-  result: {},
-  budget: {},
-  started_at: "2026-01-01T00:00:00Z",
-  finished_at: null,
-  created_at: "2026-01-01T00:00:00Z",
-  steps: [],
-  blackboard: {},
-};
-
-const diffNone: AgentDiff = {
-  run_id: RUN_ID,
-  status: "none",
-  diff: "",
-  files: [],
-  iterations: 0,
-  applied: false,
-  note: "",
-};
-
-const testNone: AgentTestReport = {
-  run_id: RUN_ID,
-  status: "none",
-  passed: true,
-  language: "",
-  exit_code: null,
-  summary: {},
-  stdout: "",
-  stderr: "",
-  duration_ms: 0,
-};
-
-/** 历史 run / 引擎未接线：projection 空（status null、last_seq 0）。 */
+/** 空态：projection 空（status null、last_seq 0、nodes {}）。 */
 const emptyProjection: TrajectoryProjectionResponse = {
   stream_id: RUN_ID,
   target: "trajectory",
@@ -96,8 +28,31 @@ const emptyProjection: TrajectoryProjectionResponse = {
   state: { run_id: null, status: null, nodes: {}, settlement: null, last_seq: 0 },
 };
 
-/** 新 run：projection 有真实状态与节点。 */
-const populatedProjection: TrajectoryProjectionResponse = {
+/** 运行态：projection 正在推进节点执行。 */
+const runningProjection: TrajectoryProjectionResponse = {
+  stream_id: RUN_ID,
+  target: "trajectory",
+  last_seq: 4,
+  schema_version: 1,
+  state: {
+    run_id: RUN_ID,
+    status: "running",
+    nodes: {
+      "node-coder": {
+        status: "running",
+        attempts: 1,
+        started_at_seq: 2,
+        finished_seq: null,
+        error: null,
+      },
+    },
+    settlement: null,
+    last_seq: 4,
+  },
+};
+
+/** 终态：projection 已结算完成。 */
+const completedProjection: TrajectoryProjectionResponse = {
   stream_id: RUN_ID,
   target: "trajectory",
   last_seq: 12,
@@ -135,56 +90,54 @@ function renderPage() {
 }
 
 beforeEach(() => {
+  vi.clearAllMocks();
   useLocaleStore.setState({ locale: "zh" });
-  mockedGetRun.mockResolvedValue(baseRun);
-  mockedGetRunDiff.mockResolvedValue(diffNone);
-  mockedGetRunTests.mockResolvedValue(testNone);
 });
 
-describe("RunDetailPage · trajectory projection 优先 / getRun fallback（docs/61）", () => {
-  it("projection 有数据：状态徽章用 projection 的 status（覆盖 getRun 的 running），轨迹区渲染节点", async () => {
-    mockedGetRun.mockResolvedValue({ ...baseRun, status: "running" });
-    mockedProjection.mockResolvedValue(populatedProjection);
-
-    renderPage();
-
-    const badge = await screen.findByTestId("run-status-badge");
-    expect(within(badge).getByText("completed")).toBeInTheDocument();
-    expect(within(badge).queryByText("running")).not.toBeInTheDocument();
-
-    // TrajectoryPanel 消费 projection，节点表出现
-    expect(await screen.findByText("node-planner")).toBeInTheDocument();
-    // fallback 查询仍在（不删除既有 api.getRun）
-    expect(mockedGetRun).toHaveBeenCalledWith(RUN_ID);
-  });
-
-  it("projection 为空：状态徽章回退到 getRun 的 status，且既有渲染不退化（轨迹面板空态、其余区块在）", async () => {
-    mockedGetRun.mockResolvedValue({ ...baseRun, status: "running" });
+describe("RunDetailPage · 纯 Harness v2 Trajectory 投影查看页", () => {
+  it("空态：projection 返回 status=null 时状态徽章展示 pending 且轨迹面板显示空态", async () => {
     mockedProjection.mockResolvedValue(emptyProjection);
 
     renderPage();
 
+    expect(mockedProjection).toHaveBeenCalledWith(RUN_ID, "trajectory");
     const badge = await screen.findByTestId("run-status-badge");
-    expect(within(badge).getByText("running")).toBeInTheDocument();
-
-    // 既有空态文案（docs/54），不是白屏/报错
+    expect(within(badge).getByText("pending")).toBeInTheDocument();
     expect(
       await screen.findByText("Harness v2 运行轨迹暂无事件（引擎接线后填充）"),
     ).toBeInTheDocument();
-    // 其它区块按原样渲染
-    expect(screen.getByTestId("agent-flow-stub")).toBeInTheDocument();
-    expect(screen.getByTestId("pr-panel-stub")).toBeInTheDocument();
     expect(screen.queryByText("node_id")).not.toBeInTheDocument();
   });
 
-  it("projection 为空且 getRun 为 waiting_approval：徽章显示 getRun 状态（严格 fallback）", async () => {
-    mockedGetRun.mockResolvedValue({ ...baseRun, status: "waiting_approval" });
-    mockedProjection.mockResolvedValue(emptyProjection);
+  it("运行态：projection 返回 running 时状态徽章展示 running 并渲染进行中节点", async () => {
+    mockedProjection.mockResolvedValue(runningProjection);
 
     renderPage();
 
     const badge = await screen.findByTestId("run-status-badge");
-    expect(within(badge).getByText("awaiting approval")).toBeInTheDocument();
+    expect(await within(badge).findByText("running")).toBeInTheDocument();
+    expect(await screen.findByText("node-coder")).toBeInTheDocument();
+    expect(screen.getByText("last_seq 4")).toBeInTheDocument();
+  });
+
+  it("终态：projection 返回 completed 时状态徽章展示 completed 并渲染节点与结算", async () => {
+    mockedProjection.mockResolvedValue(completedProjection);
+
+    renderPage();
+
+    const badge = await screen.findByTestId("run-status-badge");
+    expect(await within(badge).findByText("completed")).toBeInTheDocument();
+    expect(await screen.findByText("node-planner")).toBeInTheDocument();
+    expect(screen.getByText("last_seq 12")).toBeInTheDocument();
+  });
+
+  it("查询失败降级：projection 抛错时展示错误提示而不白屏", async () => {
+    mockedProjection.mockRejectedValue(new Error("projection unavailable"));
+
+    renderPage();
+
+    expect(await screen.findByText("projection unavailable")).toBeInTheDocument();
+    expect(screen.getByTestId("trajectory-panel")).toBeInTheDocument();
   });
 });
 

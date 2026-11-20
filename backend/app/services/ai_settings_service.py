@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import logging
 import time
 from dataclasses import replace
@@ -23,6 +24,7 @@ from app.ai.runtime import (
     AIConfig,
     current,
     env_config,
+    normalize_role_models,
     parse_role_models,
     set_config,
 )
@@ -74,13 +76,47 @@ def _env_api_key(provider_id: str, kind: str = "llm") -> str:
     return ""
 
 
+_VALID_AUTH_TYPES = frozenset({"api_key", "oauth", "none"})
+
+
+def _normalize_auth_type(
+    value: str | None,
+    *,
+    fallback: str = "api_key",
+    strict: bool = False,
+) -> str:
+    """校验并归一化模型鉴权方式为 api_key | oauth | none。"""
+    if value is None:
+        raw = (fallback or "api_key").strip().lower()
+        return raw if raw in _VALID_AUTH_TYPES else "api_key"
+    candidate = str(value).strip().lower()
+    if candidate in _VALID_AUTH_TYPES:
+        return candidate
+    if strict:
+        raise AppError(
+            400,
+            "invalid_auth_type",
+            f"Unsupported auth_type: {value}. Expected one of: api_key, oauth, none.",
+        )
+    raw = (fallback or "api_key").strip().lower()
+    return raw if raw in _VALID_AUTH_TYPES else "api_key"
+
+
 def config_from_row(row: AISettings) -> AIConfig:
+    raw_roles = (getattr(row, "llm_role_models", "") or "").strip()
+    # 数据库存在非空角色模型映射时优先使用，否则回退到 .env 的默认配置。
+    role_models = (
+        parse_role_models(raw_roles)
+        if raw_roles
+        else parse_role_models(settings.llm_role_models)
+    )
     return AIConfig(
         llm_provider=row.llm_provider,
         llm_base_url=row.llm_base_url,
         llm_model=row.llm_model,
         llm_api_key=row.llm_api_key or _env_api_key(row.llm_provider, "llm"),
         llm_protocol=getattr(row, "llm_protocol", "openai") or "openai",
+        llm_auth_type=_normalize_auth_type(getattr(row, "llm_auth_type", None)),
         llm_temperature=row.llm_temperature,
         llm_max_tokens=row.llm_max_tokens,
         embedding_provider=row.embedding_provider,
@@ -94,8 +130,7 @@ def config_from_row(row: AISettings) -> AIConfig:
         rerank_model=row.rerank_model,
         rerank_api_key=row.rerank_api_key or _env_api_key(row.rerank_provider, "rerank"),
         rerank_enabled=row.rerank_enabled,
-        # 角色模型只从 .env 读取；数据库设置页仍管理全局默认模型。
-        role_models=parse_role_models(settings.llm_role_models),
+        role_models=role_models,
     )
 
 
@@ -105,6 +140,12 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
     row.llm_model = config.llm_model
     row.llm_api_key = config.llm_api_key
     row.llm_protocol = config.llm_protocol
+    row.llm_auth_type = _normalize_auth_type(config.llm_auth_type)
+    row.llm_role_models = (
+        json.dumps(config.role_models, ensure_ascii=False)
+        if config.role_models
+        else ""
+    )
     row.llm_temperature = config.llm_temperature
     row.llm_max_tokens = config.llm_max_tokens
     row.embedding_provider = config.embedding_provider
@@ -298,15 +339,27 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
     max_tokens = config.llm_max_tokens
     if data.max_tokens is not None:
         max_tokens = min(32768, max(64, int(data.max_tokens)))
+    auth_type = _normalize_auth_type(
+        data.auth_type,
+        fallback=config.llm_auth_type,
+        strict=True,
+    )
+    role_models = (
+        dict(config.role_models)
+        if data.role_models is None
+        else normalize_role_models(data.role_models)
+    )
     return replace(
         config,
         llm_provider=preset.id if preset is not None else data.provider.strip(),
         llm_protocol=normalize_protocol(data.protocol or config.llm_protocol),
+        llm_auth_type=auth_type,
         llm_base_url=base_url,
         llm_model=model,
         llm_api_key=key,
         llm_temperature=temperature,
         llm_max_tokens=max_tokens,
+        role_models=role_models,
     )
 
 
@@ -436,7 +489,8 @@ def view_of(config: AIConfig) -> AIConfigView:
             max_tokens=config.llm_max_tokens,
             configured=config.llm_configured,
             protocol=config.llm_protocol,
-            role_models=config.role_models,
+            auth_type=config.llm_auth_type,
+            role_models=dict(config.role_models),
         ),
         embedding=EmbeddingConfigView(
             provider=config.embedding_provider,

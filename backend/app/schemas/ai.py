@@ -36,6 +36,7 @@ class LLMConfigView(BaseModel):
     max_tokens: int
     configured: bool
     protocol: str = "openai"
+    auth_type: str = "api_key"
     role_models: dict[str, str] = Field(default_factory=dict)
 
 
@@ -79,6 +80,14 @@ class LLMConfigIn(BaseModel):
     protocol: str | None = Field(
         default=None,
         description="Wire protocol: openai | responses | anthropic.",
+    )
+    auth_type: Literal["api_key", "oauth", "none"] | None = Field(
+        default=None,
+        description="模型鉴权方式：api_key | oauth | none。",
+    )
+    role_models: dict[str, str] | None = Field(
+        default=None,
+        description="按角色覆写的模型路由映射（传空字典可清空数据库覆盖）。",
     )
 
 

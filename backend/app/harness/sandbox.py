@@ -182,6 +182,21 @@ def probe_sandbox(
 # 命令执行
 # ---------------------------------------------------------------------------
 
+_SENSITIVE_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
+
+
+def sanitized_environment() -> dict[str, str]:
+    """过滤敏感环境变量并注入标准非交互输出标识。"""
+    environment: dict[str, str] = {}
+    for key, value in os.environ.items():
+        if any(marker in key.upper() for marker in _SENSITIVE_MARKERS):
+            continue
+        environment[key] = value
+    environment["PYTHONIOENCODING"] = "utf-8"
+    environment["PYTHONUNBUFFERED"] = "1"
+    environment["NO_COLOR"] = "1"
+    return environment
+
 
 @dataclass(frozen=True)
 class CommandResult:

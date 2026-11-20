@@ -3,8 +3,10 @@ import {
   ArrowUp,
   ChevronRight,
   Clock3,
+  Container,
   FileCode2,
   ListTodo,
+  MessageSquarePlus,
   Plus,
   Sparkles,
   Square,
@@ -65,10 +67,9 @@ export function ComposerSeat({
   onSendPlain,
   onInterject,
   onStop,
-  onStartRun,
-  runPending,
-  planMode,
-  onTogglePlanMode,
+  runPending = false,
+  requireIsolation = false,
+  onToggleIsolation,
   promptDialog,
   onPromptDialogChange,
   onSubmitPrompt,
@@ -110,10 +111,10 @@ export function ComposerSeat({
   onSendPlain: () => void;
   onInterject: () => void;
   onStop: () => void;
-  onStartRun: (goal: string) => void;
-  runPending: boolean;
-  planMode?: boolean;
-  onTogglePlanMode?: () => void;
+  onStartRun?: (goal: string) => void;
+  runPending?: boolean;
+  requireIsolation?: boolean;
+  onToggleIsolation?: () => void;
   promptDialog: "goal" | "feedback" | null;
   onPromptDialogChange: (next: "goal" | "feedback" | null) => void;
   onSubmitPrompt: (value: string) => void;
@@ -381,6 +382,21 @@ export function ComposerSeat({
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 setMenu(null);
+                if (pending) {
+                  if (!input.trim()) return;
+                  const secondary = event.ctrlKey || event.metaKey;
+                  const mode: SendBehavior = secondary
+                    ? sendBehavior === "queue"
+                      ? "interject"
+                      : "queue"
+                    : sendBehavior;
+                  if (mode === "queue" || !hasConversation) {
+                    onSend();
+                  } else {
+                    void onInterject();
+                  }
+                  return;
+                }
                 if (!input.trim() && !activeMode) return;
                 onSend();
               }
@@ -442,6 +458,27 @@ export function ComposerSeat({
             onSubmit={onSubmitPrompt}
           />
           <ApprovalModeControl />
+          {onToggleIsolation ? (
+            <button
+              type="button"
+              onClick={onToggleIsolation}
+              aria-pressed={Boolean(requireIsolation)}
+              aria-label={t("chat.isolationToggle")}
+              title={requireIsolation ? t("chat.isolationOn") : t("chat.isolationOff")}
+              data-testid="isolation-toggle"
+              className={cn(
+                "flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-micro transition",
+                requireIsolation
+                  ? "border-accent/50 bg-accent/15 text-accent"
+                  : "border-line text-slate-400 hover:border-line-strong hover:text-slate-200",
+              )}
+            >
+              <Container className="h-3 w-3 shrink-0" />
+              <span className="hidden max-w-[78px] truncate sm:inline">
+                {t("chat.isolationToggle")}
+              </span>
+            </button>
+          ) : null}
           <div className="ml-auto flex min-w-0 items-center gap-1.5">
             <button
               type="button"
@@ -478,15 +515,28 @@ export function ComposerSeat({
                   <Square className="h-3 w-3 fill-current" />
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={onSend}
-                  title={t("chat.queueAction")}
-                  aria-label={t("chat.queueAction")}
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent text-ink-950 transition hover:bg-accent-soft"
-                >
-                  <ArrowUp className="h-3.5 w-3.5" />
-                </button>
+                <div className="flex items-center gap-1">
+                  {hasConversation ? (
+                    <button
+                      type="button"
+                      onClick={() => void onInterject()}
+                      title={t("chat.interjectHint")}
+                      aria-label={t("chat.interjectAction")}
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-line text-slate-400 transition hover:border-line-strong hover:text-slate-200"
+                    >
+                      <MessageSquarePlus className="h-3.5 w-3.5" />
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={onSend}
+                    title={t("chat.queueAction")}
+                    aria-label={t("chat.queueAction")}
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent text-ink-950 transition hover:bg-accent-soft"
+                  >
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               )
             ) : (
               <button

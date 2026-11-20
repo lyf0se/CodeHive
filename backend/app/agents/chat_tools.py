@@ -782,6 +782,69 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "lsp_definition",
+            "description": (
+                "当工作区存在可用 Language Server 时，精准跳转到指定位置符号的定义位置（1-based 行列）。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "相对工作区的文件路径",
+                    },
+                    "line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "1-based 行号（>= 1）",
+                    },
+                    "col": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "1-based 列号（>= 1）",
+                    },
+                },
+                "required": ["path", "line", "col"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "lsp_references",
+            "description": (
+                "当工作区存在可用 Language Server 时，查找指定位置符号在工作区内的跨文件引用位置（1-based 行列）。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "相对工作区的文件路径",
+                    },
+                    "line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "1-based 行号（>= 1）",
+                    },
+                    "col": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "1-based 列号（>= 1）",
+                    },
+                    "include_declaration": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "是否包含符号定义本身位置，默认 False",
+                    },
+                },
+                "required": ["path", "line", "col"],
+            },
+        },
+    },
 ]
 
 
@@ -914,6 +977,10 @@ def tool_summary(output: dict[str, Any]) -> str:
     if "tests" in output:
 
         return f"{len(output['tests'])} affected tests"
+
+    if "locations" in output:
+
+        return f"{len(output['locations'])} locations"
 
     if "skills" in output:
 
@@ -1589,6 +1656,106 @@ def _record_pre_write_checkpoints(
                 exc_info=True,
             )
     return cp_id
+
+
+_LSP_EMPTY_HINT = "当前语言暂无活跃 LSP Server 或未找到符号位置，可改用 explore_code / grep"
+
+
+def _parse_positive_int(val: Any) -> int | None:
+    """严格解析 >= 1 的正整数行列坐标；bool 或非正数返回 None。"""
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val if val >= 1 else None
+    if isinstance(val, float):
+        if val.is_integer():
+            parsed = int(val)
+            return parsed if parsed >= 1 else None
+        return None
+    if isinstance(val, str):
+        text = val.strip()
+        if text.isdigit():
+            parsed = int(text)
+            return parsed if parsed >= 1 else None
+        return None
+    return None
+
+
+async def _run_lsp_navigation(
+    name: str,
+    arguments: dict[str, Any],
+    *,
+    root: Path,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """执行 lsp_definition / lsp_references 只读符号导航。"""
+    raw_path = str(arguments.get("path") or arguments.get("file_path") or "").strip()
+    if not raw_path:
+        return {"ok": False, "error": "path is required"}, []
+
+    try:
+        resolved_root = root.expanduser().resolve()
+        target = resolve_within(resolved_root, raw_path)
+    except PathEscapeError as exc:
+        return {"ok": False, "error": str(exc)}, []
+
+    rel_path = (
+        target.relative_to(resolved_root).as_posix()
+        if target != resolved_root
+        else "."
+    )
+    if is_sensitive_relative_path(raw_path) or is_sensitive_relative_path(rel_path):
+        return {"ok": False, "error": f"sensitive path is not accessible: {raw_path}"}, []
+
+    if not target.exists():
+        return {"ok": False, "error": f"file not found: {raw_path}"}, []
+    if target.is_dir():
+        return {
+            "ok": False,
+            "error": f"path is a directory, not a file: {raw_path}",
+        }, []
+    if not target.is_file():
+        return {"ok": False, "error": f"not a regular file: {raw_path}"}, []
+
+    line = _parse_positive_int(arguments.get("line"))
+    col = _parse_positive_int(arguments.get("col"))
+    if line is None or col is None:
+        return {"ok": False, "error": "line and col must be integers >= 1"}, []
+
+    locs: list[dict[str, Any]] = []
+    if settings.lsp_enabled:
+        try:
+            from app.agents.lsp_client import get_lsp_manager
+
+            manager = get_lsp_manager()
+            if name == "lsp_definition":
+                raw_locs = await manager.goto_definition(resolved_root, target, line, col)
+            else:
+                include_decl = bool(arguments.get("include_declaration", False))
+                raw_locs = await manager.find_references(
+                    resolved_root,
+                    target,
+                    line,
+                    col,
+                    include_declaration=include_decl,
+                )
+            locs = [
+                loc
+                for loc in raw_locs
+                if isinstance(loc, dict)
+                and not is_sensitive_relative_path(str(loc.get("path") or ""))
+            ]
+        except Exception:  # noqa: BLE001
+            logger.debug("LSP navigation %s failed", name, exc_info=True)
+            locs = []
+
+    result: dict[str, Any] = {
+        "ok": True,
+        "locations": locs,
+        "count": len(locs),
+    }
+    if not locs:
+        result["hint"] = _LSP_EMPTY_HINT
+    return result, []
 
 
 async def run_builtin(
@@ -2822,6 +2989,9 @@ async def run_builtin(
         if rec_cmd is not None:
             res_affected["recommended_command"] = rec_cmd
         return res_affected, []
+
+    if name in {"lsp_definition", "lsp_references"}:
+        return await _run_lsp_navigation(name, arguments, root=root)
 
     if name == "run_command":
         from app.harness.execution import ExecutionOrigin

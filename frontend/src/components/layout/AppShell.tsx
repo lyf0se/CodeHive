@@ -60,7 +60,6 @@ function readLayout(): LayoutState {
       view:
         parsed.view === "search" ||
         parsed.view === "docs" ||
-        parsed.view === "runs" ||
         parsed.view === "scm" ||
         parsed.view === "tests"
           ? parsed.view

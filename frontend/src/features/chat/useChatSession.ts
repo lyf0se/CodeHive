@@ -16,6 +16,7 @@ import {
 import type { ChangedFile, ChatMessage, Citation } from "@/lib/types";
 import { useApprovalMode } from "@/store/approvalMode";
 import { useChatInteractions } from "@/store/chatInteractions";
+import { useIsolationModeStore } from "@/store/isolationMode";
 import {
   queueKey,
   readQueues,
@@ -645,6 +646,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
             usePlanModeStore.getState().enabled ||
             /^\/(?:plan|计划)(?:\s+|$)/i.test(text),
           approval_mode: useApprovalMode.getState().mode,
+          require_isolation: useIsolationModeStore.getState().enabled,
         },
         handlers,
       ),

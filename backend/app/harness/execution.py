@@ -32,8 +32,8 @@ from app.harness.sandbox import (
     SandboxProvider,
     SandboxUnavailableError,
     SubprocessSandbox,
+    sanitized_environment,
 )
-from app.sandbox.subprocess_runner import sanitized_environment
 from app.skills.commands import is_dangerous_command
 
 logger = logging.getLogger(__name__)

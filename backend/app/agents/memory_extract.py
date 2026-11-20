@@ -657,6 +657,7 @@ async def recover_pending_jobs(limit: int = 20) -> None:
     """启动时恢复未完成的提取任务。"""
     if not settings.memory_v2_enabled:
         return
+    jobs: list[uuid.UUID] = []
     async with SessionLocal() as db:
         rows = (
             await db.scalars(
@@ -666,11 +667,22 @@ async def recover_pending_jobs(limit: int = 20) -> None:
                 .limit(limit)
             )
         ).all()
-        jobs = [(row.id, row.kind) for row in rows]
-    for job_id, kind in jobs:
-        if kind == "extract_run":
-            from app.agents import memory_episode
-
-            asyncio.create_task(memory_episode.run_episode_job(job_id))
-        else:
-            asyncio.create_task(run_extract_job(job_id))
+        now = datetime.now(timezone.utc)
+        retired_changed = False
+        for row in rows:
+            if row.kind == "extract_run":
+                # extract_run 历史任务类型已随 AgentRun episode 退役，置为 done 安全跳过。
+                logger.debug(
+                    "extract_run 历史任务类型已随 AgentRun episode 退役而跳过 (job_id=%s)",
+                    row.id,
+                )
+                row.status = "done"
+                row.error = "retired: extract_run episode 已退役"
+                row.finished_at = now
+                retired_changed = True
+            else:
+                jobs.append(row.id)
+        if retired_changed:
+            await db.commit()
+    for job_id in jobs:
+        asyncio.create_task(run_extract_job(job_id))

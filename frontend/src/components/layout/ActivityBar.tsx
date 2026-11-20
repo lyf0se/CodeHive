@@ -1,4 +1,4 @@
-import { BarChart3, BookOpen, FlaskConical, FolderTree, GitBranch, Network, Search, Settings, Workflow } from "lucide-react";
+import { BarChart3, BookOpen, FlaskConical, FolderTree, GitBranch, Network, Search, Settings } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { AttentionInbox } from "@/components/layout/AttentionInbox";
@@ -11,7 +11,6 @@ export type SideView =
   | "search"
   | "docs"
   | "scm"
-  | "runs"
   | "tests";
 
 const VIEWS: { view: SideView; icon: typeof Search; labelKey: string; path: string }[] = [
@@ -19,7 +18,6 @@ const VIEWS: { view: SideView; icon: typeof Search; labelKey: string; path: stri
   { view: "search", icon: Search, labelKey: "search.title", path: "code" },
   { view: "docs", icon: BookOpen, labelKey: "nav.docs", path: "code" },
   { view: "scm", icon: GitBranch, labelKey: "nav.sourceControl", path: "" },
-  { view: "runs", icon: Workflow, labelKey: "nav.runs", path: "runs" },
 ];
 
 const PAGES: {

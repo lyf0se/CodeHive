@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from app.sandbox.docker_runner import stage_workspace
+from app.harness.test_runner import stage_workspace
 
 
 def test_stage_workspace_keeps_symlinks_as_links(tmp_path: Path) -> None:

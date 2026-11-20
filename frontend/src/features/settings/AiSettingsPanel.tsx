@@ -7,12 +7,18 @@ import { Button } from "@/components/ui/Button";
 import { Input, Label } from "@/components/ui/Field";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
-import type { AIConfig, AIProvider, AITestResult } from "@/lib/types";
+import type { AIConfig, AIProvider, AITestResult, LLMAuthType } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/store/settings";
 import { ModelDirectorySection } from "./ModelDirectorySection";
 
 type Kind = "llm" | "embedding" | "rerank";
+
+interface RoleModelsDraft {
+  subagent: string;
+  compaction: string;
+  memory_extract: string;
+}
 
 interface Draft {
   provider: string;
@@ -24,6 +30,45 @@ interface Draft {
   enabled: boolean;
   /** wire 协议：openai | responses | anthropic（仅 LLM 角色使用）。 */
   protocol: string;
+  /** 鉴权方式：api_key | oauth | none（仅 LLM 角色使用）。 */
+  authType: LLMAuthType;
+  /** 按角色覆写的模型路由（仅 LLM 角色使用）。 */
+  roleModels: RoleModelsDraft;
+}
+
+const ROLE_MODEL_FIELDS: Array<{
+  key: keyof RoleModelsDraft;
+  labelKey: string;
+}> = [
+  { key: "subagent", labelKey: "ai.roleSubagent" },
+  { key: "compaction", labelKey: "ai.roleCompaction" },
+  { key: "memory_extract", labelKey: "ai.roleMemoryExtract" },
+];
+
+function normalizeAuthType(value?: string | null): LLMAuthType {
+  if (value === "oauth" || value === "none") return value;
+  return "api_key";
+}
+
+function roleModelsFrom(raw?: Record<string, string>): RoleModelsDraft {
+  return {
+    subagent: raw?.subagent ?? "",
+    compaction: raw?.compaction ?? "",
+    memory_extract: raw?.memory_extract ?? "",
+  };
+}
+
+function toRoleModelsPayload(roleModels: RoleModelsDraft): Record<string, string> {
+  const payload: Record<string, string> = {};
+  for (const [role, model] of Object.entries(roleModels)) {
+    const trimmed = model.trim();
+    if (trimmed) payload[role] = trimmed;
+  }
+  return payload;
+}
+
+function hasAnyRoleModel(roleModels: RoleModelsDraft): boolean {
+  return Object.values(roleModels).some((value) => value.trim().length > 0);
 }
 
 function draftFrom(config: AIConfig, kind: Kind): Draft {
@@ -40,6 +85,8 @@ function draftFrom(config: AIConfig, kind: Kind): Draft {
       maxTokens: "",
       enabled: false,
       protocol: "openai",
+      authType: "api_key",
+      roleModels: roleModelsFrom(),
     };
   }
   return {
@@ -51,6 +98,8 @@ function draftFrom(config: AIConfig, kind: Kind): Draft {
     maxTokens: kind === "llm" ? String(config.llm.max_tokens) : "",
     enabled: kind === "rerank" ? config.rerank.enabled : false,
     protocol: kind === "llm" ? config.llm.protocol ?? "openai" : "openai",
+    authType: kind === "llm" ? normalizeAuthType(config.llm.auth_type) : "api_key",
+    roleModels: kind === "llm" ? roleModelsFrom(config.llm.role_models) : roleModelsFrom(),
   };
 }
 
@@ -92,10 +141,12 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
           provider: llm.provider,
           base_url: llm.baseUrl,
           model: llm.model,
-          api_key: llm.apiKey ? llm.apiKey : undefined,
+          api_key: llm.authType === "none" ? undefined : llm.apiKey ? llm.apiKey : undefined,
           temperature: Number(llm.temperature) || 0,
           max_tokens: Number(llm.maxTokens) || 2048,
           protocol: llm.protocol,
+          auth_type: llm.authType,
+          role_models: toRoleModelsPayload(llm.roleModels),
         },
         embedding: {
           provider: embedding.provider,
@@ -130,17 +181,26 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
     mutationFn: (kind: Kind) => {
       const draft = kind === "llm" ? llm : kind === "embedding" ? embedding : rerank;
       if (!draft) throw new Error("not ready");
+      const apiKey =
+        kind === "llm" && draft.authType === "none"
+          ? undefined
+          : draft.apiKey
+            ? draft.apiKey
+            : undefined;
       return api.testAIConfig({
         target: kind,
         [kind]: {
           provider: draft.provider,
           base_url: draft.baseUrl,
           model: draft.model,
-          api_key: draft.apiKey ? draft.apiKey : undefined,
+          api_key: apiKey,
           ...(kind === "llm"
             ? {
                 temperature: Number(draft.temperature) || 0,
                 max_tokens: Number(draft.maxTokens) || 2048,
+                protocol: draft.protocol,
+                auth_type: draft.authType,
+                role_models: toRoleModelsPayload(draft.roleModels),
               }
             : {}),
           ...(kind === "rerank" ? { enabled: draft.enabled } : {}),
@@ -178,6 +238,14 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
   const applyProvider = (kind: Kind, providerId: string) => {
     const preset = providerOf(catalog, kind, providerId);
     const previous = kind === "llm" ? llm : kind === "embedding" ? embedding : rerank;
+    const nextAuthType: LLMAuthType =
+      kind === "llm"
+        ? preset && !preset.requires_key
+          ? "none"
+          : previous.authType === "none" && preset?.requires_key
+            ? "api_key"
+            : previous.authType
+        : "api_key";
     const update: Draft = {
       provider: providerId,
       baseUrl: preset?.base_url ?? "",
@@ -187,6 +255,8 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
       maxTokens: kind === "llm" ? llm.maxTokens : "",
       enabled: kind === "rerank" ? (previous?.enabled ?? true) : false,
       protocol: previous?.protocol ?? "openai",
+      authType: nextAuthType,
+      roleModels: kind === "llm" ? previous.roleModels : roleModelsFrom(),
     };
     if (kind === "llm") setLlm(update);
     else if (kind === "embedding") {
@@ -465,15 +535,35 @@ function ProviderCard({
 }) {
   const { t } = useI18n();
   const isCustom = preset?.custom ?? false;
-  // 自定义端点同样需要密钥（界面保持一致）
+  // 非 LLM 角色沿用预设 requires_key；LLM 角色由鉴权方式选择器决定是否显示密钥框。
   const showKey = isCustom ? true : (preset?.requires_key ?? true);
 
   const [customOpen, setCustomOpen] = useState(false);
+  const [roleModelsOpen, setRoleModelsOpen] = useState(() =>
+    kind === "llm" && hasAnyRoleModel(draft.roleModels),
+  );
   const [customName, setCustomName] = useState("");
 
   // 对齐 DSH：界面留空时凭据可由环境变量提供，提示里写出变量名。
   const envKeys = preset?.env_keys ?? [];
   const envHint = envKeys.length ? envKeys[0] : "";
+
+  const protocolSelect = (
+    <div>
+      <Label>{t("ai.protocol")}</Label>
+      <select
+        aria-label={t("ai.protocol")}
+        data-testid="llm-protocol-select"
+        value={draft.protocol}
+        onChange={(event) => onChange({ ...draft, protocol: event.target.value })}
+        className="h-9 w-full rounded-lg border border-line bg-white/[0.04] px-2.5 text-meta text-slate-200 outline-none focus:border-accent/40"
+      >
+        <option value="openai" className="bg-ink-850">OpenAI Chat Completions</option>
+        <option value="responses" className="bg-ink-850">OpenAI Responses</option>
+        <option value="anthropic" className="bg-ink-850">Anthropic Messages</option>
+      </select>
+    </div>
+  );
 
   return (
     <div className="rounded-xl border border-line bg-white/[0.02] p-4">
@@ -566,17 +656,17 @@ function ProviderCard({
               </p>
             </div>
             <div>
-              <Label>{t("ai.protocol")}</Label>
-              <select
-                value={draft.protocol}
-                onChange={(event) => onChange({ ...draft, protocol: event.target.value })}
-                className="h-9 w-full rounded-lg border border-line bg-white/[0.04] px-2.5 text-meta text-slate-200 outline-none focus:border-accent/40"
-              >
-                <option value="openai" className="bg-ink-850">OpenAI Chat Completions</option>
-                <option value="responses" className="bg-ink-850">OpenAI Responses</option>
-                <option value="anthropic" className="bg-ink-850">Anthropic Messages</option>
-              </select>
+              <Label>{t("ai.model")}</Label>
+              <Input
+                aria-label={t("ai.model")}
+                value={draft.model}
+                onChange={(event) => onChange({ ...draft, model: event.target.value })}
+                placeholder={t("ai.modelPlaceholder")}
+                className="h-9 font-mono text-meta"
+                spellCheck={false}
+              />
             </div>
+            {protocolSelect}
           </div>
         ) : null}
 
@@ -584,6 +674,7 @@ function ProviderCard({
           <Label>{t("ai.provider")}</Label>
           <div className="relative">
             <select
+              aria-label={t("ai.provider")}
               value={draft.provider}
               onChange={(event) => onProvider(event.target.value)}
               className="w-full appearance-none rounded-lg border border-line bg-white/[0.03] py-2 pl-2.5 pr-8 text-ui text-slate-200 outline-none transition hover:border-line-strong focus:border-accent/40"
@@ -606,13 +697,113 @@ function ProviderCard({
           ) : null}
         </div>
 
-        {showKey ? (
+        {kind === "llm" ? (
+          <div>
+            <Label>{t("ai.authType")}</Label>
+            <div
+              role="group"
+              aria-label={t("ai.authType")}
+              className="inline-flex flex-wrap rounded-lg border border-line bg-white/[0.03] p-0.5"
+            >
+              {(
+                [
+                  { value: "api_key", label: t("ai.authApiKey") },
+                  { value: "oauth", label: t("ai.authOauth") },
+                  { value: "none", label: t("ai.authNone") },
+                ] as const
+              ).map((item) => {
+                const active = draft.authType === item.value;
+                return (
+                  <button
+                    key={item.value}
+                    type="button"
+                    onClick={() => onChange({ ...draft, authType: item.value })}
+                    aria-pressed={active}
+                    data-testid={`auth-type-${item.value}`}
+                    className={cn(
+                      "rounded-md px-2.5 py-1 text-[13px] transition",
+                      active
+                        ? "bg-white/[0.09] text-slate-100"
+                        : "text-slate-500 hover:text-slate-300",
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
+        {kind === "llm" ? (
+          draft.authType === "none" ? (
+            <p className="text-micro leading-relaxed text-slate-500" data-testid="auth-none-hint">
+              {t("ai.authNoneHint")}
+            </p>
+          ) : draft.authType === "oauth" ? (
+            <div>
+              <Label hint={keySet && keyHint ? t("ai.keySaved", { hint: keyHint }) : undefined}>
+                {t("ai.oauthToken")}
+              </Label>
+              <Input
+                type="password"
+                aria-label={t("ai.oauthToken")}
+                value={draft.apiKey}
+                onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
+                placeholder={keySet ? "••••••••" : t("ai.oauthTokenPlaceholder")}
+                className="h-9 font-mono text-meta"
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <p className="mt-1 text-micro leading-relaxed text-slate-500">
+                {keySet
+                  ? t("ai.oauthSavedHint", { hint: keyHint ?? "••••" })
+                  : t("ai.oauthHint")}
+              </p>
+            </div>
+          ) : (
+            <div>
+              <Label hint={keySet && keyHint ? t("ai.keySaved", { hint: keyHint }) : undefined}>
+                {t("ai.apiKey")}
+              </Label>
+              <Input
+                type="password"
+                aria-label={t("ai.apiKey")}
+                value={draft.apiKey}
+                onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
+                placeholder={
+                  keySet
+                    ? "••••••••"
+                    : envHint
+                      ? t("ai.keyEnvPlaceholderNamed", { env: envHint })
+                      : t("ai.keyEnvPlaceholder")
+                }
+                className="h-9 font-mono text-meta"
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <p
+                className={cn(
+                  "mt-1 text-micro leading-relaxed",
+                  keySet ? "text-slate-500" : envHint ? "text-amber/80" : "text-slate-500",
+                )}
+              >
+                {keySet
+                  ? t("ai.keyEnvHintSaved", { hint: keyHint ?? "••••" })
+                  : envHint
+                    ? t("ai.keyEnvWarn", { env: envHint })
+                    : t("ai.keyEnvHint")}
+              </p>
+            </div>
+          )
+        ) : showKey ? (
           <div>
             <Label hint={keySet && keyHint ? t("ai.keySaved", { hint: keyHint }) : undefined}>
               {t("ai.apiKey")}
             </Label>
             <Input
               type="password"
+              aria-label={t("ai.apiKey")}
               value={draft.apiKey}
               onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
               placeholder={
@@ -643,7 +834,7 @@ function ProviderCard({
           <p className="text-micro text-slate-600">{t("ai.keyOptional")}</p>
         )}
 
-        {/* 自定义设置（默认折叠）：模型、API 地址、采样参数 */}
+        {/* 自定义设置（默认折叠）：协议、API 地址与模型目录 */}
         <div className={cn("rounded-lg border border-line/70", isCustom && "hidden")}>
           <button
             type="button"
@@ -661,10 +852,11 @@ function ProviderCard({
           </button>
           {customOpen ? (
             <div className="space-y-2.5 border-t border-line/60 px-3 py-2.5">
-
+              {kind === "llm" ? protocolSelect : null}
               <div>
                 <Label>{t("ai.baseUrl")}</Label>
                 <Input
+                  aria-label={t("ai.baseUrl")}
                   value={draft.baseUrl}
                   onChange={(event) => onChange({ ...draft, baseUrl: event.target.value })}
                   placeholder={preset?.base_url || t("ai.basePlaceholder")}
@@ -679,6 +871,55 @@ function ProviderCard({
             </div>
           ) : null}
         </div>
+
+        {/* 按角色模型路由（仅 LLM 角色，预设与自定义模式共用） */}
+        {kind === "llm" ? (
+          <div className="rounded-lg border border-line/70">
+            <button
+              type="button"
+              onClick={() => setRoleModelsOpen((value) => !value)}
+              aria-expanded={roleModelsOpen}
+              className="flex w-full items-center gap-1 px-3 py-2 text-left text-[13px] text-slate-300 transition hover:text-slate-100"
+            >
+              <ChevronDown
+                className={cn(
+                  "h-3 w-3 shrink-0 text-slate-500 transition",
+                  roleModelsOpen ? "rotate-0" : "-rotate-90",
+                )}
+              />
+              <span>{t("ai.roleModelsTitle")}</span>
+            </button>
+            {roleModelsOpen ? (
+              <div className="space-y-2.5 border-t border-line/60 px-3 py-2.5">
+                <p className="text-micro leading-relaxed text-slate-500">
+                  {t("ai.roleModelsHint")}
+                </p>
+                {ROLE_MODEL_FIELDS.map((field) => (
+                  <div key={field.key}>
+                    <Label>{t(field.labelKey)}</Label>
+                    <Input
+                      aria-label={t(field.labelKey)}
+                      data-testid={`role-model-${field.key}`}
+                      value={draft.roleModels[field.key]}
+                      onChange={(event) =>
+                        onChange({
+                          ...draft,
+                          roleModels: {
+                            ...draft.roleModels,
+                            [field.key]: event.target.value,
+                          },
+                        })
+                      }
+                      placeholder={t("ai.roleModelPlaceholder")}
+                      className="h-9 font-mono text-meta"
+                      spellCheck={false}
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
         {isCustom ? (
           <p className="text-micro leading-relaxed text-slate-600">{t("ai.customHint")}</p>

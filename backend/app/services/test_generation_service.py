@@ -28,7 +28,7 @@ from app.models.enums import TestStatus
 from app.models.index import RepoFile, Symbol
 from app.models.test import TestRun
 from app.models.workspace import Workspace
-from app.sandbox.runner import get_runner
+from app.harness.test_runner import get_runner
 
 logger = logging.getLogger(__name__)
 

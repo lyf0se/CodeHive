@@ -63,16 +63,6 @@ import { cn, formatDuration } from "@/lib/utils";
 
 import { useUiPrefs } from "@/store/uiPrefs";
 
-import {
-
-  processTitle,
-
-  summarizeSteps,
-
-  type ProcessKind,
-
-} from "./processSummary";
-
 import type { UiMessage } from "./useChatSession";
 
 
@@ -202,8 +192,6 @@ export function MessageRow({
 
   const workSteps = useUiPrefs((state) => state.workSteps);
 
-  const collapseTiming = useUiPrefs((state) => state.collapseTiming);
-
   const showCodeWork = useUiPrefs((state) => state.showCodeWork);
 
   const [userToggled, setUserToggled] = useState<Map<string, boolean>>(new Map());
@@ -240,76 +228,6 @@ export function MessageRow({
       setRestoringCheckpointId(null);
     }
   };
-
-
-
-  const kindLabels = useMemo<Record<ProcessKind, string>>(
-
-    () => ({
-
-      thinking: t("chat.kind.thinking"),
-
-      read: t("chat.kind.read"),
-
-      write: t("chat.kind.write"),
-
-      search: t("chat.kind.search"),
-
-      edit: t("chat.kind.edit"),
-
-      commands: t("chat.kind.commands"),
-
-      code: t("chat.kind.code"),
-
-      memory: t("chat.kind.memory"),
-
-      subagents: t("chat.kind.subagents"),
-
-      plan: t("chat.kind.plan"),
-
-      tools: t("chat.kind.tools"),
-
-    }),
-
-    [t],
-
-  );
-
-
-
-  const kindRunningLabels = useMemo<Record<ProcessKind, string>>(
-
-    () => ({
-
-      thinking: t("chat.kindRunning.thinking"),
-
-      read: t("chat.kindRunning.read"),
-
-      write: t("chat.kindRunning.write"),
-
-      search: t("chat.kindRunning.search"),
-
-      edit: t("chat.kindRunning.edit"),
-
-      commands: t("chat.kindRunning.commands"),
-
-      code: t("chat.kindRunning.code"),
-
-      memory: t("chat.kindRunning.memory"),
-
-      subagents: t("chat.kindRunning.subagents"),
-
-      plan: t("chat.kindRunning.plan"),
-
-      tools: t("chat.kindRunning.tools"),
-
-    }),
-
-    [t],
-
-  );
-
-
 
   const streaming = Boolean(message.streaming);
 
@@ -494,7 +412,7 @@ export function MessageRow({
 
     };
 
-  }, [message.steps, message.reasoning, streaming]);
+  }, [message.content, message.failed, message.reasoning, message.steps, streaming]);
 
 
 
