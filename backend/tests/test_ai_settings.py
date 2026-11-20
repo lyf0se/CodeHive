@@ -224,3 +224,80 @@ def test_env_api_key_falls_back_to_provider_env(monkeypatch) -> None:
     assert _env_api_key("xfyun") == "sk-from-env"
     assert _env_api_key("openai") == ""          # 该供应商没有声明 env_keys
     assert _env_api_key("not-a-provider") == ""
+
+
+def test_multiple_llm_profiles_preserve_keys_and_switch_models() -> None:
+    """多模型套餐：新增第二个套餐不会覆盖第一个套餐的密钥，且可在已保存套餐间无损切换。"""
+    from app.services.ai_settings_service import view_of
+
+    # 1. 保存第一套套餐（讯飞星火免费套餐，包含 spark-x2.6 与 spark-lite）
+    cfg1 = build_draft(
+        _base(),
+        AIConfigUpdate(
+            llm=LLMConfigIn(
+                profile_id="plan-spark",
+                profile_name="讯飞星火免费套餐",
+                provider="xfyun",
+                base_url="https://maas-api.cn-huabei-1.xf-yun.com/v2",
+                model="spark-x2.6",
+                models=["spark-x2.6", "spark-lite"],
+                api_key="sk-spark-free-secret",
+            )
+        ),
+    )
+    assert cfg1.llm_profile_id == "plan-spark"
+    assert cfg1.llm_model == "spark-x2.6"
+    assert len(cfg1.llm_profiles) == 1
+    assert cfg1.llm_profiles[0].models == ("spark-x2.6", "spark-lite")
+
+    # 2. 新增第二套套餐（DeepSeek 主力套餐）
+    cfg2 = build_draft(
+        cfg1,
+        AIConfigUpdate(
+            llm=LLMConfigIn(
+                profile_id="plan-deepseek",
+                profile_name="DeepSeek 官方套餐",
+                provider="deepseek",
+                base_url="https://api.deepseek.com/v1",
+                model="deepseek-chat",
+                models=["deepseek-chat", "deepseek-reasoner"],
+                api_key="sk-deepseek-pro-secret",
+            )
+        ),
+    )
+    assert cfg2.llm_profile_id == "plan-deepseek"
+    assert cfg2.llm_provider == "deepseek"
+    assert cfg2.llm_model == "deepseek-chat"
+    assert cfg2.llm_api_key == "sk-deepseek-pro-secret"
+    assert len(cfg2.llm_profiles) == 2
+
+    # 3. 从输入框右下角一键切回「讯飞星火免费套餐」下的 spark-lite（无需重新传 api_key）
+    cfg3 = build_draft(
+        cfg2,
+        AIConfigUpdate(
+            llm=LLMConfigIn(
+                profile_id="plan-spark",
+                provider="xfyun",
+                model="spark-lite",
+            )
+        ),
+    )
+    assert cfg3.llm_profile_id == "plan-spark"
+    assert cfg3.llm_provider == "xfyun"
+    assert cfg3.llm_model == "spark-lite"
+    assert cfg3.llm_api_key == "sk-spark-free-secret"
+
+    # 4. 视图输出包含两个已配置套餐且标记当前激活项
+    view = view_of(cfg3)
+    assert len(view.llm_profiles) == 2
+    by_id = {p.id: p for p in view.llm_profiles}
+    assert by_id["plan-spark"].active is True
+    assert by_id["plan-spark"].configured is True
+    assert by_id["plan-deepseek"].active is False
+    assert by_id["plan-deepseek"].configured is True
+
+    # 5. 删除非激活套餐 plan-deepseek
+    cfg4 = build_draft(cfg3, AIConfigUpdate(delete_profile_id="plan-deepseek"))
+    assert len(cfg4.llm_profiles) == 1
+    assert cfg4.llm_profiles[0].id == "plan-spark"
+

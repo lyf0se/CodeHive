@@ -92,7 +92,6 @@ export function AttentionInbox({ workspaceId }: { workspaceId?: string }) {
     queryKey: ["side-tests", workspaceId],
     queryFn: () => api.listTests(workspaceId!),
     enabled: Boolean(workspaceId),
-    refetchInterval: 5_000,
   });
   const jobs = useQuery({
     queryKey: ["index-jobs", workspaceId],
@@ -135,7 +134,7 @@ export function AttentionInbox({ workspaceId }: { workspaceId?: string }) {
 
   const openTests = () => {
     setOpen(false);
-    navigate(`/w/${workspaceId}/tests`);
+    navigate(`/w/${workspaceId}/code`);
   };
   const openKnowledge = () => {
     setOpen(false);

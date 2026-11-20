@@ -60,8 +60,7 @@ function readLayout(): LayoutState {
       view:
         parsed.view === "search" ||
         parsed.view === "docs" ||
-        parsed.view === "scm" ||
-        parsed.view === "tests"
+        parsed.view === "scm"
           ? parsed.view
           : "explorer",
       sideOpen: parsed.sideOpen ?? fallback.sideOpen,
@@ -129,7 +128,11 @@ export function AppShell() {
   });
 
   const current = workspaces.data?.find((item) => item.id === workspaceId);
-  const missing = Boolean(workspaceId) && workspaces.isSuccess && !current;
+  const missing =
+    Boolean(workspaceId) &&
+    workspaces.isSuccess &&
+    !workspaces.isFetching &&
+    !current;
   // 与 Topbar / FileTree / SCM 共用；Focus 布局用它挑第一个改动文件。
   const git = useQuery({
     queryKey: ["git", current?.id],

@@ -40,6 +40,124 @@ def normalize_web_fetch_url(raw_url: str | None) -> str:
 
 
 @dataclass(frozen=True)
+class LLMProfile:
+    """用户已配置的单套对话模型套餐/供应商档案。"""
+
+    id: str
+    name: str
+    provider: str
+    base_url: str
+    model: str
+    models: tuple[str, ...] = ()
+    api_key: str = ""
+    protocol: str = "openai"
+    auth_type: str = "api_key"
+    temperature: float = 0.1
+    max_tokens: int = 8192
+
+    @property
+    def configured(self) -> bool:
+        if (self.auth_type or "").strip().lower() == "none":
+            return bool(self.base_url and self.model)
+        preset = get_llm_provider(self.provider)
+        requires_key = preset.requires_key if preset else True
+        return bool(self.base_url and self.model and (self.api_key.strip() or not requires_key))
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "provider": self.provider,
+            "base_url": self.base_url,
+            "model": self.model,
+            "models": list(self.models),
+            "api_key": self.api_key,
+            "protocol": self.protocol,
+            "auth_type": self.auth_type,
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+        }
+
+
+def normalize_profile_models(
+    raw_models: list[str] | tuple[str, ...] | None,
+    primary_model: str,
+    provider_id: str = "",
+) -> tuple[str, ...]:
+    """规范化套餐内的可用模型列表，确保主模型始终包含在首位或列表中。"""
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    primary = (primary_model or "").strip()
+    if raw_models:
+        for item in raw_models:
+            if not isinstance(item, str):
+                continue
+            m = item.strip()[:160]
+            if m and m not in seen:
+                seen.add(m)
+                cleaned.append(m)
+    if not cleaned and provider_id:
+        preset = get_llm_provider(provider_id)
+        if preset and preset.models:
+            for pm in preset.models:
+                if pm.id not in seen:
+                    seen.add(pm.id)
+                    cleaned.append(pm.id)
+    if primary and primary not in seen:
+        cleaned.insert(0, primary)
+    return tuple(cleaned[:50])
+
+
+def parse_llm_profiles(raw: str) -> tuple[LLMProfile, ...]:
+    """解析数据库保存的 llm_profiles JSON 列表。"""
+    if not raw or not raw.strip():
+        return ()
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return ()
+    if not isinstance(payload, list):
+        return ()
+    profiles: list[LLMProfile] = []
+    seen_ids: set[str] = set()
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("id") or item.get("provider") or "").strip()[:64]
+        provider = str(item.get("provider") or pid).strip()[:48]
+        base_url = str(item.get("base_url") or "").strip().rstrip("/")
+        model = str(item.get("model") or "").strip()[:160]
+        if not pid or not provider or not base_url or not model or pid in seen_ids:
+            continue
+        seen_ids.add(pid)
+        preset = get_llm_provider(provider)
+        default_name = preset.label if preset else provider
+        name = str(item.get("name") or default_name).strip()[:120] or default_name
+        raw_models = item.get("models")
+        models = normalize_profile_models(
+            raw_models if isinstance(raw_models, list) else None,
+            model,
+            provider,
+        )
+        profiles.append(
+            LLMProfile(
+                id=pid,
+                name=name,
+                provider=provider,
+                base_url=base_url,
+                model=model,
+                models=models,
+                api_key=str(item.get("api_key") or ""),
+                protocol=str(item.get("protocol") or "openai").strip() or "openai",
+                auth_type=str(item.get("auth_type") or "api_key").strip() or "api_key",
+                temperature=float(item.get("temperature") if item.get("temperature") is not None else 0.1),
+                max_tokens=int(item.get("max_tokens") if item.get("max_tokens") is not None else 8192),
+            )
+        )
+    return tuple(profiles)
+
+
+@dataclass(frozen=True)
 class AIConfig:
     llm_provider: str
     llm_base_url: str
@@ -69,6 +187,9 @@ class AIConfig:
     # 网页/文档抓取（web_fetch）配置：默认使用 DeepSeek Fetch API
     web_fetch_url: str = DEFAULT_WEB_FETCH_URL
     web_fetch_api_key: str = ""
+    # 当前激活的模型套餐 ID 与已保存的多套餐列表
+    llm_profile_id: str = ""
+    llm_profiles: tuple[LLMProfile, ...] = ()
 
     @property
     def effective_web_fetch_url(self) -> str:

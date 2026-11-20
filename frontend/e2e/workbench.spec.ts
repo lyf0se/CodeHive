@@ -342,36 +342,6 @@ test("renders the workbench and opens settings", async ({ page }) => {
   await expect(dialog.getByRole("button", { name: "关于" })).toHaveCount(0);
 });
 
-test("code map keeps long paths readable in a narrow editor area", async ({ page }) => {
-  await mockApi(page);
-  // 侧栏与 AI 面板都展开时，编辑区比窗口窄得多：布局应按内容区宽度收缩，
-  // 而不是继续按窗口宽度切三栏（旧实现会挤到路径被省略号截断、整页横向滚动）。
-  await page.setViewportSize({ width: 1180, height: 800 });
-  await page.goto("/w/ws-1/map");
-
-  await expect(page.getByText("核心符号").first()).toBeVisible();
-  await expect(page.getByText("导入环").first()).toBeVisible();
-
-  const overflow = await page.evaluate(
-    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-  );
-  expect(overflow).toBeLessThanOrEqual(0);
-
-  // 代码路径整段展示：不再被 text-overflow 省略号截断。
-  await expect(page.getByText(/workspace_service\.py:32/).first()).toBeVisible();
-  const clipped = await page.evaluate(() => {
-    const clipped: string[] = [];
-    document.querySelectorAll("main *").forEach((element) => {
-      if (element.children.length) return;
-      const text = (element.textContent ?? "").trim();
-      if (!/\.py:\d+$/.test(text)) return;
-      if (element.scrollWidth > element.clientWidth + 1) clipped.push(text);
-    });
-    return clipped;
-  });
-  expect(clipped).toEqual([]);
-});
-
 test("runs commands in the bottom terminal", async ({ page }) => {
   await mockApi(page);
   await page.goto("/w/ws-1/code");

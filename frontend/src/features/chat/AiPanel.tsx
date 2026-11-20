@@ -501,6 +501,30 @@ export function AiPanel({
     enabled: open,
     staleTime: 60_000,
   });
+  const switchChatModel = useMutation({
+    mutationFn: ({
+      profileId,
+      provider,
+      modelId,
+    }: {
+      profileId: string;
+      provider: string;
+      modelId: string;
+    }) =>
+      api.updateAIConfig({
+        llm: {
+          profile_id: profileId,
+          provider,
+          model: modelId,
+        },
+      }),
+    onSuccess: (data) => {
+      queryClient.setQueryData(["ai-config"], data);
+      queryClient.invalidateQueries({ queryKey: ["health"] });
+      toast.success(t("chat.modelSwitched", { model: data.llm.model }));
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
   const context = useQuery({
     queryKey: ["context", workspaceId, conversationId],
     queryFn: () => api.contextStats(workspaceId, conversationId!),
@@ -517,7 +541,6 @@ export function AiPanel({
     queryKey: ["side-tests", workspaceId],
     queryFn: () => api.listTests(workspaceId),
     enabled: open,
-    refetchInterval: 5_000,
   });
   const mcpServers = useQuery({
     queryKey: ["mcp", workspaceId],
@@ -923,7 +946,7 @@ export function AiPanel({
           }}
           onOpenTests={() => {
             setStatusOpen(false);
-            navigate(`/w/${workspaceId}/tests`);
+            navigate(`/w/${workspaceId}/code`);
           }}
           onDismiss={() => setStatusOpen(false)}
         />
@@ -1065,6 +1088,11 @@ export function AiPanel({
         onClearMode={handleClearMode}
         usedPct={usedPct}
         modelLabel={aiConfig.data?.llm?.model}
+        activeProfileId={aiConfig.data?.llm?.profile_id}
+        llmProfiles={aiConfig.data?.llm_profiles ?? []}
+        onSelectModel={(profileId, provider, modelId) =>
+          switchChatModel.mutate({ profileId, provider, modelId })
+        }
         onOpenContext={() => setContextOpen(true)}
         onOpenModelSettings={() => openSettings("ai")}
       />

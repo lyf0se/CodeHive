@@ -532,10 +532,30 @@ export interface AIProvider {
 
 export type LLMAuthType = "api_key" | "oauth" | "none";
 
-export interface LLMConfigView {
+export interface LLMProfileView {
+  id: string;
+  name: string;
   provider: string;
   base_url: string;
   model: string;
+  models: string[];
+  api_key_set: boolean;
+  api_key_hint: string | null;
+  protocol: string;
+  auth_type: LLMAuthType;
+  temperature: number;
+  max_tokens: number;
+  configured: boolean;
+  active: boolean;
+}
+
+export interface LLMConfigView {
+  profile_id?: string;
+  profile_name?: string;
+  provider: string;
+  base_url: string;
+  model: string;
+  models?: string[];
   api_key_set: boolean;
   api_key_hint: string | null;
   temperature: number;
@@ -550,9 +570,12 @@ export interface LLMConfigView {
 }
 
 export interface LLMConfig {
+  profile_id?: string;
+  profile_name?: string;
   provider: string;
   base_url?: string;
   model?: string;
+  models?: string[];
   api_key?: string;
   temperature?: number;
   max_tokens?: number;
@@ -563,6 +586,7 @@ export interface LLMConfig {
 
 export interface AIConfigUpdate {
   llm?: LLMConfig;
+  delete_profile_id?: string;
   embedding?: { provider: string; base_url?: string; model?: string; api_key?: string };
   rerank?: {
     provider: string;
@@ -610,6 +634,7 @@ export interface WebFetchConfigView {
 
 export interface AIConfig {
   llm: LLMConfigView;
+  llm_profiles?: LLMProfileView[];
   embedding: EmbeddingConfigView;
   rerank: RerankConfigView;
   web_fetch?: WebFetchConfigView;

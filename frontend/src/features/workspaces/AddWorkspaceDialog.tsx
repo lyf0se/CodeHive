@@ -21,6 +21,7 @@ import { Modal } from "@/components/ui/Modal";
 import { Spinner } from "@/components/ui/Spinner";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
+import type { Workspace } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 type Tab = "local" | "git";
@@ -93,6 +94,11 @@ export function AddWorkspaceDialog({
       return { workspace, indexed };
     },
     onSuccess: ({ workspace, indexed }) => {
+      queryClient.setQueryData<Workspace[]>(["workspaces"], (prev) =>
+        prev
+          ? [workspace, ...prev.filter((item) => item.id !== workspace.id)]
+          : [workspace],
+      );
       queryClient.invalidateQueries({ queryKey: ["workspaces"] });
       queryClient.invalidateQueries({ queryKey: ["overview"] });
       toast.success(t("dialog.toastConnected", { name: workspace.name }), {

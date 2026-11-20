@@ -288,7 +288,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
         if (resolvedInteractionIdsRef.current.has(question.id)) return;
         setInteraction({ kind: "question", data: question });
       },
-      onStep: (step) =>
+      onStep: (step) => {
         setMessages((prev) =>
           prev.map((item) => {
             if (item.id !== assistantId) return item;
@@ -305,7 +305,20 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
               ],
             };
           }),
-        ),
+        );
+        if (
+          step.status === "done" &&
+          ["write_file", "edit_file", "apply_patch", "patch", "run_command", "pwsh"].includes(
+            step.tool,
+          )
+        ) {
+          queryClient.invalidateQueries({ queryKey: ["tree", workspaceId] });
+          queryClient.invalidateQueries({ queryKey: ["file", workspaceId] });
+          queryClient.invalidateQueries({ queryKey: ["symbols", workspaceId] });
+          queryClient.invalidateQueries({ queryKey: ["files", workspaceId] });
+          queryClient.invalidateQueries({ queryKey: ["git", workspaceId] });
+        }
+      },
       onTodo: (items) => patch({ todos: items }),
       onDelta: (piece) =>
         setMessages((prev) =>
@@ -350,6 +363,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
         ),
       onDone: (done) => {
         finished = true;
+        lastEventIdRef.current = null;
         setConversationId(done.conversation_id);
         setInteraction(null);
         setMessages((prev) =>
@@ -376,6 +390,11 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
         queryClient.invalidateQueries({
           queryKey: ["context", workspaceId, done.conversation_id],
         });
+        queryClient.invalidateQueries({ queryKey: ["tree", workspaceId] });
+        queryClient.invalidateQueries({ queryKey: ["file", workspaceId] });
+        queryClient.invalidateQueries({ queryKey: ["symbols", workspaceId] });
+        queryClient.invalidateQueries({ queryKey: ["files", workspaceId] });
+        queryClient.invalidateQueries({ queryKey: ["git", workspaceId] });
       },
     };
 
@@ -605,6 +624,8 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   ) => {
     if (!text || pending || !workspaceId) return;
     if (conversationId === null) migrateQueueRef.current = true;
+    // 新一轮对话流序号从 1 重新开始，必须清空上一轮残留的 lastEventId。
+    lastEventIdRef.current = null;
 
     const startedAt = performance.now();
     const assistantId = crypto.randomUUID();
@@ -793,6 +814,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     if (!resolvedPlan && !cleanFeedback) return;
 
     if (conversationId) {
+      lastEventIdRef.current = null;
       const startedAt = performance.now();
       const assistantId = crypto.randomUUID();
       setMessages((prev) => [

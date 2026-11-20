@@ -74,7 +74,9 @@ async def symbols_in_file(
     db: AsyncSession = Depends(get_db),
 ) -> list[SymbolOut]:
     workspace = await workspace_service.get_workspace(db, workspace_id)
-    return await file_service.file_symbols(db, _active_index(workspace), path)
+    return await file_service.file_symbols(
+        db, _active_index(workspace), path, root=workspace.root_path
+    )
 
 
 @router.get("/symbols/search", response_model=list[SymbolOut])

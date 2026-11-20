@@ -26,10 +26,32 @@ class AIProviderView(BaseModel):
     env_keys: list[str] = []
 
 
-class LLMConfigView(BaseModel):
+class LLMProfileView(BaseModel):
+    """已保存的单个对话模型套餐/供应商视图。"""
+
+    id: str
+    name: str
     provider: str
     base_url: str
     model: str
+    models: list[str] = Field(default_factory=list)
+    api_key_set: bool = False
+    api_key_hint: str | None = None
+    protocol: str = "openai"
+    auth_type: str = "api_key"
+    temperature: float = 0.1
+    max_tokens: int = 8192
+    configured: bool = False
+    active: bool = False
+
+
+class LLMConfigView(BaseModel):
+    profile_id: str = ""
+    profile_name: str = ""
+    provider: str
+    base_url: str
+    model: str
+    models: list[str] = Field(default_factory=list)
     api_key_set: bool
     api_key_hint: str | None = None
     temperature: float
@@ -71,6 +93,7 @@ class WebFetchConfigView(BaseModel):
 
 class AIConfigView(BaseModel):
     llm: LLMConfigView
+    llm_profiles: list[LLMProfileView] = Field(default_factory=list)
     embedding: EmbeddingConfigView
     rerank: RerankConfigView
     web_fetch: WebFetchConfigView = Field(default_factory=WebFetchConfigView)
@@ -78,9 +101,23 @@ class AIConfigView(BaseModel):
 
 
 class LLMConfigIn(BaseModel):
+    profile_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="套餐唯一 ID（留空时默认使用 provider 作为套餐 ID）。",
+    )
+    profile_name: str | None = Field(
+        default=None,
+        max_length=120,
+        description="套餐自定义显示名称（如 '星火免费10亿套餐'、'DeepSeek 主力'）。",
+    )
     provider: str
     base_url: str | None = None
     model: str | None = None
+    models: list[str] | None = Field(
+        default=None,
+        description="该套餐下启用并允许在右侧输入框一键切换的模型 ID 列表。",
+    )
     api_key: str | None = Field(
         default=None,
         description="Omit to keep the stored key, send an empty string to clear it.",
@@ -132,6 +169,11 @@ class WebFetchConfigIn(BaseModel):
 
 class AIConfigUpdate(BaseModel):
     llm: LLMConfigIn | None = None
+    delete_profile_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="要删除的已保存模型套餐 ID。",
+    )
     embedding: EmbeddingConfigIn | None = None
     rerank: RerankConfigIn | None = None
     web_fetch: WebFetchConfigIn | None = None

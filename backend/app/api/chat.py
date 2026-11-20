@@ -134,7 +134,9 @@ async def chat_stream(
     workspace = await workspace_service.get_workspace(db, workspace_id)
     prepared = await chat_service.prepare_chat(db, workspace, payload)
 
-    last_event_id = _resolve_last_event_id(request)
+    existing = session_runner.get_run(str(prepared.conversation_id))
+    reusing_active = existing is not None and not existing.finished
+    last_event_id = _resolve_last_event_id(request) if reusing_active else None
     run = await session_runner.get_or_start_run(prepared)
     return _sse_streaming_response(run, last_event_id=last_event_id)
 

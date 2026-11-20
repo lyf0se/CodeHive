@@ -23,10 +23,13 @@ from app.ai.protocols import normalize_protocol
 from app.ai.runtime import (
     DEFAULT_WEB_FETCH_URL,
     AIConfig,
+    LLMProfile,
     current,
     env_config,
+    normalize_profile_models,
     normalize_role_models,
     normalize_web_fetch_url,
+    parse_llm_profiles,
     parse_role_models,
     set_config,
 )
@@ -45,6 +48,7 @@ from app.schemas.ai import (
     EmbeddingConfigView,
     LLMConfigIn,
     LLMConfigView,
+    LLMProfileView,
     RerankConfigIn,
     RerankConfigView,
     WebFetchConfigIn,
@@ -106,6 +110,24 @@ def _normalize_auth_type(
     return raw if raw in _VALID_AUTH_TYPES else "api_key"
 
 
+def _upsert_profile_list(
+    existing: tuple[LLMProfile, ...],
+    profile: LLMProfile,
+) -> tuple[LLMProfile, ...]:
+    """将套餐插入或更新到已保存套餐列表中（保持原有顺序）。"""
+    updated: list[LLMProfile] = []
+    found = False
+    for item in existing:
+        if item.id == profile.id:
+            updated.append(profile)
+            found = True
+        else:
+            updated.append(item)
+    if not found:
+        updated.append(profile)
+    return tuple(updated)
+
+
 def config_from_row(row: AISettings) -> AIConfig:
     raw_roles = (getattr(row, "llm_role_models", "") or "").strip()
     # 数据库存在非空角色模型映射时优先使用，否则回退到 .env 的默认配置。
@@ -114,13 +136,55 @@ def config_from_row(row: AISettings) -> AIConfig:
         if raw_roles
         else parse_role_models(settings.llm_role_models)
     )
+    llm_key = row.llm_api_key or _env_api_key(row.llm_provider, "llm")
+    llm_proto = getattr(row, "llm_protocol", "openai") or "openai"
+    llm_auth = _normalize_auth_type(getattr(row, "llm_auth_type", None))
+    stored_profiles = parse_llm_profiles(getattr(row, "llm_profiles", "") or "")
+
+    # 定位或补齐当前激活套餐
+    matched = next(
+        (
+            p
+            for p in stored_profiles
+            if p.provider == row.llm_provider and p.base_url == row.llm_base_url
+        ),
+        None,
+    ) or next((p for p in stored_profiles if p.provider == row.llm_provider), None)
+    preset = get_llm_provider(row.llm_provider)
+    active_id = matched.id if matched else (row.llm_provider or "default")
+    active_name = (
+        matched.name
+        if matched
+        else (preset.label if preset else (row.llm_provider or "Default"))
+    )
+    active_models = normalize_profile_models(
+        list(matched.models) if matched else None,
+        row.llm_model,
+        row.llm_provider,
+    )
+    if row.llm_base_url and row.llm_model:
+        active_prof = LLMProfile(
+            id=active_id,
+            name=active_name,
+            provider=row.llm_provider,
+            base_url=row.llm_base_url,
+            model=row.llm_model,
+            models=active_models,
+            api_key=llm_key,
+            protocol=llm_proto,
+            auth_type=llm_auth,
+            temperature=row.llm_temperature,
+            max_tokens=row.llm_max_tokens,
+        )
+        stored_profiles = _upsert_profile_list(stored_profiles, active_prof)
+
     return AIConfig(
         llm_provider=row.llm_provider,
         llm_base_url=row.llm_base_url,
         llm_model=row.llm_model,
-        llm_api_key=row.llm_api_key or _env_api_key(row.llm_provider, "llm"),
-        llm_protocol=getattr(row, "llm_protocol", "openai") or "openai",
-        llm_auth_type=_normalize_auth_type(getattr(row, "llm_auth_type", None)),
+        llm_api_key=llm_key,
+        llm_protocol=llm_proto,
+        llm_auth_type=llm_auth,
         llm_temperature=row.llm_temperature,
         llm_max_tokens=row.llm_max_tokens,
         embedding_provider=row.embedding_provider,
@@ -141,6 +205,8 @@ def config_from_row(row: AISettings) -> AIConfig:
         web_fetch_api_key=(
             getattr(row, "web_fetch_api_key", "") or settings.web_fetch_api_key
         ),
+        llm_profile_id=active_id,
+        llm_profiles=stored_profiles,
     )
 
 
@@ -154,6 +220,11 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
     row.llm_role_models = (
         json.dumps(config.role_models, ensure_ascii=False)
         if config.role_models
+        else ""
+    )
+    row.llm_profiles = (
+        json.dumps([p.to_dict() for p in config.llm_profiles], ensure_ascii=False)
+        if config.llm_profiles
         else ""
     )
     row.llm_temperature = config.llm_temperature
@@ -320,51 +391,119 @@ def _provider_or_400(preset: ProviderPreset | None, provider_id: str) -> Provide
 def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
     # 目录里没有的 provider id 允许当"自定义供应商"使用：只要给了 base_url，
     # 就是合法的 OpenAI 兼容端点（前端可自由填供应商名，不再 400 拦下保存）。
-    preset = get_llm_provider(data.provider)
-    if preset is None and not (data.base_url or "").strip():
+    provider_id = data.provider.strip()
+    preset = get_llm_provider(provider_id)
+    requested_profile_id = (data.profile_id or "").strip()
+    existing_prof = (
+        next((p for p in config.llm_profiles if p.id == requested_profile_id), None)
+        if requested_profile_id
+        else next((p for p in config.llm_profiles if p.id == provider_id or p.provider == provider_id), None)
+    )
+    same_provider_as_active = provider_id == config.llm_provider
+
+    fallback_base_url = (
+        existing_prof.base_url
+        if existing_prof is not None
+        else (preset.base_url if preset is not None else (config.llm_base_url if same_provider_as_active else ""))
+    )
+    if preset is None and not (data.base_url or fallback_base_url or "").strip():
         raise AppError(
             400,
             "unknown_provider",
             f"Unknown provider: {data.provider}（自定义供应商需要填写 API 地址）",
         )
     base_url = _validate_base_url(
-        data.base_url
-        if data.base_url is not None
-        else (preset.base_url if preset is not None else config.llm_base_url),
+        data.base_url if data.base_url is not None else fallback_base_url,
         allow_empty=False,
     )
-    default_model = preset.default_model if preset is not None else ""
+    default_model = (
+        existing_prof.model
+        if existing_prof is not None
+        else (preset.default_model if preset is not None else (config.llm_model if same_provider_as_active else ""))
+    )
     model = (data.model or default_model or config.llm_model).strip()
     if not model:
         raise AppError(400, "invalid_model", "Model id is required")
-    key = config.llm_api_key if data.api_key is None else data.api_key.strip()
+
+    stored_base_for_check = (
+        existing_prof.base_url
+        if existing_prof is not None
+        else config.llm_base_url
+    )
+    stored_key_for_check = (
+        existing_prof.api_key
+        if existing_prof is not None
+        else (config.llm_api_key if same_provider_as_active else (_env_api_key(provider_id, "llm") or config.llm_api_key))
+    )
+    key = (
+        (existing_prof.api_key if existing_prof is not None else (config.llm_api_key if same_provider_as_active else _env_api_key(provider_id, "llm")))
+        if data.api_key is None
+        else data.api_key.strip()
+    )
     _require_key_for_base_url_change(
-        old_base_url=config.llm_base_url,
+        old_base_url=stored_base_for_check,
         new_base_url=base_url,
         key_provided=data.api_key is not None,
-        stored_key=config.llm_api_key,
+        stored_key=stored_key_for_check,
         label="LLM",
     )
-    temperature = config.llm_temperature
+    temperature = existing_prof.temperature if existing_prof is not None else config.llm_temperature
     if data.temperature is not None:
         temperature = min(2.0, max(0.0, float(data.temperature)))
-    max_tokens = config.llm_max_tokens
+    max_tokens = existing_prof.max_tokens if existing_prof is not None else config.llm_max_tokens
     if data.max_tokens is not None:
         max_tokens = min(32768, max(64, int(data.max_tokens)))
+    fallback_auth = existing_prof.auth_type if existing_prof is not None else config.llm_auth_type
     auth_type = _normalize_auth_type(
         data.auth_type,
-        fallback=config.llm_auth_type,
+        fallback=fallback_auth,
         strict=True,
     )
+    fallback_proto = existing_prof.protocol if existing_prof is not None else config.llm_protocol
+    protocol = normalize_protocol(data.protocol or fallback_proto)
     role_models = (
         dict(config.role_models)
         if data.role_models is None
         else normalize_role_models(data.role_models)
     )
+
+    resolved_provider = preset.id if preset is not None else provider_id
+    resolved_profile_id = (
+        requested_profile_id
+        or (existing_prof.id if existing_prof is not None else resolved_provider)
+    )
+    default_profile_name = (
+        existing_prof.name
+        if existing_prof is not None
+        else (preset.label if preset is not None else resolved_provider)
+    )
+    resolved_profile_name = (data.profile_name or "").strip() or default_profile_name
+    resolved_models = normalize_profile_models(
+        data.models
+        if data.models is not None
+        else (list(existing_prof.models) if existing_prof is not None else None),
+        model,
+        resolved_provider,
+    )
+    updated_profile = LLMProfile(
+        id=resolved_profile_id,
+        name=resolved_profile_name,
+        provider=resolved_provider,
+        base_url=base_url,
+        model=model,
+        models=resolved_models,
+        api_key=key,
+        protocol=protocol,
+        auth_type=auth_type,
+        temperature=temperature,
+        max_tokens=max_tokens,
+    )
+    updated_profiles = _upsert_profile_list(config.llm_profiles, updated_profile)
+
     return replace(
         config,
-        llm_provider=preset.id if preset is not None else data.provider.strip(),
-        llm_protocol=normalize_protocol(data.protocol or config.llm_protocol),
+        llm_provider=resolved_provider,
+        llm_protocol=protocol,
         llm_auth_type=auth_type,
         llm_base_url=base_url,
         llm_model=model,
@@ -372,6 +511,8 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         llm_temperature=temperature,
         llm_max_tokens=max_tokens,
         role_models=role_models,
+        llm_profile_id=resolved_profile_id,
+        llm_profiles=updated_profiles,
     )
 
 
@@ -457,6 +598,24 @@ def _apply_web_fetch(config: AIConfig, data: WebFetchConfigIn) -> AIConfig:
 
 
 def build_draft(config: AIConfig, payload: AIConfigUpdate) -> AIConfig:
+    if payload.delete_profile_id:
+        del_id = payload.delete_profile_id.strip()
+        remaining = tuple(p for p in config.llm_profiles if p.id != del_id)
+        config = replace(config, llm_profiles=remaining)
+        if config.llm_profile_id == del_id and remaining:
+            first = remaining[0]
+            config = replace(
+                config,
+                llm_profile_id=first.id,
+                llm_provider=first.provider,
+                llm_base_url=first.base_url,
+                llm_model=first.model,
+                llm_api_key=first.api_key,
+                llm_protocol=first.protocol,
+                llm_auth_type=first.auth_type,
+                llm_temperature=first.temperature,
+                llm_max_tokens=first.max_tokens,
+            )
     if payload.llm is not None:
         config = _apply_llm(config, payload.llm)
     if payload.embedding is not None:
@@ -515,11 +674,66 @@ def _provider_view(preset: ProviderPreset) -> AIProviderView:
 
 
 def view_of(config: AIConfig) -> AIConfigView:
+    active_id = config.llm_profile_id or config.llm_provider
+    active_prof = next((p for p in config.llm_profiles if p.id == active_id), None)
+    preset = get_llm_provider(config.llm_provider)
+    active_name = (
+        active_prof.name
+        if active_prof is not None
+        else (preset.label if preset is not None else config.llm_provider)
+    )
+    active_models = list(
+        active_prof.models
+        if active_prof is not None and active_prof.models
+        else normalize_profile_models(None, config.llm_model, config.llm_provider)
+    )
+    profile_views = [
+        LLMProfileView(
+            id=prof.id,
+            name=prof.name,
+            provider=prof.provider,
+            base_url=prof.base_url,
+            model=prof.model,
+            models=list(prof.models),
+            api_key_set=bool(prof.api_key or _env_api_key(prof.provider, "llm")),
+            api_key_hint=_mask(prof.api_key or _env_api_key(prof.provider, "llm")),
+            protocol=prof.protocol,
+            auth_type=prof.auth_type,
+            temperature=prof.temperature,
+            max_tokens=prof.max_tokens,
+            configured=prof.configured or bool(_env_api_key(prof.provider, "llm")),
+            active=(prof.id == active_id),
+        )
+        for prof in config.llm_profiles
+    ]
+    if not profile_views and config.llm_base_url and config.llm_model:
+        profile_views.append(
+            LLMProfileView(
+                id=active_id,
+                name=active_name,
+                provider=config.llm_provider,
+                base_url=config.llm_base_url,
+                model=config.llm_model,
+                models=active_models,
+                api_key_set=bool(config.llm_api_key),
+                api_key_hint=_mask(config.llm_api_key),
+                protocol=config.llm_protocol,
+                auth_type=config.llm_auth_type,
+                temperature=config.llm_temperature,
+                max_tokens=config.llm_max_tokens,
+                configured=config.llm_configured,
+                active=True,
+            )
+        )
+
     return AIConfigView(
         llm=LLMConfigView(
+            profile_id=active_id,
+            profile_name=active_name,
             provider=config.llm_provider,
             base_url=config.llm_base_url,
             model=config.llm_model,
+            models=active_models,
             api_key_set=bool(config.llm_api_key),
             api_key_hint=_mask(config.llm_api_key),
             temperature=config.llm_temperature,
@@ -529,6 +743,7 @@ def view_of(config: AIConfig) -> AIConfigView:
             auth_type=config.llm_auth_type,
             role_models=dict(config.role_models),
         ),
+        llm_profiles=profile_views,
         embedding=EmbeddingConfigView(
             provider=config.embedding_provider,
             base_url=config.embedding_base_url,

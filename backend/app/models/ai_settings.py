@@ -34,6 +34,8 @@ class AISettings(Base, TimestampMixin):
     llm_max_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=2048)
     # 按角色覆写的模型路由 JSON 映射（例如 subagent / compaction / planner）
     llm_role_models: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # 已配置的多个对话模型套餐/供应商列表 JSON（每个套餐独立保存 base_url / api_key / models 等）
+    llm_profiles: Mapped[str] = mapped_column(Text, nullable=False, default="")
 
     embedding_provider: Mapped[str] = mapped_column(String(48), nullable=False, default="hash")
     embedding_base_url: Mapped[str] = mapped_column(String(400), nullable=False, default="")

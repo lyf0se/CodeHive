@@ -32,10 +32,10 @@ export function Label({
 }) {
   return (
     <div className={cn("mb-1.5 flex items-center justify-between", className)}>
-      <span className="text-meta font-medium uppercase tracking-[0.08em] text-slate-500">
+      <span className="text-[12px] font-medium tracking-[0.04em] text-slate-400">
         {children}
       </span>
-      {hint ? <span className="text-meta text-slate-600">{hint}</span> : null}
+      {hint ? <span className="text-[12px] text-slate-500">{hint}</span> : null}
     </div>
   );
 }

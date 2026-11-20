@@ -147,8 +147,38 @@ async def read_file(workspace: Workspace, relative: str) -> FileContent:
 
 
 async def file_symbols(
-    db: AsyncSession, index_job_id: uuid.UUID, path: str
+    db: AsyncSession,
+    index_job_id: uuid.UUID,
+    path: str,
+    *,
+    root: Path | str | None = None,
 ) -> list[SymbolOut]:
+    from app.kb.hot_graph import _norm_path, get_hot_graph
+
+    norm_rel = _norm_path(path)
+    hot = get_hot_graph()
+
+    # 若热层存在该文件的最新脏快照，优先返回热层实时 AST 符号。
+    if root is not None and norm_rel and hot.get_file(root, norm_rel) is not None:
+        hot_pairs = hot.symbols_for_path(root, norm_rel, limit=500)
+        if hot_pairs:
+            return [
+                SymbolOut(
+                    id=sym.id,
+                    name=sym.name,
+                    qualified_name=sym.qualified_name,
+                    kind=sym.kind,
+                    language=sym.language,
+                    path=file_path,
+                    start_line=sym.start_line,
+                    end_line=sym.end_line,
+                    signature=sym.signature,
+                    docstring=sym.docstring,
+                )
+                for sym, file_path in hot_pairs
+                if sym.kind != "module"
+            ]
+
     rows = (
         await db.execute(
             select(Symbol, RepoFile.path)
@@ -157,21 +187,44 @@ async def file_symbols(
             .order_by(Symbol.start_line)
         )
     ).all()
-    return [
-        SymbolOut(
-            id=symbol.id,
-            name=symbol.name,
-            qualified_name=symbol.qualified_name,
-            kind=symbol.kind,
-            language=symbol.language,
-            path=file_path,
-            start_line=symbol.start_line,
-            end_line=symbol.end_line,
-            signature=symbol.signature,
-            docstring=symbol.docstring,
-        )
-        for symbol, file_path in rows
-    ]
+    if rows:
+        return [
+            SymbolOut(
+                id=symbol.id,
+                name=symbol.name,
+                qualified_name=symbol.qualified_name,
+                kind=symbol.kind,
+                language=symbol.language,
+                path=file_path,
+                start_line=symbol.start_line,
+                end_line=symbol.end_line,
+                signature=symbol.signature,
+                docstring=symbol.docstring,
+            )
+            for symbol, file_path in rows
+        ]
+
+    # 若快照库中尚无该文件（如 Coding Agent 刚新建的文件），即时用热层解析返回符号大纲。
+    if root is not None and norm_rel:
+        hot.update_file(root, norm_rel)
+        hot_pairs = hot.symbols_for_path(root, norm_rel, limit=500)
+        return [
+            SymbolOut(
+                id=sym.id,
+                name=sym.name,
+                qualified_name=sym.qualified_name,
+                kind=sym.kind,
+                language=sym.language,
+                path=file_path,
+                start_line=sym.start_line,
+                end_line=sym.end_line,
+                signature=sym.signature,
+                docstring=sym.docstring,
+            )
+            for sym, file_path in hot_pairs
+            if sym.kind != "module"
+        ]
+    return []
 
 
 async def symbol_chunks(

@@ -203,8 +203,8 @@ export function ModelDirectorySection({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <div className="text-ui font-medium text-slate-200">{t("ai.dirTitle")}</div>
-          <p className="mt-0.5 text-micro text-slate-600">
+          <div className="text-[13px] font-medium text-slate-200">{t("ai.dirTitle")}</div>
+          <p className="mt-0.5 text-[12px] text-slate-600">
             {rows.length ? t("ai.dirCustom") : t("ai.dirPreset")}
           </p>
         </div>
@@ -334,21 +334,21 @@ export function ModelDirectorySection({
                 <Input
                   value={entry.model_id}
                   onChange={(event) => patch(entry, { model_id: event.target.value })}
-                  className="h-8 flex-[1.2] font-mono text-meta"
+                  className="h-8 flex-[1.2] font-mono text-[12px]"
                   spellCheck={false}
                 />
                 <Input
                   value={entry.display_name}
                   onChange={(event) => patch(entry, { display_name: event.target.value })}
                   placeholder={t("ai.dirDisplayName")}
-                  className="h-8 flex-1 text-meta"
+                  className="h-8 flex-1 text-[12px]"
                 />
                 <button
                   type="button"
                   onClick={() => onPickActive(entry.model_id)}
                   title={t("ai.dirUseAsChat")}
                   className={cn(
-                    "shrink-0 rounded px-1.5 py-1 text-micro transition",
+                    "shrink-0 rounded px-1.5 py-1 text-[12px] transition",
                     isActive
                       ? "bg-accent/15 text-accent"
                       : "text-slate-500 hover:bg-white/[0.06] hover:text-slate-200",

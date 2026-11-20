@@ -4,7 +4,6 @@ import {
   ChevronRight,
   Copy,
   FileCode2,
-  FlaskConical,
   Folder,
   FolderOpen,
   GitBranch,
@@ -18,7 +17,6 @@ import { toast } from "sonner";
 import { FileTree } from "@/components/code/FileTree";
 import { SymbolPane } from "@/components/code/SymbolPane";
 import { DocsView } from "@/features/docs/DocsView";
-import { StatusBadge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
 import { PaneHeader } from "@/components/ui/PaneHeader";
@@ -27,7 +25,7 @@ import type { SideView } from "@/components/layout/ActivityBar";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import type { GitChange, Workspace, Worktree } from "@/lib/types";
-import { cn, timeAgo } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 
 export function SidePanel({
   workspace,
@@ -74,9 +72,7 @@ export function SidePanel({
                   ? "search.title"
                   : view === "docs"
                     ? "nav.docs"
-                    : view === "scm"
-                      ? "nav.sourceControl"
-                      : "nav.tests",
+                    : "nav.sourceControl",
               )
         }
         tabs={
@@ -115,10 +111,8 @@ export function SidePanel({
           <SearchView workspaceId={workspaceId} onOpen={openFile} />
         ) : view === "docs" ? (
           <DocsView workspaceId={workspaceId} />
-        ) : view === "scm" ? (
-          <ScmView workspaceId={workspaceId} onOpen={openFile} onOpenDiff={openDiff} />
         ) : (
-          <TestsView workspaceId={workspaceId} />
+          <ScmView workspaceId={workspaceId} onOpen={openFile} onOpenDiff={openDiff} />
         )}
       </div>
     </aside>
@@ -188,47 +182,6 @@ function SearchView({
           </button>
         ))}
       </div>
-    </div>
-  );
-}
-
-function TestsView({ workspaceId }: { workspaceId: string }) {
-  const { t } = useI18n();
-  const navigate = useNavigate();
-  const tests = useQuery({
-    queryKey: ["side-tests", workspaceId],
-    queryFn: () => api.listTests(workspaceId),
-    refetchInterval: 5000,
-  });
-
-  if (tests.isLoading) return <PageLoading label={t("common.loading")} />;
-
-  return (
-    <div className="h-full overflow-y-auto p-1">
-      {(tests.data ?? []).length ? (
-        (tests.data ?? []).map((run) => (
-          <button
-            key={run.id}
-            type="button"
-            onClick={() => navigate(`/w/${workspaceId}/tests`)}
-            className="mb-0.5 flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition hover:bg-white/[0.04]"
-          >
-            <StatusBadge status={run.status} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate font-mono text-micro text-slate-300">
-                {run.command || t("nav.tests")}
-              </span>
-              <span className="mt-0.5 flex items-center gap-1.5 font-mono text-tiny text-slate-600">
-                <FlaskConical className="h-2.5 w-2.5" />
-                {timeAgo(run.created_at)}
-                {run.summary?.passed ? ` · ${run.summary.passed} passed` : ""}
-              </span>
-            </span>
-          </button>
-        ))
-      ) : (
-        <p className="px-2 py-3 text-micro text-slate-600">{t("panel.noTests")}</p>
-      )}
     </div>
   );
 }

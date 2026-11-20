@@ -596,8 +596,20 @@ async def _stream_answer(
 
 
     if not content:
-
-        content = _fallback_answer(prepared.hits)
+        tool_steps = [s for s in steps if s.get("tool")]
+        if gateway.configured and tool_steps:
+            ok_steps = [s for s in tool_steps if s.get("status") == "done"]
+            err_steps = [s for s in tool_steps if s.get("status") == "error"]
+            if err_steps and not ok_steps:
+                last_err = str(err_steps[-1].get("summary") or "工具调用参数异常")
+                content = f"本轮工具调用未能完成（`{err_steps[-1].get('tool')}`：{last_err}）。请重试或将任务拆分为更小步骤。"
+            else:
+                tools_used = "、".join(
+                    dict.fromkeys(str(s.get("tool")) for s in tool_steps if s.get("tool"))
+                )
+                content = f"已完成本轮操作（共执行 {len(tool_steps)} 步工具调用：{tools_used}）。"
+        else:
+            content = _fallback_answer(prepared.hits)
 
         yield "delta", {"text": content}
 

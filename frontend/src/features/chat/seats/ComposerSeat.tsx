@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import {
   ArrowUp,
+  Check,
+  ChevronDown,
   ChevronRight,
   Clock3,
   Container,
@@ -8,12 +10,14 @@ import {
   ListTodo,
   MessageSquarePlus,
   Plus,
+  Settings2,
   Sparkles,
   Square,
   X,
 } from "lucide-react";
 
 import { useI18n } from "@/i18n";
+import type { LLMProfileView } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import type { SendBehavior } from "@/store/sendBehavior";
 import type { QueuedMessage } from "../chatQueue";
@@ -75,6 +79,9 @@ export function ComposerSeat({
   onSubmitPrompt,
   usedPct,
   modelLabel,
+  activeProfileId,
+  llmProfiles = [],
+  onSelectModel,
   onOpenContext,
   onOpenModelSettings,
   activeMode,
@@ -121,6 +128,12 @@ export function ComposerSeat({
   usedPct: number;
   /** 当前模型名（编排层来自 ai-config 查询；空值时 seat 回退为 —）。 */
   modelLabel: string | undefined;
+  /** 当前激活套餐 ID */
+  activeProfileId?: string;
+  /** 已配置的模型套餐列表，供右下角模型选择器弹出切换 */
+  llmProfiles?: LLMProfileView[];
+  /** 在弹出菜单里点击具体套餐下的模型进行一键切换 */
+  onSelectModel?: (profileId: string, provider: string, modelId: string) => void;
   onOpenContext: () => void;
   onOpenModelSettings: () => void;
   activeMode?: { type: "plan" | "goal" | "skill"; name?: string } | null;
@@ -129,6 +142,8 @@ export function ComposerSeat({
   const { t } = useI18n();
   const [deleteArmed, setDeleteArmed] = useState(false);
   const deleteArmedTimeoutRef = useRef<number | null>(null);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const modelPickerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     return () => {
@@ -137,6 +152,31 @@ export function ComposerSeat({
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!modelPickerOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (modelPickerRef.current?.contains(target)) return;
+      setModelPickerOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setModelPickerOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [modelPickerOpen]);
+
+  const selectableProfiles = llmProfiles.filter(
+    (profile) => profile.configured || profile.active || profile.models.length > 0,
+  );
   return (
     <div className="shrink-0 border-t border-line p-2">
       <div className="relative rounded-2xl border border-line bg-ink-950/60 p-2 transition focus-within:border-accent/35">
@@ -491,18 +531,138 @@ export function ComposerSeat({
             >
               <ContextRing pct={hasConversation ? usedPct : 0} size={12} />
             </button>
-            <button
-              type="button"
-              onClick={onOpenModelSettings}
-              title={t("chat.modelSettings")}
-              aria-label={t("chat.modelSettings")}
-              className="hidden min-w-0 items-center gap-0.5 font-mono text-tiny text-slate-500 transition hover:text-slate-200 sm:flex"
-            >
-              <span className="max-w-[130px] truncate">
-                {modelLabel || "—"}
-              </span>
-              <ChevronRight className="h-3 w-3 shrink-0 rotate-90 text-slate-600" />
-            </button>
+            <div ref={modelPickerRef} className="relative">
+              <button
+                type="button"
+                data-testid="composer-model-picker-trigger"
+                onClick={() => setModelPickerOpen((open) => !open)}
+                title={t("chat.modelSelect")}
+                aria-label={t("chat.modelSelect")}
+                aria-expanded={modelPickerOpen}
+                className={cn(
+                  "flex h-6 min-w-0 items-center gap-1 rounded-full border px-2 font-mono text-micro transition",
+                  modelPickerOpen
+                    ? "border-accent/50 bg-accent/15 text-accent"
+                    : "border-line bg-white/[0.02] text-slate-300 hover:border-line-strong hover:bg-white/[0.05] hover:text-slate-100",
+                )}
+              >
+                <Sparkles className="h-2.5 w-2.5 shrink-0 text-accent" />
+                <span className="max-w-[130px] truncate">
+                  {modelLabel || "—"}
+                </span>
+                <ChevronDown
+                  className={cn(
+                    "h-3 w-3 shrink-0 text-slate-500 transition-transform",
+                    modelPickerOpen && "rotate-180 text-accent",
+                  )}
+                />
+              </button>
+
+              {modelPickerOpen ? (
+                <div
+                  data-testid="composer-model-picker-popover"
+                  className="absolute bottom-full right-0 z-30 mb-2 w-72 overflow-hidden rounded-xl border border-line bg-ink-900 shadow-2xl"
+                >
+                  <div className="flex items-center justify-between border-b border-line/70 px-3 py-2">
+                    <span className="font-mono text-tiny uppercase tracking-[0.08em] text-slate-400">
+                      {t("chat.modelSelectTitle")}
+                    </span>
+                  </div>
+
+                  <div className="max-h-64 overflow-y-auto p-1.5 space-y-1.5">
+                    {selectableProfiles.length > 0 ? (
+                      selectableProfiles.map((profile) => {
+                        const isProfileActive =
+                          (activeProfileId ? profile.id === activeProfileId : profile.active);
+                        const models =
+                          profile.models && profile.models.length > 0
+                            ? profile.models
+                            : profile.model
+                              ? [profile.model]
+                              : [];
+                        return (
+                          <div
+                            key={profile.id}
+                            className="rounded-lg border border-line/50 bg-white/[0.02] p-1"
+                          >
+                            <div className="flex items-center gap-1.5 px-2 py-1">
+                              <span
+                                className={cn(
+                                  "h-1.5 w-1.5 shrink-0 rounded-full",
+                                  profile.configured ? "bg-mint" : "bg-amber",
+                                )}
+                              />
+                              <span className="truncate text-micro font-medium text-slate-300">
+                                {profile.name}
+                              </span>
+                              {profile.api_key_hint ? (
+                                <span className="ml-auto shrink-0 font-mono text-[10px] text-slate-500">
+                                  {profile.api_key_hint}
+                                </span>
+                              ) : null}
+                            </div>
+
+                            <div className="mt-0.5 space-y-0.5">
+                              {models.map((mId) => {
+                                const isCurrent =
+                                  isProfileActive && mId === modelLabel;
+                                return (
+                                  <button
+                                    key={`${profile.id}-${mId}`}
+                                    type="button"
+                                    data-testid={`picker-model-${profile.id}-${mId}`}
+                                    onClick={() => {
+                                      setModelPickerOpen(false);
+                                      if (onSelectModel) {
+                                        onSelectModel(profile.id, profile.provider, mId);
+                                      } else {
+                                        onOpenModelSettings();
+                                      }
+                                    }}
+                                    className={cn(
+                                      "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left font-mono text-micro transition",
+                                      isCurrent
+                                        ? "bg-accent/15 text-accent font-medium"
+                                        : "text-slate-300 hover:bg-black/[0.05] dark:hover:bg-white/[0.06]",
+                                    )}
+                                  >
+                                    <span className="truncate">{mId}</span>
+                                    {isCurrent ? (
+                                      <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-accent">
+                                        <Check className="h-3 w-3" />
+                                      </span>
+                                    ) : null}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <div className="px-2.5 py-3 text-center text-micro text-slate-500">
+                        {t("chat.modelEmpty")}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="border-t border-line/70 bg-white/[0.01] p-1">
+                    <button
+                      type="button"
+                      data-testid="composer-open-model-settings"
+                      onClick={() => {
+                        setModelPickerOpen(false);
+                        onOpenModelSettings();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-micro text-slate-300 transition hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-slate-100"
+                    >
+                      <Settings2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <span>{t("chat.modelManagePlans")}</span>
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
             {pending ? (
               !input.trim() ? (
                 <button

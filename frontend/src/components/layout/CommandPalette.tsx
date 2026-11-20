@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BookOpen,
-  FlaskConical,
   Folder,
   MessageSquare,
   PanelBottom,
@@ -100,13 +99,6 @@ export function CommandPalette({
           label: t("cmd.docs"),
           icon: BookOpen,
           action: onOpenDocs,
-        },
-        {
-          id: "tests",
-          group: t("cmd.actions"),
-          label: t("cmd.tests"),
-          icon: FlaskConical,
-          action: () => navigate(`/w/${current.id}/tests`),
         },
         {
           id: "reindex",

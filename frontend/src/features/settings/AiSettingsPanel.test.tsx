@@ -353,4 +353,92 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
       );
     });
   });
+
+  it("支持多套餐展示、一键切换套餐、新增套餐与添加套餐内模型", async () => {
+    const user = userEvent.setup();
+    const initial: AIConfig = {
+      ...makeConfig({
+        profile_id: "plan-spark",
+        profile_name: "讯飞星火免费套餐",
+        provider: "openai",
+        model: "gpt-4o",
+        models: ["gpt-4o", "gpt-4o-mini"],
+      }),
+      llm_profiles: [
+        {
+          id: "plan-spark",
+          name: "讯飞星火免费套餐",
+          provider: "openai",
+          base_url: "https://api.openai.com/v1",
+          model: "gpt-4o",
+          models: ["gpt-4o", "gpt-4o-mini"],
+          api_key_set: true,
+          api_key_hint: "••••1234",
+          protocol: "openai",
+          auth_type: "api_key",
+          temperature: 0.1,
+          max_tokens: 4096,
+          configured: true,
+          active: true,
+        },
+        {
+          id: "plan-ollama",
+          name: "本地 Ollama 套餐",
+          provider: "ollama",
+          base_url: "http://127.0.0.1:11434/v1",
+          model: "qwen2.5-coder:7b",
+          models: ["qwen2.5-coder:7b"],
+          api_key_set: false,
+          api_key_hint: null,
+          protocol: "openai",
+          auth_type: "none",
+          temperature: 0.1,
+          max_tokens: 4096,
+          configured: true,
+          active: false,
+        },
+      ],
+    };
+    mockedAiConfig.mockResolvedValue(initial);
+    mockedUpdateAiConfig.mockResolvedValue(initial);
+
+    renderPanel();
+
+    expect(await screen.findByTestId("llm-plan-row-plan-spark")).toBeInTheDocument();
+    expect(screen.getByTestId("llm-plan-row-plan-ollama")).toBeInTheDocument();
+
+    // 点击第二个套餐的「切换使用」按钮
+    await user.click(screen.getByTestId("use-plan-plan-ollama"));
+    await waitFor(() => {
+      expect(mockedUpdateAiConfig).toHaveBeenCalledWith({
+        llm: {
+          profile_id: "plan-ollama",
+          provider: "ollama",
+          model: "qwen2.5-coder:7b",
+        },
+      });
+    });
+
+    // 点击「新增套餐」按钮并添加自定义模型 ID
+    await user.click(screen.getByTestId("add-llm-plan-btn"));
+    const planNameInput = screen.getByTestId("llm-plan-name-input");
+    await user.clear(planNameInput);
+    await user.type(planNameInput, "我的新套餐");
+
+    const addModelInput = screen.getByTestId("llm-plan-add-model-input");
+    await user.type(addModelInput, "o3-mini");
+    await user.click(screen.getByTestId("llm-plan-add-model-btn"));
+
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => {
+      expect(mockedUpdateAiConfig).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          llm: expect.objectContaining({
+            profile_name: "我的新套餐",
+            models: expect.arrayContaining(["o3-mini"]),
+          }),
+        }),
+      );
+    });
+  });
 });

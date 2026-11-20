@@ -6,7 +6,6 @@ import { AppShell } from "@/components/layout/AppShell";
 import { AppShellSkeleton } from "@/components/layout/AppShellSkeleton";
 import { Button } from "@/components/ui/Button";
 import SettingsPage from "@/features/settings/SettingsPage";
-import TestsPage from "@/features/tests/TestsPage";
 import WorkspacesPage from "@/features/workspaces/WorkspacesPage";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
@@ -14,7 +13,6 @@ import { useWorkspaceStore } from "@/store/workspace";
 
 // Monaco, Recharts and React Flow are heavy: keep them out of the first load.
 const CodeExplorerPage = lazy(() => import("@/features/explorer/CodeExplorerPage"));
-const CodeMapPage = lazy(() => import("@/features/map/CodeMapPage"));
 const MetricsPage = lazy(() => import("@/features/metrics/MetricsPage"));
 const RunDetailPage = lazy(() => import("@/features/runs/RunDetailPage"));
 
@@ -49,12 +47,12 @@ export default function App() {
         <Route path="/workspaces" element={<WorkspacesPage />} />
         <Route path="/w/:workspaceId" element={<Navigate to="code" replace />} />
         <Route path="/w/:workspaceId/code" element={<CodeExplorerPage />} />
-        <Route path="/w/:workspaceId/map" element={<CodeMapPage />} />
+        <Route path="/w/:workspaceId/map" element={<Navigate to="../code" relative="path" replace />} />
         <Route path="/w/:workspaceId/chat" element={<Navigate to="../code" relative="path" replace />} />
         <Route path="/w/:workspaceId/overview" element={<Navigate to="../code" relative="path" replace />} />
         <Route path="/w/:workspaceId/runs" element={<Navigate to="../code" relative="path" replace />} />
         <Route path="/w/:workspaceId/runs/:runId" element={<RunDetailPage />} />
-        <Route path="/w/:workspaceId/tests" element={<TestsPage />} />
+        <Route path="/w/:workspaceId/tests" element={<Navigate to="../code" relative="path" replace />} />
         <Route path="/w/:workspaceId/metrics" element={<MetricsPage />} />
         <Route path="/w/:workspaceId/settings" element={<SettingsPage />} />
       </Route>
