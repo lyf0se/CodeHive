@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -32,6 +33,12 @@ from app.kb.graph import (
     neighbours,
     shortest_path,
     symbol_paths,
+)
+from app.kb.hot_graph import (
+    HotGraphOverlay,
+    HotSymbol,
+    _norm_path,
+    get_hot_graph,
 )
 from app.kb.registry import detect_language
 from app.kb.relation_meta import relation_confidence, relation_line, relation_origin
@@ -69,7 +76,7 @@ _TYPE_WEIGHTS = {
 
 @dataclass(slots=True)
 class Anchor:
-    symbol: Symbol
+    symbol: Symbol | HotSymbol
     path: str
     score: float
     reason: str
@@ -78,7 +85,7 @@ class Anchor:
 
 @dataclass(slots=True)
 class SourceBlock:
-    symbol: Symbol | None
+    symbol: Symbol | HotSymbol | None
     path: str
     start_line: int
     end_line: int
@@ -180,7 +187,7 @@ async def _lookup_symbols(
     return list(rows)
 
 
-def _symbol_match_score(symbol: Symbol, term: str) -> float:
+def _symbol_match_score(symbol: Symbol | HotSymbol, term: str) -> float:
     term = term.strip()
     simple = term.rsplit(".", 1)[-1]
     if symbol.qualified_name == term:
@@ -192,6 +199,128 @@ def _symbol_match_score(symbol: Symbol, term: str) -> float:
     if symbol.name == simple:
         return 95
     return 70
+
+
+def _is_exact_symbol_match(symbol: Symbol | HotSymbol, term: str) -> bool:
+    """判断符号是否精确匹配检索词（全限定名、后缀限定名或短名相等）。"""
+    simple = term.rsplit(".", 1)[-1]
+    return (
+        symbol.qualified_name == term
+        or symbol.qualified_name.endswith("." + term)
+        or symbol.name == term
+        or symbol.name == simple
+    )
+
+
+async def _lookup_symbols_with_hot(
+    db: AsyncSession,
+    index_job_id: uuid.UUID,
+    root: Path,
+    hot: HotGraphOverlay,
+    term: str,
+    *,
+    limit: int = 12,
+) -> list[tuple[Symbol | HotSymbol, str]]:
+    """合并 DB 冷层与热层符号查找结果，热层有效文件完全取代对应 DB 旧符号。"""
+    cleaned = _normalize_symbol_arg(term)
+    if not cleaned:
+        return []
+    db_rows = await _lookup_symbols(db, index_job_id, cleaned, limit=limit)
+    filtered_db = [
+        (sym, sym_path)
+        for sym, sym_path in db_rows
+        if not hot.has_valid_parsed(root, sym_path)
+    ]
+    hot_rows = hot.lookup_symbols(root, cleaned, limit=limit)
+
+    has_exact = any(
+        _is_exact_symbol_match(sym, cleaned) for sym, _ in filtered_db
+    ) or any(_is_exact_symbol_match(sym, cleaned) for sym, _ in hot_rows)
+    if has_exact:
+        # 存在精确命中时收敛掉热层纯子串模糊匹配，与 DB _lookup_symbols 语义对齐。
+        hot_rows = [
+            (sym, sym_path)
+            for sym, sym_path in hot_rows
+            if _is_exact_symbol_match(sym, cleaned)
+        ]
+
+    merged: list[tuple[Symbol | HotSymbol, str]] = []
+    seen_ids: set[uuid.UUID] = set()
+    for sym, sym_path in (*hot_rows, *filtered_db):
+        if sym.id in seen_ids:
+            continue
+        seen_ids.add(sym.id)
+        merged.append((sym, sym_path))
+    merged.sort(
+        key=lambda item: (-_symbol_match_score(item[0], cleaned), item[0].qualified_name)
+    )
+    return merged[:limit]
+
+
+def _resolve_hot_target(
+    root: Path,
+    hot: HotGraphOverlay,
+    source_path: str,
+    target_name: str,
+) -> tuple[HotSymbol, str] | None:
+    """在热层同文件或工作区中为热层关系边定位目标符号。"""
+    cleaned = target_name.strip()
+    if not cleaned:
+        return None
+    norm_source = _norm_path(source_path)
+    for sym, sym_path in hot.symbols_for_path(root, norm_source, limit=200):
+        if sym_path != norm_source or sym.kind == "module":
+            continue
+        if (
+            sym.qualified_name == cleaned
+            or sym.qualified_name.endswith("." + cleaned)
+            or sym.name == cleaned
+        ):
+            return sym, sym_path
+
+    for sym, sym_path in hot.lookup_symbols(root, cleaned, limit=4):
+        if sym.kind == "module":
+            continue
+        if (
+            sym.qualified_name == cleaned
+            or sym.qualified_name.endswith("." + cleaned)
+            or sym.name == cleaned
+        ):
+            return sym, sym_path
+    return None
+
+
+def _expand_hot_neighbours(
+    root: Path,
+    hot: HotGraphOverlay,
+    anchors: dict[uuid.UUID, Anchor],
+    seeds: Sequence[Anchor],
+) -> None:
+    """沿热层文件最新出边关系补充 1 跳邻接符号，不依赖冷层 DB 入库。"""
+    for seed in seeds:
+        if not getattr(seed.symbol, "is_hot", False):
+            continue
+        for relation in hot.file_relations(root, seed.path):
+            if relation.source_qualified_name != seed.symbol.qualified_name:
+                continue
+            if relation.type not in NEIGHBOR_TYPES:
+                continue
+            resolved = _resolve_hot_target(root, hot, seed.path, relation.target_name)
+            if resolved is None:
+                continue
+            target_sym, target_path = resolved
+            if target_sym.id in anchors:
+                continue
+            weight = _TYPE_WEIGHTS.get(relation.type, 0.4)
+            score = seed.score * 0.55 * weight
+            _add_anchor(
+                anchors,
+                target_sym,
+                target_path,
+                score,
+                "neighbor",
+                distance=1,
+            )
 
 
 def _penalized_path(path: str) -> bool:
@@ -211,7 +340,7 @@ def _penalized_path(path: str) -> bool:
 
 def _add_anchor(
     anchors: dict[uuid.UUID, Anchor],
-    symbol: Symbol,
+    symbol: Symbol | HotSymbol,
     path: str,
     score: float,
     reason: str,
@@ -244,9 +373,10 @@ async def explore(
     include_source: bool = True,
     token_budget: int = DEFAULT_BUDGET,
 ) -> ExploreResult:
-    """在活动索引上执行一次有预算的结构化探索。"""
+    """在活动索引与热层叠加视图上执行一次有预算的结构化探索。"""
     depth = max(0, min(int(depth or 0), 3))
     budget_chars = max(1000, min(int(token_budget or DEFAULT_BUDGET), 16000)) * 4
+    hot = get_hot_graph()
     anchors: dict[uuid.UUID, Anchor] = {}
     file_hits: list[_FileHit] = []
     path_edges: list[Relation] = []
@@ -254,7 +384,9 @@ async def explore(
 
     explicit_terms = [_normalize_symbol_arg(item) for item in symbols if _normalize_symbol_arg(item)]
     for term in explicit_terms:
-        for symbol, symbol_path in await _lookup_symbols(db, index_job_id, term):
+        for symbol, symbol_path in await _lookup_symbols_with_hot(
+            db, index_job_id, root, hot, term
+        ):
             _add_anchor(
                 anchors,
                 symbol,
@@ -263,10 +395,10 @@ async def explore(
                 "named",
             )
 
-    explicit_path = (path or "").strip().replace("\\", "/").lstrip("./")
+    explicit_path = _norm_path(path) if path else ""
     if not explicit_path:
         query_paths = _query_paths(query)
-        explicit_path = query_paths[0] if query_paths else ""
+        explicit_path = _norm_path(query_paths[0]) if query_paths else ""
     if explicit_path:
         file_rows = list(
             (
@@ -297,12 +429,16 @@ async def explore(
                 )
             ).all()
             for symbol, symbol_path in symbol_rows:
+                if hot.has_valid_parsed(root, symbol_path):
+                    continue
                 _add_anchor(anchors, symbol, symbol_path, 90, "path")
+        for hot_symbol, hot_path in hot.symbols_for_path(root, explicit_path):
+            _add_anchor(anchors, hot_symbol, hot_path, 90, "path")
 
     if query:
         for term in query_terms(query, limit=6):
-            for symbol, symbol_path in await _lookup_symbols(
-                db, index_job_id, term, limit=5
+            for symbol, symbol_path in await _lookup_symbols_with_hot(
+                db, index_job_id, root, hot, term, limit=5
             ):
                 exact = symbol.name.lower() == term.lower()
                 _add_anchor(
@@ -313,8 +449,8 @@ async def explore(
                     "query",
                 )
         for term in _query_identifiers(query):
-            for symbol, symbol_path in await _lookup_symbols(
-                db, index_job_id, term, limit=5
+            for symbol, symbol_path in await _lookup_symbols_with_hot(
+                db, index_job_id, root, hot, term, limit=5
             ):
                 _add_anchor(
                     anchors,
@@ -338,10 +474,25 @@ async def explore(
         hit_paths = await symbol_paths(db, index_job_id, hit_symbol_ids)
         for hit in hits:
             if hit.symbol_id is not None and hit.symbol_id in hit_symbols:
+                hit_sym = hit_symbols[hit.symbol_id]
+                sym_path = hit_paths.get(hit.symbol_id, hit.path)
+                if hot.has_valid_parsed(root, sym_path):
+                    hot_sym = hot.find_symbol_in_file(
+                        root, sym_path, hit_sym.qualified_name
+                    )
+                    if hot_sym is not None:
+                        _add_anchor(
+                            anchors,
+                            hot_sym,
+                            _norm_path(sym_path),
+                            55 + min(hit.score * 100, 20),
+                            "search",
+                        )
+                    continue
                 _add_anchor(
                     anchors,
-                    hit_symbols[hit.symbol_id],
-                    hit_paths.get(hit.symbol_id, hit.path),
+                    hit_sym,
+                    sym_path,
                     55 + min(hit.score * 100, 20),
                     "search",
                 )
@@ -356,8 +507,12 @@ async def explore(
                 )
 
     if from_symbol and to_symbol:
-        source_rows = await _lookup_symbols(db, index_job_id, from_symbol, limit=1)
-        target_rows = await _lookup_symbols(db, index_job_id, to_symbol, limit=1)
+        source_rows = await _lookup_symbols_with_hot(
+            db, index_job_id, root, hot, from_symbol, limit=1
+        )
+        target_rows = await _lookup_symbols_with_hot(
+            db, index_job_id, root, hot, to_symbol, limit=1
+        )
         if source_rows and target_rows:
             source_symbol, source_path = source_rows[0]
             target, target_path = target_rows[0]
@@ -371,10 +526,25 @@ async def explore(
                     symbol = node_symbols.get(node_id)
                     if symbol is None:
                         continue
+                    node_path = node_paths.get(node_id, source_path or target_path)
+                    if hot.has_valid_parsed(root, node_path):
+                        hot_node = hot.find_symbol_in_file(
+                            root, node_path, symbol.qualified_name
+                        )
+                        if hot_node is None:
+                            continue
+                        _add_anchor(
+                            anchors,
+                            hot_node,
+                            _norm_path(node_path),
+                            120,
+                            "path",
+                        )
+                        continue
                     _add_anchor(
                         anchors,
                         symbol,
-                        node_paths.get(node_id, source_path or target_path),
+                        node_path,
                         120,
                         "path",
                     )
@@ -387,44 +557,63 @@ async def explore(
             _add_anchor(anchors, target, target_path, 125, "named")
 
     if depth > 0 and anchors:
-        seed_ids = [
+        ranked_seeds = sorted(
+            anchors.values(), key=lambda item: item.score, reverse=True
+        )[:8]
+        db_seed_ids = [
             anchor.symbol.id
-            for anchor in sorted(
-                anchors.values(), key=lambda item: item.score, reverse=True
-            )[:8]
+            for anchor in ranked_seeds
+            if not getattr(anchor.symbol, "is_hot", False)
         ]
-        visited, relations = await neighbours(
-            db,
-            index_job_id,
-            seed_ids,
-            depth=depth,
-            direction="both",
-            types=NEIGHBOR_TYPES,
-            limit=800,
-        )
-        new_ids = [symbol_id for symbol_id in visited if symbol_id not in anchors]
-        new_symbols = await load_symbols(db, index_job_id, new_ids)
-        new_paths = await symbol_paths(db, index_job_id, new_ids)
-        for relation in relations:
-            for endpoint, other in (
-                (relation.source_symbol_id, relation.target_symbol_id),
-                (relation.target_symbol_id, relation.source_symbol_id),
-            ):
-                if other is None or endpoint not in anchors or other in anchors:
-                    continue
-                symbol = new_symbols.get(other)
-                if symbol is None:
-                    continue
-                weight = _TYPE_WEIGHTS.get(relation.type, 0.4)
-                score = anchors[endpoint].score * 0.55 * weight
-                _add_anchor(
-                    anchors,
-                    symbol,
-                    new_paths.get(other, ""),
-                    score,
-                    "neighbor",
-                    distance=1,
-                )
+        if db_seed_ids:
+            visited, relations = await neighbours(
+                db,
+                index_job_id,
+                db_seed_ids,
+                depth=depth,
+                direction="both",
+                types=NEIGHBOR_TYPES,
+                limit=800,
+            )
+            new_ids = [symbol_id for symbol_id in visited if symbol_id not in anchors]
+            new_symbols = await load_symbols(db, index_job_id, new_ids)
+            new_paths = await symbol_paths(db, index_job_id, new_ids)
+            for relation in relations:
+                for endpoint, other in (
+                    (relation.source_symbol_id, relation.target_symbol_id),
+                    (relation.target_symbol_id, relation.source_symbol_id),
+                ):
+                    if other is None or endpoint not in anchors or other in anchors:
+                        continue
+                    symbol = new_symbols.get(other)
+                    if symbol is None:
+                        continue
+                    other_path = new_paths.get(other, "")
+                    weight = _TYPE_WEIGHTS.get(relation.type, 0.4)
+                    score = anchors[endpoint].score * 0.55 * weight
+                    if other_path and hot.has_valid_parsed(root, other_path):
+                        hot_other = hot.find_symbol_in_file(
+                            root, other_path, symbol.qualified_name
+                        )
+                        if hot_other is not None and hot_other.id not in anchors:
+                            _add_anchor(
+                                anchors,
+                                hot_other,
+                                _norm_path(other_path),
+                                score,
+                                "neighbor",
+                                distance=1,
+                            )
+                        continue
+                    _add_anchor(
+                        anchors,
+                        symbol,
+                        other_path,
+                        score,
+                        "neighbor",
+                        distance=1,
+                    )
+        _expand_hot_neighbours(root, hot, anchors, ranked_seeds)
 
     ranked = sorted(anchors.values(), key=lambda item: item.score, reverse=True)
     selected = ranked[:MAX_ANCHORS]
@@ -435,6 +624,24 @@ async def explore(
 
     blocks = _build_blocks(selected, file_hits)
     lines_cache: dict[str, list[str] | None] = {}
+    render_ids = [
+        anchor.symbol.id
+        for anchor in selected
+        if not getattr(anchor.symbol, "is_hot", False)
+    ] + [edge.source_symbol_id for edge in path_edges] + [
+        edge.target_symbol_id for edge in path_edges if edge.target_symbol_id
+    ]
+    rendered_symbols: dict[uuid.UUID, Symbol | HotSymbol] = dict(
+        await load_symbols(db, index_job_id, render_ids)
+    )
+    rendered_paths: dict[uuid.UUID, str] = dict(
+        await symbol_paths(db, index_job_id, render_ids)
+    )
+    for anchor in selected:
+        if getattr(anchor.symbol, "is_hot", False):
+            rendered_symbols[anchor.symbol.id] = anchor.symbol
+            rendered_paths[anchor.symbol.id] = anchor.path
+
     context, citations, omitted, truncated = _render(
         query=query,
         blocks=blocks,
@@ -444,24 +651,14 @@ async def explore(
         include_source=include_source,
         path_edges=path_edges,
         path_note=path_note,
-        symbols=await load_symbols(
-            db,
-            index_job_id,
-            [anchor.symbol.id for anchor in selected]
-            + [edge.source_symbol_id for edge in path_edges]
-            + [edge.target_symbol_id for edge in path_edges if edge.target_symbol_id],
-        ),
-        paths=await symbol_paths(
-            db,
-            index_job_id,
-            [anchor.symbol.id for anchor in selected]
-            + [edge.source_symbol_id for edge in path_edges]
-            + [edge.target_symbol_id for edge in path_edges if edge.target_symbol_id],
-        ),
-        impact=await _impact_context(db, index_job_id, selected),
+        symbols=rendered_symbols,
+        paths=rendered_paths,
+        impact=await _impact_context(db, index_job_id, selected, root=root, hot=hot),
     )
 
-    freshness = await _freshness(root, db, index_job_id, [block.path for block in blocks])
+    freshness = await _freshness(
+        root, db, index_job_id, [block.path for block in blocks], hot=hot
+    )
     notice = freshness.notice()
     if notice:
         context = notice + "\n\n" + context
@@ -646,7 +843,7 @@ def _render(
     include_source: bool,
     path_edges: Sequence[Relation],
     path_note: str,
-    symbols: dict[uuid.UUID, Symbol],
+    symbols: dict[uuid.UUID, Symbol | HotSymbol],
     paths: dict[uuid.UUID, str],
     impact: str,
 ) -> tuple[str, list[dict[str, Any]], list[str], bool]:
@@ -785,74 +982,142 @@ async def _impact_context(
     index_job_id: uuid.UUID,
     anchors: Sequence[Anchor],
     *,
+    root: Path | None = None,
+    hot: HotGraphOverlay | None = None,
     limit: int = 3,
 ) -> str:
-    """紧凑影响面：反向 1 跳的调用方 + 正向未解析边。"""
-    roots = [anchor.symbol.id for anchor in anchors[:limit]]
-    if not roots:
+    """紧凑影响面：反向 1 跳的调用方 + 正向未解析边 + 热层实时出边。"""
+    top_anchors = anchors[:limit]
+    if not top_anchors:
         return ""
+    # 合成的热层 HotSymbol.id 不存在于 DB 中，只用冷层真实符号 ID 查询关系表。
+    db_roots = [
+        anchor.symbol.id
+        for anchor in top_anchors
+        if not getattr(anchor.symbol, "is_hot", False)
+    ]
     result = ""
-    incoming = await fetch_relations(
-        db,
-        index_job_id,
-        roots,
-        direction="in",
-        types=PATH_TYPES,
-        limit=200,
-    )
-    if incoming:
-        source_ids = {relation.source_symbol_id for relation in incoming}
-        source_symbols = await load_symbols(db, index_job_id, source_ids)
-        source_paths = await symbol_paths(db, index_job_id, source_ids)
-        root_names = {
-            anchor.symbol.id: anchor.symbol.name for anchor in anchors[:limit]
-        }
-        grouped: dict[uuid.UUID, list[Relation]] = {}
-        for relation in incoming:
-            if relation.target_symbol_id is not None:
-                grouped.setdefault(relation.target_symbol_id, []).append(relation)
-        lines = ["## 影响面（反向 1 跳）"]
-        for root_id, relations in grouped.items():
-            lines.append(f"- `{root_names.get(root_id, str(root_id))}`：{len(relations)} 个调用方")
-            for relation in relations[:5]:
-                source = source_symbols.get(relation.source_symbol_id)
-                if source is None:
+    seen_unresolved: set[tuple[str, str, str]] = set()
+    if db_roots:
+        incoming = await fetch_relations(
+            db,
+            index_job_id,
+            db_roots,
+            direction="in",
+            types=PATH_TYPES,
+            limit=200,
+        )
+        if incoming:
+            source_ids = {relation.source_symbol_id for relation in incoming}
+            source_symbols = await load_symbols(db, index_job_id, source_ids)
+            source_paths = await symbol_paths(db, index_job_id, source_ids)
+            root_names = {
+                anchor.symbol.id: anchor.symbol.name for anchor in top_anchors
+            }
+            grouped: dict[uuid.UUID, list[Relation]] = {}
+            for relation in incoming:
+                if relation.target_symbol_id is not None:
+                    grouped.setdefault(relation.target_symbol_id, []).append(relation)
+            lines = ["## 影响面（反向 1 跳）"]
+            for root_id, relations in grouped.items():
+                lines.append(
+                    f"- `{root_names.get(root_id, str(root_id))}`：{len(relations)} 个调用方"
+                )
+                for relation in relations[:5]:
+                    source = source_symbols.get(relation.source_symbol_id)
+                    if source is None:
+                        continue
+                    site = relation_line(relation.meta)
+                    path = source_paths.get(source.id, "")
+                    where = f"{path}:{site}" if site else path
+                    lines.append(f"  - `{source.name}`（{where}）")
+            result = "\n".join(lines) + "\n"
+
+        unresolved = await fetch_relations(
+            db,
+            index_job_id,
+            db_roots,
+            direction="out",
+            types=PATH_TYPES,
+            limit=200,
+        )
+        unresolved = [
+            relation for relation in unresolved if relation.target_symbol_id is None
+        ]
+        if unresolved:
+            lines = ["## 未解析引用"]
+            shown = 0
+            for relation in unresolved:
+                simple = relation.target_name.rsplit(".", 1)[-1]
+                if simple.startswith("__") or simple in _NOISE_UNRESOLVED:
                     continue
                 site = relation_line(relation.meta)
-                path = source_paths.get(source.id, "")
-                where = f"{path}:{site}" if site else path
-                lines.append(f"  - `{source.name}`（{where}）")
-        result = "\n".join(lines) + "\n"
+                source = next(
+                    (
+                        anchor.symbol
+                        for anchor in anchors
+                        if anchor.symbol.id == relation.source_symbol_id
+                    ),
+                    None,
+                )
+                where = (
+                    f"{source.name}（{site}）"
+                    if source and site
+                    else (source.name if source else "")
+                )
+                if source is not None:
+                    seen_unresolved.add(
+                        (source.name, relation.target_name, relation.type)
+                    )
+                lines.append(f"- `{where}` → `{relation.target_name}`（{relation.type}）")
+                shown += 1
+                if shown >= 10:
+                    break
+            if shown:
+                result += "\n".join(lines) + "\n"
 
-    unresolved = await fetch_relations(
-        db,
-        index_job_id,
-        roots,
-        direction="out",
-        types=PATH_TYPES,
-        limit=200,
-    )
-    unresolved = [relation for relation in unresolved if relation.target_symbol_id is None]
-    if unresolved:
-        lines = ["## 未解析引用"]
-        shown = 0
-        for relation in unresolved:
-            simple = relation.target_name.rsplit(".", 1)[-1]
-            if simple.startswith("__") or simple in _NOISE_UNRESOLVED:
+    if hot is not None and root is not None:
+        hot_lines: list[str] = []
+        seen_hot_edges: set[tuple[str, str, str, int]] = set()
+        for anchor in top_anchors:
+            if not getattr(anchor.symbol, "is_hot", False):
                 continue
-            site = relation_line(relation.meta)
-            source = next(
-                (anchor.symbol for anchor in anchors if anchor.symbol.id == relation.source_symbol_id),
-                None,
-            )
-            where = f"{source.name}（{site}）" if source and site else (source.name if source else "")
-            lines.append(f"- `{where}` → `{relation.target_name}`（{relation.type}）")
-            shown += 1
-            if shown >= 10:
+            for rel in hot.file_relations(root, anchor.path):
+                if rel.source_qualified_name != anchor.symbol.qualified_name:
+                    continue
+                if rel.type not in PATH_TYPES:
+                    continue
+                simple = rel.target_name.rsplit(".", 1)[-1]
+                if simple.startswith("__") or simple in _NOISE_UNRESOLVED:
+                    continue
+                if (anchor.symbol.name, rel.target_name, rel.type) in seen_unresolved:
+                    continue
+                key = (rel.source_qualified_name, rel.target_name, rel.type, rel.line)
+                if key in seen_hot_edges:
+                    continue
+                seen_hot_edges.add(key)
+                where = (
+                    f"{anchor.symbol.name}（{rel.line}）"
+                    if rel.line
+                    else anchor.symbol.name
+                )
+                hot_lines.append(f"- `{where}` → `{rel.target_name}`（{rel.type}）")
+                if len(hot_lines) >= 10:
+                    break
+            if len(hot_lines) >= 10:
                 break
-        if shown:
-            result += "\n".join(lines) + "\n"
+        if hot_lines:
+            result += "\n".join(["## 实时调用与引用（热层）", *hot_lines]) + "\n"
     return result
+
+
+def _collect_fresh_hot_paths(
+    hot: HotGraphOverlay,
+    root: Path,
+    paths: Sequence[str],
+) -> set[str]:
+    """在工作线程中校验哪些路径拥有与当前磁盘一致且无语法错的热层快照。"""
+    return {_norm_path(path) for path in paths if hot.is_snapshot_fresh(root, path)}
 
 
 async def _freshness(
@@ -860,6 +1125,8 @@ async def _freshness(
     db: AsyncSession,
     index_job_id: uuid.UUID,
     paths: Sequence[str],
+    *,
+    hot: HotGraphOverlay | None = None,
 ) -> FreshnessReport:
     unique_paths = list(dict.fromkeys(path for path in paths if path))
     if not unique_paths:
@@ -874,4 +1141,20 @@ async def _freshness(
             )
         ).scalars()
     )
-    return await check_files(root, rows)
+    fresh_hot_paths: set[str] = set()
+    if hot is not None:
+        fresh_hot_paths = await asyncio.to_thread(
+            _collect_fresh_hot_paths, hot, root, unique_paths
+        )
+    if not fresh_hot_paths:
+        return await check_files(root, rows)
+
+    # 已被热层实时覆盖且无语法错的文件不再按冷层旧快照报 stale。
+    cold_rows = [row for row in rows if _norm_path(row.path) not in fresh_hot_paths]
+    report = await check_files(root, cold_rows)
+    if report.stale:
+        report.stale = [
+            item for item in report.stale if _norm_path(item) not in fresh_hot_paths
+        ]
+    report.checked += len(fresh_hot_paths)
+    return report

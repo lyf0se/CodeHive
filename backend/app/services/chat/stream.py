@@ -59,6 +59,7 @@ from app.harness.sse_ingest import (
 )
 
 from app.kb.citations import normalize_citations, verify_references
+from app.kb.hot_graph import get_index_scheduler
 
 from app.skills.commands import fill_command, is_dangerous_command, run_command
 
@@ -781,6 +782,12 @@ async def _stream_answer(
             metrics.record("chat.memory_extract_failed")
 
             logger.warning("could not schedule memory extraction", exc_info=True)
+
+    if prepared.workspace_id is not None:
+        try:
+            await get_index_scheduler().flush_now(prepared.workspace_id)
+        except Exception:
+            logger.warning("could not flush debounced index scheduler", exc_info=True)
 
     yield "done", _done_payload(
 

@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Collection, Sequence
 
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -53,10 +53,43 @@ KIND_LABELS = {
 }
 
 _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[一-鿿]{2,}")
+STALE_MEMORY_MARKER = " · [关联代码已变更，参考前请核实]"
 
 
 def _normalize(value: Any) -> str:
     return " ".join(str(value or "").split())
+
+
+def _normalize_rel_path(path: Any) -> str:
+    """规范化工作区相对路径：统一 `/`，去多余斜杠、前导 `./` 与尾随 `/`。"""
+    text = str(path or "").strip().replace("\\", "/")
+    if not text:
+        return ""
+    text = re.sub(r"/+", "/", text)
+    while text.startswith("./"):
+        text = text[2:]
+    text = text.rstrip("/")
+    if text in {"", "."}:
+        return ""
+    return text
+
+
+def _normalize_stale_set(stale_paths: Collection[str] | None) -> set[str]:
+    if not stale_paths:
+        return set()
+    return {
+        norm
+        for item in stale_paths
+        if (norm := _normalize_rel_path(item))
+    }
+
+
+def _is_entry_stale(entry: Any, stale_set: set[str]) -> bool:
+    """判断记忆条目关联的任一文件是否命中已变更路径集合。"""
+    if not stale_set:
+        return False
+    files = getattr(entry, "files", None) or []
+    return any(_normalize_rel_path(item) in stale_set for item in files)
 
 
 def content_hash(title: str, content: str) -> str:
@@ -97,11 +130,15 @@ def keyword_terms(query: str, limit: int = 8) -> list[str]:
 
 
 def render_memory_index(
-    entries: Sequence[Any], max_chars: int = 1200
+    entries: Sequence[Any],
+    max_chars: int = 1200,
+    *,
+    stale_paths: Collection[str] | None = None,
 ) -> str:
-    """把记忆渲染成紧凑索引；不包含 content 全文。"""
+    """把记忆渲染成紧凑索引；不包含 content 全文，可按 stale_paths 追加保鲜警示。"""
     if max_chars <= 0:
         return ""
+    stale_set = _normalize_stale_set(stale_paths)
     lines: list[str] = []
     for entry in entries:
         kind = str(getattr(entry, "kind", "") or "")
@@ -117,8 +154,16 @@ def render_memory_index(
             line += f" · {date_text}"
         if file_text:
             line += f" · {file_text}"
+        is_stale = _is_entry_stale(entry, stale_set)
+        if is_stale:
+            line += STALE_MEMORY_MARKER
         if len(line) > max_chars:
-            line = line[:max_chars]
+            if is_stale and max_chars > len(STALE_MEMORY_MARKER) + 12:
+                # 仅在首条即超限时尽量保留末尾核实提示，仍严格不超过 max_chars。
+                head_budget = max_chars - len(STALE_MEMORY_MARKER)
+                line = line[:head_budget] + STALE_MEMORY_MARKER
+            else:
+                line = line[:max_chars]
         candidate = "\n".join([*lines, line])
         if len(candidate) > max_chars:
             if not lines:
@@ -388,8 +433,80 @@ def _recency(created_at: datetime | None, now: datetime) -> float:
 def _path_matches(files: Sequence[Any] | None, path: str | None) -> bool:
     if not files or not path:
         return False
-    wanted = path.replace("\\", "/").strip()
-    return any(str(item).replace("\\", "/").strip() == wanted for item in files)
+    wanted = _normalize_rel_path(path)
+    if not wanted:
+        return False
+    return any(_normalize_rel_path(item) == wanted for item in files)
+
+
+def _parent_dir(norm_path: str) -> str:
+    return norm_path.rsplit("/", 1)[0] if "/" in norm_path else ""
+
+
+def _path_match_rank(
+    files: Sequence[Any] | None, target_norm: str, target_parent: str
+) -> int:
+    """计算条目关联路径与目标文件的匹配优先级：精确(3) > 同直接父目录(2) > 目录前缀(1)。"""
+    if not files or not target_norm:
+        return 0
+    best = 0
+    for raw in files:
+        norm_file = _normalize_rel_path(raw)
+        if not norm_file:
+            continue
+        if norm_file == target_norm:
+            return 3
+        if target_parent and (
+            norm_file == target_parent or _parent_dir(norm_file) == target_parent
+        ):
+            best = max(best, 2)
+            continue
+        if target_norm.startswith(f"{norm_file}/"):
+            best = max(best, 1)
+    return best
+
+
+def _created_ts(value: Any) -> float:
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    if isinstance(value, date):
+        return datetime(
+            value.year, value.month, value.day, tzinfo=timezone.utc
+        ).timestamp()
+    return 0.0
+
+
+def _entry_in_scope(entry: Any, workspace_id: uuid.UUID) -> bool:
+    if not hasattr(entry, "scope"):
+        return True
+    scope = getattr(entry, "scope", None)
+    entry_ws = getattr(entry, "workspace_id", None)
+    if scope == "project":
+        return entry_ws == workspace_id
+    if scope == "global":
+        return entry_ws is None
+    return False
+
+
+def _build_recall_hint(
+    kind: str, title: str, content: str, *, is_stale: bool
+) -> str:
+    """生成路径即时召回的一句话紧凑提示。"""
+    label = KIND_LABELS.get(kind, kind or "记忆")
+    clean_title = _normalize(title)
+    clean_content = _normalize(content)
+    first_sentence = re.split(r"[。！？\n]", clean_content, maxsplit=1)[0].strip()
+    hint = f"[{label}] {clean_title}"
+    if (
+        first_sentence
+        and first_sentence != clean_title
+        and first_sentence not in clean_title
+    ):
+        hint += f"：{first_sentence[:80]}"
+    if is_stale:
+        hint += "（关联代码已变更，参考前请核实）"
+    return hint
 
 
 async def _keyword_search(
@@ -485,6 +602,103 @@ async def retrieve_memories(
 
     hits.sort(key=lambda item: item.score, reverse=True)
     return hits[:limit]
+
+
+async def recall_for_path(
+    db: AsyncSession,
+    workspace_id: uuid.UUID,
+    rel_path: str,
+    *,
+    kinds: Sequence[str] = ("constraint", "bugfix", "decision"),
+    min_importance: int = 3,
+    limit: int = 2,
+    stale_paths: Collection[str] | None = None,
+) -> list[dict[str, Any]]:
+    """按相对路径即时召回高价值活跃记忆（精确匹配优先，其次同目录，带保鲜标记）。"""
+    target_norm = _normalize_rel_path(rel_path)
+    if not target_norm or limit <= 0 or not kinds:
+        return []
+
+    allowed_kinds = {
+        str(item).strip().lower() for item in kinds if str(item).strip()
+    }
+    if not allowed_kinds:
+        return []
+
+    statement = (
+        select(MemoryEntry)
+        .where(
+            _active_scope_filter(workspace_id),
+            MemoryEntry.superseded_by.is_(None),
+            MemoryEntry.archived_at.is_(None),
+            MemoryEntry.importance >= min_importance,
+            MemoryEntry.kind.in_(list(allowed_kinds)),
+        )
+        .order_by(
+            MemoryEntry.importance.desc(),
+            MemoryEntry.use_count.desc(),
+            MemoryEntry.created_at.desc(),
+        )
+    )
+    scalar_result = await db.scalars(statement)
+    rows = list(
+        scalar_result.all() if hasattr(scalar_result, "all") else scalar_result
+    )
+
+    target_parent = _parent_dir(target_norm)
+    stale_set = _normalize_stale_set(stale_paths)
+    candidates: list[tuple[int, int, int, float, Any]] = []
+    for entry in rows:
+        if getattr(entry, "superseded_by", None) is not None:
+            continue
+        if getattr(entry, "archived_at", None) is not None:
+            continue
+        if not _entry_in_scope(entry, workspace_id):
+            continue
+        kind = str(getattr(entry, "kind", "") or "").strip().lower()
+        if kind not in allowed_kinds:
+            continue
+        importance = int(getattr(entry, "importance", 0) or 0)
+        if importance < min_importance:
+            continue
+        rank = _path_match_rank(
+            getattr(entry, "files", None), target_norm, target_parent
+        )
+        if rank <= 0:
+            continue
+        use_count = int(getattr(entry, "use_count", 0) or 0)
+        created_ts = _created_ts(getattr(entry, "created_at", None))
+        candidates.append((rank, importance, use_count, created_ts, entry))
+
+    candidates.sort(key=lambda item: item[:4], reverse=True)
+
+    results: list[dict[str, Any]] = []
+    seen_hashes: set[str] = set()
+    for _, _, _, _, entry in candidates:
+        digest = getattr(entry, "content_hash", None)
+        if isinstance(digest, str) and digest:
+            if digest in seen_hashes:
+                continue
+            seen_hashes.add(digest)
+        kind = str(getattr(entry, "kind", "") or "")
+        title = str(getattr(entry, "title", "") or "")
+        content = str(getattr(entry, "content", "") or "")[:300]
+        files = list(getattr(entry, "files", None) or [])
+        is_stale = _is_entry_stale(entry, stale_set)
+        results.append(
+            {
+                "id": str(getattr(entry, "id", "")),
+                "kind": kind,
+                "title": title,
+                "content": content,
+                "files": files,
+                "stale": is_stale,
+                "hint": _build_recall_hint(kind, title, content, is_stale=is_stale),
+            }
+        )
+        if len(results) >= limit:
+            break
+    return results
 
 
 async def mark_used(db: AsyncSession, ids: Sequence[uuid.UUID]) -> None:

@@ -30,6 +30,7 @@ from app.core.config import settings
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.harness.contracts import EvidencePack
 from app.harness.knowledge import build_evidence_pack, build_query_plan
+from app.kb.hot_graph import get_hot_graph
 from app.kb.insights import render_repo_map
 from app.kb.retrieval import RetrievedChunk, hybrid_search, pack_context, rerank_preferred
 from app.models.chat import Conversation, Message
@@ -61,7 +62,7 @@ SYSTEM_PROMPT = """你是 CodeHive Coding Agent（软件工程结对智能体）
 1. 定位与精读：结构性问题（X 在哪 / 怎么工作 / 改它会坏什么 / A 到 B 怎么走）优先调用 `explore_code`；关键词或路径查找可用 `grep` / `search_code` / `glob` / `list_dir`；在修改任意现有文件前或需要补读细节时，必须调用 `read_file` 阅读真实源码，遵循先读后改原则，严禁盲猜或凭记忆修改。
 2. 规划进度：多步骤或跨文件任务优先用 `todo_write` 拆分并实时更新任务清单，让用户掌握进展。
 3. 精准修改：对现有文件优先使用 `edit_file` 做局部替换（提供足够上下文行以保证唯一匹配）；新建文件或整文件重写使用 `write_file`；多文件结构化补丁可用 `apply_patch`。若 `edit_file` 返回缩进或行号诊断提示，请依据最接近片段或 `read_file` 修正后重试。
-4. 验证与自愈（软门禁验收）：修改代码后，优先检查返回的 `diagnostics` 语法/Lint 反馈，并主动调用 `run_tests` 或 `run_command` 运行关联测试、类型检查或静态分析；如测试或构建失败，依据报错定位根因并继续修复直至通过。原则上修改过代码应运行关联检查或测试后再交付；若工作区无现成测试环境、缺少依赖或用户拒绝执行，必须在最终答复中明确说明原因与未验证范围，严禁伪造通过结论。
+4. 验证与自愈（软门禁验收）：修改代码后，优先检查返回的 `diagnostics` 语法/Lint 反馈，并可先调用 `find_affected_tests` 定位受改动影响的关联测试文件，再主动调用 `run_tests` 或 `run_command` 运行关联测试、类型检查或静态分析；如测试或构建失败，依据报错定位根因并继续修复直至通过。原则上修改过代码应运行关联检查或测试后再交付；若工作区无现成测试环境、缺少依赖或用户拒绝执行，必须在最终答复中明确说明原因与未验证范围，严禁伪造通过结论。
 
 事实与引用规范：
 - 只根据实际读到的代码与工具输出下结论；对话历史仅用于理解指代与上文约定，不能代替代码事实。
@@ -408,10 +409,21 @@ async def prepare_chat(
                 path=payload.path,
                 limit=settings.memory_retrieval_top_k,
             )
-            memory_index = archival_memory.render_memory_index(
-                [hit.entry for hit in memory_hits],
-                max_chars=settings.memory_inject_max_chars,
-            )
+            dirty_paths = get_hot_graph().dirty_paths(root)
+            try:
+                memory_index = archival_memory.render_memory_index(
+                    [hit.entry for hit in memory_hits],
+                    max_chars=settings.memory_inject_max_chars,
+                    stale_paths=dirty_paths,
+                )
+            except TypeError as exc:
+                # 兼容仅接受 (entries, max_chars) 旧签名的单元测试打桩函数。
+                if "stale_paths" not in str(exc):
+                    raise
+                memory_index = archival_memory.render_memory_index(
+                    [hit.entry for hit in memory_hits],
+                    max_chars=settings.memory_inject_max_chars,
+                )
             memory_ids = [hit.entry.id for hit in memory_hits]
         except Exception:
             metrics.record("chat.memory_retrieval_failed")

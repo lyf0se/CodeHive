@@ -7,50 +7,31 @@ from __future__ import annotations
 
 
 import json
-
 import logging
-
 import re
-
 import time
 import uuid
-
-from pathlib import Path
-
+from collections.abc import Sequence
+from pathlib import Path, PurePosixPath
 from typing import Any
 
-
-
 from sqlalchemy import select
-
 from sqlalchemy.ext.asyncio import AsyncSession
 
-
-
 from app.agents import memory_store as archival_memory
-
+from app.agents.diagnostics import check_file_diagnostics_async
 from app.agents.memory import MEMORY_KINDS, MemoryDraft, append_memory
-
+from app.agents.verification import summarize_test_failure
 from app.core.config import settings
-
 from app.core.security import (
-
     PathEscapeError,
-
     is_binary_bytes,
-
     is_sensitive_relative_path,
-
     redact_secrets,
-
     resolve_within,
-
     should_ignore_path,
-
 )
-
 from app.harness.chat_tool_bridge import run_search_code_via_pipeline
-
 from app.harness.contracts import ApprovalDecision, ApprovalOutcome
 from app.harness.sandbox import (
     ApplyFailedError,
@@ -59,16 +40,14 @@ from app.harness.sandbox import (
     PatchOverlay,
     ReadOnlyView,
 )
-
 from app.harness.write_gate_bridge import run_apply_patch_via_pipeline
-
 from app.kb.explore import explore
-
 from app.kb.freshness import FreshnessReport, check_files
-
+from app.kb.hot_graph import _norm_path, get_hot_graph, get_index_scheduler
+from app.kb.registry import detect_languages
 from app.kb.retrieval import hybrid_search, rerank_preferred
-
 from app.models.index import RepoFile
+from app.services import affected_service
 
 
 
@@ -773,6 +752,35 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "find_affected_tests",
+            "description": (
+                "根据改动文件路径反向分析受影响的测试文件。"
+                "优先利用知识图谱中的符号与导入依赖闭环分析受影响测试，"
+                "当无索引或图谱未命中时自动退化为命名约定磁盘探测（test_*.py、*_test.py、*Test.java、*.test.ts* 等）。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "paths": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "改动的工作区相对文件路径列表",
+                    },
+                    "depth": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 5,
+                        "default": 3,
+                        "description": "反向依赖分析最大深度（1-5，默认 3）",
+                    },
+                },
+                "required": ["paths"],
+            },
+        },
+    },
 ]
 
 
@@ -901,6 +909,10 @@ def tool_summary(output: dict[str, Any]) -> str:
     if "files" in output:
 
         return f"{len(output['files'])} files"
+
+    if "tests" in output:
+
+        return f"{len(output['tests'])} affected tests"
 
     if "skills" in output:
 
@@ -1178,6 +1190,283 @@ def check_file_read(session_key: str, path: str, current_mtime_ns: int) -> tuple
     return True, ""
 
 
+# ---------------------------------------------------------------------------
+# Phase 2 联动辅助：热层/冷层联动、异步 CLI 诊断、路径记忆去重、受影响测试启发式探测
+# ---------------------------------------------------------------------------
+_SESSION_RECALLED_PATHS: dict[str, set[str]] = {}
+
+
+def clear_path_recall_cache(session_key: str | None = None) -> None:
+    """清理路径即时记忆会话去重缓存（不传参时清空全部，供测试隔离使用）。"""
+    if session_key is None:
+        _SESSION_RECALLED_PATHS.clear()
+    else:
+        _SESSION_RECALLED_PATHS.pop(session_key, None)
+
+
+def _on_files_written(
+    root: Path,
+    paths: Sequence[str],
+    *,
+    workspace_id: uuid.UUID | None = None,
+) -> None:
+    """文件写盘后同步刷新热层代码图谱并向冷层防抖调度器登记脏路径。"""
+    hot = get_hot_graph()
+    scheduler = get_index_scheduler() if workspace_id is not None else None
+    for raw_path in paths:
+        rel_path = _norm_path(str(raw_path or ""))
+        if not rel_path:
+            continue
+        try:
+            hot.update_file(root, rel_path)
+        except Exception:
+            logger.warning("hot graph update failed for %s", rel_path, exc_info=True)
+        if scheduler is not None and workspace_id is not None:
+            try:
+                scheduler.mark_dirty(workspace_id, root, rel_path)
+            except Exception:
+                logger.warning("index scheduler mark_dirty failed for %s", rel_path, exc_info=True)
+
+
+async def _collect_written_diagnostics(
+    root: Path,
+    paths: Sequence[str],
+    *,
+    contents: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """对刚落盘的单个或多个文件异步运行 L1 语法与单文件 CLI 诊断。"""
+    collected: list[dict[str, Any]] = []
+    content_map = contents or {}
+    multi_file = len(paths) > 1
+    for raw_path in paths:
+        rel_path = _norm_path(str(raw_path or ""))
+        if not rel_path:
+            continue
+        try:
+            target = resolve_within(root, rel_path)
+            text = content_map.get(rel_path)
+            if text is None:
+                text = content_map.get(str(raw_path))
+            if text is None and target.is_file():
+                text = target.read_text("utf-8", errors="replace")
+            if text is None:
+                continue
+            diags = await check_file_diagnostics_async(target, text, root=root)
+        except Exception:
+            logger.debug("async diagnostics failed for %s", rel_path, exc_info=True)
+            continue
+        for item in diags:
+            if multi_file and "path" not in item:
+                collected.append({**item, "path": rel_path})
+            else:
+                collected.append(item)
+            if len(collected) >= 10:
+                return collected
+    return collected
+
+
+async def _recall_path_hints(
+    session_key: str,
+    db: AsyncSession | None,
+    workspace_id: uuid.UUID | None,
+    root: Path,
+    rel_path: str,
+) -> list[dict[str, Any]]:
+    """按路径即时召回高价值历史记忆，同会话同路径仅提醒一次且异常静默降级。"""
+    if not settings.memory_v2_enabled or db is None or workspace_id is None:
+        return []
+    norm_path = archival_memory._normalize_rel_path(rel_path)
+    if not norm_path:
+        return []
+    seen = _SESSION_RECALLED_PATHS.get(session_key)
+    if seen and norm_path in seen:
+        return []
+    try:
+        stale_paths = get_hot_graph().dirty_paths(root)
+        hints = await archival_memory.recall_for_path(
+            db,
+            workspace_id,
+            norm_path,
+            stale_paths=stale_paths,
+        )
+    except Exception:
+        logger.debug("path memory recall failed for %s", norm_path, exc_info=True)
+        return []
+    if hints:
+        _SESSION_RECALLED_PATHS.setdefault(session_key, set()).add(norm_path)
+    return hints
+
+
+def _candidate_test_filenames(changed_rel: str) -> list[str]:
+    """根据源码相对路径的命名与扩展名生成约定测试文件名候选列表。"""
+    posix_path = PurePosixPath(changed_rel)
+    suffix = posix_path.suffix.lower()
+    stem = posix_path.stem
+    if stem == "__init__" and posix_path.parent.name:
+        stem = posix_path.parent.name
+    if not stem:
+        return []
+
+    stems = [stem]
+    if "." in stem:
+        base = stem.split(".", 1)[0]
+        if len(base) >= 2 and base not in stems:
+            stems.append(base)
+
+    names: list[str] = []
+    for item in stems:
+        if suffix == ".py":
+            names.extend([f"test_{item}.py", f"{item}_test.py"])
+        elif suffix == ".java":
+            cap = item[:1].upper() + item[1:]
+            names.extend([f"{cap}Test.java", f"{cap}Tests.java", f"Test{cap}.java", f"{cap}IT.java"])
+        elif suffix in {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}:
+            for ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"):
+                names.extend([f"{item}.test{ext}", f"{item}.spec{ext}"])
+        elif suffix:
+            names.extend([f"test_{item}{suffix}", f"{item}_test{suffix}", f"{item}Test{suffix}"])
+    return list(dict.fromkeys(names))
+
+
+def _heuristic_affected_tests(root: Path, changed_paths: Sequence[str]) -> list[dict[str, Any]]:
+    """无索引或图谱未命中时，按语言测试命名约定在工作区内探测关联测试文件。"""
+    root_resolved = root.expanduser().resolve()
+    hits: dict[str, dict[str, Any]] = {}
+    name_to_source: dict[str, str] = {}
+    probe_dirs: list[str] = ["", "tests", "test", "backend/tests", "src/test", "src/tests", "__tests__"]
+
+    for raw_rel in changed_paths:
+        rel = _norm_path(raw_rel)
+        if not rel:
+            continue
+        try:
+            target = resolve_within(root_resolved, rel)
+        except PathEscapeError:
+            continue
+        if affected_service.is_test_file(rel) and target.is_file() and not is_sensitive_relative_path(rel):
+            hits.setdefault(rel, {"path": rel, "distance": 0, "via": f"self:{rel}"})
+            continue
+
+        parent_str = str(PurePosixPath(rel).parent)
+        if parent_str and parent_str != ".":
+            for sub in (parent_str, f"{parent_str}/tests", f"{parent_str}/__tests__"):
+                if sub not in probe_dirs:
+                    probe_dirs.append(sub)
+
+        candidates = _candidate_test_filenames(rel)
+        for cand in candidates:
+            name_to_source.setdefault(cand.lower(), rel)
+            for directory in probe_dirs:
+                cand_rel = f"{directory}/{cand}" if directory else cand
+                if should_ignore_path(cand_rel) or is_sensitive_relative_path(cand_rel):
+                    continue
+                try:
+                    cand_target = resolve_within(root_resolved, cand_rel)
+                except PathEscapeError:
+                    continue
+                if cand_target.is_file():
+                    norm_cand = cand_target.relative_to(root_resolved).as_posix()
+                    hits.setdefault(
+                        norm_cand,
+                        {"path": norm_cand, "distance": 1, "via": f"heuristic:{rel}"},
+                    )
+
+    if name_to_source:
+        for file_path in _iter_source_files(root_resolved, root_resolved):
+            source_rel = name_to_source.get(file_path.name.lower())
+            if not source_rel:
+                continue
+            try:
+                rel_test = file_path.relative_to(root_resolved).as_posix()
+                resolve_within(root_resolved, rel_test)
+            except (ValueError, PathEscapeError):
+                continue
+            if should_ignore_path(rel_test, suffix=file_path.suffix.lower()) or is_sensitive_relative_path(rel_test):
+                continue
+            hits.setdefault(
+                rel_test,
+                {"path": rel_test, "distance": 1, "via": f"heuristic:{source_rel}"},
+            )
+
+    ordered = sorted(hits.values(), key=lambda item: (item["distance"], item["path"]))
+    return ordered[: affected_service.MAX_TESTS]
+
+
+def _hot_affected_tests(root: Path, changed_paths: Sequence[str]) -> list[dict[str, Any]]:
+    """利用热层图谱中的新修改/未入库测试文件出边补充受影响测试。"""
+    hot = get_hot_graph()
+    dirty = hot.dirty_paths(root)
+    if not dirty:
+        return []
+
+    changed_tokens: dict[str, str] = {}
+    for raw_rel in changed_paths:
+        rel = _norm_path(raw_rel)
+        if not rel:
+            continue
+        stem = PurePosixPath(rel).stem
+        module_name = rel.rsplit(".", 1)[0].replace("/", ".")
+        for token in (stem, module_name):
+            if token:
+                changed_tokens.setdefault(token, rel)
+        for sym, _ in hot.symbols_for_path(root, rel, limit=60):
+            if sym.kind != "module":
+                changed_tokens.setdefault(sym.name, rel)
+                changed_tokens.setdefault(sym.qualified_name, rel)
+
+    if not changed_tokens:
+        return []
+
+    results: list[dict[str, Any]] = []
+    for dirty_path in sorted(dirty):
+        if not affected_service.is_test_file(dirty_path):
+            continue
+        for relation in hot.file_relations(root, dirty_path):
+            target = str(relation.target_name or "").strip()
+            if not target:
+                continue
+            matched_source = changed_tokens.get(target)
+            if matched_source is None:
+                short_target = target.rsplit(".", 1)[-1]
+                matched_source = changed_tokens.get(short_target)
+            if matched_source is None:
+                for token, src in changed_tokens.items():
+                    if target == token or target.endswith(f".{token}"):
+                        matched_source = src
+                        break
+            if matched_source is not None:
+                results.append(
+                    {"path": dirty_path, "distance": 1, "via": f"hot:{matched_source}"}
+                )
+                break
+    return results
+
+
+def _infer_affected_language(paths: Sequence[str]) -> str:
+    """从测试路径或改动路径推断主语言，用于计算 runner_target。"""
+    counts = detect_languages(paths)
+    if counts:
+        return max(counts.items(), key=lambda item: item[1])[0]
+    for path in paths:
+        suffix = PurePosixPath(str(path)).suffix.lower()
+        if suffix in {".ts", ".tsx"}:
+            return "typescript"
+        if suffix in {".js", ".jsx", ".mjs", ".cjs"}:
+            return "javascript"
+    return "python"
+
+
+def _recommended_test_command(target: str | None, language: str) -> list[str] | None:
+    """根据 runner_target 与语言构造精简测试命令建议。"""
+    if not target:
+        return None
+    if language == "java":
+        return ["mvn", "test", f"-Dtest={target}"]
+    if language in {"typescript", "javascript"}:
+        return ["npx", "vitest", "run", target]
+    return ["pytest", target]
+
+
 async def _run_exec_tool(
     arguments: dict[str, Any],
     *,
@@ -1230,6 +1519,16 @@ async def _run_exec_tool(
         }
         if exec_res.log_path is not None:
             result["log_path"] = exec_res.log_path
+        # 失败时（非无输出超时）注入 L2 高信噪比报错摘要，辅助模型快速定位根因。
+        if not exec_res.ok and (not exec_res.timed_out or exec_res.stdout or exec_res.stderr):
+            try:
+                summary_dict = summarize_test_failure(
+                    exec_res.stdout, exec_res.stderr, root=root
+                )
+                if summary_dict.get("compact_summary") or summary_dict.get("failed_cases"):
+                    result["failure_summary"] = summary_dict
+            except Exception:
+                logger.debug("summarize_test_failure failed", exc_info=True)
         return result, []
     except Exception as exc:
         return {"ok": False, "error": f"{error_prefix}: {exc}"}, []
@@ -1453,17 +1752,20 @@ async def run_builtin(
         gate = ApplyGate(overlay, workspace_root=root)
         try:
             written = gate.apply(decision, human_gate_passed=True)
-            return {
+            _on_files_written(root, written, workspace_id=workspace_id)
+            diagnostics = await _collect_written_diagnostics(root, written)
+            res: dict[str, Any] = {
                 "ok": True,
                 "paths": written,
                 "summary": f"Successfully applied patch to {len(written)} file(s)",
-            }, []
+            }
+            if diagnostics:
+                res["diagnostics"] = diagnostics
+                res["warning"] = "Syntax/linter issues detected in patched file(s); please fix them."
+            return res, []
         except (ApplyPathEscapeError, ApplyFailedError, RuntimeError) as exc:
             logger.error("ApplyGate failed to apply patch", exc_info=True)
             return {"ok": False, "error": f"apply failed: {exc}"}, []
-
-    
-
 
 
     if name == "read_file":
@@ -1517,24 +1819,25 @@ async def run_builtin(
             return {"ok": False, "error": str(exc)}, []
 
         total = len(lines)
+        session_key = str(conversation_id or workspace_id or root)
 
         if total == 0:
-
-            return {
-
+            try:
+                record_file_read(session_key, raw_path, target.stat().st_mtime_ns)
+            except OSError:
+                pass
+            hints = await _recall_path_hints(session_key, db, workspace_id, root, raw_path)
+            empty_res: dict[str, Any] = {
                 "ok": True,
-
                 "path": raw_path,
-
                 "start": 1,
-
                 "end": 0,
-
                 "total_lines": 0,
-
                 "content": "",
-
-            }, []
+            }
+            if hints:
+                empty_res["memory_hints"] = hints
+            return empty_res, []
 
         start = max(_safe_int(arguments.get("start") or arguments.get("start_line"), 1), 1)
 
@@ -1564,27 +1867,23 @@ async def run_builtin(
 
         selected = "\n".join(lines[start - 1 : end])
 
-        session_key = str(conversation_id or workspace_id or root)
         try:
             record_file_read(session_key, raw_path, target.stat().st_mtime_ns)
         except OSError:
             pass
 
-        return {
-
+        hints = await _recall_path_hints(session_key, db, workspace_id, root, raw_path)
+        res: dict[str, Any] = {
             "ok": True,
-
             "path": raw_path,
-
             "start": start,
-
             "end": end,
-
             "total_lines": len(lines),
-
             "content": selected[:MAX_READ_CHARS],
-
-        }, []
+        }
+        if hints:
+            res["memory_hints"] = hints
+        return res, []
 
 
 
@@ -2247,9 +2546,10 @@ async def run_builtin(
                 record_file_read(session_key, raw_path, target.stat().st_mtime_ns)
             except OSError:
                 pass
-            from app.agents.diagnostics import check_file_diagnostics
-            diagnostics = check_file_diagnostics(target, target.read_text("utf-8", errors="replace"))
-            res = {
+            _on_files_written(root, written, workspace_id=workspace_id)
+            diagnostics = await _collect_written_diagnostics(root, written)
+            hints = await _recall_path_hints(session_key, db, workspace_id, root, raw_path)
+            res: dict[str, Any] = {
                 "ok": True,
                 "paths": written,
                 "checkpoint_id": cp_id,
@@ -2259,6 +2559,8 @@ async def run_builtin(
             if diagnostics:
                 res["diagnostics"] = diagnostics
                 res["warning"] = "Syntax/linter issues detected in modified file; please fix them."
+            if hints:
+                res["memory_hints"] = hints
             return res, []
         except Exception as exc:
             return {"ok": False, "error": f"apply failed: {exc}"}, []
@@ -2317,8 +2619,13 @@ async def run_builtin(
                 record_file_read(session_key, raw_path, target.stat().st_mtime_ns)
             except OSError:
                 pass
-            from app.agents.diagnostics import check_file_diagnostics
-            diagnostics = check_file_diagnostics(target, new_content)
+            _on_files_written(root, written, workspace_id=workspace_id)
+            norm_written = _norm_path(raw_path)
+            diagnostics = await _collect_written_diagnostics(
+                root,
+                written,
+                contents={norm_written: new_content, raw_path: new_content},
+            )
             res = {
                 "ok": True,
                 "paths": written,
@@ -2332,6 +2639,105 @@ async def run_builtin(
             return res, []
         except Exception as exc:
             return {"ok": False, "error": f"apply failed: {exc}"}, []
+
+    if name == "find_affected_tests":
+        raw_paths = arguments.get("paths")
+        if isinstance(raw_paths, str):
+            raw_paths = [raw_paths]
+        if not isinstance(raw_paths, list):
+            return {"ok": False, "error": "paths is required"}, []
+
+        root_resolved = root.expanduser().resolve()
+        norm_paths: list[str] = []
+        for item in raw_paths:
+            text_path = str(item or "").strip()
+            if not text_path:
+                continue
+            try:
+                resolved_target = resolve_within(root_resolved, text_path)
+            except PathEscapeError as exc:
+                return {"ok": False, "error": str(exc)}, []
+            if resolved_target == root_resolved:
+                continue
+            rel_path = resolved_target.relative_to(root_resolved).as_posix()
+            if rel_path and rel_path not in norm_paths:
+                norm_paths.append(rel_path)
+
+        if not norm_paths:
+            return {"ok": False, "error": "paths is required"}, []
+
+        depth = min(max(_safe_int(arguments.get("depth"), 3), 1), affected_service.MAX_DEPTH)
+        merged_by_path: dict[str, dict[str, Any]] = {}
+        changed_list = list(norm_paths)
+        unmatched_list: list[str] = []
+        truncated = False
+        used_graph = False
+
+        if db is not None and index_job_id is not None:
+            try:
+                graph_res = await affected_service.analyse(
+                    db, index_job_id, root, norm_paths, depth=depth
+                )
+                used_graph = True
+                changed_list = list(graph_res.get("changed") or norm_paths)
+                unmatched_list = list(graph_res.get("unmatched") or [])
+                truncated = bool(graph_res.get("truncated", False))
+                for item in graph_res.get("tests") or []:
+                    test_path = _norm_path(str(item.get("path") or ""))
+                    if test_path:
+                        merged_by_path[test_path] = {
+                            "path": test_path,
+                            "distance": int(item.get("distance", 1)),
+                            "via": str(item.get("via") or ""),
+                        }
+            except Exception:
+                logger.warning("affected_service.analyse failed; falling back to heuristic scan", exc_info=True)
+
+        # 热层中尚未入库的测试文件关系与图谱未命中/无索引时的磁盘命名约定兜底
+        for item in _hot_affected_tests(root, norm_paths):
+            merged_by_path.setdefault(item["path"], item)
+
+        heuristic_inputs: list[str] = []
+        if not used_graph or not merged_by_path:
+            heuristic_inputs = norm_paths
+        elif unmatched_list:
+            heuristic_inputs = unmatched_list
+
+        if heuristic_inputs:
+            for item in _heuristic_affected_tests(root, heuristic_inputs):
+                merged_by_path.setdefault(item["path"], item)
+
+        ordered_tests = sorted(
+            merged_by_path.values(),
+            key=lambda item: (int(item.get("distance", 1)), str(item.get("path") or "")),
+        )
+        if len(ordered_tests) > affected_service.MAX_TESTS:
+            truncated = True
+            ordered_tests = ordered_tests[: affected_service.MAX_TESTS]
+
+        test_paths = [item["path"] for item in ordered_tests]
+        language = _infer_affected_language(test_paths or norm_paths)
+        recommended_target = affected_service.runner_target(ordered_tests, language)
+        mode = (
+            "hybrid"
+            if (used_graph and heuristic_inputs and ordered_tests)
+            else ("graph" if used_graph else "heuristic")
+        )
+        res_affected: dict[str, Any] = {
+            "ok": True,
+            "changed": changed_list,
+            "unmatched": unmatched_list,
+            "tests": ordered_tests,
+            "language": language,
+            "recommended_target": recommended_target,
+            "mode": mode,
+            "depth": depth,
+            "truncated": truncated,
+        }
+        rec_cmd = _recommended_test_command(recommended_target, language)
+        if rec_cmd is not None:
+            res_affected["recommended_command"] = rec_cmd
+        return res_affected, []
 
     if name == "run_command":
         from app.harness.execution import ExecutionOrigin

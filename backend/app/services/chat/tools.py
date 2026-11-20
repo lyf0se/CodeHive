@@ -27,6 +27,7 @@ from app.agents.chat_tools import (
 from app.agents.gateway import LLMGateway
 from app.agents.instructions import render_instructions
 from app.agents.text_utils import FINAL_ANSWER_NUDGE, sanitize_model_text
+from app.agents.verification import VerificationTracker
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.harness.execution import CommandRiskLevel, classify_command
@@ -75,6 +76,8 @@ TOOL_ALIASES = {
     "write_file": "write_file",
     "run": "run_command",
     "run_command": "run_command",
+    "find_affected_tests": "find_affected_tests",
+    "affected_tests": "find_affected_tests",
 }
 
 
@@ -293,6 +296,110 @@ def _mask_stale_tool_observations(messages: list[dict[str, Any]], keep_recent_ro
                 }, ensure_ascii=False)
 
 
+def _parse_tool_args(raw: str) -> dict[str, Any]:
+    """安全解析工具参数 JSON 对象，异常时返回空字典。"""
+    try:
+        parsed = json.loads(raw or "{}")
+        return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+def _extract_tool_target(
+    tool_name: str, parsed_args: dict[str, Any], output: dict[str, Any]
+) -> str:
+    """提取用于按目标聚合工具报错的目标标识。"""
+    for key in ("path", "file_path", "query", "pattern"):
+        val = parsed_args.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    out_paths = output.get("paths")
+    if isinstance(out_paths, list) and out_paths:
+        return str(out_paths[0])
+    arg_paths = parsed_args.get("paths")
+    if isinstance(arg_paths, list) and arg_paths:
+        return ",".join(str(item) for item in arg_paths)
+    cmd = parsed_args.get("command")
+    if cmd is not None:
+        return cmd if isinstance(cmd, str) else json.dumps(cmd, ensure_ascii=False)
+    if tool_name in {"apply_patch", "patch"}:
+        return "patch"
+    return ""
+
+
+def _is_user_rejection(output: dict[str, Any]) -> bool:
+    """判断工具失败是否源于用户审批拒绝，此类情况不计入模型反复犯错熔断。"""
+    err = str(output.get("error") or "").lower()
+    return "user rejected" in err or "blocked by hook" in err
+
+
+def _record_tracker_outcome(
+    tracker: VerificationTracker,
+    call: Any,
+    output: dict[str, Any],
+) -> str | None:
+    """将单次工具执行结果同步给 VerificationTracker，并在命中熔断时返回提示消息。"""
+    tool_name = str(getattr(call, "name", "") or "")
+    raw_args = str(getattr(call, "arguments", "") or "")
+    parsed_args = _parse_tool_args(raw_args)
+    target = _extract_tool_target(tool_name, parsed_args, output)
+    ok = bool(output.get("ok"))
+
+    if tool_name in {"edit_file", "write_file", "apply_patch", "patch"}:
+        if ok:
+            raw_paths = output.get("paths")
+            written_paths = (
+                [str(p) for p in raw_paths if str(p).strip()]
+                if isinstance(raw_paths, list) and raw_paths
+                else ([target] if target else [""])
+            )
+            diags = (
+                output.get("diagnostics")
+                if isinstance(output.get("diagnostics"), list)
+                else None
+            )
+            for path in written_paths:
+                if diags and any(isinstance(d, dict) and "path" in d for d in diags):
+                    file_diags = [
+                        d
+                        for d in diags
+                        if isinstance(d, dict) and str(d.get("path") or "") == path
+                    ]
+                else:
+                    file_diags = diags
+                tracker.record_edit(path, diagnostics=file_diags)
+                tracker.clear_tool_error(tool_name, path)
+            if target:
+                tracker.clear_tool_error(tool_name, target)
+            return None
+        if output.get("pending_approval") or _is_user_rejection(output):
+            return None
+        return tracker.record_tool_error(
+            tool_name, target, str(output.get("error") or "write failed")
+        )
+
+    if tool_name in {"run_tests", "run_command"}:
+        stderr_text = str(output.get("stderr") or "")
+        if not ok and not stderr_text and not output.get("stdout"):
+            stderr_text = str(output.get("error") or "")
+        return tracker.record_verification(
+            tool_name,
+            raw_args,
+            ok=ok,
+            stdout=str(output.get("stdout") or ""),
+            stderr=stderr_text,
+        )
+
+    if ok:
+        tracker.clear_tool_error(tool_name, target)
+        return None
+    if output.get("pending_approval") or _is_user_rejection(output):
+        return None
+    return tracker.record_tool_error(
+        tool_name, target, str(output.get("error") or "tool failed")
+    )
+
+
 async def _run_tool_loop(
     gateway: LLMGateway,
     messages: list[dict[str, Any]],
@@ -302,7 +409,9 @@ async def _run_tool_loop(
     extra_citations: list[dict[str, Any]],
     stream: interjections.InterjectionStream | None = None,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
-    for _ in range(max(1, settings.agent_max_tool_rounds)):
+    max_rounds = max(1, settings.agent_max_tool_rounds)
+    tracker = VerificationTracker(root=Path(prepared.root))
+    for round_idx in range(1, max_rounds + 1):
         window = _resolve_context_window(gateway)
         context_budget.prune_tool_observations(messages, context_window=window)
         compacted_messages, _compacted = await context_budget.compact_loop_messages(
@@ -357,6 +466,12 @@ async def _run_tool_loop(
                 for item in injected:
                     yield _interjection_step(item)
                 continue
+            # 交付前软门禁：本轮成功编辑过代码且尚未验证时唤醒一轮验证（最后一轮跳过防死锁）
+            if round_idx < max_rounds:
+                nudge = tracker.soft_completion_nudge()
+                if nudge:
+                    messages.append({"role": "system", "content": nudge})
+                    continue
             if stream is not None:
                 interjections.set_accepting(stream, False)
             if result.content and result.content.strip():
@@ -398,6 +513,7 @@ async def _run_tool_loop(
             for call in calls
             if call.name == "run_subagent"
         }
+        pending_doom_msgs: list[str] = []
         try:
             for call in calls:
                 pre_hook = await hooks.pre_tool(
@@ -443,6 +559,9 @@ async def _run_tool_loop(
                             "content": tool_message_content(call.name, output),
                         }
                     )
+                    doom_msg = _record_tracker_outcome(tracker, call, output)
+                    if doom_msg:
+                        pending_doom_msgs.append(doom_msg)
                     continue
 
                 if call.name == "ask_user":
@@ -664,10 +783,24 @@ async def _run_tool_loop(
                         "content": tool_message_content(call.name, output),
                     }
                 )
+                doom_msg = _record_tracker_outcome(tracker, call, output)
+                if doom_msg:
+                    pending_doom_msgs.append(doom_msg)
         finally:
             for task in subagent_tasks.values():
                 if not task.done():
                     task.cancel()
+
+        # 必须在整批 tool_calls 对应的 role="tool" 消息全部写入后再追加 system 熔断消息，
+        # 避免打断 assistant(tool_calls) -> tool 的严格配对约束。
+        for doom_msg in dict.fromkeys(pending_doom_msgs):
+            messages.append({"role": "system", "content": doom_msg})
+            yield "step", {
+                "id": f"guard-{uuid.uuid4().hex[:8]}",
+                "tool": "doom_loop_guard",
+                "status": "done",
+                "summary": "检测到连续重复失败，已触发防死循环熔断提醒",
+            }
 
     # 轮次用尽：先把最后一批插话喂给模型，再强制作答。
     if stream is not None:

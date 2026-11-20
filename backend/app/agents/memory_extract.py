@@ -27,6 +27,74 @@ from app.models.workspace import Workspace
 logger = logging.getLogger(__name__)
 
 SEARCH_TOOLS = {"search_code", "grep", "list_dir"}
+_WRITE_TOOLS = frozenset({"write_file", "edit_file", "apply_patch", "patch"})
+_VERIFY_TOOLS = frozenset(
+    {"run_tests", "run_command", "run_python", "shell", "skill_command"}
+)
+_COMPLETED_STATUSES = frozenset({"", "completed", "done", "ok", "success", "passed"})
+_BLOCKED_OR_PENDING_STATUSES = frozenset(
+    {"running", "pending", "skipped", "cancelled", "canceled", "blocked"}
+)
+_BUILD_CONFIG_FILENAMES = frozenset(
+    {
+        "pyproject.toml",
+        "package.json",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "uv.lock",
+        "poetry.lock",
+        "makefile",
+        "gnumakefile",
+        "pytest.ini",
+        "tox.ini",
+        "setup.py",
+        "setup.cfg",
+        "conftest.py",
+        "alembic.ini",
+        "ruff.toml",
+        ".ruff.toml",
+        "mypy.ini",
+        ".flake8",
+        "tsconfig.json",
+        "vite.config.ts",
+        "vite.config.js",
+        "vitest.config.ts",
+        "vitest.config.js",
+        "jest.config.js",
+        "jest.config.ts",
+        "dockerfile",
+        "docker-compose.yml",
+        "docker-compose.yaml",
+        "compose.yml",
+        "compose.yaml",
+        "cargo.toml",
+        "go.mod",
+        ".env.example",
+        ".pre-commit-config.yaml",
+    }
+)
+_VERIFY_KEYWORDS = (
+    "pytest",
+    "vitest",
+    "jest",
+    "unittest",
+    "npm test",
+    "pnpm test",
+    "uv run",
+    "ruff",
+    "mypy",
+    "tsc",
+    "alembic",
+    "passed",
+    "failed",
+    "assertion",
+    "通过",
+    "失败",
+    "用例",
+    "构建",
+    "测试",
+    "迁移",
+)
 TRIGGER_WORDS = (
     "记住",
     "以后",
@@ -58,10 +126,20 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._-]+"), "Bearer [REDACTED]"),
 )
 
-EXTRACT_SYSTEM = """你在整理一个开发助手的长期记忆。输入是一轮对话、工具步骤和已有记忆标题。
-请只提取“以后仍然有用”的信息：用户偏好、硬约束、架构/实现决策、项目事实、
-已确认的 bug 根因与修复、未完成事项。不要提取一次性的过程、寒暄、代码原文、
-命令输出、密钥或内部思考。没有值得长期保留的内容就返回空数组。
+EXTRACT_SYSTEM = """你在整理一个 Coding Agent 的长期工程记忆。输入是一轮对话、工具步骤、涉及文件和已有记忆标题。
+请优先提取对后续开发有长期复用价值的高 ROI 工程信息，没有值得长期保留的内容就返回空数组。
+
+重点提取：
+- 项目构建、运行、测试与迁移命令（如 `uv run pytest`、`pnpm test`、`alembic upgrade`）及环境前提；
+- 必须遵守的工程硬约束、接口/目录规范与防踩坑约定；
+- 架构取舍、实现决策及其理由；
+- 已确认的 Bug 根因、定位结论与修复经验；
+- 用户偏好与明确的长期未完成事项（todo）。
+
+明确抑制（不要提取）：
+- 一次性报错堆栈原文、长日志或命令原始输出；
+- 临时调试命令、一次性文件路径试探或偶发状态；
+- 无复用意图的过程流水账、代码片段原文、寒暄、密钥或内部思考。
 
 只输出 JSON，不要 markdown：
 {"observations":[{"kind":"preference|constraint|decision|fact|bugfix|todo",\
@@ -69,7 +147,7 @@ EXTRACT_SYSTEM = """你在整理一个开发助手的长期记忆。输入是一
 "tags":["主题"],"confidence":0.0,"importance":1,"evidence":"依据"}]}
 
 要求：
-1. 每次最多 3 条；title 和 content 必须简洁、可独立阅读；
+1. 每次最多 3 条；title 和 content 必须简洁、可独立阅读，尽量包含关键路径或命令；
 2. files 只写相对工作区根的路径，没有就写空数组；
 3. confidence 取 0–1，importance 取 1–5；
 4. 不要编造输入里没有的信息；不确定就不要写。"""
@@ -101,6 +179,119 @@ def _normalize(value: Any) -> str:
     return " ".join(str(value or "").split())
 
 
+def _is_build_or_config_path(path: Any) -> bool:
+    """判断路径是否指向构建、测试、迁移或工程配置文件。"""
+    norm = str(path or "").strip().replace("\\", "/").lower()
+    while norm.startswith("./"):
+        norm = norm[2:]
+    if not norm:
+        return False
+    name = norm.rsplit("/", 1)[-1]
+    if name in _BUILD_CONFIG_FILENAMES:
+        return True
+    parts = [part for part in norm.split("/") if part]
+    if "alembic" in parts or "migrations" in parts:
+        return True
+    if ".github" in parts and "workflows" in parts:
+        return True
+    if name.startswith(("pyproject", "tsconfig", "dockerfile", "compose.")):
+        return True
+    if name.startswith("requirements") and name.endswith(".txt"):
+        return True
+    return False
+
+
+def _paths_from_step_args(arguments: Any) -> list[str]:
+    """从单条工具步骤的 args 中抽取涉及的文件路径。"""
+    files: list[str] = []
+    if isinstance(arguments, str):
+        match = re.search(r"(?:^|,\s*)path=([^,\s]+)", arguments)
+        if match:
+            files.append(match.group(1))
+        return files
+    if not isinstance(arguments, dict):
+        return files
+    for key in ("path", "file", "target_file"):
+        value = arguments.get(key)
+        if isinstance(value, str) and value.strip() and value.strip() not in files:
+            files.append(value.strip())
+    raw_files = arguments.get("files")
+    if isinstance(raw_files, list):
+        for item in raw_files:
+            if isinstance(item, str) and item.strip() and item.strip() not in files:
+                files.append(item.strip())
+    return files
+
+
+def _paths_from_step(step: dict[str, Any]) -> list[str]:
+    """收集工具步骤里显式携带的修改/目标文件路径。"""
+    files = _paths_from_step_args(step.get("args"))
+    for key in ("changed_files", "files"):
+        raw = step.get(key)
+        if isinstance(raw, list):
+            for item in raw:
+                value = item.get("path") if isinstance(item, dict) else item
+                if isinstance(value, str) and value.strip() and value.strip() not in files:
+                    files.append(value.strip())
+    return files
+
+
+def _step_has_verify_conclusion(step: dict[str, Any]) -> bool:
+    """判断失败/报错的测试或执行步骤中是否包含有价值的验证结论。"""
+    summary = str(step.get("summary") or "").lower()
+    if "blocked by hook" in summary:
+        return False
+    args = step.get("args")
+    cmd = ""
+    if isinstance(args, dict):
+        cmd = str(args.get("command") or "").lower()
+    elif isinstance(args, str):
+        cmd = args.lower()
+    combined = f"{cmd} {summary}"
+    return any(keyword in combined for keyword in _VERIFY_KEYWORDS)
+
+
+def _step_triggers_extract(step: dict[str, Any], assistant_len: int) -> bool:
+    """判断单条工具步骤是否具备高 ROI 记忆提取价值。"""
+    if not isinstance(step, dict):
+        return False
+    tool = str(step.get("tool") or step.get("name") or "").strip().lower()
+    status = str(step.get("status") or "").strip().lower()
+    if status in _BLOCKED_OR_PENDING_STATUSES:
+        return False
+
+    step_files = _paths_from_step(step)
+    if not tool:
+        # 无 tool 名但显式带出了已改写文件（尤其是构建/配置/测试文件）时也应提取。
+        has_changed = bool(step.get("changed_files")) or any(
+            _is_build_or_config_path(path) for path in step_files
+        )
+        return has_changed and status in _COMPLETED_STATUSES
+
+    if tool in SEARCH_TOOLS:
+        return False
+    if tool == "read_file":
+        # 单纯读文件很常见；只有回答足够长、可能包含结论时才提取。
+        return status in _COMPLETED_STATUSES and assistant_len >= 200
+
+    if tool in _WRITE_TOOLS or tool in {"edit", "write"}:
+        if status in _COMPLETED_STATUSES:
+            return True
+        return any(_is_build_or_config_path(path) for path in step_files) and status not in {
+            "error",
+            "failed",
+        }
+
+    if tool in _VERIFY_TOOLS or tool in {"run", "bash"}:
+        if status in _COMPLETED_STATUSES:
+            return True
+        if status in {"failed", "error"}:
+            return _step_has_verify_conclusion(step)
+        return False
+
+    return status in _COMPLETED_STATUSES
+
+
 def should_extract(
     *,
     user_message: str,
@@ -110,12 +301,14 @@ def should_extract(
     user_requested: bool = False,
     turns_since_last: int = 0,
 ) -> bool:
+    """启发式判断本轮对话是否值得触发长期记忆提取。"""
     user = strip_private(user_message).strip()
     assistant = strip_private(assistant_message).strip()
     if not user or not assistant:
         return False
     if user_requested or "/remember" in user:
         return True
+    # 改写了任意文件（含构建/测试/配置/迁移文件如 pyproject.toml、alembic 等）直接触发提取。
     if changed_files:
         return True
     lowered = user.lower()
@@ -123,17 +316,10 @@ def should_extract(
         return True
     if turns_since_last >= 5 and len(assistant) >= 200:
         return True
+    assistant_len = len(assistant)
     for step in steps or []:
-        tool = str(step.get("tool") or "").lower()
-        status = str(step.get("status") or "")
-        if not tool or tool in SEARCH_TOOLS or status not in {"", "completed", "done"}:
-            continue
-        if tool == "read_file":
-            # 单纯读文件很常见；只有回答足够长、可能包含结论时才提取。
-            if len(assistant) >= 200:
-                return True
-            continue
-        return True
+        if _step_triggers_extract(step, assistant_len):
+            return True
     return False
 
 
@@ -279,18 +465,11 @@ def _as_uuid(value: Any) -> uuid.UUID | None:
 def _changed_files_from_steps(steps: list[dict[str, Any]]) -> list[str]:
     files: list[str] = []
     for step in steps:
-        arguments = step.get("args") if isinstance(step, dict) else None
-        if isinstance(arguments, str):
-            match = re.search(r"(?:^|,\s*)path=([^,\s]+)", arguments)
-            if match and match.group(1) not in files:
-                files.append(match.group(1))
+        if not isinstance(step, dict):
             continue
-        if not isinstance(arguments, dict):
-            continue
-        for key in ("path", "file", "target_file"):
-            value = arguments.get(key)
-            if isinstance(value, str) and value.strip() and value not in files:
-                files.append(value.strip())
+        for path in _paths_from_step_args(step.get("args")):
+            if path not in files:
+                files.append(path)
     return files
 
 
