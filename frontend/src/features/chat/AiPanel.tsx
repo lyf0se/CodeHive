@@ -36,6 +36,7 @@ import { useApprovalMode } from "@/store/approvalMode";
 import { buildChatSuggestions } from "./chatSuggestions";
 import { ContextBreakdown } from "./ContextBreakdown";
 import { PlanStrip, latestSteps, latestTodos } from "./TurnContext";
+import { WorktreeBar } from "./WorktreeBar";
 import { useChatSession, type UiMessage } from "./useChatSession";
 import { ComposerSeat, type ComposerMenu } from "./seats/ComposerSeat";
 import { HistorySeat } from "./seats/HistorySeat";
@@ -511,6 +512,52 @@ export function AiPanel({
     enabled: open,
     staleTime: 60_000,
   });
+  // 查询当前会话的 Worktree 隔离状态；兼容未 mock 该方法的历史单测。
+  const worktreeQuery = useQuery({
+    queryKey: ["conversation-worktree", workspaceId, conversationId],
+    enabled: Boolean(
+      open &&
+        workspaceId &&
+        conversationId &&
+        typeof api.getConversationWorktree === "function",
+    ),
+    queryFn: async () => {
+      if (!conversationId || typeof api.getConversationWorktree !== "function") {
+        return null;
+      }
+      try {
+        return await api.getConversationWorktree(workspaceId, conversationId, true);
+      } catch {
+        return null;
+      }
+    },
+  });
+  // 会话单轮生成结束后自动刷新 Worktree 改动文件数与 Diff。
+  const prevPendingRef = useRef(pending);
+  useEffect(() => {
+    const wasPending = prevPendingRef.current;
+    prevPendingRef.current = pending;
+    if (
+      wasPending &&
+      !pending &&
+      conversationId &&
+      worktreeQuery.data?.active &&
+      typeof api.getConversationWorktree === "function"
+    ) {
+      void queryClient.invalidateQueries({
+        queryKey: ["conversation-worktree", workspaceId, conversationId],
+      });
+    }
+  }, [pending, conversationId, workspaceId, worktreeQuery.data?.active, queryClient]);
+
+  const handleWorktreeStatusChanged = () => {
+    if (conversationId) {
+      void queryClient.invalidateQueries({
+        queryKey: ["conversation-worktree", workspaceId, conversationId],
+      });
+    }
+    void queryClient.invalidateQueries({ queryKey: ["git", workspaceId] });
+  };
   // 稳定数组身份，避免下方 useMemo 每次渲染都重算（react-hooks/exhaustive-deps）。
   const workspaceChanges = useMemo(
     () => (git.data?.available ? git.data.changes : []),
@@ -922,6 +969,16 @@ export function AiPanel({
         />
       ) : null}
 
+      {conversationId && typeof api.enableConversationWorktree === "function" ? (
+        <WorktreeBar
+          workspaceId={workspaceId}
+          conversationId={conversationId}
+          status={worktreeQuery.data}
+          disabled={pending}
+          onStatusChanged={handleWorktreeStatusChanged}
+        />
+      ) : null}
+
       <PlanStrip
         todos={plan.todos}
         open={planOpen}
@@ -948,6 +1005,11 @@ export function AiPanel({
         onProceedPlan={(planText) => void approvePlan(planText)}
         onRestoreCheckpoint={() => {
           void queryClient.invalidateQueries({ queryKey: ["git", workspaceId] });
+          if (conversationId) {
+            void queryClient.invalidateQueries({
+              queryKey: ["conversation-worktree", workspaceId, conversationId],
+            });
+          }
         }}
         onEdit={(message) => {
           setEditTarget(message);

@@ -1,8 +1,9 @@
-"""毫秒级代码静态诊断（L1 AST/JSON + 轻量单文件 CLI Linter）。
+"""毫秒级代码静态诊断（L1 AST/JSON + 常驻 LSP 跨文件语义 + 轻量单文件 CLI Linter）。
 
 在模型编辑文件后立即自动执行：
 1. 同步 AST / JSON 语法诊断（零进程开销）；
-2. 语法通过时，按需触发工作区或全局的单文件轻量 CLI 检查器（ruff / pyright / eslint），
+2. 语法通过时，优先通过常驻 LSP（`LSPManager`）获取跨文件语义诊断；
+3. 按需补充轻量单文件 CLI 检查器（ruff / eslint，或在无 LSP 时回退 pyright），
    抽取高信噪比 Error 级诊断反馈给模型，引导其在当前轮次自愈修复。
 """
 
@@ -18,11 +19,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from app.agents.lsp_client import get_lsp_manager
+from app.core.config import settings
 from app.harness.execution import build_execution_env
 
 logger = logging.getLogger(__name__)
 
 _MAX_CLI_DIAGNOSTICS = 10
+_LIGHTWEIGHT_CLI_TOOLS = frozenset({"ruff", "eslint"})
 _WORKSPACE_MARKERS = (".venv", "node_modules", ".git", "pyproject.toml", "package.json")
 
 # 缓存按 (resolved_root_str, tool_name) 探测到的 CLI 可执行文件路径；
@@ -372,6 +376,70 @@ def check_file_diagnostics(path: Path | str, content: str) -> list[dict[str, Any
     return diagnostics
 
 
+def _merge_diagnostics(
+    primary: list[dict[str, Any]],
+    secondary: list[dict[str, Any]],
+    *,
+    limit: int = _MAX_CLI_DIAGNOSTICS,
+) -> list[dict[str, Any]]:
+    """合并两组 Error 诊断并按 `(line, message)` 去重，保留前置顺序并截断至上限。"""
+    merged: list[dict[str, Any]] = []
+    seen: set[tuple[int, str]] = set()
+    for item in (*primary, *secondary):
+        line_num = _positive_int(item.get("line"))
+        msg_text = str(item.get("message") or "").strip()
+        dedup_key = (line_num, msg_text)
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        merged.append(item)
+        if len(merged) >= limit:
+            break
+    return merged
+
+
+async def _collect_cli_diagnostics(
+    target_path: Path,
+    *,
+    workspace_root: Path,
+    timeout_s: float,
+    lightweight_only: bool = False,
+) -> list[dict[str, Any]]:
+    """按优先级探测并运行单个可用 CLI 诊断工具。"""
+    candidate_tools = _EXT_TOOL_PRIORITY.get(target_path.suffix.lower())
+    if not candidate_tools:
+        return []
+
+    if lightweight_only:
+        candidate_tools = tuple(t for t in candidate_tools if t in _LIGHTWEIGHT_CLI_TOOLS)
+        if not candidate_tools:
+            return []
+
+    for tool_name in candidate_tools:
+        bin_path = resolve_diagnostic_tool(tool_name, root=workspace_root)
+        if bin_path is None:
+            continue
+        runner = _CLI_RUNNERS.get(tool_name)
+        if runner is None:
+            continue
+        argv_builder, parser = runner
+        stdout_text = await _run_cli_tool(
+            argv_builder(bin_path, str(target_path)),
+            cwd=workspace_root,
+            timeout_s=timeout_s,
+        )
+        if not stdout_text or not stdout_text.strip():
+            return []
+        try:
+            parsed = parser(stdout_text)
+        except (json.JSONDecodeError, ValueError, TypeError):
+            logger.debug("Failed to parse %s JSON output", tool_name, exc_info=True)
+            return []
+        return parsed[:_MAX_CLI_DIAGNOSTICS]
+
+    return []
+
+
 async def check_file_diagnostics_async(
     path: Path | str,
     content: str,
@@ -379,20 +447,20 @@ async def check_file_diagnostics_async(
     root: Path | None = None,
     timeout_s: float = 2.5,
     enable_cli: bool = True,
+    enable_lsp: bool | None = None,
 ) -> list[dict[str, Any]]:
-    """两段式自动静态诊断：先同步语法检查，通过后再按需运行单文件 CLI 检查器。
+    """三段式自动静态诊断：语法检查 -> 常驻 LSP 跨文件语义 -> 轻量 CLI 检查器。
 
     1. 语法错误直接短路返回，不消耗外部进程开销；
-    2. 仅当目标真实文件存在于磁盘且 `enable_cli=True` 时运行首个可用检查器；
-    3. 最多保留 10 条高信噪比 Error 级诊断；工具缺失、超时或输出异常均静默返回 `[]`。
+    2. 仅当目标真实文件存在于磁盘时触发 LSP/CLI；
+    3. 若常驻 LSP 可用则以其诊断为前置结果，并按需补充轻量 CLI（ruff/eslint）去重合并；
+       若 LSP 不可用、超时或崩溃，平滑回退至原有单文件 CLI 诊断逻辑；
+    4. 最多保留 10 条高信噪比 Error 级诊断；工具缺失、超时或输出异常均静默返回 `[]`。
     """
     try:
         syntax_diags = check_file_diagnostics(path, content)
         if syntax_diags:
             return syntax_diags[:_MAX_CLI_DIAGNOSTICS]
-
-        if not enable_cli:
-            return []
 
         raw_path = Path(path).expanduser()
         if root is not None:
@@ -409,33 +477,30 @@ async def check_file_diagnostics_async(
         if not target_path.is_file():
             return []
 
-        candidate_tools = _EXT_TOOL_PRIORITY.get(target_path.suffix.lower())
-        if not candidate_tools:
-            return []
-
-        for tool_name in candidate_tools:
-            bin_path = resolve_diagnostic_tool(tool_name, root=workspace_root)
-            if bin_path is None:
-                continue
-            runner = _CLI_RUNNERS.get(tool_name)
-            if runner is None:
-                continue
-            argv_builder, parser = runner
-            stdout_text = await _run_cli_tool(
-                argv_builder(bin_path, str(target_path)),
-                cwd=workspace_root,
-                timeout_s=timeout_s,
+        use_lsp = settings.lsp_enabled if enable_lsp is None else bool(enable_lsp)
+        lsp_diags: list[dict[str, Any]] | None = None
+        if use_lsp:
+            lsp_diags = await get_lsp_manager().collect_diagnostics(
+                workspace_root,
+                target_path,
+                content,
+                timeout_s=min(float(timeout_s), 1.5),
             )
-            if not stdout_text or not stdout_text.strip():
-                return []
-            try:
-                parsed = parser(stdout_text)
-            except (json.JSONDecodeError, ValueError, TypeError):
-                logger.debug("Failed to parse %s JSON output", tool_name, exc_info=True)
-                return []
-            return parsed[:_MAX_CLI_DIAGNOSTICS]
 
-        return []
+        if not enable_cli:
+            return (lsp_diags or [])[:_MAX_CLI_DIAGNOSTICS]
+
+        cli_diags = await _collect_cli_diagnostics(
+            target_path,
+            workspace_root=workspace_root,
+            timeout_s=timeout_s,
+            lightweight_only=lsp_diags is not None,
+        )
+
+        if lsp_diags is not None:
+            return _merge_diagnostics(lsp_diags, cli_diags, limit=_MAX_CLI_DIAGNOSTICS)
+
+        return cli_diags[:_MAX_CLI_DIAGNOSTICS]
     except Exception:  # noqa: BLE001
         logger.debug("Unexpected diagnostics failure for %s", path, exc_info=True)
         return []

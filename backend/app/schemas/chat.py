@@ -30,6 +30,8 @@ class ChatRequest(BaseModel):
     plan_mode: bool = False
     # 是否强制开启/关闭前置代码混合检索；为 None 时回落 settings.chat_auto_rag_enabled（默认 False）。
     auto_retrieve: bool | None = None
+    # Phase 4：显式强制要求在 Docker 容器隔离环境中执行命令。
+    require_isolation: bool = False
 
 
 class ChangedFileOut(BaseModel):
@@ -101,4 +103,17 @@ class ApprovePlanRequest(BaseModel):
     plan_text: str = Field(default="", max_length=20000)
     feedback: str = Field(default="", max_length=4000)
     approval_mode: Literal["ask", "auto", "full"] = "ask"
+
+
+class WorktreeEnableRequest(BaseModel):
+    """为会话开启 Git Worktree 隔离的请求载荷。"""
+
+    name: str = Field(default="", max_length=80)
+    base: str = Field(default="", max_length=120)
+
+
+class WorktreeMergeRequest(BaseModel):
+    """将 Worktree 会话改动合入主工作区的请求载荷。"""
+
+    cleanup: bool = True
 

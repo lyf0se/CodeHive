@@ -2,8 +2,8 @@
 
 > 项目：基于多智能体与代码知识库的软件研发协同智能平台
 > 版本：v0.5
-> 更新：2026-11-06
-> 状态：Phase 1–3 与 Agent Harness 已完成，安全审计与代码评审整改完毕，剩余工作见 [17 · 剩余工作清单](17-remaining-work.md)
+> 更新：2026-11-20
+> 状态：Coding Agent Phase 1–4 核心能力与 Harness v2 核心切片已落地，安全审计与代码评审整改完毕，剩余工作见 [17 · 剩余工作清单](17-remaining-work.md)
 
 ## 1. 一句话定义
 
@@ -173,7 +173,7 @@ Kubernetes 部署
 | CI 与测试 | ✅ | ✅ | GitHub Actions：ruff + 覆盖率门 + eslint + tsc + vitest + Playwright；后端 1052 / 前端 124（2026-11-06 终局复验） |
 | 部署与鉴权 | ✅ | ✅ | 容器化（D2）+ 可选 API Token（D1）+ Alembic 自动迁移（advisory lock） |
 | Harness v2 | ◐ | ◐ | H0–H7 核心切片已落地（切片文档 docs/26–32；后端 1000+ 用例、前端 124 + e2e）；Phase 级退出条件 23/23 完全满足、0 部分、0 未做，详见 docs/32 审计。唯一残留：四臂 LLM 质量对比（环境依赖），见 docs/32 |
-| Coding Agent 架构 | ✅ | 🚧 | 设计已定稿（Phase 1–4 规划），见 [33](33-coding-agent-design.md) |
+| Coding Agent 架构 | ✅ | ✅ | Phase 1–4 核心能力已落地（通用模型层/四级编辑、实时热图谱/L1-L2 验证、协同审批/Turn 回滚/Execution Pass@1、Worktree 隔离/未信任强制 Docker/常驻 LSP），详见 [33](33-coding-agent-design.md) |
 
 图例：✅ 完成 / ◐ 部分完成 / 🚧 进行中 / ⏳ 未开始。未完成项的详细说明与优先级见
 [17 · 剩余工作清单](17-remaining-work.md)。

@@ -63,6 +63,10 @@ class PreparedChat:
     turn_checkpoint_id: str = ""
     # Phase 3：Plan 转执行模式时预先提炼的 Todo 列表，在进入工具循环前发出。
     initial_todos: list[dict[str, str]] = field(default_factory=list)
+    # Phase 4：保存主工作区原始根目录，用于在 Worktree 运行时核验 .codehive/TRUSTED 信任标记。
+    workspace_root: str = ""
+    # Phase 4：是否对本次对话强制要求 Docker 强隔离执行命令。
+    require_isolation: bool = False
 
 
 def _changed_file_paths(files: list[dict[str, str]]) -> list[str]:

@@ -21,9 +21,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Literal, Sequence
 
 from app.core.config import settings
+from app.core.security import is_repo_exec_config_trusted
 from app.harness.contracts import Enforcement
 from app.harness.sandbox import (
     DockerSandbox,
@@ -157,6 +158,9 @@ class ExecutionRequest:
     language: str | None = None
     allow_dangerous: bool = False
     extra_env: dict[str, str] | None = None
+    workspace_root: Path | str | None = None
+    require_isolation: bool = False
+    sandbox_mode_override: Literal["auto", "subprocess", "docker"] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +176,7 @@ class ExecutionResult:
     warning: str | None = None
     log_path: str | None = None
     risk_level: CommandRiskLevel = CommandRiskLevel.STANDARD
+    isolation_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -186,6 +191,7 @@ class ExecutionResult:
             "warning": self.warning,
             "log_path": self.log_path,
             "risk_level": self.risk_level.value,
+            "isolation_reason": self.isolation_reason,
         }
 
 
@@ -565,6 +571,14 @@ def normalize_command(command: Sequence[str] | str) -> list[str]:
     return argv
 
 
+_DOCKER_UNAVAILABLE_PREFIX: dict[str | None, str] = {
+    "untrusted_workspace": "Docker sandbox required for untrusted workspace",
+    "require_isolation": "Docker sandbox required by isolation policy",
+    "override_docker": "Docker sandbox requested via override but unavailable",
+    "sandbox_mode_docker": "Docker sandbox unavailable",
+}
+
+
 class ExecutionService:
     """统一执行收口服务。"""
 
@@ -586,10 +600,35 @@ class ExecutionService:
     def sandbox_mode(self) -> str:
         return self._mode
 
-    def probe(self) -> SandboxAvailability:
+    def probe(self, *, workspace_root: Path | str | None = None) -> SandboxAvailability:
+        """探测沙箱可用性；未信任工作区始终按 Docker 强隔离需求返回探测结果。"""
+        if workspace_root is not None:
+            trust_root = Path(workspace_root).expanduser().resolve()
+            if not is_repo_exec_config_trusted(trust_root):
+                return self._docker.availability()
         if self._mode == "docker":
             return self._docker.availability()
         return self._subprocess.availability()
+
+    def _resolve_sandbox_route(
+        self, *, cwd_path: Path, req: ExecutionRequest
+    ) -> tuple[str, str | None]:
+        """按安全优先级判定目标沙箱与隔离原因（未信任仓库绝不可降级绕过）。"""
+        trust_root = (
+            Path(req.workspace_root).expanduser().resolve()
+            if req.workspace_root is not None
+            else cwd_path
+        )
+        trusted = is_repo_exec_config_trusted(trust_root)
+        if not trusted:
+            return "docker", "untrusted_workspace"
+        if req.require_isolation:
+            return "docker", "require_isolation"
+        if req.sandbox_mode_override == "docker":
+            return "docker", "override_docker"
+        if self._mode == "docker" and req.sandbox_mode_override != "subprocess":
+            return "docker", "sandbox_mode_docker"
+        return "subprocess", None
 
     async def execute(self, req: ExecutionRequest) -> ExecutionResult:
         started = time.monotonic()
@@ -651,15 +690,25 @@ class ExecutionService:
                 risk_level=risk_level,
             )
 
-        # 3. 路由到沙箱 Provider
+        # 3. 路由到沙箱 Provider（未信任仓库与强隔离场景强制 DockerSandbox，fail-closed）
+        target_mode, isolation_reason = self._resolve_sandbox_route(
+            cwd_path=cwd_path,
+            req=req,
+        )
         timeout_s = max(1.0, min(float(req.timeout_s), 600.0))
         log_dir = cwd_path / ".codehive" / "cache" / "cmd_logs"
 
-        if self._mode == "docker":
+        if target_mode == "docker":
             availability = self._docker.availability()
             if not availability.full:
-                # fail-closed: Docker 配置下不可用绝不静默降级为宿主机执行！
-                msg = f"Docker sandbox unavailable (fail-closed): {availability.reason}"
+                # fail-closed: 未信任仓库或强隔离要求下 Docker 不可用绝不静默降级为宿主机执行！
+                prefix = _DOCKER_UNAVAILABLE_PREFIX.get(
+                    isolation_reason, "Docker sandbox unavailable"
+                )
+                msg = (
+                    f"{prefix} (fail-closed, isolation_reason={isolation_reason}): "
+                    f"{availability.reason}"
+                )
                 logger.error(msg)
                 raise SandboxUnavailableError(msg)
 
@@ -711,9 +760,10 @@ class ExecutionService:
                 warning=None,
                 log_path=log_path,
                 risk_level=risk_level,
+                isolation_reason=isolation_reason,
             )
 
-        # Subprocess 模式（开发调试便利模式）
+        # Subprocess 模式（仅限已信任工作区或开发调试便利模式）
         run_kwargs = {
             "cwd": str(cwd_path),
             "timeout_s": timeout_s,
@@ -741,6 +791,7 @@ class ExecutionService:
             warning="执行运行在宿主机进程中（未隔离），仅供本地开发调试使用",
             log_path=log_path,
             risk_level=risk_level,
+            isolation_reason=None,
         )
 
 

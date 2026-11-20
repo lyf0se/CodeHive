@@ -87,6 +87,9 @@ class Settings(BaseSettings):
     mcp_enabled: bool = True
     # Hooks：总开关；单个 hook 还要在 .codehive/hooks.json 里显式 enabled=true
     hooks_enabled: bool = True
+    # LSP：常驻语言服务器跨文件语义诊断开关与空闲自动回收超时（秒）
+    lsp_enabled: bool = True
+    lsp_idle_timeout_s: float = 300.0
     # 请求日志：达到该耗时（毫秒）或状态码 >=400 时用 INFO，其余用 DEBUG。
     request_log_slow_ms: int = 500
     # 可选的 API Token；为空时不做鉴权（local-first 默认）。

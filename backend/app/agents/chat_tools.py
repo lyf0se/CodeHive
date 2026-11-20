@@ -39,6 +39,7 @@ from app.harness.sandbox import (
     ApplyPathEscapeError,
     PatchOverlay,
     ReadOnlyView,
+    SandboxUnavailableError,
 )
 from app.harness.write_gate_bridge import run_apply_patch_via_pipeline
 from app.kb.explore import explore
@@ -1474,6 +1475,8 @@ async def _run_exec_tool(
     origin: Any,
     default_timeout: float,
     error_prefix: str,
+    workspace_root: Path | None = None,
+    require_isolation: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """统一执行 run_tests / run_command，收口命令解析、沙箱调用与结果字段。"""
     from app.harness.execution import (
@@ -1504,8 +1507,18 @@ async def _run_exec_tool(
                 cwd=root,
                 origin=origin,
                 timeout_s=timeout_s,
+                workspace_root=workspace_root or root,
+                require_isolation=require_isolation,
             )
         )
+        sandbox_mode = getattr(exec_res, "sandbox_mode", None)
+        if sandbox_mode is None:
+            sandbox_mode = (
+                "docker"
+                if getattr(getattr(exec_res, "enforcement", None), "value", None) == "full"
+                else "subprocess"
+            )
+        isolation_reason = getattr(exec_res, "isolation_reason", None)
         result: dict[str, Any] = {
             "ok": exec_res.ok,
             "returncode": exec_res.returncode,
@@ -1513,10 +1526,13 @@ async def _run_exec_tool(
             "stderr": exec_res.stderr[:3000],
             "timed_out": exec_res.timed_out,
             "enforcement": exec_res.enforcement.value,
+            "sandbox_mode": sandbox_mode,
             "duration_s": exec_res.duration_s,
             "warning": exec_res.warning,
             "risk_level": exec_res.risk_level.value,
         }
+        if isolation_reason is not None:
+            result["isolation_reason"] = isolation_reason
         if exec_res.log_path is not None:
             result["log_path"] = exec_res.log_path
         # 失败时（非无输出超时）注入 L2 高信噪比报错摘要，辅助模型快速定位根因。
@@ -1530,6 +1546,13 @@ async def _run_exec_tool(
             except Exception:
                 logger.debug("summarize_test_failure failed", exc_info=True)
         return result, []
+    except SandboxUnavailableError as exc:
+        return {
+            "ok": False,
+            "error": f"{error_prefix}: {exc}",
+            "error_code": "sandbox_unavailable",
+            "isolation_required": True,
+        }, []
     except Exception as exc:
         return {"ok": False, "error": f"{error_prefix}: {exc}"}, []
 
@@ -1586,6 +1609,8 @@ async def run_builtin(
     conversation_id: uuid.UUID | str | None = None,
     human_gate_passed: bool = False,
     turn_checkpoint_id: str | None = None,
+    workspace_root: Path | None = None,
+    require_isolation: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
 
     """返回 (工具结果, 追加的引用)。"""
@@ -2533,6 +2558,8 @@ async def run_builtin(
             origin=ExecutionOrigin.TEST,
             default_timeout=60.0,
             error_prefix="test execution failed",
+            workspace_root=workspace_root,
+            require_isolation=require_isolation,
         )
 
     if name == "edit_file":
@@ -2805,6 +2832,8 @@ async def run_builtin(
             origin=ExecutionOrigin.COMMAND,
             default_timeout=30.0,
             error_prefix="command execution failed",
+            workspace_root=workspace_root,
+            require_isolation=require_isolation,
         )
 
 

@@ -78,6 +78,12 @@ async def lifespan(_: FastAPI):
     except Exception:
         logger.exception("could not recover pending memory jobs")
     yield
+    try:
+        from app.agents.lsp_client import get_lsp_manager
+
+        await get_lsp_manager().shutdown_all()
+    except Exception:
+        logger.warning("关闭常驻 LSP 进程失败", exc_info=True)
     from app.ai.http import close_http_client
 
     await close_http_client()

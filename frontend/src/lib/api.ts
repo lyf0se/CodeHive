@@ -155,6 +155,41 @@ export interface CheckpointItem {
   file_count?: number;
 }
 
+export interface WorktreeChangedFile {
+  path: string;
+  status: string;
+  committed?: boolean;
+}
+
+export interface ConversationWorktreeStatus {
+  active: boolean;
+  kind: "workspace" | "worktree";
+  workspace_root?: string;
+  root_path: string;
+  branch: string;
+  base_commit: string;
+  changed_files: WorktreeChangedFile[];
+  diff: string;
+  diff_truncated: boolean;
+  created_at?: number | null;
+}
+
+export interface ConversationWorktreeMergeResult {
+  merged: boolean;
+  changed_files: string[];
+  branch: string;
+  commit?: string;
+  cleaned_up: boolean;
+  message: string;
+}
+
+export interface ConversationWorktreeDiscardResult {
+  discarded: boolean;
+  branch: string;
+  worktree_path?: string;
+  message: string;
+}
+
 export interface ChatStreamHandlers {
   onMeta?: (payload: ChatStreamMeta) => void;
   onApproval?: (payload: ChatApproval) => void;
@@ -1026,4 +1061,53 @@ export const api = {
           checkpoints: CheckpointItem[];
         }
     >(`/workspaces/${workspaceId}/conversations/${conversationId}/checkpoints`),
+
+  getConversationWorktree: (
+    workspaceId: string,
+    conversationId: string,
+    includeDiff = true,
+  ) =>
+    request<ConversationWorktreeStatus>(
+      `/workspaces/${workspaceId}/conversations/${conversationId}/worktree${query({
+        include_diff: includeDiff,
+      })}`,
+    ),
+
+  enableConversationWorktree: (
+    workspaceId: string,
+    conversationId: string,
+    body: { name?: string; base?: string } = {},
+  ) =>
+    request<ConversationWorktreeStatus>(
+      `/workspaces/${workspaceId}/conversations/${conversationId}/worktree`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+
+  mergeConversationWorktree: (
+    workspaceId: string,
+    conversationId: string,
+    body: { cleanup?: boolean } = { cleanup: true },
+  ) =>
+    request<ConversationWorktreeMergeResult>(
+      `/workspaces/${workspaceId}/conversations/${conversationId}/worktree/merge`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+
+  discardConversationWorktree: (
+    workspaceId: string,
+    conversationId: string,
+    force = true,
+  ) =>
+    request<ConversationWorktreeDiscardResult>(
+      `/workspaces/${workspaceId}/conversations/${conversationId}/worktree${query({
+        force,
+      })}`,
+      { method: "DELETE" },
+    ),
 };

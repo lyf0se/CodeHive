@@ -28,12 +28,15 @@ from app.schemas.chat import (
     ConversationUpdate,
     InterjectRequest,
     MessageOut,
+    WorktreeEnableRequest,
+    WorktreeMergeRequest,
 )
 from app.services import (
     ai_settings_service,
     chat_service,
     checkpoint_service,
     workspace_service,
+    worktree_session,
 )
 from app.services.chat import session_runner
 from app.services.execution_root import resolve_execution_root
@@ -142,14 +145,20 @@ async def conversation_status(
     conversation_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """查询会话后台运行状态、挂起交互卡片与已授予的会话级放行规则。"""
-    await workspace_service.get_workspace(db, workspace_id)
+    """查询会话后台运行状态、挂起交互卡片、会话级放行规则与执行根目录信息。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
     conv_id = str(conversation_id)
     status = session_runner.get_run_status(conv_id)
+    exec_root = resolve_execution_root(
+        workspace.root_path,
+        workspace_id=workspace.id,
+        conversation_id=conversation_id,
+    )
     return {
         **status,
         "pending_interactions": interactions.list_pending(conv_id),
         "session_approval_rules": get_session_approvals().list_rules(conv_id),
+        "execution_root": exec_root.to_dict(),
     }
 
 
@@ -509,3 +518,73 @@ async def restore_checkpoint_route(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@router.get("/conversations/{conversation_id}/worktree")
+async def get_conversation_worktree_route(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    include_diff: bool = True,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """查询会话当前 Git Worktree 隔离状态、变更文件与统一 Diff。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    await chat_service._conversation_for_workspace(db, workspace.id, conversation_id)
+    return await worktree_session.get_conversation_worktree_status(
+        workspace.root_path,
+        conversation_id,
+        include_diff=include_diff,
+    )
+
+
+@router.post("/conversations/{conversation_id}/worktree")
+async def enable_conversation_worktree_route(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    payload: WorktreeEnableRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """为指定会话开启并绑定 Git Worktree 隔离工作目录。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    await chat_service._conversation_for_workspace(db, workspace.id, conversation_id)
+    return await worktree_session.enable_conversation_worktree(
+        workspace.root_path,
+        conversation_id,
+        workspace_id=workspace.id,
+        name=(payload.name.strip() or None) if payload else None,
+        base=(payload.base.strip() if payload else ""),
+    )
+
+
+@router.post("/conversations/{conversation_id}/worktree/merge")
+async def merge_conversation_worktree_route(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    payload: WorktreeMergeRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """将 Worktree 中的会话改动安全合入主工作区。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    await chat_service._conversation_for_workspace(db, workspace.id, conversation_id)
+    return await worktree_session.merge_conversation_worktree(
+        workspace.root_path,
+        conversation_id,
+        cleanup=(payload.cleanup if payload else True),
+    )
+
+
+@router.delete("/conversations/{conversation_id}/worktree")
+async def discard_conversation_worktree_route(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    force: bool = True,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """丢弃会话关联的 Git Worktree 隔离工作区并清理残留分支与缓存。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    await chat_service._conversation_for_workspace(db, workspace.id, conversation_id)
+    return await worktree_session.discard_conversation_worktree(
+        workspace.root_path,
+        conversation_id,
+        force=force,
+    )

@@ -517,6 +517,8 @@ async def prepare_chat(
         approval_mode=payload.approval_mode,
         plan_mode=payload.plan_mode,
         evidence_pack=evidence_pack,
+        workspace_root=str(workspace.root_path),
+        require_isolation=bool(getattr(payload, "require_isolation", False)),
     )
 
 

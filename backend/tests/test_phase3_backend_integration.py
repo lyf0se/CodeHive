@@ -702,13 +702,23 @@ async def test_status_and_incremental_stream_reconnect(
             f"/api/workspaces/{ws_id}/conversations/{conv_id}/status"
         )
         assert status_idle.status_code == 200
-        assert status_idle.json() == {
+        idle_data = status_idle.json()
+        assert {
+            "running": idle_data["running"],
+            "finished": idle_data["finished"],
+            "last_seq": idle_data["last_seq"],
+            "pending_interactions": idle_data["pending_interactions"],
+            "session_approval_rules": idle_data["session_approval_rules"],
+        } == {
             "running": False,
             "finished": False,
             "last_seq": 0,
             "pending_interactions": [],
             "session_approval_rules": [],
         }
+        assert idle_data["execution_root"]["kind"] == "workspace"
+        assert idle_data["execution_root"]["root_path"] == str(tmp_path)
+        assert idle_data["execution_root"]["conversation_id"] == str(conv_id)
 
         empty_stream = await client.get(
             f"/api/workspaces/{ws_id}/conversations/{conv_id}/stream"

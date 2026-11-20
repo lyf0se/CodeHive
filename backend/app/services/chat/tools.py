@@ -224,6 +224,12 @@ async def _execute_tool(
                 "workspace_id": prepared.workspace_id,
                 "conversation_id": prepared.conversation_id,
                 "human_gate_passed": human_gate_passed,
+                "workspace_root": (
+                    Path(prepared.workspace_root)
+                    if prepared.workspace_root
+                    else None
+                ),
+                "require_isolation": bool(prepared.require_isolation),
             }
             if turn_checkpoint_id is not None:
                 builtin_kwargs["turn_checkpoint_id"] = turn_checkpoint_id
