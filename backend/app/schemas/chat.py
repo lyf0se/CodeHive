@@ -94,3 +94,11 @@ class MessageOut(BaseModel):
 class ArchivedPurgeOut(BaseModel):
     deleted: int = 0
 
+
+class ApprovePlanRequest(BaseModel):
+    """批准 Plan 计划并转入执行阶段的请求载荷。"""
+
+    plan_text: str = Field(default="", max_length=20000)
+    feedback: str = Field(default="", max_length=4000)
+    approval_mode: Literal["ask", "auto", "full"] = "ask"
+

@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { MessageSquare, ShieldCheck } from "lucide-react";
+import { MessageSquare, ShieldAlert, ShieldCheck } from "lucide-react";
 
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
@@ -8,6 +8,13 @@ import { cn } from "@/lib/utils";
 import type { ChatInteractionRecord } from "@/store/chatInteractions";
 import type { ChatInteraction } from "./useChatSession";
 
+export type InteractionResolveBody = {
+  approved?: boolean;
+  answer?: string;
+  scope?: "once" | "session";
+};
+
+/** 聊天流中的内联交互卡：支持 4 动作工具审批（含高危红线校验）与用户提问。 */
 export function InlineInteraction({
   interaction,
   answer,
@@ -17,7 +24,7 @@ export function InlineInteraction({
   interaction: ChatInteraction;
   answer: string;
   setAnswer: (value: string) => void;
-  onResolve: (body: { approved?: boolean; answer?: string }) => Promise<void>;
+  onResolve: (body: InteractionResolveBody) => Promise<void>;
 }) {
   const { t } = useI18n();
 
@@ -33,7 +40,7 @@ export function InlineInteraction({
       }
       if (event.key === "Enter" && interaction.kind === "approval" && !typing) {
         event.preventDefault();
-        void onResolve({ approved: true });
+        void onResolve({ approved: true, scope: "once" });
       }
     };
     window.addEventListener("keydown", handler);
@@ -53,11 +60,36 @@ export function InlineInteraction({
       else if (line.startsWith("--- a/") && !targetFile) targetFile = line.slice(6).trim();
     }
 
+    const isDangerous =
+      interaction.data.risk_level === "dangerous" ||
+      interaction.data.can_allow_session === false;
+    const canAllowSession =
+      interaction.data.can_allow_session !== false &&
+      interaction.data.risk_level !== "dangerous";
+
     return (
-      <div className="rounded-xl border border-amber/30 bg-amber/[0.06] p-3 shadow-sm">
+      <div
+        className={cn(
+          "rounded-xl border p-3 shadow-sm",
+          isDangerous
+            ? "border-rose-500/40 bg-rose-500/[0.06]"
+            : "border-amber/30 bg-amber/[0.06]",
+        )}
+      >
         <div className="flex items-center gap-1.5">
-          <ShieldCheck className="h-3.5 w-3.5 text-amber" />
-          <span className="mono-label text-amber/80">{t("chat.approvalTitle")}</span>
+          {isDangerous ? (
+            <ShieldAlert className="h-3.5 w-3.5 text-rose-400" />
+          ) : (
+            <ShieldCheck className="h-3.5 w-3.5 text-amber" />
+          )}
+          <span
+            className={cn(
+              "mono-label",
+              isDangerous ? "text-rose-300" : "text-amber/80",
+            )}
+          >
+            {t("chat.approvalTitle")}
+          </span>
           {targetFile ? (
             <span className="ml-2 truncate max-w-[220px] rounded border border-line bg-ink-900 px-1.5 py-0.5 font-mono text-tiny text-slate-300">
               {targetFile}
@@ -69,11 +101,25 @@ export function InlineInteraction({
               {deletedCount > 0 && <span className="text-rose-400">-{deletedCount}</span>}
             </span>
           ) : null}
-          <span className="ml-auto h-1.5 w-1.5 animate-pulse rounded-full bg-amber" />
+          <span
+            className={cn(
+              "ml-auto h-1.5 w-1.5 animate-pulse rounded-full",
+              isDangerous ? "bg-rose-400" : "bg-amber",
+            )}
+          />
         </div>
         <p className="mt-2 text-meta leading-relaxed text-slate-300">
           {t("chat.approvalBody", { tool: interaction.data.tool })}
         </p>
+        {isDangerous ? (
+          <div
+            role="alert"
+            className="mt-2 flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-tiny font-medium text-rose-200"
+          >
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+            <span>{t("chat.dangerousLineNotice")}</span>
+          </div>
+        ) : null}
         {rawArgs ? (
           <div className="mt-2 max-h-56 overflow-auto rounded-md border border-line bg-ink-950/90 p-2 font-mono text-tiny">
             {rawArgs.includes("--- ") || rawArgs.includes("***") ? (
@@ -102,29 +148,42 @@ export function InlineInteraction({
           </div>
         ) : null}
 
-        {/* 带理由拒绝输入框 (Reject with Feedback) */}
-        <div className="mt-2.5 flex items-center gap-2">
+        {/* 带理由拒绝输入框与审批动作区（4 动作：拒绝 / 拒绝并反馈 / 允许一次 / 本会话同类放行） */}
+        <div className="mt-2.5 space-y-2">
           <Input
             value={answer}
             onChange={(e) => setAnswer(e.target.value)}
-            placeholder="可选：拒绝理由（例如：不要改动此文件，使用环境变量代替）..."
-            className="h-8 text-tiny flex-1"
+            placeholder={t("chat.rejectReasonPlaceholder")}
+            className="h-8 w-full text-tiny"
           />
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => void onResolve({ approved: false, answer: answer.trim() || undefined })}
-            title={answer.trim() ? "带理由拒绝该调用并让模型换方案" : "拒绝调用"}
-          >
-            {answer.trim() ? "拒绝并反馈" : t("chat.deny")}
-          </Button>
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={() => void onResolve({ approved: true })}
-          >
-            {t("chat.allow")}
-          </Button>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() =>
+                void onResolve({ approved: false, answer: answer.trim() || undefined })
+              }
+              title={answer.trim() ? "带理由拒绝该调用并让模型换方案" : "拒绝调用"}
+            >
+              {answer.trim() ? t("chat.denyWithFeedback") : t("chat.deny")}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => void onResolve({ approved: true, scope: "once" })}
+            >
+              {t("chat.allowOnce")}
+            </Button>
+            {canAllowSession ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void onResolve({ approved: true, scope: "session" })}
+              >
+                {t("chat.allowSession")}
+              </Button>
+            ) : null}
+          </div>
         </div>
       </div>
     );

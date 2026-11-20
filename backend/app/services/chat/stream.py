@@ -147,6 +147,12 @@ async def stream_answer(
 
                 )
 
+            elif event == "todo":
+
+                todos.clear()
+
+                todos.extend(payload.get("items") or [])
+
             elif event == "persisted":
 
                 persisted = True
@@ -434,6 +440,12 @@ async def _stream_answer(
         record(event, payload)
 
         yield event, payload
+
+    if prepared.initial_todos:
+        # Plan 转执行预先提炼的 Todo 步骤：在进入工具循环前先行下发。
+        todo_payload = {"items": list(prepared.initial_todos)}
+        record("todo", todo_payload)
+        yield "todo", todo_payload
 
 
 
@@ -805,6 +817,8 @@ async def _stream_answer(
 
         changed_files=changed_files,
 
+        turn_checkpoint_id=prepared.turn_checkpoint_id,
+
     )
 
 
@@ -829,11 +843,13 @@ def _done_payload(
 
     changed_files: list[dict[str, str]],
 
+    turn_checkpoint_id: str = "",
+
 ) -> dict[str, Any]:
 
     """构造 SSE ``done`` 事件 payload（纯函数，便于无 DB 锁字段集合）。"""
 
-    return {
+    payload: dict[str, Any] = {
 
         "conversation_id": str(conversation_id),
 
@@ -852,6 +868,9 @@ def _done_payload(
         "changed_files": changed_files,
 
     }
+    if turn_checkpoint_id:
+        payload["turn_checkpoint_id"] = turn_checkpoint_id
+    return payload
 
 
 

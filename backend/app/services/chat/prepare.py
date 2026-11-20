@@ -39,6 +39,7 @@ from app.models.index import IndexJob
 from app.models.workspace import Workspace
 from app.schemas.chat import Citation, ChatRequest
 from app.services import git_service
+from app.services.execution_root import resolve_execution_root
 from app.skills.commands import (
     extract_commands,
     extract_mentions,
@@ -227,7 +228,13 @@ async def prepare_chat(
         )
 
     conversation = await _conversation_for(db, workspace, payload)
-    root = Path(workspace.root_path)
+    # 优先使用已为该会话绑定的隔离执行根目录（如 worktree），未绑定时透明回退至主工作区。
+    exec_root = resolve_execution_root(
+        workspace.root_path,
+        workspace_id=workspace.id,
+        conversation_id=conversation.id,
+    )
+    root = exec_root.root_path
     # 在任何技能命令/记忆写入之前记下工作区状态，回答结束后对比。
     changes_before = await _snapshot_worktree(root)
     if payload.regenerate:

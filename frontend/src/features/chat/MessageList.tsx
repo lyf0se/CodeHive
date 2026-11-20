@@ -51,6 +51,8 @@ export function MessageList({
   workspaceId,
   conversationId,
   onProceedPlan,
+  canApprovePlan = false,
+  onRestoreCheckpoint,
   home,
 }: {
   messages: UiMessage[];
@@ -58,7 +60,11 @@ export function MessageList({
   interaction: ChatInteraction | null;
   answer: string;
   setAnswer: (value: string) => void;
-  onResolve: (body: { approved?: boolean; answer?: string }) => Promise<void>;
+  onResolve: (body: {
+    approved?: boolean;
+    answer?: string;
+    scope?: "once" | "session";
+  }) => Promise<void>;
   pending: boolean;
   hideTodosIndex: number;
   /** CR-18：还有更早的消息可以加载。 */
@@ -72,7 +78,9 @@ export function MessageList({
   onOpenRun: (runId: string) => void;
   workspaceId?: string;
   conversationId?: string;
-  onProceedPlan?: (goal: string) => void;
+  onProceedPlan?: (planText: string) => void;
+  canApprovePlan?: boolean;
+  onRestoreCheckpoint?: (checkpointId: string) => void;
   home: {
     workspaceName?: string;
     hasIndex: boolean;
@@ -181,32 +189,34 @@ export function MessageList({
                 </Button>
               </div>
             ) : null}
-            {messages.map((message, index) => (
-              <MessageRow
-                key={message.id}
-                message={message}
-                workspaceId={workspaceId}
-                conversationId={conversationId}
-                onCitation={onCitation}
-                hideTodos={index === hideTodosIndex}
-                onEdit={
-                  message.role === "user" && !pending
-                    ? () => onEdit(message)
-                    : undefined
-                }
-                onRegenerate={
-                  message.role === "assistant" &&
-                  index === messages.length - 1 &&
-                  !message.streaming &&
-                  !pending
-                    ? onRegenerate
-                    : undefined
-                }
-                onOpenFile={onOpenFile}
-                onOpenRun={onOpenRun}
-                onProceedPlan={onProceedPlan}
-              />
-            ))}
+            {messages.map((message, index) => {
+              const isLastAssistant =
+                message.role === "assistant" &&
+                index === messages.length - 1 &&
+                !message.streaming &&
+                !pending;
+              return (
+                <MessageRow
+                  key={message.id}
+                  message={message}
+                  workspaceId={workspaceId}
+                  conversationId={conversationId}
+                  onCitation={onCitation}
+                  hideTodos={index === hideTodosIndex}
+                  onEdit={
+                    message.role === "user" && !pending
+                      ? () => onEdit(message)
+                      : undefined
+                  }
+                  onRegenerate={isLastAssistant ? onRegenerate : undefined}
+                  onOpenFile={onOpenFile}
+                  onOpenRun={onOpenRun}
+                  onProceedPlan={isLastAssistant ? onProceedPlan : undefined}
+                  canApprovePlan={Boolean(canApprovePlan && isLastAssistant)}
+                  onRestoreCheckpoint={onRestoreCheckpoint}
+                />
+              );
+            })}
             {/* 用户已作答的交互不再保留在页面上（反馈：给出选择后应消失）。 */}
             {interaction ? (
               <InlineInteraction

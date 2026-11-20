@@ -74,6 +74,8 @@ export interface ChatStreamDone {
   content?: string;
   rewritten_refs?: number;
   changed_files?: ChangedFile[];
+  /** 本轮增量文件检查点 ID，用于一键撤回本轮全部改动。 */
+  turn_checkpoint_id?: string;
 }
 
 export interface ChatStep {
@@ -116,6 +118,9 @@ export interface ChatApproval {
   tool: string;
   args?: string;
   server?: string;
+  /** 是否允许提供“本会话同类放行”按钮（高危红线或不可解析调用为 false）。 */
+  can_allow_session?: boolean;
+  risk_level?: "read_only" | "standard" | "dangerous" | string;
 }
 
 export interface ChatQuestion {
@@ -123,6 +128,31 @@ export interface ChatQuestion {
   question: string;
   options: string[];
   allow_free_text?: boolean;
+}
+
+export interface ConversationStatus {
+  running: boolean;
+  finished: boolean;
+  last_seq: number;
+  pending_interactions: Array<{
+    id: string;
+    kind: "approval" | "question";
+    payload: Record<string, unknown>;
+    created_at?: number;
+  }>;
+  session_approval_rules?: Array<Record<string, unknown>>;
+}
+
+export interface CheckpointItem {
+  id?: string;
+  checkpoint_id?: string;
+  files: string[];
+  created_at: number;
+  label?: string;
+  reason?: string;
+  kind?: "step" | "turn" | string;
+  turn_id?: string | null;
+  file_count?: number;
 }
 
 export interface ChatStreamHandlers {
@@ -225,32 +255,45 @@ async function request<T>(
   return payload as T;
 }
 
-async function openEventStream(
+/** 发起支持 401 令牌重签、Last-Event-ID 与错误解码的 SSE 请求。 */
+async function fetchSseResponse(
   path: string,
-  body: unknown,
-  signal?: AbortSignal,
+  options: {
+    method: "GET" | "POST";
+    body?: unknown;
+    lastEventId?: string | number;
+    signal?: AbortSignal;
+  },
 ): Promise<Response> {
   const url = `${API_BASE}${path}`;
-  const headers = () => ({
-    "Content-Type": "application/json",
-    Accept: "text/event-stream",
-    ...(getApiToken() ? { "X-API-Token": getApiToken() } : {}),
+  const buildHeaders = () => {
+    const headers: Record<string, string> = {
+      Accept: "text/event-stream",
+    };
+    if (options.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+    if (options.lastEventId !== undefined && String(options.lastEventId) !== "") {
+      headers["Last-Event-ID"] = String(options.lastEventId);
+    }
+    const token = getApiToken();
+    if (token) {
+      headers["X-API-Token"] = token;
+    }
+    return headers;
+  };
+  const makeInit = (): RequestInit => ({
+    method: options.method,
+    headers: buildHeaders(),
+    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    signal: options.signal,
   });
-  let response = await fetch(url, {
-    method: "POST",
-    headers: headers(),
-    body: JSON.stringify(body),
-    signal,
-  });
+
+  let response = await fetch(url, makeInit());
   if (response.status === 401) {
     const token = await askApiToken();
     if (token) {
-      response = await fetch(url, {
-        method: "POST",
-        headers: headers(),
-        body: JSON.stringify(body),
-        signal,
-      });
+      response = await fetch(url, makeInit());
     }
   }
   if (!response.ok) {
@@ -271,6 +314,55 @@ async function openEventStream(
     throw new ApiError(502, "stream_unavailable", "Streaming is not supported");
   }
   return response;
+}
+
+async function openEventStream(
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+): Promise<Response> {
+  return fetchSseResponse(path, { method: "POST", body, signal });
+}
+
+/** 消费聊天 SSE 响应流，统一解析事件编号并分发各类型业务事件。 */
+export async function _consumeChatStreamResponse(
+  response: Response,
+  handlers: ChatStreamHandlers,
+): Promise<void> {
+  if (!response.body) {
+    throw new ApiError(502, "stream_unavailable", "Streaming is not supported");
+  }
+
+  let failure: Error | null = null;
+
+  const dispatch = (event: string, payload: Record<string, unknown>) => {
+    if (event === "meta") handlers.onMeta?.(payload as unknown as ChatStreamMeta);
+    else if (event === "approval") handlers.onApproval?.(payload as unknown as ChatApproval);
+    else if (event === "question") handlers.onQuestion?.(payload as unknown as ChatQuestion);
+    else if (event === "step") handlers.onStep?.(payload as unknown as ChatStep);
+    else if (event === "todo") {
+      handlers.onTodo?.((payload.items ?? []) as ChatTodoItem[]);
+    } else if (event === "delta") handlers.onDelta?.(String(payload.text ?? ""));
+    else if (event === "reasoning") handlers.onReasoning?.(String(payload.text ?? ""));
+    else if (event === "part") {
+      const kind = String(payload.kind ?? "");
+      if (kind === "reasoning" || kind === "text") {
+        handlers.onPart?.({ kind, text: String(payload.text ?? "") });
+      }
+    } else if (event === "done") handlers.onDone?.(payload as unknown as ChatStreamDone);
+    else if (event === "error") {
+      failure = new Error(String(payload.message ?? "stream failed"));
+    }
+  };
+
+  for await (const message of readSSE(response)) {
+    if (message.id && handlers.onEventId) {
+      handlers.onEventId(message.id);
+    }
+    dispatch(message.event, message.payload);
+  }
+
+  if (failure) throw failure;
 }
 
 async function readEventStream(
@@ -506,80 +598,58 @@ export const api = {
     },
     handlers: ChatStreamHandlers,
   ): Promise<void> => {
-    const url = `${API_BASE}/workspaces/${id}/chat/stream`;
-    const headers = () => ({
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-      ...(handlers.lastEventId ? { "Last-Event-ID": String(handlers.lastEventId) } : {}),
-      ...(getApiToken() ? { "X-API-Token": getApiToken() } : {}),
-    });
-    let response = await fetch(url, {
+    const response = await fetchSseResponse(`/workspaces/${id}/chat/stream`, {
       method: "POST",
-      headers: headers(),
-      body: JSON.stringify(body),
+      body,
+      lastEventId: handlers.lastEventId,
       signal: handlers.signal,
     });
-    if (response.status === 401) {
-      const token = await askApiToken();
-      if (token) {
-        response = await fetch(url, {
-          method: "POST",
-          headers: headers(),
-          body: JSON.stringify(body),
-          signal: handlers.signal,
-        });
-      }
-    }
-
-    if (!response.ok) {
-      let message = `Request failed with ${response.status}`;
-      let code = "request_failed";
-      try {
-        const payload = await response.json();
-        message =
-          payload?.error?.message ??
-          (typeof payload?.detail === "string" ? payload.detail : message);
-        code = payload?.error?.code ?? code;
-      } catch {
-        /* non-JSON error body */
-      }
-      throw new ApiError(response.status, code, message);
-    }
-    if (!response.body) {
-      throw new ApiError(502, "stream_unavailable", "Streaming is not supported");
-    }
-
-    let failure: Error | null = null;
-
-    const dispatch = (event: string, payload: Record<string, unknown>) => {
-      if (event === "meta") handlers.onMeta?.(payload as unknown as ChatStreamMeta);
-      else if (event === "approval") handlers.onApproval?.(payload as unknown as ChatApproval);
-      else if (event === "question") handlers.onQuestion?.(payload as unknown as ChatQuestion);
-      else if (event === "step") handlers.onStep?.(payload as unknown as ChatStep);
-      else if (event === "todo") {
-        handlers.onTodo?.((payload.items ?? []) as ChatTodoItem[]);
-      } else if (event === "delta") handlers.onDelta?.(String(payload.text ?? ""));
-      else if (event === "reasoning") handlers.onReasoning?.(String(payload.text ?? ""));
-      else if (event === "part") {
-        const kind = String(payload.kind ?? "");
-        if (kind === "reasoning" || kind === "text") {
-          handlers.onPart?.({ kind, text: String(payload.text ?? "") });
-        }
-      }
-      else if (event === "done") handlers.onDone?.(payload as unknown as ChatStreamDone);
-      else if (event === "error") {
-        failure = new Error(String(payload.message ?? "stream failed"));
-      }
-    };
-
-    for await (const message of readSSE(response)) {
-      if (message.id && handlers.onEventId) {
-        handlers.onEventId(message.id);
-      }
-      dispatch(message.event, message.payload);
-    }
-
-    if (failure) throw failure;
+    await _consumeChatStreamResponse(response, handlers);
+  },
+  /** 查询指定会话后台任务运行态、最后事件序号与挂起交互。 */
+  conversationStatus: (workspaceId: string, conversationId: string) =>
+    request<ConversationStatus>(
+      `/workspaces/${workspaceId}/conversations/${conversationId}/status`,
+    ),
+  /** 断线/刷新重连正在运行的会话 SSE 流并按序号增量补齐事件。 */
+  reconnectConversationStream: async (
+    workspaceId: string,
+    conversationId: string,
+    handlers: ChatStreamHandlers & { afterSeq?: number },
+  ): Promise<void> => {
+    const response = await fetchSseResponse(
+      `/workspaces/${workspaceId}/conversations/${conversationId}/stream${query({
+        after_seq: handlers.afterSeq,
+      })}`,
+      {
+        method: "GET",
+        lastEventId: handlers.lastEventId,
+        signal: handlers.signal,
+      },
+    );
+    await _consumeChatStreamResponse(response, handlers);
+  },
+  /** 批准当前计划并退出只读规划模式，在原会话中流式推进执行。 */
+  approvePlanStream: async (
+    workspaceId: string,
+    conversationId: string,
+    body: {
+      plan_text?: string;
+      feedback?: string;
+      approval_mode?: "ask" | "auto" | "full";
+    },
+    handlers: ChatStreamHandlers,
+  ): Promise<void> => {
+    const response = await fetchSseResponse(
+      `/workspaces/${workspaceId}/conversations/${conversationId}/approve-plan`,
+      {
+        method: "POST",
+        body,
+        lastEventId: handlers.lastEventId,
+        signal: handlers.signal,
+      },
+    );
+    await _consumeChatStreamResponse(response, handlers);
   },
   memoryEntries: (
     id: string,
@@ -741,7 +811,7 @@ export const api = {
   resolveInteraction: (
     id: string,
     interactionId: string,
-    body: { approved?: boolean; answer?: string },
+    body: { approved?: boolean; answer?: string; scope?: "once" | "session" },
   ) =>
     request<{ ok: boolean }>(`/workspaces/${id}/chat/interactions/${interactionId}`, {
       method: "POST",
@@ -938,21 +1008,22 @@ export const api = {
     checkpointId: string,
   ) =>
     request<{
-      status: string;
-      restored: string[];
-      message: string;
+      ok?: boolean;
+      status?: string;
+      restored?: string[];
+      restored_files?: string[];
+      checkpoint_id?: string;
+      message?: string;
     }>(
       `/workspaces/${workspaceId}/conversations/${conversationId}/checkpoints/${checkpointId}/restore`,
       { method: "POST" },
     ),
 
   checkpoints: (workspaceId: string, conversationId: string) =>
-    request<{
-      checkpoints: Array<{
-        checkpoint_id: string;
-        files: string[];
-        created_at: number;
-        reason?: string;
-      }>;
-    }>(`/workspaces/${workspaceId}/conversations/${conversationId}/checkpoints`),
+    request<
+      | CheckpointItem[]
+      | {
+          checkpoints: CheckpointItem[];
+        }
+    >(`/workspaces/${workspaceId}/conversations/${conversationId}/checkpoints`),
 };

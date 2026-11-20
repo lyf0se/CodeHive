@@ -34,6 +34,8 @@ export function MessageListSeat({
   onOpenFile,
   onOpenRun,
   onProceedPlan,
+  canApprovePlan,
+  onRestoreCheckpoint,
   workspaceId,
   conversationId,
   home,
@@ -46,7 +48,11 @@ export function MessageListSeat({
   interaction: ChatInteraction | null;
   answer: string;
   setAnswer: (value: string) => void;
-  onResolve: (body: { approved?: boolean; answer?: string }) => Promise<void>;
+  onResolve: (body: {
+    approved?: boolean;
+    answer?: string;
+    scope?: "once" | "session";
+  }) => Promise<void>;
   pending: boolean;
   hideTodosIndex: number;
   /** CR-18：还有更早的消息可以加载。 */
@@ -58,7 +64,9 @@ export function MessageListSeat({
   onRegenerate: () => void;
   onOpenFile: (path: string) => void;
   onOpenRun: (runId: string) => void;
-  onProceedPlan?: (goal: string) => void;
+  onProceedPlan?: (planText: string) => void;
+  canApprovePlan?: boolean;
+  onRestoreCheckpoint?: (checkpointId: string) => void;
   workspaceId?: string;
   conversationId?: string;
   home: ComponentProps<typeof MessageList>["home"];
@@ -89,6 +97,8 @@ export function MessageListSeat({
         onOpenFile={onOpenFile}
         onOpenRun={onOpenRun}
         onProceedPlan={onProceedPlan}
+        canApprovePlan={canApprovePlan}
+        onRestoreCheckpoint={onRestoreCheckpoint}
         home={home}
       />
     </div>

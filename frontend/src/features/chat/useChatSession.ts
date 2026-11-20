@@ -9,7 +9,9 @@ import {
   type ChatApproval,
   type ChatQuestion,
   type ChatStep,
+  type ChatStreamHandlers,
   type ChatTodoItem,
+  type ConversationStatus,
 } from "@/lib/api";
 import type { ChangedFile, ChatMessage, Citation } from "@/lib/types";
 import { useApprovalMode } from "@/store/approvalMode";
@@ -46,6 +48,8 @@ export interface UiMessage {
   elapsedMs?: number;
   todos?: ChatTodoItem[];
   changedFiles?: ChangedFile[];
+  /** 本轮增量文件检查点 ID，用于一键撤回本轮全部改动。 */
+  turnCheckpointId?: string;
   agentRunId?: string;
   runStatus?: string;
   /** 推理模型的思考过程（流式累积；持久化版本在 steps 里的 thinking 步骤）。 */
@@ -63,9 +67,54 @@ function toUiMessage(item: ChatMessage): UiMessage {
     steps: item.steps,
     todos: item.todos,
     changedFiles: item.changed_files ?? [],
+    turnCheckpointId:
+      (item as ChatMessage & { turn_checkpoint_id?: string }).turn_checkpoint_id ??
+      undefined,
     agentRunId: item.agent_run_id ?? undefined,
     runStatus: item.run_status ?? undefined,
   };
+}
+
+/** 将会话状态接口返回的挂起交互摘要还原为前端交互卡片状态。 */
+function toPendingChatInteraction(
+  item: ConversationStatus["pending_interactions"][number],
+): ChatInteraction | null {
+  if (!item || !item.id) return null;
+  const payload = item.payload ?? {};
+  if (item.kind === "approval") {
+    return {
+      kind: "approval",
+      data: {
+        id: item.id,
+        tool: typeof payload.tool === "string" ? payload.tool : "tool",
+        args: typeof payload.args === "string" ? payload.args : undefined,
+        server: typeof payload.server === "string" ? payload.server : undefined,
+        can_allow_session:
+          typeof payload.can_allow_session === "boolean"
+            ? payload.can_allow_session
+            : undefined,
+        risk_level:
+          typeof payload.risk_level === "string" ? payload.risk_level : undefined,
+      },
+    };
+  }
+  if (item.kind === "question") {
+    return {
+      kind: "question",
+      data: {
+        id: item.id,
+        question: typeof payload.question === "string" ? payload.question : "",
+        options: Array.isArray(payload.options)
+          ? payload.options.map((opt) => String(opt))
+          : [],
+        allow_free_text:
+          typeof payload.allow_free_text === "boolean"
+            ? payload.allow_free_text
+            : undefined,
+      },
+    };
+  }
+  return null;
 }
 
 /**
@@ -85,6 +134,8 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   const [hasEarlier, setHasEarlier] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [interaction, setInteraction] = useState<ChatInteraction | null>(null);
+  const planMode = usePlanModeStore((state) => state.enabled);
+  const setPlanMode = usePlanModeStore((state) => state.setEnabled);
   const [queuedByKey, setQueuedByKey] = useState<QueueMap>(() => readQueues());
   const currentQueueKey = queueKey(workspaceId, conversationId);
   const queued = useMemo(
@@ -96,6 +147,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   );
   const abortRef = useRef<AbortController | null>(null);
   const lastEventIdRef = useRef<string | null>(null);
+  const resolvedInteractionIdsRef = useRef<Set<string>>(new Set());
   // 新会话第一轮结束时，把 __new__ 队列迁到真实会话 id，避免排队消息丢失。
   const migrateQueueRef = useRef(false);
 
@@ -160,35 +212,288 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     setInput("");
     setPending(false);
     setHasEarlier(false);
+    setInteraction(null);
     setConversationQuery("");
     setConversationLimit(50);
+    lastEventIdRef.current = null;
+    resolvedInteractionIdsRef.current.clear();
     migrateQueueRef.current = false;
     abortRef.current?.abort();
   }, [workspaceId]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
+  /** 构建聊天、断线重连与 Plan 执行共用的 SSE 事件处理器，并统一托管流式状态收尾。 */
+  const executeAssistantStream = async (
+    assistantId: string,
+    startedAt: number,
+    invokeStream: (handlers: ChatStreamHandlers) => Promise<void>,
+  ) => {
+    setPending(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let finished = false;
+
+    const patch = (changes: Partial<UiMessage>) =>
+      setMessages((prev) =>
+        prev.map((item) => (item.id === assistantId ? { ...item, ...changes } : item)),
+      );
+
+    // 流提前结束或被中止时：保留已到达内容或步骤，丢弃纯空占位气泡。
+    const settle = () =>
+      setMessages((prev) =>
+        prev.flatMap((item) => {
+          if (item.id !== assistantId) return [item];
+          const hasContentOrSteps = Boolean(
+            item.content ||
+              (item.steps && item.steps.length > 0) ||
+              item.reasoning,
+          );
+          if (!hasContentOrSteps) return [];
+          return [
+            {
+              ...item,
+              streaming: false,
+              failed: true,
+              steps: (item.steps ?? []).map((s) =>
+                s.status === "running" ? { ...s, status: "error" as const } : s,
+              ),
+            },
+          ];
+        }),
+      );
+
+    const handlers: ChatStreamHandlers = {
+      signal: controller.signal,
+      lastEventId: lastEventIdRef.current ?? undefined,
+      onEventId: (id) => {
+        lastEventIdRef.current = id;
+      },
+      onMeta: (meta) => {
+        setConversationId(meta.conversation_id);
+        if (meta.injection_warnings?.length) {
+          patch({ injection: meta.injection_warnings });
+        }
+        if (meta.skill) {
+          patch({ skill: meta.skill });
+        }
+      },
+      onApproval: (approval) => {
+        if (resolvedInteractionIdsRef.current.has(approval.id)) return;
+        setInteraction({ kind: "approval", data: approval });
+      },
+      onQuestion: (question) => {
+        if (resolvedInteractionIdsRef.current.has(question.id)) return;
+        setInteraction({ kind: "question", data: question });
+      },
+      onStep: (step) =>
+        setMessages((prev) =>
+          prev.map((item) => {
+            if (item.id !== assistantId) return item;
+            const steps = (item.steps ?? []).map((s) =>
+              s.status === "running" && (s.kind === "reasoning" || s.tool === "thinking")
+                ? { ...s, status: "done" as const }
+                : s,
+            );
+            return {
+              ...item,
+              steps: [
+                ...steps.filter((existing) => existing.id !== step.id),
+                step,
+              ],
+            };
+          }),
+        ),
+      onTodo: (items) => patch({ todos: items }),
+      onDelta: (piece) =>
+        setMessages((prev) =>
+          prev.map((item) =>
+            item.id === assistantId ? { ...item, content: item.content + piece } : item,
+          ),
+        ),
+      onPart: (part) =>
+        setMessages((prev) =>
+          prev.map((item) => {
+            if (item.id !== assistantId) return item;
+            const steps = [...(item.steps ?? [])];
+            const last = steps[steps.length - 1];
+            if (last && last.kind === part.kind) {
+              steps[steps.length - 1] = {
+                ...last,
+                text: (last.text ?? "") + part.text,
+                status: "running",
+              };
+            } else {
+              if (last && last.status === "running") {
+                steps[steps.length - 1] = { ...last, status: "done" };
+              }
+              steps.push({
+                id: `part-${steps.length}`,
+                tool: part.kind === "reasoning" ? "thinking" : part.kind,
+                kind: part.kind,
+                text: part.text,
+                status: "running",
+              });
+            }
+            return { ...item, steps };
+          }),
+        ),
+      onReasoning: (piece) =>
+        setMessages((prev) =>
+          prev.map((item) =>
+            item.id === assistantId
+              ? { ...item, reasoning: (item.reasoning ?? "") + piece }
+              : item,
+          ),
+        ),
+      onDone: (done) => {
+        finished = true;
+        setConversationId(done.conversation_id);
+        setInteraction(null);
+        setMessages((prev) =>
+          prev.map((item) =>
+            item.id === assistantId
+              ? {
+                  ...item,
+                  id: done.message_id,
+                  content: done.content ?? item.content,
+                  elapsedMs: Math.round(performance.now() - startedAt),
+                  citations: done.citations,
+                  unverified: done.unverified_refs ?? [],
+                  changedFiles: done.changed_files ?? [],
+                  turnCheckpointId: done.turn_checkpoint_id,
+                  streaming: false,
+                  steps: (item.steps ?? []).map((s) =>
+                    s.status === "running" ? { ...s, status: "done" as const } : s,
+                  ),
+                }
+              : item,
+          ),
+        );
+        queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
+        queryClient.invalidateQueries({
+          queryKey: ["context", workspaceId, done.conversation_id],
+        });
+      },
+    };
+
+    try {
+      await invokeStream(handlers);
+
+      if (!finished) {
+        // The stream closed without a done event.
+        settle();
+      }
+    } catch (error) {
+      if (controller.signal.aborted) {
+        setInteraction(null);
+        settle();
+        return;
+      }
+      const message = error instanceof Error ? error.message : t("chat.requestFailed");
+      toast.error(t("chat.failedTitle"), { description: message });
+      setInteraction(null);
+      setMessages((prev) =>
+        prev.map((item) =>
+          item.id === assistantId
+            ? {
+                ...item,
+                streaming: false,
+                failed: true,
+                content: item.content || t("chat.failedMessage", { message }),
+                steps: (item.steps ?? []).map((s) =>
+                  s.status === "running" ? { ...s, status: "error" as const } : s,
+                ),
+              }
+            : item,
+        ),
+      );
+    } finally {
+      setPending(false);
+      if (abortRef.current === controller) abortRef.current = null;
+    }
+  };
+
+  /** 断线/刷新后接续运行中会话的 SSE 流：创建或复用尾部流式占位助手消息。 */
+  const reconnectRunningConversation = async (
+    targetId: string,
+    initialMessages: UiMessage[],
+  ) => {
+    if (!workspaceId) return;
+    const last = initialMessages[initialMessages.length - 1];
+    const reusePlaceholder = Boolean(
+      last && last.role === "assistant" && (last.streaming || !last.content.trim()),
+    );
+    const assistantId = reusePlaceholder ? last!.id : crypto.randomUUID();
+    if (!reusePlaceholder) {
+      setMessages((prev) => [
+        ...prev,
+        { id: assistantId, role: "assistant", content: "", streaming: true },
+      ]);
+    } else if (!last!.streaming) {
+      setMessages((prev) =>
+        prev.map((item) =>
+          item.id === assistantId ? { ...item, streaming: true } : item,
+        ),
+      );
+    }
+    const startedAt = performance.now();
+    await executeAssistantStream(assistantId, startedAt, (handlers) =>
+      api.reconnectConversationStream(workspaceId, targetId, {
+        ...handlers,
+        // 从当前后台任务序号 0 重放未落地事件，确保刷新后也能补全过程步骤与增量文本。
+        afterSeq: 0,
+      }),
+    );
+  };
+
   const startNewSession = () => {
     migrateQueueRef.current = false;
     abort();
+    lastEventIdRef.current = null;
+    resolvedInteractionIdsRef.current.clear();
     setMessages([]);
     setConversationId(null);
     setInput("");
     setPending(false);
     setHasEarlier(false);
+    setInteraction(null);
   };
 
   const openConversation = async (id: string) => {
     if (!workspaceId || pending) return;
     migrateQueueRef.current = false;
     abort();
+    lastEventIdRef.current = null;
+    setInteraction(null);
     try {
       const history = await api.messages(workspaceId, id, {
         limit: MESSAGE_PAGE_SIZE,
       });
+      const uiMessages = history.map(toUiMessage);
       setConversationId(id);
-      setMessages(history.map(toUiMessage));
+      setMessages(uiMessages);
       setHasEarlier(history.length >= MESSAGE_PAGE_SIZE);
+
+      // 查询会话后台执行态，自动恢复挂起交互卡片并重连活跃流。
+      if (typeof api.conversationStatus === "function") {
+        let status: ConversationStatus | null = null;
+        try {
+          status = await api.conversationStatus(workspaceId, id);
+        } catch {
+          status = null;
+        }
+        if (status?.pending_interactions?.length) {
+          const restored = toPendingChatInteraction(status.pending_interactions[0]);
+          if (restored) setInteraction(restored);
+        }
+        if (
+          status?.running &&
+          typeof api.reconnectConversationStream === "function"
+        ) {
+          await reconnectRunningConversation(id, uiMessages);
+        }
+      }
     } catch (error) {
       toast.error(t("chat.historyFailed"), {
         description: error instanceof Error ? error.message : undefined,
@@ -326,43 +631,9 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
       ];
     });
     setInput("");
-    setPending(true);
 
-    const controller = new AbortController();
-    abortRef.current = controller;
-    let finished = false;
-
-    const patch = (changes: Partial<UiMessage>) =>
-      setMessages((prev) =>
-        prev.map((item) => (item.id === assistantId ? { ...item, ...changes } : item)),
-      );
-
-    // Aborted or truncated: keep whatever arrived, drop an empty placeholder.
-    const settle = () =>
-      setMessages((prev) =>
-        prev.flatMap((item) => {
-          if (item.id !== assistantId) return [item];
-          const hasContentOrSteps = Boolean(
-            item.content ||
-            (item.steps && item.steps.length > 0) ||
-            item.reasoning,
-          );
-          if (!hasContentOrSteps) return [];
-          return [
-            {
-              ...item,
-              streaming: false,
-              failed: true,
-              steps: (item.steps ?? []).map((s) =>
-                s.status === "running" ? { ...s, status: "error" as const } : s,
-              ),
-            },
-          ];
-        }),
-      );
-
-    try {
-      await api.chatStream(
+    await executeAssistantStream(assistantId, startedAt, (handlers) =>
+      api.chatStream(
         workspaceId,
         {
           message: text,
@@ -375,146 +646,9 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
             /^\/(?:plan|计划)(?:\s+|$)/i.test(text),
           approval_mode: useApprovalMode.getState().mode,
         },
-        {
-          signal: controller.signal,
-          lastEventId: lastEventIdRef.current ?? undefined,
-          onEventId: (id) => {
-            lastEventIdRef.current = id;
-          },
-          onMeta: (meta) => {
-            setConversationId(meta.conversation_id);
-            if (meta.injection_warnings?.length) {
-              patch({ injection: meta.injection_warnings });
-            }
-            if (meta.skill) {
-              patch({ skill: meta.skill });
-            }
-          },
-          onApproval: (approval) => setInteraction({ kind: "approval", data: approval }),
-          onQuestion: (question) => setInteraction({ kind: "question", data: question }),
-          onStep: (step) =>
-            setMessages((prev) =>
-              prev.map((item) => {
-                if (item.id !== assistantId) return item;
-                const steps = (item.steps ?? []).map((s) =>
-                  s.status === "running" && (s.kind === "reasoning" || s.tool === "thinking")
-                    ? { ...s, status: "done" as const }
-                    : s,
-                );
-                return {
-                  ...item,
-                  steps: [
-                    ...steps.filter((existing) => existing.id !== step.id),
-                    step,
-                  ],
-                };
-              }),
-            ),
-          onTodo: (items) => patch({ todos: items }),
-          onDelta: (piece) =>
-            setMessages((prev) =>
-              prev.map((item) =>
-                item.id === assistantId ? { ...item, content: item.content + piece } : item,
-              ),
-            ),
-          onPart: (part) =>
-            setMessages((prev) =>
-              prev.map((item) => {
-                if (item.id !== assistantId) return item;
-                const steps = [...(item.steps ?? [])];
-                const last = steps[steps.length - 1];
-                if (last && last.kind === part.kind) {
-                  steps[steps.length - 1] = {
-                    ...last,
-                    text: (last.text ?? "") + part.text,
-                    status: "running",
-                  };
-                } else {
-                  if (last && last.status === "running") {
-                    steps[steps.length - 1] = { ...last, status: "done" };
-                  }
-                  steps.push({
-                    id: `part-${steps.length}`,
-                    tool: part.kind === "reasoning" ? "thinking" : part.kind,
-                    kind: part.kind,
-                    text: part.text,
-                    status: "running",
-                  });
-                }
-                return { ...item, steps };
-              }),
-            ),
-          onReasoning: (piece) =>
-            setMessages((prev) =>
-              prev.map((item) =>
-                item.id === assistantId
-                  ? { ...item, reasoning: (item.reasoning ?? "") + piece }
-                  : item,
-              ),
-            ),
-          onDone: (done) => {
-            finished = true;
-            setConversationId(done.conversation_id);
-            setInteraction(null);
-            setMessages((prev) =>
-              prev.map((item) =>
-                item.id === assistantId
-                  ? {
-                      ...item,
-                      id: done.message_id,
-                      content: done.content ?? item.content,
-                      elapsedMs: Math.round(performance.now() - startedAt),
-                      citations: done.citations,
-                      unverified: done.unverified_refs ?? [],
-                      changedFiles: done.changed_files ?? [],
-                      streaming: false,
-                      steps: (item.steps ?? []).map((s) =>
-                        s.status === "running" ? { ...s, status: "done" as const } : s,
-                      ),
-                    }
-                  : item,
-              ),
-            );
-            queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
-            queryClient.invalidateQueries({
-              queryKey: ["context", workspaceId, done.conversation_id],
-            });
-          },
-        },
-      );
-
-      if (!finished) {
-        // The stream closed without a done event.
-        settle();
-      }
-    } catch (error) {
-      if (controller.signal.aborted) {
-        setInteraction(null);
-        settle();
-        return;
-      }
-      const message = error instanceof Error ? error.message : t("chat.requestFailed");
-      toast.error(t("chat.failedTitle"), { description: message });
-      setInteraction(null);
-      setMessages((prev) =>
-        prev.map((item) =>
-          item.id === assistantId
-            ? {
-                ...item,
-                streaming: false,
-                failed: true,
-                content: item.content || t("chat.failedMessage", { message }),
-                steps: (item.steps ?? []).map((s) =>
-                  s.status === "running" ? { ...s, status: "error" as const } : s,
-                ),
-              }
-            : item,
-        ),
-      );
-    } finally {
-      setPending(false);
-      if (abortRef.current === controller) abortRef.current = null;
-    }
+        handlers,
+      ),
+    );
   };
 
   // 回答生成中继续输入：先入队，当前流结束后自动发送下一条。
@@ -602,9 +736,14 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     if (value) await runStream(value, { editMessageId: id });
   };
 
-  const resolveInteraction = async (body: { approved?: boolean; answer?: string }) => {
+  const resolveInteraction = async (body: {
+    approved?: boolean;
+    answer?: string;
+    scope?: "once" | "session";
+  }) => {
     if (!workspaceId || !interaction) return;
     const id = interaction.data.id;
+    resolvedInteractionIdsRef.current.add(id);
     if (conversationId) {
       const record =
         interaction.kind === "approval"
@@ -636,11 +775,57 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     }
   };
 
+  /** 批准当前计划：自动关闭 Plan 模式，并在当前会话流式推进执行（无会话时回退普通执行）。 */
+  const approvePlan = async (planText?: string, feedback?: string) => {
+    if (pending || !workspaceId) return;
+    if (usePlanModeStore.getState().enabled) {
+      usePlanModeStore.getState().setEnabled(false);
+    }
+    const fallbackPlan = [...messages]
+      .reverse()
+      .find((item) => item.role === "assistant" && item.content.trim().length > 0)?.content;
+    const resolvedPlan = (planText ?? fallbackPlan ?? "").trim();
+    const cleanFeedback = feedback?.trim() || undefined;
+    if (!resolvedPlan && !cleanFeedback) return;
+
+    if (conversationId) {
+      const startedAt = performance.now();
+      const assistantId = crypto.randomUUID();
+      setMessages((prev) => [
+        ...prev,
+        { id: assistantId, role: "assistant", content: "", streaming: true },
+      ]);
+      await executeAssistantStream(assistantId, startedAt, (handlers) =>
+        api.approvePlanStream(
+          workspaceId,
+          conversationId,
+          {
+            plan_text: resolvedPlan || undefined,
+            feedback: cleanFeedback,
+            approval_mode: useApprovalMode.getState().mode,
+          },
+          handlers,
+        ),
+      );
+      return;
+    }
+
+    const fallbackPrompt = cleanFeedback
+      ? resolvedPlan
+        ? `${resolvedPlan}\n\n${cleanFeedback}`
+        : cleanFeedback
+      : resolvedPlan;
+    await runStream(fallbackPrompt);
+  };
+
   return {
     messages,
     input,
     setInput,
     pending,
+    planMode,
+    setPlanMode,
+    approvePlan,
     // CR-18：消息游标分页（"加载更早"）。
     hasEarlier,
     loadingEarlier,

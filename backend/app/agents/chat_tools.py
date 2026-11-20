@@ -1534,6 +1534,40 @@ async def _run_exec_tool(
         return {"ok": False, "error": f"{error_prefix}: {exc}"}, []
 
 
+def _record_pre_write_checkpoints(
+    root: Path,
+    session_key: str,
+    paths: Sequence[str],
+    *,
+    label: str,
+    turn_checkpoint_id: str | None = None,
+) -> str:
+    """在写盘前登记单步快照与轮次首写前快照，任一异常绝不阻断写入。"""
+    from app.services.checkpoint_service import (
+        create_checkpoint,
+        record_turn_file_before_write,
+    )
+
+    cp_id = ""
+    try:
+        cp_id = create_checkpoint(root, session_key, list(paths), label=label)
+    except Exception:
+        logger.warning("create_checkpoint failed for %s", paths, exc_info=True)
+    if turn_checkpoint_id:
+        try:
+            record_turn_file_before_write(
+                root, session_key, turn_checkpoint_id, list(paths)
+            )
+        except Exception:
+            logger.warning(
+                "record_turn_file_before_write failed for turn=%s paths=%s",
+                turn_checkpoint_id,
+                paths,
+                exc_info=True,
+            )
+    return cp_id
+
+
 async def run_builtin(
 
     name: str,
@@ -1551,6 +1585,7 @@ async def run_builtin(
     workspace_id: uuid.UUID | None = None,
     conversation_id: uuid.UUID | str | None = None,
     human_gate_passed: bool = False,
+    turn_checkpoint_id: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
 
     """返回 (工具结果, 追加的引用)。"""
@@ -1741,6 +1776,16 @@ async def run_builtin(
         except (ValueError, OSError) as exc:
             return {"ok": False, "error": f"patch rejected: {exc}"}, []
 
+        session_key = str(conversation_id or workspace_id or root)
+        target_paths = overlay.changed_paths()
+        cp_id = _record_pre_write_checkpoints(
+            root,
+            session_key,
+            target_paths,
+            label=f"Apply patch ({len(target_paths)} file(s))",
+            turn_checkpoint_id=turn_checkpoint_id,
+        )
+
         decision = ApprovalDecision(
             request_id=str(uuid.uuid4()),
             outcome=ApprovalOutcome.ALLOWED_ONCE,
@@ -1759,6 +1804,8 @@ async def run_builtin(
                 "paths": written,
                 "summary": f"Successfully applied patch to {len(written)} file(s)",
             }
+            if cp_id:
+                res["checkpoint_id"] = cp_id
             if diagnostics:
                 res["diagnostics"] = diagnostics
                 res["warning"] = "Syntax/linter issues detected in patched file(s); please fix them."
@@ -2529,8 +2576,13 @@ async def run_builtin(
                 "error": "approval required before writing to workspace",
             }, []
 
-        from app.services.checkpoint_service import create_checkpoint
-        cp_id = create_checkpoint(root, session_key, [raw_path], label=f"Edit {raw_path}")
+        cp_id = _record_pre_write_checkpoints(
+            root,
+            session_key,
+            [raw_path],
+            label=f"Edit {raw_path}",
+            turn_checkpoint_id=turn_checkpoint_id,
+        )
         gate = ApplyGate(overlay, workspace_root=root)
         decision = ApprovalDecision(
             request_id=str(uuid.uuid4()),
@@ -2602,8 +2654,13 @@ async def run_builtin(
                 "error": "approval required before writing to workspace",
             }, []
 
-        from app.services.checkpoint_service import create_checkpoint
-        cp_id = create_checkpoint(root, session_key, [raw_path], label=f"Write {raw_path}")
+        cp_id = _record_pre_write_checkpoints(
+            root,
+            session_key,
+            [raw_path],
+            label=f"Write {raw_path}",
+            turn_checkpoint_id=turn_checkpoint_id,
+        )
         gate = ApplyGate(overlay, workspace_root=root)
         decision = ApprovalDecision(
             request_id=str(uuid.uuid4()),

@@ -59,6 +59,10 @@ class PreparedChat:
     changed_files: list[dict[str, str]] = field(default_factory=list)
     # 第 2 刀：EvidencePack 接入检索链路；默认 None，旧调用点零改动。
     evidence_pack: EvidencePack | None = None
+    # Phase 3：本轮增量写前检查点 ID（首写工具放行时懒创建，整轮可回滚）。
+    turn_checkpoint_id: str = ""
+    # Phase 3：Plan 转执行模式时预先提炼的 Todo 列表，在进入工具循环前发出。
+    initial_todos: list[dict[str, str]] = field(default_factory=list)
 
 
 def _changed_file_paths(files: list[dict[str, str]]) -> list[str]:

@@ -359,6 +359,7 @@ export function AiPanel({
     stop,
     interaction,
     resolveInteraction,
+    approvePlan,
   } = useChatSession(workspaceId, activePath);
 
 
@@ -941,6 +942,13 @@ export function AiPanel({
         loadingEarlier={loadingEarlier}
         onLoadEarlier={() => void loadEarlier()}
         onCitation={openCitation}
+        workspaceId={workspaceId}
+        conversationId={conversationId ?? undefined}
+        canApprovePlan={planMode && !pending}
+        onProceedPlan={(planText) => void approvePlan(planText)}
+        onRestoreCheckpoint={() => {
+          void queryClient.invalidateQueries({ queryKey: ["git", workspaceId] });
+        }}
         onEdit={(message) => {
           setEditTarget(message);
           setEditText(message.content);

@@ -137,6 +137,24 @@ async def subscribe_run(
         run.subscribers.discard(queue)
 
 
+def get_run(conversation_id: str) -> SessionRun | None:
+    """获取指定会话当前缓存的 SessionRun 实例；无记录时返回 None。"""
+    return _RUNS.get(str(conversation_id))
+
+
+def get_run_status(conversation_id: str) -> dict[str, Any]:
+    """查询指定会话的后台执行状态与已产生最大事件序号。"""
+    run = get_run(conversation_id)
+    if run is None:
+        return {"running": False, "finished": False, "last_seq": 0}
+    last_seq = run.events[-1][0] if run.events else 0
+    return {
+        "running": not run.finished,
+        "finished": run.finished,
+        "last_seq": last_seq,
+    }
+
+
 async def abort_run(conversation_id: str) -> bool:
     """显式中止会话后台任务。"""
     async with _RUNS_LOCK:

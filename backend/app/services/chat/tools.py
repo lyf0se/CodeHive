@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from app.agents import context_budget, hooks, interactions, interjections, subagents
+from app.agents.approval_session import get_session_approvals
 from app.agents.chat_tools import (
     BUILTIN_NAMES,
     BUILTIN_SCHEMAS,
@@ -31,6 +32,7 @@ from app.agents.verification import VerificationTracker
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.harness.execution import CommandRiskLevel, classify_command
+from app.services.checkpoint_service import start_turn_checkpoint
 
 from .prepare import _attach_hook_notes
 from .types import PreparedChat
@@ -204,6 +206,7 @@ async def _execute_tool(
     prepared: PreparedChat,
     mapping: dict[str, Any],
     human_gate_passed: bool = False,
+    turn_checkpoint_id: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     try:
         parsed = json.loads(arguments or "{}")
@@ -214,16 +217,17 @@ async def _execute_tool(
 
     if name in BUILTIN_NAMES:
         async with SessionLocal() as tool_db:
-            return await run_builtin(
-                name,
-                parsed,
-                db=tool_db,
-                index_job_id=prepared.index_job_id,
-                root=Path(prepared.root),
-                workspace_id=prepared.workspace_id,
-                conversation_id=prepared.conversation_id,
-                human_gate_passed=human_gate_passed,
-            )
+            builtin_kwargs: dict[str, Any] = {
+                "db": tool_db,
+                "index_job_id": prepared.index_job_id,
+                "root": Path(prepared.root),
+                "workspace_id": prepared.workspace_id,
+                "conversation_id": prepared.conversation_id,
+                "human_gate_passed": human_gate_passed,
+            }
+            if turn_checkpoint_id is not None:
+                builtin_kwargs["turn_checkpoint_id"] = turn_checkpoint_id
+            return await run_builtin(name, parsed, **builtin_kwargs)
     if name in mapping:
         from app.mcp.registry import call_chat_tool
 
@@ -579,7 +583,10 @@ async def _run_tool_loop(
                         output = {"ok": False, "error": "question is required"}
                     else:
                         item = interactions.create(
-                            "question", {"question": question, "options": options}
+                            "question",
+                            {"question": question, "options": options},
+                            conversation_id=str(prepared.conversation_id or ""),
+                            workspace_id=str(prepared.workspace_id or ""),
                         )
                         yield "question", {
                             "id": item.id,
@@ -617,139 +624,145 @@ async def _run_tool_loop(
                     )
                     continue
 
-                human_gate_passed = (prepared.approval_mode == "full") or (not _builtin_approval_required(call.name, call.arguments, prepared.approval_mode))
-                if (
-                    stream is not None
-                    and _builtin_approval_required(
-                        call.name, call.arguments, prepared.approval_mode
-                    )
-                ):
-                    approval_args = summarize_arguments(call.arguments)
-                    if call.name in _WRITE_TOOLS:
-                        try:
-                            from app.harness.sandbox import PatchOverlay, ReadOnlyView
-                            ov = PatchOverlay(base=ReadOnlyView(Path(prepared.root)))
-                            parsed_args = json.loads(call.arguments or "{}")
-                            if call.name == "edit_file":
-                                diff_preview = ov.edit(
-                                    parsed_args.get("path", ""),
-                                    parsed_args.get("old_string", ""),
-                                    parsed_args.get("new_string", ""),
-                                    replace_all=parsed_args.get("replace_all", False),
-                                )
-                            elif call.name == "write_file":
-                                ov.write(parsed_args.get("path", ""), parsed_args.get("content", ""))
-                                diff_preview = ov.unified_diff()
-                            elif call.name == "apply_patch":
-                                ov.apply_patch(parsed_args.get("patch", ""))
-                                diff_preview = ov.unified_diff()
-                            else:
-                                diff_preview = ""
-                            if diff_preview:
-                                approval_args = diff_preview
-                        except Exception:
-                            pass
-
-                    item = interactions.create(
-                        "approval", {"tool": call.name, "args": call.arguments}
-                    )
-                    yield "approval", {
-                        "id": item.id,
-                        "tool": call.name,
-                        "args": approval_args,
-                    }
-                    decision = await interactions.wait(item)
-                    if not decision or not decision.get("approved"):
-                        reason = str(decision.get("answer") or "").strip() if decision else ""
-                        err_msg = f"user rejected the tool call: {reason}" if reason else "user rejected the tool call"
-                        output = {
-                            "ok": False,
-                            "error": err_msg,
-                        }
-                        yield "step", {
-                            "id": call.id,
-                            "tool": call.name,
-                            "status": "error",
-                            "summary": "rejected",
-                        }
-                        messages.append(
-                            {
-                                "role": "tool",
-                                "tool_call_id": call.id,
-                                "content": tool_message_content(call.name, output),
-                            }
+                needs_builtin_approval = _builtin_approval_required(
+                    call.name, call.arguments, prepared.approval_mode
+                )
+                human_gate_passed = (
+                    prepared.approval_mode == "full" or not needs_builtin_approval
+                )
+                if needs_builtin_approval:
+                    approval_args = (
+                        _build_write_diff_preview(
+                            Path(prepared.root), call.name, call.arguments
                         )
-                        continue
-                    human_gate_passed = True
+                        or summarize_arguments(call.arguments)
+                    )
+                    already_allowed, item, sse_payload = await _prepare_approval_gate(
+                        tool_name=call.name,
+                        arguments=call.arguments,
+                        display_args=approval_args,
+                        prepared=prepared,
+                    )
+                    if already_allowed:
+                        human_gate_passed = True
+                    else:
+                        assert item is not None and sse_payload is not None
+                        yield "approval", sse_payload
+                        approved, reject_output = await _await_approval_decision(
+                            item=item,
+                            tool_name=call.name,
+                            arguments=call.arguments,
+                            prepared=prepared,
+                        )
+                        if not approved:
+                            assert reject_output is not None
+                            yield "step", {
+                                "id": call.id,
+                                "tool": call.name,
+                                "status": "error",
+                                "summary": "rejected",
+                            }
+                            messages.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": call.id,
+                                    "content": tool_message_content(call.name, reject_output),
+                                }
+                            )
+                            continue
+                        human_gate_passed = True
 
                 if _approval_required(call.name, mapping, prepared.approval_mode):
                     entry = mapping[call.name]
-                    item = interactions.create(
-                        "approval", {"tool": call.name, "args": call.arguments}
+                    server_name = entry[0].name
+                    allow_mcp_session = not bool(
+                        getattr(entry[0], "require_approval", False)
                     )
-                    yield "approval", {
-                        "id": item.id,
-                        "tool": call.name,
-                        "args": summarize_arguments(call.arguments),
-                        "server": entry[0].name,
-                    }
-                    decision = await interactions.wait(item)
-                    if not decision or not decision.get("approved"):
-                        reason = str(decision.get("answer") or "").strip() if decision else ""
-                        err_msg = f"user rejected the tool call: {reason}" if reason else "user rejected the tool call"
-                        output = {"ok": False, "error": err_msg}
-                        yield "step", {
-                            "id": call.id,
-                            "tool": call.name,
-                            "status": "error",
-                            "summary": "rejected",
-                        }
-                        messages.append(
-                            {
-                                "role": "tool",
-                                "tool_call_id": call.id,
-                                "content": tool_message_content(call.name, output),
-                            }
+                    already_allowed, item, sse_payload = await _prepare_approval_gate(
+                        tool_name=call.name,
+                        arguments=call.arguments,
+                        display_args=summarize_arguments(call.arguments),
+                        prepared=prepared,
+                        server=server_name,
+                        allow_session=allow_mcp_session,
+                    )
+                    if not already_allowed:
+                        assert item is not None and sse_payload is not None
+                        yield "approval", sse_payload
+                        approved, reject_output = await _await_approval_decision(
+                            item=item,
+                            tool_name=call.name,
+                            arguments=call.arguments,
+                            prepared=prepared,
+                            allow_session=allow_mcp_session,
                         )
-                        continue
+                        if not approved:
+                            assert reject_output is not None
+                            yield "step", {
+                                "id": call.id,
+                                "tool": call.name,
+                                "status": "error",
+                                "summary": "rejected",
+                            }
+                            messages.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": call.id,
+                                    "content": tool_message_content(call.name, reject_output),
+                                }
+                            )
+                            continue
 
                 if call.name == "remember" and prepared.approval_mode != "full":
                     # 审计发现 AgentMemory.CoreMemory.SystemPromptInjection：
                     # 模型写入长期记忆（并可能进入 core memory / memory.md，
                     # 以 role=system 回注）必须经用户确认；full 模式视为用户
                     # 已整体授权。
-                    item = interactions.create(
-                        "approval", {"tool": "remember", "args": call.arguments}
+                    already_allowed, item, sse_payload = await _prepare_approval_gate(
+                        tool_name="remember",
+                        arguments=call.arguments,
+                        display_args=summarize_arguments(call.arguments),
+                        prepared=prepared,
+                        server="memory",
                     )
-                    yield "approval", {
-                        "id": item.id,
-                        "tool": "remember",
-                        "args": summarize_arguments(call.arguments),
-                        "server": "memory",
-                    }
-                    decision = await interactions.wait(item)
-                    if not decision or not decision.get("approved"):
-                        output = {
-                            "ok": False,
-                            "error": "user rejected the memory write",
-                        }
-                        yield "step", {
-                            "id": call.id,
-                            "tool": call.name,
-                            "status": "error",
-                            "summary": "rejected",
-                        }
-                        messages.append(
-                            {
-                                "role": "tool",
-                                "tool_call_id": call.id,
-                                "content": tool_message_content(call.name, output),
-                            }
+                    if not already_allowed:
+                        assert item is not None and sse_payload is not None
+                        yield "approval", sse_payload
+                        approved, reject_output = await _await_approval_decision(
+                            item=item,
+                            tool_name="remember",
+                            arguments=call.arguments,
+                            prepared=prepared,
+                            reject_prefix="user rejected the memory write",
                         )
-                        continue
+                        if not approved:
+                            assert reject_output is not None
+                            yield "step", {
+                                "id": call.id,
+                                "tool": call.name,
+                                "status": "error",
+                                "summary": "rejected",
+                            }
+                            messages.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": call.id,
+                                    "content": tool_message_content(call.name, reject_output),
+                                }
+                            )
+                            continue
+
+                turn_checkpoint_id: str | None = None
+                if human_gate_passed and call.name in _FILE_WRITE_TOOLS:
+                    turn_checkpoint_id = _ensure_turn_checkpoint(prepared) or None
 
                 output, citations = await _execute_tool(
-                    call.name, call.arguments, prepared, mapping, human_gate_passed=human_gate_passed
+                    call.name,
+                    call.arguments,
+                    prepared,
+                    mapping,
+                    human_gate_passed=human_gate_passed,
+                    turn_checkpoint_id=turn_checkpoint_id,
                 )
                 output = await _attach_hook_notes(
                     prepared, call, output, pre_hook.notes
@@ -875,7 +888,153 @@ def _tool_is_read_only(name: str) -> bool:
 
 # 会改动工作区或执行进程的内置工具：与 MCP 工具一样按权限模式区分。
 _WRITE_TOOLS = frozenset({"write_file", "apply_patch", "edit_file", "patch"})
+_FILE_WRITE_TOOLS = frozenset({"edit_file", "write_file", "apply_patch"})
 _EXEC_TOOLS = frozenset({"run_command", "run_tests", "run_python", "shell"})
+
+
+def _ensure_turn_checkpoint(prepared: PreparedChat) -> str:
+    """在轮次内首个真实写文件工具放行执行时懒创建整轮检查点，避免纯只读轮次产生空快照。"""
+    if prepared.turn_checkpoint_id:
+        return prepared.turn_checkpoint_id
+    conv_key = str(prepared.conversation_id or prepared.workspace_id or prepared.root)
+    try:
+        prepared.turn_checkpoint_id = start_turn_checkpoint(
+            Path(prepared.root),
+            conv_key,
+            label=(prepared.question or "")[:80],
+        )
+    except Exception:
+        logger.warning("failed to start turn checkpoint", exc_info=True)
+        return ""
+    return prepared.turn_checkpoint_id
+
+
+def _resolve_approval_risk_level(tool_name: str, arguments: str) -> str:
+    """为审批弹窗事件计算风险分级标识。"""
+    if tool_name in {"run_command", "run_tests"}:
+        cmd, malformed = _extract_command_arg(arguments)
+        if malformed:
+            return CommandRiskLevel.DANGEROUS.value
+        if (
+            cmd is None
+            or (isinstance(cmd, str) and not cmd.strip())
+            or (isinstance(cmd, list) and not cmd)
+        ):
+            return CommandRiskLevel.STANDARD.value
+        return classify_command(cmd).value
+    return CommandRiskLevel.STANDARD.value
+
+
+def _build_write_diff_preview(root: Path, tool_name: str, arguments: str) -> str:
+    """为写类工具构造审批展示用的 unified diff 预览，失败时安全返回空字符串。"""
+    if tool_name not in _WRITE_TOOLS:
+        return ""
+    try:
+        from app.harness.sandbox import PatchOverlay, ReadOnlyView
+
+        ov = PatchOverlay(base=ReadOnlyView(root))
+        parsed_args = json.loads(arguments or "{}")
+        if not isinstance(parsed_args, dict):
+            return ""
+        if tool_name == "edit_file":
+            return ov.edit(
+                parsed_args.get("path", ""),
+                parsed_args.get("old_string", ""),
+                parsed_args.get("new_string", ""),
+                replace_all=bool(parsed_args.get("replace_all", False)),
+            )
+        if tool_name == "write_file":
+            ov.write(parsed_args.get("path", ""), parsed_args.get("content", ""))
+            return ov.unified_diff()
+        if tool_name == "apply_patch":
+            ov.apply_patch(parsed_args.get("patch", ""))
+            return ov.unified_diff()
+    except Exception:
+        return ""
+    return ""
+
+
+async def _prepare_approval_gate(
+    *,
+    tool_name: str,
+    arguments: str,
+    display_args: str,
+    prepared: PreparedChat,
+    server: str | None = None,
+    allow_session: bool = True,
+) -> tuple[bool, interactions.PendingInteraction | None, dict[str, Any] | None]:
+    """检查会话级同类放行白名单；未命中时创建并安全双写挂起审批项。"""
+    conv_id = str(prepared.conversation_id or "")
+    ws_id = str(prepared.workspace_id or "")
+    approvals = get_session_approvals()
+    if (
+        allow_session
+        and conv_id
+        and approvals.is_allowed_in_session(conv_id, tool_name, arguments)
+    ):
+        return True, None, None
+
+    risk_level = _resolve_approval_risk_level(tool_name, arguments)
+    can_allow_session = bool(
+        allow_session and conv_id and approvals.can_allow_session(tool_name, arguments)
+    )
+    payload: dict[str, Any] = {
+        "tool": tool_name,
+        "args": display_args,
+        "can_allow_session": can_allow_session,
+        "risk_level": risk_level,
+    }
+    if server:
+        payload["server"] = server
+
+    item = interactions.create(
+        "approval",
+        dict(payload),
+        conversation_id=conv_id,
+        workspace_id=ws_id,
+    )
+    await interactions.persist_approval_request_safely(
+        item.id,
+        conversation_id=conv_id,
+        workspace_id=ws_id,
+        tool_name=tool_name,
+        arguments=arguments,
+        risk_level=risk_level,
+    )
+    return False, item, {"id": item.id, **payload}
+
+
+async def _await_approval_decision(
+    *,
+    item: interactions.PendingInteraction,
+    tool_name: str,
+    arguments: str,
+    prepared: PreparedChat,
+    allow_session: bool = True,
+    reject_prefix: str = "user rejected the tool call",
+) -> tuple[bool, dict[str, Any] | None]:
+    """等待人工审批结果，安全双写决定并在 scope=='session' 时登记会话白名单。"""
+    decision = await interactions.wait(item)
+    approved = bool(decision and decision.get("approved"))
+    reason = str(decision.get("answer") or "").strip() if decision else ""
+    scope_raw = decision.get("scope") if isinstance(decision, dict) else None
+    scope = str(scope_raw) if scope_raw in {"once", "session"} else "once"
+
+    await interactions.persist_approval_decision_safely(
+        item.id,
+        approved=approved,
+        reason=reason,
+        scope=scope,
+    )
+
+    if approved:
+        conv_id = str(prepared.conversation_id or "")
+        if allow_session and scope == "session" and conv_id:
+            get_session_approvals().allow_for_session(conv_id, tool_name, arguments)
+        return True, None
+
+    err_msg = f"{reject_prefix}: {reason}" if reason else reject_prefix
+    return False, {"ok": False, "error": err_msg}
 
 
 def _extract_command_arg(arguments: str) -> tuple[str | list[str] | None, bool]:

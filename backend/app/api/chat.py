@@ -3,41 +3,109 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query, Request, Response
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
-from app.services.chat import session_runner
+from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import interactions
+from app.agents.approval_session import get_session_approvals
+from app.agents.plan_transition import build_execute_plan_prompt, extract_plan_todos
 from app.core.db import get_db
+from app.core.errors import AppError
+from app.models.chat import Message
+from app.models.enums import MessageRole
 from app.schemas.chat import (
+    ApprovePlanRequest,
+    ArchivedPurgeOut,
     ChatRequest,
     ChatResponse,
     ContextStatsOut,
-    ArchivedPurgeOut,
     ConversationOut,
     ConversationUpdate,
     InterjectRequest,
     MessageOut,
 )
-from app.services import chat_service, workspace_service
-from app.services import ai_settings_service
+from app.services import (
+    ai_settings_service,
+    chat_service,
+    checkpoint_service,
+    workspace_service,
+)
+from app.services.chat import session_runner
+from app.services.execution_root import resolve_execution_root
 
 
 class InteractionDecision(BaseModel):
     approved: bool | None = None
     answer: str | None = None
+    scope: Literal["once", "session"] | None = None
+
 
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["chat"])
+
+_SSE_HEADERS = {
+    "Cache-Control": "no-cache, no-transform",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
 
 
 def format_sse(event: str, payload: dict[str, Any], seq: int | str | None = None) -> str:
     """One Server-Sent Event frame. Data is single-line JSON with optional id."""
     id_part = f"id: {seq}\n" if seq is not None else ""
     return f"{id_part}event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def _resolve_last_event_id(
+    request: Request, *, after_seq: int | None = None
+) -> int | None:
+    """从显式查询参数或请求头 `Last-Event-ID` 解析重连起始序号。"""
+    if after_seq is not None:
+        return after_seq
+    header_last_id = (
+        request.headers.get("last-event-id") or request.headers.get("Last-Event-ID")
+    )
+    if header_last_id:
+        cleaned = header_last_id.strip()
+        if cleaned.isdigit():
+            return int(cleaned)
+    return None
+
+
+def _sse_streaming_response(
+    run: session_runner.SessionRun, *, last_event_id: int | None = None
+) -> StreamingResponse:
+    """将 SessionRun 订阅封装为标准 SSE StreamingResponse。"""
+
+    async def events() -> AsyncIterator[str]:
+        async for seq, event, data in session_runner.subscribe_run(
+            run, last_event_id=last_event_id
+        ):
+            yield format_sse(event, data, seq=seq)
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers=_SSE_HEADERS,
+    )
+
+
+def _empty_sse_response() -> StreamingResponse:
+    """无活跃或未追平事件时立即结束的空 SSE 流响应。"""
+
+    async def empty_events() -> AsyncIterator[str]:
+        if False:
+            yield ""
+
+    return StreamingResponse(
+        empty_events(),
+        media_type="text/event-stream",
+        headers=_SSE_HEADERS,
+    )
 
 
 @router.post("/chat", response_model=ChatResponse)
@@ -63,26 +131,99 @@ async def chat_stream(
     workspace = await workspace_service.get_workspace(db, workspace_id)
     prepared = await chat_service.prepare_chat(db, workspace, payload)
 
-    header_last_id = request.headers.get("last-event-id") or request.headers.get("Last-Event-ID")
-    last_event_id: int | None = None
-    if header_last_id and header_last_id.isdigit():
-        last_event_id = int(header_last_id)
+    last_event_id = _resolve_last_event_id(request)
+    run = await session_runner.get_or_start_run(prepared)
+    return _sse_streaming_response(run, last_event_id=last_event_id)
+
+
+@router.get("/conversations/{conversation_id}/status")
+async def conversation_status(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """查询会话后台运行状态、挂起交互卡片与已授予的会话级放行规则。"""
+    await workspace_service.get_workspace(db, workspace_id)
+    conv_id = str(conversation_id)
+    status = session_runner.get_run_status(conv_id)
+    return {
+        **status,
+        "pending_interactions": interactions.list_pending(conv_id),
+        "session_approval_rules": get_session_approvals().list_rules(conv_id),
+    }
+
+
+@router.get("/conversations/{conversation_id}/stream")
+async def stream_conversation(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    request: Request,
+    after_seq: int | None = Query(default=None, ge=0),
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    """断线重连后按序号增量订阅已有会话流；无活跃或未追平事件时直接返回空流。"""
+    await workspace_service.get_workspace(db, workspace_id)
+    last_event_id = _resolve_last_event_id(request, after_seq=after_seq)
+    run = session_runner.get_run(str(conversation_id))
+    last_seq = run.events[-1][0] if (run and run.events) else 0
+    if run is None or (run.finished and last_seq <= (last_event_id or 0)):
+        return _empty_sse_response()
+    return _sse_streaming_response(run, last_event_id=last_event_id)
+
+
+@router.post("/conversations/{conversation_id}/approve-plan")
+async def approve_plan(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    payload: ApprovePlanRequest,
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    """批准 Plan 计划并在同一会话中转入执行模式流式输出。"""
+    await ai_settings_service.ensure_current(db)
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    await chat_service._conversation_for_workspace(db, workspace.id, conversation_id)
+
+    plan_text = payload.plan_text.strip()
+    if not plan_text:
+        latest_assistant = (
+            await db.execute(
+                select(Message)
+                .where(
+                    Message.conversation_id == conversation_id,
+                    Message.role == MessageRole.ASSISTANT.value,
+                )
+                .order_by(Message.created_at.desc(), Message.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        plan_text = (
+            str(latest_assistant.content or "").strip()
+            if latest_assistant is not None
+            else ""
+        )
+        if not plan_text:
+            raise AppError(400, "plan_not_found", "会话中暂无可执行的计划内容")
+
+    todos = extract_plan_todos(plan_text)
+    execute_prompt = build_execute_plan_prompt(
+        plan_text, todos, feedback=payload.feedback
+    )
+    chat_kwargs: dict[str, Any] = {
+        "message": execute_prompt,
+        "conversation_id": conversation_id,
+        "plan_mode": False,
+        "approval_mode": payload.approval_mode,
+    }
+    chat_payload = (
+        ChatRequest(**chat_kwargs)
+        if len(execute_prompt) <= 8000
+        else ChatRequest.model_construct(**chat_kwargs)
+    )
+    prepared = await chat_service.prepare_chat(db, workspace, chat_payload)
+    prepared.initial_todos = todos
 
     run = await session_runner.get_or_start_run(prepared)
-
-    async def events() -> AsyncIterator[str]:
-        async for seq, event, data in session_runner.subscribe_run(run, last_event_id=last_event_id):
-            yield format_sse(event, data, seq=seq)
-
-    return StreamingResponse(
-        events(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache, no-transform",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    return _sse_streaming_response(run)
 
 
 @router.post("/conversations/{conversation_id}/abort")
@@ -308,7 +449,19 @@ async def resolve_interaction(
     payload: InteractionDecision,
 ) -> dict[str, bool]:
     """前端回传工具审批或 ask_user 的回答。"""
-    ok = interactions.resolve(interaction_id, payload.approved, payload.answer)
+    ok = interactions.resolve(
+        interaction_id,
+        payload.approved,
+        payload.answer,
+        scope=payload.scope,
+    )
+    if ok:
+        await interactions.persist_approval_decision_safely(
+            interaction_id,
+            approved=bool(payload.approved),
+            reason=str(payload.answer or ""),
+            scope=payload.scope or "once",
+        )
     return {"ok": ok}
 
 
@@ -320,9 +473,12 @@ async def list_checkpoints_route(
 ) -> list[dict[str, Any]]:
     """列出当前会话的所有工作区检查点。"""
     workspace = await workspace_service.get_workspace(db, workspace_id)
-    from app.services import checkpoint_service
-    from pathlib import Path
-    return checkpoint_service.list_checkpoints(Path(workspace.root_path), str(conversation_id))
+    exec_root = resolve_execution_root(
+        workspace.root_path,
+        workspace_id=workspace.id,
+        conversation_id=conversation_id,
+    )
+    return checkpoint_service.list_checkpoints(exec_root.root_path, str(conversation_id))
 
 
 @router.post("/conversations/{conversation_id}/checkpoints/{checkpoint_id}/restore")
@@ -334,14 +490,22 @@ async def restore_checkpoint_route(
 ) -> dict[str, Any]:
     """一键回滚工作区文件至指定检查点。"""
     workspace = await workspace_service.get_workspace(db, workspace_id)
-    from app.services import checkpoint_service
-    from pathlib import Path
+    exec_root = resolve_execution_root(
+        workspace.root_path,
+        workspace_id=workspace.id,
+        conversation_id=conversation_id,
+    )
     try:
         restored = checkpoint_service.restore_checkpoint(
-            Path(workspace.root_path), str(conversation_id), checkpoint_id
+            exec_root.root_path, str(conversation_id), checkpoint_id
         )
-        return {"ok": True, "restored_files": restored, "checkpoint_id": checkpoint_id}
+        return {
+            "ok": True,
+            "restored": restored,
+            "restored_files": restored,
+            "checkpoint_id": checkpoint_id,
+        }
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=str(exc)) from exc

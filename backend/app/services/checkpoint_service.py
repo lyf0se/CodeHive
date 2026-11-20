@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import json
 import logging
+import posixpath
+import threading
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -19,9 +22,14 @@ from app.core.security import PathEscapeError, resolve_within
 
 logger = logging.getLogger(__name__)
 
+# 保护同一轮次检查点并发读写时的原子更新，防止首写前快照被竞态覆盖。
+_TURN_LOCK = threading.RLock()
+
 
 @dataclass(frozen=True)
 class FileSnapshot:
+    """单个文件在检查点时刻的磁盘快照。"""
+
     path: str
     existed: bool
     content: str = ""
@@ -29,11 +37,15 @@ class FileSnapshot:
 
 @dataclass(frozen=True)
 class Checkpoint:
+    """检查点元数据与文件快照集合。"""
+
     id: str
     conversation_id: str
     created_at: float
     label: str
     files: list[FileSnapshot]
+    kind: str = "step"
+    turn_id: str | None = None
 
 
 def _checkpoint_dir(root: Path, conversation_id: str) -> Path:
@@ -42,33 +54,99 @@ def _checkpoint_dir(root: Path, conversation_id: str) -> Path:
     return directory
 
 
+def _normalize_rel_path(rel_path: str) -> str:
+    """规范化相对路径：统一使用 ``/`` 分隔符并去除前导 ``./``。
+
+    保留前导 ``/`` 与 ``..`` 段，以便后续 ``resolve_within`` 仍能准确拦截越界路径。
+    """
+    cleaned = str(rel_path or "").strip().replace("\\", "/")
+    if not cleaned:
+        return ""
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    if not cleaned:
+        return ""
+    if "\x00" in cleaned:
+        return cleaned
+    normalized = posixpath.normpath(cleaned)
+    if normalized in ("", "."):
+        return ""
+    return normalized
+
+
+def _capture_file_snapshot(root: Path, rel_path: str) -> FileSnapshot | None:
+    """安全读取工作区内指定路径此刻的磁盘快照，越界或读取失败时返回 None。"""
+    try:
+        resolved_root = root.expanduser().resolve()
+        target = resolve_within(root, rel_path)
+        if target == resolved_root or target.is_dir():
+            return None
+        if target.exists() and target.is_file():
+            # 按原始字节解码读取，避免跨平台文本模式将 CRLF 隐式改写为 LF。
+            content = target.read_bytes().decode("utf-8", errors="replace")
+            return FileSnapshot(path=rel_path, existed=True, content=content)
+        return FileSnapshot(path=rel_path, existed=False, content="")
+    except (PathEscapeError, OSError) as exc:
+        logger.warning("failed to snapshot %s: %s", rel_path, exc)
+        return None
+
+
+def _read_checkpoint_json(cp_file: Path) -> dict[str, Any]:
+    """读取并解析检查点 JSON 文件。"""
+    try:
+        data = json.loads(cp_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Failed to read checkpoint: {exc}") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError(f"Invalid checkpoint payload in {cp_file.name}")
+    return data
+
+
+def _write_checkpoint_json(cp_file: Path, data: dict[str, Any]) -> None:
+    """将检查点数据以 UTF-8 无换行符转换的方式写入磁盘。"""
+    cp_file.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+        newline="",
+    )
+
+
+def _sync_hot_graph(root: Path, rel_path: str, *, existed: bool) -> None:
+    """恢复单个文件后安全同步热层知识图谱，热层异常绝不阻断文件恢复流程。"""
+    try:
+        from app.kb.hot_graph import get_hot_graph
+
+        hot_graph = get_hot_graph()
+        if existed:
+            hot_graph.update_file(root, rel_path)
+        else:
+            hot_graph.remove_file(root, rel_path)
+    except Exception as exc:
+        logger.warning("failed to sync hot graph after restoring %s: %s", rel_path, exc)
+
+
 def create_checkpoint(
     root: Path,
     conversation_id: str,
     paths: list[str],
     label: str = "",
 ) -> str:
-    """在文件修改前记录受影响文件的现场快照。
-    
+    """在文件修改前记录受影响文件的步骤级（step）现场快照。
+
     返回 checkpoint_id。
     """
     cp_id = f"cp-{uuid.uuid4().hex[:10]}"
     snapshots: list[FileSnapshot] = []
 
     for rel_path in sorted(dict.fromkeys(paths)):
-        try:
-            target = resolve_within(root, rel_path)
-            if target.exists() and target.is_file():
-                content = target.read_text(encoding="utf-8", errors="replace")
-                snapshots.append(FileSnapshot(path=rel_path, existed=True, content=content))
-            else:
-                snapshots.append(FileSnapshot(path=rel_path, existed=False, content=""))
-        except (PathEscapeError, OSError) as exc:
-            logger.warning("failed to snapshot %s: %s", rel_path, exc)
+        snapshot = _capture_file_snapshot(root, rel_path)
+        if snapshot is not None:
+            snapshots.append(snapshot)
 
-    data = {
+    data: dict[str, Any] = {
         "id": cp_id,
         "conversation_id": str(conversation_id),
+        "kind": "step",
         "created_at": time.time(),
         "label": label or f"Modified {len(paths)} file(s)",
         "files": [asdict(s) for s in snapshots],
@@ -76,11 +154,94 @@ def create_checkpoint(
 
     cp_file = _checkpoint_dir(root, conversation_id) / f"{cp_id}.json"
     try:
-        cp_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        _write_checkpoint_json(cp_file, data)
     except OSError as exc:
         logger.error("failed to save checkpoint %s: %s", cp_id, exc)
 
     return cp_id
+
+
+def start_turn_checkpoint(
+    root: Path,
+    conversation_id: str,
+    *,
+    turn_id: str | None = None,
+    label: str = "",
+) -> str:
+    """开启一轮（Turn）级别的增量检查点，初始文件快照列表为空。
+
+    返回 ``cp-turn-...`` 检查点标识。
+    """
+    cp_id = f"cp-turn-{uuid.uuid4().hex[:8]}"
+    resolved_turn_id = turn_id or uuid.uuid4().hex[:10]
+    data: dict[str, Any] = {
+        "id": cp_id,
+        "conversation_id": str(conversation_id),
+        "kind": "turn",
+        "turn_id": resolved_turn_id,
+        "created_at": time.time(),
+        "label": label,
+        "files": [],
+    }
+
+    cp_file = _checkpoint_dir(root, conversation_id) / f"{cp_id}.json"
+    try:
+        _write_checkpoint_json(cp_file, data)
+    except OSError as exc:
+        logger.error("failed to save turn checkpoint %s: %s", cp_id, exc)
+
+    return cp_id
+
+
+def record_turn_file_before_write(
+    root: Path,
+    conversation_id: str,
+    turn_checkpoint_id: str,
+    paths: Sequence[str],
+) -> list[str]:
+    """在轮次内写入文件前追加未记录过的原始现场，保持首写前状态不被后续修改覆盖。
+
+    返回本轮截至目前累计记录的相对路径列表。
+    """
+    cp_file = _checkpoint_dir(root, conversation_id) / f"{turn_checkpoint_id}.json"
+    with _TURN_LOCK:
+        if not cp_file.exists():
+            raise FileNotFoundError(f"Checkpoint not found: {turn_checkpoint_id}")
+
+        data = _read_checkpoint_json(cp_file)
+        raw_files = data.get("files")
+        files_data: list[dict[str, Any]] = (
+            [entry for entry in raw_files if isinstance(entry, dict)]
+            if isinstance(raw_files, list)
+            else []
+        )
+        # 基于规范化路径建立去重索引，保证同一文件多次编辑仅保留第 1 次写入前的现场。
+        recorded_paths = {
+            _normalize_rel_path(str(entry["path"]))
+            for entry in files_data
+            if entry.get("path")
+        }
+
+        changed = False
+        for raw_path in paths:
+            norm_path = _normalize_rel_path(raw_path)
+            if not norm_path or norm_path in recorded_paths:
+                continue
+            snapshot = _capture_file_snapshot(root, norm_path)
+            if snapshot is None:
+                continue
+            files_data.append(asdict(snapshot))
+            recorded_paths.add(norm_path)
+            changed = True
+
+        if changed:
+            data["files"] = files_data
+            try:
+                _write_checkpoint_json(cp_file, data)
+            except OSError as exc:
+                logger.error("failed to update turn checkpoint %s: %s", turn_checkpoint_id, exc)
+
+        return [str(entry["path"]) for entry in files_data if entry.get("path")]
 
 
 def restore_checkpoint(
@@ -88,25 +249,24 @@ def restore_checkpoint(
     conversation_id: str,
     checkpoint_id: str,
 ) -> list[str]:
-    """将工作区恢复至指定快照点的现场。
-    
+    """将工作区恢复至指定快照点的现场（兼容 step 与 turn 检查点）。
+
     返回恢复的文件路径列表。
     """
     cp_file = _checkpoint_dir(root, conversation_id) / f"{checkpoint_id}.json"
     if not cp_file.exists():
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint_id}")
 
-    try:
-        data = json.loads(cp_file.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Failed to read checkpoint: {exc}") from exc
+    data = _read_checkpoint_json(cp_file)
 
     restored: list[str] = []
     files_data = data.get("files", [])
 
     for entry in files_data:
+        if not isinstance(entry, dict):
+            continue
         rel_path = entry.get("path")
-        existed = entry.get("existed", False)
+        existed = bool(entry.get("existed", False))
         content = entry.get("content", "")
         if not rel_path:
             continue
@@ -115,36 +275,63 @@ def restore_checkpoint(
             target = resolve_within(root, rel_path)
             if existed:
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content, encoding="utf-8")
+                target.write_text(content, encoding="utf-8", newline="")
                 restored.append(rel_path)
+                _sync_hot_graph(root, rel_path, existed=True)
             elif target.exists():
                 target.unlink()
                 restored.append(rel_path)
+                _sync_hot_graph(root, rel_path, existed=False)
         except (PathEscapeError, OSError) as exc:
             logger.error("failed to restore file %s from checkpoint: %s", rel_path, exc)
 
     return restored
 
 
-def list_checkpoints(root: Path, conversation_id: str) -> list[dict[str, Any]]:
-    """列出当前会话的所有历史检查点（按时间降序）。"""
+def list_checkpoints(
+    root: Path,
+    conversation_id: str,
+    *,
+    kind: str | None = None,
+) -> list[dict[str, Any]]:
+    """列出当前会话的所有历史检查点（按 created_at 降序，同时间戳按文件名降序）。"""
     cp_dir = _checkpoint_dir(root, conversation_id)
-    results: list[dict[str, Any]] = []
+    collected: list[tuple[float, str, dict[str, Any]]] = []
 
     try:
-        for file in sorted(cp_dir.glob("cp-*.json"), reverse=True):
+        for file in cp_dir.glob("cp-*.json"):
             try:
                 item = json.loads(file.read_text(encoding="utf-8"))
-                results.append({
-                    "id": item.get("id"),
-                    "created_at": item.get("created_at"),
-                    "label": item.get("label"),
-                    "file_count": len(item.get("files", [])),
-                    "files": [f.get("path") for f in item.get("files", [])],
-                })
+                if not isinstance(item, dict):
+                    continue
+                item_kind = item.get("kind") or "step"
+                if kind is not None and item_kind != kind:
+                    continue
+                raw_files = item.get("files") or []
+                file_paths = [
+                    f.get("path")
+                    for f in raw_files
+                    if isinstance(f, dict) and f.get("path")
+                ]
+                created_at = item.get("created_at")
+                sort_ts = float(created_at) if isinstance(created_at, (int, float)) else 0.0
+                collected.append((
+                    sort_ts,
+                    file.name,
+                    {
+                        "id": item.get("id"),
+                        "created_at": created_at,
+                        "label": item.get("label"),
+                        "file_count": len(raw_files),
+                        "files": file_paths,
+                        "kind": item_kind,
+                        "turn_id": item.get("turn_id"),
+                    },
+                ))
             except Exception:
                 continue
     except OSError:
         pass
 
-    return results
+    collected.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
+    return [entry for _, _, entry in collected]

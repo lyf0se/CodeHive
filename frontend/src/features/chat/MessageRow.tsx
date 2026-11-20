@@ -174,6 +174,7 @@ export function MessageRow({
   workspaceId,
   conversationId,
   onRestoreCheckpoint,
+  canApprovePlan = false,
 }: {
 
   message: UiMessage;
@@ -188,12 +189,13 @@ export function MessageRow({
 
   onOpenRun?: (runId: string) => void;
 
-  onProceedPlan?: (goal: string) => void;
+  onProceedPlan?: (planText: string) => void;
 
   hideTodos?: boolean;
   workspaceId?: string;
   conversationId?: string;
   onRestoreCheckpoint?: (checkpointId: string) => void;
+  canApprovePlan?: boolean;
 }) {
 
   const { t } = useI18n();
@@ -225,8 +227,9 @@ export function MessageRow({
     setRestoringCheckpointId(checkpointId);
     try {
       const res = await api.restoreCheckpoint(workspaceId, conversationId, checkpointId);
+      const restoredFiles = res.restored ?? res.restored_files ?? [];
       toast.success("已恢复代码快照", {
-        description: `成功回滚 ${res.restored.join(", ") || "文件"} 到该步骤`,
+        description: `成功回滚 ${restoredFiles.join(", ") || "文件"} 到该步骤`,
       });
       onRestoreCheckpoint?.(checkpointId);
     } catch (err) {
@@ -310,31 +313,69 @@ export function MessageRow({
 
   const streaming = Boolean(message.streaming);
 
-
-
-  const isPlanDocument = useMemo(() => {
-
-    if (streaming || !message.content) return false;
-
+  const isPlanMessage = useMemo(() => {
+    if (streaming || message.role !== "assistant" || !message.content.trim()) {
+      return false;
+    }
+    if (canApprovePlan) return true;
     const lower = message.content.toLowerCase();
-
-    return (
-
+    if (
       message.content.includes("## 计划") ||
-
       message.content.includes("# 计划") ||
-
       message.content.includes("## 实施方案") ||
-
       message.content.includes("## 执行计划") ||
-
+      message.content.includes("## 改造方案") ||
+      message.content.includes("## 方案") ||
+      message.content.includes("# 方案") ||
       lower.includes("implementation plan") ||
-
-      lower.includes("## plan")
-
+      lower.includes("## plan") ||
+      lower.includes("# plan")
+    ) {
+      return true;
+    }
+    if (
+      /^#{1,6}\s+(?:step\s*\d+|phase\s*\d+|阶段\s*\d+|第\s*[一二三四五六七八九十百千万\d]+\s*[步阶段])/im.test(
+        message.content,
+      )
+    ) {
+      return true;
+    }
+    const checkboxSteps = message.content.match(
+      /^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s+.+$/gm,
     );
+    if (checkboxSteps && checkboxSteps.length >= 2) {
+      return true;
+    }
+    return (
+      /^\s*1[.)]\s+\S+/m.test(message.content) &&
+      /^\s*2[.)]\s+\S+/m.test(message.content)
+    );
+  }, [canApprovePlan, message.content, message.role, streaming]);
 
-  }, [message.content, streaming]);
+  const canUndoTurn = Boolean(
+    !streaming &&
+      message.turnCheckpointId &&
+      (message.changedFiles?.length ?? 0) > 0 &&
+      workspaceId &&
+      conversationId,
+  );
+
+  const undoTurnButton = canUndoTurn ? (
+    <button
+      type="button"
+      disabled={restoringCheckpointId === message.turnCheckpointId}
+      onClick={() => void handleRestore(message.turnCheckpointId!)}
+      className="inline-flex items-center gap-1 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 font-mono text-tiny text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50"
+      title={t("chat.undoTurnChanges")}
+    >
+      <Undo2 className="h-2.5 w-2.5" />
+      <span>
+        {restoringCheckpointId === message.turnCheckpointId
+          ? t("chat.undoTurnChangesRestoring")
+          : t("chat.undoTurnChanges")}
+      </span>
+    </button>
+  ) : null;
 
 
 
@@ -1027,7 +1068,7 @@ export function MessageRow({
 
             />
 
-            {isPlanDocument && onProceedPlan ? (
+            {isPlanMessage && onProceedPlan ? (
 
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/30 bg-accent/[0.08] p-3 shadow-sm">
 
@@ -1047,15 +1088,7 @@ export function MessageRow({
 
                   type="button"
 
-                  onClick={() => {
-
-                    const firstLine = message.content.split("\n").find((l) => l.trim().startsWith("#")) || "执行方案";
-
-                    const cleanGoal = firstLine.replace(/^[#\s]+/, "").trim();
-
-                    onProceedPlan(cleanGoal);
-
-                  }}
+                  onClick={() => onProceedPlan(message.content)}
 
                   className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-ink-950 transition hover:bg-accent-soft active:scale-[0.98]"
 
@@ -1123,11 +1156,17 @@ export function MessageRow({
 
           >
 
-            <div className="flex items-center gap-1 font-mono text-tiny text-slate-500">
+            <div className="flex flex-wrap items-center justify-between gap-2">
 
-              <FileDiff className="h-2.5 w-2.5" />
+              <div className="flex items-center gap-1 font-mono text-tiny text-slate-500">
 
-              {t("chat.turnChanges")}
+                <FileDiff className="h-2.5 w-2.5" />
+
+                {t("chat.turnChanges")}
+
+              </div>
+
+              {undoTurnButton}
 
             </div>
 
@@ -1190,6 +1229,10 @@ export function MessageRow({
             </div>
 
           </div>
+
+        ) : undoTurnButton ? (
+
+          <div className="mt-2 flex items-center">{undoTurnButton}</div>
 
         ) : null}
 

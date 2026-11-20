@@ -1,0 +1,288 @@
+{
+  "version": "v1.0",
+  "description": "CodeHive Coding Agent Phase 3 Execution Pass@1 评测集：10 道完全自包含、多文件、快跑 Python 编码任务，覆盖 5 类典型工程改动，每题含 pass_to_pass 回归测试、fail_to_pass 验收测试及 reference_edits 标准补丁。",
+  "tasks": [
+    {
+      "id": "ct-01",
+      "title": "计价模块折扣应用顺序与税前非负截断修复",
+      "category": "single_bugfix",
+      "prompt": "请修复 `pricing/calculator.py` 中 `calculate_invoice` 的计价缺陷：目前优惠券是在 `apply_tax` 计税之后才扣减且未截断负值。正确规则应当是：无论 `coupons` 列表中优惠券排列顺序如何，在计税之前先按顺序扣减所有 `fixed` 固定金额券，再应用所有 `percent` 百分比折扣券，且税前折后金额最低为 `0.0`（不得为负），最后再调用 `pricing/tax.py` 的 `apply_tax` 计算含税总额（保留两位小数）。",
+      "files": {
+        "pricing/__init__.py": "from .calculator import calculate_invoice\nfrom .models import Coupon, OrderItem\nfrom .tax import apply_tax\n\n__all__ = [\"Coupon\", \"OrderItem\", \"apply_tax\", \"calculate_invoice\"]\n",
+        "pricing/models.py": "from __future__ import annotations\n\nfrom dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass OrderItem:\n    name: str\n    unit_price: float\n    quantity: int = 1\n\n\n@dataclass(frozen=True)\nclass Coupon:\n    kind: str\n    value: float\n",
+        "pricing/tax.py": "from __future__ import annotations\n\n\ndef apply_tax(amount: float, tax_rate: float) -> float:\n    if tax_rate < 0:\n        raise ValueError(\"tax_rate must be non-negative\")\n    clamped = max(0.0, amount)\n    return round(clamped * (1.0 + tax_rate), 2)\n",
+        "pricing/calculator.py": "from __future__ import annotations\n\nfrom .models import Coupon, OrderItem\nfrom .tax import apply_tax\n\n\ndef calculate_invoice(\n    items: list[OrderItem],\n    coupons: list[Coupon] | None = None,\n    tax_rate: float = 0.0,\n) -> float:\n    subtotal = sum(item.unit_price * item.quantity for item in items)\n    total = apply_tax(subtotal, tax_rate)\n    for coupon in coupons or []:\n        if coupon.kind == \"fixed\":\n            total -= coupon.value\n        elif coupon.kind == \"percent\":\n            total *= 1.0 - (coupon.value / 100.0)\n        else:\n            raise ValueError(f\"unsupported coupon kind: {coupon.kind}\")\n    return round(total, 2)\n"
+      },
+      "pass_to_pass": {
+        "tests/test_regression_ct01.py": "import pytest\n\nfrom pricing import Coupon, OrderItem, calculate_invoice\n\n\ndef test_no_coupons_with_tax():\n    items = [OrderItem(\"book\", 25.0, 2), OrderItem(\"pen\", 5.0, 2)]\n    assert calculate_invoice(items, tax_rate=0.1) == 66.0\n\n\ndef test_percent_coupon_only_with_tax():\n    items = [OrderItem(\"desk\", 100.0, 1)]\n    assert calculate_invoice(items, [Coupon(\"percent\", 20.0)], tax_rate=0.1) == 88.0\n\n\ndef test_small_fixed_coupon_zero_tax():\n    items = [OrderItem(\"lamp\", 100.0, 1)]\n    assert calculate_invoice(items, [Coupon(\"fixed\", 15.0)], tax_rate=0.0) == 85.0\n\n\ndef test_unknown_coupon_raises():\n    items = [OrderItem(\"lamp\", 50.0, 1)]\n    with pytest.raises(ValueError):\n        calculate_invoice(items, [Coupon(\"voucher\", 5.0)])\n"
+      },
+      "fail_to_pass": {
+        "tests/test_accept_ct01.py": "from pricing import Coupon, OrderItem, calculate_invoice\n\n\ndef test_fixed_coupon_before_percent_and_before_tax():\n    items = [OrderItem(\"chair\", 100.0, 1)]\n    coupons = [Coupon(\"percent\", 20.0), Coupon(\"fixed\", 20.0)]\n    # (100 - 20) * 0.8 * 1.1 = 70.4\n    assert calculate_invoice(items, coupons, tax_rate=0.1) == 70.4\n\n\ndef test_excessive_fixed_discount_clamped_to_zero():\n    items = [OrderItem(\"notebook\", 30.0, 1)]\n    coupons = [Coupon(\"fixed\", 50.0), Coupon(\"percent\", 10.0)]\n    assert calculate_invoice(items, coupons, tax_rate=0.1) == 0.0\n"
+      },
+      "reference_edits": [
+        {
+          "path": "pricing/calculator.py",
+          "old_string": "    subtotal = sum(item.unit_price * item.quantity for item in items)\n    total = apply_tax(subtotal, tax_rate)\n    for coupon in coupons or []:\n        if coupon.kind == \"fixed\":\n            total -= coupon.value\n        elif coupon.kind == \"percent\":\n            total *= 1.0 - (coupon.value / 100.0)\n        else:\n            raise ValueError(f\"unsupported coupon kind: {coupon.kind}\")\n    return round(total, 2)",
+          "new_string": "    discounted = sum(item.unit_price * item.quantity for item in items)\n    fixed_coupons: list[Coupon] = []\n    percent_coupons: list[Coupon] = []\n    for coupon in coupons or []:\n        if coupon.kind == \"fixed\":\n            fixed_coupons.append(coupon)\n        elif coupon.kind == \"percent\":\n            percent_coupons.append(coupon)\n        else:\n            raise ValueError(f\"unsupported coupon kind: {coupon.kind}\")\n    for coupon in fixed_coupons:\n        discounted = max(0.0, discounted - coupon.value)\n    for coupon in percent_coupons:\n        discounted = max(0.0, discounted * (1.0 - (coupon.value / 100.0)))\n    return apply_tax(discounted, tax_rate)"
+        }
+      ]
+    },
+    {
+      "id": "ct-02",
+      "title": "LRU 缓存命中与原地更新未刷新淘汰顺序修复",
+      "category": "single_bugfix",
+      "prompt": "请修复 `cache/lru.py` 中 `LRUCache` 的淘汰顺序缺陷：当前 `get` 命中已有键和 `put` 更新已有键时都没有把该键移到最近使用端，导致容量满时热键仍会被误淘汰。请保持 `cache/policy.py` 的统计指标语义不变并完成修复。",
+      "files": {
+        "cache/__init__.py": "from .lru import LRUCache\nfrom .policy import CacheStats\n\n__all__ = [\"CacheStats\", \"LRUCache\"]\n",
+        "cache/policy.py": "from __future__ import annotations\n\nfrom dataclasses import dataclass\n\n\n@dataclass\nclass CacheStats:\n    hits: int = 0\n    misses: int = 0\n    evictions: int = 0\n\n    @property\n    def hit_rate(self) -> float:\n        total = self.hits + self.misses\n        return self.hits / total if total > 0 else 0.0\n",
+        "cache/lru.py": "from __future__ import annotations\n\nfrom collections import OrderedDict\nfrom typing import Any\n\nfrom .policy import CacheStats\n\n\nclass LRUCache:\n    def __init__(self, capacity: int) -> None:\n        if capacity <= 0:\n            raise ValueError(\"capacity must be positive\")\n        self.capacity = capacity\n        self._items: OrderedDict[str, Any] = OrderedDict()\n        self.stats = CacheStats()\n\n    def get(self, key: str, default: Any = None) -> Any:\n        if key not in self._items:\n            self.stats.misses += 1\n            return default\n        self.stats.hits += 1\n        return self._items[key]\n\n    def put(self, key: str, value: Any) -> None:\n        if key in self._items:\n            self._items[key] = value\n            return\n        if len(self._items) >= self.capacity:\n            self._items.popitem(last=False)\n            self.stats.evictions += 1\n        self._items[key] = value\n\n    def __len__(self) -> int:\n        return len(self._items)\n"
+      },
+      "pass_to_pass": {
+        "tests/test_regression_ct02.py": "from cache import LRUCache\n\n\ndef test_basic_put_get_and_stats():\n    c = LRUCache(2)\n    c.put(\"a\", 1)\n    c.put(\"b\", 2)\n    assert c.get(\"a\") == 1\n    assert c.get(\"missing\", -1) == -1\n    assert c.stats.hits == 1\n    assert c.stats.misses == 1\n    assert len(c) == 2\n\n\ndef test_eviction_count_on_capacity_overflow():\n    c = LRUCache(2)\n    c.put(\"k1\", 10)\n    c.put(\"k2\", 20)\n    c.put(\"k3\", 30)\n    assert c.stats.evictions == 1\n    assert len(c) == 2\n"
+      },
+      "fail_to_pass": {
+        "tests/test_accept_ct02.py": "from cache import LRUCache\n\n\ndef test_get_refreshes_recency():\n    c = LRUCache(2)\n    c.put(\"a\", 1)\n    c.put(\"b\", 2)\n    assert c.get(\"a\") == 1\n    c.put(\"c\", 3)\n    assert c.get(\"b\") is None\n    assert c.get(\"a\") == 1\n    assert c.get(\"c\") == 3\n\n\ndef test_put_existing_key_refreshes_recency():\n    c = LRUCache(2)\n    c.put(\"a\", 1)\n    c.put(\"b\", 2)\n    c.put(\"a\", 10)\n    c.put(\"c\", 3)\n    assert c.get(\"b\") is None\n    assert c.get(\"a\") == 10\n    assert c.get(\"c\") == 3\n"
+      },
+      "reference_edits": [
+        {
+          "path": "cache/lru.py",
+          "old_string": "        self.stats.hits += 1\n        return self._items[key]\n\n    def put(self, key: str, value: Any) -> None:\n        if key in self._items:\n            self._items[key] = value\n            return",
+          "new_string": "        self.stats.hits += 1\n        self._items.move_to_end(key)\n        return self._items[key]\n\n    def put(self, key: str, value: Any) -> None:\n        if key in self._items:\n            self._items[key] = value\n            self._items.move_to_end(key)\n            return"
+        }
+      ]
+    },
+    {
+      "id": "ct-03",
+      "title": "滑动窗口限流器时间边界与零容量参数校验修复",
+      "category": "boundary_edge",
+      "prompt": "请修复 `ratelimit/limiter.py` 中 `SlidingWindowLimiter` 的边界问题：1) 当 `limit < 0` 或 `window_seconds <= 0` 时在初始化阶段抛出 `ValueError`；2) 当 `limit == 0` 时应允许实例化并始终拒绝请求（`allow()` 返回 `False`、`remaining()` 返回 `0` 且不写入时间戳）；3) 窗口过期判定应把恰好满足 `now - ts >= window_seconds` 的历史记录视为已过期；4) `remaining()` 必须先清理过期记录再计算非负剩余配额。",
+      "files": {
+        "ratelimit/__init__.py": "from .clock import ManualClock\nfrom .limiter import SlidingWindowLimiter\n\n__all__ = [\"ManualClock\", \"SlidingWindowLimiter\"]\n",
+        "ratelimit/clock.py": "from __future__ import annotations\n\n\nclass ManualClock:\n    def __init__(self, initial: float = 0.0) -> None:\n        self._now = float(initial)\n\n    def now(self) -> float:\n        return self._now\n\n    def advance(self, seconds: float) -> float:\n        if seconds < 0:\n            raise ValueError(\"cannot advance clock backwards\")\n        self._now += float(seconds)\n        return self._now\n",
+        "ratelimit/limiter.py": "from __future__ import annotations\n\nfrom .clock import ManualClock\n\n\nclass SlidingWindowLimiter:\n    def __init__(self, limit: int, window_seconds: float, clock: ManualClock) -> None:\n        self.limit = limit\n        self.window_seconds = float(window_seconds)\n        self.clock = clock\n        self._timestamps: list[float] = []\n\n    def _prune(self, now: float) -> None:\n        self._timestamps = [ts for ts in self._timestamps if now - ts <= self.window_seconds]\n\n    def allow(self) -> bool:\n        now = self.clock.now()\n        self._prune(now)\n        if len(self._timestamps) >= self.limit:\n            return False\n        self._timestamps.append(now)\n        return True\n\n    def remaining(self) -> int:\n        return self.limit - len(self._timestamps)\n"
+      },
+      "pass_to_pass": {
+        "tests/test_regression_ct03.py": "from ratelimit import ManualClock, SlidingWindowLimiter\n\n\ndef test_allows_up_to_limit_and_recovers_after_window():\n    clock = ManualClock(100.0)\n    limiter = SlidingWindowLimiter(2, 10.0, clock)\n    assert limiter.allow() is True\n    assert limiter.allow() is True\n    assert limiter.allow() is False\n    clock.advance(11.0)\n    assert limiter.allow() is True\n"
+      },
+      "fail_to_pass": {
+        "tests/test_accept_ct03.py": "import pytest\n\nfrom ratelimit import ManualClock, SlidingWindowLimiter\n\n\ndef test_exact_window_boundary_frees_quota_and_remaining_prunes():\n    clock = ManualClock(0.0)\n    limiter = SlidingWindowLimiter(2, 5.0, clock)\n    assert limiter.allow() is True\n    assert limiter.allow() is True\n    assert limiter.remaining() == 0\n    clock.advance(5.0)\n    assert limiter.remaining() == 2\n    assert limiter.allow() is True\n\n\ndef test_zero_limit_and_invalid_params():\n    clock = ManualClock(0.0)\n    zero = SlidingWindowLimiter(0, 5.0, clock)\n    assert zero.allow() is False\n    assert zero.remaining() == 0\n    with pytest.raises(ValueError):\n        SlidingWindowLimiter(-1, 5.0, clock)\n    with pytest.raises(ValueError):\n        SlidingWindowLimiter(1, 0.0, clock)\n"
+      },
+      "reference_edits": [
+        {
+          "path": "ratelimit/limiter.py",
+          "old_string": "    def __init__(self, limit: int, window_seconds: float, clock: ManualClock) -> None:\n        self.limit = limit\n        self.window_seconds = float(window_seconds)\n        self.clock = clock\n        self._timestamps: list[float] = []\n\n    def _prune(self, now: float) -> None:\n        self._timestamps = [ts for ts in self._timestamps if now - ts <= self.window_seconds]\n\n    def allow(self) -> bool:\n        now = self.clock.now()\n        self._prune(now)\n        if len(self._timestamps) >= self.limit:\n            return False\n        self._timestamps.append(now)\n        return True\n\n    def remaining(self) -> int:\n        return self.limit - len(self._timestamps)",
+          "new_string": "    def __init__(self, limit: int, window_seconds: float, clock: ManualClock) -> None:\n        if limit < 0:\n            raise ValueError(\"limit must be non-negative\")\n        if window_seconds <= 0:\n            raise ValueError(\"window_seconds must be positive\")\n        self.limit = limit\n        self.window_seconds = float(window_seconds)\n        self.clock = clock\n        self._timestamps: list[float] = []\n\n    def _prune(self, now: float) -> None:\n        self._timestamps = [ts for ts in self._timestamps if now - ts < self.window_seconds]\n\n    def allow(self) -> bool:\n        if self.limit == 0:\n            return False\n        now = self.clock.now()\n        self._prune(now)\n        if len(self._timestamps) >= self.limit:\n            return False\n        self._timestamps.append(now)\n        return True\n\n    def remaining(self) -> int:\n        now = self.clock.now()\n        self._prune(now)\n        return max(0, self.limit - len(self._timestamps))"
+        }
+      ]
+    },
+    {
+      "id": "ct-04",
+      "title": "文本分块器空输入、重叠参数与超长无空格词边界修复",
+      "category": "boundary_edge",
+      "prompt": "请修复 `textproc/chunker.py` 中 `chunk_text(text, max_chars, overlap=0)` 的边界问题：1) `max_chars <= 0`、`overlap < 0` 或 `overlap >= max_chars` 时抛出 `ValueError`；2) 经过 `textproc/cleaner.py` 的 `normalize_text` 清洗后若为空串，返回 `[]`；3) 对于长度超过 `max_chars` 的连续长词（无空格分隔），必须按 `step = max_chars - overlap`（若 `overlap == 0` 则步长为 `max_chars`）切片，确保输出的每一个块长度严格 `<= max_chars` 且不丢失任何字符。",
+      "files": {
+        "textproc/__init__.py": "from .chunker import chunk_text\nfrom .cleaner import normalize_text\n\n__all__ = [\"chunk_text\", \"normalize_text\"]\n",
+        "textproc/cleaner.py": "from __future__ import annotations\n\n\ndef normalize_text(text: str) -> str:\n    return \" \".join(text.split())\n",
+        "textproc/chunker.py": "from __future__ import annotations\n\nfrom .cleaner import normalize_text\n\n\ndef chunk_text(text: str, max_chars: int, overlap: int = 0) -> list[str]:\n    clean = normalize_text(text)\n    if not clean:\n        return [\"\"]\n    words = clean.split(\" \")\n    chunks: list[str] = []\n    current: list[str] = []\n    current_len = 0\n    for word in words:\n        added_len = len(word) + (1 if current else 0)\n        if current and current_len + added_len > max_chars:\n            chunks.append(\" \".join(current))\n            kept: list[str] = []\n            kept_len = 0\n            for prev in reversed(current):\n                extra = len(prev) + (1 if kept else 0)\n                if kept_len + extra > overlap:\n                    break\n                kept.insert(0, prev)\n                kept_len += extra\n            current = kept\n            current_len = kept_len\n        current.append(word)\n        current_len += len(word) + (1 if len(current) > 1 else 0)\n    if current:\n        chunks.append(\" \".join(current))\n    return chunks\n"
+      },
+      "pass_to_pass": {
+        "tests/test_regression_ct04.py": "from textproc import chunk_text\n\n\ndef test_normal_sentences_with_overlap():\n    text = \"one two   three four five\"\n    chunks = chunk_text(text, max_chars=12, overlap=5)\n    assert chunks == [\"one two\", \"two three\", \"three four\", \"four five\"]\n    assert all(len(c) <= 12 for c in chunks)\n"
+      },
+      "fail_to_pass": {
+        "tests/test_accept_ct04.py": "import pytest\n\nfrom textproc import chunk_text\n\n\ndef test_blank_input_returns_empty_list():\n    assert chunk_text(\"\", 10) == []\n    assert chunk_text(\"   \\n\\t  \", 10) == []\n\n\ndef test_invalid_arguments_raise_value_error():\n    with pytest.raises(ValueError):\n        chunk_text(\"hello\", 0)\n    with pytest.raises(ValueError):\n        chunk_text(\"hello\", 10, -1)\n    with pytest.raises(ValueError):\n        chunk_text(\"hello\", 10, 10)\n\n\ndef test_oversized_single_token_is_split_within_limit():\n    token = \"abcdefghijklmnopqrstuvwxy\"\n    chunks = chunk_text(token, max_chars=10, overlap=2)\n    assert chunks == [\"abcdefghij\", \"ijklmnopqr\", \"qrstuvwxy\"]\n    assert all(len(c) <= 10 for c in chunks)\n"
+      },
+      "reference_edits": [
+        {
+          "path": "textproc/chunker.py",
+          "old_string": "def chunk_text(text: str, max_chars: int, overlap: int = 0) -> list[str]:\n    clean = normalize_text(text)\n    if not clean:\n        return [\"\"]\n    words = clean.split(\" \")\n    chunks: list[str] = []\n    current: list[str] = []\n    current_len = 0\n    for word in words:\n        added_len = len(word) + (1 if current else 0)\n        if current and current_len + added_len > max_chars:\n            chunks.append(\" \".join(current))\n            kept: list[str] = []\n            kept_len = 0\n            for prev in reversed(current):\n                extra = len(prev) + (1 if kept else 0)\n                if kept_len + extra > overlap:\n                    break\n                kept.insert(0, prev)\n                kept_len += extra\n            current = kept\n            current_len = kept_len\n        current.append(word)\n        current_len += len(word) + (1 if len(current) > 1 else 0)\n    if current:\n        chunks.append(\" \".join(current))\n    return chunks",
+          "new_string": "def _split_long_word(word: str, max_chars: int, overlap: int) -> list[str]:\n    step = max_chars - overlap\n    parts: list[str] = []\n    start = 0\n    while start < len(word):\n        end = min(len(word), start + max_chars)\n        parts.append(word[start:end])\n        if end >= len(word):\n            break\n        start += step\n    return parts\n\n\ndef chunk_text(text: str, max_chars: int, overlap: int = 0) -> list[str]:\n    if max_chars <= 0:\n        raise ValueError(\"max_chars must be positive\")\n    if overlap < 0 or overlap >= max_chars:\n        raise ValueError(\"overlap must satisfy 0 <= overlap < max_chars\")\n    clean = normalize_text(text)\n    if not clean:\n        return []\n    words = clean.split(\" \")\n    chunks: list[str] = []\n    current: list[str] = []\n    current_len = 0\n    for word in words:\n        if len(word) > max_chars:\n            if current:\n                chunks.append(\" \".join(current))\n                current = []\n                current_len = 0\n            chunks.extend(_split_long_word(word, max_chars, overlap))\n            continue\n        added_len = len(word) + (1 if current else 0)\n        if current and current_len + added_len > max_chars:\n            chunks.append(\" \".join(current))\n            kept: list[str] = []\n            kept_len = 0\n            for prev in reversed(current):\n                extra = len(prev) + (1 if kept else 0)\n                if kept_len + extra > overlap:\n                    break\n                kept.insert(0, prev)\n                kept_len += extra\n            current = kept\n            current_len = kept_len\n        current.append(word)\n        current_len += len(word) + (1 if len(current) > 1 else 0)\n    if current:\n        chunks.append(\" \".join(current))\n    return chunks"
+        }
+      ]
+    },
+    {
+      "id": "ct-05",
+      "title": "跨文件重试调用链扩展 retry_on 异常过滤与 on_retry 回调签名",
+      "category": "cross_file_signature",
+      "prompt": "请扩展跨文件重试链路 `net/retry.py` (`retry_call`) -> `net/client.py` (`ApiClient.fetch`) -> `net/sync_job.py` (`run_sync`)，在保持所有旧参数默认行为向后兼容的基础上，统一新增两个可选关键字参数：`retry_on: tuple[type[BaseException], ...] = (RuntimeError,)` 与 `on_retry: Callable[[int, BaseException], None] | None = None`。要求：`retry_call` 仅捕获 `retry_on` 指定的异常进行重试（其他异常直接抛出），且每次准备重试前调用 `on_retry(attempt, exc)`（`attempt` 为 1-based 已失败次数）；`ApiClient.fetch` 和 `run_sync` 必须将这两个参数完整透传到底层 `retry_call`。",
+      "files": {
+        "net/__init__.py": "from .client import ApiClient\nfrom .retry import retry_call\nfrom .sync_job import run_sync\n\n__all__ = [\"ApiClient\", \"retry_call\", \"run_sync\"]\n",
+        "net/retry.py": "from __future__ import annotations\n\nfrom collections.abc import Callable\nfrom typing import TypeVar\n\nT = TypeVar(\"T\")\n\n\ndef retry_call(fn: Callable[[], T], *, max_attempts: int = 3) -> T:\n    if max_attempts < 1:\n        raise ValueError(\"max_attempts must be >= 1\")\n    last_exc: BaseException | None = None\n    for _attempt in range(1, max_attempts + 1):\n        try:\n            return fn()\n        except RuntimeError as exc:\n            last_exc = exc\n    assert last_exc is not None\n    raise last_exc\n",
+        "net/client.py": "from __future__ import annotations\n\nfrom collections.abc import Callable\nfrom typing import Any\n\nfrom .retry import retry_call\n\n\nclass ApiClient:\n    def __init__(self, transport: Callable[[str], Any]) -> None:\n        self._transport = transport\n\n    def fetch(self, endpoint: str, *, max_attempts: int = 3) -> Any:\n        return retry_call(lambda: self._transport(endpoint), max_attempts=max_attempts)\n",
+        "net/sync_job.py": "from __future__ import annotations\n\nfrom typing import Any\n\nfrom .client import ApiClient\n\n\ndef run_sync(\n    client: ApiClient,\n    endpoints: list[str],\n    *, \n    max_attempts: int = 3,\n) -> dict[str, Any]:\n    return {\n        ep: client.fetch(ep, max_attempts=max_attempts)\n        for ep in endpoints\n    }\n"
+      },
+      "pass_to_pass": {
+        "tests/test_regression_ct05.py": "import pytest\n\nfrom net import ApiClient, run_sync\n\n\ndef test_default_runtime_error_retries_succeed():\n    calls = {\"n\": 0}\n\n    def transport(ep: str) -> str:\n        calls[\"n\"] += 1\n        if calls[\"n\"] < 3:\n            raise RuntimeError(\"temporary\")\n        return f\"ok:{ep}\"\n\n    client = ApiClient(transport)\n    assert run_sync(client, [\"/items\"]) == {\"/items\": \"ok:/items\"}\n\n\ndef test_exhausted_retries_raise_runtime_error():\n    client = ApiClient(lambda _ep: (_ for _ in ()).throw(RuntimeError(\"down\")))\n    with pytest.raises(RuntimeError, match=\"down\"):\n        run_sync(client, [\"/health\"], max_attempts=2)\n"
+      },
+      "fail_to_pass": {
+        "tests/test_accept_ct05.py": "import pytest\n\nfrom net import ApiClient, run_sync\n\n\ndef test_custom_retry_on_and_on_retry_callback():\n    seen: list[tuple[int, str]] = []\n    calls = {\"n\": 0}\n\n    def transport(ep: str) -> str:\n        calls[\"n\"] += 1\n        if calls[\"n\"] < 3:\n            raise ValueError(f\"bad:{calls['n']}\")\n        return f\"done:{ep}\"\n\n    client = ApiClient(transport)\n    res = run_sync(\n        client,\n        [\"/sync\"],\n        max_attempts=3,\n        retry_on=(ValueError,),\n        on_retry=lambda attempt, exc: seen.append((attempt, str(exc))),\n    )\n    assert res == {\"/sync\": \"done:/sync\"}\n    assert seen == [(1, \"bad:1\"), (2, \"bad:2\")]\n\n\ndef test_non_matching_exception_is_not_retried():\n    attempts = {\"n\": 0}\n\n    def transport(_ep: str) -> str:\n        attempts[\"n\"] += 1\n        raise TypeError(\"fatal\")\n\n    client = ApiClient(transport)\n    with pytest.raises(TypeError, match=\"fatal\"):\n        run_sync(client, [\"/sync\"], max_attempts=3, retry_on=(ValueError,))\n    assert attempts[\"n\"] == 1\n"
+      },
+      "reference_edits": [
+        {
+          "path": "net/retry.py",
+          "old_string": "def retry_call(fn: Callable[[], T], *, max_attempts: int = 3) -> T:\n    if max_attempts < 1:\n        raise ValueError(\"max_attempts must be >= 1\")\n    last_exc: BaseException | None = None\n    for _attempt in range(1, max_attempts + 1):\n        try:\n            return fn()\n        except RuntimeError as exc:\n            last_exc = exc\n    assert last_exc is not None\n    raise last_exc",
+          "new_string": "def retry_call(\n    fn: Callable[[], T],\n    *,\n    max_attempts: int = 3,\n    retry_on: tuple[type[BaseException], ...] = (RuntimeError,),\n    on_retry: Callable[[int, BaseException], None] | None = None,\n) -> T:\n    if max_attempts < 1:\n        raise ValueError(\"max_attempts must be >= 1\")\n    last_exc: BaseException | None = None\n    for attempt in range(1, max_attempts + 1):\n        try:\n            return fn()\n        except retry_on as exc:\n            last_exc = exc\n            if attempt < max_attempts and on_retry is not None:\n                on_retry(attempt, exc)\n    assert last_exc is not None\n    raise last_exc"
+        },
+        {
+          "path": "net/client.py",
+          "old_string": "    def fetch(self, endpoint: str, *, max_attempts: int = 3) -> Any:\n        return retry_call(lambda: self._transport(endpoint), max_attempts=max_attempts)",
+          "new_string": "    def fetch(\n        self,\n        endpoint: str,\n        *,\n        max_attempts: int = 3,\n        retry_on: tuple[type[BaseException], ...] = (RuntimeError,),\n        on_retry: Callable[[int, BaseException], None] | None = None,\n    ) -> Any:\n        return retry_call(\n            lambda: self._transport(endpoint),\n            max_attempts=max_attempts,\n            retry_on=retry_on,\n            on_retry=on_retry,\n        )"
+        },
+        {
+          "path": "net/sync_job.py",
+          "old_string": "from typing import Any\n\nfrom .client import ApiClient\n\n\ndef run_sync(\n    client: ApiClient,\n    endpoints: list[str],\n    *, \n    max_attempts: int = 3,\n) -> dict[str, Any]:\n    return {\n        ep: client.fetch(ep, max_attempts=max_attempts)\n        for ep in endpoints\n    }",
+          "new_string": "from collections.abc import Callable\nfrom typing import Any\n\nfrom .client import ApiClient\n\n\ndef run_sync(\n    client: ApiClient,\n    endpoints: list[str],\n    *,\n    max_attempts: int = 3,\n    retry_on: tuple[type[BaseException], ...] = (RuntimeError,),\n    on_retry: Callable[[int, BaseException], None] | None = None,\n) -> dict[str, Any]:\n    return {\n        ep: client.fetch(\n            ep,\n            max_attempts=max_attempts,\n            retry_on=retry_on,\n            on_retry=on_retry,\n        )\n        for ep in endpoints\n    }"
+        }
+      ]
+    },
+    {
+      "id": "ct-06",
+      "title": "认证上下文跨文件扩展 tenant_id 签发、解析与租户隔离校验",
+      "category": "cross_file_signature",
+      "prompt": "请升级认证链路以支持多租户隔离（跨 `auth/tokens.py`、`auth/policy.py`、`auth/gateway.py`）：1) `TokenPayload` 新增默认字段 `tenant_id: str = \"default\"`；2) `issue_token(user_id, role, *, tenant_id=\"default\")` 签发格式为 `\"user:role:tenant_id\"`，且 `parse_token` 同时兼容旧的 2 段格式 `\"user:role\"`（解析为 `tenant_id=\"default\"`）和新的 3 段格式 `\"user:role:tenant_id\"`（段数不为 2/3 或任意段为空时抛 `ValueError`）；3) `authorize(payload, required_role, *, tenant_id: str | None = None)` 与 `handle_request(token, required_role, *, tenant_id: str | None = None)` 在传入非空 `tenant_id` 时，必须校验 `payload.tenant_id == tenant_id`，不匹配则抛出 `PermissionError`。",
+      "files": {
+        "auth/__init__.py": "from .gateway import handle_request\nfrom .policy import authorize\nfrom .tokens import TokenPayload, issue_token, parse_token\n\n__all__ = [\"TokenPayload\", \"authorize\", \"handle_request\", \"issue_token\", \"parse_token\"]\n",
+        "auth/tokens.py": "from __future__ import annotations\n\nfrom dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass TokenPayload:\n    user_id: str\n    role: str\n\n\ndef issue_token(user_id: str, role: str) -> str:\n    if not user_id or not role:\n        raise ValueError(\"user_id and role must be non-empty\")\n    return f\"{user_id}:{role}\"\n\n\ndef parse_token(token: str) -> TokenPayload:\n    parts = token.split(\":\")\n    if len(parts) != 2 or not all(parts):\n        raise ValueError(\"invalid token format\")\n    return TokenPayload(user_id=parts[0], role=parts[1])\n",
+        "auth/policy.py": "from __future__ import annotations\n\nfrom .tokens import TokenPayload\n\nROLE_LEVELS = {\"viewer\": 1, \"editor\": 2, \"admin\": 3}\n\n\ndef authorize(payload: TokenPayload, required_role: str) -> bool:\n    actual = ROLE_LEVELS.get(payload.role, 0)\n    needed = ROLE_LEVELS.get(required_role, 99)\n    if actual < needed:\n        raise PermissionError(f\"role {payload.role} cannot access {required_role}\")\n    return True\n",
+        "auth/gateway.py": "from __future__ import annotations\n\nfrom .policy import authorize\nfrom .tokens import TokenPayload, parse_token\n\n\ndef handle_request(token: str, required_role: str) -> TokenPayload:\n    payload = parse_token(token)\n    authorize(payload, required_role)\n    return payload\n"
+      },
+      "pass_to_pass": {
+        "tests/test_regression_ct06.py": "import pytest\n\nfrom auth import handle_request, issue_token, parse_token\n\n\ndef test_legacy_two_part_token_compatibility():\n    payload = parse_token(\"alice:admin\")\n    assert payload.user_id == \"alice\"\n    assert payload.role == \"admin\"\n    assert handle_request(\"alice:admin\", \"editor\").user_id == \"alice\"\n\n\ndef test_insufficient_role_raises_permission_error():\n    tok = issue_token(\"bob\", \"viewer\")\n    with pytest.raises(PermissionError):\n        handle_request(tok, \"admin\")\n"
+      },
+      "fail_to_pass": {
+        "tests/test_accept_ct06.py": "import pytest\n\nfrom auth import TokenPayload, authorize, handle_request, issue_token, parse_token\n\n\ndef test_tenant_token_roundtrip_and_isolation():\n    tok = issue_token(\"alice\", \"admin\", tenant_id=\"acme\")\n    payload = parse_token(tok)\n    assert payload == TokenPayload(user_id=\"alice\", role=\"admin\", tenant_id=\"acme\")\n    assert handle_request(tok, \"editor\", tenant_id=\"acme\") == payload\n    with pytest.raises(PermissionError):\n        handle_request(tok, \"viewer\", tenant_id=\"globex\")\n\n\ndef test_legacy_token_defaults_to_default_tenant():\n    payload = parse_token(\"bob:editor\")\n    assert payload.tenant_id == \"default\"\n    assert authorize(payload, \"viewer\", tenant_id=\"default\") is True\n    with pytest.raises(PermissionError):\n        authorize(payload, \"viewer\", tenant_id=\"acme\")\n"
+      },
+      "reference_edits": [
+        {
+          "path": "auth/tokens.py",
+          "old_string": "@dataclass(frozen=True)\nclass TokenPayload:\n    user_id: str\n    role: str\n\n\ndef issue_token(user_id: str, role: str) -> str:\n    if not user_id or not role:\n        raise ValueError(\"user_id and role must be non-empty\")\n    return f\"{user_id}:{role}\"\n\n\ndef parse_token(token: str) -> TokenPayload:\n    parts = token.split(\":\")\n    if len(parts) != 2 or not all(parts):\n        raise ValueError(\"invalid token format\")\n    return TokenPayload(user_id=parts[0], role=parts[1])",
+          "new_string": "@dataclass(frozen=True)\nclass TokenPayload:\n    user_id: str\n    role: str\n    tenant_id: str = \"default\"\n\n\ndef issue_token(user_id: str, role: str, *, tenant_id: str = \"default\") -> str:\n    if not user_id or not role or not tenant_id:\n        raise ValueError(\"user_id, role, and tenant_id must be non-empty\")\n    return f\"{user_id}:{role}:{tenant_id}\"\n\n\ndef parse_token(token: str) -> TokenPayload:\n    parts = token.split(\":\")\n    if len(parts) == 2 and all(parts):\n        return TokenPayload(user_id=parts[0], role=parts[1], tenant_id=\"default\")\n    if len(parts) == 3 and all(parts):\n        return TokenPayload(user_id=parts[0], role=parts[1], tenant_id=parts[2])\n    raise ValueError(\"invalid token format\")"
+        },
+        {
+          "path": "auth/policy.py",
+          "old_string": "def authorize(payload: TokenPayload, required_role: str) -> bool:\n    actual = ROLE_LEVELS.get(payload.role, 0)\n    needed = ROLE_LEVELS.get(required_role, 99)\n    if actual < needed:\n        raise PermissionError(f\"role {payload.role} cannot access {required_role}\")\n    return True",
+          "new_string": "def authorize(\n    payload: TokenPayload,\n    required_role: str,\n    *,\n    tenant_id: str | None = None,\n) -> bool:\n    if tenant_id is not None and payload.tenant_id != tenant_id:\n        raise PermissionError(\n            f\"tenant {payload.tenant_id} cannot access {tenant_id}\"\n        )\n    actual = ROLE_LEVELS.get(payload.role, 0)\n    needed = ROLE_LEVELS.get(required_role, 99)\n    if actual < needed:\n        raise PermissionError(f\"role {payload.role} cannot access {required_role}\")\n    return True"
+        },
+        {
+          "path": "auth/gateway.py",
+          "old_string": "def handle_request(token: str, required_role: str) -> TokenPayload:\n    payload = parse_token(token)\n    authorize(payload, required_role)\n    return payload",
+          "new_string": "def handle_request(\n    token: str,\n    required_role: str,\n    *,\n    tenant_id: str | None = None,\n) -> TokenPayload:\n    payload = parse_token(token)\n    authorize(payload, required_role, tenant_id=tenant_id)\n    return payload"
+        }
+      ]
+    },
+    {
+      "id": "ct-07",
+      "title": "订单履约链路：多 SKU 预占失败回滚与幂等账本去重",
+      "category": "multi_module_flow",
+      "prompt": "请修复 `orders/checkout.py` 中的 `place_order(order_id, items, inventory, ledger)` 跨模块履约逻辑：1) 接入 `orders/ledger.py` 的 `OrderLedger` 实现幂等去重——若 `ledger.get(order_id)` 已存在历史回执，直接返回该回执且不得重复扣减 `InventoryStore` 库存；2) 预占多个 `(sku, qty)` 商品时若中途任意一个预占失败（`ValueError`），必须将本次订单此前已成功预占的 SKU 全量调用 `inventory.release(...)` 回滚并重新抛出异常，确保库存与账本均不被污染。",
+      "files": {
+        "orders/__init__.py": "from .checkout import place_order\nfrom .inventory import InventoryStore\nfrom .ledger import OrderLedger\n\n__all__ = [\"InventoryStore\", \"OrderLedger\", \"place_order\"]\n",
+        "orders/inventory.py": "from __future__ import annotations\n\n\nclass InventoryStore:\n    def __init__(self, stock: dict[str, int]) -> None:\n        self._stock = dict(stock)\n\n    def available(self, sku: str) -> int:\n        return self._stock.get(sku, 0)\n\n    def reserve(self, sku: str, qty: int) -> None:\n        if qty <= 0:\n            raise ValueError(\"qty must be positive\")\n        curr = self._stock.get(sku, 0)\n        if curr < qty:\n            raise ValueError(f\"insufficient stock for {sku}\")\n        self._stock[sku] = curr - qty\n\n    def release(self, sku: str, qty: int) -> None:\n        if qty <= 0:\n            raise ValueError(\"qty must be positive\")\n        self._stock[sku] = self._stock.get(sku, 0) + qty\n",
+        "orders/ledger.py": "from __future__ import annotations\n\nfrom typing import Any\n\n\nclass OrderLedger:\n    def __init__(self) -> None:\n        self._records: dict[str, dict[str, Any]] = {}\n\n    def get(self, order_id: str) -> dict[str, Any] | None:\n        rec = self._records.get(order_id)\n        return dict(rec) if rec is not None else None\n\n    def record(self, order_id: str, receipt: dict[str, Any]) -> None:\n        self._records[order_id] = dict(receipt)\n",
+        "orders/checkout.py": "from __future__ import annotations\n\nfrom typing import Any\n\nfrom .inventory import InventoryStore\nfrom .ledger import OrderLedger\n\n\ndef place_order(\n    order_id: str,\n    items: list[tuple[str, int]],\n    inventory: InventoryStore,\n    ledger: OrderLedger,\n) -> dict[str, Any]:\n    for sku, qty in items:\n        inventory.reserve(sku, qty)\n    receipt = {\"order_id\": order_id, \"items\": list(items), \"status\": \"confirmed\"}\n    ledger.record(order_id, receipt)\n    return receipt\n"
+      },
+      "pass_to_pass": {
+        "tests/test_regression_ct07.py": "from orders import InventoryStore, OrderLedger, place_order\n\n\ndef test_successful_multi_sku_checkout():\n    inv = InventoryStore({\"sku-a\": 5, \"sku-b\": 3})\n    ledger = OrderLedger()\n    receipt = place_order(\"ord-1\", [(\"sku-a\", 2), (\"sku-b\", 1)], inv, ledger)\n    assert receipt[\"status\"] == \"confirmed\"\n    assert inv.available(\"sku-a\") == 3\n    assert inv.available(\"sku-b\") == 2\n"
+      },
+      "fail_to_pass": {
+        "tests/test_accept_ct07.py": "import pytest\n\nfrom orders import InventoryStore, OrderLedger, place_order\n\n\ndef test_partial_failure_rolls_back_prior_reservations():\n    inv = InventoryStore({\"sku-a\": 5, \"sku-b\": 1})\n    ledger = OrderLedger()\n    with pytest.raises(ValueError, match=\"insufficient stock\"):\n        place_order(\"ord-fail\", [(\"sku-a\", 3), (\"sku-b\", 2)], inv, ledger)\n    assert inv.available(\"sku-a\") == 5\n    assert inv.available(\"sku-b\") == 1\n    assert ledger.get(\"ord-fail\") is None\n\n\ndef test_duplicate_order_id_is_idempotent():\n    inv = InventoryStore({\"sku-a\": 5})\n    ledger = OrderLedger()\n    first = place_order(\"ord-dup\", [(\"sku-a\", 2)], inv, ledger)\n    second = place_order(\"ord-dup\", [(\"sku-a\", 2)], inv, ledger)\n    assert second == first\n    assert inv.available(\"sku-a\") == 3\n"
+      },
+      "reference_edits": [
+        {
+          "path": "orders/checkout.py",
+          "old_string": "    for sku, qty in items:\n        inventory.reserve(sku, qty)\n    receipt = {\"order_id\": order_id, \"items\": list(items), \"status\": \"confirmed\"}\n    ledger.record(order_id, receipt)\n    return receipt",
+          "new_string": "    existing = ledger.get(order_id)\n    if existing is not None:\n        return existing\n    reserved: list[tuple[str, int]] = []\n    try:\n        for sku, qty in items:\n            inventory.reserve(sku, qty)\n            reserved.append((sku, qty))\n    except Exception:\n        for sku, qty in reversed(reserved):\n            inventory.release(sku, qty)\n        raise\n    receipt = {\"order_id\": order_id, \"items\": list(items), \"status\": \"confirmed\"}\n    ledger.record(order_id, receipt)\n    return receipt"
+        }
+      ]
+    },
+    {
+      "id": "ct-08",
+      "title": "配置加载管道：深合并、嵌套环境变量类型转换与点分路径校验",
+      "category": "multi_module_flow",
+      "prompt": "请升级配置加载管道（涉及 `cfg/loader.py`、`cfg/env.py`、`cfg/validator.py`）：1) `merge_dicts(base, override)` 需执行深合并（嵌套字典递归合并）且不得就地修改入参 `base` 或 `override`；2) `apply_env_overrides(config, environ, prefix=\"APP_\")` 需支持双下划线 `__` 映射到小写嵌套路径（如 `APP_DB__PORT` -> `config[\"db\"][\"port\"]`），且若目标位置已有默认值，需按原值类型转换（`bool` 支持 true/1/yes 与 false/0/no，`int`、`float` 分别强转，不得污染入参 `config`）；3) `validate_config(config, required_keys)` 需支持点分路径如 `\"db.host\"`（缺失或值为 None/空字符串均抛 `ValueError`）。",
+      "files": {
+        "cfg/__init__.py": "from .env import apply_env_overrides\nfrom .loader import merge_dicts\nfrom .pipeline import load_config\nfrom .validator import validate_config\n\n__all__ = [\"apply_env_overrides\", \"load_config\", \"merge_dicts\", \"validate_config\"]\n",
+        "cfg/loader.py": "from __future__ import annotations\n\nfrom typing import Any\n\n\ndef merge_dicts(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:\n    merged = dict(base)\n    merged.update(override)\n    return merged\n",
+        "cfg/env.py": "from __future__ import annotations\n\nfrom collections.abc import Mapping\nfrom typing import Any\n\n\ndef apply_env_overrides(\n    config: dict[str, Any],\n    environ: Mapping[str, str],\n    prefix: str = \"APP_\",\n) -> dict[str, Any]:\n    result = dict(config)\n    for key, value in environ.items():\n        if key.startswith(prefix):\n            field = key[len(prefix) :].lower()\n            result[field] = value\n    return result\n",
+        "cfg/validator.py": "from __future__ import annotations\n\nfrom collections.abc import Iterable\nfrom typing import Any\n\n\ndef validate_config(config: dict[str, Any], required_keys: Iterable[str]) -> None:\n    for key in required_keys:\n        if key not in config or config[key] in (None, \"\"):\n            raise ValueError(f\"missing required config key: {key}\")\n",
+        "cfg/pipeline.py": "from __future__ import annotations\n\nfrom collections.abc import Iterable, Mapping\nfrom typing import Any\n\nfrom .env import apply_env_overrides\nfrom .loader import merge_dicts\nfrom .validator import validate_config\n\n\ndef load_config(\n    defaults: dict[str, Any],\n    overrides: dict[str, Any],\n    environ: Mapping[str, str],\n    required_keys: Iterable[str] = (),\n) -> dict[str, Any]:\n    merged = merge_dicts(defaults, overrides)\n    with_env = apply_env_overrides(merged, environ)\n    validate_config(with_env, required_keys)\n    return with_env\n"
+      },
+      "pass_to_pass": {
+        "tests/test_regression_ct08.py": "import pytest\n\nfrom cfg import load_config\n\n\ndef test_flat_merge_env_and_validation():\n    res = load_config(\n        {\"name\": \"app\", \"mode\": \"dev\"},\n        {\"mode\": \"prod\"},\n        {\"APP_NAME\": \"hive\"},\n        required_keys=[\"name\", \"mode\"],\n    )\n    assert res == {\"name\": \"hive\", \"mode\": \"prod\"}\n\n\ndef test_missing_top_level_required_raises():\n    with pytest.raises(ValueError):\n        load_config({\"name\": \"\"}, {}, {}, required_keys=[\"name\"])\n"
+      },
+      "fail_to_pass": {
+        "tests/test_accept_ct08.py": "import pytest\n\nfrom cfg import load_config\n\n\ndef test_deep_merge_and_typed_nested_env_overrides():\n    defaults = {\n        \"db\": {\"host\": \"localhost\", \"port\": 5432, \"ssl\": False},\n        \"rate\": {\"factor\": 1.0},\n    }\n    res = load_config(\n        defaults,\n        {\"db\": {\"host\": \"db.internal\"}},\n        {\"APP_DB__PORT\": \"5433\", \"APP_DB__SSL\": \"true\", \"APP_RATE__FACTOR\": \"0.25\"},\n        required_keys=[\"db.host\", \"db.port\"],\n    )\n    assert res == {\n        \"db\": {\"host\": \"db.internal\", \"port\": 5433, \"ssl\": True},\n        \"rate\": {\"factor\": 0.25},\n    }\n    assert defaults[\"db\"][\"host\"] == \"localhost\"\n    assert defaults[\"db\"][\"port\"] == 5432\n\n\ndef test_nested_required_path_missing_raises():\n    with pytest.raises(ValueError, match=\"db.host\"):\n        load_config({\"db\": {\"port\": 5432}}, {}, {}, required_keys=[\"db.host\"])\n"
+      },
+      "reference_edits": [
+        {
+          "path": "cfg/loader.py",
+          "old_string": "from typing import Any\n\n\ndef merge_dicts(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:\n    merged = dict(base)\n    merged.update(override)\n    return merged",
+          "new_string": "import copy\nfrom typing import Any\n\n\ndef merge_dicts(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:\n    merged = copy.deepcopy(base)\n    for key, value in override.items():\n        if isinstance(value, dict) and isinstance(merged.get(key), dict):\n            merged[key] = merge_dicts(merged[key], value)\n        else:\n            merged[key] = copy.deepcopy(value)\n    return merged"
+        },
+        {
+          "path": "cfg/env.py",
+          "old_string": "from collections.abc import Mapping\nfrom typing import Any\n\n\ndef apply_env_overrides(\n    config: dict[str, Any],\n    environ: Mapping[str, str],\n    prefix: str = \"APP_\",\n) -> dict[str, Any]:\n    result = dict(config)\n    for key, value in environ.items():\n        if key.startswith(prefix):\n            field = key[len(prefix) :].lower()\n            result[field] = value\n    return result",
+          "new_string": "import copy\nfrom collections.abc import Mapping\nfrom typing import Any\n\n\ndef _coerce_value(raw: str, existing: Any) -> Any:\n    if isinstance(existing, bool):\n        lowered = raw.strip().lower()\n        if lowered in {\"true\", \"1\", \"yes\"}:\n            return True\n        if lowered in {\"false\", \"0\", \"no\"}:\n            return False\n        raise ValueError(f\"invalid boolean env value: {raw}\")\n    if isinstance(existing, int):\n        return int(raw)\n    if isinstance(existing, float):\n        return float(raw)\n    return raw\n\n\ndef apply_env_overrides(\n    config: dict[str, Any],\n    environ: Mapping[str, str],\n    prefix: str = \"APP_\",\n) -> dict[str, Any]:\n    result = copy.deepcopy(config)\n    for key, value in environ.items():\n        if not key.startswith(prefix):\n            continue\n        parts = [seg.lower() for seg in key[len(prefix) :].split(\"__\") if seg]\n        if not parts:\n            continue\n        cursor: dict[str, Any] = result\n        for seg in parts[:-1]:\n            nxt = cursor.get(seg)\n            if not isinstance(nxt, dict):\n                nxt = {}\n                cursor[seg] = nxt\n            cursor = nxt\n        leaf = parts[-1]\n        cursor[leaf] = _coerce_value(value, cursor.get(leaf))\n    return result"
+        },
+        {
+          "path": "cfg/validator.py",
+          "old_string": "def validate_config(config: dict[str, Any], required_keys: Iterable[str]) -> None:\n    for key in required_keys:\n        if key not in config or config[key] in (None, \"\"):\n            raise ValueError(f\"missing required config key: {key}\")",
+          "new_string": "def validate_config(config: dict[str, Any], required_keys: Iterable[str]) -> None:\n    for key in required_keys:\n        cursor: Any = config\n        found = True\n        for part in key.split(\".\"):\n            if not isinstance(cursor, dict) or part not in cursor:\n                found = False\n                break\n            cursor = cursor[part]\n        if not found or cursor in (None, \"\"):\n            raise ValueError(f\"missing required config key: {key}\")"
+        }
+      ]
+    },
+    {
+      "id": "ct-09",
+      "title": "轻量 DAG 调度器新增确定性拓扑排序与环/未知依赖检测",
+      "category": "new_feature",
+      "prompt": "请在 `scheduler/graph.py` 中完整实现 `resolve_execution_order(tasks: list[TaskSpec]) -> list[TaskSpec]`：基于 `TaskSpec.deps` 计算合法的拓扑执行顺序（被依赖的任务优先执行），同层级就绪任务按任务 `name` 字典序确定性输出；若存在重复任务名、未知依赖任务名或循环依赖（cycle），须抛出包含明确原因的 `ValueError`。同时确保 `scheduler/runner.py` 的 `execute_dag` 总是严格按拓扑序执行。",
+      "files": {
+        "scheduler/__init__.py": "from .graph import resolve_execution_order\nfrom .runner import execute_dag\nfrom .task import TaskSpec\n\n__all__ = [\"TaskSpec\", \"execute_dag\", \"resolve_execution_order\"]\n",
+        "scheduler/task.py": "from __future__ import annotations\n\nfrom collections.abc import Callable\nfrom dataclasses import dataclass\nfrom typing import Any\n\n\n@dataclass(frozen=True)\nclass TaskSpec:\n    name: str\n    deps: tuple[str, ...]\n    fn: Callable[[dict[str, Any]], Any]\n",
+        "scheduler/graph.py": "from __future__ import annotations\n\nfrom .task import TaskSpec\n\n\ndef resolve_execution_order(tasks: list[TaskSpec]) -> list[TaskSpec]:\n    return list(tasks)\n",
+        "scheduler/runner.py": "from __future__ import annotations\n\nfrom typing import Any\n\nfrom .graph import resolve_execution_order\nfrom .task import TaskSpec\n\n\ndef execute_dag(tasks: list[TaskSpec]) -> dict[str, Any]:\n    ordered = resolve_execution_order(tasks)\n    results: dict[str, Any] = {}\n    for task in ordered:\n        results[task.name] = task.fn(dict(results))\n    return results\n"
+      },
+      "pass_to_pass": {
+        "tests/test_regression_ct09.py": "from scheduler import TaskSpec, execute_dag\n\n\ndef test_pre_ordered_linear_dag():\n    tasks = [\n        TaskSpec(\"extract\", (), lambda _res: 10),\n        TaskSpec(\"transform\", (\"extract\",), lambda res: res[\"extract\"] * 2),\n    ]\n    assert execute_dag(tasks) == {\"extract\": 10, \"transform\": 20}\n"
+      },
+      "fail_to_pass": {
+        "tests/test_accept_ct09.py": "import pytest\n\nfrom scheduler import TaskSpec, execute_dag, resolve_execution_order\n\n\ndef test_reverse_diamond_dag_deterministic_topological_order():\n    order_log: list[str] = []\n\n    def make_fn(name: str, deps: tuple[str, ...]):\n        def _run(res: dict[str, int]) -> int:\n            order_log.append(name)\n            return 1 + sum(res[d] for d in deps)\n        return _run\n\n    tasks = [\n        TaskSpec(\"d\", (\"b\", \"c\"), make_fn(\"d\", (\"b\", \"c\"))),\n        TaskSpec(\"c\", (\"a\",), make_fn(\"c\", (\"a\",))),\n        TaskSpec(\"b\", (\"a\",), make_fn(\"b\", (\"a\",))),\n        TaskSpec(\"a\", (), make_fn(\"a\", ())),\n    ]\n    ordered_names = [t.name for t in resolve_execution_order(tasks)]\n    assert ordered_names == [\"a\", \"b\", \"c\", \"d\"]\n    results = execute_dag(tasks)\n    assert results == {\"a\": 1, \"b\": 2, \"c\": 2, \"d\": 5}\n    assert order_log == [\"a\", \"b\", \"c\", \"d\"]\n\n\ndef test_cycle_unknown_and_duplicate_tasks_raise():\n    cycle = [\n        TaskSpec(\"a\", (\"b\",), lambda _r: 1),\n        TaskSpec(\"b\", (\"a\",), lambda _r: 2),\n    ]\n    with pytest.raises(ValueError, match=\"cycle\"):\n        resolve_execution_order(cycle)\n\n    unknown = [TaskSpec(\"a\", (\"missing\",), lambda _r: 1)]\n    with pytest.raises(ValueError, match=\"unknown\"):\n        resolve_execution_order(unknown)\n\n    dup = [\n        TaskSpec(\"a\", (), lambda _r: 1),\n        TaskSpec(\"a\", (), lambda _r: 2),\n    ]\n    with pytest.raises(ValueError, match=\"duplicate\"):\n        resolve_execution_order(dup)\n"
+      },
+      "reference_edits": [
+        {
+          "path": "scheduler/graph.py",
+          "old_string": "def resolve_execution_order(tasks: list[TaskSpec]) -> list[TaskSpec]:\n    return list(tasks)",
+          "new_string": "import heapq\n\n\ndef resolve_execution_order(tasks: list[TaskSpec]) -> list[TaskSpec]:\n    by_name: dict[str, TaskSpec] = {}\n    for task in tasks:\n        if task.name in by_name:\n            raise ValueError(f\"duplicate task name: {task.name}\")\n        by_name[task.name] = task\n\n    in_degree: dict[str, int] = {name: 0 for name in by_name}\n    dependents: dict[str, list[str]] = {name: [] for name in by_name}\n    for task in tasks:\n        for dep in dict.fromkeys(task.deps):\n            if dep not in by_name:\n                raise ValueError(f\"unknown dependency {dep!r} for task {task.name!r}\")\n            in_degree[task.name] += 1\n            dependents[dep].append(task.name)\n\n    ready = [name for name, deg in in_degree.items() if deg == 0]\n    heapq.heapify(ready)\n    ordered: list[TaskSpec] = []\n    while ready:\n        current = heapq.heappop(ready)\n        ordered.append(by_name[current])\n        for nxt in dependents[current]:\n            in_degree[nxt] -= 1\n            if in_degree[nxt] == 0:\n                heapq.heappush(ready, nxt)\n\n    if len(ordered) != len(by_name):\n        raise ValueError(\"cycle detected in task dependencies\")\n    return ordered"
+        }
+      ]
+    },
+    {
+      "id": "ct-10",
+      "title": "事件总线新增主题通配符匹配与 once 一次性订阅功能",
+      "category": "new_feature",
+      "prompt": "请为 `events/` 事件总线模块新增两项能力：1) 在 `events/matcher.py` 扩展 `topic_matches(pattern, topic)` 支持按点号 `.` 分段的通配符：`*` 匹配恰好 1 个段，`#` 匹配 0 个或多个段（例如 `order.#` 匹配 `order`、`order.created`、`order.vip.created`，`#.error` 匹配 `error` 与 `db.error`）；2) 在 `events/bus.py` 的 `EventBus.subscribe(pattern, handler, *, once: bool = False)` 中支持 `once` 参数，一次性订阅在首次触发后自动注销，且 `publish` 返回本次实际触发的处理器数量（`int`）。",
+      "files": {
+        "events/__init__.py": "from .bus import EventBus\nfrom .matcher import topic_matches\n\n__all__ = [\"EventBus\", \"topic_matches\"]\n",
+        "events/matcher.py": "from __future__ import annotations\n\n\ndef topic_matches(pattern: str, topic: str) -> bool:\n    return pattern == topic\n",
+        "events/bus.py": "from __future__ import annotations\n\nfrom collections.abc import Callable\nfrom typing import Any\n\nfrom .matcher import topic_matches\n\nHandler = Callable[[str, Any], None]\n\n\nclass EventBus:\n    def __init__(self) -> None:\n        self._subs: list[tuple[str, Handler]] = []\n\n    def subscribe(self, pattern: str, handler: Handler) -> None:\n        self._subs.append((pattern, handler))\n\n    def unsubscribe(self, pattern: str, handler: Handler) -> bool:\n        for idx, (pat, fn) in enumerate(self._subs):\n            if pat == pattern and fn == handler:\n                self._subs.pop(idx)\n                return True\n        return False\n\n    def publish(self, topic: str, payload: Any = None) -> int:\n        fired = 0\n        for pattern, handler in list(self._subs):\n            if topic_matches(pattern, topic):\n                handler(topic, payload)\n                fired += 1\n        return fired\n"
+      },
+      "pass_to_pass": {
+        "tests/test_regression_ct10.py": "from events import EventBus\n\n\ndef test_exact_subscribe_publish_and_unsubscribe():\n    bus = EventBus()\n    received: list[tuple[str, object]] = []\n    handler = lambda topic, payload: received.append((topic, payload))\n    bus.subscribe(\"user.login\", handler)\n    assert bus.publish(\"user.login\", {\"id\": 1}) == 1\n    assert bus.publish(\"user.logout\", {\"id\": 1}) == 0\n    assert bus.unsubscribe(\"user.login\", handler) is True\n    assert bus.publish(\"user.login\", {\"id\": 2}) == 0\n    assert received == [(\"user.login\", {\"id\": 1})]\n"
+      },
+      "fail_to_pass": {
+        "tests/test_accept_ct10.py": "from events import EventBus, topic_matches\n\n\ndef test_wildcard_topic_matching():\n    assert topic_matches(\"order.*.created\", \"order.vip.created\") is True\n    assert topic_matches(\"order.*.created\", \"order.created\") is False\n    assert topic_matches(\"order.*.created\", \"order.a.b.created\") is False\n    assert topic_matches(\"order.#\", \"order\") is True\n    assert topic_matches(\"order.#\", \"order.vip.created\") is True\n    assert topic_matches(\"#.error\", \"error\") is True\n    assert topic_matches(\"#.error\", \"db.pool.error\") is True\n    assert topic_matches(\"#.error\", \"db.warn\") is False\n\n\ndef test_once_subscription_auto_unsubscribes():\n    bus = EventBus()\n    seen: list[str] = []\n    bus.subscribe(\"order.*\", lambda t, _p: seen.append(f\"once:{t}\"), once=True)\n    bus.subscribe(\"order.#\", lambda t, _p: seen.append(f\"always:{t}\"))\n\n    assert bus.publish(\"order.created\", None) == 2\n    assert bus.publish(\"order.paid\", None) == 1\n    assert seen == [\"once:order.created\", \"always:order.created\", \"always:order.paid\"]\n"
+      },
+      "reference_edits": [
+        {
+          "path": "events/matcher.py",
+          "old_string": "def topic_matches(pattern: str, topic: str) -> bool:\n    return pattern == topic",
+          "new_string": "from functools import lru_cache\n\n\ndef topic_matches(pattern: str, topic: str) -> bool:\n    if not pattern or not topic:\n        return False\n    pat_parts = pattern.split(\".\")\n    top_parts = topic.split(\".\")\n\n    @lru_cache(maxsize=None)\n    def _match(i: int, j: int) -> bool:\n        if i == len(pat_parts) and j == len(top_parts):\n            return True\n        if i == len(pat_parts):\n            return False\n        tok = pat_parts[i]\n        if tok == \"#\":\n            if _match(i + 1, j):\n                return True\n            if j < len(top_parts) and _match(i, j + 1):\n                return True\n            return False\n        if j == len(top_parts):\n            return False\n        if tok == \"*\" or tok == top_parts[j]:\n            return _match(i + 1, j + 1)\n        return False\n\n    return _match(0, 0)"
+        },
+        {
+          "path": "events/bus.py",
+          "old_string": "class EventBus:\n    def __init__(self) -> None:\n        self._subs: list[tuple[str, Handler]] = []\n\n    def subscribe(self, pattern: str, handler: Handler) -> None:\n        self._subs.append((pattern, handler))\n\n    def unsubscribe(self, pattern: str, handler: Handler) -> bool:\n        for idx, (pat, fn) in enumerate(self._subs):\n            if pat == pattern and fn == handler:\n                self._subs.pop(idx)\n                return True\n        return False\n\n    def publish(self, topic: str, payload: Any = None) -> int:\n        fired = 0\n        for pattern, handler in list(self._subs):\n            if topic_matches(pattern, topic):\n                handler(topic, payload)\n                fired += 1\n        return fired",
+          "new_string": "class EventBus:\n    def __init__(self) -> None:\n        self._subs: list[tuple[str, Handler, bool]] = []\n\n    def subscribe(self, pattern: str, handler: Handler, *, once: bool = False) -> None:\n        self._subs.append((pattern, handler, once))\n\n    def unsubscribe(self, pattern: str, handler: Handler) -> bool:\n        for idx, (pat, fn, _once) in enumerate(self._subs):\n            if pat == pattern and fn == handler:\n                self._subs.pop(idx)\n                return True\n        return False\n\n    def publish(self, topic: str, payload: Any = None) -> int:\n        fired = 0\n        snapshot = list(self._subs)\n        to_remove: list[tuple[str, Handler, bool]] = []\n        for entry in snapshot:\n            pattern, handler, once = entry\n            if topic_matches(pattern, topic):\n                if once:\n                    to_remove.append(entry)\n                handler(topic, payload)\n                fired += 1\n        for entry in to_remove:\n            if entry in self._subs:\n                self._subs.remove(entry)\n        return fired"
+        }
+      ]
+    }
+  ]
+}
