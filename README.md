@@ -154,7 +154,7 @@ uv run alembic revision --autogenerate -m "改动说明"
 ## 跑实验
 
 评测流水线在 `benchmarks/`，只依赖 Python 标准库，通过运行中的后端 HTTP API 执行；
-指标定义、数据集格式与首轮结果见 [docs/09-evaluation.md](docs/09-evaluation.md) 第 12 节。
+指标定义、数据集格式与首轮结果见 [docs/评测与证据.md](docs/评测与证据.md) 第 12 节。
 
 前置条件：
 
@@ -230,7 +230,7 @@ CodeHive/
 ├── sandbox/        Python / Java 沙箱镜像
 ├── benchmarks/     评测数据集与结果
 ├── examples/       示例项目
-├── docs/           设计文档（从 00-index.md 开始读）
+├── docs/           设计文档（从 文档索引.md 开始读）
 ├── scripts/        启动 / 初始化脚本
 └── docker-compose.yml
 ```
@@ -256,40 +256,15 @@ LLM_API_KEY=
 
 ## 文档
 
-从 [docs/00-index.md](docs/00-index.md) 开始。核心文档：
+从 [docs/文档索引.md](docs/文档索引.md) 开始。全部文档只有 6 份中文名文件（含索引）：
 
-- [产品需求](docs/01-product-requirements.md)
-- [系统架构](docs/02-system-architecture.md)
-- [领域模型](docs/03-domain-model.md)
-- [API 规格](docs/04-api-spec.md)
-- [代码知识库](docs/05-code-knowledge-base.md)
-- [多智能体](docs/06-multi-agent.md)
-- [沙箱与测试](docs/07-sandbox-and-testing.md)
-- [前端规格](docs/08-frontend-spec.md)
-- [评测方案](docs/09-evaluation.md)
-- [开发路线](docs/10-roadmap.md)
-- [答辩脚本](docs/11-demo-script.md)
-- [风险清单](docs/12-risks.md)
-- [Agent Harness](docs/15-agent-harness.md)
-- [Hooks、记忆与评测](docs/16-hooks-memory-and-agent-eval.md)
-- [剩余工作清单](docs/17-remaining-work.md)
-- [Rubric 人工抽查](docs/18-rubric-spotcheck.md)
-- [演示检查清单](docs/19-demo-checklist.md)
-- [ThinkRail 设计分析](docs/20-thinkrail-design-notes.md)
-- [分层记忆设计](docs/21-memory-design.md)
-- [Superpowers 方法论分析](docs/22-superpowers-analysis.md)
-- [DSH 整体设计对齐](docs/24-dsh-architecture-alignment.md)
+- [系统设计说明](docs/系统设计.md)：产品定位、总体架构、工作区与执行根、代码知识库、Coding Agent、上下文工程、分层记忆、Harness v2、执行安全、前端、数据模型、API、配置与边界
+- [评测与证据](docs/评测与证据.md)：评测方案 + E 组 Rubric 人工抽查
+- [交付、计划与答辩](docs/交付与答辩.md)：开发路线、风险清单、剩余工作、答辩脚本、演示检查清单
+- [开发与运维日志](docs/开发日志.md)
+- [外部调研](docs/外部调研.md)：ThinkRail 工作台、Superpowers 方法论、代码图谱借鉴、DSH 架构对齐
 
-### Harness v2（docs/25–32）
-
-- [Harness v2 总体设计](docs/25-codehive-harness-v2.md)
-- [切片合订（一）H0–H2：契约冻结 / D07 ADR / 不变量 / EvidencePack / 数据表 / Ledger repository](docs/26-harness-v2-slices-h0-h2.md)
-- [切片合订（二）H2–H3：ToolPipeline / 审批 / 沙箱 / follow-page / GraphCompiler / 并发治理](docs/27-harness-v2-slices-h2-h3.md)
-- [切片合订（三）H3–H4：测试卫生 / 投影端点 / 装配治理 / run 四表 / 重放 e2e / 工具桥](docs/28-harness-v2-slices-h3-h4.md)
-- [切片合订（四）H4–H5：benchmark v2 / 写链闭环 / api/v2 / 前端 trajectory / ModelMessage 投影](docs/29-harness-v2-slices-h4-h5.md)
-- [切片合订（五）H5–H7：follow header / ImpactGraph / messages 投影 / SessionClient / node provider](docs/30-harness-v2-slices-h5-h7.md)
-- [最终验证：build + Playwright e2e / 多 worker 零副作用 / v1 SSE 逐字段 / 增量投影 / Alembic 演练](docs/31-harness-v2-final-verification.md)
-- [Harness v2 完成度终审报告（23 条 Phase 退出条件）](docs/32-harness-v2-completion-audit.md)
+Harness v2 的切片实现与验证记录（原 `docs/26–32`，含 23 条退出条件的完成度审计）已移出工作区，仅保留在 git 历史中；需要追溯时用 `git log --all -- docs/32-harness-v2-completion-audit.md` 找回。
 
 ## 示例项目
 
@@ -304,12 +279,13 @@ LLM_API_KEY=
 
 已实现：工作区接入（本地 / Git 克隆）、Python / Java AST 索引、符号图与三态关系解析、
 检索（默认纯向量，可切混合 / 关键词）与可选的 DashScope / BGE 重排序、带引用问答、
-Planner → Retriever → Analyzer → Reviewer 分析链路、**Coder → Tester → Reviewer 返工
-回路与 diff 审批**（未审批不落盘）、**supervisor 模式**（主 Agent 按需委派子 Agent）、
-**测试生成**（为符号生成 pytest / JUnit 测试并在临时副本里执行）、
-**影响分析**（沿符号图有界遍历，返回上下游与未解析边）、
-Trace 与审批、pytest / Maven 测试沙箱、A/B/D/E 评测流水线（`benchmarks/runner.py`）、
-完整前端（Workspaces / Explorer / Chat / Runs / Test Lab / Metrics / Settings）。
+**强单 Agent + 只读子代理**（explore_code / LSP / 测试 / 失败自愈）、读前锁与四级编辑容错、
+**写前 Checkpoint 与 diff 审批**（未审批不落盘）、**测试生成**（为符号生成 pytest / JUnit
+测试并在临时副本里执行）、**影响分析与受影响测试推荐**（沿符号图有界遍历，返回上下游与未解析边）、
+**上下文工程**（静态前缀、记忆注入、55%/75% 水位线、跨轮压缩、子代理卸载）、
+Harness v2 的 Ledger / Projection / ToolPipeline / RunEngine 内核、
+A/B/D/E/F/G 评测流水线（`benchmarks/`）、完整前端工作台
+（Workspaces / Code Explorer / AI 侧栏 / Run Detail / Metrics / Settings）。
 界面提供 GitHub 风格的深色 / 浅色双主题，默认跟随系统外观，可在顶栏按钮或
 Settings → Appearance 中切换。
 
@@ -319,12 +295,12 @@ Settings → Appearance 中切换。
 
 实验（16 道真实改码任务，四臂）：单 Agent 0.75、固定流水线无 Reviewer 0.9375、
 固定流水线带 Reviewer 0.875、supervisor 0.8125；supervisor 的 tokens 是单 Agent 的
-3.9 倍。结论是「固定分工足够、自适应委派当前不划算」，详见 `docs/09-evaluation.md`
+3.9 倍。结论是「固定分工足够、自适应委派当前不划算」，详见 `docs/评测与证据.md`
 第 16 节，包括负面结果与失败分类。
 
-Harness v2 切片进度见 docs/26–32；各阶段未实现项见对应文档『明确未完成』节。Phase 级完成度与残留项见 [docs/32 审计](docs/32-harness-v2-completion-audit.md)（23/23 完全满足）。
+Harness v2 的切片记录与完成度审计（原 `docs/26–32`）已移出工作区，仅保留在 git 历史中。Phase 级完成度结论：退出条件 23/23 完全满足；唯一残留是四臂 LLM 编排质量对比——环境依赖，本仓无可用 LLM 评测环境，管级可比与真实检索指标均已实证。Coding Agent 与上下文工程见 [系统设计说明](docs/系统设计.md)。
 
-尚未实现：v1 功能无已知未实现项（更大规模的实验复核除外）；Harness v2 残留见 [docs/32 审计](docs/32-harness-v2-completion-audit.md)（Phase 级退出条件 23/23 完全满足；唯一残留是四臂 LLM 编排质量对比——环境依赖，本仓无可用 LLM 评测环境，管级可比与真实检索指标均已实证）。
+尚未实现：主链路没有已知的 v1 阻断项；明确边界包括 ZIP 工作区上传、全量 ToolPipeline 收编、RunEngine 接入主聊天、多 worker 审批/命令幂等等，详见 [系统设计说明 §14](docs/系统设计.md#14-已知边界与规划)。
 
 ## 许可
 
