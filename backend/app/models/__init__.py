@@ -3,7 +3,6 @@ from app.models.approval import ApprovalRequestRecord
 from app.models.ai_models import AIModelEntry
 from app.models.ai_settings import AISettings
 from app.models.benchmark import BenchmarkRun
-from app.models.benchmarks_v2 import BenchmarkRunV2
 from app.models.chat import Conversation, Message
 from app.models.index import (
     Chunk,
@@ -39,7 +38,6 @@ __all__ = [
     "AgentStep",
     "ApprovalRequestRecord",
     "BenchmarkRun",
-    "BenchmarkRunV2",
     "Chunk",
     "Conversation",
     "EmbeddingCache",

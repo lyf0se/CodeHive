@@ -11,7 +11,7 @@
     "interactions_resolve": "backend/app/agents/interactions.py:50",
     "resolve_route": "backend/app/api/chat.py:287",
     "format_sse": "backend/app/api/chat.py:37",
-    "v1_minimum_fields": "backend/app/harness/sse_compat.py:67",
+    "v1_minimum_fields": "backend/app/harness/sse_compat.py:61",
     "v1_to_ledger": "backend/app/harness/sse_ingest.py:56"
   },
   "frame": {

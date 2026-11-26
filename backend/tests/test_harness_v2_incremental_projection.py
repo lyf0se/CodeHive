@@ -44,7 +44,7 @@ STREAM_PREFIX = "h2-incr"
 
 #: trajectory fold 关心的节点 id 池。
 _NODE_IDS = ("n1", "n2", "n3", "n4")
-#: run 终态白名单（与 RunEngineCore 产出对齐）。
+#: run 终态白名单（与执行引擎的终态约定对齐）。
 _RUN_TERMINAL = ("completed", "failed", "cancelled", "superseded", "needs_human")
 
 #: 随机事件生成用的 (type, stream_kind) 池；payload 见 :func:`_payload_for`。

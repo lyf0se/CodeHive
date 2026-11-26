@@ -7,10 +7,10 @@ SSECompatAdapter，从 ledger 实时事件翻译旧事件名」）。
 
 设计约束（全部为纯函数，无数据库、无网络、无时间/随机依赖）：
 
-- **事件名只从 v1 权威清单推导。** :data:`V1_EVENTS` 逐字对齐
-  ``tests/fixtures/harness_v2/sse_v1_events.json``；最小字段由
-  ``tests/test_harness_v2_contracts.py`` 的 ``SSE_MINIMUM_FIELDS`` 断言；本模块不新增
-  任何 v1 事件名。
+- **事件名只从 v1 权威清单推导。** :data:`V1_EVENTS` 与 :data:`V1_MINIMUM_FIELDS`
+  逐字对齐 ``tests/fixtures/harness_v2/sse_v1_events.json`` 与
+  ``tests/test_harness_v2_contracts.py`` 的 ``SSE_MINIMUM_FIELDS``；本模块不新增
+  任何 v1 事件名。测试用夹具反查两处常量，防止漂移。
 - **未知事件不猜。** 无法映射的 ledger 事件返回 ``None``；它们在页帧里以
   ``supported=False`` 的条目保留（docs/25 §6.1「只读兼容模式显示为 unsupported，
   不猜测」），既不丢，也不伪装成 ``error``。
@@ -64,6 +64,16 @@ V1_EVENTS: frozenset[str] = frozenset(
 )
 
 #: v1 每个事件的最小字段（来源：tests/test_harness_v2_contracts.py）。
+V1_MINIMUM_FIELDS: dict[str, tuple[str, ...]] = {
+    "meta": ("conversation_id", "citations", "injection_warnings", "skill", "compacted"),
+    "step": ("id", "tool", "status"),
+    "todo": ("items",),
+    "approval": ("id", "tool", "args"),
+    "question": ("id", "question", "options", "allow_free_text"),
+    "delta": ("text",),
+    "error": ("message",),
+    "done": ("conversation_id", "message_id", "citations", "content"),
+}
 
 #: ledger ``type`` → v1 ``event``。``None`` 表示「明确无对应」，不猜。
 LEDGER_TO_V1: dict[str, str | None] = {

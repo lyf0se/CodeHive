@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Round 9 · 真实检索 benchmark（v2 分表记录）。
+"""Round 9 · 真实检索 benchmark（进程内）。
 
 本脚本**不重写**指标实现：题目打分与聚合直接复用
 :mod:`benchmarks.runner` 的 :func:`evaluate_item` / :func:`aggregate`
 （docs/09 的口径：MRR = 第一个 gold 的排名倒数；Top-1 = 第一名是否 gold），
 只是把数据来源从「运行中的后端 HTTP API」换成「进程内 ``hybrid_search`` +
-开发库中已完成的索引快照」，并把结果写入 ``benchmark_runs_v2``
-（``harness_version="v2"``，I12：旧表 ``benchmark_runs`` 零写）。
+开发库中已完成的索引快照」，结果写入 ``benchmarks/results`` 下的 CSV / JSON。
 
 用法（工作目录不限；``uv run`` 在 ``backend/`` 下）::
 
@@ -17,7 +16,7 @@
 
 - ``benchmarks/results/<label>/retrieval_v2_detail.csv`` 逐题明细；
 - ``benchmarks/results/<label>/retrieval_v2_summary.json`` 汇总与运行环境；
-- 终端打印分工作区/合计指标表，以及 v2 行与旧表行数快照。
+- 终端打印分工作区/合计指标表。
 
 边界：不修改既有 v1 结果 CSV（不调用 ``runner.upsert_summary``）；不改
 ``retrieval.py`` / ``index_service.py``；索引缺失或检索失败时非零退出，
@@ -140,25 +139,6 @@ def summarize_by_workspace(rows: list[dict[str, Any]]) -> dict[str, dict[str, An
     for row in rows:
         groups.setdefault(row["workspace"], []).append(row)
     return {name: aggregate_rows(group) for name, group in sorted(groups.items())}
-
-
-def metrics_for_v2(summary: dict[str, Any], *, top_k: int) -> dict[str, float]:
-    """``benchmark_runs_v2.metrics`` 的数值视图（全部 float，JSON 安全）。"""
-
-    return {
-        "mrr": round(float(summary["mrr"]), 4),
-        "top1": round(float(summary["top1"]), 4),
-        "recall5": round(float(summary["recall_at_5"]), 4),
-        "recall10": round(float(summary["recall_at_10"]), 4),
-        "hit5": round(float(summary["hit_at_5"]), 4),
-        "hit10": round(float(summary["hit_at_10"]), 4),
-        "symbol_hit10": round(float(summary["symbol_hit_at_10"]), 4),
-        "items": float(summary["items"]),
-        "errors": float(summary["errors"]),
-        "top_k": float(top_k),
-        "latency_ms": round(float(summary["avg_latency_ms"]), 1),
-        "quality_metrics_available": 1.0,
-    }
 
 
 def load_dataset(path: Path) -> dict[str, Any]:
@@ -288,64 +268,6 @@ async def run_queries(
         )
 
     return rows, workspace_info, summarize_by_workspace(rows)
-
-
-async def record_v2_run(
-    session: Any,
-    *,
-    arm: str,
-    case_id: str,
-    workspace_id: str,
-    summary: dict[str, Any],
-    top_k: int,
-    notes: str,
-    policy_id: str = "policy-retrieval-benchmark",
-) -> dict[str, Any]:
-    """写 ``benchmark_runs_v2`` 并证明旧表 ``benchmark_runs`` 行数不变（I12）。"""
-
-    from app.harness.benchmark_v2 import BenchmarkV2Store
-    from app.harness.presets import build_run_spec, map_agent_mode
-
-    store = BenchmarkV2Store(session)
-    before_legacy = await store.count_legacy_runs()
-
-    mapping = map_agent_mode(
-        arm,
-        workspace_id=workspace_id,
-        snapshot_id=f"snapshot-{case_id}",
-        session_id=f"session-{case_id}",
-    )
-    spec = build_run_spec(
-        mapping,
-        spec_id=f"benchmark-{mapping.agent_mode}-{case_id}",
-        run_id=f"run-{case_id}",
-        goal=f"retrieval benchmark {case_id} ({summary['items']} queries, top_k={top_k})",
-    )
-    metrics = metrics_for_v2(summary, top_k=top_k)
-    row = await store.record_v2_run(
-        agent_mode=arm,
-        case_id=case_id,
-        spec=spec,
-        spec_id=spec.spec_id,
-        metrics=metrics,
-        policy_id=policy_id,
-        notes=notes,
-    )
-    await session.commit()
-
-    after_legacy = await store.count_legacy_runs()
-    if after_legacy != before_legacy:
-        raise BenchmarkError(
-            "I12 violated: legacy benchmark_runs count changed "
-            f"{before_legacy} -> {after_legacy}"
-        )
-    isolation_ok = await store.verify_isolation()
-    return {
-        "row": row,
-        "legacy_before": before_legacy,
-        "legacy_after": after_legacy,
-        "isolation_ok": isolation_ok,
-    }
 
 
 def write_detail_csv(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -482,44 +404,6 @@ async def _run(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
 
-        if args.no_record:
-            print("\n[record] skipped (--no-record)")
-            return 0
-
-        workspace_id = next(iter(workspace_info.values()))["id"]
-        notes = (
-            f"real retrieval benchmark: dataset={payload['dataset']} "
-            f"version={version} mode={args.mode} rerank=False top_k={args.top_k} "
-            f"embedding={config.embedding_model} scope={scope}; "
-            "metrics use docs/09 definitions (mrr/top1/recall)"
-        )
-        recorded = await record_v2_run(
-            session,
-            arm=args.arm,
-            case_id=args.case_id,
-            workspace_id=workspace_id,
-            summary=summary,
-            top_k=args.top_k,
-            notes=notes,
-        )
-        row = recorded["row"]
-        print("\n== benchmark_runs_v2 ==")
-        print(
-            f"id={row['id']} run_uid={row['run_uid']} "
-            f"harness_version={row['harness_version']} arm={row['arm']} "
-            f"preset={row['preset']} case_id={row['case_id']}"
-        )
-        print(
-            f"mrr={row['mrr']} top1={row['top1']} latency_ms={row['latency_ms']} "
-            f"metrics_keys={sorted(row['metrics'])}"
-        )
-        print(
-            f"legacy benchmark_runs rows: before={recorded['legacy_before']} "
-            f"after={recorded['legacy_after']} "
-            f"unchanged={recorded['legacy_before'] == recorded['legacy_after']}"
-        )
-        print(f"harness_version isolation ok: {recorded['isolation_ok']}")
-
     return 0 if summary["errors"] == 0 else 2
 
 
@@ -533,19 +417,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--top-k", type=int, default=10)
     parser.add_argument("--label")
-    parser.add_argument(
-        "--case-id",
-        default="round9-retrieval-hybrid-v02",
-        help="stable case id; same id => same run_uid (idempotent v2 row)",
-    )
-    parser.add_argument(
-        "--arm",
-        default="single",
-        help="arm label for the v2 row (retrieval is arm-independent; default single)",
-    )
-    parser.add_argument(
-        "--no-record", action="store_true", help="run metrics only, skip benchmark_runs_v2"
-    )
     return parser
 
 

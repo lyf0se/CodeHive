@@ -10,7 +10,7 @@
     "execute": "backend/app/harness/sandbox.py:222",
     "subprocess_availability": "backend/app/harness/sandbox.py:312",
     "subprocess_run_command": "backend/app/harness/sandbox.py:322",
-    "ssot": "docs/26-harness-v2-slices-h0-h2.md:2105"
+    "ssot": "docs/系统设计.md:962"
   },
   "result_fields": [
     {"name": "returncode", "type": "int"},

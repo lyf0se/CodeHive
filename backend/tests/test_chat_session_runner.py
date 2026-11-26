@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 from app.services.chat.session_runner import (
-    SessionRun,
     abort_run,
     get_or_start_run,
     subscribe_run,
@@ -49,7 +48,7 @@ async def test_session_runner_decouples_lifecycle_and_replays(monkeypatch, tmp_p
 
     # 2. 客户端 1 连接，只读取前 2 个事件就"断开"（停止迭代）
     client1_events = []
-    async for seq, event, payload in subscribe_run(run):
+    async for seq, event, _payload in subscribe_run(run):
         client1_events.append((seq, event))
         if len(client1_events) >= 2:
             break
@@ -64,7 +63,7 @@ async def test_session_runner_decouples_lifecycle_and_replays(monkeypatch, tmp_p
 
     # 3. 客户端断线重连，传入 last_event_id = 2，应增量获取剩余的所有事件
     client2_events = []
-    async for seq, event, payload in subscribe_run(run, last_event_id=last_seq):
+    async for seq, event, _payload in subscribe_run(run, last_event_id=last_seq):
         client2_events.append((seq, event))
 
     # 客户端 2 补齐了后续的 3 个事件（seq 3, 4, 5）

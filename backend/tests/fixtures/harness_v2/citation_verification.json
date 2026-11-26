@@ -9,7 +9,7 @@
     "rewrite_citations": "backend/app/kb/citations.py:126",
     "normalize_citations": "backend/app/kb/citations.py:164",
     "verify_references": "backend/app/kb/citations.py:183",
-    "ssot": "docs/26-harness-v2-slices-h0-h2.md:689"
+    "ssot": "docs/系统设计.md:886"
   },
   "rules": {
     "accepted_path_forms": [

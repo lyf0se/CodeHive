@@ -264,7 +264,7 @@ LLM_API_KEY=
 - [开发与运维日志](docs/开发日志.md)
 - [外部调研](docs/外部调研.md)：ThinkRail 工作台、Superpowers 方法论、代码图谱借鉴、DSH 架构对齐
 
-Harness v2 的切片实现与验证记录（原 `docs/26–32`，含 23 条退出条件的完成度审计）已移出工作区，仅保留在 git 历史中；需要追溯时用 `git log --all -- docs/32-harness-v2-completion-audit.md` 找回。
+Harness v2 的切片实现与验证记录（原 `docs/26–32`）已移出工作区，仅保留在 git 历史中；其中 H4–H7 未接线内核（GraphCompiler/RunEngine/Assembly/Benchmark v2）也已从代码中裁剪。需要追溯时用 `git log --all -- docs/32-harness-v2-completion-audit.md` 找回。
 
 ## 示例项目
 
@@ -283,7 +283,7 @@ Harness v2 的切片实现与验证记录（原 `docs/26–32`，含 23 条退�
 **写前 Checkpoint 与 diff 审批**（未审批不落盘）、**测试生成**（为符号生成 pytest / JUnit
 测试并在临时副本里执行）、**影响分析与受影响测试推荐**（沿符号图有界遍历，返回上下游与未解析边）、
 **上下文工程**（静态前缀、记忆注入、55%/75% 水位线、跨轮压缩、子代理卸载）、
-Harness v2 的 Ledger / Projection / ToolPipeline / RunEngine 内核、
+Harness v2 的 Ledger / Projection / ToolPipeline 能力、
 A/B/D/E/F/G 评测流水线（`benchmarks/`）、完整前端工作台
 （Workspaces / Code Explorer / AI 侧栏 / Run Detail / Metrics / Settings）。
 界面提供 GitHub 风格的深色 / 浅色双主题，默认跟随系统外观，可在顶栏按钮或
@@ -298,9 +298,9 @@ Settings → Appearance 中切换。
 3.9 倍。结论是「固定分工足够、自适应委派当前不划算」，详见 `docs/评测与证据.md`
 第 16 节，包括负面结果与失败分类。
 
-Harness v2 的切片记录与完成度审计（原 `docs/26–32`）已移出工作区，仅保留在 git 历史中。Phase 级完成度结论：退出条件 23/23 完全满足；唯一残留是四臂 LLM 编排质量对比——环境依赖，本仓无可用 LLM 评测环境，管级可比与真实检索指标均已实证。Coding Agent 与上下文工程见 [系统设计说明](docs/系统设计.md)。
+Harness v2 的切片记录与完成度审计（原 `docs/26–32`）已移出工作区；H4–H7 未接线内核（GraphCompiler/RunEngine/Assembly/Benchmark v2）已从代码裁剪，保留的是契约、Ledger/Projection、ToolPipeline、Sandbox 与只读 API。原审计中的 23/23 退出条件属于历史口径。Coding Agent 与上下文工程见 [系统设计说明](docs/系统设计.md)。
 
-尚未实现：主链路没有已知的 v1 阻断项；明确边界包括 ZIP 工作区上传、全量 ToolPipeline 收编、RunEngine 接入主聊天、多 worker 审批/命令幂等等，详见 [系统设计说明 §14](docs/系统设计.md#14-已知边界与规划)。
+尚未实现：主链路没有已知的 v1 阻断项；明确边界包括 ZIP 工作区上传、全量 ToolPipeline 收编、多 worker 审批/命令幂等等（类型化 DAG 执行器已裁剪），详见 [系统设计说明 §14](docs/系统设计.md#14-已知边界与规划)。
 
 ## 许可
 

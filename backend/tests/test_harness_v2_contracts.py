@@ -260,9 +260,8 @@ def assert_round_trip(model: Any) -> None:
 
 
 def test_golden_fixture_files_exist() -> None:
-    # Round 9 追加 3 份 H0 golden 真实行为 fixture；Round 10 再追加 2 份
-    # （测试沙箱 / 四臂结构性 golden），见 docs/26 附录「附：H0 golden 真实行为
-    # 补全」，均由 tests/test_harness_v2_h0_golden_behavior.py 消费。
+    # Round 9 追加 3 份 H0 golden 真实行为 fixture；Round 10 的测试沙箱
+    # 结构性 golden 由 tests/test_harness_v2_h0_golden_behavior.py 消费。
     expected = {
         "sse_v1_events.json",
         "run_v1_presets.json",
@@ -271,7 +270,6 @@ def test_golden_fixture_files_exist() -> None:
         "sse_approval_events.json",
         "citation_verification.json",
         "test_sandbox_command_result.json",
-        "run_four_arms_structural.json",
     }
     assert {path.name for path in FIXTURES.glob("*.json")} == expected
     for name in sorted(expected):

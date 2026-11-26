@@ -44,7 +44,7 @@ TRAJECTORY_TARGET = "trajectory"
 SESSION_LIST_TARGET = "session-list"
 MODEL_MESSAGES_TARGET = "model-messages"
 
-#: run 终态白名单（与 ``RunEngineCore._settle`` 的产出对齐）。
+#: run 终态白名单（与执行引擎的终态约定对齐）。
 _RUN_TERMINAL_STATUS = frozenset(
     {"completed", "failed", "cancelled", "superseded", "needs_human"}
 )

@@ -1,11 +1,10 @@
-"""H0 golden 真实行为补全：fork / compact / export、SSE 审批、引用校验、测试沙箱、四臂。
+"""H0 golden 真实行为补全：fork / compact / export、SSE 审批、引用校验、测试沙箱。
 
 golden fixture 位于 ``tests/fixtures/harness_v2/``：
 ``fork_compact_export.json``、``sse_approval_events.json``、
-``citation_verification.json``、``test_sandbox_command_result.json``、
-``run_four_arms_structural.json``。本文件**真实驱动**对应实现（真实 Postgres 会话 /
-真实 SSE 生成器 / 真实验证函数 / 真实 subprocess / 真实四臂调度链），逐字段断言
-fixture 中冻结的形状与判定矩阵，不用手写期望值自证。
+``citation_verification.json``、``test_sandbox_command_result.json``。
+本文件**真实驱动**对应实现（真实 Postgres 会话 / 真实 SSE 生成器 / 真实验证函数 /
+真实 subprocess），逐字段断言 fixture 中冻结的形状与判定矩阵，不用手写期望值自证。
 
 冻结来源：
 - ``app/services/chat/fork.py:18``、``app/services/chat/extras.py:48,92``
@@ -13,12 +12,10 @@ fixture 中冻结的形状与判定矩阵，不用手写期望值自证。
 - ``app/services/chat/stream.py:442,457``、``app/agents/interactions.py:29-59``
 - ``app/kb/citations.py:57,126,183``
 - ``app/harness/sandbox.py:177,222,312,322``
-- ``app/harness/benchmark_arms.py:58,86,220,254``、``app/harness/presets.py:278``
 
-边界：测试沙箱与四臂是**结构性 golden**（执行边界 / 调度层），只冻结字段形状、
-超时语义与图结构；真实 LLM 文本、召回质量（mrr/top1）不在冻结范围，四臂的
-``duration_ms`` / ``spec_hash`` 因每次运行不同也显式不冻结。LLM 与 ``!command``
-的 shell 输出按既有测试手法打桩，因为它们不是对应 fixture 的对象。
+边界：测试沙箱是**结构性 golden**（执行边界），只冻结字段形状与超时语义；
+真实 LLM 文本、召回质量（mrr/top1）不在冻结范围。LLM 与 ``!command`` 的 shell
+输出按既有测试手法打桩，因为它们不是对应 fixture 的对象。
 
 不写产品代码、不建表、不 mock 掉被测语义。
 """
@@ -49,7 +46,6 @@ from app.api.chat import (
     router,
 )
 from app.core.errors import AppError, app_error_handler
-from app.harness.benchmark_arms import ARMS, compare_arms, run_all_arms
 from app.harness.contracts import Enforcement
 from app.harness.sandbox import CommandResult, SubprocessSandbox
 from app.kb.citations import rewrite_citations, verify_references
@@ -73,7 +69,6 @@ FORK_GOLDEN = load_fixture("fork_compact_export.json")
 SSE_GOLDEN = load_fixture("sse_approval_events.json")
 CITATION_GOLDEN = load_fixture("citation_verification.json")
 SANDBOX_GOLDEN = load_fixture("test_sandbox_command_result.json")
-ARMS_GOLDEN = load_fixture("run_four_arms_structural.json")
 
 MESSAGE_SPECS: list[dict[str, Any]] = [
     {
@@ -988,52 +983,3 @@ async def test_subprocess_sandbox_timeout_matches_golden() -> None:
     # duration_s 数值不冻结，只证明它在超时点附近收敛（远小于命令自身 sleep 的 30s）
     assert type(result.duration_s) is float
     assert 0 < result.duration_s < 30
-
-
-# --------------------------------------------- AgentRun 四臂（结构性 golden）
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_four_arms_structural_golden_matches_real_run() -> None:
-    """结构性 golden（调度层）；真实 LLM 文本/质量不在冻结范围。
-
-    真实驱动 ``run_all_arms``（默认注册表 = ``build_real_registry`` 真实 handler
-    适配层：coder 无索引时 fail-closed 降级、tester 只跑无副作用命令），逐字段
-    比对每臂的节点数 / 节点 id 有序列表 / 终态 / preset / 编译结果，并断言
-    ``compare_arms`` 四项检查全绿。``duration_ms`` / ``spec_hash`` 每次运行可能
-    不同，因此只做健全性断言、不冻结。
-    """
-    golden = ARMS_GOLDEN
-    _assert_sources_exist(golden)
-    assert golden["boundary"].startswith("结构性 golden")
-
-    results = await run_all_arms(
-        case_id="h0-golden-four-arms",
-        goal="h0 golden four arms",
-        workspace_id="workspace-arms",
-    )
-
-    assert list(results) == list(ARMS) == list(golden["arms"])
-    for arm in ARMS:
-        result = results[arm]
-        expected = golden["arms"][arm]
-
-        assert result["arm"] == arm
-        assert result["compiled"] is expected["compiled"]
-        assert result["status"] == expected["status"]
-        assert result["preset"] == expected["preset"]
-        assert result["node_count"] == expected["node_count"]
-        assert list(result["node_statuses"]) == expected["node_ids"]
-        assert len(result["node_statuses"]) == expected["node_count"]
-        assert set(result["node_statuses"].values()) == {expected["status"]}
-        assert result["harness_version"] == "v2"
-        assert result["failure_kind"] is None
-        # 不冻结项：只做健全性断言
-        assert result["duration_ms"] >= 0
-        assert len(result["spec_hash"]) == 64
-
-    report = compare_arms(results)
-    assert report["comparable"] is True
-    assert report["checks"] == golden["compare_checks"]
-    assert [row["arm"] for row in report["table"]] == list(ARMS)
-    assert report["reasons"] == []

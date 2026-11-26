@@ -213,9 +213,9 @@ async def _dispatch_run_cancel(
 ) -> dict[str, Any]:
     """``kind="run.cancel"``：只做事件登记（``run/cancelled``）。
 
-    **边界**：engine 内 cancel 是进程内对象，本端点不与任何运行中的
-    RunEngineCore 通信；跨进程级联 cancel（child / pending approval /
-    LLM stream / Docker）留后续刀。事件 ``event_id`` 含 ``command_id``：
+    **边界**：本端点只登记取消事件，不触碰任何运行中的执行进程；
+    跨进程级联 cancel（child / pending approval / LLM stream / Docker）留后续刀。
+    事件 ``event_id`` 含 ``command_id``：
     同一命令经 inbox 幂等去重，不同命令对同一 run 的取消各自成行（审计链）。
     """
     run_id = payload.get("run_id")
@@ -376,7 +376,7 @@ async def list_run_nodes(
     """读某 run 的节点实例行（只读），按 ``updated_at`` 降序。
 
     直接 select :class:`app.models.runs.RunNodeRecord`，不经投影——节点实例
-    行是 RunStore 结算的持久半边，本端点只暴露读取。run 无节点时返回
+    行是历史执行结算的持久数据，本端点只暴露读取。run 无节点时返回
     ``{"run_id", "nodes": []}``（合法空帧，不是 404：run 未开始结算不等于
     资源不存在）。
     """
