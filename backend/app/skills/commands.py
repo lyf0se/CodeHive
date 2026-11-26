@@ -17,7 +17,6 @@ MAX_SKILL_COMMANDS = 5
 COMMAND_TIMEOUT = 10.0
 COMMAND_OUTPUT_CHARS = 4000
 COMMAND_LINE_RE = re.compile(r"^[ \t]*!(?P<command>[^\n]+)$", re.MULTILINE)
-MARKER_RE = re.compile(r"<<skill-command:(\d+)>>")
 
 # `!command` 只有在技能显式声明 allowed-tools: Bash 时才执行；这些模式一律需要
 # 用户逐条确认（流式接口）或在非流式接口里直接跳过。

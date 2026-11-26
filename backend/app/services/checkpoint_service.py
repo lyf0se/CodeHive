@@ -39,19 +39,6 @@ class FileSnapshot:
     content: str = ""
 
 
-@dataclass(frozen=True)
-class Checkpoint:
-    """检查点元数据与文件快照集合。"""
-
-    id: str
-    conversation_id: str
-    created_at: float
-    label: str
-    files: list[FileSnapshot]
-    kind: str = "step"
-    turn_id: str | None = None
-
-
 def _checkpoint_dir(root: Path, conversation_id: str) -> Path:
     directory = root / ".codehive" / "checkpoints" / str(conversation_id)
     directory.mkdir(parents=True, exist_ok=True)

@@ -36,6 +36,7 @@ TestSandbox / ApplyGate）。
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import shutil
@@ -64,6 +65,8 @@ from app.kb.patch import (
     parse_unified_diff,
     strip_code_fence,
 )
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # 异常
@@ -839,14 +842,6 @@ def _content_lines(content: str) -> list[str]:
     return content.splitlines()
 
 
-def _strip_diff_path(raw: str, prefix: str) -> str:
-    candidate = raw.split("\t")[0].strip()
-    marker = f"{prefix}/"
-    if candidate.startswith(marker):
-        return candidate[len(marker) :]
-    return candidate
-
-
 def _make_unified_diff(path: str, old_content: str, new_content: str) -> str:
     """为单个文件变更生成标准 unified diff。"""
     import difflib
@@ -868,27 +863,6 @@ def _patch_conflict_from_match_error(exc: EditMatchError) -> PatchConflictError:
     if exc.candidate_lines and "disambiguate" not in msg:
         msg = f"{msg}; provide more surrounding context to disambiguate or set replace_all=True"
     return PatchConflictError(msg)
-
-
-def _fuzzy_replace(
-    content: str,
-    old_string: str,
-    new_string: str,
-    *,
-    replace_all: bool = False,
-    path: str = "",
-) -> str:
-    """向后兼容委托：复用 ``app.agents.file_editing.fuzzy_replace`` 四级容错引擎。"""
-    try:
-        return fuzzy_replace(
-            content,
-            old_string,
-            new_string,
-            replace_all=replace_all,
-            path=path,
-        )
-    except EditMatchError as exc:
-        raise _patch_conflict_from_match_error(exc) from exc
 
 
 class PatchOverlay:

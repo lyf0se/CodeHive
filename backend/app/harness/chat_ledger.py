@@ -19,12 +19,9 @@ from typing import Any
 
 from app.harness.contracts import (
     Actor,
-    EvidencePack,
     LedgerEvent,
-    QueryPlan,
     StreamKind,
 )
-from app.harness.knowledge_invariants import build_evidence_ledger_entry
 from app.harness.ledger import ProjectionRegistry, chat_snapshot_fold
 from app.harness.ledger_store import LedgerStore
 
@@ -170,16 +167,3 @@ class ChatLedgerService:
             self._registry.replay(CHAT_TARGET, [])
         except KeyError:
             self._registry.register(CHAT_TARGET, chat_snapshot_fold)
-
-
-def evidence_event(
-    pack: EvidencePack,
-    plan: QueryPlan,
-    *,
-    model: str = "",
-    index_version: str = "",
-) -> LedgerEvent:
-    """转发 ``build_evidence_ledger_entry``（K7），不重复实现证据事件组装。"""
-    return build_evidence_ledger_entry(
-        pack, plan, model=model, index_version=index_version
-    )

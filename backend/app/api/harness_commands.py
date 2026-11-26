@@ -86,7 +86,6 @@ ALLOWED_OUTCOMES = (
     ApprovalOutcome.CANCELLED.value,
 )
 #: command_inbox 状态值（与 :mod:`app.harness.command_inbox` 的语义一致）。
-STATUS_PENDING = "pending"
 STATUS_COMPLETED = "completed"
 STATUS_REJECTED = "rejected"
 #: ``GET /approvals`` 单页上限（与 harness_events 的分页上限口径一致）。

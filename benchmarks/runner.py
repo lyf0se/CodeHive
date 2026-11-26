@@ -135,10 +135,6 @@ def _norm_path(value: str | Path) -> str:
     return os.path.normcase(os.path.normpath(os.path.abspath(str(value))))
 
 
-def _norm_relative(value: str) -> str:
-    return value.replace("\\", "/").strip("/").lower()
-
-
 def workspace_matches(item_workspace: str | None, root: str | Path) -> bool:
     if not item_workspace:
         return True
@@ -404,7 +400,7 @@ def _record_run(
 
 def _scope(selected: list[tuple[dict[str, Any], dict[str, Any]]]) -> str:
     names = set()
-    for item, workspace in selected:
+    for item, _workspace in selected:
         name = item.get("workspace")
         if not name or name == ".":
             name = REPO_ROOT.name
@@ -803,19 +799,6 @@ def _retrieval_summary_table(
 # ---------------------------------------------------------------------------
 # Agent 评测（suite E）
 # ---------------------------------------------------------------------------
-
-
-def _poll_run(base_url: str, run_id: str, timeout_s: float, interval_s: float) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout_s
-    while True:
-        detail = api_request(base_url, "GET", f"/api/agent-runs/{run_id}")
-        if detail.get("status") in TERMINAL_RUN_STATUSES:
-            return detail
-        if time.monotonic() >= deadline:
-            detail["status"] = "timeout"
-            detail.setdefault("result", {})["error"] = f"polling timed out after {timeout_s:.0f}s"
-            return detail
-        time.sleep(interval_s)
 
 
 AGENT_TERMINAL = {"completed", "failed", "cancelled"}

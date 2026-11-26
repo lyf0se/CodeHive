@@ -17,10 +17,6 @@ _BY_EXTENSION: dict[str, LanguagePlugin] = {
 }
 
 
-def all_plugins() -> dict[str, LanguagePlugin]:
-    return dict(_PLUGINS)
-
-
 def get_plugin(language: str) -> LanguagePlugin | None:
     return _PLUGINS.get(language.lower())
 

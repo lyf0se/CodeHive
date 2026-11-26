@@ -210,11 +210,6 @@ def is_binary_bytes(data: bytes) -> bool:
     return b"\x00" in data[:8192]
 
 
-def contains_secret(text: str) -> bool:
-    sample = text[:65536]
-    return any(pattern.search(sample) for pattern in SECRET_PATTERNS)
-
-
 def redact_secrets(text: str) -> str:
     """Mask credential-looking spans so tool output can enter the LLM context."""
     for pattern in SECRET_PATTERNS:
@@ -384,17 +379,3 @@ def should_ignore_path(name: str, suffix: str = "", is_dir: bool = False) -> boo
     if suffix:
         return suffix in IGNORED_SUFFIXES
     return any(filename.endswith(item) for item in IGNORED_SUFFIXES)
-
-
-def truncate_text(value: str, limit: int = 65536) -> tuple[str, bool]:
-    if len(value) <= limit:
-        return value, False
-    return value[:limit], True
-
-
-def mask_secret(value: str) -> str:
-    if not value:
-        return ""
-    if len(value) <= 8:
-        return "*" * len(value)
-    return f"{value[:4]}...{value[-4:]}"

@@ -18,7 +18,7 @@ from app.core.security import (
 )
 from app.kb.registry import detect_language
 from app.kb.relation_meta import relation_confidence, relation_origin, relation_sites
-from app.models.index import Chunk, Relation, RepoFile, Symbol
+from app.models.index import Relation, RepoFile, Symbol
 from app.models.workspace import Workspace
 from app.schemas.file import FileContent, FileEntry, ReferenceOut, ReferenceSite, SymbolOut, TreeNode
 
@@ -225,29 +225,6 @@ async def file_symbols(
             if sym.kind != "module"
         ]
     return []
-
-
-async def symbol_chunks(
-    db: AsyncSession, index_job_id: uuid.UUID, symbol_id: uuid.UUID
-) -> list[dict[str, object]]:
-    rows = (
-        await db.execute(
-            select(Chunk, RepoFile.path)
-            .join(RepoFile, RepoFile.id == Chunk.file_id)
-            .where(Chunk.index_job_id == index_job_id, Chunk.symbol_id == symbol_id)
-            .order_by(Chunk.start_line)
-        )
-    ).all()
-    return [
-        {
-            "id": chunk.id,
-            "path": path,
-            "start_line": chunk.start_line,
-            "end_line": chunk.end_line,
-            "content": chunk.content,
-        }
-        for chunk, path in rows
-    ]
 
 
 async def references_for(

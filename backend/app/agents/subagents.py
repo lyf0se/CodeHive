@@ -23,7 +23,6 @@ from app.agents.text_utils import FINAL_ANSWER_NUDGE, sanitize_model_text
 from app.core.config import settings
 from app.core.db import SessionLocal
 
-MAX_ROUNDS = 4
 MAX_PROMPT_CHARS = 8000
 MAX_RESULT_CHARS = 6000
 READONLY_TOOLS = (

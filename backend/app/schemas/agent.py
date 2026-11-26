@@ -81,81 +81,9 @@ class ApprovalRequest(BaseModel):
     gate: Literal["plan", "diff"] = "plan"
 
 
-class AgentDiffOut(BaseModel):
-    run_id: uuid.UUID
-    status: Literal["none", "proposed", "applied", "rejected"] = "none"
-    diff: str = ""
-    files: list[str] = Field(default_factory=list)
-    iterations: int = 0
-    applied: bool = False
-    note: str = ""
-
-
-class AgentTestReportOut(BaseModel):
-    run_id: uuid.UUID
-    status: str = "none"
-    passed: bool = False
-    language: str = ""
-    exit_code: int | None = None
-    summary: dict[str, Any] = Field(default_factory=dict)
-    stdout: str = ""
-    stderr: str = ""
-    duration_ms: int = 0
-    affected_tests: list[dict[str, Any]] = Field(default_factory=list)
-    test_target: str | None = None
-
-
 class RunEvent(BaseModel):
     seq: int
     type: str
     run_id: uuid.UUID
     payload: dict[str, Any] = Field(default_factory=dict)
     at: datetime
-
-class ApplyDiffOut(BaseModel):
-    run_id: uuid.UUID
-    applied: bool = False
-    files: list[str] = Field(default_factory=list)
-
-
-class PrDraftOut(BaseModel):
-    title: str
-    body: str
-    branch: str = ""
-    base: str = "main"
-    remote: str = ""
-    files: list[str] = Field(default_factory=list)
-    can_create: bool = False
-    note: str = ""
-    pr_url: str = ""
-    pr_number: int | None = None
-
-
-class PrCheckOut(BaseModel):
-    name: str
-    status: str = ""
-    conclusion: str = ""
-    url: str = ""
-    started_at: str = ""
-    completed_at: str = ""
-
-
-class PrChecksOut(BaseModel):
-    available: bool = False
-    url: str = ""
-    checks: list[PrCheckOut] = Field(default_factory=list)
-    note: str = ""
-
-
-class PrCreateRequest(BaseModel):
-    title: str = Field(min_length=1, max_length=200)
-    body: str = Field(default="", max_length=20_000)
-    base: str = Field(default="main", max_length=200)
-    draft: bool = False
-
-
-class PrCreateOut(BaseModel):
-    url: str
-    number: int | None = None
-    branch: str = ""
-

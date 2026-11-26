@@ -80,7 +80,6 @@ def build_argv(shell: str, command: str, *, windows: bool | None = None) -> list
     return [shell, "-c", command]
 
 
-
 def child_env() -> dict[str, str]:
     """构造终端子进程环境：脱敏后传入，避免密钥随命令泄漏。
 
@@ -312,15 +311,6 @@ async def stream_command(
         "cwd": str(workdir),
         "duration_ms": int((time.perf_counter() - started) * 1000),
         "timed_out": timed_out,
-    }
-
-
-def console_info(root: Path) -> dict[str, str]:
-    shell = default_shell()
-    return {
-        "shell": shell_label(shell),
-        "version": shell_version(shell),
-        "cwd": str(root.expanduser().resolve()),
     }
 
 
