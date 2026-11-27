@@ -29,24 +29,26 @@ CodeHive 是一个 **local-first** 的研发协同平台：接入本地项目或
 
 ## 快速开始
 
-推荐用一键脚本完成初始化：
+一键启动 Postgres、后端与前端：
 
 ```bash
-bash scripts/bootstrap.sh
+bash scripts/start-all.sh
 ```
 
-然后开两个终端：
+脚本会自动创建 `.env`、在缺少依赖时安装，启动 Postgres（Docker），等待后端与前端
+就绪后打开 <http://localhost:5173>；`Ctrl+C` 会停止本次启动的后端与前端。
+
+常用参数：
 
 ```bash
-bash scripts/dev-backend.sh
+bash scripts/start-all.sh --no-open     # 不自动打开浏览器
+bash scripts/start-all.sh --install     # 强制 uv sync + npm install
+bash scripts/start-all.sh --no-docker   # 使用已有数据库，不启动 compose
+BACKEND_PORT=8001 FRONTEND_PORT=5174 bash scripts/start-all.sh   # 自定义端口
 ```
 
-```bash
-bash scripts/dev-frontend.sh
-```
-
-打开 <http://localhost:5173>，在 Workspaces 页面选择 `examples/sample-python` 或
-`examples/sample-java`，即可体验完整流程。健康检查：<http://127.0.0.1:8000/api/health>
+首次启动后，在 Workspaces 页面选择 `examples/sample-python` 或 `examples/sample-java`，
+即可体验完整流程。健康检查：<http://127.0.0.1:8000/api/health>
 
 ## 模型配置
 
@@ -79,7 +81,7 @@ EMBEDDING_DIM=1024
   （`https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank`）
   或硅基流动的 OpenAI 兼容 `/rerank`。重排失败会自动降级为原顺序，不会中断检索。
 
-### 手动启动
+### 手动启动（不使用一键脚本时）
 
 ```bash
 docker compose up -d postgres

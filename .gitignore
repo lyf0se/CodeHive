@@ -62,5 +62,8 @@ frontend/.playwright/
 # Local tool cache
 .lithe/
 
+# 本地开发进程日志（scripts/start-all.sh）
+.dev/
+
 # 个人文档（不入库）
 开题报告.docx
