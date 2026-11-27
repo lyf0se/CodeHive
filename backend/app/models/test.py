@@ -25,9 +25,7 @@ class TestRun(Base, CreatedAtMixin):
     # run = 用户直接运行的仓库测试；generated = 生成后立即执行的测试草稿
     kind: Mapped[str] = mapped_column(String(16), nullable=False, default="run")
     command: Mapped[str] = mapped_column(Text, nullable=False)
-    status: Mapped[str] = mapped_column(
-        String(16), nullable=False, default=TestStatus.ERROR.value
-    )
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default=TestStatus.ERROR.value)
     exit_code: Mapped[int | None] = mapped_column(nullable=True)
     stdout: Mapped[str] = mapped_column(Text, nullable=False, default="")
     stderr: Mapped[str] = mapped_column(Text, nullable=False, default="")

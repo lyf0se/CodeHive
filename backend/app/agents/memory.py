@@ -178,9 +178,7 @@ def _memory_part(label: str, text: str, text_budget: int) -> str:
     return f"记忆（{label}）：\n" + text[:text_budget]
 
 
-def load_memory(
-    root: Path, *, limit: int = MEMORY_LIMIT, trusted: bool | None = None
-) -> str:
+def load_memory(root: Path, *, limit: int = MEMORY_LIMIT, trusted: bool | None = None) -> str:
     """注入项目与全局记忆；两边独立限额，避免项目记忆挤掉全局记忆。
 
     项目记忆来自工作区内的 `.codehive/memory.md`。未被操作员信任的工作区里，
@@ -192,9 +190,7 @@ def load_memory(
     global_path = global_memory_path()
     project_text = _read_text(project_path)
     if project_text:
-        is_trusted = (
-            is_repo_exec_config_trusted(root) if trusted is None else bool(trusted)
-        )
+        is_trusted = is_repo_exec_config_trusted(root) if trusted is None else bool(trusted)
         if not is_trusted:
             project_text = wrap_untrusted(project_text, label="project-memory")
     global_text = _read_text(global_path)
@@ -205,9 +201,7 @@ def load_memory(
     global_header = f"记忆（{global_path}）：\n"
     if project_text and global_text:
         # 头和 join 分隔符先占预算，剩余额度再分给正文。
-        text_budget = max(
-            0, limit - len(project_header) - len(global_header) - 2
-        )
+        text_budget = max(0, limit - len(project_header) - len(global_header) - 2)
         global_reserve = min(GLOBAL_MEMORY_MIN, max(0, limit // 2))
         global_budget = min(
             len(global_text),
@@ -384,18 +378,14 @@ async def consolidate(
     force: bool = False,
 ) -> ConsolidateResult:
     """整理项目级记忆（`.codehive/memory.md`）。"""
-    return await _consolidate_path(
-        project_memory_path(root), root, gateway, force=force
-    )
+    return await _consolidate_path(project_memory_path(root), root, gateway, force=force)
 
 
 async def consolidate_global(
     gateway: LLMGateway | None = None, *, force: bool = False
 ) -> ConsolidateResult:
     """整理用户级记忆（`~/.codehive/memory.md`）。"""
-    return await _consolidate_path(
-        global_memory_path(), Path.home(), gateway, force=force
-    )
+    return await _consolidate_path(global_memory_path(), Path.home(), gateway, force=force)
 
 
 async def consolidate_all(

@@ -46,9 +46,7 @@ async def session_id(db_session):
             delete(LedgerEventRecord).where(LedgerEventRecord.stream_id == value)
         )
         await db_session.execute(
-            delete(ProjectionSnapshotRecord).where(
-                ProjectionSnapshotRecord.stream_id == value
-            )
+            delete(ProjectionSnapshotRecord).where(ProjectionSnapshotRecord.stream_id == value)
         )
         await db_session.execute(
             delete(CommandInboxRecord).where(CommandInboxRecord.session_id == value)
@@ -79,16 +77,12 @@ async def test_submit_is_idempotent_and_get_reads_back(db_session, session_id) -
     command_id = new_command_id()
 
     assert (
-        await store.submit(
-            command_id, session_id, kind="chat", payload={"question": "你好"}
-        )
+        await store.submit(command_id, session_id, kind="chat", payload={"question": "你好"})
         == "pending"
     )
     # 重投递：返回既有 status，不新建第二行（payload 也不覆盖）。
     assert (
-        await store.submit(
-            command_id, session_id, kind="chat", payload={"question": "被忽略"}
-        )
+        await store.submit(command_id, session_id, kind="chat", payload={"question": "被忽略"})
         == "pending"
     )
     await db_session.commit()
@@ -235,9 +229,7 @@ async def test_chat_turn_events_shape(session_id) -> None:
         )
 
 
-async def test_record_turn_writes_events_and_chat_projection(
-    db_session, session_id
-) -> None:
+async def test_record_turn_writes_events_and_chat_projection(db_session, session_id) -> None:
     store = LedgerStore(db_session)
     # 空 registry：服务构造时应自动补注册 chat_snapshot_fold。
     service = ChatLedgerService(store, ProjectionRegistry())
@@ -319,9 +311,7 @@ async def test_rebuild_matches_projection_after_delete(db_session, session_id) -
     assert await store.verify_projection_consistency(session_id, TARGET, registry) is True
 
 
-async def test_ledger_store_rejects_seq_gap_and_duplicate_event_id(
-    db_session, session_id
-) -> None:
+async def test_ledger_store_rejects_seq_gap_and_duplicate_event_id(db_session, session_id) -> None:
     store = LedgerStore(db_session)
 
     with pytest.raises(LedgerSequenceError, match="seq gap"):
@@ -337,9 +327,7 @@ async def test_ledger_store_rejects_seq_gap_and_duplicate_event_id(
     assert await store.latest_seq(session_id) == 0
 
     first = await store.append(
-        chat_turn_events(
-            session_id=session_id, workspace_id=WORKSPACE, question="q", answer="a"
-        )[0]
+        chat_turn_events(session_id=session_id, workspace_id=WORKSPACE, question="q", answer="a")[0]
     )
     await db_session.commit()
     assert first.seq == 1

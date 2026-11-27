@@ -44,9 +44,7 @@ async def upgrade_database() -> None:
 
     config = alembic_config()
     async with engine.connect() as connection:
-        await connection.execute(
-            text("SELECT pg_advisory_lock(:key)"), {"key": _ADVISORY_LOCK_KEY}
-        )
+        await connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": _ADVISORY_LOCK_KEY})
         try:
             has_version = await connection.run_sync(
                 lambda sync: inspect(sync).has_table("alembic_version")

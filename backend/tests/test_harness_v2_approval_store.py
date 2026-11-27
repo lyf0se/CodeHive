@@ -102,23 +102,17 @@ async def approval_keys(db_session):
         yield values
     finally:
         await db_session.execute(
-            delete(ApprovalRequestRecord).where(
-                ApprovalRequestRecord.stream_id == values[1]
-            )
+            delete(ApprovalRequestRecord).where(ApprovalRequestRecord.stream_id == values[1])
         )
         await db_session.commit()
 
 
-async def test_ask_is_idempotent_and_never_overwrites_decided(
-    db_session, approval_keys
-) -> None:
+async def test_ask_is_idempotent_and_never_overwrites_decided(db_session, approval_keys) -> None:
     request_id, stream_id = approval_keys
     store = ApprovalStore(db_session)
 
     first = await store.ask(make_request(request_id, stream_id))
-    second = await store.ask(
-        make_request(request_id, stream_id, description="second delivery")
-    )
+    second = await store.ask(make_request(request_id, stream_id, description="second delivery"))
 
     assert set(first) == VIEW_KEYS
     assert first["status"] == "pending"
@@ -133,9 +127,7 @@ async def test_ask_is_idempotent_and_never_overwrites_decided(
     assert decided["outcome"] == "allowed-once"
     await db_session.commit()
 
-    third = await store.ask(
-        make_request(request_id, stream_id, description="after decision")
-    )
+    third = await store.ask(make_request(request_id, stream_id, description="after decision"))
     assert third["status"] == "decided"
     assert third["outcome"] == "allowed-once"
     assert third["decided_seq"] == 5
@@ -168,9 +160,7 @@ async def test_decide_writes_outcome_once_and_rejects_repeat_or_unknown(
         )
 
     with pytest.raises(KeyError, match="unknown approval request_id"):
-        await store.decide(
-            f"{request_id}-missing", make_decision(f"{request_id}-missing")
-        )
+        await store.decide(f"{request_id}-missing", make_decision(f"{request_id}-missing"))
 
     # 重复决定失败后，既有决定保持不变，事务仍可继续使用。
     assert await store.get(request_id) == updated
@@ -201,9 +191,7 @@ async def test_is_executable_is_fail_closed(
     assert await store.is_executable(f"{request_id}-missing") is False
 
 
-async def test_expire_marks_unavailable_and_never_allows(
-    db_session, approval_keys
-) -> None:
+async def test_expire_marks_unavailable_and_never_allows(db_session, approval_keys) -> None:
     request_id, stream_id = approval_keys
     store = ApprovalStore(db_session)
     await store.ask(make_request(request_id, stream_id, expires_at=NOW))
@@ -224,9 +212,7 @@ async def test_expire_marks_unavailable_and_never_allows(
         await store.expire(f"{request_id}-missing")
 
 
-async def test_expire_overdue_only_touches_overdue_pending(
-    db_session, approval_keys
-) -> None:
+async def test_expire_overdue_only_touches_overdue_pending(db_session, approval_keys) -> None:
     request_id, stream_id = approval_keys
     store = ApprovalStore(db_session)
 
@@ -236,17 +222,11 @@ async def test_expire_overdue_only_touches_overdue_pending(
     no_expiry = f"{request_id}-no-expiry"
     decided = f"{request_id}-decided"
 
-    await store.ask(
-        make_request(overdue_1, stream_id, expires_at=NOW - timedelta(hours=2))
-    )
-    await store.ask(
-        make_request(overdue_2, stream_id, expires_at=NOW - timedelta(hours=1))
-    )
+    await store.ask(make_request(overdue_1, stream_id, expires_at=NOW - timedelta(hours=2)))
+    await store.ask(make_request(overdue_2, stream_id, expires_at=NOW - timedelta(hours=1)))
     await store.ask(make_request(future, stream_id, expires_at=NOW + timedelta(hours=1)))
     await store.ask(make_request(no_expiry, stream_id))
-    await store.ask(
-        make_request(decided, stream_id, expires_at=NOW - timedelta(hours=3))
-    )
+    await store.ask(make_request(decided, stream_id, expires_at=NOW - timedelta(hours=3)))
     await store.decide(
         decided,
         make_decision(decided, outcome=ApprovalOutcome.REJECTED, decided_seq=4),
@@ -297,9 +277,7 @@ async def test_list_pending_returns_only_pending_in_created_order(
     # server_default 的 now() 在同一事务内相同，显式写入可区分的时间戳以验证排序。
     records = (
         await db_session.scalars(
-            select(ApprovalRequestRecord).where(
-                ApprovalRequestRecord.stream_id == stream_id
-            )
+            select(ApprovalRequestRecord).where(ApprovalRequestRecord.stream_id == stream_id)
         )
     ).all()
     stamps = {
@@ -316,18 +294,14 @@ async def test_list_pending_returns_only_pending_in_created_order(
     assert {row["status"] for row in pending} == {"pending"}
     assert all(row["outcome"] is None for row in pending)
 
-    assert [row["request_id"] for row in await store.list_pending(stream_id, limit=1)] == [
-        first
-    ]
+    assert [row["request_id"] for row in await store.list_pending(stream_id, limit=1)] == [first]
     assert await store.list_pending(f"{stream_id}-other") == []
 
     with pytest.raises(ValueError, match="limit must be positive"):
         await store.list_pending(stream_id, limit=0)
 
 
-async def test_writes_visible_in_same_session_without_commit(
-    db_session, approval_keys
-) -> None:
+async def test_writes_visible_in_same_session_without_commit(db_session, approval_keys) -> None:
     request_id, stream_id = approval_keys
     store = ApprovalStore(db_session)
 

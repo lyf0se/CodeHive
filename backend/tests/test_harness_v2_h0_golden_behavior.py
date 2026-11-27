@@ -145,12 +145,8 @@ def _forked_ids(forked: Any, original_id: uuid.UUID) -> list[uuid.UUID]:
 async def _purge_conversations(db_session, conversation_ids: list[uuid.UUID]) -> None:
     if not conversation_ids:
         return
-    await db_session.execute(
-        delete(Message).where(Message.conversation_id.in_(conversation_ids))
-    )
-    await db_session.execute(
-        delete(Conversation).where(Conversation.id.in_(conversation_ids))
-    )
+    await db_session.execute(delete(Message).where(Message.conversation_id.in_(conversation_ids)))
+    await db_session.execute(delete(Conversation).where(Conversation.id.in_(conversation_ids)))
     await db_session.commit()
 
 
@@ -169,9 +165,7 @@ async def _purge_ledger(db_session, conversation_id: uuid.UUID) -> None:
         )
     )
     await db_session.execute(
-        delete(ProjectionSnapshotRecord).where(
-            ProjectionSnapshotRecord.stream_id == stream_id
-        )
+        delete(ProjectionSnapshotRecord).where(ProjectionSnapshotRecord.stream_id == stream_id)
     )
     await db_session.commit()
 
@@ -213,14 +207,11 @@ def _write_workspace_files(root: Path, files: dict[str, int]) -> None:
 def _sequence(events: list[tuple[str, dict[str, Any]]]) -> list[str]:
     """把事件流投影成 fixture 里的 ``event`` / ``step:status`` 记号。"""
     return [
-        f"{name}:{payload.get('status')}" if name == "step" else name
-        for name, payload in events
+        f"{name}:{payload.get('status')}" if name == "step" else name for name, payload in events
     ]
 
 
-def _prepared_chat(
-    root: Path, *, approval_mode: str, commands: list[str]
-) -> PreparedChat:
+def _prepared_chat(root: Path, *, approval_mode: str, commands: list[str]) -> PreparedChat:
     return PreparedChat(
         conversation_id=uuid.uuid4(),
         index_job_id=uuid.UUID(int=0),
@@ -289,9 +280,7 @@ def test_new_golden_fixtures_are_present_and_documented() -> None:
 def test_routes_match_golden_endpoints() -> None:
     routes = _routes()
     fork_route = routes[(FORK_GOLDEN["fork"]["endpoint"]["path"], "POST")]
-    assert fork_route.response_model.__name__ == FORK_GOLDEN["fork"]["endpoint"][
-        "response_model"
-    ]
+    assert fork_route.response_model.__name__ == FORK_GOLDEN["fork"]["endpoint"]["response_model"]
     compact_route = routes[(FORK_GOLDEN["compact"]["endpoint"]["path"], "POST")]
     assert compact_route.response_model is dict
     export_route = routes[(FORK_GOLDEN["export"]["endpoint"]["path"], "GET")]
@@ -439,9 +428,7 @@ async def test_compact_route_too_short_keeps_state(db_session, workspace, monkey
 
     monkeypatch.setattr("app.agents.gateway.LLMGateway", _no_gateway)
     try:
-        result = await compact_conversation_route(
-            workspace.id, conversation.id, db=db_session
-        )
+        result = await compact_conversation_route(workspace.id, conversation.id, db=db_session)
         assert result == {
             "compacted": golden["too_short"]["compacted"],
             "summary_count": 2,
@@ -537,10 +524,7 @@ async def test_export_route_markdown_and_json_shapes(db_session, workspace) -> N
         )
         assert service_media == golden["formats"]["md"]["service_media_type"]
         assert markdown == (
-            "# 导出会话\n\n"
-            "## 你\n\n问题\n\n"
-            "## CodeHive\n\n回答\n\n"
-            "## 系统\n\n系统提示\n"
+            "# 导出会话\n\n## 你\n\n问题\n\n## CodeHive\n\n回答\n\n## 系统\n\n系统提示\n"
         )
 
         content, media_type = await export_conversation(
@@ -629,9 +613,7 @@ def test_sse_approval_mode_matrix_matches_golden() -> None:
             ("dangerous_command", "dangerous"),
         ):
             expected = case[kind]["requires_approval"]
-            actual = chat_stream._needs_command_approval(
-                case["mode"], samples[command_key]
-            )
+            actual = chat_stream._needs_command_approval(case["mode"], samples[command_key])
             assert actual is expected, (case["mode"], kind)
 
 
@@ -673,9 +655,10 @@ async def test_sse_approval_denied_is_fail_closed_without_side_effects(
     assert closing[1]["id"] == running[1]["id"]
     assert closing[1]["status"] == golden["denied"]["step_status"]
     assert closing[1]["summary"] == golden["denied"]["step_summary"]
-    assert len(calls) == golden["zero_side_effects_before_approval"][
-        "run_command_calls_before_decision"
-    ]
+    assert (
+        len(calls)
+        == golden["zero_side_effects_before_approval"]["run_command_calls_before_decision"]
+    )
     assert calls == []
     with pytest.raises(StopAsyncIteration):
         await anext(stream)
@@ -705,9 +688,7 @@ async def test_sse_approval_none_decision_is_also_denied(tmp_path: Path, monkeyp
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_sse_approval_approved_runs_command_exactly_once(
-    tmp_path: Path, monkeypatch
-) -> None:
+async def test_sse_approval_approved_runs_command_exactly_once(tmp_path: Path, monkeypatch) -> None:
     golden = SSE_GOLDEN
     output = "PASSED" * 40  # 320 字符，用来冻结 summary 截断
     calls: list[tuple[Path, str]] = []
@@ -728,9 +709,7 @@ async def test_sse_approval_approved_runs_command_exactly_once(
     assert closing[1]["id"] == running[1]["id"]
     assert closing[1]["status"] == golden["approved"]["step_status"]
     assert closing[1]["summary"] == output[:120]
-    block = golden["approved"]["command_block_wraps_output"].replace(
-        "{command}", "pytest -q"
-    )
+    block = golden["approved"]["command_block_wraps_output"].replace("{command}", "pytest -q")
     assert block in prepared.messages[0]["content"]
     assert output in prepared.messages[0]["content"]
     with pytest.raises(StopAsyncIteration):
@@ -761,9 +740,9 @@ async def test_interaction_decision_protocol_is_fail_closed() -> None:
     item = interactions.create("approval", {"tool": "skill_command", "args": "pytest -q"})
     assert interactions.resolve(item.id, approved=True) is True
     assert await interactions.wait(item) == {"approved": True, "answer": None}
-    assert interactions.resolve(item.id, approved=True) is golden["resolve_rules"][
-        "already_resolved"
-    ]
+    assert (
+        interactions.resolve(item.id, approved=True) is golden["resolve_rules"]["already_resolved"]
+    )
 
     pending = interactions.create("approval", {"tool": "skill_command", "args": "x"})
     assert await interactions.wait(pending, timeout=0.01) is None
@@ -818,9 +797,7 @@ async def test_sse_approval_precedes_done_in_full_stream(
 # ------------------------------------------------------------- 引用校验
 
 
-@pytest.mark.parametrize(
-    "case", CITATION_GOLDEN["verify_cases"], ids=lambda item: item["name"]
-)
+@pytest.mark.parametrize("case", CITATION_GOLDEN["verify_cases"], ids=lambda item: item["name"])
 @pytest.mark.asyncio(loop_scope="session")
 async def test_citation_verification_golden_matrix(case: dict[str, Any], tmp_path: Path) -> None:
     _write_workspace_files(tmp_path, case["workspace_files"])
@@ -836,13 +813,9 @@ async def test_citation_verification_golden_matrix(case: dict[str, Any], tmp_pat
     assert check.unverified_count == len(expected["unverified"])
 
 
-@pytest.mark.parametrize(
-    "case", CITATION_GOLDEN["rewrite_cases"], ids=lambda item: item["name"]
-)
+@pytest.mark.parametrize("case", CITATION_GOLDEN["rewrite_cases"], ids=lambda item: item["name"])
 def test_citation_rewrite_golden(case: dict[str, Any]) -> None:
-    text, mapping = rewrite_citations(
-        case["text"], case["known_paths"], case["workspace_paths"]
-    )
+    text, mapping = rewrite_citations(case["text"], case["known_paths"], case["workspace_paths"])
     assert mapping == case["expected"]["mapping"]
     assert text == case["expected"]["text"]
 
@@ -902,10 +875,7 @@ def _sandbox_case(name: str) -> dict[str, Any]:
 
 
 def _sandbox_argv(case: dict[str, Any]) -> list[str]:
-    return [
-        sys.executable if argument == "{python}" else argument
-        for argument in case["argv"]
-    ]
+    return [sys.executable if argument == "{python}" else argument for argument in case["argv"]]
 
 
 def test_command_result_contract_matches_golden() -> None:
@@ -966,9 +936,7 @@ async def test_subprocess_sandbox_success_matches_golden() -> None:
 @pytest.mark.asyncio(loop_scope="session")
 async def test_subprocess_sandbox_timeout_matches_golden() -> None:
     case = _sandbox_case("timeout")
-    result = await SubprocessSandbox().run_command(
-        _sandbox_argv(case), timeout_s=case["timeout_s"]
-    )
+    result = await SubprocessSandbox().run_command(_sandbox_argv(case), timeout_s=case["timeout_s"])
     expected = case["expected"]
 
     # 超时不得抛出异常，而是映射为 timed_out=True 且 returncode=-1（sandbox.py:181）

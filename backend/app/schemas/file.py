@@ -71,6 +71,6 @@ class SearchHit(BaseModel):
     symbol_name: str | None = None
     preview: str
 
+
 class FileWrite(BaseModel):
     content: str = ""
-

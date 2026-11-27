@@ -269,9 +269,7 @@ async def _dispatch(
 
 
 @router.post("/commands")
-async def submit_command(
-    body: CommandBody, db: AsyncSession = Depends(get_db)
-) -> dict[str, Any]:
+async def submit_command(body: CommandBody, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """幂等命令入口：查既有 → submit → 分派 → mark，全程单事务。
 
     返回 ``{"command_id", "status", "deduplicated", "result"}``：
@@ -330,9 +328,7 @@ async def submit_command(
             "result": result,
         }
     except CommandDispatchError as exc:
-        await inbox.mark(
-            body.command_id, STATUS_REJECTED, result={"error": exc.message}
-        )
+        await inbox.mark(body.command_id, STATUS_REJECTED, result={"error": exc.message})
         await db.commit()
         if exc.status_code == 200:
             # 白名单外 kind：命令已受理、结果为拒绝，用 200 承载（见语义表）。
@@ -370,9 +366,7 @@ async def list_approvals(
 
 
 @router.get("/runs/{run_id}/nodes")
-async def list_run_nodes(
-    run_id: str, db: AsyncSession = Depends(get_db)
-) -> dict[str, Any]:
+async def list_run_nodes(run_id: str, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """读某 run 的节点实例行（只读），按 ``updated_at`` 降序。
 
     直接 select :class:`app.models.runs.RunNodeRecord`，不经投影——节点实例
@@ -381,17 +375,12 @@ async def list_run_nodes(
     资源不存在）。
     """
     rows = (
-        (
-            await db.scalars(
-                select(RunNodeRecord)
-                .where(RunNodeRecord.run_id == run_id)
-                .order_by(
-                    RunNodeRecord.updated_at.desc(), RunNodeRecord.node_id.asc()
-                )
-            )
+        await db.scalars(
+            select(RunNodeRecord)
+            .where(RunNodeRecord.run_id == run_id)
+            .order_by(RunNodeRecord.updated_at.desc(), RunNodeRecord.node_id.asc())
         )
-        .all()
-    )
+    ).all()
     nodes = [
         {
             "run_id": row.run_id,

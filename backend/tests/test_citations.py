@@ -161,7 +161,11 @@ def test_rewrite_citations_keeps_ambiguous_paths() -> None:
 
     rewritten, mapping = rewrite_citations(
         text,
-        ["backend/app/skills/registry.py", "backend/app/mcp/registry.py", "backend/app/agents/gateway.py"],
+        [
+            "backend/app/skills/registry.py",
+            "backend/app/mcp/registry.py",
+            "backend/app/agents/gateway.py",
+        ],
     )
 
     assert mapping == {"gateway.py": "backend/app/agents/gateway.py"}
@@ -177,7 +181,9 @@ def test_rewrite_citations_does_not_touch_complete_paths() -> None:
         ["backend/app/skills/registry.py"],
     )
 
-    assert rewritten == "见 backend/app/skills/registry.py:10 与 backend/app/skills/registry.py:10。"
+    assert (
+        rewritten == "见 backend/app/skills/registry.py:10 与 backend/app/skills/registry.py:10。"
+    )
     assert mapping == {"registry.py": "backend/app/skills/registry.py"}
 
 

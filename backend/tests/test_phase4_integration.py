@@ -211,9 +211,7 @@ def _init_git_repo(repo_dir: Path) -> Path:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_phase4_state(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Any:
+def _isolate_phase4_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     """隔离全部进程内注册表并阻断外置 DB/Hook/MCP 开销。"""
     worktree_session.clear_worktree_sessions()
     clear_execution_roots()
@@ -275,9 +273,7 @@ def _setup_route_workspace(
 
     monkeypatch.setattr(ai_settings_service, "ensure_current", _fake_ensure_current)
     monkeypatch.setattr(workspace_service, "get_workspace", _fake_get_workspace)
-    monkeypatch.setattr(
-        chat_service, "_conversation_for_workspace", _fake_conv_for_workspace
-    )
+    monkeypatch.setattr(chat_service, "_conversation_for_workspace", _fake_conv_for_workspace)
 
     async def _override_get_db() -> AsyncIterator[_FakeSession]:
         yield _FakeSession()
@@ -299,9 +295,7 @@ async def test_worktree_routes_and_status_execution_root_lifecycle(
     repo = _init_git_repo(tmp_path / "repo")
     conv_id = uuid.uuid4()
     other_conv_id = uuid.uuid4()
-    ws_id, _ = _setup_route_workspace(
-        monkeypatch, repo, allowed_conv_ids={conv_id}
-    )
+    ws_id, _ = _setup_route_workspace(monkeypatch, repo, allowed_conv_ids={conv_id})
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=main_mod.app), base_url="http://test"
@@ -313,9 +307,7 @@ async def test_worktree_routes_and_status_execution_root_lifecycle(
         assert missing_wt.status_code == 404
 
         # 1b. 开启前 GET /status 中 execution_root 为主工作区 workspace
-        status_before = await client.get(
-            f"/api/workspaces/{ws_id}/conversations/{conv_id}/status"
-        )
+        status_before = await client.get(f"/api/workspaces/{ws_id}/conversations/{conv_id}/status")
         assert status_before.status_code == 200
         er_before = status_before.json()["execution_root"]
         assert er_before["kind"] == "workspace"
@@ -324,17 +316,13 @@ async def test_worktree_routes_and_status_execution_root_lifecycle(
         assert er_before["exists"] is True
 
         # 1c. 开启前 GET /worktree 返回未激活状态
-        wt_before = await client.get(
-            f"/api/workspaces/{ws_id}/conversations/{conv_id}/worktree"
-        )
+        wt_before = await client.get(f"/api/workspaces/{ws_id}/conversations/{conv_id}/worktree")
         assert wt_before.status_code == 200
         assert wt_before.json()["active"] is False
         assert wt_before.json()["kind"] == "workspace"
 
         # 1d. POST /worktree（空请求体 / `{}`）创建并绑定隔离 Worktree
-        enable_resp = await client.post(
-            f"/api/workspaces/{ws_id}/conversations/{conv_id}/worktree"
-        )
+        enable_resp = await client.post(f"/api/workspaces/{ws_id}/conversations/{conv_id}/worktree")
         assert enable_resp.status_code == 200
         enable_data = enable_resp.json()
         assert enable_data["active"] is True
@@ -346,9 +334,7 @@ async def test_worktree_routes_and_status_execution_root_lifecycle(
         assert branch_name.startswith("codehive/chat-")
 
         # 1e. 开启后 GET /status 中 execution_root 切换为 worktree + 分支名
-        status_active = await client.get(
-            f"/api/workspaces/{ws_id}/conversations/{conv_id}/status"
-        )
+        status_active = await client.get(f"/api/workspaces/{ws_id}/conversations/{conv_id}/status")
         assert status_active.status_code == 200
         er_active = status_active.json()["execution_root"]
         assert er_active["kind"] == "worktree"
@@ -388,9 +374,7 @@ async def test_worktree_routes_and_status_execution_root_lifecycle(
         assert not wt_path.exists()
 
         # 1h. 合入清理后 GET /status 回退至 workspace；DELETE /worktree 幂等返回
-        status_after = await client.get(
-            f"/api/workspaces/{ws_id}/conversations/{conv_id}/status"
-        )
+        status_after = await client.get(f"/api/workspaces/{ws_id}/conversations/{conv_id}/status")
         assert status_after.status_code == 200
         assert status_after.json()["execution_root"]["kind"] == "workspace"
 
@@ -484,9 +468,7 @@ async def test_execute_tool_untrusted_worktree_forces_docker_and_fail_closed(
 
     # 2b. 仅在主工作区写入 .codehive/TRUSTED（Worktree 内不写入），通过 workspace_root 透传放行
     (ws_root / ".codehive").mkdir(parents=True, exist_ok=True)
-    (ws_root / ".codehive" / "TRUSTED").write_text(
-        trust_marker_content(ws_root), encoding="utf-8"
-    )
+    (ws_root / ".codehive" / "TRUSTED").write_text(trust_marker_content(ws_root), encoding="utf-8")
     assert not (wt_root / ".codehive" / "TRUSTED").exists()
 
     out_trusted, _ = await chat_tools_svc._execute_tool(
@@ -512,9 +494,7 @@ async def test_chat_request_require_isolation_propagates_to_docker_execution(
     ws_root.mkdir()
     wt_root.mkdir()
     (ws_root / ".codehive").mkdir(parents=True, exist_ok=True)
-    (ws_root / ".codehive" / "TRUSTED").write_text(
-        trust_marker_content(ws_root), encoding="utf-8"
-    )
+    (ws_root / ".codehive" / "TRUSTED").write_text(trust_marker_content(ws_root), encoding="utf-8")
 
     monkeypatch.setattr(settings, "workspace_exec_config", "deny")
 
@@ -608,9 +588,7 @@ async def test_app_lifespan_calls_lsp_shutdown_all_on_exit(
     monkeypatch.setattr(main_mod, "configure_logging", lambda: None)
     monkeypatch.setattr(main_mod, "init_db", AsyncMock())
     monkeypatch.setattr(db_mod, "SessionLocal", lambda: _noop_session_ctx())
-    monkeypatch.setattr(
-        recovery_mod, "recover_interrupted", AsyncMock(return_value=(0, 0))
-    )
+    monkeypatch.setattr(recovery_mod, "recover_interrupted", AsyncMock(return_value=(0, 0)))
     dispose_mock = AsyncMock()
     monkeypatch.setattr(main_mod, "dispose_db", dispose_mock)
     close_http_mock = AsyncMock()

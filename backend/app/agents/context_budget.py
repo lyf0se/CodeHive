@@ -219,9 +219,7 @@ def prune_tool_observations(
     - 超过低水位：按价值从低到高折叠超长输出（> 800 字符），保护区（每个活跃文件最新一次
       ``read_file`` 原文、最近未解决的 ``ok=False`` 错误输出）优先保留。
     """
-    assistant_indices = [
-        idx for idx, msg in enumerate(messages) if msg.get("role") == "assistant"
-    ]
+    assistant_indices = [idx for idx, msg in enumerate(messages) if msg.get("role") == "assistant"]
     if keep_recent_rounds > 0:
         if len(assistant_indices) <= keep_recent_rounds:
             return 0
@@ -330,9 +328,7 @@ def prune_tool_observations(
         if current_tokens < watermark_tokens:
             break
         before_tokens = _estimate_single_message_tokens(messages[idx])
-        summary, log_path = _format_folded_summary(
-            obs["tool_name"], obs["content"], obs["parsed"]
-        )
+        summary, log_path = _format_folded_summary(obs["tool_name"], obs["content"], obs["parsed"])
         messages[idx]["content"] = _build_masked_content(
             ok=obs["ok"],
             summary=summary,
@@ -527,9 +523,7 @@ async def compact_loop_messages(
 
     # 从尾部保留包含最近 keep_recent_rounds 个 assistant 回合（或至少 keep_recent_rounds 个原子块）的区间。
     assistant_group_positions = [
-        gi
-        for gi, (g_start, _) in enumerate(groups)
-        if messages[g_start].get("role") == "assistant"
+        gi for gi, (g_start, _) in enumerate(groups) if messages[g_start].get("role") == "assistant"
     ]
     if keep_recent_rounds <= 0:
         split_group_idx = len(groups)
@@ -571,7 +565,10 @@ async def compact_loop_messages(
                 res = await compaction.summarize(gateway, previous_summary, rows)
                 summary_text = (res.text or "").strip()
             except Exception:
-                logger.warning("loop compaction LLM summarize failed; using deterministic fallback", exc_info=True)
+                logger.warning(
+                    "loop compaction LLM summarize failed; using deterministic fallback",
+                    exc_info=True,
+                )
 
     if not summary_text:
         summary_text = _deterministic_loop_summary(compactable, previous_summary, call_meta)

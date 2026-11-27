@@ -166,9 +166,7 @@ async def mw_keys(database_ready: Any):
                 )
             )
             await session.execute(
-                delete(CommandInboxRecord).where(
-                    CommandInboxRecord.command_id == value.command_id
-                )
+                delete(CommandInboxRecord).where(CommandInboxRecord.command_id == value.command_id)
             )
             await session.commit()
 
@@ -196,9 +194,7 @@ async def test_concurrent_decide_only_one_commits_loser_session_clean(
         assert (await store_b.get(keys.request_id))["status"] == "pending"
 
         # A 成功决定并提交。
-        decided = await store_a.decide(
-            keys.request_id, _decision(keys.request_id, decided_seq=101)
-        )
+        decided = await store_a.decide(keys.request_id, _decision(keys.request_id, decided_seq=101))
         await session_a.commit()
         assert decided["status"] == "decided"
         assert decided["outcome"] == "allowed-once"
@@ -218,9 +214,7 @@ async def test_concurrent_decide_only_one_commits_loser_session_clean(
         # 失败方 session 未被污染：仍可执行查询（无 PendingRollbackError）。
         assert await session_b.scalar(text("SELECT 1")) == 1
         # B 现在读到的是 A 已提交的决定，而不是自己失败的 REJECTED。
-        assert (await ApprovalStore(session_b).get(keys.request_id))["outcome"] == (
-            "allowed-once"
-        )
+        assert (await ApprovalStore(session_b).get(keys.request_id))["outcome"] == ("allowed-once")
         await session_b.rollback()
     finally:
         await session_a.close()
@@ -371,9 +365,7 @@ async def test_concurrent_execute_writes_only_once(
     # 持久消费戳：consumed_at 已落库，consumed_by 是赢家；输家看不到第二行。
     async with SessionLocal() as session:
         record = await session.scalar(
-            select(ApprovalRequestRecord).where(
-                ApprovalRequestRecord.request_id == keys.request_id
-            )
+            select(ApprovalRequestRecord).where(ApprovalRequestRecord.request_id == keys.request_id)
         )
         assert await ApprovalStore(session).is_executable_once(keys.request_id) is False
     assert record is not None

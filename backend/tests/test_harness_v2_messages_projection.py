@@ -56,9 +56,7 @@ async def conversation(db_session, workspace):
     try:
         yield conversation
     finally:
-        await db_session.execute(
-            delete(Message).where(Message.conversation_id == conversation.id)
-        )
+        await db_session.execute(delete(Message).where(Message.conversation_id == conversation.id))
         await db_session.execute(
             delete(LedgerEventRecord).where(
                 or_(
@@ -68,13 +66,9 @@ async def conversation(db_session, workspace):
             )
         )
         await db_session.execute(
-            delete(ProjectionSnapshotRecord).where(
-                ProjectionSnapshotRecord.stream_id == stream_id
-            )
+            delete(ProjectionSnapshotRecord).where(ProjectionSnapshotRecord.stream_id == stream_id)
         )
-        await db_session.execute(
-            delete(Conversation).where(Conversation.id == conversation.id)
-        )
+        await db_session.execute(delete(Conversation).where(Conversation.id == conversation.id))
         await db_session.commit()
 
 
@@ -238,16 +232,12 @@ async def test_projector_rebuild_matches_persist_writer(db_session, conversation
     assert [row["role"] for row in writer_snapshot] == ["user", "assistant"]
 
     # --- 清空 messages 表，模拟「按 ledger 全量重建」。
-    await db_session.execute(
-        delete(Message).where(Message.conversation_id == conversation_id)
-    )
+    await db_session.execute(delete(Message).where(Message.conversation_id == conversation_id))
     await db_session.commit()
     assert await _load_rows(db_session, conversation_id) == []
 
     projector = MessageProjector(db_session)
-    result = await projector.project(
-        str(conversation_id), workspace_id=str(workspace_id)
-    )
+    result = await projector.project(str(conversation_id), workspace_id=str(workspace_id))
     await db_session.commit()
 
     assert result == {"projected": 2, "created": 2, "matched": 0}
@@ -347,9 +337,7 @@ async def test_reconcile_detects_injected_differences(db_session, conversation) 
     # 2) 还原并删除一行 → missing_in_db 非空。
     rows[1].content = "回答"
     await db_session.commit()
-    await db_session.execute(
-        delete(Message).where(Message.id == rows[1].id)
-    )
+    await db_session.execute(delete(Message).where(Message.id == rows[1].id))
     await db_session.commit()
     diff = await projector.reconcile(str(conversation_id))
     assert diff["missing_in_db"]

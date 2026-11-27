@@ -107,14 +107,10 @@ async def keys(db_session):
         yield value
     finally:
         await db_session.execute(
-            delete(CommandInboxRecord).where(
-                CommandInboxRecord.session_id == value.session_id
-            )
+            delete(CommandInboxRecord).where(CommandInboxRecord.session_id == value.session_id)
         )
         await db_session.execute(
-            delete(ApprovalRequestRecord).where(
-                ApprovalRequestRecord.stream_id == value.stream_id
-            )
+            delete(ApprovalRequestRecord).where(ApprovalRequestRecord.stream_id == value.stream_id)
         )
         await db_session.execute(
             delete(LedgerEventRecord).where(
@@ -126,9 +122,7 @@ async def keys(db_session):
                 ProjectionSnapshotRecord.stream_id.in_([value.stream_id, value.run_id])
             )
         )
-        await db_session.execute(
-            delete(RunNodeRecord).where(RunNodeRecord.run_id == value.run_id)
-        )
+        await db_session.execute(delete(RunNodeRecord).where(RunNodeRecord.run_id == value.run_id))
         await db_session.commit()
 
 
@@ -136,9 +130,7 @@ async def keys(db_session):
 async def api_client():
     """指向真实 ``app`` 的 ASGI 客户端（真实 HTTP，不发假请求）。"""
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(
-        transport=transport, base_url="http://testserver"
-    ) as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         yield client
 
 
@@ -154,9 +146,7 @@ def command_body(keys: Keys, kind: str, payload: dict[str, Any]) -> dict[str, An
 # --------------------------------------------- POST /commands：approval.decide
 
 
-async def test_command_is_idempotent_by_ledger_row_count(
-    db_session, keys, api_client
-) -> None:
+async def test_command_is_idempotent_by_ledger_row_count(db_session, keys, api_client) -> None:
     """同 command_id 两次 POST：第二次 deduplicated=true，ledger 行数不变。"""
     approvals = ApprovalStore(db_session)
     created = await approvals.ask(make_approval_request(keys.request_id, keys.stream_id))
@@ -181,9 +171,7 @@ async def test_command_is_idempotent_by_ledger_row_count(
 
     events_after_first = await count_ledger_events(db_session, keys.stream_id)
     assert events_after_first == 1
-    assert await list_event_types(db_session, keys.stream_id) == [
-        (1, "approval/decided")
-    ]
+    assert await list_event_types(db_session, keys.stream_id) == [(1, "approval/decided")]
 
     second = await api_client.post("/api/v2/commands", json=body)
     assert second.status_code == 200
@@ -196,9 +184,7 @@ async def test_command_is_idempotent_by_ledger_row_count(
     assert await count_ledger_events(db_session, keys.stream_id) == events_after_first
 
 
-async def test_approval_decide_duplicate_decision_returns_409(
-    db_session, keys, api_client
-) -> None:
+async def test_approval_decide_duplicate_decision_returns_409(db_session, keys, api_client) -> None:
     """已决定的 request 再发一条**新** command_id 的决定 → 409、inbox rejected。"""
     approvals = ApprovalStore(db_session)
     await approvals.ask(make_approval_request(keys.request_id, keys.stream_id))
@@ -232,18 +218,14 @@ async def test_approval_decide_duplicate_decision_returns_409(
 
     # 决定未被改写，事件也不双写。
     row = await db_session.scalar(
-        select(ApprovalRequestRecord).where(
-            ApprovalRequestRecord.request_id == keys.request_id
-        )
+        select(ApprovalRequestRecord).where(ApprovalRequestRecord.request_id == keys.request_id)
     )
     assert row is not None
     assert row.outcome == "rejected"
     assert await count_ledger_events(db_session, keys.stream_id) == 1
 
 
-async def test_approval_decide_unknown_request_returns_404(
-    db_session, keys, api_client
-) -> None:
+async def test_approval_decide_unknown_request_returns_404(db_session, keys, api_client) -> None:
     """未知 request_id → 404，命令落 rejected。"""
     body = command_body(
         keys,
@@ -261,9 +243,7 @@ async def test_approval_decide_unknown_request_returns_404(
     assert await count_ledger_events(db_session, keys.stream_id) == 0
 
 
-async def test_approval_decide_invalid_outcome_returns_422(
-    db_session, keys, api_client
-) -> None:
+async def test_approval_decide_invalid_outcome_returns_422(db_session, keys, api_client) -> None:
     """payload 契约错误（outcome 非法）→ 422 + inbox rejected，不产生副作用。"""
     approvals = ApprovalStore(db_session)
     await approvals.ask(make_approval_request(keys.request_id, keys.stream_id))
@@ -351,9 +331,7 @@ async def test_unsupported_kind_is_rejected_with_200(db_session, keys, api_clien
     assert await count_ledger_events(db_session, keys.stream_id, keys.run_id) == 0
 
 
-async def test_duplicate_pending_command_is_not_reexecuted(
-    db_session, keys, api_client
-) -> None:
+async def test_duplicate_pending_command_is_not_reexecuted(db_session, keys, api_client) -> None:
     """inbox 已有 pending 行（上次 mark 前崩溃）→ 返回既有状态、不重放。"""
     inbox = CommandInboxStore(db_session)
     await inbox.submit(keys.command_id, keys.session_id, kind="run.cancel", payload={})
@@ -391,14 +369,10 @@ async def test_list_approvals_returns_only_pending(db_session, keys, api_client)
     """GET /approvals 只返回 pending；decided 的请求不出现。"""
     approvals = ApprovalStore(db_session)
     await approvals.ask(make_approval_request(keys.request_id, keys.stream_id))
-    await approvals.ask(
-        make_approval_request(keys.secondary_request_id, keys.stream_id)
-    )
+    await approvals.ask(make_approval_request(keys.secondary_request_id, keys.stream_id))
     await db_session.commit()
 
-    response = await api_client.get(
-        "/api/v2/approvals", params={"stream_id": keys.stream_id}
-    )
+    response = await api_client.get("/api/v2/approvals", params={"stream_id": keys.stream_id})
     assert response.status_code == 200
     body = response.json()
     assert body["stream_id"] == keys.stream_id
@@ -415,21 +389,15 @@ async def test_list_approvals_returns_only_pending(db_session, keys, api_client)
     assert decided["status"] == "decided"
     await db_session.commit()
 
-    after = await api_client.get(
-        "/api/v2/approvals", params={"stream_id": keys.stream_id}
-    )
+    after = await api_client.get("/api/v2/approvals", params={"stream_id": keys.stream_id})
     assert after.status_code == 200
-    assert [item["request_id"] for item in after.json()["requests"]] == [
-        keys.secondary_request_id
-    ]
+    assert [item["request_id"] for item in after.json()["requests"]] == [keys.secondary_request_id]
 
 
 # ------------------------------------------------------- GET /runs/{id}/nodes
 
 
-async def test_run_nodes_returns_rows_ordered_by_updated_at(
-    db_session, keys, api_client
-) -> None:
+async def test_run_nodes_returns_rows_ordered_by_updated_at(db_session, keys, api_client) -> None:
     """手工插两行节点实例 → 端点按 ``updated_at`` 降序返回。"""
     older = RunNodeRecord(
         run_id=keys.run_id,

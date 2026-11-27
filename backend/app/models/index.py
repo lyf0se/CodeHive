@@ -74,9 +74,7 @@ class RepoFile(Base, CreatedAtMixin):
     is_binary: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     indexed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     skip_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    meta: Mapped[dict[str, Any]] = mapped_column(
-        "metadata", JSON, nullable=False, default=dict
-    )
+    meta: Mapped[dict[str, Any]] = mapped_column("metadata", JSON, nullable=False, default=dict)
 
     __table_args__ = (
         UniqueConstraint("index_job_id", "path", name="uq_files_job_path"),
@@ -105,9 +103,7 @@ class Symbol(Base, CreatedAtMixin):
     end_line: Mapped[int] = mapped_column(Integer, nullable=False)
     signature: Mapped[str | None] = mapped_column(Text, nullable=True)
     docstring: Mapped[str | None] = mapped_column(Text, nullable=True)
-    meta: Mapped[dict[str, Any]] = mapped_column(
-        "metadata", JSON, nullable=False, default=dict
-    )
+    meta: Mapped[dict[str, Any]] = mapped_column("metadata", JSON, nullable=False, default=dict)
 
     __table_args__ = (
         Index("ix_symbols_job_name", "index_job_id", "name"),
@@ -135,12 +131,8 @@ class Chunk(Base, CreatedAtMixin):
     end_line: Mapped[int] = mapped_column(Integer, nullable=False)
     token_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    embedding: Mapped[Any | None] = mapped_column(
-        Vector(settings.embedding_dim), nullable=True
-    )
-    meta: Mapped[dict[str, Any]] = mapped_column(
-        "metadata", JSON, nullable=False, default=dict
-    )
+    embedding: Mapped[Any | None] = mapped_column(Vector(settings.embedding_dim), nullable=True)
+    meta: Mapped[dict[str, Any]] = mapped_column("metadata", JSON, nullable=False, default=dict)
 
     __table_args__ = (
         Index("ix_chunks_job", "index_job_id"),
@@ -171,9 +163,7 @@ class Relation(Base, CreatedAtMixin):
     source_file_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("files.id", ondelete="CASCADE"), nullable=False
     )
-    meta: Mapped[dict[str, Any]] = mapped_column(
-        "metadata", JSON, nullable=False, default=dict
-    )
+    meta: Mapped[dict[str, Any]] = mapped_column("metadata", JSON, nullable=False, default=dict)
 
     __table_args__ = (
         Index("ix_relations_job_source", "index_job_id", "source_symbol_id"),

@@ -166,9 +166,7 @@ async def test_subprocess_sandbox_runs_argv_list_without_shell() -> None:
     assert availability.full is False
     assert availability.partial is True
 
-    result = await sandbox.run_command(
-        [sys.executable, "-c", "print(1)"], timeout_s=20.0
-    )
+    result = await sandbox.run_command([sys.executable, "-c", "print(1)"], timeout_s=20.0)
 
     assert result.returncode == 0
     assert "1" in result.stdout
@@ -474,7 +472,9 @@ def test_patch_overlay_unified_diff_whole_file_replacement(tmp_path: Path) -> No
 
 def test_patch_overlay_multi_hunk_partial_patch(tmp_path: Path) -> None:
     base_file = tmp_path / "calc.py"
-    base_file.write_text("def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n", encoding="utf-8")
+    base_file.write_text(
+        "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n", encoding="utf-8"
+    )
     overlay = PatchOverlay(ReadOnlyView(tmp_path))
 
     patch = """--- a/calc.py
@@ -494,6 +494,7 @@ def test_patch_overlay_multi_hunk_partial_patch(tmp_path: Path) -> None:
     assert overlay.read("calc.py") == expected
     # verify base not touched
     assert "add comment" not in base_file.read_text(encoding="utf-8")
+
 
 def test_patch_overlay_rejects_unsupported_patch_atomically(tmp_path: Path) -> None:
     overlay = PatchOverlay()
@@ -709,9 +710,7 @@ def test_apply_gate_rolls_back_when_a_later_write_fails(tmp_path: Path) -> None:
     "hostile_path",
     ["../escape.txt", "safe/../../escape.txt"],
 )
-def test_apply_gate_rejects_overlay_path_escape(
-    tmp_path: Path, hostile_path: str
-) -> None:
+def test_apply_gate_rejects_overlay_path_escape(tmp_path: Path, hostile_path: str) -> None:
     workspace, keep = _workspace(tmp_path)
     overlay = PatchOverlay(ReadOnlyView(workspace))
     # 模拟一个被篡改 / 反序列化绕过的 overlay：write() 本身会拒绝这些路径。

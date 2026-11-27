@@ -30,9 +30,5 @@ class Workspace(Base, TimestampMixin):
     languages: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     active_index_job_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
-    last_opened_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    meta: Mapped[dict[str, Any]] = mapped_column(
-        "metadata", JSON, nullable=False, default=dict
-    )
+    last_opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    meta: Mapped[dict[str, Any]] = mapped_column("metadata", JSON, nullable=False, default=dict)

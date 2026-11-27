@@ -74,9 +74,7 @@ def assert_order_independent(
     """升序 / 降序 / 固定种子乱序三种重放都必须得到 expected（确定性证明）。"""
     assert replay_all(sorted(events, key=lambda item: item.seq), fold) == expected
 
-    reversed_state = replay_all(
-        sorted(events, key=lambda item: item.seq, reverse=True), fold
-    )
+    reversed_state = replay_all(sorted(events, key=lambda item: item.seq, reverse=True), fold)
     assert reversed_state == expected, "逆序重放结果不一致"
 
     shuffled = list(events)
@@ -191,8 +189,14 @@ def test_invisible_events_are_ignored() -> None:
 def test_run_stream_user_assistant_messages_are_ignored() -> None:
     """run 流上的 user/assistant/message 不是会话对话，不进 provider messages。"""
     events = [
-        make_event(1, "run/started", actor=Actor.SYSTEM, model_visible=False,
-                   stream_kind=StreamKind.RUN, stream_id="h2-mmp-run"),
+        make_event(
+            1,
+            "run/started",
+            actor=Actor.SYSTEM,
+            model_visible=False,
+            stream_kind=StreamKind.RUN,
+            stream_id="h2-mmp-run",
+        ),
         make_event(
             2,
             "user/message",
@@ -311,16 +315,10 @@ def test_out_of_order_replay_is_deterministic() -> None:
         make_event(1, "user/message", payload={"text": "q1"}),
         make_event(2, "tool/call", actor=Actor.AGENT, payload={"content": "t1"}),
         make_event(3, "tool/result", actor=Actor.TOOL, payload={"content": "r1"}),
-        make_event(
-            4, "assistant/message", actor=Actor.AGENT, payload={"text": "a1"}
-        ),
+        make_event(4, "assistant/message", actor=Actor.AGENT, payload={"text": "a1"}),
         make_event(5, "user/message", payload={"text": "q2"}),
-        make_event(
-            6, "error", actor=Actor.SYSTEM, payload={"message": "boom"}
-        ),
-        make_event(
-            7, "assistant/delta", actor=Actor.AGENT, model_visible=False
-        ),
+        make_event(6, "error", actor=Actor.SYSTEM, payload={"message": "boom"}),
+        make_event(7, "assistant/delta", actor=Actor.AGENT, model_visible=False),
     ]
 
     final = replay_all(events, model_messages_fold)
@@ -333,14 +331,10 @@ def test_registry_replay_matches_manual_fold_replay() -> None:
     """registry.replay（内部按 seq 排序）与手工 fold 重放结果一致。"""
     events = [
         make_event(1, "user/message", payload={"text": "q"}),
-        make_event(
-            2, "assistant/message", actor=Actor.AGENT, payload={"text": "a"}
-        ),
+        make_event(2, "assistant/message", actor=Actor.AGENT, payload={"text": "a"}),
     ]
     registry = register_default_projections(ProjectionRegistry())
-    assert registry.replay(MODEL_MESSAGES_TARGET, events) == replay_all(
-        events, model_messages_fold
-    )
+    assert registry.replay(MODEL_MESSAGES_TARGET, events) == replay_all(events, model_messages_fold)
 
 
 # ============================================================ 5. 注册幂等
@@ -349,9 +343,7 @@ def test_registry_replay_matches_manual_fold_replay() -> None:
 def test_register_default_projections_is_idempotent_and_non_overriding() -> None:
     registry = ProjectionRegistry()
 
-    def custom_model_messages(
-        state: dict[str, Any], event: LedgerEvent
-    ) -> dict[str, Any]:
+    def custom_model_messages(state: dict[str, Any], event: LedgerEvent) -> dict[str, Any]:
         return state
 
     registry.register(MODEL_MESSAGES_TARGET, custom_model_messages)
@@ -379,25 +371,17 @@ def test_chat_projection_message_count_matches_user_assistant_subset() -> None:
     """同一批事件：chat 投影 messages 数 == model-messages 的 user+assistant 数。"""
     events = [
         make_event(1, "user/message", payload={"text": "q1"}),
-        make_event(
-            2, "assistant/message", actor=Actor.AGENT, payload={"text": "a1"}
-        ),
-        make_event(
-            3, "tool/call", actor=Actor.AGENT, payload={"content": "t1"}
-        ),
+        make_event(2, "assistant/message", actor=Actor.AGENT, payload={"text": "a1"}),
+        make_event(3, "tool/call", actor=Actor.AGENT, payload={"content": "t1"}),
         make_event(4, "user/message", payload={"text": "q2"}),
-        make_event(
-            5, "assistant/message", actor=Actor.AGENT, payload={"text": "a2"}
-        ),
+        make_event(5, "assistant/message", actor=Actor.AGENT, payload={"text": "a2"}),
     ]
 
     chat_state = replay_all(events, chat_snapshot_fold)
     model_state = replay_all(events, model_messages_fold)
 
     user_assistant = [
-        message
-        for message in model_state["messages"]
-        if message["role"] in {"user", "assistant"}
+        message for message in model_state["messages"] if message["role"] in {"user", "assistant"}
     ]
     assert len(chat_state["messages"]) == len(user_assistant)
     assert model_state["count"] == len(user_assistant) + 1  # +1 条 tool 消息

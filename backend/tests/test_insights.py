@@ -80,9 +80,7 @@ def test_render_repo_map_is_compact_and_optional() -> None:
 
     text = render_repo_map(
         {
-            "communities": [
-                {"label": "app.services", "files": 3, "examples": ["AuthService"]}
-            ],
+            "communities": [{"label": "app.services", "files": 3, "examples": ["AuthService"]}],
             "entry_points": [
                 {"name": "login_route", "path": "app/api.py", "line": 8, "route": "/login"}
             ],

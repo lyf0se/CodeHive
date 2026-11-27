@@ -101,11 +101,7 @@ class SubagentResult:
 
 
 def _tools() -> list[dict[str, Any]]:
-    return [
-        schema
-        for schema in BUILTIN_SCHEMAS
-        if schema["function"]["name"] in READONLY_TOOLS
-    ]
+    return [schema for schema in BUILTIN_SCHEMAS if schema["function"]["name"] in READONLY_TOOLS]
 
 
 async def run_task(
@@ -154,7 +150,11 @@ async def run_task(
                     text = await _final_answer(gateway, messages)
                 tokens_consumed = total_tokens_in + total_tokens_out
                 tokens_returned = max(1, len(text) // 4)
-                ratio = round(tokens_consumed / max(1, tokens_returned), 1) if tokens_consumed > 0 else 1.0
+                ratio = (
+                    round(tokens_consumed / max(1, tokens_returned), 1)
+                    if tokens_consumed > 0
+                    else 1.0
+                )
 
                 return SubagentResult(
                     ok=True,
@@ -237,9 +237,7 @@ async def _final_answer(gateway: LLMGateway, messages: list[dict[str, Any]]) -> 
     return sanitize_model_text((final.content or "").strip())
 
 
-async def _run_tool(
-    call: Any, *, root: Path, index_job_id: uuid.UUID | None
-) -> dict[str, Any]:
+async def _run_tool(call: Any, *, root: Path, index_job_id: uuid.UUID | None) -> dict[str, Any]:
     try:
         arguments = json.loads(call.arguments or "{}")
     except json.JSONDecodeError as exc:

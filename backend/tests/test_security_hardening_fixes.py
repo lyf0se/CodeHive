@@ -109,7 +109,9 @@ def test_sensitive_read_argument_detection(tmp_path: Path) -> None:
     assert security.find_sensitive_read_argument(["type", ".env"], tmp_path) == ".env"
     assert security.find_sensitive_read_argument(["--file=.env"], tmp_path) == ".env"
     assert security.find_sensitive_read_argument(["type", "main.py"], tmp_path) is None
-    assert security.find_sensitive_read_argument(["cat", "/proc/self/environ"], tmp_path) is not None
+    assert (
+        security.find_sensitive_read_argument(["cat", "/proc/self/environ"], tmp_path) is not None
+    )
     assert security.find_sensitive_read_argument(["cat", str(outside)], tmp_path) is not None
 
 
@@ -130,12 +132,7 @@ def test_resolve_tool_path_catches_trailing_slash_bypass(tmp_path: Path) -> None
 )
 def test_star_patch_rejects_protected_paths(tmp_path: Path, path: str) -> None:
     overlay = PatchOverlay(base=ReadOnlyView(tmp_path))
-    patch = (
-        "*** Begin Patch\n"
-        f"*** Add File: {path}\n"
-        "+payload\n"
-        "*** End Patch"
-    )
+    patch = f"*** Begin Patch\n*** Add File: {path}\n+payload\n*** End Patch"
 
     with pytest.raises(UnsupportedPatchError):
         overlay.apply_patch(patch)
@@ -167,9 +164,7 @@ def test_checkpoint_restore_skips_protected_paths(tmp_path: Path) -> None:
             {"path": "notes.txt", "existed": True, "content": "hello\n"},
         ]
     }
-    (directory / f"{checkpoint_id}.json").write_text(
-        json.dumps(payload), encoding="utf-8"
-    )
+    (directory / f"{checkpoint_id}.json").write_text(json.dumps(payload), encoding="utf-8")
 
     restored = checkpoint_service.restore_checkpoint(tmp_path, conversation_id, checkpoint_id)
 

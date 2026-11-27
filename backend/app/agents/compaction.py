@@ -44,9 +44,7 @@ def render_transcript(rows: list[Any]) -> str:
     return text
 
 
-async def summarize(
-    gateway: LLMGateway, previous: str, rows: list[Any]
-) -> SummaryResult:
+async def summarize(gateway: LLMGateway, previous: str, rows: list[Any]) -> SummaryResult:
     """把 `previous` 摘要与更早的消息合并成新摘要；失败时抛异常由调用方兜底。"""
     transcript = render_transcript(rows)
     if not transcript:
@@ -65,9 +63,7 @@ async def summarize(
         role="compaction",
     )
     text = (result.content or "").strip()
-    return SummaryResult(
-        text=text[:MAX_SUMMARY_CHARS], covered=len(rows) if text else 0
-    )
+    return SummaryResult(text=text[:MAX_SUMMARY_CHARS], covered=len(rows) if text else 0)
 
 
 def summary_message(summary: str) -> dict[str, str]:

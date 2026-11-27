@@ -37,6 +37,7 @@ from .types import _changed_file_paths, _changed_files_out
 
 logger = logging.getLogger(__name__)
 
+
 async def answer_question(
     db: AsyncSession, workspace: Workspace, payload: ChatRequest
 ) -> ChatResponse:
@@ -85,18 +86,14 @@ async def answer_question(
         db, prepared.index_job_id, content, Path(prepared.root)
     )
 
-    check = await verify_references(
-        db, prepared.index_job_id, content, Path(prepared.root)
-    )
+    check = await verify_references(db, prepared.index_job_id, content, Path(prepared.root))
     # 第 2 刀（R2）：verify_references 之后追加并存旁路计算 verify_answer_refs。
     # 结果只记 debug 日志，不写回 ChatResponse；unverified_refs 的值与语义、
     # 以及 citations / content 等既有字段全部保持原样（不改 wire 形状）。
     if prepared.evidence_pack is not None:
         # debug-only 旁路校验：任何异常都不得影响 /chat 主链路。
         try:
-            verified_refs, unverified_refs = verify_answer_refs(
-                content, prepared.evidence_pack
-            )
+            verified_refs, unverified_refs = verify_answer_refs(content, prepared.evidence_pack)
             logger.debug(
                 "evidence pack refs: verified=%d unverified=%d",
                 len(verified_refs),

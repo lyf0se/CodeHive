@@ -52,10 +52,14 @@ async def _run_worker(run: SessionRun, prepared: PreparedChat) -> None:
                 except Exception:
                     pass
     except asyncio.CancelledError:
-        logger.info("SessionRun for conversation %s was cancelled by user abort", run.conversation_id)
+        logger.info(
+            "SessionRun for conversation %s was cancelled by user abort", run.conversation_id
+        )
         run.error = "cancelled"
     except Exception as exc:
-        logger.error("SessionRun for conversation %s failed: %s", run.conversation_id, exc, exc_info=True)
+        logger.error(
+            "SessionRun for conversation %s failed: %s", run.conversation_id, exc, exc_info=True
+        )
         run.error = str(exc)
         seq += 1
         err_item = (seq, "error", {"message": str(exc)})

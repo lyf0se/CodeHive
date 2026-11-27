@@ -109,9 +109,7 @@ def _parse_sse_frames(raw_text: str) -> list[tuple[int | None, str, dict[str, An
 
 
 @pytest.fixture(autouse=True)
-def _isolated_global_registries(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Any:
+def _isolated_global_registries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     """隔离全部进程内全局状态并关闭非本文件关注的记忆/外置数据库开销。"""
     get_session_approvals().clear()
     clear_execution_roots()
@@ -197,12 +195,8 @@ async def test_session_approval_flow_redline_and_reject_feedback(
         persisted_decisions.append({"request_id": request_id, **kwargs})
         return True
 
-    monkeypatch.setattr(
-        interactions, "persist_approval_request_safely", _fake_persist_req
-    )
-    monkeypatch.setattr(
-        interactions, "persist_approval_decision_safely", _fake_persist_dec
-    )
+    monkeypatch.setattr(interactions, "persist_approval_request_safely", _fake_persist_req)
+    monkeypatch.setattr(interactions, "persist_approval_decision_safely", _fake_persist_dec)
 
     exec_calls: list[Any] = []
 
@@ -222,9 +216,7 @@ async def test_session_approval_flow_redline_and_reject_feedback(
                 risk_level=CommandRiskLevel.STANDARD,
             )
 
-    monkeypatch.setattr(
-        "app.harness.execution.get_execution_service", lambda: FakeExecService()
-    )
+    monkeypatch.setattr("app.harness.execution.get_execution_service", lambda: FakeExecService())
 
     # 先读取 src/a.py 满足 Read-Before-Edit 守卫
     await chat_tools.run_builtin(
@@ -240,7 +232,9 @@ async def test_session_approval_flow_redline_and_reject_feedback(
         def __init__(self) -> None:
             self.round = 0
 
-        async def complete_with_tools(self, messages: Any, tools: Any, **kwargs: Any) -> ToolLLMResult:
+        async def complete_with_tools(
+            self, messages: Any, tools: Any, **kwargs: Any
+        ) -> ToolLLMResult:
             self.round += 1
             if self.round == 1:
                 return ToolLLMResult(
@@ -698,9 +692,7 @@ async def test_status_and_incremental_stream_reconnect(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
         # 3a. 无活跃任务：status 返回全闲置；GET /stream 立即返回 200 空流且不建任务
-        status_idle = await client.get(
-            f"/api/workspaces/{ws_id}/conversations/{conv_id}/status"
-        )
+        status_idle = await client.get(f"/api/workspaces/{ws_id}/conversations/{conv_id}/status")
         assert status_idle.status_code == 200
         idle_data = status_idle.json()
         assert {
@@ -720,9 +712,7 @@ async def test_status_and_incremental_stream_reconnect(
         assert idle_data["execution_root"]["root_path"] == str(tmp_path)
         assert idle_data["execution_root"]["conversation_id"] == str(conv_id)
 
-        empty_stream = await client.get(
-            f"/api/workspaces/{ws_id}/conversations/{conv_id}/stream"
-        )
+        empty_stream = await client.get(f"/api/workspaces/{ws_id}/conversations/{conv_id}/stream")
         assert empty_stream.status_code == 200
         assert empty_stream.headers["content-type"].startswith("text/event-stream")
         assert empty_stream.text == ""
@@ -737,35 +727,49 @@ async def test_status_and_incremental_stream_reconnect(
         async def _mock_stream_answer(
             prepared: PreparedChat,
         ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
-            yield "meta", {
-                "conversation_id": str(prepared.conversation_id),
-                "citations": [],
-                "injection_warnings": [],
-                "skill": None,
-                "compacted": False,
-            }
+            yield (
+                "meta",
+                {
+                    "conversation_id": str(prepared.conversation_id),
+                    "citations": [],
+                    "injection_warnings": [],
+                    "skill": None,
+                    "compacted": False,
+                },
+            )
             item = interactions.create(
                 "approval",
-                {"tool": "edit_file", "args": "src/a.py", "can_allow_session": True, "risk_level": "standard"},
+                {
+                    "tool": "edit_file",
+                    "args": "src/a.py",
+                    "can_allow_session": True,
+                    "risk_level": "standard",
+                },
                 conversation_id=str(prepared.conversation_id),
                 workspace_id=str(prepared.workspace_id or ""),
             )
-            yield "approval", {
-                "id": item.id,
-                "tool": "edit_file",
-                "args": "src/a.py",
-                "can_allow_session": True,
-                "risk_level": "standard",
-            }
+            yield (
+                "approval",
+                {
+                    "id": item.id,
+                    "tool": "edit_file",
+                    "args": "src/a.py",
+                    "can_allow_session": True,
+                    "risk_level": "standard",
+                },
+            )
             gate_ready.set()
             decision = await interactions.wait(item, timeout=5)
             yield "delta", {"text": f"approved={bool(decision and decision.get('approved'))}"}
-            yield "done", {
-                "conversation_id": str(prepared.conversation_id),
-                "message_id": str(uuid.uuid4()),
-                "citations": [],
-                "content": "完成",
-            }
+            yield (
+                "done",
+                {
+                    "conversation_id": str(prepared.conversation_id),
+                    "message_id": str(uuid.uuid4()),
+                    "citations": [],
+                    "content": "完成",
+                },
+            )
 
         monkeypatch.setattr(session_runner, "stream_answer", _mock_stream_answer)
 
@@ -783,9 +787,7 @@ async def test_status_and_incremental_stream_reconnect(
         await asyncio.wait_for(gate_ready.wait(), timeout=2)
 
         # 检查 running 状态的 /status
-        status_running = await client.get(
-            f"/api/workspaces/{ws_id}/conversations/{conv_id}/status"
-        )
+        status_running = await client.get(f"/api/workspaces/{ws_id}/conversations/{conv_id}/status")
         assert status_running.status_code == 200
         data = status_running.json()
         assert data["running"] is True
@@ -846,11 +848,7 @@ async def test_approve_plan_emits_todos_and_executes_with_plan_mode_false(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     conv_id = uuid.uuid4()
-    plan_md = (
-        "# 改造计划\n"
-        "1. 更新 `prepare.py` 接入执行根目录\n"
-        "2. 运行集成测试验证回归\n"
-    )
+    plan_md = "# 改造计划\n1. 更新 `prepare.py` 接入执行根目录\n2. 运行集成测试验证回归\n"
     fake_conv = SimpleNamespace(id=conv_id, workspace_id=None)
     fake_db = _FakeSession(latest_assistant_content=plan_md, conversation=fake_conv)
     ws_id, workspace = _setup_route_workspace(monkeypatch, tmp_path, fake_db=fake_db)

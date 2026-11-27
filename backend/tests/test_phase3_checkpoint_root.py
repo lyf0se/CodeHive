@@ -216,8 +216,16 @@ def test_turn_checkpoint_preserves_first_snapshot_and_normalizes_paths(tmp_path:
     assert cp_json["kind"] == "turn"
     assert cp_json["turn_id"] == "t-001"
     files_map = {item["path"]: item for item in cp_json["files"]}
-    assert files_map["src/app.py"] == {"path": "src/app.py", "existed": True, "content": "VALUE = 1\n"}
-    assert files_map["src/created.py"] == {"path": "src/created.py", "existed": False, "content": ""}
+    assert files_map["src/app.py"] == {
+        "path": "src/app.py",
+        "existed": True,
+        "content": "VALUE = 1\n",
+    }
+    assert files_map["src/created.py"] == {
+        "path": "src/created.py",
+        "existed": False,
+        "content": "",
+    }
     assert files_map["src/helper.py"] == {
         "path": "src/helper.py",
         "existed": True,

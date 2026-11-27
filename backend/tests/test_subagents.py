@@ -117,9 +117,7 @@ async def test_chat_tool_set_filters_by_skill_permissions(monkeypatch, tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_chat_tool_set_hides_v2_memory_tools_when_disabled(
-    monkeypatch, tmp_path
-) -> None:
+async def test_chat_tool_set_hides_v2_memory_tools_when_disabled(monkeypatch, tmp_path) -> None:
     from app.core.config import settings
     from app.mcp import registry as mcp_registry
 
@@ -329,9 +327,13 @@ async def test_subagent_readonly_tools_include_glob_lsp_and_affected_tests(tmp_p
     assert exposed_names == expected
 
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "order.py").write_text("def create_order():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "src" / "order.py").write_text(
+        "def create_order():\n    return 1\n", encoding="utf-8"
+    )
     (tmp_path / "tests").mkdir()
-    (tmp_path / "tests" / "test_order.py").write_text("def test_create_order():\n    assert True\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_order.py").write_text(
+        "def test_create_order():\n    assert True\n", encoding="utf-8"
+    )
 
     class MultiReadonlyGateway:
         def __init__(self) -> None:
@@ -426,7 +428,9 @@ async def test_pwsh_tool_shell_resolution_approval_and_execution(
     # 3. 风险分级与会话审批联动验证
     # 只读命令在 ask/auto 下均免批
     assert _builtin_approval_required("pwsh", json.dumps({"command": "git status"}), "ask") is False
-    assert _resolve_approval_risk_level("pwsh", json.dumps({"command": "git status"})) == "read_only"
+    assert (
+        _resolve_approval_risk_level("pwsh", json.dumps({"command": "git status"})) == "read_only"
+    )
     # 常规命令在 ask 下需审批、auto 下免批，且支持会话级命令前缀白名单
     std_args = json.dumps({"command": "pytest tests/test_subagents.py"})
     assert _builtin_approval_required("pwsh", std_args, "ask") is True
@@ -438,9 +442,12 @@ async def test_pwsh_tool_shell_resolution_approval_and_execution(
     assert approvals.can_allow_session("pwsh", std_args) is True
     rule = approvals.allow_for_session(conv_id, "pwsh", std_args)
     assert rule is not None and rule.pattern == "pytest"
-    assert approvals.is_allowed_in_session(
-        conv_id, "pwsh", json.dumps({"command": "pytest tests/other.py"})
-    ) is True
+    assert (
+        approvals.is_allowed_in_session(
+            conv_id, "pwsh", json.dumps({"command": "pytest tests/other.py"})
+        )
+        is True
+    )
 
     # 危险命令在 ask/auto 下均强制审批且绝不可加入会话白名单
     danger_args = json.dumps({"command": "Remove-Item -Recurse build"})
@@ -540,12 +547,21 @@ async def test_web_fetch_tool_deepseek_api_ssrf_guard_and_settings(
     assert TOOL_ALIASES["fetch_url"] == "web_fetch"
     assert TOOL_ALIASES["read_url"] == "web_fetch"
     assert "web_fetch" not in PLAN_MODE_BLOCKED
-    assert _builtin_approval_required("web_fetch", json.dumps({"url": "https://example.com"}), "ask") is False
+    assert (
+        _builtin_approval_required("web_fetch", json.dumps({"url": "https://example.com"}), "ask")
+        is False
+    )
 
     # 2. URL 规范化：默认与 /v1 自动补全 /tools/fetch
     assert normalize_web_fetch_url("") == "https://api.deepseek.com/v1/tools/fetch"
-    assert normalize_web_fetch_url("https://api.deepseek.com") == "https://api.deepseek.com/v1/tools/fetch"
-    assert normalize_web_fetch_url("https://api.deepseek.com/v1") == "https://api.deepseek.com/v1/tools/fetch"
+    assert (
+        normalize_web_fetch_url("https://api.deepseek.com")
+        == "https://api.deepseek.com/v1/tools/fetch"
+    )
+    assert (
+        normalize_web_fetch_url("https://api.deepseek.com/v1")
+        == "https://api.deepseek.com/v1/tools/fetch"
+    )
     assert (
         normalize_web_fetch_url("https://custom.example.com/api/fetch")
         == "https://custom.example.com/api/fetch"
@@ -636,5 +652,3 @@ async def test_web_fetch_tool_deepseek_api_ssrf_guard_and_settings(
         assert "网页搜索与抓取" in tool_summary(res)
     finally:
         set_config(prev_cfg)
-
-

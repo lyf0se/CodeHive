@@ -149,19 +149,13 @@ class FakeAsyncSession:
         # 3. select(Symbol) (load_symbols)
         if entities == [Symbol]:
             target_ids = _extract_uuid_params(params)
-            matched = [
-                sym
-                for sym in self.store.symbols
-                if not target_ids or sym.id in target_ids
-            ]
+            matched = [sym for sym in self.store.symbols if not target_ids or sym.id in target_ids]
             return _FakeResult(matched)
 
         # 4. select(RepoFile) (explicit_path 或 _freshness)
         if entities == [RepoFile]:
             str_vals = [
-                val
-                for key, val in params.items()
-                if "path" in key and isinstance(val, str)
+                val for key, val in params.items() if "path" in key and isinstance(val, str)
             ]
             # 如果是 path.in_(unique_paths) 或 explicit_path 匹配
             matched_files: list[RepoFile] = []
@@ -280,13 +274,7 @@ def test_hot_graph_update_lookup_relations_and_lifecycle(tmp_path: Path) -> None
     target = tmp_path / "app" / "calc.py"
 
     # 初始版本：包含 add 与 legacy_sub
-    v1 = (
-        "def add(a, b):\n"
-        "    return helper(a + b)\n"
-        "\n"
-        "def legacy_sub(a, b):\n"
-        "    return a - b\n"
-    )
+    v1 = "def add(a, b):\n    return helper(a + b)\n\ndef legacy_sub(a, b):\n    return a - b\n"
     target.write_text(v1, encoding="utf-8")
 
     snap1 = overlay.update_file(tmp_path, "./app\\calc.py")
@@ -305,8 +293,7 @@ def test_hot_graph_update_lookup_relations_and_lifecycle(tmp_path: Path) -> None
 
     rels1 = overlay.file_relations(tmp_path, "app/calc.py")
     assert any(
-        r.source_qualified_name == "app.calc.add" and r.target_name == "helper"
-        for r in rels1
+        r.source_qualified_name == "app.calc.add" and r.target_name == "helper" for r in rels1
     )
 
     # 第二版本：顶部插入多行注释导致 add 行号下移，删除 legacy_sub，新增 multiply 并新增调用
@@ -489,7 +476,9 @@ async def test_explore_overlays_hot_symbols_and_suppresses_stale_warning(
         assert "app/service.py:5-6" in res_login.context
         assert "verify_user" in res_login.context
         assert "实时调用与引用（热层）" in res_login.context
-        assert all(isinstance(a.symbol, HotSymbol) for a in res_login.anchors if a.path == "app/service.py")
+        assert all(
+            isinstance(a.symbol, HotSymbol) for a in res_login.anchors if a.path == "app/service.py"
+        )
 
         # 2) 按新增符号查 refresh_token：虽然 DB 没有，热层依然可直接命中
         res_new = await explore(
@@ -536,6 +525,7 @@ async def test_explore_finds_brand_new_unindexed_file_and_hot_neighbours(
     hot = get_hot_graph()
     hot.clear_workspace(tmp_path)
     try:
+
         async def _no_hits(*args, **kwargs):
             return []
 

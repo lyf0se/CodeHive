@@ -64,9 +64,7 @@ async def affected_tests(
     """改动文件 → 反向依赖闭包 → 受影响的测试文件。"""
     workspace = await workspace_service.get_workspace(db, workspace_id)
     if workspace.active_index_job_id is None:
-        raise ConflictError(
-            "index_missing", "workspace has no active index; build an index first"
-        )
+        raise ConflictError("index_missing", "workspace has no active index; build an index first")
     result = await affected_service.analyse(
         db,
         workspace.active_index_job_id,

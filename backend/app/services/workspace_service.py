@@ -90,12 +90,8 @@ async def open_worktree(
     target = Path(path).expanduser().resolve()
     managed = (worktree_root or settings.worktree_root).expanduser().resolve()
     if not target.is_dir() or not target.is_relative_to(managed):
-        raise AppError(
-            400, "invalid_worktree_path", "只能打开 CodeHive 管理的 worktree"
-        )
-    existing = await db.scalar(
-        select(Workspace).where(Workspace.root_path == str(target))
-    )
+        raise AppError(400, "invalid_worktree_path", "只能打开 CodeHive 管理的 worktree")
+    existing = await db.scalar(select(Workspace).where(Workspace.root_path == str(target)))
     if existing is not None:
         return existing
     languages = await asyncio.to_thread(scan_languages, target)
@@ -128,9 +124,7 @@ async def create_local(db: AsyncSession, payload: WorkspaceLocalCreate) -> Works
 
     existing = await db.scalar(select(Workspace).where(Workspace.root_path == str(root)))
     if existing is not None:
-        raise ConflictError(
-            "workspace_exists", f"workspace already registered: {existing.name}"
-        )
+        raise ConflictError("workspace_exists", f"workspace already registered: {existing.name}")
 
     languages = await asyncio.to_thread(scan_languages, root)
     if not languages:

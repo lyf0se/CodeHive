@@ -132,9 +132,7 @@ def config_from_row(row: AISettings) -> AIConfig:
     raw_roles = (getattr(row, "llm_role_models", "") or "").strip()
     # 数据库存在非空角色模型映射时优先使用，否则回退到 .env 的默认配置。
     role_models = (
-        parse_role_models(raw_roles)
-        if raw_roles
-        else parse_role_models(settings.llm_role_models)
+        parse_role_models(raw_roles) if raw_roles else parse_role_models(settings.llm_role_models)
     )
     llm_key = row.llm_api_key or _env_api_key(row.llm_provider, "llm")
     llm_proto = getattr(row, "llm_protocol", "openai") or "openai"
@@ -153,9 +151,7 @@ def config_from_row(row: AISettings) -> AIConfig:
     preset = get_llm_provider(row.llm_provider)
     active_id = matched.id if matched else (row.llm_provider or "default")
     active_name = (
-        matched.name
-        if matched
-        else (preset.label if preset else (row.llm_provider or "Default"))
+        matched.name if matched else (preset.label if preset else (row.llm_provider or "Default"))
     )
     active_models = normalize_profile_models(
         list(matched.models) if matched else None,
@@ -202,9 +198,7 @@ def config_from_row(row: AISettings) -> AIConfig:
         web_fetch_url=normalize_web_fetch_url(
             getattr(row, "web_fetch_url", "") or settings.web_fetch_url
         ),
-        web_fetch_api_key=(
-            getattr(row, "web_fetch_api_key", "") or settings.web_fetch_api_key
-        ),
+        web_fetch_api_key=(getattr(row, "web_fetch_api_key", "") or settings.web_fetch_api_key),
         llm_profile_id=active_id,
         llm_profiles=stored_profiles,
     )
@@ -218,9 +212,7 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
     row.llm_protocol = config.llm_protocol
     row.llm_auth_type = _normalize_auth_type(config.llm_auth_type)
     row.llm_role_models = (
-        json.dumps(config.role_models, ensure_ascii=False)
-        if config.role_models
-        else ""
+        json.dumps(config.role_models, ensure_ascii=False) if config.role_models else ""
     )
     row.llm_profiles = (
         json.dumps([p.to_dict() for p in config.llm_profiles], ensure_ascii=False)
@@ -302,9 +294,7 @@ async def _apply_model_directory(session: AsyncSession, config: AIConfig) -> AIC
 
     if not config.llm_model:
         return config
-    entry = await model_directory.lookup_entry(
-        session, config.llm_provider, config.llm_model
-    )
+    entry = await model_directory.lookup_entry(session, config.llm_provider, config.llm_model)
     if entry is None:
         return config
     return replace(
@@ -340,8 +330,7 @@ def _assert_routable_base_url(value: str) -> None:
     raise AppError(
         400,
         "invalid_base_url",
-        "Base URL must not target private, link-local or otherwise "
-        f"non-routable addresses ({ip})",
+        f"Base URL must not target private, link-local or otherwise non-routable addresses ({ip})",
     )
 
 
@@ -397,14 +386,21 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
     existing_prof = (
         next((p for p in config.llm_profiles if p.id == requested_profile_id), None)
         if requested_profile_id
-        else next((p for p in config.llm_profiles if p.id == provider_id or p.provider == provider_id), None)
+        else next(
+            (p for p in config.llm_profiles if p.id == provider_id or p.provider == provider_id),
+            None,
+        )
     )
     same_provider_as_active = provider_id == config.llm_provider
 
     fallback_base_url = (
         existing_prof.base_url
         if existing_prof is not None
-        else (preset.base_url if preset is not None else (config.llm_base_url if same_provider_as_active else ""))
+        else (
+            preset.base_url
+            if preset is not None
+            else (config.llm_base_url if same_provider_as_active else "")
+        )
     )
     if preset is None and not (data.base_url or fallback_base_url or "").strip():
         raise AppError(
@@ -419,24 +415,36 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
     default_model = (
         existing_prof.model
         if existing_prof is not None
-        else (preset.default_model if preset is not None else (config.llm_model if same_provider_as_active else ""))
+        else (
+            preset.default_model
+            if preset is not None
+            else (config.llm_model if same_provider_as_active else "")
+        )
     )
     model = (data.model or default_model or config.llm_model).strip()
     if not model:
         raise AppError(400, "invalid_model", "Model id is required")
 
     stored_base_for_check = (
-        existing_prof.base_url
-        if existing_prof is not None
-        else config.llm_base_url
+        existing_prof.base_url if existing_prof is not None else config.llm_base_url
     )
     stored_key_for_check = (
         existing_prof.api_key
         if existing_prof is not None
-        else (config.llm_api_key if same_provider_as_active else (_env_api_key(provider_id, "llm") or config.llm_api_key))
+        else (
+            config.llm_api_key
+            if same_provider_as_active
+            else (_env_api_key(provider_id, "llm") or config.llm_api_key)
+        )
     )
     key = (
-        (existing_prof.api_key if existing_prof is not None else (config.llm_api_key if same_provider_as_active else _env_api_key(provider_id, "llm")))
+        (
+            existing_prof.api_key
+            if existing_prof is not None
+            else (
+                config.llm_api_key if same_provider_as_active else _env_api_key(provider_id, "llm")
+            )
+        )
         if data.api_key is None
         else data.api_key.strip()
     )
@@ -468,9 +476,8 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
     )
 
     resolved_provider = preset.id if preset is not None else provider_id
-    resolved_profile_id = (
-        requested_profile_id
-        or (existing_prof.id if existing_prof is not None else resolved_provider)
+    resolved_profile_id = requested_profile_id or (
+        existing_prof.id if existing_prof is not None else resolved_provider
     )
     default_profile_name = (
         existing_prof.name
@@ -520,7 +527,9 @@ def _apply_embedding(config: AIConfig, data: EmbeddingConfigIn) -> AIConfig:
     preset = _provider_or_400(get_embedding_provider(data.provider), data.provider)
     allow_empty = preset.id in {"hash", "local"}
     base_url = _validate_base_url(
-        data.base_url if data.base_url is not None else preset.base_url or config.embedding_base_url,
+        data.base_url
+        if data.base_url is not None
+        else preset.base_url or config.embedding_base_url,
         allow_empty=allow_empty,
     )
     model = (data.model or preset.default_model or config.embedding_model).strip()
@@ -818,7 +827,9 @@ async def test_connection(payload: AITestRequest) -> AITestResult:
                     detail=str(fetch_res.get("error") or "web_fetch failed")[:240],
                 )
             title = str(fetch_res.get("title") or "ok").strip()
-            total_chars = int(fetch_res.get("total_chars") or len(str(fetch_res.get("content") or "")))
+            total_chars = int(
+                fetch_res.get("total_chars") or len(str(fetch_res.get("content") or ""))
+            )
             return AITestResult(
                 ok=True,
                 target="web_fetch",

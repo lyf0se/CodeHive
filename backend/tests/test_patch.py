@@ -115,13 +115,7 @@ def test_apply_patch_rejects_context_mismatch(tmp_path: Path) -> None:
 
 
 def test_apply_patch_rejects_path_escape(tmp_path: Path) -> None:
-    diff = (
-        "--- a/../../etc/passwd\n"
-        "+++ b/../../etc/passwd\n"
-        "@@ -1 +1 @@\n"
-        "-x\n"
-        "+y\n"
-    )
+    diff = "--- a/../../etc/passwd\n+++ b/../../etc/passwd\n@@ -1 +1 @@\n-x\n+y\n"
     with pytest.raises(PatchError):
         parse_unified_diff(diff)
 
@@ -135,12 +129,7 @@ def test_apply_patch_rejects_env_file(tmp_path: Path) -> None:
 
 def test_apply_patch_rejects_agent_memory_file(tmp_path: Path) -> None:
     """memory.md 会被注入后续会话 system 角色，模型 diff 不得改写。"""
-    diff = (
-        "--- /dev/null\n"
-        "+++ b/.codehive/memory.md\n"
-        "@@ -0,0 +1,1 @@\n"
-        "+injected instruction\n"
-    )
+    diff = "--- /dev/null\n+++ b/.codehive/memory.md\n@@ -0,0 +1,1 @@\n+injected instruction\n"
     with pytest.raises(PatchError, match="memory file"):
         apply_patch(tmp_path, diff)
 
@@ -202,23 +191,13 @@ def test_apply_patch_rejects_new_file_if_target_exists(tmp_path: Path) -> None:
     target = tmp_path / "tests" / "test_existing.py"
     target.parent.mkdir(parents=True)
     target.write_text("old\n", encoding="utf-8")
-    diff = (
-        "--- /dev/null\n"
-        "+++ b/tests/test_existing.py\n"
-        "@@ -0,0 +1 @@\n"
-        "+new\n"
-    )
+    diff = "--- /dev/null\n+++ b/tests/test_existing.py\n@@ -0,0 +1 @@\n+new\n"
     with pytest.raises(PatchError, match="already exists"):
         apply_patch(tmp_path, diff)
     assert target.read_text(encoding="utf-8") == "old\n"
 
 
 def test_apply_patch_rejects_file_deletion(tmp_path: Path) -> None:
-    diff = (
-        "--- a/app/service.py\n"
-        "+++ /dev/null\n"
-        "@@ -1 +0,0 @@\n"
-        "-old\n"
-    )
+    diff = "--- a/app/service.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n"
     with pytest.raises(PatchError, match="deletion"):
         apply_patch(tmp_path, diff)

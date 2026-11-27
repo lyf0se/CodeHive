@@ -45,9 +45,7 @@ async def test_reflect_merges_similar_entries(db_session, workspace) -> None:
     )
     await db_session.commit()
 
-    result = await memory_reflect.reflect_workspace(
-        db_session, workspace.id, workspace.root_path
-    )
+    result = await memory_reflect.reflect_workspace(db_session, workspace.id, workspace.root_path)
 
     active = await memory_store.list_entries(db_session, workspace.id)
     await db_session.refresh(first)
@@ -77,9 +75,7 @@ async def test_reflect_resolves_same_title_conflict(db_session, workspace) -> No
     new.created_at = now
     await db_session.commit()
 
-    result = await memory_reflect.reflect_workspace(
-        db_session, workspace.id, workspace.root_path
-    )
+    result = await memory_reflect.reflect_workspace(db_session, workspace.id, workspace.root_path)
 
     await db_session.refresh(old)
     await db_session.refresh(new)
@@ -136,13 +132,9 @@ async def test_reflect_promotes_high_value_entry_to_core(db_session, workspace) 
     auto_entry.use_count = 3
     await db_session.commit()
 
-    result = await memory_reflect.reflect_workspace(
-        db_session, workspace.id, workspace.root_path
-    )
+    result = await memory_reflect.reflect_workspace(db_session, workspace.id, workspace.root_path)
 
-    text = (Path(workspace.root_path) / ".codehive" / "memory.md").read_text(
-        encoding="utf-8"
-    )
+    text = (Path(workspace.root_path) / ".codehive" / "memory.md").read_text(encoding="utf-8")
     assert result.promoted >= 1
     assert "必须使用中文回复" in text
     assert "auto text" not in text

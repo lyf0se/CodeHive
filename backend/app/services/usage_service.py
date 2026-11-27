@@ -57,9 +57,7 @@ async def usage_summary(
         .order_by(chat_day)
     )
     if workspace_id is not None:
-        chat_statement = chat_statement.where(
-            Conversation.workspace_id == workspace_id
-        )
+        chat_statement = chat_statement.where(Conversation.workspace_id == workspace_id)
     chat_rows = (await db.execute(chat_statement)).all()
 
     agent_day = _day_bucket(AgentStep.created_at)

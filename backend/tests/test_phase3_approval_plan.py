@@ -60,13 +60,14 @@ def test_command_prefix_derivation_and_session_matching() -> None:
         is False
     )
     assert (
-        registry.is_allowed_in_session(
-            conv, "run_command", _args(command=["pytest", "|", "cat"])
-        )
+        registry.is_allowed_in_session(conv, "run_command", _args(command=["pytest", "|", "cat"]))
         is False
     )
     # 不同会话互不污染
-    assert registry.is_allowed_in_session("conv-other", "run_command", _args(command="pytest -q")) is False
+    assert (
+        registry.is_allowed_in_session("conv-other", "run_command", _args(command="pytest -q"))
+        is False
+    )
 
 
 def test_command_prefix_multi_token_variants() -> None:
@@ -84,9 +85,7 @@ def test_command_prefix_multi_token_variants() -> None:
         is True
     )
     assert (
-        registry.is_allowed_in_session(
-            conv, "run_command", _args(command="uv run ruff check")
-        )
+        registry.is_allowed_in_session(conv, "run_command", _args(command="uv run ruff check"))
         is False
     )
 
@@ -95,15 +94,11 @@ def test_command_prefix_multi_token_variants() -> None:
     )
     assert py_rule is not None and py_rule.pattern == "python -m pytest"
     assert (
-        registry.is_allowed_in_session(
-            conv, "run_command", _args(command="python -m pytest -q")
-        )
+        registry.is_allowed_in_session(conv, "run_command", _args(command="python -m pytest -q"))
         is True
     )
     assert (
-        registry.is_allowed_in_session(
-            conv, "run_command", _args(command="python -m http.server")
-        )
+        registry.is_allowed_in_session(conv, "run_command", _args(command="python -m http.server"))
         is False
     )
 
@@ -179,10 +174,7 @@ def test_write_dir_isolation_and_apply_patch_common_parent() -> None:
         )
         is False
     )
-    assert (
-        registry.is_allowed_in_session(conv, "write_file", _args(path="../outside.py"))
-        is False
-    )
+    assert registry.is_allowed_in_session(conv, "write_file", _args(path="../outside.py")) is False
 
     # 多文件 apply_patch 要求所有受影响文件目录都在白名单内
     ok_patch = (
@@ -383,9 +375,7 @@ async def test_persist_approval_safely_graceful_degradation_and_mock_store(
             recorded_calls["ask_kwargs"] = kwargs
             return {"request_id": request.request_id, "status": "pending"}
 
-        async def decide(
-            self, request_id: str, decision: Any, **kwargs: Any
-        ) -> dict[str, Any]:
+        async def decide(self, request_id: str, decision: Any, **kwargs: Any) -> dict[str, Any]:
             recorded_calls["decide_id"] = request_id
             recorded_calls["decision"] = decision
             recorded_calls["decide_kwargs"] = kwargs
@@ -430,9 +420,7 @@ async def test_persist_approval_safely_graceful_degradation_and_mock_store(
 
     # 3. decide 遇到未知 request_id (KeyError) 时安全降级并回滚，不外抛
     class MissingStore(FakeApprovalStore):
-        async def decide(
-            self, request_id: str, decision: Any, **kwargs: Any
-        ) -> dict[str, Any]:
+        async def decide(self, request_id: str, decision: Any, **kwargs: Any) -> dict[str, Any]:
             raise KeyError(request_id)
 
     monkeypatch.setattr(interactions, "ApprovalStore", MissingStore)

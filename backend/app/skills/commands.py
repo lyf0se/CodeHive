@@ -160,6 +160,4 @@ def load_mentions(root: Path, paths: list[str]) -> list[MentionFile]:
 def render_mentions(files: list[MentionFile]) -> str:
     if not files:
         return ""
-    return "\n\n".join(
-        f'<file path="{item.path}">\n{item.content}\n</file>' for item in files
-    )
+    return "\n\n".join(f'<file path="{item.path}">\n{item.content}\n</file>' for item in files)

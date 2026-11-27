@@ -33,9 +33,9 @@ class ChatRequest(BaseModel):
     # Phase 4：显式强制要求在 Docker 容器隔离环境中执行命令。
     require_isolation: bool = False
     # 终端命令工具（pwsh）默认使用的终端 Shell（默认 powershell，支持 powershell/pwsh/bash/git_bash/cmd/sh/zsh）。
-    terminal_shell: Literal[
-        "powershell", "pwsh", "bash", "git_bash", "cmd", "sh", "zsh"
-    ] = "powershell"
+    terminal_shell: Literal["powershell", "pwsh", "bash", "git_bash", "cmd", "sh", "zsh"] = (
+        "powershell"
+    )
 
 
 class ChangedFileOut(BaseModel):
@@ -97,6 +97,7 @@ class MessageOut(BaseModel):
     run_status: str | None = None
     created_at: str
 
+
 class ArchivedPurgeOut(BaseModel):
     deleted: int = 0
 
@@ -120,4 +121,3 @@ class WorktreeMergeRequest(BaseModel):
     """将 Worktree 会话改动合入主工作区的请求载荷。"""
 
     cleanup: bool = True
-

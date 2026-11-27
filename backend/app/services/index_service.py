@@ -190,9 +190,7 @@ async def start_index(
         )
     )
     if running is not None:
-        raise ConflictError(
-            "index_running", "an index job is already running for this workspace"
-        )
+        raise ConflictError("index_running", "an index job is already running for this workspace")
 
     job = IndexJob(
         workspace_id=workspace.id,
@@ -270,7 +268,11 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
     baseline: dict[str, RepoFile] = {}
     if not force and workspace.active_index_job_id is not None:
         previous_job = await db.get(IndexJob, workspace.active_index_job_id)
-        previous_strategy = str((previous_job.stats or {}).get("chunk_strategy") or "ast") if previous_job else "ast"
+        previous_strategy = (
+            str((previous_job.stats or {}).get("chunk_strategy") or "ast")
+            if previous_job
+            else "ast"
+        )
         if (
             previous_job is not None
             and previous_job.status == IndexStatus.COMPLETED.value
@@ -283,7 +285,9 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
             baseline = {row.path: row for row in rows}
 
     job.commit_sha = await git_service.current_commit(root)
-    files = list(await asyncio.to_thread(lambda: list(iter_source_files(root, settings.max_workspace_files))))
+    files = list(
+        await asyncio.to_thread(lambda: list(iter_source_files(root, settings.max_workspace_files)))
+    )
     job.file_count = len(files)
     job.stats = {
         "phase": "parsing",
@@ -344,7 +348,9 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
                     for entry in read_jobs
                 )
             )
-            for entry, (text, size, skip_reason, digest, mtime_ns) in zip(read_jobs, reads, strict=False):
+            for entry, (text, size, skip_reason, digest, mtime_ns) in zip(
+                read_jobs, reads, strict=False
+            ):
                 entry.text = text
                 entry.size = size
                 entry.skip_reason = skip_reason
@@ -452,9 +458,7 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
                         pending_symbols.append(symbol)
                     if pending_symbols:
                         await db.flush()
-                    for symbol, parsed_symbol in zip(
-                        pending_symbols, parsed.symbols, strict=False
-                    ):
+                    for symbol, parsed_symbol in zip(pending_symbols, parsed.symbols, strict=False):
                         symbol_map[parsed_symbol.qualified_name] = symbol.id
                         qualified.setdefault(parsed_symbol.qualified_name, symbol.id)
                         by_name.setdefault(parsed_symbol.name, []).append(symbol.id)
@@ -546,9 +550,7 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
             meta = dict(row.meta or {})
             meta.setdefault("origin", "extracted")
             meta.setdefault("confidence", 1.0)
-            pending_relations.append(
-                (new_source, new_file, row.target_name, row.type, meta)
-            )
+            pending_relations.append((new_source, new_file, row.target_name, row.type, meta))
 
     # import 解析必须在所有文件与符号落库之后、关系解析之前：
     # 它既回填 file_imports.target_file_id，也生成“本地名 -> 目标符号”的绑定。
@@ -576,12 +578,16 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
         imported_symbols,
     )
 
-    job.symbol_count = await db.scalar(
-        select(func.count()).select_from(Symbol).where(Symbol.index_job_id == job.id)
-    ) or 0
-    job.chunk_count = await db.scalar(
-        select(func.count()).select_from(Chunk).where(Chunk.index_job_id == job.id)
-    ) or 0
+    job.symbol_count = (
+        await db.scalar(
+            select(func.count()).select_from(Symbol).where(Symbol.index_job_id == job.id)
+        )
+        or 0
+    )
+    job.chunk_count = (
+        await db.scalar(select(func.count()).select_from(Chunk).where(Chunk.index_job_id == job.id))
+        or 0
+    )
     job.relation_count = resolved + ambiguous + unresolved
     job.resolved_count = resolved
     job.ambiguous_count = ambiguous
@@ -621,11 +627,7 @@ async def _compute_job_insights(db: AsyncSession, job: IndexJob) -> dict[str, An
         (await db.execute(select(RepoFile).where(RepoFile.index_job_id == job.id))).scalars()
     )
     imports = list(
-        (
-            await db.execute(
-                select(FileImport).where(FileImport.index_job_id == job.id)
-            )
-        ).scalars()
+        (await db.execute(select(FileImport).where(FileImport.index_job_id == job.id))).scalars()
     )
     relations = list(
         (await db.execute(select(Relation).where(Relation.index_job_id == job.id))).scalars()
@@ -867,8 +869,7 @@ async def _embed_rows(db: AsyncSession, job_id: uuid.UUID, rows: list[Any]) -> N
 
     missing = [content_hash for content_hash in hashes if content_hash not in existing]
     batches = [
-        missing[index : index + _EMBED_BATCH]
-        for index in range(0, len(missing), _EMBED_BATCH)
+        missing[index : index + _EMBED_BATCH] for index in range(0, len(missing), _EMBED_BATCH)
     ]
     semaphore = asyncio.Semaphore(_EMBED_CONCURRENCY)
 
@@ -915,15 +916,8 @@ async def _embed_rows(db: AsyncSession, job_id: uuid.UUID, rows: list[Any]) -> N
                 Chunk.__table__.c.content_hash == bindparam("b_content_hash"),
                 Chunk.__table__.c.embedding.is_(None),
             )
-            .values(
-                embedding=bindparam(
-                    "b_embedding", type_=Chunk.embedding.type
-                )
-            ),
-            [
-                {"b_content_hash": u["content_hash"], "b_embedding": u["embedding"]}
-                for u in updates
-            ],
+            .values(embedding=bindparam("b_embedding", type_=Chunk.embedding.type)),
+            [{"b_content_hash": u["content_hash"], "b_embedding": u["embedding"]} for u in updates],
         )
     await db.commit()
 
@@ -1008,11 +1002,7 @@ def _merge_site(meta: dict[str, Any], incoming: dict[str, Any]) -> None:
         if len(existing) < 20:
             existing.append(site)
     meta["sites"] = existing
-    incoming_count = int(
-        incoming.get("site_count")
-        or len(_import_sites(incoming))
-        or 1
-    )
+    incoming_count = int(incoming.get("site_count") or len(_import_sites(incoming)) or 1)
     meta["site_count"] = int(meta.get("site_count") or 0) + max(1, incoming_count)
 
 
@@ -1033,8 +1023,10 @@ def _find_imported_symbol(
         symbol = matches[0]
         if symbol.kind == "module":
             return None, symbol.qualified_name, "module"
-        return symbol.id, symbol.qualified_name, (
-            "type" if symbol.kind in ("class", "interface", "enum") else "symbol"
+        return (
+            symbol.id,
+            symbol.qualified_name,
+            ("type" if symbol.kind in ("class", "interface", "enum") else "symbol"),
         )
     shortest = min(symbol.qualified_name.count(".") for symbol in matches)
     preferred = [symbol for symbol in matches if symbol.qualified_name.count(".") == shortest]
@@ -1042,8 +1034,10 @@ def _find_imported_symbol(
         symbol = preferred[0]
         if symbol.kind == "module":
             return None, symbol.qualified_name, "module"
-        return symbol.id, symbol.qualified_name, (
-            "type" if symbol.kind in ("class", "interface", "enum") else "symbol"
+        return (
+            symbol.id,
+            symbol.qualified_name,
+            ("type" if symbol.kind in ("class", "interface", "enum") else "symbol"),
         )
     return None, None, "module"
 
@@ -1058,9 +1052,7 @@ async def _resolve_imports(
 ]:
     """两遍解析：先回填 file_imports.target_file_id，再构造本地名绑定。"""
     files = list(
-        (
-            await db.execute(select(RepoFile).where(RepoFile.index_job_id == job.id))
-        ).scalars()
+        (await db.execute(select(RepoFile).where(RepoFile.index_job_id == job.id))).scalars()
     )
     file_by_id = {file.id: file for file in files}
     module_to_files: dict[str, list[RepoFile]] = {}
@@ -1071,9 +1063,7 @@ async def _resolve_imports(
             module_to_files.setdefault(key, []).append(file)
 
     imports = list(
-        (
-            await db.execute(select(FileImport).where(FileImport.index_job_id == job.id))
-        ).scalars()
+        (await db.execute(select(FileImport).where(FileImport.index_job_id == job.id))).scalars()
     )
     decisions: list[tuple[FileImport, RepoFile, str, str]] = []
     target_file_ids: set[uuid.UUID] = set()
@@ -1169,9 +1159,7 @@ def _lookup_bound_symbol(
             return None, ResolutionStatus.AMBIGUOUS.value
     if binding.kind == "module":
         shortest = min(symbol.qualified_name.count(".") for symbol in matches)
-        preferred = [
-            symbol for symbol in matches if symbol.qualified_name.count(".") == shortest
-        ]
+        preferred = [symbol for symbol in matches if symbol.qualified_name.count(".") == shortest]
         if len(preferred) == 1:
             return preferred[0].id, ResolutionStatus.RESOLVED.value
         if len(preferred) > 1:
@@ -1278,13 +1266,11 @@ def _resolve_target(
     # 2) 接收者是通过 import 绑定的模块 / 类型：obj.method() / Class.method()。
     receiver = str(meta.get("receiver") or "").strip()
     if receiver:
-        receiver_binding = import_bindings.get(
-            (source_file_id, receiver)
-        ) or import_bindings.get((source_file_id, receiver.rsplit(".", 1)[-1]))
+        receiver_binding = import_bindings.get((source_file_id, receiver)) or import_bindings.get(
+            (source_file_id, receiver.rsplit(".", 1)[-1])
+        )
         if receiver_binding is not None:
-            bound_id, bound_status = _lookup_bound_symbol(
-                receiver_binding, simple, symbols_by_file
-            )
+            bound_id, bound_status = _lookup_bound_symbol(receiver_binding, simple, symbols_by_file)
             if bound_id is not None:
                 return bound_id, bound_status
             if bound_status == ResolutionStatus.AMBIGUOUS.value:

@@ -20,9 +20,7 @@ async def start_index(
     db: AsyncSession = Depends(get_db),
 ) -> IndexJobOut:
     workspace = await workspace_service.get_workspace(db, workspace_id)
-    job = await index_service.start_index(
-        db, workspace, payload.force, payload.chunk_strategy
-    )
+    job = await index_service.start_index(db, workspace, payload.force, payload.chunk_strategy)
     background_tasks.add_task(index_service.run_index_job, job.id)
     return IndexJobOut.model_validate(job)
 

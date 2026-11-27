@@ -376,9 +376,7 @@ def test_summarize_command_output_truncates_and_persists_full_log(tmp_path: Path
 async def test_execution_service_persists_oversized_output_and_sets_log_path(
     tmp_path: Path,
 ) -> None:
-    script = (
-        "print('BEGIN_MARKER_' + ('X' * 7000) + '_END_FAILURE_MARKER')"
-    )
+    script = "print('BEGIN_MARKER_' + ('X' * 7000) + '_END_FAILURE_MARKER')"
     svc = ExecutionService(sandbox_mode="subprocess")
     result = await svc.execute(
         ExecutionRequest(
@@ -408,7 +406,11 @@ async def test_execution_service_timeout_terminates_process(tmp_path: Path) -> N
     svc = ExecutionService(sandbox_mode="subprocess")
     result = await svc.execute(
         ExecutionRequest(
-            command=[sys.executable, "-c", "import time; print('STARTED', flush=True); time.sleep(20)"],
+            command=[
+                sys.executable,
+                "-c",
+                "import time; print('STARTED', flush=True); time.sleep(20)",
+            ],
             cwd=tmp_path,
             origin=ExecutionOrigin.COMMAND,
             timeout_s=1.0,

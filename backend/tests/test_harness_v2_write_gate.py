@@ -119,9 +119,7 @@ async def gate_keys(db_session):
             )
         )
         await db_session.execute(
-            delete(LedgerEventRecord).where(
-                LedgerEventRecord.stream_id == values.event_stream
-            )
+            delete(LedgerEventRecord).where(LedgerEventRecord.stream_id == values.event_stream)
         )
         await db_session.commit()
 
@@ -200,9 +198,7 @@ async def test_guard_denial_writes_zero_files(tmp_path: Path) -> None:
 def test_approval_request_id_is_deterministic() -> None:
     assert approval_request_id("call-1") == "approval-apply_patch-call-1"
     assert approval_request_id("call-1") == approval_request_id("call-1")
-    assert approval_request_id("call-1", tool="write_file") == (
-        "approval-write_file-call-1"
-    )
+    assert approval_request_id("call-1", tool="write_file") == ("approval-write_file-call-1")
     with pytest.raises(ValueError, match="call_id"):
         approval_request_id("   ")
 
@@ -244,9 +240,7 @@ async def test_request_apply_approval_is_idempotent(db_session, gate_keys) -> No
 
 
 @_PG_MARK
-async def test_unapproved_apply_rejects_and_writes_nothing(
-    db_session, gate_keys, tmp_path
-) -> None:
+async def test_unapproved_apply_rejects_and_writes_nothing(db_session, gate_keys, tmp_path) -> None:
     root, target = _workspace(tmp_path)
     store = ApprovalStore(db_session)
     row = await request_apply_approval(
@@ -276,9 +270,7 @@ async def test_unapproved_apply_rejects_and_writes_nothing(
 
 
 @_PG_MARK
-async def test_rejected_decision_never_writes(
-    db_session, gate_keys, tmp_path
-) -> None:
+async def test_rejected_decision_never_writes(db_session, gate_keys, tmp_path) -> None:
     root, target = _workspace(tmp_path)
     store = ApprovalStore(db_session)
     row = await request_apply_approval(
@@ -297,7 +289,9 @@ async def test_rejected_decision_never_writes(
     assert await store.is_executable(request_id) is False
     with pytest.raises(ApplyRejectedError, match="not executable"):
         await execute_approved_apply(
-            store, _decision(request_id, ApprovalOutcome.REJECTED), overlay=overlay,
+            store,
+            _decision(request_id, ApprovalOutcome.REJECTED),
+            overlay=overlay,
             workspace_root=root,
         )
     assert target.read_text(encoding="utf-8") == "original content\n"
@@ -345,9 +339,7 @@ async def test_allowed_once_with_human_gate_writes_and_records_event(
     assert written == ["existing.txt", "notes/new.txt"]
     # 真实落盘内容正确（含新目录）。
     assert target.read_text(encoding="utf-8") == "replaced entirely\n"
-    assert (root / "notes" / "new.txt").read_text(
-        encoding="utf-8"
-    ) == "created by apply_patch\n"
+    assert (root / "notes" / "new.txt").read_text(encoding="utf-8") == "created by apply_patch\n"
 
     events = await ledger.window(gate_keys.event_stream)
     assert len(events) == 1
@@ -390,7 +382,9 @@ async def test_pipeline_full_chain_zero_side_effect_then_one_apply(
     async def counting_apply(_decision: ApprovalDecision | None) -> list[str]:
         calls.append(_decision)
         return await execute_approved_apply(
-            store, _decision, overlay=overlay_by_run["overlay"],
+            store,
+            _decision,
+            overlay=overlay_by_run["overlay"],
             workspace_root=root,
         )
 
@@ -435,9 +429,7 @@ async def test_pipeline_full_chain_zero_side_effect_then_one_apply(
     assert len(calls) == 1  # executor（ApplyGate 落盘）恰好执行 1 次
     assert calls[0] is decision
     assert target.read_text(encoding="utf-8") == "replaced entirely\n"
-    assert (root / "notes" / "new.txt").read_text(
-        encoding="utf-8"
-    ) == "created by apply_patch\n"
+    assert (root / "notes" / "new.txt").read_text(encoding="utf-8") == "created by apply_patch\n"
 
 
 @_PG_MARK
@@ -508,9 +500,7 @@ async def test_run_builtin_apply_patch_returns_pending_shape_without_writing(
     assert output["tool"] == "apply_patch"
     assert output["paths"] == ["existing.txt", "notes/new.txt"]
     assert output["request_id"].startswith("approval-apply_patch-tool-call-")
-    assert output["error"] is not None and output["error"].startswith(
-        "approval_unavailable"
-    )
+    assert output["error"] is not None and output["error"].startswith("approval_unavailable")
     # 真实文件系统未变。
     assert target.read_text(encoding="utf-8") == "original content\n"
     assert not (root / "notes").exists()

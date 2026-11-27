@@ -92,9 +92,7 @@ def load_sse_fixture() -> dict[str, Any]:
 
 def test_reverse_map_is_inverse_of_sse_compat() -> None:
     """V1_TO_LEDGER 覆盖全部 8 个 v1 事件名，且与 sse_compat 互逆。"""
-    fixture_events = {
-        item["event"] for item in load_sse_fixture()["events"]
-    }
+    fixture_events = {item["event"] for item in load_sse_fixture()["events"]}
     assert set(sse_ingest.V1_TO_LEDGER) == fixture_events
     assert fixture_events == set(sse_compat.V1_EVENTS)
     for v1_name, ledger_type in sse_ingest.V1_TO_LEDGER.items():
@@ -133,13 +131,16 @@ def test_each_v1_event_translates_to_model_valid_ledger_event(v1_name: str) -> N
 def test_unknown_v1_event_names_return_empty() -> None:
     """非 v1 事件名（含内部事件）返回 []：不猜、不编造 ledger 类型。"""
     for name in ("persisted", "reasoning", "baseline", "", "unknown"):
-        assert sse_ingest.v1_event_to_ledger_events(
-            name,
-            {"text": "x"},
-            stream_id="s",
-            workspace_id="w",
-            seq=1,
-        ) == [], name
+        assert (
+            sse_ingest.v1_event_to_ledger_events(
+                name,
+                {"text": "x"},
+                stream_id="s",
+                workspace_id="w",
+                seq=1,
+            )
+            == []
+        ), name
 
 
 def test_transient_events_can_be_marked_not_model_visible() -> None:
@@ -245,17 +246,13 @@ async def _delete_ledger_rows(db_session, conversation_id: uuid.UUID) -> None:
         )
     )
     await db_session.execute(
-        delete(ProjectionSnapshotRecord).where(
-            ProjectionSnapshotRecord.stream_id == stream_id
-        )
+        delete(ProjectionSnapshotRecord).where(ProjectionSnapshotRecord.stream_id == stream_id)
     )
     await db_session.commit()
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_stream_ingests_step_events_and_keeps_wire_shape(
-    db_session, workspace
-) -> None:
+async def test_stream_ingests_step_events_and_keeps_wire_shape(db_session, workspace) -> None:
     """跑一轮带工具的 SSE：ingest 写 run/step，钩子写 2 条终态事件，wire 不变。"""
     from test_harness_v2_contracts import SSE_MINIMUM_FIELDS
 
@@ -272,9 +269,7 @@ async def test_stream_ingests_step_events_and_keeps_wire_shape(
     gateway = _stub_gateway(content="工具回答内容", tool_calls=tool_calls)
     gateway.complete_with_tools = AsyncMock(
         side_effect=[
-            ToolLLMResult(
-                content="", tool_calls=tool_calls, tokens_in=10, tokens_out=5
-            ),
+            ToolLLMResult(content="", tool_calls=tool_calls, tokens_in=10, tokens_out=5),
             ToolLLMResult(content="工具回答内容", tokens_in=20, tokens_out=10),
         ]
     )
@@ -289,9 +284,7 @@ async def test_stream_ingests_step_events_and_keeps_wire_shape(
         await _delete_ledger_rows(db_session, conv_id)
 
     # ---- wire 形状：meta / done 键集合与 v1 权威清单一致，不新增 key。
-    fixture_events = {
-        item["event"]: item["data"] for item in load_sse_fixture()["events"]
-    }
+    fixture_events = {item["event"]: item["data"] for item in load_sse_fixture()["events"]}
     assert events, "流必须产出事件"
     first_name, meta_payload = events[0]
     assert first_name == "meta"
@@ -310,9 +303,7 @@ async def test_stream_ingests_step_events_and_keeps_wire_shape(
     assert types.count("user/message") == 1
     assert types.count("assistant/message") == 1
     # ingest 的事件 payload 与 wire payload 一致（原样透传）。
-    step_payloads = [
-        event.payload for event in window if event.type == "run/step"
-    ]
+    step_payloads = [event.payload for event in window if event.type == "run/step"]
     assert step_payloads, "至少登记一条 step"
     wire_step_payloads = [payload for name, payload in events if name == "step"]
     for payload in step_payloads:
@@ -323,9 +314,7 @@ async def test_stream_ingests_step_events_and_keeps_wire_shape(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_ingest_failure_is_fail_closed(
-    db_session, workspace, monkeypatch
-) -> None:
+async def test_ingest_failure_is_fail_closed(db_session, workspace, monkeypatch) -> None:
     """append 抛异常：SSE 仍完整、done 正常、事件缺失但降级计数 +N。"""
 
     async def boom(*args, **kwargs):
@@ -337,21 +326,15 @@ async def test_ingest_failure_is_fail_closed(
     gateway = _stub_gateway(content="fail-closed 回答内容", tool_calls=tool_calls)
     gateway.complete_with_tools = AsyncMock(
         side_effect=[
-            ToolLLMResult(
-                content="", tool_calls=tool_calls, tokens_in=10, tokens_out=5
-            ),
+            ToolLLMResult(content="", tool_calls=tool_calls, tokens_in=10, tokens_out=5),
             ToolLLMResult(content="fail-closed 回答内容", tokens_in=20, tokens_out=10),
         ]
     )
     original = chat_stream.LLMGateway
     chat_stream.LLMGateway = lambda: gateway
 
-    before_ingest = metrics.snapshot().get(
-        chat_stream.INGEST_FAILURE_METRIC, {}
-    ).get("count", 0)
-    before_hook = (
-        metrics.snapshot().get("chat.ledger_record_failed", {}).get("count", 0)
-    )
+    before_ingest = metrics.snapshot().get(chat_stream.INGEST_FAILURE_METRIC, {}).get("count", 0)
+    before_hook = metrics.snapshot().get("chat.ledger_record_failed", {}).get("count", 0)
     monkeypatch.setattr(LedgerStore, "append", boom)
     try:
         # 不包 pytest.raises：ingest / 钩子的异常若向上抛，这里直接 FAIL。
@@ -374,12 +357,8 @@ async def test_ingest_failure_is_fail_closed(
     assert [event.type for event in window] == []
 
     # 降级计数：ingest 每个可登记事件 +1；钩子整体失败 +1。
-    after_ingest = metrics.snapshot().get(
-        chat_stream.INGEST_FAILURE_METRIC, {}
-    ).get("count", 0)
-    after_hook = (
-        metrics.snapshot().get("chat.ledger_record_failed", {}).get("count", 0)
-    )
+    after_ingest = metrics.snapshot().get(chat_stream.INGEST_FAILURE_METRIC, {}).get("count", 0)
+    after_hook = metrics.snapshot().get("chat.ledger_record_failed", {}).get("count", 0)
     ingest_attempts = sum(1 for name, _ in events if name == "step")
     assert ingest_attempts >= 1
     assert after_ingest == before_ingest + ingest_attempts
@@ -404,9 +383,7 @@ _NON_PRODUCTION_MESSAGE_WRITERS = {
 }
 
 #: 合法 writer 全集 = 生产 ∪ 非生产（原「封闭集」升级为**显式白名单**）。
-_ALLOWED_MESSAGE_WRITERS = (
-    _PRODUCTION_MESSAGE_WRITERS | _NON_PRODUCTION_MESSAGE_WRITERS
-)
+_ALLOWED_MESSAGE_WRITERS = _PRODUCTION_MESSAGE_WRITERS | _NON_PRODUCTION_MESSAGE_WRITERS
 
 
 def test_messages_writers_are_a_closed_set() -> None:

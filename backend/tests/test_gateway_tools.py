@@ -66,6 +66,7 @@ async def test_complete_with_tools_parses_tool_calls(monkeypatch: pytest.MonkeyP
             return FakeResponse()
 
     from app.ai import http as _ai_http
+
     monkeypatch.setattr(_ai_http, "_client", FakeClient())
     config = replace(env_config(), llm_api_key="sk-test", llm_model="test-model")
     tools = [{"type": "function", "function": {"name": "search_code"}}]

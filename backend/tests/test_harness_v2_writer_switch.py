@@ -63,9 +63,7 @@ async def conversation(db_session, workspace):
     try:
         yield conversation
     finally:
-        await db_session.execute(
-            delete(Message).where(Message.conversation_id == conversation_id)
-        )
+        await db_session.execute(delete(Message).where(Message.conversation_id == conversation_id))
         await db_session.execute(
             delete(LedgerEventRecord).where(
                 or_(
@@ -75,13 +73,9 @@ async def conversation(db_session, workspace):
             )
         )
         await db_session.execute(
-            delete(ProjectionSnapshotRecord).where(
-                ProjectionSnapshotRecord.stream_id == stream_id
-            )
+            delete(ProjectionSnapshotRecord).where(ProjectionSnapshotRecord.stream_id == stream_id)
         )
-        await db_session.execute(
-            delete(Conversation).where(Conversation.id == conversation_id)
-        )
+        await db_session.execute(delete(Conversation).where(Conversation.id == conversation_id))
         await db_session.commit()
 
 
@@ -123,13 +117,14 @@ def _stub_gateway(content: str = "回答正文") -> MagicMock:
 
     gateway.stream = _stream
     gateway.complete = AsyncMock(
-        return_value=LLMResult(
-            content=content, model="test-model", tokens_in=100, tokens_out=50
-        )
+        return_value=LLMResult(content=content, model="test-model", tokens_in=100, tokens_out=50)
     )
     gateway.complete_with_tools = AsyncMock(
         return_value=ToolLLMResult(
-            content="", model="test-model", tokens_in=100, tokens_out=50,
+            content="",
+            model="test-model",
+            tokens_in=100,
+            tokens_out=50,
             tool_calls=None,
         )
     )
@@ -187,9 +182,7 @@ async def test_default_false_writer_unchanged(db_session, conversation) -> None:
 # ------------------------------------------------- 2. True：投影写、无重复行
 
 
-async def test_true_projects_without_duplicate_rows(
-    db_session, conversation, monkeypatch
-) -> None:
+async def test_true_projects_without_duplicate_rows(db_session, conversation, monkeypatch) -> None:
     """True：投影路径写 messages，行数 == 预期 2 行（无双写），ledger 正确。"""
     monkeypatch.setattr(settings, "chat_ledger_projection_writer", True)
     conversation_id = conversation.id
@@ -261,8 +254,7 @@ async def test_true_sse_persisted_has_message_id(
         store = LedgerStore(check)
         window = await store.window(str(conversation_id))
         message_events = [
-            event for event in window
-            if event.type in {"user/message", "assistant/message"}
+            event for event in window if event.type in {"user/message", "assistant/message"}
         ]
         assert [event.type for event in message_events] == [
             "user/message",
@@ -273,9 +265,7 @@ async def test_true_sse_persisted_has_message_id(
 # --------------------------------------------- 4. 开关切换不损坏历史数据
 
 
-async def test_toggle_does_not_corrupt_history(
-    db_session, conversation, monkeypatch
-) -> None:
+async def test_toggle_does_not_corrupt_history(db_session, conversation, monkeypatch) -> None:
     """默认跑一轮 → 切 True 跑第二轮：历史行不串位、不损坏。"""
     conversation_id = conversation.id
     workspace_id = conversation.workspace_id

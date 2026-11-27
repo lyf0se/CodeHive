@@ -75,15 +75,11 @@ def build_plan(
     snapshot_id: str = SNAPSHOT,
     freshness: str = "strict",
 ) -> QueryPlan:
-    return build_query_plan(
-        query_id, "locate", snapshot_id, "find login bug", freshness=freshness
-    )
+    return build_query_plan(query_id, "locate", snapshot_id, "find login bug", freshness=freshness)
 
 
 def build_pack(query_id: str = "query-1", snapshot_id: str = SNAPSHOT) -> EvidencePack:
-    return build_evidence_pack(
-        "pack-1", query_id, snapshot_id, [make_hit()], created_at=NOW
-    )
+    return build_evidence_pack("pack-1", query_id, snapshot_id, [make_hit()], created_at=NOW)
 
 
 # ---------------------------------------------------------------------------
@@ -248,10 +244,7 @@ def test_K2_rejects_item_missing_any_required_field(field: str, patch: dict) -> 
 
 def test_K3_unverified_refs_are_explicitly_visible() -> None:
     pack = build_pack()
-    answer = (
-        "见 backend/auth/service.py:20 与 backend/auth/service.py:12-30，"
-        "另有 missing.java:1"
-    )
+    answer = "见 backend/auth/service.py:20 与 backend/auth/service.py:12-30，另有 missing.java:1"
     result = verify_answer(answer, pack)
     assert isinstance(result, AnswerVerification)
     assert len(result.verified) == 1
@@ -264,10 +257,7 @@ def test_K3_unverified_refs_are_explicitly_visible() -> None:
 
 def test_K3_repeated_citations_are_deduplicated() -> None:
     pack = build_pack()
-    answer = (
-        "backend/auth/service.py:20 backend/auth/service.py:12-30 "
-        "backend/auth/service.py:20"
-    )
+    answer = "backend/auth/service.py:20 backend/auth/service.py:12-30 backend/auth/service.py:20"
     result = verify_answer(answer, pack)
     assert len(result.verified) == 1  # 重复引用去重仍生效
     assert result.unverified == ()
@@ -294,9 +284,7 @@ def _fp(
 def test_K5_drift_emits_knowledge_stale_ledger_event() -> None:
     before = _fp()
     after = _fp(git_head="head-b")  # 运行中 git_head 变化
-    event = detect_source_drift(
-        before, after, event_id="evt-stale-1", workspace_id=WORKSPACE
-    )
+    event = detect_source_drift(before, after, event_id="evt-stale-1", workspace_id=WORKSPACE)
     assert event is not None
     assert isinstance(event, LedgerEvent)
     assert event.type == "knowledge/stale"

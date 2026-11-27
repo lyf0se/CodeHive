@@ -50,9 +50,7 @@ def _protect_real_ai_settings():
         engine = create_async_engine(settings.database_url)
         try:
             async with engine.connect() as connection:
-                result = await connection.execute(
-                    text("SELECT * FROM ai_settings WHERE id = 1")
-                )
+                result = await connection.execute(text("SELECT * FROM ai_settings WHERE id = 1"))
                 row = result.mappings().first()
                 return dict(row) if row else None
         finally:
@@ -122,7 +120,5 @@ async def workspace(db_session, tmp_path):
     try:
         yield workspace
     finally:
-        await db_session.execute(
-            delete(Workspace).where(Workspace.id == workspace.id)
-        )
+        await db_session.execute(delete(Workspace).where(Workspace.id == workspace.id))
         await db_session.commit()

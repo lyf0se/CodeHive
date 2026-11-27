@@ -45,9 +45,7 @@ async def test_open_worktree_registers_a_workspace(
     db_session, workspace, repo: Path, tmp_path: Path
 ) -> None:
     managed = tmp_path / "managed"
-    created = await git_service.create_worktree(
-        repo, "demo", worktree_root=managed
-    )
+    created = await git_service.create_worktree(repo, "demo", worktree_root=managed)
     opened: Workspace | None = None
     try:
         opened = await workspace_service.open_worktree(
@@ -64,9 +62,7 @@ async def test_open_worktree_registers_a_workspace(
         assert again.id == opened.id
     finally:
         if opened is not None:
-            await db_session.execute(
-                delete(Workspace).where(Workspace.id == opened.id)
-            )
+            await db_session.execute(delete(Workspace).where(Workspace.id == opened.id))
             await db_session.commit()
 
 

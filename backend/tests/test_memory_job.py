@@ -11,9 +11,7 @@ from app.models.enums import MessageRole
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
-async def test_run_extract_job_persists_observations(
-    db_session, workspace, monkeypatch
-) -> None:
+async def test_run_extract_job_persists_observations(db_session, workspace, monkeypatch) -> None:
     conversation = Conversation(workspace_id=workspace.id, title="记忆任务测试")
     db_session.add(conversation)
     await db_session.flush()
@@ -57,15 +55,11 @@ async def test_run_extract_job_persists_observations(
                 )
             )
 
-    monkeypatch.setattr(
-        memory_extract, "LLMGateway", lambda *args, **kwargs: FakeGateway()
-    )
+    monkeypatch.setattr(memory_extract, "LLMGateway", lambda *args, **kwargs: FakeGateway())
 
     await memory_extract.run_extract_job(job.id)
 
     await db_session.refresh(job)
     assert job.status == "done"
-    hits = await memory_store.retrieve_memories(
-        db_session, workspace.id, "接口", limit=5
-    )
+    hits = await memory_store.retrieve_memories(db_session, workspace.id, "接口", limit=5)
     assert any(hit.entry.title == "接口使用 SSE" for hit in hits)

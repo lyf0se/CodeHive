@@ -805,9 +805,7 @@ def test_unique_keys_reject_duplicates(sqlite_engine) -> None:
             ArtifactRecord,
             "artifacts",
             "artifact_id",
-            lambda key: ArtifactRecord(
-                artifact_id=key, kind="report", content_hash="0" * 64
-            ),
+            lambda key: ArtifactRecord(artifact_id=key, kind="report", content_hash="0" * 64),
         ),
     )
 

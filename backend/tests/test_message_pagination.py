@@ -40,9 +40,7 @@ async def _seed(db_session, workspace, count: int = 5):
 async def test_list_messages_returns_newest_page_ascending(db_session, workspace) -> None:
     conversation, messages = await _seed(db_session, workspace, count=5)
 
-    rows = await persist.list_messages(
-        db_session, workspace.id, conversation.id, limit=2
-    )
+    rows = await persist.list_messages(db_session, workspace.id, conversation.id, limit=2)
 
     # 最新 2 条，但仍按时间升序返回
     assert [row.content for row in rows] == ["msg-3", "msg-4"]
@@ -71,9 +69,7 @@ async def test_list_messages_before_cursor_pages_backwards(db_session, workspace
     assert empty == []
 
 
-async def test_list_messages_same_timestamp_uses_id_tiebreak(
-    db_session, workspace
-) -> None:
+async def test_list_messages_same_timestamp_uses_id_tiebreak(db_session, workspace) -> None:
     """同一时间戳的多条消息：游标按 (created_at, id) 比较，不跳漏不重复。"""
     conversation = Conversation(workspace_id=workspace.id, title="tie")
     db_session.add(conversation)

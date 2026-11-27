@@ -113,9 +113,7 @@ class ApprovalStore:
         record = await self._record(request_id, refresh=True)
         return None if record is None else _to_dict(record)
 
-    async def list_pending(
-        self, stream_id: str, *, limit: int = 50
-    ) -> list[dict[str, Any]]:
+    async def list_pending(self, stream_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
         """返回该 stream 的 pending 请求，按 ``created_at`` 升序。
 
         已 decided（含 ``unavailable``）的请求不会出现在结果里。
@@ -129,9 +127,7 @@ class ApprovalStore:
                     ApprovalRequestRecord.stream_id == stream_id,
                     ApprovalRequestRecord.status == PENDING,
                 )
-                .order_by(
-                    ApprovalRequestRecord.created_at, ApprovalRequestRecord.id
-                )
+                .order_by(ApprovalRequestRecord.created_at, ApprovalRequestRecord.id)
                 .limit(limit)
             )
         ).all()
@@ -171,9 +167,7 @@ class ApprovalStore:
                 f"got {decision.request_id!r}"
             )
 
-        effective_seq = (
-            decision.decided_seq if decided_seq is None else decided_seq
-        )
+        effective_seq = decision.decided_seq if decided_seq is None else decided_seq
         result = await self._session.execute(
             update(ApprovalRequestRecord)
             .where(
@@ -203,9 +197,7 @@ class ApprovalStore:
             raise KeyError(f"unknown approval request_id: {request_id!r}")
         raise ValueError("approval already decided")
 
-    async def consume(
-        self, request_id: str, *, consumed_by: str | None = None
-    ) -> bool:
+    async def consume(self, request_id: str, *, consumed_by: str | None = None) -> bool:
         """原子认领 ``allowed-once`` 的执行权；True=本 worker 获得执行权。
 
         条件 UPDATE：``WHERE request_id=:rid AND status='decided' AND
@@ -232,9 +224,7 @@ class ApprovalStore:
         await self._session.flush()
         return result.rowcount == 1
 
-    async def expire(
-        self, request_id: str, *, decided_seq: int | None = None
-    ) -> dict[str, Any]:
+    async def expire(self, request_id: str, *, decided_seq: int | None = None) -> dict[str, Any]:
         """把 pending 请求置为 ``decided`` + ``outcome="unavailable"``。
 
         超时**不是允许**。已 decided 的请求原样返回，绝不改写既有决定。
@@ -262,11 +252,7 @@ class ApprovalStore:
         该语义）。判断「此刻还能不能真正执行」必须用 :meth:`is_executable_once`。
         """
         record = await self._record(request_id, refresh=True)
-        return (
-            record is not None
-            and record.status == DECIDED
-            and record.outcome == ALLOWED_ONCE
-        )
+        return record is not None and record.status == DECIDED and record.outcome == ALLOWED_ONCE
 
     async def is_executable_once(self, request_id: str) -> bool:
         """``decided`` + ``allowed-once`` + **尚未被消费** 才返回 True。
@@ -284,9 +270,7 @@ class ApprovalStore:
 
     # ---------------------------------------------------------------- expire
 
-    async def expire_overdue(
-        self, *, now: datetime | None = None, limit: int = 100
-    ) -> int:
+    async def expire_overdue(self, *, now: datetime | None = None, limit: int = 100) -> int:
         """把 ``expires_at < now`` 的 pending 批量置为 unavailable，返回处理条数。
 
         只处理 pending；已 decided（含 rejected / allowed-once）永不改写。未过期
@@ -303,9 +287,7 @@ class ApprovalStore:
                     ApprovalRequestRecord.expires_at.is_not(None),
                     ApprovalRequestRecord.expires_at < effective_now,
                 )
-                .order_by(
-                    ApprovalRequestRecord.expires_at, ApprovalRequestRecord.id
-                )
+                .order_by(ApprovalRequestRecord.expires_at, ApprovalRequestRecord.id)
                 .limit(limit)
             )
         ).all()
@@ -348,9 +330,7 @@ def _to_dict(record: ApprovalRequestRecord) -> dict[str, Any]:
         "outcome": record.outcome,
         "asked_seq": record.asked_seq,
         "decided_seq": record.decided_seq,
-        "expires_at": _ensure_aware(record.expires_at)
-        if record.expires_at is not None
-        else None,
+        "expires_at": _ensure_aware(record.expires_at) if record.expires_at is not None else None,
         "payload": record.payload,
     }
 

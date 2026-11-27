@@ -104,12 +104,15 @@ async def _run_fork_skill(
     if skill is None:
         return
     step_id = f"subagent-{uuid.uuid4().hex[:8]}"
-    yield "step", {
-        "id": step_id,
-        "tool": "run_subagent",
-        "status": "running",
-        "args": skill.name,
-    }
+    yield (
+        "step",
+        {
+            "id": step_id,
+            "tool": "run_subagent",
+            "status": "running",
+            "args": skill.name,
+        },
+    )
     root = Path(prepared.root)
     result = await subagents.run_task(
         gateway,
@@ -119,12 +122,15 @@ async def _run_fork_skill(
         description=skill.name,
         extra_system=render_instructions(root),
     )
-    yield "step", {
-        "id": step_id,
-        "tool": "run_subagent",
-        "status": "done" if result.ok else "error",
-        "summary": f"{result.rounds} rounds / {len(result.steps)} tool calls",
-    }
+    yield (
+        "step",
+        {
+            "id": step_id,
+            "tool": "run_subagent",
+            "status": "done" if result.ok else "error",
+            "summary": f"{result.rounds} rounds / {len(result.steps)} tool calls",
+        },
+    )
     text = sanitize_model_text(result.content or result.error)
     if text:
         yield "delta", {"text": text}
@@ -157,11 +163,7 @@ async def _chat_tool_set(
     """
     names = _allowed_tool_names(allowed or [])
     lower_allowed = {item.strip().lower() for item in allowed or []}
-    hidden = (
-        set()
-        if settings.memory_v2_enabled
-        else {"search_memory", "get_memory"}
-    )
+    hidden = set() if settings.memory_v2_enabled else {"search_memory", "get_memory"}
     blocked = PLAN_MODE_BLOCKED if plan_mode else frozenset()
     tools: list[dict[str, Any]] = [
         schema
@@ -239,9 +241,7 @@ async def _execute_tool(
                 "conversation_id": prepared.conversation_id,
                 "human_gate_passed": human_gate_passed,
                 "workspace_root": (
-                    Path(prepared.workspace_root)
-                    if prepared.workspace_root
-                    else None
+                    Path(prepared.workspace_root) if prepared.workspace_root else None
                 ),
                 "require_isolation": bool(prepared.require_isolation),
                 "terminal_shell": str(getattr(prepared, "terminal_shell", None) or "powershell"),
@@ -267,8 +267,7 @@ def _apply_interjections(
             {
                 "role": "user",
                 "content": (
-                    "用户在你执行任务时插话，请把它作为新的用户要求纳入本轮：\n"
-                    f"{item['text']}"
+                    f"用户在你执行任务时插话，请把它作为新的用户要求纳入本轮：\n{item['text']}"
                 ),
             }
         )
@@ -287,7 +286,6 @@ def _interjection_step(item: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     )
 
 
-
 def _resolve_context_window(gateway: Any) -> int:
     """从网关安全解析模型上下文窗口上限；在 Mock 或旧网关替身上自动回退 128_000。"""
     cap_fn = getattr(gateway, "capabilities_for", None)
@@ -302,7 +300,9 @@ def _resolve_context_window(gateway: Any) -> int:
     return 128_000
 
 
-def _mask_stale_tool_observations(messages: list[dict[str, Any]], keep_recent_rounds: int = 2) -> None:
+def _mask_stale_tool_observations(
+    messages: list[dict[str, Any]], keep_recent_rounds: int = 2
+) -> None:
     """单轮内滑动窗口折叠：将早于最近 N 轮的超长工具输出压缩为紧凑占位符。"""
     assistant_indices = [i for i, m in enumerate(messages) if m.get("role") == "assistant"]
     if len(assistant_indices) <= keep_recent_rounds:
@@ -314,11 +314,14 @@ def _mask_stale_tool_observations(messages: list[dict[str, Any]], keep_recent_ro
             content_str = str(msg.get("content") or "")
             if len(content_str) > 1200:
                 first_line = content_str.splitlines()[0][:200] if content_str else ""
-                msg["content"] = json.dumps({
-                    "ok": True,
-                    "_masked": True,
-                    "summary": f"{first_line}... [Earlier tool output folded ({len(content_str)} chars); re-read if exact lines needed]",
-                }, ensure_ascii=False)
+                msg["content"] = json.dumps(
+                    {
+                        "ok": True,
+                        "_masked": True,
+                        "summary": f"{first_line}... [Earlier tool output folded ({len(content_str)} chars); re-read if exact lines needed]",
+                    },
+                    ensure_ascii=False,
+                )
 
 
 def _parse_tool_args(raw: str) -> dict[str, Any]:
@@ -379,16 +382,12 @@ def _record_tracker_outcome(
                 else ([target] if target else [""])
             )
             diags = (
-                output.get("diagnostics")
-                if isinstance(output.get("diagnostics"), list)
-                else None
+                output.get("diagnostics") if isinstance(output.get("diagnostics"), list) else None
             )
             for path in written_paths:
                 if diags and any(isinstance(d, dict) and "path" in d for d in diags):
                     file_diags = [
-                        d
-                        for d in diags
-                        if isinstance(d, dict) and str(d.get("path") or "") == path
+                        d for d in diags if isinstance(d, dict) and str(d.get("path") or "") == path
                     ]
                 else:
                     file_diags = diags
@@ -420,9 +419,7 @@ def _record_tracker_outcome(
         return None
     if output.get("pending_approval") or _is_user_rejection(output):
         return None
-    return tracker.record_tool_error(
-        tool_name, target, str(output.get("error") or "tool failed")
-    )
+    return tracker.record_tool_error(tool_name, target, str(output.get("error") or "tool failed"))
 
 
 async def _run_tool_loop(
@@ -482,11 +479,7 @@ async def _run_tool_loop(
             if result.content and result.content.strip():
                 yield "part", {"kind": "text", "text": result.content.strip()}
         else:
-            injected = (
-                _apply_interjections(messages, stream)
-                if stream is not None
-                else []
-            )
+            injected = _apply_interjections(messages, stream) if stream is not None else []
             if injected:
                 for item in injected:
                     yield _interjection_step(item)
@@ -524,12 +517,15 @@ async def _run_tool_loop(
             }
         )
         for call in calls:
-            yield "step", {
-                "id": call.id,
-                "tool": call.name,
-                "status": "running",
-                "args": summarize_arguments(call.arguments),
-            }
+            yield (
+                "step",
+                {
+                    "id": call.id,
+                    "tool": call.name,
+                    "status": "running",
+                    "args": summarize_arguments(call.arguments),
+                },
+            )
             await asyncio.sleep(0.03)
 
         # 同一批里的多个子代理并发执行，结果按 tool_call_id 回收。
@@ -541,20 +537,21 @@ async def _run_tool_loop(
         pending_doom_msgs: list[str] = []
         try:
             for call in calls:
-                pre_hook = await hooks.pre_tool(
-                    Path(prepared.root), call.name, call.arguments
-                )
+                pre_hook = await hooks.pre_tool(Path(prepared.root), call.name, call.arguments)
                 if not pre_hook.allowed:
                     output = {
                         "ok": False,
                         "error": f"blocked by hook: {pre_hook.reason}",
                     }
-                    yield "step", {
-                        "id": call.id,
-                        "tool": call.name,
-                        "status": "error",
-                        "summary": f"blocked by hook: {pre_hook.reason}"[:160],
-                    }
+                    yield (
+                        "step",
+                        {
+                            "id": call.id,
+                            "tool": call.name,
+                            "status": "error",
+                            "summary": f"blocked by hook: {pre_hook.reason}"[:160],
+                        },
+                    )
                     messages.append(
                         {
                             "role": "tool",
@@ -566,17 +563,18 @@ async def _run_tool_loop(
 
                 if call.id in subagent_tasks:
                     output = await subagent_tasks[call.id]
-                    output = await _attach_hook_notes(
-                        prepared, call, output, pre_hook.notes
+                    output = await _attach_hook_notes(prepared, call, output, pre_hook.notes)
+                    yield (
+                        "step",
+                        {
+                            "id": call.id,
+                            "tool": call.name,
+                            "status": "done" if output.get("ok") else "error",
+                            "summary": tool_summary(output),
+                            "agent_type": output.get("agent_type"),
+                            "metrics": output.get("metrics"),
+                        },
                     )
-                    yield "step", {
-                        "id": call.id,
-                        "tool": call.name,
-                        "status": "done" if output.get("ok") else "error",
-                        "summary": tool_summary(output),
-                        "agent_type": output.get("agent_type"),
-                        "metrics": output.get("metrics"),
-                    }
                     messages.append(
                         {
                             "role": "tool",
@@ -609,14 +607,15 @@ async def _run_tool_loop(
                             conversation_id=str(prepared.conversation_id or ""),
                             workspace_id=str(prepared.workspace_id or ""),
                         )
-                        yield "question", {
-                            "id": item.id,
-                            "question": question,
-                            "options": options,
-                            "allow_free_text": bool(
-                                arguments.get("allow_free_text", True)
-                            ),
-                        }
+                        yield (
+                            "question",
+                            {
+                                "id": item.id,
+                                "question": question,
+                                "options": options,
+                                "allow_free_text": bool(arguments.get("allow_free_text", True)),
+                            },
+                        )
                         decision = await interactions.wait(item)
                         if decision is None:
                             output = {"ok": False, "error": "user did not answer in time"}
@@ -630,12 +629,15 @@ async def _run_tool_loop(
                                     "error": "user cancelled the question",
                                 }
                             )
-                    yield "step", {
-                        "id": call.id,
-                        "tool": call.name,
-                        "status": "done" if output.get("ok") else "error",
-                        "summary": tool_summary(output),
-                    }
+                    yield (
+                        "step",
+                        {
+                            "id": call.id,
+                            "tool": call.name,
+                            "status": "done" if output.get("ok") else "error",
+                            "summary": tool_summary(output),
+                        },
+                    )
                     messages.append(
                         {
                             "role": "tool",
@@ -648,16 +650,11 @@ async def _run_tool_loop(
                 needs_builtin_approval = _builtin_approval_required(
                     call.name, call.arguments, prepared.approval_mode
                 )
-                human_gate_passed = (
-                    prepared.approval_mode == "full" or not needs_builtin_approval
-                )
+                human_gate_passed = prepared.approval_mode == "full" or not needs_builtin_approval
                 if needs_builtin_approval:
-                    approval_args = (
-                        _build_write_diff_preview(
-                            Path(prepared.root), call.name, call.arguments
-                        )
-                        or summarize_arguments(call.arguments)
-                    )
+                    approval_args = _build_write_diff_preview(
+                        Path(prepared.root), call.name, call.arguments
+                    ) or summarize_arguments(call.arguments)
                     already_allowed, item, sse_payload = await _prepare_approval_gate(
                         tool_name=call.name,
                         arguments=call.arguments,
@@ -677,12 +674,15 @@ async def _run_tool_loop(
                         )
                         if not approved:
                             assert reject_output is not None
-                            yield "step", {
-                                "id": call.id,
-                                "tool": call.name,
-                                "status": "error",
-                                "summary": "rejected",
-                            }
+                            yield (
+                                "step",
+                                {
+                                    "id": call.id,
+                                    "tool": call.name,
+                                    "status": "error",
+                                    "summary": "rejected",
+                                },
+                            )
                             messages.append(
                                 {
                                     "role": "tool",
@@ -696,9 +696,7 @@ async def _run_tool_loop(
                 if _approval_required(call.name, mapping, prepared.approval_mode):
                     entry = mapping[call.name]
                     server_name = entry[0].name
-                    allow_mcp_session = not bool(
-                        getattr(entry[0], "require_approval", False)
-                    )
+                    allow_mcp_session = not bool(getattr(entry[0], "require_approval", False))
                     already_allowed, item, sse_payload = await _prepare_approval_gate(
                         tool_name=call.name,
                         arguments=call.arguments,
@@ -719,12 +717,15 @@ async def _run_tool_loop(
                         )
                         if not approved:
                             assert reject_output is not None
-                            yield "step", {
-                                "id": call.id,
-                                "tool": call.name,
-                                "status": "error",
-                                "summary": "rejected",
-                            }
+                            yield (
+                                "step",
+                                {
+                                    "id": call.id,
+                                    "tool": call.name,
+                                    "status": "error",
+                                    "summary": "rejected",
+                                },
+                            )
                             messages.append(
                                 {
                                     "role": "tool",
@@ -758,12 +759,15 @@ async def _run_tool_loop(
                         )
                         if not approved:
                             assert reject_output is not None
-                            yield "step", {
-                                "id": call.id,
-                                "tool": call.name,
-                                "status": "error",
-                                "summary": "rejected",
-                            }
+                            yield (
+                                "step",
+                                {
+                                    "id": call.id,
+                                    "tool": call.name,
+                                    "status": "error",
+                                    "summary": "rejected",
+                                },
+                            )
                             messages.append(
                                 {
                                     "role": "tool",
@@ -785,9 +789,7 @@ async def _run_tool_loop(
                     human_gate_passed=human_gate_passed,
                     turn_checkpoint_id=turn_checkpoint_id,
                 )
-                output = await _attach_hook_notes(
-                    prepared, call, output, pre_hook.notes
-                )
+                output = await _attach_hook_notes(prepared, call, output, pre_hook.notes)
                 extra_citations.extend(citations)
                 step_payload = {
                     "id": call.id,
@@ -829,12 +831,15 @@ async def _run_tool_loop(
         # 避免打断 assistant(tool_calls) -> tool 的严格配对约束。
         for doom_msg in dict.fromkeys(pending_doom_msgs):
             messages.append({"role": "system", "content": doom_msg})
-            yield "step", {
-                "id": f"guard-{uuid.uuid4().hex[:8]}",
-                "tool": "doom_loop_guard",
-                "status": "done",
-                "summary": "检测到连续重复失败，已触发防死循环熔断提醒",
-            }
+            yield (
+                "step",
+                {
+                    "id": f"guard-{uuid.uuid4().hex[:8]}",
+                    "tool": "doom_loop_guard",
+                    "status": "done",
+                    "summary": "检测到连续重复失败，已触发防死循环熔断提醒",
+                },
+            )
 
     # 轮次用尽：先把最后一批插话喂给模型，再强制作答。
     if stream is not None:
@@ -859,9 +864,7 @@ async def _run_tool_loop(
             logger.warning("final answer after tool rounds failed", exc_info=True)
 
 
-async def _run_subagent(
-    gateway: LLMGateway, call: Any, prepared: PreparedChat
-) -> dict[str, Any]:
+async def _run_subagent(gateway: LLMGateway, call: Any, prepared: PreparedChat) -> dict[str, Any]:
     try:
         arguments = json.loads(call.arguments or "{}")
     except json.JSONDecodeError as exc:
@@ -988,11 +991,7 @@ async def _prepare_approval_gate(
     conv_id = str(prepared.conversation_id or "")
     ws_id = str(prepared.workspace_id or "")
     approvals = get_session_approvals()
-    if (
-        allow_session
-        and conv_id
-        and approvals.is_allowed_in_session(conv_id, tool_name, arguments)
-    ):
+    if allow_session and conv_id and approvals.is_allowed_in_session(conv_id, tool_name, arguments):
         return True, None, None
 
     risk_level = _resolve_approval_risk_level(tool_name, arguments)
@@ -1101,7 +1100,11 @@ def _builtin_approval_required(name: str, arguments: str, mode: str) -> bool:
         # auto 模式下畸形 JSON 不崩溃且沿用既有免拦截容错，执行期会按参数非法拒绝。
         return mode == "ask"
 
-    if cmd is None or (isinstance(cmd, str) and not cmd.strip()) or (isinstance(cmd, list) and not cmd):
+    if (
+        cmd is None
+        or (isinstance(cmd, str) and not cmd.strip())
+        or (isinstance(cmd, list) and not cmd)
+    ):
         risk = CommandRiskLevel.STANDARD
     else:
         risk = classify_command(cmd)
@@ -1113,9 +1116,7 @@ def _builtin_approval_required(name: str, arguments: str, mode: str) -> bool:
     return mode == "ask"
 
 
-def _approval_required(
-    name: str, mapping: dict[str, Any], mode: str = "ask"
-) -> bool:
+def _approval_required(name: str, mapping: dict[str, Any], mode: str = "ask") -> bool:
     """MCP 工具是否需要人工批准；ask 全问，auto 只问风险操作，full 不问。"""
     entry = mapping.get(name)
     if entry is None:

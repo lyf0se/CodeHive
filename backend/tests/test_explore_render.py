@@ -40,9 +40,7 @@ def test_render_full_symbol_block() -> None:
         title="login (method)",
     )
 
-    text, start, end = _render_block(
-        block, ["import os", "def login(self):", "    return 1"]
-    )
+    text, start, end = _render_block(block, ["import os", "def login(self):", "    return 1"])
 
     assert "app/auth.py:2-3" in text
     assert "2\tdef login(self):" in text
@@ -69,9 +67,7 @@ def test_render_signature_only_block() -> None:
         title="login (method)",
     )
 
-    text, start, end = _render_block(
-        block, ["import os", "def login(self):", "    return 1"]
-    )
+    text, start, end = _render_block(block, ["import os", "def login(self):", "    return 1"])
 
     assert "仅签名" in text
     assert "2\tdef login(self):" in text

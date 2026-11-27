@@ -20,7 +20,14 @@ from app.kb.registry import detect_language
 from app.kb.relation_meta import relation_confidence, relation_origin, relation_sites
 from app.models.index import Relation, RepoFile, Symbol
 from app.models.workspace import Workspace
-from app.schemas.file import FileContent, FileEntry, ReferenceOut, ReferenceSite, SymbolOut, TreeNode
+from app.schemas.file import (
+    FileContent,
+    FileEntry,
+    ReferenceOut,
+    ReferenceSite,
+    SymbolOut,
+    TreeNode,
+)
 
 MAX_EDITOR_CHARS = 400_000
 
@@ -30,9 +37,7 @@ def _guard(workspace: Workspace, relative: str) -> Path:
         path = resolve_within(Path(workspace.root_path), relative)
     except PathEscapeError as exc:
         raise AppError(400, "path_escape", str(exc)) from exc
-    relative_normalized = path.relative_to(
-        Path(workspace.root_path).resolve()
-    ).as_posix()
+    relative_normalized = path.relative_to(Path(workspace.root_path).resolve()).as_posix()
     if is_sensitive_relative_path(relative_normalized):
         raise AppError(
             403,
@@ -60,7 +65,9 @@ def _node_for(path: Path, relative: str) -> TreeNode:
     )
 
 
-def _list_children(directory: Path, root: Path, depth: int, counter: list[int], max_entries: int) -> list[TreeNode]:
+def _list_children(
+    directory: Path, root: Path, depth: int, counter: list[int], max_entries: int
+) -> list[TreeNode]:
     entries: list[TreeNode] = []
     try:
         children = sorted(
@@ -311,9 +318,8 @@ async def search_files(
     rows = (await db.execute(statement)).all()
     return [FileEntry(path=path, language=language) for path, language in rows]
 
-async def write_file(
-    workspace: Workspace, relative: str, content: str
-) -> FileContent:
+
+async def write_file(workspace: Workspace, relative: str, content: str) -> FileContent:
     """保存编辑器内容；只允许写普通文本文件，路径沿用读取时的守卫。"""
     if len(content) > MAX_EDITOR_CHARS:
         raise AppError(413, "file_too_large", f"内容超过 {MAX_EDITOR_CHARS} 字符上限")
@@ -329,4 +335,3 @@ async def write_file(
     except OSError as exc:
         raise AppError(400, "file_unwritable", str(exc)) from exc
     return await read_file(workspace, relative)
-

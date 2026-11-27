@@ -28,9 +28,7 @@ router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["code"])
 
 def _active_index(workspace: Workspace) -> uuid.UUID:
     if workspace.active_index_job_id is None:
-        raise ConflictError(
-            "index_missing", "workspace has no active index; build an index first"
-        )
+        raise ConflictError("index_missing", "workspace has no active index; build an index first")
     return workspace.active_index_job_id
 
 
@@ -97,9 +95,7 @@ async def symbol_references(
     db: AsyncSession = Depends(get_db),
 ) -> list[ReferenceOut]:
     workspace = await workspace_service.get_workspace(db, workspace_id)
-    return await file_service.references_for(
-        db, _active_index(workspace), symbol_id, direction
-    )
+    return await file_service.references_for(db, _active_index(workspace), symbol_id, direction)
 
 
 @router.get("/symbols/{symbol_id}/impact", response_model=ImpactOut)

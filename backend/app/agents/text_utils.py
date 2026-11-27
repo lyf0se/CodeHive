@@ -23,9 +23,7 @@ def sanitize_model_text(text: str) -> str:
     if not text:
         return text
     if not (
-        TOOL_MARKUP_START_RE.search(text)
-        or TOOL_MARKUP_BLOCK_RE.search(text)
-        or "</s>" in text
+        TOOL_MARKUP_START_RE.search(text) or TOOL_MARKUP_BLOCK_RE.search(text) or "</s>" in text
     ):
         return text
     cleaned = TOOL_MARKUP_BLOCK_RE.sub("", text)

@@ -42,6 +42,7 @@ from .types import (
 
 logger = logging.getLogger(__name__)
 
+
 def trim_history(rows: list[Any]) -> list[dict[str, str]]:
     """把历史消息裁剪成可直接拼进 prompt 的最近几轮。
 
@@ -241,9 +242,7 @@ async def _save_assistant_via_projection(
 
     # 用「用户行的 created_at」作投影基准时间，使新建的 assistant 行与用户行
     # 落在同一时钟坐标系内（避免应用时钟与 DB 时钟偏差导致行序错乱）。
-    await MessageProjector(db).project(
-        str(conversation_id), created_at=user_row.created_at
-    )
+    await MessageProjector(db).project(str(conversation_id), created_at=user_row.created_at)
 
     assistant_row = (
         await db.execute(
@@ -298,9 +297,7 @@ async def list_conversations(
 ) -> list[ConversationOut]:
     stmt = select(Conversation).where(Conversation.workspace_id == workspace_id)
     stmt = stmt.where(
-        Conversation.archived_at.is_not(None)
-        if archived
-        else Conversation.archived_at.is_(None)
+        Conversation.archived_at.is_not(None) if archived else Conversation.archived_at.is_(None)
     )
     if query.strip():
         stmt = stmt.where(Conversation.title.ilike(f"%{query.strip()[:100]}%"))
@@ -320,9 +317,7 @@ async def rename_conversation(
     conversation_id: uuid.UUID,
     title: str,
 ) -> ConversationOut:
-    conversation = await _conversation_for_workspace(
-        db, workspace_id, conversation_id
-    )
+    conversation = await _conversation_for_workspace(db, workspace_id, conversation_id)
     conversation.title = title.strip()[:200]
     await db.commit()
     await db.refresh(conversation)
@@ -396,9 +391,7 @@ async def _conversation_for_workspace(
 ) -> Conversation:
     conversation = await db.get(Conversation, conversation_id)
     if conversation is None or conversation.workspace_id != workspace_id:
-        raise NotFoundError(
-            "conversation_not_found", f"conversation {conversation_id} not found"
-        )
+        raise NotFoundError("conversation_not_found", f"conversation {conversation_id} not found")
     return conversation
 
 
@@ -448,9 +441,7 @@ async def list_messages(
     """
     conversation = await db.get(Conversation, conversation_id)
     if conversation is None or conversation.workspace_id != workspace_id:
-        raise NotFoundError(
-            "conversation_not_found", f"conversation {conversation_id} not found"
-        )
+        raise NotFoundError("conversation_not_found", f"conversation {conversation_id} not found")
     statement = select(Message).where(Message.conversation_id == conversation_id)
     if before is not None:
         cursor = await db.get(Message, before)
@@ -467,9 +458,9 @@ async def list_messages(
     rows = list(
         (
             await db.execute(
-                statement.order_by(
-                    Message.created_at.desc(), Message.id.desc()
-                ).limit(max(1, min(limit, 200)))
+                statement.order_by(Message.created_at.desc(), Message.id.desc()).limit(
+                    max(1, min(limit, 200))
+                )
             )
         ).scalars()
     )

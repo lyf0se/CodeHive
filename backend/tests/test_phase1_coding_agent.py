@@ -233,9 +233,7 @@ async def test_prepare_chat_unit_static_prefix_and_auto_retrieve_without_db(
         )
         return [SimpleNamespace(entry=entry)]
 
-    monkeypatch.setattr(
-        chat_prepare.archival_memory, "retrieve_memories", fake_retrieve_memories
-    )
+    monkeypatch.setattr(chat_prepare.archival_memory, "retrieve_memories", fake_retrieve_memories)
     monkeypatch.setattr(
         chat_prepare.archival_memory,
         "render_memory_index",
@@ -310,17 +308,65 @@ def test_prune_tool_observations_deduplicates_rereads_even_below_low_watermark()
     messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "修复 main.py"},
-        {"role": "assistant", "content": None, "tool_calls": [_tool_call("c1", "read_file", path="src/main.py")]},
-        {"role": "tool", "tool_call_id": "c1", "content": json.dumps({"ok": True, "path": "src/main.py", "content": "old code " * 40})},
-        {"role": "assistant", "content": None, "tool_calls": [_tool_call("c2", "edit_file", path="src/main.py")]},
-        {"role": "tool", "tool_call_id": "c2", "content": json.dumps({"ok": True, "paths": ["src/main.py"]})},
-        {"role": "assistant", "content": None, "tool_calls": [_tool_call("c3", "read_file", path="src/other.py")]},
-        {"role": "tool", "tool_call_id": "c3", "content": json.dumps({"ok": True, "path": "src/other.py", "content": "unique active code " * 30})},
-        {"role": "assistant", "content": None, "tool_calls": [_tool_call("c4", "read_file", path="src/fail.py")]},
-        {"role": "tool", "tool_call_id": "c4", "content": json.dumps({"ok": True, "path": "src/fail.py", "content": "should stay because edit failed"})},
-        {"role": "assistant", "content": None, "tool_calls": [_tool_call("c5", "edit_file", path="src/fail.py")]},
-        {"role": "tool", "tool_call_id": "c5", "content": json.dumps({"ok": False, "error": "edit failed"})},
-        {"role": "assistant", "content": None, "tool_calls": [_tool_call("c6", "list_dir", path=".")]},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [_tool_call("c1", "read_file", path="src/main.py")],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "c1",
+            "content": json.dumps({"ok": True, "path": "src/main.py", "content": "old code " * 40}),
+        },
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [_tool_call("c2", "edit_file", path="src/main.py")],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "c2",
+            "content": json.dumps({"ok": True, "paths": ["src/main.py"]}),
+        },
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [_tool_call("c3", "read_file", path="src/other.py")],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "c3",
+            "content": json.dumps(
+                {"ok": True, "path": "src/other.py", "content": "unique active code " * 30}
+            ),
+        },
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [_tool_call("c4", "read_file", path="src/fail.py")],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "c4",
+            "content": json.dumps(
+                {"ok": True, "path": "src/fail.py", "content": "should stay because edit failed"}
+            ),
+        },
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [_tool_call("c5", "edit_file", path="src/fail.py")],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "c5",
+            "content": json.dumps({"ok": False, "error": "edit failed"}),
+        },
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [_tool_call("c6", "list_dir", path=".")],
+        },
         {"role": "tool", "tool_call_id": "c6", "content": json.dumps({"ok": True, "entries": []})},
     ]
 
@@ -339,29 +385,91 @@ def test_prune_tool_observations_deduplicates_rereads_even_below_low_watermark()
     assert "should stay because edit failed" in messages[9]["content"]
 
 
-def test_prune_tool_observations_high_watermark_protects_active_reads_and_unresolved_errors() -> None:
+def test_prune_tool_observations_high_watermark_protects_active_reads_and_unresolved_errors() -> (
+    None
+):
     messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "调试并修复测试"},
         # Round 1: 成功的大段 run_command 输出（优先级 0，应裁剪且保留 log_path）
-        {"role": "assistant", "content": None, "tool_calls": [_tool_call("c1", "run_command", command="pytest -vv")]},
-        {"role": "tool", "tool_call_id": "c1", "content": json.dumps({"ok": True, "stdout": "CMD_OK_" + ("X" * 1500), "log_path": ".codehive/cache/cmd_logs/1.log"})},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [_tool_call("c1", "run_command", command="pytest -vv")],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "c1",
+            "content": json.dumps(
+                {
+                    "ok": True,
+                    "stdout": "CMD_OK_" + ("X" * 1500),
+                    "log_path": ".codehive/cache/cmd_logs/1.log",
+                }
+            ),
+        },
         # Round 2: 成功的大段 grep 输出（优先级 0，应裁剪）
-        {"role": "assistant", "content": None, "tool_calls": [_tool_call("c2", "grep", pattern="foo")]},
-        {"role": "tool", "tool_call_id": "c2", "content": json.dumps({"ok": True, "matches": ["M" * 1500]})},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [_tool_call("c2", "grep", pattern="foo")],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "c2",
+            "content": json.dumps({"ok": True, "matches": ["M" * 1500]}),
+        },
         # Round 3: 活跃文件最新一次 read_file（保护区，不应裁剪）
-        {"role": "assistant", "content": None, "tool_calls": [_tool_call("c3", "read_file", path="app/core.py")]},
-        {"role": "tool", "tool_call_id": "c3", "content": json.dumps({"ok": True, "path": "app/core.py", "content": "CORE_SOURCE_" + ("Y" * 1400)})},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [_tool_call("c3", "read_file", path="app/core.py")],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "c3",
+            "content": json.dumps(
+                {"ok": True, "path": "app/core.py", "content": "CORE_SOURCE_" + ("Y" * 1400)}
+            ),
+        },
         # Round 4: 最近未解决的 run_tests 报错（保护区，不应裁剪）
-        {"role": "assistant", "content": None, "tool_calls": [_tool_call("c4", "run_tests", command=["pytest"])]},
-        {"role": "tool", "tool_call_id": "c4", "content": json.dumps({"ok": False, "error": "UNRESOLVED_TRACE_" + ("E" * 1200)})},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [_tool_call("c4", "run_tests", command=["pytest"])],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "c4",
+            "content": json.dumps({"ok": False, "error": "UNRESOLVED_TRACE_" + ("E" * 1200)}),
+        },
         # Round 5: 早期 edit_file 失败，但 Round 6 同一文件 edit_file 成功（已解决，可裁剪）
-        {"role": "assistant", "content": None, "tool_calls": [_tool_call("c5", "edit_file", path="app/worker.py")]},
-        {"role": "tool", "tool_call_id": "c5", "content": json.dumps({"ok": False, "error": "RESOLVED_ERR_" + ("Z" * 1200)})},
-        {"role": "assistant", "content": None, "tool_calls": [_tool_call("c6", "edit_file", path="app/worker.py")]},
-        {"role": "tool", "tool_call_id": "c6", "content": json.dumps({"ok": True, "paths": ["app/worker.py"]})},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [_tool_call("c5", "edit_file", path="app/worker.py")],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "c5",
+            "content": json.dumps({"ok": False, "error": "RESOLVED_ERR_" + ("Z" * 1200)}),
+        },
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [_tool_call("c6", "edit_file", path="app/worker.py")],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "c6",
+            "content": json.dumps({"ok": True, "paths": ["app/worker.py"]}),
+        },
         # 最近 2 轮（keep_recent_rounds=2）
-        {"role": "assistant", "content": None, "tool_calls": [_tool_call("c7", "list_dir", path=".")]},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [_tool_call("c7", "list_dir", path=".")],
+        },
         {"role": "tool", "tool_call_id": "c7", "content": json.dumps({"ok": True, "entries": []})},
     ]
 
@@ -564,10 +672,7 @@ async def test_run_tool_loop_invokes_budget_prune_and_compact(
         }
     ]
     events = [
-        ev
-        async for ev in _run_tool_loop(
-            LoopGateway(), prepared.messages, tools, {}, prepared, []
-        )
+        ev async for ev in _run_tool_loop(LoopGateway(), prepared.messages, tools, {}, prepared, [])
     ]
 
     assert prune_calls == [64_000, 64_000]
@@ -622,7 +727,10 @@ async def test_edit_file_tolerance_and_diagnostics_via_chat_tools(tmp_path: Path
     )
     assert ok_res["ok"] is True
     updated_raw = target.read_bytes()
-    assert b"    def run(self):\r\n        value = compute_total(20)\r\n        return value + 2\r\n" in updated_raw
+    assert (
+        b"    def run(self):\r\n        value = compute_total(20)\r\n        return value + 2\r\n"
+        in updated_raw
+    )
 
     # 2. 多处匹配歧义：保留 disambiguate 与 1-based 行号
     dup_res, _ = await run_builtin(

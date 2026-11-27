@@ -51,7 +51,9 @@ class Reranker:
         preset = get_rerank_provider(self.config.rerank_provider)
         return preset.api_style if preset else "openai"
 
-    def build_request(self, query: str, documents: Sequence[str], top_n: int) -> tuple[str, dict[str, Any]]:
+    def build_request(
+        self, query: str, documents: Sequence[str], top_n: int
+    ) -> tuple[str, dict[str, Any]]:
         """返回 (url, body)；两种 api_style 的请求体差异只在这里。"""
         base_url = self.config.rerank_base_url.rstrip("/")
         if self.api_style == "dashscope":
@@ -129,9 +131,7 @@ class Reranker:
         try:
             payload = response.json()
         except ValueError as exc:
-            raise RuntimeError(
-                f"rerank endpoint returned non-JSON: {response.text[:200]}"
-            ) from exc
+            raise RuntimeError(f"rerank endpoint returned non-JSON: {response.text[:200]}") from exc
         return self.parse_response(payload, len(documents))
 
     async def reorder(

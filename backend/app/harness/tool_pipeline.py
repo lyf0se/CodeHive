@@ -188,8 +188,7 @@ def evaluate_effect(
                     "a real sandbox",
                 )
             warnings.append(
-                "partial enforcement: subprocess 只是便利边界，不是安全边界；"
-                "高风险命令不得依赖它"
+                "partial enforcement: subprocess 只是便利边界，不是安全边界；高风险命令不得依赖它"
             )
         elif effect.enforcement is Enforcement.FULL and (
             policy.enforcement is not Enforcement.FULL
@@ -233,9 +232,7 @@ def evaluate_effect(
             )
         approved = needs_approval
         if not needs_approval:
-            warnings.append(
-                "allowed-once 决定被提供给一个不需要审批的只读调用；已忽略该决定"
-            )
+            warnings.append("allowed-once 决定被提供给一个不需要审批的只读调用；已忽略该决定")
 
     # R3：需要审批但当前没有可用决定。
     if needs_approval and not approved:
@@ -257,8 +254,7 @@ def evaluate_effect(
         else:  # NEVER / DENY 走不到写操作，但只读且声明需要审批时会命中
             return _deny(
                 FAILURE_APPROVAL_UNAVAILABLE,
-                f"policy approval mode is {mode.value}; it cannot produce an allowed-once "
-                "decision",
+                f"policy approval mode is {mode.value}; it cannot produce an allowed-once decision",
                 warnings=tuple(warnings),
                 needs_approval=True,
             )
@@ -300,8 +296,7 @@ class ApprovalTicket:
     @property
     def executable(self) -> bool:
         return (
-            self.status is ApprovalStatus.DECIDED
-            and self.outcome is ApprovalOutcome.ALLOWED_ONCE
+            self.status is ApprovalStatus.DECIDED and self.outcome is ApprovalOutcome.ALLOWED_ONCE
         )
 
 
@@ -356,8 +351,7 @@ class ApprovalStateMachine:
         ticket = self._require_ticket(request_id)
         if ticket.status is ApprovalStatus.DECIDED:
             raise ValueError(
-                f"approval request {request_id!r} was already decided; decisions are "
-                "single-shot"
+                f"approval request {request_id!r} was already decided; decisions are single-shot"
             )
         decided = decided_at or _now()
         decision = ApprovalDecision(
@@ -501,10 +495,7 @@ def _approval_was_granted(call: ToolCall, policy: ExecutionPolicy) -> bool:
     """
     if not call.effect.needs_approval:
         return False
-    if (
-        call.approval is not None
-        and call.approval.outcome is ApprovalOutcome.ALLOWED_ONCE
-    ):
+    if call.approval is not None and call.approval.outcome is ApprovalOutcome.ALLOWED_ONCE:
         return True
     return policy.approval is ApprovalMode.PREAPPROVED
 
@@ -581,16 +572,11 @@ class ToolPipeline:
                 if inspect.isawaitable(produced):
                     produced = await produced
             except Exception as exc:  # noqa: BLE001 - pre-hook 失败即拒绝执行
-                warnings.append(
-                    f"pre hook {_hook_name(hook)} raised {type(exc).__name__}: {exc}"
-                )
+                warnings.append(f"pre hook {_hook_name(hook)} raised {type(exc).__name__}: {exc}")
                 return self._failed(
                     call,
                     stages=stages,
-                    error=(
-                        f"{FAILURE_INTERNAL_ERROR}: pre hook {_hook_name(hook)} failed: "
-                        f"{exc}"
-                    ),
+                    error=(f"{FAILURE_INTERNAL_ERROR}: pre hook {_hook_name(hook)} failed: {exc}"),
                     warnings=warnings,
                 )
             if isinstance(produced, Mapping):
@@ -635,9 +621,7 @@ class ToolPipeline:
 
         if not decision.allowed:
             status: ToolStatus = (
-                "cancelled"
-                if decision.failure_kind == FAILURE_USER_CANCELLED
-                else "denied"
+                "cancelled" if decision.failure_kind == FAILURE_USER_CANCELLED else "denied"
             )
             return FrozenToolResult(
                 call_id=call.call_id,
@@ -672,9 +656,7 @@ class ToolPipeline:
             if inspect.isawaitable(raw):
                 raw = await raw
         except Exception as exc:  # noqa: BLE001 - executor 失败必须变成终态而不是崩溃
-            warnings.append(
-                "executor raised; 副作用可能已部分发生，结果不可回滚（未实现补偿）"
-            )
+            warnings.append("executor raised; 副作用可能已部分发生，结果不可回滚（未实现补偿）")
             return FrozenToolResult(
                 call_id=call.call_id,
                 tool=call.tool,

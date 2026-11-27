@@ -63,12 +63,16 @@ async def analyse(
         if direction in ("out", "both"):
             conditions.append(Relation.source_symbol_id == current)
         relations = (
-            await db.execute(
-                select(Relation)
-                .where(Relation.index_job_id == index_job_id, or_(*conditions))
-                .limit(400)
+            (
+                await db.execute(
+                    select(Relation)
+                    .where(Relation.index_job_id == index_job_id, or_(*conditions))
+                    .limit(400)
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         if not relations:
             continue
 
@@ -119,7 +123,11 @@ async def analyse(
                 continue
 
             neighbour, path = symbol_rows[other_id]
-            edge_key = (str(relation.source_symbol_id), str(relation.target_symbol_id), relation.type)
+            edge_key = (
+                str(relation.source_symbol_id),
+                str(relation.target_symbol_id),
+                relation.type,
+            )
             if edge_key not in seen_edges:
                 seen_edges.add(edge_key)
                 edges.append(

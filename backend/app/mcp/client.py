@@ -143,9 +143,7 @@ class _HttpSession:
         if session:
             self.session_id = session
         if response.status_code >= 400:
-            raise MCPError(
-                f"{self.server.name} HTTP {response.status_code}: {response.text[:200]}"
-            )
+            raise MCPError(f"{self.server.name} HTTP {response.status_code}: {response.text[:200]}")
         return response
 
     async def notify(self, method: str, params: dict[str, Any]) -> None:
@@ -207,6 +205,4 @@ async def call_tool(
     timeout: float = DEFAULT_TIMEOUT,
 ) -> dict[str, Any]:
     async with _session(server, timeout) as session:
-        return await session.request(
-            "tools/call", {"name": tool, "arguments": arguments}
-        )
+        return await session.request("tools/call", {"name": tool, "arguments": arguments})

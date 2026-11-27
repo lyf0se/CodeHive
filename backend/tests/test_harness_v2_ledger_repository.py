@@ -96,9 +96,7 @@ async def stream_id(db_session):
             delete(LedgerEventRecord).where(LedgerEventRecord.stream_id == value)
         )
         await db_session.execute(
-            delete(ProjectionSnapshotRecord).where(
-                ProjectionSnapshotRecord.stream_id == value
-            )
+            delete(ProjectionSnapshotRecord).where(ProjectionSnapshotRecord.stream_id == value)
         )
         await db_session.commit()
 
@@ -173,9 +171,7 @@ async def test_window_roundtrips_all_h0_fields(db_session, stream_id) -> None:
     rebuilt = await store.window(stream_id)
     assert [event.seq for event in rebuilt] == [1, 2, 3]
 
-    comparable_fields = [
-        name for name in LedgerEvent.model_fields if name != "created_at"
-    ]
+    comparable_fields = [name for name in LedgerEvent.model_fields if name != "created_at"]
     for original, restored in zip(written, rebuilt, strict=True):
         original_json = original.model_dump(mode="json")
         restored_json = restored.model_dump(mode="json")
@@ -230,9 +226,7 @@ async def test_rebuild_projection_matches_full_replay(db_session, stream_id) -> 
         snapshot={"messages": [{"event_id": "stale"}], "last_seq": 1},
     )
     await db_session.commit()
-    assert (
-        await store.verify_projection_consistency(stream_id, TARGET, registry) is False
-    )
+    assert await store.verify_projection_consistency(stream_id, TARGET, registry) is False
 
     rebuilt = await store.rebuild_projection(stream_id, TARGET, registry)
 
@@ -251,9 +245,7 @@ async def test_rebuild_projection_matches_full_replay(db_session, stream_id) -> 
     assert stored["last_seq"] == 3
     assert stored["snapshot"] == expected
     assert await _count_projections(db_session, stream_id, TARGET) == 1
-    assert (
-        await store.verify_projection_consistency(stream_id, TARGET, registry) is True
-    )
+    assert await store.verify_projection_consistency(stream_id, TARGET, registry) is True
 
 
 async def test_delete_projection_removes_row(db_session, stream_id) -> None:
@@ -294,4 +286,3 @@ async def test_rebuild_unknown_target_keeps_old_snapshot(db_session, stream_id) 
     assert stored["last_seq"] == 1
     assert stored["snapshot"] == kept
     assert await _count_projections(db_session, stream_id, TARGET) == 1
-

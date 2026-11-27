@@ -124,8 +124,7 @@ class OpenAIEmbedder:
                 break
             if response.status_code >= 400:
                 raise RuntimeError(
-                    f"embedding request failed ({response.status_code}): "
-                    f"{response.text[:300]}"
+                    f"embedding request failed ({response.status_code}): {response.text[:300]}"
                 )
             try:
                 payload = response.json()
@@ -217,4 +216,3 @@ def get_embedder(config: Any | None = None) -> Any:
 
 def reset_embedder_cache() -> None:
     _build_embedder.cache_clear()
-

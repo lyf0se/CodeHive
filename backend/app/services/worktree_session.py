@@ -520,9 +520,7 @@ async def enable_conversation_worktree(
     wt_path = Path(wt["path"]).expanduser().resolve()
     branch = str(wt["branch"])
     created_at = time.time()
-    resolved_wt_root = (
-        worktree_root.expanduser().resolve() if worktree_root is not None else None
-    )
+    resolved_wt_root = worktree_root.expanduser().resolve() if worktree_root is not None else None
 
     info = WorktreeSessionInfo(
         conversation_id=conv_key,
@@ -637,9 +635,7 @@ async def get_conversation_worktree_status(
                 existing = changes_map.get(rel_path)
                 if existing is not None:
                     merged_status = (
-                        "A"
-                        if existing["status"] == "A" and status_code == "M"
-                        else status_code
+                        "A" if existing["status"] == "A" and status_code == "M" else status_code
                     )
                     changes_map[rel_path] = {
                         "path": rel_path,

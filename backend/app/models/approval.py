@@ -35,21 +35,15 @@ class ApprovalRequestRecord(Base, TimestampMixin):
     policy_id: Mapped[str | None] = mapped_column(String, nullable=True)
     asked_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     decided_seq: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    expires_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # allowed-once 的原子消费戳：落盘执行前由 ``ApprovalStore.consume`` 条件
     # UPDATE 认领；非空即表示该审批的执行权已被某个 worker / run 取走，
     # 其余并发 worker 不得再执行（exactly-once 的持久化依据）。
-    consumed_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # 消费方标识（worker / run），仅用于审计与排障，不参与幂等判断。
     consumed_by: Mapped[str | None] = mapped_column(String, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("request_id", name="uq_approval_requests_request_id"),
-        Index(
-            "ix_approval_requests_stream_status", "stream_id", "status", "created_at"
-        ),
+        Index("ix_approval_requests_stream_status", "stream_id", "status", "created_at"),
     )

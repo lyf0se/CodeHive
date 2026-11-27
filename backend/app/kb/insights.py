@@ -28,10 +28,38 @@ _ROUTE_DECORATOR = re.compile(
 )
 
 _NOISE_SYMBOL_NAMES = {
-    "replace", "append", "extend", "format", "join", "split", "strip",
-    "lower", "upper", "get", "keys", "values", "items", "update", "copy",
-    "pop", "read", "write", "close", "startswith", "endswith", "dumps", "loads",
-    "len", "str", "int", "float", "list", "dict", "set", "tuple", "print",
+    "replace",
+    "append",
+    "extend",
+    "format",
+    "join",
+    "split",
+    "strip",
+    "lower",
+    "upper",
+    "get",
+    "keys",
+    "values",
+    "items",
+    "update",
+    "copy",
+    "pop",
+    "read",
+    "write",
+    "close",
+    "startswith",
+    "endswith",
+    "dumps",
+    "loads",
+    "len",
+    "str",
+    "int",
+    "float",
+    "list",
+    "dict",
+    "set",
+    "tuple",
+    "print",
 }
 
 
@@ -110,7 +138,14 @@ def _route_for(symbol: Any) -> str | None:
     match = _ROUTE_DECORATOR.search(signature)
     if match:
         return match.group(1)
-    for marker in ("RequestMapping", "GetMapping", "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping"):
+    for marker in (
+        "RequestMapping",
+        "GetMapping",
+        "PostMapping",
+        "PutMapping",
+        "DeleteMapping",
+        "PatchMapping",
+    ):
         index = signature.find("@" + marker)
         if index >= 0:
             tail = signature[index : index + 160]
@@ -272,7 +307,10 @@ def compute_insights(
                     if key not in seen_cycles:
                         seen_cycles.add(key)
                         cycles.append(
-                            {"files": [file_by_id[item].path for item in path] + [file_by_id[start].path]}
+                            {
+                                "files": [file_by_id[item].path for item in path]
+                                + [file_by_id[start].path]
+                            }
                         )
                     continue
                 if nxt in path or len(path) >= MAX_CYCLE_LEN:

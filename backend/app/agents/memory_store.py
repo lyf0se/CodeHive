@@ -77,11 +77,7 @@ def _normalize_rel_path(path: Any) -> str:
 def _normalize_stale_set(stale_paths: Collection[str] | None) -> set[str]:
     if not stale_paths:
         return set()
-    return {
-        norm
-        for item in stale_paths
-        if (norm := _normalize_rel_path(item))
-    }
+    return {norm for item in stale_paths if (norm := _normalize_rel_path(item))}
 
 
 def _is_entry_stale(entry: Any, stale_set: set[str]) -> bool:
@@ -205,16 +201,12 @@ def compose_core_memory(
         seen.add(title)
         source = _entry_id(getattr(entry, "id", ""))
         suffix = f"（来源 #{source}）" if source else ""
-        auto_lines.append(
-            f"- {_date_text(getattr(entry, 'created_at', ''))}: {title}{suffix}"
-        )
+        auto_lines.append(f"- {_date_text(getattr(entry, 'created_at', ''))}: {title}{suffix}")
 
     built: list[str] = []
     for line in auto_lines:
         candidate_lines = [*built, line]
-        auto_block = "\n".join(
-            [CORE_AUTO_START, *candidate_lines, CORE_AUTO_END]
-        )
+        auto_block = "\n".join([CORE_AUTO_START, *candidate_lines, CORE_AUTO_END])
         full = f"{manual_block}\n\n{auto_block}" if manual_block else auto_block
         if len(full) > limit:
             break
@@ -345,12 +337,8 @@ async def create_memory(
             )
         ).first()
         if similar is not None:
-            similar.importance = max(
-                similar.importance or 1, draft.importance
-            )
-            similar.confidence = max(
-                similar.confidence or 0.0, draft.confidence
-            )
+            similar.importance = max(similar.importance or 1, draft.importance)
+            similar.confidence = max(similar.confidence or 0.0, draft.confidence)
             if pinned:
                 similar.pinned = True
             if len(draft.content) > len(similar.content or ""):
@@ -414,9 +402,7 @@ async def persist_observations(
     return entries
 
 
-async def supersede(
-    db: AsyncSession, old: MemoryEntry, new_id: uuid.UUID
-) -> None:
+async def supersede(db: AsyncSession, old: MemoryEntry, new_id: uuid.UUID) -> None:
     old.superseded_by = new_id
     await db.flush()
 
@@ -443,9 +429,7 @@ def _parent_dir(norm_path: str) -> str:
     return norm_path.rsplit("/", 1)[0] if "/" in norm_path else ""
 
 
-def _path_match_rank(
-    files: Sequence[Any] | None, target_norm: str, target_parent: str
-) -> int:
+def _path_match_rank(files: Sequence[Any] | None, target_norm: str, target_parent: str) -> int:
     """计算条目关联路径与目标文件的匹配优先级：精确(3) > 同直接父目录(2) > 目录前缀(1)。"""
     if not files or not target_norm:
         return 0
@@ -471,9 +455,7 @@ def _created_ts(value: Any) -> float:
         dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
         return dt.timestamp()
     if isinstance(value, date):
-        return datetime(
-            value.year, value.month, value.day, tzinfo=timezone.utc
-        ).timestamp()
+        return datetime(value.year, value.month, value.day, tzinfo=timezone.utc).timestamp()
     return 0.0
 
 
@@ -489,20 +471,14 @@ def _entry_in_scope(entry: Any, workspace_id: uuid.UUID) -> bool:
     return False
 
 
-def _build_recall_hint(
-    kind: str, title: str, content: str, *, is_stale: bool
-) -> str:
+def _build_recall_hint(kind: str, title: str, content: str, *, is_stale: bool) -> str:
     """生成路径即时召回的一句话紧凑提示。"""
     label = KIND_LABELS.get(kind, kind or "记忆")
     clean_title = _normalize(title)
     clean_content = _normalize(content)
     first_sentence = re.split(r"[。！？\n]", clean_content, maxsplit=1)[0].strip()
     hint = f"[{label}] {clean_title}"
-    if (
-        first_sentence
-        and first_sentence != clean_title
-        and first_sentence not in clean_title
-    ):
+    if first_sentence and first_sentence != clean_title and first_sentence not in clean_title:
         hint += f"：{first_sentence[:80]}"
     if is_stale:
         hint += "（关联代码已变更，参考前请核实）"
@@ -576,9 +552,7 @@ async def retrieve_memories(
     merged: dict[uuid.UUID, dict[str, Any]] = {}
     for source, rows in (("vector", vector_rows), ("keyword", keyword_rows)):
         for rank, entry in enumerate(rows, start=1):
-            info = merged.setdefault(
-                entry.id, {"entry": entry, "score": 0.0, "sources": []}
-            )
+            info = merged.setdefault(entry.id, {"entry": entry, "score": 0.0, "sources": []})
             info["score"] += 1.0 / (60 + rank)
             if source not in info["sources"]:
                 info["sources"].append(source)
@@ -596,9 +570,7 @@ async def retrieve_memories(
         score += 0.10 * _recency(entry.created_at, now)
         score += 0.05 * _path_matches(entry.files, path)
         score += 0.05 * (min(entry.use_count or 0, 10) / 10)
-        hits.append(
-            MemoryHit(entry=entry, score=score, sources=list(info["sources"]))
-        )
+        hits.append(MemoryHit(entry=entry, score=score, sources=list(info["sources"])))
 
     hits.sort(key=lambda item: item.score, reverse=True)
     return hits[:limit]
@@ -619,9 +591,7 @@ async def recall_for_path(
     if not target_norm or limit <= 0 or not kinds:
         return []
 
-    allowed_kinds = {
-        str(item).strip().lower() for item in kinds if str(item).strip()
-    }
+    allowed_kinds = {str(item).strip().lower() for item in kinds if str(item).strip()}
     if not allowed_kinds:
         return []
 
@@ -641,9 +611,7 @@ async def recall_for_path(
         )
     )
     scalar_result = await db.scalars(statement)
-    rows = list(
-        scalar_result.all() if hasattr(scalar_result, "all") else scalar_result
-    )
+    rows = list(scalar_result.all() if hasattr(scalar_result, "all") else scalar_result)
 
     target_parent = _parent_dir(target_norm)
     stale_set = _normalize_stale_set(stale_paths)
@@ -661,9 +629,7 @@ async def recall_for_path(
         importance = int(getattr(entry, "importance", 0) or 0)
         if importance < min_importance:
             continue
-        rank = _path_match_rank(
-            getattr(entry, "files", None), target_norm, target_parent
-        )
+        rank = _path_match_rank(getattr(entry, "files", None), target_norm, target_parent)
         if rank <= 0:
             continue
         use_count = int(getattr(entry, "use_count", 0) or 0)
@@ -733,17 +699,13 @@ async def write_core_memory(
         manual = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         manual = ""
-    text = compose_core_memory(
-        manual, entries, limit=limit or settings.memory_core_limit
-    )
+    text = compose_core_memory(manual, entries, limit=limit or settings.memory_core_limit)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return path
 
 
-async def refresh_core_memory(
-    db: AsyncSession, workspace_id: uuid.UUID, root: str | Path
-) -> Path:
+async def refresh_core_memory(db: AsyncSession, workspace_id: uuid.UUID, root: str | Path) -> Path:
     rows = (
         await db.scalars(
             select(MemoryEntry)
@@ -772,9 +734,7 @@ async def refresh_core_memory(
             .limit(30)
         )
     ).all()
-    return await write_core_memory(
-        root, [memory_entry_to_core(entry) for entry in rows]
-    )
+    return await write_core_memory(root, [memory_entry_to_core(entry) for entry in rows])
 
 
 async def write_global_core_memory(
@@ -787,9 +747,7 @@ async def write_global_core_memory(
         manual = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         manual = ""
-    text = compose_core_memory(
-        manual, entries, limit=limit or settings.memory_core_limit
-    )
+    text = compose_core_memory(manual, entries, limit=limit or settings.memory_core_limit)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return path
@@ -823,9 +781,7 @@ async def refresh_global_core_memory(db: AsyncSession) -> Path:
             .limit(30)
         )
     ).all()
-    return await write_global_core_memory(
-        [memory_entry_to_core(entry) for entry in rows]
-    )
+    return await write_global_core_memory([memory_entry_to_core(entry) for entry in rows])
 
 
 async def list_entries(
@@ -850,9 +806,7 @@ async def list_entries(
     if pinned is not None:
         statement = statement.where(MemoryEntry.pinned.is_(pinned))
     statement = (
-        statement.order_by(
-            MemoryEntry.pinned.desc(), MemoryEntry.created_at.desc()
-        )
+        statement.order_by(MemoryEntry.pinned.desc(), MemoryEntry.created_at.desc())
         .offset(max(0, offset))
         .limit(limit)
     )
@@ -867,10 +821,14 @@ async def count_entries(
     scope: str | None = None,
     pinned: bool | None = None,
 ) -> int:
-    statement = select(func.count()).select_from(MemoryEntry).where(
-        _active_scope_filter(workspace_id, scope),
-        MemoryEntry.superseded_by.is_(None),
-        MemoryEntry.archived_at.is_(None),
+    statement = (
+        select(func.count())
+        .select_from(MemoryEntry)
+        .where(
+            _active_scope_filter(workspace_id, scope),
+            MemoryEntry.superseded_by.is_(None),
+            MemoryEntry.archived_at.is_(None),
+        )
     )
     if kind:
         statement = statement.where(MemoryEntry.kind == kind)
@@ -922,7 +880,7 @@ async def get_entries_by_ids(
             wanted_full.append(item)
             order.append(str(item))
         else:
-            raw = str(item).lstrip('#').strip().lower()
+            raw = str(item).lstrip("#").strip().lower()
             if not raw:
                 continue
             try:
@@ -1004,16 +962,12 @@ async def update_entry(
         embedding_model: str | None = None
         try:
             active_embedder = embedder or get_embedder()
-            vectors = await active_embedder.embed(
-                [f"{entry.title}\n{entry.content}"]
-            )
+            vectors = await active_embedder.embed([f"{entry.title}\n{entry.content}"])
             if vectors:
                 embedding = vectors[0]
                 embedding_model = active_embedder.name
         except Exception:
-            logger.warning(
-                "memory embedding failed after update", exc_info=True
-            )
+            logger.warning("memory embedding failed after update", exc_info=True)
         if embedding is not None and len(embedding) == settings.embedding_dim:
             entry.embedding = embedding
             entry.embedding_model = embedding_model
@@ -1095,11 +1049,7 @@ async def enqueue_job(
 ) -> MemoryJob:
     if dedupe_key:
         existing = (
-            await db.scalars(
-                select(MemoryJob)
-                .where(MemoryJob.dedupe_key == dedupe_key)
-                .limit(1)
-            )
+            await db.scalars(select(MemoryJob).where(MemoryJob.dedupe_key == dedupe_key).limit(1))
         ).first()
         if existing is not None:
             return existing

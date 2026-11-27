@@ -140,7 +140,9 @@ def test_workspace_checkpoint_and_restore(tmp_path: Path) -> None:
 
     conv_id = "test-conv-001"
     # 创建快照（记录 file1 存在且内容，new_file 不存在）
-    cp_id = create_checkpoint(tmp_path, conv_id, ["file1.txt", "new_file.txt"], label="Test Checkpoint")
+    cp_id = create_checkpoint(
+        tmp_path, conv_id, ["file1.txt", "new_file.txt"], label="Test Checkpoint"
+    )
     assert cp_id.startswith("cp-")
 
     # 执行修改
@@ -166,11 +168,23 @@ def test_observation_masking() -> None:
     long_output = "x" * 2000
     messages = [
         {"role": "user", "content": "q1"},
-        {"role": "assistant", "content": "step 1", "tool_calls": [{"id": "c1", "name": "read_file"}]},
+        {
+            "role": "assistant",
+            "content": "step 1",
+            "tool_calls": [{"id": "c1", "name": "read_file"}],
+        },
         {"role": "tool", "tool_call_id": "c1", "content": f"path/to/old.py:1-100\n{long_output}"},
-        {"role": "assistant", "content": "step 2", "tool_calls": [{"id": "c2", "name": "read_file"}]},
+        {
+            "role": "assistant",
+            "content": "step 2",
+            "tool_calls": [{"id": "c2", "name": "read_file"}],
+        },
         {"role": "tool", "tool_call_id": "c2", "content": "recent output 1"},
-        {"role": "assistant", "content": "step 3", "tool_calls": [{"id": "c3", "name": "read_file"}]},
+        {
+            "role": "assistant",
+            "content": "step 3",
+            "tool_calls": [{"id": "c3", "name": "read_file"}],
+        },
         {"role": "tool", "tool_call_id": "c3", "content": "recent output 2"},
     ]
 

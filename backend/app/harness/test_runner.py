@@ -264,9 +264,7 @@ async def _run_test_process(
         "stderr": asyncio.subprocess.PIPE,
     }
     if os.name == "nt":
-        exec_kwargs["creationflags"] = getattr(
-            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
-        )
+        exec_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     else:
         exec_kwargs["start_new_session"] = True
     if cwd is not None:
@@ -289,17 +287,13 @@ async def _run_test_process(
         )
 
     try:
-        stdout_bytes, stderr_bytes = await asyncio.wait_for(
-            process.communicate(), timeout=timeout
-        )
+        stdout_bytes, stderr_bytes = await asyncio.wait_for(process.communicate(), timeout=timeout)
         exit_code = process.returncode or 0
     except asyncio.TimeoutError:
         timed_out = True
         _terminate_async_process(process)
         try:
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                process.communicate(), timeout=2.0
-            )
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(process.communicate(), timeout=2.0)
         except (asyncio.TimeoutError, OSError):
             stdout_bytes, stderr_bytes = b"", b""
         exit_code = -1
@@ -349,23 +343,17 @@ class DockerRunner(SandboxRunner):
         timeout_seconds: int,
     ) -> SandboxResult:
         image = (
-            settings.sandbox_python_image
-            if language == "python"
-            else settings.sandbox_java_image
+            settings.sandbox_python_image if language == "python" else settings.sandbox_java_image
         )
         memory = (
-            settings.sandbox_memory_python
-            if language == "python"
-            else settings.sandbox_memory_java
+            settings.sandbox_memory_python if language == "python" else settings.sandbox_memory_java
         )
         target = validate_target(target)
         temp_dir = Path(tempfile.mkdtemp(prefix="codehive-sandbox-"))
         workdir = temp_dir / "workspace"
         try:
             stage_workspace(workspace_root, workdir)
-            command = self._container_command(
-                language, image, memory, target, workdir
-            )
+            command = self._container_command(language, image, memory, target, workdir)
             return await _run_test_process(
                 command,
                 language=language,

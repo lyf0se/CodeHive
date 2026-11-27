@@ -46,7 +46,9 @@ async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
     )
 
 
-async def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:  # pragma: no cover
+async def unhandled_error_handler(
+    request: Request, exc: Exception
+) -> JSONResponse:  # pragma: no cover
     return JSONResponse(
         status_code=500,
         content={

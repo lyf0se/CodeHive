@@ -229,10 +229,7 @@ async def test_verify_answer_refs_matches_verify_references_unverified_set() -> 
         _hit("app/repo.py", 1, 20, content_hash="sha256:b"),
     ]
     pack = build_evidence_pack("pack-golden", "query-golden", SNAPSHOT, hits)
-    answer = (
-        "见 app/service.py:10-20、app/service.py:38-41、"
-        "app/gone.py:3、app/repo.py:5"
-    )
+    answer = "见 app/service.py:10-20、app/service.py:38-41、app/gone.py:3、app/repo.py:5"
 
     _, unverified_answer = verify_answer_refs(answer, pack)
     check = await verify_references(
@@ -255,9 +252,7 @@ async def test_prepared_chat_with_pack_keeps_sse_minimum_fields() -> None:
     from app.agents import interjections
     from app.services.chat import stream as chat_stream
 
-    pack = build_evidence_pack(
-        "pack-meta", "query-meta", SNAPSHOT, [_hit("app/service.py", 1, 10)]
-    )
+    pack = build_evidence_pack("pack-meta", "query-meta", SNAPSHOT, [_hit("app/service.py", 1, 10)])
     prepared = PreparedChat(
         conversation_id=uuid.uuid4(),
         index_job_id=uuid.UUID(int=0),

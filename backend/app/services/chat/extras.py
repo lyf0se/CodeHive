@@ -29,7 +29,9 @@ COMPACT_SYSTEM = (
 )
 
 
-async def _conversation(db: AsyncSession, workspace_id: uuid.UUID, conversation_id: uuid.UUID) -> Conversation:
+async def _conversation(
+    db: AsyncSession, workspace_id: uuid.UUID, conversation_id: uuid.UUID
+) -> Conversation:
     conversation = await db.get(Conversation, conversation_id)
     if conversation is None or conversation.workspace_id != workspace_id:
         raise AppError(404, "conversation_not_found", "Conversation not found")

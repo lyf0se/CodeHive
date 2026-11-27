@@ -149,9 +149,7 @@ async def run_search_code_via_pipeline(
 
     async def _executor(tool_call: ToolCall) -> dict[str, Any]:
         if core is None:
-            raise RuntimeError(
-                "no search_code core callable provided; the tool is not executed"
-            )
+            raise RuntimeError("no search_code core callable provided; the tool is not executed")
         payload = tool_call.arguments
         output, citations = await core(
             db,  # type: ignore[arg-type]

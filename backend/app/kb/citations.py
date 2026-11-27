@@ -102,9 +102,7 @@ def workspace_paths(root: Path, limit: int = MAX_WORKSPACE_FILES) -> list[str]:
     paths: list[str] = []
     seen = 0
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [
-            item for item in dirnames if not should_ignore_path(item, is_dir=True)
-        ]
+        dirnames[:] = [item for item in dirnames if not should_ignore_path(item, is_dir=True)]
         for name in filenames:
             seen += 1
             if seen > limit:
@@ -154,9 +152,7 @@ def rewrite_citations(
     # 长的短路径先替换，避免 `a/b.py` 被 `b.py` 的替换提前改写掉。
     for short in sorted(mapping, key=len, reverse=True):
         full = mapping[short]
-        pattern = re.compile(
-            r"(?<![\w/.\-])(?:\./)?" + re.escape(short) + r"(?=\s*:\s*\d)"
-        )
+        pattern = re.compile(r"(?<![\w/.\-])(?:\./)?" + re.escape(short) + r"(?=\s*:\s*\d)")
         text = pattern.sub(full, text)
     return text, mapping
 
@@ -170,9 +166,7 @@ async def normalize_citations(
     """保存回答前补全引用路径：唯一匹配才改，歧义路径保持原样。"""
     known = list(
         (
-            await db.execute(
-                select(RepoFile.path).where(RepoFile.index_job_id == index_job_id)
-            )
+            await db.execute(select(RepoFile.path).where(RepoFile.index_job_id == index_job_id))
         ).scalars()
     )
     unresolved = {ref.path for ref in extract_refs(text)} - set(known)
@@ -224,12 +218,7 @@ async def verify_references(
 
     for ref in refs:
         line_count = line_count_for(ref.path)
-        if (
-            line_count is None
-            or line_count <= 0
-            or ref.start_line < 1
-            or ref.end_line > line_count
-        ):
+        if line_count is None or line_count <= 0 or ref.start_line < 1 or ref.end_line > line_count:
             check.unverified.append(ref.raw)
         else:
             check.valid.append(ref)

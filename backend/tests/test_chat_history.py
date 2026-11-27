@@ -20,10 +20,7 @@ def _row(role: str, content: str) -> Any:
 
 def test_keeps_only_the_latest_messages() -> None:
     total = HISTORY_MESSAGES + 4
-    rows = [
-        _row("user" if index % 2 == 0 else "assistant", f"m{index}")
-        for index in range(total)
-    ]
+    rows = [_row("user" if index % 2 == 0 else "assistant", f"m{index}") for index in range(total)]
 
     kept = trim_history(rows)
 

@@ -158,9 +158,7 @@ async def test_consolidate_uses_llm_when_configured(tmp_path: Path) -> None:
         configured = True
 
         async def complete(self, messages, **kwargs):
-            return SimpleNamespace(
-                content="- 用中文回复\n- 用户是本科生\n- 提交信息用英文"
-            )
+            return SimpleNamespace(content="- 用中文回复\n- 用户是本科生\n- 提交信息用英文")
 
     result = await memory.consolidate(tmp_path, FakeGateway(), force=True)
 

@@ -37,7 +37,12 @@ from app.schemas.chat import ChatRequest
 from app.services import affected_service
 from app.services.chat import prepare as chat_prepare
 from app.services.chat import stream as chat_stream
-from app.services.chat.tools import PLAN_MODE_BLOCKED, TOOL_ALIASES, _builtin_approval_required, _run_tool_loop
+from app.services.chat.tools import (
+    PLAN_MODE_BLOCKED,
+    TOOL_ALIASES,
+    _builtin_approval_required,
+    _run_tool_loop,
+)
 from app.services.chat.types import PreparedChat
 
 
@@ -180,12 +185,18 @@ async def test_find_affected_tests_schema_heuristic_fallback_and_graph_mode(
     (tmp_path / "app").mkdir()
     (tmp_path / "app" / "calc.py").write_text("def add(a, b): return a + b\n", encoding="utf-8")
     (tmp_path / "tests").mkdir()
-    (tmp_path / "tests" / "test_calc.py").write_text("def test_add(): assert True\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_calc.py").write_text(
+        "def test_add(): assert True\n", encoding="utf-8"
+    )
     (tmp_path / ".venv" / "tests").mkdir(parents=True)
     (tmp_path / ".venv" / "tests" / "test_calc.py").write_text("ignored", encoding="utf-8")
     (tmp_path / "src" / "utils").mkdir(parents=True)
-    (tmp_path / "src" / "utils" / "format.ts").write_text("export const fmt = () => '';\n", encoding="utf-8")
-    (tmp_path / "src" / "utils" / "format.test.ts").write_text("test('fmt', () => {});\n", encoding="utf-8")
+    (tmp_path / "src" / "utils" / "format.ts").write_text(
+        "export const fmt = () => '';\n", encoding="utf-8"
+    )
+    (tmp_path / "src" / "utils" / "format.test.ts").write_text(
+        "test('fmt', () => {});\n", encoding="utf-8"
+    )
 
     # 1. 无索引时退化为命名约定磁盘探测，并遵守 should_ignore_path
     py_res, _ = await run_builtin(
@@ -307,7 +318,9 @@ async def test_write_tools_trigger_hot_graph_scheduler_and_async_cli_diagnostics
             human_gate_passed=True,
         )
         assert write_res["ok"] is True
-        assert any(sym.name == "compute_v1" for sym, _ in hot.lookup_symbols(tmp_path, "compute_v1"))
+        assert any(
+            sym.name == "compute_v1" for sym, _ in hot.lookup_symbols(tmp_path, "compute_v1")
+        )
         assert "app/mod.py" in scheduler.pending_paths(ws_id)
         assert write_res["diagnostics"][0]["source"] == "ruff"
         assert write_res["diagnostics"][0]["code"] == "F821"
@@ -330,7 +343,9 @@ async def test_write_tools_trigger_hot_graph_scheduler_and_async_cli_diagnostics
         )
         assert edit_res["ok"] is True
         assert hot.lookup_symbols(tmp_path, "compute_v1") == []
-        assert any(sym.name == "compute_v2" for sym, _ in hot.lookup_symbols(tmp_path, "compute_v2"))
+        assert any(
+            sym.name == "compute_v2" for sym, _ in hot.lookup_symbols(tmp_path, "compute_v2")
+        )
         assert "app/mod.py" in scheduler.pending_paths(ws_id)
         assert edit_res["diagnostics"][0]["source"] == "ruff"
 
@@ -352,7 +367,9 @@ async def test_write_tools_trigger_hot_graph_scheduler_and_async_cli_diagnostics
             human_gate_passed=True,
         )
         assert patch_res["ok"] is True
-        assert any(sym.name == "patched_fn" for sym, _ in hot.lookup_symbols(tmp_path, "patched_fn"))
+        assert any(
+            sym.name == "patched_fn" for sym, _ in hot.lookup_symbols(tmp_path, "patched_fn")
+        )
         assert {"app/mod.py", "app/patched.py"} <= scheduler.pending_paths(ws_id)
         assert patch_res["diagnostics"][0]["source"] == "ruff"
     finally:
@@ -784,14 +801,16 @@ async def test_tool_loop_soft_completion_gate_nudges_once_and_skips_pure_qa(
         index_job_id=uuid.uuid4(),
         citations=[],
         hits=[],
-        messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "修改 demo.py"}],
+        messages=[
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "修改 demo.py"},
+        ],
         injection_warnings=[],
         root=str(tmp_path),
         approval_mode="full",
     )
     events = [
-        ev
-        async for ev in _run_tool_loop(gw, prepared.messages, BUILTIN_SCHEMAS, {}, prepared, [])
+        ev async for ev in _run_tool_loop(gw, prepared.messages, BUILTIN_SCHEMAS, {}, prepared, [])
     ]
     assert gw.turn == 5
     deltas = [payload["text"] for kind, payload in events if kind == "delta"]
@@ -821,14 +840,19 @@ async def test_tool_loop_soft_completion_gate_nudges_once_and_skips_pure_qa(
         index_job_id=uuid.uuid4(),
         citations=[],
         hits=[],
-        messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "解释 demo.py"}],
+        messages=[
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "解释 demo.py"},
+        ],
         injection_warnings=[],
         root=str(tmp_path),
         approval_mode="full",
     )
     qa_events = [
         ev
-        async for ev in _run_tool_loop(qa_gw, qa_prepared.messages, BUILTIN_SCHEMAS, {}, qa_prepared, [])
+        async for ev in _run_tool_loop(
+            qa_gw, qa_prepared.messages, BUILTIN_SCHEMAS, {}, qa_prepared, []
+        )
     ]
     assert qa_gw.turn == 2
     assert [p["text"] for k, p in qa_events if k == "delta"] == ["demo.py 返回 'new'。"]
@@ -886,10 +910,16 @@ async def test_tool_loop_soft_completion_gate_nudges_once_and_skips_pure_qa(
 
     last_events = [
         ev
-        async for ev in _run_tool_loop(last_gw, last_prepared.messages, BUILTIN_SCHEMAS, {}, last_prepared, [])
+        async for ev in _run_tool_loop(
+            last_gw, last_prepared.messages, BUILTIN_SCHEMAS, {}, last_prepared, []
+        )
     ]
     assert last_gw.turn == 2
-    edit_steps = [p for k, p in last_events if k == "step" and p.get("tool") == "edit_file" and p.get("status") == "done"]
+    edit_steps = [
+        p
+        for k, p in last_events
+        if k == "step" and p.get("tool") == "edit_file" and p.get("status") == "done"
+    ]
     assert len(edit_steps) == 1
     assert [p["text"] for k, p in last_events if k == "delta"] == ["最后一轮直接收尾。"]
 
@@ -940,7 +970,10 @@ async def test_tool_loop_doom_loop_guard_on_repeated_tool_errors(tmp_path: Path)
         index_job_id=uuid.uuid4(),
         citations=[],
         hits=[],
-        messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "修改 target.py"}],
+        messages=[
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "修改 target.py"},
+        ],
         injection_warnings=[],
         root=str(tmp_path),
         approval_mode="full",
@@ -951,9 +984,7 @@ async def test_tool_loop_doom_loop_guard_on_repeated_tool_errors(tmp_path: Path)
             RepeatedErrorGateway(), prepared.messages, BUILTIN_SCHEMAS, {}, prepared, []
         )
     ]
-    guard_steps = [
-        p for k, p in events if k == "step" and p.get("tool") == "doom_loop_guard"
-    ]
+    guard_steps = [p for k, p in events if k == "step" and p.get("tool") == "doom_loop_guard"]
     assert len(guard_steps) == 1
     assert any(
         m.get("role") == "system" and "工具重复报错熔断" in str(m.get("content"))

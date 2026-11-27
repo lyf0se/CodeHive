@@ -118,9 +118,7 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bsk-[A-Za-z0-9_-]{4,}\b"), "[REDACTED]"),
     (re.compile(r"\bghp_[A-Za-z0-9]{3,}\b"), "[REDACTED]"),
     (
-        re.compile(
-            r"(?i)\b(password|passwd|pwd|token|secret|api[_-]?key)\s*[:=]\s*\S+"
-        ),
+        re.compile(r"(?i)\b(password|passwd|pwd|token|secret|api[_-]?key)\s*[:=]\s*\S+"),
         r"\1=[REDACTED]",
     ),
     (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._-]+"), "Bearer [REDACTED]"),
@@ -362,9 +360,7 @@ def _string_list(value: Any, limit: int) -> list[str]:
     return result
 
 
-def parse_observations(
-    text: str, *, existing_titles: list[str] | None = None
-) -> list[MemoryDraft]:
+def parse_observations(text: str, *, existing_titles: list[str] | None = None) -> list[MemoryDraft]:
     try:
         payload = json.loads(_strip_fence(text))
     except (json.JSONDecodeError, TypeError):
@@ -435,9 +431,7 @@ def build_extract_messages(payload: ExtractionInput) -> list[dict[str, str]]:
     ]
 
 
-async def extract_observations(
-    gateway: Any, payload: ExtractionInput
-) -> list[MemoryDraft]:
+async def extract_observations(gateway: Any, payload: ExtractionInput) -> list[MemoryDraft]:
     if not getattr(gateway, "configured", False):
         return []
     try:
@@ -450,9 +444,7 @@ async def extract_observations(
     except Exception:
         logger.warning("memory extraction failed", exc_info=True)
         return []
-    return parse_observations(
-        result.content or "", existing_titles=payload.existing_titles
-    )
+    return parse_observations(result.content or "", existing_titles=payload.existing_titles)
 
 
 def _as_uuid(value: Any) -> uuid.UUID | None:
@@ -525,24 +517,16 @@ async def run_extract_job(job_id: uuid.UUID) -> None:
             user_message_id = _as_uuid(payload.get("user_message_id"))
             assistant_message_id = _as_uuid(payload.get("assistant_message_id"))
             workspace = (
-                await db.get(Workspace, job.workspace_id)
-                if job.workspace_id is not None
-                else None
+                await db.get(Workspace, job.workspace_id) if job.workspace_id is not None else None
             )
             assistant = (
                 await db.get(Message, assistant_message_id)
                 if assistant_message_id is not None
                 else None
             )
-            user = (
-                await db.get(Message, user_message_id)
-                if user_message_id is not None
-                else None
-            )
+            user = await db.get(Message, user_message_id) if user_message_id is not None else None
             conversation = (
-                await db.get(Conversation, conversation_id)
-                if conversation_id is not None
-                else None
+                await db.get(Conversation, conversation_id) if conversation_id is not None else None
             )
             if workspace is None or assistant is None:
                 await _finish_job(db, job, "skipped", error="missing source")
@@ -569,9 +553,7 @@ async def run_extract_job(job_id: uuid.UUID) -> None:
                 changed_files=changed_files,
                 citations=citations,
                 summary=conversation.summary if conversation is not None else "",
-                existing_titles=await memory_store.existing_titles(
-                    db, workspace.id
-                ),
+                existing_titles=await memory_store.existing_titles(db, workspace.id),
             )
             if not should_extract(
                 user_message=extraction.user_message,
@@ -595,14 +577,10 @@ async def run_extract_job(job_id: uuid.UUID) -> None:
                 )
                 await db.commit()
                 try:
-                    await memory_store.refresh_core_memory(
-                        db, workspace.id, workspace.root_path
-                    )
+                    await memory_store.refresh_core_memory(db, workspace.id, workspace.root_path)
                     await db.commit()
                 except Exception:
-                    logger.warning(
-                        "could not refresh core memory", exc_info=True
-                    )
+                    logger.warning("could not refresh core memory", exc_info=True)
             await _finish_job(db, job, "done")
         except Exception as exc:
             logger.exception("memory extraction job %s failed", job_id)

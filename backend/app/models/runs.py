@@ -32,9 +32,7 @@ class RunSpecRecord(Base, CreatedAtMixin):
     policy_id: Mapped[str | None] = mapped_column(String, nullable=True)
     frozen_spec: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    frozen_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     superseded_by: Mapped[str | None] = mapped_column(String, nullable=True)
 
     __table_args__ = (
@@ -67,9 +65,7 @@ class RunNodeRecord(Base, TimestampMixin):
     error: Mapped[str | None] = mapped_column(String, nullable=True)
 
     __table_args__ = (
-        UniqueConstraint(
-            "run_id", "node_id", "instance_id", name="uq_run_nodes_instance"
-        ),
+        UniqueConstraint("run_id", "node_id", "instance_id", name="uq_run_nodes_instance"),
         Index("ix_run_nodes_run", "run_id", "node_id"),
     )
 

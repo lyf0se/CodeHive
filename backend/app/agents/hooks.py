@@ -208,9 +208,7 @@ def _note(text: str) -> str:
     return text.strip()
 
 
-async def pre_tool(
-    root: Path, tool: str, arguments: str
-) -> HookOutcome:
+async def pre_tool(root: Path, tool: str, arguments: str) -> HookOutcome:
     outcome = HookOutcome()
     for spec in load_hooks(root, "pre_tool"):
         if not spec.matches(tool):
@@ -230,9 +228,7 @@ async def pre_tool(
     return outcome
 
 
-async def post_tool(
-    root: Path, tool: str, arguments: str, output: dict[str, Any]
-) -> HookOutcome:
+async def post_tool(root: Path, tool: str, arguments: str, output: dict[str, Any]) -> HookOutcome:
     outcome = HookOutcome()
     for spec in load_hooks(root, "post_tool"):
         if not spec.matches(tool):

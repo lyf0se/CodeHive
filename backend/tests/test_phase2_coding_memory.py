@@ -419,6 +419,5 @@ async def test_recall_for_path_ranks_filters_truncates_and_marks_stale() -> None
     # 空路径 / 非正 limit 返回空列表
     assert await recall_for_path(session, ws_id, "./") == []
     assert (
-        await recall_for_path(session, ws_id, "backend/app/services/chat/prepare.py", limit=0)
-        == []
+        await recall_for_path(session, ws_id, "backend/app/services/chat/prepare.py", limit=0) == []
     )

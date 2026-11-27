@@ -228,13 +228,17 @@ async def stream_command(
     workdir = resolve_cwd(root, cwd)
     shell = default_shell()
     started = time.perf_counter()
-    yield "meta", {
-        "shell": shell_label(shell),
-        "version": await shell_version_async(shell),
-        "cwd": str(workdir),
-    }
+    yield (
+        "meta",
+        {
+            "shell": shell_label(shell),
+            "version": await shell_version_async(shell),
+            "cwd": str(workdir),
+        },
+    )
 
     from app.skills.commands import is_dangerous_command
+
     if is_dangerous_command(command):
         yield "error", {"message": f"危险命令已被安全策略拦截: {command}"}
         return
@@ -242,12 +246,15 @@ async def stream_command(
     target = parse_cd(command)
     if target is not None:
         new_dir = change_directory(root, workdir, target)
-        yield "done", {
-            "exit_code": 0,
-            "cwd": str(new_dir),
-            "duration_ms": int((time.perf_counter() - started) * 1000),
-            "timed_out": False,
-        }
+        yield (
+            "done",
+            {
+                "exit_code": 0,
+                "cwd": str(new_dir),
+                "duration_ms": int((time.perf_counter() - started) * 1000),
+                "timed_out": False,
+            },
+        )
         return
 
     try:
@@ -266,12 +273,8 @@ async def stream_command(
     queue: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue()
     fallback = fallback_encoding()
     pumps = [
-        asyncio.create_task(
-            _pump(process.stdout, "stdout", ChunkDecoder(fallback), queue)
-        ),
-        asyncio.create_task(
-            _pump(process.stderr, "stderr", ChunkDecoder(fallback), queue)
-        ),
+        asyncio.create_task(_pump(process.stdout, "stdout", ChunkDecoder(fallback), queue)),
+        asyncio.create_task(_pump(process.stderr, "stderr", ChunkDecoder(fallback), queue)),
     ]
 
     async def finish_pumps() -> None:
@@ -306,12 +309,15 @@ async def stream_command(
         for task in pumps:
             task.cancel()
 
-    yield "done", {
-        "exit_code": process.returncode,
-        "cwd": str(workdir),
-        "duration_ms": int((time.perf_counter() - started) * 1000),
-        "timed_out": timed_out,
-    }
+    yield (
+        "done",
+        {
+            "exit_code": process.returncode,
+            "cwd": str(workdir),
+            "duration_ms": int((time.perf_counter() - started) * 1000),
+            "timed_out": timed_out,
+        },
+    )
 
 
 async def shell_version_async(shell: str | None = None) -> str:

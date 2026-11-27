@@ -29,9 +29,7 @@ async def console_info(
     db: AsyncSession = Depends(get_db),
 ) -> ConsoleInfoOut:
     workspace = await workspace_service.get_workspace(db, workspace_id)
-    return ConsoleInfoOut(
-        **await console_service.console_info_async(Path(workspace.root_path))
-    )
+    return ConsoleInfoOut(**await console_service.console_info_async(Path(workspace.root_path)))
 
 
 @router.post("/console/stream")

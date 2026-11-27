@@ -506,11 +506,7 @@ def _build_diagnostic_error(
     old_norm = "\n".join(line.strip() for line in compare_lines)
     content_stripped = [line.strip() for line in content_lines]
 
-    raw_sizes = (
-        [target_len, max(1, target_len - 1), target_len + 1]
-        if target_len > 1
-        else [1, 2]
-    )
+    raw_sizes = [target_len, max(1, target_len - 1), target_len + 1] if target_len > 1 else [1, 2]
     window_sizes = sorted({min(total, size) for size in raw_sizes if size >= 1})
     candidate_starts = _select_candidate_starts(content_lines, compare_lines, window_sizes)
 
@@ -532,7 +528,8 @@ def _build_diagnostic_error(
             ratio = matcher.ratio()
             # 相似度相同时优先选择窗口行数与 old_string 最接近的片段
             if ratio > best_ratio or (
-                ratio == best_ratio and abs(win_size - target_len) < abs((best_end - best_start) - target_len)
+                ratio == best_ratio
+                and abs(win_size - target_len) < abs((best_end - best_start) - target_len)
             ):
                 best_ratio = ratio
                 best_start = start

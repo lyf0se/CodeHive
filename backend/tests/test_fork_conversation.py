@@ -88,7 +88,5 @@ async def test_fork_rejects_message_from_another_conversation(db_session, worksp
     _, others = await _seed(db_session, workspace.id)
 
     with pytest.raises(AppError) as error:
-        await fork_conversation(
-            db_session, workspace.id, conversation.id, message_id=others[0].id
-        )
+        await fork_conversation(db_session, workspace.id, conversation.id, message_id=others[0].id)
     assert error.value.status_code == 404

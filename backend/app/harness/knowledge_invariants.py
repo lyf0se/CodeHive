@@ -237,9 +237,7 @@ def _missing_fields(item: EvidenceItem) -> list[str]:
     end_line = _attr(citation, "end_line")
     if not _is_positive_int(start_line):
         missing.append("start_line")
-    if not _is_positive_int(end_line) or (
-        _is_positive_int(start_line) and end_line < start_line
-    ):
+    if not _is_positive_int(end_line) or (_is_positive_int(start_line) and end_line < start_line):
         missing.append("end_line")
     if not _is_nonempty_str(_attr(citation, "artifact_hash")):
         missing.append("artifact_hash")
@@ -529,7 +527,9 @@ def validate_test_target(
             reasons.append("target resolves under workspace_root")
         return TestTargetDecision(False, raw, "rejected", "; ".join(reasons), ())
     if root_prefix and normalized.startswith(root_prefix):
-        return TestTargetDecision(False, raw, "rejected", "target resolves under workspace_root", ())
+        return TestTargetDecision(
+            False, raw, "rejected", "target resolves under workspace_root", ()
+        )
     return TestTargetDecision(
         True,
         normalized,

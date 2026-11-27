@@ -109,9 +109,7 @@ def validate_workspace_path(path: str | Path, roots: list[Path]) -> Path:
         root = root.expanduser().resolve()
         if candidate == root or root in candidate.parents:
             return candidate
-    raise PathEscapeError(
-        f"workspace path is outside allowed roots: {candidate}"
-    )
+    raise PathEscapeError(f"workspace path is outside allowed roots: {candidate}")
 
 
 def validate_git_url(value: str) -> str:
@@ -174,9 +172,7 @@ def assert_public_clone_host(
     if host in allowlist:
         return
     try:
-        literal: ipaddress.IPv4Address | ipaddress.IPv6Address | None = (
-            ipaddress.ip_address(host)
-        )
+        literal: ipaddress.IPv4Address | ipaddress.IPv6Address | None = ipaddress.ip_address(host)
     except ValueError:
         literal = None
     if literal is not None:
@@ -186,13 +182,9 @@ def assert_public_clone_host(
     else:
         try:
             infos = socket.getaddrinfo(host, None)
-            candidates = list(
-                dict.fromkeys(ipaddress.ip_address(info[4][0]) for info in infos)
-            )
+            candidates = list(dict.fromkeys(ipaddress.ip_address(info[4][0]) for info in infos))
         except (OSError, ValueError) as exc:
-            raise ValueError(
-                f"clone host could not be resolved: {host}"
-            ) from exc
+            raise ValueError(f"clone host could not be resolved: {host}") from exc
     for ip in candidates:
         if (
             ip.is_loopback
@@ -201,9 +193,7 @@ def assert_public_clone_host(
             or ip.is_multicast
             or ip.is_unspecified
         ):
-            raise ValueError(
-                f"clone host resolves to a non-public address ({ip}): {host}"
-            )
+            raise ValueError(f"clone host resolves to a non-public address ({ip}): {host}")
 
 
 def is_binary_bytes(data: bytes) -> bool:
@@ -283,9 +273,7 @@ def sensitive_read_target(token: str, workspace_root: str | Path) -> str | None:
     return token if is_sensitive_relative_path(relative) else None
 
 
-def find_sensitive_read_argument(
-    argv: Iterable[str], workspace_root: str | Path
-) -> str | None:
+def find_sensitive_read_argument(argv: Iterable[str], workspace_root: str | Path) -> str | None:
     """扫描 argv 中的路径参数，返回第一个命中的敏感读取目标。"""
     for token in argv:
         candidate = token

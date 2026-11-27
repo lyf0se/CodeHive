@@ -328,12 +328,8 @@ async def test_write_without_approval_stops_before_executor() -> None:
         ("unavailable", "approval_unavailable"),
     ],
 )
-def test_non_allowed_outcomes_are_denied(
-    outcome: str, expected_kind: str
-) -> None:
-    decision = evaluate_effect(
-        WRITE_POLICY, WRITE_EFFECT, approval=approval_decision(outcome)
-    )
+def test_non_allowed_outcomes_are_denied(outcome: str, expected_kind: str) -> None:
+    decision = evaluate_effect(WRITE_POLICY, WRITE_EFFECT, approval=approval_decision(outcome))
     assert decision.allowed is False
     assert decision.needs_approval is False
     assert decision.failure_kind == expected_kind
@@ -379,9 +375,7 @@ async def test_non_allowed_outcomes_never_reach_executor(
 async def test_allowed_once_executes_and_marks_approved() -> None:
     executor = RecordingExecutor()
     pipeline = ToolPipeline(executor=executor)
-    result = await pipeline.run(
-        make_call(WRITE_EFFECT, WRITE_POLICY, approval=ALLOWED_ONCE)
-    )
+    result = await pipeline.run(make_call(WRITE_EFFECT, WRITE_POLICY, approval=ALLOWED_ONCE))
 
     assert result.status == "completed"
     assert result.stages == ("pre", "guard", "approval", "execute", "post", "settled")
@@ -472,9 +466,7 @@ def exploding_pre_hook(call: ToolCall) -> None:
 
 async def test_pre_hook_failure_prevents_executor() -> None:
     executor = RecordingExecutor()
-    pipeline = ToolPipeline(
-        executor=executor, hooks={"pre_hooks": [exploding_pre_hook]}
-    )
+    pipeline = ToolPipeline(executor=executor, hooks={"pre_hooks": [exploding_pre_hook]})
     result = await pipeline.run(make_call(READ_FILE_EFFECT, READ_ONLY_POLICY))
 
     assert result.status == "failed"
@@ -517,9 +509,7 @@ async def test_post_hook_failure_keeps_completed_result() -> None:
         return ["post note"]
 
     executor = RecordingExecutor()
-    pipeline = ToolPipeline(
-        executor=executor, hooks={"post_hooks": [bad_post, good_post]}
-    )
+    pipeline = ToolPipeline(executor=executor, hooks={"post_hooks": [bad_post, good_post]})
     result = await pipeline.run(make_call(READ_FILE_EFFECT, READ_ONLY_POLICY))
 
     assert result.status == "completed"
@@ -578,9 +568,7 @@ async def test_policy_resolver_can_tighten_the_call_policy() -> None:
 
     executor = RecordingExecutor()
     pipeline = ToolPipeline(policy_resolver=resolver, executor=executor)
-    result = await pipeline.run(
-        make_call(WRITE_EFFECT, WRITE_POLICY, approval=ALLOWED_ONCE)
-    )
+    result = await pipeline.run(make_call(WRITE_EFFECT, WRITE_POLICY, approval=ALLOWED_ONCE))
 
     assert result.status == "denied"
     assert result.side_effects_applied is False
@@ -598,9 +586,7 @@ def test_unknown_hook_group_is_rejected_at_construction() -> None:
 
 
 def test_partial_executable_under_full_policy_is_denied() -> None:
-    decision = evaluate_effect(
-        TEST_DOCKER_POLICY, EXEC_PARTIAL_EFFECT, approval=ALLOWED_ONCE
-    )
+    decision = evaluate_effect(TEST_DOCKER_POLICY, EXEC_PARTIAL_EFFECT, approval=ALLOWED_ONCE)
     assert decision.allowed is False
     assert decision.failure_kind == "sandbox_partial"
 
@@ -618,9 +604,7 @@ async def test_partial_executable_under_full_policy_never_executes() -> None:
 
 
 def test_partial_executable_under_partial_policy_warns_but_allows() -> None:
-    decision = evaluate_effect(
-        TEST_SUBPROCESS_POLICY, EXEC_PARTIAL_EFFECT, approval=ALLOWED_ONCE
-    )
+    decision = evaluate_effect(TEST_SUBPROCESS_POLICY, EXEC_PARTIAL_EFFECT, approval=ALLOWED_ONCE)
     assert decision.allowed is True
     assert any("partial enforcement" in warning for warning in decision.warnings)
 
@@ -676,9 +660,7 @@ async def test_run_many_runs_sequentially_and_skips_denied_calls() -> None:
     calls = [
         make_call(READ_FILE_EFFECT, READ_ONLY_POLICY, call_id="call-1"),
         make_call(WRITE_EFFECT, NEVER_POLICY, call_id="call-2"),
-        make_call(
-            WRITE_EFFECT, WRITE_POLICY, call_id="call-3", approval=ALLOWED_ONCE
-        ),
+        make_call(WRITE_EFFECT, WRITE_POLICY, call_id="call-3", approval=ALLOWED_ONCE),
     ]
     results = await pipeline.run_many(calls)
 
@@ -707,9 +689,7 @@ def test_approval_request_starts_pending_and_not_executable() -> None:
 def test_approval_allowed_once_makes_ticket_executable() -> None:
     machine = ApprovalStateMachine()
     machine.request(make_request())
-    decision = machine.decide(
-        "request-1", ApprovalOutcome.ALLOWED_ONCE, decided_seq=8, reason="ok"
-    )
+    decision = machine.decide("request-1", ApprovalOutcome.ALLOWED_ONCE, decided_seq=8, reason="ok")
 
     assert decision.allows_execution is True
     assert machine.is_executable("request-1") is True

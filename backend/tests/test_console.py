@@ -60,8 +60,7 @@ def test_chunk_decoder_falls_back_to_oem_bytes() -> None:
 @pytest.mark.asyncio
 async def test_stream_command_runs_in_the_default_shell(tmp_path) -> None:
     events = [
-        event
-        async for event in console_service.stream_command(tmp_path, "echo codehive-console")
+        event async for event in console_service.stream_command(tmp_path, "echo codehive-console")
     ]
     assert events[0][0] == "meta"
     assert events[-1][0] == "done"
@@ -74,9 +73,7 @@ async def test_stream_command_runs_in_the_default_shell(tmp_path) -> None:
 @pytest.mark.asyncio
 async def test_stream_command_cd_updates_cwd_without_spawning(tmp_path) -> None:
     (tmp_path / "sub").mkdir()
-    events = [
-        event async for event in console_service.stream_command(tmp_path, "cd sub")
-    ]
+    events = [event async for event in console_service.stream_command(tmp_path, "cd sub")]
     assert events[-1][0] == "done"
     assert events[-1][1]["cwd"] == str((tmp_path / "sub").resolve())
     assert not [kind for kind, _ in events if kind == "stdout"]

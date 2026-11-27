@@ -73,9 +73,7 @@ def create(
     return item
 
 
-async def wait(
-    item: PendingInteraction, timeout: float = DEFAULT_TIMEOUT
-) -> dict[str, Any] | None:
+async def wait(item: PendingInteraction, timeout: float = DEFAULT_TIMEOUT) -> dict[str, Any] | None:
     """异步等待交互完成或超时，结束时必定从进程内挂起表清理。"""
     try:
         return await asyncio.wait_for(item.future, timeout=timeout)
@@ -170,11 +168,7 @@ async def persist_approval_request_safely(
     if not clean_request_id:
         return False
 
-    stream_id = (
-        (conversation_id or "").strip()
-        or (workspace_id or "").strip()
-        or "chat-session"
-    )
+    stream_id = (conversation_id or "").strip() or (workspace_id or "").strip() or "chat-session"
     clean_risk = (risk_level or "standard").strip() or "standard"
     policy_id = f"chat-approval-{clean_risk}"
     description = _build_request_description(
@@ -229,9 +223,7 @@ async def persist_approval_decision_safely(
     clean_reason = (reason or "").strip()
     effective_scope = (scope or "once").strip() or "once"
     formatted_reason = (
-        f"[scope={effective_scope}] {clean_reason}"
-        if clean_reason
-        else f"scope={effective_scope}"
+        f"[scope={effective_scope}] {clean_reason}" if clean_reason else f"scope={effective_scope}"
     )
     outcome = ApprovalOutcome.ALLOWED_ONCE if approved else ApprovalOutcome.REJECTED
 

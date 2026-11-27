@@ -60,21 +60,13 @@ def _created_at(entry: MemoryEntry, fallback: datetime) -> datetime:
 
 
 def _merge_into(keeper: MemoryEntry, old: MemoryEntry) -> None:
-    keeper.files = list(
-        dict.fromkeys([*(keeper.files or []), *(old.files or [])])
-    )[:10]
-    keeper.tags = list(
-        dict.fromkeys([*(keeper.tags or []), *(old.tags or [])])
-    )[:8]
+    keeper.files = list(dict.fromkeys([*(keeper.files or []), *(old.files or [])]))[:10]
+    keeper.tags = list(dict.fromkeys([*(keeper.tags or []), *(old.tags or [])]))[:8]
     keeper.importance = max(keeper.importance or 1, old.importance or 1)
-    keeper.confidence = max(
-        keeper.confidence or 0.0, old.confidence or 0.0
-    )
+    keeper.confidence = max(keeper.confidence or 0.0, old.confidence or 0.0)
     keeper.pinned = bool(keeper.pinned or old.pinned)
     keeper.use_count = (keeper.use_count or 0) + (old.use_count or 0)
-    if old.last_used_at and (
-        keeper.last_used_at is None or old.last_used_at > keeper.last_used_at
-    ):
+    if old.last_used_at and (keeper.last_used_at is None or old.last_used_at > keeper.last_used_at):
         keeper.last_used_at = old.last_used_at
     old.superseded_by = keeper.id
 
@@ -123,11 +115,7 @@ async def reflect_entries(
     now: datetime | None = None,
 ) -> ReflectionResult:
     now = now or datetime.now(timezone.utc)
-    retention = (
-        settings.memory_retention_days
-        if retention_days is None
-        else retention_days
-    )
+    retention = settings.memory_retention_days if retention_days is None else retention_days
     ordered = sorted(entries, key=lambda item: _created_at(item, now), reverse=True)
     result = ReflectionResult()
 
@@ -167,10 +155,7 @@ async def reflect_entries(
                 second.kind,
             ):
                 continue
-            if (
-                cosine_similarity(first.embedding, second.embedding)
-                < SIMILARITY_THRESHOLD
-            ):
+            if cosine_similarity(first.embedding, second.embedding) < SIMILARITY_THRESHOLD:
                 continue
             _merge_into(first, second)
             result.superseded += 1
@@ -201,13 +186,7 @@ async def reflect_entries(
         # 晋升 = 进入 core memory（role=system）；只统计操作员来源，
         # 与 memory_store.refresh_core_memory 的过滤保持一致。
         and entry.source == "user"
-        and (
-            entry.pinned
-            or (
-                (entry.importance or 0) >= 4
-                and (entry.use_count or 0) >= 3
-            )
-        )
+        and (entry.pinned or ((entry.importance or 0) >= 4 and (entry.use_count or 0) >= 3))
     )
     await db.flush()
     return result
@@ -224,12 +203,8 @@ async def reflect_workspace(
     limit: int = 300,
     refresh_global: bool = False,
 ) -> ReflectionResult:
-    entries = await _load_entries(
-        db, workspace_id, include_global=include_global, limit=limit
-    )
-    result = await reflect_entries(
-        db, entries, retention_days=retention_days, now=now
-    )
+    entries = await _load_entries(db, workspace_id, include_global=include_global, limit=limit)
+    result = await reflect_entries(db, entries, retention_days=retention_days, now=now)
     await db.commit()
     try:
         await memory_store.refresh_core_memory(db, workspace_id, root)
@@ -245,9 +220,7 @@ async def reflect_workspace(
     return result
 
 
-async def _last_reflection(
-    db: AsyncSession, workspace_id: uuid.UUID
-) -> datetime | None:
+async def _last_reflection(db: AsyncSession, workspace_id: uuid.UUID) -> datetime | None:
     job = (
         await db.scalars(
             select(MemoryJob)
@@ -282,9 +255,7 @@ async def run_reflection(
             hours=max(1, settings.memory_reflect_interval_hours)
         ):
             return None
-    result = await reflect_workspace(
-        db, workspace_id, root, now=now, refresh_global=True
-    )
+    result = await reflect_workspace(db, workspace_id, root, now=now, refresh_global=True)
     db.add(
         MemoryJob(
             workspace_id=workspace_id,

@@ -68,4 +68,3 @@ async def fork_conversation(
     await db.commit()
     await db.refresh(forked)
     return forked
-

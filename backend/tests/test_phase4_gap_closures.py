@@ -50,7 +50,7 @@ from app.services.chat.tools import (
 )
 
 # 轻量纯标准库 stdio JSON-RPC Mock LSP Server（专用于验证 definition / references）。
-_MOCK_NAV_LSP_SCRIPT = r'''
+_MOCK_NAV_LSP_SCRIPT = r"""
 import ast
 import json
 import re
@@ -251,7 +251,7 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-'''
+"""
 
 
 def _base_ai_config(**overrides: Any) -> AIConfig:
@@ -478,7 +478,10 @@ def test_lsp_tools_registered_readonly_and_summarized() -> None:
     assert _builtin_approval_required("lsp_definition", "{}", "ask") is False
     assert _builtin_approval_required("lsp_references", "{}", "ask") is False
 
-    assert tool_summary({"ok": True, "locations": [{"path": "a.py", "line": 1, "col": 1}]}) == "1 locations"
+    assert (
+        tool_summary({"ok": True, "locations": [{"path": "a.py", "line": 1, "col": 1}]})
+        == "1 locations"
+    )
     assert tool_summary({"ok": True, "locations": []}) == "0 locations"
 
 
@@ -516,9 +519,7 @@ async def test_run_builtin_lsp_navigation_e2e_with_mock_server(tmp_path: Path) -
             encoding="utf-8",
         )
         caller_path.write_text(
-            "from lib import compute_total\n\n"
-            "a = compute_total(10)\n"
-            "b = compute_total(20)\n",
+            "from lib import compute_total\n\na = compute_total(10)\nb = compute_total(20)\n",
             encoding="utf-8",
         )
 

@@ -156,7 +156,9 @@ async def test_grep_finds_matches_and_skips_ignored_dirs(tmp_path: Path) -> None
     (tmp_path / "app").mkdir()
     (tmp_path / "app" / "service.py").write_text("def load_x():\n    return 1\n", encoding="utf-8")
     (tmp_path / ".venv").mkdir()
-    (tmp_path / ".venv" / "ignored.py").write_text("def load_x():\n    return 2\n", encoding="utf-8")
+    (tmp_path / ".venv" / "ignored.py").write_text(
+        "def load_x():\n    return 2\n", encoding="utf-8"
+    )
 
     result, _ = await run_builtin(
         "grep",
@@ -198,11 +200,7 @@ async def test_grep_respects_max_results_and_invalid_pattern(tmp_path: Path) -> 
 def test_apply_patch_is_declared_in_builtin_schemas() -> None:
     """H3 终收口防回归：apply_patch 必须保留在 BUILTIN_SCHEMAS（写链闭环的模型入口）。"""
     assert "apply_patch" in BUILTIN_NAMES
-    schema = next(
-        item
-        for item in BUILTIN_SCHEMAS
-        if item["function"]["name"] == "apply_patch"
-    )
+    schema = next(item for item in BUILTIN_SCHEMAS if item["function"]["name"] == "apply_patch")
     function = schema["function"]
     # 参数契约：必填且只有一个字符串参数 patch。
     assert function["parameters"]["required"] == ["patch"]
@@ -376,16 +374,19 @@ async def test_tool_loop_streams_reasoning_and_tools(tmp_path: Path) -> None:
             if self.rounds == 1:
                 yield "reasoning", "Thinking step 1... "
                 yield "reasoning", "Thinking step 2..."
-                yield "result", ToolLLMResult(
-                    content="",
-                    reasoning="Thinking step 1... Thinking step 2...",
-                    tool_calls=[
-                        ToolCall(
-                            id="c1",
-                            name="list_dir",
-                            arguments='{"path": "."}',
-                        )
-                    ],
+                yield (
+                    "result",
+                    ToolLLMResult(
+                        content="",
+                        reasoning="Thinking step 1... Thinking step 2...",
+                        tool_calls=[
+                            ToolCall(
+                                id="c1",
+                                name="list_dir",
+                                arguments='{"path": "."}',
+                            )
+                        ],
+                    ),
                 )
             else:
                 yield "reasoning", "Thinking step 3"

@@ -64,7 +64,9 @@ def _preview(content: str, limit: int = 400) -> str:
     lines = [
         line
         for line in content.splitlines()
-        if not line.startswith(("# file:", "# symbol:", "# signature:", "// file:", "// symbol:", "// signature:"))
+        if not line.startswith(
+            ("# file:", "# symbol:", "# signature:", "// file:", "// symbol:", "// signature:")
+        )
     ]
     text = "\n".join(lines).strip()
     return text[:limit] + ("..." if len(text) > limit else "")
@@ -232,14 +234,8 @@ async def hybrid_search(
     if mode in ("hybrid", "keyword") and terms:
         try:
             name_match = or_(
-                *[
-                    Symbol.name.ilike(f"%{term}%")
-                    for term in terms
-                ],
-                *[
-                    Symbol.qualified_name.ilike(f"%{term}%")
-                    for term in terms
-                ],
+                *[Symbol.name.ilike(f"%{term}%") for term in terms],
+                *[Symbol.qualified_name.ilike(f"%{term}%") for term in terms],
             )
             rows = await _fetch_all(
                 db,
@@ -253,11 +249,7 @@ async def hybrid_search(
             logger.warning("symbol search failed: %s", exc)
 
     if mode == "hybrid":
-        symbol_ids = {
-            entry["row"][6]
-            for entry in fused.values()
-            if entry["row"][6] is not None
-        }
+        symbol_ids = {entry["row"][6] for entry in fused.values() if entry["row"][6] is not None}
         if symbol_ids:
             try:
                 neighbor_rows = await _fetch_all(

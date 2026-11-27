@@ -129,10 +129,7 @@ def test_tables_declare_expected_columns_constraints_and_indexes() -> None:
         for constraint in snapshots.constraints
         if isinstance(constraint, UniqueConstraint)
     }
-    assert (
-        snapshot_uniques[("stream_id", "target")]
-        == "uq_projection_snapshots_stream_target"
-    )
+    assert snapshot_uniques[("stream_id", "target")] == "uq_projection_snapshots_stream_target"
 
     # 两表只能使用跨方言通用类型，禁止 JSONB / VECTOR / ARRAY。
     # 用精确类型比较而非 isinstance：JSONB 是 JSON 的子类，isinstance 会漏放 PG 专有类型。
@@ -177,9 +174,7 @@ def test_h0_ledger_event_roundtrips_through_orm_record(sqlite_engine) -> None:
         session.add(record)
         session.commit()
         row = session.scalar(
-            select(LedgerEventRecord).where(
-                LedgerEventRecord.event_id == dumped["event_id"]
-            )
+            select(LedgerEventRecord).where(LedgerEventRecord.event_id == dumped["event_id"])
         )
 
     assert row is not None
@@ -190,17 +185,11 @@ def test_h0_ledger_event_roundtrips_through_orm_record(sqlite_engine) -> None:
             continue
         assert getattr(row, field) == dumped[field], field
     # sqlite 的 DATETIME 不保留 tzinfo；补回 UTC 后与契约时间一致。
-    assert row.created_at.replace(tzinfo=UTC) == datetime.fromisoformat(
-        dumped["created_at"]
-    )
+    assert row.created_at.replace(tzinfo=UTC) == datetime.fromisoformat(dumped["created_at"])
 
     rebuilt = LedgerEvent.model_validate(
         {
-            **{
-                field: getattr(row, field)
-                for field in H0_FIELDS
-                if field != "created_at"
-            },
+            **{field: getattr(row, field) for field in H0_FIELDS if field != "created_at"},
             "created_at": row.created_at.replace(tzinfo=UTC),
         }
     )
@@ -249,9 +238,7 @@ def test_projection_snapshot_unique_and_json_roundtrip(sqlite_engine) -> None:
         )
         session.commit()
         row = session.scalar(
-            select(ProjectionSnapshotRecord).where(
-                ProjectionSnapshotRecord.target == "chat"
-            )
+            select(ProjectionSnapshotRecord).where(ProjectionSnapshotRecord.target == "chat")
         )
         assert row is not None
         assert row.snapshot == snapshot

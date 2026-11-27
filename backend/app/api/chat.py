@@ -63,15 +63,11 @@ def format_sse(event: str, payload: dict[str, Any], seq: int | str | None = None
     return f"{id_part}event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-def _resolve_last_event_id(
-    request: Request, *, after_seq: int | None = None
-) -> int | None:
+def _resolve_last_event_id(request: Request, *, after_seq: int | None = None) -> int | None:
     """从显式查询参数或请求头 `Last-Event-ID` 解析重连起始序号。"""
     if after_seq is not None:
         return after_seq
-    header_last_id = (
-        request.headers.get("last-event-id") or request.headers.get("Last-Event-ID")
-    )
+    header_last_id = request.headers.get("last-event-id") or request.headers.get("Last-Event-ID")
     if header_last_id:
         cleaned = header_last_id.strip()
         if cleaned.isdigit():
@@ -208,17 +204,13 @@ async def approve_plan(
             )
         ).scalar_one_or_none()
         plan_text = (
-            str(latest_assistant.content or "").strip()
-            if latest_assistant is not None
-            else ""
+            str(latest_assistant.content or "").strip() if latest_assistant is not None else ""
         )
         if not plan_text:
             raise AppError(400, "plan_not_found", "会话中暂无可执行的计划内容")
 
     todos = extract_plan_todos(plan_text)
-    execute_prompt = build_execute_plan_prompt(
-        plan_text, todos, feedback=payload.feedback
-    )
+    execute_prompt = build_execute_plan_prompt(plan_text, todos, feedback=payload.feedback)
     chat_kwargs: dict[str, Any] = {
         "message": execute_prompt,
         "conversation_id": conversation_id,
@@ -256,9 +248,7 @@ async def conversations(
     db: AsyncSession = Depends(get_db),
 ) -> list[ConversationOut]:
     await workspace_service.get_workspace(db, workspace_id)
-    return await chat_service.list_conversations(
-        db, workspace_id, archived, q, limit, offset
-    )
+    return await chat_service.list_conversations(db, workspace_id, archived, q, limit, offset)
 
 
 @router.patch("/conversations/{conversation_id}", response_model=ConversationOut)
@@ -269,18 +259,14 @@ async def rename_conversation(
     db: AsyncSession = Depends(get_db),
 ) -> ConversationOut:
     await workspace_service.get_workspace(db, workspace_id)
-    return await chat_service.rename_conversation(
-        db, workspace_id, conversation_id, payload.title
-    )
+    return await chat_service.rename_conversation(db, workspace_id, conversation_id, payload.title)
 
 
 class ArchiveRequest(BaseModel):
     archived: bool = True
 
 
-@router.post(
-    "/conversations/{conversation_id}/archive", response_model=ConversationOut
-)
+@router.post("/conversations/{conversation_id}/archive", response_model=ConversationOut)
 async def archive_conversation(
     workspace_id: uuid.UUID,
     conversation_id: uuid.UUID,
@@ -393,9 +379,7 @@ async def purge_archived(
 ) -> ArchivedPurgeOut:
     """清理超过保留期的归档会话（默认 30 天）。"""
     await workspace_service.get_workspace(db, workspace_id)
-    deleted = await chat_service.purge_archived_conversations(
-        db, workspace_id, older_than_days
-    )
+    deleted = await chat_service.purge_archived_conversations(db, workspace_id, older_than_days)
     return ArchivedPurgeOut(deleted=deleted)
 
 
@@ -409,9 +393,7 @@ async def delete_conversation(
     await chat_service.delete_conversation(db, workspace_id, conversation_id)
 
 
-@router.get(
-    "/conversations/{conversation_id}/context", response_model=ContextStatsOut
-)
+@router.get("/conversations/{conversation_id}/context", response_model=ContextStatsOut)
 async def conversation_context(
     workspace_id: uuid.UUID,
     conversation_id: uuid.UUID,

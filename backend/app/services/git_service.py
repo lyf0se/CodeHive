@@ -155,9 +155,7 @@ async def branch_name(root: Path) -> str:
 
 async def _commits(root: Path) -> list[dict[str, str]]:
     commits: list[dict[str, str]] = []
-    log_code, log_out, _ = await _run_git(
-        ["log", "-5", "--oneline", "--no-decorate"], cwd=root
-    )
+    log_code, log_out, _ = await _run_git(["log", "-5", "--oneline", "--no-decorate"], cwd=root)
     if log_code == 0:
         for line in log_out.splitlines():
             sha, _, subject = line.partition(" ")
@@ -205,9 +203,7 @@ async def _status_working(root: Path) -> dict[str, Any]:
         if change["status"] == "??":
             change["additions"] = _count_lines(root / change["path"])
         else:
-            change["additions"], change["deletions"] = counts.get(
-                change["path"], (0, 0)
-            )
+            change["additions"], change["deletions"] = counts.get(change["path"], (0, 0))
 
     return {
         "available": True,
@@ -266,9 +262,7 @@ async def _status_base(root: Path, base: str) -> dict[str, Any]:
 
     counts = await _diff_numstat(root, base)
     for change in changes:
-        change["additions"], change["deletions"] = counts.get(
-            change["path"], (0, 0)
-        )
+        change["additions"], change["deletions"] = counts.get(change["path"], (0, 0))
 
     return {
         "available": True,
@@ -303,9 +297,7 @@ async def status(root: Path, base: str | None = None) -> dict[str, Any]:
     return await _status_base(root, normalized)
 
 
-async def file_diff(
-    root: Path, relative: str, base: str | None = None
-) -> dict[str, Any]:
+async def file_diff(root: Path, relative: str, base: str | None = None) -> dict[str, Any]:
     """返回一个文件在指定 base 与工作区之间的内容，供前端做并排对比。
 
     未跟踪文件没有 base 版本，`original` 为空；删除的文件 `modified` 为空；
@@ -328,9 +320,7 @@ async def file_diff(
         return {**empty, "error": "not a git repository"}
 
     base_ref = _normalized_base(base) or "HEAD"
-    code, _, _ = await _run_git(
-        ["rev-parse", "--verify", "--quiet", base_ref], cwd=base_dir
-    )
+    code, _, _ = await _run_git(["rev-parse", "--verify", "--quiet", base_ref], cwd=base_dir)
     if code != 0:
         return {
             **empty,
@@ -362,9 +352,7 @@ async def file_diff(
                 rel = new.strip()
                 target = resolve_within(base_dir, rel)
     else:
-        code, out, _ = await _run_git(
-            ["diff", "--name-status", base_ref, "--", rel], cwd=base_dir
-        )
+        code, out, _ = await _run_git(["diff", "--name-status", base_ref, "--", rel], cwd=base_dir)
         if code == 0 and out.strip():
             line = out.strip().splitlines()[0]
             parts = line.split("\t")
@@ -374,9 +362,7 @@ async def file_diff(
                 target = resolve_within(base_dir, rel)
 
     original_path = old_path or rel
-    code, out, _ = await _run_git(
-        ["show", f"{base_ref}:{original_path}"], cwd=base_dir
-    )
+    code, out, _ = await _run_git(["show", f"{base_ref}:{original_path}"], cwd=base_dir)
     original = out if code == 0 else ""
 
     binary = "\x00" in original[:8192]
@@ -435,9 +421,7 @@ class WorktreeSnapshot:
     files: dict[str, WorktreeFile]
 
 
-def _snapshot_entry(
-    root: Path, path: str, status: str, old_path: str = ""
-) -> WorktreeFile:
+def _snapshot_entry(root: Path, path: str, status: str, old_path: str = "") -> WorktreeFile:
     try:
         stat = (root / path).stat()
         return WorktreeFile(status, old_path, stat.st_mtime_ns, stat.st_size)
@@ -492,12 +476,8 @@ async def worktree_snapshot(root: Path) -> WorktreeSnapshot:
     )
 
 
-async def _committed_changes(
-    root: Path, before_head: str, after_head: str
-) -> list[dict[str, str]]:
-    code, out, _ = await _run_git(
-        ["diff", "--name-status", before_head, after_head], cwd=root
-    )
+async def _committed_changes(root: Path, before_head: str, after_head: str) -> list[dict[str, str]]:
+    code, out, _ = await _run_git(["diff", "--name-status", before_head, after_head], cwd=root)
     if code != 0:
         return []
     results: list[dict[str, str]] = []
@@ -561,9 +541,7 @@ def _worktree_slug(value: str) -> str:
     return slug[:40] or "worktree"
 
 
-def _normalize_worktree(
-    item: dict[str, Any], root: Path, managed_root: Path
-) -> dict[str, Any]:
+def _normalize_worktree(item: dict[str, Any], root: Path, managed_root: Path) -> dict[str, Any]:
     path = Path(item["path"]).expanduser().resolve()
     managed = path.is_relative_to(managed_root)
     branch = str(item.get("branch") or "")
@@ -581,9 +559,7 @@ def _normalize_worktree(
     }
 
 
-async def list_worktrees(
-    root: Path, worktree_root: Path | None = None
-) -> list[dict[str, Any]]:
+async def list_worktrees(root: Path, worktree_root: Path | None = None) -> list[dict[str, Any]]:
     """列出仓库的 git worktree；非 git 目录返回空列表。"""
     if not (root / ".git").exists():
         return []

@@ -177,9 +177,7 @@ async def stream_id(db_session):
             delete(LedgerEventRecord).where(LedgerEventRecord.stream_id == value)
         )
         await db_session.execute(
-            delete(ProjectionSnapshotRecord).where(
-                ProjectionSnapshotRecord.stream_id == value
-            )
+            delete(ProjectionSnapshotRecord).where(ProjectionSnapshotRecord.stream_id == value)
         )
         await db_session.commit()
 
@@ -188,9 +186,7 @@ async def stream_id(db_session):
 async def api_client():
     """指向真实 ``app`` 的 ASGI 客户端（同 session-loop，与 DB 夹具对齐）。"""
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(
-        transport=transport, base_url="http://testserver"
-    ) as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         yield client
 
 
@@ -224,9 +220,7 @@ def test_v1_constants_match_golden_fixture() -> None:
 def test_every_v1_event_name_has_a_producer() -> None:
     """fixtures 里的每个 v1 事件名，都能由某个 ledger 类型翻译出来。"""
     assert set(_SAMPLE_V1_EVENTS) == set(sse_compat.V1_EVENTS)
-    produced = {
-        _SAMPLE_V1_EVENTS[name][0] for name in sse_compat.V1_EVENTS
-    }
+    produced = {_SAMPLE_V1_EVENTS[name][0] for name in sse_compat.V1_EVENTS}
     assert produced <= set(sse_compat.LEDGER_TO_V1)
 
 
@@ -248,7 +242,9 @@ def test_events_without_v1_counterpart_return_none() -> None:
     """无对应的事件返回 ``None``：不猜事件名、也不伪装成 error。"""
     assert sse_compat.LEDGER_TO_V1["approval/decided"] is None
     cases = [
-        make_event("s1", 1, "approval/decided", {"request_id": "approval-1", "outcome": "rejected"}),
+        make_event(
+            "s1", 1, "approval/decided", {"request_id": "approval-1", "outcome": "rejected"}
+        ),
         make_event("s1", 2, "run/settled", {"status": "cancelled"}),
         make_event("s1", 3, "knowledge/pack-attached", {"pack_id": "pack-1"}),
         # user/message 不带会话信息 → 跳过（避免每条消息重复 meta）。
@@ -278,7 +274,12 @@ def test_known_events_are_marked_supported_in_items() -> None:
 def test_tool_and_step_payloads_follow_v1_card_shape() -> None:
     """v1 step / approval / question 卡片的字段类型与最小字段（前端契约）。"""
     call = sse_compat.to_v1_event(
-        make_event("s1", 1, "tool/call", {"call_id": "call-1", "tool": "read_file", "args": {"path": "a.py"}})
+        make_event(
+            "s1",
+            1,
+            "tool/call",
+            {"call_id": "call-1", "tool": "read_file", "args": {"path": "a.py"}},
+        )
     )
     assert call == (
         "step",
@@ -286,7 +287,9 @@ def test_tool_and_step_payloads_follow_v1_card_shape() -> None:
     )
 
     failed = sse_compat.to_v1_event(
-        make_event("s1", 2, "tool/result", {"call_id": "call-1", "tool": "read_file", "status": "failed"})
+        make_event(
+            "s1", 2, "tool/result", {"call_id": "call-1", "tool": "read_file", "status": "failed"}
+        )
     )
     assert failed is not None
     assert failed[0] == "step"
@@ -299,7 +302,12 @@ def test_tool_and_step_payloads_follow_v1_card_shape() -> None:
     assert ok[1]["status"] == "done"
 
     approval = sse_compat.to_v1_event(
-        make_event("s1", 4, "approval/asked", {"request_id": "approval-1", "kind": "tool", "args": "pytest -q"})
+        make_event(
+            "s1",
+            4,
+            "approval/asked",
+            {"request_id": "approval-1", "kind": "tool", "args": "pytest -q"},
+        )
     )
     assert approval is not None
     assert approval[0] == "approval"
@@ -415,9 +423,7 @@ async def test_page_returns_events_after_seq(db_session, stream_id, api_client) 
     assert limited.json()["cursor"] == "1:2"
 
     # 已到 head：合法空帧，cursor 回落到请求的 after_seq。
-    empty = await api_client.get(
-        f"/api/harness/streams/{stream_id}/page", params={"after_seq": 3}
-    )
+    empty = await api_client.get(f"/api/harness/streams/{stream_id}/page", params={"after_seq": 3})
     assert empty.status_code == 200
     assert empty.json()["events"] == []
     assert empty.json()["cursor"] == "1:3"
@@ -473,9 +479,7 @@ async def test_follow_first_frame_is_baseline(
     )
     await db_session.commit()
 
-    async with api_client.stream(
-        "GET", f"/api/harness/streams/{stream_id}/follow"
-    ) as response:
+    async with api_client.stream("GET", f"/api/harness/streams/{stream_id}/follow") as response:
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/event-stream")
         await response.aread()
@@ -509,9 +513,7 @@ async def test_follow_first_frame_is_baseline(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_follow_unknown_stream_returns_empty_baseline(
-    api_client, monkeypatch
-) -> None:
+async def test_follow_unknown_stream_returns_empty_baseline(api_client, monkeypatch) -> None:
     monkeypatch.setattr(harness_events, "FOLLOW_IDLE_TIMEOUT", 0.3)
     monkeypatch.setattr(harness_events, "FOLLOW_POLL_INTERVAL", 0.05)
 

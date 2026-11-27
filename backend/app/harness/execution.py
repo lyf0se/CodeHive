@@ -227,7 +227,7 @@ def _has_unquoted_shell_operators(command: str) -> bool:
             i += 1
             continue
         if quote == '"':
-            if ch == "\\" and i + 1 < n and command[i + 1] in ('\\', '"', "$", "`"):
+            if ch == "\\" and i + 1 < n and command[i + 1] in ("\\", '"', "$", "`"):
                 i += 2
                 continue
             if ch == "`" or (ch == "$" and i + 1 < n and command[i + 1] == "("):
@@ -290,10 +290,7 @@ def _classify_static_tool(tool: str, args: Sequence[str]) -> CommandRiskLevel | 
 
     if tool == "eslint":
         fix_or_output = {"--fix", "--fix-type", "-o", "--output-file"}
-        if any(
-            a in fix_or_output or a.startswith(("--fix=", "--fix-type="))
-            for a in lowered_args
-        ):
+        if any(a in fix_or_output or a.startswith(("--fix=", "--fix-type=")) for a in lowered_args):
             return CommandRiskLevel.STANDARD
         return CommandRiskLevel.READ_ONLY
 
@@ -514,9 +511,7 @@ def summarize_command_output(
         return stdout, stderr, None
 
     target_dir = (
-        log_dir
-        if log_dir is not None
-        else (Path.cwd() / ".codehive" / "cache" / "cmd_logs")
+        log_dir if log_dir is not None else (Path.cwd() / ".codehive" / "cache" / "cmd_logs")
     )
     log_path_str: str | None = None
     try:

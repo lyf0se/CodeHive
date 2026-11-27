@@ -65,16 +65,12 @@ async def conversation_id(db_session):
             )
         )
         await db_session.execute(
-            delete(ProjectionSnapshotRecord).where(
-                ProjectionSnapshotRecord.stream_id == stream_id
-            )
+            delete(ProjectionSnapshotRecord).where(ProjectionSnapshotRecord.stream_id == stream_id)
         )
         await db_session.commit()
 
 
-async def test_record_turn_safely_writes_events_and_projection(
-    db_session, conversation_id
-) -> None:
+async def test_record_turn_safely_writes_events_and_projection(db_session, conversation_id) -> None:
     ok = await record_turn_safely(
         db_session,
         conversation_id=conversation_id,
@@ -108,9 +104,7 @@ async def test_record_turn_safely_writes_events_and_projection(
     assert [message["payload"]["text"] for message in messages] == ["问题", "回答"]
 
 
-async def test_record_turn_safely_appends_across_turns(
-    db_session, conversation_id
-) -> None:
+async def test_record_turn_safely_appends_across_turns(db_session, conversation_id) -> None:
     first = await record_turn_safely(
         db_session,
         conversation_id=conversation_id,
@@ -152,9 +146,7 @@ async def test_failure_is_swallowed_and_session_stays_usable(
         raise RuntimeError("ledger backend exploded")
 
     monkeypatch.setattr(ChatLedgerService, "record_turn", boom)
-    before = (
-        metrics.snapshot().get("chat.ledger_record_failed", {}).get("count", 0)
-    )
+    before = metrics.snapshot().get("chat.ledger_record_failed", {}).get("count", 0)
 
     # 不包 pytest.raises：如果 hook 向上抛，这里直接 FAIL。
     ok = await record_turn_safely(
@@ -244,14 +236,11 @@ async def test_recorded_turn_survives_session_close(conversation_id) -> None:
                 "跨会话回答",
             ]
 
-            projection = await store.get_projection(
-                stream_id, chat_projection_target()
-            )
+            projection = await store.get_projection(stream_id, chat_projection_target())
             assert projection is not None
             assert projection["last_seq"] == 2
             assert [
-                message["payload"]["text"]
-                for message in projection["snapshot"]["messages"]
+                message["payload"]["text"] for message in projection["snapshot"]["messages"]
             ] == ["跨会话问题", "跨会话回答"]
     finally:
         # 用独立会话清理本用例写入的两张表行并提交。
@@ -272,17 +261,13 @@ async def test_recorded_turn_survives_session_close(conversation_id) -> None:
             await cleanup.commit()
 
 
-async def test_commit_failure_is_swallowed(
-    db_session, conversation_id, monkeypatch
-) -> None:
+async def test_commit_failure_is_swallowed(db_session, conversation_id, monkeypatch) -> None:
     """提交失败只返回 False、不抛异常，且 session 不会停在 PendingRollbackError。"""
 
     async def broken_commit(*args, **kwargs):
         raise RuntimeError("commit exploded")
 
-    before = (
-        metrics.snapshot().get("chat.ledger_record_failed", {}).get("count", 0)
-    )
+    before = metrics.snapshot().get("chat.ledger_record_failed", {}).get("count", 0)
     # 用 context 限定 patch 生命周期：退出后 fixture 清理仍能正常 commit。
     with monkeypatch.context() as patch:
         patch.setattr(AsyncSession, "commit", broken_commit)

@@ -242,9 +242,7 @@ async def test_diagnostics_async_eslint_extracts_severity_2_only(
     monkeypatch.setattr("app.agents.diagnostics.asyncio.create_subprocess_exec", fake_exec)
 
     diags = await check_file_diagnostics_async("src/index.tsx", code, root=tmp_path)
-    assert recorded == [
-        [str(fake_eslint), "--format", "json", "--no-color", str(target.resolve())]
-    ]
+    assert recorded == [[str(fake_eslint), "--format", "json", "--no-color", str(target.resolve())]]
     assert diags == [
         {
             "line": 1,
@@ -291,9 +289,7 @@ async def test_diagnostics_async_degrades_gracefully_on_missing_timeout_and_bad_
         return timeout_proc
 
     monkeypatch.setattr("app.agents.diagnostics.asyncio.create_subprocess_exec", fake_timeout_exec)
-    assert (
-        await check_file_diagnostics_async(target, code, root=tmp_path, timeout_s=0.05) == []
-    )
+    assert await check_file_diagnostics_async(target, code, root=tmp_path, timeout_s=0.05) == []
     assert timeout_proc.killed is True
 
     # 3. 非法 JSON 静默降级
@@ -517,21 +513,14 @@ async def test_diagnostics_async_skips_when_disabled_or_missing_on_disk(
     monkeypatch.setattr("app.agents.diagnostics.asyncio.create_subprocess_exec", fake_exec)
 
     # 文件尚未落盘时不调用 CLI
-    assert (
-        await check_file_diagnostics_async(
-            tmp_path / "ghost.py", "x = 1\n", root=tmp_path
-        )
-        == []
-    )
+    assert await check_file_diagnostics_async(tmp_path / "ghost.py", "x = 1\n", root=tmp_path) == []
     assert called is False
 
     # enable_cli=False 时也不调用 CLI
     real_file = tmp_path / "real.py"
     real_file.write_text("x = 1\n", encoding="utf-8")
     assert (
-        await check_file_diagnostics_async(
-            real_file, "x = 1\n", root=tmp_path, enable_cli=False
-        )
+        await check_file_diagnostics_async(real_file, "x = 1\n", root=tmp_path, enable_cli=False)
         == []
     )
     assert called is False
@@ -566,4 +555,3 @@ FAILED (failures=1)
     sum_b = summarize_test_failure(tsc_b, "")
     assert sum_a["workspace_frames"] == ["src/index.ts:22"]
     assert sum_a["error_fingerprint"] == sum_b["error_fingerprint"]
-

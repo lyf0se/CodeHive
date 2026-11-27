@@ -19,21 +19,12 @@ def test_absolute_python_import_from_same_package() -> None:
 
 
 def test_absolute_python_import_from_parent_package() -> None:
-    assert (
-        _absolute_python_import("..core.Token", "app/services/auth.py")
-        == "app.core.Token"
-    )
-    assert (
-        _absolute_python_import("..models", "app/services/auth.py")
-        == "app.models"
-    )
+    assert _absolute_python_import("..core.Token", "app/services/auth.py") == "app.core.Token"
+    assert _absolute_python_import("..models", "app/services/auth.py") == "app.models"
 
 
 def test_absolute_python_import_inside_package_init() -> None:
-    assert (
-        _absolute_python_import(".models", "app/services/__init__.py")
-        == "app.services.models"
-    )
+    assert _absolute_python_import(".models", "app/services/__init__.py") == "app.services.models"
 
 
 def test_import_candidates_prefers_longest_module_prefix() -> None:
@@ -49,9 +40,9 @@ def test_module_keys_for_python_and_java() -> None:
     assert "app.service" in _module_keys("src/app/service.py", "python")
     assert "app.service" in _module_keys("backend/app/service.py", "python")
     assert "service" in _module_keys("backend/app/service.py", "python")
-    assert _module_keys(
-        "src/main/java/com/example/demo/OrderService.java", "java"
-    ) == ["com.example.demo.OrderService"]
+    assert _module_keys("src/main/java/com/example/demo/OrderService.java", "java") == [
+        "com.example.demo.OrderService"
+    ]
 
 
 def test_find_imported_symbol_prefers_named_class() -> None:

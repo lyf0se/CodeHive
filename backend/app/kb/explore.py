@@ -54,13 +54,52 @@ MAX_LINE_CHARS = 500
 DEFAULT_BUDGET = 6000
 
 _NOISE_UNRESOLVED = {
-    "len", "str", "int", "float", "bool", "list", "dict", "set", "tuple",
-    "print", "sum", "min", "max", "any", "all", "enumerate", "range", "zip",
-    "sorted", "reversed", "getattr", "setattr", "hasattr", "isinstance",
-    "issubclass", "super", "type", "object", "open", "format", "join",
-    "append", "extend", "get", "keys", "values", "items", "update",
-    "Exception", "ValueError", "RuntimeError", "TypeError", "KeyError",
-    "dumps", "loads", "Path",
+    "len",
+    "str",
+    "int",
+    "float",
+    "bool",
+    "list",
+    "dict",
+    "set",
+    "tuple",
+    "print",
+    "sum",
+    "min",
+    "max",
+    "any",
+    "all",
+    "enumerate",
+    "range",
+    "zip",
+    "sorted",
+    "reversed",
+    "getattr",
+    "setattr",
+    "hasattr",
+    "isinstance",
+    "issubclass",
+    "super",
+    "type",
+    "object",
+    "open",
+    "format",
+    "join",
+    "append",
+    "extend",
+    "get",
+    "keys",
+    "values",
+    "items",
+    "update",
+    "Exception",
+    "ValueError",
+    "RuntimeError",
+    "TypeError",
+    "KeyError",
+    "dumps",
+    "loads",
+    "Path",
 }
 
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{2,}")
@@ -227,21 +266,17 @@ async def _lookup_symbols_with_hot(
         return []
     db_rows = await _lookup_symbols(db, index_job_id, cleaned, limit=limit)
     filtered_db = [
-        (sym, sym_path)
-        for sym, sym_path in db_rows
-        if not hot.has_valid_parsed(root, sym_path)
+        (sym, sym_path) for sym, sym_path in db_rows if not hot.has_valid_parsed(root, sym_path)
     ]
     hot_rows = hot.lookup_symbols(root, cleaned, limit=limit)
 
-    has_exact = any(
-        _is_exact_symbol_match(sym, cleaned) for sym, _ in filtered_db
-    ) or any(_is_exact_symbol_match(sym, cleaned) for sym, _ in hot_rows)
+    has_exact = any(_is_exact_symbol_match(sym, cleaned) for sym, _ in filtered_db) or any(
+        _is_exact_symbol_match(sym, cleaned) for sym, _ in hot_rows
+    )
     if has_exact:
         # 存在精确命中时收敛掉热层纯子串模糊匹配，与 DB _lookup_symbols 语义对齐。
         hot_rows = [
-            (sym, sym_path)
-            for sym, sym_path in hot_rows
-            if _is_exact_symbol_match(sym, cleaned)
+            (sym, sym_path) for sym, sym_path in hot_rows if _is_exact_symbol_match(sym, cleaned)
         ]
 
     merged: list[tuple[Symbol | HotSymbol, str]] = []
@@ -251,9 +286,7 @@ async def _lookup_symbols_with_hot(
             continue
         seen_ids.add(sym.id)
         merged.append((sym, sym_path))
-    merged.sort(
-        key=lambda item: (-_symbol_match_score(item[0], cleaned), item[0].qualified_name)
-    )
+    merged.sort(key=lambda item: (-_symbol_match_score(item[0], cleaned), item[0].qualified_name))
     return merged[:limit]
 
 
@@ -382,7 +415,9 @@ async def explore(
     path_edges: list[Relation] = []
     path_note = ""
 
-    explicit_terms = [_normalize_symbol_arg(item) for item in symbols if _normalize_symbol_arg(item)]
+    explicit_terms = [
+        _normalize_symbol_arg(item) for item in symbols if _normalize_symbol_arg(item)
+    ]
     for term in explicit_terms:
         for symbol, symbol_path in await _lookup_symbols_with_hot(
             db, index_job_id, root, hot, term
@@ -477,9 +512,7 @@ async def explore(
                 hit_sym = hit_symbols[hit.symbol_id]
                 sym_path = hit_paths.get(hit.symbol_id, hit.path)
                 if hot.has_valid_parsed(root, sym_path):
-                    hot_sym = hot.find_symbol_in_file(
-                        root, sym_path, hit_sym.qualified_name
-                    )
+                    hot_sym = hot.find_symbol_in_file(root, sym_path, hit_sym.qualified_name)
                     if hot_sym is not None:
                         _add_anchor(
                             anchors,
@@ -516,9 +549,7 @@ async def explore(
         if source_rows and target_rows:
             source_symbol, source_path = source_rows[0]
             target, target_path = target_rows[0]
-            nodes, path_edges = await shortest_path(
-                db, index_job_id, source_symbol.id, target.id
-            )
+            nodes, path_edges = await shortest_path(db, index_job_id, source_symbol.id, target.id)
             if nodes:
                 node_symbols = await load_symbols(db, index_job_id, nodes)
                 node_paths = await symbol_paths(db, index_job_id, nodes)
@@ -528,9 +559,7 @@ async def explore(
                         continue
                     node_path = node_paths.get(node_id, source_path or target_path)
                     if hot.has_valid_parsed(root, node_path):
-                        hot_node = hot.find_symbol_in_file(
-                            root, node_path, symbol.qualified_name
-                        )
+                        hot_node = hot.find_symbol_in_file(root, node_path, symbol.qualified_name)
                         if hot_node is None:
                             continue
                         _add_anchor(
@@ -557,9 +586,7 @@ async def explore(
             _add_anchor(anchors, target, target_path, 125, "named")
 
     if depth > 0 and anchors:
-        ranked_seeds = sorted(
-            anchors.values(), key=lambda item: item.score, reverse=True
-        )[:8]
+        ranked_seeds = sorted(anchors.values(), key=lambda item: item.score, reverse=True)[:8]
         db_seed_ids = [
             anchor.symbol.id
             for anchor in ranked_seeds
@@ -592,9 +619,7 @@ async def explore(
                     weight = _TYPE_WEIGHTS.get(relation.type, 0.4)
                     score = anchors[endpoint].score * 0.55 * weight
                     if other_path and hot.has_valid_parsed(root, other_path):
-                        hot_other = hot.find_symbol_in_file(
-                            root, other_path, symbol.qualified_name
-                        )
+                        hot_other = hot.find_symbol_in_file(root, other_path, symbol.qualified_name)
                         if hot_other is not None and hot_other.id not in anchors:
                             _add_anchor(
                                 anchors,
@@ -624,19 +649,15 @@ async def explore(
 
     blocks = _build_blocks(selected, file_hits)
     lines_cache: dict[str, list[str] | None] = {}
-    render_ids = [
-        anchor.symbol.id
-        for anchor in selected
-        if not getattr(anchor.symbol, "is_hot", False)
-    ] + [edge.source_symbol_id for edge in path_edges] + [
-        edge.target_symbol_id for edge in path_edges if edge.target_symbol_id
-    ]
+    render_ids = (
+        [anchor.symbol.id for anchor in selected if not getattr(anchor.symbol, "is_hot", False)]
+        + [edge.source_symbol_id for edge in path_edges]
+        + [edge.target_symbol_id for edge in path_edges if edge.target_symbol_id]
+    )
     rendered_symbols: dict[uuid.UUID, Symbol | HotSymbol] = dict(
         await load_symbols(db, index_job_id, render_ids)
     )
-    rendered_paths: dict[uuid.UUID, str] = dict(
-        await symbol_paths(db, index_job_id, render_ids)
-    )
+    rendered_paths: dict[uuid.UUID, str] = dict(await symbol_paths(db, index_job_id, render_ids))
     for anchor in selected:
         if getattr(anchor.symbol, "is_hot", False):
             rendered_symbols[anchor.symbol.id] = anchor.symbol
@@ -656,9 +677,7 @@ async def explore(
         impact=await _impact_context(db, index_job_id, selected, root=root, hot=hot),
     )
 
-    freshness = await _freshness(
-        root, db, index_job_id, [block.path for block in blocks], hot=hot
-    )
+    freshness = await _freshness(root, db, index_job_id, [block.path for block in blocks], hot=hot)
     notice = freshness.notice()
     if notice:
         context = notice + "\n\n" + context
@@ -772,8 +791,7 @@ def _numbered(lines: Sequence[str], start: int, end: int) -> tuple[str, int, int
     end = min(max(start, end), len(lines))
     selected = lines[start - 1 : end]
     rendered = "\n".join(
-        f"{start + index}\t{line[:MAX_LINE_CHARS]}"
-        for index, line in enumerate(selected)
+        f"{start + index}\t{line[:MAX_LINE_CHARS]}" for index, line in enumerate(selected)
     )
     return rendered, start, end
 
@@ -810,10 +828,12 @@ def _render_block(
         signature = (symbol.signature or f"{symbol.kind} {symbol.name}").strip()
         signature = signature.replace("\n", " ")[:MAX_LINE_CHARS]
         fence = _fence_language(block.path)
-        header = (
-            f"### {block.path}:{symbol.start_line} — {block.title}（仅签名）\n"
+        header = f"### {block.path}:{symbol.start_line} — {block.title}（仅签名）\n"
+        return (
+            f"{header}```{fence}\n{symbol.start_line}\t{signature}\n```\n",
+            symbol.start_line,
+            symbol.start_line,
         )
-        return f"{header}```{fence}\n{symbol.start_line}\t{signature}\n```\n", symbol.start_line, symbol.start_line
 
     if lines is None:
         return "", None, None
@@ -827,7 +847,7 @@ def _render_block(
     if clipped:
         header += (
             f"> 该符号超过 {MAX_FULL_LINES} 行，只渲染前 {MAX_FULL_LINES} 行；"
-            f"其余部分用 `explore_code(symbols=[\"{symbol.name}\"])` 或 read_file 查看。\n"
+            f'其余部分用 `explore_code(symbols=["{symbol.name}"])` 或 read_file 查看。\n'
         )
     fence = _fence_language(block.path)
     return f"{header}```{fence}\n{body}\n```\n", start, end
@@ -868,9 +888,7 @@ def _render(
             omitted.extend(order[order.index(path) :])
             truncated = True
             break
-        file_blocks = sorted(
-            groups[path][:MAX_BLOCKS_PER_FILE], key=lambda block: block.start_line
-        )
+        file_blocks = sorted(groups[path][:MAX_BLOCKS_PER_FILE], key=lambda block: block.start_line)
         lines = _read_lines(root, path, lines_cache)
         file_parts: list[str] = []
         file_citations: list[dict[str, Any]] = []
@@ -944,8 +962,7 @@ def _render(
             suffix = f", {confidence:.2f}" if origin == "inferred" and confidence else ""
             site_text = f"{paths.get(source.id, '')}:{site}" if site else paths.get(source.id, "")
             lines.append(
-                f"- `{source.name}` ({site_text}) → `{target.name}`"
-                f" [{edge.type}, {origin}{suffix}]"
+                f"- `{source.name}` ({site_text}) → `{target.name}` [{edge.type}, {origin}{suffix}]"
             )
         if len(lines) > 1:
             parts.append("\n".join(lines) + "\n")
@@ -992,9 +1009,7 @@ async def _impact_context(
         return ""
     # 合成的热层 HotSymbol.id 不存在于 DB 中，只用冷层真实符号 ID 查询关系表。
     db_roots = [
-        anchor.symbol.id
-        for anchor in top_anchors
-        if not getattr(anchor.symbol, "is_hot", False)
+        anchor.symbol.id for anchor in top_anchors if not getattr(anchor.symbol, "is_hot", False)
     ]
     result = ""
     seen_unresolved: set[tuple[str, str, str]] = set()
@@ -1011,9 +1026,7 @@ async def _impact_context(
             source_ids = {relation.source_symbol_id for relation in incoming}
             source_symbols = await load_symbols(db, index_job_id, source_ids)
             source_paths = await symbol_paths(db, index_job_id, source_ids)
-            root_names = {
-                anchor.symbol.id: anchor.symbol.name for anchor in top_anchors
-            }
+            root_names = {anchor.symbol.id: anchor.symbol.name for anchor in top_anchors}
             grouped: dict[uuid.UUID, list[Relation]] = {}
             for relation in incoming:
                 if relation.target_symbol_id is not None:
@@ -1041,9 +1054,7 @@ async def _impact_context(
             types=PATH_TYPES,
             limit=200,
         )
-        unresolved = [
-            relation for relation in unresolved if relation.target_symbol_id is None
-        ]
+        unresolved = [relation for relation in unresolved if relation.target_symbol_id is None]
         if unresolved:
             lines = ["## 未解析引用"]
             shown = 0
@@ -1066,9 +1077,7 @@ async def _impact_context(
                     else (source.name if source else "")
                 )
                 if source is not None:
-                    seen_unresolved.add(
-                        (source.name, relation.target_name, relation.type)
-                    )
+                    seen_unresolved.add((source.name, relation.target_name, relation.type))
                 lines.append(f"- `{where}` → `{relation.target_name}`（{relation.type}）")
                 shown += 1
                 if shown >= 10:
@@ -1096,11 +1105,7 @@ async def _impact_context(
                 if key in seen_hot_edges:
                     continue
                 seen_hot_edges.add(key)
-                where = (
-                    f"{anchor.symbol.name}（{rel.line}）"
-                    if rel.line
-                    else anchor.symbol.name
-                )
+                where = f"{anchor.symbol.name}（{rel.line}）" if rel.line else anchor.symbol.name
                 hot_lines.append(f"- `{where}` → `{rel.target_name}`（{rel.type}）")
                 if len(hot_lines) >= 10:
                     break
@@ -1143,9 +1148,7 @@ async def _freshness(
     )
     fresh_hot_paths: set[str] = set()
     if hot is not None:
-        fresh_hot_paths = await asyncio.to_thread(
-            _collect_fresh_hot_paths, hot, root, unique_paths
-        )
+        fresh_hot_paths = await asyncio.to_thread(_collect_fresh_hot_paths, hot, root, unique_paths)
     if not fresh_hot_paths:
         return await check_files(root, rows)
 
@@ -1153,8 +1156,6 @@ async def _freshness(
     cold_rows = [row for row in rows if _norm_path(row.path) not in fresh_hot_paths]
     report = await check_files(root, cold_rows)
     if report.stale:
-        report.stale = [
-            item for item in report.stale if _norm_path(item) not in fresh_hot_paths
-        ]
+        report.stale = [item for item in report.stale if _norm_path(item) not in fresh_hot_paths]
     report.checked += len(fresh_hot_paths)
     return report

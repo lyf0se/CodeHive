@@ -192,7 +192,12 @@ async def fetch_provider_models(
                 for item in payload["models"]
                 if isinstance(item, dict) and (item.get("name") or item.get("model"))
             ]
-        known = {preset.id for preset in (get_llm_provider(provider_id).models if get_llm_provider(provider_id) else [])}
+        known = {
+            preset.id
+            for preset in (
+                get_llm_provider(provider_id).models if get_llm_provider(provider_id) else []
+            )
+        }
         models = []
         for model_id in items:
             models.append(
@@ -204,7 +209,12 @@ async def fetch_provider_models(
                     "suggested_max_output_tokens": suggest_max_output_tokens(model_id),
                 }
             )
-        return {"provider_id": provider_id, "base_url": resolved_base, "models": models, "error": ""}
+        return {
+            "provider_id": provider_id,
+            "base_url": resolved_base,
+            "models": models,
+            "error": "",
+        }
     return {
         "provider_id": provider_id,
         "base_url": resolved_base,
@@ -219,9 +229,7 @@ async def list_entries(
     provider_id: str | None = None,
     modality: str | None = None,
 ) -> list[AIModelEntry]:
-    statement = select(AIModelEntry).order_by(
-        AIModelEntry.provider_id, AIModelEntry.model_id
-    )
+    statement = select(AIModelEntry).order_by(AIModelEntry.provider_id, AIModelEntry.model_id)
     if provider_id:
         statement = statement.where(AIModelEntry.provider_id == provider_id)
     if modality:
@@ -230,9 +238,7 @@ async def list_entries(
     return list(rows)
 
 
-async def lookup_entry(
-    db: AsyncSession, provider_id: str, model_id: str
-) -> AIModelEntry | None:
+async def lookup_entry(db: AsyncSession, provider_id: str, model_id: str) -> AIModelEntry | None:
     return await db.scalar(
         select(AIModelEntry).where(
             AIModelEntry.provider_id == provider_id,
@@ -247,10 +253,7 @@ async def upsert_entries(
     items: list[dict[str, Any]],
 ) -> list[AIModelEntry]:
     """批量登记/更新；已存在的按 (provider_id, model_id) 覆盖元数据。"""
-    existing = {
-        entry.model_id: entry
-        for entry in await list_entries(db, provider_id=provider_id)
-    }
+    existing = {entry.model_id: entry for entry in await list_entries(db, provider_id=provider_id)}
     result: list[AIModelEntry] = []
     for item in items:
         model_id = str(item.get("model_id") or "").strip()

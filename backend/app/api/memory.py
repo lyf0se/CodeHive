@@ -146,32 +146,20 @@ def _entry_out(row: MemoryEntry) -> MemoryEntryOut:
         confidence=row.confidence,
         pinned=row.pinned,
         use_count=row.use_count,
-        conversation_id=(
-            str(row.conversation_id) if row.conversation_id else None
-        ),
+        conversation_id=(str(row.conversation_id) if row.conversation_id else None),
         created_at=row.created_at.isoformat(),
-        last_used_at=(
-            row.last_used_at.isoformat() if row.last_used_at else None
-        ),
+        last_used_at=(row.last_used_at.isoformat() if row.last_used_at else None),
     )
 
 
-async def _get_entry(
-    db: AsyncSession, workspace_id: uuid.UUID, entry_id: uuid.UUID
-) -> MemoryEntry:
+async def _get_entry(db: AsyncSession, workspace_id: uuid.UUID, entry_id: uuid.UUID) -> MemoryEntry:
     entry = await db.get(MemoryEntry, entry_id)
     if entry is None:
-        raise NotFoundError(
-            "memory_entry_not_found", f"memory entry {entry_id} not found"
-        )
+        raise NotFoundError("memory_entry_not_found", f"memory entry {entry_id} not found")
     if entry.scope == "project" and entry.workspace_id != workspace_id:
-        raise NotFoundError(
-            "memory_entry_not_found", f"memory entry {entry_id} not found"
-        )
+        raise NotFoundError("memory_entry_not_found", f"memory entry {entry_id} not found")
     if entry.scope == "global" and entry.workspace_id is not None:
-        raise NotFoundError(
-            "memory_entry_not_found", f"memory entry {entry_id} not found"
-        )
+        raise NotFoundError("memory_entry_not_found", f"memory entry {entry_id} not found")
     return entry
 
 
@@ -179,9 +167,7 @@ async def _refresh_core(
     db: AsyncSession, workspace: Workspace, *, include_global: bool = False
 ) -> None:
     try:
-        await archival_memory.refresh_core_memory(
-            db, workspace.id, workspace.root_path
-        )
+        await archival_memory.refresh_core_memory(db, workspace.id, workspace.root_path)
         if include_global:
             await archival_memory.refresh_global_core_memory(db)
         await db.commit()
@@ -290,9 +276,7 @@ async def create_memory_entry(
     )
     await db.commit()
     if payload.pinned:
-        await _refresh_core(
-            db, workspace, include_global=payload.scope == "global"
-        )
+        await _refresh_core(db, workspace, include_global=payload.scope == "global")
     await db.refresh(entry)
     return _entry_out(entry)
 
@@ -320,9 +304,7 @@ async def update_memory_entry(
     )
     await db.commit()
     if payload.pinned is not None or payload.importance is not None:
-        await _refresh_core(
-            db, workspace, include_global=entry.scope == "global"
-        )
+        await _refresh_core(db, workspace, include_global=entry.scope == "global")
     await db.refresh(entry)
     return _entry_out(entry)
 
@@ -353,9 +335,7 @@ async def archive_memory_entry(
     hard: bool = False,
     db: AsyncSession,
 ) -> MemoryDeleteOut:
-    return await delete_memory_entry(
-        workspace_id, entry_id, hard=hard, db=db
-    )
+    return await delete_memory_entry(workspace_id, entry_id, hard=hard, db=db)
 
 
 @router.post("/memory/search", response_model=MemorySearchOut)
@@ -379,9 +359,7 @@ async def search_memory_entries(
     rows = [hit.entry for hit in hits]
     return MemorySearchOut(
         items=[_entry_out(row) for row in rows],
-        index=archival_memory.render_memory_index(
-            rows, max_chars=settings.memory_inject_max_chars
-        ),
+        index=archival_memory.render_memory_index(rows, max_chars=settings.memory_inject_max_chars),
     )
 
 
@@ -392,9 +370,7 @@ async def reflect_memory(
     db: AsyncSession = Depends(get_db),
 ) -> MemoryReflectOut:
     workspace = await workspace_service.get_workspace(db, workspace_id)
-    result = await memory_reflect.run_reflection(
-        db, workspace.id, workspace.root_path, force=force
-    )
+    result = await memory_reflect.run_reflection(db, workspace.id, workspace.root_path, force=force)
     if result is None:
         return MemoryReflectOut(skipped=True)
     return MemoryReflectOut(

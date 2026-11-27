@@ -15,8 +15,7 @@ def _config(**overrides: object) -> AIConfig:
         env_config(),
         rerank_provider="dashscope-rerank",
         rerank_base_url=(
-            "https://dashscope.aliyuncs.com/api/v1/services/rerank/"
-            "text-rerank/text-rerank"
+            "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"
         ),
         rerank_model="qwen3-rerank",
         rerank_api_key="sk-test",

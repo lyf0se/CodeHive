@@ -679,9 +679,7 @@ def test_rows_roundtrip_through_sqlite(sqlite_engine) -> None:
         assert run_node.updated_at is not None
 
         change = session.scalar(
-            select(WorkspaceChangeRecord).where(
-                WorkspaceChangeRecord.change_id == "change-h2run-1"
-            )
+            select(WorkspaceChangeRecord).where(WorkspaceChangeRecord.change_id == "change-h2run-1")
         )
         assert change is not None
         assert change.run_id == "run-h2run-1"
@@ -693,9 +691,7 @@ def test_rows_roundtrip_through_sqlite(sqlite_engine) -> None:
         assert change.created_at is not None
 
         assembly = session.scalar(
-            select(AssemblyRunRecord).where(
-                AssemblyRunRecord.assembly_id == "assembly-h2run-1"
-            )
+            select(AssemblyRunRecord).where(AssemblyRunRecord.assembly_id == "assembly-h2run-1")
         )
         assert assembly is not None
         assert assembly.profile == "default"
@@ -716,13 +712,9 @@ def test_column_defaults_apply_on_insert(sqlite_engine) -> None:
                 content_hash="d" * 64,
             )
         )
-        session.add(
-            RunNodeRecord(run_id="run-defaults", node_id="planner", instance_id="inst-1")
-        )
+        session.add(RunNodeRecord(run_id="run-defaults", node_id="planner", instance_id="inst-1"))
         session.add(WorkspaceChangeRecord(change_id="change-defaults"))
-        session.add(
-            AssemblyRunRecord(assembly_id="assembly-defaults", config_hash="e" * 64)
-        )
+        session.add(AssemblyRunRecord(assembly_id="assembly-defaults", config_hash="e" * 64))
         session.commit()
 
     with Session(bind=sqlite_engine) as session:
@@ -770,9 +762,7 @@ def test_column_defaults_apply_on_insert(sqlite_engine) -> None:
         assert change.content_hash is None
 
         assembly = session.scalar(
-            select(AssemblyRunRecord).where(
-                AssemblyRunRecord.assembly_id == "assembly-defaults"
-            )
+            select(AssemblyRunRecord).where(AssemblyRunRecord.assembly_id == "assembly-defaults")
         )
         assert assembly is not None
         assert assembly.profile == "default"
@@ -843,15 +833,9 @@ async def pg_run_ids(db_session):
         yield spec_id, run_id
     finally:
         try:
-            await db_session.execute(
-                delete(RunNodeRecord).where(RunNodeRecord.run_id == run_id)
-            )
-            await db_session.execute(
-                delete(RunSpecRecord).where(RunSpecRecord.spec_id == spec_id)
-            )
-            await db_session.execute(
-                delete(RunSpecRecord).where(RunSpecRecord.run_id == run_id)
-            )
+            await db_session.execute(delete(RunNodeRecord).where(RunNodeRecord.run_id == run_id))
+            await db_session.execute(delete(RunSpecRecord).where(RunSpecRecord.spec_id == spec_id))
+            await db_session.execute(delete(RunSpecRecord).where(RunSpecRecord.run_id == run_id))
             await db_session.commit()
         except Exception:  # noqa: BLE001 - 清理失败不掩盖测试结论
             await db_session.rollback()
@@ -904,9 +888,7 @@ async def test_spec_and_node_rows_roundtrip_through_postgres(db_session, pg_run_
     # 换一个 Session 读取，强制从库里反序列化，避免 identity map 直接命中内存对象。
     async with SessionLocal() as reader:
         run_spec = (
-            await reader.scalars(
-                select(RunSpecRecord).where(RunSpecRecord.spec_id == spec_id)
-            )
+            await reader.scalars(select(RunSpecRecord).where(RunSpecRecord.spec_id == spec_id))
         ).one()
         assert run_spec.run_id == run_id
         assert run_spec.preset == "single"

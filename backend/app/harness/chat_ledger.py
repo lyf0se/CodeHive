@@ -157,9 +157,7 @@ class ChatLedgerService:
 
     async def rebuild(self, session_id: str) -> dict[str, Any]:
         """删除该 session 的 ``chat`` 投影行并从事件全量重放重建，返回新快照。"""
-        return await self._store.rebuild_projection(
-            session_id, CHAT_TARGET, self._registry
-        )
+        return await self._store.rebuild_projection(session_id, CHAT_TARGET, self._registry)
 
     def _ensure_chat_projection(self) -> None:
         """registry 未注册 ``chat`` 时补注册 ``chat_snapshot_fold``（公共 API）。"""

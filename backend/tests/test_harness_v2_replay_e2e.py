@@ -112,9 +112,7 @@ def _hit(
 
 
 def _llm_result(content: str) -> LLMResult:
-    return LLMResult(
-        content=content, model="test-model", tokens_in=100, tokens_out=50
-    )
+    return LLMResult(content=content, model="test-model", tokens_in=100, tokens_out=50)
 
 
 def _stub_gateway(*, content: str) -> MagicMock:
@@ -167,9 +165,7 @@ async def _delete_ledger_rows(db_session, conversation_id: uuid.UUID) -> None:
         )
     )
     await db_session.execute(
-        delete(ProjectionSnapshotRecord).where(
-            ProjectionSnapshotRecord.stream_id == stream_id
-        )
+        delete(ProjectionSnapshotRecord).where(ProjectionSnapshotRecord.stream_id == stream_id)
     )
 
 
@@ -259,9 +255,10 @@ def test_same_query_same_snapshot_replays_identical_pack(monkeypatch) -> None:
     # content_hash 缺/空的 hit：artifact_hash 由 _fallback_artifact_hash
     # 用 sha256(正文) 补齐（prepare.py:107-115）
     fallback_item = pack_a.items[1]
-    assert fallback_item.citation.artifact_hash == hashlib.sha256(
-        hits[1].content.encode("utf-8")
-    ).hexdigest()
+    assert (
+        fallback_item.citation.artifact_hash
+        == hashlib.sha256(hits[1].content.encode("utf-8")).hexdigest()
+    )
 
     # created_at 已被 monkeypatch 固定：两次 model_dump_json 全量相等
     assert pack_a.created_at.isoformat() == "2030-01-01T12:00:00+00:00"
@@ -318,9 +315,7 @@ def test_different_query_changes_identity() -> None:
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_pack_replay_matches_projection_rebuild(
-    db_session, ledger_stream
-) -> None:
+async def test_pack_replay_matches_projection_rebuild(db_session, ledger_stream) -> None:
     """写 4 条事件（2 轮 chat_turn）→ put_projection → 校验一致 → 重放重建一致。"""
     registry = ProjectionRegistry()
     registry.register(CHAT_TARGET, chat_snapshot_fold)
@@ -353,15 +348,10 @@ async def test_pack_replay_matches_projection_rebuild(
     snapshot = registry.replay(CHAT_TARGET, window)
     assert len(snapshot["messages"]) == 4
     assert snapshot["last_seq"] == 4
-    await store.put_projection(
-        stream_id, CHAT_TARGET, last_seq=window[-1].seq, snapshot=snapshot
-    )
+    await store.put_projection(stream_id, CHAT_TARGET, last_seq=window[-1].seq, snapshot=snapshot)
 
     # 重放结果与已存快照一致
-    assert (
-        await store.verify_projection_consistency(stream_id, CHAT_TARGET, registry)
-        is True
-    )
+    assert await store.verify_projection_consistency(stream_id, CHAT_TARGET, registry) is True
 
     stored = await store.get_projection(stream_id, CHAT_TARGET)
     assert stored is not None
@@ -396,7 +386,7 @@ def _wire_stub_llm(monkeypatch, contents: list[str], captured: dict[str, Any]) -
     """
     original_prepare = chat_answer.prepare_chat
     # answer_question 每轮都新建 gateway；跨轮内容用共享队列逐次弹出
-    #（队列耗尽后重复最后一个，避免意外第三次调用时 StopIteration）。
+    # （队列耗尽后重复最后一个，避免意外第三次调用时 StopIteration）。
     remaining = list(contents)
 
     async def _capture_prepare(db, ws, payload):
@@ -453,10 +443,7 @@ async def _read_stream_from_new_session(
                 )
             ).scalars()
         )
-        messages = [
-            {"role": row.role, "content": row.content, "id": str(row.id)}
-            for row in rows
-        ]
+        messages = [{"role": row.role, "content": row.content, "id": str(row.id)} for row in rows]
         conversation = await reader.get(Conversation, conversation_id)
     return {
         "events": events,
@@ -480,9 +467,7 @@ async def test_chat_e2e_persists_ledger_events_and_projection(
     result: Any = None
     conv_id: uuid.UUID | None = None
     try:
-        result = await answer_question(
-            db_session, workspace, ChatRequest(message=question)
-        )
+        result = await answer_question(db_session, workspace, ChatRequest(message=question))
         conv_id = result.conversation_id
         persisted = await _read_stream_from_new_session(conv_id)
     finally:
@@ -512,9 +497,7 @@ async def test_chat_e2e_persists_ledger_events_and_projection(
         question,
         result.content,
     ]
-    assert all(
-        event["snapshot_id"] == str(workspace.active_index_job_id) for event in events
-    )
+    assert all(event["snapshot_id"] == str(workspace.active_index_job_id) for event in events)
 
     # ---- chat 投影：last_seq==2，messages 2 条、类型正确
     projection = persisted["projection"]
@@ -553,9 +536,7 @@ async def test_chat_e2e_persists_ledger_events_and_projection(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_chat_e2e_second_turn_appends(
-    db_session, workspace, monkeypatch
-) -> None:
+async def test_chat_e2e_second_turn_appends(db_session, workspace, monkeypatch) -> None:
     """同会话第二轮：事件变 4 条、chat 投影 last_seq==4。"""
     await _setup_active_index(db_session, workspace)
     first_stub = "第一轮的固定 stub 回答"
@@ -567,9 +548,7 @@ async def test_chat_e2e_second_turn_appends(
     second: Any = None
     conv_id: uuid.UUID | None = None
     try:
-        first = await answer_question(
-            db_session, workspace, ChatRequest(message="第一轮问题")
-        )
+        first = await answer_question(db_session, workspace, ChatRequest(message="第一轮问题"))
         conv_id = first.conversation_id
         second = await answer_question(
             db_session,

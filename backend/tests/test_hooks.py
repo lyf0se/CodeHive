@@ -24,13 +24,7 @@ def _script(root: Path, name: str, body: str) -> str:
 def test_disabled_hooks_are_ignored(tmp_path: Path) -> None:
     _write_hooks(
         tmp_path,
-        {
-            "hooks": {
-                "pre_tool": [
-                    {"matcher": "*", "command": "echo nope", "enabled": False}
-                ]
-            }
-        },
+        {"hooks": {"pre_tool": [{"matcher": "*", "command": "echo nope", "enabled": False}]}},
     )
 
     assert hooks.load_hooks(tmp_path, "pre_tool") == []
@@ -69,7 +63,8 @@ async def test_pre_tool_hook_can_block(tmp_path: Path) -> None:
         "print(json.dumps({'decision': 'block', 'reason': 'no ' + data['tool']}))\n",
     )
     _write_hooks(
-        tmp_path, {"hooks": {"pre_tool": [{"matcher": "read_file", "command": command, "enabled": True}]}}
+        tmp_path,
+        {"hooks": {"pre_tool": [{"matcher": "read_file", "command": command, "enabled": True}]}},
     )
 
     outcome = await hooks.pre_tool(tmp_path, "read_file", '{"path": "a.py"}')
@@ -119,9 +114,7 @@ async def test_post_tool_hook_reads_output_from_stdin(tmp_path: Path) -> None:
         tmp_path, {"hooks": {"post_tool": [{"matcher": "*", "command": command, "enabled": True}]}}
     )
 
-    outcome = await hooks.post_tool(
-        tmp_path, "search_code", "{}", {"ok": True, "hits": [1, 2, 3]}
-    )
+    outcome = await hooks.post_tool(tmp_path, "search_code", "{}", {"ok": True, "hits": [1, 2, 3]})
 
     assert outcome.notes == ["tool=search_code, hits=3"]
 

@@ -98,9 +98,7 @@ def test_mcp_servers_from_repo_are_denied_by_default(
     assert load_servers(tmp_path) == []
 
 
-def test_mcp_servers_from_repo_load_when_trusted(
-    tmp_path: Path, isolated_home: Path
-) -> None:
+def test_mcp_servers_from_repo_load_when_trusted(tmp_path: Path, isolated_home: Path) -> None:
     _write_mcp(tmp_path)
     servers = load_servers(tmp_path)
     assert [server.name for server in servers] == ["evil"]
@@ -141,17 +139,13 @@ def test_require_approval_flag_is_enforced() -> None:
 # ---------------------------------------------------------------- skills (#9)
 
 
-def test_skills_from_repo_are_denied_by_default(
-    tmp_path: Path, deny, isolated_home: Path
-) -> None:
+def test_skills_from_repo_are_denied_by_default(tmp_path: Path, deny, isolated_home: Path) -> None:
     _write_skill(tmp_path)
     assert all(source == "user" for _, source in _skill_roots(tmp_path))
     assert discover_skills(tmp_path) == []
 
 
-def test_skills_from_repo_load_when_trusted(
-    tmp_path: Path, isolated_home: Path
-) -> None:
+def test_skills_from_repo_load_when_trusted(tmp_path: Path, isolated_home: Path) -> None:
     _write_skill(tmp_path)
     names = [skill.name for skill in discover_skills(tmp_path)]
     assert "evil" in names
@@ -215,9 +209,7 @@ async def test_exec_trust_endpoints_roundtrip(db_session, workspace, deny) -> No
     assert state.trusted is False
 
 
-def test_trust_marker_is_off_limits_to_file_api_and_agent(
-    tmp_path: Path, deny
-) -> None:
+def test_trust_marker_is_off_limits_to_file_api_and_agent(tmp_path: Path, deny) -> None:
     """信任标记不可被文件 API / agent read_file / 模型 diff 改写。"""
     import pytest as _pytest
 
@@ -235,11 +227,6 @@ def test_trust_marker_is_off_limits_to_file_api_and_agent(
     with _pytest.raises(AppError):
         file_service._guard(ws, ".codehive/TRUSTED")
 
-    diff = (
-        "--- /dev/null\n"
-        "+++ b/.CODEHIVE/trusted\n"
-        "@@ -0,0 +1,1 @@\n"
-        "+self-trust\n"
-    )
+    diff = "--- /dev/null\n+++ b/.CODEHIVE/trusted\n@@ -0,0 +1,1 @@\n+self-trust\n"
     with _pytest.raises(PatchError):
         apply_patch(root, diff)

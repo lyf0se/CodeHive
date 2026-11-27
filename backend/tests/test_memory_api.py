@@ -24,9 +24,7 @@ from app.models.memory import MemoryEntry
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
-async def test_create_list_update_archive_and_delete_memory(
-    db_session, workspace
-) -> None:
+async def test_create_list_update_archive_and_delete_memory(db_session, workspace) -> None:
     created = await create_memory_entry(
         workspace.id,
         MemoryEntryCreate(
@@ -75,9 +73,7 @@ async def test_create_list_update_archive_and_delete_memory(
     assert updated.tags == ["api", "streaming"]
     assert len(updated.files) == 2
 
-    archived = await archive_memory_entry(
-        workspace.id, created.id, hard=False, db=db_session
-    )
+    archived = await archive_memory_entry(workspace.id, created.id, hard=False, db=db_session)
 
     assert archived.archived is True
     listed_after = await list_memory_entries(
@@ -92,9 +88,7 @@ async def test_create_list_update_archive_and_delete_memory(
     )
     assert listed_after.total == 0
 
-    deleted = await delete_memory_entry(
-        workspace.id, created.id, hard=True, db=db_session
-    )
+    deleted = await delete_memory_entry(workspace.id, created.id, hard=True, db=db_session)
 
     assert deleted.deleted is True
     assert await db_session.get(MemoryEntry, created.id) is None
@@ -108,9 +102,7 @@ async def test_create_memory_entry_can_skip_dedupe(db_session, workspace) -> Non
     )
     second = await create_memory_entry(
         workspace.id,
-        MemoryEntryCreate(
-            kind="fact", title="同题", content="新内容。", dedupe=False
-        ),
+        MemoryEntryCreate(kind="fact", title="同题", content="新内容。", dedupe=False),
         db=db_session,
     )
 
@@ -138,9 +130,7 @@ async def test_global_pinned_memory_promotes_global_core(
     text = global_path.read_text(encoding="utf-8")
     assert "全局约束" in text
 
-    await db_session.execute(
-        delete(MemoryEntry).where(MemoryEntry.id == entry.id)
-    )
+    await db_session.execute(delete(MemoryEntry).where(MemoryEntry.id == entry.id))
     await db_session.commit()
 
 

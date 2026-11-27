@@ -12,10 +12,7 @@ def _resolve_to(monkeypatch: pytest.MonkeyPatch, *ips: str) -> None:
     addresses = [ipaddress.ip_address(ip) for ip in ips]
 
     def fake_getaddrinfo(host, port, *args, **kwargs):
-        return [
-            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (str(addr), 0))
-            for addr in addresses
-        ]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (str(addr), 0)) for addr in addresses]
 
     monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
 
@@ -27,9 +24,7 @@ def test_rejects_private_ip_literal() -> None:
 
 def test_rejects_link_local_metadata_literal() -> None:
     with pytest.raises(ValueError, match="non-public"):
-        assert_public_clone_host(
-            "https://169.254.169.254/repo.git", resolve_hosts=False
-        )
+        assert_public_clone_host("https://169.254.169.254/repo.git", resolve_hosts=False)
 
 
 def test_rejects_loopback_literal() -> None:

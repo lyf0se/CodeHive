@@ -145,9 +145,7 @@ def probe_sandbox(
     没有整数 ``returncode``。本函数**永不抛出**探测失败。
     """
     if not isinstance(docker_bin, str) or not docker_bin.strip():
-        return SandboxAvailability(
-            full=False, partial=True, reason="docker binary name is empty"
-        )
+        return SandboxAvailability(full=False, partial=True, reason="docker binary name is empty")
     run = runner if runner is not None else subprocess.run
     try:
         completed = run([docker_bin, "version"], capture_output=True, timeout=5)
@@ -177,9 +175,7 @@ def probe_sandbox(
             partial=True,
             reason=f"docker version exited with {returncode}{detail}",
         )
-    return SandboxAvailability(
-        full=True, partial=True, reason="docker version succeeded"
-    )
+    return SandboxAvailability(full=True, partial=True, reason="docker version succeeded")
 
 
 # ---------------------------------------------------------------------------
@@ -225,8 +221,7 @@ def _validated_command(command: Sequence[str]) -> list[str]:
     """只接受 argv 列表，绝不接受一段 shell 字符串。"""
     if isinstance(command, (str, bytes)):
         raise TypeError(
-            "command must be a sequence of arguments, not a shell string; "
-            "shell=False is mandatory"
+            "command must be a sequence of arguments, not a shell string; shell=False is mandatory"
         )
     argv = list(command)
     if not argv:
@@ -571,9 +566,7 @@ class DockerSandbox(SandboxProvider):
         self._runner = runner
 
     def availability(self) -> SandboxAvailability:
-        return probe_sandbox(
-            docker_bin=self._docker_bin, runner=self._probe_runner
-        )
+        return probe_sandbox(docker_bin=self._docker_bin, runner=self._probe_runner)
 
     def _argv(
         self,
@@ -584,9 +577,7 @@ class DockerSandbox(SandboxProvider):
         env: dict[str, str] | None = None,
     ) -> list[str]:
         if cwd is None:
-            raise ValueError(
-                "DockerSandbox requires an explicit cwd to mount into the container"
-            )
+            raise ValueError("DockerSandbox requires an explicit cwd to mount into the container")
         resolved = Path(cwd).expanduser().resolve()
         if not resolved.is_dir():
             raise ValueError(f"docker cwd is not a directory: {cwd}")
@@ -969,9 +960,7 @@ class PatchOverlay:
         staged: dict[str, str] = {}
         for path, content in changes:
             if path in staged:
-                raise UnsupportedPatchError(
-                    f"patch changes the same path more than once: {path!r}"
-                )
+                raise UnsupportedPatchError(f"patch changes the same path more than once: {path!r}")
             staged[path] = content
         self._files.update(staged)
         return sorted(staged)
@@ -989,7 +978,11 @@ class PatchOverlay:
         first = next((line for line in lines if line.strip()), "")
         if first.startswith(_BEGIN_PATCH):
             return self._parse_star_patch(lines)
-        if first.startswith("--- ") or first.startswith("diff --git ") or any(line.startswith("--- ") for line in lines):
+        if (
+            first.startswith("--- ")
+            or first.startswith("diff --git ")
+            or any(line.startswith("--- ") for line in lines)
+        ):
             return self._apply_unified_diff(stripped)
         raise UnsupportedPatchError(
             "unsupported patch format: expected '*** Begin Patch' or a unified diff "
@@ -1026,9 +1019,7 @@ class PatchOverlay:
             if is_write_protected_relative_path(path):
                 # 星形补丁必须与 unified diff 共用同一套写入策略，否则模型可以
                 # 借 `*** Add File: .git/hooks/...` 绕过敏感路径黑名单。
-                raise UnsupportedPatchError(
-                    f"unsafe patch path (protected by policy): {path!r}"
-                )
+                raise UnsupportedPatchError(f"unsafe patch path (protected by policy): {path!r}")
             index += 1
             content_lines: list[str] = []
             while index < len(lines):
@@ -1048,13 +1039,9 @@ class PatchOverlay:
             current = self._known_content(path)
             if is_add:
                 if current is not None:
-                    raise PatchConflictError(
-                        f"'*** Add File' target already exists: {path!r}"
-                    )
+                    raise PatchConflictError(f"'*** Add File' target already exists: {path!r}")
             elif current is None:
-                raise PatchConflictError(
-                    f"'*** Update File' target does not exist: {path!r}"
-                )
+                raise PatchConflictError(f"'*** Update File' target does not exist: {path!r}")
             changes.append((path, _join_lines(content_lines)))
         raise UnsupportedPatchError("missing '*** End Patch' marker")
 
@@ -1063,7 +1050,17 @@ class PatchOverlay:
             file_patches = parse_unified_diff(patch_text)
         except KBPatchError as exc:
             msg = str(exc)
-            if any(term in msg for term in ("deletion", "rename", "empty diff", "unsafe patch", "unexpected diff line", "missing")):
+            if any(
+                term in msg
+                for term in (
+                    "deletion",
+                    "rename",
+                    "empty diff",
+                    "unsafe patch",
+                    "unexpected diff line",
+                    "missing",
+                )
+            ):
                 raise UnsupportedPatchError(msg) from exc
             raise PatchConflictError(msg) from exc
 
@@ -1073,15 +1070,11 @@ class PatchOverlay:
             current = self._known_content(path)
             if fp.is_new:
                 if current is not None:
-                    raise PatchConflictError(
-                        f"new-file patch target already exists: {path!r}"
-                    )
+                    raise PatchConflictError(f"new-file patch target already exists: {path!r}")
                 original_lines: list[str] = []
             else:
                 if current is None:
-                    raise PatchConflictError(
-                        f"update patch target does not exist: {path!r}"
-                    )
+                    raise PatchConflictError(f"update patch target does not exist: {path!r}")
                 original_lines = _content_lines(current)
 
             try:
@@ -1245,13 +1238,10 @@ class ApplyGate:
         for relative_path in sorted(files):
             if is_write_protected_relative_path(relative_path):
                 raise ApplyRejectedError(
-                    "apply rejected: path is protected by the write policy: "
-                    f"{relative_path!r}"
+                    f"apply rejected: path is protected by the write policy: {relative_path!r}"
                 )
             try:
-                targets[relative_path] = _resolve_in_root(
-                    self._workspace_root, relative_path
-                )
+                targets[relative_path] = _resolve_in_root(self._workspace_root, relative_path)
             except PathEscapeError as exc:
                 raise ApplyPathEscapeError(
                     f"apply rejected: overlay path escapes workspace_root: "

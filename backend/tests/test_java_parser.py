@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from app.kb.languages.java_lang import JavaLanguage
 
-SOURCE = '''
+SOURCE = """
 package com.example.demo;
 
 import java.util.List;
@@ -26,7 +26,7 @@ public class OrderService implements OrderUseCase {
         System.out.println(order);
     }
 }
-'''
+"""
 
 
 def test_java_symbols() -> None:
@@ -56,9 +56,7 @@ def test_java_imports() -> None:
     assert "java.util.List" in imports
     assert "com.example.demo.repo.OrderRepository" in imports
 
-    repository = next(
-        item for item in parsed.imports if item.module.endswith("OrderRepository")
-    )
+    repository = next(item for item in parsed.imports if item.module.endswith("OrderRepository"))
     assert repository.local_name == "OrderRepository"
     assert repository.imported_name == "com.example.demo.repo.OrderRepository"
 

@@ -65,9 +65,7 @@ async def overview(
         .select_from(TestRun)
         .where(*test_filter, TestRun.status == TestStatus.PASSED.value),
     )
-    avg_duration = await db.scalar(
-        select(func.avg(TestRun.duration_ms)).where(*test_filter)
-    )
+    avg_duration = await db.scalar(select(func.avg(TestRun.duration_ms)).where(*test_filter))
 
     recent = (
         await db.execute(
@@ -76,11 +74,11 @@ async def overview(
     ).scalars()
 
     language_rows = (
-        await db.execute(select(Workspace.primary_language, func.count()).group_by(Workspace.primary_language))
+        await db.execute(
+            select(Workspace.primary_language, func.count()).group_by(Workspace.primary_language)
+        )
     ).all()
-    languages = {
-        (language or "unknown"): int(count) for language, count in language_rows
-    }
+    languages = {(language or "unknown"): int(count) for language, count in language_rows}
 
     return {
         "workspaces": {"total": total_workspaces, "indexed": indexed_workspaces},

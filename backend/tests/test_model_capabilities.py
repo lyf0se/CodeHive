@@ -55,9 +55,7 @@ async def test_static_api_key_provider_protocols_and_custom_headers() -> None:
     assert await custom_header.get_headers("openai") == {"api-key": "az-key"}
     assert await custom_header.get_headers("anthropic") == {"api-key": "az-key"}
 
-    custom_prefix = StaticApiKeyProvider(
-        "tok-1", header_name="Authorization", prefix="Token "
-    )
+    custom_prefix = StaticApiKeyProvider("tok-1", header_name="Authorization", prefix="Token ")
     assert await custom_prefix.get_headers("anthropic") == {"Authorization": "Token tok-1"}
 
     empty = StaticApiKeyProvider("   ")
@@ -100,9 +98,7 @@ async def test_oauth_provider_sync_refresh_when_empty_or_expiring() -> None:
     assert calls == 2
 
     # 已过期且无 refresher 时应报告未配置。
-    expired_no_refresher = OAuthTokenProvider(
-        "stale", expires_at=time.time() - 5, refresher=None
-    )
+    expired_no_refresher = OAuthTokenProvider("stale", expires_at=time.time() - 5, refresher=None)
     assert expired_no_refresher.is_configured() is False
 
 
@@ -135,9 +131,7 @@ def test_resolve_credential_provider_factory() -> None:
     assert isinstance(unconfigured_p, StaticApiKeyProvider)
     assert unconfigured_p.is_configured() is False
 
-    ollama_p = resolve_credential_provider(
-        _base_config(llm_provider="ollama", llm_api_key="")
-    )
+    ollama_p = resolve_credential_provider(_base_config(llm_provider="ollama", llm_api_key=""))
     assert isinstance(ollama_p, NoAuthProvider)
     assert ollama_p.is_configured() is True
 
@@ -504,9 +498,7 @@ async def test_gateway_stream_and_stream_with_tools_use_credentials_and_capabili
     assert isinstance(gateway.credential_provider(), NoAuthProvider)
     assert gateway.configured is True
 
-    stream_events = [
-        ev async for ev in gateway.stream([{"role": "user", "content": "hi"}])
-    ]
+    stream_events = [ev async for ev in gateway.stream([{"role": "user", "content": "hi"}])]
     assert stream_events == [("content", "ok")]
     assert "Authorization" not in captured[0]["headers"]
     assert "temperature" not in captured[0]["payload"]

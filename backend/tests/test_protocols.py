@@ -179,7 +179,12 @@ def test_parse_response_three_protocols() -> None:
         "usage": {"prompt_tokens": 3, "completion_tokens": 4},
     }
     parsed = parse_response("openai", openai_body)
-    assert (parsed.content, parsed.reasoning, parsed.tokens_in, parsed.tokens_out) == ("hi", "想", 3, 4)
+    assert (parsed.content, parsed.reasoning, parsed.tokens_in, parsed.tokens_out) == (
+        "hi",
+        "想",
+        3,
+        4,
+    )
 
     responses_body = {
         "output": [

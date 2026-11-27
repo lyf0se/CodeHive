@@ -107,9 +107,7 @@ async def write_events(
     return store
 
 
-async def write_raw_events(
-    db_session, stream_id: str, seqs: list[int]
-) -> None:
+async def write_raw_events(db_session, stream_id: str, seqs: list[int]) -> None:
     """直接插入指定 seq 的事件行，模拟「早期 seq 已被裁剪」的现存流。
 
     ``LedgerStore.append`` 强制 seq 连续从 1 开始，无法造出「最早事件 seq > 1」
@@ -147,9 +145,7 @@ async def stream_id(db_session):
             delete(LedgerEventRecord).where(LedgerEventRecord.stream_id == value)
         )
         await db_session.execute(
-            delete(ProjectionSnapshotRecord).where(
-                ProjectionSnapshotRecord.stream_id == value
-            )
+            delete(ProjectionSnapshotRecord).where(ProjectionSnapshotRecord.stream_id == value)
         )
         await db_session.commit()
 
@@ -158,9 +154,7 @@ async def stream_id(db_session):
 async def api_client():
     """指向真实 ``app`` 的 ASGI 客户端（与 db_session 同 session-loop）。"""
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(
-        transport=transport, base_url="http://testserver"
-    ) as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         yield client
 
 
@@ -181,18 +175,14 @@ async def _read_baseline(api_client, stream_id: str) -> dict[str, Any]:
 def test_stream_header_none_for_empty_stream() -> None:
     """空 stream（首事件缺失）→ ``header=None``。"""
     assert (
-        sse_compat.stream_header(
-            stream_id="s1", first_event=None, last_seq=0, event_count=0
-        )
+        sse_compat.stream_header(stream_id="s1", first_event=None, last_seq=0, event_count=0)
         is None
     )
 
 
 def test_stream_header_reports_first_event_facts() -> None:
     event = make_event("s1", 1, "user/message", {"text": "hi"})
-    header = sse_compat.stream_header(
-        stream_id="s1", first_event=event, last_seq=3, event_count=3
-    )
+    header = sse_compat.stream_header(stream_id="s1", first_event=event, last_seq=3, event_count=3)
     assert header == {
         "stream_id": "s1",
         "stream_kind": "session",
@@ -333,9 +323,7 @@ async def test_page_gap_flag_true_when_after_seq_behind_earliest(
     assert [item["seq"] for item in body["events"]] == [5, 6, 7]
     assert body["cursor"] == "1:7"
 
-    normal = await api_client.get(
-        f"/api/harness/streams/{stream_id}/page", params={"after_seq": 4}
-    )
+    normal = await api_client.get(f"/api/harness/streams/{stream_id}/page", params={"after_seq": 4})
     assert normal.status_code == 200
     normal_body = normal.json()
     assert normal_body["gap"] is False
@@ -350,9 +338,7 @@ async def test_page_gap_flag_true_when_after_seq_behind_earliest(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_page_gap_false_for_normal_stream(
-    db_session, stream_id, api_client
-) -> None:
+async def test_page_gap_false_for_normal_stream(db_session, stream_id, api_client) -> None:
     """连续 stream（seq 从 1 开始）：任意合法 after_seq 都 gap=false。"""
     await write_events(
         db_session,

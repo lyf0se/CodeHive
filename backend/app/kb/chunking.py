@@ -103,15 +103,15 @@ def build_chunks(
     container_names = {
         symbol.parent_qualified_name
         for symbol in parsed.symbols
-        if symbol.parent_qualified_name
-        and symbol.parent_qualified_name != parsed.module_name
+        if symbol.parent_qualified_name and symbol.parent_qualified_name != parsed.module_name
     }
 
     for symbol in parsed.symbols:
         if symbol.kind not in CHUNKABLE_KINDS:
             continue
         if (
-            symbol.kind in (SymbolKind.CLASS.value, SymbolKind.INTERFACE.value, SymbolKind.ENUM.value)
+            symbol.kind
+            in (SymbolKind.CLASS.value, SymbolKind.INTERFACE.value, SymbolKind.ENUM.value)
             and symbol.qualified_name in container_names
         ):
             # Container types are represented by their members; skip the duplicate.

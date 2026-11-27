@@ -242,9 +242,7 @@ async def test_pipeline_path_matches_direct_core_call(
     # 测试环境不确定 dev 库是否配置了 rerank；固定关闭保证离线可复现。
     monkeypatch.setattr(chat_tools, "rerank_preferred", lambda: False)
 
-    direct_output, direct_citations = await _search_code_core(
-        db_session, job.id, root, "login", 5
-    )
+    direct_output, direct_citations = await _search_code_core(db_session, job.id, root, "login", 5)
     pipeline_output, pipeline_citations, frozen = await run_search_code_via_pipeline(
         {"query": "login", "top_k": 5},
         db=db_session,

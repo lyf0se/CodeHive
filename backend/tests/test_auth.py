@@ -33,7 +33,10 @@ def test_requires_and_accepts_a_token(monkeypatch) -> None:
     client = _client(monkeypatch, "secret-token")
 
     assert client.get("/api/private").status_code == 401
-    assert client.get("/api/private", headers={"Authorization": "Bearer secret-token"}).status_code == 200
+    assert (
+        client.get("/api/private", headers={"Authorization": "Bearer secret-token"}).status_code
+        == 200
+    )
     assert client.get("/api/private", headers={"X-API-Token": "secret-token"}).status_code == 200
     assert client.get("/api/private", headers={"X-API-Token": "wrong"}).status_code == 401
 

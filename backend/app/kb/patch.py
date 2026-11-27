@@ -138,10 +138,20 @@ def parse_unified_diff(diff: str) -> list[FilePatch]:
 
     while index < len(lines):
         line = lines[index]
-        if line.startswith("diff --git ") or line.startswith(("index ", "new file mode ", "old mode ", "new mode ")):
+        if line.startswith("diff --git ") or line.startswith(
+            ("index ", "new file mode ", "old mode ", "new mode ")
+        ):
             index += 1
             continue
-        if line.startswith(("deleted file mode ", "similarity index ", "rename from ", "rename to ", "Binary files ")):
+        if line.startswith(
+            (
+                "deleted file mode ",
+                "similarity index ",
+                "rename from ",
+                "rename to ",
+                "Binary files ",
+            )
+        ):
             raise PatchError("file deletion, rename, or binary patches are not supported")
 
         if line.startswith("--- "):
@@ -212,9 +222,7 @@ def _matches(original: list[str], start: int, expected: list[str], cursor: int) 
     )
 
 
-def _find_start(
-    original: list[str], hunk: _Hunk, cursor: int, path: str
-) -> int:
+def _find_start(original: list[str], hunk: _Hunk, cursor: int, path: str) -> int:
     """行号允许小幅漂移，但上下文必须逐字匹配。"""
     expected = [text for kind, text in hunk.lines if kind in {" ", "-"}]
     start = max(0, hunk.old_start - 1)
@@ -246,9 +254,7 @@ def _apply_hunks(original: list[str], hunks: list[_Hunk], path: str) -> list[str
                 if position >= len(original):
                     raise PatchError(f"{path}: hunk runs past end of file")
                 if original[position].rstrip("\r") != text.rstrip("\r"):
-                    raise PatchError(
-                        f"{path}: context mismatch at line {position + 1}"
-                    )
+                    raise PatchError(f"{path}: context mismatch at line {position + 1}")
                 position += 1
             if kind in {" ", "+"}:
                 result.append(text)
@@ -277,9 +283,7 @@ def _apply_new_file(hunks: list[_Hunk], path: str) -> list[str]:
             if kind == "+":
                 lines.append(text)
             elif kind in {" ", "-"}:
-                raise PatchError(
-                    f"{path}: new file diff may only contain added lines"
-                )
+                raise PatchError(f"{path}: new file diff may only contain added lines")
     return lines
 
 

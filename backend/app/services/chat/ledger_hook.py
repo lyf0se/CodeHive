@@ -124,9 +124,7 @@ async def record_turn_safely(
         return False
     try:
         if not enabled():
-            logger.debug(
-                "chat ledger recording disabled: conversation=%s", conversation_id
-            )
+            logger.debug("chat ledger recording disabled: conversation=%s", conversation_id)
             return False
         if workspace_id is None:
             # workspace_id 是事件合同里的非空标识；没有就不写，不编造。
@@ -177,8 +175,7 @@ async def record_turn_safely(
             except Exception:
                 # 回滚也失败时只能吞掉；不掩盖上面的原始异常日志。
                 logger.debug(
-                    "could not rollback after ledger commit failure: "
-                    "conversation=%s",
+                    "could not rollback after ledger commit failure: conversation=%s",
                     conversation_id,
                     exc_info=True,
                 )

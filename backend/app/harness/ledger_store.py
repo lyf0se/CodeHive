@@ -81,9 +81,7 @@ class LedgerStore:
             ) from exc
         return _to_event(record)
 
-    async def page(
-        self, stream_id: str, after_seq: int = 0, limit: int = 50
-    ) -> list[LedgerEvent]:
+    async def page(self, stream_id: str, after_seq: int = 0, limit: int = 50) -> list[LedgerEvent]:
         """返回 ``seq > after_seq`` 的第一页事件，按 seq 升序。"""
         if after_seq < 0 or limit < 1:
             raise ValueError("after_seq must be non-negative and limit must be positive")
@@ -103,9 +101,7 @@ class LedgerStore:
     async def latest_seq(self, stream_id: str) -> int:
         """返回该 stream 当前最大 seq；没有事件时返回 0。"""
         value = await self._session.scalar(
-            select(func.max(LedgerEventRecord.seq)).where(
-                LedgerEventRecord.stream_id == stream_id
-            )
+            select(func.max(LedgerEventRecord.seq)).where(LedgerEventRecord.stream_id == stream_id)
         )
         return int(value or 0)
 
@@ -207,9 +203,7 @@ class LedgerStore:
         snapshot = registry.replay(target, events)
         last_seq = events[-1].seq if events else 0
         await self.delete_projection(stream_id, target)
-        await self.put_projection(
-            stream_id, target, last_seq=last_seq, snapshot=snapshot
-        )
+        await self.put_projection(stream_id, target, last_seq=last_seq, snapshot=snapshot)
         return snapshot
 
     async def verify_projection_consistency(
@@ -260,9 +254,7 @@ class LedgerStore:
             source = list(events) if events is not None else await self.window(stream_id)
             snapshot = registry.replay(target, source)
             last_seq = max((event.seq for event in source), default=0)
-            await self.put_projection(
-                stream_id, target, last_seq=last_seq, snapshot=snapshot
-            )
+            await self.put_projection(stream_id, target, last_seq=last_seq, snapshot=snapshot)
             return {"last_seq": last_seq, "mode": "full", "applied": len(source)}
 
         last_seq = int(stored["last_seq"])
@@ -330,9 +322,7 @@ class LedgerStore:
 
     async def _event_id_exists(self, event_id: str) -> bool:
         found = await self._session.scalar(
-            select(LedgerEventRecord.id)
-            .where(LedgerEventRecord.event_id == event_id)
-            .limit(1)
+            select(LedgerEventRecord.id).where(LedgerEventRecord.event_id == event_id).limit(1)
         )
         return found is not None
 

@@ -116,15 +116,11 @@ async def update_skill(
             root,
             name=new_name,
             description=(
-                payload.description
-                if payload.description is not None
-                else skill.description
+                payload.description if payload.description is not None else skill.description
             ),
             body=payload.body if payload.body is not None else skill.body,
             allowed_tools=(
-                payload.allowed_tools
-                if payload.allowed_tools is not None
-                else skill.allowed_tools
+                payload.allowed_tools if payload.allowed_tools is not None else skill.allowed_tools
             ),
             context=payload.context if payload.context is not None else skill.context,
             content=payload.content,
@@ -171,7 +167,4 @@ async def list_instructions(
     """
     workspace = await workspace_service.get_workspace(db, workspace_id)
     data = load_instructions(Path(workspace.root_path), path)
-    return [
-        InstructionOut(scope=item.scope, path=item.path, text=item.text)
-        for item in data.files
-    ]
+    return [InstructionOut(scope=item.scope, path=item.path, text=item.text) for item in data.files]

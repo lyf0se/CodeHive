@@ -41,7 +41,7 @@ from app.agents.lsp_client import (
 from app.core.config import settings
 
 # 轻量纯标准库 stdio JSON-RPC LSP Server 测试脚本（支持跨文件参数检查、定义跳转、引用查找与模拟崩溃）。
-_MOCK_LSP_SERVER_SCRIPT = r'''
+_MOCK_LSP_SERVER_SCRIPT = r"""
 import ast
 import json
 import os
@@ -394,7 +394,7 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-'''
+"""
 
 
 def _install_mock_server(tmp_path: Path) -> Path:
@@ -553,11 +553,7 @@ async def test_goto_definition_and_find_references(tmp_path: Path) -> None:
         lib_path = tmp_path / "lib.py"
         caller_path = tmp_path / "caller.py"
         lib_code = "def greet(name: str) -> str:\n    return f'Hi, {name}'\n"
-        caller_code = (
-            "from lib import greet\n\n"
-            "first = greet('A')\n"
-            "second = greet('B')\n"
-        )
+        caller_code = "from lib import greet\n\nfirst = greet('A')\nsecond = greet('B')\n"
         lib_path.write_text(lib_code, encoding="utf-8")
         caller_path.write_text(caller_code, encoding="utf-8")
 
@@ -699,7 +695,9 @@ async def test_lsp_merges_with_lightweight_cli_and_falls_back_on_crash(
 
         lib_path = tmp_path / "lib.py"
         caller_path = tmp_path / "caller.py"
-        lib_path.write_text("def greet(a: str, b: str) -> str:\n    return a + b\n", encoding="utf-8")
+        lib_path.write_text(
+            "def greet(a: str, b: str) -> str:\n    return a + b\n", encoding="utf-8"
+        )
         caller_code = "from lib import greet\n\ngreet('only_one')\n"
         caller_path.write_text(caller_code, encoding="utf-8")
 
@@ -769,8 +767,11 @@ async def test_resolve_server_command_and_shutdown_workspace(
     local_pyright.parent.mkdir(parents=True, exist_ok=True)
     local_pyright.write_text("", encoding="utf-8")
 
-    local_ts = ws_ts / "node_modules" / ".bin" / (
-        "typescript-language-server.cmd" if os.name == "nt" else "typescript-language-server"
+    local_ts = (
+        ws_ts
+        / "node_modules"
+        / ".bin"
+        / ("typescript-language-server.cmd" if os.name == "nt" else "typescript-language-server")
     )
     local_ts.parent.mkdir(parents=True, exist_ok=True)
     local_ts.write_text("", encoding="utf-8")

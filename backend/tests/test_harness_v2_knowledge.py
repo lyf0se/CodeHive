@@ -12,6 +12,7 @@ from app.harness.knowledge import (
     build_query_plan,
     verify_answer_refs,
 )
+
 NOW = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
 SNAPSHOT = "snapshot-1"
 

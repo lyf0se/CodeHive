@@ -54,7 +54,5 @@ class ProjectionSnapshotRecord(Base, TimestampMixin):
     snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
 
     __table_args__ = (
-        UniqueConstraint(
-            "stream_id", "target", name="uq_projection_snapshots_stream_target"
-        ),
+        UniqueConstraint("stream_id", "target", name="uq_projection_snapshots_stream_target"),
     )

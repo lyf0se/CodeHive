@@ -152,11 +152,7 @@ def test_level3_over_indented_old_string_realigns_downward() -> None:
         "    return total\n"
     )
     # 模型多传了 4 空格前导缩进（8 空格而非 4 空格）
-    old_string = (
-        "        total = 0\n"
-        "        for item in items:\n"
-        "            total += item"
-    )
+    old_string = "        total = 0\n        for item in items:\n            total += item"
     new_string = (
         "        total = 1\n"
         "        for item in items:\n"

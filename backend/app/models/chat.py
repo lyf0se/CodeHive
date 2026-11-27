@@ -26,13 +26,9 @@ class Conversation(Base, TimestampMixin):
     summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
     summary_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # 归档会话不在侧栏出现，只能在设置里查看/恢复/删除。
-    archived_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # 最近一次请求的上下文用量（按类别统计，供前端展示）。
-    context_stats: Mapped[dict[str, Any]] = mapped_column(
-        JSON, nullable=False, default=dict
-    )
+    context_stats: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
 
     __table_args__ = (Index("ix_conversations_workspace", "workspace_id", "updated_at"),)
 
@@ -51,9 +47,7 @@ class Message(Base, TimestampMixin):
     steps: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     todos: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     # 本轮对话期间工作区新增/修改/删除的文件（含状态码），回答下方展示。
-    changed_files: Mapped[list[dict[str, Any]]] = mapped_column(
-        JSON, nullable=False, default=list
-    )
+    changed_files: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     agent_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     # 本轮的 LLM 用量（CR-09 采集，Phase 4 仪表盘聚合用）；用户消息恒为 0。
     tokens_in: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

@@ -182,9 +182,7 @@ def test_write_project_skill_refuses_overwrite(tmp_path: Path) -> None:
     with pytest.raises(FileExistsError):
         write_project_skill(tmp_path, name="release", description="B", body="b")
 
-    path = write_project_skill(
-        tmp_path, name="release", description="B", body="b", overwrite=True
-    )
+    path = write_project_skill(tmp_path, name="release", description="B", body="b", overwrite=True)
     assert "b" in path.read_text(encoding="utf-8")
 
 

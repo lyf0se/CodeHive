@@ -41,9 +41,7 @@ class MemoryEntry(Base, TimestampMixin):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     files: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     tags: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
-    meta: Mapped[dict[str, Any]] = mapped_column(
-        "metadata", JSON, nullable=False, default=dict
-    )
+    meta: Mapped[dict[str, Any]] = mapped_column("metadata", JSON, nullable=False, default=dict)
     source: Mapped[str] = mapped_column(String(16), nullable=False, default="auto")
     conversation_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True
@@ -57,19 +55,13 @@ class MemoryEntry(Base, TimestampMixin):
     importance: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
     pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    archived_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     superseded_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("memory_entries.id", ondelete="SET NULL"), nullable=True
     )
     use_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    last_used_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    embedding: Mapped[Any | None] = mapped_column(
-        Vector(settings.embedding_dim), nullable=True
-    )
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    embedding: Mapped[Any | None] = mapped_column(Vector(settings.embedding_dim), nullable=True)
     embedding_model: Mapped[str | None] = mapped_column(String(120), nullable=True)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
 
@@ -108,12 +100,8 @@ class MemoryJob(Base, CreatedAtMixin):
     dedupe_key: Mapped[str | None] = mapped_column(String(160), nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    started_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    finished_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         Index("ix_memory_jobs_status", "status", "created_at"),

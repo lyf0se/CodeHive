@@ -174,9 +174,7 @@ async def _collect_changed_files(
     return prepared.changed_files
 
 
-async def _last_user_message(
-    db: AsyncSession, conversation_id: uuid.UUID
-) -> Message | None:
+async def _last_user_message(db: AsyncSession, conversation_id: uuid.UUID) -> Message | None:
     return (
         await db.execute(
             select(Message)
@@ -223,9 +221,7 @@ async def prepare_chat(
     db: AsyncSession, workspace: Workspace, payload: ChatRequest
 ) -> PreparedChat:
     if workspace.active_index_job_id is None:
-        raise ConflictError(
-            "index_missing", "workspace has no active index; build an index first"
-        )
+        raise ConflictError("index_missing", "workspace has no active index; build an index first")
 
     conversation = await _conversation_for(db, workspace, payload)
     # 优先使用已为该会话绑定的隔离执行根目录（如 worktree），未绑定时透明回退至主工作区。
@@ -283,31 +279,22 @@ async def prepare_chat(
                             pinned=True,
                         )
                     try:
-                        await archival_memory.refresh_core_memory(
-                            db, workspace.id, root
-                        )
+                        await archival_memory.refresh_core_memory(db, workspace.id, root)
                     except Exception:
-                        logger.warning(
-                            "could not refresh core memory", exc_info=True
-                        )
+                        logger.warning("could not refresh core memory", exc_info=True)
                 except Exception:
-                    logger.warning(
-                        "could not persist explicit memory", exc_info=True
-                    )
+                    logger.warning("could not persist explicit memory", exc_info=True)
         except (OSError, ValueError):
             question, skill = stripped, None
     elif stripped.lower() in {"/memory", "/memory consolidate"}:
-        results = await memory_store.consolidate_all(
-            root, LLMGateway(), force=True
-        )
+        results = await memory_store.consolidate_all(root, LLMGateway(), force=True)
 
         def describe(label: str, result: memory_store.ConsolidateResult) -> str:
             how = "LLM 合并" if result.used_llm else "去重" if result.changed else "无需改动"
             if not result.before and not result.text:
                 return f"{label}：没有记忆"
             return (
-                f"{label}：{result.before} → {result.after} 条（{how}）\n"
-                f"{result.text or '（空）'}"
+                f"{label}：{result.before} → {result.after} 条（{how}）\n{result.text or '（空）'}"
             )
 
         direct_answer = "记忆已整理：\n\n" + "\n\n".join(
@@ -398,10 +385,7 @@ async def prepare_chat(
     instructions = render_instructions(root, payload.path)
     if payload.plan_mode:
         # 计划模式（对齐 DSH 的 /plan）：只读研究 + 输出计划，工具集已被裁剪。
-        instructions += (
-
-            "【计划模式】你只能读取与思考，不能修改文件、不能执行命令。请先调研相关代码，然后输出可执行的分步计划（Markdown）：每一步要改哪个文件、改哪里、为什么。"
-        )
+        instructions += "【计划模式】你只能读取与思考，不能修改文件、不能执行命令。请先调研相关代码，然后输出可执行的分步计划（Markdown）：每一步要改哪个文件、改哪里、为什么。"
     if instructions:
         systems.append({"role": "system", "content": instructions})
     memory = load_memory(root, limit=settings.memory_core_limit)
@@ -459,16 +443,12 @@ async def prepare_chat(
             fork_skill = skill
         else:
             skill_message_index = len(systems)
-            systems.append(
-                {"role": "system", "content": f"技能：{skill.name}\n\n{skill_body}"}
-            )
+            systems.append({"role": "system", "content": f"技能：{skill.name}\n\n{skill_body}"})
 
     # 动态检索到的归档记忆不再写入静态 systems 前缀，而是并入本轮 user 消息以保持 Prompt Cache 稳定。
     user_sections = [f"问题：{question}"]
     if memory_block:
-        user_sections.append(
-            "相关长期记忆（可能过时，引用前先核实）：\n" + memory_block
-        )
+        user_sections.append("相关长期记忆（可能过时，引用前先核实）：\n" + memory_block)
     if context:
         user_sections.append(wrap_untrusted(context))
     user_content = "\n\n".join(user_sections)
@@ -482,9 +462,7 @@ async def prepare_chat(
             "memory_core": memory,
             "memory_retrieved": memory_block,
             "skills": skill_body if skill is not None else "",
-            "history": "\n".join(
-                str(item.get("content") or "") for item in history
-            ),
+            "history": "\n".join(str(item.get("content") or "") for item in history),
             "user_message": user_content,
             "retrieval": context,
             "system_tools": json.dumps(BUILTIN_SCHEMAS, ensure_ascii=False),
@@ -540,9 +518,7 @@ async def _attach_hook_notes(
     """把 pre/post hook 的附注写回工具结果，供模型参考。"""
     notes = list(pre_notes or [])
     try:
-        post = await hooks.post_tool(
-            Path(prepared.root), call.name, call.arguments, output
-        )
+        post = await hooks.post_tool(Path(prepared.root), call.name, call.arguments, output)
         notes.extend(post.notes)
     except Exception:
         metrics.record("chat.hook_failed")
@@ -554,9 +530,7 @@ async def _attach_hook_notes(
     return merged
 
 
-def _merge_citations(
-    base: list[Citation], extra: list[dict[str, Any]]
-) -> list[Citation]:
+def _merge_citations(base: list[Citation], extra: list[dict[str, Any]]) -> list[Citation]:
     merged = list(base)
     seen = {(item.path, item.start_line, item.end_line) for item in merged}
     for item in extra:
@@ -617,9 +591,7 @@ async def _load_history(
         gateway = LLMGateway()
         if gateway.configured and older:
             try:
-                result = await compaction.summarize(
-                    gateway, conversation.summary or "", older
-                )
+                result = await compaction.summarize(gateway, conversation.summary or "", older)
             except Exception:
                 metrics.record("chat.compaction_failed")
                 logger.warning("history compaction failed", exc_info=True)

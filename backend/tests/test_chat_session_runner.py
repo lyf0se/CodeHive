@@ -30,6 +30,7 @@ async def test_session_runner_decouples_lifecycle_and_replays(monkeypatch, tmp_p
         yield "done", {"message_id": "m1", "content": "Hello World"}
 
     from app.services.chat import session_runner
+
     monkeypatch.setattr(session_runner, "stream_answer", mock_stream_answer)
 
     prepared = PreparedChat(
@@ -82,6 +83,7 @@ async def test_session_runner_abort(monkeypatch, tmp_path: Path) -> None:
             await asyncio.sleep(0.1)
 
     from app.services.chat import session_runner
+
     monkeypatch.setattr(session_runner, "stream_answer", hanging_stream)
 
     prepared = PreparedChat(

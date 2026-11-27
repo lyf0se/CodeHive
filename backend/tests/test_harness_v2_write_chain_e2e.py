@@ -138,22 +138,16 @@ async def e2e_keys(db_session):
         )
         await db_session.execute(
             delete(LedgerEventRecord).where(
-                LedgerEventRecord.stream_id.in_(
-                    [value.approval_stream, value.event_stream]
-                )
+                LedgerEventRecord.stream_id.in_([value.approval_stream, value.event_stream])
             )
         )
         await db_session.execute(
             delete(ProjectionSnapshotRecord).where(
-                ProjectionSnapshotRecord.stream_id.in_(
-                    [value.approval_stream, value.event_stream]
-                )
+                ProjectionSnapshotRecord.stream_id.in_([value.approval_stream, value.event_stream])
             )
         )
         await db_session.execute(
-            delete(CommandInboxRecord).where(
-                CommandInboxRecord.session_id == value.session_id
-            )
+            delete(CommandInboxRecord).where(CommandInboxRecord.session_id == value.session_id)
         )
         await db_session.commit()
 
@@ -162,9 +156,7 @@ async def e2e_keys(db_session):
 async def api_client():
     """指向真实 ``app`` 的 ASGI 客户端（真实 HTTP，不发假请求）。"""
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(
-        transport=transport, base_url="http://testserver"
-    ) as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         yield client
 
 
@@ -281,9 +273,7 @@ async def test_write_chain_e2e_allowed_once_decide_apply_and_replay(
     assert (root / "notes" / "new.txt").read_text(encoding="utf-8") == NEW_FILE_CONTENT
 
     applied_events = await ledger.window(keys.event_stream)
-    assert [(event.seq, event.type) for event in applied_events] == [
-        (1, "workspace/applied")
-    ]
+    assert [(event.seq, event.type) for event in applied_events] == [(1, "workspace/applied")]
     assert applied_events[0].payload["paths"] == written
     assert applied_events[0].payload["change_id"] == keys.change_id
     # 事件不塞文件内容。
@@ -292,9 +282,7 @@ async def test_write_chain_e2e_allowed_once_decide_apply_and_replay(
     # 落盘后的真实状态基线（mtime / 内容 / ledger 行数），供幂等重放对照。
     target_mtime = target.stat().st_mtime_ns
     new_file_mtime = (root / "notes" / "new.txt").stat().st_mtime_ns
-    events_before_replay = await _count_events(
-        db_session, keys.approval_stream, keys.event_stream
-    )
+    events_before_replay = await _count_events(db_session, keys.approval_stream, keys.event_stream)
 
     # -- 第 4 段：幂等重放（同 command_id）→ deduplicated、无第二次落盘。
     replay = await api_client.post("/api/v2/commands", json=body)

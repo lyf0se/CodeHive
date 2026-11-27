@@ -491,9 +491,7 @@ class SessionApprovalRegistry:
             existing_list.append(rule)
             return rule
 
-    def is_allowed_in_session(
-        self, conversation_id: str, tool_name: str, arguments: str
-    ) -> bool:
+    def is_allowed_in_session(self, conversation_id: str, tool_name: str, arguments: str) -> bool:
         """校验工具调用是否命中该会话已授权规则；高危红线或越界请求永远返回 False。"""
         clean_conv = (conversation_id or "").strip()
         clean_tool = (tool_name or "").strip()
@@ -514,11 +512,7 @@ class SessionApprovalRegistry:
             if not norm_argv:
                 return False
             with self._lock:
-                rules = [
-                    r
-                    for r in self._rules.get(clean_conv, ())
-                    if r.scope == "command_prefix"
-                ]
+                rules = [r for r in self._rules.get(clean_conv, ()) if r.scope == "command_prefix"]
             for rule in rules:
                 prefix_tokens = rule.pattern.split(" ")
                 if (
@@ -535,15 +529,12 @@ class SessionApprovalRegistry:
                 return False
             target_dirs = [_parent_dir(p) for p in paths]
             with self._lock:
-                rules = [
-                    r for r in self._rules.get(clean_conv, ()) if r.scope == "write_dir"
-                ]
+                rules = [r for r in self._rules.get(clean_conv, ()) if r.scope == "write_dir"]
             if not rules:
                 return False
             # 对多文件补丁要求所有目标文件所在目录都在已授权目录范围内。
             return all(
-                any(_is_dir_covered(tdir, rule.pattern) for rule in rules)
-                for tdir in target_dirs
+                any(_is_dir_covered(tdir, rule.pattern) for rule in rules) for tdir in target_dirs
             )
 
         with self._lock:

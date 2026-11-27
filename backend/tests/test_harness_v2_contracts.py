@@ -152,7 +152,7 @@ def run_spec_payload(**overrides: Any) -> dict[str, Any]:
                 "execution_policy": "policy-apply",
                 "budget": {},
                 "retry": {},
-            }
+            },
         ],
         "edges": [
             {"from": "retrieve", "to": "gate"},
@@ -350,20 +350,22 @@ def test_query_plan_requires_channel_and_snapshot() -> None:
 
 
 def test_query_plan_round_trip() -> None:
-    assert_round_trip(QueryPlan.model_validate(
-        {
-            "query_id": "query-1",
-            "intent": "locate",
-            "snapshot_id": "snapshot-1",
-            "terms": ["login"],
-            "symbol_hints": ["AuthService.login"],
-            "channels": ["vector", "symbol"],
-            "graph_depth": 2,
-            "top_k": 10,
-            "token_budget": 4000,
-            "freshness": "best_effort",
-        }
-    ))
+    assert_round_trip(
+        QueryPlan.model_validate(
+            {
+                "query_id": "query-1",
+                "intent": "locate",
+                "snapshot_id": "snapshot-1",
+                "terms": ["login"],
+                "symbol_hints": ["AuthService.login"],
+                "channels": ["vector", "symbol"],
+                "graph_depth": 2,
+                "top_k": 10,
+                "token_budget": 4000,
+                "freshness": "best_effort",
+            }
+        )
+    )
 
 
 def test_citation_and_evidence_pack_are_snapshot_bound() -> None:
@@ -371,9 +373,7 @@ def test_citation_and_evidence_pack_are_snapshot_bound() -> None:
     assert pack.items[0].citation.artifact_hash == "sha256:abc"
     assert pack.items[0].citation.snapshot_id == pack.snapshot_id
     assert all(
-        item.citation.snapshot_id
-        and item.citation.artifact_hash
-        and item.content_hash
+        item.citation.snapshot_id and item.citation.artifact_hash and item.content_hash
         for item in pack.items
     )
     assert_round_trip(pack)
@@ -462,9 +462,7 @@ def test_node_result_round_trip_and_rejects_unknown_status() -> None:
         earlier = datetime(2026, 11, 5, 11, 0, tzinfo=UTC)
         NodeResult.model_validate(node_result_payload(finished_at=earlier.isoformat()))
     with pytest.raises(ValidationError, match="error or artifact"):
-        NodeResult.model_validate(
-            node_result_payload(status="failed", artifacts=[], error=None)
-        )
+        NodeResult.model_validate(node_result_payload(status="failed", artifacts=[], error=None))
 
 
 def test_tool_effect_has_no_implicit_write_or_execution() -> None:

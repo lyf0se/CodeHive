@@ -124,9 +124,7 @@ def load_instructions(root: Path, focus: str | None = None) -> AgentInstructions
                 _read(root / ".codehive" / DEFAULT_NAME, "project"),
             ]
         )
-        candidates.extend(
-            _pick(item, "nested") for item in nested_directories(root, focus)
-        )
+        candidates.extend(_pick(item, "nested") for item in nested_directories(root, focus))
 
     files: list[InstructionFile] = []
     remaining = MAX_TOTAL_CHARS

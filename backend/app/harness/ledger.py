@@ -69,11 +69,7 @@ class InMemoryLedger:
     def page(self, stream_id: str, after_seq: int, limit: int = 50) -> list[LedgerEvent]:
         if after_seq < 0 or limit < 1:
             raise ValueError("after_seq must be non-negative and limit must be positive")
-        return [
-            event
-            for event in self._events.get(stream_id, [])
-            if event.seq > after_seq
-        ][:limit]
+        return [event for event in self._events.get(stream_id, []) if event.seq > after_seq][:limit]
 
     def window(self, stream_id: str, *, generation: int | None = None) -> LedgerWindow:
         current_generation = generation or self._generation.get(stream_id, 1)
@@ -122,7 +118,7 @@ def chat_snapshot_fold(state: dict[str, Any], event: LedgerEvent) -> dict[str, A
         )
     next_state["messages"] = messages
     next_state["last_seq"] = event.seq
-    next_state["model_visible_events"] = (
-        int(next_state.get("model_visible_events", 0)) + int(event.model_visible)
+    next_state["model_visible_events"] = int(next_state.get("model_visible_events", 0)) + int(
+        event.model_visible
     )
     return next_state

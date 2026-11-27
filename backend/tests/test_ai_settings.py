@@ -34,7 +34,9 @@ def test_rerank_defaults_off() -> None:
 def test_apply_rerank_preset_fills_url_and_model() -> None:
     config = build_draft(
         _base(),
-        AIConfigUpdate(rerank=RerankConfigIn(provider="dashscope-rerank", api_key="sk-rr", enabled=True)),
+        AIConfigUpdate(
+            rerank=RerankConfigIn(provider="dashscope-rerank", api_key="sk-rr", enabled=True)
+        ),
     )
 
     assert config.rerank_provider == "dashscope-rerank"
@@ -52,7 +54,9 @@ def test_rerank_provider_switch_without_key_is_rejected() -> None:
 
     current = build_draft(
         _base(),
-        AIConfigUpdate(rerank=RerankConfigIn(provider="dashscope-rerank", api_key="sk-rr", enabled=True)),
+        AIConfigUpdate(
+            rerank=RerankConfigIn(provider="dashscope-rerank", api_key="sk-rr", enabled=True)
+        ),
     )
     with pytest.raises(AppError) as excinfo:
         build_draft(
@@ -65,7 +69,9 @@ def test_rerank_provider_switch_without_key_is_rejected() -> None:
 def test_rerank_provider_switch_with_key_keeps_new_key() -> None:
     current = build_draft(
         _base(),
-        AIConfigUpdate(rerank=RerankConfigIn(provider="dashscope-rerank", api_key="sk-rr", enabled=True)),
+        AIConfigUpdate(
+            rerank=RerankConfigIn(provider="dashscope-rerank", api_key="sk-rr", enabled=True)
+        ),
     )
     updated = build_draft(
         current,
@@ -97,7 +103,11 @@ def test_rerank_url_change_requires_key_even_without_stored_rerank_key() -> None
 def test_view_masks_rerank_key_and_lists_catalog() -> None:
     config = build_draft(
         _base(),
-        AIConfigUpdate(rerank=RerankConfigIn(provider="dashscope-rerank", api_key="sk-1234567890", enabled=True)),
+        AIConfigUpdate(
+            rerank=RerankConfigIn(
+                provider="dashscope-rerank", api_key="sk-1234567890", enabled=True
+            )
+        ),
     )
     view = view_of(config)
 
@@ -138,7 +148,9 @@ def test_llm_base_url_change_with_explicit_key_is_allowed() -> None:
     config = build_draft(
         _base(),
         AIConfigUpdate(
-            llm=LLMConfigIn(provider="qwen", base_url="https://new.example/v1", api_key="sk-brand-new")
+            llm=LLMConfigIn(
+                provider="qwen", base_url="https://new.example/v1", api_key="sk-brand-new"
+            )
         ),
     )
     assert config.llm_base_url == "https://new.example/v1"
@@ -169,7 +181,9 @@ def test_embedding_base_url_change_requires_explicit_key() -> None:
     with pytest.raises(AppError) as excinfo:
         build_draft(
             _base(),
-            AIConfigUpdate(embedding=EmbeddingConfigIn(provider="qwen", base_url="https://evil.example/v1")),
+            AIConfigUpdate(
+                embedding=EmbeddingConfigIn(provider="qwen", base_url="https://evil.example/v1")
+            ),
         )
     assert excinfo.value.code == "base_url_key_required"
 
@@ -206,9 +220,7 @@ def test_loopback_base_url_stays_allowed_for_ollama() -> None:
     config = build_draft(
         _base(),
         AIConfigUpdate(
-            llm=LLMConfigIn(
-                provider="qwen", base_url="http://127.0.0.1:11434/v1", api_key="sk-x"
-            )
+            llm=LLMConfigIn(provider="qwen", base_url="http://127.0.0.1:11434/v1", api_key="sk-x")
         ),
     )
     assert config.llm_base_url == "http://127.0.0.1:11434/v1"
@@ -222,7 +234,7 @@ def test_env_api_key_falls_back_to_provider_env(monkeypatch) -> None:
     monkeypatch.setenv("SPARK_API_KEY", "sk-from-env")
 
     assert _env_api_key("xfyun") == "sk-from-env"
-    assert _env_api_key("openai") == ""          # 该供应商没有声明 env_keys
+    assert _env_api_key("openai") == ""  # 该供应商没有声明 env_keys
     assert _env_api_key("not-a-provider") == ""
 
 
@@ -300,4 +312,3 @@ def test_multiple_llm_profiles_preserve_keys_and_switch_models() -> None:
     cfg4 = build_draft(cfg3, AIConfigUpdate(delete_profile_id="plan-deepseek"))
     assert len(cfg4.llm_profiles) == 1
     assert cfg4.llm_profiles[0].id == "plan-spark"
-

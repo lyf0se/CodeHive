@@ -149,9 +149,7 @@ def _meta_payload(event: LedgerEvent) -> dict[str, Any] | None:
     if not any(key in payload for key in _META_HINTS):
         return None
     return {
-        "conversation_id": _first_text(
-            payload.get("conversation_id"), event.stream_id
-        ),
+        "conversation_id": _first_text(payload.get("conversation_id"), event.stream_id),
         "citations": _json_list(payload.get("citations")),
         "injection_warnings": _text_list(payload.get("injection_warnings")),
         "skill": payload.get("skill") if isinstance(payload.get("skill"), str) else None,
@@ -163,12 +161,8 @@ def _done_payload(event: LedgerEvent) -> dict[str, Any] | None:
     """``assistant/message`` → v1 ``done``（settlement 终态帧）。"""
     payload = event.payload
     return {
-        "conversation_id": _first_text(
-            payload.get("conversation_id"), event.stream_id
-        ),
-        "message_id": _first_text(
-            payload.get("message_id"), payload.get("id"), event.event_id
-        ),
+        "conversation_id": _first_text(payload.get("conversation_id"), event.stream_id),
+        "message_id": _first_text(payload.get("message_id"), payload.get("id"), event.event_id),
         "citations": _json_list(payload.get("citations")),
         "unverified_refs": _text_list(payload.get("unverified_refs")),
         "content": _first_text(payload.get("content"), payload.get("text")),
@@ -208,9 +202,7 @@ def _tool_call_payload(event: LedgerEvent) -> dict[str, Any] | None:
     """``tool/call`` → v1 ``step``，状态固定 ``running``（调用刚开始）。"""
     payload = event.payload
     return {
-        "id": _first_text(
-            payload.get("call_id"), payload.get("id"), event.event_id
-        ),
+        "id": _first_text(payload.get("call_id"), payload.get("id"), event.event_id),
         "tool": _first_text(payload.get("tool"), payload.get("name")),
         "status": "running",
         "args": _text(payload.get("args")),
@@ -226,9 +218,7 @@ def _tool_result_payload(event: LedgerEvent) -> dict[str, Any] | None:
         and raw_status in {"failed", "error", "cancelled", "timeout", "rejected"}
     ) or bool(payload.get("error"))
     step = {
-        "id": _first_text(
-            payload.get("call_id"), payload.get("id"), event.event_id
-        ),
+        "id": _first_text(payload.get("call_id"), payload.get("id"), event.event_id),
         "tool": _first_text(payload.get("tool"), payload.get("name")),
         "status": "error" if failed else "done",
         "args": _text(payload.get("args")),
@@ -251,9 +241,7 @@ def _approval_payload(event: LedgerEvent) -> dict[str, Any] | None:
     """``approval/asked`` → v1 ``approval`` 卡片。"""
     payload = event.payload
     return {
-        "id": _first_text(
-            payload.get("id"), payload.get("request_id"), event.event_id
-        ),
+        "id": _first_text(payload.get("id"), payload.get("request_id"), event.event_id),
         "tool": _first_text(payload.get("tool"), payload.get("kind")),
         "args": _text(payload.get("args")),
         "server": _first_text(payload.get("server")) or None,
@@ -267,9 +255,7 @@ def _question_payload(event: LedgerEvent) -> dict[str, Any] | None:
     if not question:
         return None
     return {
-        "id": _first_text(
-            payload.get("id"), payload.get("request_id"), event.event_id
-        ),
+        "id": _first_text(payload.get("id"), payload.get("request_id"), event.event_id),
         "question": question,
         "options": _text_list(payload.get("options")),
         "allow_free_text": bool(payload.get("allow_free_text", True)),
@@ -279,9 +265,7 @@ def _question_payload(event: LedgerEvent) -> dict[str, Any] | None:
 def _error_payload(event: LedgerEvent) -> dict[str, Any] | None:
     """``error`` / ``run/error`` → v1 ``error``；无 message 时用事件类型兜底。"""
     payload = event.payload
-    message = _first_text(
-        payload.get("message"), payload.get("error"), payload.get("detail")
-    )
+    message = _first_text(payload.get("message"), payload.get("error"), payload.get("detail"))
     return {"message": message or event.type}
 
 
@@ -455,9 +439,7 @@ def baseline_frame(
     return frame
 
 
-def page_frame(
-    events: list[LedgerEvent], *, stream_id: str, cursor: str
-) -> dict[str, Any]:
+def page_frame(events: list[LedgerEvent], *, stream_id: str, cursor: str) -> dict[str, Any]:
     """构造分页帧：``{"stream_id","cursor","events":[...]}``。
 
     ``events`` 每项都是 :func:`to_event_item` 的形状（v1 翻译后的条目），

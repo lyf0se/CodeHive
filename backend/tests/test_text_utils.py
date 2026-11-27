@@ -16,7 +16,7 @@ def test_strips_invoke_markup() -> None:
 
 
 def test_strips_unclosed_invoke_and_end_token() -> None:
-    assert sanitize_model_text("结论如下</s>\n<invoke name=\"read_file\">") == "结论如下"
+    assert sanitize_model_text('结论如下</s>\n<invoke name="read_file">') == "结论如下"
 
 
 def test_keeps_code_blocks_that_are_not_tool_markup() -> None:

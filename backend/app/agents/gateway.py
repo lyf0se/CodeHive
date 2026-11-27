@@ -32,6 +32,7 @@ LLM_MAX_RATE_LIMIT_RETRIES = 2
 
 logger = logging.getLogger(__name__)
 
+
 def _upstream_error_detail(status: int, body: str, model: str) -> str:
     """把上游错误体压成一行人话，便于在 UI/日志里直接定位。
 
@@ -61,8 +62,6 @@ def _upstream_error_detail(status: int, body: str, model: str) -> str:
     elif status == 429:
         hint = "（触发限流，请稍后重试）"
     return f"上游返回 HTTP {status}{hint}：{message or '无响应体'} [model={model}]"
-
-
 
 
 @dataclass(slots=True)
@@ -111,9 +110,7 @@ def _json_payload(response: httpx.Response) -> dict[str, Any]:
     return data
 
 
-async def _post_chat(
-    url: str, headers: dict[str, str], payload: dict[str, Any]
-) -> httpx.Response:
+async def _post_chat(url: str, headers: dict[str, str], payload: dict[str, Any]) -> httpx.Response:
     """POST 一次 chat 请求：共享客户端；传输层失败或 5xx 重试一次；
     429 按 Retry-After 退避（至多 2 次）。"""
     client = get_http_client()
@@ -131,9 +128,7 @@ async def _post_chat(
                 if rate_limit_retries >= LLM_MAX_RATE_LIMIT_RETRIES:
                     return response
                 rate_limit_retries += 1
-                await asyncio.sleep(
-                    max(parse_retry_after(response), LLM_RETRY_BACKOFF)
-                )
+                await asyncio.sleep(max(parse_retry_after(response), LLM_RETRY_BACKOFF))
                 attempt += 1
                 continue
             if response.status_code < 500:
@@ -185,9 +180,7 @@ class LLMGateway:
             provider=self.config.llm_provider,
             protocol=self._protocol,
             catalog_context=self.config.llm_context_tokens if is_primary_model else None,
-            catalog_max_output=(
-                self.config.llm_max_output_tokens if is_primary_model else None
-            ),
+            catalog_max_output=(self.config.llm_max_output_tokens if is_primary_model else None),
         )
 
     @property
@@ -267,10 +260,7 @@ class LLMGateway:
         """默认输出上限：综合全局配置与模型能力画像，并受目录显式上限约束。"""
         capabilities = self.capabilities_for(role)
         limit = max(self.config.llm_max_tokens, capabilities.max_output_tokens)
-        if (
-            self.config.llm_max_output_tokens
-            and self.model_for(role) == self.config.llm_model
-        ):
+        if self.config.llm_max_output_tokens and self.model_for(role) == self.config.llm_model:
             limit = min(limit, self.config.llm_max_output_tokens)
         return max(64, limit)
 
@@ -355,9 +345,7 @@ class LLMGateway:
                     raise AppError(
                         502,
                         "llm_error",
-                        _upstream_error_detail(
-                            response.status_code, body, config.llm_model
-                        ),
+                        _upstream_error_detail(response.status_code, body, config.llm_model),
                         {"status": response.status_code, "body": body},
                     )
                 async for line in response.aiter_lines():
@@ -406,9 +394,7 @@ class LLMGateway:
             raise AppError(
                 502,
                 "llm_error",
-                _upstream_error_detail(
-                    response.status_code, response.text[:1000], model
-                ),
+                _upstream_error_detail(response.status_code, response.text[:1000], model),
                 {"status": response.status_code, "body": response.text[:1000]},
             )
 
@@ -418,7 +404,8 @@ class LLMGateway:
             ToolCall(
                 id=str(item.get("id") or ""),
                 name=str(item.get("name") or ""),
-                arguments=item.get("arguments") if isinstance(item.get("arguments"), str)
+                arguments=item.get("arguments")
+                if isinstance(item.get("arguments"), str)
                 else json.dumps(item.get("arguments") or {}, ensure_ascii=False),
             )
             for item in parsed.tool_calls
@@ -480,9 +467,7 @@ class LLMGateway:
                     raise AppError(
                         502,
                         "llm_error",
-                        _upstream_error_detail(
-                            response.status_code, body, model
-                        ),
+                        _upstream_error_detail(response.status_code, body, model),
                         {"status": response.status_code, "body": body},
                     )
                 async for line in response.aiter_lines():

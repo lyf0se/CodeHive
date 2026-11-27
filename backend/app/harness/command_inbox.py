@@ -90,9 +90,7 @@ class CommandInboxStore:
             return None
         return _to_dict(record)
 
-    async def mark(
-        self, command_id: str, status: str, *, result: dict | None = None
-    ) -> None:
+    async def mark(self, command_id: str, status: str, *, result: dict | None = None) -> None:
         """更新命令的 ``status`` 与（可选的）``result``；命令不存在抛 ``KeyError``。
 
         ``result`` 为 ``None`` 时保留既有 result（见模块 docstring）；非 ``None``
@@ -131,9 +129,7 @@ class CommandInboxStore:
 
     async def _get_record(self, command_id: str) -> CommandInboxRecord | None:
         return await self._session.scalar(
-            select(CommandInboxRecord).where(
-                CommandInboxRecord.command_id == command_id
-            )
+            select(CommandInboxRecord).where(CommandInboxRecord.command_id == command_id)
         )
 
 

@@ -208,9 +208,7 @@ def record_turn_file_before_write(
         )
         # 基于规范化路径建立去重索引，保证同一文件多次编辑仅保留第 1 次写入前的现场。
         recorded_paths = {
-            _normalize_rel_path(str(entry["path"]))
-            for entry in files_data
-            if entry.get("path")
+            _normalize_rel_path(str(entry["path"])) for entry in files_data if entry.get("path")
         }
 
         changed = False
@@ -312,25 +310,25 @@ def list_checkpoints(
                     continue
                 raw_files = item.get("files") or []
                 file_paths = [
-                    f.get("path")
-                    for f in raw_files
-                    if isinstance(f, dict) and f.get("path")
+                    f.get("path") for f in raw_files if isinstance(f, dict) and f.get("path")
                 ]
                 created_at = item.get("created_at")
                 sort_ts = float(created_at) if isinstance(created_at, (int, float)) else 0.0
-                collected.append((
-                    sort_ts,
-                    file.name,
-                    {
-                        "id": item.get("id"),
-                        "created_at": created_at,
-                        "label": item.get("label"),
-                        "file_count": len(raw_files),
-                        "files": file_paths,
-                        "kind": item_kind,
-                        "turn_id": item.get("turn_id"),
-                    },
-                ))
+                collected.append(
+                    (
+                        sort_ts,
+                        file.name,
+                        {
+                            "id": item.get("id"),
+                            "created_at": created_at,
+                            "label": item.get("label"),
+                            "file_count": len(raw_files),
+                            "files": file_paths,
+                            "kind": item_kind,
+                            "turn_id": item.get("turn_id"),
+                        },
+                    )
+                )
             except Exception:
                 continue
     except OSError:

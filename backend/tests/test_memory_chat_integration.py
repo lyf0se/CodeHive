@@ -47,15 +47,10 @@ async def test_prepare_chat_injects_retrieved_memory(db_session, workspace) -> N
 
     assert prepared.memory_ids
     assert prepared.context_stats["memory_retrieved"] > 0
-    assert any(
-        "接口统一使用 SSE" in str(message.get("content"))
-        for message in prepared.messages
-    )
+    assert any("接口统一使用 SSE" in str(message.get("content")) for message in prepared.messages)
 
 
-async def test_remember_command_persists_archival_memory(
-    db_session, workspace
-) -> None:
+async def test_remember_command_persists_archival_memory(db_session, workspace) -> None:
     index_job = IndexJob(
         workspace_id=workspace.id,
         status=IndexStatus.COMPLETED.value,
@@ -80,9 +75,7 @@ async def test_remember_command_persists_archival_memory(
     assert text.count("以后都用中文回复") == 1
 
 
-async def test_cross_session_memory_reaches_next_prompt(
-    db_session, workspace, monkeypatch
-) -> None:
+async def test_cross_session_memory_reaches_next_prompt(db_session, workspace, monkeypatch) -> None:
     index_job = IndexJob(
         workspace_id=workspace.id,
         status=IndexStatus.COMPLETED.value,
@@ -134,9 +127,7 @@ async def test_cross_session_memory_reaches_next_prompt(
                 )
             )
 
-    monkeypatch.setattr(
-        memory_extract, "LLMGateway", lambda *args, **kwargs: FakeGateway()
-    )
+    monkeypatch.setattr(memory_extract, "LLMGateway", lambda *args, **kwargs: FakeGateway())
     await memory_extract.run_extract_job(job.id)
 
     prepared = await chat_service.prepare_chat(
@@ -145,10 +136,7 @@ async def test_cross_session_memory_reaches_next_prompt(
         ChatRequest(message="接口用什么？"),
     )
 
-    assert any(
-        "接口使用 SSE" in str(message.get("content"))
-        for message in prepared.messages
-    )
+    assert any("接口使用 SSE" in str(message.get("content")) for message in prepared.messages)
 
 
 async def test_get_memory_returns_structured_entries(db_session, workspace) -> None:

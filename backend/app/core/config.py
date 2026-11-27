@@ -39,18 +39,14 @@ class Settings(BaseSettings):
     env: str = "dev"
     api_prefix: str = "/api"
 
-    database_url: str = (
-        "postgresql+asyncpg://codehive:codehive@localhost:5433/codehive"
-    )
+    database_url: str = "postgresql+asyncpg://codehive:codehive@localhost:5433/codehive"
 
     # 分号分隔的允许根目录；浏览器只能浏览这些目录。
     # 默认为空（平台无关）：示例目录始终自动可用，其他根请显式配置。
     workspace_roots: str = ""
     workspace_mode: str = "local"  # local | server
     clone_root: Path = Field(default_factory=lambda: Path.home() / ".codehive" / "clones")
-    worktree_root: Path = Field(
-        default_factory=lambda: Path.home() / ".codehive" / "worktrees"
-    )
+    worktree_root: Path = Field(default_factory=lambda: Path.home() / ".codehive" / "worktrees")
     # clone 目标主机的私网检查：解析 DNS 并拒绝解析到私网/环回的地址。
     # 开发机挂着 fake-IP 代理（所有域名解析到 198.18.0.0/15）时可设 false，
     # 仅保留 IP 字面量检查；内部 Git 服务器用 allowlist 放行。
@@ -146,7 +142,9 @@ class Settings(BaseSettings):
 
     @property
     def supported_language_list(self) -> list[str]:
-        return [item.strip().lower() for item in self.supported_languages.split(",") if item.strip()]
+        return [
+            item.strip().lower() for item in self.supported_languages.split(",") if item.strip()
+        ]
 
     @property
     def cors_origin_list(self) -> list[str]:
@@ -155,9 +153,7 @@ class Settings(BaseSettings):
     @property
     def clone_private_allowlist_set(self) -> set[str]:
         return {
-            item.strip()
-            for item in self.clone_private_host_allowlist.split(",")
-            if item.strip()
+            item.strip() for item in self.clone_private_host_allowlist.split(",") if item.strip()
         }
 
     @property

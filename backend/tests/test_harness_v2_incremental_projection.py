@@ -159,9 +159,7 @@ async def stream_id(db_session):
             delete(LedgerEventRecord).where(LedgerEventRecord.stream_id == value)
         )
         await db_session.execute(
-            delete(ProjectionSnapshotRecord).where(
-                ProjectionSnapshotRecord.stream_id == value
-            )
+            delete(ProjectionSnapshotRecord).where(ProjectionSnapshotRecord.stream_id == value)
         )
         await db_session.commit()
 
@@ -202,9 +200,7 @@ async def test_cold_start_uses_full_replay(db_session, stream_id, registry) -> N
     expected = registry.replay(SESSION_LIST_TARGET, await store.window(stream_id))
     assert stored["snapshot"] == expected
     assert stored["last_seq"] == 3
-    assert await store.assert_incremental_equals_full(
-        stream_id, SESSION_LIST_TARGET, registry
-    )
+    assert await store.assert_incremental_equals_full(stream_id, SESSION_LIST_TARGET, registry)
 
 
 # ============================================================ 2. 增量（incremental）
@@ -236,9 +232,7 @@ async def test_incremental_applies_only_new_events(db_session, stream_id, regist
     assert result["mode"] == "incremental"
     assert result["applied"] == 2
     assert result["last_seq"] == 5
-    assert await store.assert_incremental_equals_full(
-        stream_id, SESSION_LIST_TARGET, registry
-    )
+    assert await store.assert_incremental_equals_full(stream_id, SESSION_LIST_TARGET, registry)
 
     stored = await store.get_projection(stream_id, SESSION_LIST_TARGET)
     assert stored is not None
@@ -308,9 +302,7 @@ async def test_incremental_equals_full_over_random_50(
 # ============================================================ 5. 删除后重建（full）
 
 
-async def test_delete_then_append_projection_rebuilds_full(
-    db_session, stream_id, registry
-) -> None:
+async def test_delete_then_append_projection_rebuilds_full(db_session, stream_id, registry) -> None:
     store = LedgerStore(db_session)
     events = random_events(stream_id, 8, seed=7)
     await _append_all(db_session, store, events)
@@ -328,9 +320,7 @@ async def test_delete_then_append_projection_rebuilds_full(
     assert rebuilt["mode"] == "full"
     assert rebuilt["applied"] == 8
     assert rebuilt["last_seq"] == 8
-    assert await store.assert_incremental_equals_full(
-        stream_id, TRAJECTORY_TARGET, registry
-    )
+    assert await store.assert_incremental_equals_full(stream_id, TRAJECTORY_TARGET, registry)
     stored = await store.get_projection(stream_id, TRAJECTORY_TARGET)
     assert stored is not None
     assert stored["snapshot"] == registry.replay(TRAJECTORY_TARGET, await store.window(stream_id))

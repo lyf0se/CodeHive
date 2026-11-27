@@ -126,9 +126,7 @@ async def test_effective_context_window_falls_back_and_prefers_directory(
     assert await model_directory.effective_max_output_tokens(db_session) == 8_192
 
 
-async def test_load_into_runtime_applies_directory_metadata(
-    db_session, monkeypatch
-) -> None:
+async def test_load_into_runtime_applies_directory_metadata(db_session, monkeypatch) -> None:
     """hermetic：config_from_row / lookup_entry 双打桩——绝不读写开发库里
     的真实 ai_settings 单例行与目录数据。"""
     from app.core.db import SessionLocal
@@ -154,9 +152,7 @@ async def test_load_into_runtime_applies_directory_metadata(
     # 快照真实单例行，测试后原样恢复（失败运行可能已改写它）。
     async with SessionLocal() as session:
         row = await session.get(AISettings, SINGLETON_ID)
-    snapshot = (
-        {c.name: getattr(row, c.name) for c in row.__table__.columns} if row else None
-    )
+    snapshot = {c.name: getattr(row, c.name) for c in row.__table__.columns} if row else None
 
     config = await ai_settings_service.load_into_runtime(db_session)
     assert config.llm_context_tokens == 200_000
@@ -286,9 +282,7 @@ async def test_fetch_resolves_key_from_stored_config(monkeypatch) -> None:
 
     monkeypatch.setattr(runtime, "current", lambda: StoredConfig())
     monkeypatch.setattr(model_directory, "get_http_client", lambda: _CapturingClient([]))
-    await model_directory.fetch_provider_models(
-        "deepseek", base_url="https://api.deepseek.com/v1"
-    )
+    await model_directory.fetch_provider_models("deepseek", base_url="https://api.deepseek.com/v1")
     assert captured["auth"].startswith("Bearer ")
 
 

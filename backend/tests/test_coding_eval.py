@@ -73,8 +73,7 @@ def test_reference_eval_all_tasks_pass_at_1() -> None:
     """全量 10 道题在 verify_baseline=True 下应用 reference_edits 后 10/10 Pass@1 且编辑首中率 1.0。"""
     tasks = coding_eval.load_dataset(DATASET_PATH)
     results = [
-        coding_eval.evaluate_task(task, runner="reference", verify_baseline=True)
-        for task in tasks
+        coding_eval.evaluate_task(task, runner="reference", verify_baseline=True) for task in tasks
     ]
 
     for res in results:
@@ -524,4 +523,3 @@ def test_cli_main_writes_report_and_respects_no_write(tmp_path: Path) -> None:
     )
     assert rc_nowrap == 0
     assert not no_write_dir.exists()
-

@@ -22,9 +22,7 @@ async def test_ensure_current_reloads_when_row_updated(db_session) -> None:
     # 快照真实单例行（hermetic：测试后原样恢复）。
     async with SessionLocal() as session:
         row = await session.get(AISettings, SINGLETON_ID)
-    snapshot = (
-        {c.name: getattr(row, c.name) for c in row.__table__.columns} if row else None
-    )
+    snapshot = {c.name: getattr(row, c.name) for c in row.__table__.columns} if row else None
     original_row_updated = ai_settings_service._runtime_row_updated_at
     original_refreshed = ai_settings_service._runtime_refreshed_at
 
@@ -34,9 +32,7 @@ async def test_ensure_current_reloads_when_row_updated(db_session) -> None:
         fresh = ai_settings_service.current()
 
         # TTL 内：直接返回缓存的同一配置对象，不查库。
-        cached = await ai_settings_service.ensure_current(
-            db_session, max_age_seconds=3600
-        )
+        cached = await ai_settings_service.ensure_current(db_session, max_age_seconds=3600)
         assert cached is fresh
 
         # 模拟另一个 worker 保存：把行 updated_at 推到未来。
@@ -48,9 +44,7 @@ async def test_ensure_current_reloads_when_row_updated(db_session) -> None:
         await db_session.commit()
 
         # TTL 归零后：行版本更新 → 整份重载。
-        reloaded = await ai_settings_service.ensure_current(
-            db_session, max_age_seconds=0
-        )
+        reloaded = await ai_settings_service.ensure_current(db_session, max_age_seconds=0)
         async with SessionLocal() as session:
             current_row = await session.get(AISettings, SINGLETON_ID)
         assert reloaded.llm_model == current_row.llm_model

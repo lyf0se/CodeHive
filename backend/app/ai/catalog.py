@@ -323,10 +323,7 @@ RERANK_PROVIDERS: tuple[ProviderPreset, ...] = (
         id="dashscope-rerank",
         label="阿里云 DashScope · 原生重排",
         description="DashScope 原生 text-rerank 接口；MaaS 聚合网关没有 /rerank，必须直连百炼。",
-        base_url=(
-            "https://dashscope.aliyuncs.com/api/v1/services/rerank/"
-            "text-rerank/text-rerank"
-        ),
+        base_url=("https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"),
         models=(
             ModelPreset("qwen3-rerank", "qwen3-rerank"),
             ModelPreset("gte-rerank-v2", "gte-rerank-v2"),

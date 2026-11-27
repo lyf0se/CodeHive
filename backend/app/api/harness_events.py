@@ -85,6 +85,7 @@ def default_projection_registry() -> ProjectionRegistry:
         _default_registry = register_default_projections(ProjectionRegistry())
     return _default_registry
 
+
 _STREAM_HEADERS = {
     "Cache-Control": "no-cache, no-transform",
     "Connection": "keep-alive",
@@ -92,9 +93,7 @@ _STREAM_HEADERS = {
 }
 
 
-async def _tail_page(
-    store: LedgerStore, stream_id: str, head_seq: int
-) -> list[LedgerEvent]:
+async def _tail_page(store: LedgerStore, stream_id: str, head_seq: int) -> list[LedgerEvent]:
     """取「窗口尾部」事件：``head_seq`` 往前最多 ``DEFAULT_PAGE_LIMIT`` 条。
 
     ``LedgerStore`` 没有 ``before_seq`` 查询，所以用 ``after_seq = head - N``
@@ -236,9 +235,7 @@ async def follow_stream(
             if idle >= FOLLOW_IDLE_TIMEOUT:
                 return
             await asyncio.sleep(min(FOLLOW_POLL_INTERVAL, FOLLOW_IDLE_TIMEOUT - idle))
-            events = await store.page(
-                stream_id, after_seq=cursor_seq, limit=MAX_PAGE_LIMIT
-            )
+            events = await store.page(stream_id, after_seq=cursor_seq, limit=MAX_PAGE_LIMIT)
             if not events:
                 continue
             cursor_seq = events[-1].seq
@@ -252,9 +249,7 @@ async def follow_stream(
                 ),
             )
 
-    return StreamingResponse(
-        frames(), media_type="text/event-stream", headers=_STREAM_HEADERS
-    )
+    return StreamingResponse(frames(), media_type="text/event-stream", headers=_STREAM_HEADERS)
 
 
 # ------------------------------------------------------------- H5：投影查询

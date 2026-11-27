@@ -128,9 +128,7 @@ class QueryPlan(StrictModel):
     snapshot_id: Identifier
     terms: list[str] = Field(default_factory=list)
     symbol_hints: list[str] = Field(default_factory=list)
-    channels: list[Literal["vector", "keyword", "symbol", "graph", "diff"]] = Field(
-        min_length=1
-    )
+    channels: list[Literal["vector", "keyword", "symbol", "graph", "diff"]] = Field(min_length=1)
     graph_depth: int = Field(default=1, ge=0, le=3)
     top_k: int = Field(default=8, ge=1, le=100)
     token_budget: int = Field(default=8000, ge=1)

@@ -117,9 +117,7 @@ async def _delete_ledger_rows(db_session, conversation_id: uuid.UUID) -> None:
         )
     )
     await db_session.execute(
-        delete(ProjectionSnapshotRecord).where(
-            ProjectionSnapshotRecord.stream_id == stream_id
-        )
+        delete(ProjectionSnapshotRecord).where(ProjectionSnapshotRecord.stream_id == stream_id)
     )
     await db_session.commit()
 
@@ -160,10 +158,14 @@ async def test_stream_with_tool_loop_yields_tool_steps(db_session, workspace) ->
     """有工具时：meta → step → delta（tool_answer）→ persisted → done。"""
     conv_id = await _make_conversation(db_session, workspace.id)
     tool_calls = [ToolCall(id="c1", name="search_code", arguments='{"query": "x"}')]
-    prepared = _stub_prepared(workspace, conv_id, messages=[
-        {"role": "system", "content": "sys"},
-        {"role": "user", "content": "find x"},
-    ])
+    prepared = _stub_prepared(
+        workspace,
+        conv_id,
+        messages=[
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "find x"},
+        ],
+    )
     gateway = _stub_gateway(
         content="工具回答",
         tool_calls=[ToolCall(id="c1", name="search_code", arguments='{"query":"x"}')],
@@ -228,9 +230,7 @@ async def test_answer_question_with_llm(db_session, workspace) -> None:
     try:
         from app.schemas.chat import ChatRequest
 
-        result = await answer_question(
-            db_session, workspace, ChatRequest(message="测试问题")
-        )
+        result = await answer_question(db_session, workspace, ChatRequest(message="测试问题"))
         conv_id = result.conversation_id
     finally:
         chat_answer.LLMGateway = original
@@ -251,9 +251,7 @@ async def test_answer_question_fallback_without_llm(db_session, workspace) -> No
     try:
         from app.schemas.chat import ChatRequest
 
-        result = await answer_question(
-            db_session, workspace, ChatRequest(message="测试问题")
-        )
+        result = await answer_question(db_session, workspace, ChatRequest(message="测试问题"))
         conv_id = result.conversation_id
     finally:
         chat_answer.LLMGateway = original

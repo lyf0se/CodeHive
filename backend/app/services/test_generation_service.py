@@ -127,22 +127,30 @@ async def _load_symbol(db: AsyncSession, workspace: Workspace, target: str) -> S
         raise AppError(409, "index_missing", "workspace has no active index")
 
     rows = (
-        await db.execute(
-            select(Symbol).where(
-                Symbol.index_job_id == workspace.active_index_job_id,
-                Symbol.qualified_name == target,
-            )
-        )
-    ).scalars().all()
-    if not rows:
-        rows = (
+        (
             await db.execute(
                 select(Symbol).where(
                     Symbol.index_job_id == workspace.active_index_job_id,
-                    Symbol.name == target,
+                    Symbol.qualified_name == target,
                 )
             )
-        ).scalars().all()
+        )
+        .scalars()
+        .all()
+    )
+    if not rows:
+        rows = (
+            (
+                await db.execute(
+                    select(Symbol).where(
+                        Symbol.index_job_id == workspace.active_index_job_id,
+                        Symbol.name == target,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
     if not rows:
         raise NotFoundError("symbol_not_found", f"symbol {target} is not in the active index")
     if len(rows) > 1:
@@ -416,9 +424,7 @@ async def _run_in_temp(
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(code, encoding="utf-8")
 
-        result = await get_runner(root).run(
-            checkout, language, run_target, timeout_seconds
-        )
+        result = await get_runner(root).run(checkout, language, run_target, timeout_seconds)
         return {
             "status": result.status,
             "exit_code": result.exit_code,

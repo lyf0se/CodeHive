@@ -45,17 +45,13 @@ SESSION_LIST_TARGET = "session-list"
 MODEL_MESSAGES_TARGET = "model-messages"
 
 #: run 终态白名单（与执行引擎的终态约定对齐）。
-_RUN_TERMINAL_STATUS = frozenset(
-    {"completed", "failed", "cancelled", "superseded", "needs_human"}
-)
+_RUN_TERMINAL_STATUS = frozenset({"completed", "failed", "cancelled", "superseded", "needs_human"})
 
 #: trajectory fold 消费的事件前缀；逐一枚举而非通配，避免误吞未定义类型。
 _TRAJECTORY_PREFIXES = ("run/", "node/", "tool/", "approval/", "escalation/")
 
 #: session-list fold 里算作「消息」的事件类型（message_count 口径）。
-_SESSION_MESSAGE_TYPES = frozenset(
-    {"user/message", "assistant/message", "message"}
-)
+_SESSION_MESSAGE_TYPES = frozenset({"user/message", "assistant/message", "message"})
 
 
 def _is_trajectory_event(event: LedgerEvent) -> bool:
@@ -170,9 +166,7 @@ def trajectory_fold(state: dict[str, Any], event: LedgerEvent) -> dict[str, Any]
 
     if event_type == "node/started":
         node["attempts"] = int(node["attempts"]) + 1
-        node["started_at_seq"] = max(
-            int(node["started_at_seq"] or 0), event.seq
-        )
+        node["started_at_seq"] = max(int(node["started_at_seq"] or 0), event.seq)
         if terminal_anchor <= event.seq and settlement_seq == 0:
             node["status"] = "running"
     elif event.seq >= terminal_anchor:

@@ -16,9 +16,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from app.ai.runtime import AIConfig
 
-TokenRefresher = Callable[
-    [], Awaitable[tuple[str, float | None]] | tuple[str, float | None]
-]
+TokenRefresher = Callable[[], Awaitable[tuple[str, float | None]] | tuple[str, float | None]]
 
 
 class CredentialProvider(ABC):

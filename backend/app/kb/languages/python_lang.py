@@ -148,9 +148,7 @@ def _handle_definition(
     meta: dict[str, Any] = {}
     if wrapper is not None:
         decorators = [
-            _text(c, src).strip()
-            for c in wrapper.named_children
-            if c.type == "decorator"
+            _text(c, src).strip() for c in wrapper.named_children if c.type == "decorator"
         ]
         if decorators:
             meta["decorators"] = decorators[:10]
@@ -186,9 +184,7 @@ def _handle_definition(
             _walk(body, [*scope, name], module, src, parsed)
     else:
         if body is not None:
-            parsed.relations.extend(
-                _collect_calls(body, qualified, src, node.start_point[0] + 1)
-            )
+            parsed.relations.extend(_collect_calls(body, qualified, src, node.start_point[0] + 1))
             _walk(body, [*scope, name], module, src, parsed)
 
 
@@ -240,7 +236,12 @@ def _collect_calls(
     seen: set[tuple[str, int, int]] = set()
 
     def visit(node: Node) -> None:
-        if node.type in ("function_definition", "class_definition", "lambda", "decorated_definition"):
+        if node.type in (
+            "function_definition",
+            "class_definition",
+            "lambda",
+            "decorated_definition",
+        ):
             return
         if node.type == "call":
             func = node.child_by_field_name("function")

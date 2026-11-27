@@ -15,7 +15,9 @@ from app.harness.ledger import (
 NOW = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
 
 
-def make_event(seq: int, *, event_type: str = "user/message", model_visible: bool = True) -> LedgerEvent:
+def make_event(
+    seq: int, *, event_type: str = "user/message", model_visible: bool = True
+) -> LedgerEvent:
     return LedgerEvent.model_validate(
         {
             "event_id": f"event-{seq}",

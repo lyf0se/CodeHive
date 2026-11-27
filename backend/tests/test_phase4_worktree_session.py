@@ -218,7 +218,9 @@ async def test_status_and_diff_filters_internal_files_and_supports_reconnect(
 
     # 2) 未提交改动（README.md）与未追踪新文件（helper.py）
     (wt_path / "README.md").write_text("# Demo Repo\nUpdated\n", encoding="utf-8", newline="\n")
-    (wt_path / "helper.py").write_text("def add(x, y):\n    return x + y\n", encoding="utf-8", newline="\n")
+    (wt_path / "helper.py").write_text(
+        "def add(x, y):\n    return x + y\n", encoding="utf-8", newline="\n"
+    )
 
     # 3) 内部目录 .codehive/ 与缓存/敏感文件应当被过滤
     (wt_path / ".codehive" / "checkpoints").mkdir(parents=True, exist_ok=True)

@@ -146,9 +146,7 @@ def messages_fold(state: dict[str, Any], event: LedgerEvent) -> dict[str, Any]:
                 "content": _message_content(payload),
                 "citations": _empty_or_list(payload.get("citations")),
                 "changed_files": _empty_or_list(payload.get("changed_files")),
-                "token_usage": token_usage
-                if isinstance(token_usage, dict)
-                else None,
+                "token_usage": token_usage if isinstance(token_usage, dict) else None,
                 "created_at": event.created_at,
             }
             insort(messages, item, key=lambda message: message["seq"])
@@ -265,9 +263,7 @@ class MessageProjector:
         }
 
     @staticmethod
-    def _apply(
-        row: Message, item: dict[str, Any], *, overwrite_empty: bool
-    ) -> None:
+    def _apply(row: Message, item: dict[str, Any], *, overwrite_empty: bool) -> None:
         """把一条投影消息写到 ``row``。
 
         ``overwrite_empty=False``（已有行）时，只有非空的 payload 字段才覆盖，
@@ -335,9 +331,7 @@ class MessageProjector:
                 )
 
         for row in existing[len(projected) :]:
-            extra_in_db.append(
-                {"id": str(row.id), "role": row.role, "content": row.content}
-            )
+            extra_in_db.append({"id": str(row.id), "role": row.role, "content": row.content})
 
         return {
             "missing_in_db": missing_in_db,

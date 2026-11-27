@@ -23,14 +23,10 @@ async def test_create_and_retrieve_memory(db_session, workspace) -> None:
         importance=4,
     )
 
-    entry = await memory_store.create_memory(
-        db_session, workspace.id, draft, source="auto"
-    )
+    entry = await memory_store.create_memory(db_session, workspace.id, draft, source="auto")
     await db_session.commit()
 
-    hits = await memory_store.retrieve_memories(
-        db_session, workspace.id, "接口", limit=5
-    )
+    hits = await memory_store.retrieve_memories(db_session, workspace.id, "接口", limit=5)
 
     assert [hit.entry.id for hit in hits] == [entry.id]
     assert hits[0].entry.title == "接口统一使用 SSE"
@@ -96,9 +92,7 @@ async def test_supersede_hides_old_from_retrieval(db_session, workspace) -> None
     await memory_store.supersede(db_session, old, new.id)
     await db_session.commit()
 
-    hits = await memory_store.retrieve_memories(
-        db_session, workspace.id, "接口", limit=10
-    )
+    hits = await memory_store.retrieve_memories(db_session, workspace.id, "接口", limit=10)
 
     assert old.id not in {hit.entry.id for hit in hits}
     await db_session.refresh(old)
@@ -121,9 +115,7 @@ async def test_persist_observations_creates_entries(db_session, workspace) -> No
     assert titles == {"项目使用 FastAPI", "不要自动提交"}
 
 
-async def test_list_entries_excludes_superseded_and_includes_global(
-    db_session, workspace
-) -> None:
+async def test_list_entries_excludes_superseded_and_includes_global(db_session, workspace) -> None:
     current = await memory_store.create_memory(
         db_session,
         workspace.id,
@@ -144,17 +136,13 @@ async def test_list_entries_excludes_superseded_and_includes_global(
     await db_session.commit()
 
     try:
-        rows = await memory_store.list_entries(
-            db_session, workspace.id, limit=10
-        )
+        rows = await memory_store.list_entries(db_session, workspace.id, limit=10)
         ids = {row.id for row in rows}
         assert current.id in ids
         assert old.id not in ids
         assert global_entry.id in ids
     finally:
-        await db_session.execute(
-            delete(MemoryEntry).where(MemoryEntry.id == global_entry.id)
-        )
+        await db_session.execute(delete(MemoryEntry).where(MemoryEntry.id == global_entry.id))
         await db_session.commit()
 
 
@@ -180,9 +168,7 @@ async def test_refresh_global_core_memory_writes_global_file(
         assert path == global_path
         assert "全局约束" in text
     finally:
-        await db_session.execute(
-            delete(MemoryEntry).where(MemoryEntry.id == entry.id)
-        )
+        await db_session.execute(delete(MemoryEntry).where(MemoryEntry.id == entry.id))
         await db_session.commit()
 
 
@@ -207,31 +193,21 @@ async def test_list_entries_filters_and_paginates(db_session, workspace) -> None
     await db_session.commit()
 
     try:
-        facts = await memory_store.list_entries(
-            db_session, workspace.id, kind="fact"
-        )
+        facts = await memory_store.list_entries(db_session, workspace.id, kind="fact")
         assert {row.id for row in facts} == {project_fact.id, global_fact.id}
 
-        project_only = await memory_store.list_entries(
-            db_session, workspace.id, scope="project"
-        )
+        project_only = await memory_store.list_entries(db_session, workspace.id, scope="project")
         assert global_fact.id not in {row.id for row in project_only}
         assert project_decision.id in {row.id for row in project_only}
 
-        pinned_rows = await memory_store.list_entries(
-            db_session, workspace.id, pinned=True
-        )
+        pinned_rows = await memory_store.list_entries(db_session, workspace.id, pinned=True)
         assert {row.id for row in pinned_rows} == {project_fact.id}
 
-        page = await memory_store.list_entries(
-            db_session, workspace.id, limit=1, offset=1
-        )
+        page = await memory_store.list_entries(db_session, workspace.id, limit=1, offset=1)
         assert len(page) == 1
         assert await memory_store.count_entries(db_session, workspace.id) == 3
     finally:
-        await db_session.execute(
-            delete(MemoryEntry).where(MemoryEntry.id == global_fact.id)
-        )
+        await db_session.execute(delete(MemoryEntry).where(MemoryEntry.id == global_fact.id))
         await db_session.commit()
 
 
@@ -272,16 +248,12 @@ async def test_get_entries_by_ids_preserves_order(db_session, workspace) -> None
     )
     await db_session.commit()
 
-    rows = await memory_store.get_entries_by_ids(
-        db_session, workspace.id, [second.id, first.id]
-    )
+    rows = await memory_store.get_entries_by_ids(db_session, workspace.id, [second.id, first.id])
 
     assert [row.id for row in rows] == [second.id, first.id]
 
 
-async def test_update_entry_recomputes_hash_and_fields(
-    db_session, workspace, monkeypatch
-) -> None:
+async def test_update_entry_recomputes_hash_and_fields(db_session, workspace, monkeypatch) -> None:
     # 本机 .env 可能配置了真实 embedding 供应商：这条测试必须离线确定。
     from app.core.config import settings as app_settings
     from app.kb.embeddings import HashEmbedder
@@ -289,9 +261,7 @@ async def test_update_entry_recomputes_hash_and_fields(
     monkeypatch.setattr(
         memory_store,
         "get_embedder",
-        lambda config=None: HashEmbedder(
-            dimension=app_settings.embedding_dim, model="hash-v1"
-        ),
+        lambda config=None: HashEmbedder(dimension=app_settings.embedding_dim, model="hash-v1"),
     )
     entry = await memory_store.create_memory(
         db_session,
@@ -319,9 +289,7 @@ async def test_update_entry_recomputes_hash_and_fields(
     assert entry.embedding is not None
 
 
-async def test_archive_entry_hides_from_list_and_search(
-    db_session, workspace
-) -> None:
+async def test_archive_entry_hides_from_list_and_search(db_session, workspace) -> None:
     entry = await memory_store.create_memory(
         db_session,
         workspace.id,
@@ -331,9 +299,7 @@ async def test_archive_entry_hides_from_list_and_search(
     await db_session.commit()
 
     rows = await memory_store.list_entries(db_session, workspace.id)
-    hits = await memory_store.retrieve_memories(
-        db_session, workspace.id, "可归档", limit=5
-    )
+    hits = await memory_store.retrieve_memories(db_session, workspace.id, "可归档", limit=5)
 
     assert entry.id not in {row.id for row in rows}
     assert entry.id not in {hit.entry.id for hit in hits}

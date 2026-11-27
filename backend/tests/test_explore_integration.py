@@ -24,13 +24,13 @@ class AuthService:
         return name
 '''
 
-OTHER = '''\
+OTHER = """\
 class OtherService:
     def login(self, name):
         return name
-'''
+"""
 
-API = '''\
+API = """\
 from fastapi import APIRouter
 
 from app.service import AuthService as Auth
@@ -41,28 +41,28 @@ router = APIRouter()
 @router.post("/login")
 def login_route(name):
     return Auth.login(None, name)
-'''
+"""
 
-SUB_MODELS = '''\
+SUB_MODELS = """\
 class User:
     pass
-'''
+"""
 
-SUB_LOADER = '''\
+SUB_LOADER = """\
 from . import models
 
 
 def load():
     return models.User()
-'''
+"""
 
-TEST_API = '''\
+TEST_API = """\
 from app.api import login_route
 
 
 def test_login_route():
     assert login_route is not None
-'''
+"""
 
 
 async def _build_index(db_session, workspace):
@@ -102,9 +102,7 @@ async def test_index_resolves_imports_and_keeps_call_sites(db_session, workspace
             )
         ).all()
     )
-    auth_import = next(
-        (row for row in import_rows if "AuthService" in row[0].imported_name), None
-    )
+    auth_import = next((row for row in import_rows if "AuthService" in row[0].imported_name), None)
     assert auth_import is not None
     assert auth_import[0].target_file_id is not None
     assert auth_import[0].resolution_status == "resolved"
@@ -218,4 +216,3 @@ async def test_graph_insights_and_affected_tests(db_session, workspace) -> None:
     paths = {item["path"] for item in affected["tests"]}
     assert "tests/test_api.py" in paths
     assert affected_service.runner_target(affected["tests"], "python") is not None
-

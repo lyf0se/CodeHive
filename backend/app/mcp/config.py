@@ -182,7 +182,5 @@ def remove_server(root: Path, name: str) -> Path:
         servers.pop(name)
         data["mcpServers"] = servers
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return path

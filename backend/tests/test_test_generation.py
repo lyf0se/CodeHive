@@ -22,7 +22,9 @@ def test_java_target_derives_package_and_path() -> None:
 
 
 def test_java_source_adds_missing_package_and_class() -> None:
-    code = service._java_test_source("com.example.order", "OrderGeneratedTest", "import org.junit.jupiter.api.Test;")
+    code = service._java_test_source(
+        "com.example.order", "OrderGeneratedTest", "import org.junit.jupiter.api.Test;"
+    )
 
     assert code.startswith("package com.example.order;")
     assert "class OrderGeneratedTest" in code

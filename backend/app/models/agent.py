@@ -25,9 +25,7 @@ class AgentRun(Base, CreatedAtMixin):
     task_type: Mapped[str] = mapped_column(String(32), nullable=False, default="qa")
     # multi: Planner → Retriever → Analyzer → Reviewer；single: Retriever → Analyzer 一次调用。
     agent_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="multi")
-    status: Mapped[str] = mapped_column(
-        String(24), nullable=False, default=RunStatus.PENDING.value
-    )
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default=RunStatus.PENDING.value)
     goal: Mapped[str] = mapped_column(Text, nullable=False)
     plan: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     blackboard: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)

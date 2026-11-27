@@ -59,7 +59,7 @@ def _endpoint(base_url: str, path: str) -> str:
     base = base_url.rstrip("/")
     # 允许用户把 /v1 写进 base_url（常见），也允许写到域名根。
     if path.startswith("/v1/") and base.endswith("/v1"):
-        return f"{base}{path[len('/v1'):]}"
+        return f"{base}{path[len('/v1') :]}"
     return f"{base}{path}"
 
 
@@ -112,9 +112,7 @@ def build_request(
     extra = dict(extra_body or {})
     # 推理模型通常不支持或禁止自由温度参数，按能力画像剥除 temperature。
     effective_temperature = (
-        None
-        if (capabilities is not None and capabilities.is_reasoning_model)
-        else temperature
+        None if (capabilities is not None and capabilities.is_reasoning_model) else temperature
     )
 
     if protocol == "anthropic":
@@ -151,9 +149,7 @@ def build_request(
             ]
             if tool_choice is not None and tool_choice != "auto":
                 payload["tool_choice"] = (
-                    {"type": "none"}
-                    if tool_choice == "none"
-                    else {"type": "auto"}
+                    {"type": "none"} if tool_choice == "none" else {"type": "auto"}
                 )
         payload.update(extra)
         headers = _apply_auth_headers(
@@ -408,19 +404,25 @@ def extract_xml_tool_calls(text: str) -> list[dict[str, Any]]:
         return []
     # 归一化 DSML 标签
     normalized = re.sub(r"<\s*\|\s*DSML\s*\|\s*\|\s*invoke\b", "<invoke", text, flags=re.IGNORECASE)
-    normalized = re.sub(r"<\s*\|\s*DSML\s*\|\s*\|\s*parameter\b", "<parameter", normalized, flags=re.IGNORECASE)
-    normalized = re.sub(r"</\s*\|\s*DSML\s*\|\s*\|\s*parameter>", "</parameter>", normalized, flags=re.IGNORECASE)
-    normalized = re.sub(r"</\s*\|\s*DSML\s*\|\s*\|\s*invoke>", "</invoke>", normalized, flags=re.IGNORECASE)
+    normalized = re.sub(
+        r"<\s*\|\s*DSML\s*\|\s*\|\s*parameter\b", "<parameter", normalized, flags=re.IGNORECASE
+    )
+    normalized = re.sub(
+        r"</\s*\|\s*DSML\s*\|\s*\|\s*parameter>", "</parameter>", normalized, flags=re.IGNORECASE
+    )
+    normalized = re.sub(
+        r"</\s*\|\s*DSML\s*\|\s*\|\s*invoke>", "</invoke>", normalized, flags=re.IGNORECASE
+    )
 
     if "<invoke" not in normalized and "<tool_call" not in normalized:
         return []
     pattern = re.compile(
-        r'<invoke\s+name=[\x22\x27]([^\x22\x27]+)[\x22\x27]>([\s\S]*?)(?:</invoke>|</invokelement>|</tool_call>|$)',
+        r"<invoke\s+name=[\x22\x27]([^\x22\x27]+)[\x22\x27]>([\s\S]*?)(?:</invoke>|</invokelement>|</tool_call>|$)",
         re.IGNORECASE,
     )
     calls = []
     param_pattern = re.compile(
-        r'<parameter\s+name=[\x22\x27]([^\x22\x27]+)[\x22\x27][^>]*>([\s\S]*?)(?:</parameter>|</arg_value>|</arg>|(?=<parameter)|$)',
+        r"<parameter\s+name=[\x22\x27]([^\x22\x27]+)[\x22\x27][^>]*>([\s\S]*?)(?:</parameter>|</arg_value>|</arg>|(?=<parameter)|$)",
         re.IGNORECASE,
     )
     for match in pattern.finditer(normalized):
@@ -444,11 +446,13 @@ def extract_xml_tool_calls(text: str) -> list[dict[str, Any]]:
                 args[pname] = json.loads(pval)
             except Exception:
                 args[pname] = pval
-        calls.append({
-            "id": f"call_{uuid.uuid4().hex[:8]}",
-            "name": name,
-            "arguments": json.dumps(args, ensure_ascii=False),
-        })
+        calls.append(
+            {
+                "id": f"call_{uuid.uuid4().hex[:8]}",
+                "name": name,
+                "arguments": json.dumps(args, ensure_ascii=False),
+            }
+        )
     return calls
 
 
@@ -525,7 +529,9 @@ def parse_response(protocol: Protocol, payload: dict[str, Any]) -> ParsedRespons
     reasoning_text = str(message.get("reasoning_content") or message.get("reasoning") or "")
     if not tool_calls:
         # 容错：若模型在内容或思考中输出了 XML / DSML tool call，自动补全
-        fallback_calls = extract_xml_tool_calls(content_text) or extract_xml_tool_calls(reasoning_text)
+        fallback_calls = extract_xml_tool_calls(content_text) or extract_xml_tool_calls(
+            reasoning_text
+        )
         if fallback_calls:
             tool_calls = fallback_calls
 

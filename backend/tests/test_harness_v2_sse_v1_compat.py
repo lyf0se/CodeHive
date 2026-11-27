@@ -65,9 +65,7 @@ SSE_MINIMUM_FIELDS: dict[str, tuple[str, ...]] = {
 #: - ``persisted``：落库完成通知（前端忽略；docs/40、docs/49 §1.2）；
 #: - ``reasoning``：推理模型思考片段（前端折叠展示；docs/24、docs/49 §1.2）；
 #: - ``part``：有序过程片段（reasoning/text；docs/24、前端 api.ts）。
-KNOWN_NON_V1_TRANSPORT_EVENTS: frozenset[str] = frozenset(
-    {"persisted", "reasoning", "part"}
-)
+KNOWN_NON_V1_TRANSPORT_EVENTS: frozenset[str] = frozenset({"persisted", "reasoning", "part"})
 
 #: 允许出现的「最小字段之外的额外字段」（向后兼容；docs/70 §2 登记）。
 EXPECTED_EXTRA_FIELDS: dict[str, frozenset[str]] = {
@@ -83,9 +81,7 @@ EXPECTED_EXTRA_FIELDS: dict[str, frozenset[str]] = {
 
 #: 本文件两个场景实际能触达的 v1 事件（其余 fixture 事件走未在本刀覆盖的分支，
 #: 见 ``test_fixture_events_not_exercised_are_documented`` 与 docs/70 §4）。
-EXPECTED_SCENARIO_V1_EVENTS: frozenset[str] = frozenset(
-    {"meta", "step", "todo", "delta", "done"}
-)
+EXPECTED_SCENARIO_V1_EVENTS: frozenset[str] = frozenset({"meta", "step", "todo", "delta", "done"})
 
 
 # --------------------------------------------------------------------- fixture
@@ -95,9 +91,7 @@ def _load_fixture() -> dict[str, Any]:
     return json.loads((FIXTURES / "sse_v1_events.json").read_text(encoding="utf-8"))
 
 
-FIXTURE_EVENT_NAMES: frozenset[str] = frozenset(
-    item["event"] for item in _load_fixture()["events"]
-)
+FIXTURE_EVENT_NAMES: frozenset[str] = frozenset(item["event"] for item in _load_fixture()["events"])
 
 
 # --------------------------------------------------------------------- helpers
@@ -181,9 +175,7 @@ async def _delete_ledger_rows(db_session, conversation_id: uuid.UUID) -> None:
         )
     )
     await db_session.execute(
-        delete(ProjectionSnapshotRecord).where(
-            ProjectionSnapshotRecord.stream_id == stream_id
-        )
+        delete(ProjectionSnapshotRecord).where(ProjectionSnapshotRecord.stream_id == stream_id)
     )
     await db_session.commit()
 
@@ -209,9 +201,7 @@ def _frames(events: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[st
 def _assert_minimum_fields(name: str, payload: dict[str, Any]) -> None:
     """逐字段断言：该事件的最小字段一个都不能少。"""
     for field in SSE_MINIMUM_FIELDS[name]:
-        assert field in payload, (
-            f"事件 {name!r} 缺少最小字段 {field!r}；实际字段={sorted(payload)}"
-        )
+        assert field in payload, f"事件 {name!r} 缺少最小字段 {field!r}；实际字段={sorted(payload)}"
 
 
 def _extra_fields(name: str, payload: dict[str, Any]) -> set[str]:

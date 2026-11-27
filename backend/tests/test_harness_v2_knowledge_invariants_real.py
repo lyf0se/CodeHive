@@ -91,15 +91,11 @@ def build_plan(
     snapshot_id: str = SNAPSHOT,
     freshness: str = "strict",
 ):
-    return build_query_plan(
-        query_id, "locate", snapshot_id, "find login bug", freshness=freshness
-    )
+    return build_query_plan(query_id, "locate", snapshot_id, "find login bug", freshness=freshness)
 
 
 def build_pack(query_id: str = "query-1", snapshot_id: str = SNAPSHOT):
-    return build_evidence_pack(
-        "pack-1", query_id, snapshot_id, [make_hit()], created_at=NOW
-    )
+    return build_evidence_pack("pack-1", query_id, snapshot_id, [make_hit()], created_at=NOW)
 
 
 def _sha256_file(path: Path) -> str:
@@ -132,9 +128,7 @@ async def db_cleanup(db_session):
         await db_session.rollback()
         if state.snapshots:
             await db_session.execute(
-                delete(KnowledgeSnapshot).where(
-                    KnowledgeSnapshot.snapshot_id.in_(state.snapshots)
-                )
+                delete(KnowledgeSnapshot).where(KnowledgeSnapshot.snapshot_id.in_(state.snapshots))
             )
         for workspace_id in state.workspaces:
             await db_session.execute(delete(Workspace).where(Workspace.id == workspace_id))
@@ -195,12 +189,14 @@ async def test_K1_real_db_snapshot_rows_drive_strict_cross_generation_rejection(
     db_cleanup.snapshots.extend([active_id, stale_id])
 
     rows = (
-        await db_session.execute(
-            select(KnowledgeSnapshot).where(
-                KnowledgeSnapshot.workspace_id == workspace_id
+        (
+            await db_session.execute(
+                select(KnowledgeSnapshot).where(KnowledgeSnapshot.workspace_id == workspace_id)
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     active_rows = [row for row in rows if row.active]
     assert [row.snapshot_id for row in active_rows] == [active_id]
 
@@ -225,9 +221,7 @@ async def test_K1_real_db_snapshot_rows_drive_strict_cross_generation_rejection(
 def test_K2_real_built_pack_is_model_ready_with_real_content_hash() -> None:
     text = "def login():\n    return True\n"
     hit = make_hit(content=text, artifact_hash="sha256:artifact-real")
-    pack = build_evidence_pack(
-        "pack-real", "query-real", SNAPSHOT, [hit], created_at=NOW
-    )
+    pack = build_evidence_pack("pack-real", "query-real", SNAPSHOT, [hit], created_at=NOW)
     item = pack.items[0]
     # 真实构造器算出的 content_hash 就是内容 sha256，artifact_hash 来自 hit。
     assert item.content_hash == hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -276,10 +270,7 @@ async def test_K3_real_verify_references_matches_verify_answer_refs(
     await db_session.commit()
 
     pack = build_pack()  # citation: backend/auth/service.py:12-40
-    answer = (
-        "见 backend/auth/service.py:20，另见 missing.java:1 "
-        "与 backend/auth/service.py:300"
-    )
+    answer = "见 backend/auth/service.py:20，另见 missing.java:1 与 backend/auth/service.py:300"
 
     db_check = await verify_references(db_session, job.id, answer)
     pack_check = verify_answer(answer, pack)
@@ -348,10 +339,10 @@ async def test_K4_real_index_failure_keeps_active_snapshot(
 
     # 旧快照的文件行仍然可读，旧快照继续可用。
     old_files = (
-        await db_session.execute(
-            select(RepoFile).where(RepoFile.index_job_id == old_job_id)
-        )
-    ).scalars().all()
+        (await db_session.execute(select(RepoFile).where(RepoFile.index_job_id == old_job_id)))
+        .scalars()
+        .all()
+    )
     assert [row.path for row in old_files] == ["backend/auth/service.py"]
 
 
@@ -379,9 +370,7 @@ def test_K5_real_file_hash_drift_emits_knowledge_stale(tmp_path) -> None:
     )
     assert before.file_hashes[relative] != after.file_hashes[relative]
 
-    event = detect_source_drift(
-        before, after, event_id="evt-real-stale", workspace_id=WORKSPACE
-    )
+    event = detect_source_drift(before, after, event_id="evt-real-stale", workspace_id=WORKSPACE)
     assert event is not None
     assert event.type == "knowledge/stale"
     assert event.payload["changed_files"] == [relative]
@@ -462,6 +451,4 @@ async def test_K7_real_ledger_append_roundtrips_envelope(db_session, ledger_stre
     assert restored.payload["snapshot_id"] == pack.snapshot_id
     assert restored.payload["model"] == "gpt-x"
     assert restored.payload["index_version"] == "index-v2"
-    assert restored.payload["content_hashes"] == [
-        item.content_hash for item in pack.items
-    ]
+    assert restored.payload["content_hashes"] == [item.content_hash for item in pack.items]

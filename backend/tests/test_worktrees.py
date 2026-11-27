@@ -9,9 +9,7 @@ import pytest
 from app.core.errors import AppError
 from app.services import git_service
 
-pytestmark = pytest.mark.skipif(
-    shutil.which("git") is None, reason="git is not installed"
-)
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -42,9 +40,7 @@ def repo(tmp_path: Path) -> Path:
 async def test_create_list_and_remove_worktree(repo: Path, tmp_path: Path) -> None:
     managed = tmp_path / "managed"
 
-    created = await git_service.create_worktree(
-        repo, "demo", worktree_root=managed
-    )
+    created = await git_service.create_worktree(repo, "demo", worktree_root=managed)
 
     assert Path(created["path"]).is_dir()
     assert created["branch"].startswith("codehive/demo-")
@@ -54,9 +50,7 @@ async def test_create_list_and_remove_worktree(repo: Path, tmp_path: Path) -> No
     assert any(item["primary"] for item in listed)
     assert any(item["managed"] for item in listed)
 
-    await git_service.remove_worktree(
-        repo, created["path"], force=True, worktree_root=managed
-    )
+    await git_service.remove_worktree(repo, created["path"], force=True, worktree_root=managed)
 
     assert not Path(created["path"]).exists()
     listed = await git_service.list_worktrees(repo, worktree_root=managed)
@@ -64,30 +58,20 @@ async def test_create_list_and_remove_worktree(repo: Path, tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
-async def test_remove_requires_force_for_dirty_worktree(
-    repo: Path, tmp_path: Path
-) -> None:
+async def test_remove_requires_force_for_dirty_worktree(repo: Path, tmp_path: Path) -> None:
     managed = tmp_path / "managed"
-    created = await git_service.create_worktree(
-        repo, "dirty", worktree_root=managed
-    )
+    created = await git_service.create_worktree(repo, "dirty", worktree_root=managed)
     (Path(created["path"]) / "dirty.txt").write_text("x", encoding="utf-8")
 
     with pytest.raises(AppError):
-        await git_service.remove_worktree(
-            repo, created["path"], force=False, worktree_root=managed
-        )
+        await git_service.remove_worktree(repo, created["path"], force=False, worktree_root=managed)
 
-    await git_service.remove_worktree(
-        repo, created["path"], force=True, worktree_root=managed
-    )
+    await git_service.remove_worktree(repo, created["path"], force=True, worktree_root=managed)
     assert not Path(created["path"]).exists()
 
 
 @pytest.mark.asyncio
-async def test_rejects_invalid_worktree_names_and_paths(
-    repo: Path, tmp_path: Path
-) -> None:
+async def test_rejects_invalid_worktree_names_and_paths(repo: Path, tmp_path: Path) -> None:
     managed = tmp_path / "managed"
 
     with pytest.raises(AppError):
@@ -95,9 +79,7 @@ async def test_rejects_invalid_worktree_names_and_paths(
     with pytest.raises(AppError):
         await git_service.create_worktree(repo, "-bad", worktree_root=managed)
     with pytest.raises(AppError):
-        await git_service.remove_worktree(
-            repo, str(repo), force=True, worktree_root=managed
-        )
+        await git_service.remove_worktree(repo, str(repo), force=True, worktree_root=managed)
     with pytest.raises(AppError):
         await git_service.remove_worktree(
             repo, str(tmp_path / "outside"), force=True, worktree_root=managed

@@ -150,8 +150,12 @@ def parse_llm_profiles(raw: str) -> tuple[LLMProfile, ...]:
                 api_key=str(item.get("api_key") or ""),
                 protocol=str(item.get("protocol") or "openai").strip() or "openai",
                 auth_type=str(item.get("auth_type") or "api_key").strip() or "api_key",
-                temperature=float(item.get("temperature") if item.get("temperature") is not None else 0.1),
-                max_tokens=int(item.get("max_tokens") if item.get("max_tokens") is not None else 8192),
+                temperature=float(
+                    item.get("temperature") if item.get("temperature") is not None else 0.1
+                ),
+                max_tokens=int(
+                    item.get("max_tokens") if item.get("max_tokens") is not None else 8192
+                ),
             )
         )
     return tuple(profiles)
@@ -259,7 +263,10 @@ class AIConfig:
         if not self.rerank_provider or not self.rerank_base_url or not self.rerank_model:
             return False
         # 重排序 Key 允许复用对话模型的 Key。
-        return bool(self.rerank_api_key.strip() or self.llm_api_key.strip()) or not self.rerank_requires_key
+        return (
+            bool(self.rerank_api_key.strip() or self.llm_api_key.strip())
+            or not self.rerank_requires_key
+        )
 
     @property
     def rerank_api_style(self) -> str:

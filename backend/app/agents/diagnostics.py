@@ -94,9 +94,7 @@ def resolve_diagnostic_tool(tool_name: str, *, root: Path | None = None) -> str 
     工作区被操作员信任后才会被采用；否则一律回落到 PATH（审计发现：
     未信任仓库可通过伪造 ruff/pyright 在宿主执行）。
     """
-    workspace_root = (
-        Path(root).expanduser().resolve() if root is not None else Path.cwd().resolve()
-    )
+    workspace_root = Path(root).expanduser().resolve() if root is not None else Path.cwd().resolve()
     trusted = is_repo_exec_config_trusted(workspace_root)
     cache_key = (str(workspace_root), tool_name, trusted)
     if cache_key in _TOOL_BIN_CACHE:
@@ -474,7 +472,9 @@ async def check_file_diagnostics_async(
         if root is not None:
             workspace_root = Path(root).expanduser().resolve()
             target_path = (
-                raw_path.resolve() if raw_path.is_absolute() else (workspace_root / raw_path).resolve()
+                raw_path.resolve()
+                if raw_path.is_absolute()
+                else (workspace_root / raw_path).resolve()
             )
         else:
             target_path = (
@@ -512,4 +512,3 @@ async def check_file_diagnostics_async(
     except Exception:  # noqa: BLE001
         logger.debug("Unexpected diagnostics failure for %s", path, exc_info=True)
         return []
-

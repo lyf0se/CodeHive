@@ -72,12 +72,12 @@ async def test_stream_yields_content_deltas(monkeypatch: pytest.MonkeyPatch) -> 
             return FakeStreamContext(FakeResponse())
 
     from app.ai import http as _ai_http
+
     monkeypatch.setattr(_ai_http, "_client", FakeClient())
     config = replace(env_config(), llm_api_key="sk-test", llm_model="test-model")
 
     chunks = [
-        chunk
-        async for chunk in LLMGateway(config).stream([{"role": "user", "content": "hi"}])
+        chunk async for chunk in LLMGateway(config).stream([{"role": "user", "content": "hi"}])
     ]
 
     # 新协议：(kind, text)，kind 区分思考过程与正式回答
@@ -124,6 +124,7 @@ async def test_stream_raises_on_http_error(monkeypatch: pytest.MonkeyPatch) -> N
             return FakeStreamContext()
 
     from app.ai import http as _ai_http
+
     monkeypatch.setattr(_ai_http, "_client", FakeClient())
     config = replace(env_config(), llm_api_key="sk-test", llm_model="test-model")
 
@@ -181,10 +182,7 @@ async def test_stream_parses_reasoning_content(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(_ai_http, "_client", FakeClient())
     config = replace(env_config(), llm_api_key="sk-test", llm_model="test-model")
 
-    events = [
-        item
-        async for item in LLMGateway(config).stream([{"role": "user", "content": "hi"}])
-    ]
+    events = [item async for item in LLMGateway(config).stream([{"role": "user", "content": "hi"}])]
 
     assert events == [
         ("reasoning", "先想一下"),

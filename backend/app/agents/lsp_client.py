@@ -265,9 +265,7 @@ def _parse_locations(result: Any, workspace_root: Path) -> list[dict[str, Any]]:
             continue
         raw_uri = entry.get("targetUri") or entry.get("uri")
         range_obj = (
-            entry.get("targetSelectionRange")
-            or entry.get("targetRange")
-            or entry.get("range")
+            entry.get("targetSelectionRange") or entry.get("targetRange") or entry.get("range")
         )
         if not raw_uri or not isinstance(range_obj, dict):
             continue
@@ -1143,9 +1141,7 @@ class LSPManager:
     ) -> int:
         """回收空闲超过阈值的常驻 LSP 进程，返回被关闭的实例数。"""
         timeout = (
-            float(settings.lsp_idle_timeout_s)
-            if idle_timeout_s is None
-            else float(idle_timeout_s)
+            float(settings.lsp_idle_timeout_s) if idle_timeout_s is None else float(idle_timeout_s)
         )
         now = time.monotonic()
         to_close: list[tuple[tuple[str, str], LSPClient]] = []
@@ -1166,9 +1162,7 @@ class LSPManager:
         """关闭指定工作区下的全部 LSP 进程并重置其状态。"""
         root_str = str(Path(workspace_root).expanduser().resolve())
         targets = [
-            (key, client)
-            for key, client in list(self._clients.items())
-            if key[0] == root_str
+            (key, client) for key, client in list(self._clients.items()) if key[0] == root_str
         ]
         for key, client in targets:
             await self._retire_client(key, client)

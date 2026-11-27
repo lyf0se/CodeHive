@@ -107,9 +107,7 @@ def _fallback_paragraph_item(lines: Sequence[str]) -> str | None:
     return _truncate_content(cleaned)
 
 
-def extract_plan_todos(
-    plan_markdown: str, *, max_items: int = 12
-) -> list[dict[str, str]]:
+def extract_plan_todos(plan_markdown: str, *, max_items: int = 12) -> list[dict[str, str]]:
     """从 Markdown 计划文本提取结构化 Todo 步骤列表（去重、清理装饰、限制条数）。"""
     if not isinstance(plan_markdown, str) or not plan_markdown.strip():
         return []
@@ -188,9 +186,7 @@ def build_execute_plan_prompt(
     else:
         plan_summary = clean_plan
 
-    sections: list[str] = [
-        "已批准以下实现计划，请退出只读规划阶段并直接开始执行。"
-    ]
+    sections: list[str] = ["已批准以下实现计划，请退出只读规划阶段并直接开始执行。"]
 
     if plan_summary:
         sections.append(f"## 已批准的计划摘要\n{plan_summary}")
@@ -207,9 +203,7 @@ def build_execute_plan_prompt(
 
     clean_feedback = (feedback or "").strip()
     if clean_feedback:
-        sections.append(
-            f"## 补充修改意见\n{clean_feedback}\n请优先吸收以上补充意见调整实现细节。"
-        )
+        sections.append(f"## 补充修改意见\n{clean_feedback}\n请优先吸收以上补充意见调整实现细节。")
 
     sections.append(
         "## 执行要求\n"

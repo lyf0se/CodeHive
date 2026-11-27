@@ -62,9 +62,7 @@ async def workspace_git_status(
 ) -> GitStatusOut:
     """只读的 git 状态；非 git 工作区返回 available=false。"""
     workspace = await workspace_service.get_workspace(db, workspace_id)
-    return GitStatusOut.model_validate(
-        await git_service.status(Path(workspace.root_path), base)
-    )
+    return GitStatusOut.model_validate(await git_service.status(Path(workspace.root_path), base))
 
 
 @router.get("/{workspace_id}/git/diff", response_model=GitDiffOut)
@@ -92,9 +90,7 @@ async def workspace_worktrees(
     return [WorktreeOut.model_validate(item) for item in rows]
 
 
-@router.post(
-    "/{workspace_id}/worktrees", response_model=WorktreeOut, status_code=201
-)
+@router.post("/{workspace_id}/worktrees", response_model=WorktreeOut, status_code=201)
 async def create_workspace_worktree(
     workspace_id: uuid.UUID,
     payload: WorktreeCreate,
@@ -102,9 +98,7 @@ async def create_workspace_worktree(
 ) -> WorktreeOut:
     workspace = await workspace_service.get_workspace(db, workspace_id)
     return WorktreeOut.model_validate(
-        await git_service.create_worktree(
-            Path(workspace.root_path), payload.name, payload.base
-        )
+        await git_service.create_worktree(Path(workspace.root_path), payload.name, payload.base)
     )
 
 
@@ -152,9 +146,7 @@ async def set_exec_trust(
 ) -> ExecTrustOut:
     """创建/删除 `.codehive/TRUSTED` 信任标记（仅操作员可改）。"""
     workspace = await workspace_service.get_workspace(db, workspace_id)
-    trusted = workspace_service.set_exec_trust(
-        Path(workspace.root_path), payload.trusted
-    )
+    trusted = workspace_service.set_exec_trust(Path(workspace.root_path), payload.trusted)
     return ExecTrustOut(
         trusted=trusted,
         global_allow=settings.workspace_exec_config_allows_repo,

@@ -17,7 +17,7 @@ from app.mcp.config import (
     update_server,
 )
 
-SERVER_SOURCE = '''
+SERVER_SOURCE = """
 import json
 import sys
 
@@ -55,7 +55,7 @@ for line in sys.stdin:
         }})
     elif request_id is not None:
         send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "nope"}})
-'''
+"""
 
 
 def test_load_servers_requires_explicit_enable(tmp_path: Path) -> None:
@@ -128,13 +128,18 @@ class _Handler(BaseHTTPRequestHandler):
                     {
                         "name": "echo",
                         "description": "Echo text",
-                        "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}},
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {"text": {"type": "string"}},
+                        },
                     }
                 ]
             }
         elif method == "tools/call":
             arguments = (message.get("params") or {}).get("arguments") or {}
-            result = {"content": [{"type": "text", "text": "http: " + str(arguments.get("text", ""))}]}
+            result = {
+                "content": [{"type": "text", "text": "http: " + str(arguments.get("text", ""))}]
+            }
         else:
             result = {}
         payload = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": result}).encode()

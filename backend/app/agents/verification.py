@@ -385,9 +385,7 @@ def _compute_error_fingerprint(
         signature_parts.extend(fallback_lines[-8:])
 
     normalized_lines = [
-        norm
-        for part in signature_parts
-        if (norm := _normalize_for_fingerprint(part, root_info))
+        norm for part in signature_parts if (norm := _normalize_for_fingerprint(part, root_info))
     ]
     payload = "\n".join(normalized_lines) if normalized_lines else "empty"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
@@ -425,14 +423,17 @@ def _build_compact_summary(
     if max_chars <= 0:
         return ""
 
-    effective_errors = error_lines or [
-        line for line in fallback_lines if not _BOILERPLATE_LINE_RE.match(line)
-    ][-6:]
+    effective_errors = (
+        error_lines
+        or [line for line in fallback_lines if not _BOILERPLATE_LINE_RE.match(line)][-6:]
+    )
     if not failed_cases and not effective_errors and not workspace_frames:
         raw_fallback = "\n".join(fallback_lines[-8:]).strip()
         if len(raw_fallback) <= max_chars:
             return raw_fallback
-        return (raw_fallback[: max_chars - 3] + "...") if max_chars > 3 else raw_fallback[:max_chars]
+        return (
+            (raw_fallback[: max_chars - 3] + "...") if max_chars > 3 else raw_fallback[:max_chars]
+        )
 
     # 优先完整构建，若不超限直接返回。
     sections: list[str] = []
@@ -441,9 +442,7 @@ def _build_compact_summary(
     if effective_errors:
         sections.append("Error details:\n" + "\n".join(f"- {e}" for e in effective_errors[:10]))
     if workspace_frames:
-        sections.append(
-            "Workspace frames:\n" + "\n".join(f"- {f}" for f in workspace_frames[:10])
-        )
+        sections.append("Workspace frames:\n" + "\n".join(f"- {f}" for f in workspace_frames[:10]))
     full_summary = "\n\n".join(sections)
     if len(full_summary) <= max_chars:
         return full_summary
@@ -496,9 +495,7 @@ def summarize_test_failure(
     clean_stdout = _strip_ansi(stdout or "")
     clean_stderr = _strip_ansi(stderr or "")
     combined_lines = [
-        line
-        for line in [*clean_stdout.splitlines(), *clean_stderr.splitlines()]
-        if line.strip()
+        line for line in [*clean_stdout.splitlines(), *clean_stderr.splitlines()] if line.strip()
     ]
 
     root_info = _parse_root_variants(root)
@@ -546,9 +543,7 @@ class VerificationTracker:
         self._tool_error_streaks: dict[tuple[str, str], int] = {}
         self._soft_nudge_emitted: bool = False
 
-    def record_edit(
-        self, path: str, *, diagnostics: list[dict[str, Any]] | None = None
-    ) -> None:
+    def record_edit(self, path: str, *, diagnostics: list[dict[str, Any]] | None = None) -> None:
         """记录文件修改：标记脏文件、重置已验证状态并刷新待修复错误诊断。"""
         cleaned_path = str(path).strip()
         if cleaned_path and cleaned_path not in self.dirty_files:
@@ -658,7 +653,9 @@ class VerificationTracker:
         diag_note = ""
         if self.pending_diagnostics:
             diag_files = ", ".join(self.pending_diagnostics.keys())
-            diag_note = f"\n注意：以下文件仍有未清零的静态 Error 诊断，请优先检查修复：{diag_files}。"
+            diag_note = (
+                f"\n注意：以下文件仍有未清零的静态 Error 诊断，请优先检查修复：{diag_files}。"
+            )
 
         return (
             f"[交付前验证提醒] 本轮已修改文件（{files_text}），但最后一次修改后尚未运行验证命令。"
