@@ -9,7 +9,8 @@
    ``CREATEDB`` 权限，则 ``pytest.skip("no CREATEDB permission")``。
    这是环境限制（例如 CI 无本地 Postgres），**不是通过**；docs/72 已明确标注。
 3. 能创建临时库时，真实执行并断言：
-   - ``upgrade head`` 成功，``alembic_version`` == 链头 ``d8e2a4c6b9f1``；
+   - ``upgrade head`` 成功，``alembic_version`` == 当前迁移链头（动态解析，
+     避免每次新增迁移都要手动改这里）；
    - ``downgrade base`` 成功，版本为空、核心表 ``workspaces`` /
      ``ledger_events`` 不存在；
    - 再次 ``upgrade head`` 成功（可重复升级）；
@@ -29,13 +30,13 @@ import asyncpg
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy.engine import URL, make_url
 
 from app.core.config import settings
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 ALEMBIC_INI = BACKEND_ROOT / "alembic.ini"
-HEAD_REVISION = "d8e2a4c6b9f1"
 
 _DB_NAME_RE = re.compile(r"^codehive_migration_drill_[0-9a-f]+$")
 # 核心表：downgrade base 之后必须不存在。
@@ -77,6 +78,16 @@ def _alembic_config(temp_db_url: str) -> Config:
     config.attributes["database_url"] = temp_db_url
     config.attributes["configure_logging"] = False
     return config
+
+
+def _head_revision(config: Config) -> str:
+    """动态解析当前迁移链头。
+
+    新增迁移后 head 自动跟随，不再需要每次手改这里——固定值曾经导致
+    CI 在 11-20 新迁移合入后持续失败（head 已推进而测试还停在旧值）。
+    """
+    script = ScriptDirectory.from_config(config)
+    return script.get_current_head()
 
 
 async def _create_database(db_name: str) -> None:
@@ -126,15 +137,10 @@ def test_migration_drill_upgrade_downgrade_upgrade() -> None:
     try:
         asyncio.run(_create_database(db_name))
     except Exception as exc:  # pragma: no cover - 依赖运行时环境
-        pytest.skip(
-            f"no CREATEDB permission or admin DB unreachable: "
-            f"{type(exc).__name__}: {exc}"
-        )
+        pytest.skip(f"no CREATEDB permission or admin DB unreachable: {type(exc).__name__}: {exc}")
 
     # 注意：str(URL) 默认把密码渲染为 ***，必须显式 hide_password=False。
-    temp_db_url = _base_url().set(database=db_name).render_as_string(
-        hide_password=False
-    )
+    temp_db_url = _base_url().set(database=db_name).render_as_string(hide_password=False)
     config = _alembic_config(temp_db_url)
 
     # env.py 第一优先级是 ALEMBIC_DATABASE_URL；显式设成临时库并事后还原，避免
@@ -144,8 +150,9 @@ def test_migration_drill_upgrade_downgrade_upgrade() -> None:
     try:
         # 第 1 步：upgrade head
         command.upgrade(config, "head")
+        head = _head_revision(config)
         after_upgrade = asyncio.run(_db_probe(db_name))
-        assert after_upgrade["version"] == HEAD_REVISION, after_upgrade
+        assert after_upgrade["version"] == head, after_upgrade
         assert all(after_upgrade["tables"].values()), after_upgrade
 
         # 第 2 步：downgrade base —— 全部表回滚
@@ -158,7 +165,7 @@ def test_migration_drill_upgrade_downgrade_upgrade() -> None:
         # 第 3 步：再次 upgrade head —— 可重复升级
         command.upgrade(config, "head")
         after_reupgrade = asyncio.run(_db_probe(db_name))
-        assert after_reupgrade["version"] == HEAD_REVISION, after_reupgrade
+        assert after_reupgrade["version"] == head, after_reupgrade
         assert all(after_reupgrade["tables"].values()), after_reupgrade
 
         # 第 4 步：alembic check —— 无新升级操作（有 diff 会抛异常）
