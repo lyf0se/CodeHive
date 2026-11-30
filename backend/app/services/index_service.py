@@ -20,6 +20,7 @@ from app.core.errors import ConflictError
 from app.core.security import is_binary_bytes, should_ignore_path
 from app.kb.chunking import build_chunks, build_window_chunks
 from app.kb.embeddings import get_embedder
+from app.kb.hot_graph import get_hot_graph
 from app.kb.insights import compute_insights
 from app.kb.languages.java_lang import package_or_path
 from app.kb.languages.python_lang import module_name_for
@@ -47,6 +48,7 @@ _COMMIT_EVERY_FILES = 25
 _EMBED_BATCH = 32
 _EMBED_CONCURRENCY = 4
 _PARSE_BATCH = 24
+_REFRESH_TASKS: set[asyncio.Task[Any]] = set()
 
 
 @dataclass(slots=True)
@@ -219,6 +221,54 @@ async def list_jobs(db: AsyncSession, workspace_id: uuid.UUID, limit: int = 20) 
         .limit(limit)
     )
     return list(result.scalars().all())
+
+
+def _log_refresh_task(task: asyncio.Task[Any]) -> None:
+    _REFRESH_TASKS.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.warning("防抖增量冷层刷新后台任务失败", exc_info=exc)
+
+
+async def trigger_incremental_refresh(
+    workspace_id: uuid.UUID,
+    root: Path,
+    dirty_paths: set[str],
+) -> bool:
+    """防抖到期后对已有索引的工作区触发一次增量冷层刷新（绝不阻塞主流程）。"""
+    if not dirty_paths:
+        return False
+    try:
+        resolved_root = Path(root).expanduser().resolve()
+    except OSError:
+        return False
+
+    try:
+        async with SessionLocal() as db:
+            workspace = await db.get(Workspace, workspace_id)
+            if workspace is None or workspace.active_index_job_id is None:
+                return False
+            try:
+                ws_root = Path(workspace.root_path).expanduser().resolve()
+            except OSError:
+                return False
+            # worktree 隔离分支写盘不应污染主工作区冷层快照
+            if ws_root != resolved_root:
+                return False
+            try:
+                job = await start_index(db, workspace, force=False)
+            except ConflictError:
+                return False
+    except Exception:
+        logger.debug("防抖触发冷层增量刷新前校验失败", exc_info=True)
+        return False
+
+    task = asyncio.create_task(run_index_job(job.id))
+    _REFRESH_TASKS.add(task)
+    task.add_done_callback(_log_refresh_task)
+    return True
 
 
 async def run_index_job(job_id: uuid.UUID) -> None:
@@ -620,6 +670,11 @@ async def _index_workspace(db: AsyncSession, job: IndexJob, workspace: Workspace
     if language_counts:
         workspace.primary_language = max(language_counts, key=language_counts.get)
     await db.commit()
+    # 冷层新快照落库后清理对应工作区的内存热层，避免旧热层快照继续遮蔽最新冷层
+    try:
+        get_hot_graph().clear_workspace(root)
+    except Exception:
+        logger.debug("clear hot graph after index job failed", exc_info=True)
 
 
 async def _compute_job_insights(db: AsyncSession, job: IndexJob) -> dict[str, Any]:

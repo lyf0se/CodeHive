@@ -26,7 +26,7 @@ class PreparedChat:
     """Everything retrieval needs to produce before an answer can start."""
 
     conversation_id: uuid.UUID
-    index_job_id: uuid.UUID
+    index_job_id: uuid.UUID | None
     citations: list[Citation]
     hits: list[RetrievedChunk]
     messages: list[dict[str, Any]]
@@ -68,6 +68,8 @@ class PreparedChat:
     require_isolation: bool = False
     # 终端命令工具（pwsh）默认使用的终端 Shell。
     terminal_shell: str = "powershell"
+    # 思考强度覆盖：off | low | medium | high（None 表示沿用激活模型档案默认）。
+    thinking_level: str | None = None
 
 
 def _changed_file_paths(files: list[dict[str, str]]) -> list[str]:

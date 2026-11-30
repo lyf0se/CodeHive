@@ -77,7 +77,21 @@ async def lifespan(_: FastAPI):
         await memory_extract.recover_pending_jobs()
     except Exception:
         logger.exception("could not recover pending memory jobs")
+
+    try:
+        from app.kb.hot_graph import get_index_scheduler
+        from app.services import index_service
+
+        get_index_scheduler().set_on_flush(index_service.trigger_incremental_refresh)
+    except Exception:
+        logger.warning("挂载冷层防抖增量刷新回调失败", exc_info=True)
     yield
+    try:
+        from app.kb.hot_graph import get_index_scheduler
+
+        get_index_scheduler().set_on_flush(None)
+    except Exception:
+        logger.debug("卸载冷层防抖增量刷新回调失败", exc_info=True)
     try:
         from app.agent.tools.lsp_client import get_lsp_manager
 

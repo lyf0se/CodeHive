@@ -214,3 +214,221 @@ async def test_test_web_tools_find_run_and_web_fetch(
     monkeypatch.setattr("app.agent.extensions.builtin.test_web_tools_ext.execute_web_fetch", _fake_fetch)
     web_res = await reg.get("web_fetch").execute({"url": "https://example.com/docs"}, ctx)  # type: ignore[union-attr]
     assert json.loads(web_res.content)["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_gitignore_and_grep_output_modes_and_rg_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".gitignore").write_text("ignored_dir/\n*.log\n!keep.log\n!.env\n", encoding="utf-8")
+    (tmp_path / "ignored_dir").mkdir()
+    (tmp_path / "ignored_dir" / "gen.py").write_text("TARGET_TOKEN = 1\n", encoding="utf-8")
+    (tmp_path / "app.log").write_text("TARGET_TOKEN = 2\n", encoding="utf-8")
+    (tmp_path / "keep.log").write_text("TARGET_TOKEN = 3\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("TARGET_TOKEN=secret\n", encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("line1\nTarget_Token = 4\nline3\n", encoding="utf-8")
+
+    # 强制走 Python 线程池引擎，验证 .gitignore 过滤与安全底线
+    monkeypatch.setattr("app.agent.extensions.builtin.kb_tools_ext.shutil.which", lambda _name: None)
+    reg, _ = _make_runner()
+    ctx = ExtensionContext(workspace_root=tmp_path, conversation_id="conv-grep-modes")
+
+    # list_dir / glob 均应跳过 ignored_dir 与 app.log，保留 keep.log 与 src
+    ls_res = await reg.get("list_dir").execute({"path": ".", "depth": 2}, ctx)  # type: ignore[union-attr]
+    ls_names = [e["name"] for e in json.loads(ls_res.content)["entries"]]
+    assert "ignored_dir" not in ls_names
+    assert "app.log" not in ls_names
+    assert "keep.log" in ls_names
+    assert "src/a.py" in ls_names
+
+    glob_res = await reg.get("glob").execute({"pattern": "**/*.log"}, ctx)  # type: ignore[union-attr]
+    assert json.loads(glob_res.content)["files"] == ["keep.log"]
+
+    # files_with_matches + 忽略大小写：即使 .gitignore 写 !.env 也不可泄露 .env
+    fm_res = await reg.get("grep").execute(  # type: ignore[union-attr]
+        {
+            "pattern": "target_token",
+            "output_mode": "files_with_matches",
+            "case_sensitive": False,
+        },
+        ctx,
+    )
+    fm_data = json.loads(fm_res.content)
+    assert fm_data["engine"] == "python"
+    assert fm_data["files"] == ["keep.log", "src/a.py"]
+
+    # count 模式与上下文行
+    cnt_res = await reg.get("grep").execute(  # type: ignore[union-attr]
+        {"pattern": "TARGET_TOKEN", "output_mode": "count", "case_sensitive": False},
+        ctx,
+    )
+    cnt_data = json.loads(cnt_res.content)
+    assert cnt_data["total_matches"] == 2
+    assert {item["path"]: item["count"] for item in cnt_data["counts"]} == {
+        "keep.log": 1,
+        "src/a.py": 1,
+    }
+
+    ctx_res = await reg.get("grep").execute(  # type: ignore[union-attr]
+        {"pattern": "Target_Token", "context_lines": 1},
+        ctx,
+    )
+    ctx_matches = json.loads(ctx_res.content)["matches"]
+    assert len(ctx_matches) == 1
+    assert ctx_matches[0]["before"] == ["line1"]
+    assert ctx_matches[0]["after"] == ["line3"]
+
+    # 模拟系统存在 ripgrep，验证命令行构造与安全后处理
+    monkeypatch.setattr("app.agent.extensions.builtin.kb_tools_ext.shutil.which", lambda _name: "rg")
+    captured_cmds: list[tuple[Any, ...]] = []
+
+    class _FakeProc:
+        returncode = 0
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            stdout = "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "match",
+                            "data": {
+                                "path": {"text": "src/a.py"},
+                                "line_number": 2,
+                                "lines": {"text": "Target_Token = 4\n"},
+                            },
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "match",
+                            "data": {
+                                "path": {"text": ".env"},
+                                "line_number": 1,
+                                "lines": {"text": "TARGET_TOKEN=secret\n"},
+                            },
+                        }
+                    ),
+                ]
+            ).encode("utf-8")
+            return stdout, b""
+
+    async def _fake_exec(*cmd: Any, **_kwargs: Any) -> _FakeProc:
+        captured_cmds.append(cmd)
+        return _FakeProc()
+
+    monkeypatch.setattr(
+        "app.agent.extensions.builtin.kb_tools_ext.asyncio.create_subprocess_exec",
+        _fake_exec,
+    )
+    rg_res = await reg.get("grep").execute({"pattern": "Target_Token"}, ctx)  # type: ignore[union-attr]
+    rg_data = json.loads(rg_res.content)
+    assert rg_data["engine"] == "ripgrep"
+    assert [m["path"] for m in rg_data["matches"]] == ["src/a.py"]
+    assert "--json" in captured_cmds[0]
+
+
+@pytest.mark.asyncio
+async def test_search_code_default_hybrid_and_real_freshness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    from app.models.index import RepoFile
+
+    src = tmp_path / "mod.py"
+    raw_v1 = b"def calc():\n    return 1\n"
+    src.write_bytes(raw_v1)
+
+    reg, _ = _make_runner()
+
+    # 1. 无索引时返回清晰的引导文案
+    no_idx = await reg.get("search_code").execute(  # type: ignore[union-attr]
+        {"query": "calc"},
+        ExtensionContext(workspace_root=tmp_path, conversation_id="conv-no-idx"),
+    )
+    assert no_idx.is_error is True
+    assert "grep" in no_idx.content
+
+    # 2. 验证默认走 hybrid，且用 RepoFile 检查新鲜度不再误报也不抛 Protocol 异常
+    seen_modes: list[str] = []
+    job_id = uuid.uuid4()
+    ws_id = uuid.uuid4()
+    repo_row = RepoFile(
+        id=uuid.uuid4(),
+        index_job_id=job_id,
+        workspace_id=ws_id,
+        path="mod.py",
+        language="python",
+        size_bytes=len(raw_v1),
+        content_hash=hashlib.sha256(raw_v1).hexdigest(),
+        indexed=True,
+        meta={"mtime_ns": src.stat().st_mtime_ns},
+    )
+
+    async def _fake_hybrid_search(
+        _db: Any, _job: Any, _query: str, **kwargs: Any
+    ) -> list[Any]:
+        seen_modes.append(str(kwargs.get("mode")))
+        return [
+            SimpleNamespace(
+                path="mod.py",
+                start_line=1,
+                end_line=2,
+                score=0.92,
+                symbol_name="calc",
+                content="def calc():\n    return 1",
+                content_hash="chunk-level-hash",
+                to_dict=lambda: {
+                    "chunk_id": "c1",
+                    "symbol_id": None,
+                    "path": "mod.py",
+                    "start_line": 1,
+                    "end_line": 2,
+                    "score": 0.92,
+                    "sources": ["vector", "keyword"],
+                    "symbol_name": "calc",
+                    "preview": "def calc():\n    return 1",
+                },
+            )
+        ]
+
+    class _FakeScalar:
+        def __init__(self, items: list[Any]) -> None:
+            self._items = items
+
+        def scalars(self) -> list[Any]:
+            return self._items
+
+    class _FakeDB:
+        async def __aenter__(self) -> Any:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def execute(self, *_args: Any, **_kwargs: Any) -> _FakeScalar:
+            return _FakeScalar([repo_row])
+
+    monkeypatch.setattr("app.agent.extensions.builtin.kb_tools_ext.hybrid_search", _fake_hybrid_search)
+    ctx_db = ExtensionContext(
+        workspace_root=tmp_path,
+        conversation_id="conv-sc",
+        index_job_id=job_id,
+        db=_FakeDB(),
+    )
+
+    fresh_res = await reg.get("search_code").execute({"query": "calc"}, ctx_db)  # type: ignore[union-attr]
+    fresh_data = json.loads(fresh_res.content)
+    assert seen_modes == ["hybrid"]
+    assert fresh_data["mode"] == "hybrid"
+    assert fresh_data["freshness_notice"] == ""
+
+    # 文件被外部修改后应准确提示过期
+    src.write_bytes(b"def calc():\n    return 99999\n")
+    stale_res = await reg.get("search_code").execute(  # type: ignore[union-attr]
+        {"query": "calc", "mode": "keyword"}, ctx_db
+    )
+    stale_data = json.loads(stale_res.content)
+    assert seen_modes[-1] == "keyword"
+    assert "mod.py" in stale_data["freshness_notice"]

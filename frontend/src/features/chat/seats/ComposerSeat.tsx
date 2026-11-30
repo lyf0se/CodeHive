@@ -342,7 +342,6 @@ export function ComposerSeat({
           <textarea
             ref={composerRef}
             value={input}
-            disabled={!hasIndex}
             onChange={(event) => {
               if (deleteArmed) setDeleteArmed(false);
               onInputChange(
@@ -443,17 +442,15 @@ export function ComposerSeat({
             }}
             rows={1}
             placeholder={
-              !hasIndex
-                ? t("chat.placeholderNoIndex")
-                : pending
-                  ? t("chat.queueInterjectPlaceholder")
-                  : activeMode?.type === "plan"
-                    ? "与智能体讨论实现方案，完成后将输出执行计划文档..."
-                    : activeMode?.type === "goal"
-                      ? "输入长程自主运行目标，智能体将自主推进直到目标达成..."
-                      : activeMode?.type === "skill"
-                        ? `针对 /${activeMode.name} 技能提出具体需求...`
-                        : t("chat.composerPlaceholder")
+              pending
+                ? t("chat.queueInterjectPlaceholder")
+                : activeMode?.type === "plan"
+                  ? "与智能体讨论实现方案，完成后将输出执行计划文档..."
+                  : activeMode?.type === "goal"
+                    ? "输入长程自主运行目标，智能体将自主推进直到目标达成..."
+                    : activeMode?.type === "skill"
+                      ? `针对 /${activeMode.name} 技能提出具体需求...`
+                      : t("chat.composerPlaceholder")
             }
             className={cn(
               "flex-1 min-w-[120px] resize-none border-0 bg-transparent px-1 py-0.5 text-ui leading-relaxed outline-none shadow-none",
@@ -702,7 +699,7 @@ export function ComposerSeat({
               <button
                 type="button"
                 onClick={onSendPlain}
-                disabled={!hasIndex || (!input.trim() && !activeMode) || runPending}
+                disabled={(!input.trim() && !activeMode) || runPending}
                 title={t("chat.send")}
                 aria-label={t("chat.send")}
                 className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent text-ink-950 transition hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-40"

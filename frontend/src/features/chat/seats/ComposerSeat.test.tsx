@@ -29,6 +29,7 @@ function renderSeat(overrides: {
   onInterject?: () => void;
   onStop?: () => void;
   pending?: boolean;
+  hasIndex?: boolean;
   activeMode?: { type: "plan" | "goal" | "skill"; name?: string } | null;
   onClearMode?: () => void;
   requireIsolation?: boolean;
@@ -40,7 +41,7 @@ function renderSeat(overrides: {
       composerRef={{ current: null }}
       onInputChange={overrides.onInputChange ?? vi.fn()}
       pending={overrides.pending ?? false}
-      hasIndex
+      hasIndex={overrides.hasIndex ?? true}
       hasConversation
       sendBehavior="queue"
       queued={[
@@ -113,6 +114,22 @@ describe("ComposerSeat", () => {
     // 没有激活时，不展示任何胶囊，也不存在常驻切换条
     expect(screen.queryByTestId("composer-mode-chip")).toBeNull();
     expect(screen.queryByRole("button", { name: "计划" })).toBeNull();
+  });
+
+  it("未建索引（hasIndex=false）时仍允许输入与发送消息", async () => {
+    const user = userEvent.setup();
+    const onSendPlain = vi.fn();
+    renderSeat({ hasIndex: false, input: "直接用 grep 帮我定位", onSendPlain });
+
+    const textarea = screen.getByPlaceholderText(
+      "描述你想要构建的内容，/ 调用指令，@ 文件或对话",
+    );
+    expect(textarea).not.toBeDisabled();
+
+    const sendBtn = screen.getByRole("button", { name: "发送" });
+    expect(sendBtn).not.toBeDisabled();
+    await user.click(sendBtn);
+    expect(onSendPlain).toHaveBeenCalledTimes(1);
   });
 
   it("激活命令时渲染内联胶囊（无删除叉），按两次退格键触发 onClearMode", async () => {

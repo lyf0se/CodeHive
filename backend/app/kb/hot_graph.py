@@ -427,6 +427,14 @@ class DebouncedIndexScheduler:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._lock = threading.Lock()
 
+    def set_on_flush(
+        self,
+        callback: Callable[[uuid.UUID, Path, set[str]], Awaitable[Any]] | None,
+    ) -> None:
+        """动态挂载或卸载防抖到期时的冷层增量刷新回调。"""
+        with self._lock:
+            self._on_flush = callback
+
     def mark_dirty(
         self,
         workspace_id: uuid.UUID | str,
@@ -491,11 +499,12 @@ class DebouncedIndexScheduler:
                 handle.cancel()
             paths = self._pending.pop(ws_id, set())
             root_path = self._roots.pop(ws_id, None)
+            on_flush = self._on_flush
 
         if not paths:
             return set()
 
-        if self._on_flush is None:
+        if on_flush is None:
             logger.debug(
                 "未配置 on_flush 回调，跳过冷层刷新: workspace=%s paths=%s",
                 ws_id,
@@ -505,7 +514,7 @@ class DebouncedIndexScheduler:
 
         target_root = root_path if root_path is not None else Path(".")
         try:
-            await self._on_flush(ws_id, target_root, set(paths))
+            await on_flush(ws_id, target_root, set(paths))
         except Exception:
             logger.warning(
                 "防抖冷层刷新回调失败: workspace=%s paths=%s",

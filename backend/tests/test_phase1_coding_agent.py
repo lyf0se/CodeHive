@@ -229,6 +229,21 @@ async def test_prepare_chat_unit_static_prefix_and_auto_retrieve_without_db(
     assert len(prepared.hits) == 1
     assert any(c.path == "app/router.py" for c in prepared.citations)
 
+    # 无活动索引时也应允许直接进入对话，跳过 RAG 检索并保留实时工具指引
+    no_index_ws = SimpleNamespace(
+        id=uuid.uuid4(),
+        root_path=str(tmp_path),
+        active_index_job_id=None,
+    )
+    no_idx_prepared = await chat_prepare.prepare_chat(
+        _FakeDB(),  # type: ignore[arg-type]
+        no_index_ws,  # type: ignore[arg-type]
+        ChatRequest(message="直接用 grep 帮我找一下 route", auto_retrieve=True),
+    )
+    assert no_idx_prepared.index_job_id is None
+    assert no_idx_prepared.hits == []
+    assert "优先使用 `grep`" in no_idx_prepared.messages[0]["content"]
+
 
 # -------------------------------------------------------------- compaction_ext
 

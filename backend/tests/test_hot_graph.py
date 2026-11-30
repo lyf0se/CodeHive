@@ -9,6 +9,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -761,3 +762,75 @@ async def test_explore_hybrid_search_and_from_to_with_hot_overlay(
         assert res.freshness.stale == []
     finally:
         hot.clear_workspace(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_scheduler_set_on_flush_and_trigger_incremental_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import index_service
+
+    ws_id = uuid.uuid4()
+    other_dir = tmp_path / "worktree-copy"
+    other_dir.mkdir()
+
+    # 1. DebouncedIndexScheduler.set_on_flush 支持动态挂载与卸载
+    calls: list[tuple[uuid.UUID, Path, set[str]]] = []
+
+    async def _cb(wid: uuid.UUID, r: Path, paths: set[str]) -> None:
+        calls.append((wid, r, paths))
+
+    scheduler = DebouncedIndexScheduler()
+    scheduler.set_on_flush(_cb)
+    scheduler.mark_dirty(ws_id, tmp_path, "a.py", delay_s=60.0)
+    flushed = await scheduler.flush_now(ws_id)
+    assert flushed == {"a.py"}
+    assert len(calls) == 1
+    scheduler.set_on_flush(None)
+
+    # 2. trigger_incremental_refresh 校验：无索引跳过、worktree 路径不一致跳过、有索引且路径一致才触发
+    state: dict[str, Any] = {
+        "workspace": SimpleNamespace(
+            id=ws_id,
+            root_path=str(tmp_path),
+            active_index_job_id=None,
+        ),
+        "started": [],
+        "ran": [],
+    }
+
+    class _FakeSession:
+        async def __aenter__(self) -> Any:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def get(self, _model: Any, target_id: uuid.UUID) -> Any:
+            return state["workspace"] if target_id == ws_id else None
+
+    async def _fake_start_index(_db: Any, ws: Any, *, force: bool = False) -> Any:
+        state["started"].append((ws.id, force))
+        return SimpleNamespace(id=uuid.uuid4())
+
+    async def _fake_run_index_job(job_id: uuid.UUID) -> None:
+        state["ran"].append(job_id)
+
+    monkeypatch.setattr(index_service, "SessionLocal", lambda: _FakeSession())
+    monkeypatch.setattr(index_service, "start_index", _fake_start_index)
+    monkeypatch.setattr(index_service, "run_index_job", _fake_run_index_job)
+
+    # 无 active_index_job_id 不触发
+    assert await index_service.trigger_incremental_refresh(ws_id, tmp_path, {"a.py"}) is False
+    assert state["started"] == []
+
+    # 有索引但路径落在 worktree 副本，不触发
+    state["workspace"].active_index_job_id = uuid.uuid4()
+    assert await index_service.trigger_incremental_refresh(ws_id, other_dir, {"a.py"}) is False
+    assert state["started"] == []
+
+    # 路径匹配且有索引，触发非强制增量刷新
+    assert await index_service.trigger_incremental_refresh(ws_id, tmp_path, {"a.py"}) is True
+    await asyncio.sleep(0)
+    assert state["started"] == [(ws_id, False)]
+    assert len(state["ran"]) == 1

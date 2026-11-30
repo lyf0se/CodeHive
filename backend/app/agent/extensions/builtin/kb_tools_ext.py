@@ -9,11 +9,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import fnmatch
+import json
 import logging
+import os
 import re
+import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+
+from sqlalchemy import select
 
 from app.agent.extensions.api import Extension, ExtensionAPI, ExtensionContext
 from app.agent.tools.base import ToolDefinition, ToolExecutionResult
@@ -29,10 +36,12 @@ from app.core.security import (
     should_ignore_path,
 )
 from app.kb.explore import explore as kb_explore
-from app.kb.freshness import IndexedFile, check_files as kb_check_files
-from app.kb.hot_graph import get_hot_graph, get_index_scheduler
+from app.kb.freshness import FreshnessReport, check_files as kb_check_files
+from app.kb.gitignore import GitIgnoreMatcher
+from app.kb.hot_graph import _norm_path, get_hot_graph, get_index_scheduler
 from app.kb.patch import PatchError, apply_patch as apply_unified_patch, strip_code_fence
-from app.kb.retrieval import hybrid_search, pack_context, rerank_preferred
+from app.kb.retrieval import SEARCH_MODES, hybrid_search, pack_context, rerank_preferred
+from app.models.index import RepoFile
 
 from .approval import extract_write_paths
 from .guard_ext import record_file_read
@@ -42,6 +51,8 @@ logger = logging.getLogger(__name__)
 _MAX_DIR_ENTRIES = 200
 _MAX_EXPLORE_CHARS = 30_000
 _MAX_GREP_FILE_BYTES = 1_000_000
+_GREP_OUTPUT_MODES = ("content", "files_with_matches", "count")
+_RG_TIMEOUT_SECONDS = 15.0
 
 
 def _resolve_root(ctx: ExtensionContext) -> Path:
@@ -53,19 +64,405 @@ def _rel_posix(root: Path, target: Path) -> str:
     return "." if not rel else rel
 
 
-def _is_ignored_or_sensitive(root: Path, item: Path) -> bool:
+def _is_ignored_or_sensitive(
+    root: Path,
+    item: Path,
+    *,
+    gitignore: GitIgnoreMatcher | None = None,
+    is_dir: bool | None = None,
+) -> bool:
     rel = _rel_posix(root, item)
     if rel == ".":
         return False
+    # 安全优先：敏感路径与硬编码忽略目录/后缀始终最先拦截，不受 .gitignore `!` 否定规则影响
     if is_sensitive_relative_path(rel):
         return True
+    item_is_dir = item.is_dir() if is_dir is None else is_dir
     parts = [p for p in rel.split("/") if p]
     for idx, part in enumerate(parts):
-        is_dir = idx < len(parts) - 1 or item.is_dir()
-        suffix = "" if is_dir else Path(part).suffix.lower()
-        if should_ignore_path(part, suffix=suffix, is_dir=is_dir):
+        part_is_dir = idx < len(parts) - 1 or item_is_dir
+        suffix = "" if part_is_dir else Path(part).suffix.lower()
+        if should_ignore_path(part, suffix=suffix, is_dir=part_is_dir):
             return True
+    if gitignore is not None and gitignore.is_ignored(rel, is_dir=item_is_dir):
+        return True
     return False
+
+
+def _match_include_glob(rel_posix: str, filename: str, include_glob: str) -> bool:
+    if not include_glob:
+        return True
+    # 支持 "*.py"（按文件名）与 "src/*.py"（按相对路径）两种常见过滤形式
+    if "/" in include_glob:
+        return fnmatch.fnmatch(rel_posix, include_glob)
+    return fnmatch.fnmatch(filename, include_glob) or fnmatch.fnmatch(rel_posix, include_glob)
+
+
+def _list_dir_sync(root: Path, target: Path, depth: int) -> tuple[list[dict[str, str]], bool]:
+    gitignore = GitIgnoreMatcher(root)
+    entries: list[dict[str, str]] = []
+    truncated = False
+
+    def _walk(curr: Path, curr_depth: int, prefix: str) -> None:
+        nonlocal truncated
+        if curr_depth > depth or truncated:
+            return
+        try:
+            children = sorted(curr.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+        except OSError:
+            return
+        for child in children:
+            is_dir = child.is_dir()
+            if _is_ignored_or_sensitive(root, child, gitignore=gitignore, is_dir=is_dir):
+                continue
+            display = f"{prefix}/{child.name}" if prefix else child.name
+            entries.append({"name": display, "type": "dir" if is_dir else "file"})
+            if len(entries) >= _MAX_DIR_ENTRIES:
+                truncated = True
+                return
+            if is_dir and curr_depth < depth:
+                _walk(child, curr_depth + 1, display)
+
+    _walk(target, 1, "")
+    return entries, truncated
+
+
+def _glob_sync(root: Path, base: Path, pattern: str, max_results: int) -> tuple[list[str], bool]:
+    gitignore = GitIgnoreMatcher(root)
+    files: list[str] = []
+    truncated = False
+    for match in sorted(base.glob(pattern), key=lambda p: p.as_posix()):
+        if not match.is_file():
+            continue
+        try:
+            resolved = match.resolve()
+        except OSError:
+            continue
+        if resolved != root and root not in resolved.parents:
+            continue
+        if _is_ignored_or_sensitive(root, resolved, gitignore=gitignore, is_dir=False):
+            continue
+        files.append(_rel_posix(root, resolved))
+        if len(files) >= max_results:
+            truncated = True
+            break
+    return files, truncated
+
+
+def _walk_grep_candidates(
+    root: Path,
+    target: Path,
+    include_glob: str,
+    gitignore: GitIgnoreMatcher,
+) -> list[Path]:
+    """剪枝遍历搜索目标目录，跳过忽略目录与 `.gitignore` 命中路径。"""
+    candidates: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(target):
+        curr_dir = Path(dirpath)
+        # 原地剪枝，避免深入 node_modules / .venv / 构建产物等大目录
+        kept_dirs: list[str] = []
+        for name in sorted(dirnames):
+            child_dir = curr_dir / name
+            try:
+                resolved_dir = child_dir.resolve()
+            except OSError:
+                continue
+            if resolved_dir != root and root not in resolved_dir.parents:
+                continue
+            if _is_ignored_or_sensitive(root, resolved_dir, gitignore=gitignore, is_dir=True):
+                continue
+            kept_dirs.append(name)
+        dirnames[:] = kept_dirs
+
+        for filename in sorted(filenames):
+            file_path = curr_dir / filename
+            try:
+                resolved_file = file_path.resolve()
+            except OSError:
+                continue
+            if resolved_file != root and root not in resolved_file.parents:
+                continue
+            if _is_ignored_or_sensitive(root, resolved_file, gitignore=gitignore, is_dir=False):
+                continue
+            rel = _rel_posix(root, resolved_file)
+            if not _match_include_glob(rel, filename, include_glob):
+                continue
+            candidates.append(resolved_file)
+    return candidates
+
+
+def _grep_python_sync(
+    *,
+    root: Path,
+    target: Path,
+    regex: re.Pattern[str],
+    include_glob: str,
+    max_results: int,
+    output_mode: str,
+    context_lines: int,
+) -> dict[str, Any]:
+    """Python 线程池回退引擎：兼容无 ripgrep 环境并严格遵守安全与忽略规则。"""
+    gitignore = GitIgnoreMatcher(root)
+    if target.is_file():
+        candidates = (
+            []
+            if _is_ignored_or_sensitive(root, target, gitignore=gitignore, is_dir=False)
+            else [target]
+        )
+    else:
+        candidates = _walk_grep_candidates(root, target, include_glob, gitignore)
+
+    matches: list[dict[str, Any]] = []
+    files: list[str] = []
+    counts: list[dict[str, Any]] = []
+    total_matches = 0
+    truncated = False
+
+    for file_path in candidates:
+        try:
+            if file_path.stat().st_size > _MAX_GREP_FILE_BYTES:
+                continue
+            raw = file_path.read_bytes()
+        except OSError:
+            continue
+        if is_binary_bytes(raw):
+            continue
+        rel = _rel_posix(root, file_path)
+        lines = raw.decode("utf-8", errors="replace").splitlines()
+
+        if output_mode == "files_with_matches":
+            if any(regex.search(line) for line in lines):
+                files.append(rel)
+                if len(files) >= max_results:
+                    truncated = True
+                    break
+            continue
+
+        if output_mode == "count":
+            hit_count = sum(1 for line in lines if regex.search(line))
+            if hit_count > 0:
+                counts.append({"path": rel, "count": hit_count})
+                total_matches += hit_count
+                if len(counts) >= max_results:
+                    truncated = True
+                    break
+            continue
+
+        for idx, line in enumerate(lines):
+            if regex.search(line):
+                entry: dict[str, Any] = {
+                    "path": rel,
+                    "line": idx + 1,
+                    "text": redact_secrets(line[:400]),
+                }
+                if context_lines > 0:
+                    start_ctx = max(0, idx - context_lines)
+                    end_ctx = min(len(lines), idx + context_lines + 1)
+                    entry["before"] = [redact_secrets(ln[:400]) for ln in lines[start_ctx:idx]]
+                    entry["after"] = [redact_secrets(ln[:400]) for ln in lines[idx + 1 : end_ctx]]
+                matches.append(entry)
+                if len(matches) >= max_results:
+                    truncated = True
+                    break
+        if truncated:
+            break
+
+    if output_mode == "files_with_matches":
+        return {
+            "files": files,
+            "count": len(files),
+            "truncated": truncated,
+            "engine": "python",
+        }
+    if output_mode == "count":
+        return {
+            "counts": counts,
+            "total_matches": total_matches,
+            "count": len(counts),
+            "truncated": truncated,
+            "engine": "python",
+        }
+    return {
+        "matches": matches,
+        "count": len(matches),
+        "truncated": truncated,
+        "engine": "python",
+    }
+
+
+async def _grep_with_ripgrep(
+    *,
+    rg_bin: str,
+    root: Path,
+    target: Path,
+    pattern: str,
+    include_glob: str,
+    max_results: int,
+    output_mode: str,
+    case_sensitive: bool,
+    context_lines: int,
+) -> dict[str, Any] | None:
+    """使用系统 ripgrep 执行结构化搜索；失败或超时时返回 None 由调用方平滑回退。"""
+    cmd: list[str] = [
+        rg_bin,
+        "--no-messages",
+        "--color=never",
+        f"--max-filesize={_MAX_GREP_FILE_BYTES}",
+        "--glob",
+        "!.git/**",
+        "--glob",
+        "!.env*",
+    ]
+    if not case_sensitive:
+        cmd.append("--ignore-case")
+    if include_glob:
+        cmd.extend(["--glob", include_glob])
+    if output_mode == "files_with_matches":
+        cmd.append("--files-with-matches")
+    elif output_mode == "count":
+        cmd.append("--count-matches")
+    else:
+        cmd.append("--json")
+        if context_lines > 0:
+            cmd.extend(["--context", str(context_lines)])
+    cmd.extend(["--", pattern, str(target)])
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(root),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=_RG_TIMEOUT_SECONDS)
+    except Exception:
+        logger.debug("ripgrep subprocess failed, falling back to python", exc_info=True)
+        return None
+
+    # rg 退出码：0=有命中，1=无命中，>=2=报错（例如不兼容的 PCRE 特性）
+    if proc.returncode not in (0, 1):
+        return None
+
+    text = stdout_bytes.decode("utf-8", errors="replace")
+
+    def _safe_rel(raw_path: str) -> str | None:
+        if not raw_path:
+            return None
+        try:
+            resolved = resolve_within(root, raw_path)
+        except (PathEscapeError, OSError, ValueError):
+            return None
+        if _is_ignored_or_sensitive(root, resolved, is_dir=False):
+            return None
+        return _rel_posix(root, resolved)
+
+    if output_mode == "files_with_matches":
+        files: list[str] = []
+        truncated = False
+        for line in text.splitlines():
+            rel = _safe_rel(line.strip())
+            if rel is None:
+                continue
+            files.append(rel)
+            if len(files) >= max_results:
+                truncated = True
+                break
+        return {
+            "files": files,
+            "count": len(files),
+            "truncated": truncated,
+            "engine": "ripgrep",
+        }
+
+    if output_mode == "count":
+        counts: list[dict[str, Any]] = []
+        total_matches = 0
+        truncated = False
+        for line in text.splitlines():
+            if ":" not in line:
+                continue
+            raw_path, raw_num = line.rsplit(":", 1)
+            if target.is_file() and not raw_num.strip().isdigit():
+                continue
+            try:
+                num = int(raw_num.strip())
+            except ValueError:
+                continue
+            rel = _rel_posix(root, target) if target.is_file() else _safe_rel(raw_path.strip())
+            if rel is None or num <= 0:
+                continue
+            counts.append({"path": rel, "count": num})
+            total_matches += num
+            if len(counts) >= max_results:
+                truncated = True
+                break
+        return {
+            "counts": counts,
+            "total_matches": total_matches,
+            "count": len(counts),
+            "truncated": truncated,
+            "engine": "ripgrep",
+        }
+
+    # content 模式解析 rg --json 输出，关联上下文字段 before/after
+    matches: list[dict[str, Any]] = []
+    truncated = False
+    pending_before: dict[str, list[str]] = {}
+    last_match_by_file: dict[str, dict[str, Any]] = {}
+    for raw_line in text.splitlines():
+        if not raw_line.strip():
+            continue
+        try:
+            event = json.loads(raw_line)
+        except ValueError:
+            continue
+        kind = event.get("type")
+        data = event.get("data") or {}
+        if kind not in ("match", "context"):
+            continue
+        raw_path = ((data.get("path") or {}).get("text") or "").strip()
+        rel = _safe_rel(raw_path)
+        if rel is None:
+            continue
+        line_num = int(data.get("line_number") or 0)
+        line_text = ((data.get("lines") or {}).get("text") or "").rstrip("\r\n")
+        safe_line = redact_secrets(line_text[:400])
+
+        if kind == "context":
+            last_entry = last_match_by_file.get(rel)
+            if (
+                last_entry is not None
+                and context_lines > 0
+                and 0 < line_num - last_entry["line"] <= context_lines
+            ):
+                last_entry.setdefault("after", []).append(safe_line)
+            else:
+                buf = pending_before.setdefault(rel, [])
+                buf.append(safe_line)
+                if context_lines > 0 and len(buf) > context_lines:
+                    del buf[:-context_lines]
+            continue
+
+        entry: dict[str, Any] = {
+            "path": rel,
+            "line": line_num,
+            "text": safe_line,
+        }
+        if context_lines > 0:
+            entry["before"] = pending_before.pop(rel, [])[-context_lines:]
+            entry["after"] = []
+        matches.append(entry)
+        last_match_by_file[rel] = entry
+        if len(matches) >= max_results:
+            truncated = True
+            break
+
+    return {
+        "matches": matches,
+        "count": len(matches),
+        "truncated": truncated,
+        "engine": "ripgrep",
+    }
 
 
 @asynccontextmanager
@@ -94,30 +491,7 @@ async def _exec_list_dir(args: dict[str, Any], ctx: ExtensionContext) -> ToolExe
         )
 
     depth = max(1, min(int(args.get("depth") or 1), 4))
-    entries: list[dict[str, str]] = []
-    truncated = False
-
-    def _walk(curr: Path, curr_depth: int, prefix: str) -> None:
-        nonlocal truncated
-        if curr_depth > depth or truncated:
-            return
-        try:
-            children = sorted(curr.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
-        except OSError:
-            return
-        for child in children:
-            if _is_ignored_or_sensitive(root, child):
-                continue
-            display = f"{prefix}/{child.name}" if prefix else child.name
-            is_dir = child.is_dir()
-            entries.append({"name": display, "type": "dir" if is_dir else "file"})
-            if len(entries) >= _MAX_DIR_ENTRIES:
-                truncated = True
-                return
-            if is_dir and curr_depth < depth:
-                _walk(child, curr_depth + 1, display)
-
-    _walk(target, 1, "")
+    entries, truncated = await asyncio.to_thread(_list_dir_sync, root, target, depth)
     return ToolExecutionResult.ok_json(
         {
             "ok": True,
@@ -145,28 +519,10 @@ async def _exec_glob(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecuti
         return ToolExecutionResult.error_json(f"directory not found: {_rel_posix(root, base)}")
 
     max_results = max(1, min(int(args.get("max_results") or 100), 300))
-    files: list[str] = []
-    truncated = False
     try:
-        iterator = base.glob(pattern)
+        files, truncated = await asyncio.to_thread(_glob_sync, root, base, pattern, max_results)
     except ValueError as exc:
         return ToolExecutionResult.error_json(f"invalid glob pattern: {exc}")
-
-    for match in sorted(iterator, key=lambda p: p.as_posix()):
-        if not match.is_file():
-            continue
-        try:
-            resolved = match.resolve()
-        except OSError:
-            continue
-        if resolved != root and root not in resolved.parents:
-            continue
-        if _is_ignored_or_sensitive(root, resolved):
-            continue
-        files.append(_rel_posix(root, resolved))
-        if len(files) >= max_results:
-            truncated = True
-            break
 
     return ToolExecutionResult.ok_json(
         {
@@ -183,8 +539,21 @@ async def _exec_grep(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecuti
     pattern = str(args.get("pattern") or "")
     if not pattern:
         return ToolExecutionResult.error_json("pattern is required")
+
+    output_mode = str(args.get("output_mode") or "content").strip().lower()
+    if output_mode not in _GREP_OUTPUT_MODES:
+        return ToolExecutionResult.error_json(
+            f"unsupported output_mode: {output_mode}. expected one of {', '.join(_GREP_OUTPUT_MODES)}"
+        )
+
+    raw_case = args.get("case_sensitive")
+    case_sensitive = True if raw_case is None else bool(raw_case)
+    context_lines = max(0, min(int(args.get("context_lines") or 0), 5))
+    if output_mode != "content":
+        context_lines = 0
+
     try:
-        regex = re.compile(pattern)
+        regex = re.compile(pattern, 0 if case_sensitive else re.IGNORECASE)
     except re.error as exc:
         return ToolExecutionResult.error_json(f"invalid regex pattern: {exc}")
 
@@ -201,58 +570,73 @@ async def _exec_grep(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecuti
     if not target.exists():
         return ToolExecutionResult.error_json(f"path not found: {_rel_posix(root, target)}")
 
-    if target.is_file():
-        rel = _rel_posix(root, target)
-        if is_sensitive_relative_path(rel):
+    if target.is_file() and is_sensitive_relative_path(_rel_posix(root, target)):
+        if output_mode == "files_with_matches":
             return ToolExecutionResult.ok_json(
-                {"ok": True, "pattern": pattern, "matches": [], "truncated": False}
+                {
+                    "ok": True,
+                    "pattern": pattern,
+                    "output_mode": output_mode,
+                    "files": [],
+                    "count": 0,
+                    "truncated": False,
+                }
             )
-        candidates = [target]
-    else:
-        candidates = sorted(
-            (p for p in target.rglob(include_glob or "*") if p.is_file()),
-            key=lambda p: p.as_posix(),
+        if output_mode == "count":
+            return ToolExecutionResult.ok_json(
+                {
+                    "ok": True,
+                    "pattern": pattern,
+                    "output_mode": output_mode,
+                    "counts": [],
+                    "total_matches": 0,
+                    "count": 0,
+                    "truncated": False,
+                }
+            )
+        return ToolExecutionResult.ok_json(
+            {
+                "ok": True,
+                "pattern": pattern,
+                "output_mode": output_mode,
+                "matches": [],
+                "count": 0,
+                "truncated": False,
+            }
         )
 
-    matches: list[dict[str, Any]] = []
-    truncated = False
-
-    for file_path in candidates:
-        if _is_ignored_or_sensitive(root, file_path):
-            continue
-        try:
-            if file_path.stat().st_size > _MAX_GREP_FILE_BYTES:
-                continue
-            raw = file_path.read_bytes()
-        except OSError:
-            continue
-        if is_binary_bytes(raw):
-            continue
-        rel = _rel_posix(root, file_path)
-        for lineno, line in enumerate(
-            raw.decode("utf-8", errors="replace").splitlines(), start=1
-        ):
-            if regex.search(line):
-                matches.append(
-                    {
-                        "path": rel,
-                        "line": lineno,
-                        "text": redact_secrets(line[:400]),
-                    }
-                )
-                if len(matches) >= max_results:
-                    truncated = True
-                    break
-        if truncated:
-            break
+    payload: dict[str, Any] | None = None
+    rg_bin = shutil.which("rg")
+    if rg_bin:
+        payload = await _grep_with_ripgrep(
+            rg_bin=rg_bin,
+            root=root,
+            target=target,
+            pattern=pattern,
+            include_glob=include_glob,
+            max_results=max_results,
+            output_mode=output_mode,
+            case_sensitive=case_sensitive,
+            context_lines=context_lines,
+        )
+    if payload is None:
+        payload = await asyncio.to_thread(
+            _grep_python_sync,
+            root=root,
+            target=target,
+            regex=regex,
+            include_glob=include_glob,
+            max_results=max_results,
+            output_mode=output_mode,
+            context_lines=context_lines,
+        )
 
     return ToolExecutionResult.ok_json(
         {
             "ok": True,
             "pattern": pattern,
-            "matches": matches,
-            "count": len(matches),
-            "truncated": truncated,
+            "output_mode": output_mode,
+            **payload,
         }
     )
 
@@ -341,28 +725,61 @@ async def _exec_search_code(args: dict[str, Any], ctx: ExtensionContext) -> Tool
     if not query:
         return ToolExecutionResult.error_json("query is required")
     if ctx.index_job_id is None:
-        return ToolExecutionResult.error_json("workspace has no active index")
+        return ToolExecutionResult.error_json(
+            "workspace has no active index; use grep, glob, list_dir, and read_file directly or build an index first"
+        )
+
+    mode = str(args.get("mode") or "hybrid").strip().lower()
+    if mode not in SEARCH_MODES:
+        return ToolExecutionResult.error_json(
+            f"unsupported search mode: {mode}. expected one of {', '.join(SEARCH_MODES)}"
+        )
 
     root = _resolve_root(ctx)
     top_k = max(1, min(int(args.get("top_k") or 8), 20))
+    hot = get_hot_graph()
+    report: FreshnessReport | None = None
+
     async with _maybe_db_session(ctx) as session:
         hits = await hybrid_search(
             session,
             ctx.index_job_id,
             query,
             top_k=top_k,
+            mode=mode,  # type: ignore[arg-type]
             rerank=rerank_preferred(),
         )
-    indexed_files = [
-        IndexedFile(
-            path=h.path,
-            size_bytes=0,
-            content_hash=getattr(h, "content_hash", "") or "",
-        )
-        for h in hits
-        if getattr(h, "content_hash", "")
-    ]
-    report = await kb_check_files(root, indexed_files) if indexed_files else None
+        if hits:
+            unique_paths = list(dict.fromkeys(h.path for h in hits if h.path))
+            repo_rows: list[RepoFile] = []
+            if unique_paths:
+                try:
+                    repo_rows = list(
+                        (
+                            await session.execute(
+                                select(RepoFile).where(
+                                    RepoFile.index_job_id == ctx.index_job_id,
+                                    RepoFile.path.in_(unique_paths),
+                                )
+                            )
+                        ).scalars()
+                    )
+                except Exception:
+                    # 兼容单元测试中仅模拟检索查询的简化会话桩
+                    logger.debug("search_code freshness lookup skipped", exc_info=True)
+            if repo_rows:
+                fresh_hot_paths = await asyncio.to_thread(
+                    lambda: {_norm_path(p) for p in unique_paths if hot.is_snapshot_fresh(root, p)}
+                )
+                cold_rows = [row for row in repo_rows if _norm_path(row.path) not in fresh_hot_paths]
+                report = await kb_check_files(root, cold_rows)
+                if fresh_hot_paths:
+                    if report.stale:
+                        report.stale = [
+                            item for item in report.stale if _norm_path(item) not in fresh_hot_paths
+                        ]
+                    report.checked += len(fresh_hot_paths)
+
     citations = [
         {
             "path": h.path,
@@ -377,6 +794,7 @@ async def _exec_search_code(args: dict[str, Any], ctx: ExtensionContext) -> Tool
         {
             "ok": True,
             "query": query,
+            "mode": mode,
             "hits": [h.to_dict() for h in hits],
             "context": pack_context(hits) if hits else "",
             "freshness_notice": report.notice() if report else "",
@@ -583,14 +1001,21 @@ class KBToolsExtension(Extension):
                 name="grep",
                 label="正则搜索",
                 read_only=True,
-                description="使用正则表达式在工作区文本文件中搜索匹配行，自动跳过二进制与敏感文件。",
+                description="使用正则表达式在工作区文本文件中实时搜索（优先 ripgrep，遵循 .gitignore，自动跳过二进制与敏感文件）。",
                 parameters={
                     "type": "object",
                     "properties": {
                         "pattern": {"type": "string", "description": "正则表达式"},
                         "path": {"type": "string", "description": "搜索目录或单文件路径，默认 '.'"},
                         "include": {"type": "string", "description": "可选文件通配过滤（如 *.py）"},
-                        "max_results": {"type": "integer", "description": "最大匹配条数，默认 50"},
+                        "max_results": {"type": "integer", "description": "最大返回条数，默认 50（上限 200）"},
+                        "output_mode": {
+                            "type": "string",
+                            "enum": ["content", "files_with_matches", "count"],
+                            "description": "输出模式：content（匹配行，默认）、files_with_matches（仅命中文件列表）、count（按文件统计次数）",
+                        },
+                        "case_sensitive": {"type": "boolean", "description": "是否区分大小写，默认 true"},
+                        "context_lines": {"type": "integer", "description": "匹配行前后上下文行数（0-5），仅 content 模式有效"},
                     },
                     "required": ["pattern"],
                 },
@@ -624,12 +1049,17 @@ class KBToolsExtension(Extension):
                 name="search_code",
                 label="语义检索",
                 read_only=True,
-                description="在当前活动索引快照上执行向量+关键词+图融合检索，返回相关代码片段与新鲜度提示。",
+                description="在当前活动索引快照上执行代码检索（默认 hybrid：向量+关键词+符号+图融合），返回相关代码片段与新鲜度提示。",
                 parameters={
                     "type": "object",
                     "properties": {
                         "query": {"type": "string", "description": "检索查询语句"},
                         "top_k": {"type": "integer", "description": "返回结果条数，默认 8"},
+                        "mode": {
+                            "type": "string",
+                            "enum": ["hybrid", "vector", "keyword"],
+                            "description": "检索模式：hybrid（默认融合检索）、vector（纯向量语义）、keyword（仅关键词与符号名）",
+                        },
                     },
                     "required": ["query"],
                 },

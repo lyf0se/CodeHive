@@ -49,6 +49,54 @@ def _split(text: str, max_chars: int) -> list[str]:
     return windows
 
 
+def _split_lines_with_span(
+    body_lines: list[str],
+    base_start_line: int,
+    max_chars: int,
+    overlap_lines: int = 5,
+) -> list[tuple[str, int, int]]:
+    """按完整行边界切分超长符号，保留少量重叠上下文并精确计算子块起止行号。"""
+    if not body_lines:
+        return []
+    full_text = "\n".join(body_lines)
+    if len(full_text) <= max_chars:
+        return [(full_text, base_start_line, base_start_line + len(body_lines) - 1)]
+
+    windows: list[tuple[str, int, int]] = []
+    total = len(body_lines)
+    idx = 0
+    while idx < total:
+        line = body_lines[idx]
+        # 单行本身超出预算时按字符切分，保证游标持续推进且行号仍落在该行
+        if len(line) > max_chars:
+            for part in _split(line, max_chars):
+                windows.append((part, base_start_line + idx, base_start_line + idx))
+            idx += 1
+            continue
+
+        end_idx = idx
+        acc_len = 0
+        while end_idx < total:
+            next_line = body_lines[end_idx]
+            added = len(next_line) + (1 if end_idx > idx else 0)
+            if end_idx > idx and acc_len + added > max_chars:
+                break
+            acc_len += added
+            end_idx += 1
+            if acc_len >= max_chars:
+                break
+
+        chunk_text = "\n".join(body_lines[idx:end_idx])
+        part_start = base_start_line + idx
+        part_end = base_start_line + end_idx - 1
+        windows.append((chunk_text, part_start, part_end))
+        if end_idx >= total:
+            break
+        # 向前保留少量重叠行以维持上下文连贯，同时强制窗口至少推进 1 行
+        idx = max(idx + 1, end_idx - max(0, overlap_lines))
+    return windows
+
+
 def build_window_chunks(
     path: str,
     language: str,
@@ -120,19 +168,22 @@ def build_chunks(
         end = min(len(lines), symbol.end_line)
         if end < start:
             continue
-        body = "\n".join(lines[start - 1 : end])
+        symbol_lines = lines[start - 1 : end]
+        body = "\n".join(symbol_lines)
         if not body.strip():
             continue
         header = _header(parsed.path, symbol, parsed.language)
-        for index, window in enumerate(_split(body, max_chars)):
+        for index, (window, part_start, part_end) in enumerate(
+            _split_lines_with_span(symbol_lines, start, max_chars)
+        ):
             content = header + window
             chunks.append(
                 CodeChunk(
                     path=parsed.path,
                     language=parsed.language,
                     content=content,
-                    start_line=start,
-                    end_line=end,
+                    start_line=part_start,
+                    end_line=part_end,
                     token_count=estimate_tokens(content),
                     content_hash=_hash(content),
                     symbol_qualified_name=symbol.qualified_name,

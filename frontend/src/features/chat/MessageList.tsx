@@ -156,9 +156,7 @@ export function MessageList({
                         }
                         void home.onSend(suggestion.text);
                       }}
-                      disabled={
-                        pending || (!home.hasIndex && !suggestion.conversationId)
-                      }
+                      disabled={pending}
                       className="group flex w-full items-start gap-2 rounded-lg border border-line bg-white/[0.02] px-2.5 py-2 text-left transition hover:border-accent/30 hover:bg-accent/[0.04] disabled:opacity-40"
                     >
                       <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-600 transition group-hover:text-accent" />

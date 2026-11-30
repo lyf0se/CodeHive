@@ -19,7 +19,7 @@ from app.memory.memory import MemoryDraft, append_memory
 from app.agent.compaction.prompt_guard import scan_untrusted, wrap_untrusted
 from app.core import metrics
 from app.core.config import settings
-from app.core.errors import AppError, ConflictError, NotFoundError
+from app.core.errors import AppError, NotFoundError
 from app.kb.insights import render_repo_map
 from app.kb.retrieval import RetrievedChunk, hybrid_search, pack_context, rerank_preferred
 from app.models.chat import Conversation, Message
@@ -46,7 +46,11 @@ logger = logging.getLogger(__name__)
 SYSTEM_PROMPT = """你是 CodeHive Coding Agent（软件工程结对智能体），负责代码理解、缺陷定位、精准修改与验证交付。
 
 工程工作流：
-1. 探索与定位：优先用 `explore_code`、`search_code`、`list_dir`、`glob`、`grep` 定位目标模块，修改或分析任何现有文件前必须先用 `read_file` 阅读真实源码，严禁盲猜或凭记忆编造路径与行号。
+1. 探索与定位：
+   - 查精确符号名、配置项、报错文案或非 Python/Java 文件（如前端 TS/TSX、YAML、JSON、SQL）：优先使用 `grep`（大范围先用 `output_mode="files_with_matches"` 定位文件，再精细搜索）、`glob`、`list_dir` 与 `read_file`；
+   - 查 Python/Java 跨文件调用链、定义与影响面：使用 `explore_code`、`lsp_definition`、`lsp_references`；
+   - 仅当面对模糊自然语言概念且工作区已建索引时，再使用 `search_code`（默认 `hybrid` 融合检索，可按需切 `keyword` 或 `vector`）；
+   - 修改或分析任何现有文件前必须先用 `read_file` 阅读真实源码，严禁盲猜或凭记忆编造路径与行号。
 2. 精准修改：已有文件优先使用 `edit_file` 做局部替换，多文件重构可使用 `apply_patch`，新建或整文件重写使用 `write_file`。
 3. 真实执行与验证：修改后调用 `find_affected_tests`、`run_tests` 或 `bash`（如 pytest、ruff、git status），如实汇报执行结果与报错，严禁伪造通过结论。
 
@@ -219,9 +223,6 @@ async def _load_history(
 async def prepare_chat(
     db: AsyncSession, workspace: Workspace, payload: ChatRequest
 ) -> PreparedChat:
-    if workspace.active_index_job_id is None:
-        raise ConflictError("index_missing", "workspace has no active index; build an index first")
-
     conversation = await _conversation_for(db, workspace, payload)
     exec_root = resolve_execution_root(
         workspace.root_path,
@@ -310,7 +311,7 @@ async def prepare_chat(
     )
     hits = (
         []
-        if direct_answer or not should_auto_retrieve
+        if direct_answer or not should_auto_retrieve or workspace.active_index_job_id is None
         else await hybrid_search(
             db,
             workspace.active_index_job_id,
@@ -460,4 +461,5 @@ async def prepare_chat(
             or settings.default_terminal_shell
             or "powershell"
         ),
+        thinking_level=getattr(payload, "thinking_level", None),
     )
