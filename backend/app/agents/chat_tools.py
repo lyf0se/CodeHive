@@ -749,8 +749,12 @@ def _resolve_tool_path(root: Path, raw_path: str) -> tuple[Path, str]:
     `.env/`、`.codehive/./TRUSTED` 之类写法能通过字符串判定，而 resolve 之后
     仍会落到真实目标（审计发现 RawPathSensitivePolicyBypass）。
     """
+    # 模型经常输出 Windows 风格分隔符（app\\service.py、.\\app\\service.py）；
+    # 在 Linux 上反斜杠是字面字符而非分隔符，先统一规范化再解析。
+    # _norm_path 保留 ".." 片段，越权逃逸仍由 resolve_within 正确拦截。
+    normalized = _norm_path(raw_path)
     resolved_root = root.expanduser().resolve()
-    target = resolve_within(resolved_root, raw_path)
+    target = resolve_within(resolved_root, normalized)
     rel_path = target.relative_to(resolved_root).as_posix() if target != resolved_root else "."
     return target, rel_path
 
@@ -919,19 +923,25 @@ _SESSION_READ_RECORDS: dict[str, dict[str, int]] = {}
 
 
 def record_file_read(session_key: str, path: str, mtime_ns: int) -> None:
+    # key 用规范化路径：read 用 app/service.py、edit 传 .\app\service.py
+    # 时必须算作同一份"已读"，否则守卫误判。
+    key = _norm_path(path)
+    if not key:
+        return
     if session_key not in _SESSION_READ_RECORDS:
         _SESSION_READ_RECORDS[session_key] = {}
-    _SESSION_READ_RECORDS[session_key][path] = mtime_ns
+    _SESSION_READ_RECORDS[session_key][key] = mtime_ns
 
 
 def check_file_read(session_key: str, path: str, current_mtime_ns: int) -> tuple[bool, str]:
+    key = _norm_path(path)
     reads = _SESSION_READ_RECORDS.get(session_key, {})
-    if path not in reads:
+    if key not in reads:
         return False, (
             f"Stale or unread file: please call read_file on '{path}' first before editing "
             "to verify the current content."
         )
-    last_mtime = reads[path]
+    last_mtime = reads[key]
     if current_mtime_ns > last_mtime + 50_000_000:
         return False, (
             f"File '{path}' has been modified externally since last read; please re-read it "

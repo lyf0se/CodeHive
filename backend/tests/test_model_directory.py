@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 
 import pytest
 
@@ -133,7 +134,11 @@ async def test_load_into_runtime_applies_directory_metadata(db_session, monkeypa
     from app.models.ai_settings import AISettings, SINGLETON_ID
     from app.services import ai_settings_service
 
-    active = env_config()
+    # 虚构一对确定不会与下面 update 目标（deepseek/deepseek-chat）撞车的
+    # 激活模型：真实 env_config() 在 CI（无 .env，默认即 deepseek-chat）和
+    # 本地（.env 可能配 deepseek-chat）都可能等于 update 目标，那会让
+    # "换到未登记模型"的断言失真——元数据命中而非回到 None。
+    active = replace(env_config(), llm_provider="test-provider", llm_model="registered-model")
 
     class _FakeEntry:
         context_tokens = 200_000
@@ -147,7 +152,10 @@ async def test_load_into_runtime_applies_directory_metadata(db_session, monkeypa
         )
 
     monkeypatch.setattr(model_directory, "lookup_entry", fake_lookup)
-    monkeypatch.setattr(ai_settings_service, "config_from_row", lambda row: env_config())
+    # load_into_runtime 在行不存在时直接走 env_config()（CI 空库路径），
+    # 两个 fallback 桩都必须指向虚构的 active，测试才真正 hermetic。
+    monkeypatch.setattr(ai_settings_service, "config_from_row", lambda row: active)
+    monkeypatch.setattr(ai_settings_service, "env_config", lambda: active)
 
     # 快照真实单例行，测试后原样恢复（失败运行可能已改写它）。
     async with SessionLocal() as session:

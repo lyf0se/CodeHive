@@ -1261,7 +1261,14 @@ class ApplyGate:
                 # 先登记备份，再写：即使写到一半失败也能回滚。
                 backups[relative_path] = (target, original)
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(files[relative_path], encoding="utf-8")
+                # 保真换行风格：overlay 内容恒为 \n（读入即规范化），
+                # 落盘按原文件字节判断风格——CRLF 源文件编辑后仍写回
+                # CRLF，LF 文件不被平台 os.linesep 翻译污染（Windows 上
+                # write_text 默认会把 \n 整体改写成 \r\n）。
+                content = files[relative_path]
+                if original is not None and b"\r\n" in original:
+                    content = content.replace("\n", "\r\n")
+                target.write_text(content, encoding="utf-8", newline="")
                 written.append(relative_path)
         except Exception as exc:  # noqa: BLE001 - 失败必须回滚并显式报告
             report = self._rollback(backups, written=written, error=exc)
