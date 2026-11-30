@@ -1,12 +1,6 @@
-# ruff: noqa: E402
 """Phase 4 Docker 强隔离与信任门路由单元测试。"""
 
 from __future__ import annotations
-
-import pytest
-
-pytest.skip('基线验收测试：待 M2-M4 对应扩展迁回后解除跳过', allow_module_level=True)
-
 
 import logging
 import typing
@@ -14,9 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from app.core.config import settings
-from app.core.security import trust_marker_content
-from app.harness.contracts import Enforcement
 from app.agent.sandbox.execution import (
     ExecutionOrigin,
     ExecutionRequest,
@@ -24,10 +15,13 @@ from app.agent.sandbox.execution import (
 )
 from app.agent.sandbox.sandbox import (
     CommandResult,
+    Enforcement,
     SandboxAvailability,
     SandboxProvider,
     SandboxUnavailableError,
 )
+from app.core.config import settings
+from app.core.security import trust_marker_content
 
 
 class FakeDockerProvider(SandboxProvider):

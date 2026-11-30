@@ -48,6 +48,7 @@ from .chat.stream import stream_answer
 from .chat.tools import (
     CORE_TOOL_NAMES,
     _approval_required,
+    _chat_tool_set,
     _needs_command_approval,
     _tool_is_read_only,
     default_chat_registry,
@@ -75,6 +76,7 @@ __all__ = [
     "_approval_required",
     "_changed_file_paths",
     "_changed_files_out",
+    "_chat_tool_set",
     "_collect_changed_files",
     "_conversation_for",
     "_conversation_for_workspace",

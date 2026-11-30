@@ -19,6 +19,8 @@ from app.agent.events import ToolExecutionEndEvent
 from app.agent.extensions.api import ExtensionContext
 from app.agent.extensions.builtin import create_default_extensions
 from app.agent.extensions.builtin.guard_ext import clear_read_records
+from app.agent.extensions.builtin.memory_ext import clear_path_recall_cache
+from app.agent.extensions.runner import ExtensionRunner
 from app.agent.sandbox.execution import CommandRiskLevel
 from app.agent.sandbox.sandbox import Enforcement
 from app.agent.tools import diagnostics as diag_mod
@@ -93,11 +95,13 @@ def _assert_llm_pairing_valid(messages: Sequence[LLMMessage]) -> None:
 @pytest.fixture(autouse=True)
 def _isolate_caches_and_graph(tmp_path: Path) -> Any:
     clear_read_records()
+    clear_path_recall_cache()
     diag_mod.clear_diagnostics_cache()
     hot = get_hot_graph()
     hot.clear_workspace(tmp_path)
     yield
     clear_read_records()
+    clear_path_recall_cache()
     diag_mod.clear_diagnostics_cache()
     hot.clear_workspace(tmp_path)
 
@@ -293,10 +297,64 @@ async def test_write_tools_trigger_hot_graph_scheduler_and_async_cli_diagnostics
         scheduler.clear(ws_id)
 
 
-@pytest.mark.skip(reason="M4 memory_ext 路径召回待迁回")
 @pytest.mark.asyncio
-async def test_read_and_edit_recall_path_hints_with_dedup_and_prepare_stale_marking() -> None:
-    pass
+async def test_read_and_edit_recall_path_hints_with_dedup_and_prepare_stale_marking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.agent.extensions.builtin import MemoryExtension
+    from app.agent.tools.base import ToolRegistry
+    from app.agent.tools.core_tools import register_core_tools
+    from app.ai.types import ToolResultBlock
+    from app.memory import memory_store
+
+    monkeypatch.setattr(settings, "memory_v2_enabled", True)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "auth.py").write_text("TOKEN = 1\n", encoding="utf-8")
+
+    recall_calls = 0
+
+    async def _fake_recall_for_path(
+        _db: Any, _ws_id: Any, rel_path: str, **_kwargs: Any
+    ) -> list[dict[str, Any]]:
+        nonlocal recall_calls
+        recall_calls += 1
+        assert rel_path == "src/auth.py"
+        return [
+            {
+                "id": "mem-auth-1",
+                "kind": "constraint",
+                "title": "校验 Token 过期",
+                "hint": "必须校验 exp 字段",
+            }
+        ]
+
+    monkeypatch.setattr(memory_store, "recall_for_path", _fake_recall_for_path)
+
+    reg = register_core_tools(ToolRegistry())
+    runner = ExtensionRunner(reg, [MemoryExtension()])
+    ctx = ExtensionContext(
+        workspace_root=tmp_path,
+        workspace_id=str(uuid.uuid4()),
+        conversation_id=str(uuid.uuid4()),
+        db=_FakeAsyncSession(),
+    )
+    call = ToolCallBlock(id="r1", name="read_file", arguments={"path": "src/auth.py"})
+    res = await reg.get("read_file").execute(call.arguments, ctx)  # type: ignore[union-attr]
+    patched_1 = await runner.emit_tool_result(
+        call,
+        ToolResultBlock(tool_call_id="r1", tool_name="read_file", content=res.content),
+        ctx,
+    )
+    assert "mem-auth-1" in patched_1.content
+    assert recall_calls == 1
+
+    # 同会话再次读取同一文件应去重不再重复附着记忆
+    patched_2 = await runner.emit_tool_result(
+        call,
+        ToolResultBlock(tool_call_id="r2", tool_name="read_file", content=res.content),
+        ctx,
+    )
+    assert patched_2.content == res.content
 
 
 # ---------------------------------------------------------------------------

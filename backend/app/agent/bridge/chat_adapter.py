@@ -33,6 +33,7 @@ from app.agent.events import (
 )
 from app.agent.extensions.api import Extension
 from app.agent.extensions.builtin import create_default_extensions
+from app.agent.extensions.builtin.mcp_skills_ext import load_mcp_tools_into_registry
 from app.agent.extensions.ui_bridge import PendingRequest, UIBridge, get_ui_bridge
 from app.agent.session.store import JsonlSessionStore, default_session_file
 from app.agent.tools.base import ToolRegistry
@@ -231,11 +232,17 @@ async def stream_chat_events(
         async def _emit_ui(req: PendingRequest) -> None:
             merged_queue.put_nowait(("ui", req))
 
+        def _emit_custom(ev_name: str, ev_payload: dict[str, Any]) -> None:
+            merged_queue.put_nowait(("custom", (ev_name, ev_payload)))
+
         active_runtime.ui.set_emitter(_emit_ui)
         last_assistant_text = ""
 
         async def _producer() -> None:
             try:
+                mcp_mapping = await load_mcp_tools_into_registry(
+                    active_runtime.workspace_root, active_runtime.registry
+                )
                 async for ev in active_runtime.prompt(
                     initial_messages=initial_msgs,
                     approval_mode=prepared.approval_mode,
@@ -246,6 +253,8 @@ async def stream_chat_events(
                     allowed_tools=prepared.allowed_tools or None,
                     persist_user_to_session=False,
                     index_job_id=prepared.index_job_id,
+                    mcp_tools=mcp_mapping,
+                    emit_event=_emit_custom,
                 ):
                     merged_queue.put_nowait(("agent", ev))
                 merged_queue.put_nowait(("done", None))
@@ -264,6 +273,12 @@ async def stream_chat_events(
                     req: PendingRequest = payload_obj
                     ev_name = "question" if req.kind == "question" else "approval"
                     yield ev_name, {"id": req.id, **req.payload}
+                    continue
+                if kind == "custom":
+                    custom_name, custom_payload = payload_obj
+                    if custom_name == "todo" and isinstance(custom_payload.get("items"), list):
+                        todos = list(custom_payload["items"])
+                    yield custom_name, custom_payload
                     continue
 
                 if kind == "done":

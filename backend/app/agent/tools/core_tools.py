@@ -23,13 +23,17 @@ from app.core.security import (
     redact_secrets,
     resolve_within,
 )
+from app.agent.sandbox import execution as execution_svc
 from app.agent.sandbox.execution import (
     ExecutionOrigin,
     ExecutionRequest,
-    get_execution_service,
 )
+from app.agent.sandbox.execution import get_execution_service as _orig_get_execution_service
+from app.agent.sandbox.sandbox import Enforcement, SandboxUnavailableError
 
 from .base import ToolDefinition, ToolExecutionResult, ToolRegistry
+
+get_execution_service = _orig_get_execution_service
 
 _MAX_READ_LINES = 200
 _MAX_READ_CHARS = 24_000
@@ -66,12 +70,18 @@ def _resolve_root(ctx: Any) -> Path:
     return Path(root).resolve()
 
 
-def _resolve_safe_file(root: Path, raw_path: str, *, for_write: bool = False) -> tuple[Path, str]:
+def resolve_tool_path(root: Path, raw_path: str) -> tuple[Path, str]:
+    """解析并规范化工作区相对路径，拦截尾斜杠等绕过并保证在工作区根内。"""
     cleaned = str(raw_path or "").strip()
     if not cleaned:
         raise ValueError("path is required")
     target = resolve_within(root, cleaned)
     rel = _relative_posix(root, target)
+    return target, rel
+
+
+def _resolve_safe_file(root: Path, raw_path: str, *, for_write: bool = False) -> tuple[Path, str]:
+    target, rel = resolve_tool_path(root, raw_path)
     if is_sensitive_relative_path(rel):
         raise PermissionError(f"access to sensitive path is denied: {rel}")
     if for_write and is_write_protected_relative_path(rel):
@@ -255,7 +265,11 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
     workspace_root = getattr(ctx, "workspace_root_origin", None) or root
     require_isolation = bool(getattr(ctx, "require_isolation", False))
 
-    svc = get_execution_service()
+    svc = (
+        get_execution_service()
+        if get_execution_service is not _orig_get_execution_service
+        else execution_svc.get_execution_service()
+    )
     req = ExecutionRequest(
         origin=ExecutionOrigin.COMMAND,
         command=argv,
@@ -265,25 +279,37 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
         require_isolation=require_isolation,
         allow_dangerous=bool(getattr(ctx, "allow_dangerous_commands", False)),
     )
-    res = await svc.execute(req)
+    try:
+        res = await svc.execute(req)
+    except SandboxUnavailableError as exc:
+        return ToolExecutionResult.error_json(
+            f"command execution failed: {exc}",
+            extra={"error_code": "sandbox_unavailable", "isolation_required": True},
+        )
     stdout_text = redact_secrets(res.stdout or "")
     stderr_text = redact_secrets(res.stderr or "")
     combined_raw = "\n".join(part for part in (res.stdout, res.stderr) if part)
     output_text = redact_secrets(combined_raw)
     blocked_reason = res.warning or res.isolation_reason or ""
-    payload = {
+    sandbox_mode = getattr(res, "sandbox_mode", None) or (
+        "docker" if res.enforcement == Enforcement.FULL else "subprocess"
+    )
+    payload: dict[str, Any] = {
         "ok": res.ok,
         "returncode": res.returncode,
         "timed_out": res.timed_out,
         "blocked_reason": blocked_reason,
         "risk_level": res.risk_level.value,
         "enforcement": res.enforcement.value,
+        "sandbox_mode": sandbox_mode,
         "duration_s": round(res.duration_s, 3),
         "stdout": stdout_text[:2800],
         "stderr": stderr_text[:1500],
         "log_path": res.log_path,
         "output": output_text[:3000],
     }
+    if res.isolation_reason:
+        payload["isolation_reason"] = res.isolation_reason
     if blocked_reason and not output_text:
         payload["error"] = blocked_reason
 

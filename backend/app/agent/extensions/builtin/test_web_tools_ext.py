@@ -10,12 +10,14 @@ from pathlib import Path
 from typing import Any
 
 from app.agent.extensions.api import Extension, ExtensionAPI, ExtensionContext
+from app.agent.sandbox import execution as execution_svc
 from app.agent.sandbox.execution import (
     ExecutionOrigin,
     ExecutionRequest,
-    get_execution_service,
     normalize_command,
 )
+from app.agent.sandbox.execution import get_execution_service as _orig_get_execution_service
+from app.agent.sandbox.sandbox import Enforcement, SandboxUnavailableError
 from app.agent.sandbox.test_runner import build_command as build_test_command
 from app.agent.tools.base import ToolDefinition, ToolExecutionResult
 from app.agent.tools.verification import summarize_test_failure
@@ -29,6 +31,8 @@ from app.core.security import (
 )
 from app.services import affected_service
 from app.services.web_fetch import execute_web_fetch
+
+get_execution_service = _orig_get_execution_service
 
 
 def _command_to_argv(command: Any) -> list[str]:
@@ -202,7 +206,11 @@ async def _exec_run_tests(args: dict[str, Any], ctx: ExtensionContext) -> ToolEx
 
     timeout_s = max(5.0, min(float(args.get("timeout_s") or 120.0), 300.0))
     workspace_root = getattr(ctx, "workspace_root_origin", None) or root
-    svc = get_execution_service()
+    svc = (
+        get_execution_service()
+        if get_execution_service is not _orig_get_execution_service
+        else execution_svc.get_execution_service()
+    )
     req = ExecutionRequest(
         origin=ExecutionOrigin.TEST,
         command=argv,
@@ -212,10 +220,19 @@ async def _exec_run_tests(args: dict[str, Any], ctx: ExtensionContext) -> ToolEx
         require_isolation=bool(getattr(ctx, "require_isolation", False)),
         allow_dangerous=bool(getattr(ctx, "allow_dangerous_commands", False)),
     )
-    res = await svc.execute(req)
+    try:
+        res = await svc.execute(req)
+    except SandboxUnavailableError as exc:
+        return ToolExecutionResult.error_json(
+            f"test execution failed: {exc}",
+            extra={"error_code": "sandbox_unavailable", "isolation_required": True},
+        )
     stdout_text = redact_secrets(res.stdout or "")
     stderr_text = redact_secrets(res.stderr or "")
     combined = redact_secrets("\n".join(p for p in (res.stdout, res.stderr) if p))
+    sandbox_mode = getattr(res, "sandbox_mode", None) or (
+        "docker" if res.enforcement == Enforcement.FULL else "subprocess"
+    )
 
     payload: dict[str, Any] = {
         "ok": res.ok,
@@ -225,6 +242,7 @@ async def _exec_run_tests(args: dict[str, Any], ctx: ExtensionContext) -> ToolEx
         "stderr": stderr_text,
         "output": combined,
         "enforcement": res.enforcement.value,
+        "sandbox_mode": sandbox_mode,
         "risk_level": res.risk_level.value,
         "duration_s": round(res.duration_s, 3),
         "log_path": res.log_path,

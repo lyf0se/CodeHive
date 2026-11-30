@@ -1,12 +1,6 @@
-# ruff: noqa: E402
 """Phase 4 收口测试：模型鉴权与角色路由持久化、LSP 符号导航内置工具。"""
 
 from __future__ import annotations
-
-import pytest
-
-pytest.skip('基线验收测试：待 M2-M4 对应扩展迁回后解除跳过', allow_module_level=True)
-
 
 import json
 import sys
@@ -16,12 +10,8 @@ from typing import Any
 
 import pytest
 
-from app.agents.chat_tools import (
-    BUILTIN_NAMES,
-    BUILTIN_SCHEMAS,
-    run_builtin,
-    tool_summary,
-)
+from app.agent.extensions.api import ExtensionContext
+from app.agent.extensions.builtin.approval import _READ_ONLY_BUILTIN_TOOLS
 from app.agent.tools.lsp_client import (
     clear_server_commands,
     register_server_command,
@@ -47,12 +37,13 @@ from app.services.ai_settings_service import (
     view_of,
 )
 from app.services.chat.tools import (
+    BUILTIN_NAMES,
+    BUILTIN_SCHEMAS,
     PLAN_MODE_BLOCKED,
-    TOOL_ALIASES,
-    _EXEC_TOOLS,
-    _WRITE_TOOLS,
     _builtin_approval_required,
     _chat_tool_set,
+    default_chat_registry,
+    tool_summary,
 )
 
 # 轻量纯标准库 stdio JSON-RPC Mock LSP Server（专用于验证 definition / references）。
@@ -470,17 +461,10 @@ def test_lsp_tools_registered_readonly_and_summarized() -> None:
     assert ref_schema["function"]["parameters"]["required"] == ["path", "line", "col"]
     assert "include_declaration" in ref_schema["function"]["parameters"]["properties"]
 
-    assert TOOL_ALIASES["lsp_definition"] == "lsp_definition"
-    assert TOOL_ALIASES["definition"] == "lsp_definition"
-    assert TOOL_ALIASES["lsp_references"] == "lsp_references"
-    assert TOOL_ALIASES["references"] == "lsp_references"
-
+    assert "lsp_definition" in _READ_ONLY_BUILTIN_TOOLS
+    assert "lsp_references" in _READ_ONLY_BUILTIN_TOOLS
     assert "lsp_definition" not in PLAN_MODE_BLOCKED
     assert "lsp_references" not in PLAN_MODE_BLOCKED
-    assert "lsp_definition" not in _WRITE_TOOLS
-    assert "lsp_references" not in _WRITE_TOOLS
-    assert "lsp_definition" not in _EXEC_TOOLS
-    assert "lsp_references" not in _EXEC_TOOLS
     assert _builtin_approval_required("lsp_definition", "{}", "ask") is False
     assert _builtin_approval_required("lsp_references", "{}", "ask") is False
 
@@ -489,6 +473,15 @@ def test_lsp_tools_registered_readonly_and_summarized() -> None:
         == "1 locations"
     )
     assert tool_summary({"ok": True, "locations": []}) == "0 locations"
+
+
+async def _exec_lsp_tool(name: str, args: dict[str, Any], root: Path) -> dict[str, Any]:
+    reg = default_chat_registry()
+    tool = reg.get(name)
+    assert tool is not None
+    ctx = ExtensionContext(workspace_root=root, is_repo_trusted=True)
+    res = await tool.execute(args, ctx)
+    return json.loads(res.content)
 
 
 @pytest.mark.asyncio
@@ -530,26 +523,21 @@ async def test_run_builtin_lsp_navigation_e2e_with_mock_server(tmp_path: Path) -
         )
 
         # 1) lsp_definition：caller.py 第 3 行第 7 列位于 compute_total 上
-        def_res, def_cits = await run_builtin(
+        def_res = await _exec_lsp_tool(
             "lsp_definition",
             {"path": "caller.py", "line": 3, "col": 7},
-            db=None,  # type: ignore[arg-type]
-            index_job_id=None,
-            root=tmp_path,
+            tmp_path,
         )
-        assert def_cits == []
         assert def_res["ok"] is True
         assert def_res["count"] == 1
         assert def_res["locations"] == [{"path": "lib.py", "line": 1, "col": 5}]
         assert "hint" not in def_res
 
         # 2) lsp_references（include_declaration=False）：仅返回引用处
-        ref_res, _ = await run_builtin(
+        ref_res = await _exec_lsp_tool(
             "lsp_references",
             {"path": "lib.py", "line": 1, "col": 6, "include_declaration": False},
-            db=None,  # type: ignore[arg-type]
-            index_job_id=None,
-            root=tmp_path,
+            tmp_path,
         )
         assert ref_res["ok"] is True
         assert ref_res["count"] == 3
@@ -560,12 +548,10 @@ async def test_run_builtin_lsp_navigation_e2e_with_mock_server(tmp_path: Path) -
         ]
 
         # 3) lsp_references（include_declaration=True）：额外包含定义位置
-        ref_decl_res, _ = await run_builtin(
+        ref_decl_res = await _exec_lsp_tool(
             "lsp_references",
             {"path": "lib.py", "line": 1, "col": 6, "include_declaration": True},
-            db=None,  # type: ignore[arg-type]
-            index_job_id=None,
-            root=tmp_path,
+            tmp_path,
         )
         assert ref_decl_res["ok"] is True
         assert ref_decl_res["count"] == 4
@@ -584,42 +570,34 @@ async def test_run_builtin_lsp_security_and_graceful_fallback(
     (tmp_path / "notes.txt").write_text("plain text\n", encoding="utf-8")
 
     # 1) 路径穿越被拒绝
-    escape_res, _ = await run_builtin(
+    escape_res = await _exec_lsp_tool(
         "lsp_definition",
         {"path": "../secret.py", "line": 1, "col": 1},
-        db=None,  # type: ignore[arg-type]
-        index_job_id=None,
-        root=tmp_path,
+        tmp_path,
     )
     assert escape_res["ok"] is False
 
     # 2) .env 敏感路径被拒绝
-    env_res, _ = await run_builtin(
+    env_res = await _exec_lsp_tool(
         "lsp_references",
         {"path": ".env", "line": 1, "col": 1},
-        db=None,  # type: ignore[arg-type]
-        index_job_id=None,
-        root=tmp_path,
+        tmp_path,
     )
     assert env_res["ok"] is False
     assert "sensitive" in env_res["error"]
 
     # 3) 非法行列号被拒绝
-    bad_line_res, _ = await run_builtin(
+    bad_line_res = await _exec_lsp_tool(
         "lsp_definition",
         {"path": "app.py", "line": 0, "col": 1},
-        db=None,  # type: ignore[arg-type]
-        index_job_id=None,
-        root=tmp_path,
+        tmp_path,
     )
     assert bad_line_res["ok"] is False
 
-    bad_col_res, _ = await run_builtin(
+    bad_col_res = await _exec_lsp_tool(
         "lsp_references",
         {"path": "app.py", "line": 1, "col": True},
-        db=None,  # type: ignore[arg-type]
-        index_job_id=None,
-        root=tmp_path,
+        tmp_path,
     )
     assert bad_col_res["ok"] is False
 
@@ -627,24 +605,20 @@ async def test_run_builtin_lsp_security_and_graceful_fallback(
     clear_server_commands()
     monkeypatch.setattr("app.agent.tools.lsp_client.shutil.which", lambda _name: None)
     try:
-        no_server_res, _ = await run_builtin(
+        no_server_res = await _exec_lsp_tool(
             "lsp_definition",
             {"path": "app.py", "line": 1, "col": 1},
-            db=None,  # type: ignore[arg-type]
-            index_job_id=None,
-            root=tmp_path,
+            tmp_path,
         )
         assert no_server_res["ok"] is True
         assert no_server_res["locations"] == []
         assert no_server_res["count"] == 0
         assert "explore_code" in no_server_res["hint"]
 
-        unsupported_res, _ = await run_builtin(
+        unsupported_res = await _exec_lsp_tool(
             "lsp_references",
             {"path": "notes.txt", "line": 1, "col": 1},
-            db=None,  # type: ignore[arg-type]
-            index_job_id=None,
-            root=tmp_path,
+            tmp_path,
         )
         assert unsupported_res["ok"] is True
         assert unsupported_res["locations"] == []

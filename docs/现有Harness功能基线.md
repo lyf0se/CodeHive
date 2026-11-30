@@ -89,19 +89,19 @@
 | `web_fetch` | 网络 | 抓取外部 HTTP/HTTPS 文档（带 SSRF 内网地址拦截与只读摘要） | [x] |
 | 回答引用校验 | 后处理 | 落库前校验回答中的 `path:start-end`，生成 `citations` 与 `unverified_refs` | [x] |
 
-### 3.4 M4 记忆、计划、子代理与生态（`memory_ext` / `plan_ext` / `subagent_ext` / `mcp_skills_ext`）
+### 3.4 M4 记忆、计划、子代理与生态（`memory_ext` / `plan_todo_ext` / `subagent_ext` / `mcp_skills_ext`）
 | 工具 / 能力 | 权限 | 推翻前实现摘要 | 状态 |
 |---|---|---|---|
-| `todo_write` | 会话状态 | 维护最多 12 条任务清单，实时推送 `todo` SSE 事件供前端 Checklist 渲染 | [ ] |
-| `ask_user` | 交互 | 挂起工具循环向用户提问（最多 4 个选项或自由输入），等待前端回传 | [ ] |
-| `/plan` 模式与批准执行 | 模式控制 | `/plan` 时屏蔽写/执行/写记忆工具仅做调研；`POST /approve-plan` 提取 Todo 并在同会话转入执行 | [ ] |
-| `remember` / `search_memory` / `get_memory` | 记忆写/读 | 写入、检索紧凑索引与按 ID 取全文（Core `memory.md` + Postgres `memory_entries`） | [ ] |
-| 分层记忆自动化 | 生命周期 | `before_agent_start` 注入 Core 与归档索引；编辑后按文件路径召回 `constraint/bugfix/decision`；`turn_end` 启发式调度 `extract_turn` | [ ] |
-| `run_subagent` | 隔离只读 | `explorer` / `locator` / `verifier` 三角色并发只读子代理（4 轮、输入 ≤8k、回传 ≤6k 字符，统计压缩比） | [ ] |
-| MCP 桥接 | 外部工具 | 合并项目/用户 `mcp.json`，以 `server__tool` 动态注册 stdio / Streamable HTTP 工具（60 秒缓存，支持 `requireApproval`） | [ ] |
-| Skills 技能系统 | 斜杠命令 | 四级目录发现 `SKILL.md`，`$ARGUMENTS` 替换、`allowed-tools` 白名单、`!cmd` 展开、`context: fork` 交给子代理 | [ ] |
-| 项目/用户 Hooks | 拦截扩展 | 读取 `.codehive/hooks.json` 与 `~/.codehive/hooks.json`，支持 `pre_tool`（退出码 2 或 JSON block）与 `post_tool` 附注注入 | [ ] |
-| Git Worktree 隔离集成 | 环境隔离 | 会话绑定独立 Worktree，支持状态/Diff 查询、合入主工作区（含冲突回滚）与丢弃清理 | [ ] |
+| `todo_write` | 会话状态 | 维护最多 12 条任务清单，实时推送 `todo` SSE 事件供前端 Checklist 渲染 | [x] |
+| `ask_user` | 交互 | 挂起工具循环向用户提问（最多 4 个选项或自由输入），等待前端回传 | [x] |
+| `/plan` 模式与批准执行 | 模式控制 | `/plan` 时屏蔽写/执行/写记忆工具仅做调研；`POST /approve-plan` 提取 Todo 并在同会话转入执行 | [x] |
+| `remember` / `search_memory` / `get_memory` | 记忆写/读 | 写入、检索紧凑索引与按 ID 取全文（Core `memory.md` + Postgres `memory_entries`） | [x] |
+| 分层记忆自动化 | 生命周期 | `before_agent_start` 注入 Core 与归档索引；编辑后按文件路径召回 `constraint/bugfix/decision`；`turn_end` 启发式调度 `extract_turn` | [x] |
+| `run_subagent` | 隔离只读 | `explorer` / `locator` / `verifier` 三角色并发只读子代理（4 轮、输入 ≤8k、回传 ≤6k 字符，统计压缩比） | [x] |
+| MCP 桥接 | 外部工具 | 合并项目/用户 `mcp.json`，以 `server__tool` 动态注册 stdio / Streamable HTTP 工具（60 秒缓存，支持 `requireApproval`） | [x] |
+| Skills 技能系统 | 斜杠命令 | 四级目录发现 `SKILL.md`，`$ARGUMENTS` 替换、`allowed-tools` 白名单、`!cmd` 展开、`context: fork` 交给子代理 | [x] |
+| 项目/用户 Hooks | 拦截扩展 | 读取 `.codehive/hooks.json` 与 `~/.codehive/hooks.json`，支持 `pre_tool`（退出码 2 或 JSON block）与 `post_tool` 附注注入 | [x] |
+| Git Worktree 隔离集成 | 环境隔离 | 会话绑定独立 Worktree，支持状态/Diff 查询、合入主工作区（含冲突回滚）与丢弃清理 | [x] |
 
 ---
 
@@ -145,4 +145,4 @@
 | **M1（已完成）** | 推翻旧 Harness 与 `app/agents` 散落结构；建成 `app/ai` + `app/agent`（`loop/agent/events/pipeline/session/extensions/tools/compaction/sandbox/bridge`）+ `app/memory`；接通 `/chat`、`/chat/stream`、`/interject`、`/abort`、`/interactions`、断线重连 | 新建 `test_agent_{model,loop,session_tree,extensions,core_tools,chat_bridge}.py` 全量通过；`test_chat_contract.py`、`test_chat_history.py`、`test_chat_session_runner.py`、`test_chat_stream.py`、`test_fork_conversation.py` 保持通过 |
 | **M2（工程保障，已完成）** | 迁回 `guard_ext`（`ask/auto/full` 审批、写前 Checkpoint、读前锁）、`diagnostics_ext`（写后 AST+LSP+CLI 诊断、`lsp_*` 工具）、`loop_guard_ext`（Doom Loop 熔断、交付软门禁）、`compaction_ext`（55%/75% 压缩 + 上下文统计）、`AGENT.md` 指令链 | 新增 `test_agent_m2_extensions.py` 与解封的 7 个基线测试（`test_agent_ergonomics.py`、`test_approval_mode.py`、`test_tool_approval_modes.py`、`test_interactions.py`、`test_workspace_trust_gate.py`、`test_phase3_approval_plan.py`、`test_phase3_backend_integration.py`）全量通过 |
 | **M3（知识库与测试，已完成）** | 迁回 `kb_tools_ext`（`explore_code`/`search_code`/`list_dir`/`glob`/`grep`/`apply_patch` 与热层同步）、`test_web_tools_ext`（`find_affected_tests`/`run_tests`/`web_fetch`）、Repo Map 与 `@文件` 注入、回答引用校验，并升级 `benchmarks/coding_eval.py` | 新增 `test_agent_m3_extensions.py` 与解封的 5 个基线测试（`test_explore_integration.py`、`test_chat_tools.py`、`test_coding_eval.py`、`test_phase1_coding_agent.py`、`test_phase2_integration.py`）全量通过 |
-| **M4（记忆与生态）** | 迁回 `memory_ext`（核心/归档记忆注入、路径召回、异步提取）、`plan_ext`（`/plan` 与 `todo_write`）、`subagent_ext`（只读子代理）、`mcp_skills_ext`（MCP、Skills、Hooks）及 `benchmarks/agent_harness_eval.py` 全量跑分验收 | `test_memory_tools.py`、`test_memory_chat_integration.py`、`test_subagents.py`、`test_interjections.py`、`test_phase4_docker_isolation.py`、`test_phase4_gap_closures.py`、`test_phase4_integration.py`、`test_security_hardening_fixes.py` |
+| **M4（记忆与生态，已完成）** | 迁回 `memory_ext`（核心/归档记忆注入、路径召回、异步提取）、`plan_todo_ext`（`/plan`、`todo_write` 与 `ask_user`）、`subagent_ext`（隔离只读子代理）、`mcp_skills_ext`（MCP、Skills、Hooks）并完成全量基线与工程评价集验收 | 新增 `test_agent_m4_extensions.py` 与解封最后 8 个基线测试（`test_memory_tools.py`、`test_memory_chat_integration.py`、`test_subagents.py`、`test_interjections.py`、`test_phase4_docker_isolation.py`、`test_phase4_gap_closures.py`、`test_phase4_integration.py`、`test_security_hardening_fixes.py`）全量通过 |

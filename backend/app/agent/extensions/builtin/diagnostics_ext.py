@@ -43,6 +43,21 @@ def _resolve_trusted_file(ctx: ExtensionContext, raw_path: str) -> tuple[Path, s
     return target, rel
 
 
+def _parse_positive_int(raw: Any, label: str, default: int = 1) -> int:
+    """校验 1-based 行列号参数（拒绝 bool 与 <= 0 的值）。"""
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        raise ValueError(f"{label} must be a positive integer")
+    try:
+        val = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be a positive integer") from exc
+    if val < 1:
+        raise ValueError(f"{label} must be >= 1")
+    return val
+
+
 async def _exec_lsp_definition(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
     try:
         resolved = _resolve_trusted_file(ctx, str(args.get("path") or ""))
@@ -55,24 +70,39 @@ async def _exec_lsp_definition(args: dict[str, Any], ctx: ExtensionContext) -> T
     if not target.is_file():
         return ToolExecutionResult.error_json(f"file not found: {rel}")
 
+    try:
+        line = _parse_positive_int(args.get("line"), "line")
+        raw_col = args.get("col") if args.get("col") is not None else args.get("character")
+        col = _parse_positive_int(raw_col, "col")
+    except ValueError as exc:
+        return ToolExecutionResult.error_json(str(exc))
+
     if not ctx.is_repo_trusted or not settings.lsp_enabled:
         return ToolExecutionResult.ok_json(
             {
                 "ok": True,
                 "path": rel,
+                "count": 0,
                 "locations": [],
+                "hint": "workspace not trusted for LSP or LSP disabled; try explore_code or grep",
                 "note": "workspace not trusted for LSP or LSP disabled",
             }
         )
 
-    line = max(1, int(args.get("line") or 1))
-    character = max(1, int(args.get("character") or 1))
     locations = await get_lsp_manager().goto_definition(
-        ctx.workspace_root, target, line, character
+        ctx.workspace_root, target, line, col
     )
-    return ToolExecutionResult.ok_json(
-        {"ok": True, "path": rel, "line": line, "character": character, "locations": locations}
-    )
+    payload: dict[str, Any] = {
+        "ok": True,
+        "path": rel,
+        "line": line,
+        "col": col,
+        "count": len(locations),
+        "locations": locations,
+    }
+    if not locations:
+        payload["hint"] = "no symbol locations found; try explore_code or grep"
+    return ToolExecutionResult.ok_json(payload)
 
 
 async def _exec_lsp_references(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
@@ -87,29 +117,44 @@ async def _exec_lsp_references(args: dict[str, Any], ctx: ExtensionContext) -> T
     if not target.is_file():
         return ToolExecutionResult.error_json(f"file not found: {rel}")
 
+    try:
+        line = _parse_positive_int(args.get("line"), "line")
+        raw_col = args.get("col") if args.get("col") is not None else args.get("character")
+        col = _parse_positive_int(raw_col, "col")
+    except ValueError as exc:
+        return ToolExecutionResult.error_json(str(exc))
+
     if not ctx.is_repo_trusted or not settings.lsp_enabled:
         return ToolExecutionResult.ok_json(
             {
                 "ok": True,
                 "path": rel,
+                "count": 0,
                 "locations": [],
+                "hint": "workspace not trusted for LSP or LSP disabled; try explore_code or grep",
                 "note": "workspace not trusted for LSP or LSP disabled",
             }
         )
 
-    line = max(1, int(args.get("line") or 1))
-    character = max(1, int(args.get("character") or 1))
     include_decl = bool(args.get("include_declaration", False))
     locations = await get_lsp_manager().find_references(
         ctx.workspace_root,
         target,
         line,
-        character,
+        col,
         include_declaration=include_decl,
     )
-    return ToolExecutionResult.ok_json(
-        {"ok": True, "path": rel, "line": line, "character": character, "locations": locations}
-    )
+    payload: dict[str, Any] = {
+        "ok": True,
+        "path": rel,
+        "line": line,
+        "col": col,
+        "count": len(locations),
+        "locations": locations,
+    }
+    if not locations:
+        payload["hint"] = "no symbol locations found; try explore_code or grep"
+    return ToolExecutionResult.ok_json(payload)
 
 
 def _attach_diagnostics_to_content(
@@ -146,9 +191,9 @@ class DiagnosticsExtension(Extension):
                     "properties": {
                         "path": {"type": "string", "description": "相对工作区文件路径"},
                         "line": {"type": "integer", "description": "1-based 行号"},
-                        "character": {"type": "integer", "description": "1-based 列号"},
+                        "col": {"type": "integer", "description": "1-based 列号"},
                     },
-                    "required": ["path", "line", "character"],
+                    "required": ["path", "line", "col"],
                 },
                 execute=_exec_lsp_definition,
             )
@@ -164,13 +209,13 @@ class DiagnosticsExtension(Extension):
                     "properties": {
                         "path": {"type": "string", "description": "相对工作区文件路径"},
                         "line": {"type": "integer", "description": "1-based 行号"},
-                        "character": {"type": "integer", "description": "1-based 列号"},
+                        "col": {"type": "integer", "description": "1-based 列号"},
                         "include_declaration": {
                             "type": "boolean",
                             "description": "是否包含声明自身，默认 false",
                         },
                     },
-                    "required": ["path", "line", "character"],
+                    "required": ["path", "line", "col"],
                 },
                 execute=_exec_lsp_references,
             )

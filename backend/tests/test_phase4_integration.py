@@ -1,12 +1,6 @@
-# ruff: noqa: E402
 """Phase 4 后端全链路集成测试（Worktree 隔离路由、未信任仓库强隔离接线、LSP 退出清理）。"""
 
 from __future__ import annotations
-
-import pytest
-
-pytest.skip('基线验收测试：待 M2-M4 对应扩展迁回后解除跳过', allow_module_level=True)
-
 
 import json
 import shutil
@@ -23,29 +17,31 @@ import httpx
 import pytest
 
 from app import main as main_mod
+from app.agent.extensions.api import ExtensionContext
+from app.agent.extensions.builtin.approval import get_session_approvals
+from app.agent.extensions.builtin.memory_ext import clear_path_recall_cache
+from app.agent.extensions.ui_bridge import get_ui_bridge
+from app.agent.sandbox.execution import ExecutionService
+from app.agent.sandbox.sandbox import (
+    CommandResult,
+    Enforcement,
+    SandboxAvailability,
+    SandboxProvider,
+    SandboxUnavailableError,
+)
 from app.agent.tools import lsp_client
-from app.memory import memory_extract
-from app.agents import chat_tools, interactions
-from app.agents.approval_session import get_session_approvals
 from app.ai import http as ai_http
 from app.core.config import settings
 from app.core.db import get_db
 from app.core.errors import NotFoundError
 from app.core.security import trust_marker_content
-from app.harness.contracts import Enforcement
-from app.agent.sandbox.execution import ExecutionService
-from app.agent.sandbox.sandbox import (
-    CommandResult,
-    SandboxAvailability,
-    SandboxProvider,
-    SandboxUnavailableError,
-)
 from app.kb.hot_graph import get_hot_graph
+from app.memory import memory_extract
 from app.schemas.chat import ChatRequest
 from app.services import ai_settings_service, chat_service, worktree_session, workspace_service
 from app.services.chat import prepare as chat_prepare
 from app.services.chat import session_runner
-from app.services.chat import tools as chat_tools_svc
+from app.services.chat.tools import default_chat_registry
 from app.services.chat.types import PreparedChat
 from app.services.execution_root import ExecutionRoot, bind_execution_root, clear_execution_roots
 
@@ -224,25 +220,22 @@ def _isolate_phase4_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> An
     worktree_session.clear_worktree_sessions()
     clear_execution_roots()
     get_session_approvals().clear()
-    interactions._PENDING.clear()
-    session_runner._RUNS.clear()
-    chat_tools._SESSION_READ_RECORDS.clear()
-    chat_tools.clear_path_recall_cache()
+    get_ui_bridge().clear()
+    session_runner.clear_runs()
+    clear_path_recall_cache()
     get_hot_graph().clear_workspace(tmp_path)
     monkeypatch.setattr(settings, "memory_v2_enabled", False)
     monkeypatch.setattr(settings, "hooks_enabled", False)
     monkeypatch.setattr(settings, "mcp_enabled", False)
     monkeypatch.setattr(settings, "worktree_root", tmp_path / "worktrees")
-    monkeypatch.setattr(chat_tools_svc, "SessionLocal", lambda: _noop_session_ctx())
     yield
     main_mod.app.dependency_overrides.clear()
     worktree_session.clear_worktree_sessions()
     clear_execution_roots()
     get_session_approvals().clear()
-    interactions._PENDING.clear()
-    session_runner._RUNS.clear()
-    chat_tools._SESSION_READ_RECORDS.clear()
-    chat_tools.clear_path_recall_cache()
+    get_ui_bridge().clear()
+    session_runner.clear_runs()
+    clear_path_recall_cache()
     get_hot_graph().clear_workspace(tmp_path)
 
 
@@ -415,6 +408,23 @@ async def test_worktree_routes_and_status_execution_root_lifecycle(
 # ---------------------------------------------------------------------------
 
 
+async def _exec_prepared_tool(
+    tool_name: str, args: dict[str, Any], prepared: PreparedChat
+) -> dict[str, Any]:
+    reg = default_chat_registry()
+    tool = reg.get(tool_name)
+    assert tool is not None
+    ctx = ExtensionContext(
+        workspace_root=Path(prepared.root),
+        workspace_root_origin=Path(prepared.workspace_root or prepared.root),
+        require_isolation=prepared.require_isolation,
+        conversation_id=str(prepared.conversation_id),
+        allow_dangerous_commands=True,
+    )
+    res = await tool.execute(args, ctx)
+    return json.loads(res.content)
+
+
 @pytest.mark.asyncio
 async def test_execute_tool_untrusted_worktree_forces_docker_and_fail_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -448,12 +458,10 @@ async def test_execute_tool_untrusted_worktree_forces_docker_and_fail_closed(
     )
 
     # 2a. 主工作区未信任且 Docker 不可用：即便在 Worktree 中运行也 fail-closed，绝不降级宿主机
-    out_cmd, _ = await chat_tools_svc._execute_tool(
-        "run_command",
-        json.dumps({"command": ["python", "-c", "print('hi')"]}),
+    out_cmd = await _exec_prepared_tool(
+        "bash",
+        {"command": ["python", "-c", "print('hi')"]},
         prepared,
-        {},
-        human_gate_passed=True,
     )
     assert out_cmd["ok"] is False
     assert out_cmd["error_code"] == "sandbox_unavailable"
@@ -461,12 +469,10 @@ async def test_execute_tool_untrusted_worktree_forces_docker_and_fail_closed(
     assert "command execution failed:" in out_cmd["error"]
     assert len(subproc_spy.run_calls) == 0
 
-    out_test, _ = await chat_tools_svc._execute_tool(
+    out_test = await _exec_prepared_tool(
         "run_tests",
-        json.dumps({"command": ["pytest", "-q"]}),
+        {"command": ["pytest", "-q"]},
         prepared,
-        {},
-        human_gate_passed=True,
     )
     assert out_test["ok"] is False
     assert out_test["error_code"] == "sandbox_unavailable"
@@ -479,12 +485,10 @@ async def test_execute_tool_untrusted_worktree_forces_docker_and_fail_closed(
     (ws_root / ".codehive" / "TRUSTED").write_text(trust_marker_content(ws_root), encoding="utf-8")
     assert not (wt_root / ".codehive" / "TRUSTED").exists()
 
-    out_trusted, _ = await chat_tools_svc._execute_tool(
-        "run_command",
-        json.dumps({"command": ["python", "-c", "print('ok')"]}),
+    out_trusted = await _exec_prepared_tool(
+        "bash",
+        {"command": ["python", "-c", "print('ok')"]},
         prepared,
-        {},
-        human_gate_passed=True,
     )
     assert out_trusted["ok"] is True
     assert out_trusted["sandbox_mode"] == "subprocess"
@@ -564,12 +568,10 @@ async def test_chat_request_require_isolation_propagates_to_docker_execution(
     )
     monkeypatch.setattr("app.agent.sandbox.execution.get_execution_service", lambda: exec_svc)
 
-    out, _ = await chat_tools_svc._execute_tool(
-        "run_command",
-        json.dumps({"command": ["python", "-c", "print('isolated')"]}),
+    out = await _exec_prepared_tool(
+        "bash",
+        {"command": ["python", "-c", "print('isolated')"]},
         prepared,
-        {},
-        human_gate_passed=True,
     )
     assert out["ok"] is True
     assert out["sandbox_mode"] == "docker"

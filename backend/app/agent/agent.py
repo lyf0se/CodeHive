@@ -157,6 +157,7 @@ class AgentRuntime:
                 emit_event=emit_event,
                 db=db,
                 index_job_id=index_job_id,
+                state={"provider": self.provider},
             )
 
             async for ev in run_agent_loop(

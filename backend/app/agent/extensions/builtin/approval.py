@@ -40,6 +40,11 @@ _READ_ONLY_BUILTIN_TOOLS = frozenset(
         "find_affected_tests",
         "lsp_definition",
         "lsp_references",
+        "todo_write",
+        "ask_user",
+        "run_subagent",
+        "list_skills",
+        "web_fetch",
     }
 )
 

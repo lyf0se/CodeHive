@@ -367,7 +367,28 @@ async def prepare_chat(
         )
         systems.append({"role": "system", "content": f"技能：{skill.name}\n\n{skill_body}"})
 
+    memory_ids: list[uuid.UUID] = []
+    memory_block = ""
+    if settings.memory_v2_enabled and not direct_answer:
+        try:
+            mem_hits = await archival_memory.retrieve_memories(db, workspace.id, question)
+        except Exception:
+            logger.debug("retrieve archival memories skipped", exc_info=True)
+            mem_hits = []
+        if mem_hits:
+            memory_ids = [hit.entry.id for hit in mem_hits]
+            mem_lines = []
+            for hit in mem_hits:
+                title = str(getattr(hit.entry, "title", "") or "").strip()
+                body = str(getattr(hit.entry, "content", "") or "").strip()
+                files = getattr(hit.entry, "files", None) or []
+                file_note = f"（关联文件：{', '.join(files[:3])}）" if files else ""
+                mem_lines.append(f"- {title}{file_note}：{body[:300]}")
+            memory_block = "相关长期记忆（可能过时，引用前先核实）：\n" + "\n".join(mem_lines)
+
     user_sections = [f"问题：{question}"]
+    if memory_block:
+        user_sections.append(memory_block)
     if context:
         user_sections.append(wrap_untrusted(context))
     user_content = "\n\n".join(user_sections)
@@ -380,10 +401,13 @@ async def prepare_chat(
             "history": "\n".join(str(item.get("content") or "") for item in history),
             "user_message": user_content,
             "retrieval": context,
+            "memory_retrieved": memory_block,
         }
     )
     conversation.context_stats = stats
     await db.commit()
+
+    from app.agent.extensions.builtin.mcp_skills_ext import allowed_tool_names
 
     allowed = (
         [
@@ -397,9 +421,15 @@ async def prepare_chat(
             "lsp_definition",
             "lsp_references",
             "web_fetch",
+            "search_memory",
+            "get_memory",
+            "todo_write",
+            "ask_user",
+            "run_subagent",
+            "list_skills",
         ]
         if payload.plan_mode
-        else (list(skill.allowed_tools) if skill is not None else [])
+        else (allowed_tool_names(skill.allowed_tools) if skill is not None else [])
     )
 
     return PreparedChat(
@@ -413,6 +443,7 @@ async def prepare_chat(
         root=str(root),
         workspace_id=workspace.id,
         user_message_id=user_message.id,
+        memory_ids=memory_ids,
         skill_body=skill_body,
         allowed_tools=allowed,
         question=question,

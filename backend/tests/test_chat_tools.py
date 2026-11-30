@@ -131,16 +131,25 @@ def test_tool_message_content_redacts_secret_patterns() -> None:
     assert ("sk-" + "a" * 24) not in leaked
 
 
-@pytest.mark.skip(reason="M4 plan_todo_ext 待迁回")
 @pytest.mark.asyncio
-async def test_todo_write_filters_empty_items() -> None:
-    pass
+async def test_todo_write_filters_empty_items(tmp_path: Path) -> None:
+    result, _ = await _run_tool(
+        "todo_write",
+        {"items": [{"content": "a"}, {"content": "b", "status": "completed"}, {"content": "  "}]},
+        root=tmp_path,
+    )
+    assert result["items"] == [
+        {"content": "a", "status": "pending"},
+        {"content": "b", "status": "completed"},
+    ]
 
 
-@pytest.mark.skip(reason="M4 memory_ext 待迁回")
 @pytest.mark.asyncio
 async def test_remember_appends_to_memory(tmp_path: Path) -> None:
-    pass
+    result, _ = await _run_tool("remember", {"text": "用户偏好中文回复"}, root=tmp_path)
+    assert result["ok"] is True
+    memory = (tmp_path / ".codehive" / "memory.md").read_text(encoding="utf-8")
+    assert "用户偏好中文回复" in memory
 
 
 @pytest.mark.asyncio
@@ -226,10 +235,11 @@ async def test_glob_finds_files_matching_patterns(tmp_path: Path) -> None:
     assert "src/util.ts" in res["files"]
 
 
-@pytest.mark.skip(reason="M4 mcp_skills_ext 待迁回")
 @pytest.mark.asyncio
 async def test_list_skills_returns_registered_skills(tmp_path: Path) -> None:
-    pass
+    res, _ = await _run_tool("list_skills", {}, root=tmp_path)
+    assert res["ok"] is True
+    assert "skills" in res
 
 
 @pytest.mark.asyncio
@@ -276,9 +286,12 @@ async def test_apply_patch_approval_and_execution_lifecycle(tmp_path: Path) -> N
     assert target_file.read_text(encoding="utf-8") == "print('new')\n"
 
 
-@pytest.mark.skip(reason="M4 subagent_ext 待迁回")
 def test_subagent_schema_supports_agent_types() -> None:
-    pass
+    from app.services.chat.tools import SUBAGENT_SCHEMA
+
+    props = SUBAGENT_SCHEMA["function"]["parameters"]["properties"]
+    assert "agent_type" in props
+    assert set(props["agent_type"]["enum"]) == {"explorer", "locator", "verifier"}
 
 
 @pytest.mark.asyncio

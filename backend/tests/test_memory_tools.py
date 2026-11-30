@@ -1,21 +1,35 @@
-# ruff: noqa: E402
 from __future__ import annotations
 
-import pytest
-
-pytest.skip('基线验收测试：待 M2-M4 对应扩展迁回后解除跳过', allow_module_level=True)
-
-
+import json
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from app.agent.extensions.api import ExtensionContext
+from app.core.config import settings
 from app.memory import memory_store
-from app.agents.chat_tools import run_builtin
 from app.memory.memory import MemoryDraft
+from app.services.chat.tools import default_chat_registry
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+async def _exec_mem_tool(
+    name: str, args: dict[str, Any], *, db: Any, root: Path, workspace_id: Any
+) -> dict[str, Any]:
+    reg = default_chat_registry()
+    tool = reg.get(name)
+    assert tool is not None
+    ctx = ExtensionContext(
+        workspace_root=root,
+        workspace_id=str(workspace_id),
+        conversation_id="conv-mem-tools",
+        db=db,
+    )
+    res = await tool.execute(args, ctx)
+    return json.loads(res.content)
 
 
 async def test_search_memory_returns_compact_index(db_session, workspace) -> None:
@@ -31,11 +45,10 @@ async def test_search_memory_returns_compact_index(db_session, workspace) -> Non
     )
     await db_session.commit()
 
-    result, _ = await run_builtin(
+    result = await _exec_mem_tool(
         "search_memory",
         {"query": "接口", "kind": "decision", "limit": 5},
         db=db_session,
-        index_job_id=None,
         root=Path(workspace.root_path),
         workspace_id=workspace.id,
     )
@@ -54,11 +67,10 @@ async def test_get_memory_returns_full_content(db_session, workspace) -> None:
     )
     await db_session.commit()
 
-    result, _ = await run_builtin(
+    result = await _exec_mem_tool(
         "get_memory",
         {"ids": [str(entry.id)]},
         db=db_session,
-        index_job_id=None,
         root=Path(workspace.root_path),
         workspace_id=workspace.id,
     )
@@ -66,19 +78,21 @@ async def test_get_memory_returns_full_content(db_session, workspace) -> None:
     assert result["ok"] is True
     assert result["entries"][0]["content"] == "完整内容。"
 
-    too_many, _ = await run_builtin(
+    too_many = await _exec_mem_tool(
         "get_memory",
         {"ids": [str(uuid.uuid4()) for _ in range(6)]},
         db=db_session,
-        index_job_id=None,
         root=Path(workspace.root_path),
         workspace_id=workspace.id,
     )
     assert too_many["ok"] is False
 
 
-async def test_remember_tool_writes_kind_and_pinned(db_session, workspace) -> None:
-    result, _ = await run_builtin(
+async def test_remember_tool_writes_kind_and_pinned(
+    db_session, workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "memory_v2_enabled", True)
+    result = await _exec_mem_tool(
         "remember",
         {
             "text": "接口统一使用 SSE",
@@ -87,7 +101,6 @@ async def test_remember_tool_writes_kind_and_pinned(db_session, workspace) -> No
             "pinned": True,
         },
         db=db_session,
-        index_job_id=None,
         root=Path(workspace.root_path),
         workspace_id=workspace.id,
     )
@@ -101,11 +114,10 @@ async def test_remember_tool_writes_kind_and_pinned(db_session, workspace) -> No
 
 async def test_remember_tool_rejects_global_scope(db_session, workspace) -> None:
     """跨工作区注入通道已关闭：模型只能写本工作区记忆。"""
-    result, _ = await run_builtin(
+    result = await _exec_mem_tool(
         "remember",
         {"text": "全局偏好", "kind": "preference", "scope": "global"},
         db=db_session,
-        index_job_id=None,
         root=Path(workspace.root_path),
         workspace_id=workspace.id,
     )

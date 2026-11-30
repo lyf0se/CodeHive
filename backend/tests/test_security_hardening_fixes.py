@@ -1,4 +1,3 @@
-# ruff: noqa: E402
 """安全加固回归测试（对应审计修复 C01–C08 与第二轮 needs_validation 防线）。
 
 这些用例只验证「控制是否生效」这一层，不依赖数据库或网络：
@@ -14,19 +13,11 @@
 
 from __future__ import annotations
 
-import pytest
-
-pytest.skip('基线验收测试：待 M2-M4 对应扩展迁回后解除跳过', allow_module_level=True)
-
-
 import json
 from pathlib import Path
 
 import pytest
 
-from app.agents import chat_tools
-from app.core import security
-from app.core.config import settings
 from app.agent.sandbox.execution import CommandRiskLevel, classify_command
 from app.agent.sandbox.sandbox import (
     PatchOverlay,
@@ -35,6 +26,9 @@ from app.agent.sandbox.sandbox import (
     UnsupportedPatchError,
 )
 from app.agent.sandbox.test_runner import SubprocessRunner, get_runner
+from app.agent.tools import core_tools
+from app.core import security
+from app.core.config import settings
 from app.services import checkpoint_service, workspace_service
 
 
@@ -125,7 +119,7 @@ def test_resolve_tool_path_catches_trailing_slash_bypass(tmp_path: Path) -> None
     (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
 
     # 原始字符串带尾斜杠时位置敏感的判定会放过，但解析后的相对路径必须命中。
-    target, resolved_rel = chat_tools._resolve_tool_path(tmp_path, ".env/")
+    target, resolved_rel = core_tools.resolve_tool_path(tmp_path, ".env/")
 
     assert target == (tmp_path / ".env").resolve()
     assert resolved_rel == ".env"

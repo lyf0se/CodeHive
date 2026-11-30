@@ -1,0 +1,195 @@
+"""MCP 外部工具桥接、Skills 技能发现与项目/用户 Hooks 扩展（MCPSkillsExtension）。"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from app.agent.extensions import hooks
+from app.agent.extensions.api import (
+    Extension,
+    ExtensionAPI,
+    ExtensionContext,
+    ToolCallDecision,
+    ToolResultPatch,
+)
+from app.agent.tools.base import ToolDefinition, ToolExecutionResult, ToolRegistry
+from app.ai.types import ToolCallBlock, ToolResultBlock
+from app.core.config import settings
+from app.mcp import registry as mcp_registry
+from app.skills.registry import discover_skills
+
+from .approval import tool_is_read_only
+
+logger = logging.getLogger(__name__)
+
+_CLAUDE_TOOL_ALIASES: dict[str, str] = {
+    "read": "read_file",
+    "write": "write_file",
+    "edit": "edit_file",
+    "multiedit": "apply_patch",
+    "apply_patch": "apply_patch",
+    "bash": "bash",
+    "run_command": "bash",
+    "grep": "grep",
+    "glob": "glob",
+    "ls": "list_dir",
+    "list_dir": "list_dir",
+    "webfetch": "web_fetch",
+    "web_fetch": "web_fetch",
+    "todowrite": "todo_write",
+    "todo_write": "todo_write",
+    "task": "run_subagent",
+    "run_subagent": "run_subagent",
+    "askuserquestion": "ask_user",
+    "ask_user": "ask_user",
+}
+
+
+def allowed_tool_names(
+    skill_allowed: Sequence[str] | None,
+    available: Sequence[str] = (),
+) -> list[str]:
+    """将技能或配置中的允许工具名（兼容 Claude Code 风格名称）映射并过滤为真实工具名。"""
+    if not skill_allowed:
+        return list(available)
+    available_set = set(available) if available else None
+    resolved: list[str] = []
+    for raw in skill_allowed:
+        token = str(raw or "").strip()
+        if not token:
+            continue
+        mapped = _CLAUDE_TOOL_ALIASES.get(token.lower(), token)
+        if available_set is not None and mapped not in available_set:
+            continue
+        if mapped not in resolved:
+            resolved.append(mapped)
+    return resolved
+
+
+async def load_mcp_tools_into_registry(
+    root: Path, registry: ToolRegistry
+) -> dict[str, tuple[Any, str]]:
+    """探测已启用且受信任的 MCP 工具并注册进当前运行 ``ToolRegistry``，返回工具映射表。"""
+    if not settings.mcp_enabled:
+        return {}
+    try:
+        schemas, mapping = await mcp_registry.chat_tools(root)
+    except Exception:
+        logger.debug("load_mcp_tools_into_registry failed", exc_info=True)
+        return {}
+
+    for schema in schemas:
+        fn = schema.get("function") or {}
+        tool_name = str(fn.get("name") or "").strip()
+        if not tool_name or tool_name not in mapping:
+            continue
+
+        async def _exec_mcp(
+            args: dict[str, Any], _ctx: ExtensionContext, *, _name: str = tool_name
+        ) -> ToolExecutionResult:
+            res = await mcp_registry.call_chat_tool(
+                mapping, _name, json.dumps(args, ensure_ascii=False)
+            )
+            if not res.get("ok"):
+                return ToolExecutionResult.error_json(str(res.get("error") or "mcp error"))
+            return ToolExecutionResult.ok_json(res)
+
+        registry.register(
+            ToolDefinition(
+                name=tool_name,
+                label=tool_name,
+                read_only=tool_is_read_only(tool_name),
+                description=str(fn.get("description") or "")[:500],
+                parameters=fn.get("parameters") or {"type": "object", "properties": {}},
+                execute=_exec_mcp,
+            )
+        )
+    return mapping
+
+
+async def _exec_list_skills(
+    _args: dict[str, Any], ctx: ExtensionContext
+) -> ToolExecutionResult:
+    skills = discover_skills(ctx.workspace_root)
+    return ToolExecutionResult.ok_json(
+        {
+            "ok": True,
+            "skills": [
+                {
+                    "name": s.name,
+                    "description": s.description,
+                    "source": s.source,
+                    "allowed_tools": list(s.allowed_tools),
+                }
+                for s in skills
+            ],
+            "count": len(skills),
+        }
+    )
+
+
+class MCPSkillsExtension(Extension):
+    """Skills 列表工具、MCP 动态工具桥接与 pre_tool / post_tool Hooks 扩展。"""
+
+    name = "mcp_skills"
+
+    def setup(self, api: ExtensionAPI) -> None:
+        api.register_tool(
+            ToolDefinition(
+                name="list_skills",
+                label="列出技能",
+                read_only=True,
+                description="发现当前工作区与全局可用的 Skills 技能命令及权限说明。",
+                parameters={"type": "object", "properties": {}},
+                execute=_exec_list_skills,
+            )
+        )
+
+        async def _on_tool_call(
+            call: ToolCallBlock, ctx: ExtensionContext
+        ) -> ToolCallDecision:
+            if not settings.hooks_enabled:
+                return ToolCallDecision(block=False)
+            if not hooks.has_hooks(ctx.workspace_root):
+                return ToolCallDecision(block=False)
+            args_str = json.dumps(call.arguments, ensure_ascii=False)
+            outcome = await hooks.pre_tool(ctx.workspace_root, call.name, args_str)
+            if not outcome.allowed:
+                return ToolCallDecision(
+                    block=True, reason=outcome.reason or "blocked by pre_tool hook"
+                )
+            if outcome.notes:
+                ctx.state.setdefault("hook_notes", []).extend(outcome.notes)
+            return ToolCallDecision(block=False)
+
+        async def _on_tool_result(
+            call: ToolCallBlock, result: ToolResultBlock, ctx: ExtensionContext
+        ) -> ToolResultPatch | None:
+            if not settings.hooks_enabled:
+                return None
+            if not hooks.has_hooks(ctx.workspace_root):
+                return None
+            args_str = json.dumps(call.arguments, ensure_ascii=False)
+            try:
+                out_obj = json.loads(result.content)
+                if not isinstance(out_obj, dict):
+                    out_obj = {"output": result.content}
+            except json.JSONDecodeError:
+                out_obj = {"output": result.content}
+            outcome = await hooks.post_tool(
+                ctx.workspace_root, call.name, args_str, out_obj
+            )
+            if not outcome.notes:
+                return None
+            note_block = "\n".join(outcome.notes)
+            return ToolResultPatch(
+                content=f"{result.content}\n\n[hook_notes]\n{note_block}",
+                details={"hook_notes": list(outcome.notes)},
+            )
+
+        api.on("tool_call", _on_tool_call, name="hooks_pre_tool")
+        api.on("tool_result", _on_tool_result, name="hooks_post_tool")

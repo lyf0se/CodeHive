@@ -1,17 +1,14 @@
-# ruff: noqa: E402
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-pytest.skip("基线验收测试：待 M4 memory_ext 迁回后解除跳过", allow_module_level=True)
-
-from types import SimpleNamespace
-
+from app.api.memory import get_memory
+from app.core.config import settings
 from app.memory import memory_extract, memory_store
 from app.memory.memory import MemoryDraft
-from app.api.memory import get_memory
 from app.models.chat import Conversation, Message
 from app.models.enums import IndexStatus, MessageRole
 from app.models.index import IndexJob
@@ -21,7 +18,10 @@ from app.services import chat_service
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
-async def test_prepare_chat_injects_retrieved_memory(db_session, workspace) -> None:
+async def test_prepare_chat_injects_retrieved_memory(
+    db_session, workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "memory_v2_enabled", True)
     index_job = IndexJob(
         workspace_id=workspace.id,
         status=IndexStatus.COMPLETED.value,
@@ -53,7 +53,10 @@ async def test_prepare_chat_injects_retrieved_memory(db_session, workspace) -> N
     assert any("接口统一使用 SSE" in str(message.get("content")) for message in prepared.messages)
 
 
-async def test_remember_command_persists_archival_memory(db_session, workspace) -> None:
+async def test_remember_command_persists_archival_memory(
+    db_session, workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "memory_v2_enabled", True)
     index_job = IndexJob(
         workspace_id=workspace.id,
         status=IndexStatus.COMPLETED.value,
@@ -78,7 +81,10 @@ async def test_remember_command_persists_archival_memory(db_session, workspace) 
     assert text.count("以后都用中文回复") == 1
 
 
-async def test_cross_session_memory_reaches_next_prompt(db_session, workspace, monkeypatch) -> None:
+async def test_cross_session_memory_reaches_next_prompt(
+    db_session, workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "memory_v2_enabled", True)
     index_job = IndexJob(
         workspace_id=workspace.id,
         status=IndexStatus.COMPLETED.value,
