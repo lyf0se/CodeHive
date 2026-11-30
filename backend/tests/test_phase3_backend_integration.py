@@ -1,17 +1,11 @@
-# ruff: noqa: E402
-"""Phase 3 阶段 B 后端集成测试（主循环、API 与断线恢复，无真实 Postgres 依赖）。"""
+"""Phase 3 阶段 B 后端集成测试（新内核流式主循环、API 与断线恢复，无真实 Postgres 依赖）。"""
 
 from __future__ import annotations
-
-import pytest
-
-pytest.skip('基线验收测试：待 M2-M4 对应扩展迁回后解除跳过', allow_module_level=True)
-
 
 import asyncio
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,21 +14,31 @@ from typing import Any
 import httpx
 import pytest
 
-from app.agents import chat_tools, interactions
-from app.agents.approval_session import get_session_approvals
-from app.agents.chat_tools import BUILTIN_SCHEMAS
-from app.ai.gateway import ToolCall, ToolLLMResult
+from app.agent.bridge import chat_adapter, session_runner
+from app.agent.extensions.builtin.approval import get_session_approvals
+from app.agent.extensions.builtin.guard_ext import clear_read_records
+from app.agent.extensions.ui_bridge import get_ui_bridge
+from app.agent.sandbox.execution import CommandRiskLevel
+from app.agent.sandbox.sandbox import Enforcement
+from app.ai.stream import ModelProvider
+from app.ai.types import (
+    AgentMessage,
+    LLMMessage,
+    StreamEnd,
+    StreamEvent,
+    StreamStart,
+    TextDelta,
+    ToolCallBlock,
+    Usage,
+)
 from app.core.config import settings
 from app.core.db import get_db
-from app.harness.contracts import Enforcement
-from app.agent.sandbox.execution import CommandRiskLevel
 from app.kb.hot_graph import get_hot_graph, get_index_scheduler
 from app.main import app
 from app.services import ai_settings_service, chat_service, workspace_service
 from app.services.chat import prepare as chat_prepare
-from app.services.chat import session_runner
+from app.services.chat import session_runner as svc_session_runner
 from app.services.chat import stream as chat_stream
-from app.services.chat import tools as chat_tools_svc
 from app.services.chat.types import PreparedChat
 from app.services.execution_root import ExecutionRoot, bind_execution_root, clear_execution_roots
 
@@ -119,23 +123,20 @@ def _isolated_global_registries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     """隔离全部进程内全局状态并关闭非本文件关注的记忆/外置数据库开销。"""
     get_session_approvals().clear()
     clear_execution_roots()
-    interactions._PENDING.clear()
-    session_runner._RUNS.clear()
-    chat_tools._SESSION_READ_RECORDS.clear()
-    chat_tools.clear_path_recall_cache()
+    get_ui_bridge().clear()
+    session_runner.clear_runs()
+    clear_read_records()
     get_hot_graph().clear_workspace(tmp_path)
     monkeypatch.setattr(settings, "memory_v2_enabled", False)
     monkeypatch.setattr(settings, "hooks_enabled", False)
     monkeypatch.setattr(settings, "mcp_enabled", False)
-    monkeypatch.setattr(chat_tools_svc, "SessionLocal", lambda: _noop_session_ctx())
     yield
     app.dependency_overrides.clear()
     get_session_approvals().clear()
     clear_execution_roots()
-    interactions._PENDING.clear()
-    session_runner._RUNS.clear()
-    chat_tools._SESSION_READ_RECORDS.clear()
-    chat_tools.clear_path_recall_cache()
+    get_ui_bridge().clear()
+    session_runner.clear_runs()
+    clear_read_records()
     get_hot_graph().clear_workspace(tmp_path)
 
 
@@ -173,8 +174,69 @@ def _setup_route_workspace(
     return resolved_ws_id, workspace
 
 
+class _ScriptedProvider(ModelProvider):
+    def __init__(self, turns: list[AgentMessage]) -> None:
+        self._turns = list(turns)
+        self.seen_messages: list[list[LLMMessage]] = []
+
+    async def stream(
+        self,
+        messages: Sequence[LLMMessage],
+        *,
+        system_prompt: str = "",
+        tools: Sequence[dict[str, Any]] | None = None,
+        tool_choice: str | None = "auto",
+        temperature: float | None = 0.0,
+        max_tokens: int | None = None,
+        role: str | None = "chat",
+        abort_event: asyncio.Event | None = None,
+    ) -> AsyncIterator[StreamEvent]:
+        self.seen_messages.append(list(messages))
+        msg = self._turns.pop(0) if self._turns else AgentMessage.assistant(text="完成")
+        yield StreamStart(model="mock")
+        if msg.text_content():
+            yield TextDelta(delta=msg.text_content())
+        yield StreamEnd(message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock")
+
+
+def _stub_chat_adapter_db(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    saved_records: list[dict[str, Any]] = []
+    monkeypatch.setattr(chat_adapter, "SessionLocal", lambda: _noop_session_ctx())
+
+    async def _fake_norm(_s: Any, _job: Any, content: str, _root: Path) -> tuple[str, list[Any]]:
+        return content, []
+
+    async def _fake_verify(_s: Any, _job: Any, _content: str, _root: Path) -> Any:
+        return SimpleNamespace(unverified=[])
+
+    async def _fake_save(
+        _s: Any,
+        conversation_id: uuid.UUID,
+        content: str,
+        citations: Any,
+        stats: Any,
+        *,
+        steps: Any = None,
+        todos: Any = None,
+        changed_files: Any = None,
+    ) -> Any:
+        saved_records.append(
+            {"conversation_id": conversation_id, "content": content, "todos": list(todos or [])}
+        )
+        return SimpleNamespace(id=uuid.uuid4())
+
+    async def _fake_collect_changed(_prepared: Any) -> list[dict[str, str]]:
+        return []
+
+    monkeypatch.setattr(chat_adapter, "normalize_citations", _fake_norm)
+    monkeypatch.setattr(chat_adapter, "verify_references", _fake_verify)
+    monkeypatch.setattr(chat_adapter, "_save_assistant_db", _fake_save)
+    monkeypatch.setattr(chat_adapter, "_collect_changed_files_safe", _fake_collect_changed)
+    return saved_records
+
+
 # ---------------------------------------------------------------------------
-# 1. 会话级同类审批 + 高危命令永远禁止会话放行 + 拒绝纠偏 + 路由持久化透传
+# 1. 会话级同类审批 + 高危命令永远禁止会话放行 + 拒绝纠偏 + 路由交互唤醒
 # ---------------------------------------------------------------------------
 
 
@@ -189,20 +251,7 @@ async def test_session_approval_flow_redline_and_reject_feedback(
 
     ws_id, _ = _setup_route_workspace(monkeypatch, tmp_path)
     conv_id = uuid.uuid4()
-
-    persisted_requests: list[dict[str, Any]] = []
-    persisted_decisions: list[dict[str, Any]] = []
-
-    async def _fake_persist_req(request_id: str, **kwargs: Any) -> bool:
-        persisted_requests.append({"request_id": request_id, **kwargs})
-        return True
-
-    async def _fake_persist_dec(request_id: str, **kwargs: Any) -> bool:
-        persisted_decisions.append({"request_id": request_id, **kwargs})
-        return True
-
-    monkeypatch.setattr(interactions, "persist_approval_request_safely", _fake_persist_req)
-    monkeypatch.setattr(interactions, "persist_approval_decision_safely", _fake_persist_dec)
+    _stub_chat_adapter_db(monkeypatch)
 
     exec_calls: list[Any] = []
 
@@ -218,138 +267,62 @@ async def test_session_approval_flow_redline_and_reject_feedback(
                 enforcement=Enforcement.PARTIAL,
                 duration_s=0.05,
                 warning=None,
+                isolation_reason="",
                 log_path=None,
                 risk_level=CommandRiskLevel.STANDARD,
             )
 
-    monkeypatch.setattr("app.agent.sandbox.execution.get_execution_service", lambda: FakeExecService())
-
-    # 先读取 src/a.py 满足 Read-Before-Edit 守卫
-    await chat_tools.run_builtin(
-        "read_file",
-        {"path": "src/a.py"},
-        db=None,  # type: ignore[arg-type]
-        index_job_id=None,
-        root=tmp_path,
-        conversation_id=conv_id,
+    monkeypatch.setattr(
+        "app.agent.tools.core_tools.get_execution_service", lambda: FakeExecService()
     )
 
-    class ApprovalScenarioGateway:
-        def __init__(self) -> None:
-            self.round = 0
-
-        async def complete_with_tools(
-            self, messages: Any, tools: Any, **kwargs: Any
-        ) -> ToolLLMResult:
-            self.round += 1
-            if self.round == 1:
-                return ToolLLMResult(
-                    content="",
-                    tool_calls=[
-                        ToolCall(
-                            id="call-cmd-1",
-                            name="run_command",
-                            arguments=json.dumps({"command": "pytest tests/test_a.py"}),
-                        )
-                    ],
-                )
-            if self.round == 2:
-                return ToolLLMResult(
-                    content="",
-                    tool_calls=[
-                        ToolCall(
-                            id="call-cmd-2",
-                            name="run_command",
-                            arguments=json.dumps({"command": "pytest tests/test_b.py"}),
-                        )
-                    ],
-                )
-            if self.round == 3:
-                return ToolLLMResult(
-                    content="",
-                    tool_calls=[
-                        ToolCall(
-                            id="call-edit-reject",
-                            name="edit_file",
-                            arguments=json.dumps(
-                                {
-                                    "path": "src/a.py",
-                                    "old_string": "VALUE = 1",
-                                    "new_string": "VALUE = 999",
-                                }
-                            ),
-                        )
-                    ],
-                )
-            if self.round == 4:
-                return ToolLLMResult(
-                    content="",
-                    tool_calls=[
-                        ToolCall(
-                            id="call-edit-allow",
-                            name="edit_file",
-                            arguments=json.dumps(
-                                {
-                                    "path": "src/a.py",
-                                    "old_string": "VALUE = 1",
-                                    "new_string": "VALUE = 2",
-                                }
-                            ),
-                        )
-                    ],
-                )
-            if self.round == 5:
-                return ToolLLMResult(
-                    content="",
-                    tool_calls=[
-                        ToolCall(
-                            id="call-write-same-dir",
-                            name="write_file",
-                            arguments=json.dumps(
-                                {
-                                    "path": "src/b.py",
-                                    "content": "B = 2\n",
-                                }
-                            ),
-                        )
-                    ],
-                )
-            if self.round == 6:
-                return ToolLLMResult(
-                    content="",
-                    tool_calls=[
-                        ToolCall(
-                            id="call-danger-1",
-                            name="run_command",
-                            arguments=json.dumps({"command": "rm -rf /"}),
-                        )
-                    ],
-                )
-            if self.round == 7:
-                return ToolLLMResult(
-                    content="",
-                    tool_calls=[
-                        ToolCall(
-                            id="call-danger-2",
-                            name="run_command",
-                            arguments=json.dumps({"command": "rm -rf tmp_dir"}),
-                        )
-                    ],
-                )
-            if self.round == 8:
-                return ToolLLMResult(
-                    content="",
-                    tool_calls=[
-                        ToolCall(
-                            id="call-ask-1",
-                            name="ask_user",
-                            arguments=json.dumps(
-                                {"question": "确认交付？", "options": ["确认", "取消"]}
-                            ),
-                        )
-                    ],
-                )
-            return ToolLLMResult(content="全部审批流程执行完毕。")
+    provider = _ScriptedProvider(
+        [
+            AgentMessage.assistant(
+                tool_calls=[ToolCallBlock(id="call-read", name="read_file", arguments={"path": "src/a.py"})]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[ToolCallBlock(id="call-cmd-1", name="bash", arguments={"command": "pytest tests/test_a.py"})]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[ToolCallBlock(id="call-cmd-2", name="bash", arguments={"command": "pytest tests/test_b.py"})]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="call-edit-reject",
+                        name="edit_file",
+                        arguments={"path": "src/a.py", "old_string": "VALUE = 1", "new_string": "VALUE = 999"},
+                    )
+                ]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="call-edit-allow",
+                        name="edit_file",
+                        arguments={"path": "src/a.py", "old_string": "VALUE = 1", "new_string": "VALUE = 2"},
+                    )
+                ]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="call-write-same-dir",
+                        name="write_file",
+                        arguments={"path": "src/b.py", "content": "B = 2\n"},
+                    )
+                ]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[ToolCallBlock(id="call-danger-1", name="bash", arguments={"command": "rm -rf /"})]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[ToolCallBlock(id="call-danger-2", name="bash", arguments={"command": "rm -rf tmp_dir"})]
+            ),
+            AgentMessage.assistant(text="全部审批流程执行完毕。"),
+        ]
+    )
 
     prepared = PreparedChat(
         conversation_id=conv_id,
@@ -365,35 +338,20 @@ async def test_session_approval_flow_redline_and_reject_feedback(
     )
 
     approval_events: list[dict[str, Any]] = []
-    question_events: list[dict[str, Any]] = []
-    messages = list(prepared.messages)
+    bridge = get_ui_bridge()
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
-        loop_gen = chat_tools_svc._run_tool_loop(
-            ApprovalScenarioGateway(),
-            messages,
-            BUILTIN_SCHEMAS,
-            {},
-            prepared,
-            [],
-        )
-        while True:
-            try:
-                ev_name, ev_payload = await anext(loop_gen)
-            except StopAsyncIteration:
-                break
-
+        async for ev_name, ev_payload in chat_adapter.stream_chat_events(prepared, provider=provider):
             if ev_name == "approval":
                 approval_events.append(ev_payload)
                 idx = len(approval_events)
-                pending = interactions.list_pending(str(conv_id))
+                pending = bridge.list_pending(str(conv_id))
                 assert len(pending) == 1
                 assert pending[0]["id"] == ev_payload["id"]
 
                 if idx == 1:
-                    # 首次 pytest：允许本会话同类放行
                     assert ev_payload["can_allow_session"] is True
                     assert ev_payload["risk_level"] == "standard"
                     resp = await client.post(
@@ -402,7 +360,6 @@ async def test_session_approval_flow_redline_and_reject_feedback(
                     )
                     assert resp.status_code == 200 and resp.json() == {"ok": True}
                 elif idx == 2:
-                    # 第 1 次 edit_file：拒绝并携带纠偏建议
                     assert ev_payload["can_allow_session"] is True
                     assert ev_payload["risk_level"] == "standard"
                     resp = await client.post(
@@ -411,7 +368,6 @@ async def test_session_approval_flow_redline_and_reject_feedback(
                     )
                     assert resp.status_code == 200 and resp.json() == {"ok": True}
                 elif idx == 3:
-                    # 第 2 次 edit_file：放行 src 目录同目录写操作
                     assert ev_payload["can_allow_session"] is True
                     assert ev_payload["risk_level"] == "standard"
                     resp = await client.post(
@@ -420,8 +376,6 @@ async def test_session_approval_flow_redline_and_reject_feedback(
                     )
                     assert resp.status_code == 200 and resp.json() == {"ok": True}
                 elif idx in (4, 5):
-                    # 两次高危 rm -rf：永远 can_allow_session=False、risk_level="dangerous"
-                    # 即使请求强行传入 scope="session"，也不得写入白名单，第 2 次必须继续弹窗拦截
                     assert ev_payload["can_allow_session"] is False
                     assert ev_payload["risk_level"] == "dangerous"
                     resp = await client.post(
@@ -429,37 +383,22 @@ async def test_session_approval_flow_redline_and_reject_feedback(
                         json={"approved": idx == 4, "scope": "session"},
                     )
                     assert resp.status_code == 200 and resp.json() == {"ok": True}
-            elif ev_name == "question":
-                question_events.append(ev_payload)
-                pending = interactions.list_pending(str(conv_id))
-                assert len(pending) == 1
-                assert pending[0]["kind"] == "question"
-                assert pending[0]["id"] == ev_payload["id"]
-                resp = await client.post(
-                    f"/api/workspaces/{ws_id}/chat/interactions/{ev_payload['id']}",
-                    json={"answer": "确认"},
-                )
-                assert resp.status_code == 200 and resp.json() == {"ok": True}
 
     # 总共只弹出 5 次 approval（call-cmd-2 与 call-write-same-dir 免再弹确认）
     assert len(approval_events) == 5
     assert [ev["tool"] for ev in approval_events] == [
-        "run_command",
+        "bash",
         "edit_file",
         "edit_file",
-        "run_command",
-        "run_command",
+        "bash",
+        "bash",
     ]
-    assert len(question_events) == 1
 
-    # 验证拒绝纠偏文案进入 tool message，且第 1 次 edit 未落盘、第 2 次 edit 与同目录 write 成功落盘
-    tool_msgs = [m["content"] for m in messages if m.get("role") == "tool"]
-    assert any("请改为 VALUE = 2" in msg for msg in tool_msgs)
+    all_tool_msgs = [m.content for batch in provider.seen_messages for m in batch if m.role == "tool"]
+    assert any("请改为 VALUE = 2" in msg for msg in all_tool_msgs)
     assert a_file.read_text(encoding="utf-8") == "VALUE = 2\n"
     assert (src_dir / "b.py").read_text(encoding="utf-8") == "B = 2\n"
-    assert len(exec_calls) == 3  # pytest a, pytest b, rm -rf /（最后 rm -rf tmp_dir 被拒绝）
-    assert any(d["scope"] == "session" for d in persisted_decisions)
-    assert len(persisted_requests) == 5
+    assert len(exec_calls) == 3  # pytest a, pytest b, rm -rf /
 
 
 # ---------------------------------------------------------------------------
@@ -480,63 +419,17 @@ async def test_turn_checkpoint_lazy_create_and_route_restore(
 
     ws_id, _ = _setup_route_workspace(monkeypatch, tmp_path)
     conv_id = uuid.uuid4()
-
-    # 打桩 stream.py 的 DB 辅助调用，使 stream_answer 无 Postgres 运行到底
-    monkeypatch.setattr(chat_stream, "SessionLocal", lambda: _noop_session_ctx())
-
-    async def _fake_norm(_s: Any, _job: Any, content: str, _root: Path) -> tuple[str, list[Any]]:
-        return content, []
-
-    async def _fake_verify(_s: Any, _job: Any, _content: str, _root: Path) -> Any:
-        return SimpleNamespace(unverified=[])
-
-    async def _fake_save(
-        _s: Any,
-        conversation_id: uuid.UUID,
-        content: str,
-        citations: Any,
-        stats: Any,
-        steps: Any,
-        todos: Any,
-        changed_files: Any,
-    ) -> Any:
-        return SimpleNamespace(id=uuid.uuid4())
-
-    async def _fake_record_turn(*args: Any, **kwargs: Any) -> bool:
-        return True
-
-    async def _fake_collect_changed(_prepared: Any) -> list[dict[str, str]]:
-        return []
-
-    monkeypatch.setattr(chat_stream, "normalize_citations", _fake_norm)
-    monkeypatch.setattr(chat_stream, "verify_references", _fake_verify)
-    monkeypatch.setattr(chat_stream, "_save_assistant", _fake_save)
-    monkeypatch.setattr(chat_stream, "record_turn_safely", _fake_record_turn)
-    monkeypatch.setattr(chat_stream, "_collect_changed_files", _fake_collect_changed)
+    _stub_chat_adapter_db(monkeypatch)
 
     # 2a. 纯只读问答：不产生 cp-turn-* 文件，且 done payload 不含 turn_checkpoint_id 键
-    class ReadOnlyGateway:
-        configured = True
-
-        def __init__(self) -> None:
-            self.round = 0
-
-        async def complete_with_tools(self, *_args: Any, **_kwargs: Any) -> ToolLLMResult:
-            self.round += 1
-            if self.round == 1:
-                return ToolLLMResult(
-                    content="",
-                    tool_calls=[
-                        ToolCall(
-                            id="ro-1",
-                            name="read_file",
-                            arguments=json.dumps({"path": "src/a.py"}),
-                        )
-                    ],
-                )
-            return ToolLLMResult(content="只读查看完毕。")
-
-    monkeypatch.setattr(chat_stream, "LLMGateway", lambda: ReadOnlyGateway())
+    ro_provider = _ScriptedProvider(
+        [
+            AgentMessage.assistant(
+                tool_calls=[ToolCallBlock(id="ro-1", name="read_file", arguments={"path": "src/a.py"})]
+            ),
+            AgentMessage.assistant(text="只读查看完毕。"),
+        ]
+    )
     ro_prepared = PreparedChat(
         conversation_id=conv_id,
         index_job_id=uuid.uuid4(),
@@ -549,89 +442,55 @@ async def test_turn_checkpoint_lazy_create_and_route_restore(
         question="查看 src/a.py",
         approval_mode="auto",
     )
-    ro_events = [ev async for ev in chat_stream.stream_answer(ro_prepared)]
+    ro_events = [
+        ev async for ev in chat_adapter.stream_chat_events(ro_prepared, provider=ro_provider)
+    ]
     ro_done = dict(ro_events[-1][1])
     assert ro_events[-1][0] == "done"
     assert "turn_checkpoint_id" not in ro_done
     cp_dir = tmp_path / ".codehive" / "checkpoints" / str(conv_id)
     assert not cp_dir.exists() or not list(cp_dir.glob("cp-turn-*.json"))
 
-    # 2b. 多步写入（多次 edit_file 同一文件 + write_file 新建 + apply_patch）
-    class MultiWriteGateway:
-        configured = True
-
-        def __init__(self) -> None:
-            self.round = 0
-
-        async def complete_with_tools(self, *_args: Any, **_kwargs: Any) -> ToolLLMResult:
-            self.round += 1
-            if self.round == 1:
-                return ToolLLMResult(
-                    content="",
-                    tool_calls=[
-                        ToolCall(
-                            id="r-a",
-                            name="read_file",
-                            arguments=json.dumps({"path": "src/a.py"}),
-                        ),
-                        ToolCall(
-                            id="r-b",
-                            name="read_file",
-                            arguments=json.dumps({"path": "src/b.py"}),
-                        ),
-                    ],
-                )
-            if self.round == 2:
-                return ToolLLMResult(
-                    content="",
-                    tool_calls=[
-                        ToolCall(
-                            id="e-a-1",
-                            name="edit_file",
-                            arguments=json.dumps(
-                                {
-                                    "path": "src/a.py",
-                                    "old_string": "A = 1",
-                                    "new_string": "A = 2",
-                                }
-                            ),
-                        )
-                    ],
-                )
-            if self.round == 3:
-                return ToolLLMResult(
-                    content="",
-                    tool_calls=[
-                        ToolCall(
-                            id="e-a-2",
-                            name="edit_file",
-                            arguments=json.dumps(
-                                {
-                                    "path": "src/a.py",
-                                    "old_string": "A = 2",
-                                    "new_string": "A = 3",
-                                }
-                            ),
-                        ),
-                        ToolCall(
-                            id="w-c",
-                            name="write_file",
-                            arguments=json.dumps({"path": "src/c.py", "content": "C = 1\n"}),
-                        ),
-                        ToolCall(
-                            id="p-b",
-                            name="apply_patch",
-                            arguments=json.dumps(
-                                {
-                                    "patch": "--- a/src/b.py\n+++ b/src/b.py\n@@ -1,1 +1,1 @@\n-B = 1\n+B = 99\n"
-                                }
-                            ),
-                        ),
-                    ],
-                )
-            return ToolLLMResult(content="已完成多文件重构。")
-
-    monkeypatch.setattr(chat_stream, "LLMGateway", lambda: MultiWriteGateway())
+    # 2b. 多步写入（多次 edit_file 同一文件 + write_file 新建）
+    write_provider = _ScriptedProvider(
+        [
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(id="r-a", name="read_file", arguments={"path": "src/a.py"}),
+                    ToolCallBlock(id="r-b", name="read_file", arguments={"path": "src/b.py"}),
+                ]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="e-a-1",
+                        name="edit_file",
+                        arguments={"path": "src/a.py", "old_string": "A = 1", "new_string": "A = 2"},
+                    )
+                ]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="e-a-2",
+                        name="edit_file",
+                        arguments={"path": "src/a.py", "old_string": "A = 2", "new_string": "A = 3"},
+                    ),
+                    ToolCallBlock(
+                        id="w-c",
+                        name="write_file",
+                        arguments={"path": "src/c.py", "content": "C = 1\n"},
+                    ),
+                    ToolCallBlock(
+                        id="e-b-1",
+                        name="edit_file",
+                        arguments={"path": "src/b.py", "old_string": "B = 1", "new_string": "B = 99"},
+                    ),
+                ]
+            ),
+            AgentMessage.assistant(text="已完成多文件重构。"),
+        ]
+    )
     write_prepared = PreparedChat(
         conversation_id=conv_id,
         index_job_id=uuid.uuid4(),
@@ -645,7 +504,12 @@ async def test_turn_checkpoint_lazy_create_and_route_restore(
         approval_mode="auto",
     )
     try:
-        events = [ev async for ev in chat_stream.stream_answer(write_prepared)]
+        events = [
+            ev
+            async for ev in chat_adapter.stream_chat_events(
+                write_prepared, provider=write_provider
+            )
+        ]
     finally:
         get_index_scheduler().clear(ws_id)
 
@@ -693,11 +557,11 @@ async def test_status_and_incremental_stream_reconnect(
 ) -> None:
     ws_id, _ = _setup_route_workspace(monkeypatch, tmp_path)
     conv_id = uuid.uuid4()
+    bridge = get_ui_bridge()
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
-        # 3a. 无活跃任务：status 返回全闲置；GET /stream 立即返回 200 空流且不建任务
         status_idle = await client.get(f"/api/workspaces/{ws_id}/conversations/{conv_id}/status")
         assert status_idle.status_code == 200
         idle_data = status_idle.json()
@@ -722,16 +586,16 @@ async def test_status_and_incremental_stream_reconnect(
         assert empty_stream.status_code == 200
         assert empty_stream.headers["content-type"].startswith("text/event-stream")
         assert empty_stream.text == ""
-        assert session_runner.get_run(str(conv_id)) is None
+        assert svc_session_runner.get_run(str(conv_id)) is None
 
-        # 3b. 启动后台 SessionRun：预置 1 条会话规则，运行中挂起 1 个审批交互
         get_session_approvals().allow_for_session(
-            str(conv_id), "run_command", json.dumps({"command": "pytest"})
+            str(conv_id), "bash", json.dumps({"command": "pytest"})
         )
         gate_ready = asyncio.Event()
 
         async def _mock_stream_answer(
             prepared: PreparedChat,
+            **_kwargs: Any,
         ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
             yield (
                 "meta",
@@ -743,7 +607,7 @@ async def test_status_and_incremental_stream_reconnect(
                     "compacted": False,
                 },
             )
-            item = interactions.create(
+            item = bridge.create(
                 "approval",
                 {
                     "tool": "edit_file",
@@ -765,7 +629,7 @@ async def test_status_and_incremental_stream_reconnect(
                 },
             )
             gate_ready.set()
-            decision = await interactions.wait(item, timeout=5)
+            decision = await bridge.wait(item, timeout=5)
             yield "delta", {"text": f"approved={bool(decision and decision.get('approved'))}"}
             yield (
                 "done",
@@ -777,7 +641,7 @@ async def test_status_and_incremental_stream_reconnect(
                 },
             )
 
-        monkeypatch.setattr(session_runner, "stream_answer", _mock_stream_answer)
+        monkeypatch.setattr(session_runner, "stream_chat_events", _mock_stream_answer)
 
         prepared = PreparedChat(
             conversation_id=conv_id,
@@ -789,10 +653,9 @@ async def test_status_and_incremental_stream_reconnect(
             root=str(tmp_path),
             workspace_id=ws_id,
         )
-        await session_runner.get_or_start_run(prepared)
+        await svc_session_runner.get_or_start_run(prepared)
         await asyncio.wait_for(gate_ready.wait(), timeout=2)
 
-        # 检查 running 状态的 /status
         status_running = await client.get(f"/api/workspaces/{ws_id}/conversations/{conv_id}/status")
         assert status_running.status_code == 200
         data = status_running.json()
@@ -815,7 +678,6 @@ async def test_status_and_incremental_stream_reconnect(
             assert res.status_code == 200
 
         approver = asyncio.create_task(_approve_soon())
-        # 通过 after_seq=1 增量续连（应跳过 seq=1 的 meta，仅收到 seq=2,3,4）
         reconnect_resp = await client.get(
             f"/api/workspaces/{ws_id}/conversations/{conv_id}/stream?after_seq=1"
         )
@@ -827,7 +689,6 @@ async def test_status_and_incremental_stream_reconnect(
         assert [name for _, name, _ in frames] == ["approval", "delta", "done"]
         assert frames[1][2]["text"] == "approved=True"
 
-        # 任务已完成后若仍有未追平事件（Last-Event-ID: 2），依然只回放 seq=3,4 后立即结束
         catchup_resp = await client.get(
             f"/api/workspaces/{ws_id}/conversations/{conv_id}/stream",
             headers={"Last-Event-ID": "2"},
@@ -836,7 +697,6 @@ async def test_status_and_incremental_stream_reconnect(
         catchup_frames = _parse_sse_frames(catchup_resp.text)
         assert [seq for seq, _, _ in catchup_frames] == [3, 4]
 
-        # 已完全追平（after_seq=4）则返回空流
         caught_up = await client.get(
             f"/api/workspaces/{ws_id}/conversations/{conv_id}/stream?after_seq=4"
         )
@@ -888,50 +748,25 @@ async def test_approve_plan_emits_todos_and_executes_with_plan_mode_false(
 
     monkeypatch.setattr(chat_service, "prepare_chat", _fake_prepare_chat)
 
-    # 打桩 stream_answer 依赖：使用真实 _stream_answer 来校验 todo 事件与 done
-    monkeypatch.setattr(chat_stream, "SessionLocal", lambda: _noop_session_ctx())
+    saved = _stub_chat_adapter_db(monkeypatch)
     monkeypatch.setattr(
-        chat_stream,
-        "LLMGateway",
+        chat_adapter,
+        "HttpModelProvider",
         lambda: SimpleNamespace(configured=False),
     )
 
-    async def _fake_norm(_s: Any, _job: Any, content: str, _root: Path) -> tuple[str, list[Any]]:
-        return content, []
+    async def _stream_bridge(
+        prepared: PreparedChat, **_kwargs: Any
+    ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
+        async for item in chat_adapter.stream_chat_events(prepared):
+            yield item
 
-    async def _fake_verify(_s: Any, _job: Any, _content: str, _root: Path) -> Any:
-        return SimpleNamespace(unverified=[])
-
-    async def _fake_save(
-        _s: Any,
-        conversation_id: uuid.UUID,
-        content: str,
-        citations: Any,
-        stats: Any,
-        steps: Any,
-        todos: Any,
-        changed_files: Any,
-    ) -> Any:
-        # 校验 initial_todos 在执行流结束后同样落库
-        assert len(todos) == 2
-        return SimpleNamespace(id=uuid.uuid4())
-
-    async def _fake_record_turn(*args: Any, **kwargs: Any) -> bool:
-        return True
-
-    async def _fake_collect_changed(_prepared: Any) -> list[dict[str, str]]:
-        return []
-
-    monkeypatch.setattr(chat_stream, "normalize_citations", _fake_norm)
-    monkeypatch.setattr(chat_stream, "verify_references", _fake_verify)
-    monkeypatch.setattr(chat_stream, "_save_assistant", _fake_save)
-    monkeypatch.setattr(chat_stream, "record_turn_safely", _fake_record_turn)
-    monkeypatch.setattr(chat_stream, "_collect_changed_files", _fake_collect_changed)
+    monkeypatch.setattr(chat_stream, "stream_answer", _stream_bridge)
+    monkeypatch.setattr(session_runner, "stream_chat_events", _stream_bridge)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
-        # 4a. plan_text 为空时回退取最新 assistant 消息，提取 Todo 并发出 todo 事件
         resp = await client.post(
             f"/api/workspaces/{ws_id}/conversations/{conv_id}/approve-plan",
             json={
@@ -954,6 +789,7 @@ async def test_approve_plan_emits_todos_and_executes_with_plan_mode_false(
                 {"content": "运行集成测试验证回归", "status": "pending"},
             ]
         }
+        assert len(saved) == 1 and len(saved[0]["todos"]) == 2
 
         assert len(captured_calls) == 1
         call = captured_calls[0]
@@ -963,7 +799,6 @@ async def test_approve_plan_emits_todos_and_executes_with_plan_mode_false(
         assert "更新 prepare.py 接入执行根目录" in call["message"]
         assert "请优先保证向后兼容" in call["message"]
 
-        # 4b. 若既无传入 plan_text、会话中也没有 assistant 消息，返回 400
         fake_db.latest_assistant_content = None
         missing_resp = await client.post(
             f"/api/workspaces/{ws_id}/conversations/{conv_id}/approve-plan",

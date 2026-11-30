@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.compaction.plan_transition import build_execute_plan_prompt, extract_plan_todos
 from app.core.db import get_db
 from app.core.errors import AppError
+from app.agent.extensions.builtin.approval import get_session_approvals
 from app.agent.extensions.ui_bridge import get_ui_bridge
 from app.models.chat import Message
 from app.models.enums import MessageRole
@@ -154,7 +155,7 @@ async def conversation_status(
     return {
         **status,
         "pending_interactions": get_ui_bridge().list_pending(conv_id),
-        "session_approval_rules": [],
+        "session_approval_rules": get_session_approvals().list_rules(conv_id),
         "execution_root": exec_root.to_dict(),
     }
 

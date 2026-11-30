@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -31,6 +31,8 @@ from app.agent.events import (
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
 )
+from app.agent.extensions.api import Extension
+from app.agent.extensions.builtin import create_default_extensions
 from app.agent.extensions.ui_bridge import PendingRequest, UIBridge, get_ui_bridge
 from app.agent.session.store import JsonlSessionStore, default_session_file
 from app.agent.tools.base import ToolRegistry
@@ -115,20 +117,25 @@ def build_chat_runtime(
     *,
     provider: ModelProvider | None = None,
     ui_bridge: UIBridge | None = None,
+    extensions: Sequence[Extension] | None = None,
 ) -> AgentRuntime:
-    """基于 ``PreparedChat`` 构造隔离的 ``AgentRuntime`` 实例（挂载核心 4 工具）。"""
+    """基于 ``PreparedChat`` 构造隔离的 ``AgentRuntime`` 实例（默认挂载 M2 工程保障扩展）。"""
     root = Path(prepared.root or ".").resolve()
     conv_id = str(prepared.conversation_id)
     session_path = default_session_file(conv_id, workspace_root=root)
     session_store = JsonlSessionStore(session_path, session_id=conv_id)
     registry = register_core_tools(ToolRegistry())
     system_prompt, _ = _split_prepared_messages(prepared.messages)
+    active_extensions = (
+        list(extensions) if extensions is not None else create_default_extensions()
+    )
 
     return AgentRuntime(
         workspace_root=root,
         provider=provider or HttpModelProvider(),
         session_store=session_store,
         registry=registry,
+        extensions=active_extensions,
         system_prompt=system_prompt,
         conversation_id=conv_id,
         workspace_id=str(prepared.workspace_id or ""),
@@ -202,7 +209,12 @@ async def stream_chat_events(
 
     content = prepared.direct_answer or ""
     steps: list[dict[str, Any]] = []
+    todos: list[dict[str, Any]] = [dict(t) for t in (prepared.initial_todos or [])]
+    turn_checkpoint_id = ""
     persisted = False
+
+    if todos:
+        yield "todo", {"items": list(todos)}
 
     # 如果已有直接答复（例如 /memory 等快捷指令）或网关未配置，直接产出回答。
     if content:
@@ -298,13 +310,24 @@ async def stream_chat_events(
                         "summary": summary,
                         "duration_s": round(ev.duration_s, 3),
                     }
-                    for key in ("diff", "returncode", "enforcement"):
+                    for key in (
+                        "diff",
+                        "returncode",
+                        "enforcement",
+                        "diagnostics",
+                        "checkpoint_id",
+                    ):
                         if key in ev.result.details:
                             step_payload[key] = ev.result.details[key]
+                    if ev.result.details.get("checkpoint_id"):
+                        turn_checkpoint_id = str(ev.result.details["checkpoint_id"])
                     for existing in reversed(steps):
                         if existing.get("id") == ev.tool_call.id:
                             existing["status"] = status
                             existing["summary"] = summary
+                            for key in ("diagnostics", "checkpoint_id", "diff", "returncode"):
+                                if key in ev.result.details:
+                                    existing[key] = ev.result.details[key]
                             break
                     yield "step", step_payload
                 elif isinstance(ev, ErrorEvent):
@@ -355,7 +378,7 @@ async def stream_chat_events(
                 citations,
                 prepared.context_stats,
                 steps=steps,
-                todos=[],
+                todos=todos,
                 changed_files=changed_files,
             )
             persisted = True
@@ -366,18 +389,18 @@ async def stream_chat_events(
         return
 
     yield "persisted", {"message_id": str(message.id)}
-    yield (
-        "done",
-        {
-            "conversation_id": str(prepared.conversation_id),
-            "message_id": str(message.id),
-            "citations": [c.model_dump() for c in citations],
-            "unverified_refs": unverified_refs,
-            "content": content,
-            "rewritten_refs": len(rewritten),
-            "changed_files": changed_files,
-        },
-    )
+    done_payload: dict[str, Any] = {
+        "conversation_id": str(prepared.conversation_id),
+        "message_id": str(message.id),
+        "citations": [c.model_dump() for c in citations],
+        "unverified_refs": unverified_refs,
+        "content": content,
+        "rewritten_refs": len(rewritten),
+        "changed_files": changed_files,
+    }
+    if turn_checkpoint_id:
+        done_payload["turn_checkpoint_id"] = turn_checkpoint_id
+    yield ("done", done_payload)
 
 
 async def run_chat_once(

@@ -21,9 +21,19 @@ from app.agent.session.store import JsonlSessionStore
 from app.agent.session.tree import SessionTree
 from app.agent.tools.base import ToolRegistry
 from app.agent.tools.core_tools import register_core_tools
+from app.core.security import is_repo_exec_config_trusted
 
 from .events import AgentEvent
 from .loop import run_agent_loop
+
+
+def _current_context_window_tokens() -> int:
+    try:
+        from app.ai.runtime import current
+
+        return max(1000, int(current().llm_context_tokens or 128_000))
+    except Exception:
+        return 128_000
 
 
 class AgentRuntime:
@@ -106,6 +116,8 @@ class AgentRuntime:
         workspace_root_origin: Path | None = None,
         allowed_tools: Sequence[str] | None = None,
         persist_user_to_session: bool = True,
+        mcp_tools: dict[str, Any] | None = None,
+        emit_event: Any | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """启动一次完整的多轮运行并流式产生 ``AgentEvent``。"""
         self._abort_event.clear()
@@ -134,6 +146,13 @@ class AgentRuntime:
                 require_isolation=require_isolation,
                 allow_dangerous_commands=allow_dangerous_commands,
                 workspace_root_origin=workspace_root_origin or self.workspace_root,
+                system_prompt=self.system_prompt,
+                is_repo_trusted=is_repo_exec_config_trusted(self.workspace_root),
+                context_window_tokens=_current_context_window_tokens(),
+                mcp_tools=dict(mcp_tools or {}),
+                queue_steer=self._steering_queue.append,
+                queue_follow_up=self._follow_up_queue.append,
+                emit_event=emit_event,
             )
 
             async for ev in run_agent_loop(

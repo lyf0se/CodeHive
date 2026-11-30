@@ -55,6 +55,13 @@ class ExtensionContext:
     require_isolation: bool = False
     allow_dangerous_commands: bool = False
     workspace_root_origin: Path | None = None
+    system_prompt: str = ""
+    is_repo_trusted: bool = False
+    context_window_tokens: int = 128_000
+    mcp_tools: dict[str, Any] = field(default_factory=dict)
+    queue_steer: Callable[[Any], None] | None = None
+    queue_follow_up: Callable[[Any], None] | None = None
+    emit_event: Callable[[str, dict[str, Any]], None] | None = None
     state: dict[str, Any] = field(default_factory=dict)
 
 

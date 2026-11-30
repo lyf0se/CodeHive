@@ -1,4 +1,3 @@
-# ruff: noqa: E402
 """Claude Code / DSH / ZCode 对标能力测试套件：
 
 覆盖：
@@ -11,17 +10,12 @@
 
 from __future__ import annotations
 
-import pytest
-
-pytest.skip('基线验收测试：待 M2-M4 对应扩展迁回后解除跳过', allow_module_level=True)
-
-
 import json
 from pathlib import Path
 
 import pytest
 
-from app.agents.chat_tools import check_file_read, record_file_read
+from app.agent.extensions.builtin.guard_ext import check_file_read, record_file_read
 from app.agent.tools.diagnostics import check_file_diagnostics
 from app.agent.sandbox.sandbox import (
     PatchConflictError,

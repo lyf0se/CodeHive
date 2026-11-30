@@ -93,6 +93,42 @@ class UIBridge:
             with self._lock:
                 self._pending.pop(req.id, None)
 
+    async def wait(
+        self,
+        req: PendingRequest,
+        *,
+        timeout: float = 300.0,
+    ) -> dict[str, Any] | None:
+        """等待一个已创建的 ``PendingRequest`` 被决策唤醒，超时后清理并返回 ``None``。"""
+        try:
+            await asyncio.wait_for(req.event.wait(), timeout=max(0.01, float(timeout)))
+            return req.decision
+        except TimeoutError:
+            return None
+        finally:
+            with self._lock:
+                self._pending.pop(req.id, None)
+
+    async def confirm(
+        self,
+        title: str,
+        message: str,
+        *,
+        payload: dict[str, Any] | None = None,
+        conversation_id: str = "",
+        workspace_id: str = "",
+        timeout_s: float = 300.0,
+    ) -> dict[str, Any] | None:
+        """发起布尔确认卡片并等待人工回应。"""
+        merged = {"title": title, "message": message, **(payload or {})}
+        return await self.request(
+            "approval",
+            merged,
+            conversation_id=conversation_id,
+            workspace_id=workspace_id,
+            timeout_s=timeout_s,
+        )
+
     def resolve(
         self,
         request_id: str,
@@ -105,11 +141,13 @@ class UIBridge:
             req = self._pending.get(request_id)
             if req is None:
                 return False
-            req.decision = {
+            decision: dict[str, Any] = {
                 "approved": approved,
                 "answer": answer,
-                "scope": scope or "once",
             }
+            if scope is not None:
+                decision["scope"] = scope
+            req.decision = decision
             req.event.set()
             return True
 

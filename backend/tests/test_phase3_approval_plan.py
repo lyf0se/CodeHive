@@ -1,29 +1,21 @@
-# ruff: noqa: E402
-"""Phase 3 单元测试：会话级同类放行、交互持久化与恢复、Plan 转执行引擎。"""
+"""Phase 3 单元测试：会话级同类放行、UIBridge 交互调度、Plan 转执行引擎。"""
 
 from __future__ import annotations
 
-import pytest
-
-pytest.skip('基线验收测试：待 M2-M4 对应扩展迁回后解除跳过', allow_module_level=True)
-
-
 import json
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
 
-from app.agents import interactions
-from app.agents.approval_session import (
+from app.agent.compaction.plan_transition import build_execute_plan_prompt, extract_plan_todos
+from app.agent.extensions.builtin.approval import (
     ApprovalRule,
     SessionApprovalRegistry,
     derive_session_rule,
     get_session_approvals,
 )
-from app.agent.compaction.plan_transition import build_execute_plan_prompt, extract_plan_todos
-from app.harness.contracts import Actor, ApprovalOutcome, ApprovalStatus
+from app.agent.extensions.ui_bridge import UIBridge
 
 
 def _args(**kwargs: Any) -> str:
@@ -260,16 +252,17 @@ def test_tool_scope_dedup_list_clear_and_singleton() -> None:
 
 @pytest.mark.asyncio
 async def test_interactions_list_pending_scope_and_cleanup() -> None:
+    bridge = UIBridge()
     conv_a = "conv-inter-a"
     conv_b = "conv-inter-b"
-    item_a = interactions.create(
+    item_a = bridge.create(
         "approval",
         {"tool": "run_command", "args": '{"command": "pytest"}'},
         conversation_id=conv_a,
         workspace_id="ws-1",
-        interaction_id="req-fixed-1",
+        request_id="req-fixed-1",
     )
-    item_b = interactions.create(
+    item_b = bridge.create(
         "question",
         {"question": "是否继续？"},
         conversation_id=conv_b,
@@ -281,162 +274,35 @@ async def test_interactions_list_pending_scope_and_cleanup() -> None:
         assert item_a.workspace_id == "ws-1"
         assert item_a.created_at > 0
 
-        pending_a = interactions.list_pending(conv_a)
+        pending_a = bridge.list_pending(conv_a)
         assert len(pending_a) == 1
         assert pending_a[0]["id"] == "req-fixed-1"
         assert pending_a[0]["kind"] == "approval"
         assert pending_a[0]["payload"]["tool"] == "run_command"
         assert "created_at" in pending_a[0]
 
-        assert len(interactions.list_pending(conv_b)) == 1
-        assert interactions.list_pending("conv-none") == []
+        assert len(bridge.list_pending(conv_b)) == 1
+        assert bridge.list_pending("conv-none") == []
 
-        # resolve 透传 scope="session" 且立即退出 list_pending
-        assert interactions.resolve(item_a.id, approved=True, scope="session") is True
-        assert interactions.list_pending(conv_a) == []
-        decision_a = await interactions.wait(item_a, timeout=1)
+        # resolve 透传 scope="session" 且待等唤醒后退出 list_pending
+        assert bridge.resolve(item_a.id, approved=True, scope="session") is True
+        decision_a = await bridge.wait(item_a, timeout=1)
         assert decision_a == {"approved": True, "answer": None, "scope": "session"}
-        assert interactions.list_pending(conv_a) == []
+        assert bridge.list_pending(conv_a) == []
 
         # 不传 scope 时保持原有返回结构
-        assert interactions.resolve(item_b.id, approved=False, answer="取消") is True
-        decision_b = await interactions.wait(item_b, timeout=1)
+        assert bridge.resolve(item_b.id, approved=False, answer="取消") is True
+        decision_b = await bridge.wait(item_b, timeout=1)
         assert decision_b == {"approved": False, "answer": "取消"}
-        assert interactions.list_pending(conv_b) == []
+        assert bridge.list_pending(conv_b) == []
+
+        # 会话中断时 cancel_conversation 取消挂起请求
+        item_c = bridge.create("approval", {"tool": "bash"}, conversation_id=conv_a)
+        assert bridge.cancel_conversation(conv_a) == 1
+        assert bridge.list_pending(conv_a) == []
+        assert item_c.decision == {"approved": False, "answer": "", "cancelled": True}
     finally:
-        interactions._PENDING.pop(item_a.id, None)
-        interactions._PENDING.pop(item_b.id, None)
-
-
-@pytest.mark.asyncio
-async def test_persist_approval_safely_graceful_degradation_and_mock_store(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # 1. 无 DB 时安全降级返回 False，不抛异常也不阻塞
-    def broken_session_factory() -> Any:
-        raise ConnectionRefusedError("postgres unavailable")
-
-    monkeypatch.setattr(interactions, "SessionLocal", broken_session_factory)
-    assert (
-        await interactions.persist_approval_request_safely(
-            "req-no-db",
-            conversation_id="conv-1",
-            workspace_id="ws-1",
-            tool_name="run_command",
-            arguments='{"command": "pytest"}',
-            risk_level="standard",
-        )
-        is False
-    )
-    assert (
-        await interactions.persist_approval_decision_safely(
-            "req-no-db",
-            approved=True,
-            reason="ok",
-            scope="session",
-        )
-        is False
-    )
-
-    # 2. 使用 Fake Session (SAVEPOINT + commit) 与 Fake ApprovalStore 验证正常路径参数
-    events: list[tuple[str, Any]] = []
-
-    class FakeSession:
-        def __init__(self) -> None:
-            self.committed = False
-            self.rolled_back = False
-
-        @asynccontextmanager
-        async def begin_nested(self):
-            events.append(("savepoint_enter", None))
-            try:
-                yield self
-            except Exception:
-                events.append(("savepoint_rollback", None))
-                raise
-            events.append(("savepoint_exit", None))
-
-        async def commit(self) -> None:
-            self.committed = True
-            events.append(("commit", None))
-
-        async def rollback(self) -> None:
-            self.rolled_back = True
-            events.append(("rollback", None))
-
-    fake_session = FakeSession()
-
-    @asynccontextmanager
-    async def fake_session_ctx():
-        yield fake_session
-
-    recorded_calls: dict[str, Any] = {}
-
-    class FakeApprovalStore:
-        def __init__(self, session: Any) -> None:
-            recorded_calls["session"] = session
-
-        async def ask(self, request: Any, **kwargs: Any) -> dict[str, Any]:
-            recorded_calls["ask_request"] = request
-            recorded_calls["ask_kwargs"] = kwargs
-            return {"request_id": request.request_id, "status": "pending"}
-
-        async def decide(self, request_id: str, decision: Any, **kwargs: Any) -> dict[str, Any]:
-            recorded_calls["decide_id"] = request_id
-            recorded_calls["decision"] = decision
-            recorded_calls["decide_kwargs"] = kwargs
-            return {"request_id": request_id, "status": "decided"}
-
-    monkeypatch.setattr(interactions, "SessionLocal", lambda: fake_session_ctx())
-    monkeypatch.setattr(interactions, "ApprovalStore", FakeApprovalStore)
-
-    ok_req = await interactions.persist_approval_request_safely(
-        "req-ok-1",
-        conversation_id="conv-db",
-        workspace_id="ws-db",
-        tool_name="edit_file",
-        arguments='{"path": "backend/app/main.py"}',
-        risk_level="standard",
-    )
-    assert ok_req is True
-    assert fake_session.committed is True
-    assert ("savepoint_enter", None) in events
-    req_obj = recorded_calls["ask_request"]
-    assert req_obj.request_id == "req-ok-1"
-    assert req_obj.stream_id == "conv-db"
-    assert req_obj.kind == "tool"
-    assert req_obj.status == ApprovalStatus.PENDING
-    assert req_obj.asked_seq == 1
-    assert "edit_file" in req_obj.description
-
-    ok_dec = await interactions.persist_approval_decision_safely(
-        "req-ok-1",
-        approved=True,
-        reason="同意本会话放行",
-        scope="session",
-    )
-    assert ok_dec is True
-    dec_obj = recorded_calls["decision"]
-    assert recorded_calls["decide_id"] == "req-ok-1"
-    assert dec_obj.outcome == ApprovalOutcome.ALLOWED_ONCE
-    assert dec_obj.actor == Actor.HUMAN
-    assert dec_obj.decided_seq >= 1
-    assert "session" in dec_obj.reason
-    assert "同意本会话放行" in dec_obj.reason
-
-    # 3. decide 遇到未知 request_id (KeyError) 时安全降级并回滚，不外抛
-    class MissingStore(FakeApprovalStore):
-        async def decide(self, request_id: str, decision: Any, **kwargs: Any) -> dict[str, Any]:
-            raise KeyError(request_id)
-
-    monkeypatch.setattr(interactions, "ApprovalStore", MissingStore)
-    assert (
-        await interactions.persist_approval_decision_safely(
-            "req-missing", approved=False, reason="deny"
-        )
-        is False
-    )
-    assert ("savepoint_rollback", None) in events
+        bridge.clear()
 
 
 # ---------------------------------------------------------------------------

@@ -173,6 +173,14 @@ async def run_agent_loop(
         if on_append_message is not None:
             on_append_message(msg)
 
+    if ctx is not None:
+        if not ctx.system_prompt:
+            ctx.system_prompt = system_prompt
+        if ctx.queue_steer is None and steering_queue is not None:
+            ctx.queue_steer = steering_queue.append
+        if ctx.queue_follow_up is None and follow_up_queue is not None:
+            ctx.queue_follow_up = follow_up_queue.append
+
     yield AgentStartEvent(session_id=session_id)
 
     try:
@@ -191,6 +199,9 @@ async def run_agent_loop(
                 if transformed_start != messages:
                     messages[:] = transformed_start
 
+            active_system_prompt = (
+                ctx.system_prompt if (ctx is not None and ctx.system_prompt) else system_prompt
+            )
             rounds_limit = max(1, int(max_rounds))
             last_assistant_has_text = False
 
@@ -215,7 +226,7 @@ async def run_agent_loop(
 
                 async for ev in provider.stream(
                     llm_messages,
-                    system_prompt=system_prompt,
+                    system_prompt=active_system_prompt,
                     tools=tool_schemas or None,
                     tool_choice="auto" if tool_schemas else None,
                     abort_event=abort_event,
@@ -363,7 +374,7 @@ async def run_agent_loop(
                     yield MessageStartEvent(message=AgentMessage.assistant())
                     async for ev in provider.stream(
                         llm_messages,
-                        system_prompt=system_prompt,
+                        system_prompt=active_system_prompt,
                         tools=tool_schemas or None,
                         tool_choice="none",
                         abort_event=abort_event,

@@ -45,7 +45,13 @@ from .chat.prepare import (
     prepare_chat,
 )
 from .chat.stream import stream_answer
-from .chat.tools import CORE_TOOL_NAMES, default_chat_registry
+from .chat.tools import (
+    CORE_TOOL_NAMES,
+    _approval_required,
+    _needs_command_approval,
+    _tool_is_read_only,
+    default_chat_registry,
+)
 from .chat.types import (
     HISTORY_ITEM_CHARS,
     HISTORY_MESSAGES,
@@ -66,6 +72,7 @@ __all__ = [
     "PreparedChat",
     "SKILL_BODY_CHARS",
     "SYSTEM_PROMPT",
+    "_approval_required",
     "_changed_file_paths",
     "_changed_files_out",
     "_collect_changed_files",
@@ -77,11 +84,13 @@ __all__ = [
     "_last_user_message",
     "_load_history",
     "_merge_citations",
+    "_needs_command_approval",
     "_remove_messages_after",
     "_run_changed_files",
     "_safe_run_path",
     "_save_assistant",
     "_snapshot_worktree",
+    "_tool_is_read_only",
     "answer_question",
     "compact_conversation",
     "conversation_context",
