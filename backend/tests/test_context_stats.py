@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.agents.context_stats import approx_tokens, summarize
+from app.agent.compaction.context_stats import approx_tokens, summarize
 
 
 def test_approx_tokens_counts_ascii_and_wide_chars() -> None:

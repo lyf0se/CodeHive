@@ -3,10 +3,14 @@ from __future__ import annotations
 import asyncio
 import uuid
 from pathlib import Path
+from typing import Any
+
 import pytest
 
+from app.agent.bridge import session_runner as bridge_runner
 from app.services.chat.session_runner import (
     abort_run,
+    clear_runs,
     get_or_start_run,
     subscribe_run,
 )
@@ -15,10 +19,10 @@ from app.services.chat.types import PreparedChat
 
 @pytest.mark.asyncio
 async def test_session_runner_decouples_lifecycle_and_replays(monkeypatch, tmp_path: Path) -> None:
+    clear_runs()
     conv_id = uuid.uuid4()
 
-    # Mock stream_answer to produce 5 events with slight delay
-    async def mock_stream_answer(prepared):
+    async def mock_stream_events(prepared: PreparedChat, *, runtime: Any = None):
         yield "meta", {"conversation_id": str(prepared.conversation_id)}
         await asyncio.sleep(0.05)
         yield "delta", {"text": "Hello"}
@@ -29,9 +33,7 @@ async def test_session_runner_decouples_lifecycle_and_replays(monkeypatch, tmp_p
         await asyncio.sleep(0.05)
         yield "done", {"message_id": "m1", "content": "Hello World"}
 
-    from app.services.chat import session_runner
-
-    monkeypatch.setattr(session_runner, "stream_answer", mock_stream_answer)
+    monkeypatch.setattr(bridge_runner, "stream_chat_events", mock_stream_events)
 
     prepared = PreparedChat(
         conversation_id=conv_id,
@@ -43,11 +45,9 @@ async def test_session_runner_decouples_lifecycle_and_replays(monkeypatch, tmp_p
         root=str(tmp_path),
     )
 
-    # 1. 启动会话运行
     run = await get_or_start_run(prepared)
     assert run.conversation_id == str(conv_id)
 
-    # 2. 客户端 1 连接，只读取前 2 个事件就"断开"（停止迭代）
     client1_events = []
     async for seq, event, _payload in subscribe_run(run):
         client1_events.append((seq, event))
@@ -58,33 +58,30 @@ async def test_session_runner_decouples_lifecycle_and_replays(monkeypatch, tmp_p
     last_seq = client1_events[-1][0]
     assert last_seq == 2
 
-    # 验证此时后台任务仍在持续执行，并未被 cancel！
     await asyncio.sleep(0.15)
     assert len(run.events) >= 4
 
-    # 3. 客户端断线重连，传入 last_event_id = 2，应增量获取剩余的所有事件
     client2_events = []
     async for seq, event, _payload in subscribe_run(run, last_event_id=last_seq):
         client2_events.append((seq, event))
 
-    # 客户端 2 补齐了后续的 3 个事件（seq 3, 4, 5）
     assert [seq for seq, _ in client2_events] == [3, 4, 5]
     assert client2_events[-1][1] == "done"
     assert run.finished is True
+    clear_runs()
 
 
 @pytest.mark.asyncio
 async def test_session_runner_abort(monkeypatch, tmp_path: Path) -> None:
+    clear_runs()
     conv_id = uuid.uuid4()
 
-    async def hanging_stream(prepared):
+    async def hanging_stream(prepared: PreparedChat, *, runtime: Any = None):
         yield "meta", {"conversation_id": str(prepared.conversation_id)}
         while True:
             await asyncio.sleep(0.1)
 
-    from app.services.chat import session_runner
-
-    monkeypatch.setattr(session_runner, "stream_answer", hanging_stream)
+    monkeypatch.setattr(bridge_runner, "stream_chat_events", hanging_stream)
 
     prepared = PreparedChat(
         conversation_id=conv_id,
@@ -105,3 +102,4 @@ async def test_session_runner_abort(monkeypatch, tmp_path: Path) -> None:
     await asyncio.sleep(0.05)
     assert run.finished is True
     assert run.error == "cancelled"
+    clear_runs()

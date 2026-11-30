@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.agents import memory_extract, memory_store
+from app.memory import memory_extract, memory_store
 from app.models.chat import Conversation, Message
 from app.models.enums import MessageRole
 

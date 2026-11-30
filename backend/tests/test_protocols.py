@@ -255,7 +255,7 @@ async def test_gateway_dispatches_stream_by_protocol(
     """网关按配置协议选择端点与解析器（三种协议端到端打通）。"""
     from dataclasses import replace
 
-    from app.agents.gateway import LLMGateway
+    from app.ai.gateway import LLMGateway
     from app.ai import http as ai_http
     from app.ai.runtime import env_config
 

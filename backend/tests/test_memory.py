@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.agents import memory
+from app.memory import memory
 
 
 def _write_memory(root: Path, lines: list[str]) -> Path:
@@ -22,7 +22,7 @@ def test_load_memory_keeps_global_entries_when_project_is_long(tmp_path: Path) -
     global_path.parent.mkdir(parents=True)
     global_path.write_text("- 2026-10-30: 全局偏好不能丢\n", encoding="utf-8")
 
-    from app.agents import memory as memory_module
+    from app.memory import memory as memory_module
 
     original = memory_module.global_memory_path
     memory_module.global_memory_path = lambda: global_path

@@ -1,0 +1,270 @@
+"""模型传输与内部消息核心类型定义。
+
+严格区分内部富消息 ``AgentMessage`` 与发送给模型的纯净载荷 ``LLMMessage``，
+避免 UI 元数据、运行时提示或压缩标记污染模型协议与 Prompt Cache。
+"""
+
+from __future__ import annotations
+
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Literal, Union
+
+
+@dataclass(frozen=True, slots=True)
+class TextBlock:
+    """纯文本内容块。"""
+
+    text: str
+    kind: Literal["text"] = "text"
+
+
+@dataclass(frozen=True, slots=True)
+class ThinkingBlock:
+    """推理/思维链内容块。"""
+
+    thinking: str
+    signature: str = ""
+    kind: Literal["thinking"] = "thinking"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallBlock:
+    """模型发起的工具调用块。"""
+
+    id: str
+    name: str
+    arguments: dict[str, Any] = field(default_factory=dict)
+    raw_arguments: str = ""
+    kind: Literal["tool_call"] = "tool_call"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolResultBlock:
+    """宿主执行工具后的结构化结果块。"""
+
+    tool_call_id: str
+    tool_name: str
+    content: str
+    is_error: bool = False
+    details: dict[str, Any] = field(default_factory=dict)
+    kind: Literal["tool_result"] = "tool_result"
+
+
+ContentBlock = Union[TextBlock, ThinkingBlock, ToolCallBlock, ToolResultBlock]
+
+
+@dataclass(frozen=True, slots=True)
+class Usage:
+    """单次模型响应的 Token 用量与缓存命中统计。"""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+
+    def __add__(self, other: Usage) -> Usage:
+        return Usage(
+            input_tokens=self.input_tokens + other.input_tokens,
+            output_tokens=self.output_tokens + other.output_tokens,
+            cache_read_tokens=self.cache_read_tokens + other.cache_read_tokens,
+            cache_write_tokens=self.cache_write_tokens + other.cache_write_tokens,
+        )
+
+
+def _new_msg_id() -> str:
+    return f"msg-{uuid.uuid4().hex[:12]}"
+
+
+@dataclass(slots=True)
+class AgentMessage:
+    """运行期与会话树内部流转的富消息对象。
+
+    ``role`` 支持：
+    - ``user``：用户输入或系统注入给模型的引导提醒
+    - ``assistant``：模型生成的思维链、文本与工具调用
+    - ``tool_result``：工具执行结果
+    - ``custom``：仅用于扩展状态、UI 展示或检查点记录的内部消息，转换阶段会被过滤
+    """
+
+    role: Literal["user", "assistant", "tool_result", "custom"]
+    blocks: list[ContentBlock] = field(default_factory=list)
+    id: str = field(default_factory=_new_msg_id)
+    timestamp: float = field(default_factory=time.time)
+    custom_type: str = ""
+    metadata: dict[str, Any] = field(default_factory=dict)
+    model_visible: bool = True
+
+    @classmethod
+    def user(cls, text: str, *, metadata: dict[str, Any] | None = None) -> AgentMessage:
+        return cls(role="user", blocks=[TextBlock(text=text)], metadata=dict(metadata or {}))
+
+    @classmethod
+    def reminder(cls, text: str, *, source: str = "harness") -> AgentMessage:
+        """构造放在尾部 user 消息内的运行时提醒，避免插入 system 破坏缓存。"""
+        wrapped = f"<system-reminder>\n{text.strip()}\n</system-reminder>"
+        return cls(
+            role="user",
+            blocks=[TextBlock(text=wrapped)],
+            metadata={"is_reminder": True, "source": source},
+        )
+
+    @classmethod
+    def assistant(
+        cls,
+        *,
+        text: str = "",
+        thinking: str = "",
+        tool_calls: list[ToolCallBlock] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> AgentMessage:
+        blocks: list[ContentBlock] = []
+        if thinking:
+            blocks.append(ThinkingBlock(thinking=thinking))
+        if text:
+            blocks.append(TextBlock(text=text))
+        if tool_calls:
+            blocks.extend(tool_calls)
+        return cls(role="assistant", blocks=blocks, metadata=dict(metadata or {}))
+
+    @classmethod
+    def tool_result(
+        cls,
+        *,
+        tool_call_id: str,
+        tool_name: str,
+        content: str,
+        is_error: bool = False,
+        details: dict[str, Any] | None = None,
+    ) -> AgentMessage:
+        return cls(
+            role="tool_result",
+            blocks=[
+                ToolResultBlock(
+                    tool_call_id=tool_call_id,
+                    tool_name=tool_name,
+                    content=content,
+                    is_error=is_error,
+                    details=dict(details or {}),
+                )
+            ],
+        )
+
+    @classmethod
+    def custom(
+        cls,
+        custom_type: str,
+        text: str = "",
+        *,
+        metadata: dict[str, Any] | None = None,
+        model_visible: bool = False,
+    ) -> AgentMessage:
+        blocks: list[ContentBlock] = [TextBlock(text=text)] if text else []
+        return cls(
+            role="custom",
+            blocks=blocks,
+            custom_type=custom_type,
+            metadata=dict(metadata or {}),
+            model_visible=model_visible,
+        )
+
+    def text_content(self) -> str:
+        return "".join(b.text for b in self.blocks if isinstance(b, TextBlock))
+
+    def thinking_content(self) -> str:
+        return "".join(b.thinking for b in self.blocks if isinstance(b, ThinkingBlock))
+
+    def tool_calls(self) -> list[ToolCallBlock]:
+        return [b for b in self.blocks if isinstance(b, ToolCallBlock)]
+
+    def tool_results(self) -> list[ToolResultBlock]:
+        return [b for b in self.blocks if isinstance(b, ToolResultBlock)]
+
+
+@dataclass(frozen=True, slots=True)
+class LLMMessage:
+    """经 ``convert_to_llm`` 清洗并校验配对后，直接提交给模型传输层的纯净消息。"""
+
+    role: Literal["user", "assistant", "tool"]
+    content: str = ""
+    tool_calls: tuple[ToolCallBlock, ...] = ()
+    tool_call_id: str = ""
+    tool_name: str = ""
+    is_error: bool = False
+    cache_breakpoint: bool = False
+
+
+# ---------------------------------------------------------------------------
+# 模型传输层流式事件联合体
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class StreamStart:
+    model: str = ""
+    kind: Literal["stream_start"] = "stream_start"
+
+
+@dataclass(frozen=True, slots=True)
+class ThinkingDelta:
+    delta: str
+    kind: Literal["thinking_delta"] = "thinking_delta"
+
+
+@dataclass(frozen=True, slots=True)
+class TextDelta:
+    delta: str
+    kind: Literal["text_delta"] = "text_delta"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallStart:
+    id: str
+    name: str
+    index: int = 0
+    kind: Literal["tool_call_start"] = "tool_call_start"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallDelta:
+    id: str
+    arguments_delta: str
+    index: int = 0
+    kind: Literal["tool_call_delta"] = "tool_call_delta"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallEnd:
+    call: ToolCallBlock
+    index: int = 0
+    kind: Literal["tool_call_end"] = "tool_call_end"
+
+
+@dataclass(frozen=True, slots=True)
+class StreamEnd:
+    message: AgentMessage
+    usage: Usage = field(default_factory=Usage)
+    stop_reason: str = "stop"
+    model: str = ""
+    kind: Literal["stream_end"] = "stream_end"
+
+
+@dataclass(frozen=True, slots=True)
+class StreamError:
+    error: str
+    retryable: bool = False
+    status_code: int | None = None
+    kind: Literal["stream_error"] = "stream_error"
+
+
+StreamEvent = Union[
+    StreamStart,
+    ThinkingDelta,
+    TextDelta,
+    ToolCallStart,
+    ToolCallDelta,
+    ToolCallEnd,
+    StreamEnd,
+    StreamError,
+]

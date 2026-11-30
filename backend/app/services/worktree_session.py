@@ -408,7 +408,7 @@ def _invalidate_hot_graph_root(target_root: Path) -> None:
 async def _shutdown_lsp_workspace(wt_path: Path) -> None:
     """延迟加载 LSP 管理器并静默关闭目标 Worktree 关联的语言服务器进程。"""
     try:
-        from app.agents.lsp_client import get_lsp_manager
+        from app.agent.tools.lsp_client import get_lsp_manager
 
         manager = get_lsp_manager()
         result = manager.shutdown_workspace(wt_path)

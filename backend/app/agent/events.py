@@ -1,0 +1,105 @@
+"""核心运行时生命周期事件定义（强类型联合体）。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Literal, Union
+
+from app.ai.types import (
+    AgentMessage,
+    StreamEvent,
+    ToolCallBlock,
+    ToolResultBlock,
+    Usage,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AgentStartEvent:
+    session_id: str = ""
+    kind: Literal["agent_start"] = "agent_start"
+
+
+@dataclass(frozen=True, slots=True)
+class TurnStartEvent:
+    turn_index: int
+    kind: Literal["turn_start"] = "turn_start"
+
+
+@dataclass(frozen=True, slots=True)
+class MessageStartEvent:
+    message: AgentMessage
+    kind: Literal["message_start"] = "message_start"
+
+
+@dataclass(frozen=True, slots=True)
+class MessageUpdateEvent:
+    stream_event: StreamEvent
+    kind: Literal["message_update"] = "message_update"
+
+
+@dataclass(frozen=True, slots=True)
+class MessageEndEvent:
+    message: AgentMessage
+    usage: Usage = field(default_factory=Usage)
+    stop_reason: str = "stop"
+    kind: Literal["message_end"] = "message_end"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolExecutionStartEvent:
+    tool_call: ToolCallBlock
+    kind: Literal["tool_execution_start"] = "tool_execution_start"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolExecutionUpdateEvent:
+    tool_call_id: str
+    tool_name: str
+    partial_output: str
+    kind: Literal["tool_execution_update"] = "tool_execution_update"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolExecutionEndEvent:
+    tool_call: ToolCallBlock
+    result: ToolResultBlock
+    duration_s: float = 0.0
+    kind: Literal["tool_execution_end"] = "tool_execution_end"
+
+
+@dataclass(frozen=True, slots=True)
+class TurnEndEvent:
+    turn_index: int
+    usage: Usage = field(default_factory=Usage)
+    messages: list[AgentMessage] = field(default_factory=list)
+    kind: Literal["turn_end"] = "turn_end"
+
+
+@dataclass(frozen=True, slots=True)
+class AgentEndEvent:
+    total_usage: Usage = field(default_factory=Usage)
+    aborted: bool = False
+    kind: Literal["agent_end"] = "agent_end"
+
+
+@dataclass(frozen=True, slots=True)
+class ErrorEvent:
+    error: str
+    details: dict[str, Any] = field(default_factory=dict)
+    kind: Literal["error"] = "error"
+
+
+AgentEvent = Union[
+    AgentStartEvent,
+    TurnStartEvent,
+    MessageStartEvent,
+    MessageUpdateEvent,
+    MessageEndEvent,
+    ToolExecutionStartEvent,
+    ToolExecutionUpdateEvent,
+    ToolExecutionEndEvent,
+    TurnEndEvent,
+    AgentEndEvent,
+    ErrorEvent,
+]

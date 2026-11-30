@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from app.agents.gateway import LLMGateway
+from app.ai.gateway import LLMGateway
 from app.ai.runtime import env_config
 
 

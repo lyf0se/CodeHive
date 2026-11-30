@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 
 from app.mcp.config import MCPServer
-from app.harness.sandbox import sanitized_environment
+from app.agent.sandbox.sandbox import sanitized_environment
 
 logger = logging.getLogger(__name__)
 

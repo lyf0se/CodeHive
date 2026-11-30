@@ -4,8 +4,8 @@ from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
-from app.agents.memory import CoreMemoryEntry
-from app.agents.memory_store import (
+from app.memory.memory import CoreMemoryEntry
+from app.memory.memory_store import (
     compose_core_memory,
     content_hash,
     render_memory_index,

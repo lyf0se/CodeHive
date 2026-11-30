@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from sqlalchemy import delete, func, select
 
-from app.agents import memory_store
-from app.agents.memory import CoreMemoryEntry, MemoryDraft
+from app.memory import memory_store
+from app.memory.memory import CoreMemoryEntry, MemoryDraft
 from app.models.memory import MemoryEntry
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")

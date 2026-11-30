@@ -10,7 +10,7 @@ CodeHive 是一个 **local-first** 的研发协同平台：接入本地项目或
 - **代码知识库**：tree-sitter AST 解析、符号图、函数级切块、pgvector 检索（默认纯向量，可选混合 / 重排序）
 - **Code Explorer**：文件树 + Monaco + 符号 / 引用面板，引用可跳转
 - **带引用问答**：所有结论落到 `file:line`
-- **多智能体**：Planner / Retriever / Analyzer / Reviewer + 共享黑板
+- **多智能体与极简运行时**：Coding Agent 运行时内核借鉴了 Pi 的极简事件循环、树状会话与扩展架构设计（纯 Python 内嵌实现），结合本地沙箱与代码知识库完成研发闭环
 - **沙箱验证**：pytest / mvn test，真实退出码与输出（subprocess / Docker 两种模式）
 - **人工审批**：计划审批；diff 审批在 Phase 2 接入
 - **可观测**：Agent Trace、索引统计、运行耗时与引用

@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from app.agents import compaction
+from app.agent.compaction import compaction
 from app.services.chat_service import (
     HISTORY_ITEM_CHARS,
     HISTORY_MESSAGES,

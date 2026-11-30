@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 
-from app.api import harness_commands, harness_events
+from app.api import harness_events
 from app.api.router import api_router
 from app.core.auth import require_api_token
 from app.core.config import settings
@@ -72,14 +72,14 @@ async def lifespan(_: FastAPI):
         logger.exception("could not load the stored AI settings; falling back to .env")
 
     try:
-        from app.agents import memory_extract
+        from app.memory import memory_extract
 
         await memory_extract.recover_pending_jobs()
     except Exception:
         logger.exception("could not recover pending memory jobs")
     yield
     try:
-        from app.agents.lsp_client import get_lsp_manager
+        from app.agent.tools.lsp_client import get_lsp_manager
 
         await get_lsp_manager().shutdown_all()
     except Exception:
@@ -116,7 +116,6 @@ app.add_exception_handler(Exception, unhandled_error_handler)
 
 app.include_router(api_router, prefix=settings.api_prefix)
 app.include_router(harness_events.router)
-app.include_router(harness_commands.router)
 
 
 @app.get("/", include_in_schema=False)

@@ -1,0 +1,156 @@
+"""有状态代理运行时（AgentRuntime）。
+
+将 ``SessionTree`` / ``JsonlSessionStore``、``ModelProvider``、``ToolRegistry``、
+``ExtensionRunner`` 与 ``steering`` / ``follow_up`` / ``abort`` 运行态收口在单一对象内。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+from collections.abc import AsyncIterator, Sequence
+from pathlib import Path
+from typing import Any
+
+from app.ai.stream import ModelProvider
+from app.ai.types import AgentMessage
+from app.agent.extensions.api import Extension, ExtensionContext
+from app.agent.extensions.runner import ExtensionRunner
+from app.agent.extensions.ui_bridge import UIBridge, get_ui_bridge
+from app.agent.session.store import JsonlSessionStore
+from app.agent.session.tree import SessionTree
+from app.agent.tools.base import ToolRegistry
+from app.agent.tools.core_tools import register_core_tools
+
+from .events import AgentEvent
+from .loop import run_agent_loop
+
+
+class AgentRuntime:
+    """绑定单个会话与工作区的有状态代理运行时实例。"""
+
+    def __init__(
+        self,
+        *,
+        workspace_root: Path,
+        provider: ModelProvider,
+        session_store: JsonlSessionStore | None = None,
+        session_tree: SessionTree | None = None,
+        registry: ToolRegistry | None = None,
+        extensions: Sequence[Extension] = (),
+        system_prompt: str = "",
+        conversation_id: str = "",
+        workspace_id: str = "",
+        ui_bridge: UIBridge | None = None,
+        max_rounds: int = 35,
+    ) -> None:
+        self.workspace_root = Path(workspace_root).resolve()
+        self.provider = provider
+        self.session_store = session_store
+        if session_tree is not None:
+            self.session = session_tree
+        elif session_store is not None:
+            self.session = session_store.tree
+        else:
+            self.session = SessionTree(session_id=conversation_id)
+
+        self.registry = registry if registry is not None else register_core_tools(ToolRegistry())
+        self.extensions = ExtensionRunner(self.registry, extensions=extensions)
+        self.system_prompt = system_prompt
+        self.conversation_id = conversation_id or self.session.session_id
+        self.workspace_id = workspace_id
+        self.ui = ui_bridge or get_ui_bridge()
+        self.max_rounds = max_rounds
+
+        self._steering_queue: deque[AgentMessage] = deque()
+        self._follow_up_queue: deque[AgentMessage] = deque()
+        self._abort_event = asyncio.Event()
+        self._is_running = False
+
+    @property
+    def is_running(self) -> bool:
+        return self._is_running
+
+    def steer(self, text: str, *, metadata: dict[str, Any] | None = None) -> AgentMessage:
+        """在活跃工具循环中注入高优先级转向消息。"""
+        msg = AgentMessage.user(text, metadata={**(metadata or {}), "delivery": "steer"})
+        self._steering_queue.append(msg)
+        return msg
+
+    def follow_up(self, text: str, *, metadata: dict[str, Any] | None = None) -> AgentMessage:
+        """向后续队尾追加消息，当前轮次结束后自动开启下一轮。"""
+        msg = AgentMessage.user(text, metadata={**(metadata or {}), "delivery": "follow_up"})
+        self._follow_up_queue.append(msg)
+        return msg
+
+    def abort(self) -> None:
+        """触发中断信号并唤醒当前会话所有挂起交互卡片。"""
+        self._abort_event.set()
+        self.ui.cancel_conversation(self.conversation_id)
+
+    def _append_to_session(self, msg: AgentMessage) -> None:
+        if self.session_store is not None:
+            self.session_store.append_message(msg)
+        else:
+            self.session.append_message(msg)
+
+    async def prompt(
+        self,
+        text: str | None = None,
+        *,
+        initial_messages: list[AgentMessage] | None = None,
+        approval_mode: str = "ask",
+        plan_mode: bool = False,
+        require_isolation: bool = False,
+        allow_dangerous_commands: bool = False,
+        workspace_root_origin: Path | None = None,
+        allowed_tools: Sequence[str] | None = None,
+        persist_user_to_session: bool = True,
+    ) -> AsyncIterator[AgentEvent]:
+        """启动一次完整的多轮运行并流式产生 ``AgentEvent``。"""
+        self._abort_event.clear()
+        self._is_running = True
+        try:
+            messages = (
+                list(initial_messages)
+                if initial_messages is not None
+                else self.session.build_messages()
+            )
+            if text is not None and text.strip():
+                user_msg = AgentMessage.user(text)
+                messages.append(user_msg)
+                if persist_user_to_session:
+                    self._append_to_session(user_msg)
+
+            ctx = ExtensionContext(
+                workspace_root=self.workspace_root,
+                conversation_id=self.conversation_id,
+                workspace_id=self.workspace_id,
+                session=self.session,
+                ui=self.ui,
+                abort_event=self._abort_event,
+                approval_mode=approval_mode,
+                plan_mode=plan_mode,
+                require_isolation=require_isolation,
+                allow_dangerous_commands=allow_dangerous_commands,
+                workspace_root_origin=workspace_root_origin or self.workspace_root,
+            )
+
+            async for ev in run_agent_loop(
+                messages=messages,
+                provider=self.provider,
+                registry=self.registry,
+                system_prompt=self.system_prompt,
+                extensions=self.extensions,
+                ctx=ctx,
+                steering_queue=self._steering_queue,
+                follow_up_queue=self._follow_up_queue,
+                abort_event=self._abort_event,
+                max_rounds=self.max_rounds,
+                allowed_tools=allowed_tools,
+                on_append_message=self._append_to_session,
+                session_id=self.conversation_id,
+            ):
+                yield ev
+        finally:
+            self._is_running = False

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.harness.test_runner import build_command, parse_summary, status_for, validate_target
+from app.agent.sandbox.test_runner import build_command, parse_summary, status_for, validate_target
 
 
 def test_pytest_summary() -> None:

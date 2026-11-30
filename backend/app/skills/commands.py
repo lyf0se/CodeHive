@@ -114,7 +114,7 @@ def is_dangerous_command(command: str) -> bool:
 
 async def run_command(root: Path, command: str, timeout: float = COMMAND_TIMEOUT) -> str:
     """在技能调用时执行一条 `!command`，输出截断后作为不可信数据返回。"""
-    from app.harness.execution import ExecutionOrigin, ExecutionRequest, get_execution_service
+    from app.agent.sandbox.execution import ExecutionOrigin, ExecutionRequest, get_execution_service
 
     svc = get_execution_service()
     res = await svc.execute(

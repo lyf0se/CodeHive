@@ -20,7 +20,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.gateway import LLMGateway
+from app.ai.gateway import LLMGateway
 from app.core.db import SessionLocal
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.kb.retrieval import hybrid_search, pack_context
@@ -28,7 +28,7 @@ from app.models.enums import TestStatus
 from app.models.index import RepoFile, Symbol
 from app.models.test import TestRun
 from app.models.workspace import Workspace
-from app.harness.test_runner import get_runner
+from app.agent.sandbox.test_runner import get_runner
 
 logger = logging.getLogger(__name__)
 

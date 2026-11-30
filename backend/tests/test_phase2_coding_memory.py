@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.agents.memory_extract import EXTRACT_SYSTEM, should_extract
-from app.agents.memory_store import (
+from app.memory.memory_extract import EXTRACT_SYSTEM, should_extract
+from app.memory.memory_store import (
     STALE_MEMORY_MARKER,
     recall_for_path,
     render_memory_index,

@@ -24,11 +24,11 @@ from typing import Any
 
 import pytest
 
-from app.agents.diagnostics import (
+from app.agent.tools.diagnostics import (
     check_file_diagnostics_async,
     clear_diagnostics_cache,
 )
-from app.agents.lsp_client import (
+from app.agent.tools.lsp_client import (
     LSPClient,
     clear_server_commands,
     get_lsp_manager,
@@ -691,7 +691,7 @@ async def test_lsp_merges_with_lightweight_cli_and_falls_back_on_crash(
         fake_ruff = tmp_path / ".venv" / "bin" / "ruff"
         fake_ruff.parent.mkdir(parents=True, exist_ok=True)
         fake_ruff.write_text("", encoding="utf-8")
-        monkeypatch.setattr("app.agents.diagnostics.shutil.which", lambda _n: None)
+        monkeypatch.setattr("app.agent.tools.diagnostics.shutil.which", lambda _n: None)
 
         lib_path = tmp_path / "lib.py"
         caller_path = tmp_path / "caller.py"
@@ -720,7 +720,7 @@ async def test_lsp_merges_with_lightweight_cli_and_falls_back_on_crash(
         async def fake_cli_exec(*_args: Any, **_kwargs: Any) -> _FakeCliProc:
             return _FakeCliProc(json.dumps(ruff_payload).encode("utf-8"))
 
-        monkeypatch.setattr("app.agents.diagnostics.asyncio.create_subprocess_exec", fake_cli_exec)
+        monkeypatch.setattr("app.agent.tools.diagnostics.asyncio.create_subprocess_exec", fake_cli_exec)
 
         # 1. LSP 正常时：LSP 在前，ruff 不重复误差在后
         merged = await check_file_diagnostics_async(
@@ -759,7 +759,7 @@ async def test_resolve_server_command_and_shutdown_workspace(
     assert settings.lsp_enabled is True
     assert settings.lsp_idle_timeout_s == 300.0
 
-    monkeypatch.setattr("app.agents.lsp_client.shutil.which", lambda _n: None)
+    monkeypatch.setattr("app.agent.tools.lsp_client.shutil.which", lambda _n: None)
 
     ws_py = tmp_path / "ws_py"
     ws_ts = tmp_path / "ws_ts"

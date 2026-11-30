@@ -15,13 +15,13 @@ from typing import Any
 
 import pytest
 
-from app.agents.diagnostics import (
+from app.agent.tools.diagnostics import (
     check_file_diagnostics,
     check_file_diagnostics_async,
     clear_diagnostics_cache,
     resolve_diagnostic_tool,
 )
-from app.agents.verification import VerificationTracker, summarize_test_failure
+from app.agent.tools.verification import VerificationTracker, summarize_test_failure
 
 
 class _FakeProcess:
@@ -84,7 +84,7 @@ async def test_diagnostics_async_short_circuits_on_syntax_error(
         called = True
         return _FakeProcess()
 
-    monkeypatch.setattr("app.agents.diagnostics.asyncio.create_subprocess_exec", fake_exec)
+    monkeypatch.setattr("app.agent.tools.diagnostics.asyncio.create_subprocess_exec", fake_exec)
 
     diags = await check_file_diagnostics_async(target, bad_code, root=tmp_path)
     assert called is False
@@ -131,8 +131,8 @@ async def test_diagnostics_async_ruff_filters_warnings_and_caps_at_10(
             returncode=1,
         )
 
-    monkeypatch.setattr("app.agents.diagnostics.shutil.which", lambda _name: None)
-    monkeypatch.setattr("app.agents.diagnostics.asyncio.create_subprocess_exec", fake_exec)
+    monkeypatch.setattr("app.agent.tools.diagnostics.shutil.which", lambda _name: None)
+    monkeypatch.setattr("app.agent.tools.diagnostics.asyncio.create_subprocess_exec", fake_exec)
 
     diags = await check_file_diagnostics_async(target, code, root=tmp_path)
 
@@ -183,8 +183,8 @@ async def test_diagnostics_async_pyright_fallback_filters_errors_and_converts_co
         assert list(args) == [str(fake_pyright), "--outputjson", str(target.resolve())]
         return _FakeProcess(stdout=json.dumps(pyright_output).encode("utf-8"), returncode=1)
 
-    monkeypatch.setattr("app.agents.diagnostics.shutil.which", lambda _name: None)
-    monkeypatch.setattr("app.agents.diagnostics.asyncio.create_subprocess_exec", fake_exec)
+    monkeypatch.setattr("app.agent.tools.diagnostics.shutil.which", lambda _name: None)
+    monkeypatch.setattr("app.agent.tools.diagnostics.asyncio.create_subprocess_exec", fake_exec)
 
     diags = await check_file_diagnostics_async(target, code, root=tmp_path)
     assert len(diags) == 1
@@ -238,8 +238,8 @@ async def test_diagnostics_async_eslint_extracts_severity_2_only(
         recorded.append([str(a) for a in args])
         return _FakeProcess(stdout=json.dumps(eslint_output).encode("utf-8"), returncode=1)
 
-    monkeypatch.setattr("app.agents.diagnostics.shutil.which", lambda _name: None)
-    monkeypatch.setattr("app.agents.diagnostics.asyncio.create_subprocess_exec", fake_exec)
+    monkeypatch.setattr("app.agent.tools.diagnostics.shutil.which", lambda _name: None)
+    monkeypatch.setattr("app.agent.tools.diagnostics.asyncio.create_subprocess_exec", fake_exec)
 
     diags = await check_file_diagnostics_async("src/index.tsx", code, root=tmp_path)
     assert recorded == [[str(fake_eslint), "--format", "json", "--no-color", str(target.resolve())]]
@@ -263,7 +263,7 @@ async def test_diagnostics_async_degrades_gracefully_on_missing_timeout_and_bad_
     target.write_text(code, encoding="utf-8")
 
     # 1. CLI 缺失时直接返回 []
-    monkeypatch.setattr("app.agents.diagnostics.shutil.which", lambda _name: None)
+    monkeypatch.setattr("app.agent.tools.diagnostics.shutil.which", lambda _name: None)
     assert await check_file_diagnostics_async(target, code, root=tmp_path) == []
 
     # 验证缓存命中后，即使 shutil.which 后续改变仍返回缓存结果，clear 后才重新探测
@@ -274,7 +274,7 @@ async def test_diagnostics_async_degrades_gracefully_on_missing_timeout_and_bad_
         which_calls += 1
         return f"/usr/bin/{name}" if name == "ruff" else None
 
-    monkeypatch.setattr("app.agents.diagnostics.shutil.which", fake_which)
+    monkeypatch.setattr("app.agent.tools.diagnostics.shutil.which", fake_which)
     assert resolve_diagnostic_tool("ruff", root=tmp_path) is None  # 命中 None 缓存
     assert which_calls == 0
 
@@ -288,7 +288,7 @@ async def test_diagnostics_async_degrades_gracefully_on_missing_timeout_and_bad_
     async def fake_timeout_exec(*_args: Any, **_kwargs: Any) -> _FakeProcess:
         return timeout_proc
 
-    monkeypatch.setattr("app.agents.diagnostics.asyncio.create_subprocess_exec", fake_timeout_exec)
+    monkeypatch.setattr("app.agent.tools.diagnostics.asyncio.create_subprocess_exec", fake_timeout_exec)
     assert await check_file_diagnostics_async(target, code, root=tmp_path, timeout_s=0.05) == []
     assert timeout_proc.killed is True
 
@@ -296,14 +296,14 @@ async def test_diagnostics_async_degrades_gracefully_on_missing_timeout_and_bad_
     async def fake_bad_json_exec(*_args: Any, **_kwargs: Any) -> _FakeProcess:
         return _FakeProcess(stdout=b"not-valid-json", returncode=2)
 
-    monkeypatch.setattr("app.agents.diagnostics.asyncio.create_subprocess_exec", fake_bad_json_exec)
+    monkeypatch.setattr("app.agent.tools.diagnostics.asyncio.create_subprocess_exec", fake_bad_json_exec)
     assert await check_file_diagnostics_async(target, code, root=tmp_path) == []
 
     # 4. 启动 OSError 静默降级
     async def fake_os_error(*_args: Any, **_kwargs: Any) -> _FakeProcess:
         raise FileNotFoundError("missing binary")
 
-    monkeypatch.setattr("app.agents.diagnostics.asyncio.create_subprocess_exec", fake_os_error)
+    monkeypatch.setattr("app.agent.tools.diagnostics.asyncio.create_subprocess_exec", fake_os_error)
     assert await check_file_diagnostics_async(target, code, root=tmp_path) == []
 
 
@@ -510,7 +510,7 @@ async def test_diagnostics_async_skips_when_disabled_or_missing_on_disk(
         called = True
         return _FakeProcess()
 
-    monkeypatch.setattr("app.agents.diagnostics.asyncio.create_subprocess_exec", fake_exec)
+    monkeypatch.setattr("app.agent.tools.diagnostics.asyncio.create_subprocess_exec", fake_exec)
 
     # 文件尚未落盘时不调用 CLI
     assert await check_file_diagnostics_async(tmp_path / "ghost.py", "x = 1\n", root=tmp_path) == []

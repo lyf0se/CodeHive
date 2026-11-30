@@ -8,7 +8,7 @@ from dataclasses import replace
 
 import pytest
 
-from app.agents.gateway import LLMGateway
+from app.ai.gateway import LLMGateway
 from app.ai.capabilities import ModelCapabilities, resolve_capabilities
 from app.ai.credentials import (
     CredentialProvider,
@@ -400,7 +400,7 @@ async def test_gateway_complete_and_tools_use_oauth_and_capabilities(
         captured.append({"url": url, "headers": headers, "payload": payload})
         return FakeResponse()
 
-    monkeypatch.setattr("app.agents.gateway._post_chat", fake_post)
+    monkeypatch.setattr("app.ai.gateway._post_chat", fake_post)
 
     config = replace(
         env_config(),

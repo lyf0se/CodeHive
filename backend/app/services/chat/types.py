@@ -10,7 +10,6 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.harness.contracts import EvidencePack
 from app.kb.retrieval import RetrievedChunk
 from app.schemas.chat import ChangedFileOut, Citation
 from app.services import git_service
@@ -58,7 +57,7 @@ class PreparedChat:
     plan_mode: bool = False
     changed_files: list[dict[str, str]] = field(default_factory=list)
     # 第 2 刀：EvidencePack 接入检索链路；默认 None，旧调用点零改动。
-    evidence_pack: EvidencePack | None = None
+    evidence_pack: Any | None = None
     # Phase 3：本轮增量写前检查点 ID（首写工具放行时懒创建，整轮可回滚）。
     turn_checkpoint_id: str = ""
     # Phase 3：Plan 转执行模式时预先提炼的 Todo 列表，在进入工具循环前发出。

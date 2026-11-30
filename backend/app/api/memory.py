@@ -8,12 +8,12 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents import hooks
-from app.agents import memory as memory_store
-from app.agents import memory_reflect
-from app.agents import memory_store as archival_memory
-from app.agents.gateway import LLMGateway
-from app.agents.memory import MEMORY_KINDS, MemoryDraft
+from app.agent.extensions import hooks
+from app.memory import memory as memory_store
+from app.memory import memory_reflect
+from app.memory import memory_store as archival_memory
+from app.ai.gateway import LLMGateway
+from app.memory.memory import MEMORY_KINDS, MemoryDraft
 from app.core.config import settings
 from app.core.db import get_db
 from app.core.errors import AppError, NotFoundError

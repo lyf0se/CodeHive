@@ -799,7 +799,7 @@ async def test_connection(payload: AITestRequest) -> AITestResult:
     started = time.perf_counter()
     try:
         if payload.target == "llm":
-            from app.agents.gateway import LLMGateway
+            from app.ai.gateway import LLMGateway
 
             result = await LLMGateway(config).complete(
                 [{"role": "user", "content": "Reply with the single word: ok"}],
@@ -816,7 +816,7 @@ async def test_connection(payload: AITestRequest) -> AITestResult:
             )
 
         if payload.target == "web_fetch":
-            from app.agents.chat_tools import execute_web_fetch
+            from app.services.web_fetch import execute_web_fetch
 
             fetch_res = await execute_web_fetch(
                 "https://api-docs.deepseek.com/zh-cn/guides/search",

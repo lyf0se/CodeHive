@@ -6,8 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from app.harness.contracts import Enforcement
-from app.harness.execution import (
+from app.agent.sandbox.execution import (
     NON_INTERACTIVE_ENV,
     CommandRiskLevel,
     ExecutionOrigin,
@@ -18,9 +17,10 @@ from app.harness.execution import (
     normalize_command,
     summarize_command_output,
 )
-from app.harness.sandbox import (
+from app.agent.sandbox.sandbox import (
     CommandResult,
     DockerSandbox,
+    Enforcement,
     SandboxAvailability,
     SandboxUnavailableError,
     SubprocessSandbox,
@@ -120,7 +120,7 @@ async def test_execution_service_docker_mode_full_enforcement(tmp_path: Path) ->
 
 
 def test_normalize_command_strips_windows_quotes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("app.harness.execution.os.name", "nt")
+    monkeypatch.setattr("app.agent.sandbox.execution.os.name", "nt")
     cmd = '"D:\\Program Files\\Python\\python.exe" "C:\\work dir\\hook.py" --flag'
     assert normalize_command(cmd) == [
         "D:\\Program Files\\Python\\python.exe",

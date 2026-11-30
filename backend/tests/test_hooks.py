@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from app.agents import hooks
+from app.agent.extensions import hooks
 
 
 def _write_hooks(root: Path, payload: dict) -> None:

@@ -11,11 +11,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents import interactions
-from app.agents.approval_session import get_session_approvals
-from app.agents.plan_transition import build_execute_plan_prompt, extract_plan_todos
+from app.agent.compaction.plan_transition import build_execute_plan_prompt, extract_plan_todos
 from app.core.db import get_db
 from app.core.errors import AppError
+from app.agent.extensions.ui_bridge import get_ui_bridge
 from app.models.chat import Message
 from app.models.enums import MessageRole
 from app.schemas.chat import (
@@ -154,8 +153,8 @@ async def conversation_status(
     )
     return {
         **status,
-        "pending_interactions": interactions.list_pending(conv_id),
-        "session_approval_rules": get_session_approvals().list_rules(conv_id),
+        "pending_interactions": get_ui_bridge().list_pending(conv_id),
+        "session_approval_rules": [],
         "execution_root": exec_root.to_dict(),
     }
 
@@ -442,19 +441,12 @@ async def resolve_interaction(
     payload: InteractionDecision,
 ) -> dict[str, bool]:
     """前端回传工具审批或 ask_user 的回答。"""
-    ok = interactions.resolve(
+    ok = get_ui_bridge().resolve(
         interaction_id,
-        payload.approved,
-        payload.answer,
+        approved=payload.approved,
+        answer=payload.answer,
         scope=payload.scope,
     )
-    if ok:
-        await interactions.persist_approval_decision_safely(
-            interaction_id,
-            approved=bool(payload.approved),
-            reason=str(payload.answer or ""),
-            scope=payload.scope or "once",
-        )
     return {"ok": ok}
 
 

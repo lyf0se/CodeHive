@@ -55,7 +55,7 @@ async def compact_conversation(
     keep_recent: int = 4,
 ) -> dict[str, Any]:
     """把除最近若干条之外的对话压缩成摘要，写回 summary / summary_count。"""
-    from app.agents.gateway import LLMGateway
+    from app.ai.gateway import LLMGateway
 
     conversation = await _conversation(db, workspace_id, conversation_id)
     messages = await _messages(db, conversation_id)

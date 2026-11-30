@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.agents.text_utils import sanitize_model_text
+from app.agent.compaction.text_utils import sanitize_model_text
 
 
 def test_plain_text_is_unchanged() -> None:

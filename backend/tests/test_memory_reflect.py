@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from app.agents import memory_reflect, memory_store
-from app.agents.memory import MemoryDraft
+from app.memory import memory_reflect, memory_store
+from app.memory.memory import MemoryDraft
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 

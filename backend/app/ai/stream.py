@@ -1,0 +1,758 @@
+"""多协议模型传输适配器。
+
+统一封装 OpenAI Chat Completions、Anthropic Messages 与 OpenAI Responses 三种 wire 协议：
+1. 在构造阶段把 ``LLMMessage`` 与工具定义翻译为目标厂商载荷，支持 Anthropic 多断点 Prompt Cache；
+2. 流式解析思维链（reasoning/thinking）、正文增量与增量工具调用，并统一采集缓存命中 Token；
+3. 在未向下游产生首个有效片段前，对 429/502/503/超时等可重试上游错误做有限指数退避重试。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import uuid
+from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator, Sequence
+from typing import Any
+
+import httpx
+
+from app.ai.capabilities import ModelCapabilities, resolve_capabilities
+from app.ai.catalog import get_llm_provider
+from app.ai.credentials import resolve_credential_provider
+from app.ai.http import get_http_client, parse_retry_after
+from app.ai.runtime import AIConfig, current as current_ai_config
+from app.core.errors import AppError
+
+from .types import (
+    AgentMessage,
+    ContentBlock,
+    LLMMessage,
+    StreamEnd,
+    StreamError,
+    StreamEvent,
+    StreamStart,
+    TextBlock,
+    TextDelta,
+    ThinkingBlock,
+    ThinkingDelta,
+    ToolCallBlock,
+    ToolCallDelta,
+    ToolCallEnd,
+    ToolCallStart,
+    Usage,
+)
+
+logger = logging.getLogger(__name__)
+
+_ANTHROPIC_VERSION = "2023-06-01"
+_RETRYABLE_STATUS = frozenset({408, 429, 500, 502, 503, 504})
+_MAX_PRE_STREAM_RETRIES = 2
+
+# 兼容弱网关输出的 XML 风格工具调用兜底正则。
+_XML_TOOL_CALL_RE = re.compile(
+    r"<(?:tool_call|invoke)\b[^>]*name=[\"']([^\"']+)[\"'][^>]*>(.*?)</(?:tool_call|invoke)>",
+    re.DOTALL | re.IGNORECASE,
+)
+_XML_PARAM_RE = re.compile(
+    r"<parameter\b[^>]*name=[\"']([^\"']+)[\"'][^>]*>(.*?)</parameter>",
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def _normalize_protocol(raw: str | None) -> str:
+    value = (raw or "openai").strip().lower()
+    if value in {"anthropic", "claude"}:
+        return "anthropic"
+    if value in {"responses", "openai_responses"}:
+        return "responses"
+    return "openai"
+
+
+def _endpoint(base_url: str, path: str) -> str:
+    base = (base_url or "").strip().rstrip("/")
+    if base.endswith("/v1") and path.startswith("/v1/"):
+        return f"{base}{path[3:]}"
+    return f"{base}{path}"
+
+
+def _safe_parse_json_args(raw: str) -> dict[str, Any]:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return {}
+    try:
+        parsed = json.loads(cleaned)
+        return parsed if isinstance(parsed, dict) else {"value": parsed}
+    except json.JSONDecodeError:
+        return {}
+
+
+def _extract_xml_tool_calls(text: str) -> tuple[str, list[ToolCallBlock]]:
+    """当网关未按结构化字段返回而直接输出 XML 工具标签时做兜底提取。"""
+    if "<tool_call" not in text and "<invoke" not in text:
+        return text, []
+    calls: list[ToolCallBlock] = []
+    for match in _XML_TOOL_CALL_RE.finditer(text):
+        name = match.group(1).strip()
+        body = match.group(2)
+        args: dict[str, Any] = {}
+        for pmatch in _XML_PARAM_RE.finditer(body):
+            pname = pmatch.group(1).strip()
+            pval = pmatch.group(2).strip()
+            try:
+                args[pname] = json.loads(pval)
+            except json.JSONDecodeError:
+                args[pname] = pval
+        if not args:
+            args = _safe_parse_json_args(body)
+        if name:
+            calls.append(
+                ToolCallBlock(
+                    id=f"call_{uuid.uuid4().hex[:12]}",
+                    name=name,
+                    arguments=args,
+                    raw_arguments=json.dumps(args, ensure_ascii=False),
+                )
+            )
+    cleaned = _XML_TOOL_CALL_RE.sub("", text).strip()
+    return cleaned, calls
+
+
+def _to_anthropic_messages(messages: Sequence[LLMMessage]) -> list[dict[str, Any]]:
+    """把纯净 ``LLMMessage`` 列表转为 Anthropic Messages 格式（支持缓存断点）。"""
+    out: list[dict[str, Any]] = []
+    for msg in messages:
+        if msg.role == "user":
+            block: dict[str, Any] = {"type": "text", "text": msg.content or " "}
+            if msg.cache_breakpoint:
+                block["cache_control"] = {"type": "ephemeral"}
+            if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
+                out[-1]["content"].append(block)
+            else:
+                out.append({"role": "user", "content": [block]})
+            continue
+
+        if msg.role == "assistant":
+            blocks: list[dict[str, Any]] = []
+            if msg.content:
+                blocks.append({"type": "text", "text": msg.content})
+            for call in msg.tool_calls:
+                blocks.append(
+                    {
+                        "type": "tool_use",
+                        "id": call.id,
+                        "name": call.name,
+                        "input": dict(call.arguments),
+                    }
+                )
+            if not blocks:
+                blocks.append({"type": "text", "text": " "})
+            if msg.cache_breakpoint:
+                blocks[-1]["cache_control"] = {"type": "ephemeral"}
+            out.append({"role": "assistant", "content": blocks})
+            continue
+
+        if msg.role == "tool":
+            result_block: dict[str, Any] = {
+                "type": "tool_result",
+                "tool_use_id": msg.tool_call_id,
+                "content": msg.content or "",
+            }
+            if msg.is_error:
+                result_block["is_error"] = True
+            if msg.cache_breakpoint:
+                result_block["cache_control"] = {"type": "ephemeral"}
+            # Anthropic 要求 tool_result 必须落在 role="user" 内，连续工具结果自动合并。
+            if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
+                out[-1]["content"].append(result_block)
+            else:
+                out.append({"role": "user", "content": [result_block]})
+
+    return out
+
+
+def _to_openai_messages(
+    messages: Sequence[LLMMessage], *, system_prompt: str
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    if system_prompt.strip():
+        out.append({"role": "system", "content": system_prompt})
+    for msg in messages:
+        if msg.role == "user":
+            out.append({"role": "user", "content": msg.content})
+        elif msg.role == "assistant":
+            item: dict[str, Any] = {"role": "assistant", "content": msg.content or None}
+            if msg.tool_calls:
+                item["tool_calls"] = [
+                    {
+                        "id": c.id,
+                        "type": "function",
+                        "function": {
+                            "name": c.name,
+                            "arguments": c.raw_arguments
+                            or json.dumps(c.arguments, ensure_ascii=False),
+                        },
+                    }
+                    for c in msg.tool_calls
+                ]
+            out.append(item)
+        elif msg.role == "tool":
+            out.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": msg.tool_call_id,
+                    "content": msg.content,
+                }
+            )
+    return out
+
+
+def _to_responses_input(messages: Sequence[LLMMessage]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for msg in messages:
+        if msg.role == "user":
+            items.append({"role": "user", "content": msg.content})
+        elif msg.role == "assistant":
+            if msg.content:
+                items.append({"role": "assistant", "content": msg.content})
+            for call in msg.tool_calls:
+                items.append(
+                    {
+                        "type": "function_call",
+                        "call_id": call.id,
+                        "name": call.name,
+                        "arguments": call.raw_arguments
+                        or json.dumps(call.arguments, ensure_ascii=False),
+                    }
+                )
+        elif msg.role == "tool":
+            items.append(
+                {
+                    "type": "function_call_output",
+                    "call_id": msg.tool_call_id,
+                    "output": msg.content,
+                }
+            )
+    return items
+
+
+def build_wire_request(
+    *,
+    protocol: str,
+    config: AIConfig,
+    model: str,
+    messages: Sequence[LLMMessage],
+    system_prompt: str,
+    tools: Sequence[dict[str, Any]] | None = None,
+    tool_choice: str | None = "auto",
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    auth_headers: dict[str, str] | None = None,
+    capabilities: ModelCapabilities | None = None,
+    stream: bool = True,
+) -> tuple[str, dict[str, str], dict[str, Any]]:
+    """构造完整的 HTTP 请求三元组 ``(url, headers, payload)``。"""
+    proto = _normalize_protocol(protocol)
+    preset = get_llm_provider(config.llm_provider)
+    extra_body = dict(preset.extra_body) if preset is not None else {}
+    effective_temp = (
+        None if (capabilities is not None and capabilities.is_reasoning_model) else temperature
+    )
+    use_cache = bool(capabilities is not None and capabilities.supports_prompt_cache)
+
+    if proto == "anthropic":
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": _to_anthropic_messages(messages),
+            "max_tokens": max_tokens or 8192,
+            "stream": stream,
+        }
+        if system_prompt.strip():
+            if use_cache:
+                payload["system"] = [
+                    {
+                        "type": "text",
+                        "text": system_prompt,
+                        "cache_control": {"type": "ephemeral"},
+                    }
+                ]
+            else:
+                payload["system"] = system_prompt
+        if effective_temp is not None:
+            payload["temperature"] = effective_temp
+        if tools:
+            ant_tools = [
+                {
+                    "name": t["function"]["name"],
+                    "description": t["function"].get("description", ""),
+                    "input_schema": t["function"].get("parameters") or {"type": "object"},
+                }
+                for t in tools
+            ]
+            # 工具定义末尾打上第二个缓存断点，稳定复用系统提示 + 工具集合前缀。
+            if use_cache and ant_tools:
+                ant_tools[-1]["cache_control"] = {"type": "ephemeral"}
+            payload["tools"] = ant_tools
+            if tool_choice is not None and tool_choice != "auto":
+                payload["tool_choice"] = (
+                    {"type": "none"} if tool_choice == "none" else {"type": "auto"}
+                )
+        payload.update(extra_body)
+        headers = {
+            "x-api-key": config.llm_api_key,
+            "anthropic-version": _ANTHROPIC_VERSION,
+            "content-type": "application/json",
+            **(auth_headers or {}),
+        }
+        return _endpoint(config.llm_base_url, "/v1/messages"), headers, payload
+
+    if proto == "responses":
+        payload = {
+            "model": model,
+            "input": _to_responses_input(messages),
+            "stream": stream,
+        }
+        if system_prompt.strip():
+            payload["instructions"] = system_prompt
+        if effective_temp is not None:
+            payload["temperature"] = effective_temp
+        if max_tokens is not None:
+            payload["max_output_tokens"] = max_tokens
+        if tools:
+            payload["tools"] = [
+                {
+                    "type": "function",
+                    "name": t["function"]["name"],
+                    "description": t["function"].get("description", ""),
+                    "parameters": t["function"].get("parameters") or {"type": "object"},
+                }
+                for t in tools
+            ]
+            if tool_choice is not None and tool_choice != "auto":
+                payload["tool_choice"] = tool_choice
+        payload.update(extra_body)
+        headers = {
+            "Authorization": f"Bearer {config.llm_api_key}",
+            "content-type": "application/json",
+            **(auth_headers or {}),
+        }
+        return _endpoint(config.llm_base_url, "/v1/responses"), headers, payload
+
+    # 默认 OpenAI Chat Completions 协议
+    payload = {
+        "model": model,
+        "messages": _to_openai_messages(messages, system_prompt=system_prompt),
+        "stream": stream,
+    }
+    if stream:
+        payload["stream_options"] = {"include_usage": True}
+    if effective_temp is not None:
+        payload["temperature"] = effective_temp
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+    if tools:
+        payload["tools"] = list(tools)
+        if tool_choice is not None:
+            payload["tool_choice"] = tool_choice
+    payload.update(extra_body)
+    headers = {
+        "Authorization": f"Bearer {config.llm_api_key}",
+        "content-type": "application/json",
+        **(auth_headers or {}),
+    }
+    return _endpoint(config.llm_base_url, "/v1/chat/completions"), headers, payload
+
+
+class ModelProvider(ABC):
+    """统一模型流式传输抽象接口（测试与运行时共用同一协议）。"""
+
+    @property
+    def configured(self) -> bool:
+        return True
+
+    def context_window(self, role: str | None = None) -> int:
+        return 128_000
+
+    @abstractmethod
+    async def stream(
+        self,
+        messages: Sequence[LLMMessage],
+        *,
+        system_prompt: str = "",
+        tools: Sequence[dict[str, Any]] | None = None,
+        tool_choice: str | None = "auto",
+        temperature: float | None = 0.0,
+        max_tokens: int | None = None,
+        role: str | None = "chat",
+        abort_event: asyncio.Event | None = None,
+    ) -> AsyncIterator[StreamEvent]:
+        """流式产出 ``StreamEvent``，并在结束时产出一个 ``StreamEnd`` 或 ``StreamError``。"""
+        if False:  # pragma: no cover
+            yield StreamStart()
+
+
+class HttpModelProvider(ModelProvider):
+    """基于全局连接池与 ``AIConfig`` 的默认 HTTP 流式模型传输实现。"""
+
+    def __init__(self, config: AIConfig | None = None) -> None:
+        self._explicit_config = config
+
+    @property
+    def config(self) -> AIConfig:
+        return self._explicit_config if self._explicit_config is not None else current_ai_config()
+
+    @property
+    def configured(self) -> bool:
+        return self.config.llm_configured
+
+    def model_for(self, role: str | None = None) -> str:
+        cfg = self.config
+        norm_role = (role or "").strip().lower()
+        if norm_role and cfg.role_models:
+            override = cfg.role_models.get(norm_role)
+            if override:
+                return override
+        return cfg.llm_model
+
+    def capabilities_for(self, role: str | None = None) -> ModelCapabilities:
+        cfg = self.config
+        return resolve_capabilities(
+            self.model_for(role),
+            provider=cfg.llm_provider,
+            protocol=cfg.llm_protocol,
+            catalog_context=cfg.llm_context_tokens,
+            catalog_max_output=cfg.llm_max_output_tokens,
+        )
+
+    def context_window(self, role: str | None = None) -> int:
+        return self.capabilities_for(role).context_window
+
+    async def stream(
+        self,
+        messages: Sequence[LLMMessage],
+        *,
+        system_prompt: str = "",
+        tools: Sequence[dict[str, Any]] | None = None,
+        tool_choice: str | None = "auto",
+        temperature: float | None = 0.0,
+        max_tokens: int | None = None,
+        role: str | None = "chat",
+        abort_event: asyncio.Event | None = None,
+    ) -> AsyncIterator[StreamEvent]:
+        cfg = self.config
+        if not cfg.llm_configured:
+            yield StreamError(error="No LLM API key is configured", retryable=False)
+            return
+
+        model = self.model_for(role)
+        caps = self.capabilities_for(role)
+        proto = _normalize_protocol(cfg.llm_protocol)
+        resolved_max_tokens = (
+            max_tokens
+            if max_tokens is not None
+            else max(cfg.llm_max_tokens, caps.max_output_tokens)
+        )
+        if cfg.llm_max_output_tokens and model == cfg.llm_model:
+            resolved_max_tokens = min(resolved_max_tokens, cfg.llm_max_output_tokens)
+
+        auth_headers = await resolve_credential_provider(cfg).get_headers(proto)
+        url, headers, payload = build_wire_request(
+            protocol=proto,
+            config=cfg,
+            model=model,
+            messages=messages,
+            system_prompt=system_prompt,
+            tools=tools,
+            tool_choice=tool_choice,
+            temperature=cfg.llm_temperature if temperature is None else temperature,
+            max_tokens=max(64, resolved_max_tokens),
+            auth_headers=auth_headers,
+            capabilities=caps,
+            stream=True,
+        )
+
+        # 仅在尚未向下游发出有效增量前执行有限重试，保证不会重复吐出部分内容。
+        attempt = 0
+        while True:
+            if abort_event is not None and abort_event.is_set():
+                yield StreamError(error="aborted", retryable=False)
+                return
+
+            emitted_any_delta = False
+            try:
+                client = get_http_client()
+                async with client.stream("POST", url, headers=headers, json=payload) as response:
+                    if response.status_code >= 400:
+                        body = (await response.aread()).decode("utf-8", "replace")[:800]
+                        retryable = response.status_code in _RETRYABLE_STATUS
+                        if retryable and attempt < _MAX_PRE_STREAM_RETRIES:
+                            delay = max(parse_retry_after(response), 0.5 * (2**attempt))
+                            attempt += 1
+                            await asyncio.sleep(delay)
+                            continue
+                        yield StreamError(
+                            error=f"LLM HTTP {response.status_code}: {body}",
+                            retryable=retryable,
+                            status_code=response.status_code,
+                        )
+                        return
+
+                    yield StreamStart(model=model)
+                    async for ev in self._consume_sse_stream(
+                        response, proto=proto, model=model, abort_event=abort_event
+                    ):
+                        if isinstance(ev, (ThinkingDelta, TextDelta, ToolCallStart, ToolCallDelta)):
+                            emitted_any_delta = True
+                        yield ev
+                    return
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                if not emitted_any_delta and attempt < _MAX_PRE_STREAM_RETRIES:
+                    attempt += 1
+                    await asyncio.sleep(0.5 * (2**attempt))
+                    continue
+                yield StreamError(error=f"LLM transport error: {exc}", retryable=True)
+                return
+            except AppError as exc:
+                yield StreamError(error=exc.message, retryable=False)
+                return
+
+    async def _consume_sse_stream(
+        self,
+        response: httpx.Response,
+        *,
+        proto: str,
+        model: str,
+        abort_event: asyncio.Event | None,
+    ) -> AsyncIterator[StreamEvent]:
+        text_parts: list[str] = []
+        thinking_parts: list[str] = []
+        tool_buffers: dict[int, dict[str, Any]] = {}
+        ant_index_to_call: dict[int, int] = {}
+        resp_call_seq = 0
+        usage = Usage()
+        stop_reason = "stop"
+        resolved_model = model
+
+        async for raw_line in response.aiter_lines():
+            if abort_event is not None and abort_event.is_set():
+                stop_reason = "aborted"
+                break
+            if not raw_line or not raw_line.startswith("data:"):
+                continue
+            data_str = raw_line[5:].strip()
+            if not data_str or data_str == "[DONE]":
+                if data_str == "[DONE]":
+                    break
+                continue
+            try:
+                chunk = json.loads(data_str)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(chunk, dict):
+                continue
+
+            if chunk.get("model"):
+                resolved_model = str(chunk["model"])
+
+            if proto == "anthropic":
+                ev_type = str(chunk.get("type") or "")
+                if ev_type == "message_start":
+                    msg_obj = chunk.get("message") or {}
+                    u = msg_obj.get("usage") or {}
+                    usage = Usage(
+                        input_tokens=int(u.get("input_tokens") or 0),
+                        output_tokens=int(u.get("output_tokens") or 0),
+                        cache_read_tokens=int(u.get("cache_read_input_tokens") or 0),
+                        cache_write_tokens=int(u.get("cache_creation_input_tokens") or 0),
+                    )
+                elif ev_type == "content_block_start":
+                    idx = int(chunk.get("index") or 0)
+                    cb = chunk.get("content_block") or {}
+                    if cb.get("type") == "tool_use":
+                        call_idx = len(tool_buffers)
+                        ant_index_to_call[idx] = call_idx
+                        call_id = str(cb.get("id") or f"call_{uuid.uuid4().hex[:10]}")
+                        call_name = str(cb.get("name") or "")
+                        tool_buffers[call_idx] = {
+                            "id": call_id,
+                            "name": call_name,
+                            "args": "",
+                            "started": True,
+                        }
+                        yield ToolCallStart(id=call_id, name=call_name, index=call_idx)
+                elif ev_type == "content_block_delta":
+                    idx = int(chunk.get("index") or 0)
+                    delta = chunk.get("delta") or {}
+                    dtype = delta.get("type")
+                    if dtype == "text_delta" and delta.get("text"):
+                        piece = str(delta["text"])
+                        text_parts.append(piece)
+                        yield TextDelta(delta=piece)
+                    elif dtype == "thinking_delta" and delta.get("thinking"):
+                        piece = str(delta["thinking"])
+                        thinking_parts.append(piece)
+                        yield ThinkingDelta(delta=piece)
+                    elif dtype == "input_json_delta" and delta.get("partial_json"):
+                        call_idx = ant_index_to_call.get(idx)
+                        if call_idx is not None and call_idx in tool_buffers:
+                            piece = str(delta["partial_json"])
+                            tool_buffers[call_idx]["args"] += piece
+                            yield ToolCallDelta(
+                                id=tool_buffers[call_idx]["id"],
+                                arguments_delta=piece,
+                                index=call_idx,
+                            )
+                elif ev_type == "message_delta":
+                    delta = chunk.get("delta") or {}
+                    if delta.get("stop_reason"):
+                        stop_reason = str(delta["stop_reason"])
+                    u = chunk.get("usage") or {}
+                    if u:
+                        usage = Usage(
+                            input_tokens=usage.input_tokens or int(u.get("input_tokens") or 0),
+                            output_tokens=int(u.get("output_tokens") or usage.output_tokens),
+                            cache_read_tokens=usage.cache_read_tokens,
+                            cache_write_tokens=usage.cache_write_tokens,
+                        )
+                continue
+
+            if proto == "responses":
+                ev_type = str(chunk.get("type") or "")
+                if ev_type == "response.output_text.delta" and chunk.get("delta"):
+                    piece = str(chunk["delta"])
+                    text_parts.append(piece)
+                    yield TextDelta(delta=piece)
+                elif ev_type == "response.reasoning_summary_text.delta" and chunk.get("delta"):
+                    piece = str(chunk["delta"])
+                    thinking_parts.append(piece)
+                    yield ThinkingDelta(delta=piece)
+                elif ev_type == "response.output_item.added":
+                    item = chunk.get("item") or {}
+                    if item.get("type") == "function_call":
+                        call_idx = resp_call_seq
+                        resp_call_seq += 1
+                        call_id = str(item.get("call_id") or f"call_{uuid.uuid4().hex[:10]}")
+                        call_name = str(item.get("name") or "")
+                        tool_buffers[call_idx] = {
+                            "id": call_id,
+                            "name": call_name,
+                            "args": "",
+                            "started": True,
+                        }
+                        yield ToolCallStart(id=call_id, name=call_name, index=call_idx)
+                elif ev_type == "response.function_call_arguments.delta" and chunk.get("delta"):
+                    if tool_buffers:
+                        call_idx = max(tool_buffers)
+                        piece = str(chunk["delta"])
+                        tool_buffers[call_idx]["args"] += piece
+                        yield ToolCallDelta(
+                            id=tool_buffers[call_idx]["id"],
+                            arguments_delta=piece,
+                            index=call_idx,
+                        )
+                elif ev_type == "response.completed":
+                    resp_obj = chunk.get("response") or {}
+                    u = resp_obj.get("usage") or {}
+                    details = u.get("input_tokens_details") or {}
+                    usage = Usage(
+                        input_tokens=int(u.get("input_tokens") or 0),
+                        output_tokens=int(u.get("output_tokens") or 0),
+                        cache_read_tokens=int(details.get("cached_tokens") or 0),
+                    )
+                continue
+
+            # OpenAI Chat Completions 增量解析
+            u = chunk.get("usage")
+            if isinstance(u, dict):
+                prompt_details = u.get("prompt_tokens_details") or {}
+                usage = Usage(
+                    input_tokens=int(u.get("prompt_tokens") or 0),
+                    output_tokens=int(u.get("completion_tokens") or 0),
+                    cache_read_tokens=int(prompt_details.get("cached_tokens") or 0),
+                )
+            choices = chunk.get("choices") or []
+            if not choices:
+                continue
+            choice = choices[0] or {}
+            if choice.get("finish_reason"):
+                stop_reason = str(choice["finish_reason"])
+            delta = choice.get("delta") or {}
+            reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+            if reasoning:
+                piece = str(reasoning)
+                thinking_parts.append(piece)
+                yield ThinkingDelta(delta=piece)
+            if delta.get("content"):
+                piece = str(delta["content"])
+                text_parts.append(piece)
+                yield TextDelta(delta=piece)
+            for tc in delta.get("tool_calls") or []:
+                idx = int(tc.get("index") or 0)
+                buf = tool_buffers.setdefault(
+                    idx,
+                    {
+                        "id": str(tc.get("id") or f"call_{uuid.uuid4().hex[:10]}"),
+                        "name": "",
+                        "args": "",
+                        "started": False,
+                    },
+                )
+                if tc.get("id"):
+                    buf["id"] = str(tc["id"])
+                fn = tc.get("function") or {}
+                if fn.get("name"):
+                    buf["name"] += str(fn["name"])
+                if not buf["started"] and buf["name"]:
+                    buf["started"] = True
+                    yield ToolCallStart(id=buf["id"], name=buf["name"], index=idx)
+                if fn.get("arguments"):
+                    piece = str(fn["arguments"])
+                    buf["args"] += piece
+                    yield ToolCallDelta(id=buf["id"], arguments_delta=piece, index=idx)
+
+        full_text = "".join(text_parts)
+        full_thinking = "".join(thinking_parts)
+        tool_calls: list[ToolCallBlock] = []
+        for idx in sorted(tool_buffers):
+            buf = tool_buffers[idx]
+            if not buf["name"]:
+                continue
+            raw_args = buf["args"]
+            call = ToolCallBlock(
+                id=buf["id"],
+                name=buf["name"],
+                arguments=_safe_parse_json_args(raw_args),
+                raw_arguments=raw_args,
+            )
+            tool_calls.append(call)
+            yield ToolCallEnd(call=call, index=idx)
+
+        if not tool_calls and full_text:
+            cleaned_text, xml_calls = _extract_xml_tool_calls(full_text)
+            if xml_calls:
+                full_text = cleaned_text
+                for idx, call in enumerate(xml_calls):
+                    tool_calls.append(call)
+                    yield ToolCallStart(id=call.id, name=call.name, index=idx)
+                    yield ToolCallEnd(call=call, index=idx)
+
+        blocks: list[ContentBlock] = []
+        if full_thinking:
+            blocks.append(ThinkingBlock(thinking=full_thinking))
+        if full_text:
+            blocks.append(TextBlock(text=full_text))
+        blocks.extend(tool_calls)
+
+        message = AgentMessage(
+            role="assistant",
+            blocks=blocks,
+            metadata={"model": resolved_model, "stop_reason": stop_reason},
+        )
+        yield StreamEnd(
+            message=message,
+            usage=usage,
+            stop_reason=stop_reason,
+            model=resolved_model,
+        )

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from app.agents.instructions import (
+from app.agent.extensions.instructions import (
     MAX_TOTAL_CHARS,
     load_instructions,
     render_instructions,

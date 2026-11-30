@@ -7,7 +7,7 @@ from app.ai.runtime import current
 from app.core import metrics
 from app.core.config import settings
 from app.core.db import check_db
-from app.harness.execution import get_execution_service
+from app.agent.sandbox.execution import get_execution_service
 from app.schemas.common import HealthResponse
 
 router = APIRouter(tags=["health"])

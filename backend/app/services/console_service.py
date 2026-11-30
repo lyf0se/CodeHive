@@ -14,7 +14,7 @@ from typing import Any
 
 from app.core.errors import AppError
 from app.core.security import PathEscapeError, resolve_within
-from app.harness.sandbox import sanitized_environment
+from app.agent.sandbox.sandbox import sanitized_environment
 
 READ_CHUNK = 4096
 _CD_PATTERN = re.compile(r"^\s*cd(?:\s+(?P<target>.*?))?\s*$", re.IGNORECASE)

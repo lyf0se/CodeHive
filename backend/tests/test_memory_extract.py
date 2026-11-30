@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.agents.memory_extract import (
+from app.memory.memory_extract import (
     ExtractionInput,
     extract_observations,
     parse_observations,

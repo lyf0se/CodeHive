@@ -5,8 +5,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import delete
 
-from app.agents import memory_store
-from app.agents.memory import MemoryDraft
+from app.memory import memory_store
+from app.memory.memory import MemoryDraft
 from app.api.memory import (
     MemoryEntryCreate,
     MemoryEntryUpdate,

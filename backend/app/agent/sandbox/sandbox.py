@@ -1,0 +1,1353 @@
+"""Harness v2 H3 第三刀：SandboxProvider + 执行世界（ReadOnlyView / PatchOverlay /
+TestSandbox / ApplyGate）。
+
+本模块是 harness 层切片，只做**能力探测、进程执行与文件边界**，不接数据库、不发
+网络、不写 ledger，也不接入 Chat / ``!command`` / MCP / hooks 的真实调用路径。
+
+核心语义（与 docs/25 §4.5、§7.2、§7.3、§11.1 I7/I9 对齐）：
+
+- ``probe_sandbox`` 真实调用 ``docker version``；任何异常、非 0 退出码、超时都返回
+  ``full=False``（fail-closed），不抛异常。
+- ``SubprocessSandbox`` 永远 ``enforcement=partial``：它只是便利边界，不是安全边界；
+  命令必须是 argv 列表，``shell=False``，超时转成 ``timed_out=True`` + ``returncode=-1``。
+- ``DockerSandbox`` 在 ``availability().full=False`` 时**直接抛**
+  ``SandboxUnavailableError``，绝不静默回退到 ``SubprocessSandbox``（I9）。
+- ``ReadOnlyView`` 只有读方法；绝对路径、``..`` 逃逸、resolve 后越界的 symlink 一律
+  ``PathEscapeError``。
+- ``PatchOverlay`` 只把内容放进内存字典，**不写真实文件系统**（I7）；
+  ``apply_patch`` 只支持「新增文件 / 整文件替换」子集，其它格式显式
+  ``UnsupportedPatchError``，不静默忽略。
+- ``TestSandbox`` 复用 ``knowledge_invariants.validate_test_target``，只允许
+  ``target="patch_overlay"``；执行前把 overlay materialize 到 ``tempfile.mkdtemp()``
+  目录，``finally`` 删除，绝不在真实工作区执行。
+- ``ApplyGate`` 只有 ``allowed-once`` + ``human_gate_passed=True`` 才写真实工作区；
+  零副作用前置，逐路径校验，写入失败尽力回滚并显式报告 partial 状态。
+
+明确的未落地边界（本刀不声称 H3 Phase 完成，逐条见 docs/39）：
+
+- 未接 ToolPipeline / Chat 工具 / ``!command`` / Hooks / MCP；``ApplyGate`` 不写
+  ``workspace/applied`` 事件，也不触发索引增量。
+- Docker 执行只做 ``--network none`` + 单目录挂载，没有 seccomp / 只读根 /
+  PID / CPU 配额等加固；镜像由调用方指定。
+- ``PatchOverlay`` 不支持删除、重命名、多 hunk 局部合并、二进制 patch。
+- ``ApplyGate`` 的回滚是尽力而为：回滚失败时不会假装文件已恢复。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path, PureWindowsPath
+from typing import Any
+
+from enum import StrEnum
+
+from app.agent.tools.file_editing import EditMatchError, fuzzy_replace
+from app.core.config import settings
+from app.core.security import PathEscapeError, is_write_protected_relative_path
+from app.kb.patch import (
+    PatchError as KBPatchError,
+    _apply_hunks,
+    parse_unified_diff,
+    strip_code_fence,
+)
+
+
+class Enforcement(StrEnum):
+    """沙箱与工具执行强制隔离级别。"""
+
+    FULL = "full"
+    PARTIAL = "partial"
+    EXPLICIT = "explicit"
+    NONE = "none"
+
+
+class ApprovalOutcome(StrEnum):
+    """审批决策终态枚举。"""
+
+    ALLOWED_ONCE = "allowed-once"
+    REJECTED = "rejected"
+    CANCELLED = "cancelled"
+    UNAVAILABLE = "unavailable"
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalDecision:
+    """ApplyGate 使用的轻量审批决策结构。"""
+
+    outcome: ApprovalOutcome
+    request_id: str = ""
+    decided_by: str = "user"
+    reason: str = ""
+
+
+def ensure_test_target(target: str, *, workspace_root: str | None = None) -> str:
+    """校验沙箱测试目标标识：仅允许非真实路径的逻辑目标（如 patch_overlay）。"""
+    raw = str(target or "").strip()
+    if not raw or any(ch in raw for ch in ("\n", "\r", "\0")):
+        raise ValueError(f"invalid test target {target!r}: empty or contains control chars")
+    normalized = raw.replace("\\", "/").strip("/")
+    if workspace_root:
+        root_norm = str(workspace_root).replace("\\", "/").strip("/")
+        if root_norm and normalized.startswith(root_norm):
+            raise ValueError(f"invalid test target {target!r}: resolves under workspace_root")
+    return normalized
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# 异常
+# ---------------------------------------------------------------------------
+
+
+class SandboxUnavailableError(RuntimeError):
+    """Docker / 完整执行世界不可用；调用方必须 fail-closed，不得降级执行。"""
+
+
+class UnsupportedPatchError(ValueError):
+    """``PatchOverlay.apply_patch`` 只支持新增 / 整文件替换子集，其它格式显式拒绝。"""
+
+
+class PatchConflictError(ValueError):
+    """patch 格式合法，但与 overlay/base 当前内容冲突（如重复新增、hunk 不匹配）。"""
+
+
+class ApplyRejectedError(RuntimeError):
+    """ApplyGate 的前置条件不满足；抛出时保证一个文件都没写。"""
+
+
+class ApplyPathEscapeError(ApplyRejectedError, PathEscapeError):
+    """ApplyGate 的路径越界拒绝：既是 apply 拒绝，也是路径守卫语义。"""
+
+
+class ApplyFailedError(RuntimeError):
+    """写入真实工作区时失败；``report`` 记录已写 / 已回滚 / 回滚失败的文件。"""
+
+    def __init__(self, message: str, *, report: ApplyFailureReport) -> None:
+        super().__init__(message)
+        self.report = report
+
+
+# ---------------------------------------------------------------------------
+# 能力探测
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SandboxAvailability:
+    """一次能力探测的结果。
+
+    ``full`` 表示完整执行世界（Docker）可用；``partial`` 恒为 True，因为
+    subprocess 永远存在，但它只是便利边界，不是安全边界（I9）。
+    """
+
+    full: bool
+    partial: bool
+    reason: str
+
+    @property
+    def enforcement(self) -> Enforcement:
+        return Enforcement.FULL if self.full else Enforcement.PARTIAL
+
+
+def _text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return str(value)
+
+
+def probe_sandbox(
+    *,
+    docker_bin: str = "docker",
+    runner: Callable[..., Any] | None = None,
+) -> SandboxAvailability:
+    """真实探测 ``docker version``，任何失败都 fail-closed。
+
+    默认 runner 是 ``subprocess.run``；注入 runner 只为测试，签名需要接受
+    ``[docker_bin, "version"], capture_output=True, timeout=5``。
+
+    返回 ``full=False`` 的情况：runner 抛异常（含超时）、返回码非 0、返回对象
+    没有整数 ``returncode``。本函数**永不抛出**探测失败。
+    """
+    if not isinstance(docker_bin, str) or not docker_bin.strip():
+        return SandboxAvailability(full=False, partial=True, reason="docker binary name is empty")
+    run = runner if runner is not None else subprocess.run
+    try:
+        completed = run([docker_bin, "version"], capture_output=True, timeout=5)
+    except subprocess.TimeoutExpired:
+        return SandboxAvailability(
+            full=False, partial=True, reason="docker probe timed out after 5s"
+        )
+    except Exception as exc:  # noqa: BLE001 - 探测失败必须 fail-closed，不能外抛
+        return SandboxAvailability(
+            full=False,
+            partial=True,
+            reason=f"docker probe failed: {type(exc).__name__}: {exc}",
+        )
+
+    returncode = getattr(completed, "returncode", None)
+    if not isinstance(returncode, int) or isinstance(returncode, bool):
+        return SandboxAvailability(
+            full=False,
+            partial=True,
+            reason="docker probe returned an object without an integer returncode",
+        )
+    if returncode != 0:
+        stderr = _text(getattr(completed, "stderr", "")).strip()
+        detail = f" (stderr: {stderr[:200]})" if stderr else ""
+        return SandboxAvailability(
+            full=False,
+            partial=True,
+            reason=f"docker version exited with {returncode}{detail}",
+        )
+    return SandboxAvailability(full=True, partial=True, reason="docker version succeeded")
+
+
+# ---------------------------------------------------------------------------
+# 命令执行
+# ---------------------------------------------------------------------------
+
+_SENSITIVE_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
+
+
+def sanitized_environment() -> dict[str, str]:
+    """过滤敏感环境变量并注入标准非交互输出标识。"""
+    environment: dict[str, str] = {}
+    for key, value in os.environ.items():
+        if any(marker in key.upper() for marker in _SENSITIVE_MARKERS):
+            continue
+        environment[key] = value
+    environment["PYTHONIOENCODING"] = "utf-8"
+    environment["PYTHONUNBUFFERED"] = "1"
+    environment["NO_COLOR"] = "1"
+    return environment
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    """一次受控进程执行的结果（不可变）。
+
+    ``timed_out=True`` 时 ``returncode`` 恒为 ``-1``；超时不会抛出异常。
+    """
+
+    returncode: int
+    stdout: str
+    stderr: str
+    duration_s: float
+    enforcement: Enforcement
+    timed_out: bool
+
+    @property
+    def ok(self) -> bool:
+        return self.returncode == 0 and not self.timed_out
+
+
+def _validated_command(command: Sequence[str]) -> list[str]:
+    """只接受 argv 列表，绝不接受一段 shell 字符串。"""
+    if isinstance(command, (str, bytes)):
+        raise TypeError(
+            "command must be a sequence of arguments, not a shell string; shell=False is mandatory"
+        )
+    argv = list(command)
+    if not argv:
+        raise ValueError("command must not be empty")
+    for index, argument in enumerate(argv):
+        if not isinstance(argument, str):
+            raise TypeError(f"command argument #{index} must be str, got {type(argument).__name__}")
+        if "\x00" in argument:
+            raise ValueError(f"command argument #{index} contains a null byte")
+    return argv
+
+
+def _validate_timeout(timeout_s: float) -> float:
+    if not isinstance(timeout_s, (int, float)) or isinstance(timeout_s, bool):
+        raise TypeError("timeout_s must be a number")
+    if timeout_s <= 0:
+        raise ValueError("timeout_s must be positive")
+    return float(timeout_s)
+
+
+def _kill_process_tree(proc: subprocess.Popen[Any]) -> None:
+    """尽力杀掉超时子进程及其派生出的整棵进程树，避免孙进程锁死文件或句柄。"""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(  # noqa: S603 - 固定参数清理指定 PID 进程树
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=5.0,
+                check=False,
+            )
+        except Exception:  # noqa: BLE001 - taskkill 不可用或异常时退回直接 kill
+            pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        return
+
+    killpg_fn = getattr(os, "killpg", None)
+    sigkill = getattr(signal, "SIGKILL", None)
+    if killpg_fn is not None and sigkill is not None:
+        try:
+            killpg_fn(proc.pid, sigkill)
+            return
+        except OSError:
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def _close_pipes_quietly(proc: subprocess.Popen[Any]) -> None:
+    for pipe in (proc.stdin, proc.stdout, proc.stderr):
+        if pipe is not None:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+
+def _collect_timed_out_output(
+    proc: subprocess.Popen[Any],
+    exc: subprocess.TimeoutExpired,
+) -> tuple[str, str]:
+    """清理超时进程树并回收已捕获的部分 stdout / stderr。"""
+    _kill_process_tree(proc)
+    rest_out: Any = ""
+    rest_err: Any = ""
+    try:
+        rest_out, rest_err = proc.communicate(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        _close_pipes_quietly(proc)
+        try:
+            proc.wait(timeout=1.0)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+    except OSError:
+        _close_pipes_quietly(proc)
+
+    stdout = _text(exc.stdout) + _text(rest_out)
+    stderr = _text(exc.stderr) + _text(rest_err)
+    return stdout, stderr
+
+
+def _execute_with_runner(
+    argv: list[str],
+    *,
+    cwd: str | None,
+    timeout_s: float,
+    enforcement: Enforcement,
+    runner: Callable[..., Any],
+    stdin: str | None = None,
+    env: dict[str, str] | None = None,
+    started: float,
+) -> CommandResult:
+    """使用测试注入的 runner 执行，保持与旧签名的兼容性。"""
+    extra_kwargs: dict[str, Any] = {}
+    if stdin is not None:
+        extra_kwargs["input"] = stdin
+    if env is not None:
+        extra_kwargs["env"] = env
+    try:
+        completed = runner(
+            argv,
+            cwd=cwd,
+            capture_output=True,
+            timeout=timeout_s,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            shell=False,
+            **extra_kwargs,
+        )
+    except subprocess.TimeoutExpired as exc:
+        return CommandResult(
+            returncode=-1,
+            stdout=_text(exc.stdout),
+            stderr=_text(exc.stderr) or f"command timed out after {timeout_s:g}s",
+            duration_s=time.monotonic() - started,
+            enforcement=enforcement,
+            timed_out=True,
+        )
+    returncode = getattr(completed, "returncode", None)
+    if not isinstance(returncode, int) or isinstance(returncode, bool):
+        return CommandResult(
+            returncode=-1,
+            stdout=_text(getattr(completed, "stdout", "")),
+            stderr="command runner returned an object without an integer returncode",
+            duration_s=time.monotonic() - started,
+            enforcement=enforcement,
+            timed_out=False,
+        )
+    return CommandResult(
+        returncode=returncode,
+        stdout=_text(getattr(completed, "stdout", "")),
+        stderr=_text(getattr(completed, "stderr", "")),
+        duration_s=time.monotonic() - started,
+        enforcement=enforcement,
+        timed_out=False,
+    )
+
+
+def _execute(
+    argv: list[str],
+    *,
+    cwd: str | None,
+    timeout_s: float,
+    enforcement: Enforcement,
+    runner: Callable[..., Any] | None = None,
+    stdin: str | None = None,
+    env: dict[str, str] | None = None,
+) -> CommandResult:
+    """同步执行（由 ``asyncio.to_thread`` 调用）；``shell=False`` 是硬约束。
+
+    ``runner`` 只在测试里注入；默认走 ``subprocess.Popen`` 并在超时时清理整棵进程树。
+    """
+    started = time.monotonic()
+    if runner is not None:
+        return _execute_with_runner(
+            argv,
+            cwd=cwd,
+            timeout_s=timeout_s,
+            enforcement=enforcement,
+            runner=runner,
+            stdin=stdin,
+            env=env,
+            started=started,
+        )
+
+    popen_kwargs: dict[str, Any] = {
+        "cwd": cwd,
+        "stdin": subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "shell": False,
+    }
+    if env is not None:
+        popen_kwargs["env"] = env
+    if os.name == "nt":
+        # Windows 独立进程组配合 taskkill /F /T 确保清理子进程树。
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    proc = subprocess.Popen(argv, **popen_kwargs)  # noqa: S603 - 参数为 argv 列表且 shell=False
+    try:
+        stdout_text, stderr_text = proc.communicate(input=stdin, timeout=timeout_s)
+    except subprocess.TimeoutExpired as exc:
+        partial_stdout, partial_stderr = _collect_timed_out_output(proc, exc)
+        return CommandResult(
+            returncode=-1,
+            stdout=partial_stdout,
+            stderr=partial_stderr or f"command timed out after {timeout_s:g}s",
+            duration_s=time.monotonic() - started,
+            enforcement=enforcement,
+            timed_out=True,
+        )
+    except BaseException:
+        _kill_process_tree(proc)
+        _close_pipes_quietly(proc)
+        raise
+
+    returncode = proc.returncode if isinstance(proc.returncode, int) else -1
+    return CommandResult(
+        returncode=returncode,
+        stdout=_text(stdout_text),
+        stderr=_text(stderr_text),
+        duration_s=time.monotonic() - started,
+        enforcement=enforcement,
+        timed_out=False,
+    )
+
+
+class SandboxProvider(ABC):
+    """执行世界的抽象：subprocess（partial）或 Docker（full）。"""
+
+    name: str
+
+    @abstractmethod
+    def availability(self) -> SandboxAvailability:
+        """返回当前能力事实；不得把不可用伪装成可用。"""
+
+    @abstractmethod
+    async def run_command(
+        self,
+        command: list[str],
+        *,
+        cwd: str | None = None,
+        timeout_s: float = 30.0,
+        stdin: str | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandResult:
+        """在受控世界执行一条 argv 命令。"""
+
+    @abstractmethod
+    async def run_tests(
+        self,
+        *,
+        target: str,
+        command: list[str],
+        cwd: str | None = None,
+    ) -> CommandResult:
+        """执行测试命令；``target`` 的合法性由 ``TestSandbox`` 负责。"""
+
+
+class SubprocessSandbox(SandboxProvider):
+    """本机 subprocess 执行：``enforcement=PARTIAL``，永远不是安全边界。"""
+
+    name = "subprocess"
+
+    def availability(self) -> SandboxAvailability:
+        return SandboxAvailability(
+            full=False,
+            partial=True,
+            reason=(
+                "subprocess runs on the host with no kernel isolation; "
+                "enforcement is partial and must not be used as a security boundary"
+            ),
+        )
+
+    async def run_command(
+        self,
+        command: list[str],
+        *,
+        cwd: str | None = None,
+        timeout_s: float = 30.0,
+        stdin: str | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandResult:
+        argv = _validated_command(command)
+        timeout = _validate_timeout(timeout_s)
+        try:
+            return await asyncio.to_thread(
+                _execute,
+                argv,
+                cwd=cwd,
+                timeout_s=timeout,
+                enforcement=Enforcement.PARTIAL,
+                stdin=stdin,
+                env=env,
+            )
+        except OSError as exc:
+            return CommandResult(
+                returncode=-1,
+                stdout="",
+                stderr=f"failed to start command: {type(exc).__name__}: {exc}",
+                duration_s=0.0,
+                enforcement=Enforcement.PARTIAL,
+                timed_out=False,
+            )
+
+    async def run_tests(
+        self,
+        *,
+        target: str,
+        command: list[str],
+        cwd: str | None = None,
+        timeout_s: float = 120.0,
+    ) -> CommandResult:
+        del target  # 目标合法性由 TestSandbox 校验；provider 只负责执行
+        return await self.run_command(command, cwd=cwd, timeout_s=timeout_s)
+
+
+class DockerSandbox(SandboxProvider):
+    """Docker 执行世界：``enforcement=FULL``。
+
+    **fail-closed**：``availability().full=False`` 时 ``run_command`` / ``run_tests``
+    直接抛 ``SandboxUnavailableError``，绝不回退到 ``SubprocessSandbox`` 静默执行。
+    Docker 运行期异常消失（``OSError``）同样转为 ``SandboxUnavailableError``。
+    容器固定 ``--network none``，只挂载调用方给定的 ``cwd``（默认必须显式提供）。
+    """
+
+    name = "docker"
+
+    def __init__(
+        self,
+        *,
+        docker_bin: str = "docker",
+        image: str = "python:3.12-slim",
+        probe_runner: Callable[..., Any] | None = None,
+        runner: Callable[..., Any] | None = None,
+    ) -> None:
+        if not isinstance(docker_bin, str) or not docker_bin.strip():
+            raise ValueError("docker_bin must be a non-empty string")
+        if not isinstance(image, str) or not image.strip():
+            raise ValueError("image must be a non-empty string")
+        self._docker_bin = docker_bin
+        self._image = image
+        self._probe_runner = probe_runner
+        self._runner = runner
+
+    def availability(self) -> SandboxAvailability:
+        return probe_sandbox(docker_bin=self._docker_bin, runner=self._probe_runner)
+
+    def _argv(
+        self,
+        command: list[str],
+        *,
+        cwd: str | None,
+        interactive_stdin: bool = False,
+        env: dict[str, str] | None = None,
+    ) -> list[str]:
+        if cwd is None:
+            raise ValueError("DockerSandbox requires an explicit cwd to mount into the container")
+        resolved = Path(cwd).expanduser().resolve()
+        if not resolved.is_dir():
+            raise ValueError(f"docker cwd is not a directory: {cwd}")
+        argv = [
+            self._docker_bin,
+            "run",
+            "--rm",
+        ]
+        # 仅在需要透传标准输入时附加 -i，保持默认非交互 argv 与现有契约一致。
+        if interactive_stdin:
+            argv.append("-i")
+        # 审计发现 14：容器此前只有 --rm + --network none，工作区以可写方式挂入
+        # 且没有任何资源或能力约束。这里补齐最小化的容器硬化参数；不加
+        # --read-only，因为 java 镜像需要写 ${HOME}/.m2。
+        memory_limit = (
+            settings.sandbox_memory_java
+            if "java" in str(self._image).lower()
+            else settings.sandbox_memory_python
+        )
+        argv.extend(
+            [
+                "--pids-limit",
+                "512",
+                "--memory",
+                memory_limit,
+                "--cpus",
+                "2",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges",
+                "--tmpfs",
+                "/tmp:rw,size=256m",
+                "--network",
+                "none",
+                "-v",
+                f"{resolved}:/workspace",
+                "-w",
+                "/workspace",
+            ]
+        )
+        # 仅在显式提供容器环境变量时添加 -e 参数，不改变未传 env 时的既有 _argv。
+        if env:
+            for key, value in env.items():
+                key_str = str(key)
+                val_str = str(value)
+                if not key_str or "=" in key_str or "\x00" in key_str or "\x00" in val_str:
+                    raise ValueError(f"invalid environment variable: {key_str!r}")
+                argv.extend(["-e", f"{key_str}={val_str}"])
+        argv.extend(
+            [
+                self._image,
+                *command,
+            ]
+        )
+        return argv
+
+    async def _run(
+        self,
+        argv: list[str],
+        *,
+        timeout_s: float,
+        stdin: str | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandResult:
+        # 容器内环境已通过 _argv 的 -e 传入；宿主机 docker CLI 不应被局部容器 env 覆盖 PATH。
+        runner_env = env if self._runner is not None else None
+        try:
+            return await asyncio.to_thread(
+                _execute,
+                argv,
+                cwd=None,
+                timeout_s=timeout_s,
+                enforcement=Enforcement.FULL,
+                runner=self._runner,
+                stdin=stdin,
+                env=runner_env,
+            )
+        except OSError as exc:
+            raise SandboxUnavailableError(
+                "docker disappeared while starting the container "
+                f"({type(exc).__name__}: {exc}); refusing to fall back to a bare shell"
+            ) from exc
+
+    async def run_command(
+        self,
+        command: list[str],
+        *,
+        cwd: str | None = None,
+        timeout_s: float = 30.0,
+        stdin: str | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandResult:
+        availability = self.availability()
+        if not availability.full:
+            raise SandboxUnavailableError(
+                f"sandbox_unavailable: {availability.reason}; "
+                "refusing to execute instead of downgrading to subprocess"
+            )
+        argv = _validated_command(command)
+        timeout = _validate_timeout(timeout_s)
+        return await self._run(
+            self._argv(
+                argv,
+                cwd=cwd,
+                interactive_stdin=(stdin is not None),
+                env=env,
+            ),
+            timeout_s=timeout,
+            stdin=stdin,
+            env=env,
+        )
+
+    async def run_tests(
+        self,
+        *,
+        target: str,
+        command: list[str],
+        cwd: str | None = None,
+        timeout_s: float = 300.0,
+    ) -> CommandResult:
+        del target  # 目标合法性由 TestSandbox 校验；provider 只负责执行
+        return await self.run_command(command, cwd=cwd, timeout_s=timeout_s)
+
+
+# ---------------------------------------------------------------------------
+# ReadOnlyView
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FileStat:
+    """``ReadOnlyView.stat`` 的结果（只读快照，不暴露可变句柄）。"""
+
+    path: str
+    size: int
+    mtime: float
+    is_file: bool
+    is_dir: bool
+
+
+def _normalize_relative(relative_path: str | Path) -> str:
+    """把相对路径规范成 POSIX 风格；拒绝绝对路径、``..`` 与空路径。"""
+    if not isinstance(relative_path, (str, Path)):
+        raise TypeError("relative path must be str or Path")
+    raw = str(relative_path)
+    if not raw.strip():
+        raise PathEscapeError("relative path must not be empty")
+    if "\x00" in raw:
+        raise PathEscapeError("path contains a null byte")
+    if raw.startswith(("/", "\\")):
+        raise PathEscapeError(f"absolute paths are not allowed: {raw!r}")
+    windows = PureWindowsPath(raw)
+    if windows.drive or windows.root or windows.is_absolute():
+        raise PathEscapeError(f"absolute paths are not allowed: {raw!r}")
+    parts = [part for part in raw.replace("\\", "/").split("/") if part not in ("", ".")]
+    if not parts:
+        raise PathEscapeError(f"relative path must not be empty: {raw!r}")
+    if any(part == ".." for part in parts):
+        raise PathEscapeError(f"path escapes root: {raw!r}")
+    return "/".join(parts)
+
+
+def _resolve_in_root(root: Path, relative_path: str | Path) -> Path:
+    """规范路径后 resolve，并断言结果仍在 root 内（symlink 逃逸同样被拒绝）。"""
+    normalized = _normalize_relative(relative_path)
+    candidate = (root / normalized).resolve()
+    if candidate != root and root not in candidate.parents:
+        raise PathEscapeError(f"path escapes root through a symlink: {relative_path!r}")
+    return candidate
+
+
+class ReadOnlyView:
+    """绑定真实工作区 root 的只读视图：只有读方法，没有任何写方法。"""
+
+    def __init__(self, root: Path) -> None:
+        resolved = Path(root).expanduser().resolve()
+        if not resolved.is_dir():
+            raise ValueError(f"ReadOnlyView root is not a directory: {root}")
+        self._root = resolved
+
+    @property
+    def root(self) -> Path:
+        return self._root
+
+    def __repr__(self) -> str:
+        return f"ReadOnlyView(root={str(self._root)!r})"
+
+    def read(self, relative_path: str) -> str:
+        target = _resolve_in_root(self._root, relative_path)
+        if not target.exists():
+            raise FileNotFoundError(f"no such file in read-only view: {relative_path!r}")
+        if target.is_dir():
+            raise IsADirectoryError(f"path is a directory: {relative_path!r}")
+        return target.read_text(encoding="utf-8")
+
+    def list_files(self, pattern: str = "**/*") -> list[str]:
+        """按 glob 列出文件；越界 symlink 被跳过，不跟随到 root 之外。"""
+        normalized = _normalize_relative(pattern)
+        found: list[str] = []
+        for candidate in self._root.glob(normalized):
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if resolved != self._root and self._root not in resolved.parents:
+                continue
+            if not resolved.is_file():
+                continue
+            try:
+                relative = candidate.relative_to(self._root).as_posix()
+            except ValueError:
+                continue
+            found.append(relative)
+        return sorted(dict.fromkeys(found))
+
+    def exists(self, relative_path: str) -> bool:
+        return _resolve_in_root(self._root, relative_path).exists()
+
+    def stat(self, relative_path: str) -> FileStat:
+        target = _resolve_in_root(self._root, relative_path)
+        if not target.exists():
+            raise FileNotFoundError(f"no such file in read-only view: {relative_path!r}")
+        stat_result = target.stat()
+        return FileStat(
+            path=target.relative_to(self._root).as_posix(),
+            size=stat_result.st_size,
+            mtime=stat_result.st_mtime,
+            is_file=target.is_file(),
+            is_dir=target.is_dir(),
+        )
+
+
+# ---------------------------------------------------------------------------
+# PatchOverlay
+# ---------------------------------------------------------------------------
+
+_BEGIN_PATCH = "*** Begin Patch"
+_END_PATCH = "*** End Patch"
+_ADD_FILE = "*** Add File: "
+_UPDATE_FILE = "*** Update File: "
+_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def _join_lines(lines: Sequence[str]) -> str:
+    """把行列表还原成文本；非空内容统一带一个结尾换行。"""
+    if not lines:
+        return ""
+    return "\n".join(lines) + "\n"
+
+
+def _content_lines(content: str) -> list[str]:
+    return content.splitlines()
+
+
+def _make_unified_diff(path: str, old_content: str, new_content: str) -> str:
+    """为单个文件变更生成标准 unified diff。"""
+    import difflib
+
+    old_lines = old_content.splitlines(keepends=True)
+    new_lines = new_content.splitlines(keepends=True)
+    diff = difflib.unified_diff(
+        old_lines,
+        new_lines,
+        fromfile=f"a/{path}",
+        tofile=f"b/{path}",
+    )
+    return "".join(diff)
+
+
+def _patch_conflict_from_match_error(exc: EditMatchError) -> PatchConflictError:
+    """将 file_editing 的诊断异常转为 PatchConflictError，并确保歧义错误含 disambiguate。"""
+    msg = str(exc)
+    if exc.candidate_lines and "disambiguate" not in msg:
+        msg = f"{msg}; provide more surrounding context to disambiguate or set replace_all=True"
+    return PatchConflictError(msg)
+
+
+class PatchOverlay:
+    """纯内存覆盖层：``write`` 只改内存字典，绝不落盘（I7）。
+
+    读取顺序是 overlay → base（``ReadOnlyView``）。支持：
+    - 精确与缩进容错代码块编辑：``edit(path, old_string, new_string)``；
+    - 快速全量 Unified Diff 导出：``unified_diff()``；
+    - 补丁导入：``apply_patch`` 支持 ``*** Begin Patch`` 与 unified diff。
+    """
+
+    def __init__(self, base: ReadOnlyView | None = None) -> None:
+        if base is not None and not isinstance(base, ReadOnlyView):
+            raise TypeError("base must be a ReadOnlyView or None")
+        self._base = base
+        self._files: dict[str, str] = {}
+
+    @property
+    def base(self) -> ReadOnlyView | None:
+        return self._base
+
+    def __repr__(self) -> str:
+        return f"PatchOverlay(base={self._base!r}, changed={self.changed_paths()!r})"
+
+    def write(self, relative_path: str, content: str) -> None:
+        if not isinstance(content, str):
+            raise TypeError("overlay content must be str")
+        normalized = _normalize_relative(relative_path)
+        self._files[normalized] = content
+
+    def edit(
+        self,
+        relative_path: str,
+        old_string: str,
+        new_string: str,
+        *,
+        replace_all: bool = False,
+    ) -> str:
+        """在 overlay 中对既有文件执行精确或容错代码块替换，返回对应文件的 unified diff。"""
+        normalized = _normalize_relative(relative_path)
+        current = self._known_content(normalized)
+        if current is None:
+            raise FileNotFoundError(f"cannot edit non-existent file in overlay: {normalized!r}")
+        try:
+            updated = fuzzy_replace(
+                current, old_string, new_string, replace_all=replace_all, path=normalized
+            )
+        except EditMatchError as exc:
+            raise _patch_conflict_from_match_error(exc) from exc
+        self._files[normalized] = updated
+        return _make_unified_diff(normalized, current, updated)
+
+    def unified_diff(self) -> str:
+        """生成当前 overlay 所有改动相对于 base 的完整 unified diff。"""
+        diffs: list[str] = []
+        for path in self.changed_paths():
+            current = self._files[path]
+            original = ""
+            if self._base is not None and self._base.exists(path):
+                original = self._base.read(path)
+            diff_text = _make_unified_diff(path, original, current)
+            if diff_text:
+                diffs.append(diff_text)
+        return "\n".join(diffs)
+
+    def read(self, relative_path: str) -> str:
+        normalized = _normalize_relative(relative_path)
+        if normalized in self._files:
+            return self._files[normalized]
+        if self._base is not None:
+            return self._base.read(normalized)
+        raise FileNotFoundError(f"path is not present in the overlay: {relative_path!r}")
+
+    def exists(self, relative_path: str) -> bool:
+        normalized = _normalize_relative(relative_path)
+        if normalized in self._files:
+            return True
+        return self._base.exists(normalized) if self._base is not None else False
+
+    def files(self) -> dict[str, str]:
+        """overlay 内容的浅拷贝；materialize / apply 只读这里。"""
+        return dict(self._files)
+
+    def changed_paths(self) -> list[str]:
+        return sorted(self._files)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "base_root": str(self._base.root) if self._base is not None else None,
+            "files": dict(self._files),
+            "changed_paths": self.changed_paths(),
+        }
+
+    # -- patch 解析 -------------------------------------------------------
+
+    def apply_patch(self, patch_text: str) -> list[str]:
+        """应用最小 patch 子集；格式错误 / 冲突时不修改 overlay 并抛异常。"""
+        if not isinstance(patch_text, str):
+            raise TypeError("patch_text must be str")
+        changes = self._parse_patch(patch_text)
+        if not changes:
+            raise UnsupportedPatchError("patch does not contain any file change")
+        # 先全量校验，再一次性提交，避免半应用状态。
+        staged: dict[str, str] = {}
+        for path, content in changes:
+            if path in staged:
+                raise UnsupportedPatchError(f"patch changes the same path more than once: {path!r}")
+            staged[path] = content
+        self._files.update(staged)
+        return sorted(staged)
+
+    def _known_content(self, path: str) -> str | None:
+        if path in self._files:
+            return self._files[path]
+        if self._base is not None and self._base.exists(path):
+            return self._base.read(path)
+        return None
+
+    def _parse_patch(self, patch_text: str) -> list[tuple[str, str]]:
+        stripped = strip_code_fence(patch_text)
+        lines = stripped.splitlines()
+        first = next((line for line in lines if line.strip()), "")
+        if first.startswith(_BEGIN_PATCH):
+            return self._parse_star_patch(lines)
+        if (
+            first.startswith("--- ")
+            or first.startswith("diff --git ")
+            or any(line.startswith("--- ") for line in lines)
+        ):
+            return self._apply_unified_diff(stripped)
+        raise UnsupportedPatchError(
+            "unsupported patch format: expected '*** Begin Patch' or a unified diff "
+            "starting with '--- a/<path>'"
+        )
+
+    def _parse_star_patch(self, lines: Sequence[str]) -> list[tuple[str, str]]:
+        index = 0
+        while index < len(lines) and not lines[index].strip():
+            index += 1
+        if index >= len(lines) or not lines[index].startswith(_BEGIN_PATCH):
+            raise UnsupportedPatchError("missing '*** Begin Patch' marker")
+        index += 1
+        changes: list[tuple[str, str]] = []
+        while index < len(lines):
+            line = lines[index]
+            if not line.strip():
+                index += 1
+                continue
+            if line.startswith(_END_PATCH):
+                return changes
+            is_add = line.startswith(_ADD_FILE)
+            is_update = line.startswith(_UPDATE_FILE)
+            if not (is_add or is_update):
+                raise UnsupportedPatchError(
+                    f"unsupported '***' directive: {line!r}; only Add File / Update File "
+                    "are supported"
+                )
+            marker = _ADD_FILE if is_add else _UPDATE_FILE
+            raw_path = line[len(marker) :].strip()
+            if not raw_path:
+                raise UnsupportedPatchError(f"missing path after {marker!r}")
+            path = _normalize_relative(raw_path)
+            if is_write_protected_relative_path(path):
+                # 星形补丁必须与 unified diff 共用同一套写入策略，否则模型可以
+                # 借 `*** Add File: .git/hooks/...` 绕过敏感路径黑名单。
+                raise UnsupportedPatchError(f"unsafe patch path (protected by policy): {path!r}")
+            index += 1
+            content_lines: list[str] = []
+            while index < len(lines):
+                body = lines[index]
+                if body.startswith("***"):
+                    break
+                if body.startswith("+"):
+                    content_lines.append(body[1:])
+                elif not body.strip():
+                    pass
+                else:
+                    raise UnsupportedPatchError(
+                        f"unsupported line in {marker!r} section (only '+' content "
+                        f"lines are allowed): {body!r}"
+                    )
+                index += 1
+            current = self._known_content(path)
+            if is_add:
+                if current is not None:
+                    raise PatchConflictError(f"'*** Add File' target already exists: {path!r}")
+            elif current is None:
+                raise PatchConflictError(f"'*** Update File' target does not exist: {path!r}")
+            changes.append((path, _join_lines(content_lines)))
+        raise UnsupportedPatchError("missing '*** End Patch' marker")
+
+    def _apply_unified_diff(self, patch_text: str) -> list[tuple[str, str]]:
+        try:
+            file_patches = parse_unified_diff(patch_text)
+        except KBPatchError as exc:
+            msg = str(exc)
+            if any(
+                term in msg
+                for term in (
+                    "deletion",
+                    "rename",
+                    "empty diff",
+                    "unsafe patch",
+                    "unexpected diff line",
+                    "missing",
+                )
+            ):
+                raise UnsupportedPatchError(msg) from exc
+            raise PatchConflictError(msg) from exc
+
+        changes: list[tuple[str, str]] = []
+        for fp in file_patches:
+            path = _normalize_relative(fp.path)
+            current = self._known_content(path)
+            if fp.is_new:
+                if current is not None:
+                    raise PatchConflictError(f"new-file patch target already exists: {path!r}")
+                original_lines: list[str] = []
+            else:
+                if current is None:
+                    raise PatchConflictError(f"update patch target does not exist: {path!r}")
+                original_lines = _content_lines(current)
+
+            try:
+                new_lines = _apply_hunks(original_lines, fp.hunks, path)
+            except KBPatchError as exc:
+                raise PatchConflictError(str(exc)) from exc
+
+            changes.append((path, _join_lines(new_lines)))
+        return changes
+
+
+# ---------------------------------------------------------------------------
+# TestSandbox
+# ---------------------------------------------------------------------------
+
+
+def _copy_base_tree(source: Path, target: Path) -> None:
+    """将工作区源码文件轻量镜像到临时沙箱，跳过版本控制与缓存目录。"""
+    ignored_names = {
+        ".git",
+        ".venv",
+        "venv",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "dist",
+        "build",
+        ".codehive",
+    }
+    try:
+        for item in source.iterdir():
+            if item.name in ignored_names:
+                continue
+            dest = target / item.name
+            if item.is_dir():
+                shutil.copytree(
+                    item,
+                    dest,
+                    ignore=shutil.ignore_patterns(*ignored_names, "*.pyc", "*.pyo"),
+                    symlinks=True,
+                    dirs_exist_ok=True,
+                )
+            elif item.is_file():
+                shutil.copy2(item, dest)
+    except OSError as exc:
+        logger.warning("failed to copy base tree to test sandbox: %s", exc)
+
+
+class TestSandbox:
+    """只在 overlay materialize 出来的临时目录里执行测试（绝不在真实工作区）。"""
+
+    # pytest 会把以 Test 开头的名字当作测试类收集；这是执行世界组件，不是测试类。
+    __test__ = False
+
+    def __init__(self, provider: SandboxProvider, overlay: PatchOverlay) -> None:
+        if not isinstance(overlay, PatchOverlay):
+            raise TypeError("overlay must be a PatchOverlay")
+        self._provider = provider
+        self._overlay = overlay
+
+    async def run(self, *, target: str, command: list[str]) -> CommandResult:
+        # 先校验 target：非 patch_overlay 直接 ValueError（复用 K6 的策略判定）。
+        ensure_test_target(target)
+        directory = Path(tempfile.mkdtemp(prefix="codehive-test-sandbox-")).resolve()
+        try:
+            if self._overlay.base is not None and self._overlay.base.root.is_dir():
+                _copy_base_tree(self._overlay.base.root, directory)
+            for relative_path, content in self._overlay.files().items():
+                destination = _resolve_in_root(directory, relative_path)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_text(content, encoding="utf-8")
+            return await self._provider.run_tests(
+                target=target, command=command, cwd=str(directory)
+            )
+        finally:
+            shutil.rmtree(directory, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# ApplyGate
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ApplyFailureReport:
+    """写入失败后的可观测状态；``partial=True`` 表示磁盘可能不是原状。"""
+
+    written: tuple[str, ...] = ()
+    rolled_back: tuple[str, ...] = ()
+    dangling: tuple[str, ...] = ()
+    error: str = ""
+
+    @property
+    def partial(self) -> bool:
+        return bool(self.dangling)
+
+
+class ApplyGate:
+    """审批后的唯一真实工作区写入口（I7 的 Apply 半侧）。
+
+    前置条件按**零副作用优先**顺序检查：``decision is None``、outcome 不是
+    ``allowed-once``、``human_gate_passed=False`` 任一命中都抛
+    ``ApplyRejectedError``，此时不会创建目录、不会写任何文件。
+    """
+
+    def __init__(self, overlay: PatchOverlay, *, workspace_root: Path) -> None:
+        if not isinstance(overlay, PatchOverlay):
+            raise TypeError("overlay must be a PatchOverlay")
+        root = Path(workspace_root).expanduser().resolve()
+        if not root.is_dir():
+            raise ValueError(f"workspace_root is not a directory: {workspace_root}")
+        self._overlay = overlay
+        self._workspace_root = root
+        self._last_failure: ApplyFailureReport | None = None
+
+    @property
+    def workspace_root(self) -> Path:
+        return self._workspace_root
+
+    @property
+    def last_failure(self) -> ApplyFailureReport | None:
+        return self._last_failure
+
+    def apply(
+        self,
+        decision: ApprovalDecision | None,
+        *,
+        human_gate_passed: bool,
+    ) -> list[str]:
+        """把 overlay 写入真实 workspace；返回成功写入的相对路径（排序后）。
+
+        拒绝（零副作用）抛 ``ApplyRejectedError``；写入中途失败抛
+        ``ApplyFailedError``（``report`` 说明已写 / 已回滚 / 回滚失败）。
+        """
+        self._last_failure = None
+        if decision is None:
+            raise ApplyRejectedError(
+                "apply rejected: an allowed-once ApprovalDecision is required; "
+                "no approval decision means zero side effects"
+            )
+        outcome = getattr(decision, "outcome", None)
+        if outcome is not ApprovalOutcome.ALLOWED_ONCE:
+            value = getattr(outcome, "value", repr(outcome))
+            raise ApplyRejectedError(
+                f"apply rejected: approval outcome is {value!r}; only 'allowed-once' "
+                "may write the workspace"
+            )
+        if not human_gate_passed:
+            raise ApplyRejectedError(
+                "apply rejected: human gate has not passed; zero files were written"
+            )
+
+        files = self._overlay.files()
+        if not files:
+            return []
+
+        # 所有目标路径先预检（含 symlink 逃逸），任何一条越界都一个字节也不写。
+        targets: dict[str, Path] = {}
+        for relative_path in sorted(files):
+            if is_write_protected_relative_path(relative_path):
+                raise ApplyRejectedError(
+                    f"apply rejected: path is protected by the write policy: {relative_path!r}"
+                )
+            try:
+                targets[relative_path] = _resolve_in_root(self._workspace_root, relative_path)
+            except PathEscapeError as exc:
+                raise ApplyPathEscapeError(
+                    f"apply rejected: overlay path escapes workspace_root: "
+                    f"{relative_path!r} ({exc})"
+                ) from exc
+
+        backups: dict[str, tuple[Path, bytes | None]] = {}
+        written: list[str] = []
+        try:
+            for relative_path, target in targets.items():
+                existed = target.exists()
+                if existed and target.is_dir():
+                    raise IsADirectoryError(
+                        f"cannot apply file over an existing directory: {relative_path!r}"
+                    )
+                original = target.read_bytes() if existed else None
+                # 先登记备份，再写：即使写到一半失败也能回滚。
+                backups[relative_path] = (target, original)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                # 保真换行风格：overlay 内容恒为 \n（读入即规范化），
+                # 落盘按原文件字节判断风格——CRLF 源文件编辑后仍写回
+                # CRLF，LF 文件不被平台 os.linesep 翻译污染（Windows 上
+                # write_text 默认会把 \n 整体改写成 \r\n）。
+                content = files[relative_path]
+                if original is not None and b"\r\n" in original:
+                    content = content.replace("\n", "\r\n")
+                target.write_text(content, encoding="utf-8", newline="")
+                written.append(relative_path)
+        except Exception as exc:  # noqa: BLE001 - 失败必须回滚并显式报告
+            report = self._rollback(backups, written=written, error=exc)
+            self._last_failure = report
+            dangling = (
+                f"; rollback failed for {list(report.dangling)}, disk may be partial"
+                if report.dangling
+                else ""
+            )
+            raise ApplyFailedError(
+                f"apply failed while writing (written before failure: "
+                f"{list(report.written)}; rolled back: {list(report.rolled_back)}; "
+                f"cause: {type(exc).__name__}: {exc}){dangling}",
+                report=report,
+            ) from exc
+
+        return written
+
+    def _rollback(
+        self,
+        backups: dict[str, tuple[Path, bytes | None]],
+        *,
+        written: Sequence[str],
+        error: BaseException,
+    ) -> ApplyFailureReport:
+        rolled_back: list[str] = []
+        dangling: list[str] = []
+        for relative_path in reversed(list(backups)):
+            target, original = backups[relative_path]
+            try:
+                if original is None:
+                    if target.exists() and not target.is_dir():
+                        target.unlink()
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(original)
+                rolled_back.append(relative_path)
+            except Exception:  # noqa: BLE001 - 回滚是尽力而为，失败必须被记录
+                dangling.append(relative_path)
+        return ApplyFailureReport(
+            written=tuple(written),
+            rolled_back=tuple(rolled_back),
+            dangling=tuple(dangling),
+            error=f"{type(error).__name__}: {error}",
+        )

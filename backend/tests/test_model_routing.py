@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.agents.gateway import LLMGateway
+from app.ai.gateway import LLMGateway
 from app.ai.runtime import AIConfig, parse_role_models
 
 
@@ -62,7 +62,7 @@ async def test_complete_sends_the_role_model(monkeypatch: pytest.MonkeyPatch) ->
         captured["payload"] = payload
         return FakeResponse()
 
-    monkeypatch.setattr("app.agents.gateway._post_chat", fake_post)
+    monkeypatch.setattr("app.ai.gateway._post_chat", fake_post)
 
     result = await LLMGateway(_config({"planner": "strong-model"})).complete(
         [{"role": "user", "content": "hi"}],

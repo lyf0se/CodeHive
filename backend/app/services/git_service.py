@@ -13,7 +13,7 @@ from typing import Any
 from app.core.config import settings
 from app.core.errors import AppError
 from app.core.security import PathEscapeError, is_binary_bytes, resolve_within
-from app.harness.sandbox import sanitized_environment
+from app.agent.sandbox.sandbox import sanitized_environment
 
 logger = logging.getLogger(__name__)
 

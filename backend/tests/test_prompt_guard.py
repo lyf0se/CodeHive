@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.agents.prompt_guard import (
+from app.agent.compaction.prompt_guard import (
     GUARD_PREAMBLE,
     GUARD_TRAILER,
     scan_untrusted,

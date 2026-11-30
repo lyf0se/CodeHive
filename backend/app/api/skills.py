@@ -6,7 +6,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.instructions import load_instructions
+from app.agent.extensions.instructions import load_instructions
 from app.core.db import get_db
 from app.core.errors import AppError, NotFoundError
 from app.schemas.skill import (

@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from app.agents.gateway import LLMGateway
+from app.ai.gateway import LLMGateway
 from app.ai.runtime import env_config
 from app.api.chat import format_sse
 

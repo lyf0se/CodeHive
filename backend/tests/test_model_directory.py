@@ -300,7 +300,7 @@ async def test_fetch_resolves_key_from_stored_config(monkeypatch) -> None:
 def test_gateway_default_max_tokens_capped_by_directory() -> None:
     from dataclasses import replace
 
-    from app.agents.gateway import LLMGateway
+    from app.ai.gateway import LLMGateway
 
     config = replace(env_config(), llm_max_tokens=16_384, llm_max_output_tokens=8_192)
     gateway = LLMGateway(config)

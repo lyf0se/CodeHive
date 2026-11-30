@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.agents.file_editing import EditMatchError, fuzzy_replace
+from app.agent.tools.file_editing import EditMatchError, fuzzy_replace
 
 
 # ---------------------------------------------------------------------------
