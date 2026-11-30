@@ -28,6 +28,33 @@ const tree = {
   ],
 };
 
+/** 等待 diff 视图的 modified 侧 Monaco 编辑器就绪，并选中第 2 行。
+ *
+ * 只等 ``window.monaco`` 全局对象不够：编辑器实例的创建与内容填充发生在
+ * 后续微任务里，慢机器（CI）上立即 find 会扑空（"modified editor not found"），
+ * 必须轮询等待内容真正就绪后再执行选中。
+ */
+async function selectDiffModifiedLine(page: Page) {
+  await page.waitForFunction(() => {
+    const monaco = (window as any).monaco;
+    return (
+      Boolean(monaco) &&
+      monaco.editor
+        .getEditors()
+        .some((item: any) => item.getModel()?.getValue().includes("hello world"))
+    );
+  });
+  await page.evaluate(() => {
+    const monaco = (window as any).monaco;
+    const editor = monaco.editor
+      .getEditors()
+      .find((item: any) => item.getModel()?.getValue().includes("hello world"));
+    if (!editor) throw new Error("modified editor not found");
+    const model = editor.getModel();
+    editor.setSelection(new monaco.Selection(2, 1, 2, model.getLineMaxColumn(2)));
+  });
+}
+
 /** 所有 /api 请求都用固定数据应答，e2e 不依赖后端与数据库。 */
 async function mockApi(
   page: Page,
@@ -832,15 +859,7 @@ test("inserts a diff selection into the AI composer", async ({ page }) => {
   await page.goto("/w/ws-1/code?path=app.py&diff=1");
   await page.waitForFunction(() => Boolean((window as any).monaco));
 
-  await page.evaluate(() => {
-    const monaco = (window as any).monaco;
-    const editor = monaco.editor
-      .getEditors()
-      .find((item: any) => item.getModel()?.getValue().includes("hello world"));
-    if (!editor) throw new Error("modified editor not found");
-    const model = editor.getModel();
-    editor.setSelection(new monaco.Selection(2, 1, 2, model.getLineMaxColumn(2)));
-  });
+  await selectDiffModifiedLine(page);
 
   const ask = page.getByRole("button", { name: "问 AI" });
   await expect(ask).toBeVisible();
@@ -857,15 +876,7 @@ test("adds a diff comment and sends it to chat", async ({ page }) => {
   await page.goto("/w/ws-1/code?path=app.py&diff=1");
   await page.waitForFunction(() => Boolean((window as any).monaco));
 
-  await page.evaluate(() => {
-    const monaco = (window as any).monaco;
-    const editor = monaco.editor
-      .getEditors()
-      .find((item: any) => item.getModel()?.getValue().includes("hello world"));
-    if (!editor) throw new Error("modified editor not found");
-    const model = editor.getModel();
-    editor.setSelection(new monaco.Selection(2, 1, 2, model.getLineMaxColumn(2)));
-  });
+  await selectDiffModifiedLine(page);
 
   await page.getByRole("button", { name: "评论", exact: true }).click();
   const dialog = page.getByRole("dialog");
