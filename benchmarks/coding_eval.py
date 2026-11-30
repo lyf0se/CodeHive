@@ -42,14 +42,34 @@ if str(BACKEND_DIR) not in sys.path:
     # 保证无论从仓库根目录还是 backend/ 目录运行都能导入 app.* 模块。
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.agents.chat_tools import BUILTIN_SCHEMAS, clear_path_recall_cache  # noqa: E402
-from app.agents.file_editing import fuzzy_replace  # noqa: E402
-from app.agents.gateway import LLMGateway  # noqa: E402
-from app.core.security import is_binary_bytes, is_sensitive_relative_path, resolve_within, should_ignore_path  # noqa: E402
+from app.agent.agent import AgentRuntime  # noqa: E402
+from app.agent.events import (  # noqa: E402
+    MessageEndEvent,
+    ToolExecutionEndEvent,
+)
+from app.agent.extensions.builtin import create_default_extensions  # noqa: E402
+from app.agent.extensions.builtin.guard_ext import clear_read_records  # noqa: E402
+from app.agent.tools.file_editing import fuzzy_replace  # noqa: E402
+from app.ai.gateway import LLMGateway  # noqa: E402
+from app.ai.stream import ModelProvider  # noqa: E402
+from app.ai.types import (  # noqa: E402
+    AgentMessage,
+    LLMMessage,
+    StreamEnd,
+    StreamStart,
+    TextDelta,
+    ToolCallBlock,
+    Usage,
+)
+from app.core.security import (  # noqa: E402
+    is_binary_bytes,
+    is_sensitive_relative_path,
+    resolve_within,
+    should_ignore_path,
+)
 from app.kb.hot_graph import get_hot_graph  # noqa: E402
-from app.services.chat import tools as chat_tools_loop  # noqa: E402
 from app.services.chat.prepare import SYSTEM_PROMPT  # noqa: E402
-from app.services.chat.types import PreparedChat  # noqa: E402
+from app.services.chat.tools import BUILTIN_SCHEMAS  # noqa: E402
 
 DEFAULT_DATASET = REPO_ROOT / "benchmarks" / "datasets" / "coding_tasks.json"
 DEFAULT_RESULTS_DIR = REPO_ROOT / "benchmarks" / "results" / "coding_eval"
@@ -246,6 +266,118 @@ def _wrap_gateway(inner: Any) -> _InstrumentedGateway:
     if hasattr(inner, "stream_with_tools"):
         return _StreamingInstrumentedGateway(inner)
     return _InstrumentedGateway(inner)
+
+
+class _GatewayToProviderAdapter(ModelProvider):
+    """把旧 ``LLMGateway`` / 测试 ``FakeGateway`` 适配为内核 ``ModelProvider``。"""
+
+    def __init__(self, gw_proxy: _InstrumentedGateway) -> None:
+        self._gw = gw_proxy
+
+    @property
+    def configured(self) -> bool:
+        return bool(getattr(self._gw, "configured", True))
+
+    @staticmethod
+    def _to_openai_messages(
+        system_prompt: str, messages: Sequence[LLMMessage]
+    ) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        if system_prompt:
+            out.append({"role": "system", "content": system_prompt})
+        for msg in messages:
+            if msg.role == "tool":
+                out.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": msg.tool_call_id,
+                        "name": msg.tool_name,
+                        "content": msg.content,
+                    }
+                )
+            elif msg.role == "assistant" and msg.tool_calls:
+                out.append(
+                    {
+                        "role": "assistant",
+                        "content": msg.content,
+                        "tool_calls": [
+                            {
+                                "id": tc.id,
+                                "type": "function",
+                                "function": {
+                                    "name": tc.name,
+                                    "arguments": json.dumps(tc.arguments, ensure_ascii=False),
+                                },
+                            }
+                            for tc in msg.tool_calls
+                        ],
+                    }
+                )
+            else:
+                out.append({"role": msg.role, "content": msg.content})
+        return out
+
+    @staticmethod
+    def _parse_calls(raw_calls: Sequence[Any]) -> list[ToolCallBlock]:
+        parsed: list[ToolCallBlock] = []
+        for tc in raw_calls:
+            raw_args = getattr(tc, "arguments", "{}")
+            if isinstance(raw_args, dict):
+                arg_dict = dict(raw_args)
+                raw_str = json.dumps(raw_args, ensure_ascii=False)
+            else:
+                raw_str = str(raw_args or "{}")
+                try:
+                    loaded = json.loads(raw_str)
+                    arg_dict = loaded if isinstance(loaded, dict) else {}
+                except json.JSONDecodeError:
+                    arg_dict = {}
+            parsed.append(
+                ToolCallBlock(
+                    id=str(getattr(tc, "id", "") or ""),
+                    name=str(getattr(tc, "name", "") or ""),
+                    arguments=arg_dict,
+                    raw_arguments=raw_str,
+                )
+            )
+        return parsed
+
+    async def stream(
+        self,
+        messages: Sequence[LLMMessage],
+        *,
+        system_prompt: str = "",
+        tools: Sequence[dict[str, Any]] | None = None,
+        tool_choice: str | None = "auto",
+        temperature: float | None = 0.0,
+        max_tokens: int | None = None,
+        role: str | None = "chat",
+        abort_event: asyncio.Event | None = None,
+    ):
+        del abort_event
+        openai_msgs = self._to_openai_messages(system_prompt, messages)
+        yield StreamStart(model="eval-adapter")
+        result = await self._gw.complete_with_tools(
+            openai_msgs,
+            list(tools or []),
+            tool_choice=tool_choice or "auto",
+            temperature=temperature,
+            max_tokens=max_tokens,
+            role=role,
+        )
+        content = str(getattr(result, "content", "") or "")
+        calls = self._parse_calls(getattr(result, "tool_calls", None) or [])
+        if content:
+            yield TextDelta(delta=content)
+        usage = Usage(
+            input_tokens=int(getattr(result, "tokens_in", 0) or 0),
+            output_tokens=int(getattr(result, "tokens_out", 0) or 0),
+        )
+        yield StreamEnd(
+            message=AgentMessage.assistant(text=content, tool_calls=calls),
+            usage=usage,
+            model="eval-adapter",
+        )
 
 
 def _run_coro(coro: Any) -> Any:
@@ -512,9 +644,7 @@ async def _execute_agent_loop(
     mode: str,
     gateway: Any,
 ) -> dict[str, Any]:
-    """在隔离的本地临时环境中异步执行真实 ``_run_tool_loop`` 并收集过程指标。"""
-    from app.agents import subagents
-
+    """在隔离的本地临时环境中异步执行真实 ``AgentRuntime`` 并收集过程指标。"""
     conv_id = uuid.uuid4()
     index_job_id: Any = uuid.uuid4() if mode == "graph" else None
     hot = get_hot_graph()
@@ -525,23 +655,16 @@ async def _execute_agent_loop(
         hot.clear_workspace(workdir)
 
     tools = _build_eval_tools(mode)
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": _build_eval_system_prompt(mode)},
-        {"role": "user", "content": str(task["prompt"])},
-    ]
-    prepared = PreparedChat(
-        conversation_id=conv_id,
-        index_job_id=index_job_id,
-        citations=[],
-        hits=[],
-        messages=messages,
-        injection_warnings=[],
-        root=str(workdir),
-        workspace_id=None,
-        approval_mode="full",
-        context_stats={"tokens_in": 0, "tokens_out": 0},
-    )
+    allowed_names = [t["function"]["name"] for t in tools]
     gw_proxy = _wrap_gateway(gateway)
+    provider = _GatewayToProviderAdapter(gw_proxy)
+    runtime = AgentRuntime(
+        workspace_root=workdir,
+        provider=provider,
+        extensions=create_default_extensions(),
+        system_prompt=_build_eval_system_prompt(mode),
+        conversation_id=str(conv_id),
+    )
 
     edit_attempts = 0
     edit_first_hits = 0
@@ -552,15 +675,12 @@ async def _execute_agent_loop(
     self_heal_events = 0
     self_heal_opportunities = 0
     doom_loop_triggered = False
+    final_answer = ""
     error = ""
 
     with _SESSION_PATCH_LOCK:
-        orig_tools_session = chat_tools_loop.SessionLocal
-        orig_subagent_session = subagents.SessionLocal
         orig_pythonpath = os.environ.get("PYTHONPATH")
         orig_path = os.environ.get("PATH")
-        chat_tools_loop.SessionLocal = _noop_session_factory  # type: ignore[assignment]
-        subagents.SessionLocal = _noop_session_factory  # type: ignore[assignment]
         # 让 SubprocessSandbox 中裸调 `pytest`（如 find_affected_tests 推荐命令）
         # 能稳定导入临时工作区根包并命中当前虚拟环境工具链。
         os.environ["PYTHONPATH"] = (
@@ -569,40 +689,39 @@ async def _execute_agent_loop(
         exe_dir = str(Path(sys.executable).parent)
         os.environ["PATH"] = f"{exe_dir}{os.pathsep}{orig_path}" if orig_path else exe_dir
         try:
-            async for event, payload in chat_tools_loop._run_tool_loop(
-                gw_proxy,  # type: ignore[arg-type]
-                prepared.messages,
-                tools,
-                {},
-                prepared,
-                [],
-                stream=None,
+            async for ev in runtime.prompt(
+                str(task["prompt"]),
+                approval_mode="full",
+                allow_dangerous_commands=True,
+                allowed_tools=allowed_names,
+                persist_user_to_session=False,
+                db=_NoopAsyncSession(),
+                index_job_id=index_job_id,
             ):
-                if event != "step":
+                if isinstance(ev, MessageEndEvent):
+                    txt = ev.message.text_content()
+                    if txt:
+                        final_answer = txt
                     continue
-                status = str(payload.get("status") or "")
-                if status not in {"done", "error"}:
-                    continue
-
-                tool_name = str(payload.get("tool") or "")
-                if tool_name == "doom_loop_guard":
-                    doom_loop_triggered = True
+                if not isinstance(ev, ToolExecutionEndEvent):
                     continue
 
-                step_id = str(payload.get("id") or "")
+                tool_name = ev.tool_call.name
+                step_id = ev.tool_call.id
                 meta_name, raw_args = gw_proxy.call_meta_by_id.get(step_id, (tool_name, ""))
                 effective_tool = meta_name or tool_name
+                is_err = ev.result.is_error
 
                 if effective_tool in _WRITE_TOOLS:
                     edit_attempts += 1
                     target_key = _extract_target_key(effective_tool, raw_args)
-                    if status == "done":
+                    if not is_err:
                         if target_key not in pending_retry_files:
                             edit_first_hits += 1
                         else:
                             pending_retry_files.discard(target_key)
 
-                        if _has_error_diagnostics(payload.get("diagnostics")):
+                        if _has_error_diagnostics(ev.result.details.get("diagnostics")):
                             if not pending_l1_error:
                                 pending_l1_error = True
                                 self_heal_opportunities += 1
@@ -616,7 +735,7 @@ async def _execute_agent_loop(
                         pending_retry_files.add(target_key)
 
                 elif effective_tool in _EXEC_TOOLS:
-                    if status == "error":
+                    if is_err:
                         if not pending_l2_error:
                             pending_l2_error = True
                             edited_since_l2_error = False
@@ -625,11 +744,12 @@ async def _execute_agent_loop(
                         self_heal_events += 1
                         pending_l2_error = False
                         edited_since_l2_error = False
+
+                if runtime._steering_queue:
+                    doom_loop_triggered = True
         except Exception as exc:
             error = f"agent loop failed: {exc}"
         finally:
-            chat_tools_loop.SessionLocal = orig_tools_session
-            subagents.SessionLocal = orig_subagent_session
             if orig_pythonpath is None:
                 os.environ.pop("PYTHONPATH", None)
             else:
@@ -638,10 +758,9 @@ async def _execute_agent_loop(
                 os.environ.pop("PATH", None)
             else:
                 os.environ["PATH"] = orig_path
-            clear_path_recall_cache(str(conv_id))
+            clear_read_records(str(conv_id))
             hot.clear_workspace(workdir)
             if isinstance(gateway, LLMGateway):
-                # 每次独立 asyncio.run 结束前关闭共享 httpx 客户端，防止后续任务跨已关闭事件循环复用连接报错。
                 from app.ai import http as ai_http
 
                 try:
@@ -649,8 +768,8 @@ async def _execute_agent_loop(
                 except Exception:
                     ai_http._client = None
 
-    tokens_in = int(prepared.context_stats.get("tokens_in") or gw_proxy.tokens_in)
-    tokens_out = int(prepared.context_stats.get("tokens_out") or gw_proxy.tokens_out)
+    tokens_in = int(gw_proxy.tokens_in)
+    tokens_out = int(gw_proxy.tokens_out)
     return {
         "edit_attempts": edit_attempts,
         "edit_first_hits": edit_first_hits,
@@ -661,7 +780,7 @@ async def _execute_agent_loop(
         "tokens_in": tokens_in,
         "tokens_out": tokens_out,
         "error": error,
-        "final_answer": prepared.tool_answer,
+        "final_answer": final_answer,
     }
 
 

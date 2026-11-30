@@ -1,17 +1,15 @@
-# ruff: noqa: E402
 from __future__ import annotations
 
-import pytest
-
-pytest.skip('基线验收测试：待 M2-M4 对应扩展迁回后解除跳过', allow_module_level=True)
-
-
+import json
 from pathlib import Path
 
 import pytest
 from sqlalchemy import select
 
-from app.agents.chat_tools import run_builtin
+from app.agent.extensions.api import ExtensionContext
+from app.agent.extensions.builtin import KBToolsExtension
+from app.agent.extensions.runner import ExtensionRunner
+from app.agent.tools.base import ToolRegistry
 from app.kb.explore import explore
 from app.models.index import FileImport, Relation, RepoFile, Symbol
 from app.services import affected_service, index_service
@@ -176,13 +174,19 @@ async def test_explore_returns_source_paths_impact_and_freshness(db_session, wor
     assert "影响面" in result.context
     assert "login_route" in result.context
 
-    tool_output, tool_citations = await run_builtin(
-        "explore_code",
-        {"symbols": ["AuthService.login"], "depth": 0},
+    reg = ToolRegistry()
+    ExtensionRunner(reg, [KBToolsExtension()])
+    ctx = ExtensionContext(
+        workspace_root=root,
         db=db_session,
         index_job_id=job.id,
-        root=root,
+        conversation_id="conv-explore-int",
     )
+    tool_res = await reg.get("explore_code").execute(  # type: ignore[union-attr]
+        {"symbols": ["AuthService.login"], "depth": 0}, ctx
+    )
+    tool_output = json.loads(tool_res.content)
+    tool_citations = tool_res.details.get("citations") or []
     assert tool_output["ok"] is True
     assert tool_output["found"] is True
     assert "app/service.py" in tool_output["context"]

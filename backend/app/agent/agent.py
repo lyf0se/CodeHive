@@ -118,6 +118,8 @@ class AgentRuntime:
         persist_user_to_session: bool = True,
         mcp_tools: dict[str, Any] | None = None,
         emit_event: Any | None = None,
+        db: Any | None = None,
+        index_job_id: Any | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """启动一次完整的多轮运行并流式产生 ``AgentEvent``。"""
         self._abort_event.clear()
@@ -153,6 +155,8 @@ class AgentRuntime:
                 queue_steer=self._steering_queue.append,
                 queue_follow_up=self._follow_up_queue.append,
                 emit_event=emit_event,
+                db=db,
+                index_job_id=index_job_id,
             )
 
             async for ev in run_agent_loop(

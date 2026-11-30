@@ -20,9 +20,11 @@ from app.agent.compaction.prompt_guard import scan_untrusted, wrap_untrusted
 from app.core import metrics
 from app.core.config import settings
 from app.core.errors import AppError, ConflictError, NotFoundError
+from app.kb.insights import render_repo_map
 from app.kb.retrieval import RetrievedChunk, hybrid_search, pack_context, rerank_preferred
 from app.models.chat import Conversation, Message
 from app.models.enums import MessageRole
+from app.models.index import IndexJob
 from app.models.workspace import Workspace
 from app.schemas.chat import ChatRequest, Citation
 from app.services import git_service
@@ -44,9 +46,9 @@ logger = logging.getLogger(__name__)
 SYSTEM_PROMPT = """你是 CodeHive Coding Agent（软件工程结对智能体），负责代码理解、缺陷定位、精准修改与验证交付。
 
 工程工作流：
-1. 先读后改：修改或分析任何现有文件前，先用 `read_file` 阅读真实源码，严禁盲猜或凭记忆编造路径与行号。
-2. 精准修改：已有文件优先使用 `edit_file` 做局部替换，新建或整文件重写使用 `write_file`。
-3. 真实执行与验证：需要检索、测试或运行脚本时调用 `bash`（如 pytest、ruff、git status），如实汇报执行结果与报错，严禁伪造通过结论。
+1. 探索与定位：优先用 `explore_code`、`search_code`、`list_dir`、`glob`、`grep` 定位目标模块，修改或分析任何现有文件前必须先用 `read_file` 阅读真实源码，严禁盲猜或凭记忆编造路径与行号。
+2. 精准修改：已有文件优先使用 `edit_file` 做局部替换，多文件重构可使用 `apply_patch`，新建或整文件重写使用 `write_file`。
+3. 真实执行与验证：修改后调用 `find_affected_tests`、`run_tests` 或 `bash`（如 pytest、ruff、git status），如实汇报执行结果与报错，严禁伪造通过结论。
 
 事实与引用规范：
 - 只根据实际读到的文件与命令输出下结论；对话历史不能代替当前磁盘代码事实。
@@ -332,6 +334,15 @@ async def prepare_chat(
     ]
 
     parts: list[str] = []
+    if not direct_answer and workspace.active_index_job_id is not None:
+        try:
+            active_job = await db.get(IndexJob, workspace.active_index_job_id)
+            insights = (getattr(active_job, "stats", None) or {}).get("insights")
+            repo_map = render_repo_map(insights, max_chars=1200)
+            if repo_map:
+                parts.append(repo_map)
+        except Exception:
+            logger.debug("load repo map skipped", exc_info=True)
     mention_block = render_mentions(mentions)
     if mention_block:
         parts.append(mention_block)
@@ -375,7 +386,18 @@ async def prepare_chat(
     await db.commit()
 
     allowed = (
-        ["read_file"]
+        [
+            "read_file",
+            "list_dir",
+            "glob",
+            "grep",
+            "explore_code",
+            "search_code",
+            "find_affected_tests",
+            "lsp_definition",
+            "lsp_references",
+            "web_fetch",
+        ]
         if payload.plan_mode
         else (list(skill.allowed_tools) if skill is not None else [])
     )

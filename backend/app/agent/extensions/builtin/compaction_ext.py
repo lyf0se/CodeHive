@@ -27,7 +27,7 @@ from app.agent.extensions.api import (
     ToolResultPatch,
 )
 from app.agent.extensions.instructions import render_instructions
-from app.agent.tools.base import DEFAULT_MAX_OUTPUT_CHARS, spill_or_truncate_output
+from app.agent.tools.base import spill_or_truncate_output
 from app.ai.types import AgentMessage, ToolCallBlock, ToolResultBlock
 from app.core.security import redact_secrets
 
@@ -373,7 +373,7 @@ class CompactionExtension(Extension):
                 else None
             )
             final_text, extra = spill_or_truncate_output(
-                cleaned, max_chars=DEFAULT_MAX_OUTPUT_CHARS, spill_dir=spill_dir
+                cleaned, max_chars=32_000, spill_dir=spill_dir
             )
             warnings = scan_untrusted(final_text)
             if warnings:

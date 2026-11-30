@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import difflib
+import json
 import os
 import shlex
 from pathlib import Path
@@ -88,7 +89,9 @@ async def _exec_read_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResult
     if not target.exists():
         return ToolExecutionResult.error_json(f"file not found: {rel}")
     if target.is_dir():
-        return ToolExecutionResult.error_json(f"path is a directory: {rel}")
+        return ToolExecutionResult.error_json(
+            f"path is a directory, not a file: {rel}. Use list_dir instead."
+        )
 
     raw_bytes = target.read_bytes()
     if is_binary_bytes(raw_bytes):
@@ -98,11 +101,12 @@ async def _exec_read_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResult
     lines = text.splitlines()
     total_lines = len(lines)
 
-    start_line = max(1, int(args.get("start_line") or 1))
-    requested_end = args.get("end_line")
+    raw_start = args.get("start_line") if args.get("start_line") is not None else args.get("start")
+    raw_end = args.get("end_line") if args.get("end_line") is not None else args.get("end")
+    start_line = max(1, int(raw_start or 1))
     end_line = (
-        min(total_lines, int(requested_end))
-        if requested_end is not None
+        min(total_lines, int(raw_end))
+        if raw_end is not None
         else min(total_lines, start_line + _MAX_READ_LINES - 1)
     )
     if end_line - start_line + 1 > _MAX_READ_LINES:
@@ -118,12 +122,15 @@ async def _exec_read_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResult
         if len(numbered) > _MAX_READ_CHARS:
             numbered = numbered[:_MAX_READ_CHARS] + "\n... [truncated]"
 
+    resolved_end = max(start_line - 1, end_line)
     return ToolExecutionResult.ok_json(
         {
             "ok": True,
             "path": rel,
+            "start": start_line,
+            "end": resolved_end,
             "start_line": start_line,
-            "end_line": max(start_line - 1, end_line),
+            "end_line": resolved_end,
             "total_lines": total_lines,
             "truncated": end_line < total_lines,
             "content": numbered,
@@ -198,7 +205,7 @@ async def _exec_edit_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResult
     except (EditMatchError, ValueError) as exc:
         return ToolExecutionResult.error_json(str(exc))
 
-    target.write_text(after, encoding="utf-8", newline="\n")
+    target.write_bytes(after.encode("utf-8"))
     diff = _unified_diff(rel, before, after)
 
     return ToolExecutionResult.ok_json(
@@ -259,6 +266,8 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
         allow_dangerous=bool(getattr(ctx, "allow_dangerous_commands", False)),
     )
     res = await svc.execute(req)
+    stdout_text = redact_secrets(res.stdout or "")
+    stderr_text = redact_secrets(res.stderr or "")
     combined_raw = "\n".join(part for part in (res.stdout, res.stderr) if part)
     output_text = redact_secrets(combined_raw)
     blocked_reason = res.warning or res.isolation_reason or ""
@@ -270,7 +279,10 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
         "risk_level": res.risk_level.value,
         "enforcement": res.enforcement.value,
         "duration_s": round(res.duration_s, 3),
-        "output": output_text,
+        "stdout": stdout_text[:2800],
+        "stderr": stderr_text[:1500],
+        "log_path": res.log_path,
+        "output": output_text[:3000],
     }
     if blocked_reason and not output_text:
         payload["error"] = blocked_reason
@@ -281,20 +293,12 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
         "enforcement": res.enforcement.value,
         "risk_level": res.risk_level.value,
         "ok": res.ok,
+        "log_path": res.log_path,
     }
-    if not res.ok:
-        # 即使命令退出码非 0，也保留完整结构体以便模型依据输出修复问题
-        return ToolExecutionResult(
-            content=redact_secrets(
-                ToolExecutionResult.ok_json(
-                    payload, details=details, spill_dir=_spill_dir(ctx)
-                ).content
-            ),
-            is_error=True,
-            details=details,
-        )
-    return ToolExecutionResult.ok_json(
-        payload, details=details, spill_dir=_spill_dir(ctx)
+    return ToolExecutionResult(
+        content=redact_secrets(json.dumps(payload, ensure_ascii=False)),
+        is_error=not res.ok,
+        details=details,
     )
 
 

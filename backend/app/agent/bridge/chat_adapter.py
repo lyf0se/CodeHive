@@ -38,6 +38,7 @@ from app.agent.session.store import JsonlSessionStore, default_session_file
 from app.agent.tools.base import ToolRegistry
 from app.agent.tools.core_tools import register_core_tools
 from app.kb.citations import normalize_citations, verify_references
+from app.kb.hot_graph import get_index_scheduler
 from app.services import git_service
 
 logger = logging.getLogger(__name__)
@@ -209,6 +210,7 @@ async def stream_chat_events(
 
     content = prepared.direct_answer or ""
     steps: list[dict[str, Any]] = []
+    tool_citations: list[dict[str, Any]] = []
     todos: list[dict[str, Any]] = [dict(t) for t in (prepared.initial_todos or [])]
     turn_checkpoint_id = ""
     persisted = False
@@ -243,6 +245,7 @@ async def stream_chat_events(
                     workspace_root_origin=Path(prepared.workspace_root or prepared.root or "."),
                     allowed_tools=prepared.allowed_tools or None,
                     persist_user_to_session=False,
+                    index_job_id=prepared.index_job_id,
                 ):
                     merged_queue.put_nowait(("agent", ev))
                 merged_queue.put_nowait(("done", None))
@@ -321,6 +324,10 @@ async def stream_chat_events(
                             step_payload[key] = ev.result.details[key]
                     if ev.result.details.get("checkpoint_id"):
                         turn_checkpoint_id = str(ev.result.details["checkpoint_id"])
+                    if isinstance(ev.result.details.get("citations"), list):
+                        for cit in ev.result.details["citations"]:
+                            if isinstance(cit, dict) and cit.get("path"):
+                                tool_citations.append(cit)
                     for existing in reversed(steps):
                         if existing.get("id") == ev.tool_call.id:
                             existing["status"] = status
@@ -350,12 +357,18 @@ async def stream_chat_events(
                     pass
             active_runtime.ui.set_emitter(None)
 
+    if prepared.workspace_id is not None:
+        try:
+            await get_index_scheduler().flush_now(prepared.workspace_id)
+        except Exception:
+            logger.debug("flush index scheduler failed", exc_info=True)
+
     if not content:
         content = _fallback_hits_answer(prepared.hits)
         yield "delta", {"text": content}
 
     content = sanitize_model_text(content)
-    citations = _merge_chat_citations(prepared.citations, [])
+    citations = _merge_chat_citations(prepared.citations, tool_citations)
     changed_files: list[dict[str, str]] = []
     rewritten: list[Any] = []
     unverified_refs: list[str] = []

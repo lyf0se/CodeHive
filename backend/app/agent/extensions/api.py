@@ -62,6 +62,8 @@ class ExtensionContext:
     queue_steer: Callable[[Any], None] | None = None
     queue_follow_up: Callable[[Any], None] | None = None
     emit_event: Callable[[str, dict[str, Any]], None] | None = None
+    db: Any | None = None
+    index_job_id: Any | None = None
     state: dict[str, Any] = field(default_factory=dict)
 
 
