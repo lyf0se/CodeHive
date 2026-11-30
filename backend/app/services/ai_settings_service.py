@@ -641,6 +641,12 @@ async def update(session: AsyncSession, payload: AIConfigUpdate) -> AIConfig:
     row = await session.get(AISettings, SINGLETON_ID)
     base = config_from_row(row) if row else current()
     config = build_draft(base, payload)
+    # 模型切换时重置目录回填的运行时元数据：base 可能带着旧模型的
+    # context/output（例如空库路径的 base=current() 快照就含上一模型的
+    # 回填值），新模型查不到目录时应回到 None 供消费点回退全局默认，
+    # 而不是把旧模型的元数据残留给新模型。
+    if (config.llm_provider, config.llm_model) != (base.llm_provider, base.llm_model):
+        config = replace(config, llm_context_tokens=None, llm_max_output_tokens=None)
     if row is None:
         row = AISettings(id=SINGLETON_ID)
         session.add(row)
