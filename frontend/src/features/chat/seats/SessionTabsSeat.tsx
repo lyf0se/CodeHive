@@ -34,7 +34,7 @@ export function SessionTabsSeat({
 }) {
   const { t } = useI18n();
   return (
-    <div className="flex h-8 shrink-0 items-stretch overflow-x-auto border-b border-line bg-ink-900/40">
+    <div className="flex h-8 shrink-0 items-stretch overflow-x-auto border-b border-line bg-ink-950/50">
       {tabs.map((tab) => {
         const active = tab.id === conversationId;
         const item = conversationById.get(tab.id);
@@ -44,18 +44,24 @@ export function SessionTabsSeat({
           <div
             key={tab.id}
             className={cn(
-              "group flex max-w-[170px] shrink-0 items-center border-r border-line px-2 text-meta transition",
+              "group relative flex max-w-[175px] shrink-0 items-center border-r border-line px-2.5 text-meta transition",
               active
-                ? "bg-accent/[0.08] text-accent-soft"
-                : "text-slate-500 hover:text-slate-300",
+                ? "bg-accent/[0.08] font-medium text-accent-soft"
+                : "text-slate-500 hover:bg-white/[0.03] hover:text-slate-300",
             )}
           >
+            {active ? (
+              <span
+                aria-hidden="true"
+                className="absolute inset-x-0 bottom-0 h-[2px] bg-accent"
+              />
+            ) : null}
             <button
               type="button"
               onClick={() => onSwitchTab(tab.id)}
               disabled={pending}
               title={pending ? t("chat.tabPendingHint") : tab.title}
-              className="flex min-w-0 flex-1 items-center gap-1.5 text-left disabled:cursor-not-allowed"
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left disabled:cursor-not-allowed"
             >
               {pending && active ? (
                 <Loader2 className="h-3 w-3 shrink-0 animate-spin" />

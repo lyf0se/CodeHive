@@ -54,13 +54,13 @@ export function WorkspaceSwitcher({
         aria-label={t("topbar.workspaceMenu")}
         onClick={() => setOpen((value) => !value)}
         className={cn(
-          "flex max-w-[240px] items-center gap-1.5 rounded-md border px-1.5 py-1 text-ui text-slate-200 outline-none transition",
+          "flex max-w-[240px] cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 text-ui font-medium text-slate-200 outline-none transition",
           open
-            ? "border-accent/40 bg-white/[0.03]"
-            : "border-transparent hover:border-line",
+            ? "border-accent/45 bg-white/[0.05]"
+            : "border-transparent hover:border-line hover:bg-white/[0.03]",
         )}
       >
-        <Folder className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+        <Folder className="h-3.5 w-3.5 shrink-0 text-accent/80" />
         <span className="min-w-0 truncate">
           {current?.name ?? t("sidebar.selectWorkspace")}
         </span>
@@ -76,7 +76,7 @@ export function WorkspaceSwitcher({
         <div
           role="menu"
           aria-label={t("topbar.workspaceMenu")}
-          className="absolute left-0 top-full z-50 mt-1.5 w-[320px] max-w-[calc(100vw-1rem)] overflow-hidden rounded-xl border border-line bg-ink-900 shadow-2xl"
+          className="float-surface popover-enter absolute left-0 top-full z-50 mt-1.5 w-[320px] max-w-[calc(100vw-1rem)] overflow-hidden rounded-xl border border-line-strong"
         >
           {current ? (
             <div className="border-b border-line px-3 py-2.5">

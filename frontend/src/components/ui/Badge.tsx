@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import { cn, statusTone } from "@/lib/utils";
 
+/** 紧凑语义徽标：用于状态、语言、分支与能力标签。 */
 export function Badge({
   children,
   tone,
@@ -16,8 +17,8 @@ export function Badge({
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-micro uppercase tracking-[0.1em]",
-        tone ?? "border-line bg-white/5 text-slate-400",
+        "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-micro font-medium uppercase tracking-[0.08em]",
+        tone ?? "border-line bg-white/[0.04] text-slate-400",
         className,
       )}
     >
@@ -27,6 +28,7 @@ export function Badge({
   );
 }
 
+/** 任务与索引状态徽章。 */
 export function StatusBadge({ status, className }: { status: string; className?: string }) {
   const labels: Record<string, string> = {
     queued: "queued",

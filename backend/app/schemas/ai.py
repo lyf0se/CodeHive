@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.ai.capabilities import ThinkingLevel
+
 
 class AIProviderModel(BaseModel):
     id: str
@@ -136,9 +138,9 @@ class LLMConfigIn(BaseModel):
         default=None,
         description="按角色覆写的模型路由映射（传空字典可清空数据库覆盖）。",
     )
-    thinking_level: Literal["off", "low", "medium", "high"] | None = Field(
+    thinking_level: ThinkingLevel | None = Field(
         default=None,
-        description="该套餐/模型默认思考强度档位（off | low | medium | high）。",
+        description="该套餐/模型默认思考强度档位（off | minimal | low | medium | high | xhigh | max）。",
     )
 
 
@@ -233,6 +235,7 @@ class ModelFetchItem(BaseModel):
     suggested_context_tokens: int | None = None
     suggested_max_output_tokens: int | None = None
     is_reasoning: bool | None = None
+    reasoning_levels: list[str] | None = None
 
 
 class ModelFetchOut(BaseModel):
@@ -257,7 +260,8 @@ class ModelSwitchRequest(BaseModel):
     profile_id: str = Field(default="", max_length=64)
     provider: str = Field(min_length=1, max_length=48)
     model: str = Field(min_length=1, max_length=160)
-    thinking_level: Literal["off", "low", "medium", "high"] | None = None
+    thinking_level: ThinkingLevel | None = None
+    activate: bool = True
 
 
 class PickerVisibilityRequest(BaseModel):

@@ -38,7 +38,7 @@ export function applyTheme(theme: ResolvedTheme) {
   root.style.colorScheme = theme;
   document
     .querySelector('meta[name="theme-color"]')
-    ?.setAttribute("content", theme === "dark" ? "#0d1117" : "#ffffff");
+    ?.setAttribute("content", theme === "dark" ? "#090c12" : "#ffffff");
 }
 
 interface ThemeState {
@@ -93,29 +93,29 @@ export const CHART_PALETTE: Record<
   }
 > = {
   dark: {
-    accent: "#58a6ff",
-    mint: "#3fb950",
-    amber: "#d29922",
-    rose: "#f85149",
-    violet: "#bc8cff",
-    muted: "#8b949e",
-    grid: "rgba(240,246,252,0.08)",
-    cursor: "rgba(240,246,252,0.04)",
-    tick: "#8b949e",
-    tooltip: "#161b22",
-    border: "#30363d",
+    accent: "#38bdf8",
+    mint: "#34d399",
+    amber: "#fbbf24",
+    rose: "#fb7185",
+    violet: "#a78bfa",
+    muted: "#94a3b8",
+    grid: "rgba(148,163,184,0.09)",
+    cursor: "rgba(148,163,184,0.05)",
+    tick: "#94a3b8",
+    tooltip: "#131823",
+    border: "#2a3447",
   },
   light: {
-    accent: "#0969da",
-    mint: "#1a7f37",
-    amber: "#9a6700",
-    rose: "#cf222e",
-    violet: "#8250df",
-    muted: "#656d76",
-    grid: "rgba(31,35,40,0.09)",
-    cursor: "rgba(31,35,40,0.04)",
-    tick: "#656d76",
+    accent: "#0284c7",
+    mint: "#059669",
+    amber: "#b45309",
+    rose: "#e11d48",
+    violet: "#7c3aed",
+    muted: "#64748b",
+    grid: "rgba(15,23,42,0.08)",
+    cursor: "rgba(15,23,42,0.04)",
+    tick: "#64748b",
     tooltip: "#ffffff",
-    border: "#d0d7de",
+    border: "#cbd5e1",
   },
 };

@@ -447,12 +447,12 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
     expect(await screen.findByTestId("llm-workbench-sidebar")).toBeInTheDocument();
     expect(screen.getByTestId("llm-provider-grid")).toBeInTheDocument();
 
+    await user.click(screen.getByTestId("thinking-level-high"));
+    expect(screen.getByTestId("thinking-level-high")).toHaveAttribute("aria-pressed", "true");
+
     await user.click(screen.getByTestId("provider-card-ollama"));
     expect(screen.getByTestId("provider-card-ollama")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByLabelText("供应商")).toHaveValue("ollama");
-
-    await user.click(screen.getByTestId("thinking-level-high"));
-    expect(screen.getByTestId("thinking-level-high")).toHaveAttribute("aria-pressed", "true");
 
     await user.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => {

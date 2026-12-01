@@ -70,6 +70,7 @@ export interface ModelFetchItem {
   suggested_max_output_tokens: number | null;
   display_name?: string;
   is_reasoning?: boolean | null;
+  reasoning_levels?: string[] | null;
 }
 
 export interface ModelFetchResult {
@@ -537,7 +538,14 @@ export interface AIProvider {
 }
 
 export type LLMAuthType = "api_key" | "oauth" | "none";
-export type ThinkingLevel = "off" | "low" | "medium" | "high";
+export type ThinkingLevel =
+  | "off"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max";
 
 export interface LLMProfileView {
   id: string;
@@ -636,6 +644,7 @@ export interface ModelSwitchRequest {
   provider: string;
   model: string;
   thinking_level?: ThinkingLevel;
+  activate?: boolean;
 }
 
 export interface RegisteredModelView {

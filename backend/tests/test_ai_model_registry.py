@@ -8,7 +8,7 @@ import pytest
 
 from app.agent.agent import AgentRuntime
 from app.agent.pipeline import convert_to_llm, normalize_tool_call_id
-from app.ai.capabilities import clamp_thinking_level, resolve_capabilities
+from app.ai.capabilities import ModelCapabilities, clamp_thinking_level, resolve_capabilities
 from app.ai.registry import ModelRegistry
 from app.ai.runtime import AIConfig, LLMProfile, env_config
 from app.ai.stream import ModelProvider, build_wire_request
@@ -82,7 +82,18 @@ def test_clamp_thinking_level_and_wire_request_injection() -> None:
 
     legacy_caps = resolve_capabilities("gpt-4o", provider="openai")
     assert legacy_caps.is_reasoning_model is False
+    assert legacy_caps.supported_thinking_levels == ("off",)
     assert clamp_thinking_level(legacy_caps, "high") == "off"
+
+    locked_caps = ModelCapabilities(
+        context_window=128000,
+        max_output_tokens=8192,
+        supports_prompt_cache=False,
+        is_reasoning_model=False,
+        supports_parallel_tool_calls=True,
+        supported_thinking_levels=("off",),
+    )
+    assert clamp_thinking_level(locked_caps, "high") == "off"
 
     cfg = _base_config()
     msg = [AgentMessage.user("你好").to_llm_message() if False else None]
@@ -122,6 +133,53 @@ def test_clamp_thinking_level_and_wire_request_injection() -> None:
     )
     assert ant_payload["thinking"] == {"type": "enabled", "budget_tokens": 2048}
     assert "temperature" not in ant_payload
+
+    # thinking_level_map 映射：off -> "none" 时显式下发 reasoning_effort="none"；
+    # off -> None 时则强制向上收敛到 "high"。
+    ds_mapped_caps = resolve_capabilities(
+        "workbuddy/deepseek-v4.1-flash",
+        provider="custom",
+        catalog_reasoning=True,
+        catalog_reasoning_levels=["none", "low", "high", "max"],
+    )
+    _, _, ds_off_payload = build_wire_request(
+        protocol="openai",
+        config=cfg,
+        model="workbuddy/deepseek-v4.1-flash",
+        messages=llm_msgs,
+        system_prompt="SYS",
+        capabilities=ds_mapped_caps,
+        thinking_level="off",
+    )
+    assert ds_off_payload["reasoning_effort"] == "none"
+
+    _, _, ds_max_payload = build_wire_request(
+        protocol="openai",
+        config=cfg,
+        model="workbuddy/deepseek-v4.1-flash",
+        messages=llm_msgs,
+        system_prompt="SYS",
+        capabilities=ds_mapped_caps,
+        thinking_level="max",
+    )
+    assert ds_max_payload["reasoning_effort"] == "max"
+
+    hy_mapped_caps = resolve_capabilities(
+        "workbuddy/hy4flash-free",
+        provider="custom",
+        catalog_reasoning=True,
+        catalog_reasoning_levels=["high"],
+    )
+    _, _, hy_payload = build_wire_request(
+        protocol="openai",
+        config=cfg,
+        model="workbuddy/hy4flash-free",
+        messages=llm_msgs,
+        system_prompt="SYS",
+        capabilities=hy_mapped_caps,
+        thinking_level="off",
+    )
+    assert hy_payload["reasoning_effort"] == "high"
 
 
 def test_cross_provider_convert_to_llm_normalizes_tool_ids_and_thinking() -> None:
@@ -257,7 +315,38 @@ async def test_api_registry_and_switch_endpoint(monkeypatch: pytest.MonkeyPatch)
             assert sw_resp.status_code == 200
             sw_data = sw_resp.json()
             assert sw_data["llm"]["model"] == "deepseek-chat"
-            assert sw_data["llm"]["thinking_level"] == "off"  # deepseek-chat 非推理模型自动裁剪为 off
+            # 非推理模型不支持开启思考，提交 low 时自动收敛为 off
+            assert sw_data["llm"]["thinking_level"] == "off"
+
+            # 仅修改未激活模型的思考强度（activate=False），不应改变当前激活模型
+            bg_resp = await client.post(
+                "/api/ai/switch",
+                json={
+                    "profile_id": "plan-ds",
+                    "provider": "deepseek",
+                    "model": "deepseek-reasoner",
+                    "thinking_level": "high",
+                    "activate": False,
+                },
+            )
+            assert bg_resp.status_code == 200
+            bg_data = bg_resp.json()
+            assert bg_data["llm"]["model"] == "deepseek-chat"
+            assert bg_data["llm"]["thinking_level"] == "off"
+
+            # 切回 deepseek-reasoner 且不传 thinking_level 时，自动恢复之前为该模型保存的 high
+            back_resp = await client.post(
+                "/api/ai/switch",
+                json={
+                    "profile_id": "plan-ds",
+                    "provider": "deepseek",
+                    "model": "deepseek-reasoner",
+                },
+            )
+            assert back_resp.status_code == 200
+            back_data = back_resp.json()
+            assert back_data["llm"]["model"] == "deepseek-reasoner"
+            assert back_data["llm"]["thinking_level"] == "high"
     finally:
         fastapi_app.dependency_overrides.clear()
 

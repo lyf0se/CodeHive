@@ -35,6 +35,7 @@ from app.ai.runtime import (
     normalize_web_fetch_url,
     parse_hidden_picker_models,
     parse_llm_profiles,
+    parse_model_thinking_levels,
     parse_role_models,
     serialize_llm_profiles,
     set_config,
@@ -145,6 +146,7 @@ def config_from_row(row: AISettings) -> AIConfig:
     raw_profiles = getattr(row, "llm_profiles", "") or ""
     stored_profiles = parse_llm_profiles(raw_profiles)
     hidden_picker_models = parse_hidden_picker_models(raw_profiles)
+    model_thinking_levels = parse_model_thinking_levels(raw_profiles)
 
     # 定位或补齐当前激活套餐
     matched = next(
@@ -165,7 +167,11 @@ def config_from_row(row: AISettings) -> AIConfig:
         row.llm_model,
         row.llm_provider,
     )
-    active_thinking = normalize_thinking_level(matched.thinking_level) if matched else "off"
+    active_model_key = f"{active_id}::{row.llm_model}" if active_id and row.llm_model else ""
+    if active_model_key and active_model_key in model_thinking_levels:
+        active_thinking = normalize_thinking_level(model_thinking_levels[active_model_key])
+    else:
+        active_thinking = normalize_thinking_level(matched.thinking_level) if matched else "off"
     if row.llm_base_url and row.llm_model:
         active_prof = LLMProfile(
             id=active_id,
@@ -193,6 +199,7 @@ def config_from_row(row: AISettings) -> AIConfig:
         llm_temperature=row.llm_temperature,
         llm_max_tokens=row.llm_max_tokens,
         llm_thinking_level=active_thinking,
+        model_thinking_levels=model_thinking_levels,
         embedding_provider=row.embedding_provider,
         embedding_base_url=row.embedding_base_url,
         embedding_model=row.embedding_model,
@@ -221,7 +228,9 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
         json.dumps(config.role_models, ensure_ascii=False) if config.role_models else ""
     )
     row.llm_profiles = serialize_llm_profiles(
-        config.llm_profiles, config.hidden_picker_models
+        config.llm_profiles,
+        config.hidden_picker_models,
+        getattr(config, "model_thinking_levels", None),
     )
     row.llm_temperature = config.llm_temperature
     row.llm_max_tokens = config.llm_max_tokens
@@ -491,16 +500,29 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         model,
         resolved_provider,
     )
-    fallback_thinking = (
-        existing_prof.thinking_level
-        if existing_prof is not None
-        else (config.llm_thinking_level if same_provider_as_active else "off")
-    )
-    resolved_thinking = (
-        normalize_thinking_level(data.thinking_level)
-        if data.thinking_level is not None
-        else normalize_thinking_level(fallback_thinking)
-    )
+    updated_model_thinking = dict(getattr(config, "model_thinking_levels", None) or {})
+    if existing_prof is not None and existing_prof.model:
+        prev_key = f"{existing_prof.id}::{existing_prof.model}"
+        if prev_key not in updated_model_thinking:
+            updated_model_thinking[prev_key] = normalize_thinking_level(
+                existing_prof.thinking_level
+            )
+    model_key = f"{resolved_profile_id}::{model}"
+    if data.thinking_level is not None:
+        resolved_thinking = normalize_thinking_level(data.thinking_level)
+        updated_model_thinking[model_key] = resolved_thinking
+    elif model_key in updated_model_thinking:
+        resolved_thinking = normalize_thinking_level(updated_model_thinking[model_key])
+    else:
+        same_model = (existing_prof is not None and existing_prof.model == model) or (
+            same_provider_as_active and config.llm_model == model
+        )
+        fallback_thinking = (
+            existing_prof.thinking_level
+            if (existing_prof is not None and same_model)
+            else (config.llm_thinking_level if same_model else "off")
+        )
+        resolved_thinking = normalize_thinking_level(fallback_thinking)
     updated_profile = LLMProfile(
         id=resolved_profile_id,
         name=resolved_profile_name,
@@ -528,6 +550,7 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         llm_temperature=temperature,
         llm_max_tokens=max_tokens,
         llm_thinking_level=resolved_thinking,
+        model_thinking_levels=updated_model_thinking,
         role_models=role_models,
         llm_profile_id=resolved_profile_id,
         llm_profiles=updated_profiles,
@@ -646,7 +669,8 @@ async def update(session: AsyncSession, payload: AIConfigUpdate) -> AIConfig:
 
 
 async def switch_model(session: AsyncSession, payload: ModelSwitchRequest) -> AIConfig:
-    """多 Provider 模型快速切换（支持已保存档案与环境变量发现的预设供应商）。"""
+    """多 Provider 模型快速切换（支持已保存档案与环境变量发现的预设供应商，及单模型思考强度独立保存）。"""
+    global _runtime_row_updated_at, _runtime_refreshed_at
     row = await session.get(AISettings, SINGLETON_ID)
     base = config_from_row(row) if row else current()
     registry = ModelRegistry.from_config(base)
@@ -655,6 +679,57 @@ async def switch_model(session: AsyncSession, payload: ModelSwitchRequest) -> AI
         provider=payload.provider,
         model_id=payload.model,
     )
+    if not payload.activate:
+        target_profile_id = payload.profile_id or (hit.profile_id if hit else "") or payload.provider
+        raw_thinking = normalize_thinking_level(payload.thinking_level)
+        if hit is not None:
+            target_thinking = clamp_thinking_level(hit.capabilities, raw_thinking)
+        else:
+            fallback_caps = resolve_capabilities(payload.model, provider=payload.provider)
+            target_thinking = clamp_thinking_level(fallback_caps, raw_thinking)
+        updated_map = dict(getattr(base, "model_thinking_levels", None) or {})
+        active_profile_key = base.llm_profile_id or base.llm_provider
+        if active_profile_key and base.llm_model:
+            active_key = f"{active_profile_key}::{base.llm_model}"
+            if active_key not in updated_map:
+                updated_map[active_key] = normalize_thinking_level(base.llm_thinking_level)
+        updated_map[f"{target_profile_id}::{payload.model}"] = target_thinking
+        updated_profiles = tuple(
+            replace(prof, thinking_level=target_thinking)
+            if (prof.id == target_profile_id and prof.model == payload.model)
+            else prof
+            for prof in base.llm_profiles
+        )
+        is_current_active = (
+            target_profile_id == (base.llm_profile_id or base.llm_provider)
+            and payload.model == base.llm_model
+        )
+        updated = replace(
+            base,
+            model_thinking_levels=updated_map,
+            llm_profiles=updated_profiles,
+            llm_thinking_level=target_thinking if is_current_active else base.llm_thinking_level,
+        )
+        if row is None:
+            row = AISettings(id=SINGLETON_ID)
+            session.add(row)
+        _write_row(row, updated)
+        await session.commit()
+        set_config(updated)
+        await session.refresh(row, ["updated_at"])
+        _runtime_row_updated_at = row.updated_at
+        _runtime_refreshed_at = time.monotonic()
+        return updated
+
+    if hit is not None:
+        effective_thinking = (
+            clamp_thinking_level(hit.capabilities, payload.thinking_level)
+            if payload.thinking_level is not None
+            else clamp_thinking_level(hit.capabilities, hit.thinking_level)
+        )
+    else:
+        effective_thinking = payload.thinking_level
+
     if hit is not None and hit.source == "env":
         llm_in = LLMConfigIn(
             profile_id=hit.profile_id,
@@ -664,14 +739,14 @@ async def switch_model(session: AsyncSession, payload: ModelSwitchRequest) -> AI
             model=payload.model,
             protocol=hit.protocol,
             auth_type=hit.auth_type,  # type: ignore[arg-type]
-            thinking_level=payload.thinking_level,
+            thinking_level=effective_thinking,
         )
     else:
         llm_in = LLMConfigIn(
             profile_id=payload.profile_id or (hit.profile_id if hit else None),
             provider=payload.provider,
             model=payload.model,
-            thinking_level=payload.thinking_level,
+            thinking_level=effective_thinking,
         )
     return await update(session, AIConfigUpdate(llm=llm_in))
 
@@ -780,6 +855,7 @@ def view_of(config: AIConfig) -> AIConfigView:
     active_live_ctx = active_live.get("suggested_context_tokens")
     active_live_out = active_live.get("suggested_max_output_tokens")
     active_live_reasoning = active_live.get("is_reasoning")
+    active_live_thinking_map = active_live.get("thinking_level_map")
     active_caps = resolve_capabilities(
         config.llm_model,
         provider=config.llm_provider,
@@ -795,6 +871,9 @@ def view_of(config: AIConfig) -> AIConfigView:
         catalog_reasoning=(
             active_live_reasoning if isinstance(active_live_reasoning, bool) else None
         ),
+        catalog_thinking_level_map=(
+            active_live_thinking_map if isinstance(active_live_thinking_map, dict) else None
+        ),
     )
     active_thinking = clamp_thinking_level(active_caps, config.llm_thinking_level)
 
@@ -803,12 +882,16 @@ def view_of(config: AIConfig) -> AIConfigView:
         prof_live = _live_meta_for(prof.id, prof.provider, prof.model)
         p_ctx = prof_live.get("suggested_context_tokens")
         p_reasoning = prof_live.get("is_reasoning")
+        p_thinking_map = prof_live.get("thinking_level_map")
         prof_caps = resolve_capabilities(
             prof.model,
             provider=prof.provider,
             protocol=prof.protocol,
             catalog_context=(p_ctx if isinstance(p_ctx, int) and p_ctx > 0 else None),
             catalog_reasoning=(p_reasoning if isinstance(p_reasoning, bool) else None),
+            catalog_thinking_level_map=(
+                p_thinking_map if isinstance(p_thinking_map, dict) else None
+            ),
         )
         profile_views.append(
             LLMProfileView(

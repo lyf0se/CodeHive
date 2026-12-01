@@ -212,10 +212,11 @@ export function BottomPanel({
 
   return (
     <section
-      className="flex min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-line bg-ink-950"
+      className="flex min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-line bg-ink-950 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
       style={{ height }}
     >
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line px-2.5">
+      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line bg-ink-900/60 px-2.5">
+        <span className="h-1.5 w-1.5 rounded-full bg-mint/80" />
         <span className="text-meta font-semibold tracking-wide text-slate-200">
           {t("panel.terminal")}
         </span>

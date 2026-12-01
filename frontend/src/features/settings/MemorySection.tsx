@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  FileCode2,
   Pencil,
   Pin,
   PinOff,
@@ -13,6 +14,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Tag,
   Trash2,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -44,7 +46,17 @@ const SCOPE_OPTIONS: MemoryScope[] = ["project", "global"];
 const IMPORTANCE_OPTIONS = [1, 2, 3, 4, 5];
 const PAGE_SIZE = 20;
 const selectClass =
-  "h-8 w-full rounded-lg border border-line bg-ink-950/60 px-2 text-meta text-slate-200 outline-none transition focus:border-accent/50";
+  "h-8 w-full cursor-pointer rounded-lg border border-line bg-ink-950/75 px-2.5 text-meta text-slate-200 outline-none transition hover:border-line-strong focus:border-accent/55";
+
+const KIND_TONES: Record<MemoryKind, string> = {
+  preference: "border-violet/30 bg-violet/10 text-violet",
+  constraint: "border-rose/30 bg-rose/10 text-rose",
+  decision: "border-accent/30 bg-accent/10 text-accent-soft",
+  fact: "border-mint/30 bg-mint/10 text-mint",
+  bugfix: "border-amber/30 bg-amber/10 text-amber",
+  todo: "border-line-strong bg-white/[0.05] text-slate-300",
+  episode: "border-line bg-white/[0.03] text-slate-400",
+};
 
 interface Draft {
   title: string;
@@ -88,6 +100,7 @@ function splitList(value: string): string[] {
     .filter(Boolean);
 }
 
+/** AI 长期记忆库：左栏检索筛选与摘要列表，右栏杂志式详情画布与重要度仪表盘。 */
 export function MemorySection({ workspaceId }: { workspaceId: string }) {
   const { t } = useI18n();
   const navigate = useNavigate();
@@ -135,7 +148,6 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
         offset,
       }),
   });
-  // 稳定数组身份：entries.data 未变时不再触发下方 effect（exhaustive-deps）。
   const items = useMemo(() => entries.data?.items ?? [], [entries.data]);
   const total = entries.data?.total ?? 0;
   const selected = items.find((entry) => entry.id === selectedId) ?? null;
@@ -244,16 +256,20 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
   const scopeLabel = (value: MemoryScope) => t(`mem.scope.${value}`);
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[300px_1fr]">
-      <section className="panel flex min-h-[480px] flex-col p-3">
+    <div className="grid gap-4 lg:grid-cols-[310px_minmax(0,1fr)]">
+      {/* 左栏：检索列表 */}
+      <section className="panel flex min-h-[500px] flex-col p-3.5">
         <div className="flex items-start justify-between gap-2">
           <div>
-            <div className="mono-label">{t("mem.title")}</div>
-            <p className="mt-1 text-micro text-slate-600">
+            <div className="flex items-center gap-1.5">
+              <Brain className="h-3.5 w-3.5 text-accent" />
+              <span className="mono-label">{t("mem.title")}</span>
+            </div>
+            <p className="mt-1 text-micro text-slate-500">
               {t("mem.total", { count: entries.data?.total ?? 0 })}
             </p>
           </div>
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center gap-1">
             <Button
               size="icon"
               variant="ghost"
@@ -261,18 +277,18 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
               onClick={() => reflect.mutate()}
               title={t("mem.reflect")}
             >
-              <Sparkles className="h-3.5 w-3.5" />
+              <Sparkles className="h-3.5 w-3.5 text-accent" />
             </Button>
-            <Button size="sm" variant="ghost" onClick={openCreate}>
+            <Button size="sm" variant="primary" onClick={openCreate}>
               <Plus className="h-3.5 w-3.5" />
               {t("mem.new")}
             </Button>
           </div>
         </div>
 
-        <div className="mt-2 flex gap-1.5">
+        <div className="mt-3 flex gap-1.5">
           <div className="relative min-w-0 flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-600" />
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
             <Input
               value={term}
               onChange={(event) => setTerm(event.target.value)}
@@ -319,62 +335,77 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
           </select>
         </div>
 
-        <label className="mt-2 flex items-center gap-1.5 text-meta text-slate-500">
+        <label className="mt-2.5 flex cursor-pointer items-center gap-1.5 text-meta text-slate-400">
           <input
             type="checkbox"
             checked={pinnedOnly}
             onChange={(event) => setPinnedOnly(event.target.checked)}
-            className="h-3 w-3 accent-[var(--color-accent)]"
+            className="h-3.5 w-3.5 accent-[var(--color-accent)]"
           />
           {t("mem.pinnedOnly")}
         </label>
 
-        <div className="mt-3 min-h-0 flex-1 space-y-1 overflow-y-auto pr-1">
+        <div className="mt-3 min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-0.5">
           {entries.isLoading ? (
             <PageLoading label={t("common.loading")} />
           ) : items.length ? (
-            items.map((entry) => (
-              <button
-                key={entry.id}
-                type="button"
-                onClick={() => setSelectedId(entry.id)}
-                className={cn(
-                  "flex w-full flex-col gap-1 rounded-lg px-2.5 py-2 text-left transition",
-                  selectedId === entry.id
-                    ? "bg-white/[0.07]"
-                    : "hover:bg-white/[0.04]",
-                )}
-              >
-                <div className="flex items-center gap-1.5">
-                  {entry.pinned ? (
-                    <Pin className="h-3 w-3 shrink-0 text-amber-300" />
+            items.map((entry) => {
+              const active = selectedId === entry.id;
+              return (
+                <button
+                  key={entry.id}
+                  type="button"
+                  onClick={() => setSelectedId(entry.id)}
+                  className={cn(
+                    "relative flex w-full cursor-pointer flex-col gap-1 rounded-xl border px-3 py-2.5 text-left transition",
+                    active
+                      ? "border-accent/45 bg-accent/[0.08]"
+                      : "border-transparent bg-ink-950/35 hover:border-line hover:bg-white/[0.03]",
+                  )}
+                >
+                  {active ? (
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-y-2.5 left-0 w-0.5 rounded-r-full bg-accent"
+                    />
                   ) : null}
-                  <span className="truncate text-ui font-medium text-slate-200">
-                    {entry.title}
+                  <div className="flex items-center gap-1.5">
+                    {entry.pinned ? (
+                      <Pin className="h-3 w-3 shrink-0 text-amber" />
+                    ) : null}
+                    <span className="truncate text-ui font-medium text-slate-100">
+                      {entry.title}
+                    </span>
+                    <span
+                      className={cn(
+                        "ml-auto shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9.5px]",
+                        KIND_TONES[entry.kind],
+                      )}
+                    >
+                      {kindLabel(entry.kind)}
+                    </span>
+                  </div>
+                  <span className="line-clamp-2 text-micro leading-relaxed text-slate-400">
+                    {entry.content}
                   </span>
-                  <span className="ml-auto shrink-0 font-mono text-tiny text-slate-600">
-                    {kindLabel(entry.kind)}
+                  <span className="font-mono text-tiny text-slate-600">
+                    {timeAgo(entry.created_at)}
                   </span>
-                </div>
-                <span className="line-clamp-2 text-micro leading-relaxed text-slate-500">
-                  {entry.content}
-                </span>
-                <span className="font-mono text-tiny text-slate-700">
-                  {timeAgo(entry.created_at)}
-                </span>
-              </button>
-            ))
+                </button>
+              );
+            })
           ) : (
-            <div className="px-1 py-3">
-              <p className="text-meta text-slate-600">{t("mem.empty")}</p>
-              <p className="mt-1 text-micro leading-relaxed text-slate-700">
+            <div className="px-2 py-4 text-center">
+              <p className="text-meta text-slate-400">{t("mem.empty")}</p>
+              <p className="mt-1 text-micro leading-relaxed text-slate-500">
                 {t("mem.emptyHint")}
               </p>
             </div>
           )}
         </div>
-        <div className="mt-2 flex items-center justify-between border-t border-line pt-2">
-          <span className="font-mono text-tiny text-slate-600">
+
+        <div className="mt-2 flex items-center justify-between border-t border-line pt-2.5">
+          <span className="font-mono text-tiny text-slate-500">
             {t("mem.pageInfo", {
               start: items.length ? offset + 1 : 0,
               end: offset + items.length,
@@ -406,30 +437,31 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
         </div>
       </section>
 
+      {/* 右栏：记忆详情画布 */}
       <div className="space-y-4">
         {selected ? (
-          <section className="panel p-4">
-            <div className="flex items-start gap-2">
+          <section className="panel space-y-4 p-5">
+            <div className="flex items-start gap-3">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge>{kindLabel(selected.kind)}</Badge>
+                  <Badge tone={KIND_TONES[selected.kind]}>{kindLabel(selected.kind)}</Badge>
                   <Badge>{scopeLabel(selected.scope)}</Badge>
                   {selected.pinned ? (
-                    <Badge className="border-amber-400/30 text-amber-300">
+                    <Badge tone="border-amber/35 bg-amber/10 text-amber">
                       <Pin className="h-2.5 w-2.5" />
                       {t("mem.pinned")}
                     </Badge>
                   ) : null}
                 </div>
-                <h3 className="mt-2 text-sm font-medium text-slate-100">
+                <h3 className="mt-2.5 text-[15px] font-semibold tracking-tight text-slate-100">
                   {selected.title}
                 </h3>
-                <p className="mt-1 font-mono text-tiny text-slate-600">
+                <p className="mt-1 font-mono text-tiny text-slate-500">
                   {t("mem.createdAt", { date: formatDateTime(selected.created_at) })} ·{" "}
                   {t("mem.used", { count: selected.use_count })}
                 </p>
               </div>
-              <div className="flex shrink-0 items-center gap-0.5">
+              <div className="flex shrink-0 items-center gap-1">
                 <Button
                   size="icon"
                   variant="ghost"
@@ -438,7 +470,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                   aria-label={selected.pinned ? t("mem.unpin") : t("mem.pin")}
                 >
                   {selected.pinned ? (
-                    <PinOff className="h-3.5 w-3.5" />
+                    <PinOff className="h-3.5 w-3.5 text-amber" />
                   ) : (
                     <Pin className="h-3.5 w-3.5" />
                   )}
@@ -464,6 +496,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                 <Button
                   size="icon"
                   variant="ghost"
+                  className="hover:text-rose"
                   onClick={() => setConfirm({ entry: selected, hard: true })}
                   title={t("mem.delete")}
                   aria-label={t("mem.delete")}
@@ -473,39 +506,86 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
               </div>
             </div>
 
-            <p className="mt-3 whitespace-pre-wrap text-ui leading-relaxed text-slate-300">
-              {selected.content}
-            </p>
+            <div className="rounded-xl border border-line bg-ink-950/50 p-4">
+              <p className="whitespace-pre-wrap text-[13px] leading-[1.7] text-slate-200">
+                {selected.content}
+              </p>
+            </div>
 
             {selected.files.length || selected.tags.length ? (
-              <div className="mt-3 flex flex-wrap gap-1">
+              <div className="flex flex-wrap gap-1.5">
                 {selected.files.map((file) => (
-                  <Badge key={`file-${file}`}>{file}</Badge>
+                  <Badge key={`file-${file}`} tone="border-line bg-ink-950/60 text-slate-300">
+                    <FileCode2 className="h-2.5 w-2.5 text-accent/80" />
+                    {file}
+                  </Badge>
                 ))}
                 {selected.tags.map((tag) => (
-                  <Badge key={`tag-${tag}`}>{tag}</Badge>
+                  <Badge key={`tag-${tag}`} tone="border-accent/25 bg-accent/[0.06] text-accent-soft">
+                    <Tag className="h-2.5 w-2.5" />
+                    {tag}
+                  </Badge>
                 ))}
               </div>
             ) : null}
 
-            <div className="mt-3 space-y-1 border-t border-line pt-3 font-mono text-tiny text-slate-600">
-              <div className="flex items-center gap-1.5">
-                <span>{t("mem.source")}: {selected.source}</span>
-                {selected.conversation_id ? (
-                  <button
-                    type="button"
-                    onClick={openSource}
-                    className="inline-flex items-center gap-1 text-accent/80 hover:text-accent"
-                    title={t("mem.openSource")}
-                  >
-                    <ExternalLink className="h-2.5 w-2.5" />
-                    {selected.conversation_id.slice(0, 8)}
-                  </button>
-                ) : null}
+            {/* 底部元数据仪表条 */}
+            <div className="grid gap-3 border-t border-line pt-3.5 sm:grid-cols-3">
+              <div className="rounded-lg border border-line bg-ink-950/40 px-3 py-2">
+                <div className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
+                  {t("mem.importance")}
+                </div>
+                <div className="mt-1.5 flex items-center gap-1">
+                  {[1, 2, 3, 4, 5].map((lv) => (
+                    <span
+                      key={lv}
+                      className={cn(
+                        "h-1.5 flex-1 rounded-full",
+                        lv <= selected.importance ? "bg-accent" : "bg-white/[0.08]",
+                      )}
+                    />
+                  ))}
+                  <span className="ml-1.5 font-mono text-tiny text-slate-300">
+                    {selected.importance}/5
+                  </span>
+                </div>
               </div>
-              <div>
-                {t("mem.importance")}: {selected.importance}/5 ·{" "}
-                {t("mem.confidence")}: {selected.confidence.toFixed(2)}
+
+              <div className="rounded-lg border border-line bg-ink-950/40 px-3 py-2">
+                <div className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
+                  {t("mem.confidence")}
+                </div>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/[0.08]">
+                    <div
+                      className="h-full rounded-full bg-mint"
+                      style={{ width: `${Math.min(100, Math.round(selected.confidence * 100))}%` }}
+                    />
+                  </div>
+                  <span className="font-mono text-tiny text-slate-300">
+                    {selected.confidence.toFixed(2)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-line bg-ink-950/40 px-3 py-2">
+                <div className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
+                  {t("mem.source")}
+                </div>
+                <div className="mt-1 flex items-center gap-2 font-mono text-tiny text-slate-300">
+                  <span>{selected.source}</span>
+                  {selected.conversation_id ? (
+                    <button
+                      type="button"
+                      onClick={openSource}
+                      className="ml-auto inline-flex cursor-pointer items-center gap-1 text-accent hover:text-accent-soft"
+                      title={t("mem.openSource")}
+                    >
+                      <ExternalLink className="h-2.5 w-2.5" />
+                      {selected.conversation_id.slice(0, 8)}
+                    </button>
+                  ) : null}
+                </div>
               </div>
             </div>
           </section>
@@ -533,6 +613,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
               {t("common.cancel")}
             </Button>
             <Button
+              variant="primary"
               loading={save.isPending}
               disabled={!draft.title.trim() || !draft.content.trim()}
               onClick={() => save.mutate()}
@@ -564,10 +645,10 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                     kind: event.target.value as MemoryKind,
                   }))
                 }
-                className="h-9 w-full rounded-lg border border-line bg-ink-950/60 px-2 text-ui text-slate-200 outline-none focus:border-accent/50"
+                className="h-9 w-full rounded-lg border border-line bg-ink-950/75 px-2.5 text-ui text-slate-200 outline-none focus:border-accent/55"
               >
                 {KIND_OPTIONS.map((option) => (
-                  <option key={option} value={option}>
+                  <option key={option} value={option} className="bg-ink-850">
                     {kindLabel(option)}
                   </option>
                 ))}
@@ -616,10 +697,10 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                     importance: Number(event.target.value),
                   }))
                 }
-                className="h-9 w-full rounded-lg border border-line bg-ink-950/60 px-2 text-ui text-slate-200 outline-none focus:border-accent/50"
+                className="h-9 w-full rounded-lg border border-line bg-ink-950/75 px-2.5 text-ui text-slate-200 outline-none focus:border-accent/55"
               >
                 {IMPORTANCE_OPTIONS.map((option) => (
-                  <option key={option} value={option}>
+                  <option key={option} value={option} className="bg-ink-850">
                     {option}/5
                   </option>
                 ))}
@@ -636,17 +717,17 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                     scope: event.target.value as MemoryScope,
                   }))
                 }
-                className="h-9 w-full rounded-lg border border-line bg-ink-950/60 px-2 text-ui text-slate-200 outline-none focus:border-accent/50 disabled:opacity-50"
+                className="h-9 w-full rounded-lg border border-line bg-ink-950/75 px-2.5 text-ui text-slate-200 outline-none focus:border-accent/55 disabled:opacity-50"
               >
                 {SCOPE_OPTIONS.map((option) => (
-                  <option key={option} value={option}>
+                  <option key={option} value={option} className="bg-ink-850">
                     {scopeLabel(option)}
                   </option>
                 ))}
               </select>
             </div>
           </div>
-          <label className="flex items-center gap-2 text-meta text-slate-400">
+          <label className="flex cursor-pointer items-center gap-2 text-meta text-slate-300">
             <input
               type="checkbox"
               checked={draft.pinned}

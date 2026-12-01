@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -16,8 +17,24 @@ from app.ai.model_directory import (
     suggest_max_output_tokens,
 )
 
-ThinkingLevel = Literal["off", "low", "medium", "high"]
-THINKING_LEVELS: tuple[ThinkingLevel, ...] = ("off", "low", "medium", "high")
+ThinkingLevel = Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+THINKING_LEVELS: tuple[ThinkingLevel, ...] = (
+    "off",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+)
+DEFAULT_REASONING_LEVELS: tuple[ThinkingLevel, ...] = (
+    "off",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+)
+ThinkingLevelMap = dict[str, str | None]
 
 DEFAULT_CODING_CONTEXT_TOKENS = 128_000
 DEFAULT_CODING_MIN_OUTPUT_TOKENS = 8_192
@@ -82,23 +99,97 @@ class ModelCapabilities:
     is_reasoning_model: bool
     supports_parallel_tool_calls: bool
     supported_thinking_levels: tuple[ThinkingLevel, ...] = ("off",)
+    thinking_level_map: ThinkingLevelMap | None = None
+
+
+_EFFORT_LEVEL_NAMES: tuple[ThinkingLevel, ...] = (
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+)
+
+
+def build_thinking_level_map(raw_levels: Sequence[str] | None) -> ThinkingLevelMap | None:
+    """根据上游接口返回的真实推理档位列表生成统一档位映射表。
+
+    - `"none"` / `"off"` 存在时才允许 `"off"`，否则标为 `None`（代表不可关闭思考）；
+    - 未包含的档位显式置为 `None`，后续据此裁剪并隐藏不支持的 UI 选项。
+    """
+    if not raw_levels:
+        return None
+    normalized = {str(item).strip().lower() for item in raw_levels if str(item or "").strip()}
+    if not normalized:
+        return None
+
+    has_known = any(lvl in normalized for lvl in _EFFORT_LEVEL_NAMES) or (
+        "none" in normalized or "off" in normalized
+    )
+    if not has_known:
+        return None
+
+    off_value: str | None = "none" if "none" in normalized else ("off" if "off" in normalized else None)
+    mapping: ThinkingLevelMap = {"off": off_value}
+    for lvl in _EFFORT_LEVEL_NAMES:
+        mapping[lvl] = lvl if lvl in normalized else None
+    return mapping
+
+
+def get_supported_thinking_levels(
+    is_reasoning: bool,
+    thinking_level_map: Mapping[str, str | None] | None = None,
+) -> tuple[ThinkingLevel, ...]:
+    """根据模型是否为推理模型及 `thinking_level_map` 计算可用思考强度列表。"""
+    if not is_reasoning:
+        return ("off",)
+
+    levels: list[ThinkingLevel] = []
+    for level in THINKING_LEVELS:
+        if thinking_level_map is not None and level in thinking_level_map:
+            if thinking_level_map[level] is None:
+                continue
+            levels.append(level)
+            continue
+        if level in ("xhigh", "max"):
+            # 高级扩展档位需显式声明支持才开放，避免对普通模型误发。
+            if thinking_level_map is not None and thinking_level_map.get(level) is not None:
+                levels.append(level)
+            continue
+        levels.append(level)
+    return tuple(levels) if levels else ("off",)
 
 
 def normalize_thinking_level(raw: str | None, *, default: ThinkingLevel = "off") -> ThinkingLevel:
     """规范化思考强度档位，非法输入回落到默认值。"""
     cleaned = str(raw or "").strip().lower()
+    if cleaned == "none":
+        return "off"
     if cleaned in THINKING_LEVELS:
         return cleaned  # type: ignore[return-value]
     return default
 
 
 def clamp_thinking_level(caps: ModelCapabilities, level: str | None) -> ThinkingLevel:
-    """按模型自身支持的能力档位裁剪思考深度（不支持推理的模型固定回落为 ``off``）。"""
+    """按模型自身支持的能力档位裁剪思考深度：优先向上匹配最近可用档位，再向下回退。"""
     normalized = normalize_thinking_level(level)
-    supported = caps.supported_thinking_levels or (("off",) if not caps.is_reasoning_model else THINKING_LEVELS)
+    supported = caps.supported_thinking_levels or (
+        ("off",) if not caps.is_reasoning_model else DEFAULT_REASONING_LEVELS
+    )
     if normalized in supported:
         return normalized
-    return supported[-1] if normalized != "off" else "off"
+
+    requested_idx = THINKING_LEVELS.index(normalized)
+    for i in range(requested_idx, len(THINKING_LEVELS)):
+        candidate = THINKING_LEVELS[i]
+        if candidate in supported:
+            return candidate
+    for i in range(requested_idx - 1, -1, -1):
+        candidate = THINKING_LEVELS[i]
+        if candidate in supported:
+            return candidate
+    return supported[0] if supported else "off"
 
 
 def _is_reasoning_model(model: str) -> bool:
@@ -159,13 +250,24 @@ def resolve_capabilities(
     catalog_context: int | None = None,
     catalog_max_output: int | None = None,
     catalog_reasoning: bool | None = None,
+    catalog_thinking_level_map: Mapping[str, str | None] | None = None,
+    catalog_reasoning_levels: Sequence[str] | None = None,
 ) -> ModelCapabilities:
     """结合模型目录元数据与命名特征推导模型能力画像。"""
     normalized_model = (model or "").strip()
+    effective_map: ThinkingLevelMap | None = (
+        dict(catalog_thinking_level_map)
+        if catalog_thinking_level_map is not None
+        else build_thinking_level_map(catalog_reasoning_levels)
+    )
+    has_active_levels = bool(
+        effective_map
+        and any(effective_map.get(lvl) is not None for lvl in _EFFORT_LEVEL_NAMES)
+    )
     is_reasoning = (
         bool(catalog_reasoning)
         if catalog_reasoning is not None
-        else _is_reasoning_model(normalized_model)
+        else (has_active_levels or _is_reasoning_model(normalized_model))
     )
     context_window = _resolve_context_window(normalized_model, catalog_context)
     max_output = _resolve_max_output_tokens(
@@ -174,7 +276,7 @@ def resolve_capabilities(
     supports_cache = _supports_prompt_cache(normalized_model, provider, protocol)
     supports_parallel = _supports_parallel_tool_calls(normalized_model)
 
-    supported_thinking = THINKING_LEVELS if is_reasoning else ("off",)
+    supported_thinking = get_supported_thinking_levels(is_reasoning, effective_map)
 
     return ModelCapabilities(
         context_window=context_window,
@@ -183,4 +285,5 @@ def resolve_capabilities(
         is_reasoning_model=is_reasoning,
         supports_parallel_tool_calls=supports_parallel,
         supported_thinking_levels=supported_thinking,
+        thinking_level_map=effective_map,
     )

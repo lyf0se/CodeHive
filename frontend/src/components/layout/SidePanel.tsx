@@ -60,7 +60,7 @@ export function SidePanel({
 
   return (
     <aside
-      className="flex min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-line bg-ink-900/30"
+      className="flex min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-line bg-ink-900/50 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
       style={{ width }}
     >
       <PaneHeader

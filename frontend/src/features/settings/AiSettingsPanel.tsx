@@ -1,6 +1,26 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Brain, Check, ChevronDown, ExternalLink, Eye, EyeOff, Plus, RefreshCw, Search, Sparkles, X } from "lucide-react";
+import {
+  Brain,
+  Check,
+  ChevronDown,
+  Cpu,
+  Database,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Globe,
+  KeyRound,
+  Layers,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  Wifi,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/Button";
@@ -32,22 +52,67 @@ function isReasoningModelId(modelId: string): boolean {
   return REASONING_MODEL_RE.test(modelId.trim());
 }
 
+const ORDERED_THINKING_LEVELS: ThinkingLevel[] = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+
 function normalizeThinkingLevel(value?: string | null): ThinkingLevel {
-  if (value === "low" || value === "medium" || value === "high") return value;
+  const cleaned = (value ?? "").trim().toLowerCase();
+  if (cleaned === "none") return "off";
+  if (ORDERED_THINKING_LEVELS.includes(cleaned as ThinkingLevel)) {
+    return cleaned as ThinkingLevel;
+  }
   return "off";
+}
+
+function buildThinkingLevelsFromRaw(rawLevels?: string[] | null): ThinkingLevel[] | null {
+  if (!rawLevels || rawLevels.length === 0) return null;
+  const set = new Set(rawLevels.map((item) => normalizeThinkingLevel(item)));
+  const ordered = ORDERED_THINKING_LEVELS.filter((lvl) => set.has(lvl));
+  return ordered.length > 0 ? ordered : null;
 }
 
 function thinkingLabelKey(level: ThinkingLevel): string {
   switch (level) {
+    case "minimal":
+      return "ai.thinkingMinimal";
     case "low":
       return "ai.thinkingLow";
     case "medium":
       return "ai.thinkingMedium";
     case "high":
       return "ai.thinkingHigh";
+    case "xhigh":
+      return "ai.thinkingXhigh";
+    case "max":
+      return "ai.thinkingMax";
     default:
       return "ai.thinkingOff";
   }
+}
+
+/** 为供应商卡片生成一致的首字母色标样式。 */
+function providerAvatarTone(id: string): string {
+  const key = id.toLowerCase();
+  if (key.includes("deepseek") || key.includes("openai") || key.includes("azure")) {
+    return "border-accent/30 bg-accent/12 text-accent-soft";
+  }
+  if (key.includes("anthropic") || key.includes("claude")) {
+    return "border-amber/30 bg-amber/12 text-amber";
+  }
+  if (key.includes("gemini") || key.includes("google") || key.includes("qwen")) {
+    return "border-violet/30 bg-violet/12 text-violet";
+  }
+  if (key.includes("ollama") || key.includes("local") || key.includes("vllm")) {
+    return "border-mint/30 bg-mint/12 text-mint";
+  }
+  return "border-line-strong bg-white/[0.05] text-slate-300";
 }
 
 interface WebFetchDraft {
@@ -212,12 +277,17 @@ function providerOf(config: AIConfig, kind: Kind, id: string): AIProvider | unde
   return config.catalog[kind].find((item) => item.id === id);
 }
 
-/** Dictionary copy wins; the backend catalog is the fallback. */
+/** 字典文案优先；缺失时回退到后端目录原文。 */
 function localize(t: (key: string) => string, key: string, fallback: string): string {
   const value = t(key);
   return value === key ? fallback : value;
 }
 
+/**
+ * AI 模型与引擎配置工作台：
+ * 顶部以 3 张一体化能力角色卡统领（对话大模型 / 代码向量 / 网页抓取），
+ * 下方针对 LLM 呈现「套餐组合栈 + 4 分区引擎工作室」双栏结构。
+ */
 export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
   const closeSettings = useSettingsStore((state) => state.closeSettings);
   const { t } = useI18n();
@@ -228,6 +298,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
     url: DEFAULT_WEB_FETCH_URL,
     apiKey: "",
   });
+  const [showWebFetchKey, setShowWebFetchKey] = useState(false);
   const [embeddingDirty, setEmbeddingDirty] = useState(false);
   const [results, setResults] = useState<Partial<Record<RoleTab, AITestResult>>>({});
   const [role, setRole] = useState<RoleTab>("llm");
@@ -422,9 +493,14 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
 
   if (config.isLoading || !catalog || !llm || !embedding) {
     return (
-      <section className="panel p-5">
-        <div className="mono-label">{t("ai.title")}</div>
-        <div className="mt-3 h-24 animate-pulse rounded-lg bg-white/[0.03]" />
+      <section className="panel space-y-3 p-5">
+        <div className="skeleton h-5 w-40 rounded-md" />
+        <div className="grid gap-3 md:grid-cols-3">
+          <div className="skeleton h-20 rounded-xl" />
+          <div className="skeleton h-20 rounded-xl" />
+          <div className="skeleton h-20 rounded-xl" />
+        </div>
+        <div className="skeleton h-64 rounded-xl" />
       </section>
     );
   }
@@ -561,16 +637,16 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
     setResults((prev) => ({ ...prev, llm: undefined }));
   };
 
-  // 取消 / 保存放在测试连接旁边（卡片内），切换角色时同一个按钮组生效。
+  // 保存 / 取消操作组，统一放入底部操作条右侧。
   const formActions = (
     <>
-      <Button variant="secondary" size="sm" className="text-[13px]" onClick={() => closeSettings()}>
+      <Button variant="secondary" size="sm" className="text-[12.5px]" onClick={() => closeSettings()}>
         {t("common.cancel")}
       </Button>
       <Button
         variant="primary"
         size="sm"
-        className="text-[13px]"
+        className="text-[12.5px]"
         onClick={() => save.mutate()}
         loading={save.isPending}
       >
@@ -583,32 +659,49 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
   const llmPreset = providerOf(catalog, "llm", llm.provider);
   const embeddingPreset = providerOf(catalog, "embedding", embedding.provider);
 
-  const roleRows: { kind: RoleTab; name: string; custom: boolean; ok: boolean }[] = [
+  const roleCards: {
+    kind: RoleTab;
+    label: string;
+    subtitle: string;
+    detail: string;
+    custom: boolean;
+    ok: boolean;
+    icon: typeof Cpu;
+  }[] = [
     {
       kind: "llm",
-      name: localize(t, `prov.${llm.provider}.label`, llmPreset?.label ?? llm.provider),
+      label: t("ai.llm"),
+      subtitle: localize(t, `prov.${llm.provider}.label`, llmPreset?.label ?? llm.provider),
+      detail: llm.model || "—",
       custom: llmPreset?.custom ?? false,
       ok: Boolean(catalog.llm.configured),
+      icon: Cpu,
     },
     {
       kind: "embedding",
-      name: localize(
+      label: t("ai.embedding"),
+      subtitle: localize(
         t,
         `prov.${embedding.provider}.label`,
         embeddingPreset?.label ?? embedding.provider,
       ),
+      detail: `${embedding.model || "—"} · ${catalog.embedding.dim}d`,
       custom: embeddingPreset?.custom ?? false,
       ok: Boolean(catalog.embedding.configured),
+      icon: Database,
     },
     {
       kind: "web_fetch",
-      name: `${t("ai.webFetch")} · DeepSeek Fetch API`,
+      label: t("ai.webFetch"),
+      subtitle: "DeepSeek Fetch API",
+      detail: webFetch.url.trim() || DEFAULT_WEB_FETCH_URL,
       custom: (webFetch.url.trim() || DEFAULT_WEB_FETCH_URL) !== DEFAULT_WEB_FETCH_URL,
       ok: Boolean(catalog.web_fetch?.configured),
+      icon: Globe,
     },
   ];
 
-  /** 删除自定义供应商：回落到该角色的第一个内置预设。 */
+  /** 删除或复位自定义供应商配置。 */
   const onDeleteCustom = (kind: RoleTab) => {
     if (kind === "web_fetch") {
       setWebFetch((prev) => ({ ...prev, url: DEFAULT_WEB_FETCH_URL }));
@@ -619,97 +712,121 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
   };
 
   return (
-    <section className="panel p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-1.5 font-mono text-[12px] uppercase tracking-[0.12em] text-slate-500">
-            <Sparkles className="h-3 w-3 text-accent" />
-            {t("ai.title")}
-          </div>
-          <p className="mt-1 max-w-2xl text-[12px] leading-relaxed text-slate-500">{t("ai.hint")}</p>
-        </div>
-        <div className="flex items-center gap-2">
-        </div>
-      </div>
-
-      {/* 已配置的供应商列表（DSH 模型页顶部样式：名称 · 自定义标签 · 状态点 · 编辑/删除） */}
-      <div className="mt-3 space-y-2">
-        {roleRows.map((row) => (
-          <div
-            key={row.kind}
-            className="flex items-center gap-2 rounded-xl border border-line bg-white/[0.02] px-4 py-3"
-          >
-            <span className="text-[14px] text-slate-100">{row.name}</span>
-            {row.custom ? (
-              <span className="rounded border border-line px-1.5 py-0.5 text-[11px] text-slate-400">
-                {t("ai.customTag")}
+    <div className="space-y-4">
+      {/* 顶部标题区 + 3 张一体化能力角色卡 */}
+      <section className="panel relative overflow-hidden p-4 sm:p-5">
+        <div className="pointer-events-none absolute -right-10 -top-12 h-32 w-32 rounded-full bg-accent/10 blur-3xl" />
+        <div className="relative flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="flex h-6 w-6 items-center justify-center rounded-lg border border-accent/25 bg-accent/12 text-accent">
+                <Sparkles className="h-3.5 w-3.5" />
               </span>
-            ) : null}
-            <span
-              className={cn("h-1.5 w-1.5 rounded-full", row.ok ? "bg-mint" : "bg-amber")}
-              title={row.ok ? t("common.configured") : t("common.notConfigured")}
-            />
-            <div className="ml-auto flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setRole(row.kind)}
-                className="rounded-lg border border-line bg-white/[0.04] px-2.5 py-1 text-[13px] text-slate-200 transition hover:border-line-strong hover:bg-white/[0.08]"
-              >
-                {t("common.edit")}
-              </button>
-              {row.custom ? (
+              <span className="text-[14px] font-semibold tracking-tight text-slate-100">
+                {t("ai.title")}
+              </span>
+            </div>
+            <p className="mt-1 max-w-2xl text-[12px] leading-relaxed text-slate-400">
+              {t("ai.hint")}
+            </p>
+          </div>
+        </div>
+
+        <div className="relative mt-4 grid gap-2.5 md:grid-cols-3">
+          {roleCards.map((item) => {
+            const active = role === item.kind;
+            const Icon = item.icon;
+            return (
+              <div key={item.kind} className="relative">
                 <button
                   type="button"
-                  onClick={() => onDeleteCustom(row.kind)}
-                  className="px-1 text-[13px] text-rose/80 transition hover:text-rose"
+                  onClick={() => setRole(item.kind)}
+                  aria-label={item.label}
+                  aria-pressed={active}
+                  className={cn(
+                    "group relative flex h-full w-full cursor-pointer flex-col items-start rounded-xl border p-3.5 text-left transition-all duration-150",
+                    active
+                      ? "border-accent/55 bg-accent/[0.08] shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
+                      : "border-line bg-ink-950/45 hover:border-line-strong hover:bg-white/[0.03]",
+                  )}
                 >
-                  {t("common.delete")}
+                  {active ? (
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-x-3 top-0 h-[2px] rounded-b-full bg-accent"
+                    />
+                  ) : null}
+                  <div className="flex w-full items-center gap-2">
+                    <span
+                      className={cn(
+                        "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition",
+                        active
+                          ? "border-accent/35 bg-accent/15 text-accent"
+                          : "border-line bg-white/[0.03] text-slate-400 group-hover:text-slate-200",
+                      )}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-slate-100">
+                      {item.label}
+                    </span>
+                    <span
+                      className={cn(
+                        "h-2 w-2 shrink-0 rounded-full",
+                        item.ok
+                          ? "bg-mint shadow-[0_0_8px_rgba(52,211,153,0.6)]"
+                          : "bg-amber",
+                      )}
+                      title={item.ok ? t("common.configured") : t("common.notConfigured")}
+                    />
+                  </div>
+                  <div className="mt-2.5 flex w-full items-center gap-1.5">
+                    <span className="truncate text-[12px] font-medium text-slate-300">
+                      {item.subtitle}
+                    </span>
+                    {item.custom ? (
+                      <span className="shrink-0 rounded border border-line bg-white/[0.04] px-1 py-0.5 font-mono text-[9px] text-slate-400">
+                        {t("ai.customTag")}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="mt-0.5 w-full truncate font-mono text-[10.5px] text-slate-500">
+                    {item.detail}
+                  </div>
                 </button>
-              ) : null}
-            </div>
-          </div>
-        ))}
-      </div>
+                {item.custom ? (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteCustom(item.kind)}
+                    title={t("common.delete")}
+                    aria-label={`${t("common.delete")} ${item.label}`}
+                    className="absolute right-2.5 bottom-2.5 cursor-pointer rounded-md p-1 text-slate-500 transition hover:bg-rose/10 hover:text-rose"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      </section>
 
-      {/* 角色标签：一次只编辑一个角色（对齐 DSH 模型页的单编辑器结构） */}
-      <div className="mt-4 inline-flex flex-wrap rounded-lg border border-line bg-white/[0.03] p-0.5">
-        {([
-          { kind: "llm" as const, label: t("ai.llm") },
-          { kind: "embedding" as const, label: t("ai.embedding") },
-          { kind: "web_fetch" as const, label: t("ai.webFetch") },
-        ]).map((item) => (
-          <button
-            key={item.kind}
-            type="button"
-            onClick={() => setRole(item.kind)}
-            aria-pressed={role === item.kind}
-            className={cn(
-              "rounded-md px-3 py-1.5 text-[13px] transition",
-              role === item.kind
-                ? "bg-white/[0.09] text-slate-100"
-                : "text-slate-500 hover:text-slate-300",
-            )}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
-
-      <div className="mt-3">
+      {/* 角色工作区 */}
+      <div>
         {role === "llm" ? (
-          <div className="grid items-start gap-4 lg:grid-cols-[296px_minmax(0,1fr)]">
-            {/* 左栏：多 Provider 套餐管理与环境变量发现侧边栏 */}
+          <div className="grid items-start gap-4 lg:grid-cols-[276px_minmax(0,1fr)]">
+            {/* 左栏：套餐组合栈 + 环境变量发现 */}
             <aside
               data-testid="llm-workbench-sidebar"
-              className="rounded-xl border border-line bg-white/[0.02] p-3.5 space-y-3 lg:sticky lg:top-0"
+              className="panel space-y-3 p-3.5 lg:sticky lg:top-0"
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[13px] font-medium text-slate-100">
+                    <span className="text-[13px] font-semibold text-slate-100">
                       {t("ai.plansTitle")}
                     </span>
-                    <span className="shrink-0 whitespace-nowrap rounded-full border border-line bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                    <span className="shrink-0 rounded-md border border-line bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
                       {t("ai.planCount", { count: catalog.llm_profiles?.length ?? 0 })}
                     </span>
                   </div>
@@ -718,9 +835,9 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                   </p>
                 </div>
                 <Button
-                  variant="secondary"
+                  variant="primary"
                   size="sm"
-                  className="shrink-0 text-[12px]"
+                  className="h-7 shrink-0 px-2.5 text-[11.5px]"
                   data-testid="add-llm-plan-btn"
                   onClick={handleStartAddPlan}
                 >
@@ -729,7 +846,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                 </Button>
               </div>
 
-              {(catalog.llm_profiles && catalog.llm_profiles.length > 0) ? (
+              {catalog.llm_profiles && catalog.llm_profiles.length > 0 ? (
                 <div className="space-y-2">
                   {catalog.llm_profiles.map((prof) => {
                     const isEditing = !llm.isNewProfile && llm.profileId === prof.id;
@@ -741,14 +858,20 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                         key={prof.id}
                         data-testid={`llm-plan-row-${prof.id}`}
                         className={cn(
-                          "rounded-lg border px-3 py-2.5 transition",
+                          "relative overflow-hidden rounded-xl border px-3 py-2.5 transition",
                           isEditing
-                            ? "border-accent/50 bg-accent/[0.06]"
+                            ? "border-accent/55 bg-accent/[0.07]"
                             : prof.active
-                              ? "border-mint/30 bg-white/[0.025]"
-                              : "border-line bg-white/[0.01] hover:border-line-strong",
+                              ? "border-mint/35 bg-mint/[0.03]"
+                              : "border-line bg-ink-950/40 hover:border-line-strong",
                         )}
                       >
+                        {isEditing ? (
+                          <span
+                            aria-hidden="true"
+                            className="absolute inset-y-2 left-0 w-0.5 rounded-r-full bg-accent"
+                          />
+                        ) : null}
                         <div className="flex items-center gap-1.5">
                           <span
                             className={cn(
@@ -757,21 +880,21 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                             )}
                             title={prof.configured ? t("common.configured") : t("common.notConfigured")}
                           />
-                          <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-slate-100">
+                          <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-slate-100">
                             {prof.name}
                           </span>
                           {prof.active ? (
-                            <span className="shrink-0 rounded-full border border-accent/40 bg-accent/15 px-1.5 py-0.5 font-mono text-[10px] text-accent">
+                            <span className="shrink-0 rounded-md border border-accent/35 bg-accent/15 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-accent-soft">
                               {t("ai.planActive")}
                             </span>
                           ) : null}
                         </div>
 
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px] font-mono text-slate-400">
-                          <span className="rounded border border-line/80 bg-white/[0.03] px-1.5 py-0.5 uppercase">
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1 font-mono text-[10px] text-slate-400">
+                          <span className="rounded border border-line bg-white/[0.03] px-1.5 py-0.5 uppercase">
                             {prof.protocol || "openai"}
                           </span>
-                          <span className="rounded border border-line/80 bg-white/[0.02] px-1.5 py-0.5">
+                          <span className="rounded border border-line bg-white/[0.02] px-1.5 py-0.5">
                             {t("ai.modelsCount", { count: profModels.length })}
                           </span>
                           {profThinking !== "off" ? (
@@ -803,14 +926,14 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                               <span
                                 key={mId}
                                 className={cn(
-                                  "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[11px]",
-                                  isHidden && "opacity-55",
+                                  "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10.5px]",
+                                  isHidden && "opacity-50",
                                   prof.active && mId === catalog.llm.model
-                                    ? "border-accent/40 bg-accent/10 text-accent"
-                                    : "border-line/70 bg-white/[0.02] text-slate-400",
+                                    ? "border-accent/40 bg-accent/12 text-accent-soft"
+                                    : "border-line/80 bg-white/[0.025] text-slate-400",
                                 )}
                               >
-                                <span className={cn("max-w-[140px] truncate", isHidden && "line-through")}>
+                                <span className={cn("max-w-[132px] truncate", isHidden && "line-through")}>
                                   {mId}
                                 </span>
                                 {modelIsReasoning ? (
@@ -833,7 +956,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                                       : t("ai.modelVisibleInChat")
                                   }
                                   className={cn(
-                                    "rounded p-0.5 transition hover:text-accent disabled:opacity-50",
+                                    "cursor-pointer rounded p-0.5 transition hover:text-accent disabled:opacity-50",
                                     isHidden ? "text-amber" : "text-slate-500",
                                   )}
                                 >
@@ -848,14 +971,14 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                           })}
                         </div>
 
-                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-line/50 pt-2">
+                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-line/60 pt-2">
                           {!prof.active ? (
                             <button
                               type="button"
                               data-testid={`use-plan-${prof.id}`}
                               onClick={() => switchPlan.mutate(prof)}
                               disabled={switchPlan.isPending}
-                              className="rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 text-[12px] text-accent transition hover:bg-accent/20"
+                              className="cursor-pointer rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11.5px] font-medium text-accent transition hover:bg-accent/20"
                             >
                               {t("ai.planUse")}
                             </button>
@@ -868,10 +991,10 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                               setResults((prev) => ({ ...prev, llm: undefined }));
                             }}
                             className={cn(
-                              "rounded-md border px-2 py-0.5 text-[12px] transition",
+                              "cursor-pointer rounded-md border px-2 py-0.5 text-[11.5px] transition",
                               isEditing
-                                ? "border-accent/50 bg-accent/15 text-accent"
-                                : "border-line bg-white/[0.04] text-slate-200 hover:border-line-strong hover:bg-white/[0.08]",
+                                ? "border-accent/50 bg-accent/15 text-accent-soft"
+                                : "border-line bg-white/[0.04] text-slate-300 hover:border-line-strong hover:text-slate-100",
                             )}
                           >
                             {t("common.edit")}
@@ -882,7 +1005,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                               data-testid={`delete-plan-${prof.id}`}
                               onClick={() => deletePlan.mutate(prof.id)}
                               disabled={deletePlan.isPending}
-                              className="ml-auto rounded-md px-1.5 py-0.5 text-[12px] text-rose/80 transition hover:bg-rose/10 hover:text-rose"
+                              className="ml-auto cursor-pointer rounded-md px-1.5 py-0.5 text-[11.5px] text-rose/80 transition hover:bg-rose/10 hover:text-rose"
                             >
                               {t("common.delete")}
                             </button>
@@ -902,9 +1025,9 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                 return (
                   <div
                     data-testid="env-discovered-providers"
-                    className="space-y-1.5 border-t border-line/70 pt-2.5"
+                    className="space-y-2 border-t border-line/70 pt-3"
                   >
-                    <div className="font-mono text-[10px] uppercase tracking-[0.08em] text-slate-500">
+                    <div className="mono-label text-[10px]">
                       {t("ai.envDiscoveredTitle")}
                     </div>
                     {envGroups.map((group) => {
@@ -915,14 +1038,14 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                         <div
                           key={group.profile_id}
                           className={cn(
-                            "flex items-center justify-between gap-2 rounded-lg border border-dashed border-line bg-white/[0.015] px-2.5 py-2",
+                            "flex items-center justify-between gap-2 rounded-xl border border-dashed border-mint/30 bg-mint/[0.03] px-2.5 py-2",
                             groupHidden && "opacity-60",
                           )}
                         >
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
                               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-mint" />
-                              <span className="truncate text-[12px] text-slate-200">
+                              <span className="truncate text-[12px] font-medium text-slate-200">
                                 {group.name}
                               </span>
                               <span className="rounded border border-mint/30 bg-mint/10 px-1 py-0.5 font-mono text-[9px] text-mint">
@@ -947,7 +1070,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                               }
                               title={t("ai.envToggleVisible")}
                               className={cn(
-                                "rounded-md border p-1 transition disabled:opacity-50",
+                                "cursor-pointer rounded-md border p-1 transition disabled:opacity-50",
                                 groupHidden
                                   ? "border-amber/30 bg-amber/10 text-amber hover:border-accent/40 hover:text-accent"
                                   : "border-line bg-white/[0.04] text-slate-300 hover:border-accent/40 hover:text-accent",
@@ -962,7 +1085,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                             <button
                               type="button"
                               onClick={() => handleStartImportEnvGroup(group)}
-                              className="shrink-0 rounded-md border border-line bg-white/[0.04] px-2 py-1 text-[11px] text-slate-200 transition hover:border-accent/40 hover:text-accent"
+                              className="shrink-0 cursor-pointer rounded-md border border-line bg-white/[0.05] px-2 py-1 text-[11px] font-medium text-slate-200 transition hover:border-accent/40 hover:text-accent"
                             >
                               {t("ai.envImportPlan")}
                             </button>
@@ -975,7 +1098,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
               })()}
             </aside>
 
-            {/* 右栏：Provider 配置工作区 */}
+            {/* 右栏：4 分区 Provider 配置工作室 */}
             <div className="min-w-0">
               <ProviderCard
                 kind="llm"
@@ -988,6 +1111,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                 onChange={setLlm}
                 onProvider={(id) => applyProvider("llm", id)}
                 onTest={() => test.mutate("llm")}
+                registryGroups={registryQuery.data?.groups}
                 actions={formActions}
                 keySet={
                   llm.isNewProfile
@@ -1020,43 +1144,51 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
             </div>
           </div>
         ) : null}
+
         {role === "embedding" ? (
-          <>
-            <ProviderCard
-              kind="embedding"
-              title={t("ai.embedding")}
-              draft={embedding}
-              preset={providerOf(catalog, "embedding", embedding.provider)}
-              providers={catalog.catalog.embedding}
-              result={results.embedding}
-              testing={test.isPending && test.variables === "embedding"}
-              onChange={(value) => {
-                setEmbedding(value);
-                setEmbeddingDirty(true);
-              }}
-              onProvider={(id) => applyProvider("embedding", id)}
-              onTest={() => test.mutate("embedding")}
-          actions={formActions}
-              keySet={catalog.embedding.api_key_set}
-              keyHint={catalog.embedding.api_key_hint}
-              extra={
-                <p className="text-[12px] leading-relaxed text-slate-500">
-                  {t("ai.embeddingHint")} · {t("ai.dims", { dim: catalog.embedding.dim })}
-                </p>
-              }
-            />
-          </>
+          <ProviderCard
+            kind="embedding"
+            title={t("ai.embedding")}
+            draft={embedding}
+            preset={providerOf(catalog, "embedding", embedding.provider)}
+            providers={catalog.catalog.embedding}
+            result={results.embedding}
+            testing={test.isPending && test.variables === "embedding"}
+            onChange={(value) => {
+              setEmbedding(value);
+              setEmbeddingDirty(true);
+            }}
+            onProvider={(id) => applyProvider("embedding", id)}
+            onTest={() => test.mutate("embedding")}
+            actions={formActions}
+            keySet={catalog.embedding.api_key_set}
+            keyHint={catalog.embedding.api_key_hint}
+            extra={
+              <div className="flex items-center gap-2 rounded-lg border border-line bg-ink-950/40 px-3 py-2 text-[12px] text-slate-400">
+                <Database className="h-3.5 w-3.5 shrink-0 text-accent" />
+                <span>
+                  {t("ai.embeddingHint")} · <span className="font-mono text-slate-200">{t("ai.dims", { dim: catalog.embedding.dim })}</span>
+                </span>
+              </div>
+            }
+          />
         ) : null}
+
         {role === "web_fetch" ? (
-          <div className="rounded-xl border border-line bg-white/[0.02] p-4 space-y-3">
-            <div>
-              <div className="text-[14px] font-medium text-slate-100">{t("ai.webFetch")}</div>
-              <p className="mt-1 text-[12px] leading-relaxed text-slate-500">
-                {t("ai.webFetchHint")}
-              </p>
+          <section className="panel space-y-4 p-5">
+            <div className="flex items-start gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent/10 text-accent">
+                <Globe className="h-4 w-4" />
+              </span>
+              <div>
+                <div className="text-[14px] font-semibold text-slate-100">{t("ai.webFetch")}</div>
+                <p className="mt-1 text-[12px] leading-relaxed text-slate-400">
+                  {t("ai.webFetchHint")}
+                </p>
+              </div>
             </div>
 
-            <div className="grid gap-3 md:grid-cols-2">
+            <div className="grid gap-4 rounded-xl border border-line bg-ink-950/40 p-4 md:grid-cols-2">
               <div>
                 <Label>{t("ai.webFetchUrl")}</Label>
                 <Input
@@ -1069,27 +1201,37 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                   placeholder={DEFAULT_WEB_FETCH_URL}
                   className="font-mono"
                 />
-                <p className="mt-1 text-[12px] text-slate-500">{t("ai.webFetchUrlHint")}</p>
+                <p className="mt-1.5 text-[11.5px] text-slate-500">{t("ai.webFetchUrlHint")}</p>
               </div>
 
               <div>
                 <Label>{t("ai.apiKey")}</Label>
-                <Input
-                  type="password"
-                  data-testid="web-fetch-key-input"
-                  value={webFetch.apiKey}
-                  onChange={(e) => {
-                    setWebFetch({ ...webFetch, apiKey: e.target.value });
-                    setResults((prev) => ({ ...prev, web_fetch: undefined }));
-                  }}
-                  placeholder={
-                    catalog.web_fetch?.api_key_set && catalog.web_fetch?.api_key_hint
-                      ? t("ai.keySaved", { hint: catalog.web_fetch.api_key_hint })
-                      : t("ai.webFetchKeyPlaceholder")
-                  }
-                  className="font-mono"
-                />
-                <p className="mt-1 text-[12px] text-slate-500">
+                <div className="relative">
+                  <Input
+                    type={showWebFetchKey ? "text" : "password"}
+                    data-testid="web-fetch-key-input"
+                    value={webFetch.apiKey}
+                    onChange={(e) => {
+                      setWebFetch({ ...webFetch, apiKey: e.target.value });
+                      setResults((prev) => ({ ...prev, web_fetch: undefined }));
+                    }}
+                    placeholder={
+                      catalog.web_fetch?.api_key_set && catalog.web_fetch?.api_key_hint
+                        ? t("ai.keySaved", { hint: catalog.web_fetch.api_key_hint })
+                        : t("ai.webFetchKeyPlaceholder")
+                    }
+                    className="pr-9 font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowWebFetchKey((v) => !v)}
+                    aria-label={showWebFetchKey ? "隐藏密钥" : "显示密钥"}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition hover:text-slate-200"
+                  >
+                    {showWebFetchKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[11.5px] text-slate-500">
                   {catalog.web_fetch?.api_key_set && catalog.web_fetch?.api_key_hint
                     ? t("ai.keyEnvHintSaved", { hint: catalog.web_fetch.api_key_hint })
                     : t("ai.webFetchKeyFallbackHint")}
@@ -1097,25 +1239,28 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3.5">
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   variant="secondary"
                   size="sm"
-                  className="text-[13px]"
                   data-testid="web-fetch-test-btn"
                   onClick={() => test.mutate("web_fetch")}
                   loading={test.isPending && test.variables === "web_fetch"}
                 >
+                  <Wifi className="h-3.5 w-3.5" />
                   {t("ai.test")}
                 </Button>
                 {results.web_fetch ? (
                   <span
                     className={cn(
-                      "text-[12px] font-mono",
-                      results.web_fetch.ok ? "text-mint" : "text-rose",
+                      "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11.5px]",
+                      results.web_fetch.ok
+                        ? "border-mint/30 bg-mint/10 text-mint"
+                        : "border-rose/30 bg-rose/10 text-rose",
                     )}
                   >
+                    {results.web_fetch.ok ? <Check className="h-3 w-3" /> : <X className="h-3 w-3" />}
                     {results.web_fetch.ok
                       ? t("ai.testOk", {
                           ms: results.web_fetch.latency_ms,
@@ -1127,22 +1272,24 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
               </div>
               <div className="flex items-center gap-2">{formActions}</div>
             </div>
-          </div>
+          </section>
         ) : null}
       </div>
 
       {embeddingDirty && workspaceId ? (
-        <div className="mt-4 flex items-center gap-2 border-t border-line pt-4">
-          <Button variant="secondary" onClick={() => reindex.mutate()} loading={reindex.isPending}>
+        <div className="panel flex items-center justify-between gap-3 px-4 py-3">
+          <span className="text-[12px] text-slate-300">向量引擎已更改，建议重建代码索引以保持检索一致</span>
+          <Button variant="secondary" size="sm" onClick={() => reindex.mutate()} loading={reindex.isPending}>
             <RefreshCw className="h-3.5 w-3.5" />
             {t("ai.reindex")}
           </Button>
         </div>
       ) : null}
-    </section>
+    </div>
   );
 }
 
+/** 供应商配置工作室：分为供应商画廊、模型矩阵、身份鉴权与高级抽屉 4 大结构区。 */
 function ProviderCard({
   kind,
   title,
@@ -1159,6 +1306,7 @@ function ProviderCard({
   extra,
   children,
   actions,
+  registryGroups,
 }: {
   kind: Kind;
   title: string;
@@ -1175,6 +1323,7 @@ function ProviderCard({
   extra?: React.ReactNode;
   children?: React.ReactNode;
   actions?: React.ReactNode;
+  registryGroups?: RegisteredProviderGroupView[];
 }) {
   const { t } = useI18n();
   const qc = useQueryClient();
@@ -1188,6 +1337,7 @@ function ProviderCard({
   );
   const [customName, setCustomName] = useState("");
   const [newModelInput, setNewModelInput] = useState("");
+  const [showSecret, setShowSecret] = useState(false);
   const [providerCategory, setProviderCategory] = useState<
     "all" | "domestic" | "global" | "gateway"
   >("all");
@@ -1199,6 +1349,7 @@ function ProviderCard({
   useEffect(() => {
     setLiveModels([]);
     setLiveFetchError("");
+    setShowSecret(false);
   }, [draft.profileId, draft.provider]);
 
   const fetchLivePlanModels = async () => {
@@ -1258,82 +1409,105 @@ function ProviderCard({
     });
   };
 
-  // 对齐 DSH：界面留空时凭据可由环境变量提供，提示里写出变量名。
   const envKeys = preset?.env_keys ?? [];
   const envHint = envKeys.length ? envKeys[0] : "";
 
   const protocolSelect = (
     <div>
       <Label>{t("ai.protocol")}</Label>
-      <select
-        aria-label={t("ai.protocol")}
-        data-testid="llm-protocol-select"
-        value={draft.protocol}
-        onChange={(event) => onChange({ ...draft, protocol: event.target.value })}
-        className="h-9 w-full rounded-lg border border-line bg-white/[0.04] px-2.5 text-[13px] text-slate-200 outline-none focus:border-accent/40"
-      >
-        <option value="openai" className="bg-ink-850">OpenAI Chat Completions</option>
-        <option value="responses" className="bg-ink-850">OpenAI Responses</option>
-        <option value="anthropic" className="bg-ink-850">Anthropic Messages</option>
-      </select>
+      <div className="relative">
+        <select
+          aria-label={t("ai.protocol")}
+          data-testid="llm-protocol-select"
+          value={draft.protocol}
+          onChange={(event) => onChange({ ...draft, protocol: event.target.value })}
+          className="h-9 w-full appearance-none rounded-lg border border-line bg-ink-950/75 pl-3 pr-8 text-[13px] text-slate-200 outline-none transition hover:border-line-strong focus:border-accent/55"
+        >
+          <option value="openai" className="bg-ink-850">OpenAI Chat Completions</option>
+          <option value="responses" className="bg-ink-850">OpenAI Responses</option>
+          <option value="anthropic" className="bg-ink-850">Anthropic Messages</option>
+        </select>
+        <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+      </div>
     </div>
   );
 
   return (
-    <div className="rounded-xl border border-line bg-white/[0.02] p-4">
-      <div className="flex items-center justify-between">
-        <span className="text-ui font-medium text-slate-200" style={{ display: "none" }}>{title}</span>
-        {preset?.docs_url ? (
-          <a
-            href={preset.docs_url}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 font-mono text-[12px] uppercase tracking-[0.06em] text-slate-500 transition hover:text-accent"
-          >
-            {t("ai.docs")}
-            <ExternalLink className="h-3 w-3" />
-          </a>
-        ) : null}
+    <div className="panel space-y-4 p-4 sm:p-5">
+      {/* 头部状态条与模式分段开关 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
+        <span className="sr-only">{title}</span>
+        {kind === "llm" ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-accent/35 bg-accent/10 px-2.5 py-1 font-mono text-[11.5px] font-medium text-accent-soft">
+              <Sparkles className="h-3 w-3" />
+              {draft.isNewProfile
+                ? t("ai.planNewBadge")
+                : t("ai.planEditingBadge", {
+                    name:
+                      draft.profileName ||
+                      localize(t, `prov.${draft.provider}.label`, preset?.label ?? draft.provider),
+                  })}
+            </span>
+          </div>
+        ) : (
+          <span className="text-[13.5px] font-semibold text-slate-100">{title}</span>
+        )}
+
+        <div className="ml-auto flex items-center gap-2.5">
+          {kind === "llm" ? (
+            <div className="inline-flex rounded-lg border border-line bg-ink-950/60 p-0.5">
+              {[
+                { custom: false, label: t("ai.tabPreset") },
+                { custom: true, label: t("ai.tabCustom") },
+              ].map((item) => {
+                const active = isCustom === item.custom;
+                return (
+                  <button
+                    key={String(item.custom)}
+                    type="button"
+                    onClick={() => {
+                      if (item.custom) {
+                        const custom = providers.find((provider) => provider.custom);
+                        if (custom) onProvider(custom.id);
+                        return;
+                      }
+                      const firstPreset = providers.find((provider) => !provider.custom);
+                      if (firstPreset) onProvider(firstPreset.id);
+                    }}
+                    aria-pressed={active}
+                    className={cn(
+                      "cursor-pointer rounded-md px-3 py-1 text-[12px] font-medium transition",
+                      active
+                        ? "bg-white/[0.1] text-slate-100 shadow-xs"
+                        : "text-slate-500 hover:text-slate-300",
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {preset?.docs_url ? (
+            <a
+              href={preset.docs_url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-lg border border-line bg-white/[0.03] px-2.5 py-1 font-mono text-[11px] text-slate-400 transition hover:border-accent/40 hover:text-accent-soft"
+            >
+              {t("ai.docs")}
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          ) : null}
+        </div>
       </div>
 
-      <div className="mt-3 space-y-3">
-        {kind === "llm" ? (
-          <div className="inline-flex rounded-lg border border-line bg-white/[0.03] p-0.5">
-            {[
-              { custom: false, label: t("ai.tabPreset") },
-              { custom: true, label: t("ai.tabCustom") },
-            ].map((item) => {
-              const active = isCustom === item.custom;
-              return (
-                <button
-                  key={String(item.custom)}
-                  type="button"
-                  onClick={() => {
-                    if (item.custom) {
-                      const custom = providers.find((provider) => provider.custom);
-                      if (custom) onProvider(custom.id);
-                      return;
-                    }
-                    const preset = providers.find((provider) => !provider.custom);
-                    if (preset) onProvider(preset.id);
-                  }}
-                  aria-pressed={active}
-                  className={cn(
-                    "rounded-md px-3 py-1.5 text-[13px] transition",
-                    active
-                      ? "bg-white/[0.09] text-slate-100"
-                      : "text-slate-500 hover:text-slate-300",
-                  )}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </div>
-        ) : null}
-
-        {isCustom ? (
-          <div className="space-y-2.5">
+      {/* 分区 1：自定义接入或供应商画廊 */}
+      {isCustom ? (
+        <div className="space-y-3 rounded-xl border border-line bg-ink-950/45 p-4">
+          <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <Label>{t("ai.providerId")}</Label>
               <Input
@@ -1343,7 +1517,7 @@ function ProviderCard({
                 className="h-9 font-mono text-[13px]"
                 spellCheck={false}
               />
-              <p className="mt-1 text-[12px] leading-relaxed text-slate-500">
+              <p className="mt-1 text-[11.5px] leading-relaxed text-slate-500">
                 {t("ai.providerIdHint")}
               </p>
             </div>
@@ -1356,19 +1530,21 @@ function ProviderCard({
                 className="h-9 text-[13px]"
               />
             </div>
-            <div>
-              <Label>{t("ai.baseUrl")}</Label>
-              <Input
-                value={draft.baseUrl}
-                onChange={(event) => onChange({ ...draft, baseUrl: event.target.value })}
-                placeholder="https://gateway.example/v1"
-                className="h-9 font-mono text-[13px]"
-                spellCheck={false}
-              />
-              <p className="mt-1 text-[12px] leading-relaxed text-slate-500">
-                {t("ai.baseUrlHint")}
-              </p>
-            </div>
+          </div>
+          <div>
+            <Label>{t("ai.baseUrl")}</Label>
+            <Input
+              value={draft.baseUrl}
+              onChange={(event) => onChange({ ...draft, baseUrl: event.target.value })}
+              placeholder="https://gateway.example/v1"
+              className="h-9 font-mono text-[13px]"
+              spellCheck={false}
+            />
+            <p className="mt-1 text-[11.5px] leading-relaxed text-slate-500">
+              {t("ai.baseUrlHint")}
+            </p>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <Label>{t("ai.model")}</Label>
               <Input
@@ -1382,475 +1558,503 @@ function ProviderCard({
             </div>
             {protocolSelect}
           </div>
-        ) : null}
+        </div>
+      ) : null}
 
-        <div className={isCustom ? "hidden" : undefined}>
-          <Label>{t("ai.provider")}</Label>
-          {kind === "llm" ? (
-            <>
-              <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                <div
-                  role="group"
-                  aria-label={t("ai.providerGridLabel")}
-                  className="inline-flex flex-wrap rounded-lg border border-line bg-white/[0.03] p-0.5"
-                >
-                  {(
-                    [
-                      { id: "all", label: t("ai.catAll") },
-                      { id: "domestic", label: t("ai.catDomestic") },
-                      { id: "global", label: t("ai.catGlobal") },
-                      { id: "gateway", label: t("ai.catGateway") },
-                    ] as const
-                  ).map((cat) => (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      data-testid={`provider-cat-${cat.id}`}
-                      onClick={() => setProviderCategory(cat.id)}
-                      className={cn(
-                        "rounded-md px-2 py-0.5 text-[11px] transition",
-                        providerCategory === cat.id
-                          ? "bg-white/[0.1] text-slate-100"
-                          : "text-slate-500 hover:text-slate-300",
-                      )}
-                    >
-                      {cat.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="relative flex-1 min-w-[130px]">
-                  <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-500" />
-                  <input
-                    type="text"
-                    data-testid="llm-provider-search"
-                    value={providerQuery}
-                    onChange={(event) => setProviderQuery(event.target.value)}
-                    placeholder={t("ai.providerSearchPlaceholder")}
-                    className="h-7 w-full rounded-lg border border-line bg-white/[0.03] pl-6.5 pr-6 text-[11px] text-slate-200 placeholder:text-slate-500 outline-none focus:border-accent/40"
-                    spellCheck={false}
-                  />
-                  {providerQuery ? (
-                    <button
-                      type="button"
-                      onClick={() => setProviderQuery("")}
-                      aria-label={t("common.clear")}
-                      className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  ) : null}
-                </div>
-              </div>
+      <div className={cn("rounded-xl border border-line bg-ink-950/40 p-4", isCustom && "hidden")}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Label className="mb-0">{t("ai.provider")}</Label>
+          <span className="text-[11px] text-slate-500">
+            {isCustom ? t("ai.tabCustomHint") : t("ai.tabPresetHint")}
+          </span>
+        </div>
+        {kind === "llm" ? (
+          <>
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
               <div
                 role="group"
                 aria-label={t("ai.providerGridLabel")}
-                data-testid="llm-provider-grid"
-                className="mt-1.5 grid max-h-60 grid-cols-1 gap-1.5 overflow-y-auto pr-0.5 sm:grid-cols-2"
+                className="inline-flex flex-wrap rounded-lg border border-line bg-ink-900/70 p-0.5"
               >
-                {providers
-                  .filter((p) => {
-                    if (p.custom) return false;
-                    const cat = p.category || "domestic";
-                    const matchesCategory =
-                      providerCategory === "all" ||
-                      cat === providerCategory ||
-                      (providerCategory === "gateway" && cat === "local") ||
-                      (providerCategory === "global" && cat === "primary");
-                    if (!matchesCategory) return false;
-                    const q = providerQuery.trim().toLowerCase();
-                    if (!q) return true;
-                    const label = localize(t, `prov.${p.id}.label`, p.label).toLowerCase();
-                    return (
-                      label.includes(q) ||
-                      p.id.toLowerCase().includes(q) ||
-                      (p.protocol || "openai").toLowerCase().includes(q)
-                    );
-                  })
-                  .map((provider) => {
-                    const selected = draft.provider === provider.id;
-                    const label = localize(t, `prov.${provider.id}.label`, provider.label);
-                    const proto = provider.protocol || "openai";
-                    return (
-                      <button
-                        key={provider.id}
-                        type="button"
-                        data-testid={`provider-card-${provider.id}`}
-                        aria-pressed={selected}
-                        onClick={() => onProvider(provider.id)}
+                {(
+                  [
+                    { id: "all", label: t("ai.catAll") },
+                    { id: "domestic", label: t("ai.catDomestic") },
+                    { id: "global", label: t("ai.catGlobal") },
+                    { id: "gateway", label: t("ai.catGateway") },
+                  ] as const
+                ).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    data-testid={`provider-cat-${cat.id}`}
+                    onClick={() => setProviderCategory(cat.id)}
+                    className={cn(
+                      "cursor-pointer rounded-md px-2.5 py-1 text-[11.5px] font-medium transition",
+                      providerCategory === cat.id
+                        ? "bg-white/[0.1] text-slate-100"
+                        : "text-slate-500 hover:text-slate-300",
+                    )}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+              <div className="relative min-w-[160px] flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+                <input
+                  type="text"
+                  data-testid="llm-provider-search"
+                  value={providerQuery}
+                  onChange={(event) => setProviderQuery(event.target.value)}
+                  placeholder={t("ai.providerSearchPlaceholder")}
+                  className="h-8 w-full rounded-lg border border-line bg-ink-950/75 pl-8 pr-7 text-[12px] text-slate-200 placeholder:text-slate-500 outline-none transition focus:border-accent/50"
+                  spellCheck={false}
+                />
+                {providerQuery ? (
+                  <button
+                    type="button"
+                    onClick={() => setProviderQuery("")}
+                    aria-label={t("common.clear")}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 hover:text-slate-200"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                ) : null}
+              </div>
+            </div>
+
+            <div
+              role="group"
+              aria-label={t("ai.providerGridLabel")}
+              data-testid="llm-provider-grid"
+              className="mt-2.5 grid max-h-60 grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2"
+            >
+              {providers
+                .filter((p) => {
+                  if (p.custom) return false;
+                  const cat = p.category || "domestic";
+                  const matchesCategory =
+                    providerCategory === "all" ||
+                    cat === providerCategory ||
+                    (providerCategory === "gateway" && cat === "local") ||
+                    (providerCategory === "global" && cat === "primary");
+                  if (!matchesCategory) return false;
+                  const q = providerQuery.trim().toLowerCase();
+                  if (!q) return true;
+                  const label = localize(t, `prov.${p.id}.label`, p.label).toLowerCase();
+                  return (
+                    label.includes(q) ||
+                    p.id.toLowerCase().includes(q) ||
+                    (p.protocol || "openai").toLowerCase().includes(q)
+                  );
+                })
+                .map((provider) => {
+                  const selected = draft.provider === provider.id;
+                  const label = localize(t, `prov.${provider.id}.label`, provider.label);
+                  const proto = provider.protocol || "openai";
+                  const initial = (label.trim()[0] || provider.id[0] || "A").toUpperCase();
+                  return (
+                    <button
+                      key={provider.id}
+                      type="button"
+                      data-testid={`provider-card-${provider.id}`}
+                      aria-pressed={selected}
+                      onClick={() => onProvider(provider.id)}
+                      className={cn(
+                        "flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition",
+                        selected
+                          ? "border-accent/55 bg-accent/12 text-slate-100 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
+                          : "border-line bg-ink-900/45 text-slate-300 hover:border-line-strong hover:bg-white/[0.04]",
+                      )}
+                    >
+                      <span
                         className={cn(
-                          "flex flex-col items-start rounded-lg border px-2.5 py-2 text-left transition",
-                          selected
-                            ? "border-accent/55 bg-accent/12 text-slate-100"
-                            : "border-line bg-white/[0.02] text-slate-300 hover:border-line-strong hover:bg-white/[0.05]",
+                          "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border font-mono text-xs font-semibold",
+                          providerAvatarTone(provider.id),
                         )}
                       >
-                        <div className="flex w-full items-center justify-between gap-1">
-                          <span className="truncate text-[12px] font-medium">{label}</span>
-                          {selected ? <Check className="h-3 w-3 shrink-0 text-accent" /> : null}
+                        {initial}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="truncate text-[12.5px] font-semibold">{label}</span>
+                          {selected ? <Check className="h-3.5 w-3.5 shrink-0 text-accent" /> : null}
                         </div>
-                        <div className="mt-0.5 flex w-full items-center gap-1 font-mono text-[10px] text-slate-500">
+                        <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] text-slate-500">
                           <span className="truncate">{provider.id}</span>
                           {provider.models.length > 0 ? (
                             <span className="shrink-0">· {provider.models.length}</span>
                           ) : null}
                           {proto !== "openai" ? (
-                            <span className="ml-auto shrink-0 rounded border border-line/80 bg-white/[0.03] px-1 text-[9px] uppercase text-slate-400">
+                            <span className="ml-auto shrink-0 rounded border border-line bg-white/[0.04] px-1 py-0.5 text-[9px] uppercase text-slate-400">
                               {proto}
                             </span>
                           ) : null}
                         </div>
-                      </button>
-                    );
-                  })}
-              </div>
-              <select
-                aria-label={t("ai.provider")}
-                value={draft.provider}
-                onChange={(event) => onProvider(event.target.value)}
-                className="sr-only"
-              >
-                {providers.map((provider) => (
-                  <option key={provider.id} value={provider.id}>
-                    {localize(t, `prov.${provider.id}.label`, provider.label)}
-                  </option>
-                ))}
-              </select>
-            </>
-          ) : (
-            <div className="relative">
-              <select
-                aria-label={t("ai.provider")}
-                value={draft.provider}
-                onChange={(event) => onProvider(event.target.value)}
-                className="w-full appearance-none rounded-lg border border-line bg-white/[0.03] py-2 pl-2.5 pr-8 text-[13px] text-slate-200 outline-none transition hover:border-line-strong focus:border-accent/40"
-              >
-                {providers.map((provider) => (
-                  <option key={provider.id} value={provider.id} className="bg-ink-850">
-                    {localize(t, `prov.${provider.id}.label`, provider.label)}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
-            </div>
-          )}
-          <p className="mt-1 text-[12px] leading-relaxed text-slate-500">
-            {isCustom ? t("ai.tabCustomHint") : t("ai.tabPresetHint")}
-          </p>
-          {preset?.description ? (
-            <p className="mt-1 text-[12px] leading-relaxed text-slate-500">
-              {localize(t, `prov.${preset.id}.desc`, preset.description)}
-            </p>
-          ) : null}
-        </div>
-
-        {kind === "llm" ? (
-          <div className="space-y-3 rounded-lg border border-line/70 bg-white/[0.015] p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent/10 px-2.5 py-0.5 font-mono text-[12px] text-accent">
-                <Sparkles className="h-3 w-3" />
-                {draft.isNewProfile
-                  ? t("ai.planNewBadge")
-                  : t("ai.planEditingBadge", {
-                      name:
-                        draft.profileName ||
-                        localize(t, `prov.${draft.provider}.label`, preset?.label ?? draft.provider),
-                    })}
-              </span>
-            </div>
-
-            <div>
-              <Label>{t("ai.planName")}</Label>
-              <Input
-                data-testid="llm-plan-name-input"
-                value={draft.profileName ?? ""}
-                onChange={(event) =>
-                  onChange({ ...draft, profileName: event.target.value })
-                }
-                placeholder={t("ai.planNamePlaceholder")}
-                className="h-9 text-[13px]"
-              />
-            </div>
-
-            <div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Label>{t("ai.planModels")}</Label>
-                <button
-                  type="button"
-                  data-testid="llm-plan-fetch-models-btn"
-                  disabled={liveFetching}
-                  onClick={() => void fetchLivePlanModels()}
-                  className="inline-flex items-center gap-1 rounded-md border border-line bg-white/[0.03] px-2 py-0.5 font-mono text-[11px] text-slate-300 transition hover:border-accent/45 hover:text-accent disabled:opacity-50"
-                >
-                  <RefreshCw className={cn("h-3 w-3", liveFetching && "animate-spin text-accent")} />
-                  <span>{liveFetching ? t("ai.liveFetchingBtn") : t("ai.liveFetchBtn")}</span>
-                </button>
-              </div>
-              <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                {dedupeModels(draft.model, draft.models).map((mId) => {
-                  const isPrimary = mId === draft.model;
-                  const reasoning = isReasoningModelId(mId);
-                  return (
-                    <span
-                      key={mId}
-                      className={cn(
-                        "inline-flex items-center gap-1 rounded-md border px-2.5 py-1 font-mono text-[12px] transition",
-                        isPrimary
-                          ? "border-accent/50 bg-accent/15 text-accent font-medium"
-                          : "border-line bg-white/[0.03] text-slate-300 hover:border-line-strong",
-                      )}
-                    >
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onChange({
-                            ...draft,
-                            model: mId,
-                            models: dedupeModels(mId, draft.models),
-                          })
-                        }
-                        title={t("ai.dirUseAsChat")}
-                        className="inline-flex items-center gap-1 truncate"
-                      >
-                        <span>{mId}</span>
-                        {reasoning ? (
-                          <span className="rounded bg-accent/15 px-1 py-0.5 text-[10px] text-accent">
-                            {t("ai.capReasoning")}
-                          </span>
-                        ) : null}
-                      </button>
-                      {isPrimary ? (
-                        <Check className="h-3 w-3 shrink-0 text-accent" />
-                      ) : null}
-                      {dedupeModels(draft.model, draft.models).length > 1 ? (
-                        <button
-                          type="button"
-                          onClick={() => removeModelFromPlan(mId)}
-                          className="ml-0.5 rounded p-0.5 text-slate-500 transition hover:bg-white/[0.08] hover:text-rose"
-                          aria-label={t("common.remove")}
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      ) : null}
-                    </span>
+                      </div>
+                    </button>
                   );
                 })}
-              </div>
-              <p className="mt-1 text-[12px] text-slate-500">{t("ai.planModelsHint")}</p>
+            </div>
+            <select
+              aria-label={t("ai.provider")}
+              value={draft.provider}
+              onChange={(event) => onProvider(event.target.value)}
+              className="sr-only"
+            >
+              {providers.map((provider) => (
+                <option key={provider.id} value={provider.id}>
+                  {localize(t, `prov.${provider.id}.label`, provider.label)}
+                </option>
+              ))}
+            </select>
+          </>
+        ) : (
+          <div className="relative mt-2">
+            <select
+              aria-label={t("ai.provider")}
+              value={draft.provider}
+              onChange={(event) => onProvider(event.target.value)}
+              className="h-9 w-full appearance-none rounded-lg border border-line bg-ink-950/75 pl-3 pr-8 text-[13px] text-slate-200 outline-none transition hover:border-line-strong focus:border-accent/55"
+            >
+              {providers.map((provider) => (
+                <option key={provider.id} value={provider.id} className="bg-ink-850">
+                  {localize(t, `prov.${provider.id}.label`, provider.label)}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+          </div>
+        )}
+        {preset?.description ? (
+          <p className="mt-2.5 text-[12px] leading-relaxed text-slate-500">
+            {localize(t, `prov.${preset.id}.desc`, preset.description)}
+          </p>
+        ) : null}
+      </div>
 
-              {preset && preset.models.length > 0 ? (
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <span className="text-[12px] text-slate-500">{t("ai.planPresetModels")}</span>
-                  {preset.models.map((pm) => {
-                    const included = dedupeModels(draft.model, draft.models).includes(pm.id);
-                    const reasoning = isReasoningModelId(pm.id);
-                    return (
-                      <button
-                        key={pm.id}
-                        type="button"
-                        onClick={() => {
-                          if (included) {
-                            removeModelFromPlan(pm.id);
-                          } else {
-                            addModelToPlan(pm.id);
-                          }
-                        }}
-                        className={cn(
-                          "inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[12px] transition",
-                          included
-                            ? "border-accent/40 bg-accent/10 text-accent"
-                            : "border-line bg-white/[0.02] text-slate-400 hover:border-line-strong hover:text-slate-200",
-                        )}
-                      >
-                        <span>
-                          {included ? "✓ " : "+ "}
-                          {pm.id}
-                        </span>
-                        {reasoning ? (
-                          <Brain className="h-2.5 w-2.5 shrink-0 opacity-80" />
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null}
+      {/* 分区 2：套餐命名、模型矩阵与思考深度 */}
+      {kind === "llm" ? (
+        <div className="space-y-4 rounded-xl border border-line bg-ink-950/40 p-4">
+          <div>
+            <Label>{t("ai.planName")}</Label>
+            <Input
+              data-testid="llm-plan-name-input"
+              value={draft.profileName ?? ""}
+              onChange={(event) =>
+                onChange({ ...draft, profileName: event.target.value })
+              }
+              placeholder={t("ai.planNamePlaceholder")}
+              className="h-9 text-[13px]"
+            />
+          </div>
 
-              {liveFetchError ? (
-                <p
-                  data-testid="llm-plan-live-error"
-                  className="mt-2 font-mono text-[11px] text-rose"
-                >
-                  {t("ai.liveFetchFailed")}: {liveFetchError}
-                </p>
-              ) : null}
-
-              {liveModels.length > 0 ? (
-                <div
-                  data-testid="llm-plan-live-models"
-                  className="mt-2 rounded-lg border border-accent/25 bg-accent/[0.04] p-2 space-y-1.5"
-                >
-                  <div className="text-[11px] text-slate-400">
-                    {t("ai.liveFetchedList", { count: liveModels.length })}
-                  </div>
-                  <div className="flex max-h-36 flex-wrap items-center gap-1.5 overflow-y-auto">
-                    {liveModels.map((lm) => {
-                      const included = dedupeModels(draft.model, draft.models).includes(lm.model_id);
-                      const reasoning = lm.is_reasoning ?? isReasoningModelId(lm.model_id);
-                      return (
-                        <button
-                          key={lm.model_id}
-                          type="button"
-                          onClick={() => {
-                            if (included) {
-                              removeModelFromPlan(lm.model_id);
-                            } else {
-                              addModelToPlan(lm.model_id);
-                            }
-                          }}
-                          className={cn(
-                            "inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[11px] transition",
-                            included
-                              ? "border-accent/45 bg-accent/15 text-accent"
-                              : "border-line bg-white/[0.03] text-slate-300 hover:border-line-strong",
-                          )}
-                        >
-                          <span>
-                            {included ? "✓ " : "+ "}
-                            {lm.model_id}
-                          </span>
-                          {lm.suggested_context_tokens ? (
-                            <span className="text-[9px] text-slate-500">
-                              {Math.round(lm.suggested_context_tokens / 1000)}K
-                            </span>
-                          ) : null}
-                          {reasoning ? <Brain className="h-2.5 w-2.5 shrink-0 opacity-80" /> : null}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : null}
-
-              <div className="mt-2 flex items-center gap-1.5">
-                <Input
-                  data-testid="llm-plan-add-model-input"
-                  value={newModelInput}
-                  onChange={(event) => setNewModelInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && newModelInput.trim()) {
-                      event.preventDefault();
-                      addModelToPlan(newModelInput);
-                    }
-                  }}
-                  placeholder={t("ai.planAddModelPlaceholder")}
-                  className="h-8 font-mono text-[12px]"
-                  spellCheck={false}
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  className="text-[13px]"
-                  data-testid="llm-plan-add-model-btn"
-                  disabled={!newModelInput.trim()}
-                  onClick={() => addModelToPlan(newModelInput)}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  {t("ai.planAddModelBtn")}
-                </Button>
-              </div>
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label className="mb-0">{t("ai.planModels")}</Label>
+              <button
+                type="button"
+                data-testid="llm-plan-fetch-models-btn"
+                disabled={liveFetching}
+                onClick={() => void fetchLivePlanModels()}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-white/[0.04] px-2.5 py-1 font-mono text-[11px] font-medium text-slate-200 transition hover:border-accent/45 hover:text-accent disabled:opacity-50"
+              >
+                <RefreshCw className={cn("h-3 w-3", liveFetching && "animate-spin text-accent")} />
+                <span>{liveFetching ? t("ai.liveFetchingBtn") : t("ai.liveFetchBtn")}</span>
+              </button>
             </div>
 
-            <div data-testid="llm-thinking-level-group">
-              <Label>{t("ai.thinkingLevel")}</Label>
-              <div
-                role="group"
-                aria-label={t("ai.thinkingLevel")}
-                className="mt-1 inline-flex flex-wrap rounded-lg border border-line bg-white/[0.03] p-0.5"
-              >
-                {(
-                  [
-                    { value: "off", label: t("ai.thinkingOff") },
-                    { value: "low", label: t("ai.thinkingLow") },
-                    { value: "medium", label: t("ai.thinkingMedium") },
-                    { value: "high", label: t("ai.thinkingHigh") },
-                  ] as const
-                ).map((item) => {
-                  const active = draft.thinkingLevel === item.value;
-                  return (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              {dedupeModels(draft.model, draft.models).map((mId) => {
+                const isPrimary = mId === draft.model;
+                const reasoning = isReasoningModelId(mId);
+                return (
+                  <span
+                    key={mId}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[12px] transition",
+                      isPrimary
+                        ? "border-accent/55 bg-accent/15 font-medium text-accent-soft shadow-[var(--shadow-accent)]"
+                        : "border-line bg-ink-900/60 text-slate-300 hover:border-line-strong",
+                    )}
+                  >
                     <button
-                      key={item.value}
                       type="button"
-                      data-testid={`thinking-level-${item.value}`}
-                      aria-pressed={active}
                       onClick={() =>
                         onChange({
                           ...draft,
-                          thinkingLevel: item.value,
-                          thinkingLevelDirty: true,
+                          model: mId,
+                          models: dedupeModels(mId, draft.models),
                         })
                       }
+                      title={t("ai.dirUseAsChat")}
+                      className="inline-flex cursor-pointer items-center gap-1 truncate"
+                    >
+                      <span>{mId}</span>
+                      {reasoning ? (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-accent/15 px-1 py-0.5 text-[9.5px] text-accent">
+                          <Brain className="h-2.5 w-2.5" />
+                          {t("ai.capReasoning")}
+                        </span>
+                      ) : null}
+                    </button>
+                    {isPrimary ? <Check className="h-3 w-3 shrink-0 text-accent" /> : null}
+                    {dedupeModels(draft.model, draft.models).length > 1 ? (
+                      <button
+                        type="button"
+                        onClick={() => removeModelFromPlan(mId)}
+                        className="ml-0.5 cursor-pointer rounded p-0.5 text-slate-500 transition hover:bg-white/[0.08] hover:text-rose"
+                        aria-label={t("common.remove")}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    ) : null}
+                  </span>
+                );
+              })}
+            </div>
+            <p className="mt-1.5 text-[11.5px] text-slate-500">{t("ai.planModelsHint")}</p>
+
+            {preset && preset.models.length > 0 ? (
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                <span className="text-[11.5px] text-slate-500">{t("ai.planPresetModels")}</span>
+                {preset.models.map((pm) => {
+                  const included = dedupeModels(draft.model, draft.models).includes(pm.id);
+                  const reasoning = isReasoningModelId(pm.id);
+                  return (
+                    <button
+                      key={pm.id}
+                      type="button"
+                      onClick={() => {
+                        if (included) removeModelFromPlan(pm.id);
+                        else addModelToPlan(pm.id);
+                      }}
                       className={cn(
-                        "rounded-md px-2.5 py-1 text-[12px] transition",
-                        active
-                          ? "bg-accent/15 text-accent font-medium"
-                          : "text-slate-500 hover:text-slate-300",
+                        "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11.5px] transition",
+                        included
+                          ? "border-accent/40 bg-accent/10 text-accent-soft"
+                          : "border-line bg-white/[0.02] text-slate-400 hover:border-line-strong hover:text-slate-200",
                       )}
                     >
-                      {item.label}
+                      <span>
+                        {included ? "✓ " : "+ "}
+                        {pm.id}
+                      </span>
+                      {reasoning ? <Brain className="h-2.5 w-2.5 shrink-0 opacity-80" /> : null}
                     </button>
                   );
                 })}
               </div>
-              <p className="mt-1 text-[12px] leading-relaxed text-slate-500">
-                {isReasoningModelId(draft.model)
-                  ? t("ai.thinkingLevelHint")
-                  : t("ai.thinkingNonReasoningHint")}
+            ) : null}
+
+            {liveFetchError ? (
+              <p
+                data-testid="llm-plan-live-error"
+                className="mt-2 rounded-lg border border-rose/30 bg-rose/10 px-2.5 py-1.5 font-mono text-[11px] text-rose"
+              >
+                {t("ai.liveFetchFailed")}: {liveFetchError}
               </p>
+            ) : null}
+
+            {liveModels.length > 0 ? (
+              <div
+                data-testid="llm-plan-live-models"
+                className="mt-2.5 space-y-2 rounded-xl border border-accent/25 bg-accent/[0.04] p-3"
+              >
+                <div className="text-[11.5px] font-medium text-slate-300">
+                  {t("ai.liveFetchedList", { count: liveModels.length })}
+                </div>
+                <div className="flex max-h-36 flex-wrap items-center gap-1.5 overflow-y-auto">
+                  {liveModels.map((lm) => {
+                    const included = dedupeModels(draft.model, draft.models).includes(lm.model_id);
+                    const reasoning = lm.is_reasoning ?? isReasoningModelId(lm.model_id);
+                    return (
+                      <button
+                        key={lm.model_id}
+                        type="button"
+                        onClick={() => {
+                          if (included) removeModelFromPlan(lm.model_id);
+                          else addModelToPlan(lm.model_id);
+                        }}
+                        className={cn(
+                          "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] transition",
+                          included
+                            ? "border-accent/45 bg-accent/15 text-accent-soft"
+                            : "border-line bg-white/[0.03] text-slate-300 hover:border-line-strong",
+                        )}
+                      >
+                        <span>
+                          {included ? "✓ " : "+ "}
+                          {lm.model_id}
+                        </span>
+                        {lm.suggested_context_tokens ? (
+                          <span className="text-[9px] text-slate-500">
+                            {Math.round(lm.suggested_context_tokens / 1000)}K
+                          </span>
+                        ) : null}
+                        {reasoning ? <Brain className="h-2.5 w-2.5 shrink-0 opacity-80" /> : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            <div className="mt-2.5 flex items-center gap-2">
+              <Input
+                data-testid="llm-plan-add-model-input"
+                value={newModelInput}
+                onChange={(event) => setNewModelInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && newModelInput.trim()) {
+                    event.preventDefault();
+                    addModelToPlan(newModelInput);
+                  }
+                }}
+                placeholder={t("ai.planAddModelPlaceholder")}
+                className="h-8 font-mono text-[12px]"
+                spellCheck={false}
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="h-8 shrink-0 text-[12px]"
+                data-testid="llm-plan-add-model-btn"
+                disabled={!newModelInput.trim()}
+                onClick={() => addModelToPlan(newModelInput)}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {t("ai.planAddModelBtn")}
+              </Button>
             </div>
           </div>
-        ) : null}
+
+          <div data-testid="llm-thinking-level-group" className="border-t border-line/60 pt-3">
+            <Label>{t("ai.thinkingLevel")}</Label>
+            {(() => {
+              const liveMatch = liveModels.find((m) => m.model_id === draft.model);
+              const liveLevels = buildThinkingLevelsFromRaw(liveMatch?.reasoning_levels);
+              const regGroup = (registryGroups ?? []).find(
+                (g) => g.profile_id === (draft.profileId || draft.provider),
+              );
+              const regModel = regGroup?.models.find((m) => m.model_id === draft.model);
+              const regLevels =
+                regModel?.supported_thinking_levels && regModel.supported_thinking_levels.length > 0
+                  ? regModel.supported_thinking_levels
+                  : null;
+              const isReasoning =
+                liveMatch?.is_reasoning ??
+                regModel?.is_reasoning ??
+                isReasoningModelId(draft.model);
+              const availableLevels: ThinkingLevel[] =
+                liveLevels ??
+                regLevels ??
+                (isReasoning ? ["off", "minimal", "low", "medium", "high"] : ["off"]);
+              const effectiveSelected = availableLevels.includes(draft.thinkingLevel)
+                ? draft.thinkingLevel
+                : (availableLevels[0] ?? "off");
+              return (
+                <>
+                  <div
+                    role="group"
+                    aria-label={t("ai.thinkingLevel")}
+                    className="mt-1 inline-flex flex-wrap gap-1 rounded-xl border border-line bg-ink-900/70 p-1"
+                  >
+                    {availableLevels.map((lvl) => {
+                      const active = effectiveSelected === lvl;
+                      return (
+                        <button
+                          key={lvl}
+                          type="button"
+                          data-testid={`thinking-level-${lvl}`}
+                          aria-pressed={active}
+                          disabled={availableLevels.length <= 1}
+                          onClick={() =>
+                            onChange({
+                              ...draft,
+                              thinkingLevel: lvl,
+                              thinkingLevelDirty: true,
+                            })
+                          }
+                          className={cn(
+                            "rounded-lg px-3 py-1.5 text-[12px] font-medium transition",
+                            availableLevels.length > 1 ? "cursor-pointer" : "cursor-default",
+                            active
+                              ? "bg-accent/18 text-accent-soft shadow-xs"
+                              : "text-slate-500 hover:text-slate-200",
+                          )}
+                        >
+                          {t(thinkingLabelKey(lvl))}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-1.5 text-[11.5px] leading-relaxed text-slate-500">
+                    {!isReasoning && availableLevels.length === 1 && availableLevels[0] === "off"
+                      ? t("ai.thinkingNonReasoningHint")
+                      : availableLevels.length === 1
+                        ? t("chat.thinkingFixedTooltip", {
+                            level: t(thinkingLabelKey(availableLevels[0]!)),
+                          })
+                        : t("ai.thinkingLevelHint")}
+                  </p>
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      ) : null}
+
+      {/* 分区 3：身份鉴权与安全凭据 */}
+      <div className="space-y-3 rounded-xl border border-line bg-ink-950/40 p-4">
+        <div className="flex items-center gap-2 text-[12px] font-semibold text-slate-200">
+          <KeyRound className="h-3.5 w-3.5 text-accent" />
+          <span>{t("ai.authType")}</span>
+        </div>
 
         {kind === "llm" ? (
-          <div>
-            <Label>{t("ai.authType")}</Label>
-            <div
-              role="group"
-              aria-label={t("ai.authType")}
-              className="inline-flex flex-wrap rounded-lg border border-line bg-white/[0.03] p-0.5"
-            >
-              {(
-                [
-                  { value: "api_key", label: t("ai.authApiKey") },
-                  { value: "oauth", label: t("ai.authOauth") },
-                  { value: "none", label: t("ai.authNone") },
-                ] as const
-              ).map((item) => {
-                const active = draft.authType === item.value;
-                return (
-                  <button
-                    key={item.value}
-                    type="button"
-                    onClick={() => onChange({ ...draft, authType: item.value })}
-                    aria-pressed={active}
-                    data-testid={`auth-type-${item.value}`}
-                    className={cn(
-                      "rounded-md px-2.5 py-1 text-[13px] transition",
-                      active
-                        ? "bg-white/[0.09] text-slate-100"
-                        : "text-slate-500 hover:text-slate-300",
-                    )}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
-            </div>
+          <div
+            role="group"
+            aria-label={t("ai.authType")}
+            className="inline-flex flex-wrap rounded-lg border border-line bg-ink-900/70 p-0.5"
+          >
+            {(
+              [
+                { value: "api_key", label: t("ai.authApiKey") },
+                { value: "oauth", label: t("ai.authOauth") },
+                { value: "none", label: t("ai.authNone") },
+              ] as const
+            ).map((item) => {
+              const active = draft.authType === item.value;
+              return (
+                <button
+                  key={item.value}
+                  type="button"
+                  onClick={() => onChange({ ...draft, authType: item.value })}
+                  aria-pressed={active}
+                  data-testid={`auth-type-${item.value}`}
+                  className={cn(
+                    "cursor-pointer rounded-md px-3 py-1 text-[12.5px] font-medium transition",
+                    active
+                      ? "bg-white/[0.1] text-slate-100"
+                      : "text-slate-500 hover:text-slate-300",
+                  )}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
           </div>
         ) : null}
 
         {kind === "llm" ? (
           draft.authType === "none" ? (
-            <p className="text-[12px] leading-relaxed text-slate-500" data-testid="auth-none-hint">
+            <p
+              className="rounded-lg border border-line bg-ink-900/40 px-3 py-2 text-[12px] leading-relaxed text-slate-400"
+              data-testid="auth-none-hint"
+            >
               {t("ai.authNoneHint")}
             </p>
           ) : draft.authType === "oauth" ? (
@@ -1858,17 +2062,27 @@ function ProviderCard({
               <Label hint={keySet && keyHint ? t("ai.keySaved", { hint: keyHint }) : undefined}>
                 {t("ai.oauthToken")}
               </Label>
-              <Input
-                type="password"
-                aria-label={t("ai.oauthToken")}
-                value={draft.apiKey}
-                onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
-                placeholder={keySet ? "••••••••" : t("ai.oauthTokenPlaceholder")}
-                className="h-9 font-mono text-[13px]"
-                autoComplete="off"
-                spellCheck={false}
-              />
-              <p className="mt-1 text-[12px] leading-relaxed text-slate-500">
+              <div className="relative">
+                <Input
+                  type={showSecret ? "text" : "password"}
+                  aria-label={t("ai.oauthToken")}
+                  value={draft.apiKey}
+                  onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
+                  placeholder={keySet ? "••••••••" : t("ai.oauthTokenPlaceholder")}
+                  className="h-9 pr-9 font-mono text-[13px]"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowSecret((v) => !v)}
+                  aria-label={showSecret ? "隐藏令牌" : "显示令牌"}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition hover:text-slate-200"
+                >
+                  {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+              <p className="mt-1.5 text-[11.5px] leading-relaxed text-slate-500">
                 {keySet
                   ? t("ai.oauthSavedHint", { hint: keyHint ?? "••••" })
                   : t("ai.oauthHint")}
@@ -1879,26 +2093,36 @@ function ProviderCard({
               <Label hint={keySet && keyHint ? t("ai.keySaved", { hint: keyHint }) : undefined}>
                 {t("ai.apiKey")}
               </Label>
-              <Input
-                type="password"
-                aria-label={t("ai.apiKey")}
-                value={draft.apiKey}
-                onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
-                placeholder={
-                  keySet
-                    ? "••••••••"
-                    : envHint
-                      ? t("ai.keyEnvPlaceholderNamed", { env: envHint })
-                      : t("ai.keyEnvPlaceholder")
-                }
-                className="h-9 font-mono text-[13px]"
-                autoComplete="off"
-                spellCheck={false}
-              />
+              <div className="relative">
+                <Input
+                  type={showSecret ? "text" : "password"}
+                  aria-label={t("ai.apiKey")}
+                  value={draft.apiKey}
+                  onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
+                  placeholder={
+                    keySet
+                      ? "••••••••"
+                      : envHint
+                        ? t("ai.keyEnvPlaceholderNamed", { env: envHint })
+                        : t("ai.keyEnvPlaceholder")
+                  }
+                  className="h-9 pr-9 font-mono text-[13px]"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowSecret((v) => !v)}
+                  aria-label={showSecret ? "隐藏密钥" : "显示密钥"}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition hover:text-slate-200"
+                >
+                  {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
               <p
                 className={cn(
-                  "mt-1 text-[12px] leading-relaxed",
-                  keySet ? "text-slate-500" : envHint ? "text-amber/80" : "text-slate-500",
+                  "mt-1.5 text-[11.5px] leading-relaxed",
+                  keySet ? "text-slate-500" : envHint ? "text-amber/85" : "text-slate-500",
                 )}
               >
                 {keySet
@@ -1914,26 +2138,36 @@ function ProviderCard({
             <Label hint={keySet && keyHint ? t("ai.keySaved", { hint: keyHint }) : undefined}>
               {t("ai.apiKey")}
             </Label>
-            <Input
-              type="password"
-              aria-label={t("ai.apiKey")}
-              value={draft.apiKey}
-              onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
-              placeholder={
-                keySet
-                  ? "••••••••"
-                  : envHint
-                    ? t("ai.keyEnvPlaceholderNamed", { env: envHint })
-                    : t("ai.keyEnvPlaceholder")
-              }
-              className="h-9 font-mono text-[13px]"
-              autoComplete="off"
-              spellCheck={false}
-            />
+            <div className="relative">
+              <Input
+                type={showSecret ? "text" : "password"}
+                aria-label={t("ai.apiKey")}
+                value={draft.apiKey}
+                onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
+                placeholder={
+                  keySet
+                    ? "••••••••"
+                    : envHint
+                      ? t("ai.keyEnvPlaceholderNamed", { env: envHint })
+                      : t("ai.keyEnvPlaceholder")
+                }
+                className="h-9 pr-9 font-mono text-[13px]"
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <button
+                type="button"
+                onClick={() => setShowSecret((v) => !v)}
+                aria-label={showSecret ? "隐藏密钥" : "显示密钥"}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition hover:text-slate-200"
+              >
+                {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
+            </div>
             <p
               className={cn(
-                "mt-1 text-[12px] leading-relaxed",
-                keySet ? "text-slate-500" : envHint ? "text-amber/80" : "text-slate-500",
+                "mt-1.5 text-[11.5px] leading-relaxed",
+                keySet ? "text-slate-500" : envHint ? "text-amber/85" : "text-slate-500",
               )}
             >
               {keySet
@@ -1944,27 +2178,30 @@ function ProviderCard({
             </p>
           </div>
         ) : (
-          <p className="text-[12px] text-slate-600">{t("ai.keyOptional")}</p>
+          <p className="text-[12px] text-slate-500">{t("ai.keyOptional")}</p>
         )}
+      </div>
 
-        {/* 自定义设置（默认折叠）：协议、API 地址与模型目录 */}
-        <div className={cn("rounded-lg border border-line/70", isCustom && "hidden")}>
+      {/* 分区 4：高级折叠抽屉 */}
+      <div className="space-y-2.5">
+        <div className={cn("overflow-hidden rounded-xl border border-line bg-ink-950/35", isCustom && "hidden")}>
           <button
             type="button"
             onClick={() => setCustomOpen((value) => !value)}
             aria-expanded={customOpen}
-            className="flex w-full items-center gap-1 px-3 py-2 text-left text-[13px] text-slate-300 transition hover:text-slate-100"
+            className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2.5 text-left text-[12.5px] font-medium text-slate-300 transition hover:bg-white/[0.025] hover:text-slate-100"
           >
+            <SlidersHorizontal className="h-3.5 w-3.5 text-accent/80" />
+            <span className="flex-1">{t("ai.customSettings")}</span>
             <ChevronDown
               className={cn(
-                "h-3 w-3 shrink-0 text-slate-500 transition",
+                "h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform",
                 customOpen ? "rotate-0" : "-rotate-90",
               )}
             />
-            {t("ai.customSettings")}
           </button>
           {customOpen ? (
-            <div className="space-y-2.5 border-t border-line/60 px-3 py-2.5">
+            <div className="space-y-3 border-t border-line/70 bg-ink-900/35 px-4 py-3">
               {kind === "llm" ? protocolSelect : null}
               <div>
                 <Label>{t("ai.baseUrl")}</Label>
@@ -1976,7 +2213,7 @@ function ProviderCard({
                   className="h-9 font-mono text-[13px]"
                   spellCheck={false}
                 />
-                <p className="mt-1 text-[12px] leading-relaxed text-slate-500">
+                <p className="mt-1 text-[11.5px] leading-relaxed text-slate-500">
                   {t("ai.baseUrlHint")}
                 </p>
               </div>
@@ -1985,87 +2222,94 @@ function ProviderCard({
           ) : null}
         </div>
 
-        {/* 按角色模型路由（仅 LLM 角色，预设与自定义模式共用） */}
         {kind === "llm" ? (
-          <div className="rounded-lg border border-line/70">
+          <div className="overflow-hidden rounded-xl border border-line bg-ink-950/35">
             <button
               type="button"
               onClick={() => setRoleModelsOpen((value) => !value)}
               aria-expanded={roleModelsOpen}
-              className="flex w-full items-center gap-1 px-3 py-2 text-left text-[13px] text-slate-300 transition hover:text-slate-100"
+              className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2.5 text-left text-[12.5px] font-medium text-slate-300 transition hover:bg-white/[0.025] hover:text-slate-100"
             >
+              <Layers className="h-3.5 w-3.5 text-accent/80" />
+              <span className="flex-1">{t("ai.roleModelsTitle")}</span>
               <ChevronDown
                 className={cn(
-                  "h-3 w-3 shrink-0 text-slate-500 transition",
+                  "h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform",
                   roleModelsOpen ? "rotate-0" : "-rotate-90",
                 )}
               />
-              <span>{t("ai.roleModelsTitle")}</span>
             </button>
             {roleModelsOpen ? (
-              <div className="space-y-2.5 border-t border-line/60 px-3 py-2.5">
+              <div className="space-y-3 border-t border-line/70 bg-ink-900/35 px-4 py-3">
                 <p className="text-[12px] leading-relaxed text-slate-500">
                   {t("ai.roleModelsHint")}
                 </p>
-                {ROLE_MODEL_FIELDS.map((field) => (
-                  <div key={field.key}>
-                    <Label>{t(field.labelKey)}</Label>
-                    <Input
-                      aria-label={t(field.labelKey)}
-                      data-testid={`role-model-${field.key}`}
-                      value={draft.roleModels[field.key]}
-                      onChange={(event) =>
-                        onChange({
-                          ...draft,
-                          roleModels: {
-                            ...draft.roleModels,
-                            [field.key]: event.target.value,
-                          },
-                        })
-                      }
-                      placeholder={t("ai.roleModelPlaceholder")}
-                      className="h-9 font-mono text-[13px]"
-                      spellCheck={false}
-                    />
-                  </div>
-                ))}
+                <div className="grid gap-3 sm:grid-cols-3">
+                  {ROLE_MODEL_FIELDS.map((field) => (
+                    <div key={field.key}>
+                      <Label>{t(field.labelKey)}</Label>
+                      <Input
+                        aria-label={t(field.labelKey)}
+                        data-testid={`role-model-${field.key}`}
+                        value={draft.roleModels[field.key]}
+                        onChange={(event) =>
+                          onChange({
+                            ...draft,
+                            roleModels: {
+                              ...draft.roleModels,
+                              [field.key]: event.target.value,
+                            },
+                          })
+                        }
+                        placeholder={t("ai.roleModelPlaceholder")}
+                        className="h-9 font-mono text-[12.5px]"
+                        spellCheck={false}
+                      />
+                    </div>
+                  ))}
+                </div>
               </div>
             ) : null}
           </div>
         ) : null}
+      </div>
 
-        {isCustom ? (
-          <p className="text-[12px] leading-relaxed text-slate-500">{t("ai.customHint")}</p>
-        ) : null}
-        {extra}
+      {isCustom ? (
+        <p className="text-[12px] leading-relaxed text-slate-500">{t("ai.customHint")}</p>
+      ) : null}
+      {extra}
 
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Button
-            size="sm"
-            variant="secondary"
-            className="text-[13px]"
-            onClick={onTest}
-            loading={testing}
+      {/* 底部操作条：连通性测试 + 状态结果 + 保存/取消 */}
+      <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3.5">
+        <Button
+          size="sm"
+          variant="secondary"
+          className="text-[12.5px]"
+          onClick={onTest}
+          loading={testing}
+        >
+          <Wifi className="h-3.5 w-3.5" />
+          {testing ? t("ai.testing") : t("ai.test")}
+        </Button>
+        {result ? (
+          <span
+            className={cn(
+              "inline-flex min-w-0 items-center gap-1.5 truncate rounded-md border px-2.5 py-1 font-mono text-[11.5px]",
+              result.ok
+                ? "border-mint/30 bg-mint/10 text-mint"
+                : "border-rose/30 bg-rose/10 text-rose",
+            )}
+            title={result.detail}
           >
-            <Sparkles className="h-3 w-3" />
-            {testing ? t("ai.testing") : t("ai.test")}
-          </Button>
-          {result ? (
-            <span
-              className={cn(
-                "inline-flex min-w-0 items-center gap-1 truncate font-mono text-[12px]",
-                result.ok ? "text-mint" : "text-rose",
-              )}
-              title={result.detail}
-            >
-              {result.ok ? <Check className="h-3 w-3" /> : <X className="h-3 w-3" />}
+            {result.ok ? <Check className="h-3 w-3 shrink-0" /> : <X className="h-3 w-3 shrink-0" />}
+            <span className="truncate">
               {result.ok
                 ? t("ai.testOk", { ms: result.latency_ms, detail: result.detail })
                 : `${t("ai.testFailed")} · ${result.detail}`}
             </span>
-          ) : null}
-          {actions ? <span className="ml-auto flex items-center gap-2">{actions}</span> : null}
-        </div>
+          </span>
+        ) : null}
+        {actions ? <span className="ml-auto flex items-center gap-2">{actions}</span> : null}
       </div>
     </div>
   );

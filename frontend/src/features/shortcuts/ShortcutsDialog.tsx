@@ -127,23 +127,27 @@ export function ShortcutsDialog({
 
       <div>
         {rows.length === 0 ? (
-          <p className="px-4 py-6 text-center text-meta text-slate-500">{t("set.shortcutEmpty")}</p>
+          <p className="px-4 py-8 text-center text-meta text-slate-500">{t("set.shortcutEmpty")}</p>
         ) : (
           rows.map((command) => {
             const isEditing = editing === command.id;
+            const parts = formatCombo(bindings[command.id] ?? "")
+              .split("+")
+              .map((part) => part.trim())
+              .filter(Boolean);
             return (
               <div
                 key={command.id}
                 className={cn(
-                  "group flex items-center gap-2 border-b border-line/60 px-4 py-2.5 last:border-b-0",
-                  isEditing && "bg-accent/[0.06]",
+                  "group flex items-center gap-2.5 border-b border-line/60 px-4 py-2.5 transition last:border-b-0",
+                  isEditing ? "bg-accent/[0.08]" : "hover:bg-white/[0.025]",
                 )}
               >
                 <span className="min-w-0 flex-1 truncate text-[13px] text-slate-200">
                   {t(command.labelKey)}
                 </span>
                 {isEditing ? (
-                  <span className="font-mono text-tiny text-accent">
+                  <span className="animate-pulse rounded-md border border-accent/45 bg-accent/15 px-2 py-0.5 font-mono text-tiny font-medium text-accent-soft">
                     {t("set.shortcutPressKey")}
                   </span>
                 ) : (
@@ -156,13 +160,20 @@ export function ShortcutsDialog({
                       }}
                       title={t("set.shortcutEdit")}
                       aria-label={`${t("set.shortcutEdit")} ${t(command.labelKey)}`}
-                      className="rounded p-1 text-slate-600 opacity-0 transition hover:bg-white/[0.06] hover:text-slate-200 group-hover:opacity-100"
+                      className="cursor-pointer rounded-md p-1 text-slate-500 opacity-0 transition hover:bg-white/[0.08] hover:text-slate-100 group-hover:opacity-100"
                     >
                       <Pencil className="h-3 w-3" />
                     </button>
-                    <kbd className="min-w-[5.5rem] rounded border border-line bg-ink-950/50 px-1.5 py-0.5 text-right font-mono text-tiny text-slate-400">
-                      {formatCombo(bindings[command.id] ?? "")}
-                    </kbd>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {parts.map((keyPart, idx) => (
+                        <kbd
+                          key={`${command.id}-${idx}`}
+                          className="min-w-[1.5rem] rounded-md border border-line-strong bg-ink-950/75 px-1.5 py-0.5 text-center font-mono text-tiny text-slate-300 shadow-[inset_0_-1px_0_0_rgba(0,0,0,0.35)]"
+                        >
+                          {keyPart}
+                        </kbd>
+                      ))}
+                    </div>
                   </>
                 )}
               </div>

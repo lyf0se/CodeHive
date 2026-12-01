@@ -243,10 +243,27 @@ def _to_responses_input(messages: Sequence[LLMMessage]) -> list[dict[str, Any]]:
 
 
 _THINKING_BUDGETS: dict[str, int] = {
+    "minimal": 1024,
     "low": 2048,
     "medium": 8192,
     "high": 16384,
+    "xhigh": 24576,
+    "max": 32768,
 }
+
+
+def _mapped_thinking_value(
+    capabilities: ModelCapabilities | None,
+    level: str,
+) -> tuple[str | None, bool]:
+    """按模型 `thinking_level_map` 把统一档位映射为上游枚举，同时返回是否允许关闭思考。"""
+    level_map = getattr(capabilities, "thinking_level_map", None) if capabilities else None
+    if level_map is None:
+        return (None if level == "off" else level), True
+    off_allowed = level_map.get("off") is not None
+    if level not in level_map:
+        return (None if level == "off" else level), off_allowed
+    return level_map[level], off_allowed
 
 
 def build_wire_request(
@@ -279,10 +296,12 @@ def build_wire_request(
     clamped_thinking = (
         clamp_thinking_level(capabilities, raw_thinking) if capabilities is not None else "off"
     )
+    mapped_thinking, off_allowed = _mapped_thinking_value(capabilities, clamped_thinking)
 
     if proto == "anthropic":
         effective_max_tokens = max_tokens or 8192
-        if clamped_thinking != "off":
+        use_adaptive = bool(compat is not None and compat.force_adaptive_thinking)
+        if clamped_thinking != "off" and not use_adaptive:
             budget = _THINKING_BUDGETS.get(clamped_thinking, 8192)
             effective_max_tokens = max(effective_max_tokens, budget + 1024)
         payload: dict[str, Any] = {
@@ -292,10 +311,20 @@ def build_wire_request(
             "stream": stream,
         }
         if clamped_thinking != "off":
-            budget = min(_THINKING_BUDGETS.get(clamped_thinking, 8192), effective_max_tokens - 256)
-            if budget >= 1024:
-                payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
+            if use_adaptive:
+                effort = mapped_thinking or (
+                    "low" if clamped_thinking == "minimal" else clamped_thinking
+                )
+                payload["thinking"] = {"type": "adaptive"}
+                payload["output_config"] = {"effort": effort}
                 effective_temp = None
+            else:
+                budget = min(_THINKING_BUDGETS.get(clamped_thinking, 8192), effective_max_tokens - 256)
+                if budget >= 1024:
+                    payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
+                    effective_temp = None
+        elif (capabilities is None or capabilities.is_reasoning_model) and off_allowed and use_adaptive:
+            payload["thinking"] = {"type": "disabled"}
         if system_prompt.strip():
             if use_cache:
                 payload["system"] = [
@@ -345,7 +374,9 @@ def build_wire_request(
             "stream": stream,
         }
         if clamped_thinking != "off":
-            payload["reasoning"] = {"effort": clamped_thinking}
+            payload["reasoning"] = {"effort": mapped_thinking or clamped_thinking}
+        elif isinstance(mapped_thinking, str):
+            payload["reasoning"] = {"effort": mapped_thinking}
         if system_prompt.strip():
             payload["instructions"] = system_prompt
         if effective_temp is not None:
@@ -375,6 +406,7 @@ def build_wire_request(
 
     # 默认 OpenAI Chat Completions 协议（结合 compat 声明式差异参数）
     thinking_fmt = compat.thinking_format if compat is not None else "openai"
+    supports_effort = compat.supports_reasoning_effort if compat is not None else True
     max_tokens_field = compat.max_tokens_field if compat is not None else "max_tokens"
     payload = {
         "model": model,
@@ -382,16 +414,28 @@ def build_wire_request(
         "stream": stream,
     }
     if clamped_thinking != "off":
+        effort_val = mapped_thinking or clamped_thinking
         if thinking_fmt == "openrouter":
-            payload["reasoning"] = {"effort": clamped_thinking}
+            payload["reasoning"] = {"effort": effort_val}
         elif thinking_fmt == "zai":
             payload["thinking"] = {"type": "enabled"}
+            if supports_effort:
+                payload["reasoning_effort"] = effort_val
         elif thinking_fmt == "qwen":
             payload["enable_thinking"] = True
-        else:
-            payload["reasoning_effort"] = clamped_thinking
-    elif thinking_fmt == "zai":
-        payload["thinking"] = {"type": "disabled"}
+        elif thinking_fmt == "together":
+            payload["reasoning"] = {"enabled": True}
+            if supports_effort:
+                payload["reasoning_effort"] = effort_val
+        elif supports_effort:
+            payload["reasoning_effort"] = effort_val
+    else:
+        if thinking_fmt == "zai" and off_allowed:
+            payload["thinking"] = {"type": "disabled"}
+        elif thinking_fmt == "openrouter" and isinstance(mapped_thinking, str):
+            payload["reasoning"] = {"effort": mapped_thinking}
+        elif supports_effort and isinstance(mapped_thinking, str):
+            payload["reasoning_effort"] = mapped_thinking
     if stream:
         payload["stream_options"] = {"include_usage": True}
     if effective_temp is not None:
@@ -467,13 +511,37 @@ class HttpModelProvider(ModelProvider):
         return cfg.llm_model
 
     def capabilities_for(self, role: str | None = None) -> ModelCapabilities:
+        from app.ai.model_directory import get_cached_live_models
+
         cfg = self.config
+        target_model = self.model_for(role)
+        cached = get_cached_live_models()
+        profile_key = getattr(cfg, "llm_profile_id", "") or cfg.llm_provider
+        items = cached.get(profile_key) or cached.get(cfg.llm_provider) or []
+        live_meta = next(
+            (item for item in items if str(item.get("model_id") or "") == target_model),
+            {},
+        )
+        live_ctx = live_meta.get("suggested_context_tokens")
+        live_max_out = live_meta.get("suggested_max_output_tokens")
+        live_reasoning = live_meta.get("is_reasoning")
+        live_thinking_map = live_meta.get("thinking_level_map")
         return resolve_capabilities(
-            self.model_for(role),
+            target_model,
             provider=cfg.llm_provider,
             protocol=cfg.llm_protocol,
-            catalog_context=cfg.llm_context_tokens,
-            catalog_max_output=cfg.llm_max_output_tokens,
+            catalog_context=(
+                cfg.llm_context_tokens
+                or (live_ctx if isinstance(live_ctx, int) and live_ctx > 0 else None)
+            ),
+            catalog_max_output=(
+                cfg.llm_max_output_tokens
+                or (live_max_out if isinstance(live_max_out, int) and live_max_out > 0 else None)
+            ),
+            catalog_reasoning=(live_reasoning if isinstance(live_reasoning, bool) else None),
+            catalog_thinking_level_map=(
+                live_thinking_map if isinstance(live_thinking_map, dict) else None
+            ),
         )
 
     def context_window(self, role: str | None = None) -> int:

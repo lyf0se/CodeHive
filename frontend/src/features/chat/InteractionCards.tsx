@@ -70,10 +70,10 @@ export function InlineInteraction({
     return (
       <div
         className={cn(
-          "rounded-xl border p-3 shadow-sm",
+          "rounded-xl border p-3.5 shadow-[inset_0_1px_0_0_var(--surface-highlight)]",
           isDangerous
-            ? "border-rose-500/40 bg-rose-500/[0.06]"
-            : "border-amber/30 bg-amber/[0.06]",
+            ? "border-rose-500/45 bg-rose-500/[0.08]"
+            : "border-amber/35 bg-amber/[0.07]",
         )}
       >
         <div className="flex items-center gap-1.5">
@@ -190,7 +190,7 @@ export function InlineInteraction({
   }
 
   return (
-    <div className="rounded-xl border border-accent/25 bg-accent/[0.05] p-3">
+    <div className="rounded-xl border border-accent/30 bg-accent/[0.06] p-3.5 shadow-[inset_0_1px_0_0_var(--surface-highlight)]">
       <div className="flex items-center gap-1.5">
         <MessageSquare className="h-3.5 w-3.5 text-accent" />
         <span className="mono-label">{t("chat.questionTitle")}</span>

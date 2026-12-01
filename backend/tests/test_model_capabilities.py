@@ -9,7 +9,13 @@ from dataclasses import replace
 import pytest
 
 from app.ai.gateway import LLMGateway
-from app.ai.capabilities import ModelCapabilities, resolve_capabilities
+from app.ai.capabilities import (
+    ModelCapabilities,
+    build_thinking_level_map,
+    clamp_thinking_level,
+    get_supported_thinking_levels,
+    resolve_capabilities,
+)
 from app.ai.credentials import (
     CredentialProvider,
     NoAuthProvider,
@@ -216,6 +222,48 @@ def test_resolve_capabilities_limits_and_catalog_override() -> None:
     )
     assert overridden.context_window == 262_144
     assert overridden.max_output_tokens == 4_096
+
+
+def test_thinking_level_map_and_upward_clamping() -> None:
+    # 1) 真实支持 none/low/high/max 的模型：不包含 medium 与 minimal/xhigh，允许 off。
+    ds_map = build_thinking_level_map(["none", "low", "high", "max"])
+    assert ds_map == {
+        "off": "none",
+        "minimal": None,
+        "low": "low",
+        "medium": None,
+        "high": "high",
+        "xhigh": None,
+        "max": "max",
+    }
+    ds_caps = resolve_capabilities(
+        "workbuddy/deepseek-v4.1-flash",
+        catalog_reasoning=True,
+        catalog_thinking_level_map=ds_map,
+    )
+    assert ds_caps.supported_thinking_levels == ("off", "low", "high", "max")
+    assert clamp_thinking_level(ds_caps, "medium") == "high"
+    assert clamp_thinking_level(ds_caps, "xhigh") == "max"
+    assert clamp_thinking_level(ds_caps, "off") == "off"
+
+    # 2) 仅支持 high 的强制思考模型：禁止关闭，off 会向上收敛到 high。
+    hy_map = build_thinking_level_map(["high"])
+    assert hy_map is not None and hy_map["off"] is None
+    hy_caps = resolve_capabilities(
+        "workbuddy/hy4flash-free",
+        catalog_reasoning=True,
+        catalog_thinking_level_map=hy_map,
+    )
+    assert hy_caps.supported_thinking_levels == ("high",)
+    assert clamp_thinking_level(hy_caps, "off") == "high"
+    assert clamp_thinking_level(hy_caps, "low") == "high"
+    assert clamp_thinking_level(hy_caps, "max") == "high"
+
+    # 3) 非推理模型固定仅支持 off。
+    assert get_supported_thinking_levels(False, ds_map) == ("off",)
+    plain_caps = resolve_capabilities("gpt-4o")
+    assert plain_caps.supported_thinking_levels == ("off",)
+    assert clamp_thinking_level(plain_caps, "high") == "off"
 
 
 # ------------------------------------------------------------------ protocols

@@ -151,13 +151,13 @@ export function AttentionInbox({ workspaceId }: { workspaceId?: string }) {
         aria-expanded={open}
         aria-haspopup="dialog"
         className={cn(
-          "relative flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 transition hover:bg-white/[0.05] hover:text-slate-200",
-          open && "bg-accent/10 text-accent-soft",
+          "relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition hover:bg-white/[0.06] hover:text-slate-100",
+          open && "bg-accent/12 text-accent-soft",
         )}
       >
         <Inbox className="h-[17px] w-[17px]" />
         {total ? (
-          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose px-1 font-mono text-tiny leading-none text-white">
+          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose px-1 font-mono text-tiny leading-none text-white shadow-sm">
             {total > 9 ? "9+" : total}
           </span>
         ) : null}
@@ -167,7 +167,7 @@ export function AttentionInbox({ workspaceId }: { workspaceId?: string }) {
         <div
           role="dialog"
           aria-label={t("attention.title")}
-          className="absolute bottom-0 left-full z-50 ml-2 flex max-h-[min(440px,70vh)] w-[340px] max-w-[calc(100vw-4rem)] flex-col overflow-hidden rounded-xl border border-line bg-ink-900 shadow-2xl"
+          className="float-surface popover-enter absolute bottom-0 left-full z-50 ml-2 flex max-h-[min(440px,70vh)] w-[340px] max-w-[calc(100vw-4rem)] flex-col overflow-hidden rounded-xl border border-line-strong"
         >
           <div className="flex shrink-0 items-center gap-2 border-b border-line px-2.5 py-2">
             <Inbox className="h-3.5 w-3.5 text-accent" />

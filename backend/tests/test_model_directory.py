@@ -471,7 +471,17 @@ async def test_fetch_parses_gateway_reasoning_flag(monkeypatch) -> None:
                             "context_length": 960_000,
                             "max_output_tokens": 64_000,
                             "reasoning": True,
-                        }
+                            "reasoning_levels": ["high"],
+                            "supported_reasoning_levels": [{"effort": "high"}],
+                        },
+                        {
+                            "id": "workbuddy/deepseek-v4.1-flash",
+                            "display_name": "DeepSeek-V4.1-Flash",
+                            "context_length": 1_000_000,
+                            "max_output_tokens": 128_000,
+                            "reasoning": True,
+                            "reasoning_levels": ["none", "low", "high", "max"],
+                        },
                     ]
                 },
             )
@@ -484,8 +494,17 @@ async def test_fetch_parses_gateway_reasoning_flag(monkeypatch) -> None:
         api_key="magpie",
     )
     assert result["error"] == ""
-    item = result["models"][0]
-    assert item["model_id"] == "workbuddy/hy4flash-free"
-    assert item["suggested_context_tokens"] == 960_000
-    assert item["suggested_max_output_tokens"] == 64_000
-    assert item["is_reasoning"] is True
+    hy = result["models"][0]
+    assert hy["model_id"] == "workbuddy/hy4flash-free"
+    assert hy["suggested_context_tokens"] == 960_000
+    assert hy["suggested_max_output_tokens"] == 64_000
+    assert hy["is_reasoning"] is True
+    assert hy["reasoning_levels"] == ["high"]
+    assert hy["thinking_level_map"]["off"] is None
+    assert hy["thinking_level_map"]["high"] == "high"
+
+    ds = result["models"][1]
+    assert ds["reasoning_levels"] == ["none", "low", "high", "max"]
+    assert ds["thinking_level_map"]["off"] == "none"
+    assert ds["thinking_level_map"]["max"] == "max"
+    assert ds["thinking_level_map"]["medium"] is None

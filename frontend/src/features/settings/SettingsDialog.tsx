@@ -1,19 +1,42 @@
 import { useRef, useState, type ChangeEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Activity,
   AlertTriangle,
+  Archive,
+  ArrowLeft,
+  ArrowUpRight,
+  Braces,
+  Brain,
   Check,
+  Copy,
+  Database,
+  FileCode2,
+  FolderGit2,
+  GitFork,
+  Layers,
+  MessageSquare,
   Pencil,
+  Plug,
+  Plus,
   RefreshCw,
+  Search,
+  Shield,
   ShieldCheck,
+  Sliders,
+  Sparkles,
   Trash2,
   Upload,
+  Wand2,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge, StatusBadge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { Input, Label, Textarea } from "@/components/ui/Field";
+import { Markdown } from "@/components/ui/Markdown";
 import { Modal } from "@/components/ui/Modal";
 import { PageLoading } from "@/components/ui/Spinner";
 import { useI18n } from "@/i18n";
@@ -27,17 +50,39 @@ import { AppSettingsRows } from "./AppSettingsRows";
 import { MemorySection } from "./MemorySection";
 import { SecuritySection } from "./SecuritySection";
 
-const NAV: { key: SettingsSection; labelKey: string }[] = [
-  { key: "general", labelKey: "set.nav.general" },
-  { key: "ai", labelKey: "set.nav.ai" },
-  { key: "memory", labelKey: "set.nav.memory" },
-  { key: "skills", labelKey: "set.nav.skills" },
-  { key: "mcp", labelKey: "set.nav.mcp" },
-  { key: "security", labelKey: "set.nav.security" },
-  { key: "sessions", labelKey: "set.nav.sessions" },
-  { key: "knowledge", labelKey: "set.nav.knowledge" },
+const NAV_GROUPS: {
+  groupLabel: string;
+  items: { key: SettingsSection; labelKey: string; icon: typeof Sliders }[];
+}[] = [
+  {
+    groupLabel: "工作台",
+    items: [
+      { key: "general", labelKey: "set.nav.general", icon: Sliders },
+      { key: "knowledge", labelKey: "set.nav.knowledge", icon: Database },
+    ],
+  },
+  {
+    groupLabel: "智能引擎",
+    items: [
+      { key: "ai", labelKey: "set.nav.ai", icon: Sparkles },
+      { key: "memory", labelKey: "set.nav.memory", icon: Brain },
+      { key: "skills", labelKey: "set.nav.skills", icon: Wand2 },
+      { key: "mcp", labelKey: "set.nav.mcp", icon: Plug },
+    ],
+  },
+  {
+    groupLabel: "治理与归档",
+    items: [
+      { key: "security", labelKey: "set.nav.security", icon: Shield },
+      { key: "sessions", labelKey: "set.nav.sessions", icon: Archive },
+    ],
+  },
 ];
 
+/**
+ * 设置中心弹窗与独立设置页容器：
+ * 严格保持左侧导航（settings-nav）与右侧内容区（settings-content）各自独立滚动。
+ */
 export function SettingsDialog({
   workspace,
   standalone = false,
@@ -146,57 +191,91 @@ export function SettingsDialog({
     <div
       className={cn(
         "flex flex-col gap-0 md:flex-row",
-        // 弹窗固定高度、整页撑满：左导航与右内容各自滚动，互不牵连。
-        standalone ? "h-full min-h-0" : "h-[min(70vh,720px)]",
+        standalone ? "h-full min-h-0" : "h-[min(82vh,800px)]",
       )}
     >
-      {/* 左导航与右内容各自滚动：两块区域互不牵连，各自的滚动条独立。 */}
+      {/* 左侧分组导航（独立滚动容器） */}
       <nav
         data-testid="settings-nav"
-        className="flex shrink-0 gap-1 overflow-x-auto overscroll-contain border-b border-line p-2 md:h-full md:w-48 md:min-h-0 md:flex-col md:overflow-x-visible md:overflow-y-auto md:border-b-0 md:border-r"
+        className="flex shrink-0 gap-1 overflow-x-auto overscroll-contain border-b border-line bg-ink-900/55 p-2.5 md:h-full md:w-56 md:min-h-0 md:flex-col md:overflow-x-visible md:overflow-y-auto md:border-b-0 md:border-r md:p-3"
       >
-        {NAV.map((item) => (
-          <button
-            key={item.key}
-            type="button"
-            onClick={() => setSection(item.key)}
-            aria-current={section === item.key ? "page" : undefined}
-            className={cn(
-              "shrink-0 rounded-lg px-2.5 py-1.5 text-left text-meta transition",
-              section === item.key
-                ? "bg-accent/10 text-accent-soft"
-                : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200",
-            )}
-          >
-            {t(item.labelKey)}
-          </button>
-        ))}
+        <div className="mb-2 hidden items-center gap-2 rounded-xl border border-line bg-ink-950/50 px-2.5 py-2 md:flex">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/10 text-accent">
+            <FolderGit2 className="h-3.5 w-3.5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[12px] font-semibold text-slate-100">
+              {workspace.name}
+            </div>
+            <div className="truncate font-mono text-[10px] text-slate-500">
+              {workspace.primary_language || "workspace"}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex gap-1 md:flex-col md:gap-3">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.groupLabel} className="flex gap-1 md:flex-col md:gap-0.5">
+              <div className="hidden px-2.5 pb-1 pt-1 font-mono text-[10px] uppercase tracking-[0.12em] text-slate-500 md:block">
+                {group.groupLabel}
+              </div>
+              {group.items.map((item) => {
+                const activeItem = section === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setSection(item.key)}
+                    aria-current={activeItem ? "page" : undefined}
+                    className={cn(
+                      "relative flex shrink-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition",
+                      activeItem
+                        ? "bg-accent/12 font-medium text-accent-soft"
+                        : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200",
+                    )}
+                  >
+                    {activeItem ? (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-2 bottom-2 hidden w-0.5 rounded-r-full bg-accent md:block"
+                      />
+                    ) : null}
+                    <item.icon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t(item.labelKey)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+
         {!standalone ? (
           <button
             type="button"
             onClick={closeSettings}
-            className="mt-auto hidden rounded-lg px-2.5 py-1.5 text-left text-meta text-slate-600 hover:text-slate-300 md:block"
+            className="mt-auto hidden cursor-pointer rounded-lg px-2.5 py-1.5 text-left text-meta text-slate-500 transition hover:bg-white/[0.04] hover:text-slate-200 md:block"
           >
             {t("common.close")}
           </button>
         ) : null}
       </nav>
 
+      {/* 右侧内容画布（独立滚动容器） */}
       <div
         data-testid="settings-content"
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5"
+        className="workbench-dot-grid min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6"
       >
         {section === "general" ? (
           <div className="space-y-4">
             <AppSettingsRows />
 
-            <section className="panel border-rose/20 p-4">
+            <section className="panel border-rose/25 p-5">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="h-4 w-4 text-rose" />
-                <span className="mono-label text-rose/80">{t("set.danger")}</span>
+                <span className="mono-label text-rose/85">{t("set.danger")}</span>
               </div>
               <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <p className="max-w-xl text-meta leading-relaxed text-slate-500">{t("set.removeBody")}</p>
+                <p className="max-w-xl text-meta leading-relaxed text-slate-400">{t("set.removeBody")}</p>
                 <Button variant="danger" onClick={() => setConfirmOpen(true)}>
                   <Trash2 className="h-3.5 w-3.5" />
                   {t("set.removeWorkspace")}
@@ -226,100 +305,162 @@ export function SettingsDialog({
           />
         ) : section === "knowledge" ? (
           <div className="space-y-4">
-            <section className="panel p-4">
-              <div className="flex items-center justify-between">
-                <span className="mono-label">{t("set.kb")}</span>
-                <StatusBadge status={workspace.active_index_job_id ? stats.data?.status ?? "ready" : "none"} />
+            {/* 顶部索引概览与四连紧凑遥测带 */}
+            <section className="panel overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3.5">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-accent/25 bg-accent/10 text-accent">
+                    <Database className="h-4 w-4" />
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="mono-label">{t("set.kb")}</span>
+                    <span className="rounded border border-line bg-ink-950/60 px-2 py-0.5 font-mono text-[10.5px] text-slate-400">
+                      snapshot {stats.data?.index_job_id?.slice(0, 8) ?? "—"}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <StatusBadge status={workspace.active_index_job_id ? stats.data?.status ?? "ready" : "none"} />
+                  <Button size="sm" variant="primary" loading={reindex.isPending} onClick={() => reindex.mutate()}>
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {workspace.active_index_job_id ? t("set.rebuild") : t("set.build")}
+                  </Button>
+                </div>
               </div>
-              <div className="mt-3 grid grid-cols-2 gap-2.5">
+
+              <div className="grid grid-cols-2 divide-x divide-y divide-line bg-ink-950/35 sm:grid-cols-4 sm:divide-y-0">
                 {[
-                  { label: t("set.files"), value: stats.data?.files ?? 0 },
-                  { label: t("set.symbols"), value: stats.data?.symbols ?? 0 },
-                  { label: t("set.chunks"), value: stats.data?.chunks ?? 0 },
-                  { label: t("set.relations"), value: stats.data?.relations ?? 0 },
+                  { label: t("set.files"), value: stats.data?.files ?? 0, icon: FileCode2 },
+                  { label: t("set.symbols"), value: stats.data?.symbols ?? 0, icon: Braces },
+                  { label: t("set.chunks"), value: stats.data?.chunks ?? 0, icon: Layers },
+                  { label: t("set.relations"), value: stats.data?.relations ?? 0, icon: GitFork },
                 ].map((item) => (
-                  <div key={item.label} className="rounded-lg border border-line bg-white/[0.02] p-3">
-                    <div className="mono-label">{item.label}</div>
-                    <div className="mt-1 font-mono text-lg text-slate-100">{formatNumber(item.value)}</div>
+                  <div key={item.label} className="px-4 py-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="mono-label">{item.label}</span>
+                      <item.icon className="h-3.5 w-3.5 text-slate-500" />
+                    </div>
+                    <div className="mt-1.5 font-mono text-2xl font-semibold tracking-tight tabular-nums text-slate-100">
+                      {formatNumber(item.value)}
+                    </div>
                   </div>
                 ))}
               </div>
-              <div className="mt-4 flex items-center gap-2">
-                <Button size="sm" variant="secondary" loading={reindex.isPending} onClick={() => reindex.mutate()}>
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  {workspace.active_index_job_id ? t("set.rebuild") : t("set.build")}
-                </Button>
-                <span className="font-mono text-tiny text-slate-600">
-                  snapshot {stats.data?.index_job_id?.slice(0, 8) ?? "—"}
-                </span>
-              </div>
-              <div className="mt-4 border-t border-line pt-3">
-                <div className="mono-label mb-1.5">{t("set.recentJobs")}</div>
-                <div className="space-y-1">
-                  {(jobs.data ?? []).slice(0, 4).map((job) => (
-                    <div key={job.id} className="flex items-center gap-2 py-0.5">
-                      <StatusBadge status={job.status} />
-                      <span className="font-mono text-micro text-slate-500">
-                        {job.indexed_file_count}/{job.file_count} · {job.symbol_count} symbols
-                      </span>
-                      <span className="ml-auto font-mono text-tiny text-slate-700">
-                        {timeAgo(job.created_at)}
-                      </span>
-                    </div>
-                  ))}
-                  {!jobs.data?.length ? (
-                    <span className="text-meta text-slate-600">{t("set.noJobs")}</span>
-                  ) : null}
-                </div>
-              </div>
             </section>
 
-            <div className="grid gap-4 lg:grid-cols-2">
-              <section className="panel p-4">
-                <div className="mono-label">{t("set.runtime")}</div>
-                <div className="mt-3 space-y-2">
-                  <HealthRow
-                    label={t("set.backend")}
-                    value={health.data?.status === "ok" ? "online" : health.isLoading ? "checking…" : "offline"}
-                    ok={health.data?.status === "ok"}
-                  />
-                  <HealthRow
-                    label={t("set.database")}
-                    value={health.data?.database ?? "unknown"}
-                    ok={health.data?.database === "ok"}
-                  />
-                  <HealthRow
-                    label={t("set.llmGateway")}
-                    value={
-                      health.data?.llm_configured
-                        ? `${health.data?.llm_model || "configured"}`
-                        : t("common.notConfigured")
-                    }
-                    ok={Boolean(health.data?.llm_configured)}
-                    neutral={!health.data?.llm_configured}
-                  />
-                  <HealthRow
-                    label={t("set.embedding")}
-                    value={`${health.data?.embedding_model || health.data?.embedding_provider || "unknown"}`}
-                    ok
-                  />
-                </div>
-              </section>
+            {/* 下方非对称 Bento 布局：左栏运行状态与索引流水，右栏安全边界清单 */}
+            <div className="grid gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+              <div className="space-y-4">
+                <section className="panel p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Activity className="h-3.5 w-3.5 text-accent" />
+                      <span className="mono-label">{t("set.runtime")}</span>
+                    </div>
+                    <span className="rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                      {health.data?.status === "ok" ? "ONLINE" : health.isLoading ? "SYNC" : "OFFLINE"}
+                    </span>
+                  </div>
+                  <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
+                    <HealthTile
+                      label={t("set.backend")}
+                      value={health.data?.status === "ok" ? "online" : health.isLoading ? "checking…" : "offline"}
+                      ok={health.data?.status === "ok"}
+                    />
+                    <HealthTile
+                      label={t("set.database")}
+                      value={health.data?.database ?? "unknown"}
+                      ok={["ok", "up", "healthy"].includes((health.data?.database ?? "").toLowerCase())}
+                    />
+                    <HealthTile
+                      label={t("set.llmGateway")}
+                      value={
+                        health.data?.llm_configured
+                          ? `${health.data?.llm_model || "configured"}`
+                          : t("common.notConfigured")
+                      }
+                      ok={Boolean(health.data?.llm_configured)}
+                      neutral={!health.data?.llm_configured}
+                    />
+                    <HealthTile
+                      label={t("set.embedding")}
+                      value={`${health.data?.embedding_model || health.data?.embedding_provider || "unknown"}`}
+                      ok
+                    />
+                  </div>
+                </section>
+
+                <section className="panel p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="mono-label">{t("set.recentJobs")}</span>
+                    {jobs.data?.length ? (
+                      <span className="rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                        {jobs.data.length}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="mt-3 space-y-2">
+                    {(jobs.data ?? []).slice(0, 4).map((job) => {
+                      const pct =
+                        job.file_count > 0
+                          ? Math.min(100, Math.round((job.indexed_file_count / job.file_count) * 100))
+                          : 0;
+                      const isDone = job.status.toLowerCase() === "completed";
+                      return (
+                        <div
+                          key={job.id}
+                          className="rounded-xl border border-line/80 bg-ink-950/40 px-3 py-2.5"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <StatusBadge status={job.status} />
+                            <span className="font-mono text-micro text-slate-300">
+                              {job.indexed_file_count}/{job.file_count} files · {job.symbol_count} symbols
+                            </span>
+                            <span className="ml-auto font-mono text-tiny text-slate-500">
+                              {timeAgo(job.created_at)}
+                            </span>
+                          </div>
+                          <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/[0.06]">
+                            <div
+                              className={cn(
+                                "h-full rounded-full transition-all",
+                                isDone ? "bg-mint" : "bg-accent",
+                              )}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {!jobs.data?.length ? (
+                      <div className="rounded-xl border border-dashed border-line px-3 py-4 text-center text-meta text-slate-500">
+                        {t("set.noJobs")}
+                      </div>
+                    ) : null}
+                  </div>
+                </section>
+              </div>
+
               <section className="panel p-4">
                 <div className="flex items-center gap-2">
-                  <ShieldCheck className="h-4 w-4 text-mint" />
+                  <ShieldCheck className="h-3.5 w-3.5 text-mint" />
                   <span className="mono-label">{t("set.security")}</span>
+                  <span className="ml-auto rounded border border-mint/25 bg-mint/10 px-1.5 py-0.5 font-mono text-[10px] tracking-wider text-mint">
+                    LOCAL-FIRST
+                  </span>
                 </div>
-                <ul className="mt-3 space-y-2">
+                <ol className="mt-3 divide-y divide-line/60">
                   {[t("set.sec1"), t("set.sec2"), t("set.sec3"), t("set.sec4"), t("set.sec5"), t("set.sec6")].map(
-                    (item) => (
-                      <li key={item} className="flex gap-2 text-meta leading-relaxed text-slate-400">
-                        <Check className="mt-0.5 h-3 w-3 shrink-0 text-mint/70" />
-                        {item}
+                    (item, index) => (
+                      <li key={item} className="flex items-start gap-2.5 py-2.5 first:pt-0 last:pb-0">
+                        <span className="mt-0.5 shrink-0 font-mono text-[10px] font-semibold text-mint/80">
+                          {String(index + 1).padStart(2, "0")}
+                        </span>
+                        <span className="text-meta leading-relaxed text-slate-300">{item}</span>
                       </li>
                     ),
                   )}
-                </ul>
+                </ol>
               </section>
             </div>
           </div>
@@ -383,7 +524,7 @@ export function SettingsDialog({
   if (standalone) {
     return (
       <div className="h-full overflow-y-auto">
-        <div className="mx-auto flex h-full max-w-[1120px] flex-col">
+        <div className="mx-auto flex h-full max-w-[1200px] flex-col">
           <div className="flex items-center justify-between px-4 pb-2 pt-4 sm:px-6">
             <h1 className="text-xl font-semibold tracking-tight text-slate-100">{t("set.title")}</h1>
           </div>
@@ -402,7 +543,7 @@ export function SettingsDialog({
         onOpenChange={(value) => !value && closeSettings()}
         title={t("set.title")}
         bodyClassName="p-0 overflow-hidden"
-        className="max-w-5xl"
+        className="max-w-[1160px]"
       >
         {body}
       </Modal>
@@ -412,6 +553,7 @@ export function SettingsDialog({
   );
 }
 
+/** 技能工坊：总览画廊、详情文档查看与全幅新建/编辑工坊三态视图。 */
 function SkillsSection({
   workspaceId,
   skills,
@@ -424,6 +566,12 @@ function SkillsSection({
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
+  const [view, setView] = useState<"gallery" | "detail" | "editor">("gallery");
+  const [sourceFilter, setSourceFilter] = useState<"all" | "project" | "user">("all");
+  const [query, setQuery] = useState("");
+  const [detailTab, setDetailTab] = useState<"preview" | "source">("preview");
+  const [copiedPath, setCopiedPath] = useState(false);
+
   const [selected, setSelected] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -441,6 +589,17 @@ function SkillsSection({
     enabled: Boolean(selected),
   });
 
+  const resetForm = () => {
+    setEditing(false);
+    setName("");
+    setDescription("");
+    setBody("");
+    setTools("");
+    setContext("");
+    setContent("");
+    setOverwrite(false);
+  };
+
   const create = useMutation({
     mutationFn: () =>
       api.createSkill(workspaceId, {
@@ -455,15 +614,12 @@ function SkillsSection({
         content,
         overwrite,
       }),
-    onSuccess: () => {
+    onSuccess: (data) => {
       toast.success(t("set.skillCreated"));
-      setName("");
-      setDescription("");
-      setBody("");
-      setTools("");
-      setContext("");
-      setContent("");
-      setOverwrite(false);
+      resetForm();
+      setSelected(data.name);
+      setDetailTab("preview");
+      setView("detail");
       queryClient.invalidateQueries({ queryKey: ["skills", workspaceId] });
     },
     onError: (error: Error) => toast.error(t("set.skillFailed"), { description: error.message }),
@@ -484,9 +640,10 @@ function SkillsSection({
       }),
     onSuccess: (data) => {
       toast.success(t("set.skillUpdated"));
-      setEditing(false);
+      resetForm();
       setSelected(data.name);
-      setContent("");
+      setDetailTab("preview");
+      setView("detail");
       queryClient.invalidateQueries({ queryKey: ["skills", workspaceId] });
       queryClient.invalidateQueries({ queryKey: ["skill", workspaceId, data.name] });
     },
@@ -499,32 +656,36 @@ function SkillsSection({
       toast.success(t("set.skillDeleted"));
       setDeleteOpen(false);
       setSelected(null);
-      setEditing(false);
+      resetForm();
+      setView("gallery");
       queryClient.invalidateQueries({ queryKey: ["skills", workspaceId] });
     },
     onError: (error: Error) => toast.error(t("set.skillFailed"), { description: error.message }),
   });
 
+  const openDetail = (skillName: string) => {
+    setSelected(skillName);
+    setDetailTab("preview");
+    setCopiedPath(false);
+    setView("detail");
+  };
+
+  const openCreate = () => {
+    resetForm();
+    setSelected(null);
+    setView("editor");
+  };
+
   const startEdit = () => {
     if (!detail.data) return;
     setName(detail.data.name);
-    setDescription(detail.data.description);
+    setDescription(cleanSkillDesc(detail.data.description));
     setBody(detail.data.body);
     setTools(detail.data.allowed_tools.join(", "));
     setContext(detail.data.context);
     setContent("");
     setEditing(true);
-  };
-
-  const resetForm = () => {
-    setEditing(false);
-    setName("");
-    setDescription("");
-    setBody("");
-    setTools("");
-    setContext("");
-    setContent("");
-    setOverwrite(false);
+    setView("editor");
   };
 
   const onFile = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -536,105 +697,194 @@ function SkillsSection({
     event.target.value = "";
   };
 
-  return (
-    <div className="grid gap-4 lg:grid-cols-[240px_1fr]">
-      <section className="panel p-3">
-        <div className="mono-label px-1 pb-2">{t("set.nav.skills")}</div>
-        {loading ? (
-          <PageLoading label={t("common.loading")} />
-        ) : skills.length ? (
-          <div className="space-y-0.5">
-            {skills.map((skill) => (
-              <button
-                key={skill.name}
-                type="button"
-                onClick={() => setSelected(skill.name)}
-                className={cn(
-                  "flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition hover:bg-white/[0.04]",
-                  selected === skill.name && "bg-white/[0.06]",
-                )}
-              >
-                <span className="font-mono text-meta text-slate-200">/{skill.name}</span>
-                <span className="truncate text-micro text-slate-500">
-                  {skill.description || "—"}
-                </span>
-              </button>
-            ))}
-          </div>
-        ) : (
-          <p className="px-1 py-2 text-meta text-slate-600">{t("set.skillEmpty")}</p>
-        )}
-      </section>
+  const copyPath = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedPath(true);
+      window.setTimeout(() => setCopiedPath(false), 1600);
+    } catch {
+      toast.error(t("common.copy"));
+    }
+  };
 
+  const projectCount = skills.filter((item) => item.source === "project").length;
+  const userCount = skills.filter((item) => item.source === "user").length;
+  const q = query.trim().toLowerCase();
+  const filteredSkills = skills.filter((skill) => {
+    if (sourceFilter !== "all" && skill.source !== sourceFilter) return false;
+    if (!q) return true;
+    const cleaned = cleanSkillDesc(skill.description).toLowerCase();
+    return skill.name.toLowerCase().includes(q) || cleaned.includes(q);
+  });
+
+  const deleteModal = (
+    <Modal
+      open={deleteOpen}
+      onOpenChange={setDeleteOpen}
+      title={t("set.skillDeleteTitle")}
+      description={t("set.skillDeleteBody")}
+      footer={
+        <>
+          <Button variant="ghost" onClick={() => setDeleteOpen(false)}>
+            {t("common.cancel")}
+          </Button>
+          <Button variant="danger" loading={remove.isPending} onClick={() => remove.mutate()}>
+            <Trash2 className="h-3.5 w-3.5" />
+            {t("set.skillDelete")}
+          </Button>
+        </>
+      }
+    >
+      <p className="font-mono text-ui text-slate-400">/{selected}</p>
+    </Modal>
+  );
+
+  if (view === "detail" && selected) {
+    const detailDesc = cleanSkillDesc(detail.data?.description);
+    return (
       <div className="space-y-4">
-        {selected ? (
-          <section className="panel p-4">
-            <div className="flex items-center gap-2">
-              <span className="mono-label">{t("set.skillDetail")}</span>
-              <span className="font-mono text-ui text-slate-200">/{selected}</span>
-              {detail.data?.source === "project" ? (
-                <div className="ml-auto flex items-center gap-1">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={startEdit}
-                    disabled={editing}
-                  >
-                    <Pencil className="h-3 w-3" />
-                    {t("set.skillEdit")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setDeleteOpen(true)}
-                    title={t("set.skillDelete")}
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </Button>
+        <section className="panel flex flex-wrap items-center gap-2.5 px-4 py-3">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setView("gallery");
+              setEditing(false);
+            }}
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            返回技能列表
+          </Button>
+          <span className="hidden h-4 w-px bg-line sm:inline-block" aria-hidden="true" />
+          <span className="rounded-md border border-accent/30 bg-accent/10 px-2.5 py-0.5 font-mono text-ui font-medium text-accent-soft">
+            /{selected}
+          </span>
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <div className="flex items-center rounded-lg border border-line bg-ink-950/60 p-0.5">
+              {(["preview", "source"] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setDetailTab(tab)}
+                  className={cn(
+                    "cursor-pointer rounded-md px-2.5 py-1 text-micro transition",
+                    detailTab === tab
+                      ? "bg-accent/15 font-medium text-accent-soft"
+                      : "text-slate-400 hover:text-slate-200",
+                  )}
+                >
+                  {tab === "preview" ? "预览" : "源码"}
+                </button>
+              ))}
+            </div>
+            {detail.data?.source === "project" ? (
+              <>
+                <Button size="sm" variant="secondary" onClick={startEdit}>
+                  <Pencil className="h-3 w-3" />
+                  {t("set.skillEdit")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="hover:text-rose"
+                  onClick={() => setDeleteOpen(true)}
+                  title={t("set.skillDelete")}
+                >
+                  <Trash2 className="h-3 w-3" />
+                </Button>
+              </>
+            ) : (
+              <span className="rounded-md border border-line bg-white/[0.03] px-2 py-1 text-micro text-slate-400">
+                {t("set.skillReadonly")}
+              </span>
+            )}
+          </div>
+        </section>
+
+        <section className="panel p-5">
+          {detail.isLoading ? (
+            <PageLoading label={t("common.loading")} />
+          ) : detail.data ? (
+            <div className="space-y-4">
+              {detailDesc ? (
+                <p className="text-[13.5px] leading-relaxed text-slate-200">{detailDesc}</p>
+              ) : null}
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge tone="border-accent/25 bg-accent/10 text-accent-soft">{detail.data.source}</Badge>
+                {detail.data.allowed_tools.length ? (
+                  detail.data.allowed_tools.map((tool) => <Badge key={tool}>{tool}</Badge>)
+                ) : (
+                  <Badge>{t("set.skillToolsValue")}</Badge>
+                )}
+                {detail.data.context ? <Badge>{detail.data.context}</Badge> : null}
+              </div>
+
+              <div className="flex items-center gap-2 rounded-lg border border-line bg-ink-950/50 px-3 py-1.5 font-mono text-micro text-slate-400">
+                <span className="shrink-0 text-slate-500">{t("set.skillPath")}:</span>
+                <span className="min-w-0 flex-1 truncate" title={detail.data.path}>
+                  {detail.data.path}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copyPath(detail.data.path)}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-slate-300 transition hover:bg-white/[0.06] hover:text-slate-100"
+                >
+                  {copiedPath ? <Check className="h-3 w-3 text-mint" /> : <Copy className="h-3 w-3" />}
+                  {copiedPath ? t("common.copied") : t("common.copy")}
+                </button>
+              </div>
+
+              {detailTab === "preview" ? (
+                <div className="max-h-[420px] overflow-y-auto rounded-xl border border-line bg-ink-950/40 p-5">
+                  <Markdown
+                    content={detail.data.body}
+                    className="text-ui leading-[1.75] text-slate-200"
+                  />
                 </div>
               ) : (
-                <span className="ml-auto text-micro text-slate-600">{t("set.skillReadonly")}</span>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setSelected(null);
-                  setEditing(false);
-                }}
-                className="text-micro text-slate-600 hover:text-slate-300"
-              >
-                {t("common.close")}
-              </button>
-            </div>
-            {detail.isLoading ? (
-              <PageLoading label={t("common.loading")} />
-            ) : detail.data ? (
-              <div className="mt-2 space-y-2">
-                <p className="text-meta text-slate-400">{detail.data.description || "—"}</p>
-                <div className="flex flex-wrap gap-1">
-                  <Badge>{detail.data.source}</Badge>
-                  {detail.data.allowed_tools.length ? (
-                    detail.data.allowed_tools.map((tool) => <Badge key={tool}>{tool}</Badge>)
-                  ) : (
-                    <Badge>{t("set.skillToolsValue")}</Badge>
-                  )}
-                  {detail.data.context ? <Badge>{detail.data.context}</Badge> : null}
-                </div>
-                <div className="text-micro text-slate-600">
-                  {t("set.skillPath")}: <span className="font-mono">{detail.data.path}</span>
-                </div>
-                <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-ink-950/60 p-3 font-mono text-micro leading-relaxed text-slate-300">
+                <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap rounded-xl border border-line bg-terminal p-4 font-mono text-micro leading-relaxed text-slate-300">
                   {detail.data.body}
                 </pre>
-              </div>
-            ) : null}
-          </section>
-        ) : null}
+              )}
+            </div>
+          ) : null}
+        </section>
 
-        <section className="panel p-4">
-          <div className="mono-label">{editing ? t("set.skillEdit") : t("set.skillNew")}</div>
-          <p className="mt-1 text-micro text-slate-600">{t("set.skillsHint")}</p>
-          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        {deleteModal}
+      </div>
+    );
+  }
+
+  if (view === "editor") {
+    return (
+      <div className="space-y-4">
+        <section className="panel flex flex-wrap items-center gap-2.5 px-4 py-3">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              const targetView = editing && selected ? "detail" : "gallery";
+              resetForm();
+              setView(targetView);
+            }}
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            {editing && selected ? "返回详情" : "返回技能列表"}
+          </Button>
+          <span className="hidden h-4 w-px bg-line sm:inline-block" aria-hidden="true" />
+          <span className="mono-label">{editing ? t("set.skillEdit") : t("set.skillNew")}</span>
+          <input ref={fileRef} type="file" accept=".md,text/markdown" className="hidden" onChange={onFile} />
+          <Button variant="secondary" size="sm" className="ml-auto" onClick={() => fileRef.current?.click()}>
+            <Upload className="h-3.5 w-3.5" />
+            {t("set.skillUpload")}
+          </Button>
+        </section>
+
+        <section className="panel p-5 space-y-4">
+          <p className="text-micro text-slate-400">{t("set.skillsHint")}</p>
+
+          <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <Label>{t("set.skillName")}</Label>
               <Input value={name} onChange={(event) => setName(event.target.value)} maxLength={64} />
@@ -643,12 +893,6 @@ function SkillsSection({
               <Label>{t("set.skillDescription")}</Label>
               <Input value={description} onChange={(event) => setDescription(event.target.value)} />
             </div>
-          </div>
-          <div className="mt-3">
-            <Label>{t("set.skillBody")}</Label>
-            <Textarea value={body} onChange={(event) => setBody(event.target.value)} rows={5} />
-          </div>
-          <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <div>
               <Label>{t("set.skillTools")}</Label>
               <Input value={tools} onChange={(event) => setTools(event.target.value)} placeholder="Read, Grep" />
@@ -658,33 +902,48 @@ function SkillsSection({
               <Input value={context} onChange={(event) => setContext(event.target.value)} placeholder="fork" />
             </div>
           </div>
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <input ref={fileRef} type="file" accept=".md,text/markdown" className="hidden" onChange={onFile} />
-            <Button variant="ghost" size="sm" onClick={() => fileRef.current?.click()}>
-              <Upload className="h-3.5 w-3.5" />
-              {t("set.skillUpload")}
-            </Button>
-            {content ? (
-              <span className="font-mono text-micro text-slate-500">{content.length} chars</span>
-            ) : null}
+
+          <div>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <Label className="mb-0">{t("set.skillBody")}</Label>
+              <span className="font-mono text-[11px] text-slate-400">
+                {content ? `已导入 ${content.length} 字符` : `${body.length} 字符`}
+              </span>
+            </div>
+            <Textarea
+              value={body}
+              onChange={(event) => setBody(event.target.value)}
+              rows={11}
+              className="font-mono text-micro leading-relaxed"
+              placeholder="# 技能指令内容..."
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 border-t border-line pt-4">
             {!editing ? (
-              <label className="flex items-center gap-1.5 text-meta text-slate-500">
+              <label className="flex cursor-pointer items-center gap-1.5 text-meta text-slate-400">
                 <input
                   type="checkbox"
                   checked={overwrite}
                   onChange={(event) => setOverwrite(event.target.checked)}
-                  className="h-3 w-3 accent-[var(--color-accent)]"
+                  className="h-3.5 w-3.5 accent-[var(--color-accent)]"
                 />
                 {t("set.skillOverwrite")}
               </label>
             ) : null}
-            {editing ? (
-              <Button variant="ghost" className="ml-auto" onClick={resetForm}>
-                {t("common.cancel")}
-              </Button>
-            ) : null}
             <Button
-              className={editing ? "" : "ml-auto"}
+              variant="ghost"
+              className="ml-auto"
+              onClick={() => {
+                const targetView = editing && selected ? "detail" : "gallery";
+                resetForm();
+                setView(targetView);
+              }}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="primary"
               loading={create.isPending || update.isPending}
               disabled={!name.trim() || (!body.trim() && !content.trim())}
               onClick={() => (editing ? update.mutate() : create.mutate())}
@@ -693,31 +952,161 @@ function SkillsSection({
             </Button>
           </div>
         </section>
-      </div>
 
-      <Modal
-        open={deleteOpen}
-        onOpenChange={setDeleteOpen}
-        title={t("set.skillDeleteTitle")}
-        description={t("set.skillDeleteBody")}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setDeleteOpen(false)}>
-              {t("common.cancel")}
+        {deleteModal}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <section className="panel flex flex-wrap items-center gap-2.5 p-3.5">
+        <div className="flex items-center gap-2">
+          <Wand2 className="h-4 w-4 text-accent" />
+          <span className="mono-label">{t("set.nav.skills")}</span>
+          <span className="rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+            {skills.length}
+          </span>
+        </div>
+
+        <div className="flex items-center rounded-lg border border-line bg-ink-950/60 p-0.5">
+          {[
+            { key: "all" as const, label: `全部 (${skills.length})` },
+            { key: "project" as const, label: `项目 (${projectCount})` },
+            { key: "user" as const, label: `用户 (${userCount})` },
+          ].map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setSourceFilter(tab.key)}
+              className={cn(
+                "cursor-pointer rounded-md px-2.5 py-1 text-micro transition",
+                sourceFilter === tab.key
+                  ? "bg-accent/15 font-medium text-accent-soft"
+                  : "text-slate-400 hover:text-slate-200",
+              )}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative min-w-[180px] flex-1 sm:ml-auto sm:max-w-[240px]">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+          <input
+            type="text"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="搜索技能名称或描述…"
+            className="h-8 w-full rounded-lg border border-line bg-ink-950/60 pl-8 pr-7 text-meta text-slate-200 placeholder:text-slate-500 focus:border-accent/50 focus:outline-none"
+          />
+          {query ? (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 hover:text-slate-200"
+              aria-label="清空搜索"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          ) : null}
+        </div>
+
+        <Button size="sm" variant="primary" onClick={openCreate}>
+          <Plus className="h-3.5 w-3.5" />
+          {t("set.skillNew")}
+        </Button>
+      </section>
+
+      {loading ? (
+        <PageLoading label={t("common.loading")} />
+      ) : !skills.length ? (
+        <EmptyState
+          icon={Wand2}
+          title={t("set.skillEmpty")}
+          description={t("set.skillsHint")}
+          action={
+            <Button size="sm" variant="primary" onClick={openCreate}>
+              <Plus className="h-3.5 w-3.5" />
+              {t("set.skillNew")}
             </Button>
-            <Button variant="danger" loading={remove.isPending} onClick={() => remove.mutate()}>
-              <Trash2 className="h-3.5 w-3.5" />
-              {t("set.skillDelete")}
+          }
+        />
+      ) : !filteredSkills.length ? (
+        <EmptyState
+          icon={Search}
+          title="未找到匹配的技能"
+          description="尝试更换搜索关键词或切换来源筛选"
+          action={
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setQuery("");
+                setSourceFilter("all");
+              }}
+            >
+              重置筛选
             </Button>
-          </>
-        }
-      >
-        <p className="font-mono text-ui text-slate-400">/{selected}</p>
-      </Modal>
+          }
+        />
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {filteredSkills.map((skill) => {
+            const desc = cleanSkillDesc(skill.description);
+            const isProject = skill.source === "project";
+            return (
+              <button
+                key={skill.name}
+                type="button"
+                onClick={() => openDetail(skill.name)}
+                className="group flex flex-col justify-between rounded-xl border border-line bg-ink-900/60 p-4 text-left transition hover:border-accent/40 hover:bg-ink-900"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-mono text-[13px] font-semibold text-slate-100 group-hover:text-accent-soft">
+                      /{skill.name}
+                    </span>
+                    <span
+                      className={cn(
+                        "shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px]",
+                        isProject
+                          ? "border-accent/30 bg-accent/10 text-accent-soft"
+                          : "border-line bg-white/[0.03] text-slate-400",
+                      )}
+                    >
+                      {skill.source}
+                    </span>
+                  </div>
+                  <p
+                    className={cn(
+                      "mt-2 line-clamp-2 min-h-[2.4em] text-meta leading-relaxed",
+                      desc ? "text-slate-300" : "italic text-slate-500",
+                    )}
+                  >
+                    {desc || "点击查看完整技能指令"}
+                  </p>
+                </div>
+
+                <div className="mt-3 flex items-center justify-between border-t border-line/60 pt-2.5 text-tiny text-slate-500">
+                  <span>{isProject ? "项目可编辑" : "只读"}</span>
+                  <span className="inline-flex items-center gap-1 font-mono text-slate-400 transition group-hover:text-accent-soft">
+                    查看详情
+                    <ArrowUpRight className="h-3 w-3 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {deleteModal}
     </div>
   );
 }
 
+/** MCP 连接器中心：连接器卡片网格 + 新增/编辑表单。 */
 function McpSection({
   workspaceId,
   servers,
@@ -853,21 +1242,36 @@ function McpSection({
 
   return (
     <div className="space-y-4">
-      <section className="panel p-4">
-        <div className="mono-label">{t("set.nav.mcp")}</div>
-        <p className="mt-1 text-micro text-slate-600">{t("set.mcpHint")}</p>
+      <section className="panel p-5">
+        <div className="flex items-center gap-2">
+          <Plug className="h-4 w-4 text-accent" />
+          <span className="mono-label">{t("set.nav.mcp")}</span>
+          <span className="ml-auto rounded border border-line bg-white/[0.03] px-2 py-0.5 font-mono text-[10px] text-slate-400">
+            {servers.length}
+          </span>
+        </div>
+        <p className="mt-1 text-micro text-slate-400">{t("set.mcpHint")}</p>
         {loading ? (
           <PageLoading label={t("common.loading")} />
         ) : servers.length ? (
-          <div className="mt-3 space-y-2">
+          <div className="mt-4 grid gap-3 md:grid-cols-2">
             {servers.map((server) => (
-              <div key={server.name} className="rounded-lg border border-line bg-white/[0.02] p-3">
+              <div
+                key={server.name}
+                className="flex flex-col rounded-xl border border-line bg-ink-950/45 p-4 transition hover:border-line-strong"
+              >
                 <div className="flex items-center gap-2">
-                  <span className="font-mono text-ui text-slate-100">{server.name}</span>
+                  <span
+                    className={cn(
+                      "h-2 w-2 shrink-0 rounded-full",
+                      server.error ? "bg-rose" : server.enabled ? "bg-mint" : "bg-slate-600",
+                    )}
+                  />
+                  <span className="truncate font-mono text-ui font-semibold text-slate-100">
+                    {server.name}
+                  </span>
                   <Badge>{server.transport}</Badge>
-                  {server.enabled ? <Badge>{t("set.mcpEnable")}</Badge> : null}
-                  {server.require_approval ? <Badge>{t("set.mcpRequireApproval")}</Badge> : null}
-                  <div className="ml-auto flex items-center gap-1">
+                  <div className="ml-auto flex items-center gap-0.5">
                     <Button
                       size="icon"
                       variant="ghost"
@@ -879,6 +1283,7 @@ function McpSection({
                     <Button
                       size="icon"
                       variant="ghost"
+                      className="hover:text-rose"
                       title={t("set.mcpDelete")}
                       onClick={() => removeServer.mutate(server.name)}
                     >
@@ -886,35 +1291,51 @@ function McpSection({
                     </Button>
                   </div>
                 </div>
-                <div className="mt-1 break-all font-mono text-micro text-slate-500">
+
+                <div className="mt-2.5 truncate rounded-lg border border-line bg-terminal px-2.5 py-1.5 font-mono text-micro text-slate-300">
                   {server.url || [server.command, ...server.args].join(" ")}
                 </div>
+
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {server.enabled ? (
+                    <Badge tone="border-mint/30 bg-mint/10 text-mint">{t("set.mcpEnable")}</Badge>
+                  ) : null}
+                  {server.require_approval ? (
+                    <Badge tone="border-amber/30 bg-amber/10 text-amber">{t("set.mcpRequireApproval")}</Badge>
+                  ) : null}
+                </div>
+
                 {server.env_keys.length ? (
-                  <div className="mt-1 font-mono text-tiny text-slate-600">
+                  <div className="mt-2 font-mono text-tiny text-slate-500">
                     {t("set.mcpEnvKeys")}: {server.env_keys.join(", ")}
                   </div>
                 ) : null}
-                <div className="mt-1 flex flex-wrap gap-1">
+
+                <div className="mt-2.5 flex flex-wrap gap-1 border-t border-line/60 pt-2.5">
                   {server.tools.length ? (
                     server.tools.slice(0, 8).map((tool) => <Badge key={tool.name}>{tool.name}</Badge>)
                   ) : (
-                    <span className="text-tiny text-slate-600">{t("set.mcpNoTools")}</span>
+                    <span className="text-tiny text-slate-500">{t("set.mcpNoTools")}</span>
                   )}
                 </div>
                 {server.error ? (
-                  <p className="mt-1 text-tiny text-rose/80">{server.error}</p>
+                  <p className="mt-2 rounded-md border border-rose/25 bg-rose/10 px-2 py-1 text-tiny text-rose">
+                    {server.error}
+                  </p>
                 ) : null}
               </div>
             ))}
           </div>
         ) : (
-          <p className="mt-3 text-meta text-slate-600">{t("set.mcpEmpty")}</p>
+          <div className="mt-4">
+            <EmptyState icon={Plug} title={t("set.mcpEmpty")} />
+          </div>
         )}
       </section>
 
-      <section className="panel p-4">
+      <section className="panel p-5">
         <div className="mono-label">{editingName ? t("set.mcpEdit") : t("set.mcpAdd")}</div>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <div className="mt-3.5 grid gap-3 sm:grid-cols-2">
           <div>
             <Label>{t("set.mcpName")}</Label>
             <Input
@@ -946,32 +1367,32 @@ function McpSection({
             placeholder={editingName ? t("set.mcpEnvKeep") : undefined}
           />
         </div>
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          <label className="flex items-center gap-1.5 text-meta text-slate-500">
+        <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-line pt-3.5">
+          <label className="flex cursor-pointer items-center gap-1.5 text-meta text-slate-400">
             <input
               type="checkbox"
               checked={enabled}
               onChange={(event) => setEnabled(event.target.checked)}
-              className="h-3 w-3 accent-[var(--color-accent)]"
+              className="h-3.5 w-3.5 accent-[var(--color-accent)]"
             />
             {t("set.mcpEnable")}
           </label>
-          <label className="flex items-center gap-1.5 text-meta text-slate-500">
+          <label className="flex cursor-pointer items-center gap-1.5 text-meta text-slate-400">
             <input
               type="checkbox"
               checked={requireApproval}
               onChange={(event) => setRequireApproval(event.target.checked)}
-              className="h-3 w-3 accent-[var(--color-accent)]"
+              className="h-3.5 w-3.5 accent-[var(--color-accent)]"
             />
             {t("set.mcpRequireApproval")}
           </label>
           {!editingName ? (
-            <label className="flex items-center gap-1.5 text-meta text-slate-500">
+            <label className="flex cursor-pointer items-center gap-1.5 text-meta text-slate-400">
               <input
                 type="checkbox"
                 checked={overwrite}
                 onChange={(event) => setOverwrite(event.target.checked)}
-                className="h-3 w-3 accent-[var(--color-accent)]"
+                className="h-3.5 w-3.5 accent-[var(--color-accent)]"
               />
               {t("set.skillOverwrite")}
             </label>
@@ -982,6 +1403,7 @@ function McpSection({
             </Button>
           ) : null}
           <Button
+            variant="primary"
             className={editingName ? "" : "ml-auto"}
             loading={create.isPending || update.isPending}
             disabled={!name.trim() || (!command.trim() && !url.trim())}
@@ -995,6 +1417,7 @@ function McpSection({
   );
 }
 
+/** 归档会话库：清晰展示已归档对话，支持恢复与彻底删除。 */
 function SessionsSection({
   sessions,
   loading,
@@ -1011,26 +1434,30 @@ function SessionsSection({
   const { t } = useI18n();
 
   return (
-    <section className="panel p-4">
+    <section className="panel p-5">
       <div className="flex items-center gap-2">
+        <Archive className="h-4 w-4 text-accent" />
         <div className="mono-label">{t("set.nav.sessions")}</div>
         <Button size="sm" variant="ghost" className="ml-auto" onClick={onPurge}>
           {t("set.purgeArchived")}
         </Button>
       </div>
-      <p className="mt-1 text-micro text-slate-600">{t("set.sessionsHint")}</p>
+      <p className="mt-1 text-micro text-slate-400">{t("set.sessionsHint")}</p>
       {loading ? (
         <PageLoading label={t("common.loading")} />
       ) : sessions.length ? (
-        <div className="mt-3 space-y-1">
+        <div className="mt-4 space-y-2">
           {sessions.map((session) => (
             <div
               key={session.id}
-              className="flex items-center gap-2 rounded-lg border border-line bg-white/[0.02] px-3 py-2"
+              className="flex items-center gap-3 rounded-xl border border-line bg-ink-950/45 px-3.5 py-2.5 transition hover:border-line-strong"
             >
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-line bg-white/[0.03] text-slate-400">
+                <MessageSquare className="h-3.5 w-3.5" />
+              </span>
               <div className="min-w-0 flex-1">
-                <div className="truncate text-meta text-slate-300">{session.title}</div>
-                <div className="font-mono text-tiny text-slate-600">
+                <div className="truncate text-[13px] font-medium text-slate-200">{session.title}</div>
+                <div className="font-mono text-tiny text-slate-500">
                   {formatDateTime(session.archived_at ?? session.updated_at)}
                 </div>
               </div>
@@ -1045,13 +1472,23 @@ function SessionsSection({
           ))}
         </div>
       ) : (
-        <p className="mt-3 text-meta text-slate-600">{t("set.sessionsEmpty")}</p>
+        <div className="mt-4">
+          <EmptyState icon={Archive} title={t("set.sessionsEmpty")} />
+        </div>
       )}
     </section>
   );
 }
 
-function HealthRow({
+/** 清理 YAML 多行折叠标识（如 `>`、`|-` 等），避免前端展示裸占位符。 */
+function cleanSkillDesc(raw?: string | null): string {
+  const text = (raw ?? "").trim();
+  if (!text || /^[>|][+-]?$/.test(text)) return "";
+  return text;
+}
+
+/** 运行时健康状态紧凑磁贴。 */
+function HealthTile({
   label,
   value,
   ok,
@@ -1063,17 +1500,22 @@ function HealthRow({
   neutral?: boolean;
 }) {
   return (
-    <div className="flex items-center gap-2 rounded-lg border border-line bg-white/[0.02] px-3 py-2">
-      <span
-        className={cn(
-          "h-1.5 w-1.5 rounded-full",
-          neutral ? "bg-slate-500" : ok ? "bg-mint" : "bg-rose",
-        )}
-      />
-      <span className="text-meta text-slate-400">{label}</span>
-      <span className="ml-auto font-mono text-micro uppercase tracking-wide text-slate-500">
+    <div className="rounded-xl border border-line bg-ink-950/45 px-3 py-2.5">
+      <div className="flex items-center gap-2">
+        <span
+          className={cn(
+            "h-2 w-2 shrink-0 rounded-full",
+            neutral ? "bg-slate-500" : ok ? "bg-mint" : "bg-rose",
+          )}
+        />
+        <span className="truncate text-micro text-slate-400">{label}</span>
+      </div>
+      <div
+        className="mt-1.5 truncate font-mono text-meta font-medium uppercase tracking-wide text-slate-100"
+        title={value}
+      >
         {value}
-      </span>
+      </div>
     </div>
   );
 }

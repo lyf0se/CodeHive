@@ -51,11 +51,11 @@ export default function RunDetailPage() {
   const backTarget = workspaceId ? `/w/${workspaceId}/code` : "/workspaces";
 
   return (
-    <div className="h-full overflow-y-auto overflow-x-hidden">
+    <div className="workbench-dot-grid h-full overflow-y-auto overflow-x-hidden">
       <div className="mx-auto max-w-[1080px] space-y-4 p-4 sm:p-6">
         <Link
           to={backTarget}
-          className="inline-flex items-center gap-1.5 text-meta text-slate-500 transition hover:text-accent"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-ink-900/60 px-2.5 py-1 text-meta text-slate-400 transition hover:border-line-strong hover:text-accent"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
           {t("nav.explorer")}

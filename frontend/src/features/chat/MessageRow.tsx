@@ -622,15 +622,15 @@ export const MessageRow = memo(function MessageRow({
 
           data-testid="user-message"
 
-          className="rounded-xl border border-accent/15 border-l-2 border-l-accent/60 bg-accent/[0.06] px-2.5 py-2"
+          className="rounded-xl border border-accent/20 border-l-2 border-l-accent bg-accent/[0.07] px-3 py-2.5 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
 
         >
 
           <div className="mb-1 flex items-center gap-1.5">
 
-            <User className="h-2.5 w-2.5 shrink-0 text-accent-soft/80" />
+            <User className="h-3 w-3 shrink-0 text-accent-soft" />
 
-            <span className="font-mono text-tiny uppercase tracking-[0.12em] text-accent-soft/80">
+            <span className="font-mono text-tiny font-medium uppercase tracking-[0.12em] text-accent-soft">
 
               {t("chat.you")}
 
@@ -648,7 +648,7 @@ export const MessageRow = memo(function MessageRow({
 
                 aria-label={t("chat.editMessage")}
 
-                className="ml-auto rounded-md p-0.5 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100"
+                className="ml-auto cursor-pointer rounded-md p-0.5 text-slate-500 opacity-0 transition hover:bg-white/[0.08] hover:text-slate-100 group-hover:opacity-100"
 
               >
 
@@ -678,11 +678,11 @@ export const MessageRow = memo(function MessageRow({
 
   return (
 
-    <div className="flex gap-2">
+    <div className="flex gap-2.5">
 
-      <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-accent/20 bg-accent/10">
+      <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/12 shadow-[inset_0_1px_0_0_var(--surface-highlight)]">
 
-        <Bot className="h-3 w-3 text-accent" />
+        <Bot className="h-3.5 w-3.5 text-accent" />
 
       </div>
 
@@ -780,7 +780,7 @@ export const MessageRow = memo(function MessageRow({
             ) : null}
 
             {isProcessOpen ? (
-              <div className="mt-2 space-y-2 border-b border-line/70 pb-3">
+              <div className="mt-2 ml-1.5 space-y-2 border-l border-line pl-3 pb-3">
                 {processData.steps.map((step, idx) => {
                   const stepKey = step.id || `step-${idx}`;
 
@@ -1205,7 +1205,7 @@ export const MessageRow = memo(function MessageRow({
 
             data-testid="turn-changes"
 
-            className="mt-2 rounded-lg border border-line bg-white/[0.02] px-2 py-1.5"
+            className="mt-2.5 rounded-xl border border-line bg-ink-950/45 px-2.5 py-2 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
 
           >
 

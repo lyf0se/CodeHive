@@ -157,7 +157,7 @@ export function AddWorkspaceDialog({
       }
     >
       <div className="space-y-4">
-        <div className="grid grid-cols-2 gap-1 rounded-lg border border-line bg-ink-950/50 p-1">
+        <div className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-ink-950/60 p-1">
           {[
             { key: "local" as Tab, label: t("dialog.local"), icon: HardDrive },
             { key: "git" as Tab, label: t("dialog.git"), icon: GitBranch },
@@ -171,10 +171,10 @@ export function AddWorkspaceDialog({
                 setError(null);
               }}
               className={cn(
-                "flex items-center justify-center gap-1.5 rounded-md py-1.5 text-ui transition",
+                "flex cursor-pointer items-center justify-center gap-1.5 rounded-lg py-1.5 text-ui font-medium transition",
                 tab === item.key
-                  ? "bg-white/[0.06] text-slate-100"
-                  : "text-slate-500 hover:text-slate-300",
+                  ? "bg-accent/15 text-accent-soft shadow-xs"
+                  : "text-slate-400 hover:text-slate-200",
               )}
             >
               <item.icon className="h-3.5 w-3.5" />
@@ -196,10 +196,10 @@ export function AddWorkspaceDialog({
                     type="button"
                     onClick={() => setBrowsePath(root.path)}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-micro transition",
+                      "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-micro transition",
                       currentPath.startsWith(root.path)
-                        ? "border-accent/35 bg-accent/[0.07] text-accent-soft"
-                        : "border-line bg-white/[0.02] text-slate-400 hover:border-line-strong",
+                        ? "border-accent/45 bg-accent/[0.1] text-accent-soft"
+                        : "border-line bg-ink-950/40 text-slate-300 hover:border-line-strong",
                     )}
                   >
                     <Folder className="h-3 w-3" />
@@ -218,7 +218,7 @@ export function AddWorkspaceDialog({
                   type="button"
                   disabled={!parent}
                   onClick={() => setBrowsePath(parent ?? "")}
-                  className="rounded-md p-1 text-slate-500 transition hover:bg-white/5 hover:text-slate-200 disabled:cursor-not-allowed disabled:opacity-30"
+                  className="cursor-pointer rounded-md p-1 text-slate-400 transition hover:bg-white/[0.06] hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-30"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                 </button>
@@ -249,7 +249,7 @@ export function AddWorkspaceDialog({
                         key={entry.path}
                         type="button"
                         onClick={() => setBrowsePath(entry.path)}
-                        className="group flex w-full items-center gap-2.5 px-3 py-2 text-left transition hover:bg-white/[0.035]"
+                        className="group flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left transition hover:bg-white/[0.04]"
                       >
                         {browsePath === "" ? (
                           <HardDrive className="h-3.5 w-3.5 text-slate-500" />
@@ -317,7 +317,7 @@ export function AddWorkspaceDialog({
                   key={example.url}
                   type="button"
                   onClick={() => setGitUrl(example.url)}
-                  className="rounded-md border border-line bg-white/[0.02] px-2 py-1 font-mono text-micro text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
+                  className="cursor-pointer rounded-lg border border-line bg-ink-950/50 px-2.5 py-1 font-mono text-micro text-slate-400 transition hover:border-accent/40 hover:text-accent-soft"
                 >
                   {example.label}
                 </button>

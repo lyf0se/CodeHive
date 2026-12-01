@@ -21,6 +21,8 @@ class ModelPreset:
     context_tokens: int = 0
     max_output_tokens: int = 0
     modality: str = "chat"
+    reasoning: bool | None = None
+    thinking_level_map: dict[str, str | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,8 @@ class ProviderCompat:
     supports_store: bool = True
     supports_developer_role: bool = True
     requires_reasoning_content: bool = False
+    supports_reasoning_effort: bool = True
+    force_adaptive_thinking: bool = False
 
 
 @dataclass(frozen=True)

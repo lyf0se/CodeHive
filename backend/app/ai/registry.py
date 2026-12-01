@@ -153,6 +153,7 @@ class ModelRegistry:
 
         cached_live = live_models if live_models is not None else get_cached_live_models()
         hidden_set = set(getattr(config, "hidden_picker_models", ()) or ())
+        model_thinking_map = getattr(config, "model_thinking_levels", None) or {}
         active_id = config.llm_profile_id or config.llm_provider
         groups: list[RegisteredProviderGroup] = []
         seen_providers: set[str] = set()
@@ -194,6 +195,12 @@ class ModelRegistry:
         active_live_reasoning = active_live_meta.get("is_reasoning")
         active_live_ctx = active_live_meta.get("suggested_context_tokens")
         active_live_max_out = active_live_meta.get("suggested_max_output_tokens")
+        active_live_thinking_map = active_live_meta.get("thinking_level_map")
+        active_preset = get_llm_provider(config.llm_provider)
+        active_pm = next(
+            (pm for pm in (active_preset.models if active_preset else ()) if pm.id == config.llm_model),
+            None,
+        )
         active_caps = resolve_capabilities(
             config.llm_model,
             provider=config.llm_provider,
@@ -211,7 +218,14 @@ class ModelRegistry:
                 )
             ),
             catalog_reasoning=(
-                active_live_reasoning if isinstance(active_live_reasoning, bool) else None
+                active_live_reasoning
+                if isinstance(active_live_reasoning, bool)
+                else (active_pm.reasoning if active_pm is not None else None)
+            ),
+            catalog_thinking_level_map=(
+                active_live_thinking_map
+                if isinstance(active_live_thinking_map, dict)
+                else (active_pm.thinking_level_map if active_pm is not None else None)
             ),
         )
         active_thinking = clamp_thinking_level(active_caps, config.llm_thinking_level)
@@ -245,6 +259,7 @@ class ModelRegistry:
                 live_ctx = (lm or {}).get("suggested_context_tokens")
                 live_max_out = (lm or {}).get("suggested_max_output_tokens")
                 live_reasoning = (lm or {}).get("is_reasoning")
+                live_thinking_map = (lm or {}).get("thinking_level_map")
                 caps = resolve_capabilities(
                     m_id,
                     provider=prof.provider,
@@ -262,11 +277,27 @@ class ModelRegistry:
                         )
                     ),
                     catalog_reasoning=(
-                        live_reasoning if isinstance(live_reasoning, bool) else None
+                        live_reasoning
+                        if isinstance(live_reasoning, bool)
+                        else (pm.reasoning if pm is not None else None)
+                    ),
+                    catalog_thinking_level_map=(
+                        live_thinking_map
+                        if isinstance(live_thinking_map, dict)
+                        else (pm.thinking_level_map if pm is not None else None)
                     ),
                 )
                 is_model_active = is_group_active and m_id == config.llm_model
                 visible = not group_hidden and f"{prof.id}::{m_id}" not in hidden_set
+                model_key = f"{prof.id}::{m_id}"
+                raw_model_thinking = (
+                    model_thinking_map.get(model_key)
+                    or (
+                        active_thinking
+                        if is_model_active
+                        else (prof_level if m_id == prof.model else "off")
+                    )
+                )
                 reg_models.append(
                     RegisteredModel(
                         profile_id=prof.id,
@@ -281,10 +312,7 @@ class ModelRegistry:
                         configured=is_configured,
                         active=is_model_active,
                         api_key_hint=_mask_hint(effective_key),
-                        thinking_level=clamp_thinking_level(
-                            caps,
-                            active_thinking if is_model_active else prof_level,
-                        ),
+                        thinking_level=clamp_thinking_level(caps, raw_model_thinking),
                         capabilities=caps,
                         visible_in_picker=visible,
                     )
@@ -337,6 +365,7 @@ class ModelRegistry:
                 live_ctx = (lm or {}).get("suggested_context_tokens")
                 live_max_out = (lm or {}).get("suggested_max_output_tokens")
                 live_reasoning = (lm or {}).get("is_reasoning")
+                live_thinking_map = (lm or {}).get("thinking_level_map")
                 caps = resolve_capabilities(
                     m_id,
                     provider=preset.id,
@@ -354,10 +383,18 @@ class ModelRegistry:
                         or (pm.max_output_tokens if pm and pm.max_output_tokens > 0 else None)
                     ),
                     catalog_reasoning=(
-                        live_reasoning if isinstance(live_reasoning, bool) else None
+                        live_reasoning
+                        if isinstance(live_reasoning, bool)
+                        else (pm.reasoning if pm is not None else None)
+                    ),
+                    catalog_thinking_level_map=(
+                        live_thinking_map
+                        if isinstance(live_thinking_map, dict)
+                        else (pm.thinking_level_map if pm is not None else None)
                     ),
                 )
                 visible = not group_hidden and f"{preset.id}::{m_id}" not in hidden_set
+                raw_env_thinking = model_thinking_map.get(f"{preset.id}::{m_id}", "off")
                 reg_models.append(
                     RegisteredModel(
                         profile_id=preset.id,
@@ -372,7 +409,7 @@ class ModelRegistry:
                         configured=True,
                         active=False,
                         api_key_hint=_mask_hint(env_key),
-                        thinking_level="off",
+                        thinking_level=clamp_thinking_level(caps, raw_env_thinking),
                         capabilities=caps,
                         visible_in_picker=visible,
                     )

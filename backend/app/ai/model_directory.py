@@ -80,7 +80,41 @@ def _parse_live_model_items(payload: Any) -> list[dict[str, Any]]:
         )
         display_name = str(item.get("display_name") or item.get("name") or "").strip()
         raw_reasoning = item.get("reasoning")
-        is_reasoning = raw_reasoning if isinstance(raw_reasoning, bool) else None
+        is_reasoning: bool | None = raw_reasoning if isinstance(raw_reasoning, bool) else None
+
+        # 解析上游接口声明的真实思考档位（兼容多种常见网关字段格式）。
+        extracted_levels: list[str] = []
+        raw_levels = item.get("reasoning_levels")
+        if isinstance(raw_levels, list):
+            for lvl in raw_levels:
+                val = str(lvl or "").strip().lower()
+                if val and val not in extracted_levels:
+                    extracted_levels.append(val)
+        raw_supported = item.get("supported_reasoning_levels")
+        if isinstance(raw_supported, list):
+            for entry_lvl in raw_supported:
+                if isinstance(entry_lvl, dict):
+                    val = str(entry_lvl.get("effort") or entry_lvl.get("level") or "").strip().lower()
+                else:
+                    val = str(entry_lvl or "").strip().lower()
+                if val and val not in extracted_levels:
+                    extracted_levels.append(val)
+        raw_opts = item.get("reasoning_options")
+        if isinstance(raw_opts, list):
+            for opt in raw_opts:
+                if isinstance(opt, dict) and opt.get("type") == "effort" and isinstance(opt.get("values"), list):
+                    for v in opt["values"]:
+                        val = str(v or "").strip().lower()
+                        if val and val not in ("default", "null") and val not in extracted_levels:
+                            extracted_levels.append(val)
+
+        from app.ai.capabilities import build_thinking_level_map
+
+        thinking_level_map = build_thinking_level_map(extracted_levels) if extracted_levels else None
+        if is_reasoning is None and extracted_levels:
+            if any(lvl not in ("none", "off") for lvl in extracted_levels):
+                is_reasoning = True
+
         parsed.append(
             {
                 "model_id": model_id,
@@ -88,6 +122,8 @@ def _parse_live_model_items(payload: Any) -> list[dict[str, Any]]:
                 "context_tokens": ctx,
                 "max_output_tokens": max_out,
                 "is_reasoning": is_reasoning,
+                "reasoning_levels": extracted_levels or None,
+                "thinking_level_map": thinking_level_map,
             }
         )
     return parsed
@@ -330,6 +366,8 @@ async def fetch_provider_models(
                     "suggested_context_tokens": ctx,
                     "suggested_max_output_tokens": max_out,
                     "is_reasoning": entry.get("is_reasoning"),
+                    "reasoning_levels": entry.get("reasoning_levels"),
+                    "thinking_level_map": entry.get("thinking_level_map"),
                 }
             )
         if cache_live and models:

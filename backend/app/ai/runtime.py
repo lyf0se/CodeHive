@@ -190,22 +190,54 @@ def parse_hidden_picker_models(raw: str) -> tuple[str, ...]:
     return tuple(cleaned)
 
 
+def parse_model_thinking_levels(raw: str) -> dict[str, str]:
+    """解析每个模型独立的思考强度配置（键为 ``profile_id::model_id``）。"""
+    if not raw or not raw.strip():
+        return {}
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    raw_map = payload.get("model_thinking_levels")
+    if not isinstance(raw_map, dict):
+        return {}
+    valid_levels = {"off", "low", "medium", "high"}
+    cleaned: dict[str, str] = {}
+    for raw_key, raw_level in raw_map.items():
+        if not isinstance(raw_key, str) or "::" not in raw_key:
+            continue
+        key = raw_key.strip()[:240]
+        level = str(raw_level or "").strip().lower()
+        if key and level in valid_levels:
+            cleaned[key] = level
+    return cleaned
+
+
 def serialize_llm_profiles(
     profiles: tuple[LLMProfile, ...],
     hidden_picker_models: tuple[str, ...] = (),
+    model_thinking_levels: dict[str, str] | None = None,
 ) -> str:
-    """序列化多套餐档案与聊天选择器可见性配置到数据库字段。"""
-    if not profiles and not hidden_picker_models:
+    """序列化多套餐档案、选择器可见性与单模型思考强度配置到数据库字段。"""
+    clean_thinking = {
+        k.strip()[:240]: str(v).strip().lower()
+        for k, v in (model_thinking_levels or {}).items()
+        if isinstance(k, str)
+        and "::" in k
+        and str(v or "").strip().lower() in {"off", "low", "medium", "high"}
+    }
+    if not profiles and not hidden_picker_models and not clean_thinking:
         return ""
     profile_dicts = [p.to_dict() for p in profiles]
-    if hidden_picker_models:
-        return json.dumps(
-            {
-                "profiles": profile_dicts,
-                "hidden_picker_models": list(hidden_picker_models),
-            },
-            ensure_ascii=False,
-        )
+    if hidden_picker_models or clean_thinking:
+        payload: dict[str, object] = {"profiles": profile_dicts}
+        if hidden_picker_models:
+            payload["hidden_picker_models"] = list(hidden_picker_models)
+        if clean_thinking:
+            payload["model_thinking_levels"] = clean_thinking
+        return json.dumps(payload, ensure_ascii=False)
     return json.dumps(profile_dicts, ensure_ascii=False)
 
 
@@ -241,6 +273,8 @@ class AIConfig:
     hidden_picker_models: tuple[str, ...] = ()
     # 默认思考强度档位：off | low | medium | high
     llm_thinking_level: str = "off"
+    # 单模型思考强度映射：键为 "profile_id::model_id"，值为 "off" | "low" | "medium" | "high"
+    model_thinking_levels: dict[str, str] = field(default_factory=dict)
 
     @property
     def effective_web_fetch_url(self) -> str:

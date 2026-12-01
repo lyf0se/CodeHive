@@ -91,7 +91,7 @@ export function ApprovalModeControl() {
         <div
           role="menu"
           aria-label={t("chat.approvalMode")}
-          className="absolute bottom-full left-0 z-30 mb-1.5 w-72 rounded-xl border border-line bg-ink-900 p-1 shadow-2xl"
+          className="float-surface popover-enter absolute bottom-full left-0 z-30 mb-1.5 w-72 rounded-xl border border-line-strong p-1"
         >
           {APPROVAL_MODES.map((item) => {
             const Meta = MODE_ICONS[item.value];

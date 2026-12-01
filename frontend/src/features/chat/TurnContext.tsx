@@ -269,7 +269,7 @@ export function StatusPopover({
   return (
     <div
       data-testid="status-popover"
-      className="absolute inset-x-2 top-9 z-20 max-h-[min(70vh,520px)] overflow-y-auto rounded-xl border border-line bg-ink-900 p-1.5 shadow-2xl"
+      className="float-surface popover-enter absolute inset-x-2 top-9 z-20 max-h-[min(70vh,520px)] overflow-y-auto rounded-xl border border-line-strong p-1.5"
     >
       <section className="rounded-lg border border-line bg-white/[0.02]">
         <button

@@ -10,6 +10,7 @@ import { CommandPalette } from "@/components/layout/CommandPalette";
 import { QuickOpenDialog } from "@/components/layout/QuickOpenDialog";
 import { SearchDialog } from "@/components/layout/SearchDialog";
 import { SidePanel } from "@/components/layout/SidePanel";
+import { StatusBar } from "@/components/layout/StatusBar";
 import { Topbar } from "@/components/layout/Topbar";
 import { Button } from "@/components/ui/Button";
 import { PageLoading } from "@/components/ui/Spinner";
@@ -76,29 +77,49 @@ function readLayout(): LayoutState {
 }
 
 function Splitter({ onDrag }: { onDrag: (client: number) => void }) {
+  const [dragging, setDragging] = useState(false);
   return (
     <div
       role="separator"
       aria-orientation="vertical"
-      onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
+      onPointerDown={(event) => {
+        setDragging(true);
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerUp={() => setDragging(false)}
+      onPointerCancel={() => setDragging(false)}
       onPointerMove={(event) => {
         if (event.buttons === 1) onDrag(event.clientX);
       }}
-      className="w-1 shrink-0 cursor-col-resize rounded-full bg-transparent transition hover:bg-accent/30"
+      className={
+        dragging
+          ? "w-1 shrink-0 cursor-col-resize rounded-full bg-accent/60 transition"
+          : "w-1 shrink-0 cursor-col-resize rounded-full bg-transparent transition hover:bg-accent/35"
+      }
     />
   );
 }
 
 function HorizontalSplitter({ onDrag }: { onDrag: (clientY: number) => void }) {
+  const [dragging, setDragging] = useState(false);
   return (
     <div
       role="separator"
       aria-orientation="horizontal"
-      onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
+      onPointerDown={(event) => {
+        setDragging(true);
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerUp={() => setDragging(false)}
+      onPointerCancel={() => setDragging(false)}
       onPointerMove={(event) => {
         if (event.buttons === 1) onDrag(event.clientY);
       }}
-      className="h-1 shrink-0 cursor-row-resize rounded-full bg-transparent transition hover:bg-accent/30"
+      className={
+        dragging
+          ? "h-1 shrink-0 cursor-row-resize rounded-full bg-accent/60 transition"
+          : "h-1 shrink-0 cursor-row-resize rounded-full bg-transparent transition hover:bg-accent/35"
+      }
     />
   );
 }
@@ -282,7 +303,7 @@ export function AppShell() {
   };
 
   return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-ink-950">
+    <div className="flex h-dvh flex-col overflow-hidden bg-[var(--workbench-bg)]">
       <Topbar
         current={current}
         workspaces={workspaces.data ?? []}
@@ -291,6 +312,7 @@ export function AppShell() {
         panelOpen={layout.panelOpen}
         onMenu={() => setMobileOpen(true)}
         onCommand={() => setCommandOpen(true)}
+        onOpenScm={() => setLayout((value) => ({ ...value, view: "scm", sideOpen: true }))}
         onToggleSide={() => setLayout((value) => ({ ...value, sideOpen: !value.sideOpen }))}
         onToggleAi={() => setLayout((value) => ({ ...value, aiOpen: !value.aiOpen }))}
         onTogglePanel={() => setLayout((value) => ({ ...value, panelOpen: !value.panelOpen }))}
@@ -314,7 +336,7 @@ export function AppShell() {
               onDrag={(clientX) =>
                 setLayout((value) => ({
                   ...value,
-                  sideWidth: Math.min(Math.max(clientX - 56, 200), 520),
+                  sideWidth: Math.min(Math.max(clientX - 60, 200), 520),
                 }))
               }
             />
@@ -323,7 +345,7 @@ export function AppShell() {
 
         <div className="flex min-w-0 flex-1 gap-1.5">
             <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-              <main className="relative min-h-0 flex-1 overflow-hidden rounded-xl border border-line bg-ink-950">
+              <main className="relative min-h-0 flex-1 overflow-hidden rounded-xl border border-line bg-ink-950 shadow-[inset_0_1px_0_0_var(--surface-highlight)]">
                 {missing ? (
                   <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
                     <AlertTriangle className="h-8 w-8 text-amber" />
@@ -334,7 +356,21 @@ export function AppShell() {
                   </div>
                 ) : (
                   <Suspense fallback={<PageLoading label={t("common.loading")} />}>
-                    <Outlet context={{ workspace: current }} />
+                    <Outlet
+                      context={{
+                        workspace: current,
+                        openAi: () =>
+                          setLayout((value) => (value.aiOpen ? value : { ...value, aiOpen: true })),
+                        openQuickOpen: () => {
+                          if (current) setQuickOpen(true);
+                        },
+                        openCommandPalette: () => setCommandOpen(true),
+                        togglePanel: () =>
+                          setLayout((value) => ({ ...value, panelOpen: !value.panelOpen })),
+                        openScm: () =>
+                          setLayout((value) => ({ ...value, view: "scm", sideOpen: true })),
+                      }}
+                    />
                   </Suspense>
                 )}
               </main>
@@ -345,7 +381,7 @@ export function AppShell() {
                     onDrag={(clientY) =>
                       setLayout((value) => ({
                         ...value,
-                        panelHeight: Math.min(Math.max(window.innerHeight - clientY - 36, 120), 520),
+                        panelHeight: Math.min(Math.max(window.innerHeight - clientY - 40, 120), 520),
                       }))
                     }
                   />
@@ -387,6 +423,18 @@ export function AppShell() {
             ) : null}
         </div>
       </div>
+
+      <StatusBar
+        current={current}
+        branch={git.data?.available ? git.data.branch : undefined}
+        changesCount={git.data?.available ? git.data.changes.length : 0}
+        activePath={activePath}
+        panelOpen={layout.panelOpen}
+        aiOpen={layout.aiOpen}
+        onOpenScm={() => setLayout((value) => ({ ...value, view: "scm", sideOpen: true }))}
+        onTogglePanel={() => setLayout((value) => ({ ...value, panelOpen: !value.panelOpen }))}
+        onToggleAi={() => setLayout((value) => ({ ...value, aiOpen: !value.aiOpen }))}
+      />
 
       <CommandPalette
         open={commandOpen}

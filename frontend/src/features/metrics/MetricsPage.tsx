@@ -97,12 +97,17 @@ export default function MetricsPage() {
   const successRate = data?.runs.total ? data.runs.completed / data.runs.total : 0;
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="workbench-dot-grid h-full overflow-y-auto">
       <div className="mx-auto max-w-[1280px] space-y-4 p-4 sm:p-6">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-100">
-            {t("nav.metrics")}
-          </h1>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-xl font-semibold tracking-tight text-slate-100">
+              {t("nav.metrics")}
+            </h1>
+            <span className="rounded-md border border-line bg-white/[0.03] px-2 py-0.5 font-mono text-micro text-slate-400">
+              {workspace.name}
+            </span>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -146,40 +151,40 @@ export default function MetricsPage() {
                 {t("me.usageWindow", { days: usage.data?.days ?? 30 })}
               </span>
             </div>
-            <div className="mt-3 grid grid-cols-3 gap-3">
-              <div>
+            <div className="mt-3 grid gap-3 sm:grid-cols-3">
+              <div className="rounded-xl border border-line bg-ink-950/50 p-3">
                 <div className="text-micro uppercase tracking-wide text-slate-500">
                   {t("me.usageIn")}
                 </div>
-                <div className="mt-0.5 font-mono text-lg text-slate-100">
+                <div className="mt-1 font-mono text-lg font-semibold text-slate-100">
                   {formatNumber(usage.data?.totals.tokens_in ?? 0)}
                 </div>
-                <div className="text-micro text-slate-600">
+                <div className="mt-0.5 text-micro text-slate-500">
                   {t("me.usageChatAgent", {
                     chat: formatNumber(usage.data?.chat.tokens_in ?? 0),
                     agent: formatNumber(usage.data?.agent.tokens_in ?? 0),
                   })}
                 </div>
               </div>
-              <div>
+              <div className="rounded-xl border border-line bg-ink-950/50 p-3">
                 <div className="text-micro uppercase tracking-wide text-slate-500">
                   {t("me.usageOut")}
                 </div>
-                <div className="mt-0.5 font-mono text-lg text-slate-100">
+                <div className="mt-1 font-mono text-lg font-semibold text-slate-100">
                   {formatNumber(usage.data?.totals.tokens_out ?? 0)}
                 </div>
-                <div className="text-micro text-slate-600">
+                <div className="mt-0.5 text-micro text-slate-500">
                   {t("me.usageChatAgent", {
                     chat: formatNumber(usage.data?.chat.tokens_out ?? 0),
                     agent: formatNumber(usage.data?.agent.tokens_out ?? 0),
                   })}
                 </div>
               </div>
-              <div>
-                <div className="text-micro uppercase tracking-wide text-slate-500">
+              <div className="rounded-xl border border-accent/25 bg-accent/[0.06] p-3">
+                <div className="text-micro uppercase tracking-wide text-accent-soft">
                   {t("me.usageTotal")}
                 </div>
-                <div className="mt-0.5 font-mono text-lg text-accent">
+                <div className="mt-1 font-mono text-lg font-semibold text-accent">
                   {formatNumber(usage.data?.totals.total ?? 0)}
                 </div>
               </div>

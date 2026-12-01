@@ -76,13 +76,17 @@ function iconFor(node: FileNode, open: boolean) {
     );
   }
   const extension = node.name.split(".").pop()?.toLowerCase();
-  if (extension === "py") return <FileCode2 className="h-3.5 w-3.5 text-cyan-400/80" />;
-  if (extension === "java") return <Coffee className="h-3.5 w-3.5 text-amber-400/80" />;
-  if (extension === "json") return <Braces className="h-3.5 w-3.5 text-violet-400/70" />;
-  if (["md", "txt"].includes(extension ?? ""))
-    return <FileText className="h-3.5 w-3.5 text-slate-500" />;
-  if (["xml", "yml", "yaml", "toml"].includes(extension ?? ""))
-    return <Settings2 className="h-3.5 w-3.5 text-slate-500" />;
+  if (extension === "py") return <FileCode2 className="h-3.5 w-3.5 text-cyan-400/85" />;
+  if (["ts", "tsx"].includes(extension ?? ""))
+    return <FileCode2 className="h-3.5 w-3.5 text-accent/85" />;
+  if (["js", "jsx", "mjs"].includes(extension ?? ""))
+    return <FileCode2 className="h-3.5 w-3.5 text-amber/85" />;
+  if (extension === "java") return <Coffee className="h-3.5 w-3.5 text-amber-400/85" />;
+  if (extension === "json") return <Braces className="h-3.5 w-3.5 text-violet-400/80" />;
+  if (["md", "mdx", "txt"].includes(extension ?? ""))
+    return <FileText className="h-3.5 w-3.5 text-slate-400" />;
+  if (["xml", "yml", "yaml", "toml", "css"].includes(extension ?? ""))
+    return <Settings2 className="h-3.5 w-3.5 text-slate-400" />;
   return <FileCode2 className="h-3.5 w-3.5 text-slate-500" />;
 }
 
@@ -175,14 +179,20 @@ function TreeEntry({
       <button
         onClick={() => (isDir ? setOpen((value) => !value) : onOpen(node.path))}
         className={cn(
-          "group flex w-full items-center gap-1.5 py-[5px] pr-2 text-left text-ui transition-colors",
+          "group relative flex w-full cursor-pointer items-center gap-1.5 py-[5px] pr-2 text-left text-ui transition-colors",
           active
-            ? "bg-accent/[0.09] text-accent-soft"
-            : "text-slate-400 hover:bg-white/[0.035] hover:text-slate-200",
+            ? "bg-accent/[0.11] font-medium text-accent-soft"
+            : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200",
         )}
         style={{ paddingLeft: `${8 + level * 13}px` }}
         title={node.path}
       >
+        {active ? (
+          <span
+            aria-hidden="true"
+            className="absolute inset-y-1 left-0 w-0.5 rounded-r-full bg-accent"
+          />
+        ) : null}
         {isDir ? (
           <ChevronRight
             className={cn(

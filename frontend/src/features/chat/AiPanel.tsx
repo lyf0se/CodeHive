@@ -521,11 +521,13 @@ export function AiPanel({
       provider,
       modelId,
       thinkingLevel,
+      activate,
     }: {
       profileId: string;
       provider: string;
       modelId: string;
       thinkingLevel?: ThinkingLevel;
+      activate?: boolean;
       silent?: boolean;
     }) =>
       api.switchModel({
@@ -533,6 +535,7 @@ export function AiPanel({
         provider,
         model: modelId,
         ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
+        ...(activate === false ? { activate: false } : {}),
       }),
     onSuccess: (data, variables) => {
       queryClient.setQueryData(["ai-config"], data);
@@ -958,16 +961,20 @@ export function AiPanel({
   return (
     <aside
       className={cn(
-        "ai-panel relative min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-line bg-ink-900/40",
+        "ai-panel relative min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-line bg-ink-900/55 shadow-[inset_0_1px_0_0_var(--surface-highlight)]",
         open ? "flex" : "hidden",
       )}
       style={{ width }}
       aria-label={t("panel.assistant")}
     >
       <PaneHeader
-        icon={<Sparkles className="h-3.5 w-3.5 text-accent" />}
+        icon={
+          <span className="flex h-5 w-5 items-center justify-center rounded-md border border-accent/25 bg-accent/12">
+            <Sparkles className="h-3 w-3 text-accent" />
+          </span>
+        }
         title={workspaceName ?? t("panel.assistant")}
-        titleClassName="text-slate-200"
+        titleClassName="text-slate-100 font-semibold"
         actions={
           <>
             <PaneHeaderButton
@@ -985,6 +992,7 @@ export function AiPanel({
             >
               <Columns2 className="h-3.5 w-3.5" />
             </PaneHeaderButton>
+            <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
             <PaneHeaderButton
               label={t("chat.history")}
               onClick={() => setHistoryOpen((value) => !value)}
@@ -1179,6 +1187,16 @@ export function AiPanel({
             provider: aiConfig.data?.llm?.provider ?? "",
             modelId: aiConfig.data?.llm?.model ?? "",
             thinkingLevel: level,
+            silent: true,
+          })
+        }
+        onSelectModelThinkingLevel={(profileId, provider, modelId, level, isActive) =>
+          switchChatModel.mutate({
+            profileId,
+            provider,
+            modelId,
+            thinkingLevel: level,
+            activate: isActive,
             silent: true,
           })
         }

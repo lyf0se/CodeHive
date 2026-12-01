@@ -5,6 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from app.ai.capabilities import ThinkingLevel
+
 
 class Citation(BaseModel):
     path: str
@@ -36,8 +38,8 @@ class ChatRequest(BaseModel):
     terminal_shell: Literal["powershell", "pwsh", "bash", "git_bash", "cmd", "sh", "zsh"] = (
         "powershell"
     )
-    # 思考强度覆盖：off | low | medium | high（未传时沿用当前激活模型的默认设置）。
-    thinking_level: Literal["off", "low", "medium", "high"] | None = None
+    # 思考强度覆盖：off | minimal | low | medium | high | xhigh | max（未传时沿用当前激活模型的默认设置）。
+    thinking_level: ThinkingLevel | None = None
 
 
 class ChangedFileOut(BaseModel):

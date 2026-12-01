@@ -327,10 +327,11 @@ describe("ComposerSeat", () => {
     );
   });
 
-  it("命令面板模型选择器支持模糊搜索、键盘切换与能力标签，推理模型展示思考强度循环胶囊", async () => {
+  it("命令面板模型选择器移除多余组计数，并在下拉框内支持按模型独立选择思考强度", async () => {
     const user = userEvent.setup();
     const onSelectModel = vi.fn();
     const onSelectThinkingLevel = vi.fn();
+    const onSelectModelThinkingLevel = vi.fn();
     const onRefreshModels = vi.fn();
 
     render(
@@ -370,6 +371,7 @@ describe("ComposerSeat", () => {
         supportedThinkingLevels={["off", "low", "medium", "high"]}
         onSelectModel={onSelectModel}
         onSelectThinkingLevel={onSelectThinkingLevel}
+        onSelectModelThinkingLevel={onSelectModelThinkingLevel}
         onRefreshModels={onRefreshModels}
         registryGroups={[
           {
@@ -469,16 +471,42 @@ describe("ComposerSeat", () => {
       />,
     );
 
-    const cycleBtn = screen.getByTestId("composer-thinking-cycle-btn");
-    expect(cycleBtn).toHaveTextContent("中");
-    await user.click(cycleBtn);
-    expect(onSelectThinkingLevel).toHaveBeenCalledWith("high");
+    // 不再渲染外部循环按钮，只在触发按钮内部显示当前思考强度只读徽标
+    expect(screen.queryByTestId("composer-thinking-cycle-btn")).toBeNull();
+    expect(screen.getByTestId("composer-active-thinking-badge")).toHaveTextContent("中");
 
     await user.click(screen.getByTestId("composer-model-picker-trigger"));
     const popover = screen.getByTestId("composer-model-picker-popover");
     expect(popover).toHaveTextContent("200K");
     expect(popover).toHaveTextContent("ENV");
     expect(popover).toHaveTextContent("LIVE");
+
+    // 验证「刷新模型」旁边不再有多余组数 2
+    const refreshBtn = screen.getByTestId("composer-model-refresh-btn");
+    expect(refreshBtn.parentElement).not.toHaveTextContent(/2$/);
+
+    // 当前激活模型默认展开内联思考强度选择，可直接切换为 high
+    await user.click(screen.getByTestId("picker-thinking-p-ds-deepseek-reasoner-high"));
+    expect(onSelectModelThinkingLevel).toHaveBeenCalledWith(
+      "p-ds",
+      "deepseek",
+      "deepseek-reasoner",
+      "high",
+      true,
+    );
+
+    // 非推理模型 deepseek-chat 仅支持 off，不再展示多余的思考强度调节按钮；
+    // 点击另一个推理模型 claude-sonnet-4-5 的思考徽标，就地展开并独立配置为 low（不切换激活模型）
+    expect(screen.queryByTestId("picker-thinking-toggle-p-ds-deepseek-chat")).toBeNull();
+    await user.click(screen.getByTestId("picker-thinking-toggle-p-anth-claude-sonnet-4-5"));
+    await user.click(screen.getByTestId("picker-thinking-p-anth-claude-sonnet-4-5-low"));
+    expect(onSelectModelThinkingLevel).toHaveBeenLastCalledWith(
+      "p-anth",
+      "anthropic",
+      "claude-sonnet-4-5",
+      "low",
+      false,
+    );
 
     await user.click(screen.getByTestId("composer-model-refresh-btn"));
     expect(onRefreshModels).toHaveBeenCalledTimes(1);
@@ -618,6 +646,126 @@ describe("ComposerSeat", () => {
       "workbuddy/deepseek-v4.1-flash",
       true,
     );
+  });
+
+  it("严格按模型真实支持档位渲染：单档模型展示锁定徽标，多档模型只展示接口返回档位", async () => {
+    const user = userEvent.setup();
+    render(
+      <ComposerSeat
+        input=""
+        composerRef={{ current: null }}
+        onInputChange={vi.fn()}
+        pending={false}
+        hasIndex
+        hasConversation
+        sendBehavior="queue"
+        queued={[]}
+        removeQueued={vi.fn()}
+        menu={null}
+        setMenu={vi.fn()}
+        menuIndex={0}
+        setMenuIndex={vi.fn()}
+        menuListRef={{ current: null }}
+        menuOptions={[]}
+        menuTotal={0}
+        addMenuSkills={[]}
+        onInsertCommand={vi.fn()}
+        onPickSkill={vi.fn()}
+        onPickFile={vi.fn()}
+        onOpenSkillDetail={vi.fn()}
+        onSend={vi.fn()}
+        onSendPlain={vi.fn()}
+        onInterject={vi.fn()}
+        onStop={vi.fn()}
+        promptDialog={null}
+        onPromptDialogChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        usedPct={0}
+        modelLabel="workbuddy/deepseek-v4.1-flash"
+        activeProfileId="local-gateway"
+        thinkingLevel="high"
+        onSelectModel={vi.fn()}
+        onSelectModelThinkingLevel={vi.fn()}
+        registryGroups={[
+          {
+            profile_id: "local-gateway",
+            name: "本地网关 (3425)",
+            provider: "custom",
+            base_url: "http://127.0.0.1:3425/v1",
+            protocol: "openai",
+            auth_type: "api_key",
+            source: "profile",
+            configured: true,
+            active: true,
+            api_key_hint: "ma••ie",
+            thinking_level: "high",
+            live_synced: true,
+            models: [
+              {
+                profile_id: "local-gateway",
+                profile_name: "本地网关 (3425)",
+                provider: "custom",
+                model_id: "workbuddy/hy4flash-free",
+                label: "Hy4 flash",
+                base_url: "http://127.0.0.1:3425/v1",
+                protocol: "openai",
+                auth_type: "api_key",
+                source: "profile",
+                configured: true,
+                active: false,
+                api_key_hint: "ma••ie",
+                thinking_level: "high",
+                context_window: 960000,
+                max_output_tokens: 64000,
+                is_reasoning: true,
+                supports_prompt_cache: false,
+                supported_thinking_levels: ["high"],
+                visible_in_picker: true,
+              },
+              {
+                profile_id: "local-gateway",
+                profile_name: "本地网关 (3425)",
+                provider: "custom",
+                model_id: "workbuddy/deepseek-v4.1-flash",
+                label: "DeepSeek-V4.1-Flash",
+                base_url: "http://127.0.0.1:3425/v1",
+                protocol: "openai",
+                auth_type: "api_key",
+                source: "profile",
+                configured: true,
+                active: true,
+                api_key_hint: "ma••ie",
+                thinking_level: "high",
+                context_window: 1000000,
+                max_output_tokens: 128000,
+                is_reasoning: true,
+                supports_prompt_cache: false,
+                supported_thinking_levels: ["off", "low", "high", "max"],
+                visible_in_picker: true,
+              },
+            ],
+          },
+        ]}
+        onOpenContext={vi.fn()}
+        onOpenModelSettings={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByTestId("composer-model-picker-trigger"));
+    expect(
+      screen.getByTestId("picker-thinking-fixed-local-gateway-workbuddy/hy4flash-free"),
+    ).toHaveTextContent("高");
+    expect(
+      screen.queryByTestId("picker-thinking-toggle-local-gateway-workbuddy/hy4flash-free"),
+    ).toBeNull();
+
+    // deepseek-v4.1-flash 默认展开：仅显示 关闭 / 低 / 高 / 最高，没有 中
+    expect(
+      screen.getByTestId("picker-thinking-local-gateway-workbuddy/deepseek-v4.1-flash-max"),
+    ).toHaveTextContent("最高");
+    expect(
+      screen.queryByTestId("picker-thinking-local-gateway-workbuddy/deepseek-v4.1-flash-medium"),
+    ).toBeNull();
   });
 });
 
