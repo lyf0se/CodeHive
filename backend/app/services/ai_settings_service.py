@@ -10,16 +10,20 @@ from urllib.parse import urlparse
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.capabilities import (
+    clamp_thinking_level,
+    normalize_thinking_level,
+    resolve_capabilities,
+)
 from app.ai.catalog import (
     EMBEDDING_PROVIDERS,
     LLM_PROVIDERS,
-    RERANK_PROVIDERS,
     ProviderPreset,
     get_embedding_provider,
     get_llm_provider,
-    get_rerank_provider,
 )
 from app.ai.protocols import normalize_protocol
+from app.ai.registry import ModelRegistry
 from app.ai.runtime import (
     DEFAULT_WEB_FETCH_URL,
     AIConfig,
@@ -29,8 +33,10 @@ from app.ai.runtime import (
     normalize_profile_models,
     normalize_role_models,
     normalize_web_fetch_url,
+    parse_hidden_picker_models,
     parse_llm_profiles,
     parse_role_models,
+    serialize_llm_profiles,
     set_config,
 )
 from app.core.config import settings
@@ -49,8 +55,8 @@ from app.schemas.ai import (
     LLMConfigIn,
     LLMConfigView,
     LLMProfileView,
-    RerankConfigIn,
-    RerankConfigView,
+    ModelSwitchRequest,
+    PickerVisibilityRequest,
     WebFetchConfigIn,
     WebFetchConfigView,
 )
@@ -72,7 +78,6 @@ def _env_api_key(provider_id: str, kind: str = "llm") -> str:
     lookup = {
         "llm": get_llm_provider,
         "embedding": get_embedding_provider,
-        "rerank": get_rerank_provider,
     }[kind]
     preset = lookup(provider_id)
     if preset is None:
@@ -137,7 +142,9 @@ def config_from_row(row: AISettings) -> AIConfig:
     llm_key = row.llm_api_key or _env_api_key(row.llm_provider, "llm")
     llm_proto = getattr(row, "llm_protocol", "openai") or "openai"
     llm_auth = _normalize_auth_type(getattr(row, "llm_auth_type", None))
-    stored_profiles = parse_llm_profiles(getattr(row, "llm_profiles", "") or "")
+    raw_profiles = getattr(row, "llm_profiles", "") or ""
+    stored_profiles = parse_llm_profiles(raw_profiles)
+    hidden_picker_models = parse_hidden_picker_models(raw_profiles)
 
     # 定位或补齐当前激活套餐
     matched = next(
@@ -158,6 +165,7 @@ def config_from_row(row: AISettings) -> AIConfig:
         row.llm_model,
         row.llm_provider,
     )
+    active_thinking = normalize_thinking_level(matched.thinking_level) if matched else "off"
     if row.llm_base_url and row.llm_model:
         active_prof = LLMProfile(
             id=active_id,
@@ -171,6 +179,7 @@ def config_from_row(row: AISettings) -> AIConfig:
             auth_type=llm_auth,
             temperature=row.llm_temperature,
             max_tokens=row.llm_max_tokens,
+            thinking_level=active_thinking,
         )
         stored_profiles = _upsert_profile_list(stored_profiles, active_prof)
 
@@ -183,17 +192,13 @@ def config_from_row(row: AISettings) -> AIConfig:
         llm_auth_type=llm_auth,
         llm_temperature=row.llm_temperature,
         llm_max_tokens=row.llm_max_tokens,
+        llm_thinking_level=active_thinking,
         embedding_provider=row.embedding_provider,
         embedding_base_url=row.embedding_base_url,
         embedding_model=row.embedding_model,
         embedding_api_key=row.embedding_api_key
         or _env_api_key(row.embedding_provider, "embedding"),
         embedding_dim=row.embedding_dim,
-        rerank_provider=row.rerank_provider,
-        rerank_base_url=row.rerank_base_url,
-        rerank_model=row.rerank_model,
-        rerank_api_key=row.rerank_api_key or _env_api_key(row.rerank_provider, "rerank"),
-        rerank_enabled=row.rerank_enabled,
         role_models=role_models,
         web_fetch_url=normalize_web_fetch_url(
             getattr(row, "web_fetch_url", "") or settings.web_fetch_url
@@ -201,6 +206,7 @@ def config_from_row(row: AISettings) -> AIConfig:
         web_fetch_api_key=(getattr(row, "web_fetch_api_key", "") or settings.web_fetch_api_key),
         llm_profile_id=active_id,
         llm_profiles=stored_profiles,
+        hidden_picker_models=hidden_picker_models,
     )
 
 
@@ -214,10 +220,8 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
     row.llm_role_models = (
         json.dumps(config.role_models, ensure_ascii=False) if config.role_models else ""
     )
-    row.llm_profiles = (
-        json.dumps([p.to_dict() for p in config.llm_profiles], ensure_ascii=False)
-        if config.llm_profiles
-        else ""
+    row.llm_profiles = serialize_llm_profiles(
+        config.llm_profiles, config.hidden_picker_models
     )
     row.llm_temperature = config.llm_temperature
     row.llm_max_tokens = config.llm_max_tokens
@@ -226,11 +230,6 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
     row.embedding_model = config.embedding_model
     row.embedding_api_key = config.embedding_api_key
     row.embedding_dim = config.embedding_dim
-    row.rerank_provider = config.rerank_provider
-    row.rerank_base_url = config.rerank_base_url
-    row.rerank_model = config.rerank_model
-    row.rerank_api_key = config.rerank_api_key
-    row.rerank_enabled = config.rerank_enabled
     row.web_fetch_url = normalize_web_fetch_url(config.web_fetch_url)
     row.web_fetch_api_key = config.web_fetch_api_key
 
@@ -492,6 +491,16 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         model,
         resolved_provider,
     )
+    fallback_thinking = (
+        existing_prof.thinking_level
+        if existing_prof is not None
+        else (config.llm_thinking_level if same_provider_as_active else "off")
+    )
+    resolved_thinking = (
+        normalize_thinking_level(data.thinking_level)
+        if data.thinking_level is not None
+        else normalize_thinking_level(fallback_thinking)
+    )
     updated_profile = LLMProfile(
         id=resolved_profile_id,
         name=resolved_profile_name,
@@ -504,6 +513,7 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         auth_type=auth_type,
         temperature=temperature,
         max_tokens=max_tokens,
+        thinking_level=resolved_thinking,
     )
     updated_profiles = _upsert_profile_list(config.llm_profiles, updated_profile)
 
@@ -517,6 +527,7 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         llm_api_key=key,
         llm_temperature=temperature,
         llm_max_tokens=max_tokens,
+        llm_thinking_level=resolved_thinking,
         role_models=role_models,
         llm_profile_id=resolved_profile_id,
         llm_profiles=updated_profiles,
@@ -552,34 +563,6 @@ def _apply_embedding(config: AIConfig, data: EmbeddingConfigIn) -> AIConfig:
         # The vector column is created with the dimension from `.env`; runtime
         # changes would need a schema migration, so the value is pinned here.
         embedding_dim=settings.embedding_dim,
-    )
-
-
-def _apply_rerank(config: AIConfig, data: RerankConfigIn) -> AIConfig:
-    preset = _provider_or_400(get_rerank_provider(data.provider), data.provider)
-    base_url = _validate_base_url(
-        data.base_url if data.base_url is not None else preset.base_url or config.rerank_base_url,
-        allow_empty=True,
-    )
-    model = (data.model or preset.default_model or config.rerank_model).strip()
-    key = config.rerank_api_key if data.api_key is None else data.api_key.strip()
-    # The rerank call falls back to the LLM key when no rerank key is stored
-    # (kb/rerank.py), so a URL change without an explicit key could leak that
-    # fallback secret too.
-    _require_key_for_base_url_change(
-        old_base_url=config.rerank_base_url,
-        new_base_url=base_url,
-        key_provided=bool(data.api_key is not None and data.api_key.strip()),
-        stored_key=config.rerank_api_key or config.llm_api_key,
-        label="rerank",
-    )
-    return replace(
-        config,
-        rerank_provider=preset.id,
-        rerank_base_url=base_url,
-        rerank_model=model,
-        rerank_api_key=key,
-        rerank_enabled=config.rerank_enabled if data.enabled is None else data.enabled,
     )
 
 
@@ -624,13 +607,12 @@ def build_draft(config: AIConfig, payload: AIConfigUpdate) -> AIConfig:
                 llm_auth_type=first.auth_type,
                 llm_temperature=first.temperature,
                 llm_max_tokens=first.max_tokens,
+                llm_thinking_level=first.thinking_level,
             )
     if payload.llm is not None:
         config = _apply_llm(config, payload.llm)
     if payload.embedding is not None:
         config = _apply_embedding(config, payload.embedding)
-    if payload.rerank is not None:
-        config = _apply_rerank(config, payload.rerank)
     if payload.web_fetch is not None:
         config = _apply_web_fetch(config, payload.web_fetch)
     return config
@@ -663,6 +645,85 @@ async def update(session: AsyncSession, payload: AIConfigUpdate) -> AIConfig:
     return config
 
 
+async def switch_model(session: AsyncSession, payload: ModelSwitchRequest) -> AIConfig:
+    """多 Provider 模型快速切换（支持已保存档案与环境变量发现的预设供应商）。"""
+    row = await session.get(AISettings, SINGLETON_ID)
+    base = config_from_row(row) if row else current()
+    registry = ModelRegistry.from_config(base)
+    hit = registry.find(
+        profile_id=payload.profile_id,
+        provider=payload.provider,
+        model_id=payload.model,
+    )
+    if hit is not None and hit.source == "env":
+        llm_in = LLMConfigIn(
+            profile_id=hit.profile_id,
+            profile_name=hit.profile_name,
+            provider=hit.provider,
+            base_url=hit.base_url,
+            model=payload.model,
+            protocol=hit.protocol,
+            auth_type=hit.auth_type,  # type: ignore[arg-type]
+            thinking_level=payload.thinking_level,
+        )
+    else:
+        llm_in = LLMConfigIn(
+            profile_id=payload.profile_id or (hit.profile_id if hit else None),
+            provider=payload.provider,
+            model=payload.model,
+            thinking_level=payload.thinking_level,
+        )
+    return await update(session, AIConfigUpdate(llm=llm_in))
+
+
+async def update_picker_visibility(
+    session: AsyncSession,
+    payload: PickerVisibilityRequest,
+) -> AIConfig:
+    """持久化更新模型或整组供应商在聊天模型选择器中的显示/隐藏状态。"""
+    global _runtime_row_updated_at, _runtime_refreshed_at
+    row = await session.get(AISettings, SINGLETON_ID)
+    base = config_from_row(row) if row else current()
+    hidden = set(getattr(base, "hidden_picker_models", ()) or ())
+    pid = payload.profile_id.strip()
+    group_key = f"{pid}::*"
+
+    if payload.model_id is None:
+        if payload.visible:
+            hidden.discard(group_key)
+            prefix = f"{pid}::"
+            hidden = {entry for entry in hidden if not entry.startswith(prefix)}
+        else:
+            hidden.add(group_key)
+    else:
+        mid = payload.model_id.strip()
+        item_key = f"{pid}::{mid}"
+        if payload.visible:
+            if group_key in hidden:
+                registry = ModelRegistry.from_config(base)
+                grp = next((g for g in registry.groups() if g.profile_id == pid), None)
+                if grp is not None:
+                    for m in grp.models:
+                        if m.model_id != mid:
+                            hidden.add(f"{pid}::{m.model_id}")
+                hidden.discard(group_key)
+            hidden.discard(item_key)
+        else:
+            hidden.add(item_key)
+
+    updated = replace(base, hidden_picker_models=tuple(sorted(hidden)))
+    if row is None:
+        row = AISettings(id=SINGLETON_ID)
+        session.add(row)
+    _write_row(row, updated)
+    await session.commit()
+    set_config(updated)
+    await session.refresh(row, ["updated_at"])
+    _runtime_row_updated_at = row.updated_at
+    _runtime_refreshed_at = time.monotonic()
+    return updated
+
+
 # ---------------------------------------------------------------------- views
 
 
@@ -684,11 +745,16 @@ def _provider_view(preset: ProviderPreset) -> AIProviderView:
         default_model=preset.default_model,
         supports_dimensions=preset.supports_dimensions,
         custom=preset.custom,
+        protocol=preset.protocol,
+        category=preset.category,
         env_keys=list(preset.env_keys),
     )
 
 
 def view_of(config: AIConfig) -> AIConfigView:
+    from app.ai.model_directory import get_cached_live_models
+
+    cached_live = get_cached_live_models()
     active_id = config.llm_profile_id or config.llm_provider
     active_prof = next((p for p in config.llm_profiles if p.id == active_id), None)
     preset = get_llm_provider(config.llm_provider)
@@ -702,25 +768,70 @@ def view_of(config: AIConfig) -> AIConfigView:
         if active_prof is not None and active_prof.models
         else normalize_profile_models(None, config.llm_model, config.llm_provider)
     )
-    profile_views = [
-        LLMProfileView(
-            id=prof.id,
-            name=prof.name,
+
+    def _live_meta_for(profile_key: str, provider_key: str, model_id: str) -> dict[str, object]:
+        items = cached_live.get(profile_key) or cached_live.get(provider_key) or []
+        for item in items:
+            if str(item.get("model_id") or "") == model_id:
+                return item
+        return {}
+
+    active_live = _live_meta_for(active_id, config.llm_provider, config.llm_model)
+    active_live_ctx = active_live.get("suggested_context_tokens")
+    active_live_out = active_live.get("suggested_max_output_tokens")
+    active_live_reasoning = active_live.get("is_reasoning")
+    active_caps = resolve_capabilities(
+        config.llm_model,
+        provider=config.llm_provider,
+        protocol=config.llm_protocol,
+        catalog_context=(
+            config.llm_context_tokens
+            or (active_live_ctx if isinstance(active_live_ctx, int) and active_live_ctx > 0 else None)
+        ),
+        catalog_max_output=(
+            config.llm_max_output_tokens
+            or (active_live_out if isinstance(active_live_out, int) and active_live_out > 0 else None)
+        ),
+        catalog_reasoning=(
+            active_live_reasoning if isinstance(active_live_reasoning, bool) else None
+        ),
+    )
+    active_thinking = clamp_thinking_level(active_caps, config.llm_thinking_level)
+
+    profile_views: list[LLMProfileView] = []
+    for prof in config.llm_profiles:
+        prof_live = _live_meta_for(prof.id, prof.provider, prof.model)
+        p_ctx = prof_live.get("suggested_context_tokens")
+        p_reasoning = prof_live.get("is_reasoning")
+        prof_caps = resolve_capabilities(
+            prof.model,
             provider=prof.provider,
-            base_url=prof.base_url,
-            model=prof.model,
-            models=list(prof.models),
-            api_key_set=bool(prof.api_key or _env_api_key(prof.provider, "llm")),
-            api_key_hint=_mask(prof.api_key or _env_api_key(prof.provider, "llm")),
             protocol=prof.protocol,
-            auth_type=prof.auth_type,
-            temperature=prof.temperature,
-            max_tokens=prof.max_tokens,
-            configured=prof.configured or bool(_env_api_key(prof.provider, "llm")),
-            active=(prof.id == active_id),
+            catalog_context=(p_ctx if isinstance(p_ctx, int) and p_ctx > 0 else None),
+            catalog_reasoning=(p_reasoning if isinstance(p_reasoning, bool) else None),
         )
-        for prof in config.llm_profiles
-    ]
+        profile_views.append(
+            LLMProfileView(
+                id=prof.id,
+                name=prof.name,
+                provider=prof.provider,
+                base_url=prof.base_url,
+                model=prof.model,
+                models=list(prof.models),
+                api_key_set=bool(prof.api_key or _env_api_key(prof.provider, "llm")),
+                api_key_hint=_mask(prof.api_key or _env_api_key(prof.provider, "llm")),
+                protocol=prof.protocol,
+                auth_type=prof.auth_type,
+                temperature=prof.temperature,
+                max_tokens=prof.max_tokens,
+                thinking_level=clamp_thinking_level(prof_caps, prof.thinking_level),
+                configured=prof.configured or bool(_env_api_key(prof.provider, "llm")),
+                active=(prof.id == active_id),
+                context_window=prof_caps.context_window,
+                is_reasoning=prof_caps.is_reasoning_model,
+                supported_thinking_levels=list(prof_caps.supported_thinking_levels),
+            )
+        )
     if not profile_views and config.llm_base_url and config.llm_model:
         profile_views.append(
             LLMProfileView(
@@ -736,8 +847,12 @@ def view_of(config: AIConfig) -> AIConfigView:
                 auth_type=config.llm_auth_type,
                 temperature=config.llm_temperature,
                 max_tokens=config.llm_max_tokens,
+                thinking_level=active_thinking,
                 configured=config.llm_configured,
                 active=True,
+                context_window=active_caps.context_window,
+                is_reasoning=active_caps.is_reasoning_model,
+                supported_thinking_levels=list(active_caps.supported_thinking_levels),
             )
         )
 
@@ -756,9 +871,14 @@ def view_of(config: AIConfig) -> AIConfigView:
             configured=config.llm_configured,
             protocol=config.llm_protocol,
             auth_type=config.llm_auth_type,
+            thinking_level=active_thinking,
+            context_window=active_caps.context_window,
+            is_reasoning=active_caps.is_reasoning_model,
+            supported_thinking_levels=list(active_caps.supported_thinking_levels),
             role_models=dict(config.role_models),
         ),
         llm_profiles=profile_views,
+        hidden_picker_models=list(getattr(config, "hidden_picker_models", ()) or ()),
         embedding=EmbeddingConfigView(
             provider=config.embedding_provider,
             base_url=config.embedding_base_url,
@@ -767,15 +887,6 @@ def view_of(config: AIConfig) -> AIConfigView:
             api_key_hint=_mask(config.embedding_api_key),
             dim=config.embedding_dim,
             configured=config.embedding_configured,
-        ),
-        rerank=RerankConfigView(
-            provider=config.rerank_provider,
-            base_url=config.rerank_base_url,
-            model=config.rerank_model,
-            api_key_set=bool(config.rerank_api_key),
-            api_key_hint=_mask(config.rerank_api_key),
-            enabled=config.rerank_enabled,
-            configured=config.rerank_configured,
         ),
         web_fetch=WebFetchConfigView(
             url=config.effective_web_fetch_url,
@@ -786,7 +897,6 @@ def view_of(config: AIConfig) -> AIConfigView:
         catalog={
             "llm": [_provider_view(item) for item in LLM_PROVIDERS],
             "embedding": [_provider_view(item) for item in EMBEDDING_PROVIDERS],
-            "rerank": [_provider_view(item) for item in RERANK_PROVIDERS],
         },
     )
 
@@ -844,38 +954,6 @@ async def test_connection(payload: AITestRequest) -> AITestResult:
                 detail=f"{title} · {total_chars} chars",
             )
 
-        if payload.target == "rerank":
-            from app.kb.rerank import Reranker
-
-            if not config.rerank_configured:
-                elapsed = int((time.perf_counter() - started) * 1000)
-                return AITestResult(
-                    ok=False,
-                    target="rerank",
-                    latency_ms=elapsed,
-                    model=config.rerank_model,
-                    detail="rerank provider, base URL and model are required",
-                )
-            reranker = Reranker(config)
-            scores = await reranker.rank(
-                "订单总价如何保证不小于零",
-                [
-                    "def total(self): return max(self.subtotal - self.discount, 0.0)",
-                    "def next_id(self): read then increment, not atomic",
-                    "class OrderStatus(StrEnum): CREATED / CANCELLED / SHIPPED",
-                ],
-                top_n=3,
-            )
-            elapsed = int((time.perf_counter() - started) * 1000)
-            top = max(scores, key=lambda item: item.score)
-            return AITestResult(
-                ok=True,
-                target="rerank",
-                latency_ms=elapsed,
-                model=config.rerank_model,
-                detail=f"{len(scores)} docs · top index {top.index} · score {top.score:.3f}",
-            )
-
         embedder = get_embedder(config)
         vectors = await embedder.embed(["order service create order", "订单服务创建订单"])
         elapsed = int((time.perf_counter() - started) * 1000)
@@ -919,8 +997,6 @@ async def test_connection(payload: AITestRequest) -> AITestResult:
 def _test_model(config: AIConfig, target: str) -> str:
     if target == "llm":
         return config.llm_model
-    if target == "rerank":
-        return config.rerank_model
     if target == "web_fetch":
         return "web_fetch"
     return config.embedding_model

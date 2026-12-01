@@ -15,6 +15,8 @@ vi.mock("@/lib/api", () => ({
     updateAIConfig: vi.fn(),
     testAIConfig: vi.fn(),
     modelEntries: vi.fn(),
+    fetchModels: vi.fn(),
+    updatePickerVisibility: vi.fn(),
     startIndex: vi.fn(),
   },
 }));
@@ -23,6 +25,8 @@ const mockedAiConfig = vi.mocked(api.aiConfig);
 const mockedUpdateAiConfig = vi.mocked(api.updateAIConfig);
 const mockedTestAiConfig = vi.mocked(api.testAIConfig);
 const mockedModelEntries = vi.mocked(api.modelEntries);
+const mockedFetchModels = vi.mocked(api.fetchModels);
+const mockedUpdatePickerVisibility = vi.mocked(api.updatePickerVisibility);
 
 function makeConfig(overrides: Partial<AIConfig["llm"]> = {}): AIConfig {
   return {
@@ -48,15 +52,6 @@ function makeConfig(overrides: Partial<AIConfig["llm"]> = {}): AIConfig {
       api_key_hint: null,
       dim: 1024,
       configured: true,
-    },
-    rerank: {
-      provider: "",
-      base_url: "",
-      model: "",
-      api_key_set: false,
-      api_key_hint: null,
-      enabled: false,
-      configured: false,
     },
     catalog: {
       llm: [
@@ -114,7 +109,6 @@ function makeConfig(overrides: Partial<AIConfig["llm"]> = {}): AIConfig {
           custom: false,
         },
       ],
-      rerank: [],
     },
   };
 }
@@ -439,6 +433,175 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
           }),
         }),
       );
+    });
+  });
+
+  it("双栏工作台展示视觉化 Provider 卡片，选择思考强度 high 后保存透传 thinking_level", async () => {
+    const user = userEvent.setup();
+    const initial = makeConfig({ model: "o3-mini" });
+    mockedAiConfig.mockResolvedValue(initial);
+    mockedUpdateAiConfig.mockResolvedValue(makeConfig({ model: "o3-mini", thinking_level: "high" }));
+
+    renderPanel();
+
+    expect(await screen.findByTestId("llm-workbench-sidebar")).toBeInTheDocument();
+    expect(screen.getByTestId("llm-provider-grid")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("provider-card-ollama"));
+    expect(screen.getByTestId("provider-card-ollama")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("供应商")).toHaveValue("ollama");
+
+    await user.click(screen.getByTestId("thinking-level-high"));
+    expect(screen.getByTestId("thinking-level-high")).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => {
+      expect(mockedUpdateAiConfig).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          llm: expect.objectContaining({
+            provider: "ollama",
+            thinking_level: "high",
+          }),
+        }),
+      );
+    });
+  });
+
+  it("支持在套餐区直接实时拉取远端模型加入套餐，并按分类与搜索筛选供应商", async () => {
+    const user = userEvent.setup();
+    const initial: AIConfig = {
+      ...makeConfig({ profile_id: "plan-openai", profile_name: "OpenAI" }),
+      llm_profiles: [
+        {
+          id: "plan-openai",
+          name: "OpenAI",
+          provider: "openai",
+          base_url: "https://api.openai.com/v1",
+          model: "gpt-4o",
+          models: ["gpt-4o"],
+          api_key_set: true,
+          api_key_hint: "sk-••••1234",
+          protocol: "openai",
+          auth_type: "api_key",
+          temperature: 0.1,
+          max_tokens: 4096,
+          configured: true,
+          active: true,
+        },
+      ],
+    };
+    initial.catalog.llm.push({
+      id: "openrouter",
+      label: "OpenRouter",
+      description: "Gateway",
+      base_url: "https://openrouter.ai/api/v1",
+      docs_url: "",
+      requires_key: true,
+      models: [{ id: "anthropic/claude-sonnet-4", label: "claude-sonnet-4" }],
+      default_model: "anthropic/claude-sonnet-4",
+      supports_dimensions: false,
+      custom: false,
+      protocol: "openai",
+      category: "gateway",
+    });
+    mockedAiConfig.mockResolvedValue(initial);
+    mockedUpdateAiConfig.mockResolvedValue(initial);
+    mockedFetchModels.mockResolvedValue({
+      provider_id: "openai",
+      base_url: "https://api.openai.com/v1",
+      models: [
+        {
+          model_id: "gpt-5.4-live",
+          known: false,
+          suggested_modality: "chat",
+          suggested_context_tokens: 256000,
+          suggested_max_output_tokens: 32768,
+        },
+      ],
+      error: "",
+    });
+
+    renderPanel();
+
+    await user.click(await screen.findByTestId("llm-plan-fetch-models-btn"));
+    await waitFor(() => {
+      expect(mockedFetchModels).toHaveBeenCalledWith(
+        expect.objectContaining({ provider_id: "openai" }),
+      );
+    });
+    const liveBox = await screen.findByTestId("llm-plan-live-models");
+    expect(liveBox).toHaveTextContent("gpt-5.4-live");
+    await user.click(screen.getByRole("button", { name: /\+\s*gpt-5\.4-live/ }));
+
+    await user.click(screen.getByTestId("provider-cat-gateway"));
+    expect(screen.queryByTestId("provider-card-openai")).toBeNull();
+    expect(screen.getByTestId("provider-card-openrouter")).toBeInTheDocument();
+
+    await user.type(screen.getByTestId("llm-provider-search"), "router");
+    expect(screen.getByTestId("provider-card-openrouter")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => {
+      expect(mockedUpdateAiConfig).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          llm: expect.objectContaining({
+            models: expect.arrayContaining(["gpt-5.4-live"]),
+          }),
+        }),
+      );
+    });
+  });
+
+  it("支持在设置侧边栏切换模型在聊天框选择器中的显隐，且移除本地预设分类", async () => {
+    const user = userEvent.setup();
+    const initial: AIConfig = {
+      ...makeConfig({ provider: "custom", model: "workbuddy/hy4flash-free" }),
+      hidden_picker_models: [],
+      llm_profiles: [
+        {
+          id: "local-gateway",
+          name: "本地网关 (3425)",
+          provider: "custom",
+          base_url: "http://127.0.0.1:3425/v1",
+          model: "workbuddy/hy4flash-free",
+          models: ["workbuddy/hy4flash-free", "workbuddy/deepseek-v4.1-flash"],
+          api_key_set: true,
+          api_key_hint: "ma••ie",
+          protocol: "openai",
+          auth_type: "api_key",
+          temperature: 0.1,
+          max_tokens: 4096,
+          configured: true,
+          active: true,
+        },
+      ],
+    };
+    mockedAiConfig.mockResolvedValue(initial);
+    mockedUpdatePickerVisibility.mockResolvedValue({
+      active_profile_id: "local-gateway",
+      active_provider: "custom",
+      active_model: "workbuddy/hy4flash-free",
+      active_thinking_level: "off",
+      hidden_picker_models: ["local-gateway::workbuddy/deepseek-v4.1-flash"],
+      groups: [],
+    });
+
+    renderPanel();
+
+    expect(
+      await screen.findByTestId("toggle-model-visible-local-gateway-workbuddy/deepseek-v4.1-flash"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("provider-cat-local")).toBeNull();
+
+    await user.click(
+      screen.getByTestId("toggle-model-visible-local-gateway-workbuddy/deepseek-v4.1-flash"),
+    );
+    await waitFor(() => {
+      expect(mockedUpdatePickerVisibility).toHaveBeenCalledWith({
+        profile_id: "local-gateway",
+        model_id: "workbuddy/deepseek-v4.1-flash",
+        visible: false,
+      });
     });
   });
 });

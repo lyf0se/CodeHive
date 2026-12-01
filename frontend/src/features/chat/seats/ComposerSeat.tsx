@@ -1,15 +1,20 @@
-import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import {
   ArrowUp,
+  Brain,
   Check,
   ChevronDown,
   ChevronRight,
   Clock3,
   Container,
+  Eye,
+  EyeOff,
   FileCode2,
   ListTodo,
   MessageSquarePlus,
   Plus,
+  RefreshCw,
+  Search,
   Settings2,
   Sparkles,
   Square,
@@ -17,7 +22,12 @@ import {
 } from "lucide-react";
 
 import { useI18n } from "@/i18n";
-import type { LLMProfileView } from "@/lib/types";
+import type {
+  LLMProfileView,
+  RegisteredModelView,
+  RegisteredProviderGroupView,
+  ThinkingLevel,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 import type { SendBehavior } from "@/store/sendBehavior";
 import type { QueuedMessage } from "../chatQueue";
@@ -25,6 +35,31 @@ import { AddMenu, type AddMenuAction } from "../AddMenu";
 import { ApprovalModeControl } from "../ApprovalModeControl";
 import { ContextRing } from "../ContextRing";
 import { PromptDialog } from "../PromptDialog";
+
+const COMPOSER_REASONING_RE =
+  /(reasoner|deepseek-r1|\bo1\b|\bo3\b|\bo4\b|qwq|qwen3|claude-(?:3-7|3\.7|4|sonnet-4|opus-4|haiku-4)|gemini-2\.5|thinking|spark-x|kimi-k2|glm-(?:4\.7|5)|mimo-v2|ring-2)/i;
+
+function formatContextWindowBadge(tokens?: number): string {
+  if (!tokens || tokens <= 0) return "";
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000;
+    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
+  }
+  return `${Math.round(tokens / 1000)}K`;
+}
+
+function thinkingLevelLabelKey(level: ThinkingLevel): string {
+  switch (level) {
+    case "low":
+      return "ai.thinkingLow";
+    case "medium":
+      return "ai.thinkingMedium";
+    case "high":
+      return "ai.thinkingHigh";
+    default:
+      return "ai.thinkingOff";
+  }
+}
 
 /**
  * 输入框的斜杠 / @ 文件 / 命令菜单状态（原 AiPanel 内联字面量类型，随
@@ -81,7 +116,15 @@ export function ComposerSeat({
   modelLabel,
   activeProfileId,
   llmProfiles = [],
+  registryGroups,
+  thinkingLevel,
+  supportedThinkingLevels,
   onSelectModel,
+  onSelectThinkingLevel,
+  onRefreshModels,
+  refreshingModels = false,
+  onToggleModelVisibility,
+  updatingVisibility = false,
   onOpenContext,
   onOpenModelSettings,
   activeMode,
@@ -132,8 +175,31 @@ export function ComposerSeat({
   activeProfileId?: string;
   /** 已配置的模型套餐列表，供右下角模型选择器弹出切换 */
   llmProfiles?: LLMProfileView[];
+  /** 来自 ModelRegistry 的统一 Provider 分组（含 ENV 自动发现及能力标签） */
+  registryGroups?: RegisteredProviderGroupView[];
+  /** 当前生效的默认思考强度 */
+  thinkingLevel?: ThinkingLevel;
+  /** 当前模型支持的思考强度列表 */
+  supportedThinkingLevels?: ThinkingLevel[];
   /** 在弹出菜单里点击具体套餐下的模型进行一键切换 */
-  onSelectModel?: (profileId: string, provider: string, modelId: string) => void;
+  onSelectModel?: (
+    profileId: string,
+    provider: string,
+    modelId: string,
+    thinkingLevel?: ThinkingLevel,
+  ) => void;
+  /** 快速切换思考强度 */
+  onSelectThinkingLevel?: (level: ThinkingLevel) => void;
+  /** 实时向远端接口刷新可用模型列表 */
+  onRefreshModels?: () => void;
+  refreshingModels?: boolean;
+  /** 切换模型或供应商分组在聊天框选择器中的显示/隐藏状态 */
+  onToggleModelVisibility?: (
+    profileId: string,
+    modelId: string | null,
+    visible: boolean,
+  ) => void;
+  updatingVisibility?: boolean;
   onOpenContext: () => void;
   onOpenModelSettings: () => void;
   activeMode?: { type: "plan" | "goal" | "skill"; name?: string } | null;
@@ -143,7 +209,11 @@ export function ComposerSeat({
   const [deleteArmed, setDeleteArmed] = useState(false);
   const deleteArmedTimeoutRef = useRef<number | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [modelSearch, setModelSearch] = useState("");
+  const [modelCursor, setModelCursor] = useState(0);
+  const [managingVisibility, setManagingVisibility] = useState(false);
   const modelPickerRef = useRef<HTMLDivElement | null>(null);
+  const modelSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     return () => {
@@ -154,7 +224,15 @@ export function ComposerSeat({
   }, []);
 
   useEffect(() => {
-    if (!modelPickerOpen) return;
+    if (!modelPickerOpen) {
+      setModelSearch("");
+      setModelCursor(0);
+      setManagingVisibility(false);
+      return;
+    }
+    const focusTimer = window.setTimeout(() => {
+      modelSearchInputRef.current?.focus();
+    }, 0);
     const onPointerDown = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null;
       if (!target) return;
@@ -169,14 +247,131 @@ export function ComposerSeat({
     window.addEventListener("mousedown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
     return () => {
+      window.clearTimeout(focusTimer);
       window.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [modelPickerOpen]);
 
-  const selectableProfiles = llmProfiles.filter(
-    (profile) => profile.configured || profile.active || profile.models.length > 0,
+  const effectiveGroups = useMemo<RegisteredProviderGroupView[]>(() => {
+    if (registryGroups && registryGroups.length > 0) {
+      return registryGroups;
+    }
+    const selectable = llmProfiles.filter(
+      (profile) => profile.configured || profile.active || profile.models.length > 0,
+    );
+    return selectable.map((profile) => {
+      const ids =
+        profile.models && profile.models.length > 0
+          ? profile.models
+          : profile.model
+            ? [profile.model]
+            : [];
+      const fallbackThinking: ThinkingLevel = profile.thinking_level ?? "off";
+      return {
+        profile_id: profile.id,
+        name: profile.name,
+        provider: profile.provider,
+        base_url: profile.base_url,
+        protocol: profile.protocol,
+        auth_type: profile.auth_type,
+        source: "profile",
+        configured: profile.configured,
+        active: profile.active,
+        api_key_hint: profile.api_key_hint,
+        thinking_level: fallbackThinking,
+        models: ids.map((mId) => {
+          const isReasoning =
+            profile.is_reasoning ?? COMPOSER_REASONING_RE.test(mId);
+          return {
+            profile_id: profile.id,
+            profile_name: profile.name,
+            provider: profile.provider,
+            model_id: mId,
+            label: mId,
+            base_url: profile.base_url,
+            protocol: profile.protocol,
+            auth_type: profile.auth_type,
+            source: "profile",
+            configured: profile.configured,
+            active: profile.active && mId === modelLabel,
+            api_key_hint: profile.api_key_hint,
+            thinking_level: isReasoning ? fallbackThinking : "off",
+            context_window: profile.context_window ?? 128000,
+            max_output_tokens: profile.max_tokens ?? 8192,
+            is_reasoning: isReasoning,
+            supports_prompt_cache: false,
+            supported_thinking_levels:
+              profile.supported_thinking_levels ??
+              (isReasoning ? ["off", "low", "medium", "high"] : ["off"]),
+          };
+        }),
+      };
+    });
+  }, [registryGroups, llmProfiles, modelLabel]);
+
+  const hasAnyHiddenModel = useMemo(
+    () =>
+      effectiveGroups.some(
+        (group) =>
+          group.hidden_in_picker ||
+          group.models.some((model) => model.visible_in_picker === false),
+      ),
+    [effectiveGroups],
   );
+
+  const filteredGroups = useMemo(() => {
+    const tokens = modelSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return effectiveGroups
+      .map((group) => {
+        const models = group.models.filter((model) => {
+          if (!managingVisibility && model.visible_in_picker === false) {
+            return false;
+          }
+          if (tokens.length === 0) return true;
+          const haystack =
+            `${group.name} ${group.provider} ${group.protocol} ${model.model_id} ${model.label}`.toLowerCase();
+          return tokens.every((tok) => haystack.includes(tok));
+        });
+        return { ...group, models };
+      })
+      .filter((group) => group.models.length > 0);
+  }, [effectiveGroups, modelSearch, managingVisibility]);
+
+  const flatOptions = useMemo(
+    () =>
+      filteredGroups.flatMap((group) =>
+        group.models.map((model) => ({ group, model })),
+      ),
+    [filteredGroups],
+  );
+
+  useEffect(() => {
+    setModelCursor(0);
+  }, [modelSearch]);
+
+  const resolvedSupportedThinking = useMemo<ThinkingLevel[]>(() => {
+    if (supportedThinkingLevels && supportedThinkingLevels.length > 0) {
+      return supportedThinkingLevels;
+    }
+    if (modelLabel && COMPOSER_REASONING_RE.test(modelLabel)) {
+      return ["off", "low", "medium", "high"];
+    }
+    return ["off"];
+  }, [supportedThinkingLevels, modelLabel]);
+
+  const activeThinking: ThinkingLevel = thinkingLevel ?? "off";
+  const canCycleThinking =
+    resolvedSupportedThinking.length > 1 && Boolean(onSelectThinkingLevel);
+
+  const pickModelOption = (group: RegisteredProviderGroupView, model: RegisteredModelView) => {
+    setModelPickerOpen(false);
+    if (onSelectModel) {
+      onSelectModel(group.profile_id, group.provider, model.model_id);
+    } else {
+      onOpenModelSettings();
+    }
+  };
   return (
     <div className="shrink-0 border-t border-line p-2">
       <div className="relative rounded-2xl border border-line bg-ink-950/60 p-2 transition focus-within:border-accent/35">
@@ -460,63 +655,463 @@ export function ComposerSeat({
             )}
           />
         </div>
-        <div className="relative mt-1 flex items-center gap-1.5">
-          <button
-            type="button"
-            data-command-trigger
-            onClick={() => {
-              setMenu((current) =>
-                current?.kind === "command"
-                  ? null
-                  : { kind: "command", query: "", scope: "plus" },
-              );
-              composerRef.current?.focus();
-            }}
-            title={t("chat.addMenu")}
-            aria-label={t("chat.addMenu")}
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-line text-slate-500 transition hover:border-line-strong hover:text-slate-200"
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </button>
-          <PromptDialog
-            open={promptDialog === "goal"}
-            title={t("chat.add.goal")}
-            hint={t("chat.add.goalHint")}
-            placeholder={t("chat.goalPlaceholder")}
-            onClose={() => onPromptDialogChange(null)}
-            onSubmit={onSubmitPrompt}
-          />
-          <PromptDialog
-            open={promptDialog === "feedback"}
-            title={t("chat.add.feedback")}
-            hint={t("chat.add.feedbackHint")}
-            placeholder={t("chat.feedbackPlaceholder")}
-            onClose={() => onPromptDialogChange(null)}
-            onSubmit={onSubmitPrompt}
-          />
-          <ApprovalModeControl />
-          {onToggleIsolation ? (
+        <div ref={modelPickerRef} className="relative mt-1.5 flex items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <button
               type="button"
-              onClick={onToggleIsolation}
-              aria-pressed={Boolean(requireIsolation)}
-              aria-label={t("chat.isolationToggle")}
-              title={requireIsolation ? t("chat.isolationOn") : t("chat.isolationOff")}
-              data-testid="isolation-toggle"
+              data-command-trigger
+              onClick={() => {
+                setMenu((current) =>
+                  current?.kind === "command"
+                    ? null
+                    : { kind: "command", query: "", scope: "plus" },
+                );
+                composerRef.current?.focus();
+              }}
+              title={t("chat.addMenu")}
+              aria-label={t("chat.addMenu")}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-slate-200"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+            <PromptDialog
+              open={promptDialog === "goal"}
+              title={t("chat.add.goal")}
+              hint={t("chat.add.goalHint")}
+              placeholder={t("chat.goalPlaceholder")}
+              onClose={() => onPromptDialogChange(null)}
+              onSubmit={onSubmitPrompt}
+            />
+            <PromptDialog
+              open={promptDialog === "feedback"}
+              title={t("chat.add.feedback")}
+              hint={t("chat.add.feedbackHint")}
+              placeholder={t("chat.feedbackPlaceholder")}
+              onClose={() => onPromptDialogChange(null)}
+              onSubmit={onSubmitPrompt}
+            />
+
+            {/* 一体化模型与思考强度分段胶囊 */}
+            <div
               className={cn(
-                "flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-micro transition",
-                requireIsolation
-                  ? "border-accent/50 bg-accent/15 text-accent"
-                  : "border-line text-slate-400 hover:border-line-strong hover:text-slate-200",
+                "inline-flex min-w-0 max-w-full items-center rounded-lg border p-0.5 transition",
+                modelPickerOpen
+                  ? "border-accent/45 bg-accent/[0.06]"
+                  : "border-line/80 bg-black/[0.025] dark:bg-white/[0.03]",
               )}
             >
-              <Container className="h-3 w-3 shrink-0" />
-              <span className="hidden max-w-[78px] truncate sm:inline">
-                {t("chat.isolationToggle")}
-              </span>
-            </button>
+              <button
+                type="button"
+                data-testid="composer-model-picker-trigger"
+                onClick={() => setModelPickerOpen((open) => !open)}
+                title={t("chat.modelSelect")}
+                aria-label={t("chat.modelSelect")}
+                aria-expanded={modelPickerOpen}
+                className={cn(
+                  "flex h-6 min-w-0 items-center gap-1 rounded-md px-2 font-mono text-micro transition",
+                  modelPickerOpen
+                    ? "text-accent"
+                    : "text-slate-300 hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-slate-100",
+                )}
+              >
+                <Sparkles className="h-2.5 w-2.5 shrink-0 text-accent" />
+                <span className="max-w-[132px] truncate">
+                  {modelLabel || "—"}
+                </span>
+                <ChevronDown
+                  className={cn(
+                    "h-3 w-3 shrink-0 text-slate-500 transition-transform",
+                    modelPickerOpen && "rotate-180 text-accent",
+                  )}
+                />
+              </button>
+
+              {canCycleThinking ? (
+                <>
+                  <span className="mx-0.5 h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
+                  <button
+                    type="button"
+                    data-testid="composer-thinking-cycle-btn"
+                    onClick={() => {
+                      if (!onSelectThinkingLevel) return;
+                      const idx = resolvedSupportedThinking.indexOf(activeThinking);
+                      const next =
+                        resolvedSupportedThinking[(idx + 1) % resolvedSupportedThinking.length];
+                      onSelectThinkingLevel(next);
+                    }}
+                    title={t("chat.thinkingTooltip", {
+                      level: t(thinkingLevelLabelKey(activeThinking)),
+                    })}
+                    aria-label={t("chat.thinkingTooltip", {
+                      level: t(thinkingLevelLabelKey(activeThinking)),
+                    })}
+                    className={cn(
+                      "flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 font-mono text-micro transition",
+                      activeThinking !== "off"
+                        ? "bg-accent/15 text-accent font-medium"
+                        : "text-slate-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-slate-200",
+                    )}
+                  >
+                    <Brain className="h-2.5 w-2.5 shrink-0" />
+                    <span>{t(thinkingLevelLabelKey(activeThinking))}</span>
+                  </button>
+                </>
+              ) : null}
+            </div>
+          </div>
+
+          {modelPickerOpen ? (
+            <div
+              data-testid="composer-model-picker-popover"
+              className="absolute inset-x-0 bottom-full z-30 mb-2 w-full max-w-sm overflow-hidden rounded-xl border border-line bg-ink-900 shadow-2xl"
+            >
+                  <div className="border-b border-line/70 px-2.5 py-2 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-tiny uppercase tracking-[0.08em] text-slate-400">
+                        {t("chat.modelSelectTitle")}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {onToggleModelVisibility ? (
+                          <button
+                            type="button"
+                            data-testid="composer-model-manage-visibility-btn"
+                            onClick={() => setManagingVisibility((prev) => !prev)}
+                            title={t("chat.modelToggleVisible")}
+                            className={cn(
+                              "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] transition",
+                              managingVisibility
+                                ? "border-accent/45 bg-accent/15 text-accent"
+                                : "border-line bg-white/[0.03] text-slate-300 hover:border-accent/40 hover:text-accent",
+                            )}
+                          >
+                            <Eye className="h-2.5 w-2.5" />
+                            <span>
+                              {managingVisibility
+                                ? t("chat.modelManageDone")
+                                : t("chat.modelManageVisibility")}
+                            </span>
+                          </button>
+                        ) : null}
+                        {onRefreshModels ? (
+                          <button
+                            type="button"
+                            data-testid="composer-model-refresh-btn"
+                            onClick={onRefreshModels}
+                            disabled={refreshingModels}
+                            title={t("chat.modelRefresh")}
+                            className="inline-flex items-center gap-1 rounded-md border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-slate-300 transition hover:border-accent/40 hover:text-accent disabled:opacity-50"
+                          >
+                            <RefreshCw
+                              className={cn(
+                                "h-2.5 w-2.5",
+                                refreshingModels && "animate-spin text-accent",
+                              )}
+                            />
+                            <span>
+                              {refreshingModels ? t("chat.modelRefreshing") : t("chat.modelRefresh")}
+                            </span>
+                          </button>
+                        ) : null}
+                        {filteredGroups.length > 0 ? (
+                          <span className="font-mono text-[10px] text-slate-500">
+                            {filteredGroups.length}
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div className="relative flex items-center">
+                      <Search className="pointer-events-none absolute left-2 h-3 w-3 text-slate-500" />
+                      <input
+                        ref={modelSearchInputRef}
+                        type="text"
+                        data-testid="composer-model-search"
+                        value={modelSearch}
+                        onChange={(event) => setModelSearch(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "ArrowDown" && flatOptions.length > 0) {
+                            event.preventDefault();
+                            setModelCursor((idx) => (idx + 1) % flatOptions.length);
+                          } else if (event.key === "ArrowUp" && flatOptions.length > 0) {
+                            event.preventDefault();
+                            setModelCursor(
+                              (idx) => (idx - 1 + flatOptions.length) % flatOptions.length,
+                            );
+                          } else if (event.key === "Enter" && flatOptions.length > 0) {
+                            event.preventDefault();
+                            const picked = flatOptions[modelCursor] ?? flatOptions[0];
+                            if (picked) pickModelOption(picked.group, picked.model);
+                          } else if (event.key === "Escape") {
+                            event.preventDefault();
+                            setModelPickerOpen(false);
+                          }
+                        }}
+                        placeholder={t("chat.modelSearchPlaceholder")}
+                        className="h-7 w-full rounded-lg border border-line bg-ink-950/70 pl-7 pr-6 text-micro text-slate-200 placeholder:text-slate-500 outline-none focus:border-accent/45"
+                        spellCheck={false}
+                      />
+                      {modelSearch ? (
+                        <button
+                          type="button"
+                          onClick={() => setModelSearch("")}
+                          aria-label={t("common.clear")}
+                          className="absolute right-1.5 rounded p-0.5 text-slate-500 hover:text-slate-200"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="max-h-72 overflow-y-auto p-1.5 space-y-1.5">
+                    {filteredGroups.length > 0 ? (
+                      filteredGroups.map((group) => {
+                        const isProfileActive = activeProfileId
+                          ? group.profile_id === activeProfileId
+                          : group.active;
+                        const groupVisible =
+                          !group.hidden_in_picker &&
+                          group.models.some((m) => m.visible_in_picker !== false);
+                        return (
+                          <div
+                            key={group.profile_id}
+                            className="rounded-lg border border-line/50 bg-white/[0.02] p-1"
+                          >
+                            <div className="flex items-center gap-1.5 px-2 py-1">
+                              <span
+                                className={cn(
+                                  "h-1.5 w-1.5 shrink-0 rounded-full",
+                                  group.configured ? "bg-mint" : "bg-amber",
+                                )}
+                              />
+                              <span className="truncate text-micro font-medium text-slate-300">
+                                {group.name}
+                              </span>
+                              <span className="rounded border border-line/80 bg-white/[0.03] px-1 py-0.5 font-mono text-[9px] uppercase text-slate-400">
+                                {group.protocol || "openai"}
+                              </span>
+                              {group.source === "env" ? (
+                                <span className="rounded border border-mint/30 bg-mint/10 px-1 py-0.5 font-mono text-[9px] text-mint">
+                                  {t("ai.envSourceBadge")}
+                                </span>
+                              ) : null}
+                              {group.live_synced ? (
+                                <span className="rounded border border-accent/35 bg-accent/10 px-1 py-0.5 font-mono text-[9px] text-accent">
+                                  {t("chat.modelLiveBadge")}
+                                </span>
+                              ) : null}
+                              <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                                {group.api_key_hint ? (
+                                  <span className="font-mono text-[10px] text-slate-500">
+                                    {group.api_key_hint}
+                                  </span>
+                                ) : null}
+                                {managingVisibility && onToggleModelVisibility ? (
+                                  <button
+                                    type="button"
+                                    data-testid={`picker-toggle-group-${group.profile_id}`}
+                                    disabled={updatingVisibility}
+                                    onClick={() =>
+                                      onToggleModelVisibility(
+                                        group.profile_id,
+                                        null,
+                                        !groupVisible,
+                                      )
+                                    }
+                                    title={
+                                      groupVisible
+                                        ? t("ai.modelVisibleInChat")
+                                        : t("ai.modelHiddenInChat")
+                                    }
+                                    className={cn(
+                                      "inline-flex items-center rounded border px-1 py-0.5 transition disabled:opacity-50",
+                                      groupVisible
+                                        ? "border-line/80 bg-white/[0.04] text-slate-300 hover:border-accent/40 hover:text-accent"
+                                        : "border-amber/30 bg-amber/10 text-amber hover:border-accent/40 hover:text-accent",
+                                    )}
+                                  >
+                                    {groupVisible ? (
+                                      <Eye className="h-2.5 w-2.5" />
+                                    ) : (
+                                      <EyeOff className="h-2.5 w-2.5" />
+                                    )}
+                                  </button>
+                                ) : null}
+                              </div>
+                            </div>
+
+                            <div className="mt-0.5 space-y-0.5">
+                              {group.models.map((model) => {
+                                const flatIdx = flatOptions.findIndex(
+                                  (opt) =>
+                                    opt.group.profile_id === group.profile_id &&
+                                    opt.model.model_id === model.model_id,
+                                );
+                                const isFocused = flatIdx === modelCursor && flatIdx >= 0;
+                                const isCurrent =
+                                  isProfileActive && model.model_id === modelLabel;
+                                const ctxBadge = formatContextWindowBadge(model.context_window);
+                                const isModelHidden = model.visible_in_picker === false;
+                                const rowButton = (
+                                  <button
+                                    key={
+                                      managingVisibility
+                                        ? undefined
+                                        : `${group.profile_id}-${model.model_id}`
+                                    }
+                                    type="button"
+                                    data-testid={`picker-model-${group.profile_id}-${model.model_id}`}
+                                    onMouseEnter={() => {
+                                      if (flatIdx >= 0) setModelCursor(flatIdx);
+                                    }}
+                                    onClick={() => pickModelOption(group, model)}
+                                    className={cn(
+                                      "flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left font-mono text-micro transition",
+                                      managingVisibility ? "min-w-0 flex-1" : "w-full",
+                                      isModelHidden && "opacity-50",
+                                      isCurrent
+                                        ? "bg-accent/15 text-accent font-medium"
+                                        : isFocused
+                                          ? "bg-white/[0.08] text-slate-100"
+                                          : "text-slate-300 hover:bg-black/[0.05] dark:hover:bg-white/[0.06]",
+                                    )}
+                                  >
+                                    <span className="min-w-0 flex-1 truncate">
+                                      {model.model_id}
+                                    </span>
+                                    <span className="flex shrink-0 items-center gap-1">
+                                      {ctxBadge ? (
+                                        <span className="rounded border border-line/70 bg-white/[0.02] px-1 py-0.5 text-[9px] text-slate-400">
+                                          {ctxBadge}
+                                        </span>
+                                      ) : null}
+                                      {model.is_reasoning ? (
+                                        <span className="inline-flex items-center gap-0.5 rounded bg-accent/15 px-1 py-0.5 text-[9px] text-accent">
+                                          <Brain className="h-2.5 w-2.5" />
+                                          {t("ai.capReasoning")}
+                                        </span>
+                                      ) : null}
+                                      {isCurrent ? (
+                                        <Check className="h-3 w-3 text-accent" />
+                                      ) : null}
+                                    </span>
+                                  </button>
+                                );
+                                if (!managingVisibility || !onToggleModelVisibility) {
+                                  return rowButton;
+                                }
+                                return (
+                                  <div
+                                    key={`${group.profile_id}-${model.model_id}`}
+                                    className="flex items-center gap-1"
+                                  >
+                                    {rowButton}
+                                    <button
+                                      type="button"
+                                      data-testid={`picker-toggle-visible-${group.profile_id}-${model.model_id}`}
+                                      disabled={updatingVisibility}
+                                      onClick={() =>
+                                        onToggleModelVisibility(
+                                          group.profile_id,
+                                          model.model_id,
+                                          isModelHidden,
+                                        )
+                                      }
+                                      title={
+                                        isModelHidden
+                                          ? t("ai.modelHiddenInChat")
+                                          : t("ai.modelVisibleInChat")
+                                      }
+                                      className={cn(
+                                        "shrink-0 rounded-md border p-1 transition disabled:opacity-50",
+                                        isModelHidden
+                                          ? "border-amber/30 bg-amber/10 text-amber hover:border-accent/40 hover:text-accent"
+                                          : "border-line/70 bg-white/[0.03] text-slate-300 hover:border-accent/40 hover:text-accent",
+                                      )}
+                                    >
+                                      {isModelHidden ? (
+                                        <EyeOff className="h-3 w-3" />
+                                      ) : (
+                                        <Eye className="h-3 w-3" />
+                                      )}
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <div className="px-2.5 py-3 text-center text-micro text-slate-500 space-y-1.5">
+                        <div>
+                          {modelSearch.trim()
+                            ? t("chat.modelNoMatch")
+                            : hasAnyHiddenModel
+                              ? t("chat.modelHiddenHint")
+                              : t("chat.modelEmpty")}
+                        </div>
+                        {!modelSearch.trim() && hasAnyHiddenModel && onToggleModelVisibility ? (
+                          <button
+                            type="button"
+                            onClick={() => setManagingVisibility(true)}
+                            className="inline-flex items-center gap-1 rounded-md border border-accent/35 bg-accent/10 px-2 py-0.5 text-[11px] text-accent transition hover:bg-accent/20"
+                          >
+                            <Eye className="h-3 w-3" />
+                            <span>{t("chat.modelManageVisibility")}</span>
+                          </button>
+                        ) : null}
+                      </div>
+                    )}
+                  </div>
+
+                  {canCycleThinking ? (
+                    <div className="flex items-center justify-between gap-2 border-t border-line/70 bg-white/[0.015] px-2.5 py-1.5">
+                      <span className="flex items-center gap-1 text-[11px] text-slate-400">
+                        <Brain className="h-3 w-3 text-accent" />
+                        {t("ai.thinkingLevel")}
+                      </span>
+                      <div className="inline-flex rounded-md border border-line bg-ink-950/60 p-0.5">
+                        {resolvedSupportedThinking.map((lvl) => (
+                          <button
+                            key={lvl}
+                            type="button"
+                            data-testid={`popover-thinking-${lvl}`}
+                            onClick={() => onSelectThinkingLevel?.(lvl)}
+                            className={cn(
+                              "rounded px-1.5 py-0.5 font-mono text-[10px] transition",
+                              activeThinking === lvl
+                                ? "bg-accent/20 text-accent font-medium"
+                                : "text-slate-500 hover:text-slate-200",
+                            )}
+                          >
+                            {t(thinkingLevelLabelKey(lvl))}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div className="flex items-center justify-between gap-2 border-t border-line/70 bg-white/[0.01] p-1.5">
+                    <button
+                      type="button"
+                      data-testid="composer-open-model-settings"
+                      onClick={() => {
+                        setModelPickerOpen(false);
+                        onOpenModelSettings();
+                      }}
+                      className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-left text-micro text-slate-300 transition hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-slate-100"
+                    >
+                      <Settings2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <span>{t("chat.modelManagePlans")}</span>
+                    </button>
+                    <span className="hidden pr-1 font-mono text-[9px] text-slate-500 sm:inline">
+                      {t("chat.modelSearchHint")}
+                    </span>
+                  </div>
+            </div>
           ) : null}
-          <div className="ml-auto flex min-w-0 items-center gap-1.5">
+
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               onClick={onOpenContext}
@@ -528,138 +1123,6 @@ export function ComposerSeat({
             >
               <ContextRing pct={hasConversation ? usedPct : 0} size={12} />
             </button>
-            <div ref={modelPickerRef} className="relative">
-              <button
-                type="button"
-                data-testid="composer-model-picker-trigger"
-                onClick={() => setModelPickerOpen((open) => !open)}
-                title={t("chat.modelSelect")}
-                aria-label={t("chat.modelSelect")}
-                aria-expanded={modelPickerOpen}
-                className={cn(
-                  "flex h-6 min-w-0 items-center gap-1 rounded-full border px-2 font-mono text-micro transition",
-                  modelPickerOpen
-                    ? "border-accent/50 bg-accent/15 text-accent"
-                    : "border-line bg-white/[0.02] text-slate-300 hover:border-line-strong hover:bg-white/[0.05] hover:text-slate-100",
-                )}
-              >
-                <Sparkles className="h-2.5 w-2.5 shrink-0 text-accent" />
-                <span className="max-w-[130px] truncate">
-                  {modelLabel || "—"}
-                </span>
-                <ChevronDown
-                  className={cn(
-                    "h-3 w-3 shrink-0 text-slate-500 transition-transform",
-                    modelPickerOpen && "rotate-180 text-accent",
-                  )}
-                />
-              </button>
-
-              {modelPickerOpen ? (
-                <div
-                  data-testid="composer-model-picker-popover"
-                  className="absolute bottom-full right-0 z-30 mb-2 w-72 overflow-hidden rounded-xl border border-line bg-ink-900 shadow-2xl"
-                >
-                  <div className="flex items-center justify-between border-b border-line/70 px-3 py-2">
-                    <span className="font-mono text-tiny uppercase tracking-[0.08em] text-slate-400">
-                      {t("chat.modelSelectTitle")}
-                    </span>
-                  </div>
-
-                  <div className="max-h-64 overflow-y-auto p-1.5 space-y-1.5">
-                    {selectableProfiles.length > 0 ? (
-                      selectableProfiles.map((profile) => {
-                        const isProfileActive =
-                          (activeProfileId ? profile.id === activeProfileId : profile.active);
-                        const models =
-                          profile.models && profile.models.length > 0
-                            ? profile.models
-                            : profile.model
-                              ? [profile.model]
-                              : [];
-                        return (
-                          <div
-                            key={profile.id}
-                            className="rounded-lg border border-line/50 bg-white/[0.02] p-1"
-                          >
-                            <div className="flex items-center gap-1.5 px-2 py-1">
-                              <span
-                                className={cn(
-                                  "h-1.5 w-1.5 shrink-0 rounded-full",
-                                  profile.configured ? "bg-mint" : "bg-amber",
-                                )}
-                              />
-                              <span className="truncate text-micro font-medium text-slate-300">
-                                {profile.name}
-                              </span>
-                              {profile.api_key_hint ? (
-                                <span className="ml-auto shrink-0 font-mono text-[10px] text-slate-500">
-                                  {profile.api_key_hint}
-                                </span>
-                              ) : null}
-                            </div>
-
-                            <div className="mt-0.5 space-y-0.5">
-                              {models.map((mId) => {
-                                const isCurrent =
-                                  isProfileActive && mId === modelLabel;
-                                return (
-                                  <button
-                                    key={`${profile.id}-${mId}`}
-                                    type="button"
-                                    data-testid={`picker-model-${profile.id}-${mId}`}
-                                    onClick={() => {
-                                      setModelPickerOpen(false);
-                                      if (onSelectModel) {
-                                        onSelectModel(profile.id, profile.provider, mId);
-                                      } else {
-                                        onOpenModelSettings();
-                                      }
-                                    }}
-                                    className={cn(
-                                      "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left font-mono text-micro transition",
-                                      isCurrent
-                                        ? "bg-accent/15 text-accent font-medium"
-                                        : "text-slate-300 hover:bg-black/[0.05] dark:hover:bg-white/[0.06]",
-                                    )}
-                                  >
-                                    <span className="truncate">{mId}</span>
-                                    {isCurrent ? (
-                                      <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-accent">
-                                        <Check className="h-3 w-3" />
-                                      </span>
-                                    ) : null}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        );
-                      })
-                    ) : (
-                      <div className="px-2.5 py-3 text-center text-micro text-slate-500">
-                        {t("chat.modelEmpty")}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="border-t border-line/70 bg-white/[0.01] p-1">
-                    <button
-                      type="button"
-                      data-testid="composer-open-model-settings"
-                      onClick={() => {
-                        setModelPickerOpen(false);
-                        onOpenModelSettings();
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-micro text-slate-300 transition hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-slate-100"
-                    >
-                      <Settings2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                      <span>{t("chat.modelManagePlans")}</span>
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-            </div>
             {pending ? (
               !input.trim() ? (
                 <button
@@ -709,6 +1172,28 @@ export function ComposerSeat({
             )}
           </div>
         </div>
+      </div>
+      <div className="mt-1.5 flex items-center justify-between gap-2 px-1">
+        <ApprovalModeControl />
+        {onToggleIsolation ? (
+          <button
+            type="button"
+            onClick={onToggleIsolation}
+            aria-pressed={Boolean(requireIsolation)}
+            aria-label={t("chat.isolationToggle")}
+            title={requireIsolation ? t("chat.isolationOn") : t("chat.isolationOff")}
+            data-testid="isolation-toggle"
+            className={cn(
+              "flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-micro transition",
+              requireIsolation
+                ? "border border-accent/40 bg-accent/12 text-accent"
+                : "text-slate-500 hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-slate-200",
+            )}
+          >
+            <Container className="h-3 w-3 shrink-0" />
+            <span className="truncate">{t("chat.isolationToggle")}</span>
+          </button>
+        ) : null}
       </div>
     </div>
   );

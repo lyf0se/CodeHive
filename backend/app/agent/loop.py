@@ -10,14 +10,17 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Sequence
+from typing import Any
 
 from app.ai.stream import ModelProvider
 from app.ai.types import (
     AgentMessage,
+    LLMMessage,
     StreamEnd,
     StreamError,
     TextDelta,
@@ -146,6 +149,35 @@ def _drain_queue(queue: deque[AgentMessage] | None) -> list[AgentMessage]:
     return items
 
 
+def _call_provider_stream(
+    provider: ModelProvider,
+    llm_messages: Sequence[LLMMessage],
+    *,
+    system_prompt: str,
+    tools: list[dict[str, Any]] | None,
+    tool_choice: str | None,
+    abort_event: asyncio.Event | None,
+    thinking_level: str | None,
+):
+    """兼容仅实现旧签名的测试提供方，按签名支持透传 thinking_level。"""
+    kwargs: dict[str, Any] = {
+        "system_prompt": system_prompt,
+        "tools": tools,
+        "tool_choice": tool_choice,
+        "abort_event": abort_event,
+    }
+    if thinking_level is not None:
+        try:
+            params = inspect.signature(provider.stream).parameters
+            if "thinking_level" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            ):
+                kwargs["thinking_level"] = thinking_level
+        except (TypeError, ValueError):
+            pass
+    return provider.stream(llm_messages, **kwargs)
+
+
 async def run_agent_loop(
     *,
     messages: list[AgentMessage],
@@ -161,6 +193,10 @@ async def run_agent_loop(
     allowed_tools: Sequence[str] | None = None,
     on_append_message: Callable[[AgentMessage], None] | None = None,
     session_id: str = "",
+    thinking_level: str | None = None,
+    target_provider: str = "",
+    target_model: str = "",
+    target_protocol: str = "openai",
 ) -> AsyncIterator[AgentEvent]:
     """执行完整双层代理循环，实时产出生生命周期事件。"""
     total_usage = Usage()
@@ -216,7 +252,12 @@ async def run_agent_loop(
                     turn_messages.append(steer_msg)
 
                 ctx_messages = await transform_context(messages, extensions, ctx)
-                llm_messages = convert_to_llm(ctx_messages)
+                llm_messages = convert_to_llm(
+                    ctx_messages,
+                    target_provider=target_provider,
+                    target_model=target_model,
+                    target_protocol=target_protocol,
+                )
 
                 placeholder = AgentMessage.assistant()
                 yield MessageStartEvent(message=placeholder)
@@ -224,12 +265,14 @@ async def run_agent_loop(
                 stream_end: StreamEnd | None = None
                 stream_err: StreamError | None = None
 
-                async for ev in provider.stream(
+                async for ev in _call_provider_stream(
+                    provider,
                     llm_messages,
                     system_prompt=active_system_prompt,
                     tools=tool_schemas or None,
                     tool_choice="auto" if tool_schemas else None,
                     abort_event=abort_event,
+                    thinking_level=thinking_level,
                 ):
                     if isinstance(ev, (ThinkingDelta, TextDelta)):
                         yield MessageUpdateEvent(stream_event=ev)
@@ -370,14 +413,21 @@ async def run_agent_loop(
                     _record_msg(nudge_msg)
                     turn_messages.append(nudge_msg)
                     ctx_messages = await transform_context(messages, extensions, ctx)
-                    llm_messages = convert_to_llm(ctx_messages)
+                    llm_messages = convert_to_llm(
+                        ctx_messages,
+                        target_provider=target_provider,
+                        target_model=target_model,
+                        target_protocol=target_protocol,
+                    )
                     yield MessageStartEvent(message=AgentMessage.assistant())
-                    async for ev in provider.stream(
+                    async for ev in _call_provider_stream(
+                        provider,
                         llm_messages,
                         system_prompt=active_system_prompt,
                         tools=tool_schemas or None,
                         tool_choice="none",
                         abort_event=abort_event,
+                        thinking_level=thinking_level,
                     ):
                         if isinstance(ev, (ThinkingDelta, TextDelta)):
                             yield MessageUpdateEvent(stream_event=ev)

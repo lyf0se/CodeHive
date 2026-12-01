@@ -14,7 +14,7 @@ from app.models.base import TimestampMixin
 class AIModelEntry(Base, TimestampMixin):
     """模型目录：每个供应商下已登记的模型与元数据（CR·模型配置）。
 
-    全局表（不分工作区）。modality 区分 chat / vision / embedding / rerank；
+    全局表（不分工作区）。modality 区分 chat / vision / embedding；
     context_tokens / max_output_tokens 供用量统计与输出上限使用；
     source 记录条目来源（preset 内置 | fetched 远端拉取 | manual 手工）。
     """

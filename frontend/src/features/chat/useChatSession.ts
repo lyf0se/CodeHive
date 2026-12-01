@@ -13,7 +13,7 @@ import {
   type ChatTodoItem,
   type ConversationStatus,
 } from "@/lib/api";
-import type { ChangedFile, ChatMessage, Citation } from "@/lib/types";
+import type { AIConfig, ChangedFile, ChatMessage, Citation } from "@/lib/types";
 import { useApprovalMode } from "@/store/approvalMode";
 import { useChatInteractions } from "@/store/chatInteractions";
 import { useIsolationModeStore } from "@/store/isolationMode";
@@ -292,23 +292,34 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
         setMessages((prev) =>
           prev.map((item) => {
             if (item.id !== assistantId) return item;
-            const steps = (item.steps ?? []).map((s) =>
+            const currentSteps = item.steps ?? [];
+            // 若是思考结束结算 step，直接就地补全末尾活跃思考卡片的耗时与最终文本
+            if (step.kind === "reasoning" || step.tool === "thinking") {
+              const runningThinkIdx = currentSteps.findIndex(
+                (s) => s.status === "running" && (s.kind === "reasoning" || s.tool === "thinking"),
+              );
+              if (runningThinkIdx !== -1) {
+                const updated = [...currentSteps];
+                updated[runningThinkIdx] = { ...updated[runningThinkIdx], ...step };
+                return { ...item, steps: updated };
+              }
+            }
+            const nextSteps = currentSteps.map((s) =>
               s.status === "running" && (s.kind === "reasoning" || s.tool === "thinking")
                 ? { ...s, status: "done" as const }
                 : s,
             );
-            return {
-              ...item,
-              steps: [
-                ...steps.filter((existing) => existing.id !== step.id),
-                step,
-              ],
-            };
+            const existsIdx = nextSteps.findIndex((existing) => existing.id === step.id);
+            if (existsIdx !== -1) {
+              nextSteps[existsIdx] = { ...nextSteps[existsIdx], ...step };
+              return { ...item, steps: nextSteps };
+            }
+            return { ...item, steps: [...nextSteps, step] };
           }),
         );
         if (
           step.status === "done" &&
-          ["write_file", "edit_file", "apply_patch", "patch", "run_command", "pwsh"].includes(
+          ["write_file", "edit_file", "apply_patch", "patch", "bash", "run_command", "pwsh"].includes(
             step.tool,
           )
         ) {
@@ -331,8 +342,26 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
           prev.map((item) => {
             if (item.id !== assistantId) return item;
             const steps = [...(item.steps ?? [])];
+            if (part.kind === "promote_text") {
+              for (let i = 0; i < steps.length; i += 1) {
+                const s = steps[i];
+                if (s.status === "running" && (s.kind === "reasoning" || s.tool === "thinking")) {
+                  steps[i] = { ...s, status: "done" };
+                }
+              }
+              if (part.text.trim()) {
+                steps.push({
+                  id: part.id ?? `note-${steps.length}`,
+                  tool: "text",
+                  kind: "text",
+                  text: part.text,
+                  status: "done",
+                });
+              }
+              return { ...item, content: "", steps };
+            }
             const last = steps[steps.length - 1];
-            if (last && last.kind === part.kind) {
+            if (last && last.kind === part.kind && last.status === "running") {
               steps[steps.length - 1] = {
                 ...last,
                 text: (last.text ?? "") + part.text,
@@ -655,6 +684,8 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     });
     setInput("");
 
+    const cachedThinking = queryClient.getQueryData<AIConfig>(["ai-config"])?.llm
+      ?.thinking_level;
     await executeAssistantStream(assistantId, startedAt, (handlers) =>
       api.chatStream(
         workspaceId,
@@ -670,6 +701,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
           approval_mode: useApprovalMode.getState().mode,
           require_isolation: useIsolationModeStore.getState().enabled,
           terminal_shell: useUiPrefs.getState().terminalShell,
+          ...(cachedThinking ? { thinking_level: cachedThinking } : {}),
         },
         handlers,
       ),

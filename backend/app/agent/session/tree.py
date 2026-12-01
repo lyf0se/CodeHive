@@ -20,7 +20,14 @@ from app.ai.types import (
     ToolResultBlock,
 )
 
-EntryKind = Literal["message", "compaction", "branch_summary", "model_change", "custom"]
+EntryKind = Literal[
+    "message",
+    "compaction",
+    "branch_summary",
+    "model_change",
+    "thinking_level_change",
+    "custom",
+]
 
 
 def serialize_block(block: ContentBlock) -> dict[str, Any]:
@@ -127,7 +134,14 @@ class SessionEntry:
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> SessionEntry:
         kind = str(raw.get("kind") or "custom")
-        if kind not in {"message", "compaction", "branch_summary", "model_change", "custom"}:
+        if kind not in {
+            "message",
+            "compaction",
+            "branch_summary",
+            "model_change",
+            "thinking_level_change",
+            "custom",
+        }:
             kind = "custom"
         payload = raw.get("payload")
         return cls(

@@ -22,6 +22,8 @@ class AIProviderView(BaseModel):
     default_model: str
     supports_dimensions: bool = False
     custom: bool = False
+    protocol: str = "openai"
+    category: str = "domestic"
     # 未填密钥时依次尝试的环境变量名（界面提示用）。
     env_keys: list[str] = []
 
@@ -41,8 +43,12 @@ class LLMProfileView(BaseModel):
     auth_type: str = "api_key"
     temperature: float = 0.1
     max_tokens: int = 8192
+    thinking_level: str = "off"
     configured: bool = False
     active: bool = False
+    context_window: int = 128000
+    is_reasoning: bool = False
+    supported_thinking_levels: list[str] = Field(default_factory=lambda: ["off"])
 
 
 class LLMConfigView(BaseModel):
@@ -59,6 +65,10 @@ class LLMConfigView(BaseModel):
     configured: bool
     protocol: str = "openai"
     auth_type: str = "api_key"
+    thinking_level: str = "off"
+    context_window: int = 128000
+    is_reasoning: bool = False
+    supported_thinking_levels: list[str] = Field(default_factory=lambda: ["off"])
     role_models: dict[str, str] = Field(default_factory=dict)
 
 
@@ -69,16 +79,6 @@ class EmbeddingConfigView(BaseModel):
     api_key_set: bool
     api_key_hint: str | None = None
     dim: int
-    configured: bool
-
-
-class RerankConfigView(BaseModel):
-    provider: str
-    base_url: str
-    model: str
-    api_key_set: bool
-    api_key_hint: str | None = None
-    enabled: bool
     configured: bool
 
 
@@ -94,8 +94,8 @@ class WebFetchConfigView(BaseModel):
 class AIConfigView(BaseModel):
     llm: LLMConfigView
     llm_profiles: list[LLMProfileView] = Field(default_factory=list)
+    hidden_picker_models: list[str] = Field(default_factory=list)
     embedding: EmbeddingConfigView
-    rerank: RerankConfigView
     web_fetch: WebFetchConfigView = Field(default_factory=WebFetchConfigView)
     catalog: dict[str, list[AIProviderView]]
 
@@ -136,6 +136,10 @@ class LLMConfigIn(BaseModel):
         default=None,
         description="按角色覆写的模型路由映射（传空字典可清空数据库覆盖）。",
     )
+    thinking_level: Literal["off", "low", "medium", "high"] | None = Field(
+        default=None,
+        description="该套餐/模型默认思考强度档位（off | low | medium | high）。",
+    )
 
 
 class EmbeddingConfigIn(BaseModel):
@@ -143,14 +147,6 @@ class EmbeddingConfigIn(BaseModel):
     base_url: str | None = None
     model: str | None = None
     api_key: str | None = None
-
-
-class RerankConfigIn(BaseModel):
-    provider: str
-    base_url: str | None = None
-    model: str | None = None
-    api_key: str | None = None
-    enabled: bool | None = None
 
 
 class WebFetchConfigIn(BaseModel):
@@ -175,18 +171,17 @@ class AIConfigUpdate(BaseModel):
         description="要删除的已保存模型套餐 ID。",
     )
     embedding: EmbeddingConfigIn | None = None
-    rerank: RerankConfigIn | None = None
     web_fetch: WebFetchConfigIn | None = None
 
 
 class AITestRequest(AIConfigUpdate):
-    target: Literal["llm", "embedding", "rerank", "web_fetch"]
+    target: Literal["llm", "embedding", "web_fetch"]
 
 
 class ModelEntryIn(BaseModel):
     model_id: str = Field(min_length=1, max_length=160)
     display_name: str = Field(default="", max_length=160)
-    modality: Literal["chat", "vision", "embedding", "rerank"] = "chat"
+    modality: Literal["chat", "vision", "embedding"] = "chat"
     context_tokens: int | None = Field(default=None, ge=256, le=10_000_000)
     max_output_tokens: int | None = Field(default=None, ge=64, le=1_000_000)
     enabled: bool = True
@@ -217,14 +212,27 @@ class ModelFetchRequest(BaseModel):
     provider_id: str = Field(min_length=1, max_length=48)
     base_url: str | None = Field(default=None, max_length=400)
     api_key: str | None = Field(default=None, max_length=400)
+    profile_id: str | None = Field(default=None, max_length=64)
+    protocol: str | None = Field(default=None, max_length=32)
+    auth_type: str | None = Field(default=None, max_length=24)
+
+
+class RegistryRefreshRequest(BaseModel):
+    """刷新单个或全部已配置供应商远端模型列表的请求体。"""
+
+    provider_id: str | None = Field(default=None, max_length=48)
+    profile_id: str | None = Field(default=None, max_length=64)
+    force: bool = True
 
 
 class ModelFetchItem(BaseModel):
     model_id: str
+    display_name: str = ""
     known: bool = False
     suggested_modality: str = "chat"
     suggested_context_tokens: int | None = None
     suggested_max_output_tokens: int | None = None
+    is_reasoning: bool | None = None
 
 
 class ModelFetchOut(BaseModel):
@@ -241,3 +249,68 @@ class AITestResult(BaseModel):
     model: str
     detail: str = ""
     dim: int | None = None
+
+
+class ModelSwitchRequest(BaseModel):
+    """快速切换当前激活的多 Provider / 模型 / 思考强度请求。"""
+
+    profile_id: str = Field(default="", max_length=64)
+    provider: str = Field(min_length=1, max_length=48)
+    model: str = Field(min_length=1, max_length=160)
+    thinking_level: Literal["off", "low", "medium", "high"] | None = None
+
+
+class PickerVisibilityRequest(BaseModel):
+    """控制模型或整组供应商是否在聊天模型选择器中显示的请求体。"""
+
+    profile_id: str = Field(min_length=1, max_length=64)
+    model_id: str | None = Field(default=None, max_length=160)
+    visible: bool = True
+
+
+class RegisteredModelView(BaseModel):
+    profile_id: str
+    profile_name: str
+    provider: str
+    model_id: str
+    label: str
+    base_url: str
+    protocol: str
+    auth_type: str
+    source: str
+    configured: bool
+    active: bool
+    api_key_hint: str | None = None
+    thinking_level: str = "off"
+    context_window: int = 128000
+    max_output_tokens: int = 8192
+    is_reasoning: bool = False
+    supports_prompt_cache: bool = False
+    supported_thinking_levels: list[str] = Field(default_factory=lambda: ["off"])
+    visible_in_picker: bool = True
+
+
+class RegisteredProviderGroupView(BaseModel):
+    profile_id: str
+    name: str
+    provider: str
+    base_url: str
+    protocol: str
+    auth_type: str
+    source: str
+    configured: bool
+    active: bool
+    api_key_hint: str | None = None
+    thinking_level: str = "off"
+    live_synced: bool = False
+    hidden_in_picker: bool = False
+    models: list[RegisteredModelView] = Field(default_factory=list)
+
+
+class AIRegistryView(BaseModel):
+    active_profile_id: str = ""
+    active_provider: str = ""
+    active_model: str = ""
+    active_thinking_level: str = "off"
+    hidden_picker_models: list[str] = Field(default_factory=list)
+    groups: list[RegisteredProviderGroupView] = Field(default_factory=list)

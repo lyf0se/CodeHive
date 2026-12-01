@@ -1,6 +1,6 @@
 """进程级共享的出站 HTTP 客户端（审计后 CR-08）。
 
-LLM 网关、embedder、reranker 每次调用都新建 AsyncClient，等于每次请求都
+LLM 网关与 embedder 每次调用都新建 AsyncClient，等于每次请求都
 重新 TCP+TLS 握手；多轮工具调用下延迟叠加。这里收敛为一个模块级单例，
 连接数有上限，main.py 的 lifespan 关闭时释放。
 """

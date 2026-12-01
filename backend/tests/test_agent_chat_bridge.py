@@ -198,3 +198,69 @@ async def test_session_runner_reconnect_and_steer_abort(
     # 运行已结束时 abort 返回 False
     assert await abort_run(str(conv_id)) is False
     clear_runs()
+
+
+@pytest.mark.asyncio
+async def test_stream_chat_events_interleaves_steps_and_promotes_tool_preface(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured_saved: dict[str, Any] = {}
+
+    class _DummySession:
+        async def __aenter__(self) -> _DummySession:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    async def _fake_save_assistant(*_args: Any, **kwargs: Any) -> Any:
+        captured_saved["steps"] = kwargs.get("steps")
+        captured_saved["content"] = _args[2] if len(_args) > 2 else ""
+
+        class _Msg:
+            id = uuid.uuid4()
+
+        return _Msg()
+
+    monkeypatch.setattr("app.agent.bridge.chat_adapter._save_assistant_db", _fake_save_assistant)
+    monkeypatch.setattr("app.agent.bridge.chat_adapter.SessionLocal", lambda: _DummySession())
+
+    async def _echo_exec(_args: dict[str, Any], _ctx: Any) -> ToolExecutionResult:
+        return ToolExecutionResult.ok_json({"ok": True, "output": "详细输出内容 line1\nline2"})
+
+    registry = ToolRegistry(
+        [ToolDefinition("read_file", "read", {"type": "object"}, _echo_exec, read_only=True)]
+    )
+    provider = _MockBridgeProvider(
+        [
+            AgentMessage.assistant(
+                text="先读一下入口文件。",
+                tool_calls=[ToolCallBlock(id="t1", name="read_file", arguments={"path": "app.py"})],
+            ),
+            AgentMessage.assistant(text="这是最终总结。"),
+        ]
+    )
+    conv_id = uuid.uuid4()
+    prepared = _dummy_prepared(tmp_path, conv_id)
+    runtime = AgentRuntime(
+        workspace_root=tmp_path,
+        provider=provider,
+        session_store=JsonlSessionStore(tmp_path / "sess2.jsonl", session_id=str(conv_id)),
+        registry=registry,
+        conversation_id=str(conv_id),
+    )
+
+    events = [
+        item async for item in stream_chat_events(prepared, runtime=runtime, provider=provider)
+    ]
+    promote_events = [p for n, p in events if n == "part" and p.get("kind") == "promote_text"]
+    assert promote_events and promote_events[0]["text"] == "先读一下入口文件。"
+    tool_end_events = [p for n, p in events if n == "step" and p.get("status") == "done"]
+    assert tool_end_events and "详细输出内容" in tool_end_events[0].get("output", "")
+
+    done_payload = [p for n, p in events if n == "done"][0]
+    assert done_payload["content"] == "这是最终总结。"
+    assert [s["kind"] if "kind" in s else s["tool"] for s in captured_saved["steps"]] == [
+        "text",
+        "read_file",
+    ]

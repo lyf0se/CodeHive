@@ -435,11 +435,6 @@ def test_role_models_persistence_override_keep_and_fallback(
         embedding_model="hash-1024",
         embedding_api_key="",
         embedding_dim=1024,
-        rerank_provider="",
-        rerank_base_url="",
-        rerank_model="",
-        rerank_api_key="",
-        rerank_enabled=False,
     )
     legacy_cfg = config_from_row(legacy_row)  # type: ignore[arg-type]
     assert legacy_cfg.llm_auth_type == "api_key"

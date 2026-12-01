@@ -9,19 +9,90 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
+import time
 from typing import Any
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.catalog import get_llm_provider
+from app.ai.catalog import LLM_PROVIDERS, get_llm_provider
 from app.ai.http import get_http_client
 from app.core.config import settings
 from app.models.ai_models import AIModelEntry
 
-MODALITIES = ("chat", "vision", "embedding", "rerank")
+LIVE_MODELS_TTL_SECONDS = 600.0
+_LIVE_MODELS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+
+
+def get_cached_live_models() -> dict[str, list[dict[str, Any]]]:
+    """返回尚未过期的实时拉取模型缓存快照（按 profile_id / provider_id 索引）。"""
+    now = time.monotonic()
+    out: dict[str, list[dict[str, Any]]] = {}
+    for key, (ts, items) in list(_LIVE_MODELS_CACHE.items()):
+        if now - ts <= LIVE_MODELS_TTL_SECONDS and items:
+            out[key] = list(items)
+    return out
+
+
+def clear_live_models_cache() -> None:
+    """清空进程内实时模型缓存（用于测试隔离或强制重置）。"""
+    _LIVE_MODELS_CACHE.clear()
+
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)) and int(value) > 0:
+        return int(value)
+    return None
+
+
+def _parse_live_model_items(payload: Any) -> list[dict[str, Any]]:
+    """从 OpenAI / OpenRouter / Anthropic / Ollama 响应中提取模型 ID 与真实元数据。"""
+    raw_list: list[Any] = []
+    if isinstance(payload, dict) and isinstance(payload.get("data"), list):
+        raw_list = payload["data"]
+    elif isinstance(payload, dict) and isinstance(payload.get("models"), list):
+        raw_list = payload["models"]
+
+    parsed: list[dict[str, Any]] = []
+    for item in raw_list:
+        if not isinstance(item, dict):
+            continue
+        model_id = str(item.get("id") or item.get("name") or item.get("model") or "").strip()
+        if not model_id:
+            continue
+        top_provider = item.get("top_provider") if isinstance(item.get("top_provider"), dict) else {}
+        ctx = (
+            _positive_int(item.get("context_length"))
+            or _positive_int(item.get("context_window"))
+            or _positive_int(item.get("max_context_length"))
+            or _positive_int(top_provider.get("context_length"))
+        )
+        max_out = (
+            _positive_int(item.get("max_completion_tokens"))
+            or _positive_int(item.get("max_output_tokens"))
+            or _positive_int(item.get("max_tokens"))
+            or _positive_int(top_provider.get("max_completion_tokens"))
+        )
+        display_name = str(item.get("display_name") or item.get("name") or "").strip()
+        raw_reasoning = item.get("reasoning")
+        is_reasoning = raw_reasoning if isinstance(raw_reasoning, bool) else None
+        parsed.append(
+            {
+                "model_id": model_id,
+                "display_name": display_name,
+                "context_tokens": ctx,
+                "max_output_tokens": max_out,
+                "is_reasoning": is_reasoning,
+            }
+        )
+    return parsed
+
+MODALITIES = ("chat", "vision", "embedding")
 DEFAULT_CONTEXT_TOKENS = 32_768
 DEFAULT_MAX_OUTPUT_TOKENS = 4_096
 
@@ -39,13 +110,10 @@ _CONTEXT_HINTS: tuple[tuple[re.Pattern[str], int], ...] = (
 _REASONER_RE = re.compile(r"reasoner|r1|thinking|deepseek-r", re.IGNORECASE)
 _VISION_RE = re.compile(r"-vl|vision|4o|omni|gemini|gpt-4-turbo|qvq", re.IGNORECASE)
 _EMBED_RE = re.compile(r"embed|bge|text-embedding", re.IGNORECASE)
-_RERANK_RE = re.compile(r"rerank", re.IGNORECASE)
 
 
 def suggest_modality(model_id: str, provider_id: str = "") -> str:
     lowered = f"{provider_id} {model_id}".lower()
-    if _RERANK_RE.search(lowered):
-        return "rerank"
     if _EMBED_RE.search(lowered) or provider_id in {"hash"}:
         return "embedding"
     if _VISION_RE.search(lowered):
@@ -86,51 +154,87 @@ async def fetch_provider_models(
     *,
     base_url: str | None = None,
     api_key: str | None = None,
+    profile_id: str | None = None,
+    protocol: str | None = None,
+    auth_type: str | None = None,
+    cache_live: bool = False,
 ) -> dict[str, Any]:
-    """拉取供应商的远端模型列表（OpenAI 兼容 /models；Ollama 走 /api/tags）。
+    """跨协议实时拉取供应商远端模型列表（OpenAI / Responses / Anthropic / Ollama）。
 
-    返回预览（不落库）：每项带自动推断的 modality / context / max_output。
+    返回预览（不写库）：提取远端上下文/输出长度等真实字段，缺失时回落内置预设与命名推断。
     """
     from app.ai.runtime import current
-
-    resolved_base = _resolve_base_url(provider_id, base_url)
-    # 显式传入的 key 优先；其次只复用"同一供应商"的存储密钥（凭据按供应商
-    # 隔离，跨供应商复用只会换来 401）；最后回落到该供应商声明的环境变量。
-    from app.services.ai_settings_service import _env_api_key
+    from app.services.ai_settings_service import (
+        _env_api_key,
+        _require_key_for_base_url_change,
+        _validate_base_url,
+    )
 
     stored = current()
+    profiles = getattr(stored, "llm_profiles", ()) or ()
+    matched_prof = None
+    if profile_id:
+        matched_prof = next((p for p in profiles if getattr(p, "id", "") == profile_id), None)
+    if matched_prof is None:
+        matched_prof = next((p for p in profiles if getattr(p, "provider", "") == provider_id), None)
+
+    preset = get_llm_provider(provider_id)
+    effective_base_override = base_url or (matched_prof.base_url if matched_prof else None)
+    resolved_base = _resolve_base_url(provider_id, effective_base_override)
+
+    # 显式传入的 key 优先；其次查找对应套餐 / 同供应商的已保存密钥；最后回落到环境变量。
     resolved_key = (api_key or "").strip()
-    if not resolved_key and stored.llm_provider == provider_id:
-        resolved_key = stored.llm_api_key
+    if not resolved_key and matched_prof is not None:
+        resolved_key = (getattr(matched_prof, "api_key", "") or "").strip()
+    if not resolved_key and getattr(stored, "llm_provider", "") == provider_id:
+        resolved_key = (getattr(stored, "llm_api_key", "") or "").strip()
     if not resolved_key:
         resolved_key = _env_api_key(provider_id, "llm")
 
-    # 审计发现：本函数会复用已存密钥去请求调用方可控的 base_url（等于把该
-    # 密钥送给新主机）。与 /ai/config、/ai/test 保持同一约束——换主机必须在
-    # 同一请求里显式带 key，否则拒绝。
-    from app.services.ai_settings_service import _require_key_for_base_url_change
+    # 审计约束：更换目标主机必须在同一请求里显式携带 key，禁止把旧密钥发往未知域名。
+    stored_key_for_guard = (
+        (getattr(matched_prof, "api_key", "") or "")
+        if matched_prof is not None
+        else getattr(stored, "llm_api_key", "")
+    )
+    if matched_prof is not None or getattr(stored, "llm_provider", "") == provider_id:
+        old_base = (
+            (
+                getattr(matched_prof, "base_url", "")
+                if matched_prof is not None
+                else getattr(stored, "llm_base_url", "")
+            )
+            or ""
+        ).strip().rstrip("/")
+        if not old_base and preset is not None:
+            old_base = (preset.base_url or "").rstrip("/")
+        if old_base:
+            _require_key_for_base_url_change(
+                old_base_url=old_base,
+                new_base_url=resolved_base,
+                key_provided=bool((api_key or "").strip()),
+                stored_key=stored_key_for_guard,
+                label="LLM",
+            )
 
-    if getattr(stored, "llm_provider", "") == provider_id:
-        old_base = (getattr(stored, "llm_base_url", "") or "").strip().rstrip("/")
-        if not old_base:
-            preset_for_guard = get_llm_provider(provider_id)
-            old_base = (preset_for_guard.base_url or "").rstrip("/") if preset_for_guard else ""
-        _require_key_for_base_url_change(
-            old_base_url=old_base,
-            new_base_url=resolved_base,
-            key_provided=bool((api_key or "").strip()),
-            stored_key=getattr(stored, "llm_api_key", ""),
-            label="LLM",
+    eff_auth = (
+        (auth_type or (getattr(matched_prof, "auth_type", "") if matched_prof else "") or "api_key")
+        .strip()
+        .lower()
+    )
+    eff_proto = (
+        (
+            protocol
+            or (getattr(matched_prof, "protocol", "") if matched_prof else "")
+            or (preset.protocol if preset else "openai")
         )
+        .strip()
+        .lower()
+    )
 
-    # 对齐 DeepSeek Harness 的做法：模型清单是随供应商适配器打包的静态目录
-    # （"正在使用适配器默认模型"），没有凭据时直接返回它，不发起网络请求；
-    # 只有拿到 key 才会去问远端的 /models。这样"获取可用模型"在未配置
-    # 密钥时也能列出内置模型，而不是报 401。
-    preset = get_llm_provider(provider_id)
-    # 需要认证的供应商才用内置目录兜底；Ollama 本地、自定义端点无需认证，
-    # 即使没有密钥也要照常向端点要列表。
-    if not resolved_key and preset is not None and preset.requires_key:
+    requires_key = (preset.requires_key if preset is not None else True) and eff_auth != "none"
+    # 需要认证的供应商无密钥时直接返回静态内置目录，不发网络请求避免无意义 401。
+    if not resolved_key and requires_key and preset is not None:
         builtin = list(preset.models)
         if builtin:
             return {
@@ -139,6 +243,7 @@ async def fetch_provider_models(
                 "models": [
                     {
                         "model_id": model.id,
+                        "display_name": model.label,
                         "known": True,
                         "suggested_modality": model.modality
                         if model.modality != "chat"
@@ -152,18 +257,35 @@ async def fetch_provider_models(
                 ],
                 "error": "",
             }
-    # 与 /ai/test 相同的边界：私网 IP 字面量拒绝（审计后修复的复用）。
-    from app.services.ai_settings_service import _validate_base_url
 
     resolved_base = _validate_base_url(resolved_base, allow_empty=False)
 
-    headers = {"Authorization": f"Bearer {resolved_key}"} if resolved_key else {}
-    client = get_http_client()
-    urls = [f"{resolved_base}/models"]
-    if _is_ollama(resolved_base):
-        ollama_base = re.sub(r"/v1/?$", "", resolved_base)
-        urls.append(f"{ollama_base}/api/tags")
+    headers: dict[str, str] = dict(preset.headers) if preset is not None else {}
+    if eff_proto == "anthropic":
+        headers["anthropic-version"] = "2023-06-01"
+        if resolved_key:
+            if eff_auth == "oauth":
+                headers["Authorization"] = f"Bearer {resolved_key}"
+            else:
+                headers["x-api-key"] = resolved_key
+    elif resolved_key:
+        headers["Authorization"] = f"Bearer {resolved_key}"
 
+    client = get_http_client()
+    if eff_proto == "anthropic":
+        models_url = (
+            f"{resolved_base}/models"
+            if resolved_base.endswith("/v1")
+            else f"{resolved_base}/v1/models"
+        )
+        urls = [models_url]
+    else:
+        urls = [f"{resolved_base}/models"]
+        if _is_ollama(resolved_base):
+            ollama_base = re.sub(r"/v1/?$", "", resolved_base)
+            urls.append(f"{ollama_base}/api/tags")
+
+    preset_by_id = {pm.id: pm for pm in (preset.models if preset else ())}
     last_error = ""
     for url in urls:
         try:
@@ -179,36 +301,40 @@ async def fetch_provider_models(
         except ValueError:
             last_error = "endpoint returned non-JSON"
             continue
-        items: list[str] = []
-        if isinstance(payload, dict) and isinstance(payload.get("data"), list):
-            items = [
-                str(item.get("id"))
-                for item in payload["data"]
-                if isinstance(item, dict) and item.get("id")
-            ]
-        elif isinstance(payload, dict) and isinstance(payload.get("models"), list):
-            items = [
-                str(item.get("name") or item.get("model"))
-                for item in payload["models"]
-                if isinstance(item, dict) and (item.get("name") or item.get("model"))
-            ]
-        known = {
-            preset.id
-            for preset in (
-                get_llm_provider(provider_id).models if get_llm_provider(provider_id) else []
-            )
-        }
+        parsed_items = _parse_live_model_items(payload)
         models = []
-        for model_id in items:
+        for entry in parsed_items:
+            model_id = entry["model_id"]
+            pm = preset_by_id.get(model_id)
+            ctx = (
+                entry["context_tokens"]
+                or (pm.context_tokens if pm and pm.context_tokens > 0 else None)
+                or suggest_context_tokens(model_id)
+            )
+            max_out = (
+                entry["max_output_tokens"]
+                or (pm.max_output_tokens if pm and pm.max_output_tokens > 0 else None)
+                or suggest_max_output_tokens(model_id)
+            )
+            modality = (
+                pm.modality
+                if pm and pm.modality != "chat"
+                else suggest_modality(model_id, provider_id)
+            )
             models.append(
                 {
                     "model_id": model_id,
-                    "known": model_id in known,
-                    "suggested_modality": suggest_modality(model_id, provider_id),
-                    "suggested_context_tokens": suggest_context_tokens(model_id),
-                    "suggested_max_output_tokens": suggest_max_output_tokens(model_id),
+                    "display_name": entry["display_name"] or (pm.label if pm else ""),
+                    "known": model_id in preset_by_id,
+                    "suggested_modality": modality,
+                    "suggested_context_tokens": ctx,
+                    "suggested_max_output_tokens": max_out,
+                    "is_reasoning": entry.get("is_reasoning"),
                 }
             )
+        if cache_live and models:
+            cache_key = profile_id or provider_id
+            _LIVE_MODELS_CACHE[cache_key] = (time.monotonic(), list(models))
         return {
             "provider_id": provider_id,
             "base_url": resolved_base,
@@ -221,6 +347,85 @@ async def fetch_provider_models(
         "models": [],
         "error": last_error or "no models returned",
     }
+
+
+async def refresh_registry_live_models(
+    config: Any,
+    *,
+    provider_id: str | None = None,
+    profile_id: str | None = None,
+    force: bool = False,
+) -> dict[str, list[dict[str, Any]]]:
+    """并发刷新单个或全部已配置供应商的实时模型缓存。"""
+    from app.services.ai_settings_service import _env_api_key
+
+    now = time.monotonic()
+    targets: list[tuple[str, str, str | None, str | None, str | None, str | None]] = []
+    seen_providers: set[str] = set()
+
+    for prof in getattr(config, "llm_profiles", ()) or ():
+        seen_providers.add(prof.provider)
+        if profile_id and prof.id != profile_id:
+            continue
+        if provider_id and prof.provider != provider_id:
+            continue
+        preset = get_llm_provider(prof.provider)
+        eff_key = (prof.api_key or "").strip() or _env_api_key(prof.provider, "llm")
+        requires_key = (preset.requires_key if preset else True) and prof.auth_type != "none"
+        if not prof.base_url or (requires_key and not eff_key):
+            continue
+        targets.append(
+            (prof.id, prof.provider, prof.base_url, eff_key or None, prof.protocol, prof.auth_type)
+        )
+
+    for preset in LLM_PROVIDERS:
+        if preset.custom or preset.id in seen_providers or not preset.base_url:
+            continue
+        if profile_id and preset.id != profile_id:
+            continue
+        if provider_id and preset.id != provider_id:
+            continue
+        env_key = _env_api_key(preset.id, "llm")
+        if preset.requires_key and not env_key:
+            continue
+        targets.append(
+            (preset.id, preset.id, preset.base_url, env_key or None, preset.protocol, "api_key")
+        )
+
+    async def _fetch_one(
+        cache_key: str,
+        prov_id: str,
+        base: str | None,
+        key: str | None,
+        proto: str | None,
+        auth: str | None,
+    ) -> None:
+        if not force:
+            cached = _LIVE_MODELS_CACHE.get(cache_key)
+            if cached and (now - cached[0]) < LIVE_MODELS_TTL_SECONDS:
+                return
+        try:
+            await asyncio.wait_for(
+                fetch_provider_models(
+                    prov_id,
+                    base_url=base,
+                    api_key=key,
+                    profile_id=cache_key if cache_key != prov_id else None,
+                    protocol=proto,
+                    auth_type=auth,
+                    cache_live=True,
+                ),
+                timeout=8.0,
+            )
+        except Exception:
+            return None
+
+    if targets:
+        await asyncio.gather(
+            *(_fetch_one(ck, pv, bu, ak, pr, au) for ck, pv, bu, ak, pr, au in targets),
+            return_exceptions=True,
+        )
+    return get_cached_live_models()
 
 
 async def list_entries(

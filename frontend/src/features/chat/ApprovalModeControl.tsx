@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
   Folder,
   Globe,
   Hand,
@@ -75,14 +76,15 @@ export function ApprovalModeControl() {
         title={t("chat.approvalMode")}
         onClick={() => setOpen((value) => !value)}
         className={cn(
-          "flex h-6 items-center gap-1 rounded-full border px-2 text-micro transition",
+          "flex h-6 items-center gap-1 rounded-md px-1.5 text-micro transition",
           mode === "full"
-            ? "border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/15"
-            : "border-line text-slate-400 hover:border-line-strong hover:text-slate-200",
+            ? "border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/15"
+            : "text-slate-500 hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-slate-200",
         )}
       >
         <Icon className="h-3 w-3 shrink-0" />
         <span className="max-w-[92px] truncate">{t(current.labelKey)}</span>
+        <ChevronDown className="h-2.5 w-2.5 shrink-0 opacity-60" />
       </button>
 
       {open ? (

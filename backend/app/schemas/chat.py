@@ -36,6 +36,8 @@ class ChatRequest(BaseModel):
     terminal_shell: Literal["powershell", "pwsh", "bash", "git_bash", "cmd", "sh", "zsh"] = (
         "powershell"
     )
+    # 思考强度覆盖：off | low | medium | high（未传时沿用当前激活模型的默认设置）。
+    thinking_level: Literal["off", "low", "medium", "high"] | None = None
 
 
 class ChangedFileOut(BaseModel):

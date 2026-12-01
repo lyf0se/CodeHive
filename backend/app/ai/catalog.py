@@ -8,7 +8,7 @@ touching code.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 
 @dataclass(frozen=True)
@@ -21,6 +21,19 @@ class ModelPreset:
     context_tokens: int = 0
     max_output_tokens: int = 0
     modality: str = "chat"
+
+
+@dataclass(frozen=True)
+class ProviderCompat:
+    """OpenAI / Anthropic 兼容网关声明式参数差异。"""
+
+    max_tokens_field: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
+    thinking_format: Literal[
+        "openai", "openrouter", "deepseek", "together", "zai", "qwen", "anthropic"
+    ] = "openai"
+    supports_store: bool = True
+    supports_developer_role: bool = True
+    requires_reasoning_content: bool = False
 
 
 @dataclass(frozen=True)
@@ -40,8 +53,14 @@ class ProviderPreset:
     # 工具调用专用覆盖：少数推理模型关闭思考链后不再发起 tool call，
     # 这里只对 complete_with_tools 重新打开。
     tool_extra_body: dict[str, Any] = field(default_factory=dict)
-    # 重排序专用：dashscope 走原生 /services/rerank 请求体，openai 走 /rerank 兼容体。
-    api_style: str = "openai"
+    # 默认线协议（openai | responses | anthropic）。
+    protocol: str = "openai"
+    # 供应商附加静态请求头。
+    headers: dict[str, str] = field(default_factory=dict)
+    # 兼容参数开关（思考参数名、max_tokens 字段等）。
+    compat: ProviderCompat = field(default_factory=ProviderCompat)
+    # 分组类别：primary | gateway | global | domestic | local。
+    category: str = "domestic"
     # 未在界面填写密钥时依次尝试的环境变量（第一个非空值生效）。
     env_keys: tuple[str, ...] = ()
 
@@ -50,123 +69,192 @@ _QWEN_MODELS = (
     ModelPreset("qwen3.8-max", "qwen3.8-max · 旗舰", 256_000, 32_768),
     ModelPreset("qwen3.7-plus", "qwen3.7-plus · 均衡", 131_072, 16_384),
     ModelPreset("qwen3.8-flash", "qwen3.8-flash · 快速", 131_072, 8_192),
-    ModelPreset("qwen3-coder-flash", "qwen3-coder-flash · 代码", 131_072, 16_384),
-    ModelPreset("qwen-plus", "qwen-plus · 稳定通用", 131_072, 8_192),
-    ModelPreset("deepseek-v3.2", "deepseek-v3.2 · 通用", 131_072, 8_192),
-    ModelPreset("kimi-k2", "kimi-k2 · 长上下文", 262_144, 8_192),
-    ModelPreset("glm-4.6", "glm-4.6 · 智谱", 200_000, 16_384),
+    ModelPreset("qwen3-coder-plus", "qwen3-coder-plus · 代码", 131_072, 16_384),
 )
 
 LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
     ProviderPreset(
-        id="qwen",
-        label="通义千问 · 千问 MaaS",
-        description="聚合 Qwen、DeepSeek、GLM、Kimi 的兼容网关，默认关闭思考链以保证响应速度。",
-        base_url="https://maas.qianwenaiapi.com/compatible-mode/v1",
-        models=_QWEN_MODELS,
-        default_model="qwen3.7-plus",
-        env_keys=("QWEN_API_KEY", "DASHSCOPE_API_KEY"),
-        extra_body={"enable_thinking": False},
-    ),
-    ProviderPreset(
-        id="qwen-dashscope",
-        label="通义千问 · 阿里云百炼",
-        description="阿里云官方 DashScope 兼容模式，模型名以控制台为准。",
-        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
-        models=(
-            ModelPreset("qwen3-max", "qwen3-max · 旗舰", 262_144, 32_768),
-            ModelPreset("qwen3-plus", "qwen3-plus · 均衡", 131_072, 16_384),
-            ModelPreset("qwen3-flash", "qwen3-flash · 快速", 131_072, 8_192),
-            ModelPreset("qwen3-coder-plus", "qwen3-coder-plus · 代码", 131_072, 16_384),
-            ModelPreset("qwen-plus", "qwen-plus", 131_072, 8_192),
-            ModelPreset("qwen-turbo", "qwen-turbo", 131_072, 8_192),
-            ModelPreset("qwq-plus", "qwq-plus · 推理", 131_072, 16_384),
-            ModelPreset("qwen-vl-max", "qwen-vl-max · 多模态", 32_768, 8_192, "vision"),
-            ModelPreset("qwen-vl-plus", "qwen-vl-plus · 多模态", 32_768, 8_192, "vision"),
-        ),
-        default_model="qwen-plus",
-        docs_url="https://help.aliyun.com/zh/model-studio/",
-        env_keys=("DASHSCOPE_API_KEY", "QWEN_API_KEY"),
-        extra_body={"enable_thinking": False},
-    ),
-    ProviderPreset(
-        id="xfyun",
-        label="讯飞星火 · 星辰 MaaS",
-        description="OpenAI 兼容接口；spark-x2.6 关闭思考链以稳定返回 JSON 与代码。",
-        base_url="https://maas-api.cn-huabei-1.xf-yun.com/v1",
-        models=(
-            ModelPreset("spark-x2.6", "spark-x2.6 · 深度推理", 131_072, 16_384),
-            ModelPreset("spark-x1.5", "spark-x1.5 · 通用", 131_072, 8_192),
-            ModelPreset("spark-pro", "spark-pro · 快速", 32_768, 8_192),
-            ModelPreset("spark-lite", "spark-lite · 轻量", 8_192, 4_096),
-            ModelPreset("spark-vision", "spark-vision · 多模态", 32_768, 4_096, "vision"),
-        ),
-        default_model="spark-x2.6",
-        docs_url="https://maas.xfyun.cn/",
-        env_keys=("XFYUN_API_KEY", "SPARK_API_KEY"),
-        extra_body={"enable_thinking": False},
-        tool_extra_body={"enable_thinking": True},
-    ),
-    ProviderPreset(
-        id="xfyun-thinking",
-        label="讯飞星火 · 思考模式",
-        description="spark-x2.6 开启思考链，适合复杂代码任务，但更慢更贵。",
-        base_url="https://maas-api.cn-huabei-1.xf-yun.com/v1",
-        models=(
-            ModelPreset("spark-x2.6", "spark-x2.6 · 深度推理", 131_072, 16_384),
-            ModelPreset("spark-x1.5", "spark-x1.5 · 通用", 131_072, 8_192),
-        ),
-        default_model="spark-x2.6",
-        docs_url="https://maas.xfyun.cn/",
-        env_keys=("XFYUN_API_KEY", "SPARK_API_KEY"),
-        extra_body={"enable_thinking": True},
-        tool_extra_body={"enable_thinking": True},
-    ),
-    ProviderPreset(
         id="deepseek",
         label="DeepSeek",
-        description="OpenAI 兼容接口，deepseek-chat 通用、deepseek-reasoner 推理。",
+        description="DeepSeek 官方接口，支持实时同步推理与长上下文模型。",
         base_url="https://api.deepseek.com/v1",
         models=(
-            ModelPreset("deepseek-chat", "deepseek-chat · 通用", 131_072, 8_192),
-            ModelPreset("deepseek-reasoner", "deepseek-reasoner · 推理", 131_072, 65_536),
+            ModelPreset("deepseek-flash", "deepseek-flash · 极速推理", 1_000_000, 65_536),
+            ModelPreset("deepseek-v4-pro", "deepseek-v4-pro · 旗舰推理", 1_000_000, 65_536),
         ),
-        default_model="deepseek-chat",
+        default_model="deepseek-flash",
         docs_url="https://api-docs.deepseek.com/",
+        compat=ProviderCompat(
+            supports_store=False,
+            thinking_format="deepseek",
+            requires_reasoning_content=True,
+        ),
+        category="domestic",
         env_keys=("DEEPSEEK_API_KEY",),
     ),
     ProviderPreset(
-        id="moonshot",
-        label="月之暗面 Kimi",
-        description="Moonshot 开放平台，长上下文场景友好。",
-        base_url="https://api.moonshot.cn/v1",
+        id="zai",
+        label="智谱 Coding Plan · 国际",
+        description="Z.AI Coding Plan 国际端点，内置 GLM-4.7 / GLM-5 系列。",
+        base_url="https://api.z.ai/api/coding/paas/v4",
         models=(
-            ModelPreset("kimi-latest", "kimi-latest · 最新", 262_144, 8_192),
-            ModelPreset("kimi-k2-turbo-preview", "kimi-k2-turbo · 快速", 262_144, 8_192),
-            ModelPreset("kimi-k2-0905-preview", "kimi-k2-0905 · 推理", 262_144, 16_384),
-            ModelPreset("moonshot-v1-128k", "moonshot-v1-128k", 131_072, 8_192),
-            ModelPreset("moonshot-v1-32k", "moonshot-v1-32k", 32_768, 8_192),
-            ModelPreset("moonshot-v1-8k", "moonshot-v1-8k", 8_192, 4_096),
+            ModelPreset("glm-5.2", "glm-5.2 · 旗舰", 204_800, 16_384),
+            ModelPreset("glm-5-turbo", "glm-5-turbo · 快速", 204_800, 16_384),
+            ModelPreset("glm-4.7", "glm-4.7 · 编程", 204_800, 16_384),
         ),
-        default_model="kimi-latest",
-        docs_url="https://platform.moonshot.cn/docs/",
-        env_keys=("MOONSHOT_API_KEY", "KIMI_API_KEY"),
+        default_model="glm-5.2",
+        docs_url="https://docs.z.ai/",
+        compat=ProviderCompat(supports_store=False, thinking_format="zai"),
+        category="domestic",
+        env_keys=("ZAI_API_KEY",),
     ),
     ProviderPreset(
-        id="zhipu",
-        label="智谱 GLM",
-        description="BigModel 开放平台，glm-4.6 通用、glm-4-flash 免费额度较多。",
-        base_url="https://open.bigmodel.cn/api/paas/v4",
+        id="zai-coding-cn",
+        label="智谱 Coding Plan · 国内",
+        description="BigModel 国内 Coding Plan 专属端点，低延迟国内直连。",
+        base_url="https://open.bigmodel.cn/api/coding/paas/v4",
         models=(
-            ModelPreset("glm-4.6", "glm-4.6 · 旗舰", 204_800, 16_384),
-            ModelPreset("glm-4.5", "glm-4.5 · 通用", 131_072, 16_384),
-            ModelPreset("glm-4.5-air", "glm-4.5-air · 轻量", 131_072, 8_192),
-            ModelPreset("glm-4-flash", "glm-4-flash · 免费额度", 131_072, 4_096),
-            ModelPreset("glm-4v-plus", "glm-4v-plus · 多模态", 8_192, 4_096, "vision"),
+            ModelPreset("glm-5.3", "glm-5.3 · 旗舰", 204_800, 16_384),
+            ModelPreset("glm-5.3-flash", "glm-5.3-flash · 快速", 204_800, 16_384),
+            ModelPreset("glm-4.6v", "glm-4.6v · 多模态", 131_072, 8_192, "vision"),
         ),
-        default_model="glm-4.6",
+        default_model="glm-5.3",
         docs_url="https://open.bigmodel.cn/dev/api",
-        env_keys=("ZHIPU_API_KEY", "GLM_API_KEY"),
+        compat=ProviderCompat(supports_store=False, thinking_format="zai"),
+        category="domestic",
+        env_keys=("ZAI_CODING_CN_API_KEY",),
+    ),
+    ProviderPreset(
+        id="minimax",
+        label="MiniMax · 国际",
+        description="MiniMax 国际 Anthropic 兼容端点。",
+        base_url="https://api.minimax.io/anthropic",
+        models=(
+            ModelPreset("MiniMax-M2.7", "MiniMax-M2.7", 204_800, 16_384),
+            ModelPreset("MiniMax-M2.7-highspeed", "MiniMax-M2.7-highspeed · 极速", 204_800, 16_384),
+        ),
+        default_model="MiniMax-M2.7",
+        docs_url="https://platform.minimax.io/docs",
+        protocol="anthropic",
+        category="domestic",
+        env_keys=("MINIMAX_API_KEY",),
+    ),
+    ProviderPreset(
+        id="minimax-cn",
+        label="MiniMax · 国内",
+        description="MiniMax 国内开放平台 Anthropic 兼容端点。",
+        base_url="https://api.minimaxi.com/anthropic",
+        models=(
+            ModelPreset("MiniMax-M2.7", "MiniMax-M2.7", 204_800, 16_384),
+            ModelPreset("MiniMax-M2.7-highspeed", "MiniMax-M2.7-highspeed · 极速", 204_800, 16_384),
+        ),
+        default_model="MiniMax-M2.7",
+        docs_url="https://platform.minimaxi.com/docs",
+        protocol="anthropic",
+        category="domestic",
+        env_keys=("MINIMAX_CN_API_KEY",),
+    ),
+    ProviderPreset(
+        id="moonshotai",
+        label="Moonshot AI · 国际",
+        description="Moonshot 国际平台，内置 Kimi K2 / K3 系列模型。",
+        base_url="https://api.moonshot.ai/v1",
+        models=(
+            ModelPreset("kimi-k2.5", "kimi-k2.5 · 旗舰", 262_144, 16_384),
+            ModelPreset("kimi-k2-thinking", "kimi-k2-thinking · 推理", 262_144, 16_384),
+        ),
+        default_model="kimi-k2.5",
+        docs_url="https://platform.moonshot.ai/docs",
+        compat=ProviderCompat(supports_store=False, thinking_format="deepseek"),
+        category="domestic",
+        env_keys=("MOONSHOT_API_KEY",),
+    ),
+    ProviderPreset(
+        id="moonshotai-cn",
+        label="Moonshot AI · 国内",
+        description="Moonshot 国内开放平台（api.moonshot.cn），长上下文代码友好。",
+        base_url="https://api.moonshot.cn/v1",
+        models=(
+            ModelPreset("kimi-k2.5", "kimi-k2.5 · 旗舰", 262_144, 16_384),
+            ModelPreset("kimi-k2-turbo-preview", "kimi-k2-turbo · 快速", 262_144, 8_192),
+            ModelPreset("kimi-k2-thinking", "kimi-k2-thinking · 推理", 262_144, 16_384),
+        ),
+        default_model="kimi-k2.5",
+        docs_url="https://platform.moonshot.cn/docs/",
+        compat=ProviderCompat(supports_store=False, thinking_format="deepseek"),
+        category="domestic",
+        env_keys=("MOONSHOT_API_KEY",),
+    ),
+    ProviderPreset(
+        id="kimi-coding",
+        label="Kimi For Coding",
+        description="Kimi 编程订阅专属网关（api.kimi.com/coding/v1）。",
+        base_url="https://api.kimi.com/coding/v1",
+        models=(
+            ModelPreset("kimi-for-coding", "kimi-for-coding", 262_144, 32_768),
+            ModelPreset("k2p5", "k2p5 · 长上下文", 262_144, 32_768),
+        ),
+        default_model="kimi-for-coding",
+        docs_url="https://www.kimi.com/coding",
+        compat=ProviderCompat(supports_store=False, thinking_format="deepseek"),
+        category="domestic",
+        env_keys=("KIMI_API_KEY",),
+    ),
+    ProviderPreset(
+        id="qwen-token-plan",
+        label="Qwen Token Plan · 国际",
+        description="阿里云国际版 Qwen Token Plan 网关。",
+        base_url="https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+        models=_QWEN_MODELS,
+        default_model="qwen3.7-plus",
+        docs_url="https://www.alibabacloud.com/help/en/model-studio/",
+        compat=ProviderCompat(supports_store=False, thinking_format="qwen"),
+        category="domestic",
+        env_keys=("QWEN_TOKEN_PLAN_TEAM_API_KEY", "QWEN_TOKEN_PLAN_API_KEY"),
+    ),
+    ProviderPreset(
+        id="qwen-token-plan-cn",
+        label="Qwen Token Plan · 国内",
+        description="阿里云国内版 Qwen Token Plan 兼容网关。",
+        base_url="https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+        models=_QWEN_MODELS,
+        default_model="qwen3.7-plus",
+        docs_url="https://help.aliyun.com/zh/model-studio/",
+        compat=ProviderCompat(supports_store=False, thinking_format="qwen"),
+        category="domestic",
+        env_keys=("QWEN_TOKEN_PLAN_TEAM_CN_API_KEY", "QWEN_TOKEN_PLAN_CN_API_KEY"),
+    ),
+    ProviderPreset(
+        id="xiaomi",
+        label="小米 MiMo",
+        description="Xiaomi MiMo 官方开放接口。",
+        base_url="https://api.xiaomimimo.com/v1",
+        models=(
+            ModelPreset("mimo-v2-flash", "mimo-v2-flash · 推理", 131_072, 16_384),
+        ),
+        default_model="mimo-v2-flash",
+        docs_url="https://platform.xiaomimimo.com/",
+        compat=ProviderCompat(
+            supports_store=False,
+            thinking_format="deepseek",
+            requires_reasoning_content=True,
+        ),
+        category="domestic",
+        env_keys=("XIAOMI_API_KEY",),
+    ),
+    ProviderPreset(
+        id="ant-ling",
+        label="蚂蚁百灵 Ant Ling",
+        description="蚂蚁集团百灵开放平台接口。",
+        base_url="https://api.ant-ling.com/v1",
+        models=(
+            ModelPreset("Ling-3.0-flash", "Ling-3.0-flash", 131_072, 16_384),
+            ModelPreset("Ring-2.6-1T", "Ring-2.6-1T · 推理", 131_072, 16_384),
+        ),
+        default_model="Ling-3.0-flash",
+        compat=ProviderCompat(supports_store=False, thinking_format="deepseek"),
+        category="domestic",
+        env_keys=("ANT_LING_API_KEY",),
     ),
     ProviderPreset(
         id="openai",
@@ -174,49 +262,233 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
         description="官方接口，需要可访问 api.openai.com 的网络。",
         base_url="https://api.openai.com/v1",
         models=(
-            ModelPreset("gpt-4.1", "gpt-4.1"),
-            ModelPreset("gpt-4.1-mini", "gpt-4.1-mini"),
-            ModelPreset("o4-mini", "o4-mini"),
+            ModelPreset("gpt-4.1", "gpt-4.1", 1_047_576, 32_768),
+            ModelPreset("gpt-4.1-mini", "gpt-4.1-mini", 1_047_576, 32_768),
+            ModelPreset("o4-mini", "o4-mini · 推理", 200_000, 100_000),
+            ModelPreset("gpt-4o", "gpt-4o", 128_000, 16_384),
         ),
         default_model="gpt-4.1-mini",
+        docs_url="https://platform.openai.com/docs",
+        category="primary",
+        env_keys=("OPENAI_API_KEY",),
     ),
     ProviderPreset(
-        id="siliconflow",
-        label="硅基流动 SiliconFlow",
-        description="国内聚合平台，模型 id 形如 Qwen/Qwen3-32B。",
-        base_url="https://api.siliconflow.cn/v1",
+        id="anthropic",
+        label="Anthropic Claude",
+        description="Claude 官方 Messages 协议端点（支持扩展思考与提示词缓存）。",
+        base_url="https://api.anthropic.com",
         models=(
-            ModelPreset("Qwen/Qwen3-32B", "Qwen/Qwen3-32B", 131_072, 8_192),
-            ModelPreset("Qwen/Qwen2.5-72B-Instruct", "Qwen2.5-72B-Instruct", 32_768, 4_096),
-            ModelPreset("deepseek-ai/DeepSeek-V3", "DeepSeek-V3", 131_072, 8_192),
-            ModelPreset("deepseek-ai/DeepSeek-R1", "DeepSeek-R1 · 推理", 131_072, 16_384),
-            ModelPreset("THUDM/glm-4-9b-chat", "GLM-4-9B", 131_072, 4_096),
+            ModelPreset("claude-sonnet-4-5", "claude-sonnet-4-5 · 均衡推理", 200_000, 64_000),
+            ModelPreset("claude-opus-4-6", "claude-opus-4-6 · 旗舰", 200_000, 64_000),
+            ModelPreset("claude-haiku-4-5", "claude-haiku-4-5 · 快速", 200_000, 64_000),
         ),
-        default_model="Qwen/Qwen3-32B",
-        env_keys=("SILICONFLOW_API_KEY",),
+        default_model="claude-sonnet-4-5",
+        docs_url="https://docs.anthropic.com/",
+        protocol="anthropic",
+        category="primary",
+        env_keys=("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN"),
     ),
     ProviderPreset(
-        id="ollama",
-        label="Ollama 本地",
-        description="本机 Ollama，OpenAI 兼容端点，不需要 API Key。",
-        base_url="http://127.0.0.1:11434/v1",
+        id="openrouter",
+        label="OpenRouter",
+        description="多模型统一路由网关，支持 /models 实时同步全量定价与上下文窗口。",
+        base_url="https://openrouter.ai/api/v1",
         models=(
-            ModelPreset("qwen2.5-coder:7b", "qwen2.5-coder:7b"),
-            ModelPreset("qwen3:8b", "qwen3:8b"),
-            ModelPreset("llama3.1:8b", "llama3.1:8b"),
+            ModelPreset("anthropic/claude-sonnet-4", "anthropic/claude-sonnet-4", 200_000, 64_000),
+            ModelPreset("openai/gpt-4.1", "openai/gpt-4.1", 1_047_576, 32_768),
+            ModelPreset("deepseek/deepseek-r1", "deepseek/deepseek-r1 · 推理", 163_840, 16_384),
+            ModelPreset("google/gemini-2.5-pro", "google/gemini-2.5-pro · 推理", 1_048_576, 65_536),
         ),
-        default_model="qwen2.5-coder:7b",
-        requires_key=False,
+        default_model="anthropic/claude-sonnet-4",
+        docs_url="https://openrouter.ai/docs",
+        compat=ProviderCompat(thinking_format="openrouter"),
+        category="gateway",
+        env_keys=("OPENROUTER_API_KEY",),
+    ),
+    ProviderPreset(
+        id="vercel-ai-gateway",
+        label="Vercel AI Gateway",
+        description="Vercel 统一网关，默认通过 Anthropic Messages 协议转发多模型。",
+        base_url="https://ai-gateway.vercel.sh",
+        models=(
+            ModelPreset("anthropic/claude-sonnet-4-5", "anthropic/claude-sonnet-4-5", 200_000, 64_000),
+            ModelPreset("alibaba/qwen-3-32b", "alibaba/qwen-3-32b", 131_072, 16_384),
+        ),
+        default_model="anthropic/claude-sonnet-4-5",
+        docs_url="https://vercel.com/docs/ai-gateway",
+        protocol="anthropic",
+        category="gateway",
+        env_keys=("AI_GATEWAY_API_KEY",),
+    ),
+    ProviderPreset(
+        id="opencode",
+        label="OpenCode Zen",
+        description="OpenCode 推理网关，支持多厂商主流编程模型。",
+        base_url="https://opencode.ai/inference/openai/v1",
+        models=(
+            ModelPreset("big-pickle", "big-pickle", 200_000, 32_000),
+            ModelPreset("beam-free", "beam-free", 128_000, 16_384),
+        ),
+        default_model="big-pickle",
+        docs_url="https://opencode.ai/docs",
+        compat=ProviderCompat(supports_store=False),
+        category="gateway",
+        env_keys=("OPENCODE_API_KEY",),
+    ),
+    ProviderPreset(
+        id="opencode-go",
+        label="OpenCode Go",
+        description="OpenCode Go 编程订阅网关，共用 OPENCODE_API_KEY。",
+        base_url="https://opencode.ai/inference/go/openai/v1",
+        models=(
+            ModelPreset("beam-free", "beam-free", 128_000, 16_384),
+            ModelPreset("glm-5.2", "glm-5.2", 204_800, 16_384),
+        ),
+        default_model="beam-free",
+        docs_url="https://opencode.ai/docs",
+        compat=ProviderCompat(supports_store=False),
+        category="gateway",
+        env_keys=("OPENCODE_API_KEY",),
+    ),
+    ProviderPreset(
+        id="xai",
+        label="xAI Grok",
+        description="xAI 官方接口，默认使用 Responses 线协议。",
+        base_url="https://api.x.ai/v1",
+        models=(
+            ModelPreset("grok-3", "grok-3", 131_072, 16_384),
+            ModelPreset("grok-3-mini", "grok-3-mini · 推理", 131_072, 16_384),
+        ),
+        default_model="grok-3",
+        docs_url="https://docs.x.ai/",
+        protocol="responses",
+        category="global",
+        env_keys=("XAI_API_KEY",),
+    ),
+    ProviderPreset(
+        id="groq",
+        label="Groq",
+        description="Groq LPU 超低延迟推理接口。",
+        base_url="https://api.groq.com/openai/v1",
+        models=(
+            ModelPreset("openai/gpt-oss-120b", "gpt-oss-120b · 推理", 131_072, 16_384),
+            ModelPreset("llama-3.3-70b-versatile", "llama-3.3-70b-versatile", 131_072, 32_768),
+        ),
+        default_model="openai/gpt-oss-120b",
+        docs_url="https://console.groq.com/docs",
+        category="global",
+        env_keys=("GROQ_API_KEY",),
+    ),
+    ProviderPreset(
+        id="cerebras",
+        label="Cerebras",
+        description="Cerebras WSE 高速推理接口。",
+        base_url="https://api.cerebras.ai/v1",
+        models=(
+            ModelPreset("gpt-oss-120b", "gpt-oss-120b · 推理", 131_072, 16_384),
+            ModelPreset("qwen-3-32b", "qwen-3-32b", 131_072, 16_384),
+        ),
+        default_model="gpt-oss-120b",
+        docs_url="https://inference-docs.cerebras.ai/",
+        compat=ProviderCompat(supports_store=False, supports_developer_role=False),
+        category="global",
+        env_keys=("CEREBRAS_API_KEY",),
+    ),
+    ProviderPreset(
+        id="fireworks",
+        label="Fireworks AI",
+        description="Fireworks AI 推理平台，支持 Anthropic Messages 协议。",
+        base_url="https://api.fireworks.ai/inference",
+        models=(
+            ModelPreset(
+                "accounts/fireworks/models/deepseek-r1",
+                "Fireworks DeepSeek-R1 · 推理",
+                163_840,
+                16_384,
+            ),
+            ModelPreset(
+                "accounts/fireworks/models/qwen3-235b-a22b",
+                "Fireworks Qwen3-235B",
+                131_072,
+                16_384,
+            ),
+        ),
+        default_model="accounts/fireworks/models/deepseek-r1",
+        docs_url="https://docs.fireworks.ai/",
+        protocol="anthropic",
+        category="global",
+        env_keys=("FIREWORKS_API_KEY",),
+    ),
+    ProviderPreset(
+        id="together",
+        label="Together AI",
+        description="Together AI 开源模型推理云。",
+        base_url="https://api.together.ai/v1",
+        models=(
+            ModelPreset("deepseek-ai/DeepSeek-R1", "DeepSeek-R1 · 推理", 163_840, 16_384),
+            ModelPreset("Qwen/Qwen3-235B-A22B-fp8-tput", "Qwen3-235B", 131_072, 16_384),
+        ),
+        default_model="deepseek-ai/DeepSeek-R1",
+        docs_url="https://docs.together.ai/",
+        compat=ProviderCompat(supports_store=False, thinking_format="together"),
+        category="global",
+        env_keys=("TOGETHER_API_KEY",),
+    ),
+    ProviderPreset(
+        id="baseten",
+        label="Baseten",
+        description="Baseten Model APIs 高性能推理端点。",
+        base_url="https://inference.baseten.co/v1",
+        models=(
+            ModelPreset("deepseek-ai/DeepSeek-V3-0324", "DeepSeek-V3", 131_072, 16_384),
+        ),
+        default_model="deepseek-ai/DeepSeek-V3-0324",
+        docs_url="https://docs.baseten.co/",
+        compat=ProviderCompat(supports_store=False),
+        category="global",
+        env_keys=("BASETEN_API_KEY",),
+    ),
+    ProviderPreset(
+        id="huggingface",
+        label="Hugging Face Router",
+        description="Hugging Face Inference Router（使用 HF_TOKEN）。",
+        base_url="https://router.huggingface.co/v1",
+        models=(
+            ModelPreset("deepseek-ai/DeepSeek-V3-0324", "DeepSeek-V3", 131_072, 16_384),
+            ModelPreset("Qwen/Qwen3-32B", "Qwen3-32B", 131_072, 16_384),
+        ),
+        default_model="deepseek-ai/DeepSeek-V3-0324",
+        docs_url="https://huggingface.co/docs/inference-providers/",
+        compat=ProviderCompat(supports_developer_role=False),
+        category="global",
+        env_keys=("HF_TOKEN",),
+    ),
+    ProviderPreset(
+        id="nvidia",
+        label="NVIDIA NIM",
+        description="NVIDIA NIM API 目录，自动附带 NVCF-POLL-SECONDS 请求头。",
+        base_url="https://integrate.api.nvidia.com/v1",
+        models=(
+            ModelPreset("deepseek-ai/deepseek-r1", "NVIDIA DeepSeek-R1 · 推理", 131_072, 16_384),
+            ModelPreset("qwen/qwen3-235b-a22b", "NVIDIA Qwen3-235B", 131_072, 16_384),
+        ),
+        default_model="deepseek-ai/deepseek-r1",
+        docs_url="https://build.nvidia.com/",
+        headers={"NVCF-POLL-SECONDS": "3600"},
+        compat=ProviderCompat(supports_store=False),
+        category="global",
+        env_keys=("NVIDIA_API_KEY",),
     ),
     ProviderPreset(
         id="custom",
-        label="自定义兼容接口",
-        description="任何 OpenAI 兼容的 /chat/completions 端点。",
+        label="自定义网关 / 兼容接口",
+        description="任何 OpenAI / Anthropic 兼容网关（如本机代理端口），支持实时拉取远端模型。",
         base_url="",
         models=(ModelPreset("", "手动填写模型 ID"),),
         default_model="",
         requires_key=False,
         custom=True,
+        category="gateway",
     ),
 )
 
@@ -318,54 +590,9 @@ EMBEDDING_PROVIDERS: tuple[ProviderPreset, ...] = (
 )
 
 
-RERANK_PROVIDERS: tuple[ProviderPreset, ...] = (
-    ProviderPreset(
-        id="dashscope-rerank",
-        label="阿里云 DashScope · 原生重排",
-        description="DashScope 原生 text-rerank 接口；MaaS 聚合网关没有 /rerank，必须直连百炼。",
-        base_url=("https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"),
-        models=(
-            ModelPreset("qwen3-rerank", "qwen3-rerank"),
-            ModelPreset("gte-rerank-v2", "gte-rerank-v2"),
-        ),
-        default_model="qwen3-rerank",
-        docs_url="https://help.aliyun.com/zh/model-studio/",
-        api_style="dashscope",
-    ),
-    ProviderPreset(
-        id="siliconflow-rerank",
-        label="硅基流动 · BGE 重排",
-        description="OpenAI 兼容 /rerank 端点，BGE-M3 配套的重排模型。",
-        base_url="https://api.siliconflow.cn/v1",
-        models=(
-            ModelPreset("BAAI/bge-reranker-v2-m3", "BAAI/bge-reranker-v2-m3"),
-            ModelPreset("BAAI/bge-reranker-v2-gemma", "BAAI/bge-reranker-v2-gemma"),
-        ),
-        default_model="BAAI/bge-reranker-v2-m3",
-        docs_url="https://docs.siliconflow.cn/",
-        api_style="openai",
-    ),
-    ProviderPreset(
-        id="custom-rerank",
-        label="自定义 /rerank 接口",
-        description="任何 OpenAI 兼容的 /rerank 端点，Base URL 填到 /v1 为止。",
-        base_url="",
-        models=(ModelPreset("", "手动填写模型 ID"),),
-        default_model="",
-        requires_key=False,
-        custom=True,
-        api_style="openai",
-    ),
-)
-
-
 def get_llm_provider(provider_id: str) -> ProviderPreset | None:
     return next((item for item in LLM_PROVIDERS if item.id == provider_id), None)
 
 
 def get_embedding_provider(provider_id: str) -> ProviderPreset | None:
     return next((item for item in EMBEDDING_PROVIDERS if item.id == provider_id), None)
-
-
-def get_rerank_provider(provider_id: str) -> ProviderPreset | None:
-    return next((item for item in RERANK_PROVIDERS if item.id == provider_id), None)

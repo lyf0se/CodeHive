@@ -120,6 +120,7 @@ class AgentRuntime:
         emit_event: Any | None = None,
         db: Any | None = None,
         index_job_id: Any | None = None,
+        thinking_level: str | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """启动一次完整的多轮运行并流式产生 ``AgentEvent``。"""
         self._abort_event.clear()
@@ -160,6 +161,55 @@ class AgentRuntime:
                 state={"provider": self.provider},
             )
 
+            target_provider = ""
+            target_model = ""
+            target_protocol = "openai"
+            resolved_thinking = thinking_level
+            try:
+                from app.ai.runtime import current as current_ai_config
+
+                cfg = current_ai_config()
+                target_provider = cfg.llm_provider
+                target_model = cfg.llm_model
+                target_protocol = cfg.llm_protocol
+                if resolved_thinking is None:
+                    resolved_thinking = cfg.llm_thinking_level
+            except Exception:
+                pass
+
+            # 若本轮模型或思考深度较会话树上一条记录发生变化，写入不可变审计节点（对齐 Pi SessionTree）
+            if target_provider and target_model:
+                branch = self.session.get_branch()
+                last_model_entry = next(
+                    (e for e in reversed(branch) if e.kind == "model_change"), None
+                )
+                if (
+                    last_model_entry is None
+                    or last_model_entry.payload.get("provider") != target_provider
+                    or last_model_entry.payload.get("model") != target_model
+                ):
+                    self.session.append(
+                        "model_change",
+                        {
+                            "provider": target_provider,
+                            "model": target_model,
+                            "protocol": target_protocol,
+                        },
+                    )
+            if resolved_thinking is not None:
+                branch = self.session.get_branch()
+                last_think_entry = next(
+                    (e for e in reversed(branch) if e.kind == "thinking_level_change"), None
+                )
+                if (
+                    last_think_entry is None
+                    or last_think_entry.payload.get("thinking_level") != resolved_thinking
+                ):
+                    self.session.append(
+                        "thinking_level_change",
+                        {"thinking_level": resolved_thinking},
+                    )
+
             async for ev in run_agent_loop(
                 messages=messages,
                 provider=self.provider,
@@ -174,6 +224,10 @@ class AgentRuntime:
                 allowed_tools=allowed_tools,
                 on_append_message=self._append_to_session,
                 session_id=self.conversation_id,
+                thinking_level=thinking_level,
+                target_provider=target_provider,
+                target_model=target_model,
+                target_protocol=target_protocol,
             ):
                 yield ev
         finally:

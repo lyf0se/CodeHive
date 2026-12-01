@@ -326,6 +326,299 @@ describe("ComposerSeat", () => {
       "true",
     );
   });
+
+  it("命令面板模型选择器支持模糊搜索、键盘切换与能力标签，推理模型展示思考强度循环胶囊", async () => {
+    const user = userEvent.setup();
+    const onSelectModel = vi.fn();
+    const onSelectThinkingLevel = vi.fn();
+    const onRefreshModels = vi.fn();
+
+    render(
+      <ComposerSeat
+        input=""
+        composerRef={{ current: null }}
+        onInputChange={vi.fn()}
+        pending={false}
+        hasIndex
+        hasConversation
+        sendBehavior="queue"
+        queued={[]}
+        removeQueued={vi.fn()}
+        menu={null}
+        setMenu={vi.fn()}
+        menuIndex={0}
+        setMenuIndex={vi.fn()}
+        menuListRef={{ current: null }}
+        menuOptions={[]}
+        menuTotal={0}
+        addMenuSkills={[]}
+        onInsertCommand={vi.fn()}
+        onPickSkill={vi.fn()}
+        onPickFile={vi.fn()}
+        onOpenSkillDetail={vi.fn()}
+        onSend={vi.fn()}
+        onSendPlain={vi.fn()}
+        onInterject={vi.fn()}
+        onStop={vi.fn()}
+        promptDialog={null}
+        onPromptDialogChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        usedPct={10}
+        modelLabel="deepseek-reasoner"
+        activeProfileId="p-ds"
+        thinkingLevel="medium"
+        supportedThinkingLevels={["off", "low", "medium", "high"]}
+        onSelectModel={onSelectModel}
+        onSelectThinkingLevel={onSelectThinkingLevel}
+        onRefreshModels={onRefreshModels}
+        registryGroups={[
+          {
+            profile_id: "p-ds",
+            name: "DeepSeek 主力",
+            provider: "deepseek",
+            base_url: "https://api.deepseek.com/v1",
+            protocol: "openai",
+            auth_type: "api_key",
+            source: "profile",
+            configured: true,
+            active: true,
+            api_key_hint: "sk-•••1",
+            thinking_level: "medium",
+            live_synced: true,
+            models: [
+              {
+                profile_id: "p-ds",
+                profile_name: "DeepSeek 主力",
+                provider: "deepseek",
+                model_id: "deepseek-chat",
+                label: "deepseek-chat",
+                base_url: "https://api.deepseek.com/v1",
+                protocol: "openai",
+                auth_type: "api_key",
+                source: "profile",
+                configured: true,
+                active: false,
+                api_key_hint: "sk-•••1",
+                thinking_level: "off",
+                context_window: 128000,
+                max_output_tokens: 8192,
+                is_reasoning: false,
+                supports_prompt_cache: false,
+                supported_thinking_levels: ["off"],
+              },
+              {
+                profile_id: "p-ds",
+                profile_name: "DeepSeek 主力",
+                provider: "deepseek",
+                model_id: "deepseek-reasoner",
+                label: "deepseek-reasoner",
+                base_url: "https://api.deepseek.com/v1",
+                protocol: "openai",
+                auth_type: "api_key",
+                source: "profile",
+                configured: true,
+                active: true,
+                api_key_hint: "sk-•••1",
+                thinking_level: "medium",
+                context_window: 128000,
+                max_output_tokens: 8192,
+                is_reasoning: true,
+                supports_prompt_cache: false,
+                supported_thinking_levels: ["off", "low", "medium", "high"],
+              },
+            ],
+          },
+          {
+            profile_id: "p-anth",
+            name: "Claude 网关",
+            provider: "anthropic",
+            base_url: "https://api.anthropic.com",
+            protocol: "anthropic",
+            auth_type: "api_key",
+            source: "env",
+            configured: true,
+            active: false,
+            api_key_hint: "sk-ant-••",
+            thinking_level: "high",
+            models: [
+              {
+                profile_id: "p-anth",
+                profile_name: "Claude 网关",
+                provider: "anthropic",
+                model_id: "claude-sonnet-4-5",
+                label: "claude-sonnet-4-5",
+                base_url: "https://api.anthropic.com",
+                protocol: "anthropic",
+                auth_type: "api_key",
+                source: "env",
+                configured: true,
+                active: false,
+                api_key_hint: "sk-ant-••",
+                thinking_level: "high",
+                context_window: 200000,
+                max_output_tokens: 8192,
+                is_reasoning: true,
+                supports_prompt_cache: true,
+                supported_thinking_levels: ["off", "low", "medium", "high"],
+              },
+            ],
+          },
+        ]}
+        onOpenContext={vi.fn()}
+        onOpenModelSettings={vi.fn()}
+      />,
+    );
+
+    const cycleBtn = screen.getByTestId("composer-thinking-cycle-btn");
+    expect(cycleBtn).toHaveTextContent("中");
+    await user.click(cycleBtn);
+    expect(onSelectThinkingLevel).toHaveBeenCalledWith("high");
+
+    await user.click(screen.getByTestId("composer-model-picker-trigger"));
+    const popover = screen.getByTestId("composer-model-picker-popover");
+    expect(popover).toHaveTextContent("200K");
+    expect(popover).toHaveTextContent("ENV");
+    expect(popover).toHaveTextContent("LIVE");
+
+    await user.click(screen.getByTestId("composer-model-refresh-btn"));
+    expect(onRefreshModels).toHaveBeenCalledTimes(1);
+
+    const searchInput = screen.getByTestId("composer-model-search");
+    await user.type(searchInput, "sonnet");
+    expect(screen.queryByTestId("picker-model-p-ds-deepseek-chat")).toBeNull();
+    expect(screen.getByTestId("picker-model-p-anth-claude-sonnet-4-5")).toBeInTheDocument();
+
+    await user.keyboard("{Enter}");
+    expect(onSelectModel).toHaveBeenCalledWith("p-anth", "anthropic", "claude-sonnet-4-5");
+  });
+
+  it("支持默认隐藏 visible_in_picker=false 模型并在管理显示模式中切换显隐", async () => {
+    const user = userEvent.setup();
+    const onToggleModelVisibility = vi.fn();
+
+    render(
+      <ComposerSeat
+        input=""
+        composerRef={{ current: null }}
+        onInputChange={vi.fn()}
+        pending={false}
+        hasIndex
+        hasConversation
+        sendBehavior="queue"
+        queued={[]}
+        removeQueued={vi.fn()}
+        menu={null}
+        setMenu={vi.fn()}
+        menuIndex={0}
+        setMenuIndex={vi.fn()}
+        menuListRef={{ current: null }}
+        menuOptions={[]}
+        menuTotal={0}
+        addMenuSkills={[]}
+        onInsertCommand={vi.fn()}
+        onPickSkill={vi.fn()}
+        onPickFile={vi.fn()}
+        onOpenSkillDetail={vi.fn()}
+        onSend={vi.fn()}
+        onSendPlain={vi.fn()}
+        onInterject={vi.fn()}
+        onStop={vi.fn()}
+        promptDialog={null}
+        onPromptDialogChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        usedPct={0}
+        modelLabel="workbuddy/hy4flash-free"
+        activeProfileId="local-gateway"
+        onSelectModel={vi.fn()}
+        onToggleModelVisibility={onToggleModelVisibility}
+        registryGroups={[
+          {
+            profile_id: "local-gateway",
+            name: "本地网关 (3425)",
+            provider: "custom",
+            base_url: "http://127.0.0.1:3425/v1",
+            protocol: "openai",
+            auth_type: "api_key",
+            source: "profile",
+            configured: true,
+            active: true,
+            api_key_hint: "ma••ie",
+            thinking_level: "medium",
+            live_synced: true,
+            hidden_in_picker: false,
+            models: [
+              {
+                profile_id: "local-gateway",
+                profile_name: "本地网关 (3425)",
+                provider: "custom",
+                model_id: "workbuddy/hy4flash-free",
+                label: "Hy4 flash",
+                base_url: "http://127.0.0.1:3425/v1",
+                protocol: "openai",
+                auth_type: "api_key",
+                source: "profile",
+                configured: true,
+                active: true,
+                api_key_hint: "ma••ie",
+                thinking_level: "medium",
+                context_window: 960000,
+                max_output_tokens: 64000,
+                is_reasoning: true,
+                supports_prompt_cache: false,
+                supported_thinking_levels: ["off", "low", "medium", "high"],
+                visible_in_picker: true,
+              },
+              {
+                profile_id: "local-gateway",
+                profile_name: "本地网关 (3425)",
+                provider: "custom",
+                model_id: "workbuddy/deepseek-v4.1-flash",
+                label: "DeepSeek-V4.1-Flash",
+                base_url: "http://127.0.0.1:3425/v1",
+                protocol: "openai",
+                auth_type: "api_key",
+                source: "profile",
+                configured: true,
+                active: false,
+                api_key_hint: "ma••ie",
+                thinking_level: "medium",
+                context_window: 1000000,
+                max_output_tokens: 128000,
+                is_reasoning: true,
+                supports_prompt_cache: false,
+                supported_thinking_levels: ["off", "low", "medium", "high"],
+                visible_in_picker: false,
+              },
+            ],
+          },
+        ]}
+        onOpenContext={vi.fn()}
+        onOpenModelSettings={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByTestId("composer-model-picker-trigger"));
+    expect(
+      screen.getByTestId("picker-model-local-gateway-workbuddy/hy4flash-free"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("picker-model-local-gateway-workbuddy/deepseek-v4.1-flash"),
+    ).toBeNull();
+
+    await user.click(screen.getByTestId("composer-model-manage-visibility-btn"));
+    expect(
+      screen.getByTestId("picker-model-local-gateway-workbuddy/deepseek-v4.1-flash"),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByTestId("picker-toggle-visible-local-gateway-workbuddy/deepseek-v4.1-flash"),
+    );
+    expect(onToggleModelVisibility).toHaveBeenCalledWith(
+      "local-gateway",
+      "workbuddy/deepseek-v4.1-flash",
+      true,
+    );
+  });
 });
 
 describe("useIsolationModeStore & useChatSession require_isolation 联动", () => {

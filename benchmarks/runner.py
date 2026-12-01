@@ -174,17 +174,12 @@ def _ai_view(base_url: str) -> dict[str, Any]:
     config = api_request(base_url, "GET", "/api/ai/config")
     llm = config.get("llm") or {}
     embedding = config.get("embedding") or {}
-    rerank = config.get("rerank") or {}
     return {
         "llm_provider": llm.get("provider", ""),
         "llm_model": llm.get("model", ""),
         "llm_role_models": llm.get("role_models") or {},
         "embedding_provider": embedding.get("provider", ""),
         "embedding_model": embedding.get("model", ""),
-        "rerank_provider": rerank.get("provider", ""),
-        "rerank_model": rerank.get("model", ""),
-        "rerank_enabled": bool(rerank.get("enabled")),
-        "rerank_configured": bool(rerank.get("configured")),
     }
 
 
@@ -424,18 +419,13 @@ def _safe_label(label: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _variant_label(variant: str, rerank: bool) -> str:
-    """结果文件名与展示用的变体名；重排序加 +rerank 后缀。"""
-    return f"{variant}+rerank" if rerank else variant
-
-
 def cmd_retrieval(args: argparse.Namespace) -> int:
     if args.top_k < 10:
         raise SystemExit("--top-k must be at least 10 so Recall@10 is meaningful")
     dataset_path = Path(args.dataset).expanduser()
     dataset = load_json(dataset_path)
     version = str(dataset.get("version") or "unknown")
-    variant_name = _variant_label(args.variant, args.rerank)
+    variant_name = args.variant
     label = _safe_label(
         args.label or f"{datetime.now().strftime('%Y-%m-%d-%H%M%S')}-A-{variant_name}"
     )
@@ -443,10 +433,6 @@ def cmd_retrieval(args: argparse.Namespace) -> int:
 
     selected = select_items(dataset["items"], args.workspace, base_url)
     ai = _ai_view(base_url)
-    if args.rerank and not ai.get("rerank_configured"):
-        raise SystemExit(
-            "rerank is requested but not configured; set it in Settings → AI 模型 first"
-        )
 
     if args.chunk_strategy:
         seen: set[str] = set()
@@ -474,7 +460,6 @@ def cmd_retrieval(args: argparse.Namespace) -> int:
                 "q": item["query"],
                 "top_k": args.top_k,
                 "mode": args.variant,
-                "rerank": "true" if args.rerank else "false",
             }
         )
         started = time.perf_counter()
@@ -635,7 +620,6 @@ def cmd_retrieval(args: argparse.Namespace) -> int:
     metrics = {
         "variant": variant_name,
         "mode": args.variant,
-        "rerank": args.rerank,
         "chunk_strategy": args.chunk_strategy or "ast",
         "tie_break": TIE_BREAK,
         "dataset": str(dataset_path.relative_to(REPO_ROOT)) if dataset_path.is_relative_to(REPO_ROOT) else str(dataset_path),
@@ -649,8 +633,6 @@ def cmd_retrieval(args: argparse.Namespace) -> int:
             "model": ai["embedding_model"],
         },
         "llm_model": ai["llm_model"],
-        "rerank_provider": ai.get("rerank_provider", ""),
-        "rerank_model": ai.get("rerank_model", ""),
         "queries": summary["items"],
         "errors": summary["errors"],
         "recall_at_5": round(summary["recall_at_5"], 4),
@@ -707,7 +689,6 @@ def _retrieval_markdown(
         f"| dataset | `{dataset_path.name}` ({version}) |",
         f"| variant | `{variant}` |",
         f"| 并列排序 | `{TIE_BREAK}` |",
-        f"| 重排序 | {('`' + ai.get('rerank_provider', '') + '/' + ai.get('rerank_model', '') + '`') if variant.endswith('+rerank') else '关闭'} |",
         f"| top_k | {top_k} |",
         f"| 向量模型 | `{ai['embedding_provider']}/{ai['embedding_model']}` |",
         f"| 对话模型 | `{ai['llm_provider']}/{ai['llm_model']}` |",
@@ -1794,11 +1775,6 @@ def build_parser() -> argparse.ArgumentParser:
     retrieval.add_argument("--label", help="run_label，同时作为结果目录名")
     retrieval.add_argument("--base-url", default=DEFAULT_BASE_URL)
     retrieval.add_argument("--top-k", type=int, default=10)
-    retrieval.add_argument(
-        "--rerank",
-        action="store_true",
-        help="对候选做重排序（需在 Settings 中启用重排序模型）",
-    )
     retrieval.add_argument(
         "--chunk-strategy",
         choices=["ast", "window"],

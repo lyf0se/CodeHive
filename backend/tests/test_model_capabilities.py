@@ -131,9 +131,9 @@ def test_resolve_credential_provider_factory() -> None:
     assert isinstance(unconfigured_p, StaticApiKeyProvider)
     assert unconfigured_p.is_configured() is False
 
-    ollama_p = resolve_credential_provider(_base_config(llm_provider="ollama", llm_api_key=""))
-    assert isinstance(ollama_p, NoAuthProvider)
-    assert ollama_p.is_configured() is True
+    custom_p = resolve_credential_provider(_base_config(llm_provider="custom", llm_api_key=""))
+    assert isinstance(custom_p, NoAuthProvider)
+    assert custom_p.is_configured() is True
 
 
 # --------------------------------------------------------------- capabilities
@@ -168,8 +168,8 @@ def test_resolve_capabilities_identifies_reasoning_models(model: str) -> None:
         "gpt-4.1",
         "deepseek-chat",
         "deepseek-v3.2",
-        "claude-sonnet-4-20250514",
-        "qwen3-coder-plus",
+        "claude-3-5-sonnet-20241022",
+        "qwen-plus",
         "llama3.1:8b",
     ],
 )
@@ -487,7 +487,7 @@ async def test_gateway_stream_and_stream_with_tools_use_credentials_and_capabili
 
     config = replace(
         env_config(),
-        llm_provider="ollama",
+        llm_provider="custom",
         llm_protocol="openai",
         llm_base_url="http://127.0.0.1:11434/v1",
         llm_model="deepseek-r1:14b",

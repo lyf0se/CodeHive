@@ -19,7 +19,7 @@ import { Modal } from "@/components/ui/Modal";
 import { PaneHeader, PaneHeaderButton } from "@/components/ui/PaneHeader";
 import { api } from "@/lib/api";
 import { useI18n } from "@/i18n";
-import type { Citation } from "@/lib/types";
+import type { Citation, ThinkingLevel } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useChatCommands } from "@/store/chatCommands";
 import { useChatDraftStore } from "@/store/chatDraft";
@@ -501,27 +501,65 @@ export function AiPanel({
     enabled: open,
     staleTime: 60_000,
   });
+  const aiRegistry = useQuery({
+    queryKey: ["ai-registry"],
+    queryFn: async () => {
+      if (typeof api.aiRegistry !== "function") return null;
+      try {
+        return (await api.aiRegistry()) ?? null;
+      } catch {
+        return null;
+      }
+    },
+    enabled: open,
+    staleTime: 60_000,
+    retry: false,
+  });
   const switchChatModel = useMutation({
     mutationFn: ({
       profileId,
       provider,
       modelId,
+      thinkingLevel,
     }: {
       profileId: string;
       provider: string;
       modelId: string;
+      thinkingLevel?: ThinkingLevel;
+      silent?: boolean;
     }) =>
-      api.updateAIConfig({
-        llm: {
-          profile_id: profileId,
-          provider,
-          model: modelId,
-        },
+      api.switchModel({
+        profile_id: profileId,
+        provider,
+        model: modelId,
+        ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
       }),
-    onSuccess: (data) => {
+    onSuccess: (data, variables) => {
       queryClient.setQueryData(["ai-config"], data);
+      queryClient.invalidateQueries({ queryKey: ["ai-registry"] });
       queryClient.invalidateQueries({ queryKey: ["health"] });
-      toast.success(t("chat.modelSwitched", { model: data.llm.model }));
+      if (!variables.silent) {
+        toast.success(t("chat.modelSwitched", { model: data.llm.model }));
+      }
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+  const refreshRegistry = useMutation({
+    mutationFn: () => api.refreshAiRegistry({ force: true }),
+    onSuccess: (data) => {
+      queryClient.setQueryData(["ai-registry"], data);
+      queryClient.invalidateQueries({ queryKey: ["ai-config"] });
+      toast.success(t("chat.modelRefreshed"));
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  const togglePickerVisibility = useMutation({
+    mutationFn: (body: { profile_id: string; model_id?: string | null; visible: boolean }) =>
+      api.updatePickerVisibility(body),
+    onSuccess: (data) => {
+      queryClient.setQueryData(["ai-registry"], data);
+      queryClient.invalidateQueries({ queryKey: ["ai-config"] });
     },
     onError: (error: Error) => toast.error(error.message),
   });
@@ -675,8 +713,10 @@ export function AiPanel({
     enabled: Boolean(workspaceId) && menu?.kind === "file",
   });
 
-  // Follow the stream only while the reader is already at the bottom, so
-  // scrolling back through history isn't yanked away by new tokens.
+  // 仅当用户原本处于底部附近时跟随流式输出滚动，且通过 rAF 合帧避免每帧强制同步回流。
+  const scrollRafRef = useRef<number | null>(null);
+  const isNearBottomRef = useRef(true);
+
   useEffect(() => {
     const scroller = scrollerRef.current;
     if (!scroller) return;
@@ -684,12 +724,45 @@ export function AiPanel({
       const key = restoreScrollRef.current;
       restoreScrollRef.current = null;
       scroller.scrollTop = scrollPositionsRef.current[key] ?? scroller.scrollHeight;
+      isNearBottomRef.current =
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 280;
       return;
     }
-    const nearBottom =
-      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 280;
-    if (nearBottom) scroller.scrollTop = scroller.scrollHeight;
+    if (!isNearBottomRef.current) return;
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const node = scrollerRef.current;
+      if (node && isNearBottomRef.current) {
+        node.scrollTop = node.scrollHeight;
+      }
+    });
   }, [messages]);
+
+  useEffect(() => {
+    if (!pending || typeof ResizeObserver === "undefined") return;
+    const scroller = scrollerRef.current;
+    const target = scroller?.firstElementChild ?? scroller;
+    if (!scroller || !target) return;
+    const observer = new ResizeObserver(() => {
+      if (!isNearBottomRef.current || scrollRafRef.current !== null) return;
+      scrollRafRef.current = window.requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        const node = scrollerRef.current;
+        if (node && isNearBottomRef.current) {
+          node.scrollTop = node.scrollHeight;
+        }
+      });
+    });
+    observer.observe(target);
+    return () => {
+      observer.disconnect();
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, [pending]);
 
   const openCitation = (citation: Citation) => {
     navigate(
@@ -699,7 +772,11 @@ export function AiPanel({
 
   const handleScroll = () => {
     const key = conversationId ?? NEW_DRAFT_KEY;
-    scrollPositionsRef.current[key] = scrollerRef.current?.scrollTop ?? 0;
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    scrollPositionsRef.current[key] = scroller.scrollTop;
+    isNearBottomRef.current =
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 280;
   };
 
   const switchTab = async (id: string) => {
@@ -1090,9 +1167,31 @@ export function AiPanel({
         modelLabel={aiConfig.data?.llm?.model}
         activeProfileId={aiConfig.data?.llm?.profile_id}
         llmProfiles={aiConfig.data?.llm_profiles ?? []}
-        onSelectModel={(profileId, provider, modelId) =>
-          switchChatModel.mutate({ profileId, provider, modelId })
+        registryGroups={aiRegistry.data?.groups}
+        thinkingLevel={aiConfig.data?.llm?.thinking_level}
+        supportedThinkingLevels={aiConfig.data?.llm?.supported_thinking_levels}
+        onSelectModel={(profileId, provider, modelId, nextThinking) =>
+          switchChatModel.mutate({ profileId, provider, modelId, thinkingLevel: nextThinking })
         }
+        onSelectThinkingLevel={(level) =>
+          switchChatModel.mutate({
+            profileId: aiConfig.data?.llm?.profile_id ?? "",
+            provider: aiConfig.data?.llm?.provider ?? "",
+            modelId: aiConfig.data?.llm?.model ?? "",
+            thinkingLevel: level,
+            silent: true,
+          })
+        }
+        onRefreshModels={() => refreshRegistry.mutate()}
+        refreshingModels={refreshRegistry.isPending}
+        onToggleModelVisibility={(profileId, modelId, visible) =>
+          togglePickerVisibility.mutate({
+            profile_id: profileId,
+            model_id: modelId,
+            visible,
+          })
+        }
+        updatingVisibility={togglePickerVisibility.isPending}
         onOpenContext={() => setContextOpen(true)}
         onOpenModelSettings={() => openSettings("ai")}
       />

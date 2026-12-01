@@ -21,8 +21,6 @@ RRF_K = 60
 MAX_CONTEXT_TOKENS = 6000
 SEARCH_MODES = ("hybrid", "vector", "keyword")
 SearchMode = Literal["hybrid", "vector", "keyword"]
-# 开启重排序时的候选窗口，至少是 top_k 的 4 倍。
-RERANK_CANDIDATES = 40
 
 
 @dataclass(slots=True)
@@ -142,13 +140,6 @@ def _stable_vector_order(rows: Sequence[Any]) -> list[Any]:
     )
 
 
-def rerank_preferred() -> bool:
-    """Settings 打开重排序且配置完整时，检索默认带重排。"""
-    from app.kb.rerank import Reranker
-
-    return Reranker().enabled
-
-
 async def _fetch_all(db: AsyncSession, statement: Any) -> list[Any]:
     """Run a read query inside a savepoint so a failure cannot poison the session."""
     async with db.begin_nested():
@@ -163,8 +154,6 @@ async def hybrid_search(
     top_k: int = 8,
     embedder: Any | None = None,
     mode: SearchMode = "vector",
-    rerank: bool = False,
-    reranker: Any | None = None,
 ) -> list[RetrievedChunk]:
     """在活动索引快照上检索。
 
@@ -174,9 +163,6 @@ async def hybrid_search(
     - ``vector``：仅向量召回（默认）
     - ``hybrid``：向量 + 关键词 + 符号名 + 图扩展
     - ``keyword``：仅关键词 + 符号名，不调用 embedding
-
-    ``rerank=True`` 时先取更宽的候选（``RERANK_CANDIDATES``），再交给
-    ``app.kb.rerank.Reranker`` 重排后截到 ``top_k``；重排失败自动降级。
     """
     if mode not in SEARCH_MODES:
         raise ValueError(f"unsupported search mode: {mode}")
@@ -284,8 +270,7 @@ async def hybrid_search(
                 logger.warning("graph expansion failed: %s", exc)
 
     ranked = sorted(fused.values(), key=lambda item: item["score"], reverse=True)
-    # 开启重排序时先多留候选，给 reranker 更大的重排空间。
-    candidates = ranked[: max(top_k, RERANK_CANDIDATES) if rerank else top_k]
+    candidates = ranked[:top_k]
     results: list[RetrievedChunk] = []
     for entry in candidates:
         row = entry["row"]
@@ -303,39 +288,7 @@ async def hybrid_search(
                 content_hash=_row_content_hash(row),
             )
         )
-    if rerank and results:
-        results = await _rerank_hits(query, results, top_k, reranker)
     return results[:top_k]
-
-
-async def _rerank_hits(
-    query: str,
-    hits: list[RetrievedChunk],
-    top_k: int,
-    reranker: Any | None = None,
-) -> list[RetrievedChunk]:
-    """对候选做重排；失败或未启用时原样返回（不中断检索）。"""
-    from app.kb.rerank import get_reranker
-
-    ranker = reranker or get_reranker()
-    if not getattr(ranker, "available", False):
-        return hits
-    documents = [_rerank_document(hit) for hit in hits]
-    order, scores, status = await ranker.reorder(query, documents, top_k)
-    if status != "ok":
-        return hits
-    reordered = [hits[idx] for idx in order]
-    for hit in reordered:
-        hit.sources = list(hit.sources) + ["rerank"]
-    return reordered
-
-
-def _rerank_document(hit: RetrievedChunk) -> str:
-    """送给 reranker 的文档：保留路径与符号名，正文截断以控制 token。"""
-    header = f"{hit.path}:{hit.start_line}-{hit.end_line}"
-    if hit.symbol_name:
-        header += f" ({hit.symbol_name})"
-    return f"{header}\n{hit.content[:1600]}"
 
 
 def pack_context(hits: Sequence[RetrievedChunk], max_tokens: int = MAX_CONTEXT_TOKENS) -> str:

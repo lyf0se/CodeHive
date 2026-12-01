@@ -267,6 +267,69 @@ describe("Phase 3 · MessageRow 本轮检查点回滚与完整计划批准", () 
     await user.click(screen.getByRole("button", { name: "批准并开始执行" }));
     expect(onProceedPlan).toHaveBeenCalledWith(message.content);
   });
+
+  it("交错工作流默认在完成后折叠仅展示最终回答，展开后支持分别点击查看思考过程与工具输出", async () => {
+    const user = userEvent.setup();
+    const message: UiMessage = {
+      id: "msg-interleaved-1",
+      role: "assistant",
+      content: "根因已定位并修复完毕。",
+      elapsedMs: 12000,
+      streaming: false,
+      steps: [
+        {
+          id: "think-0",
+          tool: "thinking",
+          kind: "reasoning",
+          text: "先核实 app.py 的启动参数",
+          status: "done",
+          duration_s: 1.5,
+        },
+        {
+          id: "note-0",
+          tool: "text",
+          kind: "text",
+          text: "直接查看入口文件的真实定义。",
+          status: "done",
+        },
+        {
+          id: "tool-1",
+          tool: "read_file",
+          args: "path=app.py",
+          summary: "app.py",
+          output: "from fastapi import FastAPI\napp = FastAPI()",
+          status: "done",
+          duration_s: 0.02,
+        },
+      ],
+    };
+
+    render(<MessageRow message={message} onCitation={vi.fn()} />);
+
+    // 默认折叠仅呈现顶层工作耗时与下方最终回答，过渡叙述与工具详情默认收起
+    const topToggle = screen.getByRole("button", { name: "展开 / 收起步骤" });
+    expect(topToggle).toHaveTextContent("工作了 12.0s");
+    expect(topToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("根因已定位并修复完毕。")).toBeInTheDocument();
+    expect(screen.queryByText("直接查看入口文件的真实定义。")).not.toBeInTheDocument();
+
+    // 展开工作流：可见交错的思考行、过渡叙述与极简单行工具
+    await user.click(topToggle);
+    expect(screen.getByText("直接查看入口文件的真实定义。")).toBeInTheDocument();
+    const thinkToggle = screen.getByRole("button", { name: /思考了 1\.5s/ });
+    expect(thinkToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("先核实 app.py 的启动参数")).not.toBeInTheDocument();
+
+    await user.click(thinkToggle);
+    expect(screen.getByText("先核实 app.py 的启动参数")).toBeInTheDocument();
+
+    const toolRow = screen.getByRole("button", { name: /read_file/ });
+    expect(toolRow).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText(/from fastapi import FastAPI/)).not.toBeInTheDocument();
+
+    await user.click(toolRow);
+    expect(screen.getByText(/from fastapi import FastAPI/)).toBeInTheDocument();
+  });
 });
 
 describe("Phase 3 · useChatSession 断线恢复与 Plan 转执行", () => {

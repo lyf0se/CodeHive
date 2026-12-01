@@ -21,7 +21,7 @@ from app.core import metrics
 from app.core.config import settings
 from app.core.errors import AppError, NotFoundError
 from app.kb.insights import render_repo_map
-from app.kb.retrieval import RetrievedChunk, hybrid_search, pack_context, rerank_preferred
+from app.kb.retrieval import RetrievedChunk, hybrid_search, pack_context
 from app.models.chat import Conversation, Message
 from app.models.enums import MessageRole
 from app.models.index import IndexJob
@@ -317,7 +317,6 @@ async def prepare_chat(
             workspace.active_index_job_id,
             question,
             top_k=payload.top_k,
-            rerank=rerank_preferred(),
         )
     )
     citations = [

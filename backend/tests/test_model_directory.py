@@ -26,7 +26,6 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 def test_suggest_modality() -> None:
     assert suggest_modality("qwen2.5-embed") == "embedding"
     assert suggest_modality("bge-m3") == "embedding"
-    assert suggest_modality("dashscope-rerank") == "rerank"
     assert suggest_modality("qwen2.5-vl-72b") == "vision"
     assert suggest_modality("gpt-4o") == "vision"
     assert suggest_modality("deepseek-chat") == "chat"
@@ -357,23 +356,22 @@ async def test_models_endpoints_serialize_uuid_ids(db_session) -> None:
 
 
 async def test_fetch_without_key_returns_builtin_catalog(monkeypatch) -> None:
-    """没有密钥时按 DSH 的做法直接返回供应商内置目录，不发网络请求。"""
+    """没有密钥时直接返回供应商内置目录，不发网络请求。"""
     from app.ai import runtime
 
     class NoKeyConfig:
-        llm_provider = "xfyun"
+        llm_provider = "deepseek"
         llm_api_key = ""
 
     monkeypatch.setattr(runtime, "current", lambda: NoKeyConfig())
-    monkeypatch.delenv("XFYUN_API_KEY", raising=False)
-    monkeypatch.delenv("SPARK_API_KEY", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
 
     def explode() -> None:
         raise AssertionError("built-in catalog must not hit the network")
 
     monkeypatch.setattr(model_directory, "get_http_client", explode)
 
-    result = await model_directory.fetch_provider_models("xfyun")
+    result = await model_directory.fetch_provider_models("deepseek")
 
     assert result["error"] == ""
     ids = [item["model_id"] for item in result["models"]]
@@ -396,7 +394,98 @@ async def test_builtin_catalog_carries_preset_metadata(monkeypatch) -> None:
     )
 
     result = await model_directory.fetch_provider_models("deepseek")
-    entry = next(item for item in result["models"] if item["model_id"] == "deepseek-reasoner")
+    entry = next(item for item in result["models"] if item["model_id"] == "deepseek-v4-pro")
 
-    assert entry["suggested_context_tokens"] == 131_072
+    assert entry["suggested_context_tokens"] == 1_000_000
     assert entry["suggested_max_output_tokens"] == 65_536
+
+
+async def test_fetch_anthropic_protocol_models(monkeypatch) -> None:
+    captured: dict[str, str] = {}
+
+    class _AntClient:
+        async def get(self, url, headers=None):
+            captured["url"] = url
+            captured.update({k.lower(): v for k, v in (headers or {}).items()})
+            return _FakeResponse(
+                200,
+                {"data": [{"id": "claude-sonnet-4-5", "display_name": "Claude Sonnet 4.5"}]},
+            )
+
+    monkeypatch.setattr(model_directory, "get_http_client", lambda: _AntClient())
+    result = await model_directory.fetch_provider_models(
+        "anthropic",
+        base_url="https://api.anthropic.com",
+        api_key="sk-ant-test",
+        protocol="anthropic",
+    )
+    assert result["error"] == ""
+    assert captured["url"] == "https://api.anthropic.com/v1/models"
+    assert captured["x-api-key"] == "sk-ant-test"
+    assert captured["anthropic-version"] == "2023-06-01"
+    assert result["models"][0]["model_id"] == "claude-sonnet-4-5"
+    assert result["models"][0]["display_name"] == "Claude Sonnet 4.5"
+
+
+async def test_fetch_extracts_openrouter_metadata(monkeypatch) -> None:
+    fake = _FakeHttpClient(
+        [
+            _FakeResponse(
+                200,
+                {
+                    "data": [
+                        {
+                            "id": "custom/live-gateway-model",
+                            "name": "Live Gateway Model",
+                            "context_length": 200_000,
+                            "top_provider": {"max_completion_tokens": 16_384},
+                        }
+                    ]
+                },
+            )
+        ]
+    )
+    monkeypatch.setattr(model_directory, "get_http_client", lambda: fake)
+    result = await model_directory.fetch_provider_models(
+        "openrouter",
+        base_url="https://openrouter.ai/api/v1",
+        api_key="sk-or-test",
+    )
+    assert result["error"] == ""
+    item = result["models"][0]
+    assert item["model_id"] == "custom/live-gateway-model"
+    assert item["suggested_context_tokens"] == 200_000
+    assert item["suggested_max_output_tokens"] == 16_384
+
+
+async def test_fetch_parses_gateway_reasoning_flag(monkeypatch) -> None:
+    fake = _FakeHttpClient(
+        [
+            _FakeResponse(
+                200,
+                {
+                    "data": [
+                        {
+                            "id": "workbuddy/hy4flash-free",
+                            "display_name": "Hy4 flash",
+                            "context_length": 960_000,
+                            "max_output_tokens": 64_000,
+                            "reasoning": True,
+                        }
+                    ]
+                },
+            )
+        ]
+    )
+    monkeypatch.setattr(model_directory, "get_http_client", lambda: fake)
+    result = await model_directory.fetch_provider_models(
+        "custom",
+        base_url="http://127.0.0.1:3425/v1",
+        api_key="magpie",
+    )
+    assert result["error"] == ""
+    item = result["models"][0]
+    assert item["model_id"] == "workbuddy/hy4flash-free"
+    assert item["suggested_context_tokens"] == 960_000
+    assert item["suggested_max_output_tokens"] == 64_000
+    assert item["is_reasoning"] is True

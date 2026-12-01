@@ -27,7 +27,7 @@ function ThemedToaster() {
   return (
     <Toaster
       theme={resolved}
-      position="bottom-right"
+      position="top-center"
       toastOptions={{
         style: {
           background: "var(--color-ink-850)",

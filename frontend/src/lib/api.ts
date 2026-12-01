@@ -3,6 +3,7 @@ import { readSSE } from "@/lib/sse";
 import type {
   AIConfig,
   AIConfigUpdate,
+  AIRegistryView,
   AITestRequest,
   AITestResult,
   BenchmarkRun,
@@ -31,6 +32,7 @@ import type {
   IndexStats,
   ModelEntry,
   ModelFetchResult,
+  ModelSwitchRequest,
   MCPServer,
   MemoryDeleteResult,
   MemoryEntry,
@@ -45,6 +47,7 @@ import type {
   Skill,
   SkillDetail,
   TestRun,
+  ThinkingLevel,
   TrajectoryProjectionResponse,
   Workspace,
   Worktree,
@@ -82,6 +85,8 @@ export interface ChatStep {
   /** 工具步骤摘要或参数（thinking 存 {text} 全文）。 */
   args?: string | { text?: string };
   summary?: string;
+  /** 工具执行输出预览（供点击展开工具行查看）。 */
+  output?: string;
   agent_type?: "explorer" | "locator" | "verifier" | string;
   checkpoint_id?: string;
   diff?: string;
@@ -193,8 +198,8 @@ export interface ChatStreamHandlers {
   onDelta?: (text: string) => void;
   /** 推理模型的思考过程增量（折叠展示）。 */
   onReasoning?: (text: string) => void;
-  /** 有序过程片段（思考 / 中间正文），用于交错展示。 */
-  onPart?: (part: { kind: "reasoning" | "text"; text: string }) => void;
+  /** 有序过程片段（思考 / 中间正文 / 过渡语归档），用于交错展示。 */
+  onPart?: (part: { kind: "reasoning" | "text" | "promote_text"; id?: string; text: string }) => void;
   onDone?: (payload: ChatStreamDone) => void;
   onEventId?: (id: string) => void;
   lastEventId?: string | number;
@@ -375,8 +380,12 @@ export async function _consumeChatStreamResponse(
     else if (event === "reasoning") handlers.onReasoning?.(String(payload.text ?? ""));
     else if (event === "part") {
       const kind = String(payload.kind ?? "");
-      if (kind === "reasoning" || kind === "text") {
-        handlers.onPart?.({ kind, text: String(payload.text ?? "") });
+      if (kind === "reasoning" || kind === "text" || kind === "promote_text") {
+        handlers.onPart?.({
+          kind,
+          id: typeof payload.id === "string" ? payload.id : undefined,
+          text: String(payload.text ?? ""),
+        });
       }
     } else if (event === "done") handlers.onDone?.(payload as unknown as ChatStreamDone);
     else if (event === "error") {
@@ -422,6 +431,30 @@ export const api = {
   health: () => request<Health>("/health"),
 
   aiConfig: () => request<AIConfig>("/ai/config"),
+  aiRegistry: () => request<AIRegistryView>("/ai/registry"),
+  refreshAiRegistry: (body?: {
+    provider_id?: string;
+    profile_id?: string;
+    force?: boolean;
+  }) =>
+    request<AIRegistryView>("/ai/registry/refresh", {
+      method: "POST",
+      body: JSON.stringify(body ?? { force: true }),
+    }),
+  updatePickerVisibility: (body: {
+    profile_id: string;
+    model_id?: string | null;
+    visible: boolean;
+  }) =>
+    request<AIRegistryView>("/ai/picker-visibility", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  switchModel: (body: ModelSwitchRequest) =>
+    request<AIConfig>("/ai/switch", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   benchmarkRuns: (suite?: string) =>
     request<BenchmarkRun[]>(`/benchmarks/runs${query({ suite })}`),
   updateAIConfig: (body: AIConfigUpdate) =>
@@ -468,7 +501,14 @@ export const api = {
 
   modelEntries: (provider?: string) =>
     request<ModelEntry[]>(`/ai/models${query({ provider })}`),
-  fetchModels: (body: { provider_id: string; base_url?: string; api_key?: string }) =>
+  fetchModels: (body: {
+    provider_id: string;
+    base_url?: string;
+    api_key?: string;
+    profile_id?: string;
+    protocol?: string;
+    auth_type?: string;
+  }) =>
     request<ModelFetchResult>("/ai/models/fetch", {
       method: "POST",
       body: JSON.stringify(body),
@@ -592,6 +632,7 @@ export const api = {
       plan_mode?: boolean;
       require_isolation?: boolean;
       terminal_shell?: "powershell" | "pwsh" | "bash" | "git_bash" | "cmd" | "sh" | "zsh";
+      thinking_level?: ThinkingLevel;
     },
     handlers: ChatStreamHandlers,
   ): Promise<void> => {

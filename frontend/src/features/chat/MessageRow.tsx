@@ -1,50 +1,37 @@
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { useMemo, useState } from "react";
-
-
+import { useSmoothText } from "@/lib/useSmoothText";
 
 import {
-
   AlertTriangle,
-  Undo2,
-
   ArrowUpRight,
-
   Bot,
-
   Brain,
-
-  CheckCircle2,
-
+  Check,
+  ChevronDown,
   ChevronRight,
-
   Clock3,
-
+  Crosshair,
+  Database,
   FileCode2,
-
   FileDiff,
-
+  Files,
+  FlaskConical,
   Folder,
-
+  Globe,
+  ListTodo,
   Loader2,
-
   Pencil,
-
   RefreshCw,
-
   Search,
-
+  ShieldCheck,
   Sparkles,
-
   Terminal,
-
+  Undo2,
   User,
-
   Workflow,
-
   Wrench,
-
 } from "lucide-react";
 
 
@@ -112,39 +99,217 @@ function extractStepPath(step: ChatStep): string | null {
 
 
 function getToolIcon(tool: string) {
-
+  if (tool.includes("todo")) {
+    return <ListTodo className="h-3 w-3 shrink-0 text-accent/80" />;
+  }
+  if (tool.includes("memory") || tool === "remember") {
+    return <Database className="h-3 w-3 shrink-0 text-violet-400/80" />;
+  }
+  if (tool.startsWith("lsp_")) {
+    return <Crosshair className="h-3 w-3 shrink-0 text-sky-400/80" />;
+  }
+  if (tool === "web_fetch") {
+    return <Globe className="h-3 w-3 shrink-0 text-cyan-400/80" />;
+  }
+  if (tool === "glob") {
+    return <Files className="h-3 w-3 shrink-0 text-amber/80" />;
+  }
+  if (tool.includes("test")) {
+    return <FlaskConical className="h-3 w-3 shrink-0 text-emerald-400/80" />;
+  }
   if (tool.includes("dir") || tool.includes("tree")) {
-
     return <Folder className="h-3 w-3 shrink-0 text-amber/80" />;
-
   }
-
   if (tool.includes("file") || tool.includes("patch")) {
-
     return <FileCode2 className="h-3 w-3 shrink-0 text-accent/80" />;
-
   }
-
   if (tool.includes("search") || tool.includes("grep") || tool.includes("explore")) {
-
     return <Search className="h-3 w-3 shrink-0 text-sky-400/80" />;
-
   }
-
   if (tool.includes("subagent")) {
     return <Bot className="h-3 w-3 shrink-0 text-purple-400" />;
   }
-  if (tool.includes("command") || tool.includes("shell") || tool.includes("test")) {
+  if (tool === "bash" || tool.includes("command") || tool.includes("shell")) {
     return <Terminal className="h-3 w-3 shrink-0 text-emerald-400/80" />;
   }
-
   return <Wrench className="h-3 w-3 shrink-0 text-slate-400" />;
-
 }
 
+function getToolRoleTag(tool: string): { label: string; className: string } | null {
+  if (tool === "run_tests") {
+    return {
+      label: "沙箱测试",
+      className: "border-emerald-500/20 bg-emerald-500/10 text-emerald-400",
+    };
+  }
+  if (tool === "apply_patch") {
+    return {
+      label: "补丁落盘",
+      className: "border-accent/20 bg-accent/10 text-accent-soft",
+    };
+  }
+  if (tool === "edit_file") {
+    return {
+      label: "精确编辑",
+      className: "border-indigo-500/20 bg-indigo-500/10 text-indigo-400",
+    };
+  }
+  if (tool === "write_file") {
+    return {
+      label: "全量写入",
+      className: "border-blue-500/20 bg-blue-500/10 text-blue-400",
+    };
+  }
+  if (tool === "bash" || tool === "run_command" || tool === "pwsh") {
+    return {
+      label: "终端指令",
+      className: "border-emerald-500/20 bg-emerald-500/10 text-emerald-400",
+    };
+  }
+  if (tool === "web_fetch") {
+    return {
+      label: "网页抓取",
+      className: "border-cyan-500/20 bg-cyan-500/10 text-cyan-400",
+    };
+  }
+  if (tool === "lsp_definition" || tool === "lsp_references") {
+    return {
+      label: "符号跳转",
+      className: "border-sky-500/20 bg-sky-500/10 text-sky-400",
+    };
+  }
+  return null;
+}
+
+const LiveTimer = memo(function LiveTimer({
+  active,
+  className,
+}: {
+  active: boolean;
+  className?: string;
+}) {
+  const startRef = useRef<number | null>(null);
+  const [elapsedMs, setElapsedMs] = useState(0);
+
+  useEffect(() => {
+    if (!active) {
+      startRef.current = null;
+      setElapsedMs(0);
+      return;
+    }
+    if (startRef.current === null) {
+      startRef.current = performance.now();
+    }
+    const timer = window.setInterval(() => {
+      if (startRef.current !== null) {
+        setElapsedMs(Math.round(performance.now() - startRef.current));
+      }
+    }, 150);
+    return () => window.clearInterval(timer);
+  }, [active]);
+
+  if (!active || elapsedMs <= 0) return null;
+  return <span className={className}>{formatDuration(elapsedMs)}</span>;
+});
+
+function formatCompactDuration(seconds?: number): string {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return "";
+  if (seconds < 60) {
+    return seconds >= 10 ? `${Math.round(seconds)}s` : `${seconds.toFixed(seconds < 1 ? 2 : 1)}s`;
+  }
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.round(seconds % 60);
+  return `${mins}m ${secs}s`;
+}
+
+function summarizeStepCompactTarget(step: ChatStep, stepPath: string | null): string {
+  if (typeof step.args === "string" && step.args.trim()) {
+    const cleaned = step.args.trim();
+    const cmdMatch = /(?:^|,\s*)command=([^,]+)/.exec(cleaned);
+    if (cmdMatch && cmdMatch[1]) return cmdMatch[1].trim();
+    const qMatch = /(?:^|,\s*)query=([^,]+)/.exec(cleaned);
+    if (qMatch && qMatch[1]) return qMatch[1].trim();
+    const urlMatch = /(?:^|,\s*)url=([^,]+)/.exec(cleaned);
+    if (urlMatch && urlMatch[1]) return urlMatch[1].trim();
+    if (!stepPath) return cleaned;
+  }
+  if (stepPath) return stepPath;
+  if (typeof step.args === "object" && step.args !== null) {
+    const raw = JSON.stringify(step.args);
+    if (raw !== "{}") return raw;
+  }
+  return step.summary ?? "";
+}
+
+const ThinkingStepRow = memo(function ThinkingStepRow({
+  text,
+  durationS,
+  streaming,
+  expanded,
+  onToggle,
+}: {
+  text: string;
+  durationS?: number;
+  streaming: boolean;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const smoothText = useSmoothText(text, streaming);
+  const durLabel = formatCompactDuration(durationS);
+
+  useEffect(() => {
+    if (!streaming || !expanded || !scrollRef.current) return;
+    scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [smoothText, streaming, expanded]);
+
+  return (
+    <div className="my-0.5">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={expanded}
+        className="group/think inline-flex max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-meta text-slate-500 transition hover:bg-white/[0.04] hover:text-slate-300"
+      >
+        <Brain
+          className={cn(
+            "h-3.5 w-3.5 shrink-0",
+            streaming ? "animate-pulse text-violet-400" : "text-slate-500 group-hover/think:text-violet-400",
+          )}
+        />
+        <span className="font-normal">
+          {streaming
+            ? "正在思考..."
+            : durLabel
+              ? `思考了 ${durLabel}`
+              : "思考过程"}
+        </span>
+        <ChevronRight
+          className={cn(
+            "h-3 w-3 shrink-0 text-slate-600 transition-transform duration-150 group-hover/think:text-slate-400",
+            expanded && "rotate-90",
+          )}
+        />
+      </button>
+
+      {expanded && smoothText ? (
+        <div
+          ref={scrollRef}
+          className="mt-1 ml-1.5 max-h-56 overflow-y-auto border-l border-violet-500/25 pl-2.5 whitespace-pre-wrap font-mono text-micro leading-relaxed text-slate-400 selection:bg-violet-900/40"
+        >
+          {smoothText}
+          {streaming ? (
+            <span className="ml-0.5 inline-block h-3 w-0.5 animate-pulse rounded-full bg-violet-400 align-middle" />
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+});
 
 
-export function MessageRow({
+
+export const MessageRow = memo(function MessageRow({
 
   message,
 
@@ -389,27 +554,20 @@ export function MessageRow({
     );
 
     const errorSteps = toolSteps.filter((s) => s.status === "error");
+    const activeStep = [...steps].reverse().find((s) => s.status === "running");
 
     const isInterrupted = !streaming && Boolean(message.failed || message.content?.includes("连接中断") || steps.some((s) => s.status === "running"));
     const isRunning = Boolean(streaming && (steps.some((s) => s.status === "running") || !message.content));
 
-
-
     return {
-
       steps,
-
       thinkingCount: thinkingSteps.length,
-
       toolCount: toolSteps.length,
-
       errorCount: errorSteps.length,
-
+      activeStep,
       isRunning,
-
       isInterrupted,
       hasProcess: steps.length > 0 || Boolean(message.reasoning),
-
     };
 
   }, [message.content, message.failed, message.reasoning, message.steps, streaming]);
@@ -570,305 +728,281 @@ export function MessageRow({
 
 
 
-        {/* 统一思考与执行过程折叠卡片 */}
+        {/* 参考图风格交错工作流：思考 + 过渡叙述 + 可独立展开工具，完成后整体可折叠 */}
         {processData.hasProcess ? (
-          <div
-            className={cn(
-              "mb-3 overflow-hidden rounded-xl border transition-all duration-200 shadow-sm",
-              processData.isInterrupted
-                ? "border-amber-500/40 bg-amber-500/[0.04]"
-                : processData.errorCount > 0
-                ? "border-rose-300 dark:border-rose-500/30 bg-rose-500/[0.04] dark:bg-rose-950/[0.12]"
-                : processData.isRunning
-                ? "border-accent/40 bg-accent/[0.03] dark:border-accent/30"
-                : "border-line bg-ink-900/40 dark:bg-white/[0.02]",
-            )}
-          >
+          <div className="mb-3">
             <button
               type="button"
               onClick={toggleProcess}
               aria-expanded={isProcessOpen}
               aria-label={t("chat.toggleSteps")}
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left font-mono text-tiny text-slate-600 dark:text-slate-300 transition hover:bg-black/[0.03] dark:hover:bg-white/[0.04]"
+              className="group/proc inline-flex max-w-full items-center gap-1.5 rounded-md py-0.5 pr-1.5 text-left text-meta text-slate-500 transition hover:text-slate-200"
             >
               {processData.isRunning ? (
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+                <Loader2 className="h-3 w-3 shrink-0 animate-spin text-accent" />
               ) : processData.isInterrupted || processData.errorCount > 0 ? (
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
-              ) : (
-                <Brain className="h-3.5 w-3.5 shrink-0 text-violet-500 dark:text-violet-400" />
-              )}
-              <span className="shrink-0 font-medium tracking-wide">
-                {processData.isRunning
-                  ? processData.toolCount > 0
-                    ? "正在思考与执行工具..."
-                    : "正在思考..."
-                  : processData.isInterrupted
-                  ? `执行已中断 · 共 ${processData.toolCount} 个工具 (${processData.steps.length} 步)`
-                  : processData.errorCount > 0
-                  ? `执行过程 · ${processData.toolCount} 个工具 (${processData.errorCount} 个失败)`
-                  : processData.toolCount > 0
-                  ? `思考与执行过程 · ${processData.toolCount} 个工具 (${processData.steps.length} 步)`
-                  : t("chat.thinking")}
+                <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" />
+              ) : null}
+              <span className="truncate font-normal">
+                {processData.isRunning ? (
+                  <>
+                    工作了 <LiveTimer active={streaming} className="font-mono text-slate-300" />
+                    {processData.activeStep?.tool &&
+                    processData.activeStep.tool !== "thinking" &&
+                    processData.activeStep.kind !== "reasoning" ? (
+                      <span className="ml-1.5 text-micro text-slate-400">
+                        · {processData.activeStep.tool}
+                      </span>
+                    ) : null}
+                  </>
+                ) : processData.isInterrupted ? (
+                  `已中断 · 共 ${processData.toolCount} 个工具`
+                ) : processData.errorCount > 0 ? (
+                  `执行完成（${processData.errorCount} 步失败）`
+                ) : message.elapsedMs ? (
+                  `工作了 ${formatDuration(message.elapsedMs)}`
+                ) : processData.toolCount > 0 ? (
+                  `工作过程 · ${processData.toolCount} 个工具`
+                ) : (
+                  t("chat.thinking")
+                )}
               </span>
-              <span className="flex-1" />
-              <ChevronRight
+              <ChevronDown
                 className={cn(
-                  "h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500 transition-transform duration-200",
-                  isProcessOpen && "rotate-90",
+                  "h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform duration-150 group-hover/proc:text-slate-300",
+                  !isProcessOpen && "-rotate-90",
                 )}
               />
             </button>
 
+            {processData.isRunning ? (
+              <div className="stream-progress-bar mt-1 rounded-full" aria-hidden="true" />
+            ) : null}
+
             {isProcessOpen ? (
-              <div className="space-y-2 border-t border-line bg-ink-900/30 dark:bg-black/30 px-3 py-2.5">
+              <div className="mt-2 space-y-2 border-b border-line/70 pb-3">
                 {processData.steps.map((step, idx) => {
+                  const stepKey = step.id || `step-${idx}`;
+
                   if (step.kind === "reasoning" || step.tool === "thinking") {
                     const isLastStep = idx === processData.steps.length - 1;
-                    const isStepStreaming = processData.isRunning && isLastStep;
+                    const isStepStreaming = Boolean(
+                      streaming && (step.status === "running" || (processData.isRunning && isLastStep)),
+                    );
+                    const thinkExpanded = userToggled.has(`think:${stepKey}`)
+                      ? userToggled.get(`think:${stepKey}`)!
+                      : isStepStreaming;
                     return (
-                      <div
-                        key={step.id || `reasoning-${idx}`}
-                        className="rounded-lg border border-violet-200 dark:border-violet-500/25 bg-violet-500/[0.05] dark:bg-violet-950/[0.25] p-2.5 shadow-sm"
-                      >
-                        <div className="mb-1.5 flex items-center gap-1.5 font-mono text-tiny font-semibold text-violet-600 dark:text-violet-400">
-                          <Brain className="h-3 w-3 shrink-0" />
-                          <span>{t("chat.thinking")}</span>
-                          {isStepStreaming ? (
-                            <span className="ml-1 inline-flex items-center gap-1 text-micro text-violet-600 dark:text-violet-400">
-                              <span className="h-1.5 w-1.5 animate-ping rounded-full bg-violet-500" />
-                              思考流式推进中
-                            </span>
-                          ) : null}
-                        </div>
-                        <div className="max-h-60 overflow-y-auto whitespace-pre-wrap font-mono text-micro leading-relaxed text-slate-700 dark:text-slate-200 selection:bg-violet-200 dark:selection:bg-violet-900/40">
-                          {step.text || step.summary}
-                          {isStepStreaming ? (
-                            <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-violet-500 align-middle" />
-                          ) : null}
-                        </div>
-                      </div>
+                      <ThinkingStepRow
+                        key={stepKey}
+                        text={step.text || step.summary || ""}
+                        durationS={step.duration_s}
+                        streaming={isStepStreaming}
+                        expanded={thinkExpanded}
+                        onToggle={() =>
+                          setUserToggled((prev) => {
+                            const next = new Map(prev);
+                            next.set(`think:${stepKey}`, !thinkExpanded);
+                            return next;
+                          })
+                        }
+                      />
                     );
                   }
 
                   if (step.kind === "text") {
+                    const noteText = (step.text || "").trim();
+                    if (!noteText) return null;
                     return (
-                      <div
-                        key={step.id || `note-${idx}`}
-                        className="flex items-start gap-1.5 rounded-lg border border-line bg-ink-950 dark:bg-white/[0.04] px-2.5 py-1.5 font-mono text-micro text-slate-700 dark:text-slate-200 shadow-sm"
-                      >
-                        <span className="shrink-0 font-bold text-accent">⚡</span>
-                        <span className="leading-relaxed font-medium">{step.text}</span>
+                      <div key={stepKey} className="py-0.5">
+                        <Markdown
+                          content={noteText}
+                          className="chat-body text-[13px] leading-relaxed text-slate-300"
+                        />
                       </div>
                     );
                   }
 
-                  // 工具调用
+                  // 工具调用：参考图极简单行可独立展开
                   const stepPath = extractStepPath(step);
                   const isError = step.status === "error" || (!streaming && step.status === "running");
                   const isRunning = Boolean(streaming && step.status === "running");
+                  const roleTag = getToolRoleTag(step.tool);
+                  const isDocker = step.enforcement === "full" || step.enforcement === "docker";
+                  const compactTarget = summarizeStepCompactTarget(step, stepPath);
+                  const detailExpanded = userToggled.has(`tool:${stepKey}`)
+                    ? userToggled.get(`tool:${stepKey}`)!
+                    : Boolean(isError || (step.diagnostics && step.diagnostics.length > 0));
+                  const toggleToolDetail = () =>
+                    setUserToggled((prev) => {
+                      const next = new Map(prev);
+                      next.set(`tool:${stepKey}`, !detailExpanded);
+                      return next;
+                    });
+                  const previewOutput = step.output || step.summary || "";
 
                   return (
-                    <div
-                      key={step.id || `tool-${idx}`}
-                      className={cn(
-                        "rounded-lg border p-2 text-micro transition shadow-sm",
-                        isError
-                          ? "border-rose-300 dark:border-rose-500/30 bg-rose-500/[0.08] dark:bg-rose-500/[0.05]"
-                          : "border-line bg-ink-950 dark:bg-white/[0.03] hover:border-line-strong",
-                      )}
-                    >
-                      <div className="flex items-center gap-1.5">
+                    <div key={stepKey} className="my-0.5">
+                      <button
+                        type="button"
+                        onClick={toggleToolDetail}
+                        aria-expanded={detailExpanded}
+                        className={cn(
+                          "group/tool flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition",
+                          isError
+                            ? "bg-rose-500/[0.06] hover:bg-rose-500/[0.1]"
+                            : isRunning
+                              ? "bg-accent/[0.05] hover:bg-accent/[0.08]"
+                              : "hover:bg-white/[0.035]",
+                        )}
+                      >
+                        <span className="shrink-0">{getToolIcon(step.tool)}</span>
+
                         <span
                           className={cn(
-                            "shrink-0",
-                            isRunning
-                              ? "text-accent"
-                              : isError
-                                ? "text-rose-500 dark:text-rose-400"
-                                : "text-emerald-600 dark:text-emerald-400",
+                            "shrink-0 font-mono text-tiny font-medium",
+                            isError ? "text-rose-400" : "text-slate-300",
                           )}
                         >
-                          {isRunning ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : isError ? (
-                            <AlertTriangle className="h-3 w-3" />
-                          ) : (
-                            <CheckCircle2 className="h-3 w-3" />
-                          )}
+                          {step.tool}
                         </span>
 
-                        <div className="flex items-center gap-1 font-mono text-tiny">
-                          {getToolIcon(step.tool)}
-                          <span
-                            className={cn(
-                              "font-semibold",
-                              isError ? "text-rose-600 dark:text-rose-300" : "text-slate-900 dark:text-slate-100",
-                            )}
-                          >
-                            {step.tool}
+                        {compactTarget ? (
+                          <span className="min-w-0 flex-1 truncate font-mono text-tiny text-slate-500 group-hover/tool:text-slate-400">
+                            {compactTarget}
                           </span>
-                          {step.agent_type ? (
-                            <span
-                              className={cn(
-                                "rounded px-1.5 py-0.5 font-mono text-tiny font-medium",
-                                step.agent_type === "locator"
-                                  ? "border border-sky-500/25 bg-sky-500/10 text-sky-400"
-                                  : step.agent_type === "verifier"
-                                  ? "border border-amber-500/25 bg-amber-500/10 text-amber-400"
-                                  : "border border-purple-500/25 bg-purple-500/10 text-purple-400",
-                              )}
-                            >
-                              {step.agent_type === "locator"
-                                ? "Locator 定位"
-                                : step.agent_type === "verifier"
-                                ? "Verifier 检验"
-                                : "Explorer 探索"}
-                            </span>
-                          ) : null}
-                          {step.metrics?.compression_ratio ? (
-                            <span className="rounded border border-mint/25 bg-mint/10 px-1.5 py-0.5 font-mono text-tiny text-mint">
-                              ⚡ {step.metrics.compression_ratio} 压缩
-                            </span>
-                          ) : null}
-                          {step.tool === "run_tests" ? (
-                            <span className="rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-tiny text-emerald-400">
-                              🧪 沙箱测试
-                            </span>
-                          ) : null}
-                          {step.tool === "apply_patch" ? (
-                            <span className="rounded border border-accent/25 bg-accent/10 px-1.5 py-0.5 font-mono text-tiny text-accent-soft">
-                              ⚡ 补丁落盘
-                            </span>
-                          ) : null}
-                          {step.tool === "edit_file" ? (
-                            <span className="rounded border border-indigo-500/25 bg-indigo-500/10 px-1.5 py-0.5 font-mono text-tiny text-indigo-400">
-                              ✏️ 精确编辑
-                            </span>
-                          ) : null}
-                          {step.tool === "write_file" ? (
-                            <span className="rounded border border-blue-500/25 bg-blue-500/10 px-1.5 py-0.5 font-mono text-tiny text-blue-400">
-                              📝 全量写入
-                            </span>
-                          ) : null}
-                          {step.tool === "run_command" || step.tool === "pwsh" ? (
-                            <span className="rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-tiny text-emerald-400">
-                              ⌨️ 终端指令
-                            </span>
-                          ) : null}
-                          {step.tool === "web_fetch" ? (
-                            <span className="rounded border border-cyan-500/25 bg-cyan-500/10 px-1.5 py-0.5 font-mono text-tiny text-cyan-400">
-                              🌐 网页抓取
-                            </span>
-                          ) : null}
-                          {step.enforcement ? (
-                            <span className="rounded border border-line bg-ink-900 px-1 py-0.5 font-mono text-micro text-slate-400">
-                              {step.enforcement === "docker" ? "🐳 Docker" : "⚡ Host"}
-                            </span>
-                          ) : null}
+                        ) : (
+                          <span className="flex-1" />
+                        )}
+
+                        {step.agent_type ? (
+                          <span className="shrink-0 rounded border border-purple-500/25 bg-purple-500/10 px-1 py-0.5 font-mono text-micro text-purple-300">
+                            {step.agent_type}
+                          </span>
+                        ) : null}
+
+                        <span className="ml-1 inline-flex shrink-0 items-center gap-1 font-mono text-micro text-slate-500">
+                          {isRunning ? (
+                            <Loader2 className="h-3 w-3 animate-spin text-accent" />
+                          ) : isError ? (
+                            <AlertTriangle className="h-3 w-3 text-rose-400" />
+                          ) : (
+                            <Check className="h-3 w-3 text-emerald-500/90" />
+                          )}
                           {typeof step.duration_s === "number" ? (
-                            <span className="font-mono text-micro text-slate-500">
-                              {step.duration_s.toFixed(2)}s
-                            </span>
+                            <span>{formatCompactDuration(step.duration_s)}</span>
                           ) : null}
-                        </div>
-
-                        {stepPath && onOpenFile ? (
-                          <button
-                            type="button"
-                            onClick={() => onOpenFile(stepPath)}
-                            title={stepPath}
-                            className="inline-flex max-w-[200px] truncate rounded border border-line bg-ink-900 px-1 py-0.5 font-mono text-micro text-slate-700 dark:text-slate-300 transition hover:border-accent/40 hover:text-accent-soft"
-                          >
-                            {stepPath}
-                          </button>
-                        ) : null}
-
-                        {step.summary ? (
-                          <span
+                          <ChevronRight
                             className={cn(
-                              "ml-auto max-w-[240px] truncate text-right font-mono text-tiny",
-                              isError
-                                ? "font-medium text-rose-600 dark:text-rose-400"
-                                : "text-slate-500 dark:text-slate-400",
+                              "h-3 w-3 text-slate-600 transition-transform duration-150 group-hover/tool:text-slate-400",
+                              detailExpanded && "rotate-90",
                             )}
-                            title={step.summary}
-                          >
-                            {step.summary}
-                          </span>
-                        ) : null}
-                      </div>
+                          />
+                        </span>
+                      </button>
 
-                      {typeof step.args === "string" && step.args && !stepPath ? (
-                        <div
-                          className="mt-1 truncate font-mono text-tiny text-slate-600 dark:text-slate-400"
-                          title={step.args}
-                        >
-                          {step.args}
-                        </div>
-                      ) : null}
-
-                      {/* AST 实时诊断徽标 */}
-                      {step.diagnostics && step.diagnostics.length > 0 ? (
-                        <div className="mt-1.5 flex items-center gap-1.5 rounded border border-amber-500/25 bg-amber-500/10 px-2 py-1 font-mono text-micro text-amber-300">
-                          <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" />
-                          <span>
-                            AST 捕获 {step.diagnostics.length} 处语法问题: {step.diagnostics[0]?.message} (行 {step.diagnostics[0]?.line})
-                          </span>
-                        </div>
-                      ) : null}
-
-                      {/* 时光机快照回滚与 Diff 折叠控制栏 */}
-                      {(step.diff || step.checkpoint_id) ? (
-                        <div className="mt-1.5 flex items-center gap-2">
-                          {step.diff ? (
-                            <button
-                              type="button"
-                              onClick={() => toggleStepDiff(step.id)}
-                              className="inline-flex items-center gap-1 rounded border border-line bg-ink-900 px-1.5 py-0.5 font-mono text-micro text-slate-300 hover:border-accent/40 hover:text-accent-soft transition"
-                            >
-                              <FileDiff className="h-3 w-3 text-accent-soft" />
-                              <span>{diffOpenSteps.has(step.id) ? "收起改动" : "查看内联改动"}</span>
-                            </button>
-                          ) : null}
-
-                          {step.checkpoint_id && workspaceId && conversationId ? (
-                            <button
-                              type="button"
-                              disabled={restoringCheckpointId === step.checkpoint_id}
-                              onClick={() => void handleRestore(step.checkpoint_id!)}
-                              className="inline-flex items-center gap-1 rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-micro text-accent-soft hover:bg-accent/20 transition disabled:opacity-50"
-                              title="一键将工作区文件回滚至该步骤执行前的快照"
-                            >
-                              <Undo2 className="h-2.5 w-2.5" />
-                              <span>{restoringCheckpointId === step.checkpoint_id ? "回滚中..." : "↩ 回滚至此步"}</span>
-                            </button>
-                          ) : null}
-                        </div>
-                      ) : null}
-
-                      {/* 内联 Diff 展开抽屉 */}
-                      {step.diff && diffOpenSteps.has(step.id) ? (
-                        <div className="mt-2 max-h-60 overflow-auto rounded-md border border-line bg-ink-950/95 p-2 font-mono text-tiny">
-                          {step.diff.split("\n").map((line, idx) => {
-                            const isAdd = line.startsWith("+") && !line.startsWith("+++");
-                            const isDel = line.startsWith("-") && !line.startsWith("---");
-                            const isHunk = line.startsWith("@@");
-                            return (
-                              <div
-                                key={idx}
-                                className={cn(
-                                  "px-1 py-0.5 leading-tight",
-                                  isAdd && "bg-emerald-500/15 text-emerald-300",
-                                  isDel && "bg-rose-500/15 text-rose-300",
-                                  isHunk && "bg-sky-500/15 font-semibold text-sky-300",
-                                  !isAdd && !isDel && !isHunk && "text-slate-400"
-                                )}
+                      {detailExpanded ? (
+                        <div className="mt-1 ml-2.5 space-y-1.5 border-l border-line pl-3 pb-1 text-micro">
+                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-tiny">
+                            {roleTag ? (
+                              <span className={cn("rounded border px-1.5 py-0.5", roleTag.className)}>
+                                {roleTag.label}
+                              </span>
+                            ) : null}
+                            {step.metrics?.compression_ratio ? (
+                              <span className="rounded border border-mint/20 bg-mint/10 px-1.5 py-0.5 text-mint">
+                                压缩 {step.metrics.compression_ratio}
+                              </span>
+                            ) : null}
+                            {step.enforcement ? (
+                              <span className="inline-flex items-center gap-0.5 rounded border border-line bg-ink-900 px-1.5 py-0.5 text-slate-400">
+                                {isDocker ? <ShieldCheck className="h-2.5 w-2.5 text-accent" /> : null}
+                                {isDocker ? "Docker" : "Host"}
+                              </span>
+                            ) : null}
+                            {stepPath && onOpenFile ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenFile(stepPath)}
+                                className="inline-flex max-w-[260px] truncate rounded border border-line bg-ink-900 px-1.5 py-0.5 text-slate-300 transition hover:border-accent/40 hover:text-accent-soft"
                               >
-                                {line || " "}
-                              </div>
-                            );
-                          })}
+                                打开 {stepPath}
+                              </button>
+                            ) : null}
+                          </div>
+
+                          {typeof step.args === "string" && step.args ? (
+                            <div className="break-all font-mono text-tiny text-slate-400">
+                              <span className="text-slate-500">参数：</span>
+                              {step.args}
+                            </div>
+                          ) : null}
+
+                          {previewOutput ? (
+                            <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line bg-terminal p-2 font-mono text-tiny leading-relaxed text-slate-300">
+                              {previewOutput}
+                            </pre>
+                          ) : null}
+
+                          {step.diagnostics && step.diagnostics.length > 0 ? (
+                            <div className="flex items-center gap-1.5 rounded border border-amber-500/25 bg-amber-500/10 px-2 py-1 font-mono text-micro text-amber-300">
+                              <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" />
+                              <span>
+                                AST 捕获 {step.diagnostics.length} 处语法问题: {step.diagnostics[0]?.message} (行 {step.diagnostics[0]?.line})
+                              </span>
+                            </div>
+                          ) : null}
+
+                          {step.diff || step.checkpoint_id ? (
+                            <div className="flex items-center gap-2 pt-0.5">
+                              {step.diff ? (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleStepDiff(step.id)}
+                                  className="inline-flex items-center gap-1 rounded border border-line bg-ink-900 px-1.5 py-0.5 font-mono text-micro text-slate-300 transition hover:border-accent/40 hover:text-accent-soft"
+                                >
+                                  <FileDiff className="h-3 w-3 text-accent-soft" />
+                                  <span>{diffOpenSteps.has(step.id) ? "收起改动" : "查看内联改动"}</span>
+                                </button>
+                              ) : null}
+                              {step.checkpoint_id && workspaceId && conversationId ? (
+                                <button
+                                  type="button"
+                                  disabled={restoringCheckpointId === step.checkpoint_id}
+                                  onClick={() => void handleRestore(step.checkpoint_id!)}
+                                  className="inline-flex items-center gap-1 rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-micro text-accent-soft transition hover:bg-accent/20 disabled:opacity-50"
+                                  title="一键将工作区文件回滚至该步骤执行前的快照"
+                                >
+                                  <Undo2 className="h-2.5 w-2.5" />
+                                  <span>{restoringCheckpointId === step.checkpoint_id ? "回滚中..." : "↩ 回滚至此步"}</span>
+                                </button>
+                              ) : null}
+                            </div>
+                          ) : null}
+
+                          {step.diff && diffOpenSteps.has(step.id) ? (
+                            <div className="max-h-60 overflow-auto rounded-md border border-line bg-ink-950/95 p-2 font-mono text-tiny">
+                              {step.diff.split("\n").map((line, lineIdx) => {
+                                const isAdd = line.startsWith("+") && !line.startsWith("+++");
+                                const isDel = line.startsWith("-") && !line.startsWith("---");
+                                const isHunk = line.startsWith("@@");
+                                return (
+                                  <div
+                                    key={lineIdx}
+                                    className={cn(
+                                      "px-1 py-0.5 leading-tight",
+                                      isAdd && "bg-emerald-500/15 text-emerald-300",
+                                      isDel && "bg-rose-500/15 text-rose-300",
+                                      isHunk && "bg-sky-500/15 font-semibold text-sky-300",
+                                      !isAdd && !isDel && !isHunk && "text-slate-400",
+                                    )}
+                                  >
+                                    {line || " "}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : null}
                         </div>
                       ) : null}
                     </div>
@@ -950,27 +1084,23 @@ export function MessageRow({
 
 
         {message.streaming && !message.content ? (
-
-          <div className="flex items-center gap-1.5 text-micro text-slate-500">
-
-            {[0, 1, 2].map((index) => (
-
-              <span
-
-                key={index}
-
-                className="h-1 w-1 animate-bounce rounded-full bg-accent/70"
-
-                style={{ animationDelay: `${index * 120}ms` }}
-
-              />
-
-            ))}
-
-            <span className="ml-0.5">{t("chat.retrieving")}</span>
-
-          </div>
-
+          processData.hasProcess ? (
+            <div className="space-y-1.5 py-0.5" aria-live="polite">
+              <div className="skeleton h-2.5 w-3/4 rounded-full" />
+              <div className="skeleton h-2.5 w-1/2 rounded-full" />
+            </div>
+          ) : (
+            <div className="space-y-2 py-0.5" aria-live="polite">
+              <div className="flex items-center gap-2 font-mono text-micro text-slate-400">
+                <span className="live-dot h-1.5 w-1.5 rounded-full bg-accent" />
+                <span>{t("chat.retrieving")}</span>
+              </div>
+              <div className="space-y-1.5">
+                <div className="skeleton h-2.5 w-4/5 rounded-full" />
+                <div className="skeleton h-2.5 w-3/5 rounded-full" />
+              </div>
+            </div>
+          )
         ) : (
 
           <>
@@ -1279,5 +1409,5 @@ export function MessageRow({
 
   );
 
-}
+});
 

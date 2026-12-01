@@ -14,7 +14,7 @@ import os
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
-from app.ai.catalog import get_embedding_provider, get_llm_provider, get_rerank_provider
+from app.ai.catalog import get_embedding_provider, get_llm_provider
 from app.core.config import settings
 
 DEFAULT_WEB_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch"
@@ -54,6 +54,7 @@ class LLMProfile:
     auth_type: str = "api_key"
     temperature: float = 0.1
     max_tokens: int = 8192
+    thinking_level: str = "off"
 
     @property
     def configured(self) -> bool:
@@ -76,6 +77,7 @@ class LLMProfile:
             "auth_type": self.auth_type,
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
+            "thinking_level": self.thinking_level,
         }
 
 
@@ -109,18 +111,19 @@ def normalize_profile_models(
 
 
 def parse_llm_profiles(raw: str) -> tuple[LLMProfile, ...]:
-    """解析数据库保存的 llm_profiles JSON 列表。"""
+    """解析数据库保存的 llm_profiles JSON（兼容旧 list 格式与含可见性配置的新 dict 格式）。"""
     if not raw or not raw.strip():
         return ()
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:
         return ()
-    if not isinstance(payload, list):
+    raw_list = payload.get("profiles") if isinstance(payload, dict) else payload
+    if not isinstance(raw_list, list):
         return ()
     profiles: list[LLMProfile] = []
     seen_ids: set[str] = set()
-    for item in payload:
+    for item in raw_list:
         if not isinstance(item, dict):
             continue
         pid = str(item.get("id") or item.get("provider") or "").strip()[:64]
@@ -156,9 +159,54 @@ def parse_llm_profiles(raw: str) -> tuple[LLMProfile, ...]:
                 max_tokens=int(
                     item.get("max_tokens") if item.get("max_tokens") is not None else 8192
                 ),
+                thinking_level=str(item.get("thinking_level") or "off").strip().lower() or "off",
             )
         )
     return tuple(profiles)
+
+
+def parse_hidden_picker_models(raw: str) -> tuple[str, ...]:
+    """解析隐藏在聊天模型选择器里的 ``profile_id::model_id`` 或 ``profile_id::*`` 列表。"""
+    if not raw or not raw.strip():
+        return ()
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return ()
+    if not isinstance(payload, dict):
+        return ()
+    raw_hidden = payload.get("hidden_picker_models")
+    if not isinstance(raw_hidden, list):
+        return ()
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for item in raw_hidden:
+        if not isinstance(item, str):
+            continue
+        key = item.strip()[:240]
+        if key and "::" in key and key not in seen:
+            seen.add(key)
+            cleaned.append(key)
+    return tuple(cleaned)
+
+
+def serialize_llm_profiles(
+    profiles: tuple[LLMProfile, ...],
+    hidden_picker_models: tuple[str, ...] = (),
+) -> str:
+    """序列化多套餐档案与聊天选择器可见性配置到数据库字段。"""
+    if not profiles and not hidden_picker_models:
+        return ""
+    profile_dicts = [p.to_dict() for p in profiles]
+    if hidden_picker_models:
+        return json.dumps(
+            {
+                "profiles": profile_dicts,
+                "hidden_picker_models": list(hidden_picker_models),
+            },
+            ensure_ascii=False,
+        )
+    return json.dumps(profile_dicts, ensure_ascii=False)
 
 
 @dataclass(frozen=True)
@@ -174,11 +222,6 @@ class AIConfig:
     embedding_model: str
     embedding_api_key: str
     embedding_dim: int
-    rerank_provider: str = ""
-    rerank_base_url: str = ""
-    rerank_model: str = ""
-    rerank_api_key: str = ""
-    rerank_enabled: bool = False
     role_models: dict[str, str] = field(default_factory=dict)
     # wire 协议：openai（/chat/completions）/ responses（/responses）/ anthropic（/messages）
     llm_protocol: str = "openai"
@@ -194,6 +237,10 @@ class AIConfig:
     # 当前激活的模型套餐 ID 与已保存的多套餐列表
     llm_profile_id: str = ""
     llm_profiles: tuple[LLMProfile, ...] = ()
+    # 聊天模型选择器中隐藏的条目（"profile_id::model_id" 或 "profile_id::*"）
+    hidden_picker_models: tuple[str, ...] = ()
+    # 默认思考强度档位：off | low | medium | high
+    llm_thinking_level: str = "off"
 
     @property
     def effective_web_fetch_url(self) -> str:
@@ -253,26 +300,6 @@ class AIConfig:
             return True
         return bool(self.embedding_api_key.strip()) or not self.embedding_requires_key
 
-    @property
-    def rerank_requires_key(self) -> bool:
-        preset = get_rerank_provider(self.rerank_provider)
-        return preset.requires_key if preset else True
-
-    @property
-    def rerank_configured(self) -> bool:
-        if not self.rerank_provider or not self.rerank_base_url or not self.rerank_model:
-            return False
-        # 重排序 Key 允许复用对话模型的 Key。
-        return (
-            bool(self.rerank_api_key.strip() or self.llm_api_key.strip())
-            or not self.rerank_requires_key
-        )
-
-    @property
-    def rerank_api_style(self) -> str:
-        preset = get_rerank_provider(self.rerank_provider)
-        return preset.api_style if preset else "openai"
-
 
 def normalize_role_models(raw_map: dict[str, str] | None) -> dict[str, str]:
     """规范化角色模型路由映射：key 转小写、去首尾空白、过滤空值并限制键值长度。"""
@@ -306,24 +333,22 @@ def parse_role_models(raw: str) -> dict[str, str]:
 
 def _infer_provider(base_url: str) -> str:
     url = (base_url or "").lower()
-    if "qianwenaiapi" in url:
-        return "qwen"
-    if "dashscope" in url:
-        return "qwen-dashscope"
-    if "xf-yun.com" in url or "xfyun" in url:
-        return "xfyun"
+    if "anthropic" in url:
+        return "anthropic"
+    if "openrouter.ai" in url:
+        return "openrouter"
     if "deepseek" in url:
         return "deepseek"
+    if "moonshot.cn" in url:
+        return "moonshotai-cn"
     if "moonshot" in url:
-        return "moonshot"
-    if "bigmodel" in url:
-        return "zhipu"
+        return "moonshotai"
+    if "bigmodel.cn" in url:
+        return "zai-coding-cn"
+    if "api.z.ai" in url:
+        return "zai"
     if "openai.com" in url:
         return "openai"
-    if "siliconflow" in url:
-        return "siliconflow"
-    if "127.0.0.1" in url or "localhost" in url:
-        return "ollama"
     return "custom"
 
 
@@ -344,12 +369,6 @@ def env_config() -> AIConfig:
         embedding_model=settings.embedding_model,
         embedding_api_key=settings.openai_api_key,
         embedding_dim=settings.embedding_dim,
-        # 重排序默认关闭，只在 Settings 里显式开启后才参与检索。
-        rerank_provider="",
-        rerank_base_url="",
-        rerank_model="",
-        rerank_api_key="",
-        rerank_enabled=False,
         role_models=parse_role_models(settings.llm_role_models),
         web_fetch_url=normalize_web_fetch_url(settings.web_fetch_url),
         web_fetch_api_key=settings.web_fetch_api_key,

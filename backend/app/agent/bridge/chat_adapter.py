@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -21,6 +22,7 @@ from app.agent.compaction.text_utils import sanitize_model_text
 from app.core import metrics
 from app.core.config import settings
 from app.core.db import SessionLocal
+from app.core.security import redact_secrets
 from app.ai.stream import HttpModelProvider, ModelProvider
 from app.ai.types import AgentMessage, TextDelta, ThinkingDelta
 from app.agent.agent import AgentRuntime
@@ -94,6 +96,24 @@ def _summarize_tool_args(args: dict[str, Any]) -> str:
         return ", ".join(parts)[:180]
     raw = json.dumps(args, ensure_ascii=False)
     return raw[:180]
+
+
+def _extract_tool_output_preview(content: str) -> str:
+    """从工具输出提取紧凑的可读预览，供前端单步展开查看详情。"""
+    raw = str(content or "").strip()
+    if not raw:
+        return ""
+    try:
+        obj = json.loads(raw)
+    except json.JSONDecodeError:
+        return redact_secrets(raw)[:1200]
+    if not isinstance(obj, dict):
+        return redact_secrets(raw)[:1200]
+    for key in ("output", "stdout", "stderr", "error", "blocked_reason", "content", "summary"):
+        val = obj.get(key)
+        if isinstance(val, str) and val.strip():
+            return redact_secrets(val.strip())[:1200]
+    return redact_secrets(json.dumps(obj, ensure_ascii=False, indent=2))[:1200]
 
 
 def _summarize_tool_result(content: str, is_error: bool) -> str:
@@ -255,6 +275,7 @@ async def stream_chat_events(
                     index_job_id=prepared.index_job_id,
                     mcp_tools=mcp_mapping,
                     emit_event=_emit_custom,
+                    thinking_level=prepared.thinking_level,
                 ):
                     merged_queue.put_nowait(("agent", ev))
                 merged_queue.put_nowait(("done", None))
@@ -264,7 +285,11 @@ async def stream_chat_events(
                 merged_queue.put_nowait(("done", exc))
 
         producer_task = asyncio.create_task(_producer())
-        buffered_turn_deltas: list[str] = []
+        round_seq = 0
+        round_thinking_chunks: list[str] = []
+        round_thinking_start: float | None = None
+        round_text_chunks: list[str] = []
+        last_tool_round_text = ""
 
         try:
             while True:
@@ -290,19 +315,67 @@ async def stream_chat_events(
                 if isinstance(ev, MessageUpdateEvent):
                     se = ev.stream_event
                     if isinstance(se, ThinkingDelta) and se.delta:
+                        if round_thinking_start is None:
+                            round_thinking_start = time.perf_counter()
+                        round_thinking_chunks.append(se.delta)
                         yield "part", {"kind": "reasoning", "text": se.delta}
                     elif isinstance(se, TextDelta) and se.delta:
-                        buffered_turn_deltas.append(se.delta)
+                        round_text_chunks.append(se.delta)
                         content += se.delta
                         yield "delta", {"text": se.delta}
                 elif isinstance(ev, MessageEndEvent):
+                    if round_thinking_chunks:
+                        think_dur = round(
+                            max(0.01, time.perf_counter() - (round_thinking_start or time.perf_counter())),
+                            2,
+                        )
+                        think_text = "".join(round_thinking_chunks)
+                        think_step = {
+                            "id": f"think-{round_seq}",
+                            "tool": "thinking",
+                            "kind": "reasoning",
+                            "text": think_text,
+                            "status": "done",
+                            "duration_s": think_dur,
+                        }
+                        steps.append(think_step)
+                        yield "step", dict(think_step)
+
                     txt = sanitize_model_text(ev.message.text_content())
                     if txt:
                         last_assistant_text = txt
-                    if not ev.message.tool_calls() and txt and not buffered_turn_deltas:
-                        content += txt
-                        yield "delta", {"text": txt}
-                    buffered_turn_deltas.clear()
+
+                    if ev.message.tool_calls():
+                        round_text = sanitize_model_text("".join(round_text_chunks) or txt).strip()
+                        if round_text:
+                            note_step = {
+                                "id": f"note-{round_seq}",
+                                "tool": "text",
+                                "kind": "text",
+                                "text": round_text,
+                                "status": "done",
+                            }
+                            steps.append(note_step)
+                            yield "part", {
+                                "kind": "promote_text",
+                                "id": note_step["id"],
+                                "text": round_text,
+                            }
+                            last_tool_round_text = round_text
+                        # 工具轮前的过渡性叙述已收编入交错工作流，不作为最终回答正文累计
+                        content = ""
+                    else:
+                        if txt and not round_text_chunks:
+                            content += txt
+                            yield "delta", {"text": txt}
+                        elif not content and txt:
+                            content = txt
+
+                    round_seq += 1
+                    round_thinking_chunks.clear()
+                    round_thinking_start = None
+                    round_text_chunks.clear()
+
                     stats = prepared.context_stats
                     stats["tokens_in"] = stats.get("tokens_in", 0) + ev.usage.input_tokens
                     stats["tokens_out"] = stats.get("tokens_out", 0) + ev.usage.output_tokens
@@ -321,13 +394,17 @@ async def stream_chat_events(
                 elif isinstance(ev, ToolExecutionEndEvent):
                     status = "error" if ev.result.is_error else "done"
                     summary = _summarize_tool_result(ev.result.content, ev.result.is_error)
+                    output_preview = _extract_tool_output_preview(ev.result.content)
+                    duration_s = round(ev.duration_s, 3)
                     step_payload: dict[str, Any] = {
                         "id": ev.tool_call.id,
                         "tool": ev.tool_call.name,
                         "status": status,
                         "summary": summary,
-                        "duration_s": round(ev.duration_s, 3),
+                        "duration_s": duration_s,
                     }
+                    if output_preview:
+                        step_payload["output"] = output_preview
                     for key in (
                         "diff",
                         "returncode",
@@ -347,7 +424,16 @@ async def stream_chat_events(
                         if existing.get("id") == ev.tool_call.id:
                             existing["status"] = status
                             existing["summary"] = summary
-                            for key in ("diagnostics", "checkpoint_id", "diff", "returncode"):
+                            existing["duration_s"] = duration_s
+                            if output_preview:
+                                existing["output"] = output_preview
+                            for key in (
+                                "diagnostics",
+                                "checkpoint_id",
+                                "diff",
+                                "returncode",
+                                "enforcement",
+                            ):
                                 if key in ev.result.details:
                                     existing[key] = ev.result.details[key]
                             break
@@ -357,8 +443,8 @@ async def stream_chat_events(
                     if not content:
                         content = f"模型请求失败：{ev.error}"
 
-            if not content and last_assistant_text:
-                content = last_assistant_text
+            if not content:
+                content = last_assistant_text or last_tool_round_text
         except asyncio.CancelledError:
             producer_task.cancel()
             await asyncio.shield(_persist_partial_answer(prepared, content, steps, persisted))

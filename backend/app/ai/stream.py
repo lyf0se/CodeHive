@@ -19,7 +19,11 @@ from typing import Any
 
 import httpx
 
-from app.ai.capabilities import ModelCapabilities, resolve_capabilities
+from app.ai.capabilities import (
+    ModelCapabilities,
+    clamp_thinking_level,
+    resolve_capabilities,
+)
 from app.ai.catalog import get_llm_provider
 from app.ai.credentials import resolve_credential_provider
 from app.ai.http import get_http_client, parse_retry_after
@@ -238,6 +242,13 @@ def _to_responses_input(messages: Sequence[LLMMessage]) -> list[dict[str, Any]]:
     return items
 
 
+_THINKING_BUDGETS: dict[str, int] = {
+    "low": 2048,
+    "medium": 8192,
+    "high": 16384,
+}
+
+
 def build_wire_request(
     *,
     protocol: str,
@@ -252,23 +263,39 @@ def build_wire_request(
     auth_headers: dict[str, str] | None = None,
     capabilities: ModelCapabilities | None = None,
     stream: bool = True,
+    thinking_level: str | None = None,
 ) -> tuple[str, dict[str, str], dict[str, Any]]:
     """构造完整的 HTTP 请求三元组 ``(url, headers, payload)``。"""
     proto = _normalize_protocol(protocol)
     preset = get_llm_provider(config.llm_provider)
     extra_body = dict(preset.extra_body) if preset is not None else {}
+    preset_headers = dict(preset.headers) if preset is not None else {}
+    compat = preset.compat if preset is not None else None
     effective_temp = (
         None if (capabilities is not None and capabilities.is_reasoning_model) else temperature
     )
     use_cache = bool(capabilities is not None and capabilities.supports_prompt_cache)
+    raw_thinking = thinking_level if thinking_level is not None else config.llm_thinking_level
+    clamped_thinking = (
+        clamp_thinking_level(capabilities, raw_thinking) if capabilities is not None else "off"
+    )
 
     if proto == "anthropic":
+        effective_max_tokens = max_tokens or 8192
+        if clamped_thinking != "off":
+            budget = _THINKING_BUDGETS.get(clamped_thinking, 8192)
+            effective_max_tokens = max(effective_max_tokens, budget + 1024)
         payload: dict[str, Any] = {
             "model": model,
             "messages": _to_anthropic_messages(messages),
-            "max_tokens": max_tokens or 8192,
+            "max_tokens": effective_max_tokens,
             "stream": stream,
         }
+        if clamped_thinking != "off":
+            budget = min(_THINKING_BUDGETS.get(clamped_thinking, 8192), effective_max_tokens - 256)
+            if budget >= 1024:
+                payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
+                effective_temp = None
         if system_prompt.strip():
             if use_cache:
                 payload["system"] = [
@@ -300,12 +327,15 @@ def build_wire_request(
                     {"type": "none"} if tool_choice == "none" else {"type": "auto"}
                 )
         payload.update(extra_body)
-        headers = {
-            "x-api-key": config.llm_api_key,
+        headers: dict[str, str] = {
+            **preset_headers,
             "anthropic-version": _ANTHROPIC_VERSION,
             "content-type": "application/json",
-            **(auth_headers or {}),
         }
+        if (getattr(config, "llm_auth_type", "api_key") or "api_key").lower() == "api_key":
+            headers["x-api-key"] = config.llm_api_key
+        if auth_headers:
+            headers.update(auth_headers)
         return _endpoint(config.llm_base_url, "/v1/messages"), headers, payload
 
     if proto == "responses":
@@ -314,6 +344,8 @@ def build_wire_request(
             "input": _to_responses_input(messages),
             "stream": stream,
         }
+        if clamped_thinking != "off":
+            payload["reasoning"] = {"effort": clamped_thinking}
         if system_prompt.strip():
             payload["instructions"] = system_prompt
         if effective_temp is not None:
@@ -334,30 +366,47 @@ def build_wire_request(
                 payload["tool_choice"] = tool_choice
         payload.update(extra_body)
         headers = {
+            **preset_headers,
             "Authorization": f"Bearer {config.llm_api_key}",
             "content-type": "application/json",
             **(auth_headers or {}),
         }
         return _endpoint(config.llm_base_url, "/v1/responses"), headers, payload
 
-    # 默认 OpenAI Chat Completions 协议
+    # 默认 OpenAI Chat Completions 协议（结合 compat 声明式差异参数）
+    thinking_fmt = compat.thinking_format if compat is not None else "openai"
+    max_tokens_field = compat.max_tokens_field if compat is not None else "max_tokens"
     payload = {
         "model": model,
         "messages": _to_openai_messages(messages, system_prompt=system_prompt),
         "stream": stream,
     }
+    if clamped_thinking != "off":
+        if thinking_fmt == "openrouter":
+            payload["reasoning"] = {"effort": clamped_thinking}
+        elif thinking_fmt == "zai":
+            payload["thinking"] = {"type": "enabled"}
+        elif thinking_fmt == "qwen":
+            payload["enable_thinking"] = True
+        else:
+            payload["reasoning_effort"] = clamped_thinking
+    elif thinking_fmt == "zai":
+        payload["thinking"] = {"type": "disabled"}
     if stream:
         payload["stream_options"] = {"include_usage": True}
     if effective_temp is not None:
         payload["temperature"] = effective_temp
     if max_tokens is not None:
-        payload["max_tokens"] = max_tokens
+        payload[max_tokens_field] = max_tokens
     if tools:
         payload["tools"] = list(tools)
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
     payload.update(extra_body)
+    if clamped_thinking != "off" and "enable_thinking" in payload:
+        payload["enable_thinking"] = True
     headers = {
+        **preset_headers,
         "Authorization": f"Bearer {config.llm_api_key}",
         "content-type": "application/json",
         **(auth_headers or {}),
@@ -387,6 +436,7 @@ class ModelProvider(ABC):
         max_tokens: int | None = None,
         role: str | None = "chat",
         abort_event: asyncio.Event | None = None,
+        thinking_level: str | None = None,
     ) -> AsyncIterator[StreamEvent]:
         """流式产出 ``StreamEvent``，并在结束时产出一个 ``StreamEnd`` 或 ``StreamError``。"""
         if False:  # pragma: no cover
@@ -440,6 +490,7 @@ class HttpModelProvider(ModelProvider):
         max_tokens: int | None = None,
         role: str | None = "chat",
         abort_event: asyncio.Event | None = None,
+        thinking_level: str | None = None,
     ) -> AsyncIterator[StreamEvent]:
         cfg = self.config
         if not cfg.llm_configured:
@@ -471,6 +522,7 @@ class HttpModelProvider(ModelProvider):
             auth_headers=auth_headers,
             capabilities=caps,
             stream=True,
+            thinking_level=thinking_level,
         )
 
         # 仅在尚未向下游发出有效增量前执行有限重试，保证不会重复吐出部分内容。

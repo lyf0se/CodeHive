@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Literal
 
 from app.ai.model_directory import (
     DEFAULT_CONTEXT_TOKENS,
@@ -15,15 +16,28 @@ from app.ai.model_directory import (
     suggest_max_output_tokens,
 )
 
+ThinkingLevel = Literal["off", "low", "medium", "high"]
+THINKING_LEVELS: tuple[ThinkingLevel, ...] = ("off", "low", "medium", "high")
+
 DEFAULT_CODING_CONTEXT_TOKENS = 128_000
 DEFAULT_CODING_MIN_OUTPUT_TOKENS = 8_192
 HIGH_OUTPUT_TOKENS = 16_384
 
-# 使用路径/连字符/冒号等词段边界匹配推理模型，避免把 gpt-4o / llama3.1 / coder 误判为推理模型。
+# 使用路径/连字符/冒号等词段边界匹配推理/混合推理模型，避免把 gpt-4o / llama3.1 误判。
 _REASONING_MODEL_RE = re.compile(
     r"(?:^|[/:\-_])(?:o[134]|qwq|r1|reasoner|thinking)(?:$|[/:\-_])"
     r"|deepseek[-_]?reasoner"
-    r"|deepseek[-_]?r1",
+    r"|deepseek[-_]?r1"
+    r"|claude[-_]?(?:3[-_.]?7|sonnet[-_]?4|opus[-_]?4|haiku[-_]?4)"
+    r"|gemini[-_]?2\.5"
+    r"|qwen3"
+    r"|spark[-_]?x"
+    r"|kimi[-_]?k2"
+    r"|deepseek[-_]?v4"
+    r"|deepseek[-_]?flash"
+    r"|glm[-_]?(?:4\.7|5)"
+    r"|mimo[-_]?v2"
+    r"|ring[-_]?2",
     re.IGNORECASE,
 )
 
@@ -67,6 +81,24 @@ class ModelCapabilities:
     supports_prompt_cache: bool
     is_reasoning_model: bool
     supports_parallel_tool_calls: bool
+    supported_thinking_levels: tuple[ThinkingLevel, ...] = ("off",)
+
+
+def normalize_thinking_level(raw: str | None, *, default: ThinkingLevel = "off") -> ThinkingLevel:
+    """规范化思考强度档位，非法输入回落到默认值。"""
+    cleaned = str(raw or "").strip().lower()
+    if cleaned in THINKING_LEVELS:
+        return cleaned  # type: ignore[return-value]
+    return default
+
+
+def clamp_thinking_level(caps: ModelCapabilities, level: str | None) -> ThinkingLevel:
+    """按模型自身支持的能力档位裁剪思考深度（不支持推理的模型固定回落为 ``off``）。"""
+    normalized = normalize_thinking_level(level)
+    supported = caps.supported_thinking_levels or (("off",) if not caps.is_reasoning_model else THINKING_LEVELS)
+    if normalized in supported:
+        return normalized
+    return supported[-1] if normalized != "off" else "off"
 
 
 def _is_reasoning_model(model: str) -> bool:
@@ -126,10 +158,15 @@ def resolve_capabilities(
     protocol: str = "openai",
     catalog_context: int | None = None,
     catalog_max_output: int | None = None,
+    catalog_reasoning: bool | None = None,
 ) -> ModelCapabilities:
     """结合模型目录元数据与命名特征推导模型能力画像。"""
     normalized_model = (model or "").strip()
-    is_reasoning = _is_reasoning_model(normalized_model)
+    is_reasoning = (
+        bool(catalog_reasoning)
+        if catalog_reasoning is not None
+        else _is_reasoning_model(normalized_model)
+    )
     context_window = _resolve_context_window(normalized_model, catalog_context)
     max_output = _resolve_max_output_tokens(
         normalized_model, catalog_max_output, is_reasoning=is_reasoning
@@ -137,10 +174,13 @@ def resolve_capabilities(
     supports_cache = _supports_prompt_cache(normalized_model, provider, protocol)
     supports_parallel = _supports_parallel_tool_calls(normalized_model)
 
+    supported_thinking = THINKING_LEVELS if is_reasoning else ("off",)
+
     return ModelCapabilities(
         context_window=context_window,
         max_output_tokens=max_output,
         supports_prompt_cache=supports_cache,
         is_reasoning_model=is_reasoning,
         supports_parallel_tool_calls=supports_parallel,
+        supported_thinking_levels=supported_thinking,
     )

@@ -48,7 +48,7 @@ export interface UsageSummary {
 }
 
 /** 模型目录（CR·模型配置）：供应商下已登记的模型与元数据。 */
-export type ModelModality = "chat" | "vision" | "embedding" | "rerank";
+export type ModelModality = "chat" | "vision" | "embedding";
 
 export interface ModelEntry {
   id: string;
@@ -68,6 +68,8 @@ export interface ModelFetchItem {
   suggested_modality: ModelModality;
   suggested_context_tokens: number | null;
   suggested_max_output_tokens: number | null;
+  display_name?: string;
+  is_reasoning?: boolean | null;
 }
 
 export interface ModelFetchResult {
@@ -526,11 +528,16 @@ export interface AIProvider {
   default_model: string;
   supports_dimensions: boolean;
   custom: boolean;
+  /** 默认线协议（openai | responses | anthropic）。 */
+  protocol?: string;
+  /** 分组类别（primary | gateway | global | domestic | local）。 */
+  category?: string;
   /** 未填密钥时依次尝试的环境变量名。 */
   env_keys?: string[];
 }
 
 export type LLMAuthType = "api_key" | "oauth" | "none";
+export type ThinkingLevel = "off" | "low" | "medium" | "high";
 
 export interface LLMProfileView {
   id: string;
@@ -545,8 +552,12 @@ export interface LLMProfileView {
   auth_type: LLMAuthType;
   temperature: number;
   max_tokens: number;
+  thinking_level?: ThinkingLevel;
   configured: boolean;
   active: boolean;
+  context_window?: number;
+  is_reasoning?: boolean;
+  supported_thinking_levels?: ThinkingLevel[];
 }
 
 export interface LLMConfigView {
@@ -560,6 +571,10 @@ export interface LLMConfigView {
   api_key_hint: string | null;
   temperature: number;
   max_tokens: number;
+  thinking_level?: ThinkingLevel;
+  context_window?: number;
+  is_reasoning?: boolean;
+  supported_thinking_levels?: ThinkingLevel[];
   configured: boolean;
   /** wire 协议：openai | responses | anthropic */
   protocol: string;
@@ -582,19 +597,13 @@ export interface LLMConfig {
   protocol?: string;
   auth_type?: LLMAuthType;
   role_models?: Record<string, string>;
+  thinking_level?: ThinkingLevel;
 }
 
 export interface AIConfigUpdate {
   llm?: LLMConfig;
   delete_profile_id?: string;
   embedding?: { provider: string; base_url?: string; model?: string; api_key?: string };
-  rerank?: {
-    provider: string;
-    base_url?: string;
-    model?: string;
-    api_key?: string;
-    enabled?: boolean;
-  };
   web_fetch?: {
     url?: string;
     api_key?: string;
@@ -602,7 +611,7 @@ export interface AIConfigUpdate {
 }
 
 export interface AITestRequest extends AIConfigUpdate {
-  target: "llm" | "embedding" | "rerank" | "web_fetch";
+  target: "llm" | "embedding" | "web_fetch";
 }
 
 export interface EmbeddingConfigView {
@@ -615,16 +624,6 @@ export interface EmbeddingConfigView {
   configured: boolean;
 }
 
-export interface RerankConfigView {
-  provider: string;
-  base_url: string;
-  model: string;
-  api_key_set: boolean;
-  api_key_hint: string | null;
-  enabled: boolean;
-  configured: boolean;
-}
-
 export interface WebFetchConfigView {
   url: string;
   api_key_set: boolean;
@@ -632,13 +631,68 @@ export interface WebFetchConfigView {
   configured: boolean;
 }
 
+export interface ModelSwitchRequest {
+  profile_id?: string;
+  provider: string;
+  model: string;
+  thinking_level?: ThinkingLevel;
+}
+
+export interface RegisteredModelView {
+  profile_id: string;
+  profile_name: string;
+  provider: string;
+  model_id: string;
+  label: string;
+  base_url: string;
+  protocol: string;
+  auth_type: string;
+  source: string;
+  configured: boolean;
+  active: boolean;
+  api_key_hint: string | null;
+  thinking_level: ThinkingLevel;
+  context_window: number;
+  max_output_tokens: number;
+  is_reasoning: boolean;
+  supports_prompt_cache: boolean;
+  supported_thinking_levels: ThinkingLevel[];
+  visible_in_picker?: boolean;
+}
+
+export interface RegisteredProviderGroupView {
+  profile_id: string;
+  name: string;
+  provider: string;
+  base_url: string;
+  protocol: string;
+  auth_type: string;
+  source: string;
+  configured: boolean;
+  active: boolean;
+  api_key_hint: string | null;
+  thinking_level: ThinkingLevel;
+  live_synced?: boolean;
+  hidden_in_picker?: boolean;
+  models: RegisteredModelView[];
+}
+
+export interface AIRegistryView {
+  active_profile_id: string;
+  active_provider: string;
+  active_model: string;
+  active_thinking_level: ThinkingLevel;
+  hidden_picker_models?: string[];
+  groups: RegisteredProviderGroupView[];
+}
+
 export interface AIConfig {
   llm: LLMConfigView;
   llm_profiles?: LLMProfileView[];
+  hidden_picker_models?: string[];
   embedding: EmbeddingConfigView;
-  rerank: RerankConfigView;
   web_fetch?: WebFetchConfigView;
-  catalog: { llm: AIProvider[]; embedding: AIProvider[]; rerank: AIProvider[] };
+  catalog: { llm: AIProvider[]; embedding: AIProvider[] };
 }
 
 export interface AITestResult {

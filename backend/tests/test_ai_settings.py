@@ -3,9 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from app.ai.catalog import RERANK_PROVIDERS
 from app.ai.runtime import AIConfig
-from app.schemas.ai import AIConfigUpdate, EmbeddingConfigIn, LLMConfigIn, RerankConfigIn
+from app.schemas.ai import AIConfigUpdate, EmbeddingConfigIn, LLMConfigIn
 from app.services.ai_settings_service import build_draft, view_of
 
 
@@ -23,109 +22,6 @@ def _base() -> AIConfig:
         embedding_api_key="sk-embed-secret",
         embedding_dim=1024,
     )
-
-
-def test_rerank_defaults_off() -> None:
-    config = _base()
-    assert config.rerank_enabled is False
-    assert config.rerank_configured is False
-
-
-def test_apply_rerank_preset_fills_url_and_model() -> None:
-    config = build_draft(
-        _base(),
-        AIConfigUpdate(
-            rerank=RerankConfigIn(provider="dashscope-rerank", api_key="sk-rr", enabled=True)
-        ),
-    )
-
-    assert config.rerank_provider == "dashscope-rerank"
-    assert config.rerank_base_url.endswith("/text-rerank/text-rerank")
-    assert config.rerank_model == "qwen3-rerank"
-    assert config.rerank_api_key == "sk-rr"
-    assert config.rerank_enabled is True
-    assert config.rerank_configured is True
-    assert config.rerank_api_style == "dashscope"
-
-
-def test_rerank_provider_switch_without_key_is_rejected() -> None:
-    """换 rerank 供应商 = 换 base_url；省略 key 会把已存（或回退的 LLM）密钥送到新主机。"""
-    from app.core.errors import AppError
-
-    current = build_draft(
-        _base(),
-        AIConfigUpdate(
-            rerank=RerankConfigIn(provider="dashscope-rerank", api_key="sk-rr", enabled=True)
-        ),
-    )
-    with pytest.raises(AppError) as excinfo:
-        build_draft(
-            current,
-            AIConfigUpdate(rerank=RerankConfigIn(provider="siliconflow-rerank", enabled=False)),
-        )
-    assert excinfo.value.code == "base_url_key_required"
-
-
-def test_rerank_provider_switch_with_key_keeps_new_key() -> None:
-    current = build_draft(
-        _base(),
-        AIConfigUpdate(
-            rerank=RerankConfigIn(provider="dashscope-rerank", api_key="sk-rr", enabled=True)
-        ),
-    )
-    updated = build_draft(
-        current,
-        AIConfigUpdate(
-            rerank=RerankConfigIn(provider="siliconflow-rerank", api_key="sk-sf", enabled=False)
-        ),
-    )
-
-    assert updated.rerank_api_key == "sk-sf"
-    assert updated.rerank_enabled is False
-    assert updated.rerank_api_style == "openai"
-
-
-def test_rerank_url_change_requires_key_even_without_stored_rerank_key() -> None:
-    """rerank 未存 key 时调用会回退到 LLM key（kb/rerank.py），同样不许换主机。"""
-    from dataclasses import replace as dc_replace
-
-    from app.core.errors import AppError
-
-    config = dc_replace(_base(), rerank_api_key="")
-    with pytest.raises(AppError) as excinfo:
-        build_draft(
-            config,
-            AIConfigUpdate(rerank=RerankConfigIn(provider="dashscope-rerank", enabled=True)),
-        )
-    assert excinfo.value.code == "base_url_key_required"
-
-
-def test_view_masks_rerank_key_and_lists_catalog() -> None:
-    config = build_draft(
-        _base(),
-        AIConfigUpdate(
-            rerank=RerankConfigIn(
-                provider="dashscope-rerank", api_key="sk-1234567890", enabled=True
-            )
-        ),
-    )
-    view = view_of(config)
-
-    assert view.rerank.enabled is True
-    assert view.rerank.configured is True
-    assert view.rerank.api_key_set is True
-    assert view.rerank.api_key_hint == "••••7890"
-    assert "sk-1234567890" not in view.model_dump_json()
-    assert [item.id for item in view.catalog["rerank"]] == [item.id for item in RERANK_PROVIDERS]
-
-
-def test_unknown_rerank_provider_is_rejected() -> None:
-    import pytest
-
-    from app.core.errors import AppError
-
-    with pytest.raises(AppError):
-        build_draft(_base(), AIConfigUpdate(rerank=RerankConfigIn(provider="nope")))
 
 
 # --------------------------------------------------------------- base_url guards
@@ -227,20 +123,19 @@ def test_loopback_base_url_stays_allowed_for_ollama() -> None:
 
 
 def test_env_api_key_falls_back_to_provider_env(monkeypatch) -> None:
-    """界面留空时按供应商的 env_keys 读取环境变量（对齐 DSH 的环境凭据）。"""
+    """界面留空时按供应商的 env_keys 读取环境变量。"""
     from app.services.ai_settings_service import _env_api_key
 
-    monkeypatch.delenv("XFYUN_API_KEY", raising=False)
-    monkeypatch.setenv("SPARK_API_KEY", "sk-from-env")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "sk-from-env")
 
-    assert _env_api_key("xfyun") == "sk-from-env"
-    assert _env_api_key("openai") == ""  # 该供应商没有声明 env_keys
+    assert _env_api_key("anthropic") == "sk-from-env"
+    assert _env_api_key("custom") == ""  # 自定义网关没有声明 env_keys
     assert _env_api_key("not-a-provider") == ""
 
 
 def test_multiple_llm_profiles_preserve_keys_and_switch_models() -> None:
     """多模型套餐：新增第二个套餐不会覆盖第一个套餐的密钥，且可在已保存套餐间无损切换。"""
-    from app.services.ai_settings_service import view_of
 
     # 1. 保存第一套套餐（讯飞星火免费套餐，包含 spark-x2.6 与 spark-lite）
     cfg1 = build_draft(

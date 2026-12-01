@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { Minus, Plus, RotateCcw, X } from "lucide-react";
 import { marked, Renderer } from "marked";
 import type { Tokens } from "marked";
 
 import { useI18n } from "@/i18n";
+import { useSmoothText } from "@/lib/useSmoothText";
 import { cn } from "@/lib/utils";
 
 function escapeHtml(value: string): string {
@@ -26,6 +27,65 @@ const EXPAND_ICON =
  * and links are limited to http(s) / mailto. Everything else is marked's own
  * escaped output.
  */
+/**
+ * 流式渲染保护：临时补齐未闭合的围栏代码块和行内反引号，避免输出中途出现整块闪烁或原始符号泄露。
+ */
+export function stabilizeStreamingMarkdown(raw: string): string {
+  if (!raw) return raw;
+  const lines = raw.split("\n");
+  let activeFence: string | null = null;
+  for (const line of lines) {
+    const match = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (!match) continue;
+    const fenceChar = match[1][0];
+    const fenceLen = match[1].length;
+    if (!activeFence) {
+      activeFence = match[1];
+    } else if (activeFence[0] === fenceChar && fenceLen >= activeFence.length && /^\s*[`~]+\s*$/.test(line)) {
+      activeFence = null;
+    }
+  }
+  if (activeFence) {
+    const trailing = raw.endsWith("\n") ? "" : "\n";
+    return `${raw}${trailing}${activeFence}`;
+  }
+
+  // 未处于代码块围栏内时，检查末行是否存在未闭合的单个行内反引号
+  const lastNewline = raw.lastIndexOf("\n");
+  const lastLine = lastNewline >= 0 ? raw.slice(lastNewline + 1) : raw;
+  const singleTicks = (lastLine.match(/(?<!\\)(?<!`)`(?!`)/g) ?? []).length;
+  if (singleTicks % 2 === 1) {
+    return `${raw}\``;
+  }
+  return raw;
+}
+
+/**
+ * 将流式 Markdown 切分为已定稿的顶层前置块与末尾活跃块，
+ * 以便流式阶段仅重解析末尾活跃块、冻结前置块 DOM，避免全篇 O(N²) 闪跳。
+ */
+export function splitMarkdownBlocks(source: string): string[] {
+  if (!source) return [];
+  try {
+    const tokens = marked.lexer(source, { gfm: true, breaks: true });
+    const blocks: string[] = [];
+    for (const token of tokens) {
+      const raw = token.raw ?? "";
+      if (!raw) continue;
+      if (token.type === "space") {
+        if (blocks.length > 0) {
+          blocks[blocks.length - 1] += raw;
+        }
+        continue;
+      }
+      blocks.push(raw);
+    }
+    return blocks.length > 0 ? blocks : [source];
+  } catch {
+    return [source];
+  }
+}
+
 class SafeRenderer extends Renderer {
   override html({ text }: Tokens.HTML | Tokens.Tag): string {
     return escapeHtml(text);
@@ -42,7 +102,7 @@ class SafeRenderer extends Renderer {
     return `<a href="${escapeHtml(href)}"${titleAttr} target="_blank" rel="noreferrer noopener">${label}</a>`;
   }
 
-  /** Fenced ```mermaid blocks become placeholders that the effect below draws. */
+  /** Fenced ```mermaid blocks become placeholders that the effect below draws; regular code fences get a copyable header. */
   override code(token: Tokens.Code): string {
     const language = (token.lang ?? "").trim().split(/\s+/)[0].toLowerCase();
     if (language === "mermaid") {
@@ -53,7 +113,16 @@ class SafeRenderer extends Renderer {
         "</div>"
       );
     }
-    return super.code(token);
+    const label = escapeHtml(language || "code");
+    const preHtml = super.code(token);
+    return (
+      '<div class="md-code-block">' +
+      `<div class="md-code-head"><span class="md-code-lang">${label}</span>` +
+      '<button type="button" class="md-code-copy" data-copy-code="true">复制</button>' +
+      "</div>" +
+      preHtml +
+      "</div>"
+    );
   }
 }
 
@@ -65,7 +134,41 @@ function currentTheme(): "light" | "dark" {
   return document.documentElement.dataset.theme === "light" ? "light" : "dark";
 }
 
-export function Markdown({
+function parseMarkdownHtml(source: string): string {
+  try {
+    return marked.parse(source, {
+      renderer,
+      gfm: true,
+      breaks: true,
+      async: false,
+    }) as string;
+  } catch {
+    return escapeHtml(source);
+  }
+}
+
+const MarkdownChunk = memo(function MarkdownChunk({
+  source,
+  isTail = false,
+}: {
+  source: string;
+  isTail?: boolean;
+}) {
+  const html = useMemo(() => {
+    const normalized = isTail ? stabilizeStreamingMarkdown(source) : source;
+    return parseMarkdownHtml(normalized);
+  }, [source, isTail]);
+
+  return (
+    <div
+      className={cn("md-chunk", isTail && "md-stream-tail")}
+      // Output only contains tags marked itself emitted; raw HTML is escaped above.
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+});
+
+export const Markdown = memo(function Markdown({
   content,
   streaming = false,
   className,
@@ -80,18 +183,15 @@ export function Markdown({
   const [diagram, setDiagram] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
 
-  const html = useMemo(() => {
-    try {
-      return marked.parse(content, {
-        renderer,
-        gfm: true,
-        breaks: true,
-        async: false,
-      }) as string;
-    } catch {
-      return escapeHtml(content);
-    }
-  }, [content]);
+  const smoothContent = useSmoothText(content, streaming);
+  const streamBlocks = useMemo(
+    () => (streaming ? splitMarkdownBlocks(smoothContent) : []),
+    [streaming, smoothContent],
+  );
+  const staticHtml = useMemo(
+    () => (streaming ? "" : parseMarkdownHtml(content)),
+    [streaming, content],
+  );
 
   // Diagrams need to be redrawn when the app theme flips.
   useEffect(() => {
@@ -146,7 +246,7 @@ export function Markdown({
     return () => {
       cancelled = true;
     };
-  }, [html, theme, streaming]);
+  }, [staticHtml, theme, streaming]);
 
   useEffect(() => {
     if (!diagram) return;
@@ -171,14 +271,55 @@ export function Markdown({
   const zoomBy = (delta: number) =>
     setZoom((value) => Math.min(3, Math.max(0.5, Math.round((value + delta) * 100) / 100)));
 
+  const handleContainerClick = (event: MouseEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement;
+    const copyBtn = target.closest<HTMLButtonElement>("[data-copy-code]");
+    if (copyBtn) {
+      const codeEl = copyBtn.closest(".md-code-block")?.querySelector("pre code");
+      const rawCode = codeEl?.textContent ?? "";
+      if (rawCode && typeof navigator !== "undefined" && navigator.clipboard) {
+        void navigator.clipboard.writeText(rawCode).then(() => {
+          copyBtn.dataset.copied = "true";
+          copyBtn.textContent = "已复制";
+          window.setTimeout(() => {
+            if (copyBtn.isConnected) {
+              delete copyBtn.dataset.copied;
+              copyBtn.textContent = "复制";
+            }
+          }, 1500);
+        });
+      }
+      return;
+    }
+    openDiagram(event);
+  };
+
+  if (streaming) {
+    return (
+      <div
+        ref={container}
+        className={cn("md is-streaming", className)}
+        onClick={handleContainerClick}
+      >
+        {streamBlocks.map((block, index) => (
+          <MarkdownChunk
+            key={index}
+            source={block}
+            isTail={index === streamBlocks.length - 1}
+          />
+        ))}
+      </div>
+    );
+  }
+
   return (
     <>
       <div
         ref={container}
-        className={cn("md", streaming && "is-streaming", className)}
-        onClick={openDiagram}
+        className={cn("md", className)}
+        onClick={handleContainerClick}
         // Output only contains tags marked itself emitted; raw HTML is escaped above.
-        dangerouslySetInnerHTML={{ __html: html }}
+        dangerouslySetInnerHTML={{ __html: staticHtml }}
       />
 
       {diagram ? (
@@ -249,4 +390,4 @@ export function Markdown({
       ) : null}
     </>
   );
-}
+});

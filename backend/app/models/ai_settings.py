@@ -43,12 +43,6 @@ class AISettings(Base, TimestampMixin):
     embedding_api_key: Mapped[str] = mapped_column(Text, nullable=False, default="")
     embedding_dim: Mapped[int] = mapped_column(Integer, nullable=False, default=1024)
 
-    rerank_provider: Mapped[str] = mapped_column(String(48), nullable=False, default="")
-    rerank_base_url: Mapped[str] = mapped_column(String(400), nullable=False, default="")
-    rerank_model: Mapped[str] = mapped_column(String(160), nullable=False, default="")
-    rerank_api_key: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    rerank_enabled: Mapped[bool] = mapped_column(nullable=False, default=False)
-
     # 网页/文档抓取（web_fetch）默认使用 DeepSeek 官方 Fetch API，支持自定义 API 路径与密钥
     web_fetch_url: Mapped[str] = mapped_column(
         String(400), nullable=False, default="https://api.deepseek.com/v1/tools/fetch"

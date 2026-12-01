@@ -40,7 +40,7 @@ from app.kb.freshness import FreshnessReport, check_files as kb_check_files
 from app.kb.gitignore import GitIgnoreMatcher
 from app.kb.hot_graph import _norm_path, get_hot_graph, get_index_scheduler
 from app.kb.patch import PatchError, apply_patch as apply_unified_patch, strip_code_fence
-from app.kb.retrieval import SEARCH_MODES, hybrid_search, pack_context, rerank_preferred
+from app.kb.retrieval import SEARCH_MODES, hybrid_search, pack_context
 from app.models.index import RepoFile
 
 from .approval import extract_write_paths
@@ -747,7 +747,6 @@ async def _exec_search_code(args: dict[str, Any], ctx: ExtensionContext) -> Tool
             query,
             top_k=top_k,
             mode=mode,  # type: ignore[arg-type]
-            rerank=rerank_preferred(),
         )
         if hits:
             unique_paths = list(dict.fromkeys(h.path for h in hits if h.path))

@@ -1,0 +1,396 @@
+"""多 Provider 模型注册表、跨供应商消息转换与思考强度档位测试。"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from app.agent.agent import AgentRuntime
+from app.agent.pipeline import convert_to_llm, normalize_tool_call_id
+from app.ai.capabilities import clamp_thinking_level, resolve_capabilities
+from app.ai.registry import ModelRegistry
+from app.ai.runtime import AIConfig, LLMProfile, env_config
+from app.ai.stream import ModelProvider, build_wire_request
+from app.ai.types import AgentMessage, StreamEnd, StreamStart, ThinkingBlock, ToolCallBlock
+from app.core.db import get_db
+from app.main import app as fastapi_app
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+def _base_config() -> AIConfig:
+    cfg = env_config()
+    return replace(
+        cfg,
+        llm_provider="deepseek",
+        llm_base_url="https://api.deepseek.com/v1",
+        llm_model="deepseek-reasoner",
+        llm_api_key="sk-ds-12345678",
+        llm_protocol="openai",
+        llm_thinking_level="medium",
+        llm_profile_id="plan-ds",
+        llm_profiles=(
+            LLMProfile(
+                id="plan-ds",
+                name="DeepSeek 主力",
+                provider="deepseek",
+                base_url="https://api.deepseek.com/v1",
+                model="deepseek-reasoner",
+                models=("deepseek-reasoner", "deepseek-chat"),
+                api_key="sk-ds-12345678",
+                protocol="openai",
+                thinking_level="medium",
+            ),
+            LLMProfile(
+                id="plan-ollama",
+                name="本地 Ollama",
+                provider="ollama",
+                base_url="http://127.0.0.1:11434/v1",
+                model="qwen2.5-coder:7b",
+                models=("qwen2.5-coder:7b",),
+                auth_type="none",
+                protocol="openai",
+            ),
+        ),
+    )
+
+
+def test_registry_merges_profiles_and_env_providers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-env-9999")
+    registry = ModelRegistry.from_config(_base_config())
+    groups = registry.groups()
+    group_ids = [g.profile_id for g in groups]
+
+    assert "plan-ds" in group_ids
+    assert "plan-ollama" in group_ids
+    assert "openai" in group_ids  # 来自环境变量自动发现
+
+    env_openai = next(g for g in groups if g.profile_id == "openai")
+    assert env_openai.source == "env"
+    assert env_openai.configured is True
+    assert env_openai.api_key_hint == "••••9999"
+
+    nxt = registry.cycle_next("plan-ds", "deepseek-reasoner")
+    assert nxt is not None and nxt.model_id == "deepseek-chat"
+
+
+def test_clamp_thinking_level_and_wire_request_injection() -> None:
+    ds_caps = resolve_capabilities("deepseek-reasoner", provider="deepseek")
+    assert ds_caps.is_reasoning_model is True
+    assert clamp_thinking_level(ds_caps, "high") == "high"
+
+    legacy_caps = resolve_capabilities("gpt-4o", provider="openai")
+    assert legacy_caps.is_reasoning_model is False
+    assert clamp_thinking_level(legacy_caps, "high") == "off"
+
+    cfg = _base_config()
+    msg = [AgentMessage.user("你好").to_llm_message() if False else None]
+    del msg
+    llm_msgs = convert_to_llm([AgentMessage.user("测试推理参数")])
+
+    _, _, openai_payload = build_wire_request(
+        protocol="openai",
+        config=cfg,
+        model="deepseek-reasoner",
+        messages=llm_msgs,
+        system_prompt="SYS",
+        capabilities=ds_caps,
+        thinking_level="high",
+    )
+    assert openai_payload["reasoning_effort"] == "high"
+
+    _, _, resp_payload = build_wire_request(
+        protocol="responses",
+        config=cfg,
+        model="o3-mini",
+        messages=llm_msgs,
+        system_prompt="SYS",
+        capabilities=resolve_capabilities("o3-mini", provider="openai"),
+        thinking_level="medium",
+    )
+    assert resp_payload["reasoning"] == {"effort": "medium"}
+
+    _, _, ant_payload = build_wire_request(
+        protocol="anthropic",
+        config=cfg,
+        model="claude-sonnet-4-5",
+        messages=llm_msgs,
+        system_prompt="SYS",
+        capabilities=resolve_capabilities("claude-sonnet-4-5", provider="anthropic", protocol="anthropic"),
+        thinking_level="low",
+    )
+    assert ant_payload["thinking"] == {"type": "enabled", "budget_tokens": 2048}
+    assert "temperature" not in ant_payload
+
+
+def test_cross_provider_convert_to_llm_normalizes_tool_ids_and_thinking() -> None:
+    long_pipe_id = "call_12345|fc_" + ("x" * 60)
+    norm_id = normalize_tool_call_id(long_pipe_id, protocol="openai")
+    assert len(norm_id) <= 40
+    assert "|" not in norm_id
+
+    # 短合法 ID 保持不变
+    assert normalize_tool_call_id("call-1") == "call-1"
+
+    history = [
+        AgentMessage.user("分析代码"),
+        AgentMessage(
+            role="assistant",
+            blocks=[
+                ThinkingBlock(thinking="来自 Anthropic 的秘密推演", signature="sig_anthropic_xyz"),
+                ToolCallBlock(id=long_pipe_id, name="read_file", arguments={"path": "app.py"}),
+            ],
+            metadata={"provider": "anthropic", "model": "claude-sonnet-4-5"},
+        ),
+        AgentMessage.tool_result(
+            tool_call_id=long_pipe_id,
+            tool_name="read_file",
+            content='{"ok": true}',
+        ),
+        AgentMessage(
+            role="assistant",
+            blocks=[ThinkingBlock(thinking="历史纯思考结论", signature="sig_old")],
+            metadata={"provider": "anthropic", "model": "claude-sonnet-4-5"},
+        ),
+    ]
+
+    llm_msgs = convert_to_llm(
+        history,
+        target_provider="openai",
+        target_model="gpt-4o",
+        target_protocol="openai",
+    )
+    assistant_call_msg = next(m for m in llm_msgs if m.role == "assistant" and m.tool_calls)
+    tool_msg = next(m for m in llm_msgs if m.role == "tool")
+    assert assistant_call_msg.tool_calls[0].id == norm_id
+    assert tool_msg.tool_call_id == norm_id
+    # 跨模型纯思考消息转换为普通文本，不丢上下文也不带原厂签名
+    assert any(m.role == "assistant" and m.content == "历史纯思考结论" for m in llm_msgs)
+
+
+@pytest.mark.asyncio
+async def test_runtime_records_model_and_thinking_changes_in_session_tree(tmp_path) -> None:
+    class _SpyProvider(ModelProvider):
+        def __init__(self) -> None:
+            self.seen_thinking: list[str | None] = []
+
+        async def stream(self, messages, *, thinking_level: str | None = None, **kwargs):
+            del messages, kwargs
+            self.seen_thinking.append(thinking_level)
+            yield StreamStart(model="spy")
+            yield StreamEnd(message=AgentMessage.assistant(text="ok"))
+
+    spy = _SpyProvider()
+    rt = AgentRuntime(workspace_root=tmp_path, provider=spy, conversation_id="conv-tree")
+    _ = [ev async for ev in rt.prompt("第一轮", thinking_level="low")]
+    _ = [ev async for ev in rt.prompt("第二轮", thinking_level="high")]
+
+    assert spy.seen_thinking == ["low", "high"]
+    kinds = [e.kind for e in rt.session.get_branch()]
+    assert "model_change" in kinds
+    assert kinds.count("thinking_level_change") == 2
+
+
+@pytest.mark.asyncio
+async def test_api_registry_and_switch_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+    from app.ai.runtime import set_config
+    from app.services import ai_settings_service
+
+    set_config(_base_config())
+
+    class _FakeSession:
+        def __init__(self) -> None:
+            self._rows: dict[tuple[type, object], object] = {}
+
+        async def get(self, model_cls, key):
+            return self._rows.get((model_cls, key))
+
+        def add(self, obj) -> None:
+            pk = getattr(obj, "id", "default")
+            self._rows[(type(obj), pk)] = obj
+
+        async def commit(self) -> None:
+            return None
+
+        async def refresh(self, obj, *args, **kwargs) -> None:
+            del args, kwargs
+            if getattr(obj, "updated_at", None) is None:
+                from datetime import datetime, timezone
+
+                obj.updated_at = datetime.now(timezone.utc)
+            return None
+
+    fake_session = _FakeSession()
+
+    async def _noop_apply_directory(session, cfg):
+        del session
+        return cfg
+
+    monkeypatch.setattr(ai_settings_service, "_apply_model_directory", _noop_apply_directory)
+
+    async def _override_db():
+        yield fake_session
+
+    fastapi_app.dependency_overrides[get_db] = _override_db
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=fastapi_app),
+            base_url="http://test",
+        ) as client:
+            reg_resp = await client.get("/api/ai/registry")
+            assert reg_resp.status_code == 200
+            reg_data = reg_resp.json()
+            assert reg_data["active_model"] == "deepseek-reasoner"
+            assert reg_data["active_thinking_level"] == "medium"
+
+            sw_resp = await client.post(
+                "/api/ai/switch",
+                json={
+                    "profile_id": "plan-ds",
+                    "provider": "deepseek",
+                    "model": "deepseek-chat",
+                    "thinking_level": "low",
+                },
+            )
+            assert sw_resp.status_code == 200
+            sw_data = sw_resp.json()
+            assert sw_data["llm"]["model"] == "deepseek-chat"
+            assert sw_data["llm"]["thinking_level"] == "off"  # deepseek-chat 非推理模型自动裁剪为 off
+    finally:
+        fastapi_app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_registry_refresh_endpoint_and_provider_compat_wire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+    from app.ai import model_directory
+    from app.ai.capabilities import resolve_capabilities
+    from app.ai.runtime import set_config
+    from app.ai.stream import build_wire_request
+
+    set_config(_base_config())
+
+    class _FakeResp:
+        status_code = 200
+        text = ""
+
+        def __init__(self, data: dict) -> None:
+            self._data = data
+
+        def json(self) -> dict:
+            return self._data
+
+    class _FakeClient:
+        async def get(self, url, headers=None):
+            del headers
+            if "openrouter" in url:
+                return _FakeResp({"data": [{"id": "live/openrouter-model"}]})
+            if "deepseek" in url:
+                return _FakeResp(
+                    {"data": [{"id": "deepseek-chat"}, {"id": "deepseek-reasoner"}]}
+                )
+            return _FakeResp({"data": []})
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setattr(model_directory, "get_http_client", lambda: _FakeClient())
+    model_directory.clear_live_models_cache()
+
+    class _FakeSession:
+        def __init__(self) -> None:
+            self._rows: dict[tuple[type, object], object] = {}
+
+        async def get(self, model_cls, key):
+            return self._rows.get((model_cls, key))
+
+        def add(self, obj) -> None:
+            pk = getattr(obj, "id", "default")
+            self._rows[(type(obj), pk)] = obj
+
+        async def commit(self) -> None:
+            return None
+
+        async def refresh(self, obj, *args, **kwargs) -> None:
+            del args, kwargs
+            if getattr(obj, "updated_at", None) is None:
+                from datetime import datetime, timezone
+
+                obj.updated_at = datetime.now(timezone.utc)
+            return None
+
+    fake_session = _FakeSession()
+
+    async def _override_db():
+        yield fake_session
+
+    fastapi_app.dependency_overrides[get_db] = _override_db
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=fastapi_app),
+            base_url="http://test",
+        ) as client:
+            resp = await client.post("/api/ai/registry/refresh", json={"force": True})
+            assert resp.status_code == 200
+            data = resp.json()
+            or_group = next(g for g in data["groups"] if g["provider"] == "openrouter")
+            assert or_group["live_synced"] is True
+            # env 分组实时拉取非空时直接替换预设列表，不再混入未返回模型
+            assert [m["model_id"] for m in or_group["models"]] == ["live/openrouter-model"]
+
+            # 切换聊天选择器可见性并持久化
+            vis_resp = await client.post(
+                "/api/ai/picker-visibility",
+                json={"profile_id": "plan-ds", "model_id": "deepseek-chat", "visible": False},
+            )
+            assert vis_resp.status_code == 200
+            vis_data = vis_resp.json()
+            assert "plan-ds::deepseek-chat" in vis_data["hidden_picker_models"]
+            ds_group = next(g for g in vis_data["groups"] if g["profile_id"] == "plan-ds")
+            ds_chat = next(m for m in ds_group["models"] if m["model_id"] == "deepseek-chat")
+            assert ds_chat["visible_in_picker"] is False
+    finally:
+        fastapi_app.dependency_overrides.clear()
+        model_directory.clear_live_models_cache()
+
+    # 验证供应商 compat 与静态 header 注入
+    from dataclasses import replace
+
+    base = _base_config()
+    zai_cfg = replace(
+        base,
+        llm_provider="zai",
+        llm_base_url="https://api.z.ai/api/coding/paas/v4",
+        llm_model="glm-5.2",
+        llm_api_key="sk-zai",
+        llm_thinking_level="medium",
+    )
+    caps = resolve_capabilities("glm-5.2", provider="zai")
+    _, _, zai_payload = build_wire_request(
+        protocol="openai",
+        config=zai_cfg,
+        model="glm-5.2",
+        messages=[],
+        system_prompt="hi",
+        capabilities=caps,
+        thinking_level="medium",
+    )
+    assert zai_payload.get("thinking") == {"type": "enabled"}
+
+    nv_cfg = replace(
+        base,
+        llm_provider="nvidia",
+        llm_base_url="https://integrate.api.nvidia.com/v1",
+        llm_model="deepseek-ai/deepseek-r1",
+        llm_api_key="sk-nv",
+    )
+    _, nv_headers, _ = build_wire_request(
+        protocol="openai",
+        config=nv_cfg,
+        model="deepseek-ai/deepseek-r1",
+        messages=[],
+        system_prompt="hi",
+    )
+    assert nv_headers.get("NVCF-POLL-SECONDS") == "3600"
