@@ -20,6 +20,7 @@ from app.agent.events import (
     AutoRetryStartEvent,
     ErrorEvent,
     MessageEndEvent,
+    RetryEvent,
 )
 from app.agent.loop import _abortable_sleep, run_agent_loop
 from app.agent.tools.base import ToolRegistry
@@ -32,6 +33,7 @@ from app.ai.types import (
     StreamError,
     StreamEvent,
     TextDelta,
+    ToolCallBlock,
     Usage,
 )
 
@@ -338,10 +340,11 @@ class _FakeRuntime:
             yield event
 
 
-@pytest.mark.asyncio
-async def test_auto_retry_events_are_mapped_to_sse(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+async def _collect_chat_sse(
+    events: list[Any],
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[str, dict[str, Any]]]:
     async def _load_mcp(_root: Any, _registry: Any) -> dict[str, Any]:
         return {}
 
@@ -359,23 +362,6 @@ async def test_auto_retry_events_are_mapped_to_sse(
     monkeypatch.setattr(chat_adapter, "SessionLocal", lambda: _FakeSessionContext())
     monkeypatch.setattr(chat_adapter, "_save_assistant_db", _save_assistant)
 
-    runtime = _FakeRuntime(
-        [
-            AutoRetryStartEvent(
-                attempt=1,
-                max_attempts=2,
-                delay_s=0.5,
-                reason="LLM HTTP 429",
-            ),
-            AutoRetryEndEvent(attempt=1, status="succeeded"),
-            MessageEndEvent(
-                message=AgentMessage.assistant(text="ok"),
-                usage=Usage(),
-                stop_reason="stop",
-            ),
-        ],
-        tmp_path,
-    )
     prepared = SimpleNamespace(
         conversation_id="conv-1",
         citations=[],
@@ -399,15 +385,38 @@ async def test_auto_retry_events_are_mapped_to_sse(
         thinking_level=None,
     )
     provider = SimpleNamespace(configured=True)
-
-    emitted: list[tuple[str, dict[str, Any]]] = [
+    return [
         (event, payload)
         async for event, payload in chat_adapter.stream_chat_events(
             prepared,
-            runtime=runtime,
+            runtime=_FakeRuntime(events, tmp_path),
             provider=provider,
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_auto_retry_events_are_mapped_to_sse(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    emitted = await _collect_chat_sse(
+        [
+            AutoRetryStartEvent(
+                attempt=1,
+                max_attempts=2,
+                delay_s=0.5,
+                reason="LLM HTTP 429",
+            ),
+            AutoRetryEndEvent(attempt=1, status="succeeded"),
+            MessageEndEvent(
+                message=AgentMessage.assistant(text="ok"),
+                usage=Usage(),
+                stop_reason="stop",
+            ),
+        ],
+        tmp_path,
+        monkeypatch,
+    )
 
     names = [name for name, _payload in emitted]
     assert "auto_retry_start" in names
@@ -417,3 +426,38 @@ async def test_auto_retry_events_are_mapped_to_sse(
     assert start_payload["max_attempts"] == 2
     end_payload = next(payload for name, payload in emitted if name == "auto_retry_end")
     assert end_payload["status"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_retry_event_clears_failed_tool_round_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    failed_tool_text = "FAILED_TOOL_ROUND_TEXT"
+    emitted = await _collect_chat_sse(
+        [
+            MessageEndEvent(
+                message=AgentMessage.assistant(
+                    text=failed_tool_text,
+                    tool_calls=[
+                        ToolCallBlock(
+                            id="c1", name="read_file", arguments={"path": "a.py"}
+                        )
+                    ],
+                ),
+                usage=Usage(),
+                stop_reason="tool_use",
+            ),
+            RetryEvent(reason="length", attempt=1),
+            MessageEndEvent(
+                message=AgentMessage.assistant(),
+                usage=Usage(),
+                stop_reason="stop",
+            ),
+        ],
+        tmp_path,
+        monkeypatch,
+    )
+
+    done = next(payload for name, payload in emitted if name == "done")
+    # 失败尝试的工具轮过渡文本不能通过 last_tool_round_text 回填到最终回答。
+    assert failed_tool_text not in done["content"]

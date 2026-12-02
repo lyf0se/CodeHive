@@ -1,7 +1,8 @@
 """聊天 SSE 适配器与新内核执行桥接。
 
 把核心运行时事件（``AgentEvent``）翻译为前端侧栏兼容的 SSE 事件格式
-（``meta / part / step / delta / approval / question / persisted / done / error``），
+（``meta / part / step / delta / approval / question / compaction / retry /
+auto_retry_start / auto_retry_end / persisted / done / error``），
 并在结束或取消时安全落库到现有 Postgres ``Message`` / ``Conversation`` 表。
 """
 
@@ -453,9 +454,11 @@ async def stream_chat_events(
                     }
                 elif isinstance(ev, RetryEvent):
                     # 失败尝试的流式正文已通过 delta 发出，重试前清空累计，
-                    # 避免与恢复后的完整回答拼接。
+                    # 避免与恢复后的完整回答拼接；工具轮过渡文本也可能被
+                    # done.content 的兜底回填，必须一并清理。
                     content = ""
                     last_assistant_text = ""
+                    last_tool_round_text = ""
                     round_text_chunks.clear()
                     round_thinking_chunks.clear()
                     yield "retry", {"reason": ev.reason, "attempt": ev.attempt}
@@ -463,6 +466,7 @@ async def stream_chat_events(
                     # mid-stream 断流同样可能已发出部分正文，重试前清空累计。
                     content = ""
                     last_assistant_text = ""
+                    last_tool_round_text = ""
                     round_text_chunks.clear()
                     round_thinking_chunks.clear()
                     yield "auto_retry_start", {
