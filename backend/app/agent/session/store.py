@@ -70,6 +70,7 @@ class JsonlSessionStore:
         summary: str,
         first_kept_entry_id: str,
         tokens_before: int = 0,
+        file_ops: dict[str, Any] | None = None,
         parent_id: str | None = None,
     ) -> SessionEntry:
         with self._lock:
@@ -77,6 +78,7 @@ class JsonlSessionStore:
                 summary=summary,
                 first_kept_entry_id=first_kept_entry_id,
                 tokens_before=tokens_before,
+                file_ops=file_ops,
                 parent_id=parent_id,
             )
             self._write_line(entry)

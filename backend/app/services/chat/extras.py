@@ -53,8 +53,13 @@ async def compact_conversation(
     conversation_id: uuid.UUID,
     *,
     keep_recent: int = 4,
+    custom_instructions: str = "",
 ) -> dict[str, Any]:
-    """把除最近若干条之外的对话压缩成摘要，写回 summary / summary_count。"""
+    """把除最近若干条之外的对话压缩成摘要，写回 summary / summary_count。
+
+    ``custom_instructions`` 对应 ``/compact <instructions>``：作为额外关注点追加到
+    压缩提示词，长度超限时截断。
+    """
     from app.ai.gateway import LLMGateway
 
     conversation = await _conversation(db, workspace_id, conversation_id)
@@ -69,10 +74,14 @@ async def compact_conversation(
 
     head = messages[: len(messages) - keep_recent]
     transcript = "\n".join(f"{item.role}: {item.content}" for item in head)
+    prompt = transcript[:12000]
+    focus = (custom_instructions or "").strip()[:2000]
+    if focus:
+        prompt = f"{prompt}\n\n额外关注点（必须纳入摘要）：\n{focus}"
     result = await LLMGateway().complete(
         [
             {"role": "system", "content": COMPACT_SYSTEM},
-            {"role": "user", "content": transcript[:12000]},
+            {"role": "user", "content": prompt},
         ],
         temperature=0,
     )

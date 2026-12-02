@@ -6,7 +6,10 @@
 2. ``tool_result``：对输出执行密钥脱敏、超长溢出落盘补底与提示词注入扫描；
 3. ``context``：仅操作传入的临时副本序列，绝不直接改写会话树原记录，也绝不在
    消息中间插入 ``system`` 角色；按 55%（语义微裁剪）与 75%（四段式交接单 +
-   写入 ``SessionTree.append_compaction`` 锚点）两级水位自动压缩。
+   写入 ``SessionTree.append_compaction`` 锚点）两级水位自动压缩。75% 压缩优先按
+   ``keep_recent_tokens`` 反向扫描切点，超大单 Turn 允许在 assistant / tool_result
+   边界分裂为「前缀摘要 + 保留后缀」，并把结构化 ``file_ops`` 持久化到压缩锚点，
+   供后续压缩累积合并。
 """
 
 from __future__ import annotations
@@ -17,7 +20,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from app.agent.compaction.compaction import MAX_SUMMARY_CHARS
+from app.agent.compaction.compaction import (
+    DEFAULT_KEEP_RECENT_TOKENS,
+    MAX_SUMMARY_CHARS,
+    FileOps,
+    find_token_cut_index,
+    message_tokens,
+)
 from app.agent.compaction.context_stats import approx_tokens, summarize
 from app.agent.compaction.prompt_guard import scan_untrusted
 from app.agent.extensions.api import (
@@ -206,11 +215,18 @@ def mask_stale_tool_observations(
     )
 
 
-def build_deterministic_handoff(messages: Sequence[AgentMessage]) -> str:
-    """无外网依赖地确定性抽取四段式工程交接单，保证 75% 压缩永远可用。"""
+def build_deterministic_handoff(
+    messages: Sequence[AgentMessage],
+    *,
+    file_ops: FileOps | None = None,
+    split_turn: bool = False,
+) -> str:
+    """无外网依赖地确定性抽取四段式工程交接单，保证 75% 压缩永远可用。
+
+    ``file_ops`` 传入跨压缩累积后的文件台账；未传时从当前消息现场提取。
+    ``split_turn`` 为真时追加分裂说明，提示模型前缀摘要与保留后缀的边界。
+    """
     goals: list[str] = []
-    edited_files: list[str] = []
-    read_files: list[str] = []
     errors: list[str] = []
 
     for msg in messages:
@@ -218,49 +234,55 @@ def build_deterministic_handoff(messages: Sequence[AgentMessage]) -> str:
             txt = msg.text_content().strip()
             if txt:
                 goals.append(txt[:240])
-        elif msg.role == "assistant":
-            for tc in msg.tool_calls():
-                path = str(tc.arguments.get("path") or "").strip()
-                if tc.name in {"write_file", "edit_file", "apply_patch"} and path:
-                    if path not in edited_files:
-                        edited_files.append(path)
-                elif tc.name == "read_file" and path:
-                    if path not in read_files:
-                        read_files.append(path)
         elif msg.role == "tool_result":
             for tr in msg.tool_results():
                 if tr.is_error:
                     snippet = tr.content.strip().splitlines()[0][:200] if tr.content else "error"
                     errors.append(f"{tr.tool_name}: {snippet}")
 
+    ops = file_ops if file_ops is not None else FileOps.from_messages(messages)
+    read_files, modified_files, deleted_files = ops.final_lists()
+    change_lines = [f"- {p}" for p in modified_files[:15]]
+    if deleted_files:
+        change_lines.extend(f"- 已删除 {p}" for p in deleted_files[:10])
+
     sections = [
         "1. 【核心目标与约束】：\n"
         + ("\n".join(f"- {g}" for g in goals[:3]) if goals else "- 延续当前会话工程任务"),
         "2. 【已完成变更文件】：\n"
-        + ("\n".join(f"- {p}" for p in edited_files[:15]) if edited_files else "- （暂无落盘修改）"),
+        + ("\n".join(change_lines) if change_lines else "- （暂无落盘修改）"),
         "3. 【已查阅关键文件】：\n"
         + ("\n".join(f"- {p}" for p in read_files[:20]) if read_files else "- （无）"),
         "4. 【排障台账与最近报错】：\n"
         + ("\n".join(f"- {e}" for e in errors[-5:]) if errors else "- （暂无未解决错误）"),
     ]
-    return "\n\n".join(sections)[:MAX_SUMMARY_CHARS]
+    text = "\n\n".join(sections)
+    if split_turn:
+        text = "（本轮在 assistant / tool_result 边界分裂：以下摘要覆盖较早部分，最近后缀保持原样）\n" + text
+    return text[:MAX_SUMMARY_CHARS]
 
 
 def _estimate_messages_tokens(
     system_prompt: str, messages: Sequence[AgentMessage]
 ) -> int:
-    total = approx_tokens(system_prompt)
-    for msg in messages:
-        if not msg.model_visible:
-            continue
-        total += approx_tokens(msg.text_content())
-        for tc in msg.tool_calls():
-            total += approx_tokens(tc.name) + approx_tokens(
-                json.dumps(tc.arguments, ensure_ascii=False)
-            )
-        for tr in msg.tool_results():
-            total += approx_tokens(tr.content)
-    return total
+    return approx_tokens(system_prompt) + sum(message_tokens(msg) for msg in messages)
+
+
+def _previous_file_ops(ctx: ExtensionContext) -> FileOps:
+    """读取上一次压缩累积的文件台账（会话树优先，兼容仅内存 state 的场景）。"""
+    ops = FileOps()
+    session = ctx.session
+    if session is not None:
+        try:
+            branch = session.get_branch()
+        except Exception:
+            branch = []
+        for entry in reversed(branch):
+            if entry.kind == "compaction":
+                ops.merge(FileOps.from_dict(entry.payload.get("file_ops")))
+                break
+    ops.merge(FileOps.from_dict(ctx.state.get("compaction_file_ops")))
+    return ops
 
 
 def _safe_recent_split_index(
@@ -296,8 +318,15 @@ def compact_messages_if_needed(
     low_ratio: float = 0.55,
     high_ratio: float = 0.75,
     keep_recent_rounds: int = 4,
+    keep_recent_tokens: int = DEFAULT_KEEP_RECENT_TOKENS,
 ) -> list[AgentMessage]:
-    """按 55% 微裁剪 / 75% 交接单压缩两级水位处理上下文。"""
+    """按 55% 微裁剪 / 75% 交接单压缩两级水位处理上下文。
+
+    切点选择以 token 预算为主：从最新消息反向累加，保留约 ``keep_recent_tokens``
+    的最近后缀；``keep_recent_rounds`` 作为上限安全约束，避免预算过大时保留过多
+    历史导致压缩不推进。若单个 Turn 本身超过预算，切点会落在该 Turn 的
+    assistant / tool_result 边界（前缀摘要 + 保留后缀），不再直接放弃压缩。
+    """
     budget = max(1000, int(ctx.context_window_tokens or 128_000))
     tokens_before = _estimate_messages_tokens(ctx.system_prompt, messages)
     if tokens_before < int(budget * low_ratio):
@@ -309,13 +338,29 @@ def compact_messages_if_needed(
         ctx.state["masked_observations"] = True
         return trimmed  # type: ignore[return-value]
 
-    split_idx = _safe_recent_split_index(trimmed, keep_recent_rounds=keep_recent_rounds)
-    if split_idx <= 0:
+    # 保留预算不得超过窗口一半：既保证压缩后留出足够输出空间，也避免小窗口下
+    # ``keep_recent_tokens`` 大于整段上下文而直接放弃压缩。
+    effective_keep_tokens = min(
+        max(1, int(keep_recent_tokens)), max(1, int(budget * 0.5))
+    )
+    token_cut = find_token_cut_index(trimmed, effective_keep_tokens)
+    round_cut = _safe_recent_split_index(trimmed, keep_recent_rounds=keep_recent_rounds)
+    split_idx = max(token_cut, round_cut)
+    if split_idx <= 0 or split_idx >= len(trimmed):
         return trimmed  # type: ignore[return-value]
 
     older = trimmed[:split_idx]
     recent = trimmed[split_idx:]
-    summary = build_deterministic_handoff(older)
+    if not older:
+        return trimmed  # type: ignore[return-value]
+
+    # 切在 assistant 消息上意味着本轮被分裂；其后的 tool_result 与后续步骤原样保留。
+    split_turn = recent[0].role == "assistant"
+    file_ops = _previous_file_ops(ctx).copy().record_messages(older)
+    file_ops_payload = file_ops.to_dict()
+    summary = build_deterministic_handoff(
+        older, file_ops=file_ops, split_turn=split_turn
+    )
 
     if ctx.session is not None:
         first_kept_id = ""
@@ -333,12 +378,15 @@ def compact_messages_if_needed(
             summary=summary,
             first_kept_entry_id=first_kept_id,
             tokens_before=tokens_before,
+            file_ops=file_ops_payload,
         )
 
+    # 无 session 的场景（如单测直接调用）仍需跨多次压缩合并文件台账。
+    ctx.state["compaction_file_ops"] = file_ops_payload
     ctx.state["compacted"] = True
     handoff_msg = AgentMessage.user(
         f"【早期对话工程交接单】\n{summary}",
-        metadata={"compaction": True, "reminder": True},
+        metadata={"compaction": True, "reminder": True, "split_turn": split_turn},
     )
     return [handoff_msg, *recent]
 

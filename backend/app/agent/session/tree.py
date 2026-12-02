@@ -216,17 +216,18 @@ class SessionTree:
         summary: str,
         first_kept_entry_id: str,
         tokens_before: int = 0,
+        file_ops: dict[str, Any] | None = None,
         parent_id: str | None = None,
     ) -> SessionEntry:
-        return self.append(
-            "compaction",
-            {
-                "summary": summary,
-                "first_kept_entry_id": first_kept_entry_id,
-                "tokens_before": tokens_before,
-            },
-            parent_id=parent_id,
-        )
+        payload: dict[str, Any] = {
+            "summary": summary,
+            "first_kept_entry_id": first_kept_entry_id,
+            "tokens_before": tokens_before,
+        }
+        if file_ops:
+            # 结构化文件台账随压缩锚点持久化，供后续压缩累积合并。
+            payload["file_ops"] = file_ops
+        return self.append("compaction", payload, parent_id=parent_id)
 
     def branch(self, target_entry_id: str | None) -> str | None:
         """将当前活跃游标切换至任意历史节点（``None`` 表示从根重新分支）。"""

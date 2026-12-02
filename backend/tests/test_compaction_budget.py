@@ -1,0 +1,341 @@
+"""Token 预算切分、大 Turn 分裂与增量文件台账压缩测试。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from app.agent.compaction.compaction import (
+    FileOps,
+    find_token_cut_index,
+    message_tokens,
+    summarize,
+)
+from app.agent.extensions.api import ExtensionContext
+from app.agent.extensions.builtin.compaction_ext import compact_messages_if_needed
+from app.agent.session.store import JsonlSessionStore
+from app.ai.types import AgentMessage, ToolCallBlock
+
+
+def _round(
+    index: int,
+    *,
+    tool: str = "read_file",
+    path: str = "",
+    patch: str = "",
+    result_chars: int = 400,
+) -> list[AgentMessage]:
+    """构造一轮 assistant 工具调用 + tool_result。"""
+    arguments: dict[str, Any] = {"patch": patch} if tool == "apply_patch" else {"path": path}
+    assistant = AgentMessage.assistant(
+        tool_calls=[ToolCallBlock(id=f"call-{index}", name=tool, arguments=arguments)]
+    )
+    result = AgentMessage.tool_result(
+        tool_call_id=f"call-{index}",
+        tool_name=tool,
+        content='{"ok": true}' + "Z" * result_chars,
+    )
+    return [assistant, result]
+
+
+def _append_round(
+    session: JsonlSessionStore,
+    messages: list[AgentMessage],
+    index: int,
+    **kwargs: Any,
+) -> None:
+    for message in _round(index, **kwargs):
+        session.append_message(message)
+        messages.append(message)
+
+
+def test_token_cut_index_keeps_recent_budget_without_splitting_pairs() -> None:
+    messages: list[AgentMessage] = [AgentMessage.user("目标：按 token 预算切分长对话")]
+    for index in range(8):
+        messages.extend(_round(index, path=f"mod_{index}.py"))
+
+    cut = find_token_cut_index(messages, keep_recent_tokens=350)
+
+    assert 0 < cut < len(messages)
+    # 切点只能落在 user / assistant，绝不撕裂 tool_call 与 tool_result。
+    assert messages[cut].role in {"user", "assistant"}
+    kept_tokens = sum(message_tokens(message) for message in messages[cut:])
+    assert kept_tokens <= 350
+
+
+def test_oversized_single_turn_splits_at_tool_boundary(tmp_path: Path) -> None:
+    messages = [
+        AgentMessage.user("修复巨型模块"),
+        AgentMessage.assistant(
+            tool_calls=[ToolCallBlock(id="big", name="read_file", arguments={"path": "huge.py"})]
+        ),
+        AgentMessage.tool_result(
+            tool_call_id="big",
+            tool_name="read_file",
+            content="A" * 8000,
+        ),
+    ]
+    session = JsonlSessionStore(tmp_path / "split.jsonl", session_id="split").tree
+    for message in messages:
+        session.append_message(message)
+
+    ctx = ExtensionContext(
+        workspace_root=tmp_path,
+        session=session,
+        system_prompt="STATIC",
+        context_window_tokens=1000,
+    )
+    compacted = compact_messages_if_needed(
+        messages, ctx, keep_recent_tokens=200, keep_recent_rounds=4
+    )
+
+    assert ctx.state.get("compacted") is True
+    assert compacted[0].metadata.get("compaction") is True
+    assert compacted[0].metadata.get("split_turn") is True
+    assert "修复巨型模块" in compacted[0].text_content()
+    # 前缀被摘要，后缀从 assistant tool_call 与其 tool_result 原样保留。
+    assert compacted[1].role == "assistant"
+    assert compacted[1].tool_calls()[0].id == "big"
+    assert compacted[2].role == "tool_result"
+    assert len(compacted[2].tool_results()[0].content) == 8000
+
+    entry = next(item for item in session.entries if item.kind == "compaction")
+    assert entry.payload["first_kept_entry_id"] == session.entries[1].id
+
+
+def test_long_conversation_cut_is_driven_by_token_budget(tmp_path: Path) -> None:
+    messages: list[AgentMessage] = [AgentMessage.user("重构整个支付链路")]
+    for index in range(6):
+        messages.extend(_round(index, path=f"pay/mod_{index}.py", result_chars=2000))
+
+    ctx = ExtensionContext(
+        workspace_root=tmp_path,
+        system_prompt="STATIC",
+        context_window_tokens=1000,
+    )
+    # 轮数上限放宽到 6，确保切点由 keep_recent_tokens 而不是轮数决定。
+    compacted = compact_messages_if_needed(
+        messages, ctx, keep_recent_tokens=600, keep_recent_rounds=6
+    )
+
+    assert ctx.state.get("compacted") is True
+    kept_tokens = sum(message_tokens(message) for message in compacted[1:])
+    assert 0 < kept_tokens <= 600
+    assert compacted[0].metadata.get("split_turn") is True
+    assert compacted[1].role == "assistant"
+
+
+def test_file_ops_extract_and_merge() -> None:
+    messages = [
+        AgentMessage.assistant(
+            tool_calls=[ToolCallBlock(id="r1", name="read_file", arguments={"path": "a.py"})]
+        ),
+        AgentMessage.assistant(
+            tool_calls=[ToolCallBlock(id="e1", name="edit_file", arguments={"path": "b.py"})]
+        ),
+        AgentMessage.assistant(
+            tool_calls=[ToolCallBlock(id="w1", name="write_file", arguments={"path": "c.py"})]
+        ),
+        AgentMessage.assistant(
+            tool_calls=[
+                ToolCallBlock(
+                    id="p1",
+                    name="apply_patch",
+                    arguments={
+                        "patch": (
+                            "*** Begin Patch\n"
+                            "*** Delete File: old.py\n"
+                            "*** Update File: d.py\n"
+                            "*** End Patch"
+                        )
+                    },
+                )
+            ]
+        ),
+    ]
+
+    ops = FileOps.from_messages(messages)
+    assert ops.final_lists() == (["a.py"], ["b.py", "c.py", "d.py"], ["old.py"])
+
+    restored = FileOps.from_dict(ops.to_dict())
+    restored.merge(FileOps.from_dict({"read": ["e.py"], "modified": ["a.py"], "deleted": []}))
+    read_files, modified_files, deleted_files = restored.final_lists()
+    assert read_files == ["e.py"]
+    assert modified_files == ["a.py", "b.py", "c.py", "d.py"]
+    assert deleted_files == ["old.py"]
+
+    # unified diff 的 ``+++ /dev/null`` 删除语义同样要纳入台账。
+    unified = FileOps.from_messages(
+        [
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="p2",
+                        name="apply_patch",
+                        arguments={
+                            "patch": (
+                                "diff --git a/gone.py b/gone.py\n"
+                                "deleted file mode 100644\n"
+                                "--- a/gone.py\n"
+                                "+++ /dev/null\n"
+                                "@@ -1 +0,0 @@"
+                            )
+                        },
+                    )
+                ]
+            )
+        ]
+    )
+    assert unified.final_lists() == ([], [], ["gone.py"])
+
+
+def test_consecutive_compactions_merge_file_ops(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path / "merge.jsonl", session_id="merge")
+    session = store.tree
+    messages: list[AgentMessage] = [AgentMessage.user("总目标：迁移支付模块并补全测试")]
+    session.append_message(messages[0])
+    _append_round(store, messages, 1, path="a.py")
+    _append_round(store, messages, 2, tool="edit_file", path="b.py")
+    _append_round(
+        store,
+        messages,
+        3,
+        tool="apply_patch",
+        patch="*** Begin Patch\n*** Delete File: old.py\n*** End Patch",
+    )
+    # 最后一轮保留在压缩后缀中，且体积较大，保证两轮压缩都会触发。
+    _append_round(store, messages, 4, tool="edit_file", path="d.py", result_chars=4000)
+
+    ctx1 = ExtensionContext(
+        workspace_root=tmp_path,
+        session=session,
+        system_prompt="STATIC",
+        context_window_tokens=1000,
+    )
+    first = compact_messages_if_needed(
+        messages, ctx1, keep_recent_rounds=1, keep_recent_tokens=10_000
+    )
+    assert ctx1.state.get("compacted") is True
+    first_entry = next(item for item in session.entries if item.kind == "compaction")
+    assert first_entry.payload["file_ops"] == {
+        "read": ["a.py"],
+        "modified": ["b.py"],
+        "deleted": ["old.py"],
+    }
+
+    # 第二次压缩使用全新的 ExtensionContext（模拟新一轮运行时），只能依赖会话树里的
+    # 上一次压缩台账，验证结构化 file_ops 的跨压缩合并。
+    messages2 = list(first)
+    messages2.append(AgentMessage.user("继续处理剩余模块"))
+    session.append_message(messages2[-1])
+    _append_round(store, messages2, 5, tool="edit_file", path="e.py", result_chars=4000)
+
+    ctx2 = ExtensionContext(
+        workspace_root=tmp_path,
+        session=session,
+        system_prompt="STATIC",
+        context_window_tokens=1000,
+    )
+    compacted2 = compact_messages_if_needed(
+        messages2, ctx2, keep_recent_rounds=1, keep_recent_tokens=10_000
+    )
+    assert ctx2.state.get("compacted") is True
+    assert compacted2[0].metadata.get("compaction") is True
+
+    entries = [item for item in session.entries if item.kind == "compaction"]
+    assert len(entries) == 2
+    merged = entries[-1].payload["file_ops"]
+    assert merged["read"] == ["a.py"]
+    assert merged["modified"] == ["b.py", "d.py"]
+    assert merged["deleted"] == ["old.py"]
+    summary = entries[-1].payload["summary"]
+    for path in ("a.py", "b.py", "d.py", "old.py"):
+        assert path in summary
+
+
+@pytest.mark.asyncio
+async def test_summarize_passes_custom_instructions() -> None:
+    captured: dict[str, Any] = {}
+
+    class FakeGateway:
+        async def complete(self, messages, **kwargs):
+            captured["messages"] = messages
+            return SimpleNamespace(content="用户正在迁移支付模块。")
+
+    rows = [SimpleNamespace(role="user", content="先做增量索引")]
+    result = await summarize(
+        FakeGateway(), "", rows, custom_instructions="重点保留数据库迁移步骤"
+    )
+
+    assert result.text == "用户正在迁移支付模块。"
+    prompt = captured["messages"][-1]["content"]
+    assert "重点保留数据库迁移步骤" in prompt
+    assert "额外关注点" in prompt
+
+
+@pytest.mark.asyncio
+async def test_compact_service_forwards_custom_instructions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.services.chat.extras as extras
+
+    conversation = SimpleNamespace(workspace_id="ws", summary="", summary_count=0)
+    captured: dict[str, Any] = {}
+
+    async def fake_conversation(db, workspace_id, conversation_id):
+        return conversation
+
+    async def fake_messages(db, conversation_id):
+        return [
+            SimpleNamespace(role="user", content="第一问"),
+            SimpleNamespace(role="assistant", content="第一答"),
+            SimpleNamespace(role="user", content="第二问"),
+            SimpleNamespace(role="assistant", content="第二答"),
+            SimpleNamespace(role="user", content="第三问"),
+            SimpleNamespace(role="assistant", content="第三答"),
+        ]
+
+    class FakeGateway:
+        async def complete(self, messages, **kwargs):
+            captured["messages"] = messages
+            return SimpleNamespace(content="- 保留迁移步骤")
+
+    class FakeDB:
+        async def commit(self) -> None:
+            return None
+
+    monkeypatch.setattr(extras, "_conversation", fake_conversation)
+    monkeypatch.setattr(extras, "_messages", fake_messages)
+    monkeypatch.setattr("app.ai.gateway.LLMGateway", FakeGateway)
+
+    result = await extras.compact_conversation(
+        FakeDB(),
+        "ws",
+        "conv",
+        custom_instructions="重点保留迁移步骤",
+    )
+
+    assert result["summary"] == "- 保留迁移步骤"
+    prompt = captured["messages"][-1]["content"]
+    assert "重点保留迁移步骤" in prompt
+    assert "额外关注点" in prompt
+
+
+def test_jsonl_compaction_anchor_persists_file_ops(tmp_path: Path) -> None:
+    path = tmp_path / "ops.jsonl"
+    store = JsonlSessionStore(path, session_id="ops")
+    store.append_compaction(
+        summary="已读取 a.py 并删除 b.py",
+        first_kept_entry_id="entry-1",
+        tokens_before=1234,
+        file_ops={"read": ["a.py"], "modified": [], "deleted": ["b.py"]},
+    )
+
+    reopened = JsonlSessionStore(path, session_id="ops")
+    entry = reopened.tree.get_branch()[-1]
+    assert entry.kind == "compaction"
+    assert entry.payload["file_ops"]["read"] == ["a.py"]
+    assert entry.payload["file_ops"]["deleted"] == ["b.py"]
