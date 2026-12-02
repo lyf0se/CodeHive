@@ -67,6 +67,8 @@ from .events import (
 from .pipeline import convert_to_llm, transform_context
 
 _DEFAULT_READ_CONCURRENCY = 6
+# 自动重试预算按“连续失败链”计算：一次成功响应后清零，因此同一 turn 内
+# 多个相互独立的瞬态失败各自享有最多 2 次重试，而非整个 turn 共享 2 次。
 _MAX_AUTO_RETRIES = 2
 _FORCE_ANSWER_REMINDER = (
     "工具调用轮次已达上限。请停止调用任何工具，直接基于已有结果给出最终完整答复。"

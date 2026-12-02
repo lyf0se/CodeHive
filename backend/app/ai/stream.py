@@ -3,7 +3,7 @@
 统一封装 OpenAI Chat Completions、Anthropic Messages 与 OpenAI Responses 三种 wire 协议：
 1. 在构造阶段把 ``LLMMessage`` 与工具定义翻译为目标厂商载荷，支持 Anthropic 多断点 Prompt Cache；
 2. 流式解析思维链（reasoning/thinking）、正文增量与增量工具调用，并统一采集缓存命中 Token；
-3. 在未向下游产生首个有效片段前，对 429/502/503/超时等可重试上游错误做有限指数退避重试。
+3. 传输层只把限流/断流等错误标记为可重试，退避与中断统一由会话循环处理。
 """
 
 from __future__ import annotations
@@ -114,9 +114,13 @@ _NON_OVERFLOW_PATTERNS = (
     re.compile(r"rate limit", re.IGNORECASE),
     re.compile(r"too many requests", re.IGNORECASE),
     re.compile(r"too many tokens per (?:minute|second|day)", re.IGNORECASE),
-    # 只把 429 作为 HTTP 状态/限流语义排除；"prompt has 429 tokens" 这类
-    # token 数量不能被误判成限流。
-    re.compile(r"(?<![a-z0-9])429(?![a-z0-9])(?!\s*tokens?\b)", re.IGNORECASE),
+    # 只把 429 作为 HTTP 状态/限流语义排除；"prompt has 429 tokens"、
+    # "429 input tokens" 这类 token 数量不能被误判成限流。
+    re.compile(
+        r"(?:http\s*)?429\b\s*[:\-]?\s*"
+        r"(?:status|error|rate limit|too many requests|slow down|too many tokens)",
+        re.IGNORECASE,
+    ),
 )
 
 # Anthropic 的 max_tokens 与 OpenAI 的 length 都表示输出被截断。

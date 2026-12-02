@@ -54,6 +54,21 @@ class _ScriptedProvider(ModelProvider):
             yield event
 
 
+def _end_with_tool(tool_id: str) -> list[StreamEvent]:
+    return [
+        StreamEnd(
+            message=AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(id=tool_id, name="noop", arguments={})
+                ]
+            ),
+            usage=Usage(input_tokens=10, output_tokens=5),
+            stop_reason="tool_use",
+            model="mock",
+        )
+    ]
+
+
 def _end(text: str = "ok") -> list[StreamEvent]:
     return [
         StreamEnd(
@@ -426,6 +441,77 @@ async def test_auto_retry_events_are_mapped_to_sse(
     assert start_payload["max_attempts"] == 2
     end_payload = next(payload for name, payload in emitted if name == "auto_retry_end")
     assert end_payload["status"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_auto_retry_start_clears_failed_tool_round_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    failed_tool_text = "AUTO_RETRY_FAILED_TOOL_TEXT"
+    emitted = await _collect_chat_sse(
+        [
+            MessageEndEvent(
+                message=AgentMessage.assistant(
+                    text=failed_tool_text,
+                    tool_calls=[
+                        ToolCallBlock(
+                            id="c1", name="read_file", arguments={"path": "a.py"}
+                        )
+                    ],
+                ),
+                usage=Usage(),
+                stop_reason="tool_use",
+            ),
+            AutoRetryStartEvent(
+                attempt=1,
+                max_attempts=2,
+                delay_s=0.0,
+                reason="LLM HTTP 429",
+            ),
+            MessageEndEvent(
+                message=AgentMessage.assistant(),
+                usage=Usage(),
+                stop_reason="stop",
+            ),
+        ],
+        tmp_path,
+        monkeypatch,
+    )
+
+    done = next(payload for name, payload in emitted if name == "done")
+    assert failed_tool_text not in done["content"]
+
+
+@pytest.mark.asyncio
+async def test_auto_retry_budget_resets_after_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """预算采用“连续失败链”语义：成功流后清零，独立失败各自从 1 开始。"""
+    monkeypatch.setattr("app.agent.loop.retry_delay_seconds", lambda *args, **kwargs: 0.0)
+    provider = _ScriptedProvider(
+        [
+            _error("LLM HTTP 429: rate limit exceeded"),
+            _end_with_tool("c1"),
+            _error("LLM HTTP 429: rate limit exceeded"),
+            _end("done"),
+        ]
+    )
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=[AgentMessage.user("hi")],
+            provider=provider,
+            registry=ToolRegistry(),
+        )
+    ]
+
+    assert len(provider.calls) == 4
+    starts = [event for event in events if isinstance(event, AutoRetryStartEvent)]
+    ends = [event for event in events if isinstance(event, AutoRetryEndEvent)]
+    assert [event.attempt for event in starts] == [1, 1]
+    assert [event.status for event in ends] == ["succeeded", "succeeded"]
+    assert isinstance(events[-1], AgentEndEvent)
 
 
 @pytest.mark.asyncio

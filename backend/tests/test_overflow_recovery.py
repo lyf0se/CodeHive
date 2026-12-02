@@ -156,6 +156,16 @@ def test_overflow_error_classification_covers_provider_messages() -> None:
         )
         is True
     )
+    assert (
+        is_context_overflow_error(
+            "Input length (429 tokens) exceeds model's maximum context length (100).",
+            400,
+        )
+        is True
+    )
+    # "429 input tokens" 这种非紧邻形态同样不能误判为限流。
+    assert is_context_overflow_error("429 input tokens are allowed", 400) is False
+    assert is_context_overflow_error("LLM HTTP 429: rate limit exceeded") is False
 
 
 def test_silent_overflow_and_length_recovery_helpers() -> None:
