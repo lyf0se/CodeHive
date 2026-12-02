@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
+from app import main as main_mod
 from app.agent.compaction.compaction import (
     FileOps,
     find_token_cut_index,
@@ -18,6 +21,8 @@ from app.agent.extensions.api import ExtensionContext
 from app.agent.extensions.builtin.compaction_ext import compact_messages_if_needed
 from app.agent.session.store import JsonlSessionStore
 from app.ai.types import AgentMessage, ToolCallBlock
+from app.core.db import get_db
+from app.services import chat_service, workspace_service
 
 
 def _round(
@@ -52,7 +57,7 @@ def _append_round(
         messages.append(message)
 
 
-def test_token_cut_index_keeps_recent_budget_without_splitting_pairs() -> None:
+def test_token_cut_index_approximates_recent_budget_without_splitting_pairs() -> None:
     messages: list[AgentMessage] = [AgentMessage.user("目标：按 token 预算切分长对话")]
     for index in range(8):
         messages.extend(_round(index, path=f"mod_{index}.py"))
@@ -63,7 +68,32 @@ def test_token_cut_index_keeps_recent_budget_without_splitting_pairs() -> None:
     # 切点只能落在 user / assistant，绝不撕裂 tool_call 与 tool_result。
     assert messages[cut].role in {"user", "assistant"}
     kept_tokens = sum(message_tokens(message) for message in messages[cut:])
+    # 正常轮次下预算近似成立；末尾巨型工具结果场景由下一条测试覆盖。
     assert kept_tokens <= 350
+
+
+def test_token_cut_index_can_exceed_budget_for_trailing_tool_result() -> None:
+    """预算为近似目标：末尾 tool_result 单独超预算时只能保留其配对 assistant。"""
+    messages = [
+        AgentMessage.user("读取巨型文件"),
+        AgentMessage.assistant(
+            tool_calls=[
+                ToolCallBlock(id="huge", name="read_file", arguments={"path": "huge.py"})
+            ]
+        ),
+        AgentMessage.tool_result(
+            tool_call_id="huge",
+            tool_name="read_file",
+            content="H" * 8000,
+        ),
+    ]
+
+    cut = find_token_cut_index(messages, keep_recent_tokens=100)
+
+    assert cut == 1
+    assert sum(message_tokens(message) for message in messages[cut:]) > 100
+    # 退回到 assistant 工具调用，保证 tool_call / tool_result 不被撕裂。
+    assert messages[cut].tool_calls()[0].id == "huge"
 
 
 def test_oversized_single_turn_splits_at_tool_boundary(tmp_path: Path) -> None:
@@ -191,6 +221,68 @@ def test_file_ops_extract_and_merge() -> None:
     )
     assert unified.final_lists() == ([], [], ["gone.py"])
 
+    # 人审拒绝 / 执行失败的工具调用不得进入文件台账。
+    rejected = FileOps.from_messages(
+        [
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="denied",
+                        name="apply_patch",
+                        arguments={
+                            "patch": "*** Begin Patch\n*** Delete File: secret.py\n*** End Patch"
+                        },
+                    )
+                ]
+            ),
+            AgentMessage.tool_result(
+                tool_call_id="denied",
+                tool_name="apply_patch",
+                content='{"ok": false, "error": "requires human approval"}',
+                is_error=True,
+            ),
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(id="badread", name="read_file", arguments={"path": "broken.py"})
+                ]
+            ),
+            AgentMessage.tool_result(
+                tool_call_id="badread",
+                tool_name="read_file",
+                content='{"ok": false, "error": "not found"}',
+                is_error=True,
+            ),
+        ]
+    )
+    assert rejected.final_lists() == ([], [], [])
+
+    # 补丁正文中被缩进（或非行首）的 ---/+++ 不能被误判为文件头。
+    misparsed = FileOps.from_messages(
+        [
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="p3",
+                        name="apply_patch",
+                        arguments={
+                            "patch": (
+                                "diff --git a/real.py b/real.py\n"
+                                "--- a/real.py\n"
+                                "+++ b/real.py\n"
+                                "@@ -1 +1 @@\n"
+                                "-old\n"
+                                "+new\n"
+                                " --- indented-body.py\n"
+                                " +++ also-not-a-header.py\n"
+                            )
+                        },
+                    )
+                ]
+            )
+        ]
+    )
+    assert misparsed.final_lists() == ([], ["real.py"], [])
+
 
 def test_consecutive_compactions_merge_file_ops(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path / "merge.jsonl", session_id="merge")
@@ -254,6 +346,74 @@ def test_consecutive_compactions_merge_file_ops(tmp_path: Path) -> None:
     summary = entries[-1].payload["summary"]
     for path in ("a.py", "b.py", "d.py", "old.py"):
         assert path in summary
+    # A1：连续压缩必须保留上一份交接单的核心目标与失败背景。
+    assert "【前序交接背景】" in summary
+    assert "迁移支付模块" in summary
+
+
+def test_compact_messages_handles_empty_and_missing_session(tmp_path: Path) -> None:
+    ctx = ExtensionContext(
+        workspace_root=tmp_path, system_prompt="STATIC", context_window_tokens=1000
+    )
+    assert compact_messages_if_needed([], ctx) == []
+    assert ctx.state["last_compaction"]["applied"] is False
+    assert find_token_cut_index([], 100) == 0
+    assert FileOps.from_messages([]).final_lists() == ([], [], [])
+
+    # ctx.session=None 时仍可完成压缩，并保留结构化 file_ops 状态。
+    messages: list[AgentMessage] = [AgentMessage.user("无会话压缩")]
+    for index in range(6):
+        messages.extend(_round(index, path=f"nosession/mod_{index}.py", result_chars=2000))
+    ctx2 = ExtensionContext(
+        workspace_root=tmp_path, system_prompt="STATIC", context_window_tokens=1000
+    )
+    compacted = compact_messages_if_needed(
+        messages, ctx2, keep_recent_tokens=600, keep_recent_rounds=6
+    )
+    assert ctx2.state["last_compaction"]["applied"] is True
+    assert compacted[0].metadata.get("compaction") is True
+    assert ctx2.state["compaction_file_ops"]["read"]
+
+
+@pytest.mark.asyncio
+async def test_compact_route_forwards_custom_instructions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_get_workspace(db, workspace_id):
+        return SimpleNamespace(id=workspace_id)
+
+    async def fake_compact(db, workspace_id, conversation_id, **kwargs):
+        captured.clear()
+        captured.update(kwargs)
+        return {"compacted": 0, "summary_count": 0, "summary": "", "reason": "too_short"}
+
+    async def fake_db():
+        yield None
+
+    monkeypatch.setattr(workspace_service, "get_workspace", fake_get_workspace)
+    monkeypatch.setattr(chat_service, "compact_conversation", fake_compact)
+    main_mod.app.dependency_overrides[get_db] = fake_db
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main_mod.app), base_url="http://test"
+        ) as client:
+            response = await client.post(
+                f"/api/workspaces/{uuid.uuid4()}/conversations/{uuid.uuid4()}/compact",
+                json={"custom_instructions": "重点保留迁移步骤"},
+            )
+            assert response.status_code == 200
+            assert captured["custom_instructions"] == "重点保留迁移步骤"
+
+            # 空请求体保持向后兼容，等价于不传自定义指令。
+            empty_body = await client.post(
+                f"/api/workspaces/{uuid.uuid4()}/conversations/{uuid.uuid4()}/compact"
+            )
+            assert empty_body.status_code == 200
+            assert captured["custom_instructions"] == ""
+    finally:
+        main_mod.app.dependency_overrides.pop(get_db, None)
 
 
 @pytest.mark.asyncio

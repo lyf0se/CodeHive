@@ -27,8 +27,8 @@ CUSTOM_INSTRUCTIONS_CHARS = 2000
 DEFAULT_KEEP_RECENT_TOKENS = 20_000
 SUMMARY_SYSTEM = """你在为 CodeHive Coding Agent 编写可直接续跑的「工程工作现场交接单」。用中文输出结构化摘要，必须严格包含以下四段，严禁遗漏文件路径、符号坐标与失败记录：
 
-1. 【核心目标与约束】：用户原始需求、业务/架构约束与已确认的决策边界。
-2. 【Todo 进度与已完成变更】：当前 Todo 状态、已完成修改的文件列表以及对应的 Checkpoint ID（如有）。
+1. 【核心目标与约束】：用户原始需求、业务/架构约束、用户偏好与已确认的结论及决策边界。
+2. 【Todo 进度与已完成变更】：当前待办（Todo）状态、已完成修改的文件列表以及对应的 Checkpoint ID（如有）。
 3. 【关键文件与符号坐标】：Working Set 中涉及的核心文件相对路径、关键类名、函数签名与行号范围（严禁省略具体路径）。
 4. 【排障台账与下一步】：当前未解决报错、**已尝试但失败的方案（明确写清原因，避免后续重复踩坑）**，以及紧接着要执行的下一步行动。
 
@@ -101,23 +101,34 @@ class FileOps:
         self.read.discard(path)
 
     def record_patch(self, patch: str) -> None:
-        """从 ``*** Begin Patch`` 或 unified diff 文本中提取增删改路径。"""
+        """从 ``*** Begin Patch`` 或 unified diff 文本中提取增删改路径。
+
+        ``---`` / ``+++`` 只在未 strip 的行首识别，且必须成对相邻出现；补丁正文里
+        带缩进或以 ``++`` / ``--`` 开头的内容行不会被误判成文件头。
+        """
         pending_old = ""
         for raw_line in (patch or "").splitlines():
-            line = raw_line.strip()
-            if line.startswith(("*** Add File:", "*** Update File:")):
-                self.mark_modified(line.split(":", 1)[1])
-            elif line.startswith("*** Delete File:"):
-                self.mark_deleted(line.split(":", 1)[1])
-            elif line.startswith("--- "):
-                pending_old = _diff_path(line[4:])
-            elif line.startswith("+++ "):
-                new_path = _diff_path(line[4:])
-                if new_path:
-                    self.mark_modified(new_path)
-                elif pending_old:
-                    # 形如 ``+++ /dev/null`` 的 unified diff 表示删除旧文件。
-                    self.mark_deleted(pending_old)
+            raw = raw_line.rstrip("\r\n")
+            stripped = raw.strip()
+            if stripped.startswith(("*** Add File:", "*** Update File:")):
+                self.mark_modified(stripped.split(":", 1)[1])
+                pending_old = ""
+            elif stripped.startswith("*** Delete File:"):
+                self.mark_deleted(stripped.split(":", 1)[1])
+                pending_old = ""
+            elif raw.startswith("--- "):
+                pending_old = _diff_path(raw[4:])
+            elif raw.startswith("+++ "):
+                if pending_old:
+                    new_path = _diff_path(raw[4:])
+                    if new_path:
+                        self.mark_modified(new_path)
+                    else:
+                        # 形如 ``+++ /dev/null`` 的 unified diff 表示删除旧文件。
+                        self.mark_deleted(pending_old)
+                    pending_old = ""
+            else:
+                # 任何其它行（含缩进的正文行）都会结束 ``---`` 待配对状态。
                 pending_old = ""
 
     def record_tool_call(self, tool_name: str, arguments: dict[str, Any] | None) -> None:
@@ -132,12 +143,22 @@ class FileOps:
     def record_messages(self, messages: Sequence[AgentMessage]) -> FileOps:
         """按时间顺序从 assistant 工具调用中提取文件操作，返回自身便于链式调用。
 
-        被 ``context_edit`` 省略（``model_visible=False``）的失败尝试不再贡献文件台账。
+        先按 ``tool_call_id`` 配对 tool_result，跳过执行失败（含人审拒绝、steering
+        跳过）的调用；被 ``context_edit`` 省略的失败尝试同样不贡献文件台账。
         """
+        error_call_ids = {
+            result.tool_call_id
+            for message in messages
+            if message.model_visible and message.role == "tool_result"
+            for result in message.tool_results()
+            if result.is_error and result.tool_call_id
+        }
         for message in messages:
             if not message.model_visible:
                 continue
             for call in message.tool_calls():
+                if call.id and call.id in error_call_ids:
+                    continue
                 self.record_tool_call(call.name, call.arguments)
         return self
 
@@ -206,13 +227,13 @@ def find_token_cut_index(
     messages: Sequence[AgentMessage],
     keep_recent_tokens: int,
 ) -> int:
-    """从最新消息反向累加 token，返回保留最近 ``keep_recent_tokens`` 的切点下标。
+    """从最新消息反向累加 token，返回保留最近约 ``keep_recent_tokens`` 的切点下标。
 
-    规则与 Pi 的 ``findCutPoint`` 对齐：
-    - 合法切点只能落在 model 可见的 user / assistant 消息上，绝不撕裂 tool_call 与 tool_result；
-    - 反向累加首次达到预算后，优先取该位置之后最近的合法切点；若其后没有合法切点
-      （典型场景是末尾巨型 tool_result 本身超预算），退回最近的 assistant 工具调用，
-      保证单 Turn 也能在 assistant / tool_result 边界分裂，而不是放弃压缩。
+    ``keep_recent_tokens`` 是近似目标而非硬上限：合法切点只能落在 model 可见的
+    user / assistant 消息上，绝不撕裂 tool_call 与 tool_result。反向累加首次达到
+    预算后，优先取该位置之后最近的合法切点；若其后没有合法切点（典型场景是末尾
+    巨型 tool_result 本身超预算），只能退回其前一条 assistant 工具调用，此时保留
+    后缀会超过预算，这是维持工具配对合法的必要代价。
     """
     if not messages:
         return 0

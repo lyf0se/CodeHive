@@ -17,16 +17,13 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.compaction.compaction import SUMMARY_SYSTEM, summarize as summarize_conversation
 from app.core.errors import AppError
 from app.models.chat import Conversation, Message
 from app.models.workspace import Workspace
 
-COMPACT_SYSTEM = (
-    "把用户提供的对话历史压缩成要点摘要，供后续对话作为上下文使用。"
-    "保留：已确认的结论、改动过的文件与位置、未完成的待办、用户偏好。"
-    "丢弃：寒暄、重复的中间过程、被推翻的旧结论。"
-    "输出纯文本要点（每条一行，以 - 开头），不要复述原文。"
-)
+# 保留旧常量名供外部引用；/compact 与 Agent 自动压缩共用同一套交接单提示词。
+COMPACT_SYSTEM = SUMMARY_SYSTEM
 
 
 async def _conversation(
@@ -57,8 +54,8 @@ async def compact_conversation(
 ) -> dict[str, Any]:
     """把除最近若干条之外的对话压缩成摘要，写回 summary / summary_count。
 
-    ``custom_instructions`` 对应 ``/compact <instructions>``：作为额外关注点追加到
-    压缩提示词，长度超限时截断。
+    复用 ``compaction.summarize()``：传入已有摘要做增量合并，并通过
+    ``custom_instructions`` 透传 ``/compact <instructions>`` 的额外关注点。
     """
     from app.ai.gateway import LLMGateway
 
@@ -73,19 +70,13 @@ async def compact_conversation(
         }
 
     head = messages[: len(messages) - keep_recent]
-    transcript = "\n".join(f"{item.role}: {item.content}" for item in head)
-    prompt = transcript[:12000]
-    focus = (custom_instructions or "").strip()[:2000]
-    if focus:
-        prompt = f"{prompt}\n\n额外关注点（必须纳入摘要）：\n{focus}"
-    result = await LLMGateway().complete(
-        [
-            {"role": "system", "content": COMPACT_SYSTEM},
-            {"role": "user", "content": prompt},
-        ],
-        temperature=0,
+    result = await summarize_conversation(
+        LLMGateway(),
+        conversation.summary or "",
+        list(head),
+        custom_instructions=custom_instructions,
     )
-    summary = (result.content or "").strip()
+    summary = (result.text or "").strip()
     if not summary:
         raise AppError(502, "compact_failed", "The model returned an empty summary")
 

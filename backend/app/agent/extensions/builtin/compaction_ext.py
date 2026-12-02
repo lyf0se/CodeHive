@@ -215,23 +215,53 @@ def mask_stale_tool_observations(
     )
 
 
+_HANDOFF_PREFIX = "【早期对话工程交接单】"
+_REBUILT_HANDOFF_PREFIX = (
+    "此前对话历史已被压缩为以下工程交接摘要，请在此基础上继续工作："
+)
+_PREV_HANDOFF_CHARS = 1600
+
+
+def _extract_handoff_text(text: str) -> str:
+    """剥离压缩交接消息的外层包装，只保留摘要正文。"""
+    value = (text or "").strip()
+    if value.startswith("<system-reminder>") and value.endswith("</system-reminder>"):
+        value = value[len("<system-reminder>") : -len("</system-reminder>")].strip()
+    for prefix in (_HANDOFF_PREFIX, _REBUILT_HANDOFF_PREFIX):
+        if value.startswith(prefix):
+            value = value[len(prefix) :].strip()
+    return value
+
+
 def build_deterministic_handoff(
     messages: Sequence[AgentMessage],
     *,
     file_ops: FileOps | None = None,
     split_turn: bool = False,
+    previous_summary: str = "",
 ) -> str:
     """无外网依赖地确定性抽取四段式工程交接单，保证 75% 压缩永远可用。
 
     ``file_ops`` 传入跨压缩累积后的文件台账；未传时从当前消息现场提取。
     ``split_turn`` 为真时追加分裂说明，提示模型前缀摘要与保留后缀的边界。
+    ``previous_summary`` 是会话树上一压缩锚点的摘要；当待压缩消息中没有交接单
+    消息时用它兜底，确保连续压缩不会丢失前序目标与报错。
     """
+    prev_handoffs: list[str] = []
     goals: list[str] = []
     errors: list[str] = []
 
     for msg in messages:
         if not msg.model_visible:
             # 已被 context_edit 省略的失败尝试不进入交接摘要。
+            continue
+        if msg.role == "user" and (
+            msg.metadata.get("compaction") or msg.metadata.get("source") == "compaction"
+        ):
+            # 连续压缩时保留上一份交接单的核心目标、失败方案与报错。
+            handoff_text = _extract_handoff_text(msg.text_content())
+            if handoff_text:
+                prev_handoffs.append(handoff_text[:_PREV_HANDOFF_CHARS])
             continue
         if msg.role == "user" and not msg.metadata.get("reminder"):
             txt = msg.text_content().strip()
@@ -243,22 +273,31 @@ def build_deterministic_handoff(
                     snippet = tr.content.strip().splitlines()[0][:200] if tr.content else "error"
                     errors.append(f"{tr.tool_name}: {snippet}")
 
+    fallback_prev = (previous_summary or "").strip()
+    if not prev_handoffs and fallback_prev:
+        prev_handoffs.append(fallback_prev[:_PREV_HANDOFF_CHARS])
+
     ops = file_ops if file_ops is not None else FileOps.from_messages(messages)
     read_files, modified_files, deleted_files = ops.final_lists()
     change_lines = [f"- {p}" for p in modified_files[:15]]
     if deleted_files:
         change_lines.extend(f"- 已删除 {p}" for p in deleted_files[:10])
 
-    sections = [
-        "1. 【核心目标与约束】：\n"
-        + ("\n".join(f"- {g}" for g in goals[:3]) if goals else "- 延续当前会话工程任务"),
-        "2. 【已完成变更文件】：\n"
-        + ("\n".join(change_lines) if change_lines else "- （暂无落盘修改）"),
-        "3. 【已查阅关键文件】：\n"
-        + ("\n".join(f"- {p}" for p in read_files[:20]) if read_files else "- （无）"),
-        "4. 【排障台账与最近报错】：\n"
-        + ("\n".join(f"- {e}" for e in errors[-5:]) if errors else "- （暂无未解决错误）"),
-    ]
+    sections: list[str] = []
+    if prev_handoffs:
+        sections.append("0. 【前序交接背景】：\n" + prev_handoffs[-1])
+    sections.extend(
+        [
+            "1. 【核心目标与约束】：\n"
+            + ("\n".join(f"- {g}" for g in goals[:3]) if goals else "- 延续当前会话工程任务"),
+            "2. 【已完成变更文件】：\n"
+            + ("\n".join(change_lines) if change_lines else "- （暂无落盘修改）"),
+            "3. 【已查阅关键文件】：\n"
+            + ("\n".join(f"- {p}" for p in read_files[:20]) if read_files else "- （无）"),
+            "4. 【排障台账与最近报错】：\n"
+            + ("\n".join(f"- {e}" for e in errors[-5:]) if errors else "- （暂无未解决错误）"),
+        ]
+    )
     text = "\n\n".join(sections)
     if split_turn:
         text = "（本轮在 assistant / tool_result 边界分裂：以下摘要覆盖较早部分，最近后缀保持原样）\n" + text
@@ -286,6 +325,21 @@ def _previous_file_ops(ctx: ExtensionContext) -> FileOps:
                 break
     ops.merge(FileOps.from_dict(ctx.state.get("compaction_file_ops")))
     return ops
+
+
+def _previous_compaction_summary(ctx: ExtensionContext) -> str:
+    """读取会话树上一压缩锚点的摘要，用于连续压缩时保留前序交接背景。"""
+    session = ctx.session
+    if session is None:
+        return ""
+    try:
+        branch = session.get_branch()
+    except Exception:
+        return ""
+    for entry in reversed(branch):
+        if entry.kind == "compaction":
+            return str(entry.payload.get("summary") or "").strip()
+    return ""
 
 
 def _safe_recent_split_index(
@@ -410,7 +464,10 @@ def compact_messages_if_needed(
     file_ops = _previous_file_ops(ctx).copy().record_messages(older)
     file_ops_payload = file_ops.to_dict()
     summary = build_deterministic_handoff(
-        older, file_ops=file_ops, split_turn=split_turn
+        older,
+        file_ops=file_ops,
+        split_turn=split_turn,
+        previous_summary=_previous_compaction_summary(ctx),
     )
 
     if ctx.session is not None:
