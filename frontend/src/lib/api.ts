@@ -86,6 +86,37 @@ export interface ChatStreamDone {
   turn_checkpoint_id?: string;
 }
 
+/** 上下文溢出 / length 恢复触发的强制压缩生命周期。 */
+export interface ChatStreamCompaction {
+  status: "start" | "end";
+  reason: string;
+  applied: boolean;
+  tokens_before: number;
+  tokens_after: number;
+  detail: string;
+}
+
+/** 上下文恢复完成后对同一次模型调用的重试通知。 */
+export interface ChatStreamRetry {
+  reason: string;
+  attempt: number;
+}
+
+/** 限流 / mid-stream 断流触发的自动重试开始。 */
+export interface ChatStreamAutoRetryStart {
+  attempt: number;
+  max_attempts: number;
+  delay_s: number;
+  reason: string;
+}
+
+/** 自动重试生命周期结束。 */
+export interface ChatStreamAutoRetryEnd {
+  attempt: number;
+  status: "succeeded" | "failed" | "aborted";
+  error: string;
+}
+
 export interface ChatStep {
   /** 片段粒度：reasoning / text 片段带 kind 与 text；工具步骤没有。 */
   kind?: "reasoning" | "text";
@@ -217,6 +248,14 @@ export interface ChatStreamHandlers {
   onTurnDone?: (payload: ChatStreamDone) => void;
   /** 队列后续指令开启新一轮生成时的通知。 */
   onTurnStart?: (payload: { turn_index: number; user_message_ids?: string[] }) => void;
+  /** 压缩生命周期（start / end），用于轻量状态提示。 */
+  onCompaction?: (payload: ChatStreamCompaction) => void;
+  /** 失败尝试已丢弃、即将重试；前端应清空该气泡已流式的正文与过程片段。 */
+  onRetry?: (payload: ChatStreamRetry) => void;
+  /** 自动重试开始：同样需要丢弃失败尝试已流式的正文与过程片段。 */
+  onAutoRetryStart?: (payload: ChatStreamAutoRetryStart) => void;
+  /** 自动重试结束（成功 / 失败 / 取消），用于轻量状态提示。 */
+  onAutoRetryEnd?: (payload: ChatStreamAutoRetryEnd) => void;
   onDone?: (payload: ChatStreamDone) => void;
   onEventId?: (id: string) => void;
   lastEventId?: string | number;
@@ -386,22 +425,27 @@ export async function _consumeChatStreamResponse(
 
   let failure: Error | null = null;
 
-  const dispatch = (event: string, payload: Record<string, unknown>) => {
-    if (event === "meta") handlers.onMeta?.(payload as unknown as ChatStreamMeta);
-    else if (event === "approval") handlers.onApproval?.(payload as unknown as ChatApproval);
-    else if (event === "question") handlers.onQuestion?.(payload as unknown as ChatQuestion);
-    else if (event === "step") handlers.onStep?.(payload as unknown as ChatStep);
+  const dispatch = (
+    event: string,
+    payload: Record<string, unknown> | null | undefined,
+  ) => {
+    // `data: null` 会解析出 null；统一归一化为空对象，避免任一分支抛异常中断流。
+    const data = payload ?? {};
+    if (event === "meta") handlers.onMeta?.(data as unknown as ChatStreamMeta);
+    else if (event === "approval") handlers.onApproval?.(data as unknown as ChatApproval);
+    else if (event === "question") handlers.onQuestion?.(data as unknown as ChatQuestion);
+    else if (event === "step") handlers.onStep?.(data as unknown as ChatStep);
     else if (event === "todo") {
-      handlers.onTodo?.((payload.items ?? []) as ChatTodoItem[]);
-    } else if (event === "delta") handlers.onDelta?.(String(payload.text ?? ""));
-    else if (event === "reasoning") handlers.onReasoning?.(String(payload.text ?? ""));
+      handlers.onTodo?.((data.items ?? []) as ChatTodoItem[]);
+    } else if (event === "delta") handlers.onDelta?.(String(data.text ?? ""));
+    else if (event === "reasoning") handlers.onReasoning?.(String(data.text ?? ""));
     else if (event === "part") {
-      const kind = String(payload.kind ?? "");
+      const kind = String(data.kind ?? "");
       if (kind === "reasoning" || kind === "text" || kind === "promote_text") {
         handlers.onPart?.({
           kind,
-          id: typeof payload.id === "string" ? payload.id : undefined,
-          text: String(payload.text ?? ""),
+          id: typeof data.id === "string" ? data.id : undefined,
+          text: String(data.text ?? ""),
         });
       }
     } else if (event === "turn_done") handlers.onTurnDone?.(payload as unknown as ChatStreamDone);
@@ -409,9 +453,44 @@ export async function _consumeChatStreamResponse(
       handlers.onTurnStart?.(
         payload as unknown as { turn_index: number; user_message_ids?: string[] },
       );
-    } else if (event === "done") handlers.onDone?.(payload as unknown as ChatStreamDone);
+    } else if (event === "compaction") {
+      // 强制压缩生命周期：字段缺失时退回安全默认值，避免未知 payload 中断流。
+      handlers.onCompaction?.({
+        status: data.status === "end" ? "end" : "start",
+        reason: typeof data.reason === "string" ? data.reason : "",
+        applied: data.applied === true,
+        tokens_before:
+          typeof data.tokens_before === "number" ? data.tokens_before : 0,
+        tokens_after:
+          typeof data.tokens_after === "number" ? data.tokens_after : 0,
+        detail: typeof data.detail === "string" ? data.detail : "",
+      });
+    } else if (event === "retry") {
+      handlers.onRetry?.({
+        reason: typeof data.reason === "string" ? data.reason : "",
+        attempt: typeof data.attempt === "number" ? data.attempt : 1,
+      });
+    } else if (event === "auto_retry_start") {
+      handlers.onAutoRetryStart?.({
+        attempt: typeof data.attempt === "number" ? data.attempt : 0,
+        max_attempts:
+          typeof data.max_attempts === "number" ? data.max_attempts : 0,
+        delay_s: typeof data.delay_s === "number" ? data.delay_s : 0,
+        reason: typeof data.reason === "string" ? data.reason : "",
+      });
+    } else if (event === "auto_retry_end") {
+      // 与 compaction 一致：非法 status 统一归一到合法枚举（后端默认 succeeded）。
+      handlers.onAutoRetryEnd?.({
+        attempt: typeof data.attempt === "number" ? data.attempt : 0,
+        status:
+          data.status === "failed" || data.status === "aborted"
+            ? data.status
+            : "succeeded",
+        error: typeof data.error === "string" ? data.error : "",
+      });
+    } else if (event === "done") handlers.onDone?.(data as unknown as ChatStreamDone);
     else if (event === "error") {
-      failure = new Error(String(payload.message ?? "stream failed"));
+      failure = new Error(String(data.message ?? "stream failed"));
     }
   };
 
