@@ -545,6 +545,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     abort();
     lastEventIdRef.current = null;
     setInteraction(null);
+    setCompaction(null);
     try {
       const history = await api.messages(workspaceId, id, {
         limit: MESSAGE_PAGE_SIZE,
