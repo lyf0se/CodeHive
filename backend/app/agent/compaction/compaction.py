@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -54,14 +55,32 @@ def _clean_path(value: Any) -> str:
     return path
 
 
+def _raw_diff_path(raw: str) -> str:
+    """保留 diff 头原始路径（含 ``a/`` / ``b/`` 前缀），用于判断是否为文件头。"""
+    return raw.strip().split("\t", 1)[0].strip().strip('"')
+
+
 def _diff_path(raw: str) -> str:
     """从 unified diff 的 ``---`` / ``+++`` 行里提取路径；``/dev/null`` 返回空串。"""
-    text = raw.strip().split("\t", 1)[0].strip().strip('"')
+    text = _raw_diff_path(raw)
     if text == "/dev/null":
         return ""
     if text.startswith(("a/", "b/")):
         text = text[2:]
     return text.strip()
+
+
+def _diff_header_path_ok(raw_path: str, plain_allowed: bool) -> bool:
+    """判断 ``---`` / ``+++`` 后的路径是否像文件头，排除正文行伪装的形态。"""
+    if raw_path == "/dev/null":
+        return True
+    if raw_path.startswith(("a/", "b/")):
+        return True
+    if not plain_allowed:
+        return False
+    # 无 a/ b/ 前缀的 plain diff：只接受不含空白的单 token 路径；
+    # 正文里的 ``-- old comment`` 会得到 "old comment"，因此被排除。
+    return bool(raw_path) and not re.search(r"\s", raw_path)
 
 
 @dataclass(slots=True)
@@ -103,33 +122,71 @@ class FileOps:
     def record_patch(self, patch: str) -> None:
         """从 ``*** Begin Patch`` 或 unified diff 文本中提取增删改路径。
 
-        ``---`` / ``+++`` 只在未 strip 的行首识别，且必须成对相邻出现；补丁正文里
-        带缩进或以 ``++`` / ``--`` 开头的内容行不会被误判成文件头。
+        - star patch 的 ``***`` 头只在未 strip 的列 0 识别，缩进正文行不会误判；
+        - unified diff 用 ``diff --git`` / ``@@`` 状态机判断文件头，进入 hunk 后
+          形如 ``--- old comment`` / ``+++ new comment`` 的正文行不再被当作文件头。
         """
+        text = patch or ""
         pending_old = ""
-        for raw_line in (patch or "").splitlines():
+        pending_plain_allowed = False
+
+        if any(
+            raw_line.startswith("*** Begin Patch") for raw_line in text.splitlines()
+        ):
+            for raw_line in text.splitlines():
+                raw = raw_line.rstrip("\r\n")
+                if raw.startswith(("*** Add File:", "*** Update File:")):
+                    self.mark_modified(raw.split(":", 1)[1])
+                elif raw.startswith("*** Delete File:"):
+                    self.mark_deleted(raw.split(":", 1)[1])
+            return
+
+        in_hunk = False
+        diff_context = False
+        allow_plain_header = True
+        for raw_line in text.splitlines():
             raw = raw_line.rstrip("\r\n")
-            stripped = raw.strip()
-            if stripped.startswith(("*** Add File:", "*** Update File:")):
-                self.mark_modified(stripped.split(":", 1)[1])
+            if raw.startswith("diff --git "):
+                in_hunk = False
+                diff_context = True
+                allow_plain_header = False
                 pending_old = ""
-            elif stripped.startswith("*** Delete File:"):
-                self.mark_deleted(stripped.split(":", 1)[1])
+                continue
+            if raw.startswith("@@"):
+                in_hunk = True
+                allow_plain_header = False
                 pending_old = ""
-            elif raw.startswith("--- "):
-                pending_old = _diff_path(raw[4:])
-            elif raw.startswith("+++ "):
+                continue
+            if in_hunk:
+                # hunk 正文里的 ---/+++ 是内容，不是文件头。
+                continue
+            if raw.startswith("--- "):
+                raw_path = _raw_diff_path(raw[4:])
+                plain_allowed = diff_context or allow_plain_header
+                if _diff_header_path_ok(raw_path, plain_allowed):
+                    pending_old = _diff_path(raw[4:])
+                    pending_plain_allowed = plain_allowed
+                else:
+                    pending_old = ""
+                    pending_plain_allowed = False
+                allow_plain_header = False
+                continue
+            if raw.startswith("+++ "):
                 if pending_old:
+                    raw_path = _raw_diff_path(raw[4:])
                     new_path = _diff_path(raw[4:])
-                    if new_path:
+                    if new_path and _diff_header_path_ok(raw_path, pending_plain_allowed):
                         self.mark_modified(new_path)
-                    else:
+                    elif not new_path:
                         # 形如 ``+++ /dev/null`` 的 unified diff 表示删除旧文件。
                         self.mark_deleted(pending_old)
-                    pending_old = ""
-            else:
-                # 任何其它行（含缩进的正文行）都会结束 ``---`` 待配对状态。
                 pending_old = ""
+                pending_plain_allowed = False
+                continue
+            if raw.strip():
+                allow_plain_header = False
+            pending_old = ""
+            pending_plain_allowed = False
 
     def record_tool_call(self, tool_name: str, arguments: dict[str, Any] | None) -> None:
         args = arguments if isinstance(arguments, dict) else {}

@@ -219,7 +219,12 @@ _HANDOFF_PREFIX = "【早期对话工程交接单】"
 _REBUILT_HANDOFF_PREFIX = (
     "此前对话历史已被压缩为以下工程交接摘要，请在此基础上继续工作："
 )
-_PREV_HANDOFF_CHARS = 1600
+_PREV_HANDOFF_CHARS = 2000
+_MAX_MERGED_ERRORS = 6
+# 前序交接单的第 4 段可能位于 1600 字符之后，必须单独抽取，避免被背景段截断丢弃。
+_HANDOFF_SECTION4_RE = re.compile(
+    r"(?:^|\n)4\. 【[^】]*】(?:：)?\s*(.*?)(?=\n\d+\. 【|$)", re.DOTALL
+)
 
 
 def _extract_handoff_text(text: str) -> str:
@@ -231,6 +236,36 @@ def _extract_handoff_text(text: str) -> str:
         if value.startswith(prefix):
             value = value[len(prefix) :].strip()
     return value
+
+
+def _extract_handoff_errors(text: str) -> list[str]:
+    """从上一份交接单的第 4 段提取排障台账/报错条目。"""
+    match = _HANDOFF_SECTION4_RE.search(text or "")
+    if match is None:
+        return []
+    errors: list[str] = []
+    for raw_line in match.group(1).splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("（"):
+            continue
+        if line.startswith(("- ", "* ")):
+            line = line[2:].strip()
+        if line:
+            errors.append(line[:200])
+    return errors
+
+
+def _dedupe_errors(errors: Sequence[str]) -> list[str]:
+    """按出现顺序去重，保留前序报错优先的稳定顺序。"""
+    seen: set[str] = set()
+    merged: list[str] = []
+    for item in errors:
+        text = " ".join(str(item or "").split())
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        merged.append(text)
+    return merged
 
 
 def build_deterministic_handoff(
@@ -248,6 +283,7 @@ def build_deterministic_handoff(
     消息时用它兜底，确保连续压缩不会丢失前序目标与报错。
     """
     prev_handoffs: list[str] = []
+    prev_errors: list[str] = []
     goals: list[str] = []
     errors: list[str] = []
 
@@ -261,6 +297,8 @@ def build_deterministic_handoff(
             # 连续压缩时保留上一份交接单的核心目标、失败方案与报错。
             handoff_text = _extract_handoff_text(msg.text_content())
             if handoff_text:
+                # 先从未截断的全文提取第 4 段报错，再做背景截断。
+                prev_errors.extend(_extract_handoff_errors(handoff_text))
                 prev_handoffs.append(handoff_text[:_PREV_HANDOFF_CHARS])
             continue
         if msg.role == "user" and not msg.metadata.get("reminder"):
@@ -274,15 +312,19 @@ def build_deterministic_handoff(
                     errors.append(f"{tr.tool_name}: {snippet}")
 
     fallback_prev = (previous_summary or "").strip()
+    # 会话树锚点保存的是完整摘要，始终补抽一次第 4 段，避免消息内交接单本身已截断。
+    if fallback_prev:
+        prev_errors.extend(_extract_handoff_errors(fallback_prev))
     if not prev_handoffs and fallback_prev:
         prev_handoffs.append(fallback_prev[:_PREV_HANDOFF_CHARS])
 
     ops = file_ops if file_ops is not None else FileOps.from_messages(messages)
     read_files, modified_files, deleted_files = ops.final_lists()
-    change_lines = [f"- {p}" for p in modified_files[:15]]
+    change_lines = [f"- {p}" for p in modified_files[:10]]
     if deleted_files:
         change_lines.extend(f"- 已删除 {p}" for p in deleted_files[:10])
 
+    merged_errors = _dedupe_errors([*prev_errors, *errors])[:_MAX_MERGED_ERRORS]
     sections: list[str] = []
     if prev_handoffs:
         sections.append("0. 【前序交接背景】：\n" + prev_handoffs[-1])
@@ -293,12 +335,25 @@ def build_deterministic_handoff(
             "2. 【已完成变更文件】：\n"
             + ("\n".join(change_lines) if change_lines else "- （暂无落盘修改）"),
             "3. 【已查阅关键文件】：\n"
-            + ("\n".join(f"- {p}" for p in read_files[:20]) if read_files else "- （无）"),
+            + ("\n".join(f"- {p}" for p in read_files[:12]) if read_files else "- （无）"),
             "4. 【排障台账与最近报错】：\n"
-            + ("\n".join(f"- {e}" for e in errors[-5:]) if errors else "- （暂无未解决错误）"),
+            + (
+                "\n".join(f"- {e}" for e in merged_errors)
+                if merged_errors
+                else "- （暂无未解决错误）"
+            ),
         ]
     )
     text = "\n\n".join(sections)
+    if len(text) > MAX_SUMMARY_CHARS and len(sections) > 1 and sections[0].startswith(
+        "0. 【前序交接背景】"
+    ):
+        # 总长超限时只裁剪第 0 段背景，保证末尾第 4 段排障台账不被截掉。
+        overflow = len(text) - MAX_SUMMARY_CHARS
+        prev_body = prev_handoffs[-1]
+        keep = max(400, len(prev_body) - overflow)
+        sections[0] = "0. 【前序交接背景】：\n" + prev_body[:keep]
+        text = "\n\n".join(sections)
     if split_turn:
         text = "（本轮在 assistant / tool_result 边界分裂：以下摘要覆盖较早部分，最近后缀保持原样）\n" + text
     return text[:MAX_SUMMARY_CHARS]

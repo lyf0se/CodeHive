@@ -72,6 +72,20 @@ def test_token_cut_index_approximates_recent_budget_without_splitting_pairs() ->
     assert kept_tokens <= 350
 
 
+def test_token_cut_index_can_keep_slightly_over_budget_at_first_cut_point() -> None:
+    """预算为近似目标：跨越点落在首个合法切点时，保留后缀可能略超预算。"""
+    messages = [
+        AgentMessage.user("u" * 400),  # 100 tokens
+        AgentMessage.assistant(text="a" * 908),  # 227 tokens
+    ]
+    assert sum(message_tokens(message) for message in messages) == 327
+
+    cut = find_token_cut_index(messages, keep_recent_tokens=326)
+
+    assert cut == 0
+    assert sum(message_tokens(message) for message in messages[cut:]) == 327 > 326
+
+
 def test_token_cut_index_can_exceed_budget_for_trailing_tool_result() -> None:
     """预算为近似目标：末尾 tool_result 单独超预算时只能保留其配对 assistant。"""
     messages = [
@@ -283,6 +297,80 @@ def test_file_ops_extract_and_merge() -> None:
     )
     assert misparsed.final_lists() == ([], ["real.py"], [])
 
+    # star patch 的 *** 头只在列 0 识别，缩进正文行不能伪装成文件头。
+    star_spoof = FileOps.from_messages(
+        [
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="p4",
+                        name="apply_patch",
+                        arguments={
+                            "patch": (
+                                "*** Begin Patch\n"
+                                " *** Add File: fake.md\n"
+                                "*** Delete File: real.md\n"
+                                "*** End Patch"
+                            )
+                        },
+                    )
+                ]
+            )
+        ]
+    )
+    assert star_spoof.final_lists() == ([], [], ["real.md"])
+
+    # unified diff 进入 hunk 后，列 0 的 ---/+++ 正文行不能伪装成文件头。
+    hunk_spoof = FileOps.from_messages(
+        [
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="p5",
+                        name="apply_patch",
+                        arguments={
+                            "patch": (
+                                "diff --git a/real.py b/real.py\n"
+                                "--- a/real.py\n"
+                                "+++ b/real.py\n"
+                                "@@ -1,2 +1,2 @@\n"
+                                "--- old comment\n"
+                                "+++ new comment\n"
+                                "--- a/fake.py\n"
+                                "+++ b/fake.py\n"
+                            )
+                        },
+                    )
+                ]
+            )
+        ]
+    )
+    assert hunk_spoof.final_lists() == ([], ["real.py"], [])
+
+    # 无 diff --git 的 plain unified diff 仍能在补丁开头识别文件头。
+    plain_diff = FileOps.from_messages(
+        [
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="p6",
+                        name="apply_patch",
+                        arguments={
+                            "patch": (
+                                "--- old.py\n"
+                                "+++ new.py\n"
+                                "@@ -1 +1 @@\n"
+                                "-old\n"
+                                "+new\n"
+                            )
+                        },
+                    )
+                ]
+            )
+        ]
+    )
+    assert plain_diff.final_lists() == ([], ["new.py"], [])
+
 
 def test_consecutive_compactions_merge_file_ops(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path / "merge.jsonl", session_id="merge")
@@ -414,6 +502,54 @@ async def test_compact_route_forwards_custom_instructions(
             assert captured["custom_instructions"] == ""
     finally:
         main_mod.app.dependency_overrides.pop(get_db, None)
+
+
+def test_second_compaction_keeps_long_previous_section4_errors(tmp_path: Path) -> None:
+    """超过 1600 字符的前序交接单，其末尾第 4 段报错仍必须进入第二次压缩。"""
+    long_previous = (
+        "1. 【核心目标与约束】：\n- 原始目标：迁移支付模块\n"
+        + "背景填充。" * 800
+        + "\n\n4. 【排障台账与最近报错】：\n- bash: OLD_FAILURE_MARKER\n"
+    )
+    assert len(long_previous) > 1600
+
+    store = JsonlSessionStore(tmp_path / "prev-errors.jsonl", session_id="prev-errors")
+    session = store.tree
+    seed = session.append_message(AgentMessage.user("上一轮任务"))
+    session.append_compaction(
+        summary=long_previous,
+        first_kept_entry_id=seed.id,
+        tokens_before=1,
+    )
+
+    messages: list[AgentMessage] = [
+        AgentMessage.user(
+            f"【早期对话工程交接单】\n{long_previous}",
+            metadata={"compaction": True, "reminder": True},
+        ),
+        AgentMessage.user("继续处理新任务"),
+    ]
+    for index in range(6):
+        _append_round(store, messages, index, path=f"next/mod_{index}.py", result_chars=2000)
+
+    ctx = ExtensionContext(
+        workspace_root=tmp_path,
+        session=session,
+        system_prompt="STATIC",
+        context_window_tokens=1000,
+    )
+    compacted = compact_messages_if_needed(
+        messages, ctx, keep_recent_tokens=600, keep_recent_rounds=6
+    )
+    assert compacted[0].metadata.get("compaction") is True
+
+    entries = [item for item in session.entries if item.kind == "compaction"]
+    summary = entries[-1].payload["summary"]
+    assert "【前序交接背景】" in summary
+    assert "迁移支付模块" in summary
+    # 第 4 段位于长背景末尾，必须被单独抽取并合并保留。
+    assert "OLD_FAILURE_MARKER" in summary
+    assert len(summary) <= 4800
 
 
 @pytest.mark.asyncio
