@@ -55,6 +55,9 @@ def _clean_path(value: Any) -> str:
     return path
 
 
+_HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
 def _raw_diff_path(raw: str) -> str:
     """保留 diff 头原始路径（含 ``a/`` / ``b/`` 前缀），用于判断是否为文件头。"""
     return raw.strip().split("\t", 1)[0].strip().strip('"')
@@ -142,6 +145,8 @@ class FileOps:
             return
 
         in_hunk = False
+        hunk_old_remaining = 0
+        hunk_new_remaining = 0
         diff_context = False
         allow_plain_header = True
         for raw_line in text.splitlines():
@@ -153,12 +158,37 @@ class FileOps:
                 pending_old = ""
                 continue
             if raw.startswith("@@"):
+                match = _HUNK_HEADER_RE.match(raw)
                 in_hunk = True
                 allow_plain_header = False
                 pending_old = ""
+                if match:
+                    # 用 hunk 声明的行数精确判断正文结束，避免正文里的
+                    # ---/+++ 伪装成文件头，同时支持无 diff --git 的多文件 plain diff。
+                    hunk_old_remaining = int(match.group(2) or 1)
+                    hunk_new_remaining = int(match.group(4) or 1)
+                else:
+                    hunk_old_remaining = -1
+                    hunk_new_remaining = -1
                 continue
             if in_hunk:
-                # hunk 正文里的 ---/+++ 是内容，不是文件头。
+                if hunk_old_remaining >= 0 and hunk_new_remaining >= 0:
+                    if raw.startswith("\\"):
+                        pass
+                    elif raw.startswith("+"):
+                        hunk_new_remaining -= 1
+                    elif raw.startswith("-"):
+                        hunk_old_remaining -= 1
+                    else:
+                        hunk_old_remaining -= 1
+                        hunk_new_remaining -= 1
+                    if hunk_old_remaining <= 0 and hunk_new_remaining <= 0:
+                        in_hunk = False
+                        # plain diff 的后续文件段没有 diff --git 标记。
+                        allow_plain_header = not diff_context
+                continue
+            if raw.startswith("\\"):
+                # "\ No newline at end of file" 不影响文件头状态。
                 continue
             if raw.startswith("--- "):
                 raw_path = _raw_diff_path(raw[4:])

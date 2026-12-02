@@ -223,8 +223,11 @@ _PREV_HANDOFF_CHARS = 2000
 _MAX_MERGED_ERRORS = 5
 _MAX_SUMMARY_PATH_CHARS = 80
 # 前序交接单的第 4 段可能位于 1600 字符之后，必须单独抽取，避免被背景段截断丢弃。
+# 同时兼容 "4. 【…】"、"## 4. 【…】"、"4、【…】" 等常见模型输出格式。
 _HANDOFF_SECTION4_RE = re.compile(
-    r"(?:^|\n)4\. 【[^】]*】(?:：)?\s*(.*?)(?=\n\d+\. 【|$)", re.DOTALL
+    r"(?:^|\n)\s*(?:#{1,6}\s*)?4\s*(?:[.、．)）])\s*【[^】]*】(?:：)?\s*(.*?)"
+    r"(?=\n\s*(?:#{1,6}\s*)?\d+\s*(?:[.、．)）])\s*【|$)",
+    re.DOTALL,
 )
 
 
@@ -329,7 +332,22 @@ def build_deterministic_handoff(
             f"- 已删除 {p[:_MAX_SUMMARY_PATH_CHARS]}" for p in deleted_files[:4]
         )
 
-    merged_errors = _dedupe_errors([*prev_errors, *errors])[:_MAX_MERGED_ERRORS]
+    # 优先级：本次最近 3 条错误优先，固定保留前序最近 2 条报错，避免旧报错
+    # 挤掉本次排障信息；剩余名额再回填更早的前序报错。
+    current_errors = _dedupe_errors(errors)
+    previous_errors = _dedupe_errors(prev_errors)
+    selected_previous = previous_errors[-2:]
+    current_slots = max(0, _MAX_MERGED_ERRORS - len(selected_previous))
+    merged_errors = _dedupe_errors(
+        [
+            *(current_errors[-current_slots:] if current_slots else []),
+            *selected_previous,
+        ]
+    )
+    if len(merged_errors) < _MAX_MERGED_ERRORS:
+        merged_errors = _dedupe_errors(
+            [*merged_errors, *previous_errors[:-2]]
+        )[:_MAX_MERGED_ERRORS]
     sections: list[str] = []
     if prev_handoffs:
         sections.append("0. 【前序交接背景】：\n" + prev_handoffs[-1])

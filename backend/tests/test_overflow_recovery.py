@@ -149,6 +149,13 @@ def test_overflow_error_classification_covers_provider_messages() -> None:
     # 限流 / 服务端故障状态码即便带超窗文案也不能触发上下文恢复。
     assert is_context_overflow_error("prompt is too long", 429) is False
     assert is_context_overflow_error("context window exceeded", 503) is False
+    # token 数量中的 429 是数字而非 HTTP 状态，仍应识别为超窗。
+    assert (
+        is_context_overflow_error(
+            "prompt has 429 tokens, but the configured context size is 100", 400
+        )
+        is True
+    )
 
 
 def test_silent_overflow_and_length_recovery_helpers() -> None:
@@ -360,6 +367,47 @@ async def test_second_length_failure_fails_calls_without_executing(tmp_path: Pat
     assert len([entry for entry in session.entries if entry.kind == "context_edit"]) == 1
     tool_messages = [message for message in provider.calls[2] if message.role == "tool"]
     assert any("输出被截断" in message.content for message in tool_messages)
+
+
+@pytest.mark.asyncio
+async def test_second_length_on_last_round_reports_error(tmp_path: Path) -> None:
+    session, messages, registry, extensions, ctx = _runtime_parts(tmp_path)
+
+    def _truncated(call_id: str) -> list[StreamEvent]:
+        return _end(
+            "半截输出",
+            stop_reason="length",
+            usage=Usage(input_tokens=10, output_tokens=2),
+            tool_calls=[
+                ToolCallBlock(id=call_id, name="read_file", arguments={"path": "a.py"})
+            ],
+        )
+
+    provider = _ScriptedProvider([_truncated("l1"), _truncated("l2"), _end("不应调用")])
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=messages,
+            provider=provider,
+            registry=registry,
+            extensions=extensions,
+            ctx=ctx,
+            max_rounds=2,
+            on_append_message=session.append_message,
+            on_context_edit=lambda target, replacement: session.append_context_edit(
+                target_message_id=target, replacement=replacement
+            ),
+        )
+    ]
+
+    assert len(provider.calls) == 2
+    ends = [event for event in events if isinstance(event, ToolExecutionEndEvent)]
+    assert len(ends) == 1
+    assert ends[0].result.is_error is True
+    assert "输出被截断，未执行" in ends[0].result.content
+    errors = [event for event in events if isinstance(event, ErrorEvent)]
+    assert errors and "最大工具轮次" in errors[-1].error
+    assert isinstance(events[-1], AgentEndEvent) and events[-1].aborted is False
 
 
 @pytest.mark.asyncio

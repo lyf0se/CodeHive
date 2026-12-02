@@ -11,10 +11,18 @@ import pytest
 from app.agent.events import (
     AgentEndEvent,
     CompactionEvent,
+    ErrorEvent,
     RetryEvent,
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
 )
+from app.agent.extensions.api import (
+    Extension,
+    ExtensionAPI,
+    ExtensionContext,
+    ToolCallDecision,
+)
+from app.agent.extensions.runner import ExtensionRunner
 from app.agent.loop import run_agent_loop
 from app.agent.session.store import JsonlSessionStore
 from app.agent.tools.base import ToolDefinition, ToolExecutionResult, ToolRegistry
@@ -25,6 +33,7 @@ from app.agent.tools.schema_validation import (
 )
 from app.ai.stream import (
     ModelProvider,
+    _extract_xml_tool_calls,
     parse_tool_call_arguments,
     repair_json_text,
 )
@@ -36,7 +45,6 @@ from app.ai.types import (
     ToolCallBlock,
     Usage,
 )
-from app.core.config import settings
 
 READ_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -182,8 +190,199 @@ def test_schema_validation_reports_field_paths() -> None:
     assert "Received arguments" in message
 
 
+def test_schema_validation_anyof_oneof_allof_and_additional_properties() -> None:
+    any_schema = {
+        "type": "object",
+        "properties": {"v": {"anyOf": [{"type": "string"}, {"type": "integer"}]}},
+        "required": ["v"],
+    }
+    assert validate_arguments(any_schema, {"v": 7}).ok
+    invalid_any = validate_arguments(any_schema, {"v": {"x": 1}})
+    assert not invalid_any.ok and invalid_any.issues[0].path == "v"
+
+    one_schema = {
+        "type": "object",
+        "properties": {"v": {"oneOf": [{"type": "number"}, {"type": "integer"}]}},
+        "required": ["v"],
+    }
+    assert validate_arguments(one_schema, {"v": 1.5}).ok
+    ambiguous = validate_arguments(one_schema, {"v": 1})
+    assert not ambiguous.ok and "恰好匹配" in ambiguous.issues[0].message
+
+    all_schema = {
+        "type": "object",
+        "allOf": [
+            {"properties": {"a": {"type": "string"}}, "required": ["a"]},
+            {"properties": {"b": {"type": "integer"}}, "required": ["b"]},
+        ],
+    }
+    coerced = validate_arguments(all_schema, {"a": 1, "b": "2"})
+    assert coerced.ok and coerced.arguments == {"a": "1", "b": 2}
+
+    extra_schema = {
+        "type": "object",
+        "properties": {"a": {"type": "string"}},
+        "additionalProperties": False,
+    }
+    extra = validate_arguments(extra_schema, {"a": "x", "extra": 1})
+    assert not extra.ok and extra.issues[0].path == "extra"
+
+
+def test_schema_validation_rejects_enum_and_handles_huge_numbers() -> None:
+    enum_schema = {
+        "type": "object",
+        "properties": {
+            "status": {"type": "string", "enum": ["pending", "done"]},
+        },
+        "required": ["status"],
+    }
+    rejected = validate_arguments(enum_schema, {"status": "bogus"})
+    assert not rejected.ok
+    assert "枚举" in rejected.issues[0].message
+
+    number_schema = {"type": "object", "properties": {"n": {"type": "number"}}}
+    assert validate_arguments(number_schema, {"n": 10**30}).ok
+    huge = validate_arguments(number_schema, {"n": "1e999"})
+    assert not huge.ok and huge.issues[0].path == "n"
+
+
 def test_schema_compilation_is_cached() -> None:
     assert compile_schema(READ_SCHEMA) is compile_schema(READ_SCHEMA)
+
+
+def test_xml_tool_call_parser_sets_arguments_without_error() -> None:
+    cleaned, calls = _extract_xml_tool_calls(
+        '<tool_call name="read_file">{"path": "a.py"}</tool_call>'
+    )
+    assert cleaned == ""
+    assert len(calls) == 1
+    assert calls[0].arguments == {"path": "a.py"}
+    assert calls[0].arguments_error == ""
+
+    _cleaned, broken_calls = _extract_xml_tool_calls(
+        '<tool_call name="read_file">{bad</tool_call>'
+    )
+    assert broken_calls[0].arguments == {}
+    assert broken_calls[0].arguments_error
+
+
+class _RewriteArgsExtension(Extension):
+    name = "rewrite_args"
+
+    def __init__(self, arguments: dict[str, Any]) -> None:
+        self._arguments = arguments
+
+    def setup(self, api: ExtensionAPI) -> None:
+        async def _on_tool_call(_call: ToolCallBlock, _ctx: Any) -> ToolCallDecision:
+            return ToolCallDecision(modified_args=dict(self._arguments))
+
+        api.on("tool_call", _on_tool_call)
+
+
+@pytest.mark.asyncio
+async def test_modified_args_are_validated_and_executed(tmp_path: Path) -> None:
+    executed: list[dict[str, Any]] = []
+    registry = _registry(executed)
+    runner = ExtensionRunner(
+        registry, [_RewriteArgsExtension({"path": "b.py", "start_line": "9"})]
+    )
+    ctx = ExtensionContext(workspace_root=tmp_path)
+    call = ToolCallBlock(
+        id="m1",
+        name="read_file",
+        arguments={"path": "a.py"},
+    )
+    provider = _ScriptedProvider(
+        [
+            _end(AgentMessage.assistant(tool_calls=[call])),
+            _end(AgentMessage.assistant(text="完成")),
+        ]
+    )
+
+    _ = [
+        event
+        async for event in run_agent_loop(
+            messages=[AgentMessage.user("读文件")],
+            provider=provider,
+            registry=registry,
+            extensions=runner,
+            ctx=ctx,
+        )
+    ]
+
+    assert executed == [{"path": "b.py", "start_line": 9}]
+
+
+@pytest.mark.asyncio
+async def test_modified_args_do_not_clear_arguments_error(tmp_path: Path) -> None:
+    executed: list[dict[str, Any]] = []
+    registry = _registry(executed)
+    runner = ExtensionRunner(registry, [_RewriteArgsExtension({"path": "b.py"})])
+    ctx = ExtensionContext(workspace_root=tmp_path)
+    call = ToolCallBlock(
+        id="m2",
+        name="read_file",
+        arguments={},
+        raw_arguments="{bad",
+        arguments_error="Expecting property name",
+    )
+    provider = _ScriptedProvider(
+        [
+            _end(AgentMessage.assistant(tool_calls=[call])),
+            _end(AgentMessage.assistant(text="完成")),
+        ]
+    )
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=[AgentMessage.user("读文件")],
+            provider=provider,
+            registry=registry,
+            extensions=runner,
+            ctx=ctx,
+        )
+    ]
+
+    assert executed == []
+    ends = [event for event in events if isinstance(event, ToolExecutionEndEvent)]
+    assert len(ends) == 1 and ends[0].result.is_error is True
+    assert "Invalid arguments" in ends[0].result.content
+
+
+@pytest.mark.asyncio
+async def test_loop_survives_validator_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executed: list[dict[str, Any]] = []
+    registry = _registry(executed)
+
+    def _boom(_self: ToolDefinition, _arguments: dict[str, Any]) -> Any:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ToolDefinition, "validate_arguments", _boom)
+    call = ToolCallBlock(id="v1", name="read_file", arguments={"path": "a.py"})
+    provider = _ScriptedProvider(
+        [
+            _end(AgentMessage.assistant(tool_calls=[call])),
+            _end(AgentMessage.assistant(text="完成")),
+        ]
+    )
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=[AgentMessage.user("读文件")],
+            provider=provider,
+            registry=registry,
+        )
+    ]
+
+    assert executed == []
+    ends = [event for event in events if isinstance(event, ToolExecutionEndEvent)]
+    assert len(ends) == 1 and ends[0].result.is_error is True
+    assert "参数校验器内部错误" in ends[0].result.content
+    assert isinstance(events[-1], AgentEndEvent)
 
 
 @pytest.mark.asyncio
@@ -339,10 +538,7 @@ async def test_length_truncated_tool_calls_are_never_executed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_explicit_max_tokens_length_skips_recovery(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(settings, "llm_max_tokens", 5)
+async def test_explicit_max_tokens_length_skips_recovery() -> None:
     executed: list[dict[str, Any]] = []
     registry = _registry(executed)
     call = ToolCallBlock(
@@ -360,6 +556,8 @@ async def test_explicit_max_tokens_length_skips_recovery(
             _end(AgentMessage.assistant(text="已完成")),
         ]
     )
+    # 模拟 provider 解析出的实际输出上限（settings + capabilities + min 钳制）。
+    provider.max_output_tokens = lambda role=None: 5  # type: ignore[method-assign]
 
     events = [
         event
@@ -378,6 +576,86 @@ async def test_explicit_max_tokens_length_skips_recovery(
     assert len(ends) == 1
     assert ends[0].result.is_error is True
     assert "输出被截断，未执行" in ends[0].result.content
+
+
+@pytest.mark.asyncio
+async def test_provider_resolved_max_output_prevents_length_recovery() -> None:
+    executed: list[dict[str, Any]] = []
+    registry = _registry(executed)
+    call = ToolCallBlock(
+        id="resolved-max-call",
+        name="read_file",
+        arguments={"path": "a.py"},
+    )
+    provider = _ScriptedProvider(
+        [
+            _end(
+                AgentMessage.assistant(tool_calls=[call]),
+                stop_reason="length",
+                usage=Usage(input_tokens=10, output_tokens=4096),
+            ),
+            _end(AgentMessage.assistant(text="已完成")),
+        ]
+    )
+    # 模拟 HttpModelProvider 在 settings=8192、cfg.llm_max_output_tokens=4096 时的解析。
+    provider.max_output_tokens = lambda role=None: 4096  # type: ignore[method-assign]
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=[AgentMessage.user("读文件")],
+            provider=provider,
+            registry=registry,
+        )
+    ]
+
+    assert len(provider.calls) == 2
+    assert executed == []
+    assert not any(isinstance(event, (CompactionEvent, RetryEvent)) for event in events)
+    ends = [event for event in events if isinstance(event, ToolExecutionEndEvent)]
+    assert len(ends) == 1
+    assert ends[0].result.is_error is True
+    assert "输出被截断，未执行" in ends[0].result.content
+
+
+@pytest.mark.asyncio
+async def test_non_recoverable_length_on_last_round_reports_error() -> None:
+    executed: list[dict[str, Any]] = []
+    registry = _registry(executed)
+    call = ToolCallBlock(
+        id="max-last-call",
+        name="read_file",
+        arguments={"path": "a.py"},
+    )
+    provider = _ScriptedProvider(
+        [
+            _end(
+                AgentMessage.assistant(tool_calls=[call]),
+                stop_reason="length",
+                usage=Usage(input_tokens=10, output_tokens=5),
+            )
+        ]
+    )
+    provider.max_output_tokens = lambda role=None: 5  # type: ignore[method-assign]
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=[AgentMessage.user("读文件")],
+            provider=provider,
+            registry=registry,
+            max_rounds=1,
+        )
+    ]
+
+    assert len(provider.calls) == 1
+    assert executed == []
+    ends = [event for event in events if isinstance(event, ToolExecutionEndEvent)]
+    assert len(ends) == 1 and ends[0].result.is_error is True
+    assert "输出被截断，未执行" in ends[0].result.content
+    errors = [event for event in events if isinstance(event, ErrorEvent)]
+    assert errors and "最大工具轮次" in errors[-1].error
+    assert not any(isinstance(event, (CompactionEvent, RetryEvent)) for event in events)
 
 
 def test_arguments_error_survives_jsonl_session_roundtrip(tmp_path: Path) -> None:

@@ -18,7 +18,10 @@ from app.agent.compaction.compaction import (
     summarize,
 )
 from app.agent.extensions.api import ExtensionContext
-from app.agent.extensions.builtin.compaction_ext import compact_messages_if_needed
+from app.agent.extensions.builtin.compaction_ext import (
+    build_deterministic_handoff,
+    compact_messages_if_needed,
+)
 from app.agent.session.store import JsonlSessionStore
 from app.ai.types import AgentMessage, ToolCallBlock
 from app.core.db import get_db
@@ -371,6 +374,35 @@ def test_file_ops_extract_and_merge() -> None:
     )
     assert plain_diff.final_lists() == ([], ["new.py"], [])
 
+    # 无 diff --git 的多文件 plain diff：hunk 行数耗尽后应识别下一个文件头。
+    multi_plain_diff = FileOps.from_messages(
+        [
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="p7",
+                        name="apply_patch",
+                        arguments={
+                            "patch": (
+                                "--- first.py\n"
+                                "+++ first.py\n"
+                                "@@ -1 +1 @@\n"
+                                "-old\n"
+                                "+new\n"
+                                "--- second.py\n"
+                                "+++ second.py\n"
+                                "@@ -1 +1 @@\n"
+                                "-a\n"
+                                "+b\n"
+                            )
+                        },
+                    )
+                ]
+            )
+        ]
+    )
+    assert multi_plain_diff.final_lists() == ([], ["first.py", "second.py"], [])
+
 
 def test_consecutive_compactions_merge_file_ops(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path / "merge.jsonl", session_id="merge")
@@ -502,6 +534,56 @@ async def test_compact_route_forwards_custom_instructions(
             assert captured["custom_instructions"] == ""
     finally:
         main_mod.app.dependency_overrides.pop(get_db, None)
+
+
+def test_handoff_section4_supports_markdown_and_cjk_headers() -> None:
+    for header in (
+        "4. 【排障台账与最近报错】：",
+        "## 4. 【排障台账与最近报错】：",
+        "4、【排障台账与最近报错】：",
+    ):
+        previous = "1. 【核心目标与约束】：\n- 目标\n\n" + header + "\n- bash: OLD_ERROR"
+        text = build_deterministic_handoff([], previous_summary=previous)
+        assert "OLD_ERROR" in text, header
+
+
+def test_handoff_error_priority_keeps_current_and_recent_previous() -> None:
+    previous = (
+        "1. 【核心目标与约束】：\n- 目标\n\n"
+        "4. 【排障台账与最近报错】：\n"
+        + "\n".join(f"- prev-{index}" for index in range(1, 7))
+    )
+    messages: list[AgentMessage] = [AgentMessage.user("继续")]
+    for index in range(1, 7):
+        messages.append(
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id=f"err-{index}",
+                        name="bash",
+                        arguments={"command": "false"},
+                    )
+                ]
+            )
+        )
+        messages.append(
+            AgentMessage.tool_result(
+                tool_call_id=f"err-{index}",
+                tool_name="bash",
+                content=f"ERROR current-{index}",
+                is_error=True,
+            )
+        )
+
+    text = build_deterministic_handoff(messages, previous_summary=previous)
+    # 第 0 段背景会包含完整前序摘要，这里只断言第 4 段的合并优先级。
+    section4 = text.rsplit("4. 【排障台账与最近报错】：", 1)[-1]
+
+    # 本次最近 3 条 + 前序最近 2 条，固定保留本轮排障信息。
+    for marker in ("current-6", "current-5", "current-4", "prev-6", "prev-5"):
+        assert marker in section4, marker
+    assert "current-3" not in section4
+    assert "prev-1" not in section4
 
 
 def test_second_compaction_keeps_long_previous_section4_errors(tmp_path: Path) -> None:

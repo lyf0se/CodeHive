@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -241,6 +242,32 @@ async def test_http_model_provider_streams_openai_thinking_text_tools(
     assert end.usage.input_tokens == 120
     assert end.usage.cache_read_tokens == 80
     assert end.message.tool_calls()[0].name == "read_file"
+
+
+def test_http_model_provider_max_output_tokens_matches_request_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = replace(
+        _sample_config("openai", "gpt-4o"),
+        llm_max_tokens=8192,
+        llm_max_output_tokens=4096,
+    )
+    provider = HttpModelProvider(cfg)
+    monkeypatch.setattr(provider, "model_for", lambda role=None: "gpt-4o")
+    monkeypatch.setattr(
+        provider,
+        "capabilities_for",
+        lambda role=None: ModelCapabilities(
+            context_window=128_000,
+            max_output_tokens=8192,
+            supports_prompt_cache=True,
+            is_reasoning_model=False,
+            supports_parallel_tool_calls=True,
+        ),
+    )
+
+    # provider 实际发送 min(max(8192, 8192), 4096) = 4096；loop 必须取到同一值。
+    assert provider.max_output_tokens("chat") == 4096
 
 
 @pytest.mark.asyncio

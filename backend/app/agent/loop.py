@@ -18,6 +18,7 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
 from app.ai.http import retry_delay_seconds
+from app.ai.runtime import current as current_ai_config
 from app.ai.stream import (
     ModelProvider,
     is_context_overflow_error,
@@ -41,7 +42,10 @@ from app.ai.types import (
 from app.agent.extensions.api import ExtensionContext
 from app.agent.extensions.runner import ExtensionRunner
 from app.agent.tools.base import ToolExecutionResult, ToolRegistry
-from app.agent.tools.schema_validation import format_validation_errors
+from app.agent.tools.schema_validation import (
+    ValidationIssue,
+    format_validation_errors,
+)
 
 from .events import (
     AgentEndEvent,
@@ -93,12 +97,28 @@ async def _abortable_sleep(delay_s: float, abort_event: asyncio.Event | None) ->
 
 
 def _desired_max_output_tokens(provider: ModelProvider) -> int:
-    """估计本次请求的期望输出上限（配置 max_tokens 与模型能力上限取较大者）。
+    """估计本次请求的期望输出上限，与 provider 实际发送的 max_tokens 对齐。
 
-    ``output_tokens`` 已达到该上限时，length 截断是用户/模型硬限制导致的，
-    压缩后重试仍会截断，因此不应触发上下文恢复。
+    优先使用 provider 自己解析的结果（HttpModelProvider 会包含运行时 cfg 的
+    ``llm_max_output_tokens`` min 钳制）；未提供能力画像的 provider 退回运行时
+    配置 + 模型能力上限，并同样应用 min 钳制。
     """
-    configured = int(getattr(settings, "llm_max_tokens", 0) or 0)
+    getter = getattr(provider, "max_output_tokens", None)
+    if callable(getter):
+        try:
+            value = int(getter("chat"))
+        except Exception:
+            value = 0
+        if value > 0:
+            return value
+
+    try:
+        cfg = current_ai_config()
+        configured = int(cfg.llm_max_tokens or 0)
+        output_cap = int(cfg.llm_max_output_tokens or 0)
+    except Exception:
+        configured = int(getattr(settings, "llm_max_tokens", 0) or 0)
+        output_cap = 0
     capability = 0
     capabilities_for = getattr(provider, "capabilities_for", None)
     if callable(capabilities_for):
@@ -108,7 +128,10 @@ def _desired_max_output_tokens(provider: ModelProvider) -> int:
             )
         except Exception:
             capability = 0
-    return max(configured, capability)
+    resolved = max(configured, capability)
+    if output_cap > 0:
+        resolved = min(resolved, output_cap)
+    return max(0, resolved)
 
 
 def _partition_tool_batches(
@@ -150,6 +173,8 @@ async def _execute_single_tool(
             )
             return blocked, time.perf_counter() - started
         if decision.modified_args is not None:
+            # 扩展改写参数不视为修复 JSON 解析错误：显式保留 arguments_error，
+            # 原始参数损坏时仍拒绝执行（应由模型重新发起完整调用）。
             active_call = ToolCallBlock(
                 id=call.id,
                 name=call.name,
@@ -184,16 +209,26 @@ async def _execute_single_tool(
             details=dict(failure.details),
         )
     else:
-        validation = tool_def.validate_arguments(dict(active_call.arguments))
-        if validation.issues:
+        try:
+            validation = tool_def.validate_arguments(dict(active_call.arguments))
+            issues = list(validation.issues)
+            coerced_args = dict(validation.arguments)
+        except Exception as exc:
+            # 校验器自身异常不能拖垮整个运行：转为可读的字段错误回传模型。
+            issues = [
+                ValidationIssue(
+                    path="root",
+                    message=f"参数校验器内部错误：{type(exc).__name__}: {exc}",
+                )
+            ]
+            coerced_args = dict(active_call.arguments)
+        if issues:
             failure = ToolExecutionResult.error_json(
                 format_validation_errors(
-                    active_call.name, validation.issues, active_call.arguments
+                    active_call.name, issues, active_call.arguments
                 ),
                 details={
-                    "validation_errors": [
-                        issue.to_dict() for issue in validation.issues
-                    ]
+                    "validation_errors": [issue.to_dict() for issue in issues]
                 },
             )
             result = ToolResultBlock(
@@ -205,7 +240,7 @@ async def _execute_single_tool(
             )
         else:
             try:
-                exec_res = await tool_def.execute(dict(validation.arguments), ctx)
+                exec_res = await tool_def.execute(coerced_args, ctx)
                 result = ToolResultBlock(
                     tool_call_id=active_call.id,
                     tool_name=active_call.name,
@@ -770,6 +805,26 @@ async def run_agent_loop(
                             # is_error 结果并继续循环，让模型重新发起完整调用。
                             async for event in _fail_truncated_calls(truncated_calls):
                                 yield event
+                            if round_idx >= rounds_limit:
+                                yield ErrorEvent(
+                                    error=(
+                                        "工具调用因 length 截断未执行，但已达到最大工具轮次"
+                                        f"（max_rounds={rounds_limit}），无法继续自纠。"
+                                    ),
+                                    details={
+                                        "stop_reason": stream_end.stop_reason,
+                                        "max_rounds": rounds_limit,
+                                    },
+                                )
+                                yield TurnEndEvent(
+                                    turn_index=turn_index,
+                                    usage=turn_usage,
+                                    messages=turn_messages,
+                                )
+                                yield AgentEndEvent(
+                                    total_usage=total_usage, aborted=False
+                                )
+                                return
                             continue
                         # 非 length（静默超窗）二次失败：省略失败尝试并报错结束。
                         _omit_failed_attempt(assistant_msg)
@@ -847,6 +902,24 @@ async def run_agent_loop(
                     # 但也绝不执行残缺工具调用，逐个回传错误后按正常循环继续。
                     async for event in _fail_truncated_calls(calls):
                         yield event
+                    if round_idx >= rounds_limit:
+                        yield ErrorEvent(
+                            error=(
+                                "输出达到 max_tokens 被截断，残缺工具调用未执行；"
+                                f"已达到最大工具轮次（max_rounds={rounds_limit}），无法继续。"
+                            ),
+                            details={
+                                "stop_reason": stream_end.stop_reason,
+                                "max_rounds": rounds_limit,
+                            },
+                        )
+                        yield TurnEndEvent(
+                            turn_index=turn_index,
+                            usage=turn_usage,
+                            messages=turn_messages,
+                        )
+                        yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                        return
                     continue
 
                 if not calls:

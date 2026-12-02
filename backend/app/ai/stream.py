@@ -96,7 +96,7 @@ _CONTEXT_OVERFLOW_PATTERNS = (
     re.compile(r"exceeded model token limit", re.IGNORECASE),
     re.compile(r"too large for model with \d+ maximum context length", re.IGNORECASE),
     re.compile(
-        r"prompt has [\d,]+ tokens?, but the configured context size is [\d,]+ tokens?",
+        r"prompt has [\d,]+ tokens?, but the configured context size is [\d,]+(?: tokens?)?",
         re.IGNORECASE,
     ),
     re.compile(r"model_context_window_exceeded", re.IGNORECASE),
@@ -114,7 +114,9 @@ _NON_OVERFLOW_PATTERNS = (
     re.compile(r"rate limit", re.IGNORECASE),
     re.compile(r"too many requests", re.IGNORECASE),
     re.compile(r"too many tokens per (?:minute|second|day)", re.IGNORECASE),
-    re.compile(r"\b429\b"),
+    # 只把 429 作为 HTTP 状态/限流语义排除；"prompt has 429 tokens" 这类
+    # token 数量不能被误判成限流。
+    re.compile(r"(?<![a-z0-9])429(?![a-z0-9])(?!\s*tokens?\b)", re.IGNORECASE),
 )
 
 # Anthropic 的 max_tokens 与 OpenAI 的 length 都表示输出被截断。
@@ -751,6 +753,10 @@ class ModelProvider(ABC):
     def context_window(self, role: str | None = None) -> int:
         return 128_000
 
+    def max_output_tokens(self, role: str | None = None) -> int:
+        """本次请求实际可用的输出 Token 上限；0 表示 provider 未提供能力画像。"""
+        return 0
+
     @abstractmethod
     async def stream(
         self,
@@ -792,6 +798,31 @@ class HttpModelProvider(ModelProvider):
             if override:
                 return override
         return cfg.llm_model
+
+    @staticmethod
+    def _resolved_max_output_tokens(
+        cfg: AIConfig,
+        model: str,
+        caps: ModelCapabilities,
+        explicit: int | None = None,
+    ) -> int:
+        """与 ``stream`` 请求一致的输出上限解析（含运行时 cfg 的 min 钳制）。"""
+        resolved = (
+            explicit
+            if explicit is not None
+            else max(cfg.llm_max_tokens, caps.max_output_tokens)
+        )
+        if cfg.llm_max_output_tokens and model == cfg.llm_model:
+            resolved = min(resolved, cfg.llm_max_output_tokens)
+        return max(64, int(resolved))
+
+    def max_output_tokens(self, role: str | None = None) -> int:
+        """返回与 ``stream`` 实际发送的 ``max_tokens`` 一致的上限。"""
+        return self._resolved_max_output_tokens(
+            self.config,
+            self.model_for(role),
+            self.capabilities_for(role),
+        )
 
     def capabilities_for(self, role: str | None = None) -> ModelCapabilities:
         from app.ai.model_directory import get_cached_live_models
@@ -851,13 +882,9 @@ class HttpModelProvider(ModelProvider):
         model = self.model_for(role)
         caps = self.capabilities_for(role)
         proto = _normalize_protocol(cfg.llm_protocol)
-        resolved_max_tokens = (
-            max_tokens
-            if max_tokens is not None
-            else max(cfg.llm_max_tokens, caps.max_output_tokens)
+        resolved_max_tokens = self._resolved_max_output_tokens(
+            cfg, model, caps, max_tokens
         )
-        if cfg.llm_max_output_tokens and model == cfg.llm_model:
-            resolved_max_tokens = min(resolved_max_tokens, cfg.llm_max_output_tokens)
 
         auth_headers = await resolve_credential_provider(cfg).get_headers(proto)
         url, headers, payload = build_wire_request(

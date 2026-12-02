@@ -232,18 +232,18 @@ def _validate(
             return value
         value = matched
     if node.one_of:
-        matched = _first_matching_branch(value, node.one_of, path)
-        if matched is _MISSING:
+        matches = _matching_branches(value, node.one_of, path)
+        if len(matches) != 1:
             issues.append(
                 _issue(
                     path,
-                    "不匹配任何允许的参数结构",
+                    f"oneOf 必须恰好匹配一个分支，实际匹配 {len(matches)} 个",
                     expected="oneOf",
                     received=_preview(value),
                 )
             )
             return value
-        value = matched
+        value = matches[0]
 
     if node.types:
         for type_name in node.types:
@@ -346,17 +346,27 @@ def _validate_array(
     return result
 
 
+def _matching_branches(
+    value: Any,
+    branches: tuple[CompiledSchema, ...],
+    path: str,
+) -> list[Any]:
+    matches: list[Any] = []
+    for branch in branches:
+        scratch: list[ValidationIssue] = []
+        candidate = _validate(copy.deepcopy(value), branch, path, scratch)
+        if not scratch:
+            matches.append(candidate)
+    return matches
+
+
 def _first_matching_branch(
     value: Any,
     branches: tuple[CompiledSchema, ...],
     path: str,
 ) -> Any:
-    for branch in branches:
-        scratch: list[ValidationIssue] = []
-        candidate = _validate(copy.deepcopy(value), branch, path, scratch)
-        if not scratch:
-            return candidate
-    return _MISSING
+    matches = _matching_branches(value, branches, path)
+    return matches[0] if matches else _MISSING
 
 
 def _allows_null(node: CompiledSchema) -> bool:
