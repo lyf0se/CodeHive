@@ -40,6 +40,10 @@ from app.services.web_fetch import execute_web_fetch
 get_execution_service = _orig_get_execution_service
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def _command_to_argv(command: Any, *, container_linux: bool = False) -> list[str]:
     """将命令参数归一化为 argv 列表；进入 Linux 容器时统一使用 sh 避免调用宿主机 powershell。"""
     if isinstance(command, list):
@@ -61,7 +65,7 @@ def _command_to_argv(command: Any, *, container_linux: bool = False) -> list[str
             "-Command",
             raw,
         ]
-        if (not container_linux and os.name == "nt")
+        if (not container_linux and _is_windows())
         else ["sh", "-c", raw]
     )
     if any(tok in raw for tok in ("&&", "||", "|", ";", ">", "<")):

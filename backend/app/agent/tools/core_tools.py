@@ -44,6 +44,10 @@ _MAX_READ_CHARS = 24_000
 _MAX_READ_FILE_BYTES = 5 * 1024 * 1024
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def _relative_posix(root: Path, target: Path) -> str:
     return target.relative_to(root.resolve()).as_posix()
 
@@ -319,22 +323,22 @@ def _command_to_argv(
         if not chosen or chosen in {"powershell", "pwsh", "cmd"}:
             chosen = "sh"
     elif not chosen:
-        if os.name == "nt":
+        if _is_windows():
             chosen = "pwsh" if shutil.which("pwsh") else "powershell"
         else:
             chosen = "sh"
 
     if chosen in {"powershell", "pwsh"}:
-        if os.name == "nt":
+        if _is_windows():
             exe = "pwsh" if (chosen == "pwsh" and shutil.which("pwsh")) else "powershell"
         else:
             exe = "pwsh"
         return [exe, "-NoProfile", "-NonInteractive", "-Command", command]
     if chosen in {"bash", "sh"}:
         return [chosen, "-c", command]
-    if chosen == "cmd" and os.name == "nt":
+    if chosen == "cmd" and _is_windows():
         return ["cmd", "/c", command]
-    return shlex.split(command, posix=(os.name != "nt"))
+    return shlex.split(command, posix=(not _is_windows()))
 
 
 async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
@@ -395,7 +399,7 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
     approved_once = consume_approved_dangerous_once(ctx, ("bash", "run_command", "pwsh"))
     extra_env = (
         {"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
-        if os.name == "nt" and not container_linux
+        if _is_windows() and not container_linux
         else None
     )
     eff_shell = (

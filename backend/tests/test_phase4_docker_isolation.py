@@ -532,8 +532,9 @@ async def test_run_tests_and_bash_unpack_json_array_and_adapt_docker_shell_on_wi
     )
     monkeypatch.setattr(test_web_tools_ext, "get_execution_service", lambda: svc)
     monkeypatch.setattr(core_tools, "get_execution_service", lambda: svc)
-    monkeypatch.setattr("app.agent.extensions.builtin.test_web_tools_ext.os.name", "nt")
-    monkeypatch.setattr("app.agent.tools.core_tools.os.name", "nt")
+    monkeypatch.setattr("app.agent.extensions.builtin.test_web_tools_ext._is_windows", lambda: True)
+    monkeypatch.setattr("app.agent.tools.core_tools._is_windows", lambda: True)
+    monkeypatch.setattr("app.agent.sandbox.execution._is_windows", lambda: True)
 
     assert svc.will_use_docker(cwd=tmp_path, require_isolation=False) is False
     assert svc.will_use_docker(cwd=tmp_path, require_isolation=True) is True

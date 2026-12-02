@@ -41,6 +41,11 @@ from app.skills.commands import is_dangerous_command
 
 logger = logging.getLogger(__name__)
 
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 # 防卡死环境变量：禁用常见工具的交互式终端提示与颜色输出。
 NON_INTERACTIVE_ENV: dict[str, str] = {
     "CI": "true",
@@ -227,9 +232,11 @@ def _has_unquoted_shell_operators(command: str, *, shell: str | None = None) -> 
     """
     eff_shell = (shell or "").strip().lower()
     is_posix_shell = eff_shell in {"sh", "bash", "zsh", "dash", "ksh"}
-    single_quote_safe = eff_shell not in {"cmd", "cmd.exe"} and (bool(eff_shell) or os.name != "nt")
+    single_quote_safe = eff_shell not in {"cmd", "cmd.exe"} and (
+        bool(eff_shell) or not _is_windows()
+    )
     # 仅显式 POSIX shell 或非 Windows 环境将 \" 视为双引号转义；Windows 默认/powershell/cmd 不视作转义。
-    backslash_escapes_dquote = is_posix_shell or (not eff_shell and os.name != "nt")
+    backslash_escapes_dquote = is_posix_shell or (not eff_shell and not _is_windows())
 
     quote: str | None = None
     i = 0
@@ -718,7 +725,7 @@ def normalize_command(
             return json_argv
         eff_shell = (shell or "").strip().lower()
         use_posix = (eff_shell in {"bash", "sh", "zsh", "dash", "ksh", "git_bash"}) or (
-            not eff_shell and os.name != "nt"
+            not eff_shell and not _is_windows()
         )
         try:
             argv = shlex.split(cleaned, posix=use_posix)
@@ -728,7 +735,7 @@ def normalize_command(
             # Windows / cmd 下 posix=False 会保留路径反斜杠，但也会把外层成对双引号留在 token 内，
             # 直接传给 subprocess.run(..., shell=False) 会触发 WinError 5；对 cmd 不把单引号当作引号剥除。
             strip_quotes = (
-                ('"',) if eff_shell in {"cmd", "cmd.exe"} or os.name == "nt" else ('"', "'")
+                ('"',) if eff_shell in {"cmd", "cmd.exe"} or _is_windows() else ('"', "'")
             )
             argv = [
                 token[1:-1]

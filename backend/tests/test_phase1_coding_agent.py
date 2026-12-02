@@ -489,7 +489,8 @@ async def test_run_command_and_run_tests_return_risk_level_log_path_and_windows_
     assert big_data.get("log_path")
     assert Path(big_data["log_path"]).is_file()
 
-    monkeypatch.setattr("app.agent.sandbox.execution.os.name", "nt")
+    monkeypatch.setattr("app.agent.sandbox.execution._is_windows", lambda: True)
+    monkeypatch.setattr("app.agent.extensions.builtin.test_web_tools_ext._is_windows", lambda: True)
     captured_cmds: list[list[str]] = []
 
     class FakeExecService:

@@ -130,7 +130,7 @@ async def test_execution_service_docker_mode_full_enforcement(tmp_path: Path) ->
 
 
 def test_normalize_command_strips_windows_quotes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("app.agent.sandbox.execution.os.name", "nt")
+    monkeypatch.setattr("app.agent.sandbox.execution._is_windows", lambda: True)
     cmd = '"D:\\Program Files\\Python\\python.exe" "C:\\work dir\\hook.py" --flag'
     assert normalize_command(cmd) == [
         "D:\\Program Files\\Python\\python.exe",

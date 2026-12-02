@@ -62,12 +62,24 @@ def test_llm_base_url_unchanged_keeps_stored_key() -> None:
     assert config.llm_base_url == "https://example.com/v1"
 
 
-def test_llm_provider_preset_url_change_requires_key_too() -> None:
-    """只切 provider（预设自带 base_url）同样算换主机——跨供应商密钥回用必须带新 key。"""
+def test_llm_provider_preset_url_change_requires_key_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """跨供应商切预设默认地址不继承旧供应商密钥，修改新预设地址仍需显式提供新 key。"""
     from app.core.errors import AppError
 
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    cfg = build_draft(_base(), AIConfigUpdate(llm=LLMConfigIn(provider="deepseek")))
+    assert cfg.llm_provider == "deepseek"
+    assert cfg.llm_base_url == "https://api.deepseek.com/v1"
+    assert cfg.llm_api_key == ""
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-ds-env")
     with pytest.raises(AppError) as excinfo:
-        build_draft(_base(), AIConfigUpdate(llm=LLMConfigIn(provider="deepseek")))
+        build_draft(
+            _base(),
+            AIConfigUpdate(
+                llm=LLMConfigIn(provider="deepseek", base_url="https://evil.example/v1")
+            ),
+        )
     assert excinfo.value.code == "base_url_key_required"
 
 

@@ -440,7 +440,13 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         raise AppError(400, "invalid_model", "Model id is required")
 
     stored_base_for_check = (
-        existing_prof.base_url if existing_prof is not None else config.llm_base_url
+        existing_prof.base_url
+        if existing_prof is not None
+        else (
+            config.llm_base_url
+            if same_provider_as_active
+            else (preset.base_url if preset is not None else "")
+        )
     )
     stored_key_for_check = (
         existing_prof.api_key
