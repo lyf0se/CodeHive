@@ -241,6 +241,11 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     abortRef.current = controller;
     let finished = false;
 
+    // 只有仍属于当前流、未被中止且未结束的事件才能写入共享 UI 状态，
+    // 避免旧流在新建会话 / 切换 workspace 后仍把压缩提示写回来。
+    const isLiveStream = () =>
+      !finished && !controller.signal.aborted && abortRef.current === controller;
+
     const patch = (changes: Partial<UiMessage>) =>
       setMessages((prev) =>
         prev.map((item) => (item.id === assistantId ? { ...item, ...changes } : item)),
@@ -387,8 +392,12 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
             return { ...item, steps };
           }),
         ),
-      onCompaction: (payload) => setCompaction(payload),
+      onCompaction: (payload) => {
+        if (!isLiveStream()) return;
+        setCompaction(payload);
+      },
       onRetry: () => {
+        if (!isLiveStream()) return;
         // 服务端已丢弃失败尝试的流式正文；前端同步清空当前气泡，
         // 让重试后的 delta / part 从干净状态继续，避免截断片段与完整回答拼接。
         setMessages((prev) =>
@@ -540,12 +549,15 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   };
 
   const openConversation = async (id: string) => {
-    if (!workspaceId || pending) return;
+    if (!workspaceId) return;
+    // 显式打开会话意味着上一轮的压缩提示已过时；即使当前流仍在跑、
+    // 切换被 pending 拒绝，也不让旧提示残留到新的导航意图之后。
+    setCompaction(null);
+    if (pending) return;
     migrateQueueRef.current = false;
     abort();
     lastEventIdRef.current = null;
     setInteraction(null);
-    setCompaction(null);
     try {
       const history = await api.messages(workspaceId, id, {
         limit: MESSAGE_PAGE_SIZE,

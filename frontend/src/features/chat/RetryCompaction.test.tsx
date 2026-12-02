@@ -98,17 +98,51 @@ describe("聊天 SSE 的 retry / compaction 分发", () => {
       detail: "",
     });
   });
+
+  it("data: null 时 retry / compaction 使用安全默认值且不中断后续帧", async () => {
+    const onCompaction = vi.fn();
+    const onRetry = vi.fn();
+    const onDelta = vi.fn();
+    const response = makeSseResponse([
+      "event: compaction\ndata: null\n\n",
+      "event: retry\ndata: null\n\n",
+      'event: delta\ndata: {"text":"后续"}\n\n',
+    ]);
+
+    await _consumeChatStreamResponse(response, {
+      onCompaction,
+      onRetry,
+      onDelta,
+    });
+
+    expect(onCompaction).toHaveBeenCalledWith({
+      status: "start",
+      reason: "",
+      applied: false,
+      tokens_before: 0,
+      tokens_after: 0,
+      detail: "",
+    });
+    expect(onRetry).toHaveBeenCalledWith({ reason: "", attempt: 1 });
+    expect(onDelta).toHaveBeenCalledWith("后续");
+  });
 });
 
 /** 启动一次挂起的聊天流，返回捕获的处理器与手动收尾函数。 */
 function setupStreaming() {
   let captured: ChatStreamHandlers | undefined;
   let release!: () => void;
+  // 模拟真实 fetch：abort 时流以 AbortError 结束，触发 executeAssistantStream 的收尾。
   vi.spyOn(api, "chatStream").mockImplementation(
     async (_wsId, _body, handlers) => {
       captured = handlers;
-      await new Promise<void>((resolve) => {
+      await new Promise<void>((resolve, reject) => {
         release = resolve;
+        handlers.signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("Aborted", "AbortError")),
+          { once: true },
+        );
       });
     },
   );
@@ -220,6 +254,279 @@ describe("useChatSession 消费 retry / compaction", () => {
     });
     expect(result.current.compaction).toBeNull();
   });
+
+  it("retry 保留已完成的 tool / think 步骤，只清除 running 的 text 片段", async () => {
+    const { result, getHandlers, finish } = setupStreaming();
+    await waitFor(() => expect(getHandlers()).toBeDefined());
+
+    act(() => {
+      getHandlers().onStep?.({ id: "tool-1", tool: "read_file", status: "running" });
+      getHandlers().onStep?.({
+        id: "tool-1",
+        tool: "read_file",
+        status: "done",
+        summary: "读取完成",
+      });
+      getHandlers().onStep?.({
+        id: "think-0",
+        tool: "thinking",
+        kind: "reasoning",
+        status: "done",
+        text: "已完成的思考",
+      });
+      getHandlers().onPart?.({ kind: "text", text: "进行中的文本片段" });
+      getHandlers().onDelta?.("半截正文");
+    });
+
+    act(() => {
+      getHandlers().onRetry?.({ reason: "overflow", attempt: 1 });
+    });
+
+    const retried = result.current.messages.at(-1)!;
+    expect(retried.content).toBe("");
+    const steps = retried.steps ?? [];
+    expect(steps.map((step) => step.id)).toEqual(
+      expect.arrayContaining(["tool-1", "think-0"]),
+    );
+    expect(steps.find((step) => step.id === "tool-1")).toMatchObject({
+      status: "done",
+    });
+    expect(steps.find((step) => step.id === "think-0")).toMatchObject({
+      status: "done",
+      text: "已完成的思考",
+    });
+    expect(steps.some((step) => step.text === "进行中的文本片段")).toBe(false);
+
+    await act(async () => {
+      await finish();
+    });
+  });
+
+  it("已显示 compaction 后调用 openConversation 会立即清空提示", async () => {
+    const { result, getHandlers, finish } = setupStreaming();
+    await waitFor(() => expect(getHandlers()).toBeDefined());
+
+    act(() => {
+      getHandlers().onCompaction?.({
+        status: "start",
+        reason: "overflow",
+        applied: false,
+        tokens_before: 1200,
+        tokens_after: 0,
+        detail: "",
+      });
+    });
+    expect(result.current.compaction).not.toBeNull();
+
+    let openPromise!: Promise<void>;
+    act(() => {
+      openPromise = result.current.openConversation("conv-2");
+    });
+    expect(result.current.compaction).toBeNull();
+
+    await act(async () => {
+      await openPromise;
+    });
+    // 当前流仍在进行，切换被 pending 拒绝，但旧压缩提示已撤销。
+    expect(result.current.pending).toBe(true);
+    await act(async () => {
+      await finish();
+    });
+  });
+
+  it("abort 后清空 compaction，旧流迟到的事件被守卫忽略", async () => {
+    const { result, getHandlers } = setupStreaming();
+    await waitFor(() => expect(getHandlers()).toBeDefined());
+
+    act(() => {
+      getHandlers().onCompaction?.({
+        status: "start",
+        reason: "overflow",
+        applied: false,
+        tokens_before: 1200,
+        tokens_after: 0,
+        detail: "",
+      });
+    });
+    expect(result.current.compaction).not.toBeNull();
+
+    act(() => {
+      result.current.stop();
+    });
+    await waitFor(() => expect(result.current.compaction).toBeNull());
+
+    act(() => {
+      getHandlers().onCompaction?.({
+        status: "end",
+        reason: "overflow",
+        applied: true,
+        tokens_before: 1200,
+        tokens_after: 300,
+        detail: "",
+      });
+    });
+    expect(result.current.compaction).toBeNull();
+  });
+
+  it("流中新建会话后，旧流迟到的 compaction 不会写回", async () => {
+    const { result, getHandlers } = setupStreaming();
+    await waitFor(() => expect(getHandlers()).toBeDefined());
+
+    act(() => {
+      getHandlers().onCompaction?.({
+        status: "start",
+        reason: "overflow",
+        applied: false,
+        tokens_before: 1200,
+        tokens_after: 0,
+        detail: "",
+      });
+    });
+    expect(result.current.compaction).not.toBeNull();
+
+    act(() => {
+      result.current.startNewSession();
+    });
+    expect(result.current.compaction).toBeNull();
+    expect(result.current.messages).toHaveLength(0);
+
+    act(() => {
+      getHandlers().onCompaction?.({
+        status: "end",
+        reason: "overflow",
+        applied: true,
+        tokens_before: 1200,
+        tokens_after: 300,
+        detail: "",
+      });
+    });
+    expect(result.current.compaction).toBeNull();
+  });
+
+  it("切换 workspace 后旧流的 compaction 不会写回", async () => {
+    let captured: ChatStreamHandlers | undefined;
+    vi.spyOn(api, "chatStream").mockImplementation(async (_ws, _body, handlers) => {
+      captured = handlers;
+      await new Promise<void>((_resolve, reject) => {
+        handlers.signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("Aborted", "AbortError")),
+          { once: true },
+        );
+      });
+    });
+
+    const { result, rerender } = renderHook(
+      ({ ws }: { ws: string }) => useChatSession(ws),
+      { wrapper: createTestWrapper(), initialProps: { ws: "ws-1" } },
+    );
+    let sendPromise!: Promise<void>;
+    act(() => {
+      sendPromise = result.current.send("请回答");
+    });
+    await waitFor(() => expect(captured).toBeDefined());
+
+    act(() => {
+      captured!.onCompaction?.({
+        status: "start",
+        reason: "overflow",
+        applied: false,
+        tokens_before: 1200,
+        tokens_after: 0,
+        detail: "",
+      });
+    });
+    expect(result.current.compaction).not.toBeNull();
+
+    await act(async () => {
+      rerender({ ws: "ws-2" });
+    });
+    await waitFor(() => expect(result.current.compaction).toBeNull());
+
+    act(() => {
+      captured!.onCompaction?.({
+        status: "end",
+        reason: "overflow",
+        applied: true,
+        tokens_before: 1200,
+        tokens_after: 300,
+        detail: "",
+      });
+    });
+    expect(result.current.compaction).toBeNull();
+    await act(async () => {
+      await sendPromise;
+    });
+  });
+
+  it("重连流的 compaction 在流结束后清理", async () => {
+    vi.spyOn(api, "messages").mockResolvedValue([]);
+    vi.spyOn(api, "conversationStatus").mockResolvedValue({
+      running: true,
+      finished: false,
+      last_seq: 0,
+      pending_interactions: [],
+    });
+    let reconnectHandlers: ChatStreamHandlers | undefined;
+    let release!: () => void;
+    vi.spyOn(api, "reconnectConversationStream").mockImplementation(
+      async (_ws, _conv, handlers) => {
+        reconnectHandlers = handlers;
+        await new Promise<void>((resolve, reject) => {
+          release = resolve;
+          handlers.signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("Aborted", "AbortError")),
+            { once: true },
+          );
+        });
+      },
+    );
+
+    const { result } = renderHook(() => useChatSession("ws-1"), {
+      wrapper: createTestWrapper(),
+    });
+    let openPromise!: Promise<void>;
+    act(() => {
+      openPromise = result.current.openConversation("conv-r");
+    });
+    await waitFor(() => expect(reconnectHandlers).toBeDefined());
+
+    act(() => {
+      reconnectHandlers!.onCompaction?.({
+        status: "start",
+        reason: "overflow",
+        applied: false,
+        tokens_before: 1200,
+        tokens_after: 0,
+        detail: "",
+      });
+    });
+    expect(result.current.compaction).not.toBeNull();
+
+    act(() => {
+      reconnectHandlers!.onCompaction?.({
+        status: "end",
+        reason: "overflow",
+        applied: true,
+        tokens_before: 1200,
+        tokens_after: 300,
+        detail: "",
+      });
+      reconnectHandlers!.onDone?.({
+        conversation_id: "conv-r",
+        message_id: "m-r",
+        citations: [],
+        content: "ok",
+      });
+      release();
+    });
+
+    await act(async () => {
+      await openPromise;
+    });
+    await waitFor(() => expect(result.current.compaction).toBeNull());
+  });
 });
 
 describe("CompactionHint 状态条", () => {
@@ -249,5 +556,54 @@ describe("CompactionHint 状态条", () => {
 
     rerender(<CompactionHint compaction={null} />);
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("title 只展示 token 数与已知 detail 文案，未知 code 不泄露", () => {
+    const { rerender } = render(
+      <CompactionHint
+        compaction={{
+          status: "end",
+          reason: "overflow",
+          applied: false,
+          tokens_before: 1200,
+          tokens_after: 900,
+          detail: "no_cut_point",
+        }}
+      />,
+    );
+    let title = screen.getByRole("status").getAttribute("title");
+    expect(title).toContain("未找到可安全截断的位置");
+    expect(title).toContain("1200 → 900 tokens");
+    expect(title).not.toContain("no_cut_point");
+
+    rerender(
+      <CompactionHint
+        compaction={{
+          status: "end",
+          reason: "overflow",
+          applied: false,
+          tokens_before: 1200,
+          tokens_after: 900,
+          detail: "internal_secret",
+        }}
+      />,
+    );
+    title = screen.getByRole("status").getAttribute("title");
+    expect(title).toBe("1200 → 900 tokens");
+    expect(title).not.toContain("internal_secret");
+
+    rerender(
+      <CompactionHint
+        compaction={{
+          status: "end",
+          reason: "overflow",
+          applied: false,
+          tokens_before: 0,
+          tokens_after: 0,
+          detail: "internal_secret",
+        }}
+      />,
+    );
+    expect(screen.getByRole("status").getAttribute("title")).toBeNull();
   });
 });

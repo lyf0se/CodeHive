@@ -389,44 +389,49 @@ export async function _consumeChatStreamResponse(
 
   let failure: Error | null = null;
 
-  const dispatch = (event: string, payload: Record<string, unknown>) => {
-    if (event === "meta") handlers.onMeta?.(payload as unknown as ChatStreamMeta);
-    else if (event === "approval") handlers.onApproval?.(payload as unknown as ChatApproval);
-    else if (event === "question") handlers.onQuestion?.(payload as unknown as ChatQuestion);
-    else if (event === "step") handlers.onStep?.(payload as unknown as ChatStep);
+  const dispatch = (
+    event: string,
+    payload: Record<string, unknown> | null | undefined,
+  ) => {
+    // `data: null` 会解析出 null；统一归一化为空对象，避免任一分支抛异常中断流。
+    const data = payload ?? {};
+    if (event === "meta") handlers.onMeta?.(data as unknown as ChatStreamMeta);
+    else if (event === "approval") handlers.onApproval?.(data as unknown as ChatApproval);
+    else if (event === "question") handlers.onQuestion?.(data as unknown as ChatQuestion);
+    else if (event === "step") handlers.onStep?.(data as unknown as ChatStep);
     else if (event === "todo") {
-      handlers.onTodo?.((payload.items ?? []) as ChatTodoItem[]);
-    } else if (event === "delta") handlers.onDelta?.(String(payload.text ?? ""));
-    else if (event === "reasoning") handlers.onReasoning?.(String(payload.text ?? ""));
+      handlers.onTodo?.((data.items ?? []) as ChatTodoItem[]);
+    } else if (event === "delta") handlers.onDelta?.(String(data.text ?? ""));
+    else if (event === "reasoning") handlers.onReasoning?.(String(data.text ?? ""));
     else if (event === "part") {
-      const kind = String(payload.kind ?? "");
+      const kind = String(data.kind ?? "");
       if (kind === "reasoning" || kind === "text" || kind === "promote_text") {
         handlers.onPart?.({
           kind,
-          id: typeof payload.id === "string" ? payload.id : undefined,
-          text: String(payload.text ?? ""),
+          id: typeof data.id === "string" ? data.id : undefined,
+          text: String(data.text ?? ""),
         });
       }
     } else if (event === "compaction") {
       // 强制压缩生命周期：字段缺失时退回安全默认值，避免未知 payload 中断流。
       handlers.onCompaction?.({
-        status: payload.status === "end" ? "end" : "start",
-        reason: typeof payload.reason === "string" ? payload.reason : "",
-        applied: payload.applied === true,
+        status: data.status === "end" ? "end" : "start",
+        reason: typeof data.reason === "string" ? data.reason : "",
+        applied: data.applied === true,
         tokens_before:
-          typeof payload.tokens_before === "number" ? payload.tokens_before : 0,
+          typeof data.tokens_before === "number" ? data.tokens_before : 0,
         tokens_after:
-          typeof payload.tokens_after === "number" ? payload.tokens_after : 0,
-        detail: typeof payload.detail === "string" ? payload.detail : "",
+          typeof data.tokens_after === "number" ? data.tokens_after : 0,
+        detail: typeof data.detail === "string" ? data.detail : "",
       });
     } else if (event === "retry") {
       handlers.onRetry?.({
-        reason: typeof payload.reason === "string" ? payload.reason : "",
-        attempt: typeof payload.attempt === "number" ? payload.attempt : 1,
+        reason: typeof data.reason === "string" ? data.reason : "",
+        attempt: typeof data.attempt === "number" ? data.attempt : 1,
       });
-    } else if (event === "done") handlers.onDone?.(payload as unknown as ChatStreamDone);
+    } else if (event === "done") handlers.onDone?.(data as unknown as ChatStreamDone);
     else if (event === "error") {
-      failure = new Error(String(payload.message ?? "stream failed"));
+      failure = new Error(String(data.message ?? "stream failed"));
     }
   };
 
