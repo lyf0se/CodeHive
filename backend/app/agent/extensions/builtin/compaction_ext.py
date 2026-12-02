@@ -220,7 +220,8 @@ _REBUILT_HANDOFF_PREFIX = (
     "此前对话历史已被压缩为以下工程交接摘要，请在此基础上继续工作："
 )
 _PREV_HANDOFF_CHARS = 2000
-_MAX_MERGED_ERRORS = 6
+_MAX_MERGED_ERRORS = 5
+_MAX_SUMMARY_PATH_CHARS = 80
 # 前序交接单的第 4 段可能位于 1600 字符之后，必须单独抽取，避免被背景段截断丢弃。
 _HANDOFF_SECTION4_RE = re.compile(
     r"(?:^|\n)4\. 【[^】]*】(?:：)?\s*(.*?)(?=\n\d+\. 【|$)", re.DOTALL
@@ -320,9 +321,13 @@ def build_deterministic_handoff(
 
     ops = file_ops if file_ops is not None else FileOps.from_messages(messages)
     read_files, modified_files, deleted_files = ops.final_lists()
-    change_lines = [f"- {p}" for p in modified_files[:10]]
+    change_lines = [
+        f"- {p[:_MAX_SUMMARY_PATH_CHARS]}" for p in modified_files[:6]
+    ]
     if deleted_files:
-        change_lines.extend(f"- 已删除 {p}" for p in deleted_files[:10])
+        change_lines.extend(
+            f"- 已删除 {p[:_MAX_SUMMARY_PATH_CHARS]}" for p in deleted_files[:4]
+        )
 
     merged_errors = _dedupe_errors([*prev_errors, *errors])[:_MAX_MERGED_ERRORS]
     sections: list[str] = []
@@ -335,7 +340,13 @@ def build_deterministic_handoff(
             "2. 【已完成变更文件】：\n"
             + ("\n".join(change_lines) if change_lines else "- （暂无落盘修改）"),
             "3. 【已查阅关键文件】：\n"
-            + ("\n".join(f"- {p}" for p in read_files[:12]) if read_files else "- （无）"),
+            + (
+                "\n".join(
+                    f"- {p[:_MAX_SUMMARY_PATH_CHARS]}" for p in read_files[:8]
+                )
+                if read_files
+                else "- （无）"
+            ),
             "4. 【排障台账与最近报错】：\n"
             + (
                 "\n".join(f"- {e}" for e in merged_errors)
