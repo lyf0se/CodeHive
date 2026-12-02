@@ -20,9 +20,11 @@ from typing import Any
 from app.ai.stream import (
     ModelProvider,
     is_context_overflow_error,
+    is_length_stop,
     is_recoverable_length,
     is_silent_context_overflow,
 )
+from app.core.config import settings
 from app.ai.types import (
     AgentMessage,
     LLMMessage,
@@ -60,6 +62,25 @@ _DEFAULT_READ_CONCURRENCY = 6
 _FORCE_ANSWER_REMINDER = (
     "工具调用轮次已达上限。请停止调用任何工具，直接基于已有结果给出最终完整答复。"
 )
+
+
+def _desired_max_output_tokens(provider: ModelProvider) -> int:
+    """估计本次请求的期望输出上限（配置 max_tokens 与模型能力上限取较大者）。
+
+    ``output_tokens`` 已达到该上限时，length 截断是用户/模型硬限制导致的，
+    压缩后重试仍会截断，因此不应触发上下文恢复。
+    """
+    configured = int(getattr(settings, "llm_max_tokens", 0) or 0)
+    capability = 0
+    capabilities_for = getattr(provider, "capabilities_for", None)
+    if callable(capabilities_for):
+        try:
+            capability = int(
+                getattr(capabilities_for("chat"), "max_output_tokens", 0) or 0
+            )
+        except Exception:
+            capability = 0
+    return max(configured, capability)
 
 
 def _partition_tool_batches(
@@ -294,6 +315,34 @@ async def run_agent_loop(
         messages[:] = compacted
         return dict(ctx.state.pop("last_compaction", {}) or {})
 
+    async def _fail_truncated_calls(
+        calls: Sequence[ToolCallBlock],
+    ) -> AsyncIterator[AgentEvent]:
+        """对 length 截断的工具调用逐个回传 is_error，绝不执行任何工具。"""
+        for call in calls:
+            yield ToolExecutionStartEvent(tool_call=call)
+            failure = ToolExecutionResult.error_json(
+                f"输出被截断，未执行：工具 {call.name} 因 length 截断未执行，"
+                "参数可能不完整，请重新发起完整调用。",
+                details={"truncated": True},
+            )
+            result_msg = AgentMessage.tool_result(
+                tool_call_id=call.id,
+                tool_name=call.name,
+                content=failure.content,
+                is_error=True,
+                details=dict(failure.details),
+            )
+            _record_msg(result_msg)
+            turn_messages.append(result_msg)
+            yield ToolExecutionEndEvent(
+                tool_call=call,
+                result=result_msg.tool_results()[0],
+                duration_s=0.0,
+            )
+
+    desired_max_output = _desired_max_output_tokens(provider)
+
     if ctx is not None:
         if not ctx.system_prompt:
             ctx.system_prompt = system_prompt
@@ -371,6 +420,26 @@ async def run_agent_loop(
                         stream_err.error, stream_err.status_code
                     )
                     if overflow_error and not _overflow_recovery_attempted:
+                        if round_idx >= rounds_limit:
+                            # 没有剩余轮次可重试：明确报错，避免只发压缩事件却不再请求模型。
+                            yield ErrorEvent(
+                                error=(
+                                    "上下文溢出需要压缩后重试，但已达到最大工具轮次"
+                                    f"（max_rounds={rounds_limit}），无法继续。"
+                                ),
+                                details={
+                                    "status_code": stream_err.status_code,
+                                    "overflow_recovery": True,
+                                    "max_rounds": rounds_limit,
+                                },
+                            )
+                            yield TurnEndEvent(
+                                turn_index=turn_index,
+                                usage=turn_usage,
+                                messages=turn_messages,
+                            )
+                            yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                            return
                         # 溢出错误发生在响应开始前：记录失败尝试（append-only 原文保留），
                         # 从模型投影中剔除，再强制压缩并重试一次。
                         _overflow_recovery_attempted = True
@@ -426,7 +495,9 @@ async def run_agent_loop(
                 # 统一按失败尝试处理（省略 + 强制压缩 + 单次重试）。
                 recovery_reason = ""
                 if is_recoverable_length(
-                    stream_end.stop_reason, stream_end.usage.output_tokens
+                    stream_end.stop_reason,
+                    stream_end.usage.output_tokens,
+                    desired_max_output,
                 ):
                     recovery_reason = "length"
                 elif ctx is not None and is_silent_context_overflow(
@@ -448,27 +519,8 @@ async def run_agent_loop(
                         if recovery_reason == "length" and truncated_calls:
                             # 恢复次数已用尽：绝不执行残缺调用，改为逐个回传
                             # is_error 结果并继续循环，让模型重新发起完整调用。
-                            for call in truncated_calls:
-                                yield ToolExecutionStartEvent(tool_call=call)
-                                failure = ToolExecutionResult.error_json(
-                                    f"输出被截断，未执行：工具 {call.name} 因 length "
-                                    "截断未执行，参数可能不完整，请重新发起完整调用。",
-                                    details={"truncated": True},
-                                )
-                                result_msg = AgentMessage.tool_result(
-                                    tool_call_id=call.id,
-                                    tool_name=call.name,
-                                    content=failure.content,
-                                    is_error=True,
-                                    details=dict(failure.details),
-                                )
-                                _record_msg(result_msg)
-                                turn_messages.append(result_msg)
-                                yield ToolExecutionEndEvent(
-                                    tool_call=call,
-                                    result=result_msg.tool_results()[0],
-                                    duration_s=0.0,
-                                )
+                            async for event in _fail_truncated_calls(truncated_calls):
+                                yield event
                             continue
                         # 非 length（静默超窗）二次失败：省略失败尝试并报错结束。
                         _omit_failed_attempt(assistant_msg)
@@ -486,6 +538,32 @@ async def run_agent_loop(
                         )
                         yield TurnEndEvent(
                             turn_index=turn_index, usage=turn_usage, messages=turn_messages
+                        )
+                        yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                        return
+                    if round_idx >= rounds_limit:
+                        # 最后一轮无法真正发起重试：明确报错，避免空转的压缩/重试事件。
+                        retry_calls = assistant_msg.tool_calls()
+                        if recovery_reason == "length" and retry_calls:
+                            async for event in _fail_truncated_calls(retry_calls):
+                                yield event
+                        else:
+                            _omit_failed_attempt(assistant_msg)
+                        yield ErrorEvent(
+                            error=(
+                                "上下文恢复需要重试，但已达到最大工具轮次"
+                                f"（max_rounds={rounds_limit}），无法继续。"
+                            ),
+                            details={
+                                "stop_reason": stream_end.stop_reason,
+                                "recovery_reason": recovery_reason,
+                                "max_rounds": rounds_limit,
+                            },
+                        )
+                        yield TurnEndEvent(
+                            turn_index=turn_index,
+                            usage=turn_usage,
+                            messages=turn_messages,
                         )
                         yield AgentEndEvent(total_usage=total_usage, aborted=False)
                         return
@@ -514,6 +592,13 @@ async def run_agent_loop(
 
                 calls = assistant_msg.tool_calls()
                 last_assistant_has_text = bool(assistant_msg.text_content().strip())
+
+                if is_length_stop(stream_end.stop_reason) and calls:
+                    # 输出已达到配置上限（不可恢复的 length）：不做压缩重试，
+                    # 但也绝不执行残缺工具调用，逐个回传错误后按正常循环继续。
+                    async for event in _fail_truncated_calls(calls):
+                        yield event
+                    continue
 
                 if not calls:
                     # 模型未发起工具调用时，先检查是否有新到达的 steering 插话

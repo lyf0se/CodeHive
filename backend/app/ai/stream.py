@@ -110,10 +110,12 @@ _CONTEXT_OVERFLOW_PATTERNS = (
 
 # 限流 / 服务不可用等非溢出错误即便命中上面的宽松模式也不应触发压缩恢复。
 _NON_OVERFLOW_PATTERNS = (
-    re.compile(r"^throttl", re.IGNORECASE),
+    re.compile(r"throttl", re.IGNORECASE),
     re.compile(r"^service unavailable", re.IGNORECASE),
     re.compile(r"rate limit", re.IGNORECASE),
     re.compile(r"too many requests", re.IGNORECASE),
+    re.compile(r"too many tokens per (?:minute|second|day)", re.IGNORECASE),
+    re.compile(r"\b429\b"),
 )
 
 # Anthropic 的 max_tokens 与 OpenAI 的 length 都表示输出被截断。
@@ -127,6 +129,9 @@ def is_context_overflow_error(error: str, status_code: int | None = None) -> boo
     请求体超限（Pi 的 ``isContextOverflow`` 同等语义）。
     """
     text = str(error or "").strip()
+    # 限流（429）与服务端故障（5xx）不属于超窗，即便文案里出现 token 字样。
+    if status_code is not None and (status_code == 429 or 500 <= status_code < 600):
+        return False
     if any(pattern.search(text) for pattern in _NON_OVERFLOW_PATTERNS):
         return False
     if status_code == 413:
@@ -142,11 +147,15 @@ def is_context_overflow_error(error: str, status_code: int | None = None) -> boo
 def context_input_tokens(usage: Usage, protocol: str = "openai") -> int:
     """按协议口径计算本次请求占用的上下文输入 Token。
 
-    Anthropic 的 ``input_tokens`` 不含缓存命中部分；OpenAI / Responses 的
+    Anthropic 的 ``input_tokens`` 不含缓存读写部分；OpenAI / Responses 的
     ``prompt_tokens`` 已包含缓存命中，重复相加会高估窗口占用。
     """
     if _normalize_protocol(protocol) == "anthropic":
-        return int(usage.input_tokens) + int(usage.cache_read_tokens)
+        return (
+            int(usage.input_tokens)
+            + int(usage.cache_read_tokens)
+            + int(usage.cache_write_tokens)
+        )
     return int(usage.input_tokens)
 
 

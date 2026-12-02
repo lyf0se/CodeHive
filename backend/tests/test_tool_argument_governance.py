@@ -10,6 +10,8 @@ import pytest
 
 from app.agent.events import (
     AgentEndEvent,
+    CompactionEvent,
+    RetryEvent,
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
 )
@@ -34,6 +36,7 @@ from app.ai.types import (
     ToolCallBlock,
     Usage,
 )
+from app.core.config import settings
 
 READ_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -86,11 +89,16 @@ class _ScriptedProvider(ModelProvider):
             yield event
 
 
-def _end(message: AgentMessage, *, stop_reason: str = "stop") -> list[StreamEvent]:
+def _end(
+    message: AgentMessage,
+    *,
+    stop_reason: str = "stop",
+    usage: Usage | None = None,
+) -> list[StreamEvent]:
     return [
         StreamEnd(
             message=message,
-            usage=Usage(input_tokens=10, output_tokens=5),
+            usage=usage or Usage(input_tokens=10, output_tokens=5),
             stop_reason=stop_reason,
             model="mock",
         )
@@ -328,6 +336,48 @@ async def test_length_truncated_tool_calls_are_never_executed() -> None:
     tool_messages = [message for message in provider.calls[2] if message.role == "tool"]
     assert any("输出被截断" in message.content for message in tool_messages)
     assert isinstance(events[-1], AgentEndEvent)
+
+
+@pytest.mark.asyncio
+async def test_explicit_max_tokens_length_skips_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "llm_max_tokens", 5)
+    executed: list[dict[str, Any]] = []
+    registry = _registry(executed)
+    call = ToolCallBlock(
+        id="maxed-call",
+        name="read_file",
+        arguments={"path": "a.py"},
+    )
+    provider = _ScriptedProvider(
+        [
+            _end(
+                AgentMessage.assistant(tool_calls=[call]),
+                stop_reason="length",
+                usage=Usage(input_tokens=10, output_tokens=5),
+            ),
+            _end(AgentMessage.assistant(text="已完成")),
+        ]
+    )
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=[AgentMessage.user("读文件")],
+            provider=provider,
+            registry=registry,
+        )
+    ]
+
+    # 输出已达显式 max_tokens：不触发压缩恢复，但仍拒绝执行残缺调用。
+    assert len(provider.calls) == 2
+    assert executed == []
+    assert not any(isinstance(event, (CompactionEvent, RetryEvent)) for event in events)
+    ends = [event for event in events if isinstance(event, ToolExecutionEndEvent)]
+    assert len(ends) == 1
+    assert ends[0].result.is_error is True
+    assert "输出被截断，未执行" in ends[0].result.content
 
 
 def test_arguments_error_survives_jsonl_session_roundtrip(tmp_path: Path) -> None:
