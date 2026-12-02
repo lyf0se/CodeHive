@@ -351,15 +351,27 @@ class FeedbackRequest(BaseModel):
     rating: str = Field(default="", max_length=32)
 
 
+class CompactRequest(BaseModel):
+    """``/compact`` 的可选自定义压缩指令。"""
+
+    custom_instructions: str = Field(default="", max_length=2000)
+
+
 @router.post("/conversations/{conversation_id}/compact")
 async def compact_conversation_route(
     workspace_id: uuid.UUID,
     conversation_id: uuid.UUID,
+    payload: CompactRequest | None = None,
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """把较早的对话压缩成摘要（写回 summary / summary_count）。"""
     await workspace_service.get_workspace(db, workspace_id)
-    return await chat_service.compact_conversation(db, workspace_id, conversation_id)
+    return await chat_service.compact_conversation(
+        db,
+        workspace_id,
+        conversation_id,
+        custom_instructions=payload.custom_instructions if payload is not None else "",
+    )
 
 
 @router.get("/conversations/{conversation_id}/export")

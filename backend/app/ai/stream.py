@@ -3,7 +3,7 @@
 统一封装 OpenAI Chat Completions、Anthropic Messages 与 OpenAI Responses 三种 wire 协议：
 1. 在构造阶段把 ``LLMMessage`` 与工具定义翻译为目标厂商载荷，支持 Anthropic 多断点 Prompt Cache；
 2. 流式解析思维链（reasoning/thinking）、正文增量与增量工具调用，并统一采集缓存命中 Token；
-3. 在未向下游产生首个有效片段前，对 429/502/503/超时等可重试上游错误做有限指数退避重试。
+3. 传输层只把限流/断流等错误标记为可重试，退避与中断统一由会话循环处理。
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from app.ai.capabilities import (
 )
 from app.ai.catalog import get_llm_provider
 from app.ai.credentials import resolve_credential_provider
-from app.ai.http import get_http_client, parse_retry_after
+from app.ai.http import get_http_client, parse_retry_after_s
 from app.ai.runtime import AIConfig, current as current_ai_config
 from app.core.errors import AppError
 
@@ -52,8 +52,7 @@ from .types import (
 logger = logging.getLogger(__name__)
 
 _ANTHROPIC_VERSION = "2023-06-01"
-_RETRYABLE_STATUS = frozenset({408, 429, 500, 502, 503, 504})
-_MAX_PRE_STREAM_RETRIES = 2
+_RETRYABLE_STATUS = frozenset({408, 409, 429, 500, 502, 503, 504, 520, 524, 525})
 
 # 兼容弱网关输出的 XML 风格工具调用兜底正则。
 _XML_TOOL_CALL_RE = re.compile(
@@ -64,6 +63,205 @@ _XML_PARAM_RE = re.compile(
     r"<parameter\b[^>]*name=[\"']([^\"']+)[\"'][^>]*>(.*?)</parameter>",
     re.DOTALL | re.IGNORECASE,
 )
+
+# 各供应商“输入超出上下文窗口 / 请求体超限”的常见报错文案。
+# 覆盖 Anthropic、OpenAI（Completions & Responses）、LiteLLM、Gemini、xAI、Groq、
+# OpenRouter、Together、llama.cpp、LM Studio、Copilot、MiniMax、Kimi、Mistral、DS4、
+# DashScope/Qwen 与通用兜底；HTTP 413 无论文案如何都视为请求体超限。
+_CONTEXT_OVERFLOW_PATTERNS = (
+    re.compile(r"prompt (?:is )?too long", re.IGNORECASE),
+    re.compile(r"prompt exceeds max length", re.IGNORECASE),
+    re.compile(r"(?<![a-z0-9_])request_too_large(?![a-z0-9_])", re.IGNORECASE),
+    re.compile(r"decoded body exceeds \d+ bytes", re.IGNORECASE),
+    re.compile(r"input is too long for requested model", re.IGNORECASE),
+    re.compile(r"exceeds the context window", re.IGNORECASE),
+    re.compile(
+        r"exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\d,]+ tokens?|\s*\([\d,]+\))",
+        re.IGNORECASE,
+    ),
+    re.compile(r"context window exceeded", re.IGNORECASE),
+    re.compile(r"input token count.*exceeds the maximum", re.IGNORECASE),
+    re.compile(r"maximum prompt length is \d+", re.IGNORECASE),
+    re.compile(r"reduce the length of the messages", re.IGNORECASE),
+    re.compile(r"maximum context length is \d+ tokens", re.IGNORECASE),
+    re.compile(r"exceeds (?:the )?maximum allowed input length of [\d,]+ tokens?", re.IGNORECASE),
+    re.compile(
+        r"input \(\d+ tokens\) is longer than the model'?s context length \(\d+ tokens\)",
+        re.IGNORECASE,
+    ),
+    re.compile(r"exceeds the limit of \d+", re.IGNORECASE),
+    re.compile(r"exceeds the available context size", re.IGNORECASE),
+    re.compile(r"greater than the context length", re.IGNORECASE),
+    re.compile(r"context window exceeds limit", re.IGNORECASE),
+    re.compile(r"exceeded model token limit", re.IGNORECASE),
+    re.compile(r"too large for model with \d+ maximum context length", re.IGNORECASE),
+    re.compile(
+        r"prompt has [\d,]+ tokens?, but the configured context size is [\d,]+(?: tokens?)?",
+        re.IGNORECASE,
+    ),
+    re.compile(r"model_context_window_exceeded", re.IGNORECASE),
+    re.compile(r"prompt too long; exceeded (?:max )?context length", re.IGNORECASE),
+    re.compile(r"range of input length should be", re.IGNORECASE),
+    re.compile(r"context[_ ]length[_ ]exceeded", re.IGNORECASE),
+    re.compile(r"too many tokens", re.IGNORECASE),
+    re.compile(r"token limit exceeded", re.IGNORECASE),
+)
+
+# 限流 / 服务不可用等非溢出错误即便命中上面的宽松模式也不应触发压缩恢复。
+_NON_OVERFLOW_PATTERNS = (
+    re.compile(r"throttl", re.IGNORECASE),
+    re.compile(r"^service unavailable", re.IGNORECASE),
+    re.compile(r"rate limit", re.IGNORECASE),
+    re.compile(r"too many requests", re.IGNORECASE),
+    re.compile(r"too many tokens per (?:minute|second|day)", re.IGNORECASE),
+    # 只把 429 作为 HTTP 状态/限流语义排除；"prompt has 429 tokens"、
+    # "429 input tokens" 这类 token 数量不能被误判成限流。
+    re.compile(
+        r"(?:http\s*)?429\b\s*[:\-]?\s*"
+        r"(?:status|error|rate limit|too many requests|slow down|too many tokens)",
+        re.IGNORECASE,
+    ),
+)
+
+# Anthropic 的 max_tokens 与 OpenAI 的 length 都表示输出被截断。
+_LENGTH_STOP_REASONS = frozenset({"length", "max_tokens"})
+
+# 配额 / 账单耗尽属于确定性错误，重试只会继续失败，必须快速失败。
+_NON_RETRYABLE_BILLING_PATTERNS = (
+    re.compile(r"insufficient_quota", re.IGNORECASE),
+    re.compile(r"quota exceeded", re.IGNORECASE),
+    re.compile(r"out of budget", re.IGNORECASE),
+    re.compile(r"billing", re.IGNORECASE),
+    re.compile(r"usage limit", re.IGNORECASE),
+    re.compile(r"(?:free|go)usagelimiterror", re.IGNORECASE),
+    re.compile(r"monthly usage limit reached", re.IGNORECASE),
+    re.compile(r"available balance", re.IGNORECASE),
+    re.compile(r"subscription_sharing_.*usage_limit_exceeded", re.IGNORECASE),
+    re.compile(r'"code"\s*:\s*"?1308(?![0-9])'),
+)
+
+# 限流、上游过载与网络/断流类瞬态错误；仅在没有 HTTP 状态码时按文案判断。
+_RETRYABLE_PROVIDER_PATTERNS = (
+    re.compile(r"overloaded", re.IGNORECASE),
+    re.compile(r"server_busy", re.IGNORECASE),
+    re.compile(r"high demand", re.IGNORECASE),
+    re.compile(r"at capacity", re.IGNORECASE),
+    re.compile(r"rate.?limit", re.IGNORECASE),
+    re.compile(r"too many requests", re.IGNORECASE),
+    re.compile(r"throttl", re.IGNORECASE),
+    re.compile(r"rate increased too quickly", re.IGNORECASE),
+    re.compile(r"service.?unavailable", re.IGNORECASE),
+    re.compile(r"server.?error", re.IGNORECASE),
+    re.compile(r"internal.?error", re.IGNORECASE),
+    re.compile(r"provider.?returned.?(?:an.?)?error", re.IGNORECASE),
+    re.compile(r'"type"\s*:\s*"api_error"', re.IGNORECASE),
+    re.compile(r"upstream", re.IGNORECASE),
+    re.compile(r"stream (?:was )?interrupted", re.IGNORECASE),
+    re.compile(r"stream ended before", re.IGNORECASE),
+    re.compile(r"ended without", re.IGNORECASE),
+    re.compile(r"ended the response before", re.IGNORECASE),
+    re.compile(r"cut short", re.IGNORECASE),
+    re.compile(r"connection.?error", re.IGNORECASE),
+    re.compile(r"connection.?refused", re.IGNORECASE),
+    re.compile(r"connection.?lost", re.IGNORECASE),
+    re.compile(r"connection.?closed", re.IGNORECASE),
+    re.compile(r"connection reset", re.IGNORECASE),
+    re.compile(r"network.?error", re.IGNORECASE),
+    re.compile(r"fetch failed", re.IGNORECASE),
+    re.compile(r"socket hang up", re.IGNORECASE),
+    re.compile(r"transport.?error", re.IGNORECASE),
+    re.compile(r"timed? ?out", re.IGNORECASE),
+    re.compile(r"terminated", re.IGNORECASE),
+    re.compile(
+        r"(?<![a-z0-9_])(?:ECONNRESET|ECONNABORTED|ECONNREFUSED|ETIMEDOUT|EPIPE)(?![a-z0-9_])"
+    ),
+    re.compile(r"(?<![a-z0-9])(?:429|500|502|503|504|520|524|525)(?![a-z0-9])"),
+    re.compile(r"try your request again|please retry|repeat the request later", re.IGNORECASE),
+)
+
+
+def is_retryable_provider_error(error: str, status_code: int | None = None) -> bool:
+    """区分可重试限流/断流与不可重试的配额、账单错误。
+
+    配额/账单类文案优先判定为不可重试（即使状态码是 429）；有 HTTP 状态码时
+    按状态码分类，否则按瞬态错误文案分类。
+    """
+    text = str(error or "").strip()
+    if any(pattern.search(text) for pattern in _NON_RETRYABLE_BILLING_PATTERNS):
+        return False
+    if status_code is not None:
+        return status_code in _RETRYABLE_STATUS
+    if not text:
+        return False
+    return any(pattern.search(text) for pattern in _RETRYABLE_PROVIDER_PATTERNS)
+
+
+def is_context_overflow_error(error: str, status_code: int | None = None) -> bool:
+    """判断上游错误是否为上下文窗口 / 请求体超限。
+
+    先排除限流与服务不可用文案，再按供应商报错模式匹配；HTTP 413 一律视为
+    请求体超限（Pi 的 ``isContextOverflow`` 同等语义）。
+    """
+    text = str(error or "").strip()
+    # 限流（429）与服务端故障（5xx）不属于超窗，即便文案里出现 token 字样。
+    if status_code is not None and (status_code == 429 or 500 <= status_code < 600):
+        return False
+    if any(pattern.search(text) for pattern in _NON_OVERFLOW_PATTERNS):
+        return False
+    if status_code == 413:
+        return True
+    if not text:
+        return False
+    if any(pattern.search(text) for pattern in _CONTEXT_OVERFLOW_PATTERNS):
+        return True
+    # Cerebras 等供应商在 400/413 时可能返回空 body，仅保留状态码前缀。
+    return bool(re.match(r"^4(?:00|13)\s*(?:status code)?\s*\(no body\)", text, re.IGNORECASE))
+
+
+def context_input_tokens(usage: Usage, protocol: str = "openai") -> int:
+    """按协议口径计算本次请求占用的上下文输入 Token。
+
+    Anthropic 的 ``input_tokens`` 不含缓存读写部分；OpenAI / Responses 的
+    ``prompt_tokens`` 已包含缓存命中，重复相加会高估窗口占用。
+    """
+    if _normalize_protocol(protocol) == "anthropic":
+        return (
+            int(usage.input_tokens) + int(usage.cache_read_tokens) + int(usage.cache_write_tokens)
+        )
+    return int(usage.input_tokens)
+
+
+def is_silent_context_overflow(
+    usage: Usage,
+    context_window: int,
+    protocol: str = "openai",
+) -> bool:
+    """识别供应商“静默超窗”：请求成功返回，但 usage 已超过上下文窗口。"""
+    if context_window <= 0:
+        return False
+    return context_input_tokens(usage, protocol) > context_window
+
+
+def is_length_stop(stop_reason: str) -> bool:
+    """是否为输出被截断的停止原因（OpenAI ``length`` / Anthropic ``max_tokens``）。"""
+    return str(stop_reason or "").strip().lower() in _LENGTH_STOP_REASONS
+
+
+def is_recoverable_length(
+    stop_reason: str,
+    output_tokens: int,
+    desired_max_output: int = 0,
+) -> bool:
+    """判断长度截断是否值得做一次有界压缩重试。
+
+    ``desired_max_output`` 未知（<=0）时按可恢复处理；已知时仅在输出未达到
+    期望上限（说明不是用户显式设置的硬截断）时恢复。
+    """
+    if not is_length_stop(stop_reason):
+        return False
+    if desired_max_output <= 0:
+        return True
+    return int(output_tokens) < int(desired_max_output)
 
 
 def _normalize_protocol(raw: str | None) -> str:
@@ -82,15 +280,104 @@ def _endpoint(base_url: str, path: str) -> str:
     return f"{base}{path}"
 
 
-def _safe_parse_json_args(raw: str) -> dict[str, Any]:
+_VALID_JSON_ESCAPES = frozenset({'"', "\\", "/", "b", "f", "n", "r", "t"})
+_CONTROL_ESCAPES = {
+    "\b": "\\b",
+    "\f": "\\f",
+    "\n": "\\n",
+    "\r": "\\r",
+    "\t": "\\t",
+}
+
+
+def repair_json_text(text: str) -> str:
+    """修复流式 / 最终 JSON 中常见的非法字符串字面量。
+
+    覆盖两类模型高频错误：字符串内未转义的控制字符（换行、制表符等）与非法
+    反斜杠转义（如 ``\\q``）。合法 JSON 原样返回；不做括号补全，避免把截断的
+    工具参数“猜”成可执行参数。
+    """
+    repaired: list[str] = []
+    in_string = False
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if not in_string:
+            repaired.append(char)
+            if char == '"':
+                in_string = True
+            index += 1
+            continue
+        if char == '"':
+            repaired.append(char)
+            in_string = False
+            index += 1
+            continue
+        if char == "\\":
+            next_char = text[index + 1] if index + 1 < length else None
+            if next_char is None:
+                repaired.append("\\\\")
+                index += 1
+                continue
+            if next_char == "u":
+                digits = text[index + 2 : index + 6]
+                if re.fullmatch(r"[0-9a-fA-F]{4}", digits):
+                    repaired.append(f"\\u{digits}")
+                    index += 6
+                    continue
+            if next_char in _VALID_JSON_ESCAPES:
+                repaired.append(f"\\{next_char}")
+                index += 2
+                continue
+            # 非法转义：补一个反斜杠，让原字符按字面量保留。
+            repaired.append("\\\\")
+            index += 1
+            continue
+        if ord(char) <= 0x1F:
+            repaired.append(_CONTROL_ESCAPES.get(char, f"\\u{ord(char):04x}"))
+            index += 1
+            continue
+        repaired.append(char)
+        index += 1
+    return "".join(repaired)
+
+
+def parse_tool_call_arguments(raw: str) -> tuple[dict[str, Any], str]:
+    """最终解析工具参数，返回 ``(arguments, arguments_error)``。
+
+    先按原样解析；失败时对字符串字面量做一次修复再试。仍失败或结果不是 JSON
+    对象时返回空参数与包含原文的可读错误，由循环层拒绝执行并回传模型自纠。
+    空字符串视为“无参数”，不产生错误。
+    """
     cleaned = (raw or "").strip()
     if not cleaned:
-        return {}
+        return {}, ""
+    parsed: Any
+    parse_error: json.JSONDecodeError | None = None
     try:
         parsed = json.loads(cleaned)
-        return parsed if isinstance(parsed, dict) else {"value": parsed}
-    except json.JSONDecodeError:
-        return {}
+    except json.JSONDecodeError as exc:
+        parse_error = exc
+        repaired = repair_json_text(cleaned)
+        if repaired != cleaned:
+            try:
+                parsed = json.loads(repaired)
+                parse_error = None
+            except json.JSONDecodeError as repaired_exc:
+                parse_error = repaired_exc
+    if parse_error is not None:
+        detail = f"{parse_error.msg} (line {parse_error.lineno} column {parse_error.colno})"
+        return {}, f"{detail}\n\nReceived arguments:\n{raw}"
+    if not isinstance(parsed, dict):
+        return {}, f"Tool arguments must be a JSON object\n\nReceived arguments:\n{raw}"
+    return parsed, ""
+
+
+def _safe_parse_json_args(raw: str) -> dict[str, Any]:
+    """兼容旧调用：只取解析结果，错误由 ``parse_tool_call_arguments`` 消费。"""
+    arguments, _error = parse_tool_call_arguments(raw)
+    return arguments
 
 
 def _extract_xml_tool_calls(text: str) -> tuple[str, list[ToolCallBlock]]:
@@ -109,8 +396,9 @@ def _extract_xml_tool_calls(text: str) -> tuple[str, list[ToolCallBlock]]:
                 args[pname] = json.loads(pval)
             except json.JSONDecodeError:
                 args[pname] = pval
+        args_error = ""
         if not args:
-            args = _safe_parse_json_args(body)
+            args, args_error = parse_tool_call_arguments(body)
         if name:
             calls.append(
                 ToolCallBlock(
@@ -118,6 +406,7 @@ def _extract_xml_tool_calls(text: str) -> tuple[str, list[ToolCallBlock]]:
                     name=name,
                     arguments=args,
                     raw_arguments=json.dumps(args, ensure_ascii=False),
+                    arguments_error=args_error,
                 )
             )
     cleaned = _XML_TOOL_CALL_RE.sub("", text).strip()
@@ -697,6 +986,10 @@ class ModelProvider(ABC):
     def context_window(self, role: str | None = None) -> int:
         return 128_000
 
+    def max_output_tokens(self, role: str | None = None) -> int:
+        """本次请求实际可用的输出 Token 上限；0 表示 provider 未提供能力画像。"""
+        return 0
+
     @abstractmethod
     async def stream(
         self,
@@ -738,6 +1031,29 @@ class HttpModelProvider(ModelProvider):
             if override:
                 return override
         return cfg.llm_model
+
+    @staticmethod
+    def _resolved_max_output_tokens(
+        cfg: AIConfig,
+        model: str,
+        caps: ModelCapabilities,
+        explicit: int | None = None,
+    ) -> int:
+        """与 ``stream`` 请求一致的输出上限解析（含运行时 cfg 的 min 钳制）。"""
+        resolved = (
+            explicit if explicit is not None else max(cfg.llm_max_tokens, caps.max_output_tokens)
+        )
+        if cfg.llm_max_output_tokens and model == cfg.llm_model:
+            resolved = min(resolved, cfg.llm_max_output_tokens)
+        return max(64, int(resolved))
+
+    def max_output_tokens(self, role: str | None = None) -> int:
+        """返回与 ``stream`` 实际发送的 ``max_tokens`` 一致的上限。"""
+        return self._resolved_max_output_tokens(
+            self.config,
+            self.model_for(role),
+            self.capabilities_for(role),
+        )
 
     def capabilities_for(self, role: str | None = None) -> ModelCapabilities:
         from app.ai.model_directory import (
@@ -826,13 +1142,8 @@ class HttpModelProvider(ModelProvider):
         model = self.model_for(role)
         caps = self.capabilities_for(role)
         proto = _normalize_protocol(cfg.llm_protocol)
-        resolved_max_tokens = (
-            max_tokens
-            if max_tokens is not None
-            else max(cfg.llm_max_tokens, caps.max_output_tokens)
-        )
-        if cfg.llm_max_output_tokens and model == cfg.llm_model:
-            resolved_max_tokens = min(resolved_max_tokens, cfg.llm_max_output_tokens)
+        resolved_max_tokens = self._resolved_max_output_tokens(cfg, model, caps, max_tokens)
+        # 按剩余上下文窗口动态裁剪输出上限，避免长对话请求超窗。
         est_input = estimate_messages_tokens(messages, system_prompt=system_prompt, tools=tools)
         resolved_max_tokens = clamp_max_tokens_to_context(
             caps.context_window,
@@ -865,65 +1176,53 @@ class HttpModelProvider(ModelProvider):
             )
             return
 
-        # 仅在尚未向下游发出有效增量前执行有限重试，保证不会重复吐出部分内容。
-        attempt = 0
-        while True:
-            if abort_event is not None and abort_event.is_set():
-                yield StreamEnd(
-                    message=AgentMessage.assistant(
-                        metadata={
-                            "provider": cfg.llm_provider,
-                            "model": model,
-                            "stop_reason": "aborted",
-                        }
-                    ),
-                    usage=Usage(),
-                    stop_reason="aborted",
-                    model=model,
-                )
-                return
-
-            emitted_any_delta = False
-            try:
-                client = get_http_client()
-                async with client.stream("POST", url, headers=headers, json=payload) as response:
-                    if response.status_code >= 400:
-                        body = (await response.aread()).decode("utf-8", "replace")[:800]
-                        retryable = response.status_code in _RETRYABLE_STATUS
-                        if retryable and attempt < _MAX_PRE_STREAM_RETRIES:
-                            delay = max(parse_retry_after(response), 0.5 * (2**attempt))
-                            attempt += 1
-                            await asyncio.sleep(delay)
-                            continue
-                        yield StreamError(
-                            error=f"LLM HTTP {response.status_code}: {body}",
-                            retryable=retryable,
-                            status_code=response.status_code,
-                        )
-                        return
-
-                    yield StreamStart(model=model)
-                    async for ev in self._consume_sse_stream(
-                        response,
-                        proto=proto,
-                        provider=cfg.llm_provider,
-                        model=model,
-                        abort_event=abort_event,
-                    ):
-                        if isinstance(ev, (ThinkingDelta, TextDelta, ToolCallStart, ToolCallDelta)):
-                            emitted_any_delta = True
-                        yield ev
+        if abort_event is not None and abort_event.is_set():
+            # 请求发起前已中断：直接返回 aborted 的 StreamEnd，不产生网络请求。
+            yield StreamEnd(
+                message=AgentMessage.assistant(
+                    metadata={
+                        "provider": cfg.llm_provider,
+                        "model": model,
+                        "stop_reason": "aborted",
+                    }
+                ),
+                usage=Usage(),
+                stop_reason="aborted",
+                model=model,
+            )
+            return
+        # 传输层不做内部 sleep 重试：统一交给会话循环执行可中断、可观测的
+        # turn 级自动重试（含 mid-stream 断流的整轮重跑）。
+        try:
+            client = get_http_client()
+            async with client.stream("POST", url, headers=headers, json=payload) as response:
+                if response.status_code >= 400:
+                    body = (await response.aread()).decode("utf-8", "replace")[:800]
+                    error_text = f"LLM HTTP {response.status_code}: {body}"
+                    yield StreamError(
+                        error=error_text,
+                        retryable=is_retryable_provider_error(error_text, response.status_code),
+                        status_code=response.status_code,
+                        retry_after_s=parse_retry_after_s(response),
+                    )
                     return
-            except (httpx.TimeoutException, httpx.TransportError) as exc:
-                if not emitted_any_delta and attempt < _MAX_PRE_STREAM_RETRIES:
-                    attempt += 1
-                    await asyncio.sleep(0.5 * (2**attempt))
-                    continue
-                yield StreamError(error=f"LLM transport error: {exc}", retryable=True)
+
+                yield StreamStart(model=model)
+                async for ev in self._consume_sse_stream(
+                    response,
+                    proto=proto,
+                    provider=cfg.llm_provider,
+                    model=model,
+                    abort_event=abort_event,
+                ):
+                    yield ev
                 return
-            except AppError as exc:
-                yield StreamError(error=exc.message, retryable=False)
-                return
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            yield StreamError(error=f"LLM transport error: {exc}", retryable=True)
+            return
+        except AppError as exc:
+            yield StreamError(error=exc.message, retryable=False)
+            return
 
     async def _consume_sse_stream(
         self,
@@ -1258,12 +1557,15 @@ class HttpModelProvider(ModelProvider):
             buf = tool_buffers[idx]
             if not buf["name"]:
                 continue
+            # Anthropic 可能在 content_block_start 直接给出初始 input，需与增量参数合并取用。
             raw_args = buf["args"] or buf.get("initial_input", "")
+            parsed_args, args_error = parse_tool_call_arguments(raw_args)
             call = ToolCallBlock(
                 id=buf["id"],
                 name=buf["name"],
-                arguments=_safe_parse_json_args(raw_args),
+                arguments=parsed_args,
                 raw_arguments=raw_args,
+                arguments_error=args_error,
             )
             tool_calls.append(call)
             yield ToolCallEnd(call=call, index=idx)

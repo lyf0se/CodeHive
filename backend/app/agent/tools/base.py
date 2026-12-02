@@ -178,6 +178,12 @@ class ToolDefinition:
             },
         }
 
+    def validate_arguments(self, arguments: dict[str, Any]) -> Any:
+        """按 ``parameters`` 做 JSON Schema 校验与类型强转（编译结果按 Schema 缓存）。"""
+        from .schema_validation import validate_arguments
+
+        return validate_arguments(self.parameters, arguments)
+
 
 class ToolRegistry:
     """运行期工具注册表，支持按名称解析、批量导出 Schema 与只读能力判定。"""

@@ -17,16 +17,13 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.compaction.compaction import SUMMARY_SYSTEM, summarize as summarize_conversation
 from app.core.errors import AppError
 from app.models.chat import Conversation, Message
 from app.models.workspace import Workspace
 
-COMPACT_SYSTEM = (
-    "把用户提供的对话历史压缩成要点摘要，供后续对话作为上下文使用。"
-    "保留：已确认的结论、改动过的文件与位置、未完成的待办、用户偏好。"
-    "丢弃：寒暄、重复的中间过程、被推翻的旧结论。"
-    "输出纯文本要点（每条一行，以 - 开头），不要复述原文。"
-)
+# 保留旧常量名供外部引用；/compact 与 Agent 自动压缩共用同一套交接单提示词。
+COMPACT_SYSTEM = SUMMARY_SYSTEM
 
 
 async def _conversation(
@@ -53,9 +50,13 @@ async def compact_conversation(
     conversation_id: uuid.UUID,
     *,
     keep_recent: int = 4,
+    custom_instructions: str = "",
 ) -> dict[str, Any]:
-    """把除最近若干条之外的对话压缩成统一工程交接摘要，写回 DB 并同步会话树。"""
-    from app.agent.compaction import compaction as compaction_mod
+    """把除最近若干条之外的对话压缩成统一工程交接摘要，写回 DB 并同步会话树。
+
+    复用 ``compaction.summarize()``：传入已有摘要做增量合并，并通过
+    ``custom_instructions`` 透传 ``/compact <instructions>`` 的额外关注点。
+    """
     from app.agent.compaction.context_stats import approx_tokens
     from app.agent.session.store import JsonlSessionStore, default_session_file
     from app.ai.gateway import LLMGateway
@@ -72,6 +73,7 @@ async def compact_conversation(
         }
 
     head = messages[: len(messages) - keep_recent]
+    # 只增量压缩尚未覆盖的 head 片段，避免重复摘要既有内容。
     start_offset = min(int(conversation.summary_count or 0), len(head))
     delta_head = head[start_offset:]
     if not delta_head:
@@ -82,8 +84,13 @@ async def compact_conversation(
             "reason": "already_compacted",
         }
 
-    res = await compaction_mod.summarize(LLMGateway(), conversation.summary or "", delta_head)
-    summary = (res.text or "").strip()
+    result = await summarize_conversation(
+        LLMGateway(),
+        conversation.summary or "",
+        delta_head,
+        custom_instructions=custom_instructions,
+    )
+    summary = (result.text or "").strip()
     if not summary:
         raise AppError(502, "compact_failed", "The model returned an empty summary")
 

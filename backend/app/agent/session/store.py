@@ -96,6 +96,7 @@ class JsonlSessionStore:
         summary: str,
         first_kept_entry_id: str,
         tokens_before: int = 0,
+        file_ops: dict[str, Any] | None = None,
         parent_id: str | None = None,
     ) -> SessionEntry:
         with self._lock:
@@ -103,6 +104,24 @@ class JsonlSessionStore:
                 summary=summary,
                 first_kept_entry_id=first_kept_entry_id,
                 tokens_before=tokens_before,
+                file_ops=file_ops,
+                parent_id=parent_id,
+            )
+            self._write_line(entry)
+            return entry
+
+    def append_context_edit(
+        self,
+        *,
+        target_message_id: str,
+        replacement: str | None = None,
+        parent_id: str | None = None,
+    ) -> SessionEntry:
+        """持久化一条 append-only 上下文编辑（``replacement=None`` 表示省略）。"""
+        with self._lock:
+            entry = self.tree.append_context_edit(
+                target_message_id=target_message_id,
+                replacement=replacement,
                 parent_id=parent_id,
             )
             self._write_line(entry)

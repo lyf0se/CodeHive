@@ -219,7 +219,7 @@ async def test_diagnostics_extension_attaches_syntax_errors_and_respects_trust(
                     ToolCallBlock(
                         id="d2",
                         name="lsp_definition",
-                        arguments={"path": "broken.py", "line": 1, "character": 5},
+                        arguments={"path": "broken.py", "line": 1, "col": 5},
                     )
                 ]
             ),
