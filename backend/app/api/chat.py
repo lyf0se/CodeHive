@@ -321,9 +321,7 @@ async def update_conversation_model_route(
     db: AsyncSession = Depends(get_db),
 ) -> ConversationOut:
     await workspace_service.get_workspace(db, workspace_id)
-    return await chat_service.update_conversation_model(
-        db, workspace_id, conversation_id, payload
-    )
+    return await chat_service.update_conversation_model(db, workspace_id, conversation_id, payload)
 
 
 class ArchiveRequest(BaseModel):

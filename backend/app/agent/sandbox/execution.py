@@ -227,9 +227,7 @@ def _has_unquoted_shell_operators(command: str, *, shell: str | None = None) -> 
     """
     eff_shell = (shell or "").strip().lower()
     is_posix_shell = eff_shell in {"sh", "bash", "zsh", "dash", "ksh"}
-    single_quote_safe = eff_shell not in {"cmd", "cmd.exe"} and (
-        bool(eff_shell) or os.name != "nt"
-    )
+    single_quote_safe = eff_shell not in {"cmd", "cmd.exe"} and (bool(eff_shell) or os.name != "nt")
     # 仅显式 POSIX shell 或非 Windows 环境将 \" 视为双引号转义；Windows 默认/powershell/cmd 不视作转义。
     backslash_escapes_dquote = is_posix_shell or (not eff_shell and os.name != "nt")
 
@@ -463,7 +461,10 @@ def _classify_shell_wrapper(
                 return CommandRiskLevel.DANGEROUS
             if flag in _PS_CMD_FLAGS:
                 inner = " ".join(str(a) for a in args[idx + 1 :]).strip()
-                if inner and classify_command(inner, shell=shell_name) == CommandRiskLevel.DANGEROUS:
+                if (
+                    inner
+                    and classify_command(inner, shell=shell_name) == CommandRiskLevel.DANGEROUS
+                ):
                     return CommandRiskLevel.DANGEROUS
                 return CommandRiskLevel.STANDARD
             if flag in _PS_FILE_FLAGS:
@@ -726,7 +727,9 @@ def normalize_command(
         if not use_posix:
             # Windows / cmd 下 posix=False 会保留路径反斜杠，但也会把外层成对双引号留在 token 内，
             # 直接传给 subprocess.run(..., shell=False) 会触发 WinError 5；对 cmd 不把单引号当作引号剥除。
-            strip_quotes = ('"',) if eff_shell in {"cmd", "cmd.exe"} or os.name == "nt" else ('"', "'")
+            strip_quotes = (
+                ('"',) if eff_shell in {"cmd", "cmd.exe"} or os.name == "nt" else ('"', "'")
+            )
             argv = [
                 token[1:-1]
                 if len(token) >= 2 and token[0] == token[-1] and token[0] in strip_quotes

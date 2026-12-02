@@ -85,9 +85,7 @@ class LoopGuardExtension(Extension):
                     if isinstance(parsed, dict):
                         fs = parsed.get("failure_summary")
                         fs_text = (
-                            str(fs.get("compact_summary") or "")
-                            if isinstance(fs, dict)
-                            else ""
+                            str(fs.get("compact_summary") or "") if isinstance(fs, dict) else ""
                         )
                         v_stdout = str(
                             parsed.get("stdout") or parsed.get("output") or fs_text or ""
@@ -110,28 +108,20 @@ class LoopGuardExtension(Extension):
                         stderr=v_stderr,
                     )
                     if nudge and ctx.queue_steer is not None:
-                        ctx.queue_steer(
-                            AgentMessage.reminder(nudge, source="doom_loop")
-                        )
+                        ctx.queue_steer(AgentMessage.reminder(nudge, source="doom_loop"))
                     if not result.is_error:
                         tracker.clear_tool_error(call.name, target)
                     return None
 
             if result.is_error:
-                nudge = tracker.record_tool_error(
-                    call.name, target, result.content[:400]
-                )
+                nudge = tracker.record_tool_error(call.name, target, result.content[:400])
                 if nudge and ctx.queue_steer is not None:
-                    ctx.queue_steer(
-                        AgentMessage.reminder(nudge, source="tool_doom_loop")
-                    )
+                    ctx.queue_steer(AgentMessage.reminder(nudge, source="tool_doom_loop"))
             else:
                 tracker.clear_tool_error(call.name, target)
             return None
 
-        async def _on_turn_end(
-            _turn_messages: list[AgentMessage], ctx: ExtensionContext
-        ) -> None:
+        async def _on_turn_end(_turn_messages: list[AgentMessage], ctx: ExtensionContext) -> None:
             if ctx.plan_mode:
                 return None
             if ctx.abort_event is not None and ctx.abort_event.is_set():
@@ -142,9 +132,7 @@ class LoopGuardExtension(Extension):
             nudge = tracker.soft_completion_nudge()
             if nudge and ctx.queue_follow_up is not None:
                 ctx.state["soft_gate_triggered"] = True
-                ctx.queue_follow_up(
-                    AgentMessage.reminder(nudge, source="soft_verify_gate")
-                )
+                ctx.queue_follow_up(AgentMessage.reminder(nudge, source="soft_verify_gate"))
             return None
 
         api.on("tool_result", _on_tool_result, name="loop_guard_tool_result")

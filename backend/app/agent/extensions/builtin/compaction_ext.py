@@ -103,9 +103,7 @@ def _mask_agent_messages(
 ) -> list[AgentMessage]:
     """对 ``list[AgentMessage]`` 执行不可变语义微裁剪（绝不修改原对象）。"""
     assistant_tool_indices = [
-        idx
-        for idx, msg in enumerate(messages)
-        if msg.role == "assistant" and msg.tool_calls()
+        idx for idx, msg in enumerate(messages) if msg.role == "assistant" and msg.tool_calls()
     ]
     if len(assistant_tool_indices) <= keep_recent_rounds:
         return list(messages)
@@ -131,9 +129,7 @@ def _mask_agent_messages(
                     if path:
                         latest_read_idx[path] = idx
 
-    latest_read_pairs = sorted(
-        latest_read_idx.items(), key=lambda kv: kv[1], reverse=True
-    )
+    latest_read_pairs = sorted(latest_read_idx.items(), key=lambda kv: kv[1], reverse=True)
     active_read_indices = {idx for _, idx in latest_read_pairs[:2]}
 
     out: list[AgentMessage] = []
@@ -252,7 +248,11 @@ def build_deterministic_handoff(messages: Sequence[AgentMessage]) -> str:
             "1. 【核心目标与约束】：\n"
             + ("\n".join(f"- {g}" for g in goals[:3]) if goals else "- 延续当前会话工程任务"),
             "2. 【已完成变更文件】：\n"
-            + ("\n".join(f"- {p}" for p in edited_files[:15]) if edited_files else "- （暂无落盘修改）"),
+            + (
+                "\n".join(f"- {p}" for p in edited_files[:15])
+                if edited_files
+                else "- （暂无落盘修改）"
+            ),
             "3. 【已查阅关键文件】：\n"
             + ("\n".join(f"- {p}" for p in read_files[:20]) if read_files else "- （无）"),
             "4. 【排障台账与最近报错】：\n"
@@ -262,9 +262,7 @@ def build_deterministic_handoff(messages: Sequence[AgentMessage]) -> str:
     return "\n\n".join(sections)[:MAX_SUMMARY_CHARS]
 
 
-def _estimate_messages_tokens(
-    system_prompt: str, messages: Sequence[AgentMessage]
-) -> int:
+def _estimate_messages_tokens(system_prompt: str, messages: Sequence[AgentMessage]) -> int:
     total = approx_tokens(system_prompt)
     for msg in messages:
         if not msg.model_visible:
@@ -279,14 +277,18 @@ def _estimate_messages_tokens(
     return total
 
 
-def _safe_recent_split_index(
-    messages: Sequence[AgentMessage], keep_recent_rounds: int
-) -> int:
+def _safe_recent_split_index(messages: Sequence[AgentMessage], keep_recent_rounds: int) -> int:
     """找到保留最近 ``keep_recent_rounds`` 轮的安全切分下标（绝不撕裂 tool_calls/tool_result）。"""
     turn_starts = [
         idx
         for idx, msg in enumerate(messages)
-        if msg.role in {"user", "assistant"} and not (msg.role == "assistant" and not msg.tool_calls() and idx > 0 and messages[idx - 1].role == "tool_result")
+        if msg.role in {"user", "assistant"}
+        and not (
+            msg.role == "assistant"
+            and not msg.tool_calls()
+            and idx > 0
+            and messages[idx - 1].role == "tool_result"
+        )
     ]
     # 统计 assistant(tool_calls) 与 user 作为轮次边界起点
     round_anchors = [
@@ -305,9 +307,7 @@ def _safe_recent_split_index(
     return candidate
 
 
-def _find_safe_compaction_kept_id(
-    branch: Sequence[Any], recent: Sequence[AgentMessage]
-) -> str:
+def _find_safe_compaction_kept_id(branch: Sequence[Any], recent: Sequence[AgentMessage]) -> str:
     """在会话树分支上安全定位压缩保留起点，避免回退到孤立 tool_result。"""
     if not branch:
         return ""
@@ -507,7 +507,9 @@ async def async_compact_messages_if_needed(
                     if older and older[0].metadata.get("compaction"):
                         prev_summary = older[0].text_content()
                         if prev_summary.startswith("【早期对话工程交接单】"):
-                            prev_summary = prev_summary[len("【早期对话工程交接单】") :].lstrip("\n")
+                            prev_summary = prev_summary[len("【早期对话工程交接单】") :].lstrip(
+                                "\n"
+                            )
                         older = older[1:]
                     res = await compaction_mod.summarize(gw, prev_summary, older)
                     if res.text:

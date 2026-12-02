@@ -93,7 +93,9 @@ async def compact_conversation(
 
     if workspace is not None and workspace.root_path:
         try:
-            sess_path = default_session_file(str(conversation_id), workspace_root=Path(workspace.root_path))
+            sess_path = default_session_file(
+                str(conversation_id), workspace_root=Path(workspace.root_path)
+            )
             if sess_path.is_file():
                 store = JsonlSessionStore(sess_path, session_id=str(conversation_id))
                 kept_messages = messages[len(messages) - keep_recent :]

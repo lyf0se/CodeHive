@@ -627,4 +627,3 @@ def test_model_pricing_vision_and_cost_calculation() -> None:
     )
     # 2.5 + 5.0 + 0.5 = 8.0 USD
     assert cost["total_cost"] == pytest.approx(8.0)
-

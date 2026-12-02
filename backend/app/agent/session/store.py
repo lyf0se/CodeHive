@@ -63,9 +63,7 @@ class JsonlSessionStore:
                         else:
                             raise ValueError(f"invalid target_entry_id: {raw_target!r}")
                     except (KeyError, TypeError, ValueError) as exc:
-                        logger.warning(
-                            "Skip corrupted branch_cursor in %s: %s", self.path, exc
-                        )
+                        logger.warning("Skip corrupted branch_cursor in %s: %s", self.path, exc)
                     continue
                 try:
                     entry = SessionEntry.from_dict(data)

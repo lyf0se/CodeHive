@@ -196,9 +196,7 @@ class ModelRegistry:
                 )
             ]
 
-        active_live_items = (
-            cached_live.get(active_id) or cached_live.get(config.llm_provider) or []
-        )
+        active_live_items = cached_live.get(active_id) or cached_live.get(config.llm_provider) or []
         active_live_meta = _index_live(active_live_items).get(config.llm_model) or {}
         active_live_reasoning = active_live_meta.get("is_reasoning")
         active_live_ctx, active_live_max_out = extract_authoritative_live_limits(active_live_meta)
@@ -207,7 +205,11 @@ class ModelRegistry:
         active_live_pricing = active_live_meta.get("pricing")
         active_preset = get_llm_provider(config.llm_provider)
         active_pm = next(
-            (pm for pm in (active_preset.models if active_preset else ()) if pm.id == config.llm_model),
+            (
+                pm
+                for pm in (active_preset.models if active_preset else ())
+                if pm.id == config.llm_model
+            ),
             None,
         )
         active_caps = resolve_capabilities(
@@ -216,8 +218,14 @@ class ModelRegistry:
             protocol=config.llm_protocol,
             catalog_context=(
                 config.llm_context_tokens
-                or (active_live_ctx if isinstance(active_live_ctx, int) and active_live_ctx > 0 else None)
-                or (active_pm.context_tokens if active_pm and active_pm.context_tokens > 0 else None)
+                or (
+                    active_live_ctx
+                    if isinstance(active_live_ctx, int) and active_live_ctx > 0
+                    else None
+                )
+                or (
+                    active_pm.context_tokens if active_pm and active_pm.context_tokens > 0 else None
+                )
             ),
             catalog_max_output=(
                 config.llm_max_output_tokens
@@ -252,7 +260,9 @@ class ModelRegistry:
                 if isinstance(active_live_pricing, dict)
                 else (active_pm.pricing if active_pm is not None else None)
             ),
-            catalog_adaptive_thinking=(active_pm.adaptive_thinking if active_pm is not None else None),
+            catalog_adaptive_thinking=(
+                active_pm.adaptive_thinking if active_pm is not None else None
+            ),
         )
         active_thinking = clamp_thinking_level(active_caps, config.llm_thinking_level)
 
@@ -283,9 +293,7 @@ class ModelRegistry:
             else:
                 is_configured = bool(prof.base_url and prof.model and effective_key.strip())
             # 已保存套餐严格只展示用户在套餐内配置的模型，仅用实时拉取结果补全元数据。
-            model_ids = list(
-                normalize_profile_models(list(prof.models), prof.model, prof.provider)
-            )
+            model_ids = list(normalize_profile_models(list(prof.models), prof.model, prof.provider))
             live_items = cached_live.get(prof.id) or cached_live.get(prof.provider) or []
             live_meta = _index_live(live_items)
             preset_labels = {pm.id: pm for pm in (preset.models if preset else ())}
@@ -342,13 +350,10 @@ class ModelRegistry:
                 is_model_active = is_group_active and m_id == config.llm_model
                 visible = not group_hidden and f"{prof.id}::{m_id}" not in hidden_set
                 model_key = f"{prof.id}::{m_id}"
-                raw_model_thinking = (
-                    model_thinking_map.get(model_key)
-                    or (
-                        active_thinking
-                        if is_model_active
-                        else (prof_level if m_id == prof.model else "off")
-                    )
+                raw_model_thinking = model_thinking_map.get(model_key) or (
+                    active_thinking
+                    if is_model_active
+                    else (prof_level if m_id == prof.model else "off")
                 )
                 reg_models.append(
                     RegisteredModel(
@@ -405,9 +410,7 @@ class ModelRegistry:
                     if str(item.get("model_id") or "").strip()
                 ]
             else:
-                model_ids = list(
-                    normalize_profile_models(None, preset.default_model, preset.id)
-                )
+                model_ids = list(normalize_profile_models(None, preset.default_model, preset.id))
             preset_labels = {pm.id: pm for pm in preset.models}
             group_hidden = f"{preset.id}::*" in hidden_set
             reg_models = []

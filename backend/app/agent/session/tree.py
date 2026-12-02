@@ -223,7 +223,9 @@ class SessionTree:
         self._leaf_id = entry.id
         return entry
 
-    def append_message(self, message: AgentMessage, *, parent_id: str | None = None) -> SessionEntry:
+    def append_message(
+        self, message: AgentMessage, *, parent_id: str | None = None
+    ) -> SessionEntry:
         return self.append("message", {"message": serialize_message(message)}, parent_id=parent_id)
 
     def append_compaction(

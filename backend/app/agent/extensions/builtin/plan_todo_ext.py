@@ -14,7 +14,16 @@ from app.agent.tools.base import ToolDefinition, ToolExecutionResult
 from app.ai.types import ToolCallBlock
 
 PLAN_MODE_BLOCKED = frozenset(
-    {"write_file", "edit_file", "apply_patch", "bash", "run_command", "pwsh", "run_tests", "remember"}
+    {
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "bash",
+        "run_command",
+        "pwsh",
+        "run_tests",
+        "remember",
+    }
 )
 _VALID_TODO_STATUS = frozenset({"pending", "in_progress", "completed"})
 _MAX_TODOS = 12
@@ -67,9 +76,7 @@ async def _exec_ask_user(args: dict[str, Any], ctx: ExtensionContext) -> ToolExe
     if decision.get("cancelled"):
         return ToolExecutionResult.error_json("question cancelled by abort")
     answer = str(decision.get("answer") or "").strip()
-    return ToolExecutionResult.ok_json(
-        {"ok": True, "question": question, "answer": answer}
-    )
+    return ToolExecutionResult.ok_json({"ok": True, "question": question, "answer": answer})
 
 
 class PlanTodoExtension(Extension):
@@ -129,9 +136,7 @@ class PlanTodoExtension(Extension):
             )
         )
 
-        async def _on_tool_call(
-            call: ToolCallBlock, ctx: ExtensionContext
-        ) -> ToolCallDecision:
+        async def _on_tool_call(call: ToolCallBlock, ctx: ExtensionContext) -> ToolCallDecision:
             if ctx.plan_mode and call.name in PLAN_MODE_BLOCKED:
                 return ToolCallDecision(
                     block=True,

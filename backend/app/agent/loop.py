@@ -352,9 +352,8 @@ async def run_agent_loop(
 
                 calls = assistant_msg.tool_calls()
 
-                if (
-                    stream_end.stop_reason == "aborted"
-                    or (abort_event is not None and abort_event.is_set())
+                if stream_end.stop_reason == "aborted" or (
+                    abort_event is not None and abort_event.is_set()
                 ):
                     if extensions is not None and ctx is not None:
                         await extensions.emit_turn_end(turn_messages, ctx)
@@ -395,6 +394,7 @@ async def run_agent_loop(
                         yield ToolExecutionStartEvent(tool_call=c)
 
                     if is_ro_batch and len(batch_calls) > 1:
+
                         async def _bounded_exec(
                             item: ToolCallBlock,
                         ) -> tuple[ToolResultBlock, float]:
@@ -429,9 +429,7 @@ async def run_agent_loop(
                         )
                         _record_msg(tr_msg)
                         turn_messages.append(tr_msg)
-                        yield ToolExecutionEndEvent(
-                            tool_call=c, result=res, duration_s=duration_s
-                        )
+                        yield ToolExecutionEndEvent(tool_call=c, result=res, duration_s=duration_s)
 
                     # 每批之后检查中途 steering 插话：命中时跳过后续未执行工具并补齐配对结果
                     if steering_queue:
@@ -480,7 +478,9 @@ async def run_agent_loop(
                         yield AgentEndEvent(total_usage=total_usage, aborted=True)
                         return
                     if calls:
-                        nudge_msg = AgentMessage.reminder(_FORCE_ANSWER_REMINDER, source="max_rounds")
+                        nudge_msg = AgentMessage.reminder(
+                            _FORCE_ANSWER_REMINDER, source="max_rounds"
+                        )
                         _record_msg(nudge_msg)
                         turn_messages.append(nudge_msg)
                     ctx_messages = await transform_context(messages, extensions, ctx)

@@ -130,9 +130,7 @@ async def test_run_task_rejects_tools_outside_the_readonly_set(tmp_path: Path) -
     def _handle(call_idx: int, _msgs: Any, _tools: Any, _tc: str) -> AgentMessage:
         if call_idx == 1:
             return AgentMessage.assistant(
-                tool_calls=[
-                    ToolCallBlock(id="c1", name="remember", arguments={"text": "x"})
-                ]
+                tool_calls=[ToolCallBlock(id="c1", name="remember", arguments={"text": "x"})]
             )
         return AgentMessage.assistant(text="已忽略")
 
@@ -560,7 +558,9 @@ async def test_web_fetch_tool_deepseek_api_ssrf_guard_and_settings(
         async def __aexit__(self, *args: Any) -> bool:
             return False
 
-        async def post(self, url: str, *, headers: dict[str, str], json: dict[str, Any]) -> httpx.Response:
+        async def post(
+            self, url: str, *, headers: dict[str, str], json: dict[str, Any]
+        ) -> httpx.Response:
             captured_http.append({"url": url, "headers": headers, "json": json})
             return httpx.Response(
                 200,

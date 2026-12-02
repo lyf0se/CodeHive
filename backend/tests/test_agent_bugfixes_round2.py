@@ -107,7 +107,9 @@ async def test_follow_up_multiturn_persists_separate_assistants_with_ordered_tim
                 await allow_turn1_finish.wait()
                 msg = AgentMessage.assistant(text="Turn1 完整回答")
                 yield TextDelta(delta="Turn1 完整回答")
-                yield StreamEnd(message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock")
+                yield StreamEnd(
+                    message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock"
+                )
             elif self.call_idx == 2:
                 # Turn 2 先发工具调用，验证 chat_adapter 清空逻辑只作用于 Turn 2 而不抹掉 Turn 1。
                 msg = AgentMessage.assistant(
@@ -115,11 +117,15 @@ async def test_follow_up_multiturn_persists_separate_assistants_with_ordered_tim
                     tool_calls=[ToolCallBlock(id="tc-fu-1", name="echo_tool", arguments={"x": 1})],
                 )
                 yield TextDelta(delta="准备读文件")
-                yield StreamEnd(message=msg, usage=Usage(input_tokens=15, output_tokens=6), model="mock")
+                yield StreamEnd(
+                    message=msg, usage=Usage(input_tokens=15, output_tokens=6), model="mock"
+                )
             else:
                 msg = AgentMessage.assistant(text="Turn2 最终回答")
                 yield TextDelta(delta="Turn2 最终回答")
-                yield StreamEnd(message=msg, usage=Usage(input_tokens=20, output_tokens=8), model="mock")
+                yield StreamEnd(
+                    message=msg, usage=Usage(input_tokens=20, output_tokens=8), model="mock"
+                )
 
     async def _echo_tool(_args: dict[str, Any], _ctx: Any) -> ToolExecutionResult:
         return ToolExecutionResult.ok_json({"ok": True, "output": "done"})
@@ -140,9 +146,7 @@ async def test_follow_up_multiturn_persists_separate_assistants_with_ordered_tim
     )
 
     dummy_task = asyncio.create_task(asyncio.sleep(0))
-    _RUNS[str(conv.id)] = SessionRun(
-        conversation_id=str(conv.id), task=dummy_task, runtime=runtime
-    )
+    _RUNS[str(conv.id)] = SessionRun(conversation_id=str(conv.id), task=dummy_task, runtime=runtime)
     prepared = PreparedChat(
         conversation_id=conv.id,
         index_job_id=None,  # type: ignore[arg-type]
@@ -312,10 +316,14 @@ async def test_fork_from_assistant_and_compact_and_edit_root_branch(
     store = JsonlSessionStore(sess_path, session_id=str(conv.id))
     e_u1 = store.append_message(AgentMessage.user("u1", metadata={"message_id": str(m_u1.id)}))
     e_a1 = store.append_message(AgentMessage.assistant(text="a1"))
-    store.append("custom", {"type": "db_message_link", "entry_id": e_a1.id, "message_id": str(m_a1.id)})
+    store.append(
+        "custom", {"type": "db_message_link", "entry_id": e_a1.id, "message_id": str(m_a1.id)}
+    )
     store.append_message(AgentMessage.user("u2", metadata={"message_id": str(m_u2.id)}))
     e_a2 = store.append_message(AgentMessage.assistant(text="a2"))
-    store.append("custom", {"type": "db_message_link", "entry_id": e_a2.id, "message_id": str(m_a2.id)})
+    store.append(
+        "custom", {"type": "db_message_link", "entry_id": e_a2.id, "message_id": str(m_a2.id)}
+    )
 
     # 1. 从 assistant 消息 m_a1 分叉：应保留 [u1, a1] 并把 JSONL 里的 message_id 重映射为新会话 ID
     forked = await fork_conversation(
@@ -619,9 +627,7 @@ async def test_follow_up_run_attaches_message_id_metadata(tmp_path: Path) -> Non
         conversation_id="conv-meta-test",
     )
     dummy = asyncio.create_task(asyncio.sleep(0))
-    _RUNS["conv-meta-test"] = SessionRun(
-        conversation_id="conv-meta-test", task=dummy, runtime=rt
-    )
+    _RUNS["conv-meta-test"] = SessionRun(conversation_id="conv-meta-test", task=dummy, runtime=rt)
     try:
         mid = str(uuid.uuid4())
         assert follow_up_run("conv-meta-test", "继续验证", message_id=mid) is True

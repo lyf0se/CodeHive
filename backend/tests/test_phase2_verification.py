@@ -288,7 +288,9 @@ async def test_diagnostics_async_degrades_gracefully_on_missing_timeout_and_bad_
     async def fake_timeout_exec(*_args: Any, **_kwargs: Any) -> _FakeProcess:
         return timeout_proc
 
-    monkeypatch.setattr("app.agent.tools.diagnostics.asyncio.create_subprocess_exec", fake_timeout_exec)
+    monkeypatch.setattr(
+        "app.agent.tools.diagnostics.asyncio.create_subprocess_exec", fake_timeout_exec
+    )
     assert await check_file_diagnostics_async(target, code, root=tmp_path, timeout_s=0.05) == []
     assert timeout_proc.killed is True
 
@@ -296,7 +298,9 @@ async def test_diagnostics_async_degrades_gracefully_on_missing_timeout_and_bad_
     async def fake_bad_json_exec(*_args: Any, **_kwargs: Any) -> _FakeProcess:
         return _FakeProcess(stdout=b"not-valid-json", returncode=2)
 
-    monkeypatch.setattr("app.agent.tools.diagnostics.asyncio.create_subprocess_exec", fake_bad_json_exec)
+    monkeypatch.setattr(
+        "app.agent.tools.diagnostics.asyncio.create_subprocess_exec", fake_bad_json_exec
+    )
     assert await check_file_diagnostics_async(target, code, root=tmp_path) == []
 
     # 4. 启动 OSError 静默降级

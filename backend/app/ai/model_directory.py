@@ -91,11 +91,7 @@ def get_cached_live_models() -> dict[str, list[dict[str, Any]]]:
     """返回进程内/已加载的实时模型缓存快照（保留上次拉取结果作为重启与离线兜底）。"""
     if not _LIVE_CACHE_LOADED:
         load_persisted_live_models()
-    return {
-        key: list(items)
-        for key, (_, items) in list(_LIVE_MODELS_CACHE.items())
-        if items
-    }
+    return {key: list(items) for key, (_, items) in list(_LIVE_MODELS_CACHE.items()) if items}
 
 
 def clear_live_models_cache(*, clear_disk: bool = False) -> None:
@@ -134,7 +130,9 @@ def _parse_live_model_items(payload: Any) -> list[dict[str, Any]]:
         model_id = str(item.get("id") or item.get("name") or item.get("model") or "").strip()
         if not model_id:
             continue
-        top_provider = item.get("top_provider") if isinstance(item.get("top_provider"), dict) else {}
+        top_provider = (
+            item.get("top_provider") if isinstance(item.get("top_provider"), dict) else {}
+        )
         ctx = (
             _positive_int(item.get("context_length"))
             or _positive_int(item.get("context_window"))
@@ -163,7 +161,9 @@ def _parse_live_model_items(payload: Any) -> list[dict[str, Any]]:
         if isinstance(raw_supported, list):
             for entry_lvl in raw_supported:
                 if isinstance(entry_lvl, dict):
-                    val = str(entry_lvl.get("effort") or entry_lvl.get("level") or "").strip().lower()
+                    val = (
+                        str(entry_lvl.get("effort") or entry_lvl.get("level") or "").strip().lower()
+                    )
                 else:
                     val = str(entry_lvl or "").strip().lower()
                 if val and val not in extracted_levels:
@@ -171,7 +171,11 @@ def _parse_live_model_items(payload: Any) -> list[dict[str, Any]]:
         raw_opts = item.get("reasoning_options")
         if isinstance(raw_opts, list):
             for opt in raw_opts:
-                if isinstance(opt, dict) and opt.get("type") == "effort" and isinstance(opt.get("values"), list):
+                if (
+                    isinstance(opt, dict)
+                    and opt.get("type") == "effort"
+                    and isinstance(opt.get("values"), list)
+                ):
                     for v in opt["values"]:
                         val = str(v or "").strip().lower()
                         if val and val not in ("default", "null") and val not in extracted_levels:
@@ -179,7 +183,9 @@ def _parse_live_model_items(payload: Any) -> list[dict[str, Any]]:
 
         from app.ai.capabilities import build_thinking_level_map, parse_model_pricing
 
-        thinking_level_map = build_thinking_level_map(extracted_levels) if extracted_levels else None
+        thinking_level_map = (
+            build_thinking_level_map(extracted_levels) if extracted_levels else None
+        )
         if is_reasoning is None and extracted_levels:
             if any(lvl not in ("none", "off") for lvl in extracted_levels):
                 is_reasoning = True
@@ -214,6 +220,7 @@ def _parse_live_model_items(payload: Any) -> list[dict[str, Any]]:
             }
         )
     return parsed
+
 
 MODALITIES = ("chat", "vision", "embedding")
 DEFAULT_CONTEXT_TOKENS = 32_768
@@ -276,6 +283,7 @@ def extract_authoritative_live_limits(
         else None
     )
     return ctx, max_out
+
 
 _REASONER_RE = re.compile(r"reasoner|r1|thinking|deepseek-r", re.IGNORECASE)
 _VISION_RE = re.compile(r"-vl|vision|4o|omni|gemini|gpt-4-turbo|qvq", re.IGNORECASE)
@@ -362,7 +370,9 @@ async def fetch_provider_models(
     if profile_id:
         matched_prof = next((p for p in profiles if getattr(p, "id", "") == profile_id), None)
     if matched_prof is None and not profile_id and provider_id != "custom":
-        matched_prof = next((p for p in profiles if getattr(p, "provider", "") == provider_id), None)
+        matched_prof = next(
+            (p for p in profiles if getattr(p, "provider", "") == provider_id), None
+        )
 
     preset = get_llm_provider(provider_id)
     effective_base_override = base_url or (matched_prof.base_url if matched_prof else None)
@@ -428,12 +438,16 @@ async def fetch_provider_models(
     ):
         old_base = (
             (
-                getattr(matched_prof, "base_url", "")
-                if matched_prof is not None
-                else getattr(stored, "llm_base_url", "")
+                (
+                    getattr(matched_prof, "base_url", "")
+                    if matched_prof is not None
+                    else getattr(stored, "llm_base_url", "")
+                )
+                or ""
             )
-            or ""
-        ).strip().rstrip("/")
+            .strip()
+            .rstrip("/")
+        )
         if not old_base and preset is not None:
             old_base = (preset.base_url or "").rstrip("/")
         if old_base:
@@ -534,9 +548,8 @@ async def fetch_provider_models(
                 if pm and pm.modality != "chat"
                 else suggest_modality(model_id, provider_id)
             )
-            mods = (
-                entry.get("input_modalities")
-                or (list(pm.input_modalities) if pm and pm.input_modalities else None)
+            mods = entry.get("input_modalities") or (
+                list(pm.input_modalities) if pm and pm.input_modalities else None
             )
             models.append(
                 {
@@ -603,13 +616,24 @@ async def refresh_registry_live_models(
         eff_key = (
             ""
             if prof.auth_type == "none"
-            else ((prof.api_key or "").strip() or (_env_api_key(prof.provider, "llm") if allow_env else ""))
+            else (
+                (prof.api_key or "").strip()
+                or (_env_api_key(prof.provider, "llm") if allow_env else "")
+            )
         )
         requires_key = (preset.requires_key if preset else True) and prof.auth_type != "none"
         if not prof.base_url or (requires_key and not eff_key):
             continue
         targets.append(
-            (prof.id, prof.provider, prof.id, prof.base_url, eff_key or None, prof.protocol, prof.auth_type)
+            (
+                prof.id,
+                prof.provider,
+                prof.id,
+                prof.base_url,
+                eff_key or None,
+                prof.protocol,
+                prof.auth_type,
+            )
         )
 
     for preset in LLM_PROVIDERS:
@@ -623,7 +647,15 @@ async def refresh_registry_live_models(
         if preset.requires_key and not env_key:
             continue
         targets.append(
-            (preset.id, preset.id, None, preset.base_url, env_key or None, preset.protocol, "api_key")
+            (
+                preset.id,
+                preset.id,
+                None,
+                preset.base_url,
+                env_key or None,
+                preset.protocol,
+                "api_key",
+            )
         )
 
     async def _fetch_one(

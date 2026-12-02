@@ -288,9 +288,7 @@ def build_chat_runtime(
     """基于 ``PreparedChat`` 构造隔离的 ``AgentRuntime`` 实例（默认挂载 M2 工程保障扩展）。"""
     root = Path(prepared.root or ".").resolve()
     # Worktree 会话的 JSONL 树统一存储在主工作区目录下，确保历史与恢复视图一致。
-    session_root = Path(
-        getattr(prepared, "workspace_root", "") or prepared.root or "."
-    ).resolve()
+    session_root = Path(getattr(prepared, "workspace_root", "") or prepared.root or ".").resolve()
     conv_id = str(prepared.conversation_id)
     session_path = default_session_file(conv_id, workspace_root=session_root)
     session_store = JsonlSessionStore(session_path, session_id=conv_id)
@@ -298,9 +296,7 @@ def build_chat_runtime(
     system_prompt, _ = _split_prepared_messages(
         prepared.messages, workspace_id=prepared.workspace_id
     )
-    active_extensions = (
-        list(extensions) if extensions is not None else create_default_extensions()
-    )
+    active_extensions = list(extensions) if extensions is not None else create_default_extensions()
     active_provider = _resolve_session_provider(prepared, provider)
 
     return AgentRuntime(
@@ -443,8 +439,7 @@ async def _persist_partial_answer(
         return
     clean = f"{clean}\n\n_(连接中断，回答可能不完整)_"
     normalized_steps = [
-        {**s, "status": "error" if s.get("status") == "running" else s.get("status")}
-        for s in steps
+        {**s, "status": "error" if s.get("status") == "running" else s.get("status")} for s in steps
     ]
     try:
         async with SessionLocal() as session:
@@ -472,9 +467,7 @@ async def stream_chat_events(
     if runtime is not None:
         active_runtime = runtime
         active_provider = (
-            provider
-            or getattr(runtime, "provider", None)
-            or _resolve_session_provider(prepared)
+            provider or getattr(runtime, "provider", None) or _resolve_session_provider(prepared)
         )
     else:
         active_provider = _resolve_session_provider(prepared, provider)
@@ -532,9 +525,7 @@ async def stream_chat_events(
                 mcp_root = Path(
                     getattr(prepared, "workspace_root", "") or prepared.root or "."
                 ).resolve()
-                mcp_mapping = await load_mcp_tools_into_registry(
-                    mcp_root, active_runtime.registry
-                )
+                mcp_mapping = await load_mcp_tools_into_registry(mcp_root, active_runtime.registry)
                 async for ev in active_runtime.prompt(
                     initial_messages=initial_msgs,
                     approval_mode=prepared.approval_mode,
@@ -670,7 +661,10 @@ async def stream_chat_events(
                 elif isinstance(ev, MessageEndEvent):
                     if round_thinking_chunks:
                         think_dur = round(
-                            max(0.01, time.perf_counter() - (round_thinking_start or time.perf_counter())),
+                            max(
+                                0.01,
+                                time.perf_counter() - (round_thinking_start or time.perf_counter()),
+                            ),
                             2,
                         )
                         think_text = "".join(round_thinking_chunks)
@@ -700,11 +694,14 @@ async def stream_chat_events(
                                 "status": "done",
                             }
                             steps.append(note_step)
-                            yield "part", {
-                                "kind": "promote_text",
-                                "id": note_step["id"],
-                                "text": round_text,
-                            }
+                            yield (
+                                "part",
+                                {
+                                    "kind": "promote_text",
+                                    "id": note_step["id"],
+                                    "text": round_text,
+                                },
+                            )
                             last_tool_round_text = round_text
                         # 工具轮前的过渡性叙述已收编入交错工作流，不作为最终回答正文累计
                         content = ""

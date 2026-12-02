@@ -162,7 +162,9 @@ async def test_find_affected_tests_schema_heuristic_fallback_and_graph_mode(
 
     fake_job_id = uuid.uuid4()
 
-    async def fake_analyse(_db: Any, index_job_id: Any, _root: Path, paths: list[str], depth: int = 3) -> dict[str, Any]:
+    async def fake_analyse(
+        _db: Any, index_job_id: Any, _root: Path, paths: list[str], depth: int = 3
+    ) -> dict[str, Any]:
         assert index_job_id == fake_job_id
         assert paths == ["app/calc.py"]
         assert depth == 4
@@ -256,7 +258,10 @@ async def test_write_tools_trigger_hot_graph_scheduler_and_async_cli_diagnostics
                             ToolCallBlock(
                                 id="w1",
                                 name="write_file",
-                                arguments={"path": "app/mod.py", "content": "def compute_v1():\n    return 1\n"},
+                                arguments={
+                                    "path": "app/mod.py",
+                                    "content": "def compute_v1():\n    return 1\n",
+                                },
                             )
                         ]
                     )
@@ -277,7 +282,9 @@ async def test_write_tools_trigger_hot_graph_scheduler_and_async_cli_diagnostics
                 else:
                     yield TextDelta(delta="完成")
                     msg = AgentMessage.assistant(text="完成")
-                yield StreamEnd(message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock")
+                yield StreamEnd(
+                    message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock"
+                )
 
         runtime = AgentRuntime(
             workspace_root=tmp_path,
@@ -403,7 +410,9 @@ async def test_run_tests_failure_attaches_structured_failure_summary(
         "app.agent.extensions.builtin.test_web_tools_ext.get_execution_service",
         lambda: FakeExecService(ok=False, stdout=pytest_output),
     )
-    fail_raw = await reg.get("run_tests").execute({"command": ["pytest", "tests/test_calc.py"]}, ctx)  # type: ignore[union-attr]
+    fail_raw = await reg.get("run_tests").execute(
+        {"command": ["pytest", "tests/test_calc.py"]}, ctx
+    )  # type: ignore[union-attr]
     fail_res = json.loads(fail_raw.content)
     assert fail_res["ok"] is False
     assert fail_res["returncode"] == 1
@@ -486,7 +495,9 @@ async def test_tool_loop_doom_loop_guard_on_repeated_test_failure(
             yield StreamStart(model="mock")
             if self.turn == 1:
                 msg = AgentMessage.assistant(
-                    tool_calls=[ToolCallBlock(id="tc_read", name="read_file", arguments={"path": "calc.py"})]
+                    tool_calls=[
+                        ToolCallBlock(id="tc_read", name="read_file", arguments={"path": "calc.py"})
+                    ]
                 )
             elif self.turn == 2:
                 msg = AgentMessage.assistant(
@@ -494,7 +505,11 @@ async def test_tool_loop_doom_loop_guard_on_repeated_test_failure(
                         ToolCallBlock(
                             id="tc_edit",
                             name="edit_file",
-                            arguments={"path": "calc.py", "old_string": "return a - b", "new_string": "return a * b"},
+                            arguments={
+                                "path": "calc.py",
+                                "old_string": "return a - b",
+                                "new_string": "return a * b",
+                            },
                         )
                     ]
                 )
@@ -512,7 +527,9 @@ async def test_tool_loop_doom_loop_guard_on_repeated_test_failure(
                 text = "检测到重复失败，已暂停修改并定位问题。"
                 yield TextDelta(delta=text)
                 msg = AgentMessage.assistant(text=text)
-            yield StreamEnd(message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock")
+            yield StreamEnd(
+                message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock"
+            )
 
     runtime = AgentRuntime(
         workspace_root=tmp_path,
@@ -574,7 +591,9 @@ async def test_tool_loop_soft_completion_gate_nudges_once_and_skips_pure_qa(
             yield StreamStart(model="mock")
             if self.turn == 1:
                 msg = AgentMessage.assistant(
-                    tool_calls=[ToolCallBlock(id="c1", name="read_file", arguments={"path": "demo.py"})]
+                    tool_calls=[
+                        ToolCallBlock(id="c1", name="read_file", arguments={"path": "demo.py"})
+                    ]
                 )
             elif self.turn == 2:
                 msg = AgentMessage.assistant(
@@ -582,7 +601,11 @@ async def test_tool_loop_soft_completion_gate_nudges_once_and_skips_pure_qa(
                         ToolCallBlock(
                             id="c2",
                             name="edit_file",
-                            arguments={"path": "demo.py", "old_string": "return 'old'", "new_string": "return 'new'"},
+                            arguments={
+                                "path": "demo.py",
+                                "old_string": "return 'old'",
+                                "new_string": "return 'new'",
+                            },
                         )
                     ]
                 )
@@ -591,13 +614,17 @@ async def test_tool_loop_soft_completion_gate_nudges_once_and_skips_pure_qa(
             elif self.turn == 4:
                 assert any("交付前验证提醒" in m.content for m in messages)
                 msg = AgentMessage.assistant(
-                    tool_calls=[ToolCallBlock(id="c3", name="run_tests", arguments={"command": ["pytest"]})]
+                    tool_calls=[
+                        ToolCallBlock(id="c3", name="run_tests", arguments={"command": ["pytest"]})
+                    ]
                 )
             else:
                 text = "已修改并运行测试全部通过。"
                 yield TextDelta(delta=text)
                 msg = AgentMessage.assistant(text=text)
-            yield StreamEnd(message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock")
+            yield StreamEnd(
+                message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock"
+            )
 
     provider = EditThenFinishProvider()
     runtime = AgentRuntime(
@@ -630,12 +657,16 @@ async def test_tool_loop_soft_completion_gate_nudges_once_and_skips_pure_qa(
             yield StreamStart(model="mock")
             if self.turn == 1:
                 msg = AgentMessage.assistant(
-                    tool_calls=[ToolCallBlock(id="q1", name="read_file", arguments={"path": "demo.py"})]
+                    tool_calls=[
+                        ToolCallBlock(id="q1", name="read_file", arguments={"path": "demo.py"})
+                    ]
                 )
             else:
                 yield TextDelta(delta="demo.py 返回 'new'。")
                 msg = AgentMessage.assistant(text="demo.py 返回 'new'。")
-            yield StreamEnd(message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock")
+            yield StreamEnd(
+                message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock"
+            )
 
     qa_provider = PureQAProvider()
     qa_runtime = AgentRuntime(
@@ -675,7 +706,9 @@ async def test_tool_loop_doom_loop_guard_on_repeated_tool_errors(tmp_path: Path)
             yield StreamStart(model="mock")
             if self.turn == 1:
                 msg = AgentMessage.assistant(
-                    tool_calls=[ToolCallBlock(id="r0", name="read_file", arguments={"path": "target.py"})]
+                    tool_calls=[
+                        ToolCallBlock(id="r0", name="read_file", arguments={"path": "target.py"})
+                    ]
                 )
             elif self.turn <= 4:
                 msg = AgentMessage.assistant(
@@ -693,7 +726,9 @@ async def test_tool_loop_doom_loop_guard_on_repeated_tool_errors(tmp_path: Path)
                 )
             else:
                 msg = AgentMessage.assistant(text="已停下来重新阅读上下文。")
-            yield StreamEnd(message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock")
+            yield StreamEnd(
+                message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock"
+            )
 
     runtime = AgentRuntime(
         workspace_root=tmp_path,
@@ -727,7 +762,9 @@ async def test_stream_answer_flushes_debounced_index_scheduler_on_finish(
         async def __aexit__(self, *_args: Any) -> None:
             return None
 
-    async def fake_normalize(_session: Any, _job: Any, content: str, _root: Path) -> tuple[str, list[Any]]:
+    async def fake_normalize(
+        _session: Any, _job: Any, content: str, _root: Path
+    ) -> tuple[str, list[Any]]:
         return content, []
 
     async def fake_verify(_session: Any, _job: Any, _content: str, _root: Path) -> Any:

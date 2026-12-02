@@ -374,9 +374,7 @@ class SessionApprovalRegistry:
         self._lock = threading.RLock()
         self._rules: dict[str, list[ApprovalRule]] = {}
 
-    def can_allow_session(
-        self, tool_name: str, raw_args: str | dict[str, Any] | None
-    ) -> bool:
+    def can_allow_session(self, tool_name: str, raw_args: str | dict[str, Any] | None) -> bool:
         return derive_session_rule(tool_name, raw_args) is not None
 
     def allow_for_session(
@@ -417,9 +415,7 @@ class SessionApprovalRegistry:
             prefix = _derive_command_prefix(args.get("command"), shell=args.get("shell"))
             if prefix is None:
                 return False
-            return any(
-                r.scope == "command_prefix" and r.pattern == prefix for r in rules
-            )
+            return any(r.scope == "command_prefix" and r.pattern == prefix for r in rules)
 
         if tool_name in _WRITE_TOOLS:
             paths = extract_write_paths(tool_name, args)
@@ -427,8 +423,7 @@ class SessionApprovalRegistry:
                 return False
             parents = [_parent_dir(p) for p in paths]
             return any(
-                r.scope == "write_dir"
-                and all(_dir_is_within(p, r.pattern) for p in parents)
+                r.scope == "write_dir" and all(_dir_is_within(p, r.pattern) for p in parents)
                 for r in rules
             )
 

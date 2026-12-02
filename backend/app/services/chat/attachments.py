@@ -174,7 +174,9 @@ def _read_attachment_meta(workspace_id: uuid.UUID, att_id: str) -> tuple[Path, d
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             if isinstance(meta, dict):
-                ext = str(meta.get("ext") or ALLOWED_IMAGE_MIMES.get(str(meta.get("mime_type") or ""), ""))
+                ext = str(
+                    meta.get("ext") or ALLOWED_IMAGE_MIMES.get(str(meta.get("mime_type") or ""), "")
+                )
                 candidate = ws_dir / f"{att_id}{ext}"
                 if candidate.is_file():
                     return candidate, meta
@@ -215,13 +217,23 @@ def resolve_attachments(workspace_id: uuid.UUID, items: Sequence[Any]) -> list[d
     resolved: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for item in items:
-        att_id = str(getattr(item, "id", None) or (item.get("id") if isinstance(item, Mapping) else "") or "").strip()
-        name = str(getattr(item, "name", None) or (item.get("name") if isinstance(item, Mapping) else "") or "").strip()
+        att_id = str(
+            getattr(item, "id", None) or (item.get("id") if isinstance(item, Mapping) else "") or ""
+        ).strip()
+        name = str(
+            getattr(item, "name", None)
+            or (item.get("name") if isinstance(item, Mapping) else "")
+            or ""
+        ).strip()
         mime_type = str(
-            getattr(item, "mime_type", None) or (item.get("mime_type") if isinstance(item, Mapping) else "") or ""
+            getattr(item, "mime_type", None)
+            or (item.get("mime_type") if isinstance(item, Mapping) else "")
+            or ""
         ).strip()
         data_url = str(
-            getattr(item, "data_url", None) or (item.get("data_url") if isinstance(item, Mapping) else "") or ""
+            getattr(item, "data_url", None)
+            or (item.get("data_url") if isinstance(item, Mapping) else "")
+            or ""
         ).strip()
 
         if att_id:

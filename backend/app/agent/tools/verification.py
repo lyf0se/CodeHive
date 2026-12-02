@@ -44,9 +44,7 @@ _DURATION_RE = re.compile(
 _TIMESTAMP_RE = re.compile(
     r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b"
 )
-_SPILL_LOG_NAME_RE = re.compile(
-    r"\b\d{8}T\d{6}Z-[0-9a-f]{6,16}\.log\b", flags=re.IGNORECASE
-)
+_SPILL_LOG_NAME_RE = re.compile(r"\b\d{8}T\d{6}Z-[0-9a-f]{6,16}\.log\b", flags=re.IGNORECASE)
 _LINE_COL_WORD_RE = re.compile(r"\b(line|lines|col|column)\s+\d+\b", flags=re.IGNORECASE)
 _ABS_PATH_PREFIX_RE = re.compile(
     r"(?:(?<=^)|(?<=[\s\"'(=,]))"

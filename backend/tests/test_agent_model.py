@@ -54,11 +54,19 @@ def test_build_wire_request_anthropic_multi_cache_breakpoints() -> None:
     tools = [
         {
             "type": "function",
-            "function": {"name": "read_file", "description": "read", "parameters": {"type": "object"}},
+            "function": {
+                "name": "read_file",
+                "description": "read",
+                "parameters": {"type": "object"},
+            },
         },
         {
             "type": "function",
-            "function": {"name": "edit_file", "description": "edit", "parameters": {"type": "object"}},
+            "function": {
+                "name": "edit_file",
+                "description": "edit",
+                "parameters": {"type": "object"},
+            },
         },
     ]
     msgs = [
@@ -252,7 +260,10 @@ async def test_http_model_provider_retries_pre_stream_503(
                 return _FakeStreamResponse([], status_code=503)
             return _FakeStreamResponse(
                 [
-                    "data: " + json.dumps({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}),
+                    "data: "
+                    + json.dumps(
+                        {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+                    ),
                     "data: [DONE]",
                 ]
             )

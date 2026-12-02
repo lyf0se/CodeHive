@@ -89,9 +89,7 @@ class ExtensionAPI:
             "turn_end": [],
         }
 
-    def on(
-        self, hook: HookName, handler: HookHandler, *, name: str = ""
-    ) -> None:
+    def on(self, hook: HookName, handler: HookHandler, *, name: str = "") -> None:
         self._handlers[hook].append((name or getattr(handler, "__name__", "hook"), handler))
 
     def register_tool(self, tool: ToolDefinition) -> None:

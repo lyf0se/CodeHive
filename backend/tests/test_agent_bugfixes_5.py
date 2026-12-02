@@ -177,9 +177,7 @@ async def test_fork_conversation_clones_jsonl_session_tree(db_session, tmp_path:
     src_store = JsonlSessionStore(
         default_session_file(str(conv.id), workspace_root=tmp_path), session_id=str(conv.id)
     )
-    src_store.append_message(
-        AgentMessage.user("u1", metadata={"message_id": str(m1_id)})
-    )
+    src_store.append_message(AgentMessage.user("u1", metadata={"message_id": str(m1_id)}))
     src_store.append_message(
         AgentMessage.assistant(
             tool_calls=[ToolCallBlock(id="tc1", name="read_file", arguments={"path": "a.py"})]
@@ -188,9 +186,7 @@ async def test_fork_conversation_clones_jsonl_session_tree(db_session, tmp_path:
     src_store.append_message(
         AgentMessage.tool_result(tool_call_id="tc1", tool_name="read_file", content="ok")
     )
-    src_store.append_message(
-        AgentMessage.user("u2", metadata={"message_id": str(m2_id)})
-    )
+    src_store.append_message(AgentMessage.user("u2", metadata={"message_id": str(m2_id)}))
 
     forked = await fork_conversation(
         db_session,
@@ -216,7 +212,9 @@ async def test_loop_persists_compacted_messages_without_retriggering_and_skips_5
     for i in range(4):
         mid_msgs.append(
             AgentMessage.assistant(
-                tool_calls=[ToolCallBlock(id=f"c{i}", name="read_file", arguments={"path": f"f{i}.py"})]
+                tool_calls=[
+                    ToolCallBlock(id=f"c{i}", name="read_file", arguments={"path": f"f{i}.py"})
+                ]
             )
         )
         mid_msgs.append(
@@ -224,7 +222,9 @@ async def test_loop_persists_compacted_messages_without_retriggering_and_skips_5
                 tool_call_id=f"c{i}", tool_name="read_file", content="X" * 1000
             )
         )
-    mid_ctx = ExtensionContext(workspace_root=tmp_path, system_prompt="", context_window_tokens=1600)
+    mid_ctx = ExtensionContext(
+        workspace_root=tmp_path, system_prompt="", context_window_tokens=1600
+    )
     res_mid = compact_messages_if_needed(mid_msgs, mid_ctx)
     assert mid_ctx.state.get("masked_observations") is not True
     assert mid_ctx.state.get("compacted") is not True
@@ -260,7 +260,9 @@ async def test_loop_persists_compacted_messages_without_retriggering_and_skips_5
                 )
             else:
                 msg = AgentMessage.assistant(text="done")
-            yield StreamEnd(message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock")
+            yield StreamEnd(
+                message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock"
+            )
 
     reg = ToolRegistry()
     from app.agent.tools.base import ToolDefinition, ToolExecutionResult
@@ -351,7 +353,12 @@ def test_pipeline_cache_anchor_error_filtering_and_anthropic_cache_flag() -> Non
         model="claude-3-7-sonnet",
         messages=[
             LLMMessage(role="user", content="u1", cache_breakpoint=True),
-            LLMMessage(role="assistant", content="ans", reasoning_content="deep thought", thinking_signature=""),
+            LLMMessage(
+                role="assistant",
+                content="ans",
+                reasoning_content="deep thought",
+                thinking_signature="",
+            ),
         ],
         system_prompt="SYS",
         capabilities=no_cache_caps,
@@ -410,7 +417,12 @@ async def test_ai_protocol_fixes_responses_parallel_tools_zero_pricing_no_auth_h
         llm_model="gpt-4.1",
         llm_api_key="sk-test",
     )
-    events = [ev async for ev in HttpModelProvider(config=cfg).stream([LLMMessage(role="user", content="go")])]
+    events = [
+        ev
+        async for ev in HttpModelProvider(config=cfg).stream(
+            [LLMMessage(role="user", content="go")]
+        )
+    ]
     end_ev = next(e for e in events if isinstance(e, StreamEnd))
     calls = end_ev.message.tool_calls()
     assert len(calls) == 2
@@ -439,11 +451,23 @@ async def test_ai_protocol_fixes_responses_parallel_tools_zero_pricing_no_auth_h
     # protocols.py 支持 Anthropic 流式 tool_use
     ev_start = parse_stream_event(
         "anthropic",
-        json.dumps({"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "tu_1", "name": "read_file"}}),
+        json.dumps(
+            {
+                "type": "content_block_start",
+                "index": 1,
+                "content_block": {"type": "tool_use", "id": "tu_1", "name": "read_file"},
+            }
+        ),
     )
     ev_delta = parse_stream_event(
         "anthropic",
-        json.dumps({"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": '{"path":"x"}'}}),
+        json.dumps(
+            {
+                "type": "content_block_delta",
+                "index": 1,
+                "delta": {"type": "input_json_delta", "partial_json": '{"path":"x"}'},
+            }
+        ),
     )
     assert ev_start == [("tool", {"index": 1, "id": "tu_1", "name": "read_file", "arguments": ""})]
     assert ev_delta == [("tool", {"index": 1, "arguments": '{"path":"x"}'})]

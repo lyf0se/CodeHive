@@ -431,9 +431,7 @@ async def _collect_cli_diagnostics(
             return []
 
     for tool_name in candidate_tools:
-        bin_path = resolve_diagnostic_tool(
-            tool_name, root=workspace_root, trust_root=trust_root
-        )
+        bin_path = resolve_diagnostic_tool(tool_name, root=workspace_root, trust_root=trust_root)
         if bin_path is None:
             continue
         runner = _CLI_RUNNERS.get(tool_name)

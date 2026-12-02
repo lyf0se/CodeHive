@@ -273,7 +273,9 @@ def test_mask_stale_tool_observations_protects_recent_and_unresolved_errors() ->
         AgentMessage.tool_result(
             tool_call_id="c3",
             tool_name="read_file",
-            content=json.dumps({"ok": True, "path": "app/core.py", "content": "CORE_SOURCE_" + ("Y" * 1400)}),
+            content=json.dumps(
+                {"ok": True, "path": "app/core.py", "content": "CORE_SOURCE_" + ("Y" * 1400)}
+            ),
         ),
         AgentMessage.assistant(
             tool_calls=[ToolCallBlock(id="c4", name="run_tests", arguments={"command": ["pytest"]})]
@@ -328,7 +330,11 @@ async def test_compact_messages_if_needed_triggers_and_preserves_pairing(tmp_pat
                 tool_call_id=cid,
                 tool_name="read_file",
                 content=json.dumps(
-                    {"ok": True, "path": f"pay/mod_{i}.py", "content": f"module_{i} " + ("A" * 1600)}
+                    {
+                        "ok": True,
+                        "path": f"pay/mod_{i}.py",
+                        "content": f"module_{i} " + ("A" * 1600),
+                    }
                 ),
             )
         )
@@ -381,7 +387,9 @@ async def test_agent_runtime_invokes_compaction_extension(tmp_path: Path) -> Non
             else:
                 yield TextDelta(delta="已完成检查。")
                 msg = AgentMessage.assistant(text="已完成检查。")
-            yield StreamEnd(message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock")
+            yield StreamEnd(
+                message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock"
+            )
 
     runtime = AgentRuntime(
         workspace_root=tmp_path,

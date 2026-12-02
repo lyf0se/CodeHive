@@ -279,20 +279,38 @@ async def test_session_approval_flow_redline_and_reject_feedback(
     provider = _ScriptedProvider(
         [
             AgentMessage.assistant(
-                tool_calls=[ToolCallBlock(id="call-read", name="read_file", arguments={"path": "src/a.py"})]
+                tool_calls=[
+                    ToolCallBlock(id="call-read", name="read_file", arguments={"path": "src/a.py"})
+                ]
             ),
             AgentMessage.assistant(
-                tool_calls=[ToolCallBlock(id="call-cmd-1", name="bash", arguments={"command": "pytest tests/test_a.py"})]
+                tool_calls=[
+                    ToolCallBlock(
+                        id="call-cmd-1",
+                        name="bash",
+                        arguments={"command": "pytest tests/test_a.py"},
+                    )
+                ]
             ),
             AgentMessage.assistant(
-                tool_calls=[ToolCallBlock(id="call-cmd-2", name="bash", arguments={"command": "pytest tests/test_b.py"})]
+                tool_calls=[
+                    ToolCallBlock(
+                        id="call-cmd-2",
+                        name="bash",
+                        arguments={"command": "pytest tests/test_b.py"},
+                    )
+                ]
             ),
             AgentMessage.assistant(
                 tool_calls=[
                     ToolCallBlock(
                         id="call-edit-reject",
                         name="edit_file",
-                        arguments={"path": "src/a.py", "old_string": "VALUE = 1", "new_string": "VALUE = 999"},
+                        arguments={
+                            "path": "src/a.py",
+                            "old_string": "VALUE = 1",
+                            "new_string": "VALUE = 999",
+                        },
                     )
                 ]
             ),
@@ -301,7 +319,11 @@ async def test_session_approval_flow_redline_and_reject_feedback(
                     ToolCallBlock(
                         id="call-edit-allow",
                         name="edit_file",
-                        arguments={"path": "src/a.py", "old_string": "VALUE = 1", "new_string": "VALUE = 2"},
+                        arguments={
+                            "path": "src/a.py",
+                            "old_string": "VALUE = 1",
+                            "new_string": "VALUE = 2",
+                        },
                     )
                 ]
             ),
@@ -315,10 +337,18 @@ async def test_session_approval_flow_redline_and_reject_feedback(
                 ]
             ),
             AgentMessage.assistant(
-                tool_calls=[ToolCallBlock(id="call-danger-1", name="bash", arguments={"command": "rm -rf /"})]
+                tool_calls=[
+                    ToolCallBlock(
+                        id="call-danger-1", name="bash", arguments={"command": "rm -rf /"}
+                    )
+                ]
             ),
             AgentMessage.assistant(
-                tool_calls=[ToolCallBlock(id="call-danger-2", name="bash", arguments={"command": "rm -rf tmp_dir"})]
+                tool_calls=[
+                    ToolCallBlock(
+                        id="call-danger-2", name="bash", arguments={"command": "rm -rf tmp_dir"}
+                    )
+                ]
             ),
             AgentMessage.assistant(text="全部审批流程执行完毕。"),
         ]
@@ -343,7 +373,9 @@ async def test_session_approval_flow_redline_and_reject_feedback(
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
-        async for ev_name, ev_payload in chat_adapter.stream_chat_events(prepared, provider=provider):
+        async for ev_name, ev_payload in chat_adapter.stream_chat_events(
+            prepared, provider=provider
+        ):
             if ev_name == "approval":
                 approval_events.append(ev_payload)
                 idx = len(approval_events)
@@ -394,7 +426,9 @@ async def test_session_approval_flow_redline_and_reject_feedback(
         "bash",
     ]
 
-    all_tool_msgs = [m.content for batch in provider.seen_messages for m in batch if m.role == "tool"]
+    all_tool_msgs = [
+        m.content for batch in provider.seen_messages for m in batch if m.role == "tool"
+    ]
     assert any("请改为 VALUE = 2" in msg for msg in all_tool_msgs)
     assert a_file.read_text(encoding="utf-8") == "VALUE = 2\n"
     assert (src_dir / "b.py").read_text(encoding="utf-8") == "B = 2\n"
@@ -425,7 +459,9 @@ async def test_turn_checkpoint_lazy_create_and_route_restore(
     ro_provider = _ScriptedProvider(
         [
             AgentMessage.assistant(
-                tool_calls=[ToolCallBlock(id="ro-1", name="read_file", arguments={"path": "src/a.py"})]
+                tool_calls=[
+                    ToolCallBlock(id="ro-1", name="read_file", arguments={"path": "src/a.py"})
+                ]
             ),
             AgentMessage.assistant(text="只读查看完毕。"),
         ]
@@ -465,7 +501,11 @@ async def test_turn_checkpoint_lazy_create_and_route_restore(
                     ToolCallBlock(
                         id="e-a-1",
                         name="edit_file",
-                        arguments={"path": "src/a.py", "old_string": "A = 1", "new_string": "A = 2"},
+                        arguments={
+                            "path": "src/a.py",
+                            "old_string": "A = 1",
+                            "new_string": "A = 2",
+                        },
                     )
                 ]
             ),
@@ -474,7 +514,11 @@ async def test_turn_checkpoint_lazy_create_and_route_restore(
                     ToolCallBlock(
                         id="e-a-2",
                         name="edit_file",
-                        arguments={"path": "src/a.py", "old_string": "A = 2", "new_string": "A = 3"},
+                        arguments={
+                            "path": "src/a.py",
+                            "old_string": "A = 2",
+                            "new_string": "A = 3",
+                        },
                     ),
                     ToolCallBlock(
                         id="w-c",
@@ -484,7 +528,11 @@ async def test_turn_checkpoint_lazy_create_and_route_restore(
                     ToolCallBlock(
                         id="e-b-1",
                         name="edit_file",
-                        arguments={"path": "src/b.py", "old_string": "B = 1", "new_string": "B = 99"},
+                        arguments={
+                            "path": "src/b.py",
+                            "old_string": "B = 1",
+                            "new_string": "B = 99",
+                        },
                     ),
                 ]
             ),
@@ -506,9 +554,7 @@ async def test_turn_checkpoint_lazy_create_and_route_restore(
     try:
         events = [
             ev
-            async for ev in chat_adapter.stream_chat_events(
-                write_prepared, provider=write_provider
-            )
+            async for ev in chat_adapter.stream_chat_events(write_prepared, provider=write_provider)
         ]
     finally:
         get_index_scheduler().clear(ws_id)

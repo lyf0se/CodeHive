@@ -35,16 +35,16 @@ def _reset_m3_state(tmp_path: Path) -> Any:
 
 def _make_runner() -> tuple[ToolRegistry, ExtensionRunner]:
     reg = register_core_tools(ToolRegistry())
-    runner = ExtensionRunner(
-        reg, [GuardExtension(), KBToolsExtension(), TestWebToolsExtension()]
-    )
+    runner = ExtensionRunner(reg, [GuardExtension(), KBToolsExtension(), TestWebToolsExtension()])
     return reg, runner
 
 
 @pytest.mark.asyncio
 async def test_kb_list_dir_glob_and_grep(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "main.py").write_text("def hello():\n    return 'world'\n", encoding="utf-8")
+    (tmp_path / "src" / "main.py").write_text(
+        "def hello():\n    return 'world'\n", encoding="utf-8"
+    )
     (tmp_path / ".env").write_text("API_KEY=secret-token\n", encoding="utf-8")
     (tmp_path / ".venv" / "pkg.py").parent.mkdir(parents=True)
     (tmp_path / ".venv" / "pkg.py").write_text("def hello(): pass\n", encoding="utf-8")
@@ -198,7 +198,13 @@ async def test_test_web_tools_find_run_and_web_fetch(
     assert ok_data["ok"] is True and "ok_run" in ok_data["stdout"]
 
     fail_res = await reg.get("run_tests").execute(  # type: ignore[union-attr]
-        {"command": ["python", "-c", "import sys; print('FAILED tests/a.py::test_x - AssertionError'); sys.exit(1)"]},
+        {
+            "command": [
+                "python",
+                "-c",
+                "import sys; print('FAILED tests/a.py::test_x - AssertionError'); sys.exit(1)",
+            ]
+        },
         ctx,
     )
     assert fail_res.is_error is True
@@ -211,7 +217,9 @@ async def test_test_web_tools_find_run_and_web_fetch(
     async def _fake_fetch(url: str, *, max_chars: int = 12000) -> dict[str, Any]:
         return {"ok": True, "url": url, "content": f"body({max_chars})"}
 
-    monkeypatch.setattr("app.agent.extensions.builtin.test_web_tools_ext.execute_web_fetch", _fake_fetch)
+    monkeypatch.setattr(
+        "app.agent.extensions.builtin.test_web_tools_ext.execute_web_fetch", _fake_fetch
+    )
     web_res = await reg.get("web_fetch").execute({"url": "https://example.com/docs"}, ctx)  # type: ignore[union-attr]
     assert json.loads(web_res.content)["ok"] is True
 
@@ -220,7 +228,9 @@ async def test_test_web_tools_find_run_and_web_fetch(
 async def test_gitignore_and_grep_output_modes_and_rg_branch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / ".gitignore").write_text("ignored_dir/\n*.log\n!keep.log\n!.env\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text(
+        "ignored_dir/\n*.log\n!keep.log\n!.env\n", encoding="utf-8"
+    )
     (tmp_path / "ignored_dir").mkdir()
     (tmp_path / "ignored_dir" / "gen.py").write_text("TARGET_TOKEN = 1\n", encoding="utf-8")
     (tmp_path / "app.log").write_text("TARGET_TOKEN = 2\n", encoding="utf-8")
@@ -230,7 +240,9 @@ async def test_gitignore_and_grep_output_modes_and_rg_branch(
     (tmp_path / "src" / "a.py").write_text("line1\nTarget_Token = 4\nline3\n", encoding="utf-8")
 
     # 强制走 Python 线程池引擎，验证 .gitignore 过滤与安全底线
-    monkeypatch.setattr("app.agent.extensions.builtin.kb_tools_ext.shutil.which", lambda _name: None)
+    monkeypatch.setattr(
+        "app.agent.extensions.builtin.kb_tools_ext.shutil.which", lambda _name: None
+    )
     reg, _ = _make_runner()
     ctx = ExtensionContext(workspace_root=tmp_path, conversation_id="conv-grep-modes")
 
@@ -280,7 +292,9 @@ async def test_gitignore_and_grep_output_modes_and_rg_branch(
     assert ctx_matches[0]["after"] == ["line3"]
 
     # 模拟系统存在 ripgrep，验证命令行构造与安全后处理
-    monkeypatch.setattr("app.agent.extensions.builtin.kb_tools_ext.shutil.which", lambda _name: "rg")
+    monkeypatch.setattr(
+        "app.agent.extensions.builtin.kb_tools_ext.shutil.which", lambda _name: "rg"
+    )
     captured_cmds: list[tuple[Any, ...]] = []
 
     class _FakeProc:
@@ -366,9 +380,7 @@ async def test_search_code_default_hybrid_and_real_freshness(
         meta={"mtime_ns": src.stat().st_mtime_ns},
     )
 
-    async def _fake_hybrid_search(
-        _db: Any, _job: Any, _query: str, **kwargs: Any
-    ) -> list[Any]:
+    async def _fake_hybrid_search(_db: Any, _job: Any, _query: str, **kwargs: Any) -> list[Any]:
         seen_modes.append(str(kwargs.get("mode")))
         return [
             SimpleNamespace(
@@ -410,7 +422,9 @@ async def test_search_code_default_hybrid_and_real_freshness(
         async def execute(self, *_args: Any, **_kwargs: Any) -> _FakeScalar:
             return _FakeScalar([repo_row])
 
-    monkeypatch.setattr("app.agent.extensions.builtin.kb_tools_ext.hybrid_search", _fake_hybrid_search)
+    monkeypatch.setattr(
+        "app.agent.extensions.builtin.kb_tools_ext.hybrid_search", _fake_hybrid_search
+    )
     ctx_db = ExtensionContext(
         workspace_root=tmp_path,
         conversation_id="conv-sc",

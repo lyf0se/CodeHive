@@ -137,7 +137,9 @@ async def run_subagent_task(
     trimmed_ctx = str(context or "").strip()
     if trimmed_ctx:
         budget = max(0, SUBAGENT_MAX_INPUT_CHARS - len(trimmed_task) - 16)
-        prompt_text = f"{trimmed_task}\n\n上下文：\n{trimmed_ctx[:budget]}" if budget else trimmed_task
+        prompt_text = (
+            f"{trimmed_task}\n\n上下文：\n{trimmed_ctx[:budget]}" if budget else trimmed_task
+        )
     else:
         prompt_text = trimmed_task
 
@@ -165,6 +167,7 @@ async def run_subagent_task(
         if abort_event.is_set():
             runtime.abort()
         else:
+
             async def _bridge_abort() -> None:
                 await abort_event.wait()
                 runtime.abort()

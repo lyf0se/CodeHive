@@ -40,6 +40,7 @@ def normalize_tool_call_id(raw_id: str, *, protocol: str = "openai") -> str:
     prefix = (cleaned or "call")[:prefix_budget]
     return f"{prefix}_{digest}"
 
+
 if TYPE_CHECKING:
     from app.agent.extensions.api import ExtensionContext
     from app.agent.extensions.runner import ExtensionRunner
@@ -67,9 +68,7 @@ def convert_to_llm(
 ) -> list[LLMMessage]:
     """把内部富消息序列转换为结构严格合规的纯净 ``LLMMessage`` 列表。"""
     visible = [
-        m
-        for m in messages
-        if m.model_visible and m.role in {"user", "assistant", "tool_result"}
+        m for m in messages if m.model_visible and m.role in {"user", "assistant", "tool_result"}
     ]
 
     id_map: dict[str, str] = {}
@@ -98,9 +97,7 @@ def convert_to_llm(
             text = msg.text_content()
             imgs = tuple(msg.images())
             if imgs and not supports_vision:
-                placeholders = " ".join(
-                    f"[历史图片: {img.name or 'image'}]" for img in imgs
-                )
+                placeholders = " ".join(f"[历史图片: {img.name or 'image'}]" for img in imgs)
                 text = f"{text}\n{placeholders}".strip() if text else placeholders
                 imgs = ()
             if text or imgs:
@@ -195,8 +192,7 @@ def convert_to_llm(
                 matched_here = False
                 for tr in cand.tool_results():
                     if tr.tool_call_id and (
-                        tr.tool_call_id in orig_id_set
-                        or _map_id(tr.tool_call_id) in norm_id_set
+                        tr.tool_call_id in orig_id_set or _map_id(tr.tool_call_id) in norm_id_set
                     ):
                         results_by_id[_map_id(tr.tool_call_id)] = tr
                         matched_here = True

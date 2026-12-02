@@ -445,11 +445,7 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
     stored_key_for_check = (
         existing_prof.api_key
         if existing_prof is not None
-        else (
-            config.llm_api_key
-            if same_provider_as_active
-            else _env_api_key(provider_id, "llm")
-        )
+        else (config.llm_api_key if same_provider_as_active else _env_api_key(provider_id, "llm"))
     )
     key = (
         (
@@ -574,9 +570,7 @@ def _apply_embedding(config: AIConfig, data: EmbeddingConfigIn) -> AIConfig:
     preset = _provider_or_400(get_embedding_provider(data.provider), data.provider)
     allow_empty = preset.id in {"hash", "local"}
     same_provider = preset.id == config.embedding_provider
-    fallback_base = (
-        config.embedding_base_url if same_provider else (preset.base_url or "")
-    )
+    fallback_base = config.embedding_base_url if same_provider else (preset.base_url or "")
     base_url = _validate_base_url(
         data.base_url if data.base_url is not None else fallback_base,
         allow_empty=allow_empty,
@@ -657,9 +651,7 @@ def build_draft(config: AIConfig, payload: AIConfigUpdate) -> AIConfig:
                 llm_oauth_expires_at=(
                     first.oauth_expires_at if first.auth_type == "oauth" else None
                 ),
-                llm_oauth_refresher=(
-                    first.oauth_refresher if first.auth_type == "oauth" else None
-                ),
+                llm_oauth_refresher=(first.oauth_refresher if first.auth_type == "oauth" else None),
             )
         elif config.llm_profile_id == del_id or not remaining:
             config = replace(
@@ -724,7 +716,9 @@ async def switch_model(session: AsyncSession, payload: ModelSwitchRequest) -> AI
         model_id=payload.model,
     )
     if not payload.activate:
-        target_profile_id = payload.profile_id or (hit.profile_id if hit else "") or payload.provider
+        target_profile_id = (
+            payload.profile_id or (hit.profile_id if hit else "") or payload.provider
+        )
         raw_thinking = normalize_thinking_level(payload.thinking_level)
         if hit is not None:
             target_thinking = clamp_thinking_level(hit.capabilities, raw_thinking)
@@ -903,7 +897,9 @@ def resolve_config_for_session(
         eff_key = matched_prof.api_key if matched_prof else ""
         if not eff_key and (
             (hit.profile_id and hit.profile_id == base.llm_profile_id)
-            or (not hit.profile_id and not base.llm_profile_id and hit.provider == base.llm_provider)
+            or (
+                not hit.profile_id and not base.llm_profile_id and hit.provider == base.llm_provider
+            )
         ):
             eff_key = base.llm_api_key
         eff_base_for_env = hit.base_url or (preset.base_url if preset else "")
@@ -998,13 +994,25 @@ def view_of(config: AIConfig) -> AIConfigView:
         protocol=config.llm_protocol,
         catalog_context=(
             config.llm_context_tokens
-            or (active_live_ctx if isinstance(active_live_ctx, int) and active_live_ctx > 0 else None)
+            or (
+                active_live_ctx
+                if isinstance(active_live_ctx, int) and active_live_ctx > 0
+                else None
+            )
             or (active_pm.context_tokens if active_pm and active_pm.context_tokens > 0 else None)
         ),
         catalog_max_output=(
             config.llm_max_output_tokens
-            or (active_live_out if isinstance(active_live_out, int) and active_live_out > 0 else None)
-            or (active_pm.max_output_tokens if active_pm and active_pm.max_output_tokens > 0 else None)
+            or (
+                active_live_out
+                if isinstance(active_live_out, int) and active_live_out > 0
+                else None
+            )
+            or (
+                active_pm.max_output_tokens
+                if active_pm and active_pm.max_output_tokens > 0
+                else None
+            )
         ),
         catalog_reasoning=(
             active_live_reasoning
@@ -1109,13 +1117,11 @@ def view_of(config: AIConfig) -> AIConfigView:
                 oauth_refresher=prof.oauth_refresher or config.llm_oauth_refresher,
             )
             p_configured = p_effective_oauth.configured
-            p_effective_key = (
-                p_effective_key
-                or config.llm_oauth_token
-            )
+            p_effective_key = p_effective_key or config.llm_oauth_token
         else:
             p_configured = prof.configured or (
-                p_allow_env and bool(prof.base_url and prof.model and _env_api_key(prof.provider, "llm"))
+                p_allow_env
+                and bool(prof.base_url and prof.model and _env_api_key(prof.provider, "llm"))
             )
         profile_views.append(
             LLMProfileView(

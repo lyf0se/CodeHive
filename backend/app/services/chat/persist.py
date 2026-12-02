@@ -187,9 +187,7 @@ async def _save_assistant(
 def _conversation_out(item: Conversation) -> ConversationOut:
     raw_stats = dict(getattr(item, "context_stats", None) or {})
     session_model = (
-        raw_stats.get("session_model")
-        if isinstance(raw_stats.get("session_model"), dict)
-        else {}
+        raw_stats.get("session_model") if isinstance(raw_stats.get("session_model"), dict) else {}
     )
     return ConversationOut(
         id=item.id,
@@ -383,7 +381,9 @@ async def update_conversation_model(
         prov = hit.provider
         mid = hit.model_id
     else:
-        caps = resolve_capabilities(mid or base_cfg.llm_model, provider=prov or base_cfg.llm_provider)
+        caps = resolve_capabilities(
+            mid or base_cfg.llm_model, provider=prov or base_cfg.llm_provider
+        )
         effective_thinking = clamp_thinking_level(caps, raw_thinking)
 
     raw_stats["session_model"] = {
@@ -472,9 +472,7 @@ async def purge_archived_conversations(
         await _abort_conversation_runtime(str(cid))
     ws = await db.get(Workspace, workspace_id)
     ws_root = Path(ws.root_path).resolve() if ws is not None and ws.root_path else None
-    result = await db.execute(
-        delete(Conversation).where(Conversation.id.in_(conv_ids))
-    )
+    result = await db.execute(delete(Conversation).where(Conversation.id.in_(conv_ids)))
     await db.commit()
     for cid in conv_ids:
         await _cleanup_conversation_artifacts(str(cid), ws_root)

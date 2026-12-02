@@ -18,8 +18,7 @@ async def answer_question(
     prepared = await prepare_chat(db, workspace, payload)
     result = await run_chat_once(prepared)
     citations = [
-        c if isinstance(c, Citation) else Citation(**c)
-        for c in (result.get("citations") or [])
+        c if isinstance(c, Citation) else Citation(**c) for c in (result.get("citations") or [])
     ]
     return ChatResponse(
         conversation_id=prepared.conversation_id,

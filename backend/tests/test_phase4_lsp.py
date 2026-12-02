@@ -720,7 +720,9 @@ async def test_lsp_merges_with_lightweight_cli_and_falls_back_on_crash(
         async def fake_cli_exec(*_args: Any, **_kwargs: Any) -> _FakeCliProc:
             return _FakeCliProc(json.dumps(ruff_payload).encode("utf-8"))
 
-        monkeypatch.setattr("app.agent.tools.diagnostics.asyncio.create_subprocess_exec", fake_cli_exec)
+        monkeypatch.setattr(
+            "app.agent.tools.diagnostics.asyncio.create_subprocess_exec", fake_cli_exec
+        )
 
         # 1. LSP 正常时：LSP 在前，ruff 不重复误差在后
         merged = await check_file_diagnostics_async(

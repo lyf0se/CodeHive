@@ -40,9 +40,7 @@ class UIBridge:
         self._emit_hook: Callable[[PendingRequest], Awaitable[None]] | None = None
         self._emitters: dict[str, Callable[[PendingRequest], Awaitable[None]]] = {}
 
-    def set_emitter(
-        self, emitter: Callable[[PendingRequest], Awaitable[None]] | None
-    ) -> None:
+    def set_emitter(self, emitter: Callable[[PendingRequest], Awaitable[None]] | None) -> None:
         self._emit_hook = emitter
 
     def register_emitter(
@@ -110,9 +108,11 @@ class UIBridge:
             workspace_id=workspace_id,
         )
         with self._lock:
-            active_emitter = emitter or (
-                self._emitters.get(req.conversation_id) if req.conversation_id else None
-            ) or self._emit_hook
+            active_emitter = (
+                emitter
+                or (self._emitters.get(req.conversation_id) if req.conversation_id else None)
+                or self._emit_hook
+            )
         if active_emitter is not None:
             await active_emitter(req)
         try:
@@ -173,11 +173,7 @@ class UIBridge:
             req = self._pending.get(request_id)
             if req is None:
                 return False
-            if (
-                workspace_id
-                and req.workspace_id
-                and str(req.workspace_id) != str(workspace_id)
-            ):
+            if workspace_id and req.workspace_id and str(req.workspace_id) != str(workspace_id):
                 return False
             decision: dict[str, Any] = {
                 "approved": approved,
@@ -205,11 +201,7 @@ class UIBridge:
     def list_pending(self, conversation_id: str = "") -> list[dict[str, Any]]:
         cid = str(conversation_id or "")
         with self._lock:
-            items = [
-                r
-                for r in self._pending.values()
-                if not cid or r.conversation_id == cid
-            ]
+            items = [r for r in self._pending.values() if not cid or r.conversation_id == cid]
         return [
             {
                 "id": item.id,

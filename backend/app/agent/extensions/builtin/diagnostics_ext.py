@@ -158,9 +158,7 @@ async def _exec_lsp_references(args: dict[str, Any], ctx: ExtensionContext) -> T
     return ToolExecutionResult.ok_json(payload)
 
 
-def _attach_diagnostics_to_content(
-    content: str, diagnostics: list[dict[str, Any]]
-) -> str:
+def _attach_diagnostics_to_content(content: str, diagnostics: list[dict[str, Any]]) -> str:
     try:
         parsed = json.loads(content)
         if isinstance(parsed, dict):

@@ -401,7 +401,10 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
     eff_shell = (
         "sh"
         if container_linux
-        and (not args.get("shell") or str(args.get("shell")).strip().lower() in {"powershell", "pwsh", "cmd"})
+        and (
+            not args.get("shell")
+            or str(args.get("shell")).strip().lower() in {"powershell", "pwsh", "cmd"}
+        )
         else (str(args.get("shell")).strip().lower() if args.get("shell") else None)
     )
     req = ExecutionRequest(

@@ -106,6 +106,7 @@ def ensure_test_target(target: str, *, workspace_root: str | None = None) -> str
             raise ValueError(f"invalid test target {target!r}: resolves under workspace_root")
     return normalized
 
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -487,7 +488,9 @@ def _execute_cancellable(
         try:
             data = pipe.read()
             if data:
-                bucket.append(data if isinstance(data, bytes) else str(data).encode("utf-8", "replace"))
+                bucket.append(
+                    data if isinstance(data, bytes) else str(data).encode("utf-8", "replace")
+                )
         except OSError:
             pass
         finally:

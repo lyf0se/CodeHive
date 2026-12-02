@@ -114,9 +114,7 @@ async def test_read_file_blocks_case_and_trailing_dot_variants(tmp_path: Path) -
 async def test_grep_single_file_path_skips_sensitive_files(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("API_KEY=canary-token\n", encoding="utf-8")
 
-    result, _ = await _run_tool(
-        "grep", {"pattern": "canary", "path": ".env"}, root=tmp_path
-    )
+    result, _ = await _run_tool("grep", {"pattern": "canary", "path": ".env"}, root=tmp_path)
     assert result["ok"] is True
     assert result["matches"] == []
 
@@ -155,9 +153,7 @@ async def test_remember_appends_to_memory(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_grep_finds_matches_and_skips_ignored_dirs(tmp_path: Path) -> None:
     (tmp_path / "app").mkdir()
-    (tmp_path / "app" / "service.py").write_text(
-        "def load_x():\n    return 1\n", encoding="utf-8"
-    )
+    (tmp_path / "app" / "service.py").write_text("def load_x():\n    return 1\n", encoding="utf-8")
     (tmp_path / ".venv").mkdir()
     (tmp_path / ".venv" / "ignored.py").write_text(
         "def load_x():\n    return 2\n", encoding="utf-8"
@@ -321,16 +317,18 @@ async def test_tool_loop_streams_reasoning_and_tools(
                 yield ThinkingDelta(delta="Thinking step 2...")
                 msg = AgentMessage.assistant(
                     thinking="Thinking step 1... Thinking step 2...",
-                    tool_calls=[
-                        ToolCallBlock(id="c1", name="list_dir", arguments={"path": "."})
-                    ],
+                    tool_calls=[ToolCallBlock(id="c1", name="list_dir", arguments={"path": "."})],
                 )
-                yield StreamEnd(message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock")
+                yield StreamEnd(
+                    message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock"
+                )
             else:
                 yield ThinkingDelta(delta="Thinking step 3")
                 yield TextDelta(delta="Done")
                 msg = AgentMessage.assistant(text="Done", thinking="Thinking step 3")
-                yield StreamEnd(message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock")
+                yield StreamEnd(
+                    message=msg, usage=Usage(input_tokens=10, output_tokens=5), model="mock"
+                )
 
     async def _fake_save(*_args: Any, **_kwargs: Any) -> Any:
         class _Msg:

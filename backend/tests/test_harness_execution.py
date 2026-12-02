@@ -479,6 +479,10 @@ def test_resolve_host_executable_prefers_workspace_venv_and_env_path(
 
     # 3. 已含路径分隔符或不存在的命令保持原样返回
     explicit_cmd = [str(fallback_tool), "--flag"]
-    assert _resolve_host_executable(explicit_cmd, cwd=str(tmp_path), env={"PATH": ""}) == explicit_cmd
+    assert (
+        _resolve_host_executable(explicit_cmd, cwd=str(tmp_path), env={"PATH": ""}) == explicit_cmd
+    )
     missing_cmd = ["definitely_missing_binary_xyz"]
-    assert _resolve_host_executable(missing_cmd, cwd=str(plain_cwd), env={"PATH": ""}) == missing_cmd
+    assert (
+        _resolve_host_executable(missing_cmd, cwd=str(plain_cwd), env={"PATH": ""}) == missing_cmd
+    )

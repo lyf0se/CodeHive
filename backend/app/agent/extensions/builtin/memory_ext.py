@@ -84,9 +84,7 @@ async def _exec_remember(args: dict[str, Any], ctx: ExtensionContext) -> ToolExe
     pinned = bool(args.get("pinned", False))
     raw_files = args.get("files")
     files = (
-        [str(f).strip() for f in raw_files if str(f).strip()]
-        if isinstance(raw_files, list)
-        else []
+        [str(f).strip() for f in raw_files if str(f).strip()] if isinstance(raw_files, list) else []
     )
 
     root = Path(ctx.trust_root).resolve()
@@ -175,9 +173,7 @@ async def _exec_get_memory(args: dict[str, Any], ctx: ExtensionContext) -> ToolE
     return ToolExecutionResult.ok_json({"ok": True, "entries": entries, "count": len(entries)})
 
 
-def _attach_recalled_memories(
-    content: str, recalled: list[dict[str, Any]]
-) -> str:
+def _attach_recalled_memories(content: str, recalled: list[dict[str, Any]]) -> str:
     try:
         parsed = json.loads(content)
         if isinstance(parsed, dict):
@@ -185,7 +181,9 @@ def _attach_recalled_memories(
             return json.dumps(parsed, ensure_ascii=False)
     except json.JSONDecodeError:
         pass
-    lines = [f"- [{m.get('kind', 'memory')}] {m.get('title', '')}: {m.get('hint', '')}" for m in recalled]
+    lines = [
+        f"- [{m.get('kind', 'memory')}] {m.get('title', '')}: {m.get('hint', '')}" for m in recalled
+    ]
     return f"{content}\n\n[recalled_memories]\n" + "\n".join(lines)
 
 
@@ -322,9 +320,7 @@ class MemoryExtension(Extension):
                 details={"recalled_memories": fresh},
             )
 
-        async def _on_turn_end(
-            _turn_messages: list[AgentMessage], ctx: ExtensionContext
-        ) -> None:
+        async def _on_turn_end(_turn_messages: list[AgentMessage], ctx: ExtensionContext) -> None:
             if not settings.memory_v2_enabled or ctx.plan_mode:
                 return None
             ws_uuid = _parse_uuid(ctx.workspace_id)

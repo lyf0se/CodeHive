@@ -53,9 +53,7 @@ def record_file_read(session_id: str, path: str, *, mtime_ns: int) -> None:
         _SESSION_READ_RECORDS[key] = int(mtime_ns)
 
 
-def check_file_read(
-    session_id: str, path: str, *, current_mtime_ns: int
-) -> tuple[bool, str]:
+def check_file_read(session_id: str, path: str, *, current_mtime_ns: int) -> tuple[bool, str]:
     """校验文件是否已在当前会话读取且未被外部修改。"""
     norm = _norm_rel(path)
     key = (str(session_id or "default"), norm)
@@ -107,9 +105,7 @@ class GuardExtension(Extension):
     name = "guard"
 
     def setup(self, api: ExtensionAPI) -> None:
-        async def _on_tool_call(
-            call: ToolCallBlock, ctx: ExtensionContext
-        ) -> ToolCallDecision:
+        async def _on_tool_call(call: ToolCallBlock, ctx: ExtensionContext) -> ToolCallDecision:
             session_key = ctx.conversation_id or "default"
 
             # 1. 读前锁：edit_file、覆写已存在文件以及 apply_patch 修改已有文件时强校验
@@ -139,9 +135,7 @@ class GuardExtension(Extension):
                 entry = ctx.mcp_tools.get(call.name)
                 server = entry[0] if isinstance(entry, tuple) and entry else entry
                 force_mcp_approval = bool(getattr(server, "require_approval", False))
-                needs_approval = mcp_approval_required(
-                    call.name, ctx.mcp_tools, ctx.approval_mode
-                )
+                needs_approval = mcp_approval_required(call.name, ctx.mcp_tools, ctx.approval_mode)
             else:
                 needs_approval = builtin_approval_required(
                     call.name, call.arguments, ctx.approval_mode
@@ -154,14 +148,10 @@ class GuardExtension(Extension):
                 )
                 if not (
                     can_session
-                    and registry.is_allowed_in_session(
-                        session_key, call.name, call.arguments
-                    )
+                    and registry.is_allowed_in_session(session_key, call.name, call.arguments)
                 ):
                     rule_preview = (
-                        derive_session_rule(call.name, call.arguments)
-                        if can_session
-                        else None
+                        derive_session_rule(call.name, call.arguments) if can_session else None
                     )
                     risk_level = (
                         classify_command(
@@ -191,15 +181,11 @@ class GuardExtension(Extension):
                     if not decision.get("approved"):
                         feedback = str(decision.get("answer") or "").strip()
                         reason = (
-                            f"user rejected: {feedback}"
-                            if feedback
-                            else "user rejected tool call"
+                            f"user rejected: {feedback}" if feedback else "user rejected tool call"
                         )
                         return ToolCallDecision(block=True, reason=reason)
                     if decision.get("scope") == "session" and can_session:
-                        registry.allow_for_session(
-                            session_key, call.name, call.arguments
-                        )
+                        registry.allow_for_session(session_key, call.name, call.arguments)
                     # 用户明确批准的命令在本次工具调用（绑定 call.id + call.name）期间免于二次硬拦截
                     if call.name in {"bash", "run_command", "pwsh", "run_tests"}:
                         token = f"{call.id}:{call.name}"
@@ -228,9 +214,7 @@ class GuardExtension(Extension):
                             ctx.workspace_root, session_key, cp_id, paths
                         )
                     except Exception:
-                        logger.warning(
-                            "record turn checkpoint before write failed", exc_info=True
-                        )
+                        logger.warning("record turn checkpoint before write failed", exc_info=True)
 
             return ToolCallDecision(block=False)
 
@@ -247,9 +231,7 @@ class GuardExtension(Extension):
                 if resolved is not None:
                     target, rel = resolved
                     if target.is_file():
-                        record_file_read(
-                            session_key, rel, mtime_ns=target.stat().st_mtime_ns
-                        )
+                        record_file_read(session_key, rel, mtime_ns=target.stat().st_mtime_ns)
                 return None
 
             if call.name in {"write_file", "edit_file", "apply_patch"}:
@@ -267,9 +249,7 @@ class GuardExtension(Extension):
                     return ToolResultPatch(details={"checkpoint_id": cp_id})
             return None
 
-        async def _on_turn_end(
-            _turn_messages: list[AgentMessage], ctx: ExtensionContext
-        ) -> None:
+        async def _on_turn_end(_turn_messages: list[AgentMessage], ctx: ExtensionContext) -> None:
             if isinstance(ctx.state, dict):
                 ctx.state.pop("turn_checkpoint_id", None)
             return None

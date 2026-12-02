@@ -663,7 +663,11 @@ async def _exec_explore_code(args: dict[str, Any], ctx: ExtensionContext) -> Too
     root = _resolve_root(ctx)
     query = str(args.get("query") or "").strip()
     raw_symbols = args.get("symbols") or []
-    symbols = [str(s).strip() for s in raw_symbols if str(s).strip()] if isinstance(raw_symbols, list) else []
+    symbols = (
+        [str(s).strip() for s in raw_symbols if str(s).strip()]
+        if isinstance(raw_symbols, list)
+        else []
+    )
     path = str(args.get("path") or "").strip() or None
     depth = max(0, min(int(args.get("depth") if args.get("depth") is not None else 1), 3))
 
@@ -788,7 +792,9 @@ async def _exec_search_code(args: dict[str, Any], ctx: ExtensionContext) -> Tool
                 fresh_hot_paths = await asyncio.to_thread(
                     lambda: {_norm_path(p) for p in unique_paths if hot.is_snapshot_fresh(root, p)}
                 )
-                cold_rows = [row for row in repo_rows if _norm_path(row.path) not in fresh_hot_paths]
+                cold_rows = [
+                    row for row in repo_rows if _norm_path(row.path) not in fresh_hot_paths
+                ]
                 report = await kb_check_files(root, cold_rows)
                 if fresh_hot_paths:
                     if report.stale:
@@ -930,7 +936,10 @@ def _apply_star_patch_files(root: Path, patch_text: str) -> list[str]:
                     )
                     cursor = matched_at + len(new_seg)
                 else:
-                    repl = [ln[1:] if ln.startswith("+") else ln[1:] if ln.startswith(" ") else ln for ln in norm_hk]
+                    repl = [
+                        ln[1:] if ln.startswith("+") else ln[1:] if ln.startswith(" ") else ln
+                        for ln in norm_hk
+                    ]
                     if not updated_lines:
                         updated_lines = repl
                         cursor = len(updated_lines)
@@ -1033,7 +1042,10 @@ class KBToolsExtension(Extension):
                 parameters={
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string", "description": "相对工作区根的目录路径，默认 '.'"},
+                        "path": {
+                            "type": "string",
+                            "description": "相对工作区根的目录路径，默认 '.'",
+                        },
                         "depth": {"type": "integer", "description": "递归深度（1-4），默认 1"},
                     },
                 },
@@ -1070,14 +1082,23 @@ class KBToolsExtension(Extension):
                         "pattern": {"type": "string", "description": "正则表达式"},
                         "path": {"type": "string", "description": "搜索目录或单文件路径，默认 '.'"},
                         "include": {"type": "string", "description": "可选文件通配过滤（如 *.py）"},
-                        "max_results": {"type": "integer", "description": "最大返回条数，默认 50（上限 200）"},
+                        "max_results": {
+                            "type": "integer",
+                            "description": "最大返回条数，默认 50（上限 200）",
+                        },
                         "output_mode": {
                             "type": "string",
                             "enum": ["content", "files_with_matches", "count"],
                             "description": "输出模式：content（匹配行，默认）、files_with_matches（仅命中文件列表）、count（按文件统计次数）",
                         },
-                        "case_sensitive": {"type": "boolean", "description": "是否区分大小写，默认 true"},
-                        "context_lines": {"type": "integer", "description": "匹配行前后上下文行数（0-5），仅 content 模式有效"},
+                        "case_sensitive": {
+                            "type": "boolean",
+                            "description": "是否区分大小写，默认 true",
+                        },
+                        "context_lines": {
+                            "type": "integer",
+                            "description": "匹配行前后上下文行数（0-5），仅 content 模式有效",
+                        },
                     },
                     "required": ["pattern"],
                 },

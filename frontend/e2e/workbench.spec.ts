@@ -365,7 +365,7 @@ test("renders the workbench and opens settings", async ({ page }) => {
   await expect.poll(() => settingsNav.evaluate((el) => el.scrollTop)).toBe(0);
 
   await dialog.getByRole("button", { name: "技能" }).click();
-  await expect(dialog.getByText("新建技能")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "新建技能" }).first()).toBeVisible();
   await expect(dialog.getByRole("button", { name: "关于" })).toHaveCount(0);
 });
 
@@ -373,8 +373,8 @@ test("runs commands in the bottom terminal", async ({ page }) => {
   await mockApi(page);
   await page.goto("/w/ws-1/code");
 
-  await page.getByTitle("显示 / 隐藏底部面板").click();
-  await expect(page.getByText("终端")).toBeVisible();
+  await page.getByRole("button", { name: "显示 / 隐藏底部面板" }).click();
+  await expect(page.getByText("终端").first()).toBeVisible();
   await expect(page.getByRole("button", { name: "本地" })).toBeVisible();
   await expect(page.getByText("PowerShell 7.6.9")).toBeVisible();
   await expect(page.getByRole("button", { name: "测试输出" })).toHaveCount(0);
@@ -558,7 +558,7 @@ test("shows the latest plan and workspace changes in the AI panel", async ({ pag
 
   await page.getByRole("button", { name: "状态" }).click();
   await expect(page.getByRole("button", { name: /工作区改动/ })).toBeVisible();
-  await expect(page.getByText("app.ts")).toBeVisible();
+  await expect(page.getByTestId("status-popover").getByText("app.ts")).toBeVisible();
   await expect(page.getByText("子代理")).toBeVisible();
   await expect(page.getByText("coder · 实现登录", { exact: true })).toBeVisible();
 });
@@ -640,15 +640,18 @@ test("collapses and expands message step details", async ({ page }) => {
 
   const toggle = page.getByRole("button", { name: "展开 / 收起步骤" });
   await expect(toggle).toBeVisible();
-  // 折叠头展示统一执行过程与工具调用计数。
-  await expect(toggle).toContainText("2 个工具");
+  // 折叠头在包含失败步骤时展示错误计数汇总。
+  await expect(toggle).toContainText("执行完成（1 步失败）");
   await expect(page.getByText("read 12 lines")).not.toBeVisible();
 
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  await expect(page.getByText("read 12 lines")).toBeVisible();
   await expect(page.getByText("query=login")).toBeVisible();
   await expect(page.getByText("no matches")).toBeVisible();
+  await expect(page.getByText("read 12 lines")).not.toBeVisible();
+
+  await page.getByRole("button", { name: /read_file/ }).click();
+  await expect(page.getByText("read 12 lines")).toBeVisible();
 });
 
 test("toggles container isolation and sends require_isolation in chatStream", async ({

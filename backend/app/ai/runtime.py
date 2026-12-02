@@ -277,9 +277,7 @@ def serialize_llm_profiles(
     clean_thinking = {
         k.strip()[:240]: str(v).strip().lower()
         for k, v in (model_thinking_levels or {}).items()
-        if isinstance(k, str)
-        and "::" in k
-        and str(v or "").strip().lower() in valid_levels
+        if isinstance(k, str) and "::" in k and str(v or "").strip().lower() in valid_levels
     }
     clean_budgets = normalize_thinking_budgets(thinking_budgets)
     if not profiles and not hidden_picker_models and not clean_thinking and not clean_budgets:

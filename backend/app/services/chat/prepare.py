@@ -249,9 +249,7 @@ async def prepare_chat(
     conversation = await _conversation_for(db, workspace, payload)
     pre_stats = dict(getattr(conversation, "context_stats", None) or {})
     pre_session_model = (
-        pre_stats.get("session_model")
-        if isinstance(pre_stats.get("session_model"), dict)
-        else {}
+        pre_stats.get("session_model") if isinstance(pre_stats.get("session_model"), dict) else {}
     )
     pre_profile_id = str(
         getattr(payload, "profile_id", None) or pre_session_model.get("profile_id") or ""
@@ -408,7 +406,9 @@ async def prepare_chat(
             how = "LLM 合并" if result.used_llm else "去重" if result.changed else "无需改动"
             if not result.before and not result.text:
                 return f"{label}：没有记忆"
-            return f"{label}：{result.before} → {result.after} 条（{how}）\n{result.text or '（空）'}"
+            return (
+                f"{label}：{result.before} → {result.after} 条（{how}）\n{result.text or '（空）'}"
+            )
 
         direct_answer = "记忆已整理：\n\n" + "\n\n".join(
             [describe("项目", results["project"]), describe("全局", results["global"])]
@@ -504,9 +504,7 @@ async def prepare_chat(
                 mem_lines.append(f"- {title}{file_note}：{body[:300]}")
             memory_block = "相关长期记忆（可能过时，引用前先核实）：\n" + "\n".join(mem_lines)
 
-    user_question = question.strip() or (
-        "请查看并分析附带的图片。" if resolved_attachments else ""
-    )
+    user_question = question.strip() or ("请查看并分析附带的图片。" if resolved_attachments else "")
     user_sections = [f"问题：{user_question}"]
     if memory_block:
         user_sections.append(memory_block)
@@ -530,28 +528,19 @@ async def prepare_chat(
     )
     prev_stats = dict(conversation.context_stats or {})
     prev_session_model = (
-        prev_stats.get("session_model")
-        if isinstance(prev_stats.get("session_model"), dict)
-        else {}
+        prev_stats.get("session_model") if isinstance(prev_stats.get("session_model"), dict) else {}
     )
     session_profile_id = str(
-        getattr(payload, "profile_id", None)
-        or prev_session_model.get("profile_id")
-        or ""
+        getattr(payload, "profile_id", None) or prev_session_model.get("profile_id") or ""
     ).strip()
     session_provider = str(
-        getattr(payload, "provider", None)
-        or prev_session_model.get("provider")
-        or ""
+        getattr(payload, "provider", None) or prev_session_model.get("provider") or ""
     ).strip()
     session_model_id = str(
-        getattr(payload, "model", None)
-        or prev_session_model.get("model")
-        or ""
+        getattr(payload, "model", None) or prev_session_model.get("model") or ""
     ).strip()
-    effective_thinking = (
-        getattr(payload, "thinking_level", None)
-        or (str(prev_session_model.get("thinking_level") or "").strip() or None)
+    effective_thinking = getattr(payload, "thinking_level", None) or (
+        str(prev_session_model.get("thinking_level") or "").strip() or None
     )
     merged_stats: dict[str, Any] = dict(stats)
     if session_profile_id or session_provider or session_model_id or effective_thinking:

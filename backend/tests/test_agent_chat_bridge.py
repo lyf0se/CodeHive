@@ -128,7 +128,9 @@ async def test_stream_chat_events_emits_approval_without_deadlock(
     )
     provider = _MockBridgeProvider(
         [
-            AgentMessage.assistant(tool_calls=[ToolCallBlock(id="t1", name="bash", arguments={"command": "pytest"})]),
+            AgentMessage.assistant(
+                tool_calls=[ToolCallBlock(id="t1", name="bash", arguments={"command": "pytest"})]
+            ),
             AgentMessage.assistant(text="测试全部通过"),
         ]
     )

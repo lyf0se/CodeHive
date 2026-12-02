@@ -111,9 +111,7 @@ async def load_mcp_tools_into_registry(
     return mapping
 
 
-async def _exec_list_skills(
-    _args: dict[str, Any], ctx: ExtensionContext
-) -> ToolExecutionResult:
+async def _exec_list_skills(_args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
     skills = discover_skills(ctx.trust_root)
     return ToolExecutionResult.ok_json(
         {
@@ -149,9 +147,7 @@ class MCPSkillsExtension(Extension):
             )
         )
 
-        async def _on_tool_call(
-            call: ToolCallBlock, ctx: ExtensionContext
-        ) -> ToolCallDecision:
+        async def _on_tool_call(call: ToolCallBlock, ctx: ExtensionContext) -> ToolCallDecision:
             if not settings.hooks_enabled:
                 return ToolCallDecision(block=False)
             if not hooks.has_hooks(ctx.trust_root):
@@ -171,20 +167,18 @@ class MCPSkillsExtension(Extension):
             call: ToolCallBlock, result: ToolResultBlock, ctx: ExtensionContext
         ) -> ToolResultPatch | None:
             by_call = ctx.state.get("hook_notes_by_call")
-            pre_notes = (
-                list(by_call.pop(call.id, ())) if isinstance(by_call, dict) else []
-            )
+            pre_notes = list(by_call.pop(call.id, ())) if isinstance(by_call, dict) else []
             post_notes: list[str] = []
             if settings.hooks_enabled and hooks.has_hooks(ctx.trust_root):
                 args_str = json.dumps(call.arguments, ensure_ascii=False)
                 try:
                     parsed_raw = json.loads(result.content)
-                    out_obj = parsed_raw if isinstance(parsed_raw, dict) else {"output": result.content}
+                    out_obj = (
+                        parsed_raw if isinstance(parsed_raw, dict) else {"output": result.content}
+                    )
                 except json.JSONDecodeError:
                     out_obj = {"output": result.content}
-                outcome = await hooks.post_tool(
-                    ctx.trust_root, call.name, args_str, out_obj
-                )
+                outcome = await hooks.post_tool(ctx.trust_root, call.name, args_str, out_obj)
                 if outcome.notes:
                     post_notes = list(outcome.notes)
 

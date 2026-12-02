@@ -346,9 +346,7 @@ class LLMGateway:
             raise AppError(
                 502,
                 "llm_error",
-                _upstream_error_detail(
-                    response.status_code, response.text[:1000], model
-                ),
+                _upstream_error_detail(response.status_code, response.text[:1000], model),
                 {"status": response.status_code, "body": response.text[:1000]},
             )
 

@@ -91,9 +91,7 @@ class ToolExecutionResult:
         max_chars: int = DEFAULT_MAX_OUTPUT_CHARS,
     ) -> ToolExecutionResult:
         raw = redact_secrets(json.dumps(payload, ensure_ascii=False))
-        final_text, extra = spill_or_truncate_output(
-            raw, max_chars=max_chars, spill_dir=spill_dir
-        )
+        final_text, extra = spill_or_truncate_output(raw, max_chars=max_chars, spill_dir=spill_dir)
         merged_details = dict(details or {})
         merged_details.update(extra)
         return cls(content=final_text, is_error=False, details=merged_details)

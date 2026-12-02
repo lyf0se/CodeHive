@@ -32,7 +32,9 @@ def test_hydrate_session_images_backfills_empty_data_reference(
 
     msg = AgentMessage(
         role="user",
-        blocks=[ImageBlock(mime_type="image/png", data="", name="shot.png", attachment_id="att-99")],
+        blocks=[
+            ImageBlock(mime_type="image/png", data="", name="shot.png", attachment_id="att-99")
+        ],
     )
     hydrated = _hydrate_session_images([msg], workspace_id=uuid.uuid4())
     imgs = hydrated[0].images()
@@ -111,7 +113,10 @@ async def test_security_input_redirect_quote_bypass_and_apply_patch_read_lock(
 ) -> None:
     """校验 < 输入重定向、Windows 引号包装器绕过拦截以及 apply_patch 读前锁。"""
     from app.agent.extensions.api import ExtensionAPI, ExtensionContext
-    from app.agent.extensions.builtin.approval import _has_unsafe_shell_constructs, _split_command_tokens
+    from app.agent.extensions.builtin.approval import (
+        _has_unsafe_shell_constructs,
+        _split_command_tokens,
+    )
     from app.agent.extensions.builtin.guard_ext import GuardExtension
     from app.agent.sandbox.execution import CommandRiskLevel, classify_command
     from app.agent.tools.base import ToolRegistry
@@ -131,7 +136,9 @@ async def test_security_input_redirect_quote_bypass_and_apply_patch_read_lock(
     api = ExtensionAPI(ToolRegistry())
     GuardExtension().setup(api)
     hook = api.handlers_for("tool_call")[0][1]
-    ctx = ExtensionContext(workspace_root=tmp_path, conversation_id="conv-patch-lock", approval_mode="auto")
+    ctx = ExtensionContext(
+        workspace_root=tmp_path, conversation_id="conv-patch-lock", approval_mode="auto"
+    )
     patch_body = "*** Begin Patch\n*** Update File: existing.py\n@@\n-a = 1\n+a = 2\n*** End Patch"
     decision = await hook(
         ToolCallBlock(id="call-1", name="apply_patch", arguments={"patch": patch_body}),
@@ -478,10 +485,8 @@ async def test_chat_stream_concurrent_reservation_and_approve_plan_conflict(
     await asyncio.wait_for(task1, timeout=5.0)
     session_runner.clear_runs()
 
-    msg_count = (
-        await db_session.scalar(
-            select(func.count()).select_from(Message).where(Message.conversation_id == conv.id)
-        )
+    msg_count = await db_session.scalar(
+        select(func.count()).select_from(Message).where(Message.conversation_id == conv.id)
     )
     assert msg_count == 1
 
@@ -500,7 +505,9 @@ async def test_execution_service_blocks_dangerous_classify_cmd_quotes_and_patch_
     )
 
     assert classify_command("git status '&& calc'", shell="cmd") == CommandRiskLevel.DANGEROUS
-    assert classify_command('echo "foo\\" && calc', shell="powershell") == CommandRiskLevel.DANGEROUS
+    assert (
+        classify_command('echo "foo\\" && calc', shell="powershell") == CommandRiskLevel.DANGEROUS
+    )
 
     svc = ExecutionService(sandbox_mode="subprocess")
     blocked = await svc.execute(
@@ -536,7 +543,11 @@ async def test_approved_dangerous_once_cleared_on_hook_block_and_plan_before_gua
         ExtensionContext,
         ToolCallDecision,
     )
-    from app.agent.extensions.builtin import GuardExtension, PlanTodoExtension, create_default_extensions
+    from app.agent.extensions.builtin import (
+        GuardExtension,
+        PlanTodoExtension,
+        create_default_extensions,
+    )
     from app.agent.extensions.runner import ExtensionRunner
     from app.agent.extensions.ui_bridge import get_ui_bridge
     from app.agent.loop import _execute_single_tool
@@ -726,7 +737,14 @@ async def test_anthropic_multi_thinking_blocks_openai_cached_deduction_and_loop_
     from app.agent.tools.base import ToolRegistry
     from app.ai.runtime import env_config
     from app.ai.stream import HttpModelProvider, ModelProvider, _to_anthropic_messages
-    from app.ai.types import AgentMessage, LLMMessage, StreamEnd, StreamEvent, StreamStart, ThinkingBlock
+    from app.ai.types import (
+        AgentMessage,
+        LLMMessage,
+        StreamEnd,
+        StreamEvent,
+        StreamStart,
+        ThinkingBlock,
+    )
 
     # 1. 多 ThinkingBlock 回放不合并丢失第二个 signature
     assistant_multi = AgentMessage(
@@ -967,7 +985,9 @@ def test_r2_f1_session_store_branch_none_roundtrip(tmp_path: Path) -> None:
     assert reloaded.tree.leaf_id is None
 
 
-async def test_r2_f2_session_runner_plural_ids_and_clear_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_r2_f2_session_runner_plural_ids_and_clear_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """F2 & L7-4：turn_start 复数 user_message_ids 更新 active_user_message_id，clear_runs 清 pending。"""
     from types import SimpleNamespace
 
@@ -1038,7 +1058,9 @@ def test_r2_f5_anthropic_thinking_merge_and_cache_control_and_pipeline() -> None
             blocks=[ThinkingBlock(thinking="", signature="opaque-sig")],
         )
     ]
-    converted = convert_to_llm(agent_msgs, target_model="claude-3-7-sonnet", target_provider="anthropic")
+    converted = convert_to_llm(
+        agent_msgs, target_model="claude-3-7-sonnet", target_provider="anthropic"
+    )
     assert len(converted) == 1
     assert len(converted[0].thinking_blocks) == 1
 
@@ -1086,11 +1108,7 @@ def test_r2_f6_patch_and_shell_wrapper_hardening(monkeypatch: pytest.MonkeyPatch
     ]
 
     unified_with_hunk_fake = (
-        '--- "a/safe file.py"\n'
-        '+++ "b/safe file.py"\n'
-        "@@ -1,2 +1,2 @@\n"
-        "-+++ b/fake.py\n"
-        "+ok\n"
+        '--- "a/safe file.py"\n+++ "b/safe file.py"\n@@ -1,2 +1,2 @@\n-+++ b/fake.py\n+ok\n'
     )
     assert extract_write_paths("apply_patch", {"patch": unified_with_hunk_fake}) == ["safe file.py"]
 
@@ -1404,7 +1422,9 @@ async def test_r2_low_severity_tail_fixes(tmp_path: Path, monkeypatch: pytest.Mo
             )
 
     monkeypatch.setattr(test_web_tools_ext, "get_execution_service", lambda: _FakeExecSvc())
-    monkeypatch.setattr(test_web_tools_ext, "build_test_command", lambda *_a, **_kw: ["pytest", "-q"])
+    monkeypatch.setattr(
+        test_web_tools_ext, "build_test_command", lambda *_a, **_kw: ["pytest", "-q"]
+    )
     await test_web_tools_ext._exec_run_tests(
         {"command": "pytest -q", "timeout_s": "nan"},
         SimpleNamespace(workspace_root=tmp_path, state={}),
@@ -1483,7 +1503,10 @@ async def test_r2_low_severity_tail_fixes(tmp_path: Path, monkeypatch: pytest.Mo
     assert "approved_dangerous_once" not in state
 
     # L7-2：溢写日志随机文件名不影响错误指纹
-    f1 = summarize_test_failure("", "AssertionError: 详见 .codehive/logs/20261202T120000Z-abcdef12.log")["error_fingerprint"]
-    f2 = summarize_test_failure("", "AssertionError: 详见 .codehive/logs/20261202T153045Z-11223344.log")["error_fingerprint"]
+    f1 = summarize_test_failure(
+        "", "AssertionError: 详见 .codehive/logs/20261202T120000Z-abcdef12.log"
+    )["error_fingerprint"]
+    f2 = summarize_test_failure(
+        "", "AssertionError: 详见 .codehive/logs/20261202T153045Z-11223344.log"
+    )["error_fingerprint"]
     assert f1 == f2
-

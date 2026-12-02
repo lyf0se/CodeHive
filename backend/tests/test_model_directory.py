@@ -562,4 +562,3 @@ async def test_live_cache_disk_persistence_vision_and_pricing(monkeypatch, tmp_p
     assert restored[0]["model_id"] == "vision/pro-1"
     assert restored[0]["pricing"]["output_per_token"] == pytest.approx(6.0)
     model_directory.clear_live_models_cache(clear_disk=True)
-

@@ -107,7 +107,9 @@ def _heuristic_affected_tests(root: Path, norm_paths: list[str]) -> list[dict[st
         ignored = False
         for idx, part in enumerate(parts):
             is_dir = idx < len(parts) - 1
-            if should_ignore_path(part, suffix=("" if is_dir else file_path.suffix.lower()), is_dir=is_dir):
+            if should_ignore_path(
+                part, suffix=("" if is_dir else file_path.suffix.lower()), is_dir=is_dir
+            ):
                 ignored = True
                 break
         if ignored:
@@ -307,9 +309,7 @@ async def _exec_run_tests(args: dict[str, Any], ctx: ExtensionContext) -> ToolEx
     if res.isolation_reason:
         payload["isolation_reason"] = res.isolation_reason
     if not res.ok:
-        payload["failure_summary"] = summarize_test_failure(
-            stdout_text, stderr_text, root=root
-        )
+        payload["failure_summary"] = summarize_test_failure(stdout_text, stderr_text, root=root)
 
     details = {
         "returncode": res.returncode,
@@ -397,7 +397,10 @@ class TestWebToolsExtension(Extension):
                     "type": "object",
                     "properties": {
                         "url": {"type": "string", "description": "公网 http/https 目标地址"},
-                        "max_chars": {"type": "integer", "description": "最大返回字符数，默认 12000"},
+                        "max_chars": {
+                            "type": "integer",
+                            "description": "最大返回字符数，默认 12000",
+                        },
                     },
                     "required": ["url"],
                 },

@@ -96,20 +96,30 @@ async def test_guard_read_before_write_approval_and_checkpoint(tmp_path: Path) -
                     ToolCallBlock(
                         id="c1",
                         name="edit_file",
-                        arguments={"path": "src/app.py", "old_string": "X = 1", "new_string": "X = 2"},
+                        arguments={
+                            "path": "src/app.py",
+                            "old_string": "X = 1",
+                            "new_string": "X = 2",
+                        },
                     )
                 ]
             ),
             # 2. 先读取，再编辑（触发审批，批准 scope=session）
             AgentMessage.assistant(
-                tool_calls=[ToolCallBlock(id="c2", name="read_file", arguments={"path": "src/app.py"})]
+                tool_calls=[
+                    ToolCallBlock(id="c2", name="read_file", arguments={"path": "src/app.py"})
+                ]
             ),
             AgentMessage.assistant(
                 tool_calls=[
                     ToolCallBlock(
                         id="c3",
                         name="edit_file",
-                        arguments={"path": "src/app.py", "old_string": "X = 1", "new_string": "X = 2"},
+                        arguments={
+                            "path": "src/app.py",
+                            "old_string": "X = 1",
+                            "new_string": "X = 2",
+                        },
                     )
                 ]
             ),
@@ -125,9 +135,7 @@ async def test_guard_read_before_write_approval_and_checkpoint(tmp_path: Path) -
             ),
             # 4. 危险命令（红线不可跳过）-> 拒绝并带反馈
             AgentMessage.assistant(
-                tool_calls=[
-                    ToolCallBlock(id="c5", name="bash", arguments={"command": "rm -rf /"})
-                ]
+                tool_calls=[ToolCallBlock(id="c5", name="bash", arguments={"command": "rm -rf /"})]
             ),
             AgentMessage.assistant(text="已完成安全操作"),
         ]
@@ -272,13 +280,19 @@ async def test_loop_guard_doom_loop_and_soft_completion_gate(tmp_path: Path) -> 
             AgentMessage.assistant(text="我改完了。"),
             # 在 follow_up 轮次连续失败 3 次同类验证 -> steering 触发 Doom Loop 熔断
             AgentMessage.assistant(
-                tool_calls=[ToolCallBlock(id="t1", name="run_tests", arguments={"command": "pytest"})]
+                tool_calls=[
+                    ToolCallBlock(id="t1", name="run_tests", arguments={"command": "pytest"})
+                ]
             ),
             AgentMessage.assistant(
-                tool_calls=[ToolCallBlock(id="t2", name="run_tests", arguments={"command": "pytest"})]
+                tool_calls=[
+                    ToolCallBlock(id="t2", name="run_tests", arguments={"command": "pytest"})
+                ]
             ),
             AgentMessage.assistant(
-                tool_calls=[ToolCallBlock(id="t3", name="run_tests", arguments={"command": "pytest"})]
+                tool_calls=[
+                    ToolCallBlock(id="t3", name="run_tests", arguments={"command": "pytest"})
+                ]
             ),
             AgentMessage.assistant(text="连续失败已止步，请用户确认。"),
         ]
@@ -296,7 +310,11 @@ async def test_loop_guard_doom_loop_and_soft_completion_gate(tmp_path: Path) -> 
 
     # 核对模型最后看到的上下文中既出现过软门禁，也出现过 Doom Loop 熔断提醒
     all_seen_text = "\n".join(m.content for batch in provider.seen_messages for m in batch)
-    assert "尚未执行验证" in all_seen_text or "未经过测试" in all_seen_text or "demo.py" in all_seen_text
+    assert (
+        "尚未执行验证" in all_seen_text
+        or "未经过测试" in all_seen_text
+        or "demo.py" in all_seen_text
+    )
     assert "连续" in all_seen_text
 
 

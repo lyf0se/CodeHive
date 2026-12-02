@@ -249,7 +249,9 @@ def build_thinking_level_map(raw_levels: Sequence[str] | None) -> ThinkingLevelM
     if not has_known:
         return None
 
-    off_value: str | None = "none" if "none" in normalized else ("off" if "off" in normalized else None)
+    off_value: str | None = (
+        "none" if "none" in normalized else ("off" if "off" in normalized else None)
+    )
     mapping: ThinkingLevelMap = {"off": off_value}
     for lvl in _EFFORT_LEVEL_NAMES:
         mapping[lvl] = lvl if lvl in normalized else None
@@ -389,8 +391,7 @@ def resolve_capabilities(
         else build_thinking_level_map(catalog_reasoning_levels)
     )
     has_active_levels = bool(
-        effective_map
-        and any(effective_map.get(lvl) is not None for lvl in _EFFORT_LEVEL_NAMES)
+        effective_map and any(effective_map.get(lvl) is not None for lvl in _EFFORT_LEVEL_NAMES)
     )
     is_reasoning = (
         bool(catalog_reasoning)

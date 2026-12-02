@@ -210,9 +210,7 @@ class AgentRuntime:
                 target_provider = cfg.llm_provider
                 model_for_fn = getattr(self.provider, "model_for", None)
                 target_model = (
-                    str(model_for_fn("chat"))
-                    if callable(model_for_fn)
-                    else cfg.llm_model
+                    str(model_for_fn("chat")) if callable(model_for_fn) else cfg.llm_model
                 ) or cfg.llm_model
                 target_protocol = cfg.llm_protocol
                 if resolved_thinking is None:

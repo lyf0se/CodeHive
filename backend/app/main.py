@@ -74,9 +74,7 @@ async def lifespan(_: FastAPI):
         )
 
         load_persisted_live_models()
-        live_refresh_task = asyncio.create_task(
-            refresh_registry_live_models(config, force=False)
-        )
+        live_refresh_task = asyncio.create_task(refresh_registry_live_models(config, force=False))
     except Exception:
         live_refresh_task = None
         logger.exception("could not load the stored AI settings; falling back to .env")

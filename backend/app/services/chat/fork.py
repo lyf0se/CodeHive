@@ -97,7 +97,8 @@ async def fork_conversation(
                             cutoff_idx is not None
                             and cutoff_idx + 1 < len(branch_entries)
                             and branch_entries[cutoff_idx + 1].kind == "custom"
-                            and branch_entries[cutoff_idx + 1].payload.get("type") == "db_message_link"
+                            and branch_entries[cutoff_idx + 1].payload.get("type")
+                            == "db_message_link"
                             and str(branch_entries[cutoff_idx + 1].payload.get("entry_id") or "")
                             == cutoff_entry.id
                         ):
@@ -116,7 +117,9 @@ async def fork_conversation(
                                 if matched_ord == target_ord:
                                     cutoff_idx = idx
                                     break
-                    branch_entries = branch_entries[: cutoff_idx + 1] if cutoff_idx is not None else []
+                    branch_entries = (
+                        branch_entries[: cutoff_idx + 1] if cutoff_idx is not None else []
+                    )
                 if branch_entries:
                     dst_path = default_session_file(str(forked.id), workspace_root=root)
                     dst_store = JsonlSessionStore(dst_path, session_id=str(forked.id))
@@ -131,7 +134,9 @@ async def fork_conversation(
                                     old_mid = str(meta["message_id"])
                                     if old_mid in old_to_new_id:
                                         meta["message_id"] = old_to_new_id[old_mid]
-                        elif entry.kind == "custom" and payload_copy.get("type") == "db_message_link":
+                        elif (
+                            entry.kind == "custom" and payload_copy.get("type") == "db_message_link"
+                        ):
                             old_mid = str(payload_copy.get("message_id") or "")
                             if old_mid in old_to_new_id:
                                 payload_copy["message_id"] = old_to_new_id[old_mid]

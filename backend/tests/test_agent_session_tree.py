@@ -37,7 +37,9 @@ def test_session_tree_compaction_anchor_rebuilds_context() -> None:
             tool_calls=[ToolCallBlock(id="t1", name="read_file", arguments={"path": "x.py"})]
         )
     )
-    tree.append_message(AgentMessage.tool_result(tool_call_id="t1", tool_name="read_file", content="ok"))
+    tree.append_message(
+        AgentMessage.tool_result(tool_call_id="t1", tool_name="read_file", content="ok")
+    )
 
     tree.append_compaction(
         summary="已完成基础结构调研，下一步修改 x.py",

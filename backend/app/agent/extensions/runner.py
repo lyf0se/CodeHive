@@ -76,9 +76,7 @@ class ExtensionRunner:
                 logger.warning("extension %s context hook failed", name, exc_info=True)
         return current
 
-    async def emit_tool_call(
-        self, call: ToolCallBlock, ctx: ExtensionContext
-    ) -> ToolCallDecision:
+    async def emit_tool_call(self, call: ToolCallBlock, ctx: ExtensionContext) -> ToolCallDecision:
         current_call = call
         for name, handler in self.api.handlers_for("tool_call"):
             try:
@@ -132,9 +130,7 @@ class ExtensionRunner:
                 )
         return current
 
-    async def emit_turn_end(
-        self, turn_messages: list[AgentMessage], ctx: ExtensionContext
-    ) -> None:
+    async def emit_turn_end(self, turn_messages: list[AgentMessage], ctx: ExtensionContext) -> None:
         for name, handler in self.api.handlers_for("turn_end"):
             try:
                 await _invoke(handler, turn_messages, ctx)

@@ -60,11 +60,7 @@ class _StubProvider(ModelProvider):
         abort_event: asyncio.Event | None = None,
     ) -> AsyncIterator[StreamEvent]:
         self.call_count += 1
-        msg = (
-            self._turns.pop(0)
-            if self._turns
-            else AgentMessage.assistant(text="回答正文")
-        )
+        msg = self._turns.pop(0) if self._turns else AgentMessage.assistant(text="回答正文")
         yield StreamStart(model="test-model")
         txt = msg.text_content()
         if txt:
@@ -120,7 +116,11 @@ async def test_stream_event_sequence_without_tools(
     conv_id = await _make_conversation(db_session, workspace.id)
     prepared = _stub_prepared(workspace, conv_id)
     provider = _StubProvider(
-        turns=[AgentMessage.assistant(text="这是从 LLM 返回的一段完整回答内容，超过十个字符以确保分段。")]
+        turns=[
+            AgentMessage.assistant(
+                text="这是从 LLM 返回的一段完整回答内容，超过十个字符以确保分段。"
+            )
+        ]
     )
     monkeypatch.setattr(chat_adapter, "HttpModelProvider", lambda: provider)
 

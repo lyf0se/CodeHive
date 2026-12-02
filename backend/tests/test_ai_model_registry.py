@@ -128,7 +128,9 @@ def test_clamp_thinking_level_and_wire_request_injection() -> None:
         model="claude-sonnet-4-5",
         messages=llm_msgs,
         system_prompt="SYS",
-        capabilities=resolve_capabilities("claude-sonnet-4-5", provider="anthropic", protocol="anthropic"),
+        capabilities=resolve_capabilities(
+            "claude-sonnet-4-5", provider="anthropic", protocol="anthropic"
+        ),
         thinking_level="low",
     )
     assert ant_payload["thinking"] == {"type": "enabled", "budget_tokens": 2048}
@@ -379,9 +381,7 @@ async def test_registry_refresh_endpoint_and_provider_compat_wire(
             if "openrouter" in url:
                 return _FakeResp({"data": [{"id": "live/openrouter-model"}]})
             if "deepseek" in url:
-                return _FakeResp(
-                    {"data": [{"id": "deepseek-chat"}, {"id": "deepseek-reasoner"}]}
-                )
+                return _FakeResp({"data": [{"id": "deepseek-chat"}, {"id": "deepseek-reasoner"}]})
             return _FakeResp({"data": []})
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
@@ -585,7 +585,9 @@ def test_multiturn_reasoning_replay_dynamic_clamping_and_budgets() -> None:
     assert anth_payload["thinking"] == {"type": "adaptive"}
 
     anth_sonnet4_cfg = replace(anth_cfg, llm_model="claude-sonnet-4")
-    anth_sonnet4_caps = resolve_capabilities("claude-sonnet-4", protocol="anthropic", provider="anthropic")
+    anth_sonnet4_caps = resolve_capabilities(
+        "claude-sonnet-4", protocol="anthropic", provider="anthropic"
+    )
     _, _, anth_sonnet4_payload = build_wire_request(
         protocol="anthropic",
         config=anth_sonnet4_cfg,

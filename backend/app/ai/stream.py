@@ -524,7 +524,11 @@ def build_wire_request(
                 if budget >= 1024:
                     payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
                     effective_temp = None
-        elif (capabilities is None or capabilities.is_reasoning_model) and off_allowed and use_adaptive:
+        elif (
+            (capabilities is None or capabilities.is_reasoning_model)
+            and off_allowed
+            and use_adaptive
+        ):
             payload["thinking"] = {"type": "disabled"}
         if system_prompt.strip():
             if use_cache:
@@ -829,9 +833,7 @@ class HttpModelProvider(ModelProvider):
         )
         if cfg.llm_max_output_tokens and model == cfg.llm_model:
             resolved_max_tokens = min(resolved_max_tokens, cfg.llm_max_output_tokens)
-        est_input = estimate_messages_tokens(
-            messages, system_prompt=system_prompt, tools=tools
-        )
+        est_input = estimate_messages_tokens(messages, system_prompt=system_prompt, tools=tools)
         resolved_max_tokens = clamp_max_tokens_to_context(
             caps.context_window,
             est_input,
@@ -869,7 +871,11 @@ class HttpModelProvider(ModelProvider):
             if abort_event is not None and abort_event.is_set():
                 yield StreamEnd(
                     message=AgentMessage.assistant(
-                        metadata={"provider": cfg.llm_provider, "model": model, "stop_reason": "aborted"}
+                        metadata={
+                            "provider": cfg.llm_provider,
+                            "model": model,
+                            "stop_reason": "aborted",
+                        }
                     ),
                     usage=Usage(),
                     stop_reason="aborted",
@@ -1057,7 +1063,11 @@ class HttpModelProvider(ModelProvider):
             if proto == "responses":
                 ev_type = str(chunk.get("type") or "")
                 if ev_type in {"error", "response.failed"}:
-                    resp_err = (chunk.get("response") or {}).get("error") if isinstance(chunk.get("response"), dict) else None
+                    resp_err = (
+                        (chunk.get("response") or {}).get("error")
+                        if isinstance(chunk.get("response"), dict)
+                        else None
+                    )
                     err_obj = chunk.get("error") or resp_err
                     if isinstance(err_obj, dict):
                         err_msg = str(err_obj.get("message") or err_obj.get("code") or err_obj)

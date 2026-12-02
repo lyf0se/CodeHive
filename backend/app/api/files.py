@@ -133,9 +133,7 @@ async def search_code(
     db: AsyncSession = Depends(get_db),
 ) -> list[SearchHit]:
     workspace = await workspace_service.get_workspace(db, workspace_id)
-    hits = await hybrid_search(
-        db, _active_index(workspace), q, top_k=top_k, mode=mode
-    )
+    hits = await hybrid_search(db, _active_index(workspace), q, top_k=top_k, mode=mode)
     return [
         SearchHit(
             chunk_id=hit.chunk_id,

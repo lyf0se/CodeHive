@@ -207,8 +207,17 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
         description="Moonshot 国际平台，内置 Kimi K2 / K3 系列模型。",
         base_url="https://api.moonshot.ai/v1",
         models=(
-            ModelPreset("kimi-k2.5", "kimi-k2.5 · 旗舰", 262_144, 16_384, reasoning=True, input_modalities=("text", "image")),
-            ModelPreset("kimi-k2-thinking", "kimi-k2-thinking · 推理", 262_144, 16_384, reasoning=True),
+            ModelPreset(
+                "kimi-k2.5",
+                "kimi-k2.5 · 旗舰",
+                262_144,
+                16_384,
+                reasoning=True,
+                input_modalities=("text", "image"),
+            ),
+            ModelPreset(
+                "kimi-k2-thinking", "kimi-k2-thinking · 推理", 262_144, 16_384, reasoning=True
+            ),
         ),
         default_model="kimi-k2.5",
         docs_url="https://platform.moonshot.ai/docs",
@@ -226,9 +235,20 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
         description="Moonshot 国内开放平台（api.moonshot.cn），长上下文代码友好。",
         base_url="https://api.moonshot.cn/v1",
         models=(
-            ModelPreset("kimi-k2.5", "kimi-k2.5 · 旗舰", 262_144, 16_384, reasoning=True, input_modalities=("text", "image")),
-            ModelPreset("kimi-k2-turbo-preview", "kimi-k2-turbo · 快速", 262_144, 8_192, reasoning=False),
-            ModelPreset("kimi-k2-thinking", "kimi-k2-thinking · 推理", 262_144, 16_384, reasoning=True),
+            ModelPreset(
+                "kimi-k2.5",
+                "kimi-k2.5 · 旗舰",
+                262_144,
+                16_384,
+                reasoning=True,
+                input_modalities=("text", "image"),
+            ),
+            ModelPreset(
+                "kimi-k2-turbo-preview", "kimi-k2-turbo · 快速", 262_144, 8_192, reasoning=False
+            ),
+            ModelPreset(
+                "kimi-k2-thinking", "kimi-k2-thinking · 推理", 262_144, 16_384, reasoning=True
+            ),
         ),
         default_model="kimi-k2.5",
         docs_url="https://platform.moonshot.cn/docs/",
@@ -247,7 +267,14 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
         base_url="https://api.kimi.com/coding/v1",
         models=(
             ModelPreset("kimi-for-coding", "kimi-for-coding", 262_144, 32_768, reasoning=True),
-            ModelPreset("k2p5", "k2p5 · 长上下文", 262_144, 32_768, reasoning=True, input_modalities=("text", "image")),
+            ModelPreset(
+                "k2p5",
+                "k2p5 · 长上下文",
+                262_144,
+                32_768,
+                reasoning=True,
+                input_modalities=("text", "image"),
+            ),
         ),
         default_model="kimi-for-coding",
         docs_url="https://www.kimi.com/coding",
@@ -288,9 +315,7 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
         label="小米 MiMo",
         description="Xiaomi MiMo 官方开放接口。",
         base_url="https://api.xiaomimimo.com/v1",
-        models=(
-            ModelPreset("mimo-v2-flash", "mimo-v2-flash · 推理", 131_072, 16_384),
-        ),
+        models=(ModelPreset("mimo-v2-flash", "mimo-v2-flash · 推理", 131_072, 16_384),),
         default_model="mimo-v2-flash",
         docs_url="https://platform.xiaomimimo.com/",
         compat=ProviderCompat(
@@ -439,7 +464,9 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
         description="Vercel 统一网关，默认通过 Anthropic Messages 协议转发多模型。",
         base_url="https://ai-gateway.vercel.sh",
         models=(
-            ModelPreset("anthropic/claude-sonnet-4-5", "anthropic/claude-sonnet-4-5", 200_000, 64_000),
+            ModelPreset(
+                "anthropic/claude-sonnet-4-5", "anthropic/claude-sonnet-4-5", 200_000, 64_000
+            ),
             ModelPreset("alibaba/qwen-3-32b", "alibaba/qwen-3-32b", 131_072, 16_384),
         ),
         default_model="anthropic/claude-sonnet-4-5",
@@ -567,9 +594,7 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
         label="Baseten",
         description="Baseten Model APIs 高性能推理端点。",
         base_url="https://inference.baseten.co/v1",
-        models=(
-            ModelPreset("deepseek-ai/DeepSeek-V3-0324", "DeepSeek-V3", 131_072, 16_384),
-        ),
+        models=(ModelPreset("deepseek-ai/DeepSeek-V3-0324", "DeepSeek-V3", 131_072, 16_384),),
         default_model="deepseek-ai/DeepSeek-V3-0324",
         docs_url="https://docs.baseten.co/",
         compat=ProviderCompat(supports_store=False),
