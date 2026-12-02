@@ -17,11 +17,13 @@ from collections import deque
 from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
+from app.ai.http import retry_delay_seconds
 from app.ai.stream import (
     ModelProvider,
     is_context_overflow_error,
     is_length_stop,
     is_recoverable_length,
+    is_retryable_provider_error,
     is_silent_context_overflow,
 )
 from app.core.config import settings
@@ -45,6 +47,8 @@ from .events import (
     AgentEndEvent,
     AgentEvent,
     AgentStartEvent,
+    AutoRetryEndEvent,
+    AutoRetryStartEvent,
     CompactionEvent,
     ErrorEvent,
     MessageEndEvent,
@@ -59,9 +63,33 @@ from .events import (
 from .pipeline import convert_to_llm, transform_context
 
 _DEFAULT_READ_CONCURRENCY = 6
+_MAX_AUTO_RETRIES = 2
 _FORCE_ANSWER_REMINDER = (
     "工具调用轮次已达上限。请停止调用任何工具，直接基于已有结果给出最终完整答复。"
 )
+
+
+async def _abortable_sleep(delay_s: float, abort_event: asyncio.Event | None) -> bool:
+    """可中断退避等待；返回 True 表示等待期间收到 abort。"""
+    if delay_s <= 0:
+        return bool(abort_event is not None and abort_event.is_set())
+    if abort_event is None:
+        await asyncio.sleep(delay_s)
+        return False
+    if abort_event.is_set():
+        return True
+    sleep_task = asyncio.create_task(asyncio.sleep(delay_s))
+    abort_task = asyncio.create_task(abort_event.wait())
+    try:
+        done, _pending = await asyncio.wait(
+            {sleep_task, abort_task}, return_when=asyncio.FIRST_COMPLETED
+        )
+    finally:
+        for task in (sleep_task, abort_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(sleep_task, abort_task, return_exceptions=True)
+    return abort_task in done and abort_event.is_set()
 
 
 def _desired_max_output_tokens(provider: ModelProvider) -> int:
@@ -273,6 +301,8 @@ async def run_agent_loop(
     read_sem = asyncio.Semaphore(_DEFAULT_READ_CONCURRENCY)
     tool_schemas = registry.schemas(allowed_tools)
     _overflow_recovery_attempted = False
+    auto_retry_attempt = 0
+    pending_auto_retry: int | None = None
 
     def _record_msg(msg: AgentMessage) -> None:
         messages.append(msg)
@@ -315,6 +345,57 @@ async def run_agent_loop(
         messages[:] = compacted
         return dict(ctx.state.pop("last_compaction", {}) or {})
 
+    def _resolve_pending_auto_retry(status: str, error: str = "") -> list[AgentEvent]:
+        """结束当前挂起的自动重试生命周期，返回待发送事件。"""
+        nonlocal pending_auto_retry, auto_retry_attempt
+        if pending_auto_retry is None:
+            return []
+        event = AutoRetryEndEvent(
+            attempt=pending_auto_retry, status=status, error=error
+        )
+        pending_auto_retry = None
+        if status == "succeeded":
+            auto_retry_attempt = 0
+        return [event]
+
+    async def _schedule_auto_retry(
+        reason: str, retry_after_s: float = 0.0
+    ) -> tuple[list[AgentEvent], str]:
+        """计划一次可中断自动重试，返回 ``(事件, 结果)``。
+
+        结果取值：``retrying``（退避完成，等待下一轮请求）、``aborted``
+        （等待期间用户停止）、``exhausted``（重试预算耗尽）。
+        """
+        nonlocal auto_retry_attempt, pending_auto_retry
+        events: list[AgentEvent] = []
+        if pending_auto_retry is not None:
+            # 上一次重试也失败了：先结算它的生命周期，再决定是否继续。
+            events.append(
+                AutoRetryEndEvent(
+                    attempt=pending_auto_retry, status="failed", error=reason
+                )
+            )
+            pending_auto_retry = None
+        if auto_retry_attempt >= _MAX_AUTO_RETRIES:
+            return events, "exhausted"
+        auto_retry_attempt += 1
+        delay_s = retry_delay_seconds(auto_retry_attempt, retry_after_s)
+        events.append(
+            AutoRetryStartEvent(
+                attempt=auto_retry_attempt,
+                max_attempts=_MAX_AUTO_RETRIES,
+                delay_s=delay_s,
+                reason=reason,
+            )
+        )
+        if await _abortable_sleep(delay_s, abort_event):
+            events.append(
+                AutoRetryEndEvent(attempt=auto_retry_attempt, status="aborted")
+            )
+            return events, "aborted"
+        pending_auto_retry = auto_retry_attempt
+        return events, "retrying"
+
     async def _fail_truncated_calls(
         calls: Sequence[ToolCallBlock],
     ) -> AsyncIterator[AgentEvent]:
@@ -356,6 +437,8 @@ async def run_agent_loop(
     try:
         while True:
             if abort_event is not None and abort_event.is_set():
+                for event in _resolve_pending_auto_retry("aborted"):
+                    yield event
                 yield AgentEndEvent(total_usage=total_usage, aborted=True)
                 return
 
@@ -377,6 +460,8 @@ async def run_agent_loop(
 
             for round_idx in range(1, rounds_limit + 1):
                 if abort_event is not None and abort_event.is_set():
+                    for event in _resolve_pending_auto_retry("aborted"):
+                        yield event
                     yield AgentEndEvent(total_usage=total_usage, aborted=True)
                     return
 
@@ -422,6 +507,10 @@ async def run_agent_loop(
                     if overflow_error and not _overflow_recovery_attempted:
                         if round_idx >= rounds_limit:
                             # 没有剩余轮次可重试：明确报错，避免只发压缩事件却不再请求模型。
+                            for event in _resolve_pending_auto_retry(
+                                "failed", stream_err.error
+                            ):
+                                yield event
                             yield ErrorEvent(
                                 error=(
                                     "上下文溢出需要压缩后重试，但已达到最大工具轮次"
@@ -466,11 +555,71 @@ async def run_agent_loop(
                         )
                         yield RetryEvent(reason="overflow", attempt=1)
                         continue
+                    # 溢出恢复优先；其余限流/断流错误走会话级自动重试，
+                    # 避免与压缩恢复重复触发。
+                    retryable_error = (
+                        not overflow_error
+                        and stream_err.retryable
+                        and is_retryable_provider_error(
+                            stream_err.error, stream_err.status_code
+                        )
+                    )
+                    if retryable_error:
+                        if round_idx >= rounds_limit:
+                            # 最后一轮无法真正发起下一次请求：明确报错而不是空转。
+                            for event in _resolve_pending_auto_retry(
+                                "failed", stream_err.error
+                            ):
+                                yield event
+                            yield ErrorEvent(
+                                error=(
+                                    f"{stream_err.error}（已达到最大工具轮次 "
+                                    f"max_rounds={rounds_limit}，无法自动重试）"
+                                ),
+                                details={
+                                    "status_code": stream_err.status_code,
+                                    "max_rounds": rounds_limit,
+                                },
+                            )
+                            yield TurnEndEvent(
+                                turn_index=turn_index,
+                                usage=turn_usage,
+                                messages=turn_messages,
+                            )
+                            yield AgentEndEvent(
+                                total_usage=total_usage, aborted=False
+                            )
+                            return
+                        retry_events, retry_outcome = await _schedule_auto_retry(
+                            stream_err.error, stream_err.retry_after_s
+                        )
+                        for event in retry_events:
+                            yield event
+                        if retry_outcome == "aborted":
+                            yield TurnEndEvent(
+                                turn_index=turn_index,
+                                usage=turn_usage,
+                                messages=turn_messages,
+                            )
+                            yield AgentEndEvent(
+                                total_usage=total_usage, aborted=True
+                            )
+                            return
+                        if retry_outcome == "retrying":
+                            continue
+                    terminal_status = (
+                        "aborted" if stream_err.error == "aborted" else "failed"
+                    )
+                    for event in _resolve_pending_auto_retry(
+                        terminal_status, stream_err.error
+                    ):
+                        yield event
                     yield ErrorEvent(
                         error=stream_err.error,
                         details={
                             "status_code": stream_err.status_code,
                             "overflow_recovery": overflow_error,
+                            "retryable": retryable_error,
                         },
                     )
                     yield TurnEndEvent(
@@ -480,7 +629,46 @@ async def run_agent_loop(
                     return
 
                 if stream_end is None:
-                    yield ErrorEvent(error="model stream ended without completion event")
+                    stream_drop_reason = "model stream ended without completion event"
+                    if round_idx >= rounds_limit:
+                        for event in _resolve_pending_auto_retry(
+                            "failed", stream_drop_reason
+                        ):
+                            yield event
+                        yield ErrorEvent(
+                            error=(
+                                f"{stream_drop_reason}（已达到最大工具轮次 "
+                                f"max_rounds={rounds_limit}，无法自动重试）"
+                            ),
+                            details={"max_rounds": rounds_limit},
+                        )
+                        yield TurnEndEvent(
+                            turn_index=turn_index,
+                            usage=turn_usage,
+                            messages=turn_messages,
+                        )
+                        yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                        return
+                    retry_events, retry_outcome = await _schedule_auto_retry(
+                        stream_drop_reason
+                    )
+                    for event in retry_events:
+                        yield event
+                    if retry_outcome == "aborted":
+                        yield TurnEndEvent(
+                            turn_index=turn_index,
+                            usage=turn_usage,
+                            messages=turn_messages,
+                        )
+                        yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                        return
+                    if retry_outcome == "retrying":
+                        continue
+                    for event in _resolve_pending_auto_retry(
+                        "failed", stream_drop_reason
+                    ):
+                        yield event
+                    yield ErrorEvent(error=stream_drop_reason)
                     yield TurnEndEvent(
                         turn_index=turn_index, usage=turn_usage, messages=turn_messages
                     )
@@ -490,6 +678,67 @@ async def run_agent_loop(
                 assistant_msg = stream_end.message
                 turn_usage = turn_usage + stream_end.usage
                 total_usage = total_usage + stream_end.usage
+
+                if stream_end.stop_reason == "error":
+                    provider_error_reason = "provider finish_reason: error"
+                    if round_idx >= rounds_limit:
+                        for event in _resolve_pending_auto_retry(
+                            "failed", provider_error_reason
+                        ):
+                            yield event
+                        yield ErrorEvent(
+                            error=(
+                                f"{provider_error_reason}（已达到最大工具轮次 "
+                                f"max_rounds={rounds_limit}，无法自动重试）"
+                            ),
+                            details={
+                                "stop_reason": "error",
+                                "max_rounds": rounds_limit,
+                            },
+                        )
+                        yield TurnEndEvent(
+                            turn_index=turn_index,
+                            usage=turn_usage,
+                            messages=turn_messages,
+                        )
+                        yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                        return
+                    retry_events, retry_outcome = await _schedule_auto_retry(
+                        provider_error_reason
+                    )
+                    for event in retry_events:
+                        yield event
+                    if retry_outcome == "aborted":
+                        yield TurnEndEvent(
+                            turn_index=turn_index,
+                            usage=turn_usage,
+                            messages=turn_messages,
+                        )
+                        yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                        return
+                    if retry_outcome == "retrying":
+                        continue
+                    for event in _resolve_pending_auto_retry(
+                        "failed", provider_error_reason
+                    ):
+                        yield event
+                    yield ErrorEvent(
+                        error=provider_error_reason,
+                        details={"stop_reason": "error"},
+                    )
+                    yield TurnEndEvent(
+                        turn_index=turn_index, usage=turn_usage, messages=turn_messages
+                    )
+                    yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                    return
+
+                # 请求返回：成功则结算自动重试并重置预算，被用户中止则标记 aborted。
+                if stream_end.stop_reason == "aborted":
+                    for event in _resolve_pending_auto_retry("aborted"):
+                        yield event
+                else:
+                    for event in _resolve_pending_auto_retry("succeeded"):
+                        yield event
 
                 # 可恢复 length 截断或“静默超窗”：本次响应不可继续使用，
                 # 统一按失败尝试处理（省略 + 强制压缩 + 单次重试）。
@@ -741,5 +990,7 @@ async def run_agent_loop(
 
         yield AgentEndEvent(total_usage=total_usage, aborted=False)
     except asyncio.CancelledError:
+        for event in _resolve_pending_auto_retry("aborted"):
+            yield event
         yield AgentEndEvent(total_usage=total_usage, aborted=True)
         raise

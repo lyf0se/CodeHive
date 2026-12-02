@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 
 import pytest
@@ -17,6 +16,7 @@ from app.ai.stream import (
 from app.ai.types import (
     LLMMessage,
     StreamEnd,
+    StreamError,
     StreamStart,
     TextDelta,
     ThinkingDelta,
@@ -139,10 +139,15 @@ def test_extract_xml_tool_calls_fallback() -> None:
 
 
 class _FakeStreamResponse:
-    def __init__(self, lines: list[str], status_code: int = 200) -> None:
+    def __init__(
+        self,
+        lines: list[str],
+        status_code: int = 200,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         self._lines = lines
         self.status_code = status_code
-        self.headers: dict[str, str] = {}
+        self.headers: dict[str, str] = dict(headers or {})
 
     async def __aenter__(self) -> _FakeStreamResponse:
         return self
@@ -239,32 +244,29 @@ async def test_http_model_provider_streams_openai_thinking_text_tools(
 
 
 @pytest.mark.asyncio
-async def test_http_model_provider_retries_pre_stream_503(
+async def test_http_model_provider_reports_retryable_pre_stream_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """传输层不再 sleep 重试，而是返回带 retry_after 的可重试错误交给循环层。"""
     attempts = 0
 
-    class _RetryingClient:
+    class _FailingClient:
         def stream(self, *_args: object, **_kwargs: object) -> _FakeStreamResponse:
             nonlocal attempts
             attempts += 1
-            if attempts == 1:
-                return _FakeStreamResponse([], status_code=503)
             return _FakeStreamResponse(
-                [
-                    "data: " + json.dumps({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}),
-                    "data: [DONE]",
-                ]
+                [],
+                status_code=503,
+                headers={"Retry-After-Ms": "1500"},
             )
 
-    async def _fast_sleep(_delay: float) -> None:
-        return None
-
-    monkeypatch.setattr("app.ai.stream.get_http_client", lambda: _RetryingClient())
-    monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr("app.ai.stream.get_http_client", lambda: _FailingClient())
 
     provider = HttpModelProvider(_sample_config())
     events = [ev async for ev in provider.stream([LLMMessage(role="user", content="ping")])]
-    assert attempts == 2
-    end = [e for e in events if isinstance(e, StreamEnd)][0]
-    assert end.message.text_content() == "ok"
+
+    assert attempts == 1
+    error = [e for e in events if isinstance(e, StreamError)][0]
+    assert error.status_code == 503
+    assert error.retryable is True
+    assert error.retry_after_s == 1.5

@@ -27,6 +27,8 @@ from app.ai.stream import HttpModelProvider, ModelProvider
 from app.ai.types import AgentMessage, TextDelta, ThinkingDelta
 from app.agent.agent import AgentRuntime
 from app.agent.events import (
+    AutoRetryEndEvent,
+    AutoRetryStartEvent,
     CompactionEvent,
     ErrorEvent,
     MessageEndEvent,
@@ -457,6 +459,24 @@ async def stream_chat_events(
                     round_text_chunks.clear()
                     round_thinking_chunks.clear()
                     yield "retry", {"reason": ev.reason, "attempt": ev.attempt}
+                elif isinstance(ev, AutoRetryStartEvent):
+                    # mid-stream 断流同样可能已发出部分正文，重试前清空累计。
+                    content = ""
+                    last_assistant_text = ""
+                    round_text_chunks.clear()
+                    round_thinking_chunks.clear()
+                    yield "auto_retry_start", {
+                        "attempt": ev.attempt,
+                        "max_attempts": ev.max_attempts,
+                        "delay_s": ev.delay_s,
+                        "reason": ev.reason,
+                    }
+                elif isinstance(ev, AutoRetryEndEvent):
+                    yield "auto_retry_end", {
+                        "attempt": ev.attempt,
+                        "status": ev.status,
+                        "error": ev.error,
+                    }
                 elif isinstance(ev, ErrorEvent):
                     yield "error", {"message": ev.error}
                     if not content:

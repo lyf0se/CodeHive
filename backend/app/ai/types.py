@@ -260,6 +260,8 @@ class StreamError:
     error: str
     retryable: bool = False
     status_code: int | None = None
+    # 上游 Retry-After / Retry-After-Ms 提示（秒，已受 60s 上限约束）。
+    retry_after_s: float = 0.0
     kind: Literal["stream_error"] = "stream_error"
 
 

@@ -26,7 +26,7 @@ from app.ai.capabilities import (
 )
 from app.ai.catalog import get_llm_provider
 from app.ai.credentials import resolve_credential_provider
-from app.ai.http import get_http_client, parse_retry_after
+from app.ai.http import get_http_client, parse_retry_after_s
 from app.ai.runtime import AIConfig, current as current_ai_config
 from app.core.errors import AppError
 
@@ -52,8 +52,7 @@ from .types import (
 logger = logging.getLogger(__name__)
 
 _ANTHROPIC_VERSION = "2023-06-01"
-_RETRYABLE_STATUS = frozenset({408, 429, 500, 502, 503, 504})
-_MAX_PRE_STREAM_RETRIES = 2
+_RETRYABLE_STATUS = frozenset({408, 409, 429, 500, 502, 503, 504, 520, 524, 525})
 
 # 兼容弱网关输出的 XML 风格工具调用兜底正则。
 _XML_TOOL_CALL_RE = re.compile(
@@ -120,6 +119,73 @@ _NON_OVERFLOW_PATTERNS = (
 
 # Anthropic 的 max_tokens 与 OpenAI 的 length 都表示输出被截断。
 _LENGTH_STOP_REASONS = frozenset({"length", "max_tokens"})
+
+# 配额 / 账单耗尽属于确定性错误，重试只会继续失败，必须快速失败。
+_NON_RETRYABLE_BILLING_PATTERNS = (
+    re.compile(r"insufficient_quota", re.IGNORECASE),
+    re.compile(r"quota exceeded", re.IGNORECASE),
+    re.compile(r"out of budget", re.IGNORECASE),
+    re.compile(r"billing", re.IGNORECASE),
+    re.compile(r"usage limit", re.IGNORECASE),
+    re.compile(r"(?:free|go)usagelimiterror", re.IGNORECASE),
+    re.compile(r"monthly usage limit reached", re.IGNORECASE),
+    re.compile(r"available balance", re.IGNORECASE),
+    re.compile(r"subscription_sharing_.*usage_limit_exceeded", re.IGNORECASE),
+    re.compile(r'"code"\s*:\s*"?1308(?![0-9])'),
+)
+
+# 限流、上游过载与网络/断流类瞬态错误；仅在没有 HTTP 状态码时按文案判断。
+_RETRYABLE_PROVIDER_PATTERNS = (
+    re.compile(r"overloaded", re.IGNORECASE),
+    re.compile(r"server_busy", re.IGNORECASE),
+    re.compile(r"high demand", re.IGNORECASE),
+    re.compile(r"at capacity", re.IGNORECASE),
+    re.compile(r"rate.?limit", re.IGNORECASE),
+    re.compile(r"too many requests", re.IGNORECASE),
+    re.compile(r"throttl", re.IGNORECASE),
+    re.compile(r"rate increased too quickly", re.IGNORECASE),
+    re.compile(r"service.?unavailable", re.IGNORECASE),
+    re.compile(r"server.?error", re.IGNORECASE),
+    re.compile(r"internal.?error", re.IGNORECASE),
+    re.compile(r"provider.?returned.?(?:an.?)?error", re.IGNORECASE),
+    re.compile(r'"type"\s*:\s*"api_error"', re.IGNORECASE),
+    re.compile(r"upstream", re.IGNORECASE),
+    re.compile(r"stream (?:was )?interrupted", re.IGNORECASE),
+    re.compile(r"stream ended before", re.IGNORECASE),
+    re.compile(r"ended without", re.IGNORECASE),
+    re.compile(r"ended the response before", re.IGNORECASE),
+    re.compile(r"cut short", re.IGNORECASE),
+    re.compile(r"connection.?error", re.IGNORECASE),
+    re.compile(r"connection.?refused", re.IGNORECASE),
+    re.compile(r"connection.?lost", re.IGNORECASE),
+    re.compile(r"connection.?closed", re.IGNORECASE),
+    re.compile(r"connection reset", re.IGNORECASE),
+    re.compile(r"network.?error", re.IGNORECASE),
+    re.compile(r"fetch failed", re.IGNORECASE),
+    re.compile(r"socket hang up", re.IGNORECASE),
+    re.compile(r"transport.?error", re.IGNORECASE),
+    re.compile(r"timed? ?out", re.IGNORECASE),
+    re.compile(r"terminated", re.IGNORECASE),
+    re.compile(r"(?<![a-z0-9_])(?:ECONNRESET|ECONNABORTED|ECONNREFUSED|ETIMEDOUT|EPIPE)(?![a-z0-9_])"),
+    re.compile(r"(?<![a-z0-9])(?:429|500|502|503|504|520|524|525)(?![a-z0-9])"),
+    re.compile(r"try your request again|please retry|repeat the request later", re.IGNORECASE),
+)
+
+
+def is_retryable_provider_error(error: str, status_code: int | None = None) -> bool:
+    """区分可重试限流/断流与不可重试的配额、账单错误。
+
+    配额/账单类文案优先判定为不可重试（即使状态码是 429）；有 HTTP 状态码时
+    按状态码分类，否则按瞬态错误文案分类。
+    """
+    text = str(error or "").strip()
+    if any(pattern.search(text) for pattern in _NON_RETRYABLE_BILLING_PATTERNS):
+        return False
+    if status_code is not None:
+        return status_code in _RETRYABLE_STATUS
+    if not text:
+        return False
+    return any(pattern.search(text) for pattern in _RETRYABLE_PROVIDER_PATTERNS)
 
 
 def is_context_overflow_error(error: str, status_code: int | None = None) -> bool:
@@ -810,50 +876,39 @@ class HttpModelProvider(ModelProvider):
             thinking_level=thinking_level,
         )
 
-        # 仅在尚未向下游发出有效增量前执行有限重试，保证不会重复吐出部分内容。
-        attempt = 0
-        while True:
-            if abort_event is not None and abort_event.is_set():
-                yield StreamError(error="aborted", retryable=False)
-                return
-
-            emitted_any_delta = False
-            try:
-                client = get_http_client()
-                async with client.stream("POST", url, headers=headers, json=payload) as response:
-                    if response.status_code >= 400:
-                        body = (await response.aread()).decode("utf-8", "replace")[:800]
-                        retryable = response.status_code in _RETRYABLE_STATUS
-                        if retryable and attempt < _MAX_PRE_STREAM_RETRIES:
-                            delay = max(parse_retry_after(response), 0.5 * (2**attempt))
-                            attempt += 1
-                            await asyncio.sleep(delay)
-                            continue
-                        yield StreamError(
-                            error=f"LLM HTTP {response.status_code}: {body}",
-                            retryable=retryable,
-                            status_code=response.status_code,
-                        )
-                        return
-
-                    yield StreamStart(model=model)
-                    async for ev in self._consume_sse_stream(
-                        response, proto=proto, model=model, abort_event=abort_event
-                    ):
-                        if isinstance(ev, (ThinkingDelta, TextDelta, ToolCallStart, ToolCallDelta)):
-                            emitted_any_delta = True
-                        yield ev
+        if abort_event is not None and abort_event.is_set():
+            yield StreamError(error="aborted", retryable=False)
+            return
+        # 传输层不做内部 sleep 重试：统一交给会话循环执行可中断、可观测的
+        # turn 级自动重试（含 mid-stream 断流的整轮重跑）。
+        try:
+            client = get_http_client()
+            async with client.stream("POST", url, headers=headers, json=payload) as response:
+                if response.status_code >= 400:
+                    body = (await response.aread()).decode("utf-8", "replace")[:800]
+                    error_text = f"LLM HTTP {response.status_code}: {body}"
+                    yield StreamError(
+                        error=error_text,
+                        retryable=is_retryable_provider_error(
+                            error_text, response.status_code
+                        ),
+                        status_code=response.status_code,
+                        retry_after_s=parse_retry_after_s(response),
+                    )
                     return
-            except (httpx.TimeoutException, httpx.TransportError) as exc:
-                if not emitted_any_delta and attempt < _MAX_PRE_STREAM_RETRIES:
-                    attempt += 1
-                    await asyncio.sleep(0.5 * (2**attempt))
-                    continue
-                yield StreamError(error=f"LLM transport error: {exc}", retryable=True)
+
+                yield StreamStart(model=model)
+                async for ev in self._consume_sse_stream(
+                    response, proto=proto, model=model, abort_event=abort_event
+                ):
+                    yield ev
                 return
-            except AppError as exc:
-                yield StreamError(error=exc.message, retryable=False)
-                return
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            yield StreamError(error=f"LLM transport error: {exc}", retryable=True)
+            return
+        except AppError as exc:
+            yield StreamError(error=exc.message, retryable=False)
+            return
 
     async def _consume_sse_stream(
         self,
