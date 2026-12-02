@@ -43,6 +43,7 @@ def serialize_block(block: ContentBlock) -> dict[str, Any]:
             "name": block.name,
             "arguments": block.arguments,
             "raw_arguments": block.raw_arguments,
+            "arguments_error": block.arguments_error,
         }
     return {
         "kind": "tool_result",
@@ -68,6 +69,7 @@ def deserialize_block(raw: dict[str, Any]) -> ContentBlock:
             name=str(raw.get("name") or ""),
             arguments=args if isinstance(args, dict) else {},
             raw_arguments=str(raw.get("raw_arguments") or ""),
+            arguments_error=str(raw.get("arguments_error") or ""),
         )
     if kind == "tool_result":
         details = raw.get("details")

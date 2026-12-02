@@ -12,8 +12,8 @@ from app.agent.agent import AgentRuntime
 from app.agent.events import (
     AgentEndEvent,
     CompactionEvent,
-    ErrorEvent,
     RetryEvent,
+    ToolExecutionEndEvent,
     ToolExecutionStartEvent,
 )
 from app.agent.extensions.api import ExtensionContext
@@ -285,7 +285,7 @@ async def test_length_truncation_omits_partial_attempt_and_retries(tmp_path: Pat
 
 
 @pytest.mark.asyncio
-async def test_second_length_failure_stops_without_executing_tools(tmp_path: Path) -> None:
+async def test_second_length_failure_fails_calls_without_executing(tmp_path: Path) -> None:
     session, messages, registry, extensions, ctx = _runtime_parts(tmp_path)
 
     def _truncated() -> list[StreamEvent]:
@@ -298,7 +298,7 @@ async def test_second_length_failure_stops_without_executing_tools(tmp_path: Pat
             ],
         )
 
-    provider = _ScriptedProvider([_truncated(), _truncated()])
+    provider = _ScriptedProvider([_truncated(), _truncated(), _end("已重新完成")])
     events = [
         event
         async for event in run_agent_loop(
@@ -314,13 +314,17 @@ async def test_second_length_failure_stops_without_executing_tools(tmp_path: Pat
         )
     ]
 
-    assert len(provider.calls) == 2
-    assert not any(isinstance(event, ToolExecutionStartEvent) for event in events)
-    errors = [event for event in events if isinstance(event, ErrorEvent)]
-    assert errors and "截断" in errors[-1].error
+    assert len(provider.calls) == 3
+    starts = [event for event in events if isinstance(event, ToolExecutionStartEvent)]
+    ends = [event for event in events if isinstance(event, ToolExecutionEndEvent)]
+    assert len(starts) == 1 and len(ends) == 1
+    assert ends[0].result.is_error is True
+    assert "输出被截断，未执行" in ends[0].result.content
     assert isinstance(events[-1], AgentEndEvent) and events[-1].aborted is False
-    # 两次失败尝试都通过 context_edit 省略，但原文保留在会话树。
-    assert len([entry for entry in session.entries if entry.kind == "context_edit"]) == 2
+    # 第一次失败尝试被 context_edit 省略；第二次保留 assistant 以配对错误结果。
+    assert len([entry for entry in session.entries if entry.kind == "context_edit"]) == 1
+    tool_messages = [message for message in provider.calls[2] if message.role == "tool"]
+    assert any("输出被截断" in message.content for message in tool_messages)
 
 
 @pytest.mark.asyncio

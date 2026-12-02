@@ -31,12 +31,17 @@ class ThinkingBlock:
 
 @dataclass(frozen=True, slots=True)
 class ToolCallBlock:
-    """模型发起的工具调用块。"""
+    """模型发起的工具调用块。
+
+    ``arguments_error`` 记录最终 JSON 解析失败的可读原因；非空时循环层必须拒绝
+    执行该调用，并把错误作为 tool_result 回传模型自纠，而不是静默按 ``{}`` 执行。
+    """
 
     id: str
     name: str
     arguments: dict[str, Any] = field(default_factory=dict)
     raw_arguments: str = ""
+    arguments_error: str = ""
     kind: Literal["tool_call"] = "tool_call"
 
 

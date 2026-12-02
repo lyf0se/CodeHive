@@ -36,7 +36,8 @@ from app.ai.types import (
 )
 from app.agent.extensions.api import ExtensionContext
 from app.agent.extensions.runner import ExtensionRunner
-from app.agent.tools.base import ToolRegistry
+from app.agent.tools.base import ToolExecutionResult, ToolRegistry
+from app.agent.tools.schema_validation import format_validation_errors
 
 from .events import (
     AgentEndEvent,
@@ -105,6 +106,7 @@ async def _execute_single_tool(
                 name=call.name,
                 arguments=dict(decision.modified_args),
                 raw_arguments=call.raw_arguments,
+                arguments_error=call.arguments_error,
             )
 
     tool_def = registry.get(active_call.name)
@@ -118,28 +120,62 @@ async def _execute_single_tool(
             ),
             is_error=True,
         )
+    elif active_call.arguments_error:
+        # 最终 JSON 解析失败：绝不按空参数执行，把可读错误回传模型自纠。
+        failure = ToolExecutionResult.error_json(
+            f'Invalid arguments for tool "{active_call.name}": '
+            f"{active_call.arguments_error}",
+            details={"arguments_error": True},
+        )
+        result = ToolResultBlock(
+            tool_call_id=active_call.id,
+            tool_name=active_call.name,
+            content=failure.content,
+            is_error=True,
+            details=dict(failure.details),
+        )
     else:
-        try:
-            exec_res = await tool_def.execute(dict(active_call.arguments), ctx)
-            result = ToolResultBlock(
-                tool_call_id=active_call.id,
-                tool_name=active_call.name,
-                content=exec_res.content,
-                is_error=exec_res.is_error,
-                details=dict(exec_res.details),
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            result = ToolResultBlock(
-                tool_call_id=active_call.id,
-                tool_name=active_call.name,
-                content=json.dumps(
-                    {"ok": False, "error": f"{type(exc).__name__}: {exc}"},
-                    ensure_ascii=False,
+        validation = tool_def.validate_arguments(dict(active_call.arguments))
+        if validation.issues:
+            failure = ToolExecutionResult.error_json(
+                format_validation_errors(
+                    active_call.name, validation.issues, active_call.arguments
                 ),
-                is_error=True,
+                details={
+                    "validation_errors": [
+                        issue.to_dict() for issue in validation.issues
+                    ]
+                },
             )
+            result = ToolResultBlock(
+                tool_call_id=active_call.id,
+                tool_name=active_call.name,
+                content=failure.content,
+                is_error=True,
+                details=dict(failure.details),
+            )
+        else:
+            try:
+                exec_res = await tool_def.execute(dict(validation.arguments), ctx)
+                result = ToolResultBlock(
+                    tool_call_id=active_call.id,
+                    tool_name=active_call.name,
+                    content=exec_res.content,
+                    is_error=exec_res.is_error,
+                    details=dict(exec_res.details),
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                result = ToolResultBlock(
+                    tool_call_id=active_call.id,
+                    tool_name=active_call.name,
+                    content=json.dumps(
+                        {"ok": False, "error": f"{type(exc).__name__}: {exc}"},
+                        ensure_ascii=False,
+                    ),
+                    is_error=True,
+                )
 
     if extensions is not None and ctx is not None:
         result = await extensions.emit_tool_result(active_call, result, ctx)
@@ -407,9 +443,35 @@ async def run_agent_loop(
                         usage=stream_end.usage,
                         stop_reason=stream_end.stop_reason,
                     )
-                    _omit_failed_attempt(assistant_msg)
                     if _overflow_recovery_attempted:
-                        # 二次截断：绝不执行不完整的工具调用，直接报错结束。
+                        truncated_calls = assistant_msg.tool_calls()
+                        if recovery_reason == "length" and truncated_calls:
+                            # 恢复次数已用尽：绝不执行残缺调用，改为逐个回传
+                            # is_error 结果并继续循环，让模型重新发起完整调用。
+                            for call in truncated_calls:
+                                yield ToolExecutionStartEvent(tool_call=call)
+                                failure = ToolExecutionResult.error_json(
+                                    f"输出被截断，未执行：工具 {call.name} 因 length "
+                                    "截断未执行，参数可能不完整，请重新发起完整调用。",
+                                    details={"truncated": True},
+                                )
+                                result_msg = AgentMessage.tool_result(
+                                    tool_call_id=call.id,
+                                    tool_name=call.name,
+                                    content=failure.content,
+                                    is_error=True,
+                                    details=dict(failure.details),
+                                )
+                                _record_msg(result_msg)
+                                turn_messages.append(result_msg)
+                                yield ToolExecutionEndEvent(
+                                    tool_call=call,
+                                    result=result_msg.tool_results()[0],
+                                    duration_s=0.0,
+                                )
+                            continue
+                        # 非 length（静默超窗）二次失败：省略失败尝试并报错结束。
+                        _omit_failed_attempt(assistant_msg)
                         message_text = (
                             "模型输出在压缩重试后仍被截断，已停止以避免执行不完整的工具调用。"
                             if recovery_reason == "length"
@@ -428,6 +490,7 @@ async def run_agent_loop(
                         yield AgentEndEvent(total_usage=total_usage, aborted=False)
                         return
                     _overflow_recovery_attempted = True
+                    _omit_failed_attempt(assistant_msg)
                     yield CompactionEvent(status="start", reason=recovery_reason)
                     info = await _force_compaction()
                     yield CompactionEvent(

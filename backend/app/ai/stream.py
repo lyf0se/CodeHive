@@ -199,15 +199,104 @@ def _endpoint(base_url: str, path: str) -> str:
     return f"{base}{path}"
 
 
-def _safe_parse_json_args(raw: str) -> dict[str, Any]:
+_VALID_JSON_ESCAPES = frozenset({'"', "\\", "/", "b", "f", "n", "r", "t"})
+_CONTROL_ESCAPES = {
+    "\b": "\\b",
+    "\f": "\\f",
+    "\n": "\\n",
+    "\r": "\\r",
+    "\t": "\\t",
+}
+
+
+def repair_json_text(text: str) -> str:
+    """修复流式 / 最终 JSON 中常见的非法字符串字面量。
+
+    覆盖两类模型高频错误：字符串内未转义的控制字符（换行、制表符等）与非法
+    反斜杠转义（如 ``\\q``）。合法 JSON 原样返回；不做括号补全，避免把截断的
+    工具参数“猜”成可执行参数。
+    """
+    repaired: list[str] = []
+    in_string = False
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if not in_string:
+            repaired.append(char)
+            if char == '"':
+                in_string = True
+            index += 1
+            continue
+        if char == '"':
+            repaired.append(char)
+            in_string = False
+            index += 1
+            continue
+        if char == "\\":
+            next_char = text[index + 1] if index + 1 < length else None
+            if next_char is None:
+                repaired.append("\\\\")
+                index += 1
+                continue
+            if next_char == "u":
+                digits = text[index + 2 : index + 6]
+                if re.fullmatch(r"[0-9a-fA-F]{4}", digits):
+                    repaired.append(f"\\u{digits}")
+                    index += 6
+                    continue
+            if next_char in _VALID_JSON_ESCAPES:
+                repaired.append(f"\\{next_char}")
+                index += 2
+                continue
+            # 非法转义：补一个反斜杠，让原字符按字面量保留。
+            repaired.append("\\\\")
+            index += 1
+            continue
+        if ord(char) <= 0x1F:
+            repaired.append(_CONTROL_ESCAPES.get(char, f"\\u{ord(char):04x}"))
+            index += 1
+            continue
+        repaired.append(char)
+        index += 1
+    return "".join(repaired)
+
+
+def parse_tool_call_arguments(raw: str) -> tuple[dict[str, Any], str]:
+    """最终解析工具参数，返回 ``(arguments, arguments_error)``。
+
+    先按原样解析；失败时对字符串字面量做一次修复再试。仍失败或结果不是 JSON
+    对象时返回空参数与包含原文的可读错误，由循环层拒绝执行并回传模型自纠。
+    空字符串视为“无参数”，不产生错误。
+    """
     cleaned = (raw or "").strip()
     if not cleaned:
-        return {}
+        return {}, ""
+    parsed: Any
+    parse_error: json.JSONDecodeError | None = None
     try:
         parsed = json.loads(cleaned)
-        return parsed if isinstance(parsed, dict) else {"value": parsed}
-    except json.JSONDecodeError:
-        return {}
+    except json.JSONDecodeError as exc:
+        parse_error = exc
+        repaired = repair_json_text(cleaned)
+        if repaired != cleaned:
+            try:
+                parsed = json.loads(repaired)
+                parse_error = None
+            except json.JSONDecodeError as repaired_exc:
+                parse_error = repaired_exc
+    if parse_error is not None:
+        detail = f"{parse_error.msg} (line {parse_error.lineno} column {parse_error.colno})"
+        return {}, f"{detail}\n\nReceived arguments:\n{raw}"
+    if not isinstance(parsed, dict):
+        return {}, f"Tool arguments must be a JSON object\n\nReceived arguments:\n{raw}"
+    return parsed, ""
+
+
+def _safe_parse_json_args(raw: str) -> dict[str, Any]:
+    """兼容旧调用：只取解析结果，错误由 ``parse_tool_call_arguments`` 消费。"""
+    arguments, _error = parse_tool_call_arguments(raw)
+    return arguments
 
 
 def _extract_xml_tool_calls(text: str) -> tuple[str, list[ToolCallBlock]]:
@@ -226,8 +315,9 @@ def _extract_xml_tool_calls(text: str) -> tuple[str, list[ToolCallBlock]]:
                 args[pname] = json.loads(pval)
             except json.JSONDecodeError:
                 args[pname] = pval
+        args_error = ""
         if not args:
-            args = _safe_parse_json_args(body)
+            args, args_error = parse_tool_call_arguments(body)
         if name:
             calls.append(
                 ToolCallBlock(
@@ -235,6 +325,7 @@ def _extract_xml_tool_calls(text: str) -> tuple[str, list[ToolCallBlock]]:
                     name=name,
                     arguments=args,
                     raw_arguments=json.dumps(args, ensure_ascii=False),
+                    arguments_error=args_error,
                 )
             )
     cleaned = _XML_TOOL_CALL_RE.sub("", text).strip()
@@ -957,11 +1048,13 @@ class HttpModelProvider(ModelProvider):
             if not buf["name"]:
                 continue
             raw_args = buf["args"]
+            parsed_args, args_error = parse_tool_call_arguments(raw_args)
             call = ToolCallBlock(
                 id=buf["id"],
                 name=buf["name"],
-                arguments=_safe_parse_json_args(raw_args),
+                arguments=parsed_args,
                 raw_arguments=raw_args,
+                arguments_error=args_error,
             )
             tool_calls.append(call)
             yield ToolCallEnd(call=call, index=idx)
