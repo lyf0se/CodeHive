@@ -77,17 +77,18 @@ def _end(
     ]
 
 
-def _history() -> list[AgentMessage]:
+def _history(prefix: str = "pay") -> list[AgentMessage]:
     """构造足够多轮次的历史，保证强制压缩能选中有效切点。"""
     messages: list[AgentMessage] = [AgentMessage.user("修复支付模块并补全测试")]
     for index in range(5):
+        path = f"{prefix}/mod_{index}.py"
         messages.append(
             AgentMessage.assistant(
                 tool_calls=[
                     ToolCallBlock(
                         id=f"history-{index}",
                         name="read_file",
-                        arguments={"path": f"pay/mod_{index}.py"},
+                        arguments={"path": path},
                     )
                 ]
             )
@@ -96,7 +97,7 @@ def _history() -> list[AgentMessage]:
             AgentMessage.tool_result(
                 tool_call_id=f"history-{index}",
                 tool_name="read_file",
-                content=f'{{"ok": true, "path": "pay/mod_{index}.py"}}',
+                content=f'{{"ok": true, "path": "{path}"}}',
             )
         )
     return messages
@@ -394,8 +395,79 @@ async def test_agent_runtime_persists_context_edit_to_jsonl(tmp_path: Path) -> N
     assert len(edits) == 1
     target_id = edits[0].payload["target_message_id"]
     assert target_id not in {message.id for message in reopened.tree.build_messages()}
+    # B1：强制压缩锚点（含 file_ops）必须通过 JsonlSessionStore 真正落盘。
+    compactions = [entry for entry in reopened.tree.entries if entry.kind == "compaction"]
+    assert len(compactions) == 1
+    assert compactions[0].payload["first_kept_entry_id"]
+    assert "pay/mod_0.py" in compactions[0].payload["file_ops"]["read"]
     # 失败尝试的原文（含错误信息）仍在 JSONL 中，只是被 context_edit 省略。
     assert "prompt is too long" in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_compaction_file_ops_survive_runtime_restart(tmp_path: Path) -> None:
+    """ctx.state 跨请求丢失后，仍能通过已落盘的压缩锚点继承 file_ops。"""
+    path = tmp_path / "sessions" / "restart.jsonl"
+
+    store1 = JsonlSessionStore(path, session_id="restart")
+    provider1 = _ScriptedProvider(
+        [
+            [StreamError(error="prompt is too long: 999999 tokens > 200000 maximum")],
+            _end("第一轮恢复完成"),
+        ]
+    )
+    runtime1 = AgentRuntime(
+        workspace_root=tmp_path,
+        provider=provider1,
+        session_store=store1,
+        extensions=[CompactionExtension()],
+        system_prompt="STATIC_SYSTEM",
+        conversation_id="restart",
+    )
+    _ = [
+        event
+        async for event in runtime1.prompt(
+            initial_messages=_history("pay"),
+            persist_user_to_session=False,
+        )
+    ]
+
+    reopened1 = JsonlSessionStore(path, session_id="restart")
+    first_compaction = next(
+        entry for entry in reopened1.tree.entries if entry.kind == "compaction"
+    )
+    assert "pay/mod_0.py" in first_compaction.payload["file_ops"]["read"]
+
+    # 第二个运行时使用全新 ExtensionContext（state 为空），仅靠 JSONL 恢复的锚点继承台账。
+    store2 = JsonlSessionStore(path, session_id="restart")
+    provider2 = _ScriptedProvider(
+        [
+            [StreamError(error="prompt is too long: 999999 tokens > 200000 maximum")],
+            _end("第二轮恢复完成"),
+        ]
+    )
+    runtime2 = AgentRuntime(
+        workspace_root=tmp_path,
+        provider=provider2,
+        session_store=store2,
+        extensions=[CompactionExtension()],
+        system_prompt="STATIC_SYSTEM",
+        conversation_id="restart",
+    )
+    _ = [
+        event
+        async for event in runtime2.prompt(
+            initial_messages=_history("next"),
+            persist_user_to_session=False,
+        )
+    ]
+
+    reopened2 = JsonlSessionStore(path, session_id="restart")
+    compactions = [entry for entry in reopened2.tree.entries if entry.kind == "compaction"]
+    assert len(compactions) == 2
+    merged_read = compactions[-1].payload["file_ops"]["read"]
+    assert "pay/mod_0.py" in merged_read
+    assert "next/mod_0.py" in merged_read
 
 
 def test_context_edit_omission_is_append_only_and_persisted(tmp_path: Path) -> None:

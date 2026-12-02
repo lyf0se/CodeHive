@@ -62,6 +62,9 @@ class ExtensionContext:
     queue_steer: Callable[[Any], None] | None = None
     queue_follow_up: Callable[[Any], None] | None = None
     emit_event: Callable[[str, dict[str, Any]], None] | None = None
+    # 压缩锚点落盘回调：运行时注入后，扩展路径会经 JsonlSessionStore 持久化，
+    # 而不是只写内存 SessionTree；未注入时退回 ctx.session.append_compaction。
+    append_compaction: Callable[..., Any] | None = None
     db: Any | None = None
     index_job_id: Any | None = None
     state: dict[str, Any] = field(default_factory=dict)

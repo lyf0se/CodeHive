@@ -470,9 +470,10 @@ def compact_messages_if_needed(
         previous_summary=_previous_compaction_summary(ctx),
     )
 
-    if ctx.session is not None:
+    persist_compaction = ctx.append_compaction
+    if ctx.session is not None or callable(persist_compaction):
+        branch = ctx.session.get_branch() if ctx.session is not None else []
         first_kept_id = ""
-        branch = ctx.session.get_branch()
         kept_msg_id = recent[0].id if recent else ""
         for entry in branch:
             if entry.kind == "message":
@@ -482,12 +483,22 @@ def compact_messages_if_needed(
                     break
         if not first_kept_id and branch:
             first_kept_id = branch[-1].id
-        ctx.session.append_compaction(
-            summary=summary,
-            first_kept_entry_id=first_kept_id,
-            tokens_before=tokens_before,
-            file_ops=file_ops_payload,
-        )
+        # 运行时注入了回调时经 JsonlSessionStore 真正落盘（含 file_ops）；
+        # 仅直接调用扩展的单测没有回调，退回内存会话树。
+        if callable(persist_compaction):
+            persist_compaction(
+                summary=summary,
+                first_kept_entry_id=first_kept_id,
+                tokens_before=tokens_before,
+                file_ops=file_ops_payload,
+            )
+        elif ctx.session is not None:
+            ctx.session.append_compaction(
+                summary=summary,
+                first_kept_entry_id=first_kept_id,
+                tokens_before=tokens_before,
+                file_ops=file_ops_payload,
+            )
 
     # 无 session 的场景（如单测直接调用）仍需跨多次压缩合并文件台账。
     ctx.state["compaction_file_ops"] = file_ops_payload
