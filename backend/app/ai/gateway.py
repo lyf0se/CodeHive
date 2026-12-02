@@ -172,15 +172,65 @@ class LLMGateway:
         return self.config.llm_model
 
     def capabilities_for(self, role: str | None = None) -> ModelCapabilities:
-        """推导指定角色（或默认模型）的通用能力画像。"""
+        """推导指定角色（或默认模型）的通用能力画像，对齐实时目录缓存与预设。"""
+        from app.ai.model_directory import (
+            extract_authoritative_live_limits,
+            get_cached_live_models,
+        )
+
         model = self.model_for(role)
         is_primary_model = model == self.config.llm_model
+        preset = get_llm_provider(self.config.llm_provider)
+        pm = next((item for item in (preset.models if preset else ()) if item.id == model), None)
+        live_meta: dict[str, Any] = {}
+        try:
+            cached = get_cached_live_models()
+            for bucket in (self.config.llm_profile_id, self.config.llm_provider):
+                if bucket and bucket in cached:
+                    for entry in cached[bucket]:
+                        if isinstance(entry, dict) and entry.get("model_id") == model:
+                            live_meta = entry
+                            break
+                if live_meta:
+                    break
+        except Exception:
+            live_meta = {}
+        live_ctx, live_max = extract_authoritative_live_limits(live_meta)
         return resolve_capabilities(
             model,
             provider=self.config.llm_provider,
             protocol=self._protocol,
-            catalog_context=self.config.llm_context_tokens if is_primary_model else None,
-            catalog_max_output=(self.config.llm_max_output_tokens if is_primary_model else None),
+            catalog_context=(
+                (self.config.llm_context_tokens if is_primary_model else None)
+                or (live_ctx if isinstance(live_ctx, int) and live_ctx > 0 else None)
+                or (pm.context_tokens if pm and pm.context_tokens > 0 else None)
+            ),
+            catalog_max_output=(
+                (self.config.llm_max_output_tokens if is_primary_model else None)
+                or (live_max if isinstance(live_max, int) and live_max > 0 else None)
+                or (pm.max_output_tokens if pm and pm.max_output_tokens > 0 else None)
+            ),
+            catalog_reasoning=(
+                live_meta.get("is_reasoning")
+                if isinstance(live_meta.get("is_reasoning"), bool)
+                else (pm.reasoning if pm is not None else None)
+            ),
+            catalog_thinking_level_map=(
+                live_meta.get("thinking_level_map")
+                if isinstance(live_meta.get("thinking_level_map"), dict)
+                else (pm.thinking_level_map if pm is not None else None)
+            ),
+            catalog_input_modalities=(
+                live_meta.get("input_modalities")
+                if isinstance(live_meta.get("input_modalities"), list)
+                else (pm.input_modalities if pm is not None else None)
+            ),
+            catalog_pricing=(
+                live_meta.get("pricing")
+                if isinstance(live_meta.get("pricing"), dict)
+                else (pm.pricing if pm is not None else None)
+            ),
+            catalog_adaptive_thinking=(pm.adaptive_thinking if pm is not None else None),
         )
 
     @property
@@ -203,7 +253,7 @@ class LLMGateway:
     ) -> WireRequest:
         """按当前协议构造 URL/头/请求体（三种 wire 差异都在 protocols 里）。"""
         config = self.config
-        preset = get_llm_provider(config.llm_provider)
+        preset = get_llm_provider(self.config.llm_provider)
         extra_body = dict(preset.extra_body) if preset is not None else {}
         if extra:
             extra_body.update(extra)
@@ -275,13 +325,20 @@ class LLMGateway:
         if not self.configured:
             raise AppError(503, "llm_not_configured", "No LLM API key is configured")
 
+        json_extra: dict[str, Any] | None = None
+        if json_mode:
+            if self._protocol == "openai":
+                json_extra = {"response_format": {"type": "json_object"}}
+            elif self._protocol == "responses":
+                json_extra = {"text": {"format": {"type": "json_object"}}}
+
         model, wire = await self._prepare_wire(
             messages=messages,
             role=role,
             temperature=temperature,
             max_tokens=max_tokens,
             stream=False,
-            extra={"response_format": {"type": "json_object"}} if json_mode else None,
+            extra=json_extra,
         )
         response = await _post_chat(wire.url, wire.headers, wire.payload)
 
@@ -290,7 +347,7 @@ class LLMGateway:
                 502,
                 "llm_error",
                 _upstream_error_detail(
-                    response.status_code, response.text[:1000], self.config.llm_model
+                    response.status_code, response.text[:1000], model
                 ),
                 {"status": response.status_code, "body": response.text[:1000]},
             )
@@ -322,11 +379,10 @@ class LLMGateway:
         Unlike :meth:`complete` this is not retried: once a token has been
         forwarded to the client a retry would duplicate the answer.
         """
-        config = self.config
         if not self.configured:
             raise AppError(503, "llm_not_configured", "No LLM API key is configured")
 
-        _, wire = await self._prepare_wire(
+        stream_model, wire = await self._prepare_wire(
             messages=messages,
             role=role,
             temperature=temperature,
@@ -345,7 +401,7 @@ class LLMGateway:
                     raise AppError(
                         502,
                         "llm_error",
-                        _upstream_error_detail(response.status_code, body, config.llm_model),
+                        _upstream_error_detail(response.status_code, body, stream_model),
                         {"status": response.status_code, "body": body},
                     )
                 async for line in response.aiter_lines():
@@ -359,6 +415,8 @@ class LLMGateway:
                             yield "content", value
                         elif kind == "reasoning" and value:
                             yield "reasoning", value
+                        elif kind == "error" and value:
+                            raise AppError(502, "llm_stream_error", str(value))
         except httpx.HTTPError as exc:
             raise AppError(502, "llm_unreachable", f"LLM request failed: {exc}") from exc
 
@@ -372,11 +430,10 @@ class LLMGateway:
         role: str | None = None,
     ) -> ToolLLMResult:
         """OpenAI 兼容的 tool calling；``complete()`` 的行为保持不变。"""
-        config = self.config
         if not self.configured:
             raise AppError(503, "llm_not_configured", "No LLM API key is configured")
 
-        preset = get_llm_provider(config.llm_provider)
+        preset = get_llm_provider(self.config.llm_provider)
         extra = dict(preset.tool_extra_body) if preset is not None else {}
         model, wire = await self._prepare_wire(
             messages=messages,
@@ -432,11 +489,10 @@ class LLMGateway:
         结束时 yield ("result", ToolLLMResult)。
         若流式调用失败且未产出任何数据，自动 fallback 回 complete_with_tools。
         """
-        config = self.config
         if not self.configured:
             raise AppError(503, "llm_not_configured", "No LLM API key is configured")
 
-        preset = get_llm_provider(config.llm_provider)
+        preset = get_llm_provider(self.config.llm_provider)
         extra = dict(preset.tool_extra_body) if preset is not None else {}
         model, wire = await self._prepare_wire(
             messages=messages,
@@ -486,7 +542,27 @@ class LLMGateway:
                             yielded_any = True
                             yield "content", value
                         elif kind == "tool" and isinstance(value, dict):
-                            idx = value.get("index", 0)
+                            if "index" in value and value["index"] is not None:
+                                idx = int(value["index"])
+                            else:
+                                call_id_hint = str(value.get("id") or "")
+                                matched_idx = (
+                                    next(
+                                        (
+                                            k
+                                            for k, v in tool_calls_map.items()
+                                            if v.get("id") == call_id_hint
+                                        ),
+                                        None,
+                                    )
+                                    if call_id_hint
+                                    else None
+                                )
+                                idx = (
+                                    matched_idx
+                                    if matched_idx is not None
+                                    else (max(tool_calls_map) + 1 if tool_calls_map else 0)
+                                )
                             entry = tool_calls_map.setdefault(
                                 idx, {"id": "", "name": "", "arguments": ""}
                             )
@@ -497,8 +573,14 @@ class LLMGateway:
                             if value.get("arguments"):
                                 entry["arguments"] += value["arguments"]
                         elif kind == "usage" and isinstance(value, dict):
-                            tokens_in = int(value.get("tokens_in") or 0)
-                            tokens_out = int(value.get("tokens_out") or 0)
+                            in_val = int(value.get("tokens_in") or 0)
+                            out_val = int(value.get("tokens_out") or 0)
+                            if in_val > 0:
+                                tokens_in = in_val
+                            if out_val > 0:
+                                tokens_out = out_val
+                        elif kind == "error" and value:
+                            raise AppError(502, "llm_stream_error", str(value))
         except Exception as exc:
             if not yielded_any:
                 logger.warning(

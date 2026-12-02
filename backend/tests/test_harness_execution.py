@@ -30,6 +30,16 @@ from app.agent.sandbox.sandbox import (
 def test_normalize_command() -> None:
     assert normalize_command("python -m pytest") == ["python", "-m", "pytest"]
     assert normalize_command(["pytest", "-v"]) == ["pytest", "-v"]
+    assert normalize_command('["python", "-m", "pytest", "test_app.py", "-q"]') == [
+        "python",
+        "-m",
+        "pytest",
+        "test_app.py",
+        "-q",
+    ]
+    assert classify_command('["rm", "-rf", "/"]') == CommandRiskLevel.DANGEROUS
+    with pytest.raises(ValueError):
+        normalize_command("[]")
     with pytest.raises(ValueError):
         normalize_command("")
     with pytest.raises(ValueError):
@@ -421,3 +431,54 @@ async def test_execution_service_timeout_terminates_process(tmp_path: Path) -> N
     assert result.returncode == -1
     assert result.duration_s < 8.0
     assert "STARTED" in result.stdout
+
+
+def test_resolve_host_executable_prefers_workspace_venv_and_env_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """宿主机执行裸命令时应优先命中工作区虚拟环境，其次按 env PATH 解析。"""
+    import os
+
+    from app.agent.sandbox.sandbox import _resolve_host_executable
+
+    venv_bin = tmp_path / ".venv" / ("Scripts" if os.name == "nt" else "bin")
+    venv_bin.mkdir(parents=True)
+    exe_name = "mytool.exe" if os.name == "nt" else "mytool"
+    venv_tool = venv_bin / exe_name
+    venv_tool.write_text("", encoding="utf-8")
+    if os.name != "nt":
+        venv_tool.chmod(0o755)
+
+    fallback_dir = tmp_path / "fallback"
+    fallback_dir.mkdir()
+    fallback_tool = fallback_dir / exe_name
+    fallback_tool.write_text("", encoding="utf-8")
+    if os.name != "nt":
+        fallback_tool.chmod(0o755)
+
+    # 1. 有工作区 .venv 时，优先选中 .venv 下可执行文件
+    resolved_venv = _resolve_host_executable(
+        ["mytool", "--version"],
+        cwd=str(tmp_path),
+        env={"PATH": str(fallback_dir)},
+    )
+    assert Path(resolved_venv[0]).resolve() == venv_tool.resolve()
+    assert resolved_venv[1:] == ["--version"]
+
+    # 2. 无工作区 .venv 时，按 env["PATH"] 解析
+    plain_cwd = tmp_path / "no_venv"
+    plain_cwd.mkdir()
+    resolved_env = _resolve_host_executable(
+        ["mytool", "--check"],
+        cwd=str(plain_cwd),
+        env={"PATH": str(fallback_dir)},
+    )
+    assert Path(resolved_env[0]).resolve() == fallback_tool.resolve()
+    assert resolved_env[1:] == ["--check"]
+
+    # 3. 已含路径分隔符或不存在的命令保持原样返回
+    explicit_cmd = [str(fallback_tool), "--flag"]
+    assert _resolve_host_executable(explicit_cmd, cwd=str(tmp_path), env={"PATH": ""}) == explicit_cmd
+    missing_cmd = ["definitely_missing_binary_xyz"]
+    assert _resolve_host_executable(missing_cmd, cwd=str(plain_cwd), env={"PATH": ""}) == missing_cmd

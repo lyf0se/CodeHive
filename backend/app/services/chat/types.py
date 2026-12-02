@@ -68,8 +68,15 @@ class PreparedChat:
     require_isolation: bool = False
     # 终端命令工具（pwsh）默认使用的终端 Shell。
     terminal_shell: str = "powershell"
-    # 思考强度覆盖：off | low | medium | high（None 表示沿用激活模型档案默认）。
+    # 思考强度覆盖：off | minimal | low | medium | high | xhigh | max（None 表示沿用激活模型档案默认）。
     thinking_level: str | None = None
+    # 会话级模型绑定：允许单个会话独立选择套餐/供应商/模型。
+    model_profile_id: str = ""
+    model_provider: str = ""
+    model_id: str = ""
+    # 会话树状态标识：编辑或重新生成时用于触发 Append-Only 无损分支。
+    is_edit_or_regenerate: bool = False
+    has_session_tree_history: bool = False
 
 
 def _changed_file_paths(files: list[dict[str, str]]) -> list[str]:

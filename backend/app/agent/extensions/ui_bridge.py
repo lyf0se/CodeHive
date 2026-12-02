@@ -38,11 +38,39 @@ class UIBridge:
         self._lock = threading.RLock()
         self._pending: dict[str, PendingRequest] = {}
         self._emit_hook: Callable[[PendingRequest], Awaitable[None]] | None = None
+        self._emitters: dict[str, Callable[[PendingRequest], Awaitable[None]]] = {}
 
     def set_emitter(
         self, emitter: Callable[[PendingRequest], Awaitable[None]] | None
     ) -> None:
         self._emit_hook = emitter
+
+    def register_emitter(
+        self,
+        conversation_id: str,
+        emitter: Callable[[PendingRequest], Awaitable[None]],
+    ) -> None:
+        cid = str(conversation_id or "").strip()
+        if not cid:
+            self._emit_hook = emitter
+            return
+        with self._lock:
+            self._emitters[cid] = emitter
+
+    def unregister_emitter(
+        self,
+        conversation_id: str,
+        emitter: Callable[[PendingRequest], Awaitable[None]] | None = None,
+    ) -> None:
+        cid = str(conversation_id or "").strip()
+        if not cid:
+            if emitter is None or self._emit_hook is emitter:
+                self._emit_hook = None
+            return
+        with self._lock:
+            current = self._emitters.get(cid)
+            if emitter is None or current is emitter:
+                self._emitters.pop(cid, None)
 
     def create(
         self,
@@ -81,7 +109,10 @@ class UIBridge:
             conversation_id=conversation_id,
             workspace_id=workspace_id,
         )
-        active_emitter = emitter or self._emit_hook
+        with self._lock:
+            active_emitter = emitter or (
+                self._emitters.get(req.conversation_id) if req.conversation_id else None
+            ) or self._emit_hook
         if active_emitter is not None:
             await active_emitter(req)
         try:
@@ -136,10 +167,17 @@ class UIBridge:
         approved: bool | None = None,
         answer: str | None = None,
         scope: str | None = None,
+        workspace_id: str | None = None,
     ) -> bool:
         with self._lock:
             req = self._pending.get(request_id)
             if req is None:
+                return False
+            if (
+                workspace_id
+                and req.workspace_id
+                and str(req.workspace_id) != str(workspace_id)
+            ):
                 return False
             decision: dict[str, Any] = {
                 "approved": approved,
@@ -189,6 +227,8 @@ class UIBridge:
             for req in self._pending.values():
                 req.event.set()
             self._pending.clear()
+            self._emitters.clear()
+            self._emit_hook = None
 
 
 _DEFAULT_BRIDGE = UIBridge()

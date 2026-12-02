@@ -33,10 +33,31 @@ def render_transcript(rows: list[Any]) -> str:
     lines: list[str] = []
     for row in rows:
         role = str(getattr(row, "role", "user") or "user")
-        content = str(getattr(row, "content", "") or "").strip()
+        text_fn = getattr(row, "text_content", None)
+        if callable(text_fn):
+            parts: list[str] = []
+            text_val = str(text_fn() or "").strip()
+            if text_val:
+                parts.append(text_val)
+            if hasattr(row, "tool_calls") and callable(row.tool_calls):
+                calls = row.tool_calls()
+                if calls:
+                    call_briefs = [
+                        f"{tc.name}({tc.arguments.get('path') or tc.arguments.get('command') or ''})"
+                        for tc in calls
+                    ]
+                    parts.append(f"[调用工具: {', '.join(call_briefs)}]")
+            if hasattr(row, "tool_results") and callable(row.tool_results):
+                for tr in row.tool_results():
+                    status_tag = "错误" if tr.is_error else "成功"
+                    snippet = str(tr.content or "").strip()[:1200]
+                    parts.append(f"[工具结果 {tr.tool_name}({status_tag})]: {snippet}")
+            content = "\n".join(parts).strip()
+        else:
+            content = str(getattr(row, "content", "") or "").strip()
         if not content:
             continue
-        label = "用户" if role == "user" else "工具" if role == "tool" else "助手"
+        label = "用户" if role == "user" else "工具" if role in {"tool", "tool_result"} else "助手"
         lines.append(f"{label}：{content[:2000]}")
     text = "\n".join(lines)
     if len(text) > TRANSCRIPT_CHARS:
@@ -67,7 +88,8 @@ async def summarize(gateway: LLMGateway, previous: str, rows: list[Any]) -> Summ
 
 
 def summary_message(summary: str) -> dict[str, str]:
+    """将压缩摘要包装为普通 user 消息置于对话流中，避免破坏顶层系统提示前缀缓存。"""
     return {
-        "role": "system",
+        "role": "user",
         "content": f"早期对话工程交接摘要（更早的消息已压缩，按需向用户确认细节）：\n{summary}",
     }

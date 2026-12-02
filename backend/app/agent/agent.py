@@ -18,7 +18,7 @@ from app.agent.extensions.api import Extension, ExtensionContext
 from app.agent.extensions.runner import ExtensionRunner
 from app.agent.extensions.ui_bridge import UIBridge, get_ui_bridge
 from app.agent.session.store import JsonlSessionStore
-from app.agent.session.tree import SessionTree
+from app.agent.session.tree import EntryKind, SessionTree
 from app.agent.tools.base import ToolRegistry
 from app.agent.tools.core_tools import register_core_tools
 from app.core.security import is_repo_exec_config_trusted
@@ -34,6 +34,34 @@ def _current_context_window_tokens() -> int:
         return max(1000, int(current().llm_context_tokens or 128_000))
     except Exception:
         return 128_000
+
+
+def _resolve_context_window_tokens(provider: ModelProvider) -> int:
+    """优先使用当前会话绑定 Provider 的实际模型上下文窗口，避免按全局默认值误判。"""
+    cw_fn = getattr(provider, "context_window", None)
+    if callable(cw_fn):
+        for call in (lambda: cw_fn("chat"), lambda: cw_fn()):
+            try:
+                val = int(call() or 0)
+                if val > 0:
+                    return max(1000, val)
+            except TypeError:
+                continue
+            except Exception:
+                break
+    caps_fn = getattr(provider, "capabilities_for", None)
+    if callable(caps_fn):
+        for call in (lambda: caps_fn("chat"), lambda: caps_fn()):
+            try:
+                caps = call()
+                val = int(getattr(caps, "context_window", 0) or 0)
+                if val > 0:
+                    return max(1000, val)
+            except TypeError:
+                continue
+            except Exception:
+                break
+    return _current_context_window_tokens()
 
 
 class AgentRuntime:
@@ -104,6 +132,12 @@ class AgentRuntime:
         else:
             self.session.append_message(msg)
 
+    def _append_entry(self, kind: EntryKind, payload: dict[str, Any]) -> None:
+        if self.session_store is not None:
+            self.session_store.append(kind, payload)
+        else:
+            self.session.append(kind, payload)
+
     async def prompt(
         self,
         text: str | None = None,
@@ -142,6 +176,7 @@ class AgentRuntime:
                 conversation_id=self.conversation_id,
                 workspace_id=self.workspace_id,
                 session=self.session,
+                session_store=self.session_store,
                 ui=self.ui,
                 abort_event=self._abort_event,
                 approval_mode=approval_mode,
@@ -150,8 +185,10 @@ class AgentRuntime:
                 allow_dangerous_commands=allow_dangerous_commands,
                 workspace_root_origin=workspace_root_origin or self.workspace_root,
                 system_prompt=self.system_prompt,
-                is_repo_trusted=is_repo_exec_config_trusted(self.workspace_root),
-                context_window_tokens=_current_context_window_tokens(),
+                is_repo_trusted=is_repo_exec_config_trusted(
+                    workspace_root_origin or self.workspace_root
+                ),
+                context_window_tokens=_resolve_context_window_tokens(self.provider),
                 mcp_tools=dict(mcp_tools or {}),
                 queue_steer=self._steering_queue.append,
                 queue_follow_up=self._follow_up_queue.append,
@@ -165,17 +202,33 @@ class AgentRuntime:
             target_model = ""
             target_protocol = "openai"
             resolved_thinking = thinking_level
+            supports_vision = True
             try:
                 from app.ai.runtime import current as current_ai_config
 
-                cfg = current_ai_config()
+                cfg = getattr(self.provider, "config", None) or current_ai_config()
                 target_provider = cfg.llm_provider
-                target_model = cfg.llm_model
+                model_for_fn = getattr(self.provider, "model_for", None)
+                target_model = (
+                    str(model_for_fn("chat"))
+                    if callable(model_for_fn)
+                    else cfg.llm_model
+                ) or cfg.llm_model
                 target_protocol = cfg.llm_protocol
                 if resolved_thinking is None:
                     resolved_thinking = cfg.llm_thinking_level
             except Exception:
                 pass
+            try:
+                caps_fn = getattr(self.provider, "capabilities_for", None)
+                if callable(caps_fn):
+                    try:
+                        caps = caps_fn("chat")
+                    except TypeError:
+                        caps = caps_fn()
+                    supports_vision = bool(getattr(caps, "supports_vision", True))
+            except Exception:
+                supports_vision = True
 
             # 若本轮模型或思考深度较会话树上一条记录发生变化，写入不可变审计节点（对齐 Pi SessionTree）
             if target_provider and target_model:
@@ -188,7 +241,7 @@ class AgentRuntime:
                     or last_model_entry.payload.get("provider") != target_provider
                     or last_model_entry.payload.get("model") != target_model
                 ):
-                    self.session.append(
+                    self._append_entry(
                         "model_change",
                         {
                             "provider": target_provider,
@@ -205,7 +258,7 @@ class AgentRuntime:
                     last_think_entry is None
                     or last_think_entry.payload.get("thinking_level") != resolved_thinking
                 ):
-                    self.session.append(
+                    self._append_entry(
                         "thinking_level_change",
                         {"thinking_level": resolved_thinking},
                     )
@@ -228,6 +281,7 @@ class AgentRuntime:
                 target_provider=target_provider,
                 target_model=target_model,
                 target_protocol=target_protocol,
+                supports_vision=supports_vision,
             ):
                 yield ev
         finally:

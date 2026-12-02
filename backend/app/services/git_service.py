@@ -36,6 +36,8 @@ _GIT_SAFETY_ARGS = (
     "core.fsmonitor=false",
     "-c",
     "core.pager=cat",
+    "-c",
+    "core.quotepath=false",
 )
 
 
@@ -115,10 +117,11 @@ def _parse_numstat(output: str) -> dict[str, tuple[int, int]]:
             continue
         additions, deletions, path = parts[0], parts[1], parts[2]
         if "=>" in path:
-            if "{" in path:
+            if "{" in path and "}" in path:
                 prefix, _, rest = path.partition("{")
-                _, _, new = rest.partition(" => ")
-                path = prefix + new.replace("}", "")
+                inside, _, suffix = rest.partition("}")
+                _, _, new = inside.partition(" => ")
+                path = (prefix + new + suffix).replace("//", "/")
             else:
                 path = path.split(" => ")[-1]
         counts[path] = (
@@ -343,8 +346,8 @@ async def file_diff(root: Path, relative: str, base: str | None = None) -> dict[
     old_path = ""
     if base_ref == "HEAD":
         code, out, _ = await _run_git(["status", "--porcelain=v1", "--", rel], cwd=base_dir)
-        if code == 0 and out.strip():
-            line = out.strip().splitlines()[0]
+        if code == 0 and out.splitlines():
+            line = out.splitlines()[0]
             status_value = line[:2].strip() or "??"
             if " -> " in line:
                 old, _, new = line[3:].partition(" -> ")
@@ -353,8 +356,8 @@ async def file_diff(root: Path, relative: str, base: str | None = None) -> dict[
                 target = resolve_within(base_dir, rel)
     else:
         code, out, _ = await _run_git(["diff", "--name-status", base_ref, "--", rel], cwd=base_dir)
-        if code == 0 and out.strip():
-            line = out.strip().splitlines()[0]
+        if code == 0 and out.splitlines():
+            line = out.splitlines()[0]
             parts = line.split("\t")
             status_value = parts[0][0] if parts[0] else ""
             if status_value == "R" and len(parts) >= 3:
@@ -445,6 +448,11 @@ def _parse_worktree_status(root: Path, stdout: str) -> dict[str, WorktreeFile]:
         if ("R" in status or "C" in status) and index < len(tokens):
             old_path = tokens[index]
             index += 1
+        norm_p = path.replace("\\", "/")
+        while norm_p.startswith("./"):
+            norm_p = norm_p[2:]
+        if norm_p == ".codehive" or norm_p.startswith(".codehive/"):
+            continue
         files[path] = _snapshot_entry(root, path, status, old_path)
         if len(files) >= SNAPSHOT_MAX_FILES:
             break
@@ -490,6 +498,11 @@ async def _committed_changes(root: Path, before_head: str, after_head: str) -> l
         path = parts[1]
         if status in {"R", "C"} and len(parts) >= 3:
             old_path, path = parts[1], parts[2]
+        norm_p = path.replace("\\", "/")
+        while norm_p.startswith("./"):
+            norm_p = norm_p[2:]
+        if norm_p == ".codehive" or norm_p.startswith(".codehive/"):
+            continue
         results.append({"path": path, "status": status, "old_path": old_path})
     return results
 
@@ -513,6 +526,11 @@ async def changes_since(
 
     changed: dict[str, dict[str, str]] = {}
     for path, state in current.files.items():
+        norm_p = path.replace("\\", "/")
+        while norm_p.startswith("./"):
+            norm_p = norm_p[2:]
+        if norm_p == ".codehive" or norm_p.startswith(".codehive/"):
+            continue
         previous = before.files.get(path)
         if (
             previous is None

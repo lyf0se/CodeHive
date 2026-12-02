@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import posixpath
+import re
+import tempfile
 import threading
 import time
 import uuid
@@ -20,6 +23,7 @@ from typing import Any
 
 from app.core.security import (
     PathEscapeError,
+    is_binary_bytes,
     is_write_protected_relative_path,
     resolve_within,
 )
@@ -39,10 +43,25 @@ class FileSnapshot:
     content: str = ""
 
 
+# 仅允许安全字母数字与连字符/下划线检查点 ID，阻断任何路径字符（. / \ 等）穿越
+_VALID_CHECKPOINT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{2,80}$")
+
+
 def _checkpoint_dir(root: Path, conversation_id: str) -> Path:
     directory = root / ".codehive" / "checkpoints" / str(conversation_id)
     directory.mkdir(parents=True, exist_ok=True)
     return directory
+
+
+def _resolve_checkpoint_file(root: Path, conversation_id: str, checkpoint_id: str) -> Path:
+    cleaned = str(checkpoint_id or "").strip()
+    if not _VALID_CHECKPOINT_ID_RE.match(cleaned):
+        raise ValueError(f"invalid checkpoint_id: {checkpoint_id!r}")
+    cp_dir = _checkpoint_dir(root, conversation_id)
+    try:
+        return resolve_within(cp_dir, f"{cleaned}.json")
+    except PathEscapeError as exc:
+        raise ValueError(f"invalid checkpoint_id: {checkpoint_id!r}") from exc
 
 
 def _normalize_rel_path(rel_path: str) -> str:
@@ -73,8 +92,14 @@ def _capture_file_snapshot(root: Path, rel_path: str) -> FileSnapshot | None:
         if target == resolved_root or target.is_dir():
             return None
         if target.exists() and target.is_file():
+            raw_bytes = target.read_bytes()
+            if is_binary_bytes(raw_bytes):
+                return None
             # 按原始字节解码读取，避免跨平台文本模式将 CRLF 隐式改写为 LF。
-            content = target.read_bytes().decode("utf-8", errors="replace")
+            try:
+                content = raw_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                return None
             return FileSnapshot(path=rel_path, existed=True, content=content)
         return FileSnapshot(path=rel_path, existed=False, content="")
     except (PathEscapeError, OSError) as exc:
@@ -94,12 +119,23 @@ def _read_checkpoint_json(cp_file: Path) -> dict[str, Any]:
 
 
 def _write_checkpoint_json(cp_file: Path, data: dict[str, Any]) -> None:
-    """将检查点数据以 UTF-8 无换行符转换的方式写入磁盘。"""
-    cp_file.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-        newline="",
+    """将检查点数据以同目录临时文件 + 原子替换的方式落盘，避免崩溃半写入。"""
+    cp_file.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, ensure_ascii=False, indent=2)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{cp_file.stem}.",
+        suffix=".tmp",
+        dir=str(cp_file.parent),
     )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fp:
+            fp.write(payload)
+            fp.flush()
+        os.replace(tmp_path, cp_file)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _sync_hot_graph(root: Path, rel_path: str, *, existed: bool) -> None:
@@ -194,7 +230,7 @@ def record_turn_file_before_write(
 
     返回本轮截至目前累计记录的相对路径列表。
     """
-    cp_file = _checkpoint_dir(root, conversation_id) / f"{turn_checkpoint_id}.json"
+    cp_file = _resolve_checkpoint_file(root, conversation_id, turn_checkpoint_id)
     with _TURN_LOCK:
         if not cp_file.exists():
             raise FileNotFoundError(f"Checkpoint not found: {turn_checkpoint_id}")
@@ -242,7 +278,7 @@ def restore_checkpoint(
 
     返回恢复的文件路径列表。
     """
-    cp_file = _checkpoint_dir(root, conversation_id) / f"{checkpoint_id}.json"
+    cp_file = _resolve_checkpoint_file(root, conversation_id, checkpoint_id)
     if not cp_file.exists():
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint_id}")
 

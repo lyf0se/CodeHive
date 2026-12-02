@@ -68,7 +68,17 @@ async def lifespan(_: FastAPI):
             config.embedding_provider,
             config.embedding_model,
         )
+        from app.ai.model_directory import (
+            load_persisted_live_models,
+            refresh_registry_live_models,
+        )
+
+        load_persisted_live_models()
+        live_refresh_task = asyncio.create_task(
+            refresh_registry_live_models(config, force=False)
+        )
     except Exception:
+        live_refresh_task = None
         logger.exception("could not load the stored AI settings; falling back to .env")
 
     try:
@@ -86,6 +96,8 @@ async def lifespan(_: FastAPI):
     except Exception:
         logger.warning("挂载冷层防抖增量刷新回调失败", exc_info=True)
     yield
+    if live_refresh_task is not None and not live_refresh_task.done():
+        live_refresh_task.cancel()
     try:
         from app.kb.hot_graph import get_index_scheduler
 

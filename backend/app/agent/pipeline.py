@@ -12,9 +12,10 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from app.ai.types import AgentMessage, LLMMessage, ToolCallBlock
+from app.ai.types import AgentMessage, LLMMessage, ThinkingBlock, ToolCallBlock
 
 _SAFE_CALL_ID_RE = re.compile(r"[^A-Za-z0-9_-]")
 
@@ -62,6 +63,7 @@ def convert_to_llm(
     target_provider: str = "",
     target_model: str = "",
     target_protocol: str = "openai",
+    supports_vision: bool = True,
 ) -> list[LLMMessage]:
     """把内部富消息序列转换为结构严格合规的纯净 ``LLMMessage`` 列表。"""
     visible = [
@@ -71,11 +73,18 @@ def convert_to_llm(
     ]
 
     id_map: dict[str, str] = {}
+    empty_seq = 0
+    consumed_tr_indices: set[int] = set()
 
     def _map_id(raw_id: str) -> str:
-        if raw_id not in id_map:
-            id_map[raw_id] = normalize_tool_call_id(raw_id, protocol=target_protocol)
-        return id_map[raw_id]
+        nonlocal empty_seq
+        raw = str(raw_id or "").strip()
+        if not raw:
+            empty_seq += 1
+            return f"call_empty_{empty_seq}"
+        if raw not in id_map:
+            id_map[raw] = normalize_tool_call_id(raw, protocol=target_protocol)
+        return id_map[raw]
 
     out: list[LLMMessage] = []
     idx = 0
@@ -87,13 +96,26 @@ def convert_to_llm(
         msg = visible[idx]
         if msg.role == "user":
             text = msg.text_content()
-            if text:
-                out.append(LLMMessage(role="user", content=text))
+            imgs = tuple(msg.images())
+            if imgs and not supports_vision:
+                placeholders = " ".join(
+                    f"[历史图片: {img.name or 'image'}]" for img in imgs
+                )
+                text = f"{text}\n{placeholders}".strip() if text else placeholders
+                imgs = ()
+            if text or imgs:
+                out.append(LLMMessage(role="user", content=text, images=imgs))
             idx += 1
             continue
 
         if msg.role == "tool_result":
-            # 孤立的 tool_result（缺少紧邻的 assistant tool_calls）直接忽略以保持协议合法。
+            # 已被前方 assistant 配对消费或真正孤立的 tool_result 忽略，保持协议合法。
+            idx += 1
+            continue
+
+        # 跳过因中断或错误残留的不完整 assistant 轮次，避免污染上游多轮协议。
+        stop_reason = str(msg.metadata.get("stop_reason") or "").strip().lower()
+        if stop_reason in {"error", "aborted"}:
             idx += 1
             continue
 
@@ -102,20 +124,40 @@ def convert_to_llm(
         text = msg.text_content()
         msg_provider = str(msg.metadata.get("provider") or "").strip().lower()
         msg_model = str(msg.metadata.get("model") or "").strip().lower()
-        is_cross_model = Boolean_same = bool(
+        is_cross_model = bool(
             (norm_target_provider and msg_provider and msg_provider != norm_target_provider)
             or (norm_target_model and msg_model and msg_model != norm_target_model)
         )
-        del Boolean_same
-        # 跨模型/跨供应商切换时，剥离可能带有原厂商推理签名的思考文本，只保留干净可见正文
+        # 跨模型/跨供应商切换时，剥离可能带有原厂商推理签名的思考文本，只保留干净可见正文；
+        # 同模型多轮调用则保留思维链文本与签名以供严格网关回放 reasoning_content / thinking。
+        same_model_thinking = ""
+        same_model_signature = ""
+        same_model_thinking_blocks: tuple[ThinkingBlock, ...] = ()
         if is_cross_model and not text:
             thinking = msg.thinking_content().strip()
             if thinking and not calls:
                 text = thinking
+        elif not is_cross_model:
+            same_model_thinking = msg.thinking_content()
+            collected_blocks: list[ThinkingBlock] = []
+            for blk in msg.blocks:
+                if isinstance(blk, ThinkingBlock) and (blk.thinking or blk.signature):
+                    collected_blocks.append(blk)
+                    if blk.signature and not same_model_signature:
+                        same_model_signature = blk.signature
+            same_model_thinking_blocks = tuple(collected_blocks)
 
         if not calls:
-            if text:
-                out.append(LLMMessage(role="assistant", content=text))
+            if text or same_model_thinking or same_model_thinking_blocks:
+                out.append(
+                    LLMMessage(
+                        role="assistant",
+                        content=text,
+                        reasoning_content=same_model_thinking,
+                        thinking_signature=same_model_signature,
+                        thinking_blocks=same_model_thinking_blocks,
+                    )
+                )
             idx += 1
             continue
 
@@ -133,17 +175,37 @@ def convert_to_llm(
                 role="assistant",
                 content=text,
                 tool_calls=normalized_calls,
+                reasoning_content=same_model_thinking,
+                thinking_signature=same_model_signature,
+                thinking_blocks=same_model_thinking_blocks,
             )
         )
 
-        # 收集紧随其后的连续 tool_result，并按归一化后的调用 ID 对齐或补齐缺失结果。
+        # 收集后续归属于本轮调用的 tool_result（支持中间穿插 user/steering 后继续匹配），
+        # 并按归一化后的调用 ID 对齐或补齐缺失结果。
+        orig_id_set = {c.id for c in calls if c.id}
+        norm_id_set = {c.id for c in normalized_calls}
         results_by_id = {}
         scan = idx + 1
-        while scan < total and visible[scan].role == "tool_result":
-            for tr in visible[scan].tool_results():
-                if tr.tool_call_id:
-                    results_by_id[_map_id(tr.tool_call_id)] = tr
+        while scan < total:
+            cand = visible[scan]
+            if cand.role == "assistant":
+                break
+            if cand.role == "tool_result":
+                matched_here = False
+                for tr in cand.tool_results():
+                    if tr.tool_call_id and (
+                        tr.tool_call_id in orig_id_set
+                        or _map_id(tr.tool_call_id) in norm_id_set
+                    ):
+                        results_by_id[_map_id(tr.tool_call_id)] = tr
+                        matched_here = True
+                if matched_here:
+                    consumed_tr_indices.add(scan)
             scan += 1
+        idx += 1
+        while idx < total and idx in consumed_tr_indices:
+            idx += 1
 
         for orig_call, norm_call in zip(calls, normalized_calls, strict=True):
             tr = results_by_id.get(norm_call.id) or results_by_id.get(orig_call.id)
@@ -167,19 +229,17 @@ def convert_to_llm(
                         is_error=True,
                     )
                 )
-        idx = scan
 
-    # 在最后一条历史消息之前（若有至少 2 条）或最后一条打上增量缓存断点，提升多轮缓存命中。
-    if len(out) >= 2:
+    # 优先将增量缓存断点放在最后一条 user / tool 消息末尾，保证工具链大结果与历史对话稳定命中；
+    # 若对话末尾仅包含 assistant 消息，则回退到倒数第二条。
+    anchor: int | None = None
+    for idx in range(len(out) - 1, -1, -1):
+        if out[idx].role in {"user", "tool"}:
+            anchor = idx
+            break
+    if anchor is None and len(out) >= 2:
         anchor = len(out) - 2
+    if anchor is not None:
         prev = out[anchor]
-        out[anchor] = LLMMessage(
-            role=prev.role,
-            content=prev.content,
-            tool_calls=prev.tool_calls,
-            tool_call_id=prev.tool_call_id,
-            tool_name=prev.tool_name,
-            is_error=prev.is_error,
-            cache_breakpoint=True,
-        )
+        out[anchor] = replace(prev, cache_breakpoint=True)
     return out

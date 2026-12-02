@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
@@ -12,6 +13,64 @@ from typing import Any
 from app.core.security import redact_secrets
 
 DEFAULT_MAX_OUTPUT_CHARS = 8000
+
+_ACTIVE_TOOL_CALL_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "active_tool_call_id", default=None
+)
+
+
+def get_active_tool_call_id(ctx: Any | None) -> str | None:
+    """获取当前协程正在执行的工具调用 ID（优先 ContextVar，兼容测试注入 state）。"""
+    current_id = _ACTIVE_TOOL_CALL_ID.get()
+    if current_id:
+        return current_id
+    state = getattr(ctx, "state", None)
+    if isinstance(state, dict):
+        raw = state.get("_active_tool_call_id")
+        return str(raw) if raw else None
+    return None
+
+
+def consume_approved_dangerous_once(ctx: Any | None, allowed_tools: Sequence[str]) -> bool:
+    """按 call.id 精准消费单次危险命令放行标记，兼容并发集合与旧单测字符串写法。"""
+    state = getattr(ctx, "state", None)
+    if not isinstance(state, dict):
+        return False
+    raw_approved = state.get("approved_dangerous_once")
+    if not raw_approved:
+        return False
+    active_id = get_active_tool_call_id(ctx)
+    if isinstance(raw_approved, set):
+        if active_id:
+            for name in allowed_tools:
+                token = f"{active_id}:{name}"
+                if token in raw_approved:
+                    raw_approved.discard(token)
+                    if not raw_approved:
+                        state.pop("approved_dangerous_once", None)
+                    return True
+        else:
+            for item in list(raw_approved):
+                if item in allowed_tools or (
+                    isinstance(item, str)
+                    and any(item.endswith(f":{name}") for name in allowed_tools)
+                ):
+                    raw_approved.discard(item)
+                    if not raw_approved:
+                        state.pop("approved_dangerous_once", None)
+                    return True
+        return False
+    if active_id:
+        if raw_approved in {f"{active_id}:{name}" for name in allowed_tools}:
+            state.pop("approved_dangerous_once", None)
+            return True
+    elif raw_approved in allowed_tools or (
+        isinstance(raw_approved, str)
+        and any(raw_approved.endswith(f":{name}") for name in allowed_tools)
+    ):
+        state.pop("approved_dangerous_once", None)
+        return True
+    return False
 
 
 @dataclass(frozen=True, slots=True)

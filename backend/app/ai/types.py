@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Union
 
@@ -18,6 +19,17 @@ class TextBlock:
 
     text: str
     kind: Literal["text"] = "text"
+
+
+@dataclass(frozen=True, slots=True)
+class ImageBlock:
+    """多模态图片内容块（纯 base64 数据与标准 MIME 类型）。"""
+
+    mime_type: str
+    data: str
+    name: str = ""
+    attachment_id: str = ""
+    kind: Literal["image"] = "image"
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +64,7 @@ class ToolResultBlock:
     kind: Literal["tool_result"] = "tool_result"
 
 
-ContentBlock = Union[TextBlock, ThinkingBlock, ToolCallBlock, ToolResultBlock]
+ContentBlock = Union[TextBlock, ImageBlock, ThinkingBlock, ToolCallBlock, ToolResultBlock]
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,8 +109,20 @@ class AgentMessage:
     model_visible: bool = True
 
     @classmethod
-    def user(cls, text: str, *, metadata: dict[str, Any] | None = None) -> AgentMessage:
-        return cls(role="user", blocks=[TextBlock(text=text)], metadata=dict(metadata or {}))
+    def user(
+        cls,
+        text: str = "",
+        *,
+        images: Sequence[ImageBlock] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> AgentMessage:
+        blocks: list[ContentBlock] = []
+        if text:
+            blocks.append(TextBlock(text=text))
+        for img in images or ():
+            if img.data:
+                blocks.append(img)
+        return cls(role="user", blocks=blocks, metadata=dict(metadata or {}))
 
     @classmethod
     def reminder(cls, text: str, *, source: str = "harness") -> AgentMessage:
@@ -172,6 +196,9 @@ class AgentMessage:
     def text_content(self) -> str:
         return "".join(b.text for b in self.blocks if isinstance(b, TextBlock))
 
+    def images(self) -> list[ImageBlock]:
+        return [b for b in self.blocks if isinstance(b, ImageBlock) and b.data]
+
     def thinking_content(self) -> str:
         return "".join(b.thinking for b in self.blocks if isinstance(b, ThinkingBlock))
 
@@ -193,6 +220,10 @@ class LLMMessage:
     tool_name: str = ""
     is_error: bool = False
     cache_breakpoint: bool = False
+    reasoning_content: str = ""
+    thinking_signature: str = ""
+    thinking_blocks: tuple[ThinkingBlock, ...] = ()
+    images: tuple[ImageBlock, ...] = ()
 
 
 # ---------------------------------------------------------------------------

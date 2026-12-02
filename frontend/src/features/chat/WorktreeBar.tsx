@@ -305,7 +305,7 @@ export function WorktreeBar({
         <div
           role="alert"
           className={cn(
-            "mx-2.5 mb-2 flex items-start gap-2 rounded-lg border border-rose/30 bg-rose/10 px-2.5 py-2 text-tiny text-rose-200",
+            "mx-2.5 mb-2 flex items-start gap-2 rounded-lg border border-rose/35 bg-rose/10 px-2.5 py-2 text-tiny text-rose",
             !active && "mt-0.5",
           )}
         >
@@ -321,7 +321,7 @@ export function WorktreeBar({
             onClick={() => setErrorText(null)}
             aria-label={t("chat.worktreeDismissError")}
             title={t("chat.worktreeDismissError")}
-            className="shrink-0 rounded p-0.5 text-rose-200/70 transition hover:bg-white/10 hover:text-rose-100"
+            className="shrink-0 rounded p-0.5 text-rose/75 transition hover:bg-white/10 hover:text-rose"
           >
             <X className="h-3 w-3" />
           </button>

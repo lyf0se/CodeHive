@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,9 +21,12 @@ from app.models.enums import MessageRole
 from app.schemas.chat import (
     ApprovePlanRequest,
     ArchivedPurgeOut,
+    ChatAttachmentOut,
+    ChatAttachmentUploadIn,
     ChatRequest,
     ChatResponse,
     ContextStatsOut,
+    ConversationModelUpdate,
     ConversationOut,
     ConversationUpdate,
     InterjectRequest,
@@ -38,6 +41,7 @@ from app.services import (
     workspace_service,
     worktree_session,
 )
+from app.services.chat import attachments as chat_attachments
 from app.services.chat import session_runner
 from app.services.execution_root import resolve_execution_root
 
@@ -107,6 +111,39 @@ def _empty_sse_response() -> StreamingResponse:
     )
 
 
+@router.post("/chat/attachments", response_model=ChatAttachmentOut)
+async def upload_chat_attachment(
+    workspace_id: uuid.UUID,
+    payload: ChatAttachmentUploadIn,
+    db: AsyncSession = Depends(get_db),
+) -> ChatAttachmentOut:
+    """校验并持久化上传的对话多模态图片附件。"""
+    await workspace_service.get_workspace(db, workspace_id)
+    saved = chat_attachments.save_attachment(
+        workspace_id,
+        name=payload.name,
+        mime_type=payload.mime_type,
+        data_url=payload.data_url,
+    )
+    return ChatAttachmentOut(**saved)
+
+
+@router.get("/chat/attachments/{attachment_id}")
+async def get_chat_attachment(
+    workspace_id: uuid.UUID,
+    attachment_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> FileResponse:
+    """按工作区与附件 ID 读取对话图片二进制流。"""
+    await workspace_service.get_workspace(db, workspace_id)
+    path, mime_type, _name = chat_attachments.get_attachment_file(workspace_id, attachment_id)
+    return FileResponse(
+        path,
+        media_type=mime_type,
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
+
+
 @router.post("/chat", response_model=ChatResponse)
 async def chat(
     workspace_id: uuid.UUID,
@@ -128,13 +165,21 @@ async def chat_stream(
 ) -> StreamingResponse:
     await ai_settings_service.ensure_current(db)
     workspace = await workspace_service.get_workspace(db, workspace_id)
-    prepared = await chat_service.prepare_chat(db, workspace, payload)
+    if payload.conversation_id is not None:
+        conv_key = str(payload.conversation_id)
+        existing = session_runner.get_run(conv_key)
+        if existing is not None and not existing.finished:
+            last_event_id = _resolve_last_event_id(request)
+            if last_event_id is not None:
+                return _sse_streaming_response(existing, last_event_id=last_event_id)
+        async with session_runner.reserve_conversation_run(conv_key):
+            prepared = await chat_service.prepare_chat(db, workspace, payload)
+            run = await session_runner.get_or_start_run(prepared)
+        return _sse_streaming_response(run, last_event_id=None)
 
-    existing = session_runner.get_run(str(prepared.conversation_id))
-    reusing_active = existing is not None and not existing.finished
-    last_event_id = _resolve_last_event_id(request) if reusing_active else None
+    prepared = await chat_service.prepare_chat(db, workspace, payload)
     run = await session_runner.get_or_start_run(prepared)
-    return _sse_streaming_response(run, last_event_id=last_event_id)
+    return _sse_streaming_response(run, last_event_id=None)
 
 
 @router.get("/conversations/{conversation_id}/status")
@@ -190,42 +235,45 @@ async def approve_plan(
     workspace = await workspace_service.get_workspace(db, workspace_id)
     await chat_service._conversation_for_workspace(db, workspace.id, conversation_id)
 
-    plan_text = payload.plan_text.strip()
-    if not plan_text:
-        latest_assistant = (
-            await db.execute(
-                select(Message)
-                .where(
-                    Message.conversation_id == conversation_id,
-                    Message.role == MessageRole.ASSISTANT.value,
-                )
-                .order_by(Message.created_at.desc(), Message.id.desc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        plan_text = (
-            str(latest_assistant.content or "").strip() if latest_assistant is not None else ""
-        )
+    async with session_runner.reserve_conversation_run(str(conversation_id)):
+        plan_text = payload.plan_text.strip()
         if not plan_text:
-            raise AppError(400, "plan_not_found", "会话中暂无可执行的计划内容")
+            latest_assistant = (
+                await db.execute(
+                    select(Message)
+                    .where(
+                        Message.conversation_id == conversation_id,
+                        Message.role == MessageRole.ASSISTANT.value,
+                    )
+                    .order_by(Message.created_at.desc(), Message.id.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            plan_text = (
+                str(latest_assistant.content or "").strip() if latest_assistant is not None else ""
+            )
+            if not plan_text:
+                raise AppError(400, "plan_not_found", "会话中暂无可执行的计划内容")
 
-    todos = extract_plan_todos(plan_text)
-    execute_prompt = build_execute_plan_prompt(plan_text, todos, feedback=payload.feedback)
-    chat_kwargs: dict[str, Any] = {
-        "message": execute_prompt,
-        "conversation_id": conversation_id,
-        "plan_mode": False,
-        "approval_mode": payload.approval_mode,
-    }
-    chat_payload = (
-        ChatRequest(**chat_kwargs)
-        if len(execute_prompt) <= 8000
-        else ChatRequest.model_construct(**chat_kwargs)
-    )
-    prepared = await chat_service.prepare_chat(db, workspace, chat_payload)
-    prepared.initial_todos = todos
+        todos = extract_plan_todos(plan_text)
+        execute_prompt = build_execute_plan_prompt(plan_text, todos, feedback=payload.feedback)
+        chat_kwargs: dict[str, Any] = {
+            "message": execute_prompt,
+            "conversation_id": conversation_id,
+            "plan_mode": False,
+            "approval_mode": payload.approval_mode,
+            "require_isolation": payload.require_isolation,
+            "terminal_shell": payload.terminal_shell,
+        }
+        chat_payload = (
+            ChatRequest(**chat_kwargs)
+            if len(execute_prompt) <= 8000
+            else ChatRequest.model_construct(**chat_kwargs)
+        )
+        prepared = await chat_service.prepare_chat(db, workspace, chat_payload)
+        prepared.initial_todos = todos
 
-    run = await session_runner.get_or_start_run(prepared)
+        run = await session_runner.get_or_start_run(prepared)
     return _sse_streaming_response(run)
 
 
@@ -233,7 +281,10 @@ async def approve_plan(
 async def abort_conversation(
     workspace_id: uuid.UUID,
     conversation_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
 ) -> dict[str, bool]:
+    await workspace_service.get_workspace(db, workspace_id)
+    await chat_service.list_messages(db, workspace_id, conversation_id, limit=1)
     aborted = await session_runner.abort_run(str(conversation_id))
     return {"aborted": aborted}
 
@@ -260,6 +311,19 @@ async def rename_conversation(
 ) -> ConversationOut:
     await workspace_service.get_workspace(db, workspace_id)
     return await chat_service.rename_conversation(db, workspace_id, conversation_id, payload.title)
+
+
+@router.put("/conversations/{conversation_id}/model", response_model=ConversationOut)
+async def update_conversation_model_route(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    payload: ConversationModelUpdate,
+    db: AsyncSession = Depends(get_db),
+) -> ConversationOut:
+    await workspace_service.get_workspace(db, workspace_id)
+    return await chat_service.update_conversation_model(
+        db, workspace_id, conversation_id, payload
+    )
 
 
 class ArchiveRequest(BaseModel):
@@ -304,7 +368,7 @@ async def compact_conversation_route(
 async def export_conversation_route(
     workspace_id: uuid.UUID,
     conversation_id: uuid.UUID,
-    fmt: str = Query(default="md"),
+    fmt: Literal["md", "json"] = Query(default="md"),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
     """导出整段对话（md 或 json）。"""
@@ -364,9 +428,13 @@ async def fork_conversation_route(
     db: AsyncSession = Depends(get_db),
 ) -> ConversationOut:
     """把会话（或到某条消息为止）复制成新会话，用于从该点探索另一条路。"""
-    await workspace_service.get_workspace(db, workspace_id)
+    workspace = await workspace_service.get_workspace(db, workspace_id)
     forked = await chat_service.fork_conversation(
-        db, workspace_id, conversation_id, message_id=payload.message_id if payload else None
+        db,
+        workspace_id,
+        conversation_id,
+        message_id=payload.message_id if payload else None,
+        workspace_root=workspace.root_path,
     )
     return chat_service._conversation_out(forked)
 
@@ -435,18 +503,35 @@ async def interject(
     return {"ok": True, "message_id": str(message.id)}
 
 
+@router.post("/chat/follow-up")
+async def follow_up(
+    workspace_id: uuid.UUID,
+    payload: InterjectRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """向运行中的会话队尾追加后续指令，当前轮结束后自动续跑；无活跃会话时返回 409。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    message = await chat_service.follow_up(
+        db, workspace, payload.conversation_id, payload.message.strip()
+    )
+    return {"ok": True, "message_id": str(message.id)}
+
+
 @router.post("/chat/interactions/{interaction_id}")
 async def resolve_interaction(
     workspace_id: uuid.UUID,
     interaction_id: str,
     payload: InteractionDecision,
+    db: AsyncSession = Depends(get_db),
 ) -> dict[str, bool]:
     """前端回传工具审批或 ask_user 的回答。"""
+    await workspace_service.get_workspace(db, workspace_id)
     ok = get_ui_bridge().resolve(
         interaction_id,
         approved=payload.approved,
         answer=payload.answer,
         scope=payload.scope,
+        workspace_id=str(workspace_id),
     )
     return {"ok": ok}
 
@@ -491,6 +576,8 @@ async def restore_checkpoint_route(
             "restored_files": restored,
             "checkpoint_id": checkpoint_id,
         }
+    except ValueError as exc:
+        raise AppError(400, "invalid_checkpoint_id", str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:

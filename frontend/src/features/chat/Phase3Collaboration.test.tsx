@@ -235,6 +235,7 @@ describe("Phase 3 · MessageRow 本轮检查点回滚与完整计划批准", () 
         message={message}
         onCitation={vi.fn()}
         onProceedPlan={onProceedPlan}
+        canApprovePlan
       />,
     );
 
@@ -243,6 +244,25 @@ describe("Phase 3 · MessageRow 本轮检查点回滚与完整计划批准", () 
 
     expect(onProceedPlan).toHaveBeenCalledTimes(1);
     expect(onProceedPlan).toHaveBeenCalledWith(fullPlanMarkdown);
+  });
+
+  it("未开启 /plan 模式时（canApprovePlan=false），含编号列表的普通回复不误弹批准执行卡片", () => {
+    const message: UiMessage = {
+      id: "msg-normal-numbered",
+      role: "assistant",
+      content: "读代码发现的两处问题：\n1. index.html 调用参数错误\n2. do_OPTIONS 返回 204 不应带 body",
+      streaming: false,
+    };
+
+    render(
+      <MessageRow
+        message={message}
+        onCitation={vi.fn()}
+        onProceedPlan={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "批准并开始执行" })).toBeNull();
   });
 
   it("当 canApprovePlan=true 时普通文本助手消息也能展示计划批准卡片", async () => {
@@ -377,7 +397,7 @@ describe("Phase 3 · useChatSession 断线恢复与 Plan 转执行", () => {
       wrapper: createTestWrapper(),
     });
 
-    let openPromise!: Promise<void>;
+    let openPromise!: Promise<boolean>;
     act(() => {
       openPromise = result.current.openConversation("conv-1");
     });
@@ -501,6 +521,8 @@ describe("Phase 3 · useChatSession 断线恢复与 Plan 转执行", () => {
         plan_text: "## 执行计划\n1. 修改 api.ts\n2. 运行单测",
         feedback: "优先保证类型安全",
         approval_mode: "ask",
+        require_isolation: false,
+        terminal_shell: "powershell",
       },
       expect.any(Object),
     );
@@ -693,6 +715,7 @@ describe("Phase 3 · MessageListSeat props-only 透传集成", () => {
         onOpenFile={vi.fn()}
         onOpenRun={vi.fn()}
         onProceedPlan={onProceedPlan}
+        canApprovePlan
         onRestoreCheckpoint={onRestoreCheckpoint}
         home={{
           workspaceName: "CodeHive",
@@ -715,5 +738,72 @@ describe("Phase 3 · MessageListSeat props-only 透传集成", () => {
 
     await user.click(screen.getByRole("button", { name: "本会话同类放行" }));
     expect(onResolve).toHaveBeenCalledWith({ approved: true, scope: "session" });
+  });
+});
+
+describe("useChatSession follow_up 与停止保留队列行为", () => {
+  it("流式生成中存在 conversationId 时优先调用 api.followUp，失败时回退本地队列；stop() 保留队列不误删", async () => {
+    let resolveFirstStream!: () => void;
+    const firstStreamGate = new Promise<void>((resolve) => {
+      resolveFirstStream = resolve;
+    });
+
+    vi.spyOn(api, "chatStream").mockImplementation(async (_wsId, _body, handlers) => {
+      handlers.onMeta?.({
+        conversation_id: "conv-queue-1",
+        citations: [],
+        injection_warnings: [],
+      });
+      await firstStreamGate;
+      handlers.onDone?.({
+        conversation_id: "conv-queue-1",
+        message_id: "m-1",
+        citations: [],
+        content: "第一轮完成",
+      });
+    });
+    const followUpSpy = vi
+      .spyOn(api, "followUp")
+      .mockResolvedValueOnce({ ok: true, message_id: "m-follow-1" })
+      .mockRejectedValueOnce(new Error("no_active_stream"));
+
+    const { result } = renderHook(() => useChatSession("ws-1"), {
+      wrapper: createTestWrapper(),
+    });
+
+    let firstPromise!: Promise<void>;
+    act(() => {
+      firstPromise = result.current.send("第一条问题");
+    });
+
+    await waitFor(() => {
+      expect(result.current.pending).toBe(true);
+      expect(result.current.conversationId).toBe("conv-queue-1");
+    });
+
+    // 1. 活跃流存在 conversationId：优先调后端 followUp
+    await act(async () => {
+      await result.current.send("后端续发指令");
+    });
+    expect(followUpSpy).toHaveBeenCalledWith("ws-1", "conv-queue-1", "后端续发指令");
+    expect(result.current.messages.some((m) => m.content === "后端续发指令")).toBe(true);
+    expect(result.current.queued).toHaveLength(0);
+
+    // 2. followUp 失败（例如 409）时平滑回退本地 queued 队列
+    await act(async () => {
+      await result.current.send("本地兜底排队消息");
+    });
+    expect(result.current.queued.map((q) => q.text)).toEqual(["本地兜底排队消息"]);
+
+    // 3. 点击 stop() 停止当前生成时保留本地排队消息，不误清空且暂停自动出队
+    act(() => {
+      result.current.stop();
+      resolveFirstStream();
+    });
+    await act(async () => {
+      await firstPromise;
+    });
+    expect(result.current.pending).toBe(false);
+    expect(result.current.queued.map((q) => q.text)).toEqual(["本地兜底排队消息"]);
   });
 });

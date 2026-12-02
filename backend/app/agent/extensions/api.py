@@ -48,6 +48,7 @@ class ExtensionContext:
     conversation_id: str = ""
     workspace_id: str = ""
     session: SessionTree | None = None
+    session_store: Any | None = None
     ui: UIBridge = field(default_factory=get_ui_bridge)
     abort_event: asyncio.Event | None = None
     approval_mode: str = "ask"
@@ -65,6 +66,11 @@ class ExtensionContext:
     db: Any | None = None
     index_job_id: Any | None = None
     state: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def trust_root(self) -> Path:
+        """返回用于信任判定（TRUSTED）与配置加载的主工作区根目录。"""
+        return self.workspace_root_origin or self.workspace_root
 
 
 HookHandler = Callable[..., Awaitable[Any] | Any]

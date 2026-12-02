@@ -233,7 +233,7 @@ async def test_http_model_provider_streams_openai_thinking_text_tools(
     assert any(isinstance(e, TextDelta) and e.delta == "你好" for e in events)
     assert any(isinstance(e, ToolCallEnd) and e.call.arguments == {"path": "a.py"} for e in events)
     end = [e for e in events if isinstance(e, StreamEnd)][0]
-    assert end.usage.input_tokens == 120
+    assert end.usage.input_tokens == 40
     assert end.usage.cache_read_tokens == 80
     assert end.message.tool_calls()[0].name == "read_file"
 

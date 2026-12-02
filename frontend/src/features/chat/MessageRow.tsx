@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { api } from "@/lib/api";
+import { api, chatAttachmentSrc } from "@/lib/api";
 import { useSmoothText } from "@/lib/useSmoothText";
 
 import {
@@ -32,6 +32,7 @@ import {
   User,
   Workflow,
   Wrench,
+  X,
 } from "lucide-react";
 
 
@@ -135,10 +136,10 @@ function getToolIcon(tool: string) {
   return <Wrench className="h-3 w-3 shrink-0 text-slate-400" />;
 }
 
-function getToolRoleTag(tool: string): { label: string; className: string } | null {
+function getToolRoleTag(tool: string, isDocker = false): { label: string; className: string } | null {
   if (tool === "run_tests") {
     return {
-      label: "沙箱测试",
+      label: isDocker ? "沙箱测试" : "本地测试",
       className: "border-emerald-500/20 bg-emerald-500/10 text-emerald-400",
     };
   }
@@ -357,6 +358,8 @@ export const MessageRow = memo(function MessageRow({
 
   const workSteps = useUiPrefs((state) => state.workSteps);
 
+  const collapseTiming = useUiPrefs((state) => state.collapseTiming);
+
   const showCodeWork = useUiPrefs((state) => state.showCodeWork);
 
   const [userToggled, setUserToggled] = useState<Map<string, boolean>>(new Map());
@@ -396,48 +399,23 @@ export const MessageRow = memo(function MessageRow({
 
   const streaming = Boolean(message.streaming);
 
-  const isPlanMessage = useMemo(() => {
-    if (streaming || message.role !== "assistant" || !message.content.trim()) {
-      return false;
-    }
-    if (canApprovePlan) return true;
-    const lower = message.content.toLowerCase();
-    if (
-      message.content.includes("## 计划") ||
-      message.content.includes("# 计划") ||
-      message.content.includes("## 实施方案") ||
-      message.content.includes("## 执行计划") ||
-      message.content.includes("## 改造方案") ||
-      message.content.includes("## 方案") ||
-      message.content.includes("# 方案") ||
-      lower.includes("implementation plan") ||
-      lower.includes("## plan") ||
-      lower.includes("# plan")
-    ) {
-      return true;
-    }
-    if (
-      /^#{1,6}\s+(?:step\s*\d+|phase\s*\d+|阶段\s*\d+|第\s*[一二三四五六七八九十百千万\d]+\s*[步阶段])/im.test(
-        message.content,
-      )
-    ) {
-      return true;
-    }
-    const checkboxSteps = message.content.match(
-      /^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s+.+$/gm,
-    );
-    if (checkboxSteps && checkboxSteps.length >= 2) {
-      return true;
-    }
-    return (
-      /^\s*1[.)]\s+\S+/m.test(message.content) &&
-      /^\s*2[.)]\s+\S+/m.test(message.content)
-    );
-  }, [canApprovePlan, message.content, message.role, streaming]);
+  const isPlanMessage = Boolean(
+    !streaming &&
+      message.role === "assistant" &&
+      message.content.trim() &&
+      canApprovePlan,
+  );
+
+  const resolvedTurnCheckpointId =
+    message.turnCheckpointId ||
+    [...(message.steps ?? [])]
+      .reverse()
+      .find((step) => typeof step.checkpoint_id === "string" && step.checkpoint_id)
+      ?.checkpoint_id;
 
   const canUndoTurn = Boolean(
     !streaming &&
-      message.turnCheckpointId &&
+      resolvedTurnCheckpointId &&
       (message.changedFiles?.length ?? 0) > 0 &&
       workspaceId &&
       conversationId,
@@ -446,14 +424,14 @@ export const MessageRow = memo(function MessageRow({
   const undoTurnButton = canUndoTurn ? (
     <button
       type="button"
-      disabled={restoringCheckpointId === message.turnCheckpointId}
-      onClick={() => void handleRestore(message.turnCheckpointId!)}
-      className="inline-flex items-center gap-1 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 font-mono text-tiny text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50"
+      disabled={restoringCheckpointId === resolvedTurnCheckpointId}
+      onClick={() => void handleRestore(resolvedTurnCheckpointId!)}
+      className="inline-flex items-center gap-1 rounded border border-rose/35 bg-rose/10 px-2 py-0.5 font-mono text-tiny text-rose transition hover:bg-rose/20 disabled:opacity-50"
       title={t("chat.undoTurnChanges")}
     >
       <Undo2 className="h-2.5 w-2.5" />
       <span>
-        {restoringCheckpointId === message.turnCheckpointId
+        {restoringCheckpointId === resolvedTurnCheckpointId
           ? t("chat.undoTurnChangesRestoring")
           : t("chat.undoTurnChanges")}
       </span>
@@ -516,7 +494,7 @@ export const MessageRow = memo(function MessageRow({
 
         if (last && (last.kind === "reasoning" || last.tool === "thinking")) {
 
-          last.text = message.reasoning;
+          steps[steps.length - 1] = { ...last, text: message.reasoning };
 
         } else {
 
@@ -586,6 +564,12 @@ export const MessageRow = memo(function MessageRow({
 
     if (workSteps === "concise") return false;
 
+    if (!streaming && Boolean(message.content) && collapseTiming === "manual") {
+
+      return true;
+
+    }
+
     // 回答生成完毕后默认折叠，保持最终方案文档的主体视觉
 
     if (!streaming && Boolean(message.content)) return false;
@@ -594,7 +578,7 @@ export const MessageRow = memo(function MessageRow({
 
     return streaming;
 
-  }, [userToggled, workSteps, streaming, message.content]);
+  }, [userToggled, workSteps, collapseTiming, streaming, message.content]);
 
 
 
@@ -611,6 +595,17 @@ export const MessageRow = memo(function MessageRow({
     });
 
   };
+
+  const [previewImg, setPreviewImg] = useState<{ src: string; name: string } | null>(null);
+
+  useEffect(() => {
+    if (!previewImg) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPreviewImg(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [previewImg]);
 
   if (message.role === "user") {
 
@@ -660,13 +655,62 @@ export const MessageRow = memo(function MessageRow({
 
           </div>
 
-          <div className="whitespace-pre-wrap text-ui leading-relaxed text-slate-100">
+          {message.attachments && message.attachments.length > 0 ? (
+            <div className="mb-2 flex flex-wrap gap-2">
+              {message.attachments.map((att) => {
+                const imgSrc = att.preview_url || chatAttachmentSrc(att.url);
+                return (
+                  <button
+                    key={att.id}
+                    type="button"
+                    data-testid="message-attachment-img-btn"
+                    onClick={() => setPreviewImg({ src: imgSrc, name: att.name })}
+                    className="group/img relative overflow-hidden rounded-lg border border-line/80 bg-ink-900/70 transition hover:border-accent/60"
+                    title={att.name}
+                  >
+                    <img
+                      data-testid="message-attachment-img"
+                      src={imgSrc}
+                      alt={att.name}
+                      className="max-h-36 max-w-[180px] object-cover transition group-hover/img:scale-[1.02]"
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
 
-            {message.content}
-
-          </div>
+          {message.content ? (
+            <div className="whitespace-pre-wrap text-ui leading-relaxed text-slate-100">
+              {message.content}
+            </div>
+          ) : null}
 
         </div>
+
+        {previewImg ? (
+          <div
+            data-testid="image-lightbox-overlay"
+            onClick={() => setPreviewImg(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6 backdrop-blur-xs"
+          >
+            <button
+              type="button"
+              data-testid="image-lightbox-close"
+              aria-label={t("chat.imagePreviewClose")}
+              onClick={() => setPreviewImg(null)}
+              className="absolute right-5 top-5 flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white transition hover:bg-white/20"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <img
+              src={previewImg.src}
+              alt={previewImg.name}
+              onClick={(event) => event.stopPropagation()}
+              className="max-h-[85vh] max-w-[90vw] rounded-xl border border-white/15 object-contain shadow-2xl"
+            />
+          </div>
+        ) : null}
 
       </div>
 
@@ -827,8 +871,8 @@ export const MessageRow = memo(function MessageRow({
                   const stepPath = extractStepPath(step);
                   const isError = step.status === "error" || (!streaming && step.status === "running");
                   const isRunning = Boolean(streaming && step.status === "running");
-                  const roleTag = getToolRoleTag(step.tool);
                   const isDocker = step.enforcement === "full" || step.enforcement === "docker";
+                  const roleTag = getToolRoleTag(step.tool, isDocker);
                   const compactTarget = summarizeStepCompactTarget(step, stepPath);
                   const detailExpanded = userToggled.has(`tool:${stepKey}`)
                     ? userToggled.get(`tool:${stepKey}`)!
@@ -945,8 +989,8 @@ export const MessageRow = memo(function MessageRow({
                           ) : null}
 
                           {step.diagnostics && step.diagnostics.length > 0 ? (
-                            <div className="flex items-center gap-1.5 rounded border border-amber-500/25 bg-amber-500/10 px-2 py-1 font-mono text-micro text-amber-300">
-                              <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" />
+                            <div className="flex items-center gap-1.5 rounded border border-amber/30 bg-amber/10 px-2 py-1 font-mono text-micro text-amber">
+                              <AlertTriangle className="h-3 w-3 shrink-0 text-amber" />
                               <span>
                                 AST 捕获 {step.diagnostics.length} 处语法问题: {step.diagnostics[0]?.message} (行 {step.diagnostics[0]?.line})
                               </span>
@@ -991,9 +1035,9 @@ export const MessageRow = memo(function MessageRow({
                                     key={lineIdx}
                                     className={cn(
                                       "px-1 py-0.5 leading-tight",
-                                      isAdd && "bg-emerald-500/15 text-emerald-300",
-                                      isDel && "bg-rose-500/15 text-rose-300",
-                                      isHunk && "bg-sky-500/15 font-semibold text-sky-300",
+                                      isAdd && "bg-mint/15 text-mint",
+                                      isDel && "bg-rose/15 text-rose",
+                                      isHunk && "bg-accent/15 font-semibold text-accent",
                                       !isAdd && !isDel && !isHunk && "text-slate-400",
                                     )}
                                   >

@@ -22,6 +22,7 @@ from app.ai.catalog import (
     get_embedding_provider,
     get_llm_provider,
 )
+from app.ai.model_directory import _same_host_as_preset, extract_authoritative_live_limits
 from app.ai.protocols import normalize_protocol
 from app.ai.registry import ModelRegistry
 from app.ai.runtime import (
@@ -32,11 +33,13 @@ from app.ai.runtime import (
     env_config,
     normalize_profile_models,
     normalize_role_models,
+    normalize_thinking_budgets,
     normalize_web_fetch_url,
     parse_hidden_picker_models,
     parse_llm_profiles,
     parse_model_thinking_levels,
     parse_role_models,
+    parse_thinking_budgets,
     serialize_llm_profiles,
     set_config,
 )
@@ -147,6 +150,7 @@ def config_from_row(row: AISettings) -> AIConfig:
     stored_profiles = parse_llm_profiles(raw_profiles)
     hidden_picker_models = parse_hidden_picker_models(raw_profiles)
     model_thinking_levels = parse_model_thinking_levels(raw_profiles)
+    thinking_budgets = parse_thinking_budgets(raw_profiles)
 
     # 定位或补齐当前激活套餐
     matched = next(
@@ -200,6 +204,7 @@ def config_from_row(row: AISettings) -> AIConfig:
         llm_max_tokens=row.llm_max_tokens,
         llm_thinking_level=active_thinking,
         model_thinking_levels=model_thinking_levels,
+        thinking_budgets=thinking_budgets,
         embedding_provider=row.embedding_provider,
         embedding_base_url=row.embedding_base_url,
         embedding_model=row.embedding_model,
@@ -231,6 +236,7 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
         config.llm_profiles,
         config.hidden_picker_models,
         getattr(config, "model_thinking_levels", None),
+        getattr(config, "thinking_budgets", None),
     )
     row.llm_temperature = config.llm_temperature
     row.llm_max_tokens = config.llm_max_tokens
@@ -442,7 +448,7 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         else (
             config.llm_api_key
             if same_provider_as_active
-            else (_env_api_key(provider_id, "llm") or config.llm_api_key)
+            else _env_api_key(provider_id, "llm")
         )
     )
     key = (
@@ -539,6 +545,12 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
     )
     updated_profiles = _upsert_profile_list(config.llm_profiles, updated_profile)
 
+    updated_budgets = (
+        dict(getattr(config, "thinking_budgets", None) or {})
+        if data.thinking_budgets is None
+        else normalize_thinking_budgets(data.thinking_budgets)
+    )
+
     return replace(
         config,
         llm_provider=resolved_provider,
@@ -551,6 +563,7 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         llm_max_tokens=max_tokens,
         llm_thinking_level=resolved_thinking,
         model_thinking_levels=updated_model_thinking,
+        thinking_budgets=updated_budgets,
         role_models=role_models,
         llm_profile_id=resolved_profile_id,
         llm_profiles=updated_profiles,
@@ -560,23 +573,32 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
 def _apply_embedding(config: AIConfig, data: EmbeddingConfigIn) -> AIConfig:
     preset = _provider_or_400(get_embedding_provider(data.provider), data.provider)
     allow_empty = preset.id in {"hash", "local"}
+    same_provider = preset.id == config.embedding_provider
+    fallback_base = (
+        config.embedding_base_url if same_provider else (preset.base_url or "")
+    )
     base_url = _validate_base_url(
-        data.base_url
-        if data.base_url is not None
-        else preset.base_url or config.embedding_base_url,
+        data.base_url if data.base_url is not None else fallback_base,
         allow_empty=allow_empty,
     )
-    model = (data.model or preset.default_model or config.embedding_model).strip()
+    default_model = preset.default_model or (config.embedding_model if same_provider else "")
+    model = (data.model or default_model or config.embedding_model).strip()
     if not model:
         raise AppError(400, "invalid_model", "Embedding model id is required")
-    key = config.embedding_api_key if data.api_key is None else data.api_key.strip()
-    _require_key_for_base_url_change(
-        old_base_url=config.embedding_base_url,
-        new_base_url=base_url,
-        key_provided=data.api_key is not None,
-        stored_key=config.embedding_api_key,
-        label="embedding",
+    fallback_key = (
+        config.embedding_api_key
+        if same_provider
+        else ("" if allow_empty else _env_api_key(preset.id, "embedding"))
     )
+    key = fallback_key if data.api_key is None else data.api_key.strip()
+    if same_provider:
+        _require_key_for_base_url_change(
+            old_base_url=config.embedding_base_url,
+            new_base_url=base_url,
+            key_provided=data.api_key is not None,
+            stored_key=config.embedding_api_key,
+            label="embedding",
+        )
     return replace(
         config,
         embedding_provider=preset.id,
@@ -631,6 +653,28 @@ def build_draft(config: AIConfig, payload: AIConfigUpdate) -> AIConfig:
                 llm_temperature=first.temperature,
                 llm_max_tokens=first.max_tokens,
                 llm_thinking_level=first.thinking_level,
+                llm_oauth_token=first.oauth_token if first.auth_type == "oauth" else "",
+                llm_oauth_expires_at=(
+                    first.oauth_expires_at if first.auth_type == "oauth" else None
+                ),
+                llm_oauth_refresher=(
+                    first.oauth_refresher if first.auth_type == "oauth" else None
+                ),
+            )
+        elif config.llm_profile_id == del_id or not remaining:
+            config = replace(
+                config,
+                llm_profile_id="",
+                llm_provider="",
+                llm_protocol="openai",
+                llm_auth_type="api_key",
+                llm_base_url="",
+                llm_model="",
+                llm_api_key="",
+                llm_thinking_level="off",
+                llm_oauth_token="",
+                llm_oauth_expires_at=None,
+                llm_oauth_refresher=None,
             )
     if payload.llm is not None:
         config = _apply_llm(config, payload.llm)
@@ -799,6 +843,93 @@ async def update_picker_visibility(
     return updated
 
 
+def resolve_config_for_session(
+    base: AIConfig,
+    *,
+    profile_id: str = "",
+    provider: str = "",
+    model: str = "",
+    thinking_level: str | None = None,
+) -> AIConfig:
+    """为单个对话构造隔离的运行期配置，在不修改全局配置的前提下支持独立切换模型与思考强度。"""
+    target_pid = (profile_id or "").strip()
+    target_prov = (provider or "").strip()
+    target_model = (model or "").strip()
+    if not target_pid and not target_prov and not target_model and thinking_level is None:
+        return base
+
+    registry = ModelRegistry.from_config(base)
+    hit = None
+    if target_model or target_pid or target_prov:
+        hit = registry.find(
+            profile_id=target_pid,
+            provider=target_prov,
+            model_id=target_model,
+        )
+
+    if hit is None:
+        eff_thinking = (
+            normalize_thinking_level(thinking_level)
+            if thinking_level is not None
+            else normalize_thinking_level(base.llm_thinking_level)
+        )
+        if target_model and target_model != base.llm_model:
+            caps = resolve_capabilities(
+                target_model,
+                provider=target_prov or base.llm_provider,
+                protocol=base.llm_protocol,
+            )
+            eff_thinking = clamp_thinking_level(caps, eff_thinking)
+            return replace(
+                base,
+                llm_model=target_model,
+                llm_provider=target_prov or base.llm_provider,
+                llm_thinking_level=eff_thinking,
+            )
+        return replace(base, llm_thinking_level=eff_thinking)
+
+    matched_prof = next((p for p in base.llm_profiles if p.id == hit.profile_id), None)
+    preset = get_llm_provider(hit.provider)
+    eff_auth = (
+        (hit.auth_type or (matched_prof.auth_type if matched_prof else "") or "api_key")
+        .strip()
+        .lower()
+    )
+    raw_thinking = thinking_level if thinking_level is not None else hit.thinking_level
+    clamped = clamp_thinking_level(hit.capabilities, raw_thinking)
+    if eff_auth == "none":
+        eff_key = ""
+    else:
+        eff_key = matched_prof.api_key if matched_prof else ""
+        if not eff_key and (
+            (hit.profile_id and hit.profile_id == base.llm_profile_id)
+            or (not hit.profile_id and not base.llm_profile_id and hit.provider == base.llm_provider)
+        ):
+            eff_key = base.llm_api_key
+        eff_base_for_env = hit.base_url or (preset.base_url if preset else "")
+        if (
+            not eff_key
+            and preset is not None
+            and (not eff_base_for_env or _same_host_as_preset(eff_base_for_env, preset))
+        ):
+            eff_key = _env_api_key(hit.provider, "llm")
+    return replace(
+        base,
+        llm_profile_id=hit.profile_id,
+        llm_provider=hit.provider,
+        llm_base_url=hit.base_url or base.llm_base_url,
+        llm_model=hit.model_id,
+        llm_api_key=eff_key,
+        llm_protocol=hit.protocol or base.llm_protocol,
+        llm_auth_type=hit.auth_type or base.llm_auth_type,
+        llm_temperature=matched_prof.temperature if matched_prof else base.llm_temperature,
+        llm_max_tokens=matched_prof.max_tokens if matched_prof else base.llm_max_tokens,
+        llm_thinking_level=clamped,
+        llm_context_tokens=hit.capabilities.context_window,
+        llm_max_output_tokens=hit.capabilities.max_output_tokens,
+    )
+
+
 # ---------------------------------------------------------------------- views
 
 
@@ -852,10 +983,15 @@ def view_of(config: AIConfig) -> AIConfigView:
         return {}
 
     active_live = _live_meta_for(active_id, config.llm_provider, config.llm_model)
-    active_live_ctx = active_live.get("suggested_context_tokens")
-    active_live_out = active_live.get("suggested_max_output_tokens")
+    active_live_ctx, active_live_out = extract_authoritative_live_limits(active_live)
     active_live_reasoning = active_live.get("is_reasoning")
     active_live_thinking_map = active_live.get("thinking_level_map")
+    active_live_mods = active_live.get("input_modalities")
+    active_live_pricing = active_live.get("pricing")
+    active_pm = next(
+        (pm for pm in (preset.models if preset else ()) if pm.id == config.llm_model),
+        None,
+    )
     active_caps = resolve_capabilities(
         config.llm_model,
         provider=config.llm_provider,
@@ -863,16 +999,32 @@ def view_of(config: AIConfig) -> AIConfigView:
         catalog_context=(
             config.llm_context_tokens
             or (active_live_ctx if isinstance(active_live_ctx, int) and active_live_ctx > 0 else None)
+            or (active_pm.context_tokens if active_pm and active_pm.context_tokens > 0 else None)
         ),
         catalog_max_output=(
             config.llm_max_output_tokens
             or (active_live_out if isinstance(active_live_out, int) and active_live_out > 0 else None)
+            or (active_pm.max_output_tokens if active_pm and active_pm.max_output_tokens > 0 else None)
         ),
         catalog_reasoning=(
-            active_live_reasoning if isinstance(active_live_reasoning, bool) else None
+            active_live_reasoning
+            if isinstance(active_live_reasoning, bool)
+            else (active_pm.reasoning if active_pm is not None else None)
         ),
         catalog_thinking_level_map=(
-            active_live_thinking_map if isinstance(active_live_thinking_map, dict) else None
+            active_live_thinking_map
+            if isinstance(active_live_thinking_map, dict)
+            else (active_pm.thinking_level_map if active_pm is not None else None)
+        ),
+        catalog_input_modalities=(
+            active_live_mods
+            if isinstance(active_live_mods, list)
+            else (active_pm.input_modalities if active_pm is not None else None)
+        ),
+        catalog_pricing=(
+            active_live_pricing
+            if isinstance(active_live_pricing, dict)
+            else (active_pm.pricing if active_pm is not None else None)
         ),
     )
     active_thinking = clamp_thinking_level(active_caps, config.llm_thinking_level)
@@ -880,19 +1032,91 @@ def view_of(config: AIConfig) -> AIConfigView:
     profile_views: list[LLMProfileView] = []
     for prof in config.llm_profiles:
         prof_live = _live_meta_for(prof.id, prof.provider, prof.model)
-        p_ctx = prof_live.get("suggested_context_tokens")
+        p_ctx, p_max_out = extract_authoritative_live_limits(prof_live)
         p_reasoning = prof_live.get("is_reasoning")
         p_thinking_map = prof_live.get("thinking_level_map")
+        p_mods = prof_live.get("input_modalities")
+        p_pricing = prof_live.get("pricing")
+        p_preset = get_llm_provider(prof.provider)
+        p_pm = next(
+            (pm for pm in (p_preset.models if p_preset else ()) if pm.id == prof.model),
+            None,
+        )
         prof_caps = resolve_capabilities(
             prof.model,
             provider=prof.provider,
             protocol=prof.protocol,
-            catalog_context=(p_ctx if isinstance(p_ctx, int) and p_ctx > 0 else None),
-            catalog_reasoning=(p_reasoning if isinstance(p_reasoning, bool) else None),
+            catalog_context=(
+                (p_ctx if isinstance(p_ctx, int) and p_ctx > 0 else None)
+                or (p_pm.context_tokens if p_pm and p_pm.context_tokens > 0 else None)
+            ),
+            catalog_max_output=(
+                (p_max_out if isinstance(p_max_out, int) and p_max_out > 0 else None)
+                or (p_pm.max_output_tokens if p_pm and p_pm.max_output_tokens > 0 else None)
+            ),
+            catalog_reasoning=(
+                p_reasoning
+                if isinstance(p_reasoning, bool)
+                else (p_pm.reasoning if p_pm is not None else None)
+            ),
             catalog_thinking_level_map=(
-                p_thinking_map if isinstance(p_thinking_map, dict) else None
+                p_thinking_map
+                if isinstance(p_thinking_map, dict)
+                else (p_pm.thinking_level_map if p_pm is not None else None)
+            ),
+            catalog_input_modalities=(
+                p_mods
+                if isinstance(p_mods, list)
+                else (p_pm.input_modalities if p_pm is not None else None)
+            ),
+            catalog_pricing=(
+                p_pricing
+                if isinstance(p_pricing, dict)
+                else (p_pm.pricing if p_pm is not None else None)
             ),
         )
+        p_is_active = prof.id == active_id
+        p_allow_env = (
+            prof.auth_type == "api_key"
+            and p_preset is not None
+            and _same_host_as_preset(prof.base_url, p_preset)
+        )
+        p_effective_key = (
+            config.llm_api_key
+            if p_is_active
+            else (
+                ""
+                if prof.auth_type == "none"
+                else (
+                    prof.api_key
+                    or (prof.oauth_token if prof.auth_type == "oauth" else "")
+                    or (_env_api_key(prof.provider, "llm") if p_allow_env else "")
+                )
+            )
+        )
+        if p_is_active:
+            p_configured = config.llm_configured
+        elif prof.auth_type == "oauth":
+            # 与全局 OAuth 过期逻辑保持一致：对齐主配置中共享的 OAuth 令牌与刷新器字段。
+            p_effective_oauth = replace(
+                prof,
+                oauth_token=prof.oauth_token or config.llm_oauth_token,
+                oauth_expires_at=(
+                    prof.oauth_expires_at
+                    if prof.oauth_expires_at is not None
+                    else config.llm_oauth_expires_at
+                ),
+                oauth_refresher=prof.oauth_refresher or config.llm_oauth_refresher,
+            )
+            p_configured = p_effective_oauth.configured
+            p_effective_key = (
+                p_effective_key
+                or config.llm_oauth_token
+            )
+        else:
+            p_configured = prof.configured or (
+                p_allow_env and bool(prof.base_url and prof.model and _env_api_key(prof.provider, "llm"))
+            )
         profile_views.append(
             LLMProfileView(
                 id=prof.id,
@@ -901,18 +1125,21 @@ def view_of(config: AIConfig) -> AIConfigView:
                 base_url=prof.base_url,
                 model=prof.model,
                 models=list(prof.models),
-                api_key_set=bool(prof.api_key or _env_api_key(prof.provider, "llm")),
-                api_key_hint=_mask(prof.api_key or _env_api_key(prof.provider, "llm")),
+                api_key_set=bool(p_effective_key),
+                api_key_hint=_mask(p_effective_key),
                 protocol=prof.protocol,
                 auth_type=prof.auth_type,
                 temperature=prof.temperature,
                 max_tokens=prof.max_tokens,
                 thinking_level=clamp_thinking_level(prof_caps, prof.thinking_level),
-                configured=prof.configured or bool(_env_api_key(prof.provider, "llm")),
-                active=(prof.id == active_id),
+                configured=p_configured,
+                active=p_is_active,
                 context_window=prof_caps.context_window,
                 is_reasoning=prof_caps.is_reasoning_model,
                 supported_thinking_levels=list(prof_caps.supported_thinking_levels),
+                input_modalities=list(prof_caps.input_modalities),
+                supports_vision=prof_caps.supports_vision,
+                pricing=prof_caps.pricing.to_dict() if prof_caps.pricing is not None else None,
             )
         )
     if not profile_views and config.llm_base_url and config.llm_model:
@@ -936,6 +1163,9 @@ def view_of(config: AIConfig) -> AIConfigView:
                 context_window=active_caps.context_window,
                 is_reasoning=active_caps.is_reasoning_model,
                 supported_thinking_levels=list(active_caps.supported_thinking_levels),
+                input_modalities=list(active_caps.input_modalities),
+                supports_vision=active_caps.supports_vision,
+                pricing=active_caps.pricing.to_dict() if active_caps.pricing is not None else None,
             )
         )
 
@@ -955,9 +1185,13 @@ def view_of(config: AIConfig) -> AIConfigView:
             protocol=config.llm_protocol,
             auth_type=config.llm_auth_type,
             thinking_level=active_thinking,
+            thinking_budgets=dict(getattr(config, "thinking_budgets", None) or {}),
             context_window=active_caps.context_window,
             is_reasoning=active_caps.is_reasoning_model,
             supported_thinking_levels=list(active_caps.supported_thinking_levels),
+            input_modalities=list(active_caps.input_modalities),
+            supports_vision=active_caps.supports_vision,
+            pricing=active_caps.pricing.to_dict() if active_caps.pricing is not None else None,
             role_models=dict(config.role_models),
         ),
         llm_profiles=profile_views,

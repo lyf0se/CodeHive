@@ -78,6 +78,20 @@ export function ContextBreakdown({ stats }: { stats: ContextStats }) {
           </span>
         </div>
       </div>
+      {(stats.cache_read_tokens ?? 0) > 0 || (stats.cost_usd ?? 0) > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-1.5 font-mono text-micro text-slate-400">
+          {(stats.cache_read_tokens ?? 0) > 0 ? (
+            <span>
+              {t("ctx.cacheRead")}: {formatNumber(stats.cache_read_tokens ?? 0)}
+            </span>
+          ) : null}
+          {(stats.cost_usd ?? 0) > 0 ? (
+            <span data-testid="context-cost-usd" className="text-slate-300">
+              {t("ctx.cost")}: ${(stats.cost_usd ?? 0).toFixed(4)}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       <p className="font-mono text-micro text-slate-600">
         {stats.model || "—"} · {stats.conversation_id.slice(0, 8)}
       </p>

@@ -31,7 +31,7 @@ from app.ai.types import (
 )
 from app.agent.extensions.api import ExtensionContext
 from app.agent.extensions.runner import ExtensionRunner
-from app.agent.tools.base import ToolRegistry
+from app.agent.tools.base import _ACTIVE_TOOL_CALL_ID, ToolRegistry
 
 from .events import (
     AgentEndEvent,
@@ -77,67 +77,80 @@ async def _execute_single_tool(
 ) -> tuple[ToolResultBlock, float]:
     started = time.perf_counter()
     active_call = call
+    token = _ACTIVE_TOOL_CALL_ID.set(call.id)
 
-    if extensions is not None and ctx is not None:
-        decision = await extensions.emit_tool_call(call, ctx)
-        if decision.block:
-            blocked = ToolResultBlock(
-                tool_call_id=call.id,
-                tool_name=call.name,
-                content=json.dumps(
-                    {"ok": False, "error": decision.reason or "blocked by guard"},
-                    ensure_ascii=False,
-                ),
-                is_error=True,
-                details={"blocked": True, "reason": decision.reason},
-            )
-            return blocked, time.perf_counter() - started
-        if decision.modified_args is not None:
-            active_call = ToolCallBlock(
-                id=call.id,
-                name=call.name,
-                arguments=dict(decision.modified_args),
-                raw_arguments=call.raw_arguments,
-            )
+    try:
+        if extensions is not None and ctx is not None:
+            decision = await extensions.emit_tool_call(call, ctx)
+            if decision.block:
+                blocked = ToolResultBlock(
+                    tool_call_id=call.id,
+                    tool_name=call.name,
+                    content=json.dumps(
+                        {"ok": False, "error": decision.reason or "blocked by guard"},
+                        ensure_ascii=False,
+                    ),
+                    is_error=True,
+                    details={"blocked": True, "reason": decision.reason},
+                )
+                return blocked, time.perf_counter() - started
+            if decision.modified_args is not None:
+                active_call = ToolCallBlock(
+                    id=call.id,
+                    name=call.name,
+                    arguments=dict(decision.modified_args),
+                    raw_arguments=call.raw_arguments,
+                )
 
-    tool_def = registry.get(active_call.name)
-    if tool_def is None:
-        result = ToolResultBlock(
-            tool_call_id=active_call.id,
-            tool_name=active_call.name,
-            content=json.dumps(
-                {"ok": False, "error": f"unknown tool: {active_call.name}"},
-                ensure_ascii=False,
-            ),
-            is_error=True,
-        )
-    else:
-        try:
-            exec_res = await tool_def.execute(dict(active_call.arguments), ctx)
-            result = ToolResultBlock(
-                tool_call_id=active_call.id,
-                tool_name=active_call.name,
-                content=exec_res.content,
-                is_error=exec_res.is_error,
-                details=dict(exec_res.details),
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
+        tool_def = registry.get(active_call.name)
+        if tool_def is None:
             result = ToolResultBlock(
                 tool_call_id=active_call.id,
                 tool_name=active_call.name,
                 content=json.dumps(
-                    {"ok": False, "error": f"{type(exc).__name__}: {exc}"},
+                    {"ok": False, "error": f"unknown tool: {active_call.name}"},
                     ensure_ascii=False,
                 ),
                 is_error=True,
             )
+        else:
+            try:
+                exec_res = await tool_def.execute(dict(active_call.arguments), ctx)
+                result = ToolResultBlock(
+                    tool_call_id=active_call.id,
+                    tool_name=active_call.name,
+                    content=exec_res.content,
+                    is_error=exec_res.is_error,
+                    details=dict(exec_res.details),
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                result = ToolResultBlock(
+                    tool_call_id=active_call.id,
+                    tool_name=active_call.name,
+                    content=json.dumps(
+                        {"ok": False, "error": f"{type(exc).__name__}: {exc}"},
+                        ensure_ascii=False,
+                    ),
+                    is_error=True,
+                )
 
-    if extensions is not None and ctx is not None:
-        result = await extensions.emit_tool_result(active_call, result, ctx)
+        if extensions is not None and ctx is not None:
+            result = await extensions.emit_tool_result(active_call, result, ctx)
 
-    return result, time.perf_counter() - started
+        return result, time.perf_counter() - started
+    finally:
+        _ACTIVE_TOOL_CALL_ID.reset(token)
+        if ctx is not None:
+            approved_val = ctx.state.get("approved_dangerous_once")
+            if isinstance(approved_val, set):
+                approved_val.discard(f"{call.id}:{call.name}")
+                approved_val.discard(call.name)
+                if not approved_val:
+                    ctx.state.pop("approved_dangerous_once", None)
+            elif approved_val in {f"{call.id}:{call.name}", call.name}:
+                ctx.state.pop("approved_dangerous_once", None)
 
 
 def _drain_queue(queue: deque[AgentMessage] | None) -> list[AgentMessage]:
@@ -197,10 +210,12 @@ async def run_agent_loop(
     target_provider: str = "",
     target_model: str = "",
     target_protocol: str = "openai",
+    supports_vision: bool = True,
 ) -> AsyncIterator[AgentEvent]:
     """执行完整双层代理循环，实时产出生生命周期事件。"""
     total_usage = Usage()
     turn_index = 0
+    pending_trigger_messages: list[AgentMessage] = []
     read_sem = asyncio.Semaphore(_DEFAULT_READ_CONCURRENCY)
     tool_schemas = registry.schemas(allowed_tools)
 
@@ -228,7 +243,11 @@ async def run_agent_loop(
             turn_index += 1
             turn_usage = Usage()
             turn_messages: list[AgentMessage] = []
-            yield TurnStartEvent(turn_index=turn_index)
+            yield TurnStartEvent(
+                turn_index=turn_index,
+                trigger_messages=tuple(pending_trigger_messages),
+            )
+            pending_trigger_messages = []
 
             if extensions is not None and ctx is not None:
                 transformed_start = await extensions.emit_before_agent_start(messages, ctx)
@@ -239,10 +258,14 @@ async def run_agent_loop(
                 ctx.system_prompt if (ctx is not None and ctx.system_prompt) else system_prompt
             )
             rounds_limit = max(1, int(max_rounds))
-            last_assistant_has_text = False
 
             for round_idx in range(1, rounds_limit + 1):
                 if abort_event is not None and abort_event.is_set():
+                    if extensions is not None and ctx is not None:
+                        await extensions.emit_turn_end(turn_messages, ctx)
+                    yield TurnEndEvent(
+                        turn_index=turn_index, usage=turn_usage, messages=turn_messages
+                    )
                     yield AgentEndEvent(total_usage=total_usage, aborted=True)
                     return
 
@@ -252,11 +275,15 @@ async def run_agent_loop(
                     turn_messages.append(steer_msg)
 
                 ctx_messages = await transform_context(messages, extensions, ctx)
+                # 75% 压缩触发后必须把压缩后的序列写回主消息列表，防止后续每轮循环反复重触发。
+                if ctx is not None and ctx.state.pop("compacted_this_round", False):
+                    messages[:] = ctx_messages
                 llm_messages = convert_to_llm(
                     ctx_messages,
                     target_provider=target_provider,
                     target_model=target_model,
                     target_protocol=target_protocol,
+                    supports_vision=supports_vision,
                 )
 
                 placeholder = AgentMessage.assistant()
@@ -282,10 +309,20 @@ async def run_agent_loop(
                         stream_err = ev
 
                 if stream_err is not None:
+                    if abort_event is not None and abort_event.is_set():
+                        if extensions is not None and ctx is not None:
+                            await extensions.emit_turn_end(turn_messages, ctx)
+                        yield TurnEndEvent(
+                            turn_index=turn_index, usage=turn_usage, messages=turn_messages
+                        )
+                        yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                        return
                     yield ErrorEvent(
                         error=stream_err.error,
                         details={"status_code": stream_err.status_code},
                     )
+                    if extensions is not None and ctx is not None:
+                        await extensions.emit_turn_end(turn_messages, ctx)
                     yield TurnEndEvent(
                         turn_index=turn_index, usage=turn_usage, messages=turn_messages
                     )
@@ -294,6 +331,8 @@ async def run_agent_loop(
 
                 if stream_end is None:
                     yield ErrorEvent(error="model stream ended without completion event")
+                    if extensions is not None and ctx is not None:
+                        await extensions.emit_turn_end(turn_messages, ctx)
                     yield TurnEndEvent(
                         turn_index=turn_index, usage=turn_usage, messages=turn_messages
                     )
@@ -312,7 +351,18 @@ async def run_agent_loop(
                 )
 
                 calls = assistant_msg.tool_calls()
-                last_assistant_has_text = bool(assistant_msg.text_content().strip())
+
+                if (
+                    stream_end.stop_reason == "aborted"
+                    or (abort_event is not None and abort_event.is_set())
+                ):
+                    if extensions is not None and ctx is not None:
+                        await extensions.emit_turn_end(turn_messages, ctx)
+                    yield TurnEndEvent(
+                        turn_index=turn_index, usage=turn_usage, messages=turn_messages
+                    )
+                    yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                    return
 
                 if not calls:
                     # 模型未发起工具调用时，先检查是否有新到达的 steering 插话
@@ -321,8 +371,11 @@ async def run_agent_loop(
                         for steer_msg in steered:
                             _record_msg(steer_msg)
                             turn_messages.append(steer_msg)
-                        continue
-                    break
+                        if round_idx < rounds_limit:
+                            continue
+                        # 末轮收到 steering 时落入末轮无工具响应分支继续作答，避免吞掉插话。
+                    else:
+                        break
 
                 # 执行工具批次：连续只读段并发，写/执行工具串行屏障
                 batches = _partition_tool_batches(calls, registry)
@@ -330,6 +383,11 @@ async def run_agent_loop(
 
                 for batch_idx, (is_ro_batch, batch_calls) in enumerate(batches):
                     if abort_event is not None and abort_event.is_set():
+                        if extensions is not None and ctx is not None:
+                            await extensions.emit_turn_end(turn_messages, ctx)
+                        yield TurnEndEvent(
+                            turn_index=turn_index, usage=turn_usage, messages=turn_messages
+                        )
                         yield AgentEndEvent(total_usage=total_usage, aborted=True)
                         return
 
@@ -405,21 +463,39 @@ async def run_agent_loop(
                         break
 
                 if interrupted_by_steer:
-                    continue
+                    if round_idx < rounds_limit:
+                        continue
+                    for steer_msg in _drain_queue(steering_queue):
+                        _record_msg(steer_msg)
+                        turn_messages.append(steer_msg)
 
-                # 到达最大轮次且仍以工具调用结束：用 tool_choice="none" 强制汇总最终答复
-                if round_idx == rounds_limit and not last_assistant_has_text:
-                    nudge_msg = AgentMessage.reminder(_FORCE_ANSWER_REMINDER, source="max_rounds")
-                    _record_msg(nudge_msg)
-                    turn_messages.append(nudge_msg)
+                # 到达最大轮次且仍以工具调用结束（或末轮刚收到 steering）：用 tool_choice="none" 强制汇总最终答复
+                if round_idx == rounds_limit:
+                    if abort_event is not None and abort_event.is_set():
+                        if extensions is not None and ctx is not None:
+                            await extensions.emit_turn_end(turn_messages, ctx)
+                        yield TurnEndEvent(
+                            turn_index=turn_index, usage=turn_usage, messages=turn_messages
+                        )
+                        yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                        return
+                    if calls:
+                        nudge_msg = AgentMessage.reminder(_FORCE_ANSWER_REMINDER, source="max_rounds")
+                        _record_msg(nudge_msg)
+                        turn_messages.append(nudge_msg)
                     ctx_messages = await transform_context(messages, extensions, ctx)
+                    if ctx is not None and ctx.state.pop("compacted_this_round", False):
+                        messages[:] = ctx_messages
                     llm_messages = convert_to_llm(
                         ctx_messages,
                         target_provider=target_provider,
                         target_model=target_model,
                         target_protocol=target_protocol,
+                        supports_vision=supports_vision,
                     )
                     yield MessageStartEvent(message=AgentMessage.assistant())
+                    force_end: StreamEnd | None = None
+                    force_err: StreamError | None = None
                     async for ev in _call_provider_stream(
                         provider,
                         llm_messages,
@@ -432,15 +508,57 @@ async def run_agent_loop(
                         if isinstance(ev, (ThinkingDelta, TextDelta)):
                             yield MessageUpdateEvent(stream_event=ev)
                         elif isinstance(ev, StreamEnd):
-                            turn_usage = turn_usage + ev.usage
-                            total_usage = total_usage + ev.usage
-                            _record_msg(ev.message)
-                            turn_messages.append(ev.message)
-                            yield MessageEndEvent(
-                                message=ev.message,
-                                usage=ev.usage,
-                                stop_reason=ev.stop_reason,
+                            force_end = ev
+                        elif isinstance(ev, StreamError):
+                            force_err = ev
+                    if force_err is not None:
+                        if abort_event is not None and abort_event.is_set():
+                            if extensions is not None and ctx is not None:
+                                await extensions.emit_turn_end(turn_messages, ctx)
+                            yield TurnEndEvent(
+                                turn_index=turn_index, usage=turn_usage, messages=turn_messages
                             )
+                            yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                            return
+                        yield ErrorEvent(
+                            error=force_err.error,
+                            details={"status_code": force_err.status_code},
+                        )
+                        if extensions is not None and ctx is not None:
+                            await extensions.emit_turn_end(turn_messages, ctx)
+                        yield TurnEndEvent(
+                            turn_index=turn_index, usage=turn_usage, messages=turn_messages
+                        )
+                        yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                        return
+                    if force_end is None:
+                        yield ErrorEvent(error="model stream ended without completion event")
+                        if extensions is not None and ctx is not None:
+                            await extensions.emit_turn_end(turn_messages, ctx)
+                        yield TurnEndEvent(
+                            turn_index=turn_index, usage=turn_usage, messages=turn_messages
+                        )
+                        yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                        return
+                    turn_usage = turn_usage + force_end.usage
+                    total_usage = total_usage + force_end.usage
+                    _record_msg(force_end.message)
+                    turn_messages.append(force_end.message)
+                    yield MessageEndEvent(
+                        message=force_end.message,
+                        usage=force_end.usage,
+                        stop_reason=force_end.stop_reason,
+                    )
+                    if force_end.stop_reason == "aborted" or (
+                        abort_event is not None and abort_event.is_set()
+                    ):
+                        if extensions is not None and ctx is not None:
+                            await extensions.emit_turn_end(turn_messages, ctx)
+                        yield TurnEndEvent(
+                            turn_index=turn_index, usage=turn_usage, messages=turn_messages
+                        )
+                        yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                        return
 
             if extensions is not None and ctx is not None:
                 await extensions.emit_turn_end(turn_messages, ctx)
@@ -452,6 +570,7 @@ async def run_agent_loop(
                 break
             for item in next_follow_ups:
                 _record_msg(item)
+            pending_trigger_messages = list(next_follow_ups)
 
         yield AgentEndEvent(total_usage=total_usage, aborted=False)
     except asyncio.CancelledError:

@@ -11,7 +11,9 @@ import asyncio
 import json
 import logging
 import time
+import uuid
 from collections.abc import AsyncIterator, Sequence
+from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -23,7 +25,10 @@ from app.core import metrics
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.core.security import redact_secrets
+from app.ai.capabilities import calculate_usage_cost
+from app.ai.runtime import current as current_ai_config
 from app.ai.stream import HttpModelProvider, ModelProvider
+from app.services.ai_settings_service import resolve_config_for_session
 from app.ai.types import AgentMessage, TextDelta, ThinkingDelta
 from app.agent.agent import AgentRuntime
 from app.agent.events import (
@@ -32,6 +37,7 @@ from app.agent.events import (
     MessageUpdateEvent,
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
+    TurnStartEvent,
 )
 from app.agent.extensions.api import Extension
 from app.agent.extensions.builtin import create_default_extensions
@@ -65,10 +71,116 @@ def _merge_chat_citations(base: list[Any], extra: list[dict[str, Any]]) -> list[
     return _merge_citations(base, extra)
 
 
+def _hydrate_session_images(
+    messages: Sequence[AgentMessage],
+    *,
+    workspace_id: Any = None,
+) -> list[AgentMessage]:
+    """为从 JSONL 会话树恢复的消息回填仅存引用的图片附件 Base64 数据。"""
+    if workspace_id is None:
+        return list(messages)
+    from app.ai.types import ImageBlock
+    from app.services.chat.attachments import load_image_block
+
+    hydrated: list[AgentMessage] = []
+    for msg in messages:
+        has_unloaded_img = msg.role == "user" and any(
+            isinstance(b, ImageBlock) and not b.data and b.attachment_id for b in msg.blocks
+        )
+        if not has_unloaded_img:
+            hydrated.append(msg)
+            continue
+        new_blocks = []
+        changed = False
+        for blk in msg.blocks:
+            if isinstance(blk, ImageBlock) and not blk.data and blk.attachment_id:
+                loaded = load_image_block(workspace_id, {"id": blk.attachment_id, "name": blk.name})
+                if loaded is not None:
+                    new_blocks.append(loaded)
+                    changed = True
+                    continue
+            new_blocks.append(blk)
+        if not changed:
+            hydrated.append(msg)
+        else:
+            hydrated.append(
+                AgentMessage(
+                    id=msg.id,
+                    role=msg.role,
+                    blocks=new_blocks,
+                    timestamp=msg.timestamp,
+                    custom_type=msg.custom_type,
+                    metadata=dict(msg.metadata),
+                    model_visible=msg.model_visible,
+                )
+            )
+    return hydrated
+
+
+def _resolve_initial_session_messages(
+    prepared: PreparedChat,
+    runtime: AgentRuntime,
+    db_conv_msgs: list[AgentMessage],
+) -> list[AgentMessage]:
+    """统一以 JSONL SessionTree 作为模型上下文真相，并确保 user 消息与无损分支同步落盘。"""
+    if not db_conv_msgs:
+        return []
+    user_msg_id = str(getattr(prepared, "user_message_id", "") or "").strip()
+    has_current_user = db_conv_msgs[-1].role == "user"
+    db_history = db_conv_msgs[:-1] if has_current_user else list(db_conv_msgs)
+    current_user = db_conv_msgs[-1] if has_current_user else None
+    if current_user is not None and user_msg_id and not current_user.metadata.get("message_id"):
+        current_user.metadata["message_id"] = user_msg_id
+
+    store = getattr(runtime, "session_store", None)
+    if store is None:
+        return db_conv_msgs
+
+    branched_to_target = False
+    if getattr(prepared, "is_edit_or_regenerate", False) and user_msg_id:
+        target_entry = runtime.session.find_entry_for_db_message(user_msg_id)
+        if target_entry is not None:
+            store.branch(target_entry.parent_id)
+            branched_to_target = True
+    elif user_msg_id:
+        # 若上次运行中途报错或取消导致尾部残留同 ID 的孤立 user 节点，先回退再追加以避免重复。
+        last_msg = runtime.session.last_message_entry()
+        if last_msg is not None:
+            raw_msg = last_msg.payload.get("message") or {}
+            meta = raw_msg.get("metadata") if isinstance(raw_msg, dict) else {}
+            if (
+                isinstance(raw_msg, dict)
+                and raw_msg.get("role") == "user"
+                and isinstance(meta, dict)
+                and str(meta.get("message_id") or "") == user_msg_id
+            ):
+                store.branch(last_msg.parent_id)
+                branched_to_target = True
+
+    session_history = _hydrate_session_images(
+        runtime.session.build_messages(), workspace_id=prepared.workspace_id
+    )
+    if session_history or branched_to_target:
+        resolved_history = session_history
+    else:
+        for hist_msg in db_history:
+            runtime._append_to_session(hist_msg)
+        resolved_history = db_history
+
+    if current_user is not None:
+        runtime._append_to_session(current_user)
+        return [*resolved_history, current_user]
+    return resolved_history
+
+
 def _split_prepared_messages(
     raw_messages: list[dict[str, Any]],
+    *,
+    workspace_id: Any = None,
 ) -> tuple[str, list[AgentMessage]]:
     """把 ``PreparedChat.messages`` 拆分为顶层 ``system_prompt`` 与内部 ``AgentMessage`` 列表。"""
+    from app.services.chat.attachments import load_image_block
+
     system_parts: list[str] = []
     conv_messages: list[AgentMessage] = []
     for item in raw_messages:
@@ -78,10 +190,22 @@ def _split_prepared_messages(
             if content.strip():
                 system_parts.append(content.strip())
             continue
+        msg_id = str(item.get("message_id") or "").strip()
+        meta = {"message_id": msg_id} if msg_id else {}
         if role == "assistant":
-            conv_messages.append(AgentMessage.assistant(text=content))
+            conv_messages.append(AgentMessage.assistant(text=content, metadata=meta))
         else:
-            conv_messages.append(AgentMessage.user(content))
+            raw_atts = item.get("attachments")
+            img_blocks = []
+            if workspace_id is not None and isinstance(raw_atts, list):
+                for att in raw_atts:
+                    if isinstance(att, dict):
+                        blk = load_image_block(workspace_id, att)
+                        if blk is not None:
+                            img_blocks.append(blk)
+            conv_messages.append(
+                AgentMessage.user(content, images=img_blocks or None, metadata=meta)
+            )
     return "\n\n".join(system_parts), conv_messages
 
 
@@ -134,6 +258,26 @@ def _summarize_tool_result(content: str, is_error: bool) -> str:
     return ("error" if is_error else "ok")[:160]
 
 
+def _resolve_session_provider(
+    prepared: PreparedChat,
+    provider: ModelProvider | None = None,
+) -> ModelProvider:
+    """按会话模型/供应商/思考深度构造统一 Provider，确保运行与计费口径一致。"""
+    if provider is not None:
+        return provider
+    session_cfg = resolve_config_for_session(
+        current_ai_config(),
+        profile_id=getattr(prepared, "model_profile_id", ""),
+        provider=getattr(prepared, "model_provider", ""),
+        model=getattr(prepared, "model_id", ""),
+        thinking_level=getattr(prepared, "thinking_level", None),
+    )
+    try:
+        return HttpModelProvider(config=session_cfg)
+    except TypeError:
+        return HttpModelProvider()
+
+
 def build_chat_runtime(
     prepared: PreparedChat,
     *,
@@ -143,18 +287,25 @@ def build_chat_runtime(
 ) -> AgentRuntime:
     """基于 ``PreparedChat`` 构造隔离的 ``AgentRuntime`` 实例（默认挂载 M2 工程保障扩展）。"""
     root = Path(prepared.root or ".").resolve()
+    # Worktree 会话的 JSONL 树统一存储在主工作区目录下，确保历史与恢复视图一致。
+    session_root = Path(
+        getattr(prepared, "workspace_root", "") or prepared.root or "."
+    ).resolve()
     conv_id = str(prepared.conversation_id)
-    session_path = default_session_file(conv_id, workspace_root=root)
+    session_path = default_session_file(conv_id, workspace_root=session_root)
     session_store = JsonlSessionStore(session_path, session_id=conv_id)
     registry = register_core_tools(ToolRegistry())
-    system_prompt, _ = _split_prepared_messages(prepared.messages)
+    system_prompt, _ = _split_prepared_messages(
+        prepared.messages, workspace_id=prepared.workspace_id
+    )
     active_extensions = (
         list(extensions) if extensions is not None else create_default_extensions()
     )
+    active_provider = _resolve_session_provider(prepared, provider)
 
     return AgentRuntime(
         workspace_root=root,
-        provider=provider or HttpModelProvider(),
+        provider=active_provider,
         session_store=session_store,
         registry=registry,
         extensions=active_extensions,
@@ -164,6 +315,109 @@ def build_chat_runtime(
         ui_bridge=ui_bridge or get_ui_bridge(),
         max_rounds=max(1, int(settings.agent_max_tool_rounds)),
     )
+
+
+async def _persist_turn_assistant(
+    prepared: PreparedChat,
+    runtime: AgentRuntime | None,
+    content: str,
+    steps: list[dict[str, Any]],
+    todos: list[dict[str, Any]],
+    tool_citations: list[dict[str, Any]],
+    turn_checkpoint_id: str,
+    *,
+    follow_up_triggers: Sequence[AgentMessage] = (),
+    target_asst_entry_id: str = "",
+    turn_tokens_in: int = 0,
+    turn_tokens_out: int = 0,
+) -> tuple[Any, dict[str, Any]]:
+    """落库单个 Turn 的助手回答、绑定 SessionTree 的 DB ID 关联并对齐 follow_up 用户消息时间。"""
+    clean_content = sanitize_model_text(content)
+    citations = _merge_chat_citations(prepared.citations, tool_citations)
+    changed_files: list[dict[str, str]] = []
+    rewritten: list[Any] = []
+    unverified_refs: list[str] = []
+
+    async with SessionLocal() as session:
+        if prepared.index_job_id and prepared.root:
+            clean_content, rewritten = await normalize_citations(
+                session, prepared.index_job_id, clean_content, Path(prepared.root)
+            )
+            check = await verify_references(
+                session, prepared.index_job_id, clean_content, Path(prepared.root)
+            )
+            unverified_refs = list(check.unverified)
+        changed_files = await _collect_changed_files_safe(prepared)
+        save_stats = dict(prepared.context_stats)
+        if turn_tokens_in or turn_tokens_out:
+            save_stats["turn_tokens_in"] = max(0, int(turn_tokens_in))
+            save_stats["turn_tokens_out"] = max(0, int(turn_tokens_out))
+        elif save_stats.get("tokens_in") or save_stats.get("tokens_out"):
+            save_stats["turn_tokens_in"] = 0
+            save_stats["turn_tokens_out"] = 0
+        message = await _save_assistant_db(
+            session,
+            prepared.conversation_id,
+            clean_content,
+            citations,
+            save_stats,
+            steps=steps,
+            todos=todos,
+            changed_files=changed_files,
+        )
+        # 若后续 follow_up 用户消息先行写入 Postgres，将其时间戳推进到上一轮助手回复之后保证排序正确。
+        if follow_up_triggers and hasattr(session, "get") and hasattr(session, "commit"):
+            from app.models.chat import Message as ChatMessageModel
+
+            base_ts = getattr(message, "created_at", None)
+            adjusted = False
+            if base_ts is not None:
+                for idx, trig in enumerate(follow_up_triggers):
+                    raw_mid = str((trig.metadata or {}).get("message_id") or "").strip()
+                    if not raw_mid:
+                        continue
+                    try:
+                        trig_uuid = uuid.UUID(raw_mid)
+                    except ValueError:
+                        continue
+                    db_trig = await session.get(ChatMessageModel, trig_uuid)
+                    target_ts = base_ts + timedelta(milliseconds=idx + 1)
+                    if db_trig is not None and (
+                        db_trig.created_at is None or db_trig.created_at <= base_ts
+                    ):
+                        db_trig.created_at = target_ts
+                        adjusted = True
+            if adjusted:
+                await session.commit()
+
+    msg_id = str(getattr(message, "id", "") or "")
+    if runtime is not None and msg_id:
+        entry_id = target_asst_entry_id
+        if not entry_id:
+            last_asst = runtime.session.last_message_entry(role="assistant")
+            entry_id = last_asst.id if last_asst is not None else ""
+        if entry_id:
+            runtime._append_entry(
+                "custom",
+                {
+                    "type": "db_message_link",
+                    "entry_id": entry_id,
+                    "message_id": msg_id,
+                },
+            )
+
+    done_payload: dict[str, Any] = {
+        "conversation_id": str(prepared.conversation_id),
+        "message_id": msg_id,
+        "citations": [c.model_dump() for c in citations],
+        "unverified_refs": unverified_refs,
+        "content": clean_content,
+        "rewritten_refs": len(rewritten),
+        "changed_files": changed_files,
+    }
+    if turn_checkpoint_id:
+        done_payload["turn_checkpoint_id"] = turn_checkpoint_id
+    return message, done_payload
 
 
 async def _collect_changed_files_safe(prepared: PreparedChat) -> list[dict[str, str]]:
@@ -215,8 +469,16 @@ async def stream_chat_events(
     provider: ModelProvider | None = None,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     """执行聊天问答并逐条产出兼容前端的 ``(event, payload)`` 流。"""
-    active_provider = provider or HttpModelProvider()
-    active_runtime = runtime or build_chat_runtime(prepared, provider=active_provider)
+    if runtime is not None:
+        active_runtime = runtime
+        active_provider = (
+            provider
+            or getattr(runtime, "provider", None)
+            or _resolve_session_provider(prepared)
+        )
+    else:
+        active_provider = _resolve_session_provider(prepared, provider)
+        active_runtime = build_chat_runtime(prepared, provider=active_provider)
 
     yield (
         "meta",
@@ -235,6 +497,9 @@ async def stream_chat_events(
     todos: list[dict[str, Any]] = [dict(t) for t in (prepared.initial_todos or [])]
     turn_checkpoint_id = ""
     persisted = False
+    last_turn_asst_entry_id = ""
+    turn_tokens_in = 0
+    turn_tokens_out = 0
 
     if todos:
         yield "todo", {"items": list(todos)}
@@ -246,7 +511,10 @@ async def stream_chat_events(
         content = _fallback_hits_answer(prepared.hits)
         yield "delta", {"text": content}
     else:
-        _, initial_msgs = _split_prepared_messages(prepared.messages)
+        _, db_conv_msgs = _split_prepared_messages(
+            prepared.messages, workspace_id=prepared.workspace_id
+        )
+        initial_msgs = _resolve_initial_session_messages(prepared, active_runtime, db_conv_msgs)
         merged_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
 
         async def _emit_ui(req: PendingRequest) -> None:
@@ -255,13 +523,17 @@ async def stream_chat_events(
         def _emit_custom(ev_name: str, ev_payload: dict[str, Any]) -> None:
             merged_queue.put_nowait(("custom", (ev_name, ev_payload)))
 
-        active_runtime.ui.set_emitter(_emit_ui)
+        conv_key = str(prepared.conversation_id or "")
+        active_runtime.ui.register_emitter(conv_key, _emit_ui)
         last_assistant_text = ""
 
         async def _producer() -> None:
             try:
+                mcp_root = Path(
+                    getattr(prepared, "workspace_root", "") or prepared.root or "."
+                ).resolve()
                 mcp_mapping = await load_mcp_tools_into_registry(
-                    active_runtime.workspace_root, active_runtime.registry
+                    mcp_root, active_runtime.registry
                 )
                 async for ev in active_runtime.prompt(
                     initial_messages=initial_msgs,
@@ -312,6 +584,78 @@ async def stream_chat_events(
                     break
 
                 ev = payload_obj
+                if isinstance(ev, TurnStartEvent):
+                    # 仅当新一轮由用户真实 follow_up 触发时才切分持久化与前端气泡；
+                    # loop_guard 等内部 reminder（如 soft_verify_gate）归属同一助手回合，保留现有步骤与 checkpoint。
+                    user_follow_ups = [
+                        m
+                        for m in ev.trigger_messages
+                        if m.role == "user"
+                        and str((m.metadata or {}).get("delivery") or "") == "follow_up"
+                    ]
+                    if ev.turn_index > 1 and user_follow_ups:
+                        if not content:
+                            content = last_assistant_text or last_tool_round_text
+                        if prepared.workspace_id is not None:
+                            try:
+                                await get_index_scheduler().flush_now(prepared.workspace_id)
+                            except Exception:
+                                logger.debug("flush index scheduler failed", exc_info=True)
+                        try:
+                            turn_msg, turn_done_payload = await _persist_turn_assistant(
+                                prepared,
+                                active_runtime,
+                                content,
+                                steps,
+                                todos,
+                                tool_citations,
+                                turn_checkpoint_id,
+                                follow_up_triggers=user_follow_ups,
+                                target_asst_entry_id=last_turn_asst_entry_id,
+                                turn_tokens_in=turn_tokens_in,
+                                turn_tokens_out=turn_tokens_out,
+                            )
+                        except Exception:
+                            metrics.record("chat.persist_failed")
+                            logger.exception("could not persist turn assistant message")
+                            yield "error", {"message": "回答已生成，但保存失败。"}
+                            return
+                        yield (
+                            "persisted",
+                            {"message_id": str(turn_msg.id), "turn_index": ev.turn_index - 1},
+                        )
+                        yield "turn_done", turn_done_payload
+                        trigger_ids = [
+                            str((m.metadata or {}).get("message_id") or "")
+                            for m in user_follow_ups
+                            if str((m.metadata or {}).get("message_id") or "")
+                        ]
+                        yield (
+                            "turn_start",
+                            {"turn_index": ev.turn_index, "user_message_ids": trigger_ids},
+                        )
+                        content = ""
+                        steps = []
+                        tool_citations = []
+                        turn_checkpoint_id = ""
+                        persisted = False
+                        round_seq = 0
+                        round_thinking_chunks.clear()
+                        round_thinking_start = None
+                        round_text_chunks.clear()
+                        last_assistant_text = ""
+                        last_tool_round_text = ""
+                        last_turn_asst_entry_id = ""
+                        turn_tokens_in = 0
+                        turn_tokens_out = 0
+                        if prepared.root and prepared.changes_before is not None:
+                            try:
+                                prepared.changes_before = await git_service.worktree_snapshot(
+                                    Path(prepared.root)
+                                )
+                            except Exception:
+                                logger.debug("refresh worktree snapshot failed", exc_info=True)
+                    continue
                 if isinstance(ev, MessageUpdateEvent):
                     se = ev.stream_event
                     if isinstance(se, ThinkingDelta) and se.delta:
@@ -376,12 +720,35 @@ async def stream_chat_events(
                     round_thinking_start = None
                     round_text_chunks.clear()
 
+                    last_asst = active_runtime.session.last_message_entry(role="assistant")
+                    if last_asst is not None:
+                        last_turn_asst_entry_id = last_asst.id
+
                     stats = prepared.context_stats
                     stats["tokens_in"] = stats.get("tokens_in", 0) + ev.usage.input_tokens
                     stats["tokens_out"] = stats.get("tokens_out", 0) + ev.usage.output_tokens
+                    turn_tokens_in += ev.usage.input_tokens
+                    turn_tokens_out += ev.usage.output_tokens
                     stats["cache_read_tokens"] = (
                         stats.get("cache_read_tokens", 0) + ev.usage.cache_read_tokens
                     )
+                    if hasattr(active_provider, "capabilities_for"):
+                        try:
+                            cap_pricing = active_provider.capabilities_for("chat").pricing
+                        except Exception:
+                            cap_pricing = None
+                        if cap_pricing is not None:
+                            cost_info = calculate_usage_cost(
+                                cap_pricing,
+                                input_tokens=ev.usage.input_tokens,
+                                output_tokens=ev.usage.output_tokens,
+                                cache_read_tokens=ev.usage.cache_read_tokens,
+                                cache_write_tokens=ev.usage.cache_write_tokens,
+                            )
+                            stats["cost_usd"] = round(
+                                float(stats.get("cost_usd") or 0.0) + cost_info["total_cost"],
+                                6,
+                            )
                 elif isinstance(ev, ToolExecutionStartEvent):
                     step_item = {
                         "id": ev.tool_call.id,
@@ -456,7 +823,7 @@ async def stream_chat_events(
                     await producer_task
                 except BaseException:
                     pass
-            active_runtime.ui.set_emitter(None)
+            active_runtime.ui.unregister_emitter(str(prepared.conversation_id or ""), _emit_ui)
 
     if prepared.workspace_id is not None:
         try:
@@ -469,33 +836,20 @@ async def stream_chat_events(
         yield "delta", {"text": content}
 
     content = sanitize_model_text(content)
-    citations = _merge_chat_citations(prepared.citations, tool_citations)
-    changed_files: list[dict[str, str]] = []
-    rewritten: list[Any] = []
-    unverified_refs: list[str] = []
-
     try:
-        async with SessionLocal() as session:
-            if prepared.index_job_id and prepared.root:
-                content, rewritten = await normalize_citations(
-                    session, prepared.index_job_id, content, Path(prepared.root)
-                )
-                check = await verify_references(
-                    session, prepared.index_job_id, content, Path(prepared.root)
-                )
-                unverified_refs = list(check.unverified)
-            changed_files = await _collect_changed_files_safe(prepared)
-            message = await _save_assistant_db(
-                session,
-                prepared.conversation_id,
-                content,
-                citations,
-                prepared.context_stats,
-                steps=steps,
-                todos=todos,
-                changed_files=changed_files,
-            )
-            persisted = True
+        message, done_payload = await _persist_turn_assistant(
+            prepared,
+            active_runtime if not prepared.direct_answer and active_provider.configured else None,
+            content,
+            steps,
+            todos,
+            tool_citations,
+            turn_checkpoint_id,
+            target_asst_entry_id=last_turn_asst_entry_id,
+            turn_tokens_in=turn_tokens_in,
+            turn_tokens_out=turn_tokens_out,
+        )
+        persisted = True
     except Exception:
         metrics.record("chat.persist_failed")
         logger.exception("could not persist assistant message")
@@ -503,17 +857,6 @@ async def stream_chat_events(
         return
 
     yield "persisted", {"message_id": str(message.id)}
-    done_payload: dict[str, Any] = {
-        "conversation_id": str(prepared.conversation_id),
-        "message_id": str(message.id),
-        "citations": [c.model_dump() for c in citations],
-        "unverified_refs": unverified_refs,
-        "content": content,
-        "rewritten_refs": len(rewritten),
-        "changed_files": changed_files,
-    }
-    if turn_checkpoint_id:
-        done_payload["turn_checkpoint_id"] = turn_checkpoint_id
     yield ("done", done_payload)
 
 

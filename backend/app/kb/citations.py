@@ -210,9 +210,11 @@ async def verify_references(
     def line_count_for(path: str) -> int | None:
         if path in line_counts:
             return line_counts[path]
-        count: int | None = known.get(path)
-        if not count and root is not None:
+        if root is not None:
+            # 传入磁盘工作区根时以真实文件为准；已删除文件绝不回退冷层索引，避免幽灵引用误判有效。
             count = _file_line_count(root, path)
+        else:
+            count = known.get(path)
         line_counts[path] = count
         return count
 

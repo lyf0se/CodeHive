@@ -9,11 +9,19 @@ import {
   type ChatApproval,
   type ChatQuestion,
   type ChatStep,
+  type ChatStreamDone,
   type ChatStreamHandlers,
   type ChatTodoItem,
   type ConversationStatus,
 } from "@/lib/api";
-import type { AIConfig, ChangedFile, ChatMessage, Citation } from "@/lib/types";
+import type {
+  AIConfig,
+  ChangedFile,
+  ChatAttachment,
+  ChatMessage,
+  Citation,
+  Conversation,
+} from "@/lib/types";
 import { useApprovalMode } from "@/store/approvalMode";
 import { useChatInteractions } from "@/store/chatInteractions";
 import { useIsolationModeStore } from "@/store/isolationMode";
@@ -38,10 +46,85 @@ import {
   type PendingConversation,
 } from "./conversationBridge";
 
+const ALLOWED_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_IMAGE_COUNT = 6;
+
+const MAX_IMAGE_DIMENSION = 2000;
+const AUTO_COMPRESS_THRESHOLD_BYTES = 3_500_000;
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () => reject(reader.error ?? new Error("read image failed"));
+    reader.readAsDataURL(file);
+  });
+}
+
+/** 对非 GIF 超大或高分辨率图片自动等比缩放并压缩转码，防止超过上游 5MB Base64 硬限制。 */
+async function compressImageIfNeeded(
+  file: File,
+): Promise<{ dataUrl: string; mimeType: string; name: string }> {
+  const rawMime = (file.type || "image/png").toLowerCase();
+  const origName = file.name || "image.png";
+  const rawDataUrl = await readFileAsDataUrl(file);
+  if (rawMime === "image/gif" || typeof window === "undefined") {
+    return { dataUrl: rawDataUrl, mimeType: rawMime, name: origName };
+  }
+  const createBitmap = globalThis.createImageBitmap;
+  if (typeof createBitmap !== "function" || typeof document === "undefined") {
+    return { dataUrl: rawDataUrl, mimeType: rawMime, name: origName };
+  }
+  try {
+    const bitmap = await createBitmap(file);
+    try {
+      const { width, height } = bitmap;
+      const maxEdge = Math.max(width, height);
+      const needsResize = maxEdge > MAX_IMAGE_DIMENSION;
+      const needsSizeShrink = file.size > AUTO_COMPRESS_THRESHOLD_BYTES;
+      if (!needsResize && !needsSizeShrink) {
+        return { dataUrl: rawDataUrl, mimeType: rawMime, name: origName };
+      }
+      const scale = needsResize ? MAX_IMAGE_DIMENSION / maxEdge : 1;
+      const targetW = Math.max(1, Math.round(width * scale));
+      const targetH = Math.max(1, Math.round(height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx2d = canvas.getContext("2d");
+      if (!ctx2d) {
+        return { dataUrl: rawDataUrl, mimeType: rawMime, name: origName };
+      }
+      ctx2d.drawImage(bitmap, 0, 0, targetW, targetH);
+      const compressed = canvas.toDataURL("image/jpeg", 0.85);
+      if (
+        compressed &&
+        compressed.startsWith("data:image/") &&
+        compressed.length < rawDataUrl.length
+      ) {
+        const nextName = origName.replace(/\.[^.]+$/, "") + ".jpg";
+        return { dataUrl: compressed, mimeType: "image/jpeg", name: nextName };
+      }
+    } finally {
+      bitmap.close?.();
+    }
+  } catch {
+    // 浏览器不支持或测试环境不可用时回退原始图片 Data URL
+  }
+  return { dataUrl: rawDataUrl, mimeType: rawMime, name: origName };
+}
+
 export interface UiMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  attachments?: ChatAttachment[];
   citations?: Citation[];
   unverified?: string[];
   injection?: string[];
@@ -61,17 +144,20 @@ export interface UiMessage {
 }
 
 function toUiMessage(item: ChatMessage): UiMessage {
+  const fallbackCheckpointId = ([...(item.steps ?? [])] as ChatStep[])
+    .reverse()
+    .find((step) => typeof step.checkpoint_id === "string" && step.checkpoint_id)
+    ?.checkpoint_id;
   return {
     id: item.id,
     role: item.role === "user" ? "user" : "assistant",
     content: item.content,
+    attachments: item.attachments,
     citations: item.citations,
     steps: item.steps,
     todos: item.todos,
     changedFiles: item.changed_files ?? [],
-    turnCheckpointId:
-      (item as ChatMessage & { turn_checkpoint_id?: string }).turn_checkpoint_id ??
-      undefined,
+    turnCheckpointId: fallbackCheckpointId ?? undefined,
     agentRunId: item.agent_run_id ?? undefined,
     runStatus: item.run_status ?? undefined,
   };
@@ -128,10 +214,13 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   const queryClient = useQueryClient();
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [input, setInput] = useState("");
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [uploadingAttachments, setUploadingAttachments] = useState(false);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [conversationQuery, setConversationQuery] = useState("");
   const [conversationLimit, setConversationLimit] = useState(50);
   const [pending, setPending] = useState(false);
+  const [queuePaused, setQueuePaused] = useState(false);
   // CR-18：消息游标分页——首屏只拉一页，"加载更早"按 before 游标回补。
   const [hasEarlier, setHasEarlier] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -150,6 +239,14 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   const abortRef = useRef<AbortController | null>(null);
   const lastEventIdRef = useRef<string | null>(null);
   const resolvedInteractionIdsRef = useRef<Set<string>>(new Set());
+  // 会话切换/新建代次标识，防止慢请求或异步压缩返回后误覆盖新会话状态。
+  const sessionEpochRef = useRef(0);
+  // 流执行实例令牌：区分 stop() 清空 abortRef 与新旧流并发重叠，避免遗漏复位 pending 或误杀新流。
+  const streamTokenRef = useRef(0);
+  // 记录 turn_start 携带的 trigger user_message_id 到新助手占位气泡 ID 的映射，精确定位插队顺序。
+  const turnStartBubbleByUserMsgIdRef = useRef<Map<string, string>>(new Map());
+  // 记录临时占位气泡 ID 到服务端正式 done.message_id 的别名映射，防止极快结束时 follow_up 定位失配。
+  const bubbleIdAliasRef = useRef<Map<string, string>>(new Map());
   // 新会话第一轮结束时，把 __new__ 队列迁到真实会话 id，避免排队消息丢失。
   const migrateQueueRef = useRef(false);
 
@@ -204,7 +301,8 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   };
 
   const stopAll = () => {
-    updateCurrentQueue(() => []);
+    // 停止当前流时保留用户尚未发送的排队消息，仅暂停自动出队，避免误清待发队列。
+    setQueuePaused(true);
     abort();
   };
 
@@ -212,13 +310,21 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     setMessages([]);
     setConversationId(null);
     setInput("");
+    setAttachments([]);
+    setUploadingAttachments(false);
     setPending(false);
+    setQueuePaused(false);
     setHasEarlier(false);
+    setLoadingEarlier(false);
     setInteraction(null);
     setConversationQuery("");
     setConversationLimit(50);
     lastEventIdRef.current = null;
     resolvedInteractionIdsRef.current.clear();
+    turnStartBubbleByUserMsgIdRef.current.clear();
+    bubbleIdAliasRef.current.clear();
+    sessionEpochRef.current += 1;
+    streamTokenRef.current += 1;
     migrateQueueRef.current = false;
     abortRef.current?.abort();
   }, [workspaceId]);
@@ -232,20 +338,29 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     invokeStream: (handlers: ChatStreamHandlers) => Promise<void>,
   ) => {
     setPending(true);
+    const streamToken = ++streamTokenRef.current;
+    turnStartBubbleByUserMsgIdRef.current.clear();
+    bubbleIdAliasRef.current.clear();
     const controller = new AbortController();
     abortRef.current = controller;
     let finished = false;
+    let currentAssistantId = assistantId;
+    let finalizedAssistantId: string | null = null;
+    let currentStartedAt = startedAt;
 
-    const patch = (changes: Partial<UiMessage>) =>
+    const patch = (changes: Partial<UiMessage>) => {
+      const targetId = currentAssistantId;
       setMessages((prev) =>
-        prev.map((item) => (item.id === assistantId ? { ...item, ...changes } : item)),
+        prev.map((item) => (item.id === targetId ? { ...item, ...changes } : item)),
       );
+    };
 
     // 流提前结束或被中止时：保留已到达内容或步骤，丢弃纯空占位气泡。
-    const settle = () =>
+    const settle = () => {
+      const targetId = finalizedAssistantId ?? currentAssistantId;
       setMessages((prev) =>
         prev.flatMap((item) => {
-          if (item.id !== assistantId) return [item];
+          if (item.id !== targetId) return [item];
           const hasContentOrSteps = Boolean(
             item.content ||
               (item.steps && item.steps.length > 0) ||
@@ -264,6 +379,71 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
           ];
         }),
       );
+    };
+
+    const finalizeAssistantMessage = (done: ChatStreamDone) => {
+      const targetId = currentAssistantId;
+      const turnStartedAt = currentStartedAt;
+      if (targetId && done.message_id && targetId !== done.message_id) {
+        bubbleIdAliasRef.current.set(targetId, done.message_id);
+      }
+      finalizedAssistantId = done.message_id;
+      setConversationId(done.conversation_id);
+      setInteraction(null);
+      setMessages((prev) => {
+        const alreadyExists = prev.some(
+          (item) => item.id === done.message_id && item.id !== targetId,
+        );
+        return prev.flatMap((item) => {
+          if (item.id === targetId) {
+            if (alreadyExists) return [];
+            return [
+              {
+                ...item,
+                id: done.message_id,
+                content: done.content ?? item.content,
+                elapsedMs: Math.round(performance.now() - turnStartedAt),
+                citations: done.citations,
+                unverified: done.unverified_refs ?? [],
+                changedFiles: done.changed_files ?? [],
+                turnCheckpointId: done.turn_checkpoint_id,
+                streaming: false,
+                steps: (item.steps ?? []).map((s) =>
+                  s.status === "running" ? { ...s, status: "done" as const } : s,
+                ),
+              },
+            ];
+          }
+          if (alreadyExists && item.id === done.message_id) {
+            return [
+              {
+                ...item,
+                content: done.content ?? item.content,
+                elapsedMs: Math.round(performance.now() - turnStartedAt),
+                citations: done.citations,
+                unverified: done.unverified_refs ?? [],
+                changedFiles: done.changed_files ?? [],
+                turnCheckpointId: done.turn_checkpoint_id,
+                streaming: false,
+                steps: (item.steps ?? []).map((s) =>
+                  s.status === "running" ? { ...s, status: "done" as const } : s,
+                ),
+              },
+            ];
+          }
+          return [item];
+        });
+      });
+      queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
+      queryClient.invalidateQueries({
+        queryKey: ["context", workspaceId, done.conversation_id],
+      });
+      queryClient.invalidateQueries({ queryKey: ["tree", workspaceId] });
+      queryClient.invalidateQueries({ queryKey: ["file", workspaceId] });
+      queryClient.invalidateQueries({ queryKey: ["symbols", workspaceId] });
+      queryClient.invalidateQueries({ queryKey: ["files", workspaceId] });
+      queryClient.invalidateQueries({ queryKey: ["git", workspaceId] });
+    };
 
     const handlers: ChatStreamHandlers = {
       signal: controller.signal,
@@ -289,9 +469,10 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
         setInteraction({ kind: "question", data: question });
       },
       onStep: (step) => {
+        const targetId = currentAssistantId;
         setMessages((prev) =>
           prev.map((item) => {
-            if (item.id !== assistantId) return item;
+            if (item.id !== targetId) return item;
             const currentSteps = item.steps ?? [];
             // 若是思考结束结算 step，直接就地补全末尾活跃思考卡片的耗时与最终文本
             if (step.kind === "reasoning" || step.tool === "thinking") {
@@ -331,16 +512,19 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
         }
       },
       onTodo: (items) => patch({ todos: items }),
-      onDelta: (piece) =>
+      onDelta: (piece) => {
+        const targetId = currentAssistantId;
         setMessages((prev) =>
           prev.map((item) =>
-            item.id === assistantId ? { ...item, content: item.content + piece } : item,
+            item.id === targetId ? { ...item, content: item.content + piece } : item,
           ),
-        ),
-      onPart: (part) =>
+        );
+      },
+      onPart: (part) => {
+        const targetId = currentAssistantId;
         setMessages((prev) =>
           prev.map((item) => {
-            if (item.id !== assistantId) return item;
+            if (item.id !== targetId) return item;
             const steps = [...(item.steps ?? [])];
             if (part.kind === "promote_text") {
               for (let i = 0; i < steps.length; i += 1) {
@@ -381,49 +565,39 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
             }
             return { ...item, steps };
           }),
-        ),
-      onReasoning: (piece) =>
+        );
+      },
+      onReasoning: (piece) => {
+        const targetId = currentAssistantId;
         setMessages((prev) =>
           prev.map((item) =>
-            item.id === assistantId
+            item.id === targetId
               ? { ...item, reasoning: (item.reasoning ?? "") + piece }
               : item,
           ),
-        ),
+        );
+      },
+      onTurnDone: (done) => {
+        finalizeAssistantMessage(done);
+      },
+      onTurnStart: (payload) => {
+        // follow_up 开启新一轮：在队列追加的用户消息末尾创建独立的新助手占位气泡。
+        const nextAssistantId = crypto.randomUUID();
+        for (const uid of payload?.user_message_ids ?? []) {
+          if (uid) turnStartBubbleByUserMsgIdRef.current.set(uid, nextAssistantId);
+        }
+        currentAssistantId = nextAssistantId;
+        finalizedAssistantId = null;
+        currentStartedAt = performance.now();
+        setMessages((prev) => [
+          ...prev,
+          { id: nextAssistantId, role: "assistant", content: "", streaming: true },
+        ]);
+      },
       onDone: (done) => {
         finished = true;
         lastEventIdRef.current = null;
-        setConversationId(done.conversation_id);
-        setInteraction(null);
-        setMessages((prev) =>
-          prev.map((item) =>
-            item.id === assistantId
-              ? {
-                  ...item,
-                  id: done.message_id,
-                  content: done.content ?? item.content,
-                  elapsedMs: Math.round(performance.now() - startedAt),
-                  citations: done.citations,
-                  unverified: done.unverified_refs ?? [],
-                  changedFiles: done.changed_files ?? [],
-                  turnCheckpointId: done.turn_checkpoint_id,
-                  streaming: false,
-                  steps: (item.steps ?? []).map((s) =>
-                    s.status === "running" ? { ...s, status: "done" as const } : s,
-                  ),
-                }
-              : item,
-          ),
-        );
-        queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
-        queryClient.invalidateQueries({
-          queryKey: ["context", workspaceId, done.conversation_id],
-        });
-        queryClient.invalidateQueries({ queryKey: ["tree", workspaceId] });
-        queryClient.invalidateQueries({ queryKey: ["file", workspaceId] });
-        queryClient.invalidateQueries({ queryKey: ["symbols", workspaceId] });
-        queryClient.invalidateQueries({ queryKey: ["files", workspaceId] });
-        queryClient.invalidateQueries({ queryKey: ["git", workspaceId] });
+        finalizeAssistantMessage(done);
       },
     };
 
@@ -435,6 +609,9 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
         settle();
       }
     } catch (error) {
+      if (streamTokenRef.current !== streamToken) {
+        return;
+      }
       if (controller.signal.aborted) {
         setInteraction(null);
         settle();
@@ -443,9 +620,10 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
       const message = error instanceof Error ? error.message : t("chat.requestFailed");
       toast.error(t("chat.failedTitle"), { description: message });
       setInteraction(null);
+      const errorTargetId = finalizedAssistantId ?? currentAssistantId;
       setMessages((prev) =>
         prev.map((item) =>
-          item.id === assistantId
+          item.id === errorTargetId
             ? {
                 ...item,
                 streaming: false,
@@ -459,28 +637,59 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
         ),
       );
     } finally {
-      setPending(false);
-      if (abortRef.current === controller) abortRef.current = null;
+      if (streamTokenRef.current === streamToken) {
+        setPending(false);
+      }
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
     }
   };
 
-  /** 断线/刷新后接续运行中会话的 SSE 流：创建或复用尾部流式占位助手消息。 */
+  /** 断线/刷新后接续运行中会话的 SSE 流：创建或按活跃用户消息锚点精准插入流式占位气泡。 */
   const reconnectRunningConversation = async (
     targetId: string,
     initialMessages: UiMessage[],
+    afterSeq = 0,
+    expectedEpoch?: number,
+    activeUserMessageId?: string,
   ) => {
     if (!workspaceId) return;
-    const last = initialMessages[initialMessages.length - 1];
+    if (expectedEpoch !== undefined && expectedEpoch !== sessionEpochRef.current) return;
+    const targetUserIdx = activeUserMessageId
+      ? initialMessages.findIndex((item) => item.id === activeUserMessageId)
+      : -1;
+    const candidate =
+      targetUserIdx >= 0
+        ? initialMessages[targetUserIdx + 1]
+        : initialMessages[initialMessages.length - 1];
     const reusePlaceholder = Boolean(
-      last && last.role === "assistant" && (last.streaming || !last.content.trim()),
+      candidate &&
+        candidate.role === "assistant" &&
+        (candidate.streaming || !candidate.content.trim()),
     );
-    const assistantId = reusePlaceholder ? last!.id : crypto.randomUUID();
+    const assistantId = reusePlaceholder ? candidate!.id : crypto.randomUUID();
     if (!reusePlaceholder) {
-      setMessages((prev) => [
-        ...prev,
-        { id: assistantId, role: "assistant", content: "", streaming: true },
-      ]);
-    } else if (!last!.streaming) {
+      const placeholder: UiMessage = {
+        id: assistantId,
+        role: "assistant",
+        content: "",
+        streaming: true,
+      };
+      setMessages((prev) => {
+        if (activeUserMessageId) {
+          const anchorIdx = prev.findIndex((item) => item.id === activeUserMessageId);
+          if (anchorIdx >= 0) {
+            return [
+              ...prev.slice(0, anchorIdx + 1),
+              placeholder,
+              ...prev.slice(anchorIdx + 1),
+            ];
+          }
+        }
+        return [...prev, placeholder];
+      });
+    } else if (!candidate!.streaming) {
       setMessages((prev) =>
         prev.map((item) =>
           item.id === assistantId ? { ...item, streaming: true } : item,
@@ -491,13 +700,17 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     await executeAssistantStream(assistantId, startedAt, (handlers) =>
       api.reconnectConversationStream(workspaceId, targetId, {
         ...handlers,
-        // 从当前后台任务序号 0 重放未落地事件，确保刷新后也能补全过程步骤与增量文本。
-        afterSeq: 0,
+        // 仅重放当前活跃 Turn 之后的未落地增量，避免把已落库的早期 Turn 与已解决卡片重新灌入 UI。
+        afterSeq,
       }),
     );
   };
 
   const startNewSession = () => {
+    sessionEpochRef.current += 1;
+    streamTokenRef.current += 1;
+    turnStartBubbleByUserMsgIdRef.current.clear();
+    bubbleIdAliasRef.current.clear();
     migrateQueueRef.current = false;
     abort();
     lastEventIdRef.current = null;
@@ -505,55 +718,96 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     setMessages([]);
     setConversationId(null);
     setInput("");
+    setAttachments([]);
+    setUploadingAttachments(false);
     setPending(false);
+    setQueuePaused(false);
     setHasEarlier(false);
+    setLoadingEarlier(false);
     setInteraction(null);
   };
 
-  const openConversation = async (id: string) => {
-    if (!workspaceId || pending) return;
+  const openConversation = async (id: string): Promise<boolean> => {
+    if (!workspaceId || pending) return false;
+    const epoch = ++sessionEpochRef.current;
+    turnStartBubbleByUserMsgIdRef.current.clear();
+    bubbleIdAliasRef.current.clear();
+    resolvedInteractionIdsRef.current.clear();
     migrateQueueRef.current = false;
     abort();
     lastEventIdRef.current = null;
+    setQueuePaused(false);
+    setLoadingEarlier(false);
     setInteraction(null);
+    setAttachments([]);
+    setUploadingAttachments(false);
     try {
-      const history = await api.messages(workspaceId, id, {
-        limit: MESSAGE_PAGE_SIZE,
-      });
+      const hasStatusApi = typeof api.conversationStatus === "function";
+      const statusPromise = hasStatusApi
+        ? api.conversationStatus(workspaceId, id).catch(() => null)
+        : Promise.resolve(null);
+      let [status, history] = await Promise.all([
+        statusPromise,
+        api.messages(workspaceId, id, {
+          limit: MESSAGE_PAGE_SIZE,
+        }),
+      ]);
+      if (epoch !== sessionEpochRef.current) return false;
+
+      if (hasStatusApi && status?.running) {
+        const statusAfter = await api
+          .conversationStatus(workspaceId, id)
+          .catch(() => null);
+        if (epoch !== sessionEpochRef.current) return false;
+        if (statusAfter) {
+          const changed =
+            statusAfter.active_turn_start_seq !== status.active_turn_start_seq ||
+            !statusAfter.running;
+          status = statusAfter;
+          if (changed) {
+            history = await api.messages(workspaceId, id, {
+              limit: MESSAGE_PAGE_SIZE,
+            });
+            if (epoch !== sessionEpochRef.current) return false;
+          }
+        }
+      }
+
       const uiMessages = history.map(toUiMessage);
       setConversationId(id);
       setMessages(uiMessages);
       setHasEarlier(history.length >= MESSAGE_PAGE_SIZE);
 
-      // 查询会话后台执行态，自动恢复挂起交互卡片并重连活跃流。
-      if (typeof api.conversationStatus === "function") {
-        let status: ConversationStatus | null = null;
-        try {
-          status = await api.conversationStatus(workspaceId, id);
-        } catch {
-          status = null;
-        }
-        if (status?.pending_interactions?.length) {
-          const restored = toPendingChatInteraction(status.pending_interactions[0]);
-          if (restored) setInteraction(restored);
-        }
-        if (
-          status?.running &&
-          typeof api.reconnectConversationStream === "function"
-        ) {
-          await reconnectRunningConversation(id, uiMessages);
-        }
+      if (status?.pending_interactions?.length) {
+        const restored = toPendingChatInteraction(status.pending_interactions[0]);
+        if (restored) setInteraction(restored);
       }
+      if (
+        status?.running &&
+        typeof api.reconnectConversationStream === "function"
+      ) {
+        void reconnectRunningConversation(
+          id,
+          uiMessages,
+          status.active_turn_start_seq ?? 0,
+          epoch,
+          status.active_user_message_id || undefined,
+        );
+      }
+      return true;
     } catch (error) {
+      if (epoch !== sessionEpochRef.current) return false;
       toast.error(t("chat.historyFailed"), {
         description: error instanceof Error ? error.message : undefined,
       });
+      return false;
     }
   };
 
   /** CR-18：以当前最早一条为游标向前回补一页，插到列表头部。 */
   const loadEarlier = async () => {
     if (!workspaceId || !conversationId || pending || loadingEarlier) return;
+    const epoch = sessionEpochRef.current;
     const oldest = messages[0];
     if (!oldest) return;
     setLoadingEarlier(true);
@@ -562,6 +816,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
         limit: MESSAGE_PAGE_SIZE,
         before: oldest.id,
       });
+      if (epoch !== sessionEpochRef.current) return;
       setMessages((prev) => {
         const known = new Set(prev.map((item) => item.id));
         const prepend = older
@@ -571,11 +826,14 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
       });
       setHasEarlier(older.length >= MESSAGE_PAGE_SIZE);
     } catch (error) {
+      if (epoch !== sessionEpochRef.current) return;
       toast.error(t("chat.historyFailed"), {
         description: error instanceof Error ? error.message : undefined,
       });
     } finally {
-      setLoadingEarlier(false);
+      if (epoch === sessionEpochRef.current) {
+        setLoadingEarlier(false);
+      }
     }
   };
 
@@ -590,6 +848,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
         detail.conversationId &&
         !pending
       ) {
+        consumePendingConversation(workspaceId);
         void openConversation(detail.conversationId);
       }
     };
@@ -647,11 +906,77 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     };
   }, [workspaceId, conversationId, pending, hasActiveRun]);
 
+  const addImageFiles = async (files: FileList | File[]) => {
+    if (!workspaceId) return;
+    const picked = Array.from(files);
+    if (!picked.length) return;
+    const remainingSlots = MAX_IMAGE_COUNT - attachments.length;
+    if (remainingSlots <= 0) {
+      toast.error(t("chat.imageMaxCount"));
+      return;
+    }
+    const candidates: File[] = [];
+    for (const file of picked) {
+      const mime = (file.type || "").toLowerCase();
+      if (!ALLOWED_IMAGE_MIMES.has(mime)) {
+        toast.error(t("chat.imageInvalidType"), { description: file.name });
+        continue;
+      }
+      if (file.size > MAX_IMAGE_BYTES) {
+        toast.error(t("chat.imageTooLarge"), { description: file.name });
+        continue;
+      }
+      if (candidates.length >= remainingSlots) {
+        toast.error(t("chat.imageMaxCount"));
+        break;
+      }
+      candidates.push(file);
+    }
+    if (!candidates.length) return;
+    const epoch = sessionEpochRef.current;
+    setUploadingAttachments(true);
+    try {
+      for (const file of candidates) {
+        const preparedImg = await compressImageIfNeeded(file);
+        if (epoch !== sessionEpochRef.current) return;
+        const uploaded = await api.uploadChatAttachment(workspaceId, {
+          name: preparedImg.name,
+          mime_type: preparedImg.mimeType,
+          data_url: preparedImg.dataUrl,
+        });
+        if (epoch !== sessionEpochRef.current) return;
+        setAttachments((prev) =>
+          prev.length >= MAX_IMAGE_COUNT
+            ? prev
+            : [...prev, { ...uploaded, preview_url: preparedImg.dataUrl }],
+        );
+      }
+    } catch (error) {
+      if (epoch !== sessionEpochRef.current) return;
+      toast.error(error instanceof Error ? error.message : t("chat.requestFailed"));
+    } finally {
+      if (epoch === sessionEpochRef.current) {
+        setUploadingAttachments(false);
+      }
+    }
+  };
+
+  const removeAttachment = (attachmentId: string) => {
+    setAttachments((prev) => prev.filter((item) => item.id !== attachmentId));
+  };
+
+  const clearAttachments = () => setAttachments([]);
+
   const runStream = async (
     text: string,
-    options: { regenerate?: boolean; editMessageId?: string } = {},
+    options: {
+      regenerate?: boolean;
+      editMessageId?: string;
+      attachments?: ChatAttachment[];
+    } = {},
   ) => {
-    if (!text || pending || !workspaceId) return;
+    const outgoingAttachments = options.attachments ?? [];
+    if ((!text && outgoingAttachments.length === 0) || pending || !workspaceId) return;
     if (conversationId === null) migrateQueueRef.current = true;
     // 新一轮对话流序号从 1 重新开始，必须清空上一轮残留的 lastEventId。
     lastEventIdRef.current = null;
@@ -678,19 +1003,84 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
       }
       return [
         ...prev,
-        { id: crypto.randomUUID(), role: "user", content: text },
+        {
+          id: crypto.randomUUID(),
+          role: "user",
+          content: text,
+          ...(outgoingAttachments.length ? { attachments: outgoingAttachments } : {}),
+        },
         placeholder,
       ];
     });
     setInput("");
+    if (outgoingAttachments.length && !options.regenerate && !options.editMessageId) {
+      setAttachments([]);
+    }
 
-    const cachedThinking = queryClient.getQueryData<AIConfig>(["ai-config"])?.llm
-      ?.thinking_level;
+    const isPlanSlashCmd = /^\/(?:plan|计划)(?:\s+|$)/i.test(text);
+    if (isPlanSlashCmd && !usePlanModeStore.getState().enabled) {
+      usePlanModeStore.getState().setEnabled(true);
+    }
+
+    let activeConv = conversationId
+      ? conversations.data?.find((item) => item.id === conversationId)
+      : undefined;
+    if (conversationId && !activeConv) {
+      const matchedQueries = queryClient.getQueriesData<Conversation[]>({
+        queryKey: ["conversations", workspaceId],
+      });
+      for (const [, list] of matchedQueries) {
+        const hit = list?.find((item) => item.id === conversationId);
+        if (hit) {
+          activeConv = hit;
+          break;
+        }
+      }
+    }
+    const isExistingConversation = Boolean(conversationId);
+    const hasBoundModel = Boolean(
+      activeConv &&
+        (activeConv.model_id ||
+          activeConv.model_profile_id ||
+          activeConv.model_provider),
+    );
+    const cachedAi = queryClient.getQueryData<AIConfig>(["ai-config"])?.llm;
+    const sessionProfileId = hasBoundModel
+      ? activeConv?.model_profile_id || undefined
+      : isExistingConversation
+        ? undefined
+        : cachedAi?.profile_id || undefined;
+    const sessionProvider = hasBoundModel
+      ? activeConv?.model_provider || undefined
+      : isExistingConversation
+        ? undefined
+        : cachedAi?.provider || undefined;
+    const sessionModel = hasBoundModel
+      ? activeConv?.model_id || undefined
+      : isExistingConversation
+        ? undefined
+        : cachedAi?.model || undefined;
+    const sessionThinking = hasBoundModel
+      ? activeConv?.thinking_level || undefined
+      : isExistingConversation
+        ? undefined
+        : cachedAi?.thinking_level || undefined;
     await executeAssistantStream(assistantId, startedAt, (handlers) =>
       api.chatStream(
         workspaceId,
         {
           message: text,
+          ...(outgoingAttachments.length
+            ? {
+                attachments: outgoingAttachments.map((att) => ({
+                  id: att.id,
+                  name: att.name,
+                  mime_type: att.mime_type,
+                  size_bytes: att.size_bytes,
+                  url: att.url,
+                })),
+              }
+            : {}),
           conversation_id: conversationId ?? undefined,
           path: activePath,
           regenerate: options.regenerate,
@@ -701,28 +1091,73 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
           approval_mode: useApprovalMode.getState().mode,
           require_isolation: useIsolationModeStore.getState().enabled,
           terminal_shell: useUiPrefs.getState().terminalShell,
-          ...(cachedThinking ? { thinking_level: cachedThinking } : {}),
+          ...(sessionThinking ? { thinking_level: sessionThinking } : {}),
+          ...(sessionProfileId ? { profile_id: sessionProfileId } : {}),
+          ...(sessionProvider ? { provider: sessionProvider } : {}),
+          ...(sessionModel ? { model: sessionModel } : {}),
         },
         handlers,
       ),
     );
   };
 
-  // 回答生成中继续输入：先入队，当前流结束后自动发送下一条。
+  // 回答生成中继续输入：先入队，当前流结束后自动发送下一条（手工停止后暂停自动出队）。
   useEffect(() => {
-    if (pending || !workspaceId || !queued.length) return;
+    if (pending || queuePaused || !workspaceId || !queued.length) return;
     const next = queued[0];
     updateCurrentQueue((items) => items.filter((item) => item.id !== next.id));
     void runStream(next.text);
     // runStream 读取当前渲染的最新状态，队列由 pending/queued 驱动。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pending, queued, workspaceId, currentQueueKey]);
+  }, [pending, queuePaused, queued, workspaceId, currentQueueKey]);
 
-  const send = async (override?: string) => {
+  const send = async (override?: string, opts?: { includeAttachments?: boolean }) => {
     const text = (override ?? input).trim();
-    if (!text) return;
+    const useAttachments = override === undefined || Boolean(opts?.includeAttachments);
+    const pendingAttachments = useAttachments ? attachments : [];
+    if (!text && pendingAttachments.length === 0) return;
+    setQueuePaused(false);
     if (pending) {
-      if (!workspaceId) return;
+      if (pendingAttachments.length > 0) {
+        toast.info("任务运行中暂不支持随追问发送图片，请等待完成后再发");
+        return;
+      }
+      if (!workspaceId || !text) return;
+      if (conversationId && typeof api.followUp === "function") {
+        const epoch = sessionEpochRef.current;
+        try {
+          const result = await api.followUp(workspaceId, conversationId, text);
+          if (epoch !== sessionEpochRef.current) return;
+          setMessages((prev) => {
+            const userMsg: UiMessage = {
+              id: result.message_id,
+              role: "user",
+              content: text,
+            };
+            const targetBubbleId = turnStartBubbleByUserMsgIdRef.current.get(
+              result.message_id,
+            );
+            if (targetBubbleId) {
+              turnStartBubbleByUserMsgIdRef.current.delete(result.message_id);
+              const resolvedBubbleId =
+                bubbleIdAliasRef.current.get(targetBubbleId) ?? targetBubbleId;
+              const idx = prev.findIndex(
+                (item) =>
+                  item.id === targetBubbleId || item.id === resolvedBubbleId,
+              );
+              if (idx >= 0) {
+                return [...prev.slice(0, idx), userMsg, ...prev.slice(idx)];
+              }
+            }
+            return [...prev, userMsg];
+          });
+          setInput("");
+          return;
+        } catch {
+          if (epoch !== sessionEpochRef.current) return;
+          // 活跃流刚结束或暂不可追加时平滑回退本地队列
+        }
+      }
       updateCurrentQueue((items) => [
         ...items,
         {
@@ -735,7 +1170,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
       setInput("");
       return;
     }
-    await runStream(text);
+    await runStream(text, { attachments: pendingAttachments });
   };
 
   const removeQueued = (id: string) => {
@@ -785,7 +1220,12 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
 
   const regenerate = async () => {
     const lastUser = [...messages].reverse().find((item) => item.role === "user");
-    if (lastUser) await runStream(lastUser.content, { regenerate: true });
+    if (lastUser) {
+      await runStream(lastUser.content, {
+        regenerate: true,
+        attachments: lastUser.attachments,
+      });
+    }
   };
 
   const editMessage = async (id: string, text: string) => {
@@ -861,6 +1301,8 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
             plan_text: resolvedPlan || undefined,
             feedback: cleanFeedback,
             approval_mode: useApprovalMode.getState().mode,
+            require_isolation: useIsolationModeStore.getState().enabled,
+            terminal_shell: useUiPrefs.getState().terminalShell,
           },
           handlers,
         ),
@@ -880,6 +1322,11 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     messages,
     input,
     setInput,
+    attachments,
+    uploadingAttachments,
+    addImageFiles,
+    removeAttachment,
+    clearAttachments,
     pending,
     planMode,
     setPlanMode,

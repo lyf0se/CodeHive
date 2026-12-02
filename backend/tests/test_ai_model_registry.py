@@ -466,7 +466,7 @@ async def test_registry_refresh_endpoint_and_provider_compat_wire(
         capabilities=caps,
         thinking_level="medium",
     )
-    assert zai_payload.get("thinking") == {"type": "enabled"}
+    assert zai_payload.get("thinking") == {"type": "enabled", "clear_thinking": False}
 
     nv_cfg = replace(
         base,
@@ -483,3 +483,239 @@ async def test_registry_refresh_endpoint_and_provider_compat_wire(
         system_prompt="hi",
     )
     assert nv_headers.get("NVCF-POLL-SECONDS") == "3600"
+
+
+def test_multiturn_reasoning_replay_dynamic_clamping_and_budgets() -> None:
+    from app.ai.stream import (
+        _to_anthropic_messages,
+        _to_openai_messages,
+        clamp_max_tokens_to_context,
+        estimate_messages_tokens,
+    )
+    from app.ai.types import AgentMessage, LLMMessage, ThinkingBlock, ToolCallBlock
+
+    # 1) 同模型对话保留 reasoning_content 与 thinking_signature；跨模型切换时剥离
+    history = [
+        AgentMessage.user("推理一步"),
+        AgentMessage(
+            role="assistant",
+            blocks=[
+                ThinkingBlock(thinking="中间思维步骤", signature="sig_ds_001"),
+                ToolCallBlock(id="call_a", name="read_file", arguments={"path": "a.py"}),
+            ],
+            metadata={"provider": "deepseek", "model": "deepseek-reasoner"},
+        ),
+        AgentMessage.tool_result(tool_call_id="call_a", tool_name="read_file", content="ok"),
+    ]
+    same_msgs = convert_to_llm(
+        history,
+        target_provider="deepseek",
+        target_model="deepseek-reasoner",
+        target_protocol="openai",
+    )
+    same_assistant = next(m for m in same_msgs if m.role == "assistant")
+    assert same_assistant.reasoning_content == "中间思维步骤"
+    assert same_assistant.thinking_signature == "sig_ds_001"
+
+    wire_ds = _to_openai_messages(
+        same_msgs,
+        system_prompt="SYS",
+        requires_reasoning_content=True,
+    )
+    assert wire_ds[2]["reasoning_content"] == "中间思维步骤"
+
+    cross_msgs = convert_to_llm(
+        history,
+        target_provider="openai",
+        target_model="gpt-4o",
+        target_protocol="openai",
+    )
+    cross_assistant = next(m for m in cross_msgs if m.role == "assistant")
+    assert cross_assistant.reasoning_content == ""
+    assert cross_assistant.thinking_signature == ""
+
+    # 2) Anthropic 协议还原带 signature 的 thinking 内容块
+    anth_msgs = _to_anthropic_messages(same_msgs)
+    assert anth_msgs[1]["content"][0] == {
+        "type": "thinking",
+        "thinking": "中间思维步骤",
+        "signature": "sig_ds_001",
+    }
+
+    # 3) ZAI clear_thinking=False 与自定义 thinking_budgets 透传
+    base = replace(_base_config(), thinking_budgets={"high": 12345})
+    zai_cfg = replace(
+        base,
+        llm_provider="zai",
+        llm_base_url="https://api.z.ai/api/coding/paas/v4",
+        llm_model="glm-5.2",
+        llm_api_key="sk-zai",
+        llm_thinking_level="high",
+    )
+    zai_caps = resolve_capabilities("glm-5.2", provider="zai")
+    _, _, zai_payload = build_wire_request(
+        protocol="openai",
+        config=zai_cfg,
+        model="glm-5.2",
+        messages=[],
+        system_prompt="hi",
+        capabilities=zai_caps,
+        thinking_level="high",
+    )
+    assert zai_payload["thinking"] == {"type": "enabled", "clear_thinking": False}
+
+    anth_cfg = replace(
+        base,
+        llm_provider="anthropic",
+        llm_base_url="https://api.anthropic.com",
+        llm_model="claude-opus-4-6",
+        llm_api_key="sk-ant",
+        llm_thinking_level="high",
+    )
+    anth_caps = resolve_capabilities("claude-opus-4-6", protocol="anthropic", provider="anthropic")
+    _, _, anth_payload = build_wire_request(
+        protocol="anthropic",
+        config=anth_cfg,
+        model="claude-opus-4-6",
+        messages=[],
+        system_prompt="hi",
+        capabilities=anth_caps,
+        thinking_level="high",
+    )
+    assert anth_payload["thinking"] == {"type": "adaptive"}
+
+    anth_sonnet4_cfg = replace(anth_cfg, llm_model="claude-sonnet-4")
+    anth_sonnet4_caps = resolve_capabilities("claude-sonnet-4", protocol="anthropic", provider="anthropic")
+    _, _, anth_sonnet4_payload = build_wire_request(
+        protocol="anthropic",
+        config=anth_sonnet4_cfg,
+        model="claude-sonnet-4",
+        messages=[],
+        system_prompt="hi",
+        capabilities=anth_sonnet4_caps,
+        thinking_level="high",
+    )
+    assert anth_sonnet4_payload["thinking"]["type"] == "enabled"
+
+    anth_budget_cfg = replace(
+        anth_cfg,
+        llm_provider="custom",
+        llm_model="claude-3-7-sonnet",
+    )
+    anth_budget_caps = resolve_capabilities(
+        "claude-3-7-sonnet", protocol="anthropic", provider="custom"
+    )
+    _, _, anth_budget_payload = build_wire_request(
+        protocol="anthropic",
+        config=anth_budget_cfg,
+        model="claude-3-7-sonnet",
+        messages=[],
+        system_prompt="hi",
+        capabilities=anth_budget_caps,
+        thinking_level="high",
+    )
+    assert anth_budget_payload["thinking"] == {"type": "enabled", "budget_tokens": 12345}
+
+    # 4) 动态上下文窗口裁剪 max_tokens
+    huge_msgs = [LLMMessage(role="user", content="x" * 4000)]
+    est = estimate_messages_tokens(huge_msgs, system_prompt="SYS")
+    assert est >= 1000
+    clamped = clamp_max_tokens_to_context(10_000, est, 16384)
+    assert 256 <= clamped <= 10_000 - est - 4096
+    clamped_floor = clamp_max_tokens_to_context(2000, est, 16384)
+    assert clamped_floor == 256
+
+
+async def test_session_scoped_model_binding_and_thinking_budgets_api(db_session) -> None:
+    import httpx
+    import uuid
+
+    from app.models.chat import Conversation
+    from app.models.workspace import Workspace
+    from app.services.ai_settings_service import resolve_config_for_session
+
+    # 1) 验证 resolve_config_for_session 独立解析不修改全局 base，且按能力收敛思考档位
+    base = _base_config()
+    scoped_chat = resolve_config_for_session(
+        base,
+        profile_id="plan-ds",
+        provider="deepseek",
+        model="deepseek-chat",
+        thinking_level="low",
+    )
+    assert scoped_chat.llm_model == "deepseek-chat"
+    assert scoped_chat.llm_thinking_level == "off"
+
+    scoped_reasoner = resolve_config_for_session(
+        base,
+        profile_id="plan-ds",
+        provider="deepseek",
+        model="deepseek-reasoner",
+        thinking_level="high",
+    )
+    assert scoped_reasoner.llm_model == "deepseek-reasoner"
+    assert scoped_reasoner.llm_thinking_level == "high"
+    assert base.llm_model == "deepseek-reasoner"
+    assert base.llm_thinking_level == "medium"
+
+    # 2) 创建测试工作区与两个独立会话，通过 API 分别绑定不同模型并验证持久化隔离
+    ws = Workspace(
+        name=f"ws-session-{uuid.uuid4().hex[:6]}",
+        root_path=f"/tmp/ws-{uuid.uuid4().hex[:6]}",
+    )
+    db_session.add(ws)
+    await db_session.flush()
+
+    c1 = Conversation(workspace_id=ws.id, title="会话一")
+    c2 = Conversation(workspace_id=ws.id, title="会话二")
+    db_session.add(c1)
+    db_session.add(c2)
+    await db_session.commit()
+
+    async def _override_db():
+        yield db_session
+
+    fastapi_app.dependency_overrides[get_db] = _override_db
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=fastapi_app),
+            base_url="http://test",
+        ) as client:
+            r1 = await client.put(
+                f"/api/workspaces/{ws.id}/conversations/{c1.id}/model",
+                json={
+                    "profile_id": "plan-ds",
+                    "provider": "deepseek",
+                    "model": "deepseek-chat",
+                    "thinking_level": "off",
+                },
+            )
+            assert r1.status_code == 200
+            d1 = r1.json()
+            assert d1["model_id"] == "deepseek-chat"
+            assert d1["thinking_level"] == "off"
+
+            r2 = await client.put(
+                f"/api/workspaces/{ws.id}/conversations/{c2.id}/model",
+                json={
+                    "profile_id": "plan-ds",
+                    "provider": "deepseek",
+                    "model": "deepseek-reasoner",
+                    "thinking_level": "high",
+                },
+            )
+            assert r2.status_code == 200
+            d2 = r2.json()
+            assert d2["model_id"] == "deepseek-reasoner"
+            assert d2["thinking_level"] == "high"
+
+            # 列表接口返回的每个会话各自保留绑定模型与思考强度
+            listed = await client.get(f"/api/workspaces/{ws.id}/conversations")
+            assert listed.status_code == 200
+            by_id = {item["id"]: item for item in listed.json()}
+            assert by_id[str(c1.id)]["model_id"] == "deepseek-chat"
+            assert by_id[str(c1.id)]["thinking_level"] == "off"
+            assert by_id[str(c2.id)]["model_id"] == "deepseek-reasoner"
+            assert by_id[str(c2.id)]["thinking_level"] == "high"
+    finally:
+        fastapi_app.dependency_overrides.clear()

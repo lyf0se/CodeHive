@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,6 +25,7 @@ from app.core.config import get_settings, settings
 from app.core.security import is_repo_exec_config_trusted
 from app.agent.sandbox.sandbox import (
     SandboxUnavailableError,
+    _decode_process_bytes,
     _kill_process_tree,
     probe_sandbox,
     sanitized_environment,
@@ -53,6 +55,7 @@ _TARGET_PATTERN = re.compile(r"^[\w./:\\#\[\]-]+$")
 
 _IGNORE_NAMES = shutil.ignore_patterns(
     ".git",
+    ".codehive",
     "node_modules",
     "__pycache__",
     ".venv",
@@ -247,6 +250,23 @@ def _terminate_async_process(process: asyncio.subprocess.Process) -> None:
         pass
 
 
+async def _remove_docker_container(container_name: str | None) -> None:
+    if not container_name:
+        return
+    try:
+        rm_proc = await asyncio.create_subprocess_exec(
+            "docker",
+            "rm",
+            "-f",
+            container_name,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await asyncio.wait_for(rm_proc.communicate(), timeout=5.0)
+    except Exception:
+        pass
+
+
 async def _run_test_process(
     command: list[str],
     *,
@@ -255,6 +275,7 @@ async def _run_test_process(
     cwd: Path | None = None,
     env: dict[str, str] | None = None,
     catch_not_found: bool = False,
+    container_name: str | None = None,
 ) -> SandboxResult:
     """执行测试子进程、处理超时清理并归档输出摘要。"""
     started = time.perf_counter()
@@ -292,15 +313,20 @@ async def _run_test_process(
     except asyncio.TimeoutError:
         timed_out = True
         _terminate_async_process(process)
+        await _remove_docker_container(container_name)
         try:
             stdout_bytes, stderr_bytes = await asyncio.wait_for(process.communicate(), timeout=2.0)
         except (asyncio.TimeoutError, OSError):
             stdout_bytes, stderr_bytes = b"", b""
         exit_code = -1
+    except BaseException:
+        _terminate_async_process(process)
+        await _remove_docker_container(container_name)
+        raise
 
     duration_ms = int((time.perf_counter() - started) * 1000)
-    stdout = truncate_output(stdout_bytes.decode("utf-8", "replace"))
-    stderr = truncate_output(stderr_bytes.decode("utf-8", "replace"))
+    stdout = truncate_output(_decode_process_bytes(stdout_bytes))
+    stderr = truncate_output(_decode_process_bytes(stderr_bytes))
     return SandboxResult(
         status=status_for(exit_code, timed_out),
         exit_code=None if timed_out else exit_code,
@@ -353,12 +379,16 @@ class DockerRunner(SandboxRunner):
         workdir = temp_dir / "workspace"
         try:
             stage_workspace(workspace_root, workdir)
-            command = self._container_command(language, image, memory, target, workdir)
+            container_name = f"codehive-sbx-test-{uuid.uuid4().hex[:12]}"
+            command = self._container_command(
+                language, image, memory, target, workdir, container_name=container_name
+            )
             return await _run_test_process(
                 command,
                 language=language,
                 timeout=timeout_seconds + 10,
                 catch_not_found=False,
+                container_name=container_name,
             )
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
@@ -370,6 +400,8 @@ class DockerRunner(SandboxRunner):
         memory: str,
         target: str | None,
         workdir: Path,
+        *,
+        container_name: str | None = None,
     ) -> list[str]:
         cache_args: list[str] = []
         if language == "python":
@@ -389,6 +421,7 @@ class DockerRunner(SandboxRunner):
             "docker",
             "run",
             "--rm",
+            *(["--name", container_name] if container_name else []),
             "--network",
             "none",
             "--memory",

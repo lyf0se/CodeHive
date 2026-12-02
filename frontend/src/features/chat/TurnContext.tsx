@@ -182,10 +182,16 @@ function summarizeRuntime(
     "todo_write",
     "ask_user",
     "remember",
+    "thinking",
+    "text",
   ]);
-  const toolNames = [...new Set(steps.map((step) => step.tool))].filter(
-    (tool) => !ignoredTools.has(tool),
-  );
+  const toolNames = [
+    ...new Set(
+      steps
+        .filter((step) => step.kind !== "reasoning" && step.kind !== "text")
+        .map((step) => step.tool),
+    ),
+  ].filter((tool) => tool && !ignoredTools.has(tool));
   return {
     subagents,
     commands,

@@ -36,6 +36,7 @@ TestSandbox / ApplyGate）。
 from __future__ import annotations
 
 import asyncio
+import locale
 import logging
 import os
 import re
@@ -43,7 +44,9 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
+import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -160,12 +163,52 @@ class SandboxAvailability:
         return Enforcement.FULL if self.full else Enforcement.PARTIAL
 
 
+def _decode_process_bytes(data: bytes | bytearray) -> str:
+    """按 UTF-8 优先解码子进程输出；失败时依次回退系统首选编码及常见中文 OEM/GBK 编码。"""
+    raw = bytes(data)
+    if not raw:
+        return ""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    candidates: list[str] = []
+    preferred = locale.getpreferredencoding(False)
+    if preferred:
+        candidates.append(preferred)
+    if os.name == "nt":
+        candidates.extend(["cp936", "gbk", "cp437"])
+    for enc in candidates:
+        if enc.lower().replace("_", "-") == "utf-8":
+            continue
+        try:
+            return raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", "replace")
+
+
 def _text(value: Any) -> str:
     if value is None:
         return ""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", "replace")
+    if isinstance(value, (bytes, bytearray)):
+        return _decode_process_bytes(value)
     return str(value)
+
+
+def _force_remove_docker_container(docker_bin: str, container_name: str | None) -> None:
+    """超时或异常退出时尽力强制删除指定 Docker 容器，避免孤儿容器泄漏。"""
+    if not container_name:
+        return
+    try:
+        subprocess.run(  # noqa: S603 - 强制清理指定名称沙箱容器
+            [docker_bin, "rm", "-f", container_name],
+            capture_output=True,
+            timeout=5.0,
+            check=False,
+        )
+    except Exception:
+        pass
 
 
 def probe_sandbox(
@@ -410,6 +453,134 @@ def _execute_with_runner(
     )
 
 
+def _execute_cancellable(
+    argv: list[str],
+    *,
+    cwd: str | None,
+    timeout_s: float,
+    enforcement: Enforcement,
+    popen_kwargs: dict[str, Any],
+    stdin: str | None,
+    started: float,
+    cancel_event: threading.Event,
+    docker_bin: str = "docker",
+    container_name: str | None = None,
+) -> CommandResult:
+    """支持通过 cancel_event 立刻打断并清理整棵进程树（含 Docker 容器）的执行路径。"""
+    if cancel_event.is_set():
+        return CommandResult(
+            returncode=-1,
+            stdout="",
+            stderr="command aborted by user",
+            duration_s=0.0,
+            enforcement=enforcement,
+            timed_out=False,
+        )
+
+    proc = subprocess.Popen(argv, **popen_kwargs)  # noqa: S603 - 参数为 argv 列表且 shell=False
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+
+    def _drain(pipe: Any, bucket: list[bytes]) -> None:
+        if pipe is None:
+            return
+        try:
+            data = pipe.read()
+            if data:
+                bucket.append(data if isinstance(data, bytes) else str(data).encode("utf-8", "replace"))
+        except OSError:
+            pass
+        finally:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+    def _feed_stdin(pipe: Any, data: str | bytes) -> None:
+        try:
+            payload = data.encode("utf-8") if isinstance(data, str) else data
+            pipe.write(payload)
+        except (OSError, BrokenPipeError, ValueError):
+            pass
+        finally:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+    # 先启动 stdout/stderr 排空线程，再异步写入 stdin，避免大输入触发双管道缓冲区死锁。
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    t_in: threading.Thread | None = None
+    if stdin is not None and proc.stdin is not None:
+        t_in = threading.Thread(target=_feed_stdin, args=(proc.stdin, stdin), daemon=True)
+        t_in.start()
+
+    deadline = started + timeout_s
+    aborted = False
+    timed_out = False
+    try:
+        while proc.poll() is None:
+            if cancel_event.is_set():
+                aborted = True
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
+            time.sleep(0.08)
+    except BaseException:
+        _kill_process_tree(proc)
+        _force_remove_docker_container(docker_bin, container_name)
+        _close_pipes_quietly(proc)
+        raise
+
+    if aborted or timed_out:
+        _kill_process_tree(proc)
+        _force_remove_docker_container(docker_bin, container_name)
+        try:
+            proc.wait(timeout=1.5)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+
+    t_out.join(timeout=1.5)
+    t_err.join(timeout=1.5)
+    if t_in is not None:
+        t_in.join(timeout=1.5)
+    stdout_text = _decode_process_bytes(b"".join(out_chunks))
+    stderr_text = _decode_process_bytes(b"".join(err_chunks))
+
+    if aborted:
+        return CommandResult(
+            returncode=-1,
+            stdout=stdout_text,
+            stderr=stderr_text or "command aborted by user",
+            duration_s=time.monotonic() - started,
+            enforcement=enforcement,
+            timed_out=False,
+        )
+    if timed_out:
+        return CommandResult(
+            returncode=-1,
+            stdout=stdout_text,
+            stderr=stderr_text or f"command timed out after {timeout_s:g}s",
+            duration_s=time.monotonic() - started,
+            enforcement=enforcement,
+            timed_out=True,
+        )
+    returncode = proc.returncode if isinstance(proc.returncode, int) else -1
+    return CommandResult(
+        returncode=returncode,
+        stdout=stdout_text,
+        stderr=stderr_text,
+        duration_s=time.monotonic() - started,
+        enforcement=enforcement,
+        timed_out=False,
+    )
+
+
 def _execute(
     argv: list[str],
     *,
@@ -419,10 +590,13 @@ def _execute(
     runner: Callable[..., Any] | None = None,
     stdin: str | None = None,
     env: dict[str, str] | None = None,
+    cancel_event: threading.Event | None = None,
+    docker_bin: str = "docker",
+    container_name: str | None = None,
 ) -> CommandResult:
     """同步执行（由 ``asyncio.to_thread`` 调用）；``shell=False`` 是硬约束。
 
-    ``runner`` 只在测试里注入；默认走 ``subprocess.Popen`` 并在超时时清理整棵进程树。
+    ``runner`` 只在测试里注入；默认走 ``subprocess.Popen`` 并在超时或取消时清理整棵进程树。
     """
     started = time.monotonic()
     if runner is not None:
@@ -442,9 +616,6 @@ def _execute(
         "stdin": subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
         "shell": False,
     }
     if env is not None:
@@ -455,11 +626,27 @@ def _execute(
     else:
         popen_kwargs["start_new_session"] = True
 
+    if cancel_event is not None:
+        return _execute_cancellable(
+            argv,
+            cwd=cwd,
+            timeout_s=timeout_s,
+            enforcement=enforcement,
+            popen_kwargs=popen_kwargs,
+            stdin=stdin,
+            started=started,
+            cancel_event=cancel_event,
+            docker_bin=docker_bin,
+            container_name=container_name,
+        )
+
     proc = subprocess.Popen(argv, **popen_kwargs)  # noqa: S603 - 参数为 argv 列表且 shell=False
+    stdin_bytes = stdin.encode("utf-8") if stdin is not None else None
     try:
-        stdout_text, stderr_text = proc.communicate(input=stdin, timeout=timeout_s)
+        stdout_text, stderr_text = proc.communicate(input=stdin_bytes, timeout=timeout_s)
     except subprocess.TimeoutExpired as exc:
         partial_stdout, partial_stderr = _collect_timed_out_output(proc, exc)
+        _force_remove_docker_container(docker_bin, container_name)
         return CommandResult(
             returncode=-1,
             stdout=partial_stdout,
@@ -470,6 +657,7 @@ def _execute(
         )
     except BaseException:
         _kill_process_tree(proc)
+        _force_remove_docker_container(docker_bin, container_name)
         _close_pipes_quietly(proc)
         raise
 
@@ -482,6 +670,72 @@ def _execute(
         enforcement=enforcement,
         timed_out=False,
     )
+
+
+async def _run_execute_with_abort(
+    abort_event: asyncio.Event | None,
+    *,
+    argv: list[str],
+    cwd: str | None,
+    timeout_s: float,
+    enforcement: Enforcement,
+    runner: Callable[..., Any] | None = None,
+    stdin: str | None = None,
+    env: dict[str, str] | None = None,
+    docker_bin: str = "docker",
+    container_name: str | None = None,
+) -> CommandResult:
+    """将异步 abort_event 桥接为线程安全取消事件，供工作线程立刻杀掉子进程。"""
+    if abort_event is None or runner is not None:
+        return await asyncio.to_thread(
+            _execute,
+            argv,
+            cwd=cwd,
+            timeout_s=timeout_s,
+            enforcement=enforcement,
+            runner=runner,
+            stdin=stdin,
+            env=env,
+            docker_bin=docker_bin,
+            container_name=container_name,
+        )
+    if abort_event.is_set():
+        return CommandResult(
+            returncode=-1,
+            stdout="",
+            stderr="command aborted by user",
+            duration_s=0.0,
+            enforcement=enforcement,
+            timed_out=False,
+        )
+    cancel_event = threading.Event()
+
+    async def _watch_abort() -> None:
+        await abort_event.wait()
+        cancel_event.set()
+
+    watch_task = asyncio.create_task(_watch_abort())
+    try:
+        return await asyncio.to_thread(
+            _execute,
+            argv,
+            cwd=cwd,
+            timeout_s=timeout_s,
+            enforcement=enforcement,
+            runner=None,
+            stdin=stdin,
+            env=env,
+            cancel_event=cancel_event,
+            docker_bin=docker_bin,
+            container_name=container_name,
+        )
+    finally:
+        cancel_event.set()
+        watch_task.cancel()
+        try:
+            await watch_task
+        except (asyncio.CancelledError, Exception):
+            pass
 
 
 class SandboxProvider(ABC):
@@ -516,6 +770,49 @@ class SandboxProvider(ABC):
         """执行测试命令；``target`` 的合法性由 ``TestSandbox`` 负责。"""
 
 
+def _resolve_host_executable(
+    argv: list[str],
+    *,
+    cwd: str | None,
+    env: dict[str, str] | None,
+) -> list[str]:
+    """按目标工作区虚拟环境与 PATH 顺序解析裸命令可执行路径。
+
+    Windows 的 CreateProcessW 在 argv[0] 无路径分隔符时会先检索调用进程镜像所在目录
+    （如 uv base Python 目录），导致绕过 PATH 首项的 .venv/Scripts；提前 via shutil.which
+    解析为完整路径即可尊重工作区 .venv 与当前运行环境 PATH。
+    """
+    if not argv:
+        return argv
+    cmd = argv[0]
+    if not cmd or "/" in cmd or "\\" in cmd:
+        return argv
+
+    search_dirs: list[str] = []
+    if cwd:
+        cwd_path = Path(cwd)
+        if cwd_path.is_dir():
+            venv_bin = "Scripts" if os.name == "nt" else "bin"
+            for venv_name in (".venv", "venv"):
+                candidate_dir = cwd_path / venv_name / venv_bin
+                if candidate_dir.is_dir():
+                    search_dirs.append(str(candidate_dir))
+
+    env_path = (
+        (env.get("PATH") or env.get("Path"))
+        if env is not None
+        else (os.environ.get("PATH") or os.environ.get("Path"))
+    )
+    if env_path:
+        search_dirs.append(env_path)
+
+    search_path = os.pathsep.join(search_dirs) if search_dirs else None
+    resolved = shutil.which(cmd, path=search_path)
+    if not resolved:
+        return argv
+    return [resolved, *argv[1:]]
+
+
 class SubprocessSandbox(SandboxProvider):
     """本机 subprocess 执行：``enforcement=PARTIAL``，永远不是安全边界。"""
 
@@ -539,13 +836,15 @@ class SubprocessSandbox(SandboxProvider):
         timeout_s: float = 30.0,
         stdin: str | None = None,
         env: dict[str, str] | None = None,
+        abort_event: asyncio.Event | None = None,
     ) -> CommandResult:
         argv = _validated_command(command)
+        argv = _resolve_host_executable(argv, cwd=cwd, env=env)
         timeout = _validate_timeout(timeout_s)
         try:
-            return await asyncio.to_thread(
-                _execute,
-                argv,
+            return await _run_execute_with_abort(
+                abort_event,
+                argv=argv,
                 cwd=cwd,
                 timeout_s=timeout,
                 enforcement=Enforcement.PARTIAL,
@@ -612,6 +911,7 @@ class DockerSandbox(SandboxProvider):
         cwd: str | None,
         interactive_stdin: bool = False,
         env: dict[str, str] | None = None,
+        container_name: str | None = None,
     ) -> list[str]:
         if cwd is None:
             raise ValueError("DockerSandbox requires an explicit cwd to mount into the container")
@@ -623,6 +923,8 @@ class DockerSandbox(SandboxProvider):
             "run",
             "--rm",
         ]
+        if container_name:
+            argv.extend(["--name", container_name])
         # 仅在需要透传标准输入时附加 -i，保持默认非交互 argv 与现有契约一致。
         if interactive_stdin:
             argv.append("-i")
@@ -679,19 +981,23 @@ class DockerSandbox(SandboxProvider):
         timeout_s: float,
         stdin: str | None = None,
         env: dict[str, str] | None = None,
+        abort_event: asyncio.Event | None = None,
+        container_name: str | None = None,
     ) -> CommandResult:
         # 容器内环境已通过 _argv 的 -e 传入；宿主机 docker CLI 不应被局部容器 env 覆盖 PATH。
         runner_env = env if self._runner is not None else None
         try:
-            return await asyncio.to_thread(
-                _execute,
-                argv,
+            return await _run_execute_with_abort(
+                abort_event,
+                argv=argv,
                 cwd=None,
                 timeout_s=timeout_s,
                 enforcement=Enforcement.FULL,
                 runner=self._runner,
                 stdin=stdin,
                 env=runner_env,
+                docker_bin=self._docker_bin,
+                container_name=container_name,
             )
         except OSError as exc:
             raise SandboxUnavailableError(
@@ -707,6 +1013,7 @@ class DockerSandbox(SandboxProvider):
         timeout_s: float = 30.0,
         stdin: str | None = None,
         env: dict[str, str] | None = None,
+        abort_event: asyncio.Event | None = None,
     ) -> CommandResult:
         availability = self.availability()
         if not availability.full:
@@ -716,16 +1023,20 @@ class DockerSandbox(SandboxProvider):
             )
         argv = _validated_command(command)
         timeout = _validate_timeout(timeout_s)
+        container_name = f"codehive-sbx-{uuid.uuid4().hex[:12]}"
         return await self._run(
             self._argv(
                 argv,
                 cwd=cwd,
                 interactive_stdin=(stdin is not None),
                 env=env,
+                container_name=container_name,
             ),
             timeout_s=timeout,
             stdin=stdin,
             env=env,
+            abort_event=abort_event,
+            container_name=container_name,
         )
 
     async def run_tests(
@@ -1184,7 +1495,7 @@ class TestSandbox:
             for relative_path, content in self._overlay.files().items():
                 destination = _resolve_in_root(directory, relative_path)
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.write_text(content, encoding="utf-8")
+                destination.write_text(content, encoding="utf-8", newline="")
             return await self._provider.run_tests(
                 target=target, command=command, cwd=str(directory)
             )
@@ -1302,7 +1613,7 @@ class ApplyGate:
                 # 落盘按原文件字节判断风格——CRLF 源文件编辑后仍写回
                 # CRLF，LF 文件不被平台 os.linesep 翻译污染（Windows 上
                 # write_text 默认会把 \n 整体改写成 \r\n）。
-                content = files[relative_path]
+                content = files[relative_path].replace("\r\n", "\n").replace("\r", "\n")
                 if original is not None and b"\r\n" in original:
                     content = content.replace("\n", "\r\n")
                 target.write_text(content, encoding="utf-8", newline="")

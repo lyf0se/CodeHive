@@ -320,13 +320,14 @@ async def _grep_with_ripgrep(
     if output_mode == "files_with_matches":
         cmd.append("--files-with-matches")
     elif output_mode == "count":
-        cmd.append("--count-matches")
+        cmd.extend(["--count-matches", "--with-filename"])
     else:
         cmd.append("--json")
         if context_lines > 0:
             cmd.extend(["--context", str(context_lines)])
     cmd.extend(["--", pattern, str(target)])
 
+    proc: asyncio.subprocess.Process | None = None
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -336,6 +337,15 @@ async def _grep_with_ripgrep(
         )
         stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=_RG_TIMEOUT_SECONDS)
     except Exception:
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except Exception:
+                pass
         logger.debug("ripgrep subprocess failed, falling back to python", exc_info=True)
         return None
 
@@ -508,6 +518,14 @@ async def _exec_glob(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecuti
     pattern = str(args.get("pattern") or "").strip()
     if not pattern:
         return ToolExecutionResult.error_json("pattern is required")
+    if (
+        pattern.startswith(("/", "\\"))
+        or Path(pattern).is_absolute()
+        or ".." in re.split(r"[\\/]", pattern)
+    ):
+        return ToolExecutionResult.error_json(
+            f"invalid glob pattern (must be relative within workspace): {pattern}"
+        )
     try:
         root = _resolve_root(ctx)
         raw_path = str(args.get("path") or ".").strip() or "."
@@ -521,7 +539,7 @@ async def _exec_glob(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecuti
     max_results = max(1, min(int(args.get("max_results") or 100), 300))
     try:
         files, truncated = await asyncio.to_thread(_glob_sync, root, base, pattern, max_results)
-    except ValueError as exc:
+    except (ValueError, NotImplementedError) as exc:
         return ToolExecutionResult.error_json(f"invalid glob pattern: {exc}")
 
     return ToolExecutionResult.ok_json(
@@ -695,10 +713,10 @@ async def _exec_explore_code(args: dict[str, Any], ctx: ExtensionContext) -> Too
         terms.append(query)
     hits: list[dict[str, Any]] = []
     for term in terms[:5]:
-        for sym in hot.lookup_symbols(root, term, limit=8):
+        for sym, file_path in hot.lookup_symbols(root, term, limit=8):
             hits.append(
                 {
-                    "path": sym.path,
+                    "path": file_path,
                     "name": sym.qualified_name or sym.name,
                     "kind": sym.kind,
                     "start_line": sym.start_line,
@@ -818,8 +836,11 @@ def _apply_star_patch_files(root: Path, patch_text: str) -> list[str]:
         curr_kind, curr_path, curr_body = None, None, []
 
     for line in lines:
-        if line.startswith("*** Begin Patch") or line.startswith("*** End Patch"):
+        if line.startswith("*** Begin Patch"):
             continue
+        if line.startswith("*** End Patch"):
+            _flush()
+            break
         if line.startswith("*** Add File:"):
             _flush()
             curr_kind = "add"
@@ -861,20 +882,62 @@ def _apply_star_patch_files(root: Path, patch_text: str) -> list[str]:
         else:
             if not target.is_file():
                 raise PatchError(f"update target does not exist: {rel}")
-            original = target.read_text(encoding="utf-8", errors="replace").splitlines()
-            # 支持基于 +/-/空格 的块替换或全行更新
-            old_seg = [ln[1:] for ln in body if ln.startswith(("-", " "))]
-            new_seg = [ln[1:] for ln in body if ln.startswith(("+", " "))]
-            if old_seg:
-                orig_joined = "\n".join(original)
-                old_joined = "\n".join(old_seg)
-                new_joined = "\n".join(new_seg)
-                if old_joined not in orig_joined:
-                    raise PatchError(f"patch hunk mismatch in {rel}")
-                updated_text = orig_joined.replace(old_joined, new_joined, 1) + "\n"
-            else:
-                add_lines = [ln[1:] if ln.startswith("+") else ln for ln in body if ln]
-                updated_text = "\n".join(original + add_lines) + "\n"
+            raw_bytes = target.read_bytes()
+            eol = "\r\n" if b"\r\n" in raw_bytes else "\n"
+            original = raw_bytes.decode("utf-8", errors="replace").splitlines()
+            # 按 @@ 拆分多 hunk 块并依次匹配替换；兼容裸空行，纯 '+' hunk 在非空/多 hunk 场景按位置插入。
+            hunks: list[list[str]] = []
+            current_hunk: list[str] = []
+            for ln in body:
+                if ln.startswith("@@"):
+                    if current_hunk:
+                        hunks.append(current_hunk)
+                        current_hunk = []
+                    continue
+                current_hunk.append(ln)
+            if current_hunk:
+                hunks.append(current_hunk)
+
+            updated_lines = list(original)
+            cursor = 0
+            for hk in hunks:
+                trimmed_hk = list(hk)
+                while trimmed_hk and trimmed_hk[0] == "":
+                    trimmed_hk.pop(0)
+                while trimmed_hk and trimmed_hk[-1] == "":
+                    trimmed_hk.pop()
+                if not trimmed_hk:
+                    continue
+                norm_hk = [" " if ln == "" else ln for ln in trimmed_hk]
+                old_seg = [ln[1:] for ln in norm_hk if ln.startswith(("-", " "))]
+                new_seg = [ln[1:] for ln in norm_hk if ln.startswith(("+", " "))]
+                if old_seg:
+                    m = len(old_seg)
+                    matched_at = -1
+                    for idx in range(cursor, len(updated_lines) - m + 1):
+                        if updated_lines[idx : idx + m] == old_seg:
+                            matched_at = idx
+                            break
+                    if matched_at < 0:
+                        for idx in range(0, min(cursor, len(updated_lines) - m + 1)):
+                            if updated_lines[idx : idx + m] == old_seg:
+                                matched_at = idx
+                                break
+                    if matched_at < 0:
+                        raise PatchError(f"patch hunk mismatch in {rel}")
+                    updated_lines = (
+                        updated_lines[:matched_at] + new_seg + updated_lines[matched_at + m :]
+                    )
+                    cursor = matched_at + len(new_seg)
+                else:
+                    repl = [ln[1:] if ln.startswith("+") else ln[1:] if ln.startswith(" ") else ln for ln in norm_hk]
+                    if not updated_lines:
+                        updated_lines = repl
+                        cursor = len(updated_lines)
+                    else:
+                        updated_lines[cursor:cursor] = repl
+                        cursor += len(repl)
+            updated_text = eol.join(updated_lines) + (eol if updated_lines else "")
             staged.append(("write", target, updated_text))
         if rel not in touched:
             touched.append(rel)
@@ -884,7 +947,7 @@ def _apply_star_patch_files(root: Path, patch_text: str) -> list[str]:
             target.unlink(missing_ok=True)
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content or "", encoding="utf-8", newline="\n")
+            target.write_bytes((content or "").encode("utf-8"))
     return touched
 
 

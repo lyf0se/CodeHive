@@ -507,3 +507,71 @@ def test_probe_respects_untrusted_workspace_root(
     avail_down = svc_down.probe(workspace_root=untrusted_dir)
     assert avail_down.full is False
     assert avail_down.reason == "docker missing"
+
+
+@pytest.mark.asyncio
+async def test_run_tests_and_bash_unpack_json_array_and_adapt_docker_shell_on_windows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deny_exec_config: None,
+) -> None:
+    """已信任工作区未开沙箱跑本地 Host，开启隔离在 Windows 上自动切换为 sh -c，且自动解包 JSON 字符串命令。"""
+    import json
+
+    from app.agent.extensions.api import ExtensionContext
+    from app.agent.extensions.builtin import test_web_tools_ext
+    from app.agent.tools import core_tools
+
+    _mark_trusted(tmp_path)
+    docker = FakeDockerProvider(full=True)
+    subproc = SpySubprocessProvider()
+    svc = ExecutionService(
+        sandbox_mode="subprocess",
+        docker_provider=docker,
+        subprocess_provider=subproc,
+    )
+    monkeypatch.setattr(test_web_tools_ext, "get_execution_service", lambda: svc)
+    monkeypatch.setattr(core_tools, "get_execution_service", lambda: svc)
+    monkeypatch.setattr("app.agent.extensions.builtin.test_web_tools_ext.os.name", "nt")
+    monkeypatch.setattr("app.agent.tools.core_tools.os.name", "nt")
+
+    assert svc.will_use_docker(cwd=tmp_path, require_isolation=False) is False
+    assert svc.will_use_docker(cwd=tmp_path, require_isolation=True) is True
+
+    # 1. 未开启沙箱：JSON 数组字符串被正确解包并路由到本地 subprocess，绝不进 Docker
+    ctx_local = ExtensionContext(workspace_root=tmp_path, require_isolation=False)
+    res_local = await test_web_tools_ext._exec_run_tests(
+        {"command": '["python", "-m", "pytest", "test_app.py", "-q"]'},
+        ctx_local,
+    )
+    payload_local = json.loads(res_local.content)
+    assert payload_local["ok"] is True
+    assert payload_local["sandbox_mode"] == "subprocess"
+    assert len(docker.run_calls) == 0
+    assert len(subproc.run_calls) == 1
+    assert subproc.run_calls[0]["command"] == ["python", "-m", "pytest", "test_app.py", "-q"]
+
+    # 2. 开启容器强隔离：即便宿主是 Windows，含链式符的命令也必须使用 sh -c 而非 powershell
+    ctx_docker = ExtensionContext(
+        workspace_root=tmp_path,
+        require_isolation=True,
+        allow_dangerous_commands=True,
+    )
+    res_docker_test = await test_web_tools_ext._exec_run_tests(
+        {"command": "python -m pytest -q && echo done"},
+        ctx_docker,
+    )
+    assert json.loads(res_docker_test.content)["sandbox_mode"] == "docker"
+    assert docker.run_calls[0]["command"] == ["sh", "-c", "python -m pytest -q && echo done"]
+
+    res_docker_bash = await core_tools._exec_bash({"command": "echo docker_bash"}, ctx_docker)
+    assert json.loads(res_docker_bash.content)["sandbox_mode"] == "docker"
+    assert docker.run_calls[1]["command"] == ["sh", "-c", "echo docker_bash"]
+
+    # 3. bash 同样支持解包 JSON 数组字符串，并在未开沙箱时走本地 subprocess
+    res_local_bash = await core_tools._exec_bash(
+        {"command": '["python", "-c", "print(123)"]'},
+        ctx_local,
+    )
+    assert json.loads(res_local_bash.content)["sandbox_mode"] == "subprocess"
+    assert subproc.run_calls[1]["command"] == ["python", "-c", "print(123)"]

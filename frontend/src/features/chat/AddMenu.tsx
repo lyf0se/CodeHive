@@ -2,6 +2,7 @@ import {
   Boxes,
   CircleDot,
   Download,
+  ImagePlus,
   ListTodo,
   MessageSquareShare,
   Paperclip,
@@ -21,6 +22,7 @@ import { cn } from "@/lib/utils";
  */
 export type AddMenuAction =
   | "file"
+  | "image"
   | "plan"
   | "goal"
   | "todos"
@@ -39,6 +41,7 @@ export const GROUPS: {
     labelKey: "chat.add.group.add",
     items: [
       { id: "file", labelKey: "chat.add.file", hintKey: "chat.add.fileHint", icon: Paperclip },
+      { id: "image", labelKey: "chat.add.image", hintKey: "chat.add.imageHint", icon: ImagePlus },
       { id: "plan", labelKey: "chat.add.plan", hintKey: "chat.add.planHint", icon: ListTodo },
       { id: "goal", labelKey: "chat.add.goal", hintKey: "chat.add.goalHint", icon: Target },
       { id: "todos", labelKey: "chat.add.todos", hintKey: "chat.add.todosHint", icon: ListTodo },
@@ -80,6 +83,7 @@ export const GROUPS: {
 /** 斜杠命令名（与参考实现一致：菜单既是 + 也是 / 的候选列表）。 */
 export const COMMAND_NAMES: Record<AddMenuAction, string> = {
   file: "file",
+  image: "image",
   plan: "plan",
   goal: "goal",
   todos: "todos",

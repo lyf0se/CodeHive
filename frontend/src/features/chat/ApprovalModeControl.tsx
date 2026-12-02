@@ -78,7 +78,7 @@ export function ApprovalModeControl() {
         className={cn(
           "flex h-6 items-center gap-1 rounded-md px-1.5 text-micro transition",
           mode === "full"
-            ? "border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/15"
+            ? "border border-amber/40 bg-amber/10 text-amber hover:bg-amber/15"
             : "text-slate-500 hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-slate-200",
         )}
       >
@@ -109,14 +109,14 @@ export function ApprovalModeControl() {
                 <Meta
                   className={cn(
                     "mt-0.5 h-3.5 w-3.5 shrink-0",
-                    danger ? "text-amber-400" : "text-slate-500",
+                    danger ? "text-amber" : "text-slate-500",
                   )}
                 />
                 <span className="min-w-0 flex-1">
                   <span
                     className={cn(
                       "block text-micro",
-                      danger ? "text-amber-300" : "text-slate-200",
+                      danger ? "text-amber" : "text-slate-200",
                     )}
                   >
                     {t(item.labelKey)}

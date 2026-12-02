@@ -8,6 +8,7 @@ import type {
   AITestResult,
   BenchmarkRun,
   ChangedFile,
+  ChatAttachment,
   ChatMessage,
   ChatResponse,
   Citation,
@@ -54,6 +55,16 @@ import type {
 } from "@/lib/types";
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? "/api";
+
+/** 拼接带可选 API Token 的对话图片访问地址，供 `<img>` 直接加载受保护资源。 */
+export function chatAttachmentSrc(url: string): string {
+  if (!url) return "";
+  if (url.startsWith("data:") || url.startsWith("blob:")) return url;
+  const token = getApiToken();
+  if (!token) return url;
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}token=${encodeURIComponent(token)}`;
+}
 
 export interface ChatStreamMeta {
   conversation_id: string;
@@ -133,6 +144,8 @@ export interface ConversationStatus {
   running: boolean;
   finished: boolean;
   last_seq: number;
+  active_turn_start_seq?: number;
+  active_user_message_id?: string;
   pending_interactions: Array<{
     id: string;
     kind: "approval" | "question";
@@ -200,6 +213,10 @@ export interface ChatStreamHandlers {
   onReasoning?: (text: string) => void;
   /** 有序过程片段（思考 / 中间正文 / 过渡语归档），用于交错展示。 */
   onPart?: (part: { kind: "reasoning" | "text" | "promote_text"; id?: string; text: string }) => void;
+  /** 队列后续指令（follow_up）触发新一轮时，前一轮助手消息完成落库回调。 */
+  onTurnDone?: (payload: ChatStreamDone) => void;
+  /** 队列后续指令开启新一轮生成时的通知。 */
+  onTurnStart?: (payload: { turn_index: number; user_message_ids?: string[] }) => void;
   onDone?: (payload: ChatStreamDone) => void;
   onEventId?: (id: string) => void;
   lastEventId?: string | number;
@@ -387,6 +404,11 @@ export async function _consumeChatStreamResponse(
           text: String(payload.text ?? ""),
         });
       }
+    } else if (event === "turn_done") handlers.onTurnDone?.(payload as unknown as ChatStreamDone);
+    else if (event === "turn_start") {
+      handlers.onTurnStart?.(
+        payload as unknown as { turn_index: number; user_message_ids?: string[] },
+      );
     } else if (event === "done") handlers.onDone?.(payload as unknown as ChatStreamDone);
     else if (event === "error") {
       failure = new Error(String(payload.message ?? "stream failed"));
@@ -619,10 +641,33 @@ export const api = {
         body: JSON.stringify({ conversation_id: conversationId, message }),
       },
     ),
+  followUp: (id: string, conversationId: string, message: string) =>
+    request<{ ok: boolean; message_id: string }>(
+      `/workspaces/${id}/chat/follow-up`,
+      {
+        method: "POST",
+        body: JSON.stringify({ conversation_id: conversationId, message }),
+      },
+    ),
+  uploadChatAttachment: (
+    id: string,
+    body: { name: string; mime_type: string; data_url: string },
+  ) =>
+    request<ChatAttachment>(`/workspaces/${id}/chat/attachments`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   chatStream: async (
     id: string,
     body: {
       message: string;
+      attachments?: Array<{
+        id: string;
+        name: string;
+        mime_type: string;
+        size_bytes: number;
+        url: string;
+      }>;
       conversation_id?: string;
       top_k?: number;
       path?: string;
@@ -633,6 +678,9 @@ export const api = {
       require_isolation?: boolean;
       terminal_shell?: "powershell" | "pwsh" | "bash" | "git_bash" | "cmd" | "sh" | "zsh";
       thinking_level?: ThinkingLevel;
+      profile_id?: string;
+      provider?: string;
+      model?: string;
     },
     handlers: ChatStreamHandlers,
   ): Promise<void> => {
@@ -675,6 +723,8 @@ export const api = {
       plan_text?: string;
       feedback?: string;
       approval_mode?: "ask" | "auto" | "full";
+      require_isolation?: boolean;
+      terminal_shell?: string;
     },
     handlers: ChatStreamHandlers,
   ): Promise<void> => {
@@ -874,12 +924,24 @@ export const api = {
       `/workspaces/${id}/conversations/${conversationId}/compact`,
       { method: "POST" },
     ),
-  exportConversation: async (id: string, conversationId: string, format: "md" | "json" = "md") => {
+  exportConversation: async (
+    id: string,
+    conversationId: string,
+    format: "md" | "json" = "md",
+    retried = false,
+  ): Promise<string> => {
     const token = getApiToken();
     const response = await fetch(
       `${API_BASE}/workspaces/${id}/conversations/${conversationId}/export?fmt=${format}`,
-      { headers: token ? { "X-API-Token": token } : {} },
+      {
+        ...mergeTimeout(),
+        headers: token ? { "X-API-Token": token } : {},
+      },
     );
+    if (response.status === 401 && !retried) {
+      const nextToken = await askApiToken();
+      if (nextToken) return api.exportConversation(id, conversationId, format, true);
+    }
     if (!response.ok) throw new Error(`export failed: ${response.status}`);
     return response.text();
   },
@@ -887,6 +949,20 @@ export const api = {
     request<Conversation>(`/workspaces/${id}/conversations/${conversationId}/goal`, {
       method: "PUT",
       body: JSON.stringify({ goal }),
+    }),
+  updateConversationModel: (
+    id: string,
+    conversationId: string,
+    body: {
+      profile_id?: string | null;
+      provider?: string | null;
+      model?: string | null;
+      thinking_level?: ThinkingLevel | null;
+    },
+  ) =>
+    request<Conversation>(`/workspaces/${id}/conversations/${conversationId}/model`, {
+      method: "PUT",
+      body: JSON.stringify(body),
     }),
   abortConversation: (id: string, conversationId: string) =>
     request<{ aborted: boolean }>(

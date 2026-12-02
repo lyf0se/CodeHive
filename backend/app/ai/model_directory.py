@@ -10,9 +10,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
+import os
 import re
 import time
+from collections.abc import Mapping
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import select
@@ -25,21 +30,85 @@ from app.models.ai_models import AIModelEntry
 
 LIVE_MODELS_TTL_SECONDS = 600.0
 _LIVE_MODELS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_LIVE_CACHE_LOADED = False
+_LIVE_CACHE_PATH = settings.clone_root.parent / "live_models_cache.json"
+_logger = logging.getLogger(__name__)
+
+
+def load_persisted_live_models(*, force: bool = False) -> dict[str, list[dict[str, Any]]]:
+    """从磁盘加载上次保存的实时模型元数据，避免服务重启后丢失真实能力与上下文窗口。"""
+    global _LIVE_CACHE_LOADED
+    if _LIVE_CACHE_LOADED and not force:
+        return get_cached_live_models()
+    _LIVE_CACHE_LOADED = True
+    try:
+        if not _LIVE_CACHE_PATH.is_file():
+            return {}
+        raw = json.loads(_LIVE_CACHE_PATH.read_text(encoding="utf-8"))
+        entries = raw.get("entries") if isinstance(raw, dict) else None
+        if not isinstance(entries, dict):
+            return {}
+        now_wall = time.time()
+        now_mono = time.monotonic()
+        for key, record in entries.items():
+            if not isinstance(record, dict):
+                continue
+            items = record.get("models")
+            if not isinstance(items, list) or not items:
+                continue
+            saved_at = float(record.get("saved_at") or 0.0)
+            age = max(0.0, now_wall - saved_at) if saved_at > 0 else LIVE_MODELS_TTL_SECONDS
+            _LIVE_MODELS_CACHE[str(key)] = (now_mono - age, list(items))
+    except Exception:
+        _logger.debug("读取磁盘实时模型缓存失败，已忽略", exc_info=True)
+    return {k: list(v) for k, (_, v) in _LIVE_MODELS_CACHE.items() if v}
+
+
+def _save_persisted_live_models() -> None:
+    """把进程内的实时模型缓存原子写入本地 JSON 文件。"""
+    try:
+        _LIVE_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        now_wall = time.time()
+        now_mono = time.monotonic()
+        entries: dict[str, Any] = {}
+        for key, (ts_mono, items) in _LIVE_MODELS_CACHE.items():
+            if not items:
+                continue
+            age = max(0.0, now_mono - ts_mono)
+            entries[key] = {
+                "saved_at": now_wall - age,
+                "models": list(items),
+            }
+        payload = json.dumps({"version": 1, "entries": entries}, ensure_ascii=False)
+        tmp_path = _LIVE_CACHE_PATH.with_suffix(".tmp")
+        tmp_path.write_text(payload, encoding="utf-8")
+        os.replace(tmp_path, _LIVE_CACHE_PATH)
+    except Exception:
+        _logger.debug("保存磁盘实时模型缓存失败，已忽略", exc_info=True)
 
 
 def get_cached_live_models() -> dict[str, list[dict[str, Any]]]:
-    """返回尚未过期的实时拉取模型缓存快照（按 profile_id / provider_id 索引）。"""
-    now = time.monotonic()
-    out: dict[str, list[dict[str, Any]]] = {}
-    for key, (ts, items) in list(_LIVE_MODELS_CACHE.items()):
-        if now - ts <= LIVE_MODELS_TTL_SECONDS and items:
-            out[key] = list(items)
-    return out
+    """返回进程内/已加载的实时模型缓存快照（保留上次拉取结果作为重启与离线兜底）。"""
+    if not _LIVE_CACHE_LOADED:
+        load_persisted_live_models()
+    return {
+        key: list(items)
+        for key, (_, items) in list(_LIVE_MODELS_CACHE.items())
+        if items
+    }
 
 
-def clear_live_models_cache() -> None:
-    """清空进程内实时模型缓存（用于测试隔离或强制重置）。"""
+def clear_live_models_cache(*, clear_disk: bool = False) -> None:
+    """清空进程内实时模型缓存（测试可传入 clear_disk=False 隔离，同时跳过磁盘重复加载）。"""
+    global _LIVE_CACHE_LOADED
     _LIVE_MODELS_CACHE.clear()
+    _LIVE_CACHE_LOADED = True
+    if clear_disk:
+        try:
+            if _LIVE_CACHE_PATH.exists():
+                _LIVE_CACHE_PATH.unlink()
+        except Exception:
+            pass
 
 
 def _positive_int(value: Any) -> int | None:
@@ -108,12 +177,28 @@ def _parse_live_model_items(payload: Any) -> list[dict[str, Any]]:
                         if val and val not in ("default", "null") and val not in extracted_levels:
                             extracted_levels.append(val)
 
-        from app.ai.capabilities import build_thinking_level_map
+        from app.ai.capabilities import build_thinking_level_map, parse_model_pricing
 
         thinking_level_map = build_thinking_level_map(extracted_levels) if extracted_levels else None
         if is_reasoning is None and extracted_levels:
             if any(lvl not in ("none", "off") for lvl in extracted_levels):
                 is_reasoning = True
+
+        raw_mods = None
+        if isinstance(item.get("modalities"), dict):
+            raw_mods = item["modalities"].get("input")
+        elif isinstance(item.get("architecture"), dict):
+            raw_mods = item["architecture"].get("input_modalities")
+        elif isinstance(item.get("input_modalities"), list):
+            raw_mods = item.get("input_modalities")
+        input_modalities = (
+            [str(m).strip().lower() for m in raw_mods if str(m or "").strip()]
+            if isinstance(raw_mods, list)
+            else None
+        )
+        parsed_pricing = parse_model_pricing(
+            item.get("pricing") if isinstance(item.get("pricing"), dict) else None
+        )
 
         parsed.append(
             {
@@ -124,6 +209,8 @@ def _parse_live_model_items(payload: Any) -> list[dict[str, Any]]:
                 "is_reasoning": is_reasoning,
                 "reasoning_levels": extracted_levels or None,
                 "thinking_level_map": thinking_level_map,
+                "input_modalities": input_modalities or None,
+                "pricing": parsed_pricing.to_dict() if parsed_pricing is not None else None,
             }
         )
     return parsed
@@ -136,12 +223,59 @@ _CONTEXT_HINTS: tuple[tuple[re.Pattern[str], int], ...] = (
     (re.compile(r"1m|1m\b|million", re.IGNORECASE), 1_000_000),
     (re.compile(r"256k"), 256_000),
     (re.compile(r"200k"), 200_000),
-    (re.compile(r"128k|4o|omni|gemini|claude", re.IGNORECASE), 128_000),
+    (
+        re.compile(
+            r"128k|4o|omni|gemini|claude|gpt-4\.1|gpt-5|o[34](?:$|[-_])|deepseek-(?:flash|v[34])",
+            re.IGNORECASE,
+        ),
+        128_000,
+    ),
     (re.compile(r"64k"), 64_000),
     (re.compile(r"32k"), 32_768),
     (re.compile(r"16k"), 16_384),
-    (re.compile(r"8k|-8b|flash|mini|flash-lite", re.IGNORECASE), 8_192),
+    (re.compile(r"8k|-8b", re.IGNORECASE), 8_192),
 )
+
+
+def extract_authoritative_live_limits(
+    live_meta: Mapping[str, Any] | None,
+) -> tuple[int | None, int | None]:
+    """仅从实时目录缓存提取上游实测限制（严禁启发式默认值毒化现代模型窗口/输出推导）。"""
+    if not isinstance(live_meta, Mapping):
+        return None, None
+    # 新版缓存已显式写入 context_tokens 键（上游未返回时为 None），绝不回退 suggested_*。
+    if "context_tokens" in live_meta:
+        raw_ctx = live_meta.get("context_tokens")
+        ctx = (
+            raw_ctx
+            if isinstance(raw_ctx, int) and not isinstance(raw_ctx, bool) and raw_ctx > 0
+            else None
+        )
+        raw_max = live_meta.get("max_output_tokens")
+        max_out = (
+            raw_max
+            if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max > 0
+            else None
+        )
+        return ctx, max_out
+
+    # 兼容缺失 context_tokens 键的旧缓存/外部测试条目：忽略 8K/32K/64K 默认启发值，仅采信显式高上限实测值。
+    raw_ctx = live_meta.get("suggested_context_tokens")
+    ctx = (
+        raw_ctx
+        if isinstance(raw_ctx, int)
+        and not isinstance(raw_ctx, bool)
+        and raw_ctx > 32_768
+        and raw_ctx != 65_536
+        else None
+    )
+    raw_max = live_meta.get("suggested_max_output_tokens")
+    max_out = (
+        raw_max
+        if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max > 8_192
+        else None
+    )
+    return ctx, max_out
 
 _REASONER_RE = re.compile(r"reasoner|r1|thinking|deepseek-r", re.IGNORECASE)
 _VISION_RE = re.compile(r"-vl|vision|4o|omni|gemini|gpt-4-turbo|qvq", re.IGNORECASE)
@@ -185,6 +319,22 @@ def _is_ollama(base_url: str) -> bool:
     return "127.0.0.1" in base_url or "localhost" in base_url
 
 
+def _same_host_as_preset(base_url: str, preset: Any) -> bool:
+    """判断给定 base_url 与供应商官方预设是否同源（方案/主机名/端口一致）。"""
+    preset_base = getattr(preset, "base_url", "") if preset is not None else ""
+    if not preset_base:
+        return False
+    target = urlparse(str(base_url or "").strip())
+    official = urlparse(str(preset_base).strip())
+    if not target.scheme or not target.hostname or not official.scheme or not official.hostname:
+        return False
+    return (
+        target.scheme.lower() == official.scheme.lower()
+        and target.hostname.lower() == official.hostname.lower()
+        and target.port == official.port
+    )
+
+
 async def fetch_provider_models(
     provider_id: str,
     *,
@@ -211,29 +361,71 @@ async def fetch_provider_models(
     matched_prof = None
     if profile_id:
         matched_prof = next((p for p in profiles if getattr(p, "id", "") == profile_id), None)
-    if matched_prof is None:
+    if matched_prof is None and not profile_id and provider_id != "custom":
         matched_prof = next((p for p in profiles if getattr(p, "provider", "") == provider_id), None)
 
     preset = get_llm_provider(provider_id)
     effective_base_override = base_url or (matched_prof.base_url if matched_prof else None)
     resolved_base = _resolve_base_url(provider_id, effective_base_override)
 
-    # 显式传入的 key 优先；其次查找对应套餐 / 同供应商的已保存密钥；最后回落到环境变量。
-    resolved_key = (api_key or "").strip()
-    if not resolved_key and matched_prof is not None:
-        resolved_key = (getattr(matched_prof, "api_key", "") or "").strip()
-    if not resolved_key and getattr(stored, "llm_provider", "") == provider_id:
-        resolved_key = (getattr(stored, "llm_api_key", "") or "").strip()
-    if not resolved_key:
-        resolved_key = _env_api_key(provider_id, "llm")
+    eff_auth = (
+        (auth_type or (getattr(matched_prof, "auth_type", "") if matched_prof else "") or "api_key")
+        .strip()
+        .lower()
+    )
+    eff_proto = (
+        (
+            protocol
+            or (getattr(matched_prof, "protocol", "") if matched_prof else "")
+            or (preset.protocol if preset else "openai")
+        )
+        .strip()
+        .lower()
+    )
+
+    # 显式传入的 key 优先；当鉴权为 none 时严禁加载或外泄任何 Key；
+    # 仅在未指定 profile_id（未传套餐）或命中的正是当前激活主套餐时才允许回退 stored.llm_api_key；
+    # 且仅当目标端点与预设官方同源时，无 Key 套餐才允许回退环境变量 Key，防止发往自定义三方域名。
+    if eff_auth == "none":
+        resolved_key = ""
+    else:
+        resolved_key = (api_key or "").strip()
+        if not resolved_key and matched_prof is not None:
+            resolved_key = (getattr(matched_prof, "api_key", "") or "").strip()
+        can_fallback_stored_key = (matched_prof is None and not profile_id) or (
+            matched_prof is not None
+            and getattr(matched_prof, "id", "") == getattr(stored, "llm_profile_id", "")
+        )
+        if (
+            not resolved_key
+            and can_fallback_stored_key
+            and provider_id != "custom"
+            and getattr(stored, "llm_provider", "") == provider_id
+        ):
+            resolved_key = (getattr(stored, "llm_api_key", "") or "").strip()
+        if (
+            not resolved_key
+            and not (profile_id and matched_prof is None)
+            and preset is not None
+            and _same_host_as_preset(resolved_base, preset)
+        ):
+            resolved_key = _env_api_key(provider_id, "llm")
 
     # 审计约束：更换目标主机必须在同一请求里显式携带 key，禁止把旧密钥发往未知域名。
     stored_key_for_guard = (
         (getattr(matched_prof, "api_key", "") or "")
         if matched_prof is not None
-        else getattr(stored, "llm_api_key", "")
+        else (
+            getattr(stored, "llm_api_key", "")
+            if (not profile_id and provider_id != "custom")
+            else ""
+        )
     )
-    if matched_prof is not None or getattr(stored, "llm_provider", "") == provider_id:
+    if matched_prof is not None or (
+        not profile_id
+        and provider_id != "custom"
+        and getattr(stored, "llm_provider", "") == provider_id
+    ):
         old_base = (
             (
                 getattr(matched_prof, "base_url", "")
@@ -252,21 +444,6 @@ async def fetch_provider_models(
                 stored_key=stored_key_for_guard,
                 label="LLM",
             )
-
-    eff_auth = (
-        (auth_type or (getattr(matched_prof, "auth_type", "") if matched_prof else "") or "api_key")
-        .strip()
-        .lower()
-    )
-    eff_proto = (
-        (
-            protocol
-            or (getattr(matched_prof, "protocol", "") if matched_prof else "")
-            or (preset.protocol if preset else "openai")
-        )
-        .strip()
-        .lower()
-    )
 
     requires_key = (preset.requires_key if preset is not None else True) and eff_auth != "none"
     # 需要认证的供应商无密钥时直接返回静态内置目录，不发网络请求避免无意义 401。
@@ -357,22 +534,32 @@ async def fetch_provider_models(
                 if pm and pm.modality != "chat"
                 else suggest_modality(model_id, provider_id)
             )
+            mods = (
+                entry.get("input_modalities")
+                or (list(pm.input_modalities) if pm and pm.input_modalities else None)
+            )
             models.append(
                 {
                     "model_id": model_id,
                     "display_name": entry["display_name"] or (pm.label if pm else ""),
                     "known": model_id in preset_by_id,
                     "suggested_modality": modality,
+                    "context_tokens": entry["context_tokens"],
+                    "max_output_tokens": entry["max_output_tokens"],
                     "suggested_context_tokens": ctx,
                     "suggested_max_output_tokens": max_out,
                     "is_reasoning": entry.get("is_reasoning"),
                     "reasoning_levels": entry.get("reasoning_levels"),
                     "thinking_level_map": entry.get("thinking_level_map"),
+                    "input_modalities": mods,
+                    "supports_vision": bool(mods and "image" in mods),
+                    "pricing": entry.get("pricing"),
                 }
             )
         if cache_live and models:
             cache_key = profile_id or provider_id
             _LIVE_MODELS_CACHE[cache_key] = (time.monotonic(), list(models))
+            _save_persisted_live_models()
         return {
             "provider_id": provider_id,
             "base_url": resolved_base,
@@ -398,7 +585,7 @@ async def refresh_registry_live_models(
     from app.services.ai_settings_service import _env_api_key
 
     now = time.monotonic()
-    targets: list[tuple[str, str, str | None, str | None, str | None, str | None]] = []
+    targets: list[tuple[str, str, str | None, str | None, str | None, str | None, str | None]] = []
     seen_providers: set[str] = set()
 
     for prof in getattr(config, "llm_profiles", ()) or ():
@@ -408,12 +595,21 @@ async def refresh_registry_live_models(
         if provider_id and prof.provider != provider_id:
             continue
         preset = get_llm_provider(prof.provider)
-        eff_key = (prof.api_key or "").strip() or _env_api_key(prof.provider, "llm")
+        allow_env = (
+            prof.auth_type != "none"
+            and preset is not None
+            and _same_host_as_preset(prof.base_url, preset)
+        )
+        eff_key = (
+            ""
+            if prof.auth_type == "none"
+            else ((prof.api_key or "").strip() or (_env_api_key(prof.provider, "llm") if allow_env else ""))
+        )
         requires_key = (preset.requires_key if preset else True) and prof.auth_type != "none"
         if not prof.base_url or (requires_key and not eff_key):
             continue
         targets.append(
-            (prof.id, prof.provider, prof.base_url, eff_key or None, prof.protocol, prof.auth_type)
+            (prof.id, prof.provider, prof.id, prof.base_url, eff_key or None, prof.protocol, prof.auth_type)
         )
 
     for preset in LLM_PROVIDERS:
@@ -427,12 +623,13 @@ async def refresh_registry_live_models(
         if preset.requires_key and not env_key:
             continue
         targets.append(
-            (preset.id, preset.id, preset.base_url, env_key or None, preset.protocol, "api_key")
+            (preset.id, preset.id, None, preset.base_url, env_key or None, preset.protocol, "api_key")
         )
 
     async def _fetch_one(
         cache_key: str,
         prov_id: str,
+        target_profile_id: str | None,
         base: str | None,
         key: str | None,
         proto: str | None,
@@ -448,7 +645,7 @@ async def refresh_registry_live_models(
                     prov_id,
                     base_url=base,
                     api_key=key,
-                    profile_id=cache_key if cache_key != prov_id else None,
+                    profile_id=target_profile_id,
                     protocol=proto,
                     auth_type=auth,
                     cache_live=True,
@@ -460,7 +657,7 @@ async def refresh_registry_live_models(
 
     if targets:
         await asyncio.gather(
-            *(_fetch_one(ck, pv, bu, ak, pr, au) for ck, pv, bu, ak, pr, au in targets),
+            *(_fetch_one(ck, pv, pid, bu, ak, pr, au) for ck, pv, pid, bu, ak, pr, au in targets),
             return_exceptions=True,
         )
     return get_cached_live_models()

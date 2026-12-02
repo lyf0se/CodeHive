@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import difflib
 import json
+import math
 import os
 import shlex
+import shutil
 from pathlib import Path
 from typing import Any
 
+from app.agent.tools.base import consume_approved_dangerous_once
 from app.agent.tools.file_editing import EditMatchError, fuzzy_replace
 from app.core.config import settings
 from app.core.security import (
@@ -27,6 +30,7 @@ from app.agent.sandbox import execution as execution_svc
 from app.agent.sandbox.execution import (
     ExecutionOrigin,
     ExecutionRequest,
+    parse_json_command_array,
 )
 from app.agent.sandbox.execution import get_execution_service as _orig_get_execution_service
 from app.agent.sandbox.sandbox import Enforcement, SandboxUnavailableError
@@ -37,6 +41,7 @@ get_execution_service = _orig_get_execution_service
 
 _MAX_READ_LINES = 200
 _MAX_READ_CHARS = 24_000
+_MAX_READ_FILE_BYTES = 5 * 1024 * 1024
 
 
 def _relative_posix(root: Path, target: Path) -> str:
@@ -103,6 +108,15 @@ async def _exec_read_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResult
             f"path is a directory, not a file: {rel}. Use list_dir instead."
         )
 
+    try:
+        file_size = target.stat().st_size
+    except OSError as exc:
+        return ToolExecutionResult.error_json(f"failed to stat {rel}: {exc}")
+    if file_size > _MAX_READ_FILE_BYTES:
+        return ToolExecutionResult.error_json(
+            f"file is too large to read directly ({file_size} bytes > {_MAX_READ_FILE_BYTES}): {rel}"
+        )
+
     raw_bytes = target.read_bytes()
     if is_binary_bytes(raw_bytes):
         return ToolExecutionResult.error_json(f"binary file cannot be read as text: {rel}")
@@ -113,40 +127,64 @@ async def _exec_read_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResult
 
     raw_start = args.get("start_line") if args.get("start_line") is not None else args.get("start")
     raw_end = args.get("end_line") if args.get("end_line") is not None else args.get("end")
-    start_line = max(1, int(raw_start or 1))
-    end_line = (
-        min(total_lines, int(raw_end))
-        if raw_end is not None
-        else min(total_lines, start_line + _MAX_READ_LINES - 1)
-    )
+    try:
+        start_line = max(1, int(1 if raw_start is None else raw_start))
+        end_line = (
+            min(total_lines, int(raw_end))
+            if raw_end is not None
+            else min(total_lines, start_line + _MAX_READ_LINES - 1)
+        )
+    except (TypeError, ValueError):
+        return ToolExecutionResult.error_json("start_line and end_line must be integers")
     if end_line - start_line + 1 > _MAX_READ_LINES:
         end_line = start_line + _MAX_READ_LINES - 1
 
+    char_truncated = False
+    resolved_end = max(start_line - 1, end_line)
     if total_lines == 0:
         numbered = ""
     else:
         slice_lines = lines[start_line - 1 : end_line]
-        numbered = "\n".join(
+        numbered_lines = [
             f"{start_line + offset}: {line}" for offset, line in enumerate(slice_lines)
-        )
+        ]
+        numbered = "\n".join(numbered_lines)
         if len(numbered) > _MAX_READ_CHARS:
-            numbered = numbered[:_MAX_READ_CHARS] + "\n... [truncated]"
+            char_truncated = True
+            kept: list[str] = []
+            used = 0
+            for entry in numbered_lines:
+                add_len = len(entry) + (1 if kept else 0)
+                if used + add_len > _MAX_READ_CHARS:
+                    break
+                kept.append(entry)
+                used += add_len
+            if not kept and numbered_lines:
+                numbered = numbered_lines[0][:_MAX_READ_CHARS] + "\n... [truncated]"
+                resolved_end = start_line
+            else:
+                numbered = "\n".join(kept) + "\n... [truncated]"
+                resolved_end = start_line + len(kept) - 1
 
-    resolved_end = max(start_line - 1, end_line)
+    is_truncated = (resolved_end < total_lines) or char_truncated
+    payload: dict[str, Any] = {
+        "ok": True,
+        "path": rel,
+        "start": start_line,
+        "end": resolved_end,
+        "start_line": start_line,
+        "end_line": resolved_end,
+        "total_lines": total_lines,
+        "truncated": is_truncated,
+        "content": numbered,
+    }
+    if is_truncated and resolved_end < total_lines:
+        payload["next_start_line"] = resolved_end + 1
     return ToolExecutionResult.ok_json(
-        {
-            "ok": True,
-            "path": rel,
-            "start": start_line,
-            "end": resolved_end,
-            "start_line": start_line,
-            "end_line": resolved_end,
-            "total_lines": total_lines,
-            "truncated": end_line < total_lines,
-            "content": numbered,
-        },
-        details={"path": rel, "start_line": start_line, "end_line": end_line},
+        payload,
+        details={"path": rel, "start_line": start_line, "end_line": resolved_end},
         spill_dir=_spill_dir(ctx),
+        max_chars=26_000,
     )
 
 
@@ -160,14 +198,35 @@ async def _exec_write_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResul
     if "content" not in args or args.get("content") is None:
         return ToolExecutionResult.error_json("content is required")
     content = str(args["content"])
+    if len(content.encode("utf-8")) > 5 * 1024 * 1024:
+        return ToolExecutionResult.error_json(
+            f"content exceeds 5 MiB safety limit for write_file: {rel}"
+        )
 
     existed = target.exists()
     if existed and target.is_dir():
         return ToolExecutionResult.error_json(f"cannot overwrite directory: {rel}")
 
-    before = target.read_text(encoding="utf-8", errors="replace") if existed else ""
+    if existed:
+        try:
+            file_size = target.stat().st_size
+        except OSError:
+            file_size = 0
+        if file_size <= 5 * 1024 * 1024:
+            raw_before = target.read_bytes()
+            before = raw_before.decode("utf-8", errors="replace")
+            if (
+                b"\r\n" in raw_before
+                and b"\n" not in raw_before.replace(b"\r\n", b"")
+                and "\r\n" not in content
+            ):
+                content = content.replace("\n", "\r\n")
+        else:
+            before = ""
+    else:
+        before = ""
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8", newline="\n")
+    target.write_text(content, encoding="utf-8", newline="")
     diff = _unified_diff(rel, before, content)
 
     return ToolExecutionResult.ok_json(
@@ -193,13 +252,32 @@ async def _exec_edit_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResult
     if not target.is_file():
         return ToolExecutionResult.error_json(f"file not found: {rel}")
 
+    if "new_string" not in args or args.get("new_string") is None:
+        return ToolExecutionResult.error_json("new_string is required")
     old_string = str(args.get("old_string") or "")
-    new_string = str(args.get("new_string") or "")
+    new_string = str(args["new_string"])
     replace_all = bool(args.get("replace_all", False))
     if not old_string:
         return ToolExecutionResult.error_json("old_string is required")
 
+    if len(new_string.encode("utf-8")) > 5 * 1024 * 1024:
+        return ToolExecutionResult.error_json(
+            f"new_string exceeds 5 MiB safety limit for edit_file: {rel}"
+        )
+
+    try:
+        if target.stat().st_size > 5 * 1024 * 1024:
+            return ToolExecutionResult.error_json(
+                f"file exceeds 5 MiB safety limit for edit_file: {rel}"
+            )
+    except OSError as exc:
+        return ToolExecutionResult.error_json(str(exc))
+
     raw_bytes = target.read_bytes()
+    if len(raw_bytes) > 5 * 1024 * 1024:
+        return ToolExecutionResult.error_json(
+            f"file exceeds 5 MiB safety limit for edit_file: {rel}"
+        )
     if is_binary_bytes(raw_bytes):
         return ToolExecutionResult.error_json(f"binary file cannot be edited: {rel}")
     before = raw_bytes.decode("utf-8", errors="replace")
@@ -229,14 +307,28 @@ async def _exec_edit_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResult
     )
 
 
-def _command_to_argv(command: str, shell_name: str | None) -> list[str]:
+def _command_to_argv(
+    command: str,
+    shell_name: str | None,
+    *,
+    container_linux: bool = False,
+) -> list[str]:
     """把命令行字符串转为安全 argv 列表（优先交给目标 Shell 以支持管道与跨平台命令）。"""
     chosen = (shell_name or "").strip().lower()
-    if not chosen:
-        chosen = "powershell" if os.name == "nt" else "sh"
+    if container_linux:
+        if not chosen or chosen in {"powershell", "pwsh", "cmd"}:
+            chosen = "sh"
+    elif not chosen:
+        if os.name == "nt":
+            chosen = "pwsh" if shutil.which("pwsh") else "powershell"
+        else:
+            chosen = "sh"
 
     if chosen in {"powershell", "pwsh"}:
-        exe = "pwsh" if os.name != "nt" else "powershell"
+        if os.name == "nt":
+            exe = "pwsh" if (chosen == "pwsh" and shutil.which("pwsh")) else "powershell"
+        else:
+            exe = "pwsh"
         return [exe, "-NoProfile", "-NonInteractive", "-Command", command]
     if chosen in {"bash", "sh"}:
         return [chosen, "-c", command]
@@ -251,24 +343,66 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
     except ValueError as exc:
         return ToolExecutionResult.error_json(str(exc))
 
-    raw_cmd = args.get("command")
-    if isinstance(raw_cmd, list):
-        argv = [str(part) for part in raw_cmd if str(part)]
-    elif isinstance(raw_cmd, str) and raw_cmd.strip():
-        argv = _command_to_argv(raw_cmd.strip(), args.get("shell"))
-    else:
-        return ToolExecutionResult.error_json("command must be a non-empty string or argv list")
-
-    timeout_s = float(args.get("timeout_s") or 30.0)
-    timeout_s = max(1.0, min(timeout_s, 300.0))
-
     workspace_root = getattr(ctx, "workspace_root_origin", None) or root
     require_isolation = bool(getattr(ctx, "require_isolation", False))
-
     svc = (
         get_execution_service()
         if get_execution_service is not _orig_get_execution_service
         else execution_svc.get_execution_service()
+    )
+    will_use_docker_fn = getattr(svc, "will_use_docker", None)
+    container_linux = (
+        bool(
+            will_use_docker_fn(
+                cwd=root,
+                workspace_root=Path(workspace_root),
+                require_isolation=require_isolation,
+            )
+        )
+        if callable(will_use_docker_fn)
+        else require_isolation
+    )
+
+    raw_cmd = args.get("command")
+    if isinstance(raw_cmd, list):
+        argv = [str(part) for part in raw_cmd if str(part)]
+    elif isinstance(raw_cmd, str) and raw_cmd.strip():
+        stripped = raw_cmd.strip()
+        try:
+            json_argv = parse_json_command_array(stripped)
+        except ValueError:
+            return ToolExecutionResult.error_json("command must be a non-empty string or argv list")
+        if json_argv is not None:
+            argv = json_argv
+        else:
+            argv = _command_to_argv(
+                stripped,
+                args.get("shell"),
+                container_linux=container_linux,
+            )
+    else:
+        return ToolExecutionResult.error_json("command must be a non-empty string or argv list")
+
+    raw_timeout = args.get("timeout_s")
+    try:
+        timeout_s = float(raw_timeout if raw_timeout is not None else 30.0)
+    except (TypeError, ValueError):
+        timeout_s = 30.0
+    if not math.isfinite(timeout_s) or timeout_s <= 0:
+        timeout_s = 30.0
+    timeout_s = max(1.0, min(timeout_s, 300.0))
+
+    approved_once = consume_approved_dangerous_once(ctx, ("bash", "run_command", "pwsh"))
+    extra_env = (
+        {"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+        if os.name == "nt" and not container_linux
+        else None
+    )
+    eff_shell = (
+        "sh"
+        if container_linux
+        and (not args.get("shell") or str(args.get("shell")).strip().lower() in {"powershell", "pwsh", "cmd"})
+        else (str(args.get("shell")).strip().lower() if args.get("shell") else None)
     )
     req = ExecutionRequest(
         origin=ExecutionOrigin.COMMAND,
@@ -277,7 +411,10 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
         workspace_root=Path(workspace_root),
         timeout_s=timeout_s,
         require_isolation=require_isolation,
-        allow_dangerous=bool(getattr(ctx, "allow_dangerous_commands", False)),
+        allow_dangerous=bool(getattr(ctx, "allow_dangerous_commands", False)) or approved_once,
+        extra_env=extra_env,
+        abort_event=getattr(ctx, "abort_event", None),
+        shell=eff_shell,
     )
     try:
         res = await svc.execute(req)

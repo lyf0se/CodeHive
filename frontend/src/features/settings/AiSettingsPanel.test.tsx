@@ -149,7 +149,6 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
     expect(await screen.findByTestId("auth-type-oauth")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("auth-type-api_key")).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByLabelText("OAuth Bearer 令牌")).toBeInTheDocument();
-    expect(screen.getByText(/已保存 OAuth 令牌/)).toBeInTheDocument();
 
     // 有已保存的角色模型覆写时自动展开，正确回显对应输入框
     expect(screen.getByTestId("role-model-subagent")).toHaveValue("gpt-4o-mini");
@@ -185,7 +184,7 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
 
     expect(screen.queryByLabelText("API Key")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("OAuth Bearer 令牌")).not.toBeInTheDocument();
-    expect(screen.getByTestId("auth-none-hint")).toBeInTheDocument();
+    expect(screen.getByTestId("auth-type-none")).toHaveAttribute("aria-pressed", "true");
 
     await user.click(screen.getByRole("button", { name: "测试连接" }));
     await waitFor(() => {
@@ -436,7 +435,7 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
     });
   });
 
-  it("双栏工作台展示视觉化 Provider 卡片，选择思考强度 high 后保存透传 thinking_level", async () => {
+  it("双栏工作台展示视觉化 Provider 卡片，选择思考强度 high 后保存透传 thinking_level，切换非推理供应商自动重置为 off", async () => {
     const user = userEvent.setup();
     const initial = makeConfig({ model: "o3-mini" });
     mockedAiConfig.mockResolvedValue(initial);
@@ -450,9 +449,22 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
     await user.click(screen.getByTestId("thinking-level-high"));
     expect(screen.getByTestId("thinking-level-high")).toHaveAttribute("aria-pressed", "true");
 
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => {
+      expect(mockedUpdateAiConfig).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          llm: expect.objectContaining({
+            provider: "openai",
+            thinking_level: "high",
+          }),
+        }),
+      );
+    });
+
     await user.click(screen.getByTestId("provider-card-ollama"));
     expect(screen.getByTestId("provider-card-ollama")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByLabelText("供应商")).toHaveValue("ollama");
+    expect(screen.getByTestId("thinking-level-off")).toHaveAttribute("aria-pressed", "true");
 
     await user.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => {
@@ -460,7 +472,7 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
         expect.objectContaining({
           llm: expect.objectContaining({
             provider: "ollama",
-            thinking_level: "high",
+            thinking_level: "off",
           }),
         }),
       );
@@ -602,6 +614,75 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
         model_id: "workbuddy/deepseek-v4.1-flash",
         visible: false,
       });
+    });
+  });
+
+  it("支持在高级抽屉中配置自定义思考预算并保存透传 thinking_budgets", async () => {
+    const user = userEvent.setup();
+    const initial = makeConfig({
+      provider: "anthropic",
+      model: "claude-sonnet-4",
+      protocol: "anthropic",
+      thinking_level: "high",
+      thinking_budgets: { high: 16384 },
+    });
+    mockedAiConfig.mockResolvedValue(initial);
+    mockedUpdateAiConfig.mockResolvedValue(initial);
+
+    renderPanel();
+
+    await user.click(await screen.findByRole("button", { name: "自定义设置" }));
+    const highBudgetInput = await screen.findByTestId("thinking-budget-high");
+    expect(highBudgetInput).toHaveValue(16384);
+
+    await user.clear(highBudgetInput);
+    await user.type(highBudgetInput, "24576");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() => {
+      expect(mockedUpdateAiConfig).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          llm: expect.objectContaining({
+            thinking_budgets: expect.objectContaining({ high: 24576 }),
+          }),
+        }),
+      );
+    });
+  });
+
+  it("R1 回归：自定义模式输入 openai-proxy 途中经 openai 不卸载，首次保存透传 profile_name", async () => {
+    const user = userEvent.setup();
+    const initial: AIConfig = {
+      ...makeConfig(),
+      llm_profiles: [],
+    };
+    mockedAiConfig.mockResolvedValue(initial);
+    mockedUpdateAiConfig.mockResolvedValue(initial);
+
+    renderPanel();
+
+    await user.click(await screen.findByRole("button", { name: "自定义模型 API" }));
+    const providerIdInput = screen.getByPlaceholderText("acme-gateway");
+    const displayNameInput = screen.getByPlaceholderText("显示名称");
+
+    await user.clear(providerIdInput);
+    await user.type(providerIdInput, "openai");
+    expect(screen.getByPlaceholderText("acme-gateway")).toBeInTheDocument();
+    await user.type(providerIdInput, "-proxy");
+
+    await user.clear(displayNameInput);
+    await user.type(displayNameInput, "自建代理");
+
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => {
+      expect(mockedUpdateAiConfig).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          llm: expect.objectContaining({
+            provider: "openai-proxy",
+            profile_name: "自建代理",
+          }),
+        }),
+      );
     });
   });
 });

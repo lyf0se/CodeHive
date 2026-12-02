@@ -23,6 +23,7 @@ class AgentStartEvent:
 @dataclass(frozen=True, slots=True)
 class TurnStartEvent:
     turn_index: int
+    trigger_messages: tuple[AgentMessage, ...] = ()
     kind: Literal["turn_start"] = "turn_start"
 
 

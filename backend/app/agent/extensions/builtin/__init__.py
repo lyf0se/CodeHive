@@ -19,13 +19,13 @@ from .test_web_tools_ext import TestWebToolsExtension
 def create_default_extensions() -> list[Extension]:
     """按生命周期顺序构建默认启用的完整内置扩展列表（M2 + M3 + M4）。"""
     return [
-        GuardExtension(),
         PlanTodoExtension(),
+        MCPSkillsExtension(),
+        GuardExtension(),
         KBToolsExtension(),
         TestWebToolsExtension(),
         MemoryExtension(),
         SubagentExtension(),
-        MCPSkillsExtension(),
         DiagnosticsExtension(),
         LoopGuardExtension(),
         CompactionExtension(),

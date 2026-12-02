@@ -10,6 +10,8 @@ from app.agent.bridge.session_runner import (
     get_or_start_run,
     get_run,
     get_run_status,
+    has_active_run,
+    reserve_conversation_run,
     steer_run,
     subscribe_run,
 )
@@ -22,6 +24,8 @@ __all__ = [
     "get_or_start_run",
     "get_run",
     "get_run_status",
+    "has_active_run",
+    "reserve_conversation_run",
     "steer_run",
     "subscribe_run",
 ]

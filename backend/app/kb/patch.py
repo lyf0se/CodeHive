@@ -25,6 +25,8 @@ class PatchError(ValueError):
 class _Hunk:
     old_start: int
     lines: list[tuple[str, str]]  # (kind, text), kind in {" ", "-", "+"}
+    old_count: int = 1
+    new_count: int = 1
 
 
 @dataclass(slots=True)
@@ -185,7 +187,14 @@ def parse_unified_diff(diff: str) -> list[FilePatch]:
         if match:
             if current is None:
                 raise PatchError("hunk appears before any file header")
-            hunk = _Hunk(old_start=int(match.group(1)), lines=[])
+            old_count = int(match.group(2)) if match.group(2) is not None else 1
+            new_count = int(match.group(4)) if match.group(4) is not None else 1
+            hunk = _Hunk(
+                old_start=int(match.group(1)),
+                lines=[],
+                old_count=old_count,
+                new_count=new_count,
+            )
             current.hunks.append(hunk)
             index += 1
             continue
@@ -199,7 +208,21 @@ def parse_unified_diff(diff: str) -> list[FilePatch]:
             index += 1
             continue
 
-        # 允许 diff 之间出现空行；其他内容视为格式错误。
+        # 编辑器或模型常会裁掉 hunk 内空上下文行的前导空格：仅当处于当前 hunk 预期计数内且下一行仍属于当前 hunk 内容行时视为 (" ", "")，避免把 hunk 间空分隔行误算作上下文。
+        if hunk is not None and line == "" and index + 1 < len(lines):
+            old_seen = sum(1 for kind, _ in hunk.lines if kind in {" ", "-"})
+            new_seen = sum(1 for kind, _ in hunk.lines if kind in {" ", "+"})
+            nxt = lines[index + 1]
+            if (
+                old_seen < hunk.old_count
+                and new_seen < hunk.new_count
+                and not nxt.startswith(("diff --git ", "--- ", "+++ "))
+                and (nxt == "" or nxt[:1] in {" ", "-", "+", "\\"})
+            ):
+                hunk.lines.append((" ", ""))
+                index += 1
+                continue
+        # 允许 diff 之间及 hunk 之间出现空行；其他内容视为格式错误。
         if line.strip() == "":
             index += 1
             continue
@@ -295,7 +318,7 @@ def apply_patch(root: Path, diff: str) -> list[str]:
     """
     root = root.expanduser().resolve()
     patches = parse_unified_diff(diff)
-    prepared: list[tuple[Path, list[str], bool]] = []
+    prepared: list[tuple[Path, list[str], bool, str]] = []
 
     for patch in patches:
         try:
@@ -307,7 +330,7 @@ def apply_patch(root: Path, diff: str) -> list[str]:
             if target.exists():
                 raise PatchError(f"new file target already exists: {patch.path}")
             updated = _apply_new_file(patch.hunks, patch.path)
-            prepared.append((target, updated, True))
+            prepared.append((target, updated, True, "\n"))
             continue
 
         if not target.is_file():
@@ -315,15 +338,18 @@ def apply_patch(root: Path, diff: str) -> list[str]:
         data = target.read_bytes()
         if b"\x00" in data[:8192]:
             raise PatchError(f"refusing to patch binary file: {patch.path}")
+        eol = "\r\n" if b"\r\n" in data else "\n"
         original = data.decode("utf-8").splitlines()
         updated = _apply_hunks(original, patch.hunks, patch.path)
-        prepared.append((target, updated, False))
+        prepared.append((target, updated, False, eol))
 
-    for target, updated, is_new in prepared:
+    for target, updated, is_new, eol in prepared:
         text = "\n".join(updated)
         if text:
             text += "\n"
+        if eol != "\n":
+            text = text.replace("\n", eol)
         if is_new:
             target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
+        target.write_text(text, encoding="utf-8", newline="")
     return [patch.path for patch in patches]

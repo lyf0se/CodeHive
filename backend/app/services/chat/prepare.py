@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.compaction import compaction, context_stats
@@ -38,6 +38,11 @@ from app.skills.commands import (
     substitute_arguments,
 )
 
+from .attachments import (
+    encode_attachment_steps,
+    extract_attachments_from_steps,
+    resolve_attachments,
+)
 from .persist import _conversation_for, trim_history
 from .types import HISTORY_MESSAGES, PreparedChat
 
@@ -120,7 +125,13 @@ async def _remove_messages_after(
     await db.execute(
         delete(Message).where(
             Message.conversation_id == conversation_id,
-            Message.created_at > message.created_at,
+            or_(
+                Message.created_at > message.created_at,
+                and_(
+                    Message.created_at == message.created_at,
+                    Message.id > message.id,
+                ),
+            ),
         )
     )
     await db.flush()
@@ -139,6 +150,9 @@ async def _edited_user_message(
         raise AppError(400, "invalid_edit", "只能编辑用户消息")
     message.content = content
     await _remove_messages_after(db, conversation.id, message)
+    # 删掉后续历史后清空旧压缩摘要，防止已裁剪片段继续污染后续上下文。
+    conversation.summary = ""
+    conversation.summary_count = 0
     await db.flush()
     return message
 
@@ -156,8 +170,12 @@ def _merge_citations(base: list[Citation], extra: list[dict[str, Any]]) -> list[
 
 
 async def _load_history(
-    db: AsyncSession, conversation: Conversation, exclude_message_id: uuid.UUID
-) -> list[dict[str, str]]:
+    db: AsyncSession,
+    conversation: Conversation,
+    exclude_message_id: uuid.UUID,
+    *,
+    allow_db_compaction: bool = True,
+) -> list[dict[str, Any]]:
     """最近几轮对话历史与已有摘要；窗口外积压较多时触发异步/按需总结。"""
     rows = list(
         (
@@ -186,7 +204,7 @@ async def _load_history(
     ) or 0
     compacted = int(conversation.summary_count or 0)
     pending = total - len(rows) - compacted
-    if pending >= COMPACT_TRIGGER:
+    if allow_db_compaction and pending >= COMPACT_TRIGGER:
         older = list(
             (
                 await db.execute(
@@ -223,7 +241,64 @@ async def _load_history(
 async def prepare_chat(
     db: AsyncSession, workspace: Workspace, payload: ChatRequest
 ) -> PreparedChat:
+    from app.ai.capabilities import resolve_capabilities
+    from app.ai.registry import ModelRegistry
+    from app.ai.runtime import current as current_ai_config
+    from app.services.ai_settings_service import resolve_config_for_session
+
     conversation = await _conversation_for(db, workspace, payload)
+    pre_stats = dict(getattr(conversation, "context_stats", None) or {})
+    pre_session_model = (
+        pre_stats.get("session_model")
+        if isinstance(pre_stats.get("session_model"), dict)
+        else {}
+    )
+    pre_profile_id = str(
+        getattr(payload, "profile_id", None) or pre_session_model.get("profile_id") or ""
+    ).strip()
+    pre_provider = str(
+        getattr(payload, "provider", None) or pre_session_model.get("provider") or ""
+    ).strip()
+    pre_model_id = str(
+        getattr(payload, "model", None) or pre_session_model.get("model") or ""
+    ).strip()
+    pre_thinking = getattr(payload, "thinking_level", None) or (
+        str(pre_session_model.get("thinking_level") or "").strip() or None
+    )
+
+    base_cfg = current_ai_config()
+    session_cfg = resolve_config_for_session(
+        base_cfg,
+        profile_id=pre_profile_id,
+        provider=pre_provider,
+        model=pre_model_id,
+        thinking_level=pre_thinking,
+    )
+    session_hit = ModelRegistry.from_config(base_cfg).find(
+        profile_id=pre_profile_id or session_cfg.llm_profile_id,
+        provider=session_cfg.llm_provider,
+        model_id=session_cfg.llm_model,
+    )
+    session_caps = (
+        session_hit.capabilities
+        if session_hit is not None
+        else resolve_capabilities(
+            session_cfg.llm_model,
+            provider=session_cfg.llm_provider,
+            protocol=session_cfg.llm_protocol,
+        )
+    )
+
+    resolved_attachments: list[dict[str, Any]] = []
+    if not payload.regenerate and getattr(payload, "attachments", None):
+        if not session_caps.supports_vision:
+            raise AppError(
+                400,
+                "model_vision_unsupported",
+                f"当前模型 {session_cfg.llm_model} 不支持图片/视觉输入，请切换带「视觉」标记的模型后再发送",
+            )
+        resolved_attachments = resolve_attachments(workspace.id, payload.attachments)
+
     exec_root = resolve_execution_root(
         workspace.root_path,
         workspace_id=workspace.id,
@@ -238,31 +313,74 @@ async def prepare_chat(
         user_message = await _last_user_message(db, conversation.id)
         if user_message is None:
             raise AppError(400, "nothing_to_regenerate", "会话里还没有用户消息")
+        resolved_attachments, _ = extract_attachments_from_steps(user_message.steps)
+        if resolved_attachments and not session_caps.supports_vision:
+            raise AppError(
+                400,
+                "model_vision_unsupported",
+                f"当前模型 {session_cfg.llm_model} 不支持图片/视觉输入，请切换带「视觉」标记的模型后再重新生成",
+            )
         await _remove_messages_after(db, conversation.id, user_message)
         message_text = user_message.content
     elif payload.edit_message_id is not None:
         user_message = await _edited_user_message(
             db, conversation, payload.edit_message_id, payload.message
         )
+        if resolved_attachments:
+            user_message.steps = encode_attachment_steps(resolved_attachments)
+            await db.flush()
+        else:
+            resolved_attachments, _ = extract_attachments_from_steps(user_message.steps)
+            if resolved_attachments and not session_caps.supports_vision:
+                raise AppError(
+                    400,
+                    "model_vision_unsupported",
+                    f"当前模型 {session_cfg.llm_model} 不支持图片/视觉输入，请切换带「视觉」标记的模型后再发送",
+                )
         message_text = user_message.content
     else:
         user_message = Message(
             conversation_id=conversation.id,
             role=MessageRole.USER.value,
             content=payload.message,
+            steps=encode_attachment_steps(resolved_attachments),
         )
         db.add(user_message)
         await db.flush()
         message_text = payload.message
 
-    history = await _load_history(db, conversation, user_message.id)
+    is_edit_or_regenerate = bool(payload.regenerate or payload.edit_message_id is not None)
+    has_session_tree_history = False
+    try:
+        from app.agent.session.store import default_session_file
+
+        sess_path = default_session_file(
+            str(conversation.id),
+            workspace_root=Path(workspace.root_path).resolve(),
+        )
+        has_session_tree_history = sess_path.is_file() and sess_path.stat().st_size > 0
+    except OSError:
+        has_session_tree_history = False
+
+    try:
+        history = await _load_history(
+            db,
+            conversation,
+            user_message.id,
+            allow_db_compaction=(not has_session_tree_history or is_edit_or_regenerate),
+        )
+    except TypeError:
+        history = await _load_history(db, conversation, user_message.id)
 
     stripped = message_text.strip()
     direct_answer = ""
-    if stripped.lower().startswith("/remember "):
+    trust_root = Path(workspace.root_path).resolve()
+    if stripped.lower().startswith("/skill:"):
+        question, skill = parse_skill_command(message_text, Path(workspace.root_path))
+    elif stripped.lower().startswith("/remember "):
         memory_text = stripped[len("/remember ") :].strip()
         try:
-            append_memory(root, memory_text)
+            append_memory(trust_root, memory_text)
             question, skill = f"请确认已记住：{memory_text}", None
             if settings.memory_v2_enabled:
                 try:
@@ -278,13 +396,13 @@ async def prepare_chat(
                             source="user",
                             pinned=True,
                         )
-                    await archival_memory.refresh_core_memory(db, workspace.id, root)
+                    await archival_memory.refresh_core_memory(db, workspace.id, trust_root)
                 except Exception:
                     logger.warning("could not persist explicit memory", exc_info=True)
         except (OSError, ValueError):
             question, skill = stripped, None
     elif stripped.lower() in {"/memory", "/memory consolidate"}:
-        results = await memory_store.consolidate_all(root, LLMGateway(), force=True)
+        results = await memory_store.consolidate_all(trust_root, LLMGateway(), force=True)
 
         def describe(label: str, result: memory_store.ConsolidateResult) -> str:
             how = "LLM 合并" if result.used_llm else "去重" if result.changed else "无需改动"
@@ -301,7 +419,7 @@ async def prepare_chat(
         plan_query = re.sub(r"^/(?:plan|计划)\s*", "", stripped).strip()
         question, skill = plan_query or "请针对当前工作区给出详细的可执行计划与方案文档。", None
     else:
-        question, skill = parse_skill_command(message_text, root)
+        question, skill = parse_skill_command(message_text, Path(workspace.root_path))
 
     mentions = [] if direct_answer else load_mentions(root, extract_mentions(question))
     should_auto_retrieve = (
@@ -386,13 +504,19 @@ async def prepare_chat(
                 mem_lines.append(f"- {title}{file_note}：{body[:300]}")
             memory_block = "相关长期记忆（可能过时，引用前先核实）：\n" + "\n".join(mem_lines)
 
-    user_sections = [f"问题：{question}"]
+    user_question = question.strip() or (
+        "请查看并分析附带的图片。" if resolved_attachments else ""
+    )
+    user_sections = [f"问题：{user_question}"]
     if memory_block:
         user_sections.append(memory_block)
     if context:
         user_sections.append(wrap_untrusted(context))
     user_content = "\n\n".join(user_sections)
-    messages = [*systems, *history, {"role": "user", "content": user_content}]
+    user_entry: dict[str, Any] = {"role": "user", "content": user_content}
+    if resolved_attachments:
+        user_entry["attachments"] = resolved_attachments
+    messages = [*systems, *history, user_entry]
 
     stats = context_stats.summarize(
         {
@@ -404,7 +528,42 @@ async def prepare_chat(
             "memory_retrieved": memory_block,
         }
     )
-    conversation.context_stats = stats
+    prev_stats = dict(conversation.context_stats or {})
+    prev_session_model = (
+        prev_stats.get("session_model")
+        if isinstance(prev_stats.get("session_model"), dict)
+        else {}
+    )
+    session_profile_id = str(
+        getattr(payload, "profile_id", None)
+        or prev_session_model.get("profile_id")
+        or ""
+    ).strip()
+    session_provider = str(
+        getattr(payload, "provider", None)
+        or prev_session_model.get("provider")
+        or ""
+    ).strip()
+    session_model_id = str(
+        getattr(payload, "model", None)
+        or prev_session_model.get("model")
+        or ""
+    ).strip()
+    effective_thinking = (
+        getattr(payload, "thinking_level", None)
+        or (str(prev_session_model.get("thinking_level") or "").strip() or None)
+    )
+    merged_stats: dict[str, Any] = dict(stats)
+    if session_profile_id or session_provider or session_model_id or effective_thinking:
+        merged_stats["session_model"] = {
+            "profile_id": session_profile_id,
+            "provider": session_provider,
+            "model": session_model_id,
+            "thinking_level": effective_thinking or "",
+        }
+    if prev_stats.get("cost_usd"):
+        merged_stats["cost_usd"] = round(float(prev_stats.get("cost_usd") or 0.0), 6)
+    conversation.context_stats = merged_stats
     await db.commit()
 
     from app.agent.extensions.builtin.mcp_skills_ext import allowed_tool_names
@@ -449,7 +608,7 @@ async def prepare_chat(
         question=question,
         compacted=bool(conversation.summary),
         direct_answer=direct_answer,
-        context_stats=stats,
+        context_stats=merged_stats,
         changes_before=changes_before,
         approval_mode=payload.approval_mode,
         plan_mode=payload.plan_mode,
@@ -460,5 +619,10 @@ async def prepare_chat(
             or settings.default_terminal_shell
             or "powershell"
         ),
-        thinking_level=getattr(payload, "thinking_level", None),
+        thinking_level=effective_thinking,
+        model_profile_id=session_profile_id,
+        model_provider=session_provider,
+        model_id=session_model_id,
+        is_edit_or_regenerate=is_edit_or_regenerate,
+        has_session_tree_history=has_session_tree_history,
     )

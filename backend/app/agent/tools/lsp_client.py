@@ -186,11 +186,16 @@ def _candidate_server_paths(workspace_root: Path, bin_name: str) -> list[Path]:
     return candidates
 
 
-def resolve_server_command(workspace_root: Path, language: str) -> tuple[list[str], str] | None:
+def resolve_server_command(
+    workspace_root: Path,
+    language: str,
+    *,
+    trust_root: Path | str | None = None,
+) -> tuple[list[str], str] | None:
     """解析指定工作区与语言的 Language Server 启动命令与服务名称。
 
     工作区内的 `.venv`/`node_modules` 服务端二进制属于仓库自带代码，只有
-    该工作区被操作员信任后才会被采用，否则回落到 PATH。
+    该工作区（Worktree 会话下按主仓 ``trust_root``）被操作员信任后才会被采用，否则回落到 PATH。
     """
     normalized_lang = language.strip().lower()
     custom = _CUSTOM_SERVER_COMMANDS.get(normalized_lang)
@@ -203,7 +208,10 @@ def resolve_server_command(workspace_root: Path, language: str) -> tuple[list[st
         return None
 
     resolved_root = Path(workspace_root).expanduser().resolve()
-    trusted = is_repo_exec_config_trusted(resolved_root)
+    resolved_trust_root = (
+        Path(trust_root).expanduser().resolve() if trust_root is not None else resolved_root
+    )
+    trusted = is_repo_exec_config_trusted(resolved_trust_root)
     for bin_name, extra_args in candidates:
         resolved_bin: str | None = None
         if trusted:
@@ -986,6 +994,8 @@ class LSPManager:
         self,
         workspace_root: Path,
         language: str,
+        *,
+        trust_root: Path | None = None,
     ) -> LSPClient | None:
         resolved_root = Path(workspace_root).expanduser().resolve()
         key = self._make_key(resolved_root, language)
@@ -1016,7 +1026,7 @@ class LSPManager:
                     if self.is_circuit_open(resolved_root, language):
                         return None
 
-            cmd_info = resolve_server_command(resolved_root, language)
+            cmd_info = resolve_server_command(resolved_root, language, trust_root=trust_root)
             if cmd_info is None:
                 return None
 
@@ -1042,6 +1052,7 @@ class LSPManager:
         content: str,
         *,
         timeout_s: float = 1.5,
+        trust_root: Path | None = None,
     ) -> list[dict[str, Any]] | None:
         """同步文档并采集常驻 LSP 发布的 Error 诊断；不可用或崩溃时返回 `None`。"""
         language = detect_language(file_path)
@@ -1053,7 +1064,7 @@ class LSPManager:
         resolved_file = Path(file_path).expanduser().resolve()
         key = self._make_key(resolved_root, language)
 
-        client = await self._get_or_start_client(resolved_root, language)
+        client = await self._get_or_start_client(resolved_root, language, trust_root=trust_root)
         if client is None:
             return None
 
@@ -1080,6 +1091,7 @@ class LSPManager:
         col: int,
         *,
         timeout_s: float = 2.0,
+        trust_root: Path | None = None,
     ) -> list[dict[str, Any]]:
         """通过常驻 LSP 查询符号定义位置列表。"""
         language = detect_language(file_path)
@@ -1089,7 +1101,7 @@ class LSPManager:
         resolved_file = Path(file_path).expanduser().resolve()
         key = self._make_key(resolved_root, language)
 
-        client = await self._get_or_start_client(resolved_root, language)
+        client = await self._get_or_start_client(resolved_root, language, trust_root=trust_root)
         if client is None:
             return []
 
@@ -1108,6 +1120,7 @@ class LSPManager:
         *,
         include_declaration: bool = False,
         timeout_s: float = 2.0,
+        trust_root: Path | None = None,
     ) -> list[dict[str, Any]]:
         """通过常驻 LSP 查询符号全部引用位置列表。"""
         language = detect_language(file_path)
@@ -1117,7 +1130,7 @@ class LSPManager:
         resolved_file = Path(file_path).expanduser().resolve()
         key = self._make_key(resolved_root, language)
 
-        client = await self._get_or_start_client(resolved_root, language)
+        client = await self._get_or_start_client(resolved_root, language, trust_root=trust_root)
         if client is None:
             return []
 

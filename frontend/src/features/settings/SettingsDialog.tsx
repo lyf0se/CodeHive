@@ -47,6 +47,7 @@ import { useWorkspaceStore } from "@/store/workspace";
 import { useSettingsStore, type SettingsSection } from "@/store/settings";
 import { AiSettingsPanel } from "./AiSettingsPanel";
 import { AppSettingsRows } from "./AppSettingsRows";
+import { McpSection } from "./McpSection";
 import { MemorySection } from "./MemorySection";
 import { SecuritySection } from "./SecuritySection";
 
@@ -882,8 +883,6 @@ function SkillsSection({
         </section>
 
         <section className="panel p-5 space-y-4">
-          <p className="text-micro text-slate-400">{t("set.skillsHint")}</p>
-
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <Label>{t("set.skillName")}</Label>
@@ -1024,7 +1023,6 @@ function SkillsSection({
         <EmptyState
           icon={Wand2}
           title={t("set.skillEmpty")}
-          description={t("set.skillsHint")}
           action={
             <Button size="sm" variant="primary" onClick={openCreate}>
               <Plus className="h-3.5 w-3.5" />
@@ -1036,7 +1034,6 @@ function SkillsSection({
         <EmptyState
           icon={Search}
           title="未找到匹配的技能"
-          description="尝试更换搜索关键词或切换来源筛选"
           action={
             <Button
               size="sm"
@@ -1106,317 +1103,6 @@ function SkillsSection({
   );
 }
 
-/** MCP 连接器中心：连接器卡片网格 + 新增/编辑表单。 */
-function McpSection({
-  workspaceId,
-  servers,
-  loading,
-}: {
-  workspaceId: string;
-  servers: {
-    name: string;
-    command: string;
-    url: string;
-    transport: string;
-    enabled: boolean;
-    require_approval: boolean;
-    args: string[];
-    env_keys: string[];
-    tools: { name: string; description: string }[];
-    error: string;
-  }[];
-  loading: boolean;
-}) {
-  const { t } = useI18n();
-  const queryClient = useQueryClient();
-  const [name, setName] = useState("");
-  const [command, setCommand] = useState("");
-  const [args, setArgs] = useState("");
-  const [url, setUrl] = useState("");
-  const [env, setEnv] = useState("");
-  const [enabled, setEnabled] = useState(true);
-  const [requireApproval, setRequireApproval] = useState(true);
-  const [overwrite, setOverwrite] = useState(false);
-  const [editingName, setEditingName] = useState<string | null>(null);
-
-  const parseEnv = (value: string) =>
-    Object.fromEntries(
-      value
-        .split("\n")
-        .map((line) => line.split("="))
-        .filter((pair) => pair[0]?.trim())
-        .map((pair) => [pair[0].trim(), pair.slice(1).join("=").trim()]),
-    );
-
-  const editServer = (server: {
-    name: string;
-    command: string;
-    url: string;
-    args: string[];
-    enabled: boolean;
-    require_approval: boolean;
-  }) => {
-    setEditingName(server.name);
-    setName(server.name);
-    setCommand(server.command);
-    setArgs(server.args.join(" "));
-    setUrl(server.url);
-    setEnv("");
-    setEnabled(server.enabled);
-    setRequireApproval(server.require_approval);
-  };
-
-  const resetForm = () => {
-    setEditingName(null);
-    setName("");
-    setCommand("");
-    setArgs("");
-    setUrl("");
-    setEnv("");
-    setEnabled(true);
-    setRequireApproval(true);
-    setOverwrite(false);
-  };
-
-  const create = useMutation({
-    mutationFn: () =>
-      api.createMcpServer(workspaceId, {
-        name: name.trim(),
-        command: command.trim(),
-        args: args
-          .split(/\s+/)
-          .map((item) => item.trim())
-          .filter(Boolean),
-        url: url.trim(),
-        env: Object.fromEntries(
-          env
-            .split("\n")
-            .map((line) => line.split("="))
-            .filter((pair) => pair[0]?.trim())
-            .map((pair) => [pair[0].trim(), pair.slice(1).join("=").trim()]),
-        ),
-        enabled,
-        require_approval: requireApproval,
-        overwrite,
-      }),
-    onSuccess: () => {
-      toast.success(t("set.mcpCreated"));
-      setName("");
-      setCommand("");
-      setArgs("");
-      setUrl("");
-      setEnv("");
-      setOverwrite(false);
-      setRequireApproval(true);
-      queryClient.invalidateQueries({ queryKey: ["mcp", workspaceId] });
-    },
-    onError: (error: Error) => toast.error(t("set.mcpFailed"), { description: error.message }),
-  });
-
-  const update = useMutation({
-    mutationFn: () =>
-      api.updateMcpServer(workspaceId, editingName!, {
-        command: command.trim(),
-        args: args
-          .split(/\s+/)
-          .map((item) => item.trim())
-          .filter(Boolean),
-        url: url.trim(),
-        enabled,
-        require_approval: requireApproval,
-        ...(env.trim() ? { env: parseEnv(env) } : {}),
-      }),
-    onSuccess: () => {
-      toast.success(t("set.mcpUpdated"));
-      resetForm();
-      queryClient.invalidateQueries({ queryKey: ["mcp", workspaceId] });
-    },
-    onError: (error: Error) => toast.error(t("set.mcpFailed"), { description: error.message }),
-  });
-
-  const removeServer = useMutation({
-    mutationFn: (server: string) => api.deleteMcpServer(workspaceId, server),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["mcp", workspaceId] }),
-    onError: (error: Error) => toast.error(t("set.mcpFailed"), { description: error.message }),
-  });
-
-  return (
-    <div className="space-y-4">
-      <section className="panel p-5">
-        <div className="flex items-center gap-2">
-          <Plug className="h-4 w-4 text-accent" />
-          <span className="mono-label">{t("set.nav.mcp")}</span>
-          <span className="ml-auto rounded border border-line bg-white/[0.03] px-2 py-0.5 font-mono text-[10px] text-slate-400">
-            {servers.length}
-          </span>
-        </div>
-        <p className="mt-1 text-micro text-slate-400">{t("set.mcpHint")}</p>
-        {loading ? (
-          <PageLoading label={t("common.loading")} />
-        ) : servers.length ? (
-          <div className="mt-4 grid gap-3 md:grid-cols-2">
-            {servers.map((server) => (
-              <div
-                key={server.name}
-                className="flex flex-col rounded-xl border border-line bg-ink-950/45 p-4 transition hover:border-line-strong"
-              >
-                <div className="flex items-center gap-2">
-                  <span
-                    className={cn(
-                      "h-2 w-2 shrink-0 rounded-full",
-                      server.error ? "bg-rose" : server.enabled ? "bg-mint" : "bg-slate-600",
-                    )}
-                  />
-                  <span className="truncate font-mono text-ui font-semibold text-slate-100">
-                    {server.name}
-                  </span>
-                  <Badge>{server.transport}</Badge>
-                  <div className="ml-auto flex items-center gap-0.5">
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      title={t("set.mcpEdit")}
-                      onClick={() => editServer(server)}
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="hover:text-rose"
-                      title={t("set.mcpDelete")}
-                      onClick={() => removeServer.mutate(server.name)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="mt-2.5 truncate rounded-lg border border-line bg-terminal px-2.5 py-1.5 font-mono text-micro text-slate-300">
-                  {server.url || [server.command, ...server.args].join(" ")}
-                </div>
-
-                <div className="mt-2.5 flex flex-wrap gap-1.5">
-                  {server.enabled ? (
-                    <Badge tone="border-mint/30 bg-mint/10 text-mint">{t("set.mcpEnable")}</Badge>
-                  ) : null}
-                  {server.require_approval ? (
-                    <Badge tone="border-amber/30 bg-amber/10 text-amber">{t("set.mcpRequireApproval")}</Badge>
-                  ) : null}
-                </div>
-
-                {server.env_keys.length ? (
-                  <div className="mt-2 font-mono text-tiny text-slate-500">
-                    {t("set.mcpEnvKeys")}: {server.env_keys.join(", ")}
-                  </div>
-                ) : null}
-
-                <div className="mt-2.5 flex flex-wrap gap-1 border-t border-line/60 pt-2.5">
-                  {server.tools.length ? (
-                    server.tools.slice(0, 8).map((tool) => <Badge key={tool.name}>{tool.name}</Badge>)
-                  ) : (
-                    <span className="text-tiny text-slate-500">{t("set.mcpNoTools")}</span>
-                  )}
-                </div>
-                {server.error ? (
-                  <p className="mt-2 rounded-md border border-rose/25 bg-rose/10 px-2 py-1 text-tiny text-rose">
-                    {server.error}
-                  </p>
-                ) : null}
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="mt-4">
-            <EmptyState icon={Plug} title={t("set.mcpEmpty")} />
-          </div>
-        )}
-      </section>
-
-      <section className="panel p-5">
-        <div className="mono-label">{editingName ? t("set.mcpEdit") : t("set.mcpAdd")}</div>
-        <div className="mt-3.5 grid gap-3 sm:grid-cols-2">
-          <div>
-            <Label>{t("set.mcpName")}</Label>
-            <Input
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              maxLength={64}
-              disabled={Boolean(editingName)}
-            />
-          </div>
-          <div>
-            <Label>{t("set.mcpCommand")}</Label>
-            <Input value={command} onChange={(event) => setCommand(event.target.value)} placeholder="npx" />
-          </div>
-          <div>
-            <Label>{t("set.mcpArgs")}</Label>
-            <Input value={args} onChange={(event) => setArgs(event.target.value)} placeholder="-y @scope/server" />
-          </div>
-          <div>
-            <Label>{t("set.mcpUrl")}</Label>
-            <Input value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://..." />
-          </div>
-        </div>
-        <div className="mt-3">
-          <Label>{t("set.mcpEnv")}</Label>
-          <Textarea
-            value={env}
-            onChange={(event) => setEnv(event.target.value)}
-            rows={3}
-            placeholder={editingName ? t("set.mcpEnvKeep") : undefined}
-          />
-        </div>
-        <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-line pt-3.5">
-          <label className="flex cursor-pointer items-center gap-1.5 text-meta text-slate-400">
-            <input
-              type="checkbox"
-              checked={enabled}
-              onChange={(event) => setEnabled(event.target.checked)}
-              className="h-3.5 w-3.5 accent-[var(--color-accent)]"
-            />
-            {t("set.mcpEnable")}
-          </label>
-          <label className="flex cursor-pointer items-center gap-1.5 text-meta text-slate-400">
-            <input
-              type="checkbox"
-              checked={requireApproval}
-              onChange={(event) => setRequireApproval(event.target.checked)}
-              className="h-3.5 w-3.5 accent-[var(--color-accent)]"
-            />
-            {t("set.mcpRequireApproval")}
-          </label>
-          {!editingName ? (
-            <label className="flex cursor-pointer items-center gap-1.5 text-meta text-slate-400">
-              <input
-                type="checkbox"
-                checked={overwrite}
-                onChange={(event) => setOverwrite(event.target.checked)}
-                className="h-3.5 w-3.5 accent-[var(--color-accent)]"
-              />
-              {t("set.skillOverwrite")}
-            </label>
-          ) : null}
-          {editingName ? (
-            <Button variant="ghost" className="ml-auto" onClick={resetForm}>
-              {t("common.cancel")}
-            </Button>
-          ) : null}
-          <Button
-            variant="primary"
-            className={editingName ? "" : "ml-auto"}
-            loading={create.isPending || update.isPending}
-            disabled={!name.trim() || (!command.trim() && !url.trim())}
-            onClick={() => (editingName ? update.mutate() : create.mutate())}
-          >
-            {editingName ? t("set.mcpSave") : t("set.mcpAdd")}
-          </Button>
-        </div>
-      </section>
-    </div>
-  );
-}
-
 /** 归档会话库：清晰展示已归档对话，支持恢复与彻底删除。 */
 function SessionsSection({
   sessions,
@@ -1442,7 +1128,6 @@ function SessionsSection({
           {t("set.purgeArchived")}
         </Button>
       </div>
-      <p className="mt-1 text-micro text-slate-400">{t("set.sessionsHint")}</p>
       {loading ? (
         <PageLoading label={t("common.loading")} />
       ) : sessions.length ? (

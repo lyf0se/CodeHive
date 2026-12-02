@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.ai.capabilities import ThinkingLevel
 
@@ -16,8 +16,38 @@ class Citation(BaseModel):
     symbol_name: str | None = None
 
 
+class ChatAttachmentUploadIn(BaseModel):
+    """前端上传单张多模态图片时的请求体。"""
+
+    name: str = Field(default="image.png", max_length=160)
+    mime_type: str = Field(default="", max_length=64)
+    data_url: str = Field(min_length=1, max_length=15_000_000)
+
+
+class ChatAttachmentIn(BaseModel):
+    """发送对话消息时附带的图片附件引用或内联数据。"""
+
+    id: str = Field(default="", max_length=64)
+    name: str = Field(default="", max_length=160)
+    mime_type: str = Field(default="", max_length=64)
+    size_bytes: int = Field(default=0, ge=0)
+    url: str = Field(default="", max_length=300)
+    data_url: str = Field(default="", max_length=15_000_000)
+
+
+class ChatAttachmentOut(BaseModel):
+    """对外返回与持久化消息展示的规范图片附件元数据。"""
+
+    id: str
+    name: str
+    mime_type: str
+    size_bytes: int
+    url: str
+
+
 class ChatRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=8000)
+    message: str = Field(default="", max_length=8000)
+    attachments: list[ChatAttachmentIn] = Field(default_factory=list, max_length=6)
     conversation_id: uuid.UUID | None = None
     top_k: int = Field(default=8, ge=1, le=30)
     # 当前打开的文件，用于嵌套 AGENT.md 发现
@@ -40,6 +70,16 @@ class ChatRequest(BaseModel):
     )
     # 思考强度覆盖：off | minimal | low | medium | high | xhigh | max（未传时沿用当前激活模型的默认设置）。
     thinking_level: ThinkingLevel | None = None
+    # 可选会话级模型路由覆写（优先级高于全局单例 ai_settings）。
+    profile_id: str | None = Field(default=None, max_length=64)
+    provider: str | None = Field(default=None, max_length=48)
+    model: str | None = Field(default=None, max_length=160)
+
+    @model_validator(mode="after")
+    def _ensure_message_or_attachments(self) -> ChatRequest:
+        if not self.message.strip() and not self.attachments:
+            raise ValueError("消息内容与图片附件不能同时为空")
+        return self
 
 
 class ChangedFileOut(BaseModel):
@@ -72,6 +112,19 @@ class ConversationOut(BaseModel):
     created_at: str
     updated_at: str
     archived_at: str | None = None
+    model_profile_id: str = ""
+    model_provider: str = ""
+    model_id: str = ""
+    thinking_level: str = ""
+
+
+class ConversationModelUpdate(BaseModel):
+    """独立保存单个对话的绑定模型与思考强度，不影响其他对话或全局默认。"""
+
+    profile_id: str = Field(default="", max_length=64)
+    provider: str = Field(default="", max_length=48)
+    model: str = Field(default="", max_length=160)
+    thinking_level: ThinkingLevel | None = None
 
 
 class ConversationUpdate(BaseModel):
@@ -85,6 +138,8 @@ class ContextStatsOut(BaseModel):
     used: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
+    cache_read_tokens: int = 0
+    cost_usd: float = 0.0
     breakdown: dict[str, int] = Field(default_factory=dict)
     updated_at: str | None = None
 
@@ -93,6 +148,7 @@ class MessageOut(BaseModel):
     id: uuid.UUID
     role: str
     content: str
+    attachments: list[ChatAttachmentOut] = Field(default_factory=list)
     citations: list[Citation] = Field(default_factory=list)
     steps: list[dict[str, Any]] = Field(default_factory=list)
     todos: list[dict[str, Any]] = Field(default_factory=list)
@@ -112,6 +168,10 @@ class ApprovePlanRequest(BaseModel):
     plan_text: str = Field(default="", max_length=20000)
     feedback: str = Field(default="", max_length=4000)
     approval_mode: Literal["ask", "auto", "full"] = "ask"
+    require_isolation: bool = False
+    terminal_shell: Literal["powershell", "pwsh", "bash", "git_bash", "cmd", "sh", "zsh"] = (
+        "powershell"
+    )
 
 
 class WorktreeEnableRequest(BaseModel):

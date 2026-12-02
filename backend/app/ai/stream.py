@@ -124,22 +124,92 @@ def _extract_xml_tool_calls(text: str) -> tuple[str, list[ToolCallBlock]]:
     return cleaned, calls
 
 
-def _to_anthropic_messages(messages: Sequence[LLMMessage]) -> list[dict[str, Any]]:
-    """把纯净 ``LLMMessage`` 列表转为 Anthropic Messages 格式（支持缓存断点）。"""
+_ANTHROPIC_IMAGE_B64_LIMIT = 5 * 1024 * 1024
+
+
+def _strip_cache_controls(blocks: list[dict[str, Any]]) -> None:
+    """移除同条 Anthropic 消息内旧块上的 cache_control，确保合并后断点唯一且不超上限。"""
+    for blk in blocks:
+        if isinstance(blk, dict):
+            blk.pop("cache_control", None)
+
+
+def _to_anthropic_messages(
+    messages: Sequence[LLMMessage],
+    *,
+    use_cache: bool = True,
+) -> list[dict[str, Any]]:
+    """把纯净 ``LLMMessage`` 列表转为 Anthropic Messages 格式（支持图片与缓存断点）。"""
     out: list[dict[str, Any]] = []
     for msg in messages:
         if msg.role == "user":
-            block: dict[str, Any] = {"type": "text", "text": msg.content or " "}
-            if msg.cache_breakpoint:
-                block["cache_control"] = {"type": "ephemeral"}
+            user_blocks: list[dict[str, Any]] = []
+            for img in msg.images:
+                if not img.data:
+                    continue
+                if len(img.data) > _ANTHROPIC_IMAGE_B64_LIMIT:
+                    raise AppError(
+                        400,
+                        "image_too_large",
+                        f"图片 {img.name or ''} 编码体积超过 Anthropic 5 MB 限制，请压缩或裁剪后再发送",
+                    )
+                user_blocks.append(
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": img.mime_type,
+                            "data": img.data,
+                        },
+                    }
+                )
+            if msg.content or not user_blocks:
+                user_blocks.append({"type": "text", "text": msg.content or " "})
+            if use_cache and msg.cache_breakpoint and user_blocks:
+                user_blocks[-1]["cache_control"] = {"type": "ephemeral"}
             if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
-                out[-1]["content"].append(block)
+                if use_cache and msg.cache_breakpoint:
+                    _strip_cache_controls(out[-1]["content"])
+                out[-1]["content"].extend(user_blocks)
             else:
-                out.append({"role": "user", "content": [block]})
+                out.append({"role": "user", "content": user_blocks})
             continue
 
         if msg.role == "assistant":
             blocks: list[dict[str, Any]] = []
+            if msg.thinking_blocks:
+                for tb in msg.thinking_blocks:
+                    if tb.thinking and tb.signature:
+                        blocks.append(
+                            {
+                                "type": "thinking",
+                                "thinking": tb.thinking,
+                                "signature": tb.signature,
+                            }
+                        )
+                    elif tb.thinking:
+                        blocks.append(
+                            {
+                                "type": "text",
+                                "text": f"<thinking>\n{tb.thinking}\n</thinking>",
+                            }
+                        )
+            elif msg.reasoning_content and msg.thinking_signature:
+                blocks.append(
+                    {
+                        "type": "thinking",
+                        "thinking": msg.reasoning_content,
+                        "signature": msg.thinking_signature,
+                    }
+                )
+            elif msg.reasoning_content:
+                # 缺少原厂商签名（或切换同系列模型无签名）时降级为纯文本思维块保留语义。
+                blocks.append(
+                    {
+                        "type": "text",
+                        "text": f"<thinking>\n{msg.reasoning_content}\n</thinking>",
+                    }
+                )
             if msg.content:
                 blocks.append({"type": "text", "text": msg.content})
             for call in msg.tool_calls:
@@ -153,9 +223,41 @@ def _to_anthropic_messages(messages: Sequence[LLMMessage]) -> list[dict[str, Any
                 )
             if not blocks:
                 blocks.append({"type": "text", "text": " "})
-            if msg.cache_breakpoint:
-                blocks[-1]["cache_control"] = {"type": "ephemeral"}
-            out.append({"role": "assistant", "content": blocks})
+            if out and out[-1]["role"] == "assistant" and isinstance(out[-1]["content"], list):
+                existing = out[-1]["content"]
+                # Anthropic 要求 thinking/redacted_thinking 只能位于 assistant 内容最前面；
+                # 若前一条已包含 text/tool_use 等非 thinking 块，则将后续 thinking 降级为文本保留语义。
+                has_non_thinking = any(
+                    blk.get("type") not in {"thinking", "redacted_thinking"} for blk in existing
+                )
+                if has_non_thinking:
+                    safe_blocks: list[dict[str, Any]] = []
+                    for blk in blocks:
+                        btype = blk.get("type")
+                        if btype == "thinking":
+                            safe_blocks.append(
+                                {
+                                    "type": "text",
+                                    "text": f"<thinking>\n{blk.get('thinking', '')}\n</thinking>",
+                                }
+                            )
+                        elif btype == "redacted_thinking":
+                            continue
+                        else:
+                            safe_blocks.append(blk)
+                    blocks = safe_blocks or [{"type": "text", "text": " "}]
+                existing.extend(blocks)
+                target_blocks = existing
+            else:
+                out.append({"role": "assistant", "content": blocks})
+                target_blocks = blocks
+            if use_cache and msg.cache_breakpoint:
+                _strip_cache_controls(target_blocks)
+                # Anthropic 禁止将 cache_control 打在 thinking / redacted_thinking 块上，倒序寻找最后一个非 thinking 块。
+                for blk in reversed(target_blocks):
+                    if blk.get("type") not in {"thinking", "redacted_thinking"}:
+                        blk["cache_control"] = {"type": "ephemeral"}
+                        break
             continue
 
         if msg.role == "tool":
@@ -166,28 +268,52 @@ def _to_anthropic_messages(messages: Sequence[LLMMessage]) -> list[dict[str, Any
             }
             if msg.is_error:
                 result_block["is_error"] = True
-            if msg.cache_breakpoint:
+            if use_cache and msg.cache_breakpoint:
                 result_block["cache_control"] = {"type": "ephemeral"}
             # Anthropic 要求 tool_result 必须落在 role="user" 内，连续工具结果自动合并。
             if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
+                if use_cache and msg.cache_breakpoint:
+                    _strip_cache_controls(out[-1]["content"])
                 out[-1]["content"].append(result_block)
             else:
                 out.append({"role": "user", "content": [result_block]})
+
+    if out and out[0]["role"] != "user":
+        out.insert(0, {"role": "user", "content": [{"type": "text", "text": "继续"}]})
 
     return out
 
 
 def _to_openai_messages(
-    messages: Sequence[LLMMessage], *, system_prompt: str
+    messages: Sequence[LLMMessage],
+    *,
+    system_prompt: str,
+    requires_reasoning_content: bool = False,
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     if system_prompt.strip():
         out.append({"role": "system", "content": system_prompt})
     for msg in messages:
         if msg.role == "user":
-            out.append({"role": "user", "content": msg.content})
+            if msg.images:
+                parts: list[dict[str, Any]] = []
+                if msg.content:
+                    parts.append({"type": "text", "text": msg.content})
+                for img in msg.images:
+                    if img.data:
+                        parts.append(
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": f"data:{img.mime_type};base64,{img.data}"},
+                            }
+                        )
+                out.append({"role": "user", "content": parts})
+            else:
+                out.append({"role": "user", "content": msg.content})
         elif msg.role == "assistant":
             item: dict[str, Any] = {"role": "assistant", "content": msg.content or None}
+            if msg.reasoning_content or (requires_reasoning_content and msg.tool_calls):
+                item["reasoning_content"] = msg.reasoning_content or ""
             if msg.tool_calls:
                 item["tool_calls"] = [
                     {
@@ -217,7 +343,21 @@ def _to_responses_input(messages: Sequence[LLMMessage]) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for msg in messages:
         if msg.role == "user":
-            items.append({"role": "user", "content": msg.content})
+            if msg.images:
+                parts: list[dict[str, Any]] = []
+                if msg.content:
+                    parts.append({"type": "input_text", "text": msg.content})
+                for img in msg.images:
+                    if img.data:
+                        parts.append(
+                            {
+                                "type": "input_image",
+                                "image_url": f"data:{img.mime_type};base64,{img.data}",
+                            }
+                        )
+                items.append({"role": "user", "content": parts})
+            else:
+                items.append({"role": "user", "content": msg.content})
         elif msg.role == "assistant":
             if msg.content:
                 items.append({"role": "assistant", "content": msg.content})
@@ -250,6 +390,56 @@ _THINKING_BUDGETS: dict[str, int] = {
     "xhigh": 24576,
     "max": 32768,
 }
+
+_CONTEXT_SAFETY_MARGIN = 4096
+
+
+def estimate_messages_tokens(
+    messages: Sequence[LLMMessage],
+    *,
+    system_prompt: str = "",
+    tools: Sequence[dict[str, Any]] | None = None,
+) -> int:
+    """按字符数快速估算本轮请求输入 tokens（用于动态收紧 max_tokens）。"""
+    chars = len(system_prompt or "")
+    image_tokens = 0
+    for msg in messages:
+        chars += len(msg.content or "") + len(msg.reasoning_content or "")
+        for img in msg.images:
+            if img.data:
+                image_tokens += max(1024, min(4096, len(img.data) // 1024))
+            else:
+                image_tokens += 1024
+        for call in msg.tool_calls:
+            chars += len(call.name) + len(call.raw_arguments or "")
+    if tools:
+        chars += len(json.dumps(list(tools), ensure_ascii=False))
+    return max(1, (chars + 3) // 4 + image_tokens)
+
+
+def clamp_max_tokens_to_context(
+    context_window: int,
+    estimated_input_tokens: int,
+    requested_max_tokens: int,
+    *,
+    safety_margin: int = _CONTEXT_SAFETY_MARGIN,
+    min_tokens: int = 256,
+) -> int:
+    """按剩余上下文窗口动态裁剪 `max_tokens`，防止超窗报 400。"""
+    if context_window <= 0:
+        return max(min_tokens, requested_max_tokens)
+    available = context_window - max(0, estimated_input_tokens) - max(0, safety_margin)
+    if available <= 0:
+        return min(requested_max_tokens, min_tokens)
+    return min(requested_max_tokens, max(min_tokens, available))
+
+
+def _resolve_thinking_budget(config: AIConfig, level: str) -> int:
+    custom_map = getattr(config, "thinking_budgets", None) or {}
+    val = custom_map.get(level)
+    if isinstance(val, int) and val > 0:
+        return max(1024, val)
+    return max(1024, _THINKING_BUDGETS.get(level, 8192))
 
 
 def _mapped_thinking_value(
@@ -300,13 +490,13 @@ def build_wire_request(
 
     if proto == "anthropic":
         effective_max_tokens = max_tokens or 8192
-        use_adaptive = bool(compat is not None and compat.force_adaptive_thinking)
-        if clamped_thinking != "off" and not use_adaptive:
-            budget = _THINKING_BUDGETS.get(clamped_thinking, 8192)
-            effective_max_tokens = max(effective_max_tokens, budget + 1024)
+        use_adaptive = bool(
+            (compat is not None and compat.force_adaptive_thinking)
+            or (capabilities is not None and capabilities.supports_adaptive_thinking)
+        )
         payload: dict[str, Any] = {
             "model": model,
-            "messages": _to_anthropic_messages(messages),
+            "messages": _to_anthropic_messages(messages, use_cache=use_cache),
             "max_tokens": effective_max_tokens,
             "stream": stream,
         }
@@ -319,7 +509,18 @@ def build_wire_request(
                 payload["output_config"] = {"effort": effort}
                 effective_temp = None
             else:
-                budget = min(_THINKING_BUDGETS.get(clamped_thinking, 8192), effective_max_tokens - 256)
+                raw_budget = _resolve_thinking_budget(config, clamped_thinking)
+                if max_tokens is None:
+                    # 调用方未预裁剪 max_tokens 时，按剩余上下文窗口上限安全容纳自定义预算。
+                    est_in = estimate_messages_tokens(
+                        messages, system_prompt=system_prompt, tools=tools
+                    )
+                    ctx_win = capabilities.context_window if capabilities is not None else 200_000
+                    avail = max(1024, ctx_win - est_in)
+                    effective_max_tokens = min(avail, max(effective_max_tokens, raw_budget + 1024))
+                    payload["max_tokens"] = effective_max_tokens
+                # 严禁反向撑大已裁剪的 effective_max_tokens，以免在长对话击穿 context_window 触发 400
+                budget = min(raw_budget, max(0, effective_max_tokens - 256))
                 if budget >= 1024:
                     payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
                     effective_temp = None
@@ -352,16 +553,27 @@ def build_wire_request(
                 ant_tools[-1]["cache_control"] = {"type": "ephemeral"}
             payload["tools"] = ant_tools
             if tool_choice is not None and tool_choice != "auto":
-                payload["tool_choice"] = (
-                    {"type": "none"} if tool_choice == "none" else {"type": "auto"}
-                )
+                if tool_choice == "none":
+                    payload["tool_choice"] = {"type": "none"}
+                elif tool_choice == "required":
+                    payload["tool_choice"] = {"type": "any"}
+                else:
+                    payload["tool_choice"] = {"type": "auto"}
         payload.update(extra_body)
         headers: dict[str, str] = {
             **preset_headers,
             "anthropic-version": _ANTHROPIC_VERSION,
             "content-type": "application/json",
         }
-        if (getattr(config, "llm_auth_type", "api_key") or "api_key").lower() == "api_key":
+        has_auth_header = any(
+            k.lower() in {"authorization", "x-api-key"}
+            for k in (*preset_headers.keys(), *(auth_headers or {}).keys())
+        )
+        if (
+            not has_auth_header
+            and (getattr(config, "llm_auth_type", "api_key") or "api_key").lower() == "api_key"
+            and (config.llm_api_key or "").strip()
+        ):
             headers["x-api-key"] = config.llm_api_key
         if auth_headers:
             headers.update(auth_headers)
@@ -398,19 +610,29 @@ def build_wire_request(
         payload.update(extra_body)
         headers = {
             **preset_headers,
-            "Authorization": f"Bearer {config.llm_api_key}",
             "content-type": "application/json",
-            **(auth_headers or {}),
         }
+        auth_type = (getattr(config, "llm_auth_type", "api_key") or "api_key").strip().lower()
+        if auth_headers:
+            headers.update(auth_headers)
+        elif auth_type != "none" and (config.llm_api_key or "").strip():
+            headers["Authorization"] = f"Bearer {config.llm_api_key.strip()}"
         return _endpoint(config.llm_base_url, "/v1/responses"), headers, payload
 
     # 默认 OpenAI Chat Completions 协议（结合 compat 声明式差异参数）
     thinking_fmt = compat.thinking_format if compat is not None else "openai"
     supports_effort = compat.supports_reasoning_effort if compat is not None else True
+    requires_reasoning_content = bool(
+        compat.requires_reasoning_content if compat is not None else False
+    )
     max_tokens_field = compat.max_tokens_field if compat is not None else "max_tokens"
     payload = {
         "model": model,
-        "messages": _to_openai_messages(messages, system_prompt=system_prompt),
+        "messages": _to_openai_messages(
+            messages,
+            system_prompt=system_prompt,
+            requires_reasoning_content=requires_reasoning_content,
+        ),
         "stream": stream,
     }
     if clamped_thinking != "off":
@@ -418,7 +640,7 @@ def build_wire_request(
         if thinking_fmt == "openrouter":
             payload["reasoning"] = {"effort": effort_val}
         elif thinking_fmt == "zai":
-            payload["thinking"] = {"type": "enabled"}
+            payload["thinking"] = {"type": "enabled", "clear_thinking": False}
             if supports_effort:
                 payload["reasoning_effort"] = effort_val
         elif thinking_fmt == "qwen":
@@ -451,10 +673,13 @@ def build_wire_request(
         payload["enable_thinking"] = True
     headers = {
         **preset_headers,
-        "Authorization": f"Bearer {config.llm_api_key}",
         "content-type": "application/json",
-        **(auth_headers or {}),
     }
+    auth_type = (getattr(config, "llm_auth_type", "api_key") or "api_key").strip().lower()
+    if auth_headers:
+        headers.update(auth_headers)
+    elif auth_type != "none" and (config.llm_api_key or "").strip():
+        headers["Authorization"] = f"Bearer {config.llm_api_key.strip()}"
     return _endpoint(config.llm_base_url, "/v1/chat/completions"), headers, payload
 
 
@@ -511,10 +736,14 @@ class HttpModelProvider(ModelProvider):
         return cfg.llm_model
 
     def capabilities_for(self, role: str | None = None) -> ModelCapabilities:
-        from app.ai.model_directory import get_cached_live_models
+        from app.ai.model_directory import (
+            extract_authoritative_live_limits,
+            get_cached_live_models,
+        )
 
         cfg = self.config
         target_model = self.model_for(role)
+        is_primary_model = target_model == cfg.llm_model
         cached = get_cached_live_models()
         profile_key = getattr(cfg, "llm_profile_id", "") or cfg.llm_provider
         items = cached.get(profile_key) or cached.get(cfg.llm_provider) or []
@@ -522,26 +751,51 @@ class HttpModelProvider(ModelProvider):
             (item for item in items if str(item.get("model_id") or "") == target_model),
             {},
         )
-        live_ctx = live_meta.get("suggested_context_tokens")
-        live_max_out = live_meta.get("suggested_max_output_tokens")
+        live_ctx, live_max_out = extract_authoritative_live_limits(live_meta)
         live_reasoning = live_meta.get("is_reasoning")
         live_thinking_map = live_meta.get("thinking_level_map")
+        live_mods = live_meta.get("input_modalities")
+        live_pricing = live_meta.get("pricing")
+        preset = get_llm_provider(cfg.llm_provider)
+        pm = next(
+            (p for p in (preset.models if preset else ()) if p.id == target_model),
+            None,
+        )
         return resolve_capabilities(
             target_model,
             provider=cfg.llm_provider,
             protocol=cfg.llm_protocol,
             catalog_context=(
-                cfg.llm_context_tokens
+                (cfg.llm_context_tokens if is_primary_model else None)
                 or (live_ctx if isinstance(live_ctx, int) and live_ctx > 0 else None)
+                or (pm.context_tokens if pm and pm.context_tokens > 0 else None)
             ),
             catalog_max_output=(
-                cfg.llm_max_output_tokens
+                (cfg.llm_max_output_tokens if is_primary_model else None)
                 or (live_max_out if isinstance(live_max_out, int) and live_max_out > 0 else None)
+                or (pm.max_output_tokens if pm and pm.max_output_tokens > 0 else None)
             ),
-            catalog_reasoning=(live_reasoning if isinstance(live_reasoning, bool) else None),
+            catalog_reasoning=(
+                live_reasoning
+                if isinstance(live_reasoning, bool)
+                else (pm.reasoning if pm is not None else None)
+            ),
             catalog_thinking_level_map=(
-                live_thinking_map if isinstance(live_thinking_map, dict) else None
+                live_thinking_map
+                if isinstance(live_thinking_map, dict)
+                else (pm.thinking_level_map if pm is not None else None)
             ),
+            catalog_input_modalities=(
+                live_mods
+                if isinstance(live_mods, list)
+                else (pm.input_modalities if pm is not None else None)
+            ),
+            catalog_pricing=(
+                live_pricing
+                if isinstance(live_pricing, dict)
+                else (pm.pricing if pm is not None else None)
+            ),
+            catalog_adaptive_thinking=(pm.adaptive_thinking if pm is not None else None),
         )
 
     def context_window(self, role: str | None = None) -> int:
@@ -575,29 +829,52 @@ class HttpModelProvider(ModelProvider):
         )
         if cfg.llm_max_output_tokens and model == cfg.llm_model:
             resolved_max_tokens = min(resolved_max_tokens, cfg.llm_max_output_tokens)
-
-        auth_headers = await resolve_credential_provider(cfg).get_headers(proto)
-        url, headers, payload = build_wire_request(
-            protocol=proto,
-            config=cfg,
-            model=model,
-            messages=messages,
-            system_prompt=system_prompt,
-            tools=tools,
-            tool_choice=tool_choice,
-            temperature=cfg.llm_temperature if temperature is None else temperature,
-            max_tokens=max(64, resolved_max_tokens),
-            auth_headers=auth_headers,
-            capabilities=caps,
-            stream=True,
-            thinking_level=thinking_level,
+        est_input = estimate_messages_tokens(
+            messages, system_prompt=system_prompt, tools=tools
         )
+        resolved_max_tokens = clamp_max_tokens_to_context(
+            caps.context_window,
+            est_input,
+            resolved_max_tokens,
+        )
+
+        try:
+            auth_headers = await resolve_credential_provider(cfg).get_headers(proto)
+            url, headers, payload = build_wire_request(
+                protocol=proto,
+                config=cfg,
+                model=model,
+                messages=messages,
+                system_prompt=system_prompt,
+                tools=tools,
+                tool_choice=tool_choice,
+                temperature=cfg.llm_temperature if temperature is None else temperature,
+                max_tokens=max(64, resolved_max_tokens),
+                auth_headers=auth_headers,
+                capabilities=caps,
+                stream=True,
+                thinking_level=thinking_level,
+            )
+        except AppError as exc:
+            yield StreamError(
+                error=exc.message,
+                retryable=False,
+                status_code=exc.status_code,
+            )
+            return
 
         # 仅在尚未向下游发出有效增量前执行有限重试，保证不会重复吐出部分内容。
         attempt = 0
         while True:
             if abort_event is not None and abort_event.is_set():
-                yield StreamError(error="aborted", retryable=False)
+                yield StreamEnd(
+                    message=AgentMessage.assistant(
+                        metadata={"provider": cfg.llm_provider, "model": model, "stop_reason": "aborted"}
+                    ),
+                    usage=Usage(),
+                    stop_reason="aborted",
+                    model=model,
+                )
                 return
 
             emitted_any_delta = False
@@ -621,7 +898,11 @@ class HttpModelProvider(ModelProvider):
 
                     yield StreamStart(model=model)
                     async for ev in self._consume_sse_stream(
-                        response, proto=proto, model=model, abort_event=abort_event
+                        response,
+                        proto=proto,
+                        provider=cfg.llm_provider,
+                        model=model,
+                        abort_event=abort_event,
                     ):
                         if isinstance(ev, (ThinkingDelta, TextDelta, ToolCallStart, ToolCallDelta)):
                             emitted_any_delta = True
@@ -643,13 +924,18 @@ class HttpModelProvider(ModelProvider):
         response: httpx.Response,
         *,
         proto: str,
+        provider: str = "",
         model: str,
         abort_event: asyncio.Event | None,
     ) -> AsyncIterator[StreamEvent]:
         text_parts: list[str] = []
         thinking_parts: list[str] = []
+        thinking_sigs: list[str] = []
+        ant_thinking_blocks: dict[int, dict[str, list[str]]] = {}
         tool_buffers: dict[int, dict[str, Any]] = {}
         ant_index_to_call: dict[int, int] = {}
+        resp_item_to_idx: dict[str, int] = {}
+        resp_output_to_idx: dict[int, int] = {}
         resp_call_seq = 0
         usage = Usage()
         stop_reason = "stop"
@@ -680,6 +966,8 @@ class HttpModelProvider(ModelProvider):
                 ev_type = str(chunk.get("type") or "")
                 if ev_type == "message_start":
                     msg_obj = chunk.get("message") or {}
+                    if msg_obj.get("model"):
+                        resolved_model = str(msg_obj["model"])
                     u = msg_obj.get("usage") or {}
                     usage = Usage(
                         input_tokens=int(u.get("input_tokens") or 0),
@@ -690,15 +978,24 @@ class HttpModelProvider(ModelProvider):
                 elif ev_type == "content_block_start":
                     idx = int(chunk.get("index") or 0)
                     cb = chunk.get("content_block") or {}
-                    if cb.get("type") == "tool_use":
+                    cb_type = cb.get("type")
+                    if cb_type == "thinking":
+                        ant_thinking_blocks[idx] = {"thinking": [], "sig": []}
+                    elif cb_type == "tool_use":
                         call_idx = len(tool_buffers)
                         ant_index_to_call[idx] = call_idx
                         call_id = str(cb.get("id") or f"call_{uuid.uuid4().hex[:10]}")
                         call_name = str(cb.get("name") or "")
+                        initial_input = cb.get("input")
                         tool_buffers[call_idx] = {
                             "id": call_id,
                             "name": call_name,
                             "args": "",
+                            "initial_input": (
+                                json.dumps(initial_input, ensure_ascii=False)
+                                if isinstance(initial_input, dict) and initial_input
+                                else ""
+                            ),
                             "started": True,
                         }
                         yield ToolCallStart(id=call_id, name=call_name, index=call_idx)
@@ -713,7 +1010,14 @@ class HttpModelProvider(ModelProvider):
                     elif dtype == "thinking_delta" and delta.get("thinking"):
                         piece = str(delta["thinking"])
                         thinking_parts.append(piece)
+                        tb = ant_thinking_blocks.setdefault(idx, {"thinking": [], "sig": []})
+                        tb["thinking"].append(piece)
                         yield ThinkingDelta(delta=piece)
+                    elif dtype == "signature_delta" and delta.get("signature"):
+                        sig_piece = str(delta["signature"])
+                        thinking_sigs.append(sig_piece)
+                        tb = ant_thinking_blocks.setdefault(idx, {"thinking": [], "sig": []})
+                        tb["sig"].append(sig_piece)
                     elif dtype == "input_json_delta" and delta.get("partial_json"):
                         call_idx = ant_index_to_call.get(idx)
                         if call_idx is not None and call_idx in tool_buffers:
@@ -733,18 +1037,42 @@ class HttpModelProvider(ModelProvider):
                         usage = Usage(
                             input_tokens=usage.input_tokens or int(u.get("input_tokens") or 0),
                             output_tokens=int(u.get("output_tokens") or usage.output_tokens),
-                            cache_read_tokens=usage.cache_read_tokens,
-                            cache_write_tokens=usage.cache_write_tokens,
+                            cache_read_tokens=int(
+                                u.get("cache_read_input_tokens") or usage.cache_read_tokens
+                            ),
+                            cache_write_tokens=int(
+                                u.get("cache_creation_input_tokens") or usage.cache_write_tokens
+                            ),
                         )
+                elif ev_type == "error":
+                    err_obj = chunk.get("error")
+                    if isinstance(err_obj, dict):
+                        err_msg = str(err_obj.get("message") or err_obj.get("type") or chunk)
+                    else:
+                        err_msg = str(err_obj or chunk.get("message") or "Anthropic stream error")
+                    yield StreamError(error=err_msg, retryable=False)
+                    return
                 continue
 
             if proto == "responses":
                 ev_type = str(chunk.get("type") or "")
+                if ev_type in {"error", "response.failed"}:
+                    resp_err = (chunk.get("response") or {}).get("error") if isinstance(chunk.get("response"), dict) else None
+                    err_obj = chunk.get("error") or resp_err
+                    if isinstance(err_obj, dict):
+                        err_msg = str(err_obj.get("message") or err_obj.get("code") or err_obj)
+                    else:
+                        err_msg = str(chunk.get("message") or err_obj or "Responses stream error")
+                    yield StreamError(error=err_msg, retryable=False)
+                    return
                 if ev_type == "response.output_text.delta" and chunk.get("delta"):
                     piece = str(chunk["delta"])
                     text_parts.append(piece)
                     yield TextDelta(delta=piece)
-                elif ev_type == "response.reasoning_summary_text.delta" and chunk.get("delta"):
+                elif ev_type in {
+                    "response.reasoning_summary_text.delta",
+                    "response.reasoning_text.delta",
+                } and chunk.get("delta"):
                     piece = str(chunk["delta"])
                     thinking_parts.append(piece)
                     yield ThinkingDelta(delta=piece)
@@ -761,10 +1089,21 @@ class HttpModelProvider(ModelProvider):
                             "args": "",
                             "started": True,
                         }
+                        if item.get("id"):
+                            resp_item_to_idx[str(item["id"])] = call_idx
+                        if chunk.get("output_index") is not None:
+                            resp_output_to_idx[int(chunk["output_index"])] = call_idx
                         yield ToolCallStart(id=call_id, name=call_name, index=call_idx)
                 elif ev_type == "response.function_call_arguments.delta" and chunk.get("delta"):
                     if tool_buffers:
-                        call_idx = max(tool_buffers)
+                        item_id = str(chunk.get("item_id") or "")
+                        out_idx = chunk.get("output_index")
+                        if item_id and item_id in resp_item_to_idx:
+                            call_idx = resp_item_to_idx[item_id]
+                        elif out_idx is not None and int(out_idx) in resp_output_to_idx:
+                            call_idx = resp_output_to_idx[int(out_idx)]
+                        else:
+                            call_idx = max(tool_buffers)
                         piece = str(chunk["delta"])
                         tool_buffers[call_idx]["args"] += piece
                         yield ToolCallDelta(
@@ -772,25 +1111,78 @@ class HttpModelProvider(ModelProvider):
                             arguments_delta=piece,
                             index=call_idx,
                         )
-                elif ev_type == "response.completed":
+                elif ev_type == "response.function_call_arguments.done" and chunk.get("arguments"):
+                    if tool_buffers:
+                        item_id = str(chunk.get("item_id") or "")
+                        out_idx = chunk.get("output_index")
+                        if item_id and item_id in resp_item_to_idx:
+                            call_idx = resp_item_to_idx[item_id]
+                        elif out_idx is not None and int(out_idx) in resp_output_to_idx:
+                            call_idx = resp_output_to_idx[int(out_idx)]
+                        else:
+                            call_idx = max(tool_buffers)
+                        if not tool_buffers[call_idx]["args"]:
+                            full_args = str(chunk["arguments"])
+                            tool_buffers[call_idx]["args"] = full_args
+                            yield ToolCallDelta(
+                                id=tool_buffers[call_idx]["id"],
+                                arguments_delta=full_args,
+                                index=call_idx,
+                            )
+                elif ev_type == "response.output_item.done":
+                    item = chunk.get("item") or {}
+                    if item.get("type") == "function_call":
+                        item_id = str(item.get("id") or "")
+                        out_idx = chunk.get("output_index")
+                        call_idx_opt: int | None = None
+                        if item_id and item_id in resp_item_to_idx:
+                            call_idx_opt = resp_item_to_idx[item_id]
+                        elif out_idx is not None and int(out_idx) in resp_output_to_idx:
+                            call_idx_opt = resp_output_to_idx[int(out_idx)]
+                        if call_idx_opt is None:
+                            call_idx = resp_call_seq
+                            resp_call_seq += 1
+                            call_id = str(item.get("call_id") or f"call_{uuid.uuid4().hex[:10]}")
+                            call_name = str(item.get("name") or "")
+                            tool_buffers[call_idx] = {
+                                "id": call_id,
+                                "name": call_name,
+                                "args": str(item.get("arguments") or ""),
+                                "started": True,
+                            }
+                            if item_id:
+                                resp_item_to_idx[item_id] = call_idx
+                            if out_idx is not None:
+                                resp_output_to_idx[int(out_idx)] = call_idx
+                            yield ToolCallStart(id=call_id, name=call_name, index=call_idx)
+                        elif not tool_buffers[call_idx_opt]["args"] and item.get("arguments"):
+                            tool_buffers[call_idx_opt]["args"] = str(item["arguments"])
+                elif ev_type in {"response.completed", "response.incomplete"}:
                     resp_obj = chunk.get("response") or {}
                     u = resp_obj.get("usage") or {}
                     details = u.get("input_tokens_details") or {}
+                    raw_in = int(u.get("input_tokens") or 0)
+                    cached_tok = int(details.get("cached_tokens") or 0)
                     usage = Usage(
-                        input_tokens=int(u.get("input_tokens") or 0),
+                        input_tokens=max(0, raw_in - cached_tok),
                         output_tokens=int(u.get("output_tokens") or 0),
-                        cache_read_tokens=int(details.get("cached_tokens") or 0),
+                        cache_read_tokens=cached_tok,
                     )
+                    if ev_type == "response.incomplete":
+                        reason = str((resp_obj.get("incomplete_details") or {}).get("reason") or "")
+                        stop_reason = "content_filter" if reason == "content_filter" else "length"
                 continue
 
-            # OpenAI Chat Completions 增量解析
+            # OpenAI Chat Completions 增量解析（input_tokens 统一扣除 cached_tokens 与 Anthropic 对齐）
             u = chunk.get("usage")
             if isinstance(u, dict):
                 prompt_details = u.get("prompt_tokens_details") or {}
+                raw_in = int(u.get("prompt_tokens") or 0)
+                cached_tok = int(prompt_details.get("cached_tokens") or 0)
                 usage = Usage(
-                    input_tokens=int(u.get("prompt_tokens") or 0),
+                    input_tokens=max(0, raw_in - cached_tok),
                     output_tokens=int(u.get("completion_tokens") or 0),
-                    cache_read_tokens=int(prompt_details.get("cached_tokens") or 0),
+                    cache_read_tokens=cached_tok,
                 )
             choices = chunk.get("choices") or []
             if not choices:
@@ -809,21 +1201,38 @@ class HttpModelProvider(ModelProvider):
                 text_parts.append(piece)
                 yield TextDelta(delta=piece)
             for tc in delta.get("tool_calls") or []:
-                idx = int(tc.get("index") or 0)
+                raw_idx = tc.get("index")
+                tc_id = str(tc.get("id") or "")
+                if raw_idx is not None:
+                    idx = int(raw_idx)
+                    if idx in tool_buffers and tc_id and tool_buffers[idx]["id"] != tc_id:
+                        idx = (max(tool_buffers) + 1) if tool_buffers else 0
+                elif tc_id:
+                    matched_idx = next(
+                        (k for k, v in tool_buffers.items() if v.get("id") == tc_id),
+                        None,
+                    )
+                    idx = matched_idx if matched_idx is not None else len(tool_buffers)
+                else:
+                    idx = max(tool_buffers) if tool_buffers else 0
                 buf = tool_buffers.setdefault(
                     idx,
                     {
-                        "id": str(tc.get("id") or f"call_{uuid.uuid4().hex[:10]}"),
+                        "id": tc_id or f"call_{uuid.uuid4().hex[:10]}",
                         "name": "",
                         "args": "",
                         "started": False,
                     },
                 )
-                if tc.get("id"):
-                    buf["id"] = str(tc["id"])
+                if tc_id:
+                    buf["id"] = tc_id
                 fn = tc.get("function") or {}
                 if fn.get("name"):
-                    buf["name"] += str(fn["name"])
+                    fname = str(fn["name"])
+                    if not buf["name"]:
+                        buf["name"] = fname
+                    elif fname != buf["name"] and not buf["name"].endswith(fname):
+                        buf["name"] += fname
                 if not buf["started"] and buf["name"]:
                     buf["started"] = True
                     yield ToolCallStart(id=buf["id"], name=buf["name"], index=idx)
@@ -839,7 +1248,7 @@ class HttpModelProvider(ModelProvider):
             buf = tool_buffers[idx]
             if not buf["name"]:
                 continue
-            raw_args = buf["args"]
+            raw_args = buf["args"] or buf.get("initial_input", "")
             call = ToolCallBlock(
                 id=buf["id"],
                 name=buf["name"],
@@ -859,8 +1268,24 @@ class HttpModelProvider(ModelProvider):
                     yield ToolCallEnd(call=call, index=idx)
 
         blocks: list[ContentBlock] = []
-        if full_thinking:
-            blocks.append(ThinkingBlock(thinking=full_thinking))
+        if ant_thinking_blocks:
+            for tb_idx in sorted(ant_thinking_blocks):
+                tb_data = ant_thinking_blocks[tb_idx]
+                tb_text = "".join(tb_data["thinking"])
+                if tb_text:
+                    blocks.append(
+                        ThinkingBlock(
+                            thinking=tb_text,
+                            signature="".join(tb_data["sig"]),
+                        )
+                    )
+        elif full_thinking:
+            blocks.append(
+                ThinkingBlock(
+                    thinking=full_thinking,
+                    signature="".join(thinking_sigs),
+                )
+            )
         if full_text:
             blocks.append(TextBlock(text=full_text))
         blocks.extend(tool_calls)
@@ -868,7 +1293,7 @@ class HttpModelProvider(ModelProvider):
         message = AgentMessage(
             role="assistant",
             blocks=blocks,
-            metadata={"model": resolved_model, "stop_reason": stop_reason},
+            metadata={"provider": provider, "model": resolved_model, "stop_reason": stop_reason},
         )
         yield StreamEnd(
             message=message,

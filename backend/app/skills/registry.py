@@ -7,14 +7,18 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
+logger = logging.getLogger(__name__)
+
 MAX_SKILL_CHARS = 20_000
 _SPLIT_RE = re.compile(r"[,\s]+")
 SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+RESERVED_BUILTIN_COMMANDS = frozenset({"plan", "计划", "memory", "remember"})
 
 
 @dataclass(slots=True)
@@ -26,6 +30,7 @@ class Skill:
     path: str
     allowed_tools: list[str] = field(default_factory=list)
     context: str = ""  # "" | "fork"
+    shadowed_by_builtin: bool = False
 
     def allows(self, tool: str) -> bool:
         """`allowed-tools` 为空表示不限制；大小写不敏感。"""
@@ -59,21 +64,39 @@ def _skill_roots(workspace_root: Path) -> list[tuple[Path, str]]:
 
 
 def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
-    if not text.startswith("---"):
-        return {}, text
-    lines = text.splitlines()
+    cleaned_text = text.lstrip("\ufeff")
+    if not cleaned_text.startswith("---"):
+        return {}, cleaned_text
+    lines = cleaned_text.splitlines()
     meta: dict[str, str] = {}
+    list_items: dict[str, list[str]] = {}
+    last_key: str | None = None
     end = None
     for index in range(1, len(lines)):
         line = lines[index]
         if line.strip() == "---":
             end = index
             break
+        if last_key is not None and re.match(r"^\s*-\s+(.+)$", line):
+            item_val = re.match(r"^\s*-\s+(.+)$", line).group(1).strip().strip('"').strip("'")  # type: ignore[union-attr]
+            if item_val:
+                list_items.setdefault(last_key, []).append(item_val)
+            continue
         if ":" in line:
             key, value = line.split(":", 1)
-            meta[key.strip()] = value.strip().strip('"').strip("'")
+            norm_key = key.strip()
+            last_key = norm_key
+            norm_val = value.strip().strip('"').strip("'")
+            meta[norm_key] = norm_val
+        elif line.strip():
+            last_key = None
+    for k, vals in list_items.items():
+        if vals:
+            existing = meta.get(k, "").strip()
+            joined = ", ".join(vals)
+            meta[k] = f"{existing}, {joined}".strip(", ") if existing else joined
     if end is None:
-        return {}, text
+        return {}, cleaned_text
     return meta, "\n".join(lines[end + 1 :]).strip()
 
 
@@ -102,11 +125,12 @@ def _load_skill(skill_md: Path, source: str) -> Skill | None:
         path=str(skill_md),
         allowed_tools=_split_list(allowed),
         context="fork" if context == "fork" else "",
+        shadowed_by_builtin=(name.strip().lower() in RESERVED_BUILTIN_COMMANDS),
     )
 
 
 def discover_skills(workspace_root: Path) -> list[Skill]:
-    """按名称去重，项目级覆盖用户级。"""
+    """按名称去重，项目级覆盖用户级；对与内置命令同名的技能记录告警诊断。"""
     found: dict[str, Skill] = {}
     for root, source in _skill_roots(workspace_root):
         if not root.is_dir():
@@ -122,8 +146,16 @@ def discover_skills(workspace_root: Path) -> list[Skill]:
             skill = _load_skill(skill_md, source)
             if skill is None:
                 continue
-            if skill.name not in found or found[skill.name].source == "user":
-                found[skill.name] = skill
+            if skill.shadowed_by_builtin:
+                logger.warning(
+                    "skill '%s' conflicts with built-in command; invoke via '/skill:%s' (%s)",
+                    skill.name,
+                    skill.name,
+                    skill.path,
+                )
+            key = skill.name.lower()
+            if key not in found:
+                found[key] = skill
     return sorted(found.values(), key=lambda item: item.name.lower())
 
 

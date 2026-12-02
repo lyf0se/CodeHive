@@ -6,7 +6,13 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.core.security import PathEscapeError, resolve_within
+from app.core.security import (
+    PathEscapeError,
+    is_binary_bytes,
+    is_sensitive_relative_path,
+    redact_secrets,
+    resolve_within,
+)
 from app.skills.registry import Skill, find_skill
 
 MAX_MENTION_FILES = 3
@@ -53,12 +59,24 @@ def extract_mentions(text: str | None) -> list[str]:
     return paths
 
 
+def _extract_skill_head_and_rest(stripped: str) -> tuple[str, str]:
+    """解析 `/skill:<name> 参数` 或 `/<name> 参数`，支持命名空间与任意空白分隔。"""
+    parts = re.split(r"\s+", stripped[1:], maxsplit=1)
+    head = parts[0] if parts else ""
+    rest = parts[1] if len(parts) > 1 else ""
+    if head.lower().startswith("skill:"):
+        head = head[6:].strip()
+    return head, rest
+
+
 def parse_skill_command(text: str, root: Path) -> tuple[str, Skill | None]:
-    """`/name 参数` → (问题, 技能)；不是已知技能时原样返回。"""
+    """`/skill:name 参数` 或 `/name 参数` → (问题, 技能)；不是已知技能时原样返回。"""
     stripped = (text or "").strip()
     if not stripped.startswith("/"):
         return stripped, None
-    head, _, rest = stripped[1:].partition(" ")
+    head, rest = _extract_skill_head_and_rest(stripped)
+    if not head:
+        return stripped, None
     skill = find_skill(root, head)
     if skill is None:
         return stripped, None
@@ -67,11 +85,11 @@ def parse_skill_command(text: str, root: Path) -> tuple[str, Skill | None]:
 
 
 def skill_arguments(text: str) -> str:
-    """`/name 参数` 里的参数原文（含空格），不是技能调用时返回空串。"""
+    """`/skill:name 参数` 或 `/name 参数` 里的参数原文（含空格），不是技能调用时返回空串。"""
     stripped = (text or "").strip()
     if not stripped.startswith("/"):
         return ""
-    return stripped[1:].partition(" ")[2].strip()
+    return _extract_skill_head_and_rest(stripped)[1].strip()
 
 
 def substitute_arguments(body: str, arguments: str) -> str:
@@ -135,21 +153,32 @@ async def run_command(root: Path, command: str, timeout: float = COMMAND_TIMEOUT
 
 
 def load_mentions(root: Path, paths: list[str]) -> list[MentionFile]:
+    resolved_root = root.resolve()
     files: list[MentionFile] = []
     for relative in paths[:MAX_MENTION_FILES]:
         try:
-            target = resolve_within(root, relative)
+            target = resolve_within(resolved_root, relative)
         except PathEscapeError:
             continue
         if not target.is_file():
             continue
         try:
-            text = target.read_text(encoding="utf-8", errors="replace")
+            rel_posix = target.resolve().relative_to(resolved_root).as_posix()
+        except ValueError:
+            continue
+        # 阻断 @backend/.env、@a/../.env、@a/../.git/*、.codehive/TRUSTED 等敏感文件读取
+        if is_sensitive_relative_path(rel_posix):
+            continue
+        try:
+            raw_bytes = target.read_bytes()
         except OSError:
             continue
+        if is_binary_bytes(raw_bytes):
+            continue
+        text = redact_secrets(raw_bytes.decode("utf-8", errors="replace"))
         files.append(
             MentionFile(
-                path=relative,
+                path=rel_posix,
                 content=text[:MAX_MENTION_CHARS],
                 line_count=max(1, text.count("\n") + 1),
             )

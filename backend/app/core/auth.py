@@ -30,7 +30,12 @@ def provided_token(request: Request) -> str:
     authorization = request.headers.get("Authorization", "").strip()
     if authorization.lower().startswith("bearer "):
         return authorization[7:].strip()
-    return request.headers.get("X-API-Token", "").strip()
+    header_token = request.headers.get("X-API-Token", "").strip()
+    if header_token:
+        return header_token
+    if request.method == "GET" and "/chat/attachments/" in request.url.path:
+        return request.query_params.get("token", "").strip()
+    return ""
 
 
 async def require_api_token(request: Request, call_next):

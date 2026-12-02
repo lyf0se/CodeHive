@@ -90,7 +90,7 @@ async def _exec_lsp_definition(args: dict[str, Any], ctx: ExtensionContext) -> T
         )
 
     locations = await get_lsp_manager().goto_definition(
-        ctx.workspace_root, target, line, col
+        ctx.workspace_root, target, line, col, trust_root=ctx.trust_root
     )
     payload: dict[str, Any] = {
         "ok": True,
@@ -143,6 +143,7 @@ async def _exec_lsp_references(args: dict[str, Any], ctx: ExtensionContext) -> T
         line,
         col,
         include_declaration=include_decl,
+        trust_root=ctx.trust_root,
     )
     payload: dict[str, Any] = {
         "ok": True,
@@ -247,6 +248,7 @@ class DiagnosticsExtension(Extension):
                     target,
                     text,
                     root=ctx.workspace_root,
+                    trust_root=ctx.trust_root,
                     enable_cli=ctx.is_repo_trusted,
                     enable_lsp=bool(ctx.is_repo_trusted and settings.lsp_enabled),
                 )

@@ -114,7 +114,7 @@ async def load_mcp_tools_into_registry(
 async def _exec_list_skills(
     _args: dict[str, Any], ctx: ExtensionContext
 ) -> ToolExecutionResult:
-    skills = discover_skills(ctx.workspace_root)
+    skills = discover_skills(ctx.trust_root)
     return ToolExecutionResult.ok_json(
         {
             "ok": True,
@@ -154,41 +154,61 @@ class MCPSkillsExtension(Extension):
         ) -> ToolCallDecision:
             if not settings.hooks_enabled:
                 return ToolCallDecision(block=False)
-            if not hooks.has_hooks(ctx.workspace_root):
+            if not hooks.has_hooks(ctx.trust_root):
                 return ToolCallDecision(block=False)
             args_str = json.dumps(call.arguments, ensure_ascii=False)
-            outcome = await hooks.pre_tool(ctx.workspace_root, call.name, args_str)
+            outcome = await hooks.pre_tool(ctx.trust_root, call.name, args_str)
             if not outcome.allowed:
                 return ToolCallDecision(
                     block=True, reason=outcome.reason or "blocked by pre_tool hook"
                 )
             if outcome.notes:
-                ctx.state.setdefault("hook_notes", []).extend(outcome.notes)
+                by_call = ctx.state.setdefault("hook_notes_by_call", {})
+                by_call.setdefault(call.id, []).extend(outcome.notes)
             return ToolCallDecision(block=False)
 
         async def _on_tool_result(
             call: ToolCallBlock, result: ToolResultBlock, ctx: ExtensionContext
         ) -> ToolResultPatch | None:
-            if not settings.hooks_enabled:
-                return None
-            if not hooks.has_hooks(ctx.workspace_root):
-                return None
-            args_str = json.dumps(call.arguments, ensure_ascii=False)
-            try:
-                out_obj = json.loads(result.content)
-                if not isinstance(out_obj, dict):
-                    out_obj = {"output": result.content}
-            except json.JSONDecodeError:
-                out_obj = {"output": result.content}
-            outcome = await hooks.post_tool(
-                ctx.workspace_root, call.name, args_str, out_obj
+            by_call = ctx.state.get("hook_notes_by_call")
+            pre_notes = (
+                list(by_call.pop(call.id, ())) if isinstance(by_call, dict) else []
             )
-            if not outcome.notes:
+            post_notes: list[str] = []
+            if settings.hooks_enabled and hooks.has_hooks(ctx.trust_root):
+                args_str = json.dumps(call.arguments, ensure_ascii=False)
+                try:
+                    parsed_raw = json.loads(result.content)
+                    out_obj = parsed_raw if isinstance(parsed_raw, dict) else {"output": result.content}
+                except json.JSONDecodeError:
+                    out_obj = {"output": result.content}
+                outcome = await hooks.post_tool(
+                    ctx.trust_root, call.name, args_str, out_obj
+                )
+                if outcome.notes:
+                    post_notes = list(outcome.notes)
+
+            all_notes = [*pre_notes, *post_notes]
+            if not all_notes:
                 return None
-            note_block = "\n".join(outcome.notes)
+
+            # 若工具输出本身是 JSON 对象，则将钩子备注嵌入 _hook_notes 字段以维持合法 JSON。
+            patched_content: str
+            try:
+                parsed = json.loads(result.content)
+            except (json.JSONDecodeError, TypeError):
+                parsed = None
+            if isinstance(parsed, dict):
+                existing = parsed.get("_hook_notes")
+                merged_notes = [*existing, *all_notes] if isinstance(existing, list) else all_notes
+                parsed["_hook_notes"] = merged_notes
+                patched_content = json.dumps(parsed, ensure_ascii=False)
+            else:
+                note_block = "\n".join(all_notes)
+                patched_content = f"{result.content}\n\n[hook_notes]\n{note_block}"
             return ToolResultPatch(
-                content=f"{result.content}\n\n[hook_notes]\n{note_block}",
-                details={"hook_notes": list(outcome.notes)},
+                content=patched_content,
+                details={"hook_notes": all_notes},
             )
 
         api.on("tool_call", _on_tool_call, name="hooks_pre_tool")

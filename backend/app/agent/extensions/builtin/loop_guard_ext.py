@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -75,11 +76,38 @@ class LoopGuardExtension(Extension):
             if call.name in {"bash", "run_command", "pwsh", "run_tests"}:
                 cmd_str = _command_to_str(call.arguments.get("command") or call.name)
                 if call.name == "run_tests" or _is_verification_command(cmd_str):
+                    v_stdout = result.content
+                    v_stderr = ""
+                    try:
+                        parsed = json.loads(result.content)
+                    except (ValueError, TypeError):
+                        parsed = None
+                    if isinstance(parsed, dict):
+                        fs = parsed.get("failure_summary")
+                        fs_text = (
+                            str(fs.get("compact_summary") or "")
+                            if isinstance(fs, dict)
+                            else ""
+                        )
+                        v_stdout = str(
+                            parsed.get("stdout") or parsed.get("output") or fs_text or ""
+                        )
+                        v_stderr = str(parsed.get("stderr") or parsed.get("error") or "")
+                        if not v_stdout and not v_stderr:
+                            stripped_payload = {
+                                k: v
+                                for k, v in parsed.items()
+                                if k not in {"duration_s", "elapsed_s", "duration_ms", "log_path"}
+                            }
+                            v_stdout = json.dumps(
+                                stripped_payload, ensure_ascii=False, sort_keys=True
+                            )
                     nudge = tracker.record_verification(
                         call.name,
                         cmd_str,
                         ok=not result.is_error,
-                        stdout=result.content,
+                        stdout=v_stdout,
+                        stderr=v_stderr,
                     )
                     if nudge and ctx.queue_steer is not None:
                         ctx.queue_steer(

@@ -51,6 +51,9 @@ class LLMProfileView(BaseModel):
     context_window: int = 128000
     is_reasoning: bool = False
     supported_thinking_levels: list[str] = Field(default_factory=lambda: ["off"])
+    input_modalities: list[str] = Field(default_factory=lambda: ["text"])
+    supports_vision: bool = False
+    pricing: dict[str, float] | None = None
 
 
 class LLMConfigView(BaseModel):
@@ -68,9 +71,13 @@ class LLMConfigView(BaseModel):
     protocol: str = "openai"
     auth_type: str = "api_key"
     thinking_level: str = "off"
+    thinking_budgets: dict[str, int] = Field(default_factory=dict)
     context_window: int = 128000
     is_reasoning: bool = False
     supported_thinking_levels: list[str] = Field(default_factory=lambda: ["off"])
+    input_modalities: list[str] = Field(default_factory=lambda: ["text"])
+    supports_vision: bool = False
+    pricing: dict[str, float] | None = None
     role_models: dict[str, str] = Field(default_factory=dict)
 
 
@@ -141,6 +148,10 @@ class LLMConfigIn(BaseModel):
     thinking_level: ThinkingLevel | None = Field(
         default=None,
         description="该套餐/模型默认思考强度档位（off | minimal | low | medium | high | xhigh | max）。",
+    )
+    thinking_budgets: dict[str, int] | None = Field(
+        default=None,
+        description="按思考档位自定义的预算 Token 上限（minimal/low/medium/high/xhigh/max）。",
     )
 
 
@@ -236,6 +247,8 @@ class ModelFetchItem(BaseModel):
     suggested_max_output_tokens: int | None = None
     is_reasoning: bool | None = None
     reasoning_levels: list[str] | None = None
+    input_modalities: list[str] | None = None
+    pricing: dict[str, float] | None = None
 
 
 class ModelFetchOut(BaseModel):
@@ -291,6 +304,9 @@ class RegisteredModelView(BaseModel):
     is_reasoning: bool = False
     supports_prompt_cache: bool = False
     supported_thinking_levels: list[str] = Field(default_factory=lambda: ["off"])
+    input_modalities: list[str] = Field(default_factory=lambda: ["text"])
+    supports_vision: bool = False
+    pricing: dict[str, float] | None = None
     visible_in_picker: bool = True
 
 

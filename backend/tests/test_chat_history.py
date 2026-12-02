@@ -96,10 +96,10 @@ async def test_compaction_summarizes_older_messages() -> None:
     assert "先做增量索引" in prompt
 
 
-def test_summary_message_is_marked_as_system() -> None:
+def test_summary_message_is_marked_as_user_to_preserve_system_cache() -> None:
     message = compaction.summary_message("已确认使用 pgvector")
 
-    assert message["role"] == "system"
+    assert message["role"] == "user"
     assert "已确认使用 pgvector" in message["content"]
 
 

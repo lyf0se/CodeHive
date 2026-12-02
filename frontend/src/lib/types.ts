@@ -62,6 +62,13 @@ export interface ModelEntry {
   source: string;
 }
 
+export interface ModelPricing {
+  input_per_token?: number;
+  output_per_token?: number;
+  cache_read_per_token?: number;
+  cache_write_per_token?: number;
+}
+
 export interface ModelFetchItem {
   model_id: string;
   known: boolean;
@@ -71,6 +78,9 @@ export interface ModelFetchItem {
   display_name?: string;
   is_reasoning?: boolean | null;
   reasoning_levels?: string[] | null;
+  input_modalities?: string[] | null;
+  supports_vision?: boolean | null;
+  pricing?: ModelPricing | null;
 }
 
 export interface ModelFetchResult {
@@ -246,12 +256,27 @@ export interface Conversation {
   created_at: string;
   updated_at: string;
   archived_at?: string | null;
+  model_profile_id?: string | null;
+  model_provider?: string | null;
+  model_id?: string | null;
+  thinking_level?: ThinkingLevel | null;
+}
+
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  mime_type: string;
+  size_bytes: number;
+  url: string;
+  /** 本地上传后的瞬时 Data URL 预览（未落库或尚未拉取列表前立即可见） */
+  preview_url?: string;
 }
 
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
+  attachments?: ChatAttachment[];
   citations: Citation[];
   steps?: {
     id: string;
@@ -460,6 +485,10 @@ export interface ContextStats {
   model: string;
   limit: number;
   used: number;
+  tokens_in?: number;
+  tokens_out?: number;
+  cache_read_tokens?: number;
+  cost_usd?: number;
   breakdown: Record<string, number>;
   updated_at: string | null;
 }
@@ -566,6 +595,9 @@ export interface LLMProfileView {
   context_window?: number;
   is_reasoning?: boolean;
   supported_thinking_levels?: ThinkingLevel[];
+  input_modalities?: string[];
+  supports_vision?: boolean;
+  pricing?: ModelPricing | null;
 }
 
 export interface LLMConfigView {
@@ -583,6 +615,9 @@ export interface LLMConfigView {
   context_window?: number;
   is_reasoning?: boolean;
   supported_thinking_levels?: ThinkingLevel[];
+  input_modalities?: string[];
+  supports_vision?: boolean;
+  pricing?: ModelPricing | null;
   configured: boolean;
   /** wire 协议：openai | responses | anthropic */
   protocol: string;
@@ -590,6 +625,8 @@ export interface LLMConfigView {
   auth_type?: LLMAuthType;
   /** 按角色覆写的模型路由映射（subagent / compaction / memory_extract） */
   role_models?: Record<string, string>;
+  /** 按思考档位覆写的推理 token 预算 */
+  thinking_budgets?: Record<string, number>;
 }
 
 export interface LLMConfig {
@@ -606,6 +643,7 @@ export interface LLMConfig {
   auth_type?: LLMAuthType;
   role_models?: Record<string, string>;
   thinking_level?: ThinkingLevel;
+  thinking_budgets?: Record<string, number>;
 }
 
 export interface AIConfigUpdate {
@@ -666,6 +704,9 @@ export interface RegisteredModelView {
   is_reasoning: boolean;
   supports_prompt_cache: boolean;
   supported_thinking_levels: ThinkingLevel[];
+  input_modalities?: string[];
+  supports_vision?: boolean;
+  pricing?: ModelPricing | null;
   visible_in_picker?: boolean;
 }
 

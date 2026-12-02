@@ -208,13 +208,24 @@ def mask_stale_tool_observations(
 
 def build_deterministic_handoff(messages: Sequence[AgentMessage]) -> str:
     """无外网依赖地确定性抽取四段式工程交接单，保证 75% 压缩永远可用。"""
+    prev_handoffs: list[str] = []
     goals: list[str] = []
     edited_files: list[str] = []
     read_files: list[str] = []
     errors: list[str] = []
 
     for msg in messages:
-        if msg.role == "user" and not msg.metadata.get("reminder"):
+        if msg.role == "user" and msg.metadata.get("compaction"):
+            raw_prev = msg.text_content().strip()
+            prefix = "【早期对话工程交接单】"
+            if raw_prev.startswith(prefix):
+                raw_prev = raw_prev[len(prefix) :].strip()
+            if raw_prev:
+                prev_handoffs.append(raw_prev[:600])
+            continue
+        if msg.role == "user" and not (
+            msg.metadata.get("reminder") or msg.metadata.get("is_reminder")
+        ):
             txt = msg.text_content().strip()
             if txt:
                 goals.append(txt[:240])
@@ -233,16 +244,21 @@ def build_deterministic_handoff(messages: Sequence[AgentMessage]) -> str:
                     snippet = tr.content.strip().splitlines()[0][:200] if tr.content else "error"
                     errors.append(f"{tr.tool_name}: {snippet}")
 
-    sections = [
-        "1. 【核心目标与约束】：\n"
-        + ("\n".join(f"- {g}" for g in goals[:3]) if goals else "- 延续当前会话工程任务"),
-        "2. 【已完成变更文件】：\n"
-        + ("\n".join(f"- {p}" for p in edited_files[:15]) if edited_files else "- （暂无落盘修改）"),
-        "3. 【已查阅关键文件】：\n"
-        + ("\n".join(f"- {p}" for p in read_files[:20]) if read_files else "- （无）"),
-        "4. 【排障台账与最近报错】：\n"
-        + ("\n".join(f"- {e}" for e in errors[-5:]) if errors else "- （暂无未解决错误）"),
-    ]
+    sections: list[str] = []
+    if prev_handoffs:
+        sections.append("0. 【前序交接背景】：\n" + prev_handoffs[-1])
+    sections.extend(
+        [
+            "1. 【核心目标与约束】：\n"
+            + ("\n".join(f"- {g}" for g in goals[:3]) if goals else "- 延续当前会话工程任务"),
+            "2. 【已完成变更文件】：\n"
+            + ("\n".join(f"- {p}" for p in edited_files[:15]) if edited_files else "- （暂无落盘修改）"),
+            "3. 【已查阅关键文件】：\n"
+            + ("\n".join(f"- {p}" for p in read_files[:20]) if read_files else "- （无）"),
+            "4. 【排障台账与最近报错】：\n"
+            + ("\n".join(f"- {e}" for e in errors[-5:]) if errors else "- （暂无未解决错误）"),
+        ]
+    )
     return "\n\n".join(sections)[:MAX_SUMMARY_CHARS]
 
 
@@ -289,6 +305,62 @@ def _safe_recent_split_index(
     return candidate
 
 
+def _find_safe_compaction_kept_id(
+    branch: Sequence[Any], recent: Sequence[AgentMessage]
+) -> str:
+    """在会话树分支上安全定位压缩保留起点，避免回退到孤立 tool_result。"""
+    if not branch:
+        return ""
+    msg_id_to_entry_id: dict[str, str] = {}
+    last_safe_entry_id = ""
+    for entry in branch:
+        if getattr(entry, "kind", "") != "message":
+            continue
+        raw_msg = entry.payload.get("message")
+        if not isinstance(raw_msg, dict):
+            continue
+        mid = str(raw_msg.get("id") or "")
+        if mid:
+            msg_id_to_entry_id[mid] = entry.id
+        if raw_msg.get("role") in {"user", "assistant"}:
+            last_safe_entry_id = entry.id
+    for item in recent:
+        if item.role in {"user", "assistant"} and item.id in msg_id_to_entry_id:
+            return msg_id_to_entry_id[item.id]
+    for item in recent:
+        if item.role != "tool_result" and item.id in msg_id_to_entry_id:
+            return msg_id_to_entry_id[item.id]
+    return last_safe_entry_id or branch[-1].id
+
+
+def _choose_compaction_split(
+    messages: Sequence[AgentMessage],
+    *,
+    system_prompt: str,
+    budget: int,
+    high_ratio: float,
+    keep_recent_rounds: int,
+) -> int:
+    """当保留最近 N 轮自身仍超 75% 水位（或总轮数 <= N 导致 split=0）时，逐步缩小保留轮数，防止反复死循环重触发。"""
+    split_idx = _safe_recent_split_index(messages, keep_recent_rounds=keep_recent_rounds)
+    threshold = int(budget * high_ratio)
+    if split_idx > 0:
+        recent_tokens = _estimate_messages_tokens(system_prompt, messages[split_idx:])
+        if recent_tokens < int(threshold * 0.85):
+            return split_idx
+    for fallback_rounds in (2, 1):
+        if keep_recent_rounds <= fallback_rounds and split_idx > 0:
+            continue
+        smaller_split = _safe_recent_split_index(messages, keep_recent_rounds=fallback_rounds)
+        if smaller_split > 0 and (split_idx <= 0 or smaller_split > split_idx):
+            split_idx = smaller_split
+        if split_idx > 0:
+            recent_tokens = _estimate_messages_tokens(system_prompt, messages[split_idx:])
+            if recent_tokens < int(threshold * 0.85):
+                break
+    return split_idx
+
+
 def compact_messages_if_needed(
     messages: list[AgentMessage],
     ctx: ExtensionContext,
@@ -296,51 +368,160 @@ def compact_messages_if_needed(
     low_ratio: float = 0.55,
     high_ratio: float = 0.75,
     keep_recent_rounds: int = 4,
+    llm_summary: str | None = None,
 ) -> list[AgentMessage]:
-    """按 55% 微裁剪 / 75% 交接单压缩两级水位处理上下文。"""
+    """仅在高水位触发一次性清理或交接单压缩，避免中段轮次滑动改写破坏 KV 缓存。"""
+    del low_ratio  # 保留参数签名兼容调用方；55% 低水位不再每轮滑动折叠前缀。
     budget = max(1000, int(ctx.context_window_tokens or 128_000))
     tokens_before = _estimate_messages_tokens(ctx.system_prompt, messages)
-    if tokens_before < int(budget * low_ratio):
+    if tokens_before < int(budget * high_ratio):
         return list(messages)
+
+    cooldown_len = int(ctx.state.get("compaction_cooldown_len") or 0)
+    if cooldown_len and len(messages) < cooldown_len + 3:
+        ctx.state["masked_observations"] = True
+        return mask_stale_tool_observations(list(messages), keep_recent_rounds=2)  # type: ignore[return-value]
 
     trimmed = mask_stale_tool_observations(list(messages), keep_recent_rounds=2)
     tokens_after_mask = _estimate_messages_tokens(ctx.system_prompt, trimmed)
     if tokens_after_mask < int(budget * high_ratio):
+        # 仅当次发给模型的副本做折叠（不置 compacted_this_round），保持主 messages 完整以供后续真正摘要。
         ctx.state["masked_observations"] = True
+        ctx.state.pop("compaction_cooldown_len", None)
         return trimmed  # type: ignore[return-value]
 
-    split_idx = _safe_recent_split_index(trimmed, keep_recent_rounds=keep_recent_rounds)
+    split_idx = _choose_compaction_split(
+        trimmed,
+        system_prompt=ctx.system_prompt,
+        budget=budget,
+        high_ratio=high_ratio,
+        keep_recent_rounds=keep_recent_rounds,
+    )
     if split_idx <= 0:
+        ctx.state["compaction_cooldown_len"] = len(trimmed)
         return trimmed  # type: ignore[return-value]
 
-    older = trimmed[:split_idx]
+    older_raw = messages[:split_idx]
     recent = trimmed[split_idx:]
-    summary = build_deterministic_handoff(older)
+    if llm_summary is None and len(older_raw) == 1 and older_raw[0].metadata.get("compaction"):
+        raw_prev = older_raw[0].text_content().strip()
+        if raw_prev.startswith("【早期对话工程交接单】"):
+            raw_prev = raw_prev[len("【早期对话工程交接单】") :].lstrip("\n").strip()
+        summary = raw_prev or build_deterministic_handoff(older_raw)
+    else:
+        summary = (llm_summary or "").strip() or build_deterministic_handoff(older_raw)
 
     if ctx.session is not None:
-        first_kept_id = ""
         branch = ctx.session.get_branch()
-        kept_msg_id = recent[0].id if recent else ""
-        for entry in branch:
-            if entry.kind == "message":
-                raw_msg = entry.payload.get("message")
-                if isinstance(raw_msg, dict) and raw_msg.get("id") == kept_msg_id:
-                    first_kept_id = entry.id
-                    break
-        if not first_kept_id and branch:
-            first_kept_id = branch[-1].id
-        ctx.session.append_compaction(
-            summary=summary,
-            first_kept_entry_id=first_kept_id,
-            tokens_before=tokens_before,
-        )
+        first_kept_id = _find_safe_compaction_kept_id(branch, recent)
+        if ctx.session_store is not None:
+            ctx.session_store.append_compaction(
+                summary=summary,
+                first_kept_entry_id=first_kept_id,
+                tokens_before=tokens_before,
+            )
+        else:
+            ctx.session.append_compaction(
+                summary=summary,
+                first_kept_entry_id=first_kept_id,
+                tokens_before=tokens_before,
+            )
 
     ctx.state["compacted"] = True
+    ctx.state["compacted_this_round"] = True
     handoff_msg = AgentMessage.user(
         f"【早期对话工程交接单】\n{summary}",
-        metadata={"compaction": True, "reminder": True},
+        metadata={"compaction": True, "reminder": True, "is_reminder": True},
     )
-    return [handoff_msg, *recent]
+    compacted_list = [handoff_msg, *recent]
+    if _estimate_messages_tokens(ctx.system_prompt, compacted_list) >= int(budget * high_ratio):
+        ctx.state["compaction_cooldown_len"] = len(compacted_list)
+    else:
+        ctx.state.pop("compaction_cooldown_len", None)
+    return compacted_list
+
+
+async def async_compact_messages_if_needed(
+    messages: list[AgentMessage],
+    ctx: ExtensionContext,
+    *,
+    high_ratio: float = 0.75,
+    keep_recent_rounds: int = 4,
+) -> list[AgentMessage]:
+    """在需要切分历史时优先调用统一 LLM 摘要器，失败或离线测试时自动回退确定性交接单。"""
+    budget = max(1000, int(ctx.context_window_tokens or 128_000))
+    tokens_before = _estimate_messages_tokens(ctx.system_prompt, messages)
+    if tokens_before < int(budget * high_ratio):
+        return list(messages)
+
+    cooldown_len = int(ctx.state.get("compaction_cooldown_len") or 0)
+    if cooldown_len and len(messages) < cooldown_len + 3:
+        ctx.state["masked_observations"] = True
+        return mask_stale_tool_observations(list(messages), keep_recent_rounds=2)  # type: ignore[return-value]
+
+    trimmed = mask_stale_tool_observations(list(messages), keep_recent_rounds=2)
+    if _estimate_messages_tokens(ctx.system_prompt, trimmed) < int(budget * high_ratio):
+        return compact_messages_if_needed(
+            messages,
+            ctx,
+            high_ratio=high_ratio,
+            keep_recent_rounds=keep_recent_rounds,
+        )
+
+    split_idx = _choose_compaction_split(
+        trimmed,
+        system_prompt=ctx.system_prompt,
+        budget=budget,
+        high_ratio=high_ratio,
+        keep_recent_rounds=keep_recent_rounds,
+    )
+    if split_idx <= 0:
+        return compact_messages_if_needed(
+            messages,
+            ctx,
+            high_ratio=high_ratio,
+            keep_recent_rounds=keep_recent_rounds,
+        )
+
+    llm_summary: str | None = None
+    older = list(messages[:split_idx])
+    if len(older) == 1 and older[0].metadata.get("compaction"):
+        raw_prev = older[0].text_content().strip()
+        if raw_prev.startswith("【早期对话工程交接单】"):
+            raw_prev = raw_prev[len("【早期对话工程交接单】") :].lstrip("\n").strip()
+        if raw_prev:
+            llm_summary = raw_prev
+    else:
+        provider = ctx.state.get("provider")
+        try:
+            from app.ai.gateway import LLMGateway
+            from app.ai.stream import HttpModelProvider
+
+            if isinstance(provider, HttpModelProvider):
+                gw = LLMGateway(config=getattr(provider, "config", None))
+                if gw.configured:
+                    from app.agent.compaction import compaction as compaction_mod
+
+                    # 使用未 mask 的原始消息进行摘要，确保工具输出与报错完整保留。
+                    prev_summary = ""
+                    if older and older[0].metadata.get("compaction"):
+                        prev_summary = older[0].text_content()
+                        if prev_summary.startswith("【早期对话工程交接单】"):
+                            prev_summary = prev_summary[len("【早期对话工程交接单】") :].lstrip("\n")
+                        older = older[1:]
+                    res = await compaction_mod.summarize(gw, prev_summary, older)
+                    if res.text:
+                        llm_summary = res.text
+        except Exception:
+            llm_summary = None
+
+    return compact_messages_if_needed(
+        messages,
+        ctx,
+        high_ratio=high_ratio,
+        keep_recent_rounds=keep_recent_rounds,
+        llm_summary=llm_summary,
+    )
 
 
 class CompactionExtension(Extension):
@@ -388,7 +569,7 @@ class CompactionExtension(Extension):
         async def _on_context(
             messages: list[AgentMessage], ctx: ExtensionContext
         ) -> list[AgentMessage]:
-            compacted = compact_messages_if_needed(messages, ctx)
+            compacted = await async_compact_messages_if_needed(messages, ctx)
             history_text = "\n".join(
                 m.text_content()
                 for m in compacted

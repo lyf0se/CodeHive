@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Brain,
@@ -133,6 +133,8 @@ interface Draft {
   profileName?: string;
   /** 是否正在新建一套尚未保存的套餐 */
   isNewProfile?: boolean;
+  /** 显式自定义供应商编辑模式（防止输入途中命中预设 ID 卸载表单） */
+  customMode?: boolean;
   /** 该套餐已保存密钥状态（供切换编辑不同套餐时准确展示提示） */
   savedKeySet?: boolean;
   savedKeyHint?: string | null;
@@ -154,6 +156,45 @@ interface Draft {
   thinkingLevelDirty?: boolean;
   /** 按角色覆写的模型路由（仅 LLM 角色使用）。 */
   roleModels: RoleModelsDraft;
+  /** 按思考档位覆写的推理 token 预算（仅 LLM 角色使用）。 */
+  thinkingBudgets: Record<string, string>;
+  /** 是否在本次编辑中主动修改过思考预算。 */
+  thinkingBudgetsDirty?: boolean;
+}
+
+const THINKING_BUDGET_LEVELS: ThinkingLevel[] = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+
+function thinkingBudgetsFrom(raw?: Record<string, number>): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw) return out;
+  for (const lvl of THINKING_BUDGET_LEVELS) {
+    const val = raw[lvl];
+    if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+      out[lvl] = String(Math.round(val));
+    }
+  }
+  return out;
+}
+
+function toThinkingBudgetsPayload(
+  draft?: Record<string, string>,
+): Record<string, number> {
+  const payload: Record<string, number> = {};
+  if (!draft) return payload;
+  for (const lvl of THINKING_BUDGET_LEVELS) {
+    const parsed = Number((draft[lvl] ?? "").trim());
+    if (Number.isFinite(parsed) && parsed > 0) {
+      payload[lvl] = Math.round(parsed);
+    }
+  }
+  return payload;
 }
 
 const ROLE_MODEL_FIELDS: Array<{
@@ -203,10 +244,12 @@ function dedupeModels(primary: string, list?: string[]): string[] {
 }
 
 function draftFromProfile(config: AIConfig, profile: LLMProfileView): Draft {
+  const preset = config.catalog.llm.find((item) => item.id === profile.provider);
   return {
     profileId: profile.id,
     profileName: profile.name,
     isNewProfile: false,
+    customMode: !preset || Boolean(preset.custom),
     savedKeySet: profile.api_key_set,
     savedKeyHint: profile.api_key_hint,
     provider: profile.provider,
@@ -221,6 +264,7 @@ function draftFromProfile(config: AIConfig, profile: LLMProfileView): Draft {
     thinkingLevel: normalizeThinkingLevel(profile.thinking_level ?? config.llm.thinking_level),
     thinkingLevelDirty: false,
     roleModels: roleModelsFrom(config.llm.role_models),
+    thinkingBudgets: thinkingBudgetsFrom(config.llm.thinking_budgets),
   };
 }
 
@@ -238,6 +282,7 @@ function draftFrom(config: AIConfig, kind: Kind): Draft {
       profileId: config.llm.profile_id || config.llm.provider,
       profileName: config.llm.profile_name || preset?.label || config.llm.provider,
       isNewProfile: false,
+      customMode: !preset || Boolean(preset.custom),
       savedKeySet: config.llm.api_key_set,
       savedKeyHint: config.llm.api_key_hint,
       provider: config.llm.provider,
@@ -255,6 +300,7 @@ function draftFrom(config: AIConfig, kind: Kind): Draft {
       thinkingLevel: normalizeThinkingLevel(config.llm.thinking_level),
       thinkingLevelDirty: false,
       roleModels: roleModelsFrom(config.llm.role_models),
+      thinkingBudgets: thinkingBudgetsFrom(config.llm.thinking_budgets),
     };
   }
   return {
@@ -270,6 +316,7 @@ function draftFrom(config: AIConfig, kind: Kind): Draft {
     thinkingLevel: "off",
     thinkingLevelDirty: false,
     roleModels: roleModelsFrom(),
+    thinkingBudgets: {},
   };
 }
 
@@ -299,6 +346,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
     apiKey: "",
   });
   const [showWebFetchKey, setShowWebFetchKey] = useState(false);
+  const webFetchInitializedRef = useRef(false);
   const [embeddingDirty, setEmbeddingDirty] = useState(false);
   const [results, setResults] = useState<Partial<Record<RoleTab, AITestResult>>>({});
   const [role, setRole] = useState<RoleTab>("llm");
@@ -321,10 +369,13 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
     if (!config.data) return;
     setLlm((value) => value ?? draftFrom(config.data, "llm"));
     setEmbedding((value) => value ?? draftFrom(config.data, "embedding"));
-    setWebFetch((prev) => ({
-      url: config.data.web_fetch?.url || prev.url || DEFAULT_WEB_FETCH_URL,
-      apiKey: "",
-    }));
+    if (!webFetchInitializedRef.current) {
+      webFetchInitializedRef.current = true;
+      setWebFetch({
+        url: config.data.web_fetch?.url || DEFAULT_WEB_FETCH_URL,
+        apiKey: "",
+      });
+    }
   }, [config.data]);
 
   const save = useMutation({
@@ -341,17 +392,25 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
         auth_type: llm.authType,
         role_models: toRoleModelsPayload(llm.roleModels),
       };
-      if (llm.profileId && (llm.isNewProfile || (config.data?.llm_profiles?.length ?? 0) > 0)) {
+      const llmPreset = config.data ? providerOf(config.data, "llm", llm.provider) : undefined;
+      const isCustomLlm = Boolean(llm.customMode) || !llmPreset || Boolean(llmPreset.custom);
+      const shouldSendProfileMeta =
+        llm.isNewProfile || isCustomLlm || (config.data?.llm_profiles?.length ?? 0) > 0;
+      if (llm.profileId && shouldSendProfileMeta) {
         llmPayload.profile_id = llm.profileId;
       }
-      if (llm.profileName && (llm.isNewProfile || (config.data?.llm_profiles?.length ?? 0) > 0)) {
+      if (llm.profileName?.trim() && shouldSendProfileMeta) {
         llmPayload.profile_name = llm.profileName.trim();
       }
-      if (llm.models && llm.models.length > 0 && (llm.isNewProfile || (config.data?.llm_profiles?.length ?? 0) > 0)) {
+      if (llm.models && llm.models.length > 0 && shouldSendProfileMeta) {
         llmPayload.models = dedupeModels(llm.model, llm.models);
       }
       if (llm.thinkingLevelDirty || (llm.thinkingLevel && llm.thinkingLevel !== "off")) {
         llmPayload.thinking_level = llm.thinkingLevel;
+      }
+      const budgetsPayload = toThinkingBudgetsPayload(llm.thinkingBudgets);
+      if (llm.thinkingBudgetsDirty || Object.keys(budgetsPayload).length > 0) {
+        llmPayload.thinking_budgets = budgetsPayload;
       }
       return api.updateAIConfig({
         llm: llmPayload as unknown as AIConfig["llm"],
@@ -462,6 +521,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
           api_key: apiKey,
           ...(kind === "llm"
             ? {
+                profile_id: draft.profileId,
                 temperature: Number(draft.temperature) || 0,
                 max_tokens: Number(draft.maxTokens) || 2048,
                 protocol: draft.protocol,
@@ -532,11 +592,17 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
         nextModel,
         preset?.models.map((m) => m.id),
       );
+      const nextSupportsThinking = isReasoningModelId(nextModel);
+      const nextThinking: ThinkingLevel =
+        providerId !== previous.provider || !nextSupportsThinking
+          ? "off"
+          : previous.thinkingLevel;
       const nextName = localize(t, `prov.${providerId}.label`, preset?.label ?? providerId);
       setLlm({
         ...previous,
         profileId: previous.isNewProfile ? previous.profileId : providerId,
         profileName: nextName,
+        customMode: !preset || Boolean(preset.custom),
         savedKeySet: false,
         savedKeyHint: null,
         provider: providerId,
@@ -546,6 +612,9 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
         apiKey: previous.apiKey,
         protocol: preset?.protocol || "openai",
         authType: nextAuthType,
+        thinkingLevel: nextThinking,
+        thinkingLevelDirty:
+          nextThinking !== previous.thinkingLevel ? true : previous.thinkingLevelDirty,
       });
       setResults((prev) => ({ ...prev, llm: undefined }));
       return;
@@ -563,6 +632,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
       thinkingLevel: previous?.thinkingLevel ?? "off",
       thinkingLevelDirty: previous?.thinkingLevelDirty ?? false,
       roleModels: roleModelsFrom(),
+      thinkingBudgets: {},
     };
     setEmbedding(update);
     setEmbeddingDirty(true);
@@ -587,6 +657,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
       profileId: newId,
       profileName: `${presetLabel}`,
       isNewProfile: true,
+      customMode: !candidatePreset || Boolean(candidatePreset.custom),
       savedKeySet: false,
       savedKeyHint: null,
       provider: providerId,
@@ -604,6 +675,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
       thinkingLevel: "off",
       thinkingLevelDirty: false,
       roleModels: llm.roleModels,
+      thinkingBudgets: llm.thinkingBudgets,
     });
     setResults((prev) => ({ ...prev, llm: undefined }));
   };
@@ -619,6 +691,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
       profileId: `plan-${group.provider}-${Date.now().toString(36).slice(-4)}`,
       profileName: group.name,
       isNewProfile: true,
+      customMode: !providerOf(catalog, "llm", group.provider) || Boolean(providerOf(catalog, "llm", group.provider)?.custom),
       savedKeySet: false,
       savedKeyHint: null,
       provider: group.provider,
@@ -633,6 +706,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
       thinkingLevel: normalizeThinkingLevel(group.thinking_level),
       thinkingLevelDirty: false,
       roleModels: llm.roleModels,
+      thinkingBudgets: llm.thinkingBudgets,
     });
     setResults((prev) => ({ ...prev, llm: undefined }));
   };
@@ -726,9 +800,6 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                 {t("ai.title")}
               </span>
             </div>
-            <p className="mt-1 max-w-2xl text-[12px] leading-relaxed text-slate-400">
-              {t("ai.hint")}
-            </p>
           </div>
         </div>
 
@@ -830,9 +901,6 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                       {t("ai.planCount", { count: catalog.llm_profiles?.length ?? 0 })}
                     </span>
                   </div>
-                  <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-                    {t("ai.plansHint")}
-                  </p>
                 </div>
                 <Button
                   variant="primary"
@@ -898,7 +966,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                             {t("ai.modelsCount", { count: profModels.length })}
                           </span>
                           {profThinking !== "off" ? (
-                            <span className="inline-flex items-center gap-0.5 rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-accent">
+                            <span className="inline-flex items-center gap-0.5 rounded border border-line bg-white/[0.02] px-1.5 py-0.5 text-slate-400">
                               <Brain className="h-2.5 w-2.5" />
                               {t(thinkingLabelKey(profThinking))}
                             </span>
@@ -1130,12 +1198,18 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                     provider={llmPreset}
                     baseUrl={llm.baseUrl}
                     apiKey={llm.apiKey}
+                    profileId={llm.profileId}
+                    protocol={llm.protocol}
+                    authType={llm.authType}
                     activeModel={llm.model}
                     onPickActive={(modelId) =>
                       setLlm({
                         ...llm,
                         model: modelId,
                         models: dedupeModels(modelId, llm.models),
+                        ...(isReasoningModelId(modelId)
+                          ? {}
+                          : { thinkingLevel: "off" as ThinkingLevel, thinkingLevelDirty: true }),
                       })
                     }
                   />
@@ -1166,9 +1240,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
             extra={
               <div className="flex items-center gap-2 rounded-lg border border-line bg-ink-950/40 px-3 py-2 text-[12px] text-slate-400">
                 <Database className="h-3.5 w-3.5 shrink-0 text-accent" />
-                <span>
-                  {t("ai.embeddingHint")} · <span className="font-mono text-slate-200">{t("ai.dims", { dim: catalog.embedding.dim })}</span>
-                </span>
+                <span className="font-mono text-slate-200">{t("ai.dims", { dim: catalog.embedding.dim })}</span>
               </div>
             }
           />
@@ -1176,16 +1248,11 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
 
         {role === "web_fetch" ? (
           <section className="panel space-y-4 p-5">
-            <div className="flex items-start gap-3">
+            <div className="flex items-center gap-3">
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent/10 text-accent">
                 <Globe className="h-4 w-4" />
               </span>
-              <div>
-                <div className="text-[14px] font-semibold text-slate-100">{t("ai.webFetch")}</div>
-                <p className="mt-1 text-[12px] leading-relaxed text-slate-400">
-                  {t("ai.webFetchHint")}
-                </p>
-              </div>
+              <div className="text-[14px] font-semibold text-slate-100">{t("ai.webFetch")}</div>
             </div>
 
             <div className="grid gap-4 rounded-xl border border-line bg-ink-950/40 p-4 md:grid-cols-2">
@@ -1201,7 +1268,6 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                   placeholder={DEFAULT_WEB_FETCH_URL}
                   className="font-mono"
                 />
-                <p className="mt-1.5 text-[11.5px] text-slate-500">{t("ai.webFetchUrlHint")}</p>
               </div>
 
               <div>
@@ -1231,11 +1297,6 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                     {showWebFetchKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                   </button>
                 </div>
-                <p className="mt-1.5 text-[11.5px] text-slate-500">
-                  {catalog.web_fetch?.api_key_set && catalog.web_fetch?.api_key_hint
-                    ? t("ai.keyEnvHintSaved", { hint: catalog.web_fetch.api_key_hint })
-                    : t("ai.webFetchKeyFallbackHint")}
-                </p>
               </div>
             </div>
 
@@ -1327,7 +1388,7 @@ function ProviderCard({
 }) {
   const { t } = useI18n();
   const qc = useQueryClient();
-  const isCustom = preset?.custom ?? false;
+  const isCustom = Boolean(draft.customMode) || !preset || Boolean(preset.custom);
   // 非 LLM 角色沿用预设 requires_key；LLM 角色由鉴权方式选择器决定是否显示密钥框。
   const showKey = isCustom ? true : (preset?.requires_key ?? true);
 
@@ -1335,7 +1396,6 @@ function ProviderCard({
   const [roleModelsOpen, setRoleModelsOpen] = useState(() =>
     kind === "llm" && hasAnyRoleModel(draft.roleModels),
   );
-  const [customName, setCustomName] = useState("");
   const [newModelInput, setNewModelInput] = useState("");
   const [showSecret, setShowSecret] = useState(false);
   const [providerCategory, setProviderCategory] = useState<
@@ -1402,10 +1462,16 @@ function ProviderCard({
     const remaining = (draft.models ?? []).filter((m) => m !== modelId);
     if (remaining.length === 0) return;
     const nextPrimary = draft.model === modelId ? remaining[0] : draft.model;
+    const nextIsReasoning =
+      liveModels.find((m) => m.model_id === nextPrimary)?.is_reasoning ??
+      isReasoningModelId(nextPrimary);
     onChange({
       ...draft,
       model: nextPrimary,
       models: remaining,
+      ...(nextPrimary !== draft.model && !nextIsReasoning
+        ? { thinkingLevel: "off" as ThinkingLevel, thinkingLevelDirty: true }
+        : {}),
     });
   };
 
@@ -1469,11 +1535,19 @@ function ProviderCard({
                     onClick={() => {
                       if (item.custom) {
                         const custom = providers.find((provider) => provider.custom);
-                        if (custom) onProvider(custom.id);
+                        if (custom) {
+                          onProvider(custom.id);
+                        } else {
+                          onChange({ ...draft, customMode: true });
+                        }
                         return;
                       }
                       const firstPreset = providers.find((provider) => !provider.custom);
-                      if (firstPreset) onProvider(firstPreset.id);
+                      if (firstPreset) {
+                        onProvider(firstPreset.id);
+                      } else {
+                        onChange({ ...draft, customMode: false });
+                      }
                     }}
                     aria-pressed={active}
                     className={cn(
@@ -1512,20 +1586,17 @@ function ProviderCard({
               <Label>{t("ai.providerId")}</Label>
               <Input
                 value={draft.provider}
-                onChange={(event) => onChange({ ...draft, provider: event.target.value })}
+                onChange={(event) => onChange({ ...draft, provider: event.target.value, customMode: true })}
                 placeholder="acme-gateway"
                 className="h-9 font-mono text-[13px]"
                 spellCheck={false}
               />
-              <p className="mt-1 text-[11.5px] leading-relaxed text-slate-500">
-                {t("ai.providerIdHint")}
-              </p>
             </div>
             <div>
               <Label>{t("ai.displayName")}</Label>
               <Input
-                value={customName}
-                onChange={(event) => setCustomName(event.target.value)}
+                value={draft.profileName ?? ""}
+                onChange={(event) => onChange({ ...draft, profileName: event.target.value })}
                 placeholder={t("ai.displayName")}
                 className="h-9 text-[13px]"
               />
@@ -1540,9 +1611,6 @@ function ProviderCard({
               className="h-9 font-mono text-[13px]"
               spellCheck={false}
             />
-            <p className="mt-1 text-[11.5px] leading-relaxed text-slate-500">
-              {t("ai.baseUrlHint")}
-            </p>
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
@@ -1550,7 +1618,19 @@ function ProviderCard({
               <Input
                 aria-label={t("ai.model")}
                 value={draft.model}
-                onChange={(event) => onChange({ ...draft, model: event.target.value })}
+                onChange={(event) => {
+                  const nextModel = event.target.value;
+                  const nextIsReasoning =
+                    liveModels.find((m) => m.model_id === nextModel)?.is_reasoning ??
+                    isReasoningModelId(nextModel);
+                  onChange({
+                    ...draft,
+                    model: nextModel,
+                    ...(!nextIsReasoning && draft.thinkingLevel !== "off"
+                      ? { thinkingLevel: "off" as ThinkingLevel, thinkingLevelDirty: true }
+                      : {}),
+                  });
+                }}
                 placeholder={t("ai.modelPlaceholder")}
                 className="h-9 font-mono text-[13px]"
                 spellCheck={false}
@@ -1564,9 +1644,6 @@ function ProviderCard({
       <div className={cn("rounded-xl border border-line bg-ink-950/40 p-4", isCustom && "hidden")}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Label className="mb-0">{t("ai.provider")}</Label>
-          <span className="text-[11px] text-slate-500">
-            {isCustom ? t("ai.tabCustomHint") : t("ai.tabPresetHint")}
-          </span>
         </div>
         {kind === "llm" ? (
           <>
@@ -1727,11 +1804,6 @@ function ProviderCard({
             <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
           </div>
         )}
-        {preset?.description ? (
-          <p className="mt-2.5 text-[12px] leading-relaxed text-slate-500">
-            {localize(t, `prov.${preset.id}.desc`, preset.description)}
-          </p>
-        ) : null}
       </div>
 
       {/* 分区 2：套餐命名、模型矩阵与思考深度 */}
@@ -1781,13 +1853,19 @@ function ProviderCard({
                   >
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        const modelReasoning =
+                          liveModels.find((m) => m.model_id === mId)?.is_reasoning ??
+                          reasoning;
                         onChange({
                           ...draft,
                           model: mId,
                           models: dedupeModels(mId, draft.models),
-                        })
-                      }
+                          ...(!modelReasoning
+                            ? { thinkingLevel: "off" as ThinkingLevel, thinkingLevelDirty: true }
+                            : {}),
+                        });
+                      }}
                       title={t("ai.dirUseAsChat")}
                       className="inline-flex cursor-pointer items-center gap-1 truncate"
                     >
@@ -1814,7 +1892,6 @@ function ProviderCard({
                 );
               })}
             </div>
-            <p className="mt-1.5 text-[11.5px] text-slate-500">{t("ai.planModelsHint")}</p>
 
             {preset && preset.models.length > 0 ? (
               <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
@@ -1893,6 +1970,11 @@ function ProviderCard({
                             {Math.round(lm.suggested_context_tokens / 1000)}K
                           </span>
                         ) : null}
+                        {lm.supports_vision ? (
+                          <span className="rounded border border-sky-400/25 bg-sky-400/10 px-1 py-0.2 text-[9px] text-sky-300">
+                            {t("ai.capVision")}
+                          </span>
+                        ) : null}
                         {reasoning ? <Brain className="h-2.5 w-2.5 shrink-0 opacity-80" /> : null}
                       </button>
                     );
@@ -1956,51 +2038,40 @@ function ProviderCard({
                 ? draft.thinkingLevel
                 : (availableLevels[0] ?? "off");
               return (
-                <>
-                  <div
-                    role="group"
-                    aria-label={t("ai.thinkingLevel")}
-                    className="mt-1 inline-flex flex-wrap gap-1 rounded-xl border border-line bg-ink-900/70 p-1"
-                  >
-                    {availableLevels.map((lvl) => {
-                      const active = effectiveSelected === lvl;
-                      return (
-                        <button
-                          key={lvl}
-                          type="button"
-                          data-testid={`thinking-level-${lvl}`}
-                          aria-pressed={active}
-                          disabled={availableLevels.length <= 1}
-                          onClick={() =>
-                            onChange({
-                              ...draft,
-                              thinkingLevel: lvl,
-                              thinkingLevelDirty: true,
-                            })
-                          }
-                          className={cn(
-                            "rounded-lg px-3 py-1.5 text-[12px] font-medium transition",
-                            availableLevels.length > 1 ? "cursor-pointer" : "cursor-default",
-                            active
-                              ? "bg-accent/18 text-accent-soft shadow-xs"
-                              : "text-slate-500 hover:text-slate-200",
-                          )}
-                        >
-                          {t(thinkingLabelKey(lvl))}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <p className="mt-1.5 text-[11.5px] leading-relaxed text-slate-500">
-                    {!isReasoning && availableLevels.length === 1 && availableLevels[0] === "off"
-                      ? t("ai.thinkingNonReasoningHint")
-                      : availableLevels.length === 1
-                        ? t("chat.thinkingFixedTooltip", {
-                            level: t(thinkingLabelKey(availableLevels[0]!)),
+                <div
+                  role="group"
+                  aria-label={t("ai.thinkingLevel")}
+                  className="mt-1 inline-flex flex-wrap gap-1 rounded-xl border border-line bg-ink-900/70 p-1"
+                >
+                  {availableLevels.map((lvl) => {
+                    const active = effectiveSelected === lvl;
+                    return (
+                      <button
+                        key={lvl}
+                        type="button"
+                        data-testid={`thinking-level-${lvl}`}
+                        aria-pressed={active}
+                        disabled={availableLevels.length <= 1}
+                        onClick={() =>
+                          onChange({
+                            ...draft,
+                            thinkingLevel: lvl,
+                            thinkingLevelDirty: true,
                           })
-                        : t("ai.thinkingLevelHint")}
-                  </p>
-                </>
+                        }
+                        className={cn(
+                          "rounded-lg px-3 py-1.5 text-[12px] font-medium transition",
+                          availableLevels.length > 1 ? "cursor-pointer" : "cursor-default",
+                          active
+                            ? "bg-accent/18 text-accent-soft shadow-xs"
+                            : "text-slate-500 hover:text-slate-200",
+                        )}
+                      >
+                        {t(thinkingLabelKey(lvl))}
+                      </button>
+                    );
+                  })}
+                </div>
               );
             })()}
           </div>
@@ -2050,14 +2121,7 @@ function ProviderCard({
         ) : null}
 
         {kind === "llm" ? (
-          draft.authType === "none" ? (
-            <p
-              className="rounded-lg border border-line bg-ink-900/40 px-3 py-2 text-[12px] leading-relaxed text-slate-400"
-              data-testid="auth-none-hint"
-            >
-              {t("ai.authNoneHint")}
-            </p>
-          ) : draft.authType === "oauth" ? (
+          draft.authType === "none" ? null : draft.authType === "oauth" ? (
             <div>
               <Label hint={keySet && keyHint ? t("ai.keySaved", { hint: keyHint }) : undefined}>
                 {t("ai.oauthToken")}
@@ -2082,11 +2146,6 @@ function ProviderCard({
                   {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                 </button>
               </div>
-              <p className="mt-1.5 text-[11.5px] leading-relaxed text-slate-500">
-                {keySet
-                  ? t("ai.oauthSavedHint", { hint: keyHint ?? "••••" })
-                  : t("ai.oauthHint")}
-              </p>
             </div>
           ) : (
             <div>
@@ -2119,18 +2178,6 @@ function ProviderCard({
                   {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                 </button>
               </div>
-              <p
-                className={cn(
-                  "mt-1.5 text-[11.5px] leading-relaxed",
-                  keySet ? "text-slate-500" : envHint ? "text-amber/85" : "text-slate-500",
-                )}
-              >
-                {keySet
-                  ? t("ai.keyEnvHintSaved", { hint: keyHint ?? "••••" })
-                  : envHint
-                    ? t("ai.keyEnvWarn", { env: envHint })
-                    : t("ai.keyEnvHint")}
-              </p>
             </div>
           )
         ) : showKey ? (
@@ -2164,27 +2211,18 @@ function ProviderCard({
                 {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
               </button>
             </div>
-            <p
-              className={cn(
-                "mt-1.5 text-[11.5px] leading-relaxed",
-                keySet ? "text-slate-500" : envHint ? "text-amber/85" : "text-slate-500",
-              )}
-            >
-              {keySet
-                ? t("ai.keyEnvHintSaved", { hint: keyHint ?? "••••" })
-                : envHint
-                  ? t("ai.keyEnvWarn", { env: envHint })
-                  : t("ai.keyEnvHint")}
-            </p>
           </div>
-        ) : (
-          <p className="text-[12px] text-slate-500">{t("ai.keyOptional")}</p>
-        )}
+        ) : null}
       </div>
 
       {/* 分区 4：高级折叠抽屉 */}
       <div className="space-y-2.5">
-        <div className={cn("overflow-hidden rounded-xl border border-line bg-ink-950/35", isCustom && "hidden")}>
+        <div
+          className={cn(
+            "overflow-hidden rounded-xl border border-line bg-ink-950/35",
+            isCustom && kind !== "llm" && "hidden",
+          )}
+        >
           <button
             type="button"
             onClick={() => setCustomOpen((value) => !value)}
@@ -2202,22 +2240,59 @@ function ProviderCard({
           </button>
           {customOpen ? (
             <div className="space-y-3 border-t border-line/70 bg-ink-900/35 px-4 py-3">
-              {kind === "llm" ? protocolSelect : null}
-              <div>
-                <Label>{t("ai.baseUrl")}</Label>
-                <Input
-                  aria-label={t("ai.baseUrl")}
-                  value={draft.baseUrl}
-                  onChange={(event) => onChange({ ...draft, baseUrl: event.target.value })}
-                  placeholder={preset?.base_url || t("ai.basePlaceholder")}
-                  className="h-9 font-mono text-[13px]"
-                  spellCheck={false}
-                />
-                <p className="mt-1 text-[11.5px] leading-relaxed text-slate-500">
-                  {t("ai.baseUrlHint")}
-                </p>
-              </div>
-              {children}
+              {!isCustom ? (
+                <>
+                  {kind === "llm" ? protocolSelect : null}
+                  <div>
+                    <Label>{t("ai.baseUrl")}</Label>
+                    <Input
+                      aria-label={t("ai.baseUrl")}
+                      value={draft.baseUrl}
+                      onChange={(event) => onChange({ ...draft, baseUrl: event.target.value })}
+                      placeholder={preset?.base_url || t("ai.basePlaceholder")}
+                      className="h-9 font-mono text-[13px]"
+                      spellCheck={false}
+                    />
+                  </div>
+                </>
+              ) : null}
+              {kind === "llm" ? (
+                <div className={cn("space-y-2", !isCustom && "border-t border-line/60 pt-3")}>
+                  <div>
+                    <Label>{t("ai.thinkingBudgets")}</Label>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {THINKING_BUDGET_LEVELS.map((lvl) => (
+                      <div key={lvl}>
+                        <span className="mb-1 block font-mono text-[10.5px] text-slate-400">
+                          {t(thinkingLabelKey(lvl))}
+                        </span>
+                        <Input
+                          type="number"
+                          min={0}
+                          step={512}
+                          data-testid={`thinking-budget-${lvl}`}
+                          aria-label={`${t("ai.thinkingBudgets")} ${lvl}`}
+                          value={draft.thinkingBudgets[lvl] ?? ""}
+                          onChange={(event) =>
+                            onChange({
+                              ...draft,
+                              thinkingBudgetsDirty: true,
+                              thinkingBudgets: {
+                                ...draft.thinkingBudgets,
+                                [lvl]: event.target.value,
+                              },
+                            })
+                          }
+                          placeholder="auto"
+                          className="h-8 font-mono text-[12px]"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {!isCustom ? children : null}
             </div>
           ) : null}
         </div>
@@ -2241,9 +2316,6 @@ function ProviderCard({
             </button>
             {roleModelsOpen ? (
               <div className="space-y-3 border-t border-line/70 bg-ink-900/35 px-4 py-3">
-                <p className="text-[12px] leading-relaxed text-slate-500">
-                  {t("ai.roleModelsHint")}
-                </p>
                 <div className="grid gap-3 sm:grid-cols-3">
                   {ROLE_MODEL_FIELDS.map((field) => (
                     <div key={field.key}>
@@ -2274,9 +2346,6 @@ function ProviderCard({
         ) : null}
       </div>
 
-      {isCustom ? (
-        <p className="text-[12px] leading-relaxed text-slate-500">{t("ai.customHint")}</p>
-      ) : null}
       {extra}
 
       {/* 底部操作条：连通性测试 + 状态结果 + 保存/取消 */}

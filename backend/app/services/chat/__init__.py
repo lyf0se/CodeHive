@@ -11,6 +11,7 @@ from .persist import (
     rename_conversation,
     set_conversation_archived,
     trim_history,
+    update_conversation_model,
 )
 from .prepare import prepare_chat
 from .stream import stream_answer
@@ -38,4 +39,5 @@ __all__ = [
     "set_conversation_archived",
     "stream_answer",
     "trim_history",
+    "update_conversation_model",
 ]

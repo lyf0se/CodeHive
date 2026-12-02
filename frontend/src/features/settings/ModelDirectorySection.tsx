@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, Download, Plus, RotateCcw, Search, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -47,6 +47,9 @@ export function ModelDirectorySection({
   onPickActive,
   baseUrl,
   apiKey,
+  profileId,
+  protocol,
+  authType,
   embedded = false,
 }: {
   provider: AIProvider;
@@ -55,6 +58,9 @@ export function ModelDirectorySection({
   /** 卡内已填写的 API 地址/密钥，拉取模型直接复用，不再重复输入。 */
   baseUrl?: string;
   apiKey?: string;
+  profileId?: string;
+  protocol?: string;
+  authType?: string;
   /** 内嵌到对话模型卡里时去掉外框，改用内嵌分隔线衔接。 */
   embedded?: boolean;
 }) {
@@ -107,8 +113,11 @@ export function ModelDirectorySection({
     mutationFn: () =>
       api.fetchModels({
         provider_id: provider.id,
+        profile_id: profileId,
         base_url: baseUrl?.trim() || undefined,
         api_key: apiKey?.trim() || undefined,
+        protocol,
+        auth_type: authType,
       }),
     onSuccess: (result) => {
       if (result.error) {
@@ -175,6 +184,30 @@ export function ModelDirectorySection({
       toast.error(t("ai.dirRestoredNone"), { description: error.message }),
   });
 
+  const renameModel = async (entry: ModelEntry, nextIdRaw: string) => {
+    const nextId = nextIdRaw.trim();
+    if (!nextId || nextId === entry.model_id) return;
+    try {
+      await api.upsertModels(provider.id, [
+        {
+          model_id: nextId,
+          display_name: entry.display_name,
+          modality: entry.modality,
+          context_tokens: entry.context_tokens,
+          max_output_tokens: entry.max_output_tokens,
+          enabled: entry.enabled,
+          source: entry.source,
+        },
+      ]);
+      await api.deleteModelEntry(entry.id);
+      invalidate();
+    } catch (error) {
+      toast.error(t("ai.dirSaveFailed"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
   const patch = (entry: ModelEntry, change: Partial<ModelEntry>) =>
     upsert.mutate([
       {
@@ -210,9 +243,6 @@ export function ModelDirectorySection({
               </span>
             ) : null}
           </div>
-          <p className="mt-0.5 text-[12px] text-slate-500">
-            {rows.length ? t("ai.dirCustom") : t("ai.dirPreset")}
-          </p>
         </div>
         <div className="flex items-center gap-1.5">
           <Button
@@ -243,7 +273,6 @@ export function ModelDirectorySection({
         open={fetching}
         onOpenChange={setFetching}
         title={t("ai.dirPickTitle")}
-        description={t("ai.dirPickHint")}
         className="z-[70] max-w-lg"
         bodyClassName="p-0"
         footer={
@@ -352,15 +381,22 @@ export function ModelDirectorySection({
               )}
             >
               <div className="flex flex-wrap items-center gap-2 p-2 sm:flex-nowrap">
-                <Input
+                <EntryTextField
                   value={entry.model_id}
-                  onChange={(event) => patch(entry, { model_id: event.target.value })}
+                  onCommit={(nextId) => {
+                    void renameModel(entry, nextId);
+                  }}
+                  required
                   className="h-8 flex-[1.2] font-mono text-[12px]"
                   spellCheck={false}
                 />
-                <Input
+                <EntryTextField
                   value={entry.display_name}
-                  onChange={(event) => patch(entry, { display_name: event.target.value })}
+                  onCommit={(nextName) => {
+                    if (nextName !== entry.display_name) {
+                      patch(entry, { display_name: nextName });
+                    }
+                  }}
                   placeholder={t("ai.dirDisplayName")}
                   className="h-8 flex-1 text-[12px]"
                 />
@@ -507,12 +543,26 @@ function TokenField({
 }) {
   const [draft, setDraft] = useState(value === null ? "" : String(value));
   const [focused, setFocused] = useState(false);
+  const cancellingRef = useRef(false);
+  const skipNextBlurRef = useRef(false);
+  const lastCommittedRef = useRef<number | null | undefined>(undefined);
+  useEffect(() => {
+    lastCommittedRef.current = undefined;
+  }, [value]);
   const shown = focused ? draft : value === null ? "" : String(value);
   const commit = () => {
     setFocused(false);
+    if (cancellingRef.current) {
+      cancellingRef.current = false;
+      setDraft(value === null ? "" : String(value));
+      return;
+    }
     const text = draft.trim();
     if (!text) {
-      if (value !== null) onCommit(null);
+      if (value !== null && lastCommittedRef.current !== null) {
+        lastCommittedRef.current = null;
+        onCommit(null);
+      }
       return;
     }
     const parsed = parseTokenCount(text);
@@ -520,7 +570,10 @@ function TokenField({
       setDraft(value === null ? "" : String(value));
       return;
     }
-    if (parsed !== value) onCommit(parsed);
+    if (parsed !== value && parsed !== lastCommittedRef.current) {
+      lastCommittedRef.current = parsed;
+      onCommit(parsed);
+    }
     setDraft(String(parsed));
   };
   return (
@@ -528,14 +581,119 @@ function TokenField({
       value={shown}
       placeholder={placeholder}
       onFocus={() => {
+        cancellingRef.current = false;
+        skipNextBlurRef.current = false;
+        lastCommittedRef.current = undefined;
         setFocused(true);
         setDraft(value === null ? "" : String(value));
       }}
       onChange={(event) => setDraft(event.target.value)}
-      onBlur={commit}
-      onKeyDown={(event) => event.key === "Enter" && commit()}
+      onBlur={() => {
+        if (skipNextBlurRef.current) {
+          skipNextBlurRef.current = false;
+          return;
+        }
+        commit();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          commit();
+          skipNextBlurRef.current = true;
+          event.currentTarget.blur();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          cancellingRef.current = true;
+          skipNextBlurRef.current = true;
+          setDraft(value === null ? "" : String(value));
+          setFocused(false);
+          event.currentTarget.blur();
+        }
+      }}
       className="mt-1 h-8 font-mono text-meta"
       spellCheck={false}
+    />
+  );
+}
+
+function EntryTextField({
+  value,
+  onCommit,
+  placeholder,
+  required = false,
+  className,
+  spellCheck,
+}: {
+  value: string;
+  onCommit: (next: string) => void;
+  placeholder?: string;
+  required?: boolean;
+  className?: string;
+  spellCheck?: boolean;
+}) {
+  const [draft, setDraft] = useState(value);
+  const [focused, setFocused] = useState(false);
+  const cancellingRef = useRef(false);
+  const skipNextBlurRef = useRef(false);
+  const lastCommittedRef = useRef<string | null>(null);
+  useEffect(() => {
+    lastCommittedRef.current = null;
+  }, [value]);
+  const shown = focused ? draft : value;
+  const commit = () => {
+    setFocused(false);
+    if (cancellingRef.current) {
+      cancellingRef.current = false;
+      setDraft(value);
+      return;
+    }
+    const trimmed = draft.trim();
+    if (required && !trimmed) {
+      setDraft(value);
+      return;
+    }
+    if (trimmed !== value && trimmed !== lastCommittedRef.current) {
+      lastCommittedRef.current = trimmed;
+      onCommit(trimmed);
+    }
+    setDraft(trimmed || value);
+  };
+  return (
+    <Input
+      value={shown}
+      placeholder={placeholder}
+      onFocus={() => {
+        cancellingRef.current = false;
+        skipNextBlurRef.current = false;
+        lastCommittedRef.current = null;
+        setFocused(true);
+        setDraft(value);
+      }}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => {
+        if (skipNextBlurRef.current) {
+          skipNextBlurRef.current = false;
+          return;
+        }
+        commit();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          commit();
+          skipNextBlurRef.current = true;
+          event.currentTarget.blur();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          cancellingRef.current = true;
+          skipNextBlurRef.current = true;
+          setDraft(value);
+          setFocused(false);
+          event.currentTarget.blur();
+        }
+      }}
+      className={className}
+      spellCheck={spellCheck}
     />
   );
 }

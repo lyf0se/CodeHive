@@ -508,3 +508,58 @@ async def test_fetch_parses_gateway_reasoning_flag(monkeypatch) -> None:
     assert ds["thinking_level_map"]["off"] == "none"
     assert ds["thinking_level_map"]["max"] == "max"
     assert ds["thinking_level_map"]["medium"] is None
+
+
+async def test_live_cache_disk_persistence_vision_and_pricing(monkeypatch, tmp_path) -> None:
+    cache_file = tmp_path / "live_models_cache.json"
+    monkeypatch.setattr(model_directory, "_LIVE_CACHE_PATH", cache_file)
+    model_directory.clear_live_models_cache(clear_disk=True)
+
+    fake = _FakeHttpClient(
+        [
+            _FakeResponse(
+                200,
+                {
+                    "data": [
+                        {
+                            "id": "vision/pro-1",
+                            "display_name": "Vision Pro",
+                            "context_length": 256_000,
+                            "max_output_tokens": 16_384,
+                            "reasoning": True,
+                            "reasoning_levels": ["low", "high"],
+                            "modalities": {"input": ["text", "image"]},
+                            "pricing": {"input": 1.5, "output": 6.0, "cache_read": 0.15},
+                        }
+                    ]
+                },
+            )
+        ]
+    )
+    monkeypatch.setattr(model_directory, "get_http_client", lambda: fake)
+    res = await model_directory.fetch_provider_models(
+        "custom",
+        base_url="http://127.0.0.1:3425/v1",
+        api_key="test-key",
+        profile_id="prof-persist",
+        cache_live=True,
+    )
+    assert res["error"] == ""
+    model = res["models"][0]
+    assert model["supports_vision"] is True
+    assert model["input_modalities"] == ["text", "image"]
+    assert model["pricing"]["input_per_token"] == pytest.approx(1.5)
+    assert cache_file.exists()
+
+    # 模拟进程重启：清空内存缓存后直接从磁盘加载
+    model_directory.clear_live_models_cache(clear_disk=False)
+    assert model_directory.get_cached_live_models() == {}
+    loaded = model_directory.load_persisted_live_models(force=True)
+    assert "prof-persist" in loaded
+    snapshot = model_directory.get_cached_live_models()
+    restored = snapshot["prof-persist"]
+    assert len(restored) == 1
+    assert restored[0]["model_id"] == "vision/pro-1"
+    assert restored[0]["pricing"]["output_per_token"] == pytest.approx(6.0)
+    model_directory.clear_live_models_cache(clear_disk=True)
+

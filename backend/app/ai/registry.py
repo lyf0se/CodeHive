@@ -19,6 +19,7 @@ from app.ai.capabilities import (
     resolve_capabilities,
 )
 from app.ai.catalog import LLM_PROVIDERS, get_llm_provider
+from app.ai.model_directory import extract_authoritative_live_limits
 from app.ai.runtime import AIConfig, normalize_profile_models
 
 
@@ -80,6 +81,13 @@ class RegisteredModel:
             "is_reasoning": self.capabilities.is_reasoning_model,
             "supports_prompt_cache": self.capabilities.supports_prompt_cache,
             "supported_thinking_levels": list(self.capabilities.supported_thinking_levels),
+            "input_modalities": list(self.capabilities.input_modalities),
+            "supports_vision": self.capabilities.supports_vision,
+            "pricing": (
+                self.capabilities.pricing.to_dict()
+                if self.capabilities.pricing is not None
+                else None
+            ),
             "visible_in_picker": self.visible_in_picker,
         }
 
@@ -193,9 +201,10 @@ class ModelRegistry:
         )
         active_live_meta = _index_live(active_live_items).get(config.llm_model) or {}
         active_live_reasoning = active_live_meta.get("is_reasoning")
-        active_live_ctx = active_live_meta.get("suggested_context_tokens")
-        active_live_max_out = active_live_meta.get("suggested_max_output_tokens")
+        active_live_ctx, active_live_max_out = extract_authoritative_live_limits(active_live_meta)
         active_live_thinking_map = active_live_meta.get("thinking_level_map")
+        active_live_mods = active_live_meta.get("input_modalities")
+        active_live_pricing = active_live_meta.get("pricing")
         active_preset = get_llm_provider(config.llm_provider)
         active_pm = next(
             (pm for pm in (active_preset.models if active_preset else ()) if pm.id == config.llm_model),
@@ -208,12 +217,18 @@ class ModelRegistry:
             catalog_context=(
                 config.llm_context_tokens
                 or (active_live_ctx if isinstance(active_live_ctx, int) and active_live_ctx > 0 else None)
+                or (active_pm.context_tokens if active_pm and active_pm.context_tokens > 0 else None)
             ),
             catalog_max_output=(
                 config.llm_max_output_tokens
                 or (
                     active_live_max_out
                     if isinstance(active_live_max_out, int) and active_live_max_out > 0
+                    else None
+                )
+                or (
+                    active_pm.max_output_tokens
+                    if active_pm and active_pm.max_output_tokens > 0
                     else None
                 )
             ),
@@ -227,6 +242,17 @@ class ModelRegistry:
                 if isinstance(active_live_thinking_map, dict)
                 else (active_pm.thinking_level_map if active_pm is not None else None)
             ),
+            catalog_input_modalities=(
+                active_live_mods
+                if isinstance(active_live_mods, list)
+                else (active_pm.input_modalities if active_pm is not None else None)
+            ),
+            catalog_pricing=(
+                active_live_pricing
+                if isinstance(active_live_pricing, dict)
+                else (active_pm.pricing if active_pm is not None else None)
+            ),
+            catalog_adaptive_thinking=(active_pm.adaptive_thinking if active_pm is not None else None),
         )
         active_thinking = clamp_thinking_level(active_caps, config.llm_thinking_level)
 
@@ -236,12 +262,26 @@ class ModelRegistry:
             effective_key = prof.api_key or env_key
             preset = get_llm_provider(prof.provider)
             requires_key = preset.requires_key if preset else True
-            is_configured = (
-                bool(prof.base_url and prof.model)
-                if (prof.auth_type or "").lower() == "none" or not requires_key
-                else bool(prof.base_url and prof.model and effective_key.strip())
-            )
+            prof_auth = (prof.auth_type or "").strip().lower()
             is_group_active = prof.id == active_id
+            if prof_auth == "none" or not requires_key:
+                is_configured = bool(prof.base_url and prof.model)
+            elif prof_auth == "oauth":
+                has_oauth = bool(
+                    effective_key.strip()
+                    or (getattr(prof, "oauth_token", "") or "").strip()
+                    or getattr(prof, "oauth_refresher", None) is not None
+                    or (
+                        is_group_active
+                        and (
+                            bool((getattr(config, "llm_oauth_token", "") or "").strip())
+                            or getattr(config, "llm_oauth_refresher", None) is not None
+                        )
+                    )
+                )
+                is_configured = bool(prof.base_url and prof.model and has_oauth)
+            else:
+                is_configured = bool(prof.base_url and prof.model and effective_key.strip())
             # 已保存套餐严格只展示用户在套餐内配置的模型，仅用实时拉取结果补全元数据。
             model_ids = list(
                 normalize_profile_models(list(prof.models), prof.model, prof.provider)
@@ -256,25 +296,26 @@ class ModelRegistry:
             for m_id in model_ids:
                 pm = preset_labels.get(m_id)
                 lm = live_meta.get(m_id)
-                live_ctx = (lm or {}).get("suggested_context_tokens")
-                live_max_out = (lm or {}).get("suggested_max_output_tokens")
+                live_ctx, live_max_out = extract_authoritative_live_limits(lm)
                 live_reasoning = (lm or {}).get("is_reasoning")
                 live_thinking_map = (lm or {}).get("thinking_level_map")
+                live_mods = (lm or {}).get("input_modalities")
+                live_pricing = (lm or {}).get("pricing")
                 caps = resolve_capabilities(
                     m_id,
                     provider=prof.provider,
                     protocol=prof.protocol,
                     catalog_context=(
-                        (pm.context_tokens if pm and pm.context_tokens > 0 else None)
-                        or (live_ctx if isinstance(live_ctx, int) and live_ctx > 0 else None)
+                        (live_ctx if isinstance(live_ctx, int) and live_ctx > 0 else None)
+                        or (pm.context_tokens if pm and pm.context_tokens > 0 else None)
                     ),
                     catalog_max_output=(
-                        (pm.max_output_tokens if pm and pm.max_output_tokens > 0 else None)
-                        or (
+                        (
                             live_max_out
                             if isinstance(live_max_out, int) and live_max_out > 0
                             else None
                         )
+                        or (pm.max_output_tokens if pm and pm.max_output_tokens > 0 else None)
                     ),
                     catalog_reasoning=(
                         live_reasoning
@@ -286,6 +327,17 @@ class ModelRegistry:
                         if isinstance(live_thinking_map, dict)
                         else (pm.thinking_level_map if pm is not None else None)
                     ),
+                    catalog_input_modalities=(
+                        live_mods
+                        if isinstance(live_mods, list)
+                        else (pm.input_modalities if pm is not None else None)
+                    ),
+                    catalog_pricing=(
+                        live_pricing
+                        if isinstance(live_pricing, dict)
+                        else (pm.pricing if pm is not None else None)
+                    ),
+                    catalog_adaptive_thinking=(pm.adaptive_thinking if pm is not None else None),
                 )
                 is_model_active = is_group_active and m_id == config.llm_model
                 visible = not group_hidden and f"{prof.id}::{m_id}" not in hidden_set
@@ -362,10 +414,11 @@ class ModelRegistry:
             for m_id in model_ids:
                 pm = preset_labels.get(m_id)
                 lm = live_meta.get(m_id)
-                live_ctx = (lm or {}).get("suggested_context_tokens")
-                live_max_out = (lm or {}).get("suggested_max_output_tokens")
+                live_ctx, live_max_out = extract_authoritative_live_limits(lm)
                 live_reasoning = (lm or {}).get("is_reasoning")
                 live_thinking_map = (lm or {}).get("thinking_level_map")
+                live_mods = (lm or {}).get("input_modalities")
+                live_pricing = (lm or {}).get("pricing")
                 caps = resolve_capabilities(
                     m_id,
                     provider=preset.id,
@@ -392,6 +445,17 @@ class ModelRegistry:
                         if isinstance(live_thinking_map, dict)
                         else (pm.thinking_level_map if pm is not None else None)
                     ),
+                    catalog_input_modalities=(
+                        live_mods
+                        if isinstance(live_mods, list)
+                        else (pm.input_modalities if pm is not None else None)
+                    ),
+                    catalog_pricing=(
+                        live_pricing
+                        if isinstance(live_pricing, dict)
+                        else (pm.pricing if pm is not None else None)
+                    ),
+                    catalog_adaptive_thinking=(pm.adaptive_thinking if pm is not None else None),
                 )
                 visible = not group_hidden and f"{preset.id}::{m_id}" not in hidden_set
                 raw_env_thinking = model_thinking_map.get(f"{preset.id}::{m_id}", "off")

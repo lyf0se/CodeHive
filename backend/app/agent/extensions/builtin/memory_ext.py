@@ -89,7 +89,7 @@ async def _exec_remember(args: dict[str, Any], ctx: ExtensionContext) -> ToolExe
         else []
     )
 
-    root = Path(ctx.workspace_root).resolve()
+    root = Path(ctx.trust_root).resolve()
     try:
         memory_fs.append_memory(root, text)
     except (OSError, ValueError) as exc:
@@ -267,7 +267,7 @@ class MemoryExtension(Extension):
             if ctx.state.get("core_memory_injected"):
                 return messages
             try:
-                core_text = memory_fs.load_memory(ctx.workspace_root).strip()
+                core_text = memory_fs.load_memory(ctx.trust_root).strip()
             except Exception:
                 core_text = ""
             if core_text:
@@ -340,7 +340,7 @@ class MemoryExtension(Extension):
                             session,
                             workspace_id=ws_uuid,
                             conversation_id=conv_uuid,
-                            root=ctx.workspace_root,
+                            root=ctx.trust_root,
                         )
                         ctx.state["extraction_scheduled"] = True
             except Exception:

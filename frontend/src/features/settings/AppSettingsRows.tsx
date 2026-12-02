@@ -20,15 +20,13 @@ import {
 } from "@/store/typeScale";
 import { cn } from "@/lib/utils";
 
-/** 通用设置单行布局：左侧标题与说明，右侧紧凑控件。 */
+/** 通用设置单行布局：左侧标题，右侧紧凑控件。 */
 function SectionRow({
   title,
-  hint,
   children,
   last,
 }: {
   title: string;
-  hint?: string;
   children: React.ReactNode;
   last?: boolean;
 }) {
@@ -41,7 +39,6 @@ function SectionRow({
     >
       <div className="min-w-0 flex-1">
         <div className="text-[13.5px] font-medium leading-[20px] text-slate-100">{title}</div>
-        {hint ? <div className="mt-0.5 text-[12px] leading-[18px] text-slate-400">{hint}</div> : null}
       </div>
       <div className="shrink-0">{children}</div>
     </div>
@@ -226,7 +223,7 @@ export function AppSettingsRows() {
             </div>
           </div>
 
-          <SectionRow title={t("set.typeScale")} hint={t("set.typeScaleHint")}>
+          <SectionRow title={t("set.typeScale")}>
             <div className="inline-flex rounded-xl border border-line bg-ink-950/60 p-0.5">
               {TYPE_SCALES.map((option) => {
                 const active = typeScale === option.value;
@@ -251,7 +248,7 @@ export function AppSettingsRows() {
             </div>
           </SectionRow>
 
-          <SectionRow title={t("set.codeFont")} hint={t("set.codeFontHint")}>
+          <SectionRow title={t("set.codeFont")}>
             <div className="flex flex-col items-end gap-2">
               <div className="flex flex-wrap items-center justify-end gap-3">
                 <input
@@ -294,7 +291,7 @@ export function AppSettingsRows() {
             </div>
           </SectionRow>
 
-          <SectionRow title={t("set.fontSize")} hint={t("set.fontSizeHint")} last>
+          <SectionRow title={t("set.fontSize")} last>
             <div className="flex items-center gap-2">
               <Dropdown
                 value={String(prefs.chatFontSize)}
@@ -318,7 +315,7 @@ export function AppSettingsRows() {
         </div>
 
         <div className="border-t border-line/60">
-          <SectionRow title={t("set.permission")} hint={t("set.permissionHint")}>
+          <SectionRow title={t("set.permission")}>
             <Dropdown
               value={approvalMode}
               onChange={(value) => setApprovalMode(value as "ask" | "auto" | "full")}
@@ -329,21 +326,18 @@ export function AppSettingsRows() {
             />
           </SectionRow>
 
-          <SectionRow title={t("set.sendBehavior")} hint={t("set.sendBehaviorHint")}>
-            <div className="flex flex-col items-end gap-1">
-              <Dropdown
-                value={sendBehavior}
-                onChange={(value) => setSendBehavior(value as "queue" | "interject")}
-                options={SEND_BEHAVIORS.map((item) => ({
-                  value: item.value,
-                  label: t(item.labelKey),
-                }))}
-              />
-              <span className="text-micro text-slate-500">{t("set.sendShortcutHint")}</span>
-            </div>
+          <SectionRow title={t("set.sendBehavior")}>
+            <Dropdown
+              value={sendBehavior}
+              onChange={(value) => setSendBehavior(value as "queue" | "interject")}
+              options={SEND_BEHAVIORS.map((item) => ({
+                value: item.value,
+                label: t(item.labelKey),
+              }))}
+            />
           </SectionRow>
 
-          <SectionRow title={t("set.workSteps")} hint={t("set.workStepsHint")}>
+          <SectionRow title={t("set.workSteps")}>
             <Dropdown
               value={prefs.workSteps}
               onChange={(value) => prefs.setWorkSteps(value as "concise" | "standard" | "detailed")}
@@ -355,7 +349,7 @@ export function AppSettingsRows() {
             />
           </SectionRow>
 
-          <SectionRow title={t("set.collapseTiming")} hint={t("set.collapseTimingHint")}>
+          <SectionRow title={t("set.collapseTiming")}>
             <Dropdown
               value={prefs.collapseTiming}
               onChange={(value) => prefs.setCollapseTiming(value as "afterAnswer" | "manual")}
@@ -366,7 +360,7 @@ export function AppSettingsRows() {
             />
           </SectionRow>
 
-          <SectionRow title={t("set.showCodeWork")} hint={t("set.showCodeWorkHint")} last>
+          <SectionRow title={t("set.showCodeWork")} last>
             <button
               type="button"
               role="switch"
@@ -398,7 +392,7 @@ export function AppSettingsRows() {
         </div>
 
         <div className="border-t border-line/60">
-          <SectionRow title={t("set.terminalShell")} hint={t("set.terminalShellHint")}>
+          <SectionRow title={t("set.terminalShell")}>
             <Dropdown
               value={prefs.terminalShell}
               ariaLabel={t("set.terminalShell")}
@@ -425,7 +419,7 @@ export function AppSettingsRows() {
             />
           </SectionRow>
 
-          <SectionRow title={t("set.shortcuts")} hint={t("set.shortcutsHint")} last>
+          <SectionRow title={t("set.shortcuts")} last>
             <button
               type="button"
               onClick={() => useShortcutsDialog.getState().setOpen(true)}

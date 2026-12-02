@@ -149,6 +149,8 @@ export default function CodeExplorerPage() {
     mutationFn: () => api.saveFile(workspaceId!, path, draft ?? ""),
     onSuccess: (data) => {
       queryClient.setQueryData(["file", workspaceId, path], data);
+      void queryClient.invalidateQueries({ queryKey: ["git", workspaceId] });
+      void queryClient.invalidateQueries({ queryKey: ["git-diff", workspaceId] });
       setDraft(null);
       toast.success(t("ex.saved"));
     },
@@ -503,9 +505,6 @@ export default function CodeExplorerPage() {
                           </Badge>
                         ) : null}
                       </div>
-                      <p className="mt-1 text-xs leading-relaxed text-slate-400">
-                        {t("ex.openFileDesc", { shortcut: shortcut("K") })}
-                      </p>
                     </div>
                   </div>
                   {workspace ? (
@@ -543,16 +542,13 @@ export default function CodeExplorerPage() {
                         </span>
                         <ArrowUpRight className="h-3.5 w-3.5 text-accent/70 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                       </div>
-                      <p className="mt-0.5 text-micro text-slate-400">
-                        结合代码知识库检索、规划拆解并自动编写代码
-                      </p>
                     </div>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => openQuickOpen?.()}
-                    className="group flex cursor-pointer items-start gap-3 rounded-xl border border-line bg-white/[0.025] p-3.5 text-left transition hover:border-line-strong hover:bg-white/[0.05]"
+                    className="group flex cursor-pointer items-center gap-3 rounded-xl border border-line bg-white/[0.025] p-3.5 text-left transition hover:border-line-strong hover:bg-white/[0.05]"
                   >
                     <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line bg-white/[0.04] text-slate-300">
                       <FolderOpen className="h-4 w-4" />
@@ -563,19 +559,16 @@ export default function CodeExplorerPage() {
                           快速跳转文件
                         </span>
                         <span className="rounded border border-line bg-ink-950/70 px-1.5 py-0.5 font-mono text-tiny text-slate-400">
-                          {shortcut("K")}
+                          {shortcut("P")}
                         </span>
                       </div>
-                      <p className="mt-0.5 text-micro text-slate-400">
-                        模糊定位仓库源码，选中代码可直接问 AI
-                      </p>
                     </div>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => openCommandPalette?.()}
-                    className="group flex cursor-pointer items-start gap-3 rounded-xl border border-line bg-white/[0.025] p-3.5 text-left transition hover:border-line-strong hover:bg-white/[0.05]"
+                    className="group flex cursor-pointer items-center gap-3 rounded-xl border border-line bg-white/[0.025] p-3.5 text-left transition hover:border-line-strong hover:bg-white/[0.05]"
                   >
                     <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line bg-white/[0.04] text-slate-300">
                       <Command className="h-4 w-4" />
@@ -589,16 +582,13 @@ export default function CodeExplorerPage() {
                           {shiftShortcut("P")}
                         </span>
                       </div>
-                      <p className="mt-0.5 text-micro text-slate-400">
-                        切换工作区、重建索引、跳转近期对话与面板控制
-                      </p>
                     </div>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => togglePanel?.()}
-                    className="group flex cursor-pointer items-start gap-3 rounded-xl border border-line bg-white/[0.025] p-3.5 text-left transition hover:border-line-strong hover:bg-white/[0.05]"
+                    className="group flex cursor-pointer items-center gap-3 rounded-xl border border-line bg-white/[0.025] p-3.5 text-left transition hover:border-line-strong hover:bg-white/[0.05]"
                   >
                     <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line bg-white/[0.04] text-slate-300">
                       <Terminal className="h-4 w-4" />
@@ -612,9 +602,6 @@ export default function CodeExplorerPage() {
                           {shortcut("J")}
                         </span>
                       </div>
-                      <p className="mt-0.5 text-micro text-slate-400">
-                        多会话流式终端输出，随时执行测试与工程脚本
-                      </p>
                     </div>
                   </button>
                 </div>
@@ -791,9 +778,6 @@ export default function CodeExplorerPage() {
             ) : (
               <div className="px-2 py-6 text-center">
                 <p className="text-meta text-slate-500">{t("diff.commentsEmpty")}</p>
-                <p className="mt-1 text-tiny leading-relaxed text-slate-600">
-                  {t("diff.commentsEmptyHint")}
-                </p>
               </div>
             )}
           </div>

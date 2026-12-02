@@ -11,9 +11,12 @@ import pytest
 from app.ai.gateway import LLMGateway
 from app.ai.capabilities import (
     ModelCapabilities,
+    ModelPricing,
     build_thinking_level_map,
+    calculate_usage_cost,
     clamp_thinking_level,
     get_supported_thinking_levels,
+    parse_model_pricing,
     resolve_capabilities,
 )
 from app.ai.credentials import (
@@ -585,3 +588,43 @@ def test_settings_coding_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert fresh.llm_max_tokens == 8192
     assert fresh.agent_max_tool_rounds == 35
     assert fresh.chat_auto_rag_enabled is False
+
+
+def test_model_pricing_vision_and_cost_calculation() -> None:
+    pricing = parse_model_pricing(
+        {
+            "input": 2.5e-6,
+            "output": 10.0e-6,
+            "cache_read": 0.25e-6,
+            "cache_write": 3.0e-6,
+        }
+    )
+    assert isinstance(pricing, ModelPricing)
+    assert pricing.input_per_token == pytest.approx(2.5e-6)
+    assert pricing.cache_read_per_token == pytest.approx(0.25e-6)
+
+    per_tok = parse_model_pricing({"prompt": "0.000002", "completion": "0.000008"})
+    assert per_tok is not None
+    assert per_tok.input_per_token == pytest.approx(2e-6)
+    assert per_tok.output_per_token == pytest.approx(8e-6)
+
+    caps_vision = resolve_capabilities(
+        "custom/live-vision",
+        catalog_input_modalities=["text", "image"],
+        catalog_pricing=pricing,
+    )
+    assert caps_vision.supports_vision is True
+    assert caps_vision.input_modalities == ("text", "image")
+
+    caps_text = resolve_capabilities("deepseek-chat", catalog_input_modalities=["text"])
+    assert caps_text.supports_vision is False
+
+    cost = calculate_usage_cost(
+        caps_vision.pricing,
+        input_tokens=1_000_000,
+        output_tokens=500_000,
+        cache_read_tokens=2_000_000,
+    )
+    # 2.5 + 5.0 + 0.5 = 8.0 USD
+    assert cost["total_cost"] == pytest.approx(8.0)
+

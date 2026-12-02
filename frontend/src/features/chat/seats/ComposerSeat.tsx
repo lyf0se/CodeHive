@@ -1,5 +1,15 @@
-import { useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+} from "react";
+import {
+  AlertTriangle,
   ArrowUp,
   Brain,
   Check,
@@ -11,6 +21,7 @@ import {
   EyeOff,
   FileCode2,
   ListTodo,
+  Loader2,
   Lock,
   MessageSquarePlus,
   Plus,
@@ -23,7 +34,9 @@ import {
 } from "lucide-react";
 
 import { useI18n } from "@/i18n";
+import { chatAttachmentSrc } from "@/lib/api";
 import type {
+  ChatAttachment,
   LLMProfileView,
   RegisteredModelView,
   RegisteredProviderGroupView,
@@ -91,6 +104,11 @@ export function ComposerSeat({
   input,
   composerRef,
   onInputChange,
+  attachments = [],
+  uploadingAttachments = false,
+  onAddImages,
+  onRemoveAttachment,
+  supportsVision,
   pending,
   hasIndex: _hasIndex,
   hasConversation,
@@ -125,7 +143,7 @@ export function ComposerSeat({
   llmProfiles = [],
   registryGroups,
   thinkingLevel,
-  supportedThinkingLevels: _supportedThinkingLevels,
+  supportedThinkingLevels,
   onSelectModel,
   onSelectThinkingLevel,
   onSelectModelThinkingLevel,
@@ -137,14 +155,22 @@ export function ComposerSeat({
   onOpenModelSettings,
   activeMode,
   onClearMode,
+  conversationId,
 }: {
   input: string;
   /** 输入框 ref（编排层持有：草稿预填焦点 / 插入命令后抢焦点都用到）。 */
   composerRef: RefObject<HTMLTextAreaElement | null>;
   /** 输入变化：编排层统一负责 setInput 与斜杠 / @ 菜单探测。 */
   onInputChange: (value: string, caret: number) => void;
+  attachments?: ChatAttachment[];
+  uploadingAttachments?: boolean;
+  onAddImages?: (files: FileList | File[]) => void;
+  onRemoveAttachment?: (attachmentId: string) => void;
+  supportsVision?: boolean;
   pending: boolean;
   hasIndex: boolean;
+  /** 当前会话 ID（同配置会话切换时据此重置思考强度局部覆盖态）。 */
+  conversationId?: string | null;
   /** 是否已有会话（插话按钮、上下文环显示都依赖它）。 */
   hasConversation: boolean;
   sendBehavior: SendBehavior;
@@ -230,12 +256,15 @@ export function ComposerSeat({
   const [managingVisibility, setManagingVisibility] = useState(false);
   const [expandedThinkingKey, setExpandedThinkingKey] = useState<string | null>(null);
   const [thinkingOverrides, setThinkingOverrides] = useState<Record<string, ThinkingLevel>>({});
+  const [dragOver, setDragOver] = useState(false);
+  const [previewAtt, setPreviewAtt] = useState<{ src: string; name: string } | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const modelPickerRef = useRef<HTMLDivElement | null>(null);
   const modelSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setThinkingOverrides({});
-  }, [registryGroups]);
+  }, [registryGroups, activeProfileId, modelLabel, thinkingLevel, conversationId]);
 
   useEffect(() => {
     return () => {
@@ -262,17 +291,10 @@ export function ComposerSeat({
       if (modelPickerRef.current?.contains(target)) return;
       setModelPickerOpen(false);
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setModelPickerOpen(false);
-      }
-    };
     window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
     return () => {
       window.clearTimeout(focusTimer);
       window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
     };
   }, [modelPickerOpen]);
 
@@ -378,17 +400,255 @@ export function ComposerSeat({
 
   const activeThinking: ThinkingLevel = thinkingLevel ?? "off";
 
-  const pickModelOption = (group: RegisteredProviderGroupView, model: RegisteredModelView) => {
-    setModelPickerOpen(false);
-    if (onSelectModel) {
-      onSelectModel(group.profile_id, group.provider, model.model_id);
-    } else {
-      onOpenModelSettings();
+  const activeModelMatch = useMemo(() => {
+    for (const group of effectiveGroups) {
+      const isProfileActive =
+        activeProfileId ? group.profile_id === activeProfileId : group.active;
+      if (!isProfileActive && effectiveGroups.length > 1) continue;
+      const found = group.models.find((m) => m.model_id === modelLabel);
+      if (found) return { group, model: found };
     }
+    if (modelLabel) {
+      for (const group of effectiveGroups) {
+        const found = group.models.find((m) => m.model_id === modelLabel);
+        if (found) return { group, model: found };
+      }
+    }
+    return null;
+  }, [effectiveGroups, activeProfileId, modelLabel]);
+
+  const activeSupportedThinkingLevels = useMemo<ThinkingLevel[]>(() => {
+    const fromModel = activeModelMatch?.model.supported_thinking_levels;
+    if (fromModel && fromModel.length > 0) return fromModel;
+    if (supportedThinkingLevels && supportedThinkingLevels.length > 0) {
+      return supportedThinkingLevels;
+    }
+    return [];
+  }, [activeModelMatch, supportedThinkingLevels]);
+
+  const cycleActiveThinkingLevel = useCallback(() => {
+    if (activeSupportedThinkingLevels.length <= 1) return false;
+    const currentIdx = activeSupportedThinkingLevels.indexOf(activeThinking);
+    const nextLevel =
+      activeSupportedThinkingLevels[
+        (currentIdx + 1) % activeSupportedThinkingLevels.length
+      ]!;
+    if (activeModelMatch) {
+      const key = `${activeModelMatch.group.profile_id}::${activeModelMatch.model.model_id}`;
+      setThinkingOverrides((prev) => ({ ...prev, [key]: nextLevel }));
+      if (onSelectModelThinkingLevel) {
+        onSelectModelThinkingLevel(
+          activeModelMatch.group.profile_id,
+          activeModelMatch.group.provider,
+          activeModelMatch.model.model_id,
+          nextLevel,
+          true,
+        );
+        return true;
+      }
+    }
+    if (onSelectThinkingLevel) {
+      onSelectThinkingLevel(nextLevel);
+      return true;
+    }
+    return false;
+  }, [
+    activeSupportedThinkingLevels,
+    activeThinking,
+    activeModelMatch,
+    onSelectModelThinkingLevel,
+    onSelectThinkingLevel,
+  ]);
+
+  const resolveOptionThinking = useCallback(
+    (group: RegisteredProviderGroupView, model: RegisteredModelView): ThinkingLevel => {
+      const modelKey = `${group.profile_id}::${model.model_id}`;
+      const isProfileActive =
+        Boolean(group.active) || (Boolean(activeProfileId) && group.profile_id === activeProfileId);
+      const isCurrent = isProfileActive && model.model_id === modelLabel;
+      const modelLevels: ThinkingLevel[] =
+        model.supported_thinking_levels && model.supported_thinking_levels.length > 0
+          ? model.supported_thinking_levels
+          : model.is_reasoning
+            ? ["off", "minimal", "low", "medium", "high"]
+            : ["off"];
+      const rawModelThinking: ThinkingLevel =
+        thinkingOverrides[modelKey] ?? (isCurrent ? activeThinking : model.thinking_level ?? "off");
+      return modelLevels.includes(rawModelThinking) ? rawModelThinking : (modelLevels[0] ?? "off");
+    },
+    [thinkingOverrides, activeProfileId, modelLabel, activeThinking],
+  );
+
+  const pickModelOption = useCallback(
+    (group: RegisteredProviderGroupView, model: RegisteredModelView) => {
+      setModelPickerOpen(false);
+      if (onSelectModel) {
+        const nextThinking = resolveOptionThinking(group, model);
+        onSelectModel(group.profile_id, group.provider, model.model_id, nextThinking);
+      } else {
+        onOpenModelSettings();
+      }
+    },
+    [onSelectModel, onOpenModelSettings, resolveOptionThinking],
+  );
+
+  // 下拉框打开期间统一在 window 捕获键盘操作，确保焦点在搜索框或列表内都能稳定响应。
+  useEffect(() => {
+    if (!modelPickerOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setModelPickerOpen(false);
+        return;
+      }
+      if (event.shiftKey && event.key === "Tab") {
+        if (cycleActiveThinkingLevel()) {
+          event.preventDefault();
+        }
+        return;
+      }
+      if (event.key === "ArrowDown" && flatOptions.length > 0) {
+        event.preventDefault();
+        setModelCursor((idx) => (idx + 1) % flatOptions.length);
+        return;
+      }
+      if (event.key === "ArrowUp" && flatOptions.length > 0) {
+        event.preventDefault();
+        setModelCursor((idx) => (idx - 1 + flatOptions.length) % flatOptions.length);
+        return;
+      }
+      if (event.key === "Enter" && flatOptions.length > 0) {
+        const target = event.target as HTMLElement | null;
+        const isActionButton =
+          Boolean(target?.closest("button")) &&
+          !target?.closest("[data-testid='composer-model-picker-trigger']") &&
+          !target?.closest("[data-testid^='picker-model-']");
+        if (isActionButton) return;
+        event.preventDefault();
+        const picked = flatOptions[modelCursor] ?? flatOptions[0];
+        if (picked) pickModelOption(picked.group, picked.model);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [modelPickerOpen, flatOptions, modelCursor, pickModelOption, cycleActiveThinkingLevel]);
+  useEffect(() => {
+    if (!previewAtt) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPreviewAtt(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [previewAtt]);
+
+  const blockedByVision = attachments.length > 0 && supportsVision === false;
+
+  const triggerUploadImage = () => {
+    setMenu(null);
+    const trimmed = input.trim();
+    if (/^\/(?:i(?:m(?:a(?:g(?:e)?)?)?)?)?$/i.test(trimmed)) {
+      onInputChange("", 0);
+    } else {
+      const withTextMatch = /^\s*\/image\s+(.+)$/is.exec(input);
+      if (withTextMatch) {
+        const rest = withTextMatch[1];
+        onInputChange(rest, rest.length);
+      }
+    }
+    imageInputRef.current?.click();
   };
+
   return (
     <div className="shrink-0 border-t border-line bg-ink-900/40 p-2.5">
-      <div className="relative rounded-2xl border border-line bg-ink-950/85 p-2 shadow-[var(--shadow-composer),inset_0_1px_0_0_var(--surface-highlight)] transition-all focus-within:border-accent/45 focus-within:ring-2 focus-within:ring-accent/12">
+      {attachments.length > 0 || uploadingAttachments ? (
+        <div
+          data-testid="composer-attachments-bar"
+          className="mb-2 flex flex-wrap items-center gap-2 px-1"
+        >
+          {attachments.map((att) => {
+            const imgSrc = att.preview_url || chatAttachmentSrc(att.url);
+            return (
+              <div
+                key={att.id}
+                className="group relative h-14 w-14 shrink-0"
+                title={att.name}
+              >
+                <button
+                  type="button"
+                  data-testid={`composer-attachment-preview-${att.id}`}
+                  onClick={() => setPreviewAtt({ src: imgSrc, name: att.name })}
+                  className="h-full w-full cursor-pointer overflow-hidden rounded-lg border border-line bg-ink-900/80 transition hover:border-accent/60"
+                >
+                  <img
+                    src={imgSrc}
+                    alt={att.name}
+                    className="h-full w-full object-cover transition group-hover:scale-105"
+                  />
+                </button>
+                {onRemoveAttachment ? (
+                  <button
+                    type="button"
+                    data-testid={`composer-attachment-remove-${att.id}`}
+                    onClick={() => onRemoveAttachment(att.id)}
+                    aria-label={t("chat.removeImage")}
+                    title={t("chat.removeImage")}
+                    className="absolute -right-1 -top-1 flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border border-ink-950 bg-black/80 text-white opacity-95 transition hover:bg-rose-600"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
+          {uploadingAttachments ? (
+            <div className="flex h-14 items-center gap-1.5 rounded-lg border border-dashed border-line px-2.5 text-micro text-slate-400">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+              <span>{t("chat.imageUploading")}</span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {blockedByVision ? (
+        <div
+          data-testid="composer-vision-warning"
+          className="mb-2 flex items-center gap-1.5 rounded-lg border border-amber/35 bg-amber/10 px-2.5 py-1 text-[11px] text-amber"
+        >
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          <span>{t("chat.visionNotSupportedWarning")}</span>
+        </div>
+      ) : null}
+      <div
+        onDragOver={(event) => {
+          if (!onAddImages) return;
+          if (Array.from(event.dataTransfer.types).includes("Files")) {
+            event.preventDefault();
+            if (!dragOver) setDragOver(true);
+          }
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            setDragOver(false);
+          }
+        }}
+        onDrop={(event) => {
+          if (!onAddImages) return;
+          setDragOver(false);
+          const dropped = Array.from(event.dataTransfer.files || []).filter((file) =>
+            file.type.startsWith("image/"),
+          );
+          if (dropped.length > 0) {
+            event.preventDefault();
+            onAddImages(dropped);
+          }
+        }}
+        className={cn(
+          "relative rounded-2xl border bg-ink-950/85 p-2 shadow-[var(--shadow-composer),inset_0_1px_0_0_var(--surface-highlight)] transition-all focus-within:border-accent/45 focus-within:ring-2 focus-within:ring-accent/12",
+          dragOver ? "border-accent ring-2 ring-accent/25 bg-accent/[0.06]" : "border-line",
+        )}
+      >
         {menu?.kind === "command" ? (
           <AddMenu
             open
@@ -397,7 +657,13 @@ export function ComposerSeat({
             skills={addMenuSkills}
             selectedIndex={menuIndex}
             onClose={() => setMenu(null)}
-            onSelect={onInsertCommand}
+            onSelect={(action) => {
+              if (action === "image") {
+                triggerUploadImage();
+                return;
+              }
+              onInsertCommand(action);
+            }}
             onSkill={onPickSkill}
           />
         ) : null}
@@ -510,6 +776,11 @@ export function ComposerSeat({
             ))}
           </div>
         ) : null}
+        {dragOver ? (
+          <div className="mb-1 flex items-center justify-center rounded-lg border border-dashed border-accent/60 bg-accent/10 py-1 text-[11px] font-medium text-accent">
+            {t("chat.imageDropHint")}
+          </div>
+        ) : null}
         <div
           className="relative flex min-h-[56px] w-full flex-wrap items-start gap-x-1.5 gap-y-1 p-1 cursor-text"
           onClick={(e) => {
@@ -558,6 +829,21 @@ export function ComposerSeat({
                 event.target.selectionStart ?? event.target.value.length,
               );
             }}
+            onPaste={(event) => {
+              if (!onAddImages) return;
+              const items = Array.from(event.clipboardData?.items || []);
+              const pastedImages: File[] = [];
+              for (const item of items) {
+                if (item.kind === "file" && item.type.startsWith("image/")) {
+                  const file = item.getAsFile();
+                  if (file) pastedImages.push(file);
+                }
+              }
+              if (pastedImages.length > 0) {
+                event.preventDefault();
+                onAddImages(pastedImages);
+              }
+            }}
             onKeyDown={(event) => {
               if (menu) {
                 if (event.key === "Escape") {
@@ -585,7 +871,11 @@ export function ComposerSeat({
                       name?: string;
                     };
                     if (item.type === "action" && item.id) {
-                      onInsertCommand(item.id);
+                      if (item.id === "image") {
+                        triggerUploadImage();
+                      } else {
+                        onInsertCommand(item.id);
+                      }
                     } else if (item.name) {
                       onPickSkill(item.name);
                     }
@@ -604,6 +894,12 @@ export function ComposerSeat({
                 }
               }
               if (event.nativeEvent.isComposing) return;
+              if (!modelPickerOpen && event.shiftKey && event.key === "Tab") {
+                if (cycleActiveThinkingLevel()) {
+                  event.preventDefault();
+                }
+                return;
+              }
               if (event.key === "Backspace" && !input && activeMode && onClearMode) {
                 event.preventDefault();
                 if (deleteArmed) {
@@ -645,7 +941,8 @@ export function ComposerSeat({
                   }
                   return;
                 }
-                if (!input.trim() && !activeMode) return;
+                if (!input.trim() && !activeMode && attachments.length === 0) return;
+                if (uploadingAttachments || blockedByVision) return;
                 onSend();
               }
             }}
@@ -688,6 +985,23 @@ export function ComposerSeat({
             >
               <Plus className="h-4 w-4" />
             </button>
+            {onAddImages ? (
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                data-testid="composer-image-input"
+                className="hidden"
+                onChange={(event) => {
+                  const files = event.target.files;
+                  if (files && files.length > 0) {
+                    onAddImages(files);
+                  }
+                  event.target.value = "";
+                }}
+              />
+            ) : null}
             <PromptDialog
               open={promptDialog === "goal"}
               title={t("chat.add.goal")}
@@ -725,10 +1039,9 @@ export function ComposerSeat({
               {activeThinking !== "off" ? (
                 <span
                   data-testid="composer-active-thinking-badge"
-                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-accent/15 px-1 py-0.5 font-mono text-[10px] font-medium text-accent"
+                  className="shrink-0 font-normal text-slate-400"
                 >
-                  <Brain className="h-2.5 w-2.5 shrink-0" />
-                  <span>{t(thinkingLevelLabelKey(activeThinking))}</span>
+                  {t(thinkingLevelLabelKey(activeThinking))}
                 </span>
               ) : null}
               <ChevronDown
@@ -802,24 +1115,6 @@ export function ComposerSeat({
                         data-testid="composer-model-search"
                         value={modelSearch}
                         onChange={(event) => setModelSearch(event.target.value)}
-                        onKeyDown={(event) => {
-                          if (event.key === "ArrowDown" && flatOptions.length > 0) {
-                            event.preventDefault();
-                            setModelCursor((idx) => (idx + 1) % flatOptions.length);
-                          } else if (event.key === "ArrowUp" && flatOptions.length > 0) {
-                            event.preventDefault();
-                            setModelCursor(
-                              (idx) => (idx - 1 + flatOptions.length) % flatOptions.length,
-                            );
-                          } else if (event.key === "Enter" && flatOptions.length > 0) {
-                            event.preventDefault();
-                            const picked = flatOptions[modelCursor] ?? flatOptions[0];
-                            if (picked) pickModelOption(picked.group, picked.model);
-                          } else if (event.key === "Escape") {
-                            event.preventDefault();
-                            setModelPickerOpen(false);
-                          }
-                        }}
                         placeholder={t("chat.modelSearchPlaceholder")}
                         className="h-7 w-full rounded-lg border border-line bg-ink-950/70 pl-7 pr-6 text-micro text-slate-200 placeholder:text-slate-500 outline-none focus:border-accent/45"
                         spellCheck={false}
@@ -986,6 +1281,15 @@ export function ComposerSeat({
                                           {model.model_id}
                                         </span>
                                         <span className="flex shrink-0 items-center gap-1">
+                                          {model.supports_vision ? (
+                                            <span
+                                              data-testid={`picker-vision-${group.profile_id}-${model.model_id}`}
+                                              title={t("ai.capVision")}
+                                              className="rounded border border-sky-400/25 bg-sky-400/10 px-1 py-0.5 text-[9px] text-sky-300"
+                                            >
+                                              {t("ai.capVision")}
+                                            </span>
+                                          ) : null}
                                           {ctxBadge ? (
                                             <span className="rounded border border-line/70 bg-white/[0.02] px-1 py-0.5 text-[9px] text-slate-400">
                                               {ctxBadge}
@@ -1042,10 +1346,10 @@ export function ComposerSeat({
                                             level: t(thinkingLevelLabelKey(effectiveModelThinking)),
                                           })}
                                           className={cn(
-                                            "inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 font-mono text-[10px] transition",
+                                            "inline-flex shrink-0 items-center gap-0.5 rounded border border-line/70 bg-white/[0.02] px-1.5 py-0.5 font-mono text-[10px] transition",
                                             effectiveModelThinking !== "off"
-                                              ? "bg-accent/15 text-accent font-medium hover:bg-accent/25"
-                                              : "border border-line/70 bg-white/[0.03] text-slate-400 hover:border-accent/40 hover:text-slate-200",
+                                              ? "text-slate-300 hover:border-line-strong hover:text-slate-100"
+                                              : "text-slate-500 hover:border-line-strong hover:text-slate-300",
                                           )}
                                         >
                                           <Brain className="h-2.5 w-2.5 shrink-0" />
@@ -1057,7 +1361,7 @@ export function ComposerSeat({
                                           title={t("chat.thinkingFixedTooltip", {
                                             level: t(thinkingLevelLabelKey(effectiveModelThinking)),
                                           })}
-                                          className="inline-flex shrink-0 items-center gap-0.5 rounded border border-accent/25 bg-accent/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-accent"
+                                          className="inline-flex shrink-0 items-center gap-0.5 rounded border border-line/70 bg-white/[0.02] px-1.5 py-0.5 font-mono text-[10px] text-slate-300"
                                         >
                                           <Brain className="h-2.5 w-2.5 shrink-0" />
                                           <span>{t(thinkingLevelLabelKey(effectiveModelThinking))}</span>
@@ -1104,7 +1408,7 @@ export function ComposerSeat({
                                               className={cn(
                                                 "cursor-pointer rounded px-1.5 py-0.5 font-mono text-[10px] transition",
                                                 effectiveModelThinking === lvl
-                                                  ? "bg-accent/20 text-accent font-medium"
+                                                  ? "bg-black/[0.07] font-medium text-slate-100 dark:bg-white/[0.1]"
                                                   : "text-slate-500 hover:text-slate-200",
                                               )}
                                             >
@@ -1152,14 +1456,11 @@ export function ComposerSeat({
                         setModelPickerOpen(false);
                         onOpenModelSettings();
                       }}
-                      className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-left text-micro text-slate-300 transition hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-slate-100"
+                      className="flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-left text-micro text-slate-300 transition hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-slate-100"
                     >
                       <Settings2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                       <span>{t("chat.modelManagePlans")}</span>
                     </button>
-                    <span className="hidden pr-1 font-mono text-[9px] text-slate-500 sm:inline">
-                      {t("chat.modelSearchHint")}
-                    </span>
                   </div>
             </div>
           ) : null}
@@ -1215,7 +1516,12 @@ export function ComposerSeat({
               <button
                 type="button"
                 onClick={onSendPlain}
-                disabled={(!input.trim() && !activeMode) || runPending}
+                disabled={
+                  (!input.trim() && !activeMode && attachments.length === 0) ||
+                  uploadingAttachments ||
+                  blockedByVision ||
+                  runPending
+                }
                 title={t("chat.send")}
                 aria-label={t("chat.send")}
                 className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-accent text-ink-950 shadow-[var(--shadow-accent)] transition hover:bg-accent-soft active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
@@ -1248,6 +1554,29 @@ export function ComposerSeat({
           </button>
         ) : null}
       </div>
+      {previewAtt ? (
+        <div
+          data-testid="composer-image-lightbox"
+          onClick={() => setPreviewAtt(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6 backdrop-blur-xs"
+        >
+          <button
+            type="button"
+            data-testid="composer-image-lightbox-close"
+            aria-label={t("chat.imagePreviewClose")}
+            onClick={() => setPreviewAtt(null)}
+            className="absolute right-5 top-5 flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white transition hover:bg-white/20"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <img
+            src={previewAtt.src}
+            alt={previewAtt.name}
+            onClick={(event) => event.stopPropagation()}
+            className="max-h-[85vh] max-w-[90vw] rounded-xl border border-white/15 object-contain shadow-2xl"
+          />
+        </div>
+      ) : null}
     </div>
   );
 }

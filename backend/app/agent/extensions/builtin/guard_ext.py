@@ -22,7 +22,7 @@ from app.agent.extensions.api import (
     ToolResultPatch,
 )
 from app.agent.sandbox.execution import CommandRiskLevel, classify_command
-from app.ai.types import ToolCallBlock, ToolResultBlock
+from app.ai.types import AgentMessage, ToolCallBlock, ToolResultBlock
 from app.core.security import PathEscapeError, resolve_within
 from app.services import checkpoint_service
 
@@ -112,20 +112,25 @@ class GuardExtension(Extension):
         ) -> ToolCallDecision:
             session_key = ctx.conversation_id or "default"
 
-            # 1. 读前锁：edit_file 以及覆写已存在文件时强校验
-            if call.name in {"edit_file", "write_file"}:
-                raw_path = str(call.arguments.get("path") or "")
-                resolved = _resolve_existing_file(ctx.workspace_root, raw_path)
-                if resolved is not None:
-                    target, rel = resolved
-                    if target.is_file():
-                        ok, err = check_file_read(
-                            session_key,
-                            rel,
-                            current_mtime_ns=target.stat().st_mtime_ns,
-                        )
-                        if not ok:
-                            return ToolCallDecision(block=True, reason=err)
+            # 1. 读前锁：edit_file、覆写已存在文件以及 apply_patch 修改已有文件时强校验
+            if call.name in {"edit_file", "write_file", "apply_patch"}:
+                if call.name == "apply_patch":
+                    target_paths = extract_write_paths(call.name, call.arguments) or []
+                else:
+                    raw_path = str(call.arguments.get("path") or "")
+                    target_paths = [raw_path] if raw_path else []
+                for raw_path in target_paths:
+                    resolved = _resolve_existing_file(ctx.workspace_root, raw_path)
+                    if resolved is not None:
+                        target, rel = resolved
+                        if target.is_file():
+                            ok, err = check_file_read(
+                                session_key,
+                                rel,
+                                current_mtime_ns=target.stat().st_mtime_ns,
+                            )
+                            if not ok:
+                                return ToolCallDecision(block=True, reason=err)
 
             # 2. 审批门控（先检查外部 MCP 强制审批，再检查内置三档审批）
             is_mcp = call.name in ctx.mcp_tools
@@ -159,7 +164,10 @@ class GuardExtension(Extension):
                         else None
                     )
                     risk_level = (
-                        classify_command(call.arguments.get("command")).value
+                        classify_command(
+                            call.arguments.get("command"),
+                            shell=call.arguments.get("shell"),
+                        ).value
                         if call.name in {"bash", "run_command", "pwsh", "run_tests"}
                         and call.arguments.get("command") is not None
                         else CommandRiskLevel.STANDARD.value
@@ -192,6 +200,16 @@ class GuardExtension(Extension):
                         registry.allow_for_session(
                             session_key, call.name, call.arguments
                         )
+                    # 用户明确批准的命令在本次工具调用（绑定 call.id + call.name）期间免于二次硬拦截
+                    if call.name in {"bash", "run_command", "pwsh", "run_tests"}:
+                        token = f"{call.id}:{call.name}"
+                        existing = ctx.state.get("approved_dangerous_once")
+                        if isinstance(existing, set):
+                            existing.add(token)
+                        elif isinstance(existing, str) and existing:
+                            ctx.state["approved_dangerous_once"] = {existing, token}
+                        else:
+                            ctx.state["approved_dangerous_once"] = {token}
 
             # 3. 写前自动懒创建轮次 Checkpoint
             if call.name in {"write_file", "edit_file", "apply_patch"}:
@@ -249,5 +267,13 @@ class GuardExtension(Extension):
                     return ToolResultPatch(details={"checkpoint_id": cp_id})
             return None
 
+        async def _on_turn_end(
+            _turn_messages: list[AgentMessage], ctx: ExtensionContext
+        ) -> None:
+            if isinstance(ctx.state, dict):
+                ctx.state.pop("turn_checkpoint_id", None)
+            return None
+
         api.on("tool_call", _on_tool_call, name="guard_tool_call")
         api.on("tool_result", _on_tool_result, name="guard_tool_result")
+        api.on("turn_end", _on_turn_end, name="guard_turn_end")

@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from dataclasses import dataclass, field
+from typing import Any
 from urllib.parse import urlparse
 
 from app.ai.catalog import get_embedding_provider, get_llm_provider
@@ -55,10 +57,23 @@ class LLMProfile:
     temperature: float = 0.1
     max_tokens: int = 8192
     thinking_level: str = "off"
+    oauth_token: str = ""
+    oauth_expires_at: float | None = None
+    oauth_refresher: Any = None
 
     @property
     def configured(self) -> bool:
-        if (self.auth_type or "").strip().lower() == "none":
+        auth = (self.auth_type or "").strip().lower()
+        if auth == "none":
+            return bool(self.base_url and self.model)
+        if auth == "oauth":
+            if self.oauth_refresher is not None:
+                return bool(self.base_url and self.model)
+            token = (self.oauth_token or self.api_key or "").strip()
+            if not token:
+                return False
+            if self.oauth_expires_at is not None and time.time() >= self.oauth_expires_at:
+                return False
             return bool(self.base_url and self.model)
         preset = get_llm_provider(self.provider)
         requires_key = preset.requires_key if preset else True
@@ -203,7 +218,7 @@ def parse_model_thinking_levels(raw: str) -> dict[str, str]:
     raw_map = payload.get("model_thinking_levels")
     if not isinstance(raw_map, dict):
         return {}
-    valid_levels = {"off", "low", "medium", "high"}
+    valid_levels = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
     cleaned: dict[str, str] = {}
     for raw_key, raw_level in raw_map.items():
         if not isinstance(raw_key, str) or "::" not in raw_key:
@@ -215,28 +230,69 @@ def parse_model_thinking_levels(raw: str) -> dict[str, str]:
     return cleaned
 
 
+_BUDGET_KEYS = ("minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def normalize_thinking_budgets(raw: dict[str, int] | None) -> dict[str, int]:
+    """规范化自定义思考预算映射（限制单档 512~200000 tokens）。"""
+    if not raw or not isinstance(raw, dict):
+        return {}
+    cleaned: dict[str, int] = {}
+    for k, v in raw.items():
+        key = str(k or "").strip().lower()
+        if key not in _BUDGET_KEYS:
+            continue
+        if isinstance(v, bool):
+            continue
+        try:
+            tokens = int(v)
+        except (TypeError, ValueError):
+            continue
+        if tokens > 0:
+            cleaned[key] = max(512, min(tokens, 200_000))
+    return cleaned
+
+
+def parse_thinking_budgets(raw: str) -> dict[str, int]:
+    """从 `llm_profiles` JSON 包装对象中读取自定义思考预算配置。"""
+    if not raw or not raw.strip():
+        return {}
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    return normalize_thinking_budgets(payload.get("thinking_budgets"))
+
+
 def serialize_llm_profiles(
     profiles: tuple[LLMProfile, ...],
     hidden_picker_models: tuple[str, ...] = (),
     model_thinking_levels: dict[str, str] | None = None,
+    thinking_budgets: dict[str, int] | None = None,
 ) -> str:
-    """序列化多套餐档案、选择器可见性与单模型思考强度配置到数据库字段。"""
+    """序列化多套餐档案、选择器可见性、单模型思考强度与自定义预算到数据库字段。"""
+    valid_levels = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
     clean_thinking = {
         k.strip()[:240]: str(v).strip().lower()
         for k, v in (model_thinking_levels or {}).items()
         if isinstance(k, str)
         and "::" in k
-        and str(v or "").strip().lower() in {"off", "low", "medium", "high"}
+        and str(v or "").strip().lower() in valid_levels
     }
-    if not profiles and not hidden_picker_models and not clean_thinking:
+    clean_budgets = normalize_thinking_budgets(thinking_budgets)
+    if not profiles and not hidden_picker_models and not clean_thinking and not clean_budgets:
         return ""
     profile_dicts = [p.to_dict() for p in profiles]
-    if hidden_picker_models or clean_thinking:
+    if hidden_picker_models or clean_thinking or clean_budgets:
         payload: dict[str, object] = {"profiles": profile_dicts}
         if hidden_picker_models:
             payload["hidden_picker_models"] = list(hidden_picker_models)
         if clean_thinking:
             payload["model_thinking_levels"] = clean_thinking
+        if clean_budgets:
+            payload["thinking_budgets"] = clean_budgets
         return json.dumps(payload, ensure_ascii=False)
     return json.dumps(profile_dicts, ensure_ascii=False)
 
@@ -271,10 +327,16 @@ class AIConfig:
     llm_profiles: tuple[LLMProfile, ...] = ()
     # 聊天模型选择器中隐藏的条目（"profile_id::model_id" 或 "profile_id::*"）
     hidden_picker_models: tuple[str, ...] = ()
-    # 默认思考强度档位：off | low | medium | high
+    # 默认思考强度档位：off | minimal | low | medium | high | xhigh | max
     llm_thinking_level: str = "off"
-    # 单模型思考强度映射：键为 "profile_id::model_id"，值为 "off" | "low" | "medium" | "high"
+    # 单模型思考强度映射：键为 "profile_id::model_id"，值为合法思考强度
     model_thinking_levels: dict[str, str] = field(default_factory=dict)
+    # 自定义每档思考预算（仅对 budget_tokens 协议生效）
+    thinking_budgets: dict[str, int] = field(default_factory=dict)
+    # OAuth 运行时扩展令牌字段（与 CredentialProvider 契约对齐）
+    llm_oauth_token: str = ""
+    llm_oauth_expires_at: float | None = None
+    llm_oauth_refresher: Any = None
 
     @property
     def effective_web_fetch_url(self) -> str:
@@ -312,9 +374,9 @@ class AIConfig:
 
     @property
     def llm_configured(self) -> bool:
-        if (self.llm_auth_type or "").strip().lower() == "none":
-            return True
-        return bool(self.llm_api_key.strip()) or not self.llm_requires_key
+        from app.ai.credentials import resolve_credential_provider
+
+        return resolve_credential_provider(self).is_configured()
 
     @property
     def embedding_engine(self) -> str:

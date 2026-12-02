@@ -87,16 +87,24 @@ def _candidate_tool_paths(workspace_root: Path, tool_name: str) -> list[Path]:
     return candidates
 
 
-def resolve_diagnostic_tool(tool_name: str, *, root: Path | None = None) -> str | None:
+def resolve_diagnostic_tool(
+    tool_name: str,
+    *,
+    root: Path | None = None,
+    trust_root: Path | None = None,
+) -> str | None:
     """按工作区根目录探测并缓存单文件诊断工具路径。
 
     工作区内的 `.venv`/`node_modules` 二进制等价于仓库自带代码，只有在该
-    工作区被操作员信任后才会被采用；否则一律回落到 PATH（审计发现：
-    未信任仓库可通过伪造 ruff/pyright 在宿主执行）。
+    工作区（Worktree 会话下按主仓 ``trust_root``）被操作员信任后才会被采用；
+    否则一律回落到 PATH（审计发现：未信任仓库可通过伪造 ruff/pyright 在宿主执行）。
     """
     workspace_root = Path(root).expanduser().resolve() if root is not None else Path.cwd().resolve()
-    trusted = is_repo_exec_config_trusted(workspace_root)
-    cache_key = (str(workspace_root), tool_name, trusted)
+    resolved_trust_root = (
+        Path(trust_root).expanduser().resolve() if trust_root is not None else workspace_root
+    )
+    trusted = is_repo_exec_config_trusted(resolved_trust_root)
+    cache_key = (str(workspace_root), str(resolved_trust_root), tool_name, trusted)
     if cache_key in _TOOL_BIN_CACHE:
         return _TOOL_BIN_CACHE[cache_key]
 
@@ -408,6 +416,7 @@ async def _collect_cli_diagnostics(
     target_path: Path,
     *,
     workspace_root: Path,
+    trust_root: Path | None = None,
     timeout_s: float,
     lightweight_only: bool = False,
 ) -> list[dict[str, Any]]:
@@ -422,7 +431,9 @@ async def _collect_cli_diagnostics(
             return []
 
     for tool_name in candidate_tools:
-        bin_path = resolve_diagnostic_tool(tool_name, root=workspace_root)
+        bin_path = resolve_diagnostic_tool(
+            tool_name, root=workspace_root, trust_root=trust_root
+        )
         if bin_path is None:
             continue
         runner = _CLI_RUNNERS.get(tool_name)
@@ -451,6 +462,7 @@ async def check_file_diagnostics_async(
     content: str,
     *,
     root: Path | None = None,
+    trust_root: Path | None = None,
     timeout_s: float = 2.5,
     enable_cli: bool = True,
     enable_lsp: bool | None = None,
@@ -493,6 +505,7 @@ async def check_file_diagnostics_async(
                 target_path,
                 content,
                 timeout_s=min(float(timeout_s), 1.5),
+                trust_root=trust_root,
             )
 
         if not enable_cli:
@@ -501,6 +514,7 @@ async def check_file_diagnostics_async(
         cli_diags = await _collect_cli_diagnostics(
             target_path,
             workspace_root=workspace_root,
+            trust_root=trust_root,
             timeout_s=timeout_s,
             lightweight_only=lsp_diags is not None,
         )

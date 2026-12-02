@@ -22,6 +22,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Literal
 
 from app.agent.sandbox.execution import CommandRiskLevel, classify_command
+from app.kb.patch import strip_code_fence
 
 ApprovalScope = Literal["command_prefix", "write_dir", "tool"]
 
@@ -95,7 +96,7 @@ _STAR_PATCH_HEADER_RE = re.compile(
     r"^\*\*\*\s+(?:Add|Update|Delete)\s+File:\s+(.+?)\s*$",
     re.MULTILINE,
 )
-_UNIFIED_HEADER_RE = re.compile(r"^(?:\+\+\+|---)\s+(?:a|b)/(.+?)\s*$", re.MULTILINE)
+_HUNK_COUNTS_RE = re.compile(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@")
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,7 +135,10 @@ def _parse_args(raw_args: str | dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def _normalize_exe_token(token: str) -> str:
-    name = Path(token.replace("\\", "/")).name.lower()
+    cleaned = token.strip()
+    while len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ('"', "'"):
+        cleaned = cleaned[1:-1].strip()
+    name = Path(cleaned.replace("\\", "/")).name.lower()
     for ext in (".exe", ".cmd", ".bat"):
         if name.endswith(ext) and len(name) > len(ext):
             name = name[: -len(ext)]
@@ -160,9 +164,11 @@ def _split_command_tokens(command: str | list[Any]) -> list[str] | None:
     return None
 
 
-def _has_unsafe_shell_constructs(command: str | list[Any], tokens: list[str]) -> bool:
+def _has_unsafe_shell_constructs(
+    command: str | list[Any], tokens: list[str], *, shell: str | None = None
+) -> bool:
     """检测任何不允许进入会话前缀放行的 shell 连接符或包装器。"""
-    if classify_command(command) == CommandRiskLevel.DANGEROUS:
+    if classify_command(command, shell=shell) == CommandRiskLevel.DANGEROUS:
         return True
     if any(tok in {"&&", "||", "|", ";", ">", ">>", "<", "&"} for tok in tokens):
         return True
@@ -173,13 +179,13 @@ def _has_unsafe_shell_constructs(command: str | list[Any], tokens: list[str]) ->
     return False
 
 
-def _derive_command_prefix(command: Any) -> str | None:
+def _derive_command_prefix(command: Any, *, shell: str | None = None) -> str | None:
     if command is None:
         return None
     if not isinstance(command, (str, list)):
         return None
     tokens = _split_command_tokens(command)
-    if not tokens or _has_unsafe_shell_constructs(command, tokens):
+    if not tokens or _has_unsafe_shell_constructs(command, tokens, shell=shell):
         return None
 
     exe = _normalize_exe_token(tokens[0])
@@ -228,17 +234,58 @@ def extract_write_paths(tool_name: str, args: dict[str, Any]) -> list[str] | Non
         return [rel] if rel is not None else None
 
     if tool_name == "apply_patch":
-        patch_text = str(args.get("patch") or args.get("diff") or "")
+        patch_text = strip_code_fence(str(args.get("patch") or args.get("diff") or ""))
         if not patch_text.strip():
             return None
         candidates: list[str] = []
-        for match in _STAR_PATCH_HEADER_RE.finditer(patch_text):
-            candidates.append(match.group(1).strip())
-        if not candidates:
-            for match in _UNIFIED_HEADER_RE.finditer(patch_text):
-                item = match.group(1).strip()
-                if item != "/dev/null":
-                    candidates.append(item)
+        if "*** Begin Patch" in patch_text:
+            for raw_line in patch_text.splitlines():
+                if raw_line.startswith("*** Begin Patch"):
+                    continue
+                if raw_line.startswith("*** End Patch"):
+                    break
+                match = _STAR_PATCH_HEADER_RE.match(raw_line)
+                if match:
+                    item = match.group(1).strip().strip('"')
+                    if item:
+                        candidates.append(item)
+            if not candidates:
+                return None
+        else:
+            # 仅在非 hunk 正文行解析 unified diff 文件头（--- / +++），防止正文伪造路径或顶包绕过。
+            in_hunk = False
+            old_rem = 0
+            new_rem = 0
+            for raw_line in patch_text.splitlines():
+                if in_hunk:
+                    if raw_line.startswith("-"):
+                        old_rem = max(0, old_rem - 1)
+                    elif raw_line.startswith("+"):
+                        new_rem = max(0, new_rem - 1)
+                    elif raw_line.startswith(" ") or raw_line == "":
+                        old_rem = max(0, old_rem - 1)
+                        new_rem = max(0, new_rem - 1)
+                    elif raw_line.startswith("\\"):
+                        pass
+                    else:
+                        in_hunk = False
+                    if in_hunk and old_rem == 0 and new_rem == 0:
+                        in_hunk = False
+                    if in_hunk:
+                        continue
+                if raw_line.startswith("@@"):
+                    m_hunk = _HUNK_COUNTS_RE.match(raw_line)
+                    if m_hunk:
+                        old_rem = int(m_hunk.group(2)) if m_hunk.group(2) is not None else 1
+                        new_rem = int(m_hunk.group(4)) if m_hunk.group(4) is not None else 1
+                        in_hunk = old_rem > 0 or new_rem > 0
+                    continue
+                if raw_line.startswith(("--- ", "+++ ")):
+                    item = raw_line[4:].split("\t", 1)[0].strip().strip('"')
+                    if item.startswith(("a/", "b/")):
+                        item = item[2:].strip('"')
+                    if item and item != "/dev/null":
+                        candidates.append(item)
         if not candidates:
             return None
         normalized: list[str] = []
@@ -289,7 +336,7 @@ def derive_session_rule(
         return None
 
     if tool_name in _COMMAND_TOOLS:
-        prefix = _derive_command_prefix(args.get("command"))
+        prefix = _derive_command_prefix(args.get("command"), shell=args.get("shell"))
         if prefix is None:
             return None
         return ApprovalRule(
@@ -367,7 +414,7 @@ class SessionApprovalRegistry:
             return False
 
         if tool_name in _COMMAND_TOOLS:
-            prefix = _derive_command_prefix(args.get("command"))
+            prefix = _derive_command_prefix(args.get("command"), shell=args.get("shell"))
             if prefix is None:
                 return False
             return any(
@@ -463,7 +510,7 @@ def builtin_approval_required(
             if tool_name == "run_tests":
                 return mode == "ask"
             return False
-        risk = classify_command(cmd)
+        risk = classify_command(cmd, shell=args.get("shell"))
         if risk == CommandRiskLevel.READ_ONLY:
             return False
         if risk == CommandRiskLevel.DANGEROUS:

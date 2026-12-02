@@ -398,7 +398,6 @@ export default function MetricsPage() {
               </span>
             ))}
           </div>
-          <p className="mt-3 text-meta leading-relaxed text-slate-600">{t("me.note")}</p>
         </section>
       </div>
     </div>

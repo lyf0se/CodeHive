@@ -397,9 +397,6 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
           ) : (
             <div className="px-2 py-4 text-center">
               <p className="text-meta text-slate-400">{t("mem.empty")}</p>
-              <p className="mt-1 text-micro leading-relaxed text-slate-500">
-                {t("mem.emptyHint")}
-              </p>
             </div>
           )}
         </div>
@@ -593,7 +590,6 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
           <EmptyState
             icon={Brain}
             title={t("mem.select")}
-            description={t("mem.selectHint")}
           />
         )}
       </div>
@@ -605,7 +601,6 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
           if (!open) setEditingId(null);
         }}
         title={editingId ? t("mem.editTitle") : t("mem.newTitle")}
-        description={t("mem.formHint")}
         className="max-w-2xl"
         footer={
           <>

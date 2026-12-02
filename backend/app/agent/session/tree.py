@@ -14,6 +14,7 @@ from typing import Any, Literal
 from app.ai.types import (
     AgentMessage,
     ContentBlock,
+    ImageBlock,
     TextBlock,
     ThinkingBlock,
     ToolCallBlock,
@@ -33,6 +34,14 @@ EntryKind = Literal[
 def serialize_block(block: ContentBlock) -> dict[str, Any]:
     if isinstance(block, TextBlock):
         return {"kind": "text", "text": block.text}
+    if isinstance(block, ImageBlock):
+        # 会话树日志仅持久化轻量附件引用，不把完整 Base64 字节写入 jsonl。
+        return {
+            "kind": "image",
+            "mime_type": block.mime_type,
+            "name": block.name,
+            "attachment_id": block.attachment_id,
+        }
     if isinstance(block, ThinkingBlock):
         return {"kind": "thinking", "thinking": block.thinking, "signature": block.signature}
     if isinstance(block, ToolCallBlock):
@@ -55,6 +64,13 @@ def serialize_block(block: ContentBlock) -> dict[str, Any]:
 
 def deserialize_block(raw: dict[str, Any]) -> ContentBlock:
     kind = str(raw.get("kind") or "text")
+    if kind == "image":
+        return ImageBlock(
+            mime_type=str(raw.get("mime_type") or "image/png"),
+            data="",
+            name=str(raw.get("name") or ""),
+            attachment_id=str(raw.get("attachment_id") or ""),
+        )
     if kind == "thinking":
         return ThinkingBlock(
             thinking=str(raw.get("thinking") or ""),
@@ -256,6 +272,39 @@ class SessionTree:
         path.reverse()
         return path
 
+    def last_message_entry(
+        self, *, role: str | None = None, leaf_id: str | None = None
+    ) -> SessionEntry | None:
+        """返回当前分支中最后一条消息节点（可按 role 过滤）。"""
+        for entry in reversed(self.get_branch(leaf_id)):
+            if entry.kind != "message":
+                continue
+            raw_msg = entry.payload.get("message")
+            if role is None or (isinstance(raw_msg, dict) and raw_msg.get("role") == role):
+                return entry
+        return None
+
+    def find_entry_for_db_message(
+        self, message_id: str, leaf_id: str | None = None
+    ) -> SessionEntry | None:
+        """根据数据库 Message ID 在当前分支定位对应的消息节点（兼容直写 metadata 与 db_message_link）。"""
+        target_id = str(message_id or "").strip()
+        if not target_id:
+            return None
+        branch_entries = self.get_branch(leaf_id)
+        for entry in reversed(branch_entries):
+            if entry.kind == "message":
+                raw_msg = entry.payload.get("message")
+                meta = raw_msg.get("metadata") if isinstance(raw_msg, dict) else {}
+                if isinstance(meta, dict) and str(meta.get("message_id") or "") == target_id:
+                    return entry
+            elif entry.kind == "custom" and entry.payload.get("type") == "db_message_link":
+                if str(entry.payload.get("message_id") or "") == target_id:
+                    linked_id = str(entry.payload.get("entry_id") or "")
+                    if linked_id and linked_id in self._by_id:
+                        return self._by_id[linked_id]
+        return None
+
     def build_messages(self, leaf_id: str | None = None) -> list[AgentMessage]:
         """从当前分支重建模型上下文：若存在最新 ``compaction`` 节点，则从该摘要锚点重建。"""
         branch_entries = self.get_branch(leaf_id)
@@ -273,12 +322,12 @@ class SessionTree:
             comp_entry = branch_entries[compaction_idx]
             summary = str(comp_entry.payload.get("summary") or "").strip()
             if summary:
-                messages.append(
-                    AgentMessage.reminder(
-                        f"此前对话历史已被压缩为以下工程交接摘要，请在此基础上继续工作：\n{summary}",
-                        source="compaction",
-                    )
+                comp_msg = AgentMessage.reminder(
+                    f"此前对话历史已被压缩为以下工程交接摘要，请在此基础上继续工作：\n{summary}",
+                    source="compaction",
                 )
+                comp_msg.metadata["compaction"] = True
+                messages.append(comp_msg)
             first_kept_id = str(comp_entry.payload.get("first_kept_entry_id") or "")
             kept_idx = next(
                 (i for i, e in enumerate(branch_entries) if e.id == first_kept_id),

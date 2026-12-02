@@ -298,9 +298,6 @@ export function AddWorkspaceDialog({
                 placeholder="https://github.com/spring-projects/spring-petclinic.git"
                 spellCheck={false}
               />
-              <p className="mt-1.5 text-micro leading-relaxed text-slate-600">
-                {t("dialog.repoNote")}
-              </p>
             </div>
             <div>
               <Label hint={t("common.optional")}>{t("dialog.branch")}</Label>

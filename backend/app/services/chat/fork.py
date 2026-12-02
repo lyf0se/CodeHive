@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import copy
 import uuid
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,8 +23,9 @@ async def fork_conversation(
     conversation_id: uuid.UUID,
     *,
     message_id: uuid.UUID | None = None,
+    workspace_root: Path | str | None = None,
 ) -> Conversation:
-    """复制会话（可截断到某条消息）并返回新会话。"""
+    """复制会话（可截断到某条消息）并返回新会话；若存在 JSONL 会话树则同步派生分支。"""
     original = await db.get(Conversation, conversation_id)
     if original is None or original.workspace_id != workspace_id:
         raise AppError(404, "conversation_not_found", "Conversation not found")
@@ -31,6 +34,7 @@ async def fork_conversation(
     statement = statement.order_by(Message.created_at, Message.id)
     messages = list((await db.execute(statement)).scalars().all())
 
+    cutoff: Message | None = None
     if message_id is not None:
         cutoff = next((item for item in messages if item.id == message_id), None)
         if cutoff is None:
@@ -47,24 +51,100 @@ async def fork_conversation(
     db.add(forked)
     await db.flush()
 
+    cloned_pairs: list[tuple[str, Message]] = []
     for message in messages:
-        db.add(
-            Message(
-                conversation_id=forked.id,
-                role=message.role,
-                content=message.content,
-                citations=list(message.citations or []),
-                steps=list(message.steps or []),
-                todos=list(message.todos or []),
-                changed_files=list(message.changed_files or []),
-                agent_run_id=None,
-                tokens_in=message.tokens_in,
-                tokens_out=message.tokens_out,
-                # 保留原始时间戳，分叉后的对话顺序与原会话一致。
-                created_at=message.created_at,
-                updated_at=message.updated_at,
-            )
+        cloned = Message(
+            conversation_id=forked.id,
+            role=message.role,
+            content=message.content,
+            citations=list(message.citations or []),
+            steps=list(message.steps or []),
+            todos=list(message.todos or []),
+            changed_files=list(message.changed_files or []),
+            agent_run_id=None,
+            tokens_in=0,
+            tokens_out=0,
+            # 保留原始时间戳，分叉后的对话顺序与原会话一致。
+            created_at=message.created_at,
+            updated_at=message.updated_at,
         )
+        db.add(cloned)
+        cloned_pairs.append((str(message.id), cloned))
+    await db.flush()
+    old_to_new_id = {old_id: str(cloned.id) for old_id, cloned in cloned_pairs}
     await db.commit()
     await db.refresh(forked)
+
+    if workspace_root:
+        try:
+            from app.agent.session.store import JsonlSessionStore, default_session_file
+
+            root = Path(workspace_root).resolve()
+            src_path = default_session_file(str(conversation_id), workspace_root=root)
+            if src_path.is_file() and src_path.stat().st_size > 0:
+                src_store = JsonlSessionStore(src_path, session_id=str(conversation_id))
+                branch_entries = src_store.tree.get_branch()
+                if message_id is not None:
+                    target_mid = str(message_id)
+                    cutoff_entry = src_store.tree.find_entry_for_db_message(target_mid)
+                    cutoff_idx: int | None = None
+                    if cutoff_entry is not None:
+                        cutoff_idx = next(
+                            (i for i, e in enumerate(branch_entries) if e.id == cutoff_entry.id),
+                            None,
+                        )
+                        if (
+                            cutoff_idx is not None
+                            and cutoff_idx + 1 < len(branch_entries)
+                            and branch_entries[cutoff_idx + 1].kind == "custom"
+                            and branch_entries[cutoff_idx + 1].payload.get("type") == "db_message_link"
+                            and str(branch_entries[cutoff_idx + 1].payload.get("entry_id") or "")
+                            == cutoff_entry.id
+                        ):
+                            cutoff_idx += 1
+                    else:
+                        # 兼容旧版未记录 message_id 的历史 JSONL：按截至 cutoff 的同角色序号回退定位
+                        target_role = cutoff.role if cutoff is not None else ""
+                        target_ord = sum(1 for item in messages if item.role == target_role)
+                        matched_ord = 0
+                        for idx, entry in enumerate(branch_entries):
+                            if entry.kind != "message":
+                                continue
+                            raw_msg = entry.payload.get("message") or {}
+                            if isinstance(raw_msg, dict) and raw_msg.get("role") == target_role:
+                                matched_ord += 1
+                                if matched_ord == target_ord:
+                                    cutoff_idx = idx
+                                    break
+                    branch_entries = branch_entries[: cutoff_idx + 1] if cutoff_idx is not None else []
+                if branch_entries:
+                    dst_path = default_session_file(str(forked.id), workspace_root=root)
+                    dst_store = JsonlSessionStore(dst_path, session_id=str(forked.id))
+                    old_entry_to_new: dict[str, str] = {}
+                    for entry in branch_entries:
+                        payload_copy = copy.deepcopy(entry.payload)
+                        if entry.kind == "message":
+                            raw_msg = payload_copy.get("message")
+                            if isinstance(raw_msg, dict):
+                                meta = raw_msg.get("metadata")
+                                if isinstance(meta, dict) and meta.get("message_id"):
+                                    old_mid = str(meta["message_id"])
+                                    if old_mid in old_to_new_id:
+                                        meta["message_id"] = old_to_new_id[old_mid]
+                        elif entry.kind == "custom" and payload_copy.get("type") == "db_message_link":
+                            old_mid = str(payload_copy.get("message_id") or "")
+                            if old_mid in old_to_new_id:
+                                payload_copy["message_id"] = old_to_new_id[old_mid]
+                            old_eid = str(payload_copy.get("entry_id") or "")
+                            if old_eid in old_entry_to_new:
+                                payload_copy["entry_id"] = old_entry_to_new[old_eid]
+                        elif entry.kind == "compaction":
+                            old_kept = str(payload_copy.get("first_kept_entry_id") or "")
+                            if old_kept in old_entry_to_new:
+                                payload_copy["first_kept_entry_id"] = old_entry_to_new[old_kept]
+                        created = dst_store.append(entry.kind, payload_copy)
+                        old_entry_to_new[entry.id] = created.id
+        except Exception:
+            pass
+
     return forked

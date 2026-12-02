@@ -471,15 +471,16 @@ describe("ComposerSeat", () => {
       />,
     );
 
-    // 不再渲染外部循环按钮，只在触发按钮内部显示当前思考强度只读徽标
+    // 不再渲染外部循环按钮，只在触发按钮内部显示当前思考强度纯文本标识
     expect(screen.queryByTestId("composer-thinking-cycle-btn")).toBeNull();
-    expect(screen.getByTestId("composer-active-thinking-badge")).toHaveTextContent("中");
+    expect(screen.getByTestId("composer-active-thinking-badge")).toHaveTextContent("Medium");
 
     await user.click(screen.getByTestId("composer-model-picker-trigger"));
     const popover = screen.getByTestId("composer-model-picker-popover");
     expect(popover).toHaveTextContent("200K");
     expect(popover).toHaveTextContent("ENV");
     expect(popover).toHaveTextContent("LIVE");
+    expect(popover).not.toHaveTextContent(/↑↓|Shift\+Tab/);
 
     // 验证「刷新模型」旁边不再有多余组数 2
     const refreshBtn = screen.getByTestId("composer-model-refresh-btn");
@@ -517,7 +518,7 @@ describe("ComposerSeat", () => {
     expect(screen.getByTestId("picker-model-p-anth-claude-sonnet-4-5")).toBeInTheDocument();
 
     await user.keyboard("{Enter}");
-    expect(onSelectModel).toHaveBeenCalledWith("p-anth", "anthropic", "claude-sonnet-4-5");
+    expect(onSelectModel).toHaveBeenCalledWith("p-anth", "anthropic", "claude-sonnet-4-5", "low");
   });
 
   it("支持默认隐藏 visible_in_picker=false 模型并在管理显示模式中切换显隐", async () => {
@@ -754,18 +755,350 @@ describe("ComposerSeat", () => {
     await user.click(screen.getByTestId("composer-model-picker-trigger"));
     expect(
       screen.getByTestId("picker-thinking-fixed-local-gateway-workbuddy/hy4flash-free"),
-    ).toHaveTextContent("高");
+    ).toHaveTextContent("High");
     expect(
       screen.queryByTestId("picker-thinking-toggle-local-gateway-workbuddy/hy4flash-free"),
     ).toBeNull();
 
-    // deepseek-v4.1-flash 默认展开：仅显示 关闭 / 低 / 高 / 最高，没有 中
+    // deepseek-v4.1-flash 默认展开：仅显示 Off / Low / High / Max，没有 Medium
     expect(
       screen.getByTestId("picker-thinking-local-gateway-workbuddy/deepseek-v4.1-flash-max"),
-    ).toHaveTextContent("最高");
+    ).toHaveTextContent("Max");
     expect(
       screen.queryByTestId("picker-thinking-local-gateway-workbuddy/deepseek-v4.1-flash-medium"),
     ).toBeNull();
+  });
+
+  it("支持在选择器渲染视觉徽标并通过 Shift+Tab 按模型真实支持档位循环切换思考强度", async () => {
+    const user = userEvent.setup();
+    const onSelectModelThinkingLevel = vi.fn();
+
+    render(
+      <ComposerSeat
+        input=""
+        composerRef={{ current: null }}
+        onInputChange={vi.fn()}
+        pending={false}
+        hasIndex
+        hasConversation
+        sendBehavior="queue"
+        queued={[]}
+        removeQueued={vi.fn()}
+        menu={null}
+        setMenu={vi.fn()}
+        menuIndex={0}
+        setMenuIndex={vi.fn()}
+        menuListRef={{ current: null }}
+        menuOptions={[]}
+        menuTotal={0}
+        addMenuSkills={[]}
+        onInsertCommand={vi.fn()}
+        onPickSkill={vi.fn()}
+        onPickFile={vi.fn()}
+        onOpenSkillDetail={vi.fn()}
+        onSend={vi.fn()}
+        onSendPlain={vi.fn()}
+        onInterject={vi.fn()}
+        onStop={vi.fn()}
+        promptDialog={null}
+        onPromptDialogChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        usedPct={0}
+        modelLabel="workbuddy/deepseek-v4.1-flash"
+        activeProfileId="local-gateway"
+        thinkingLevel="low"
+        onSelectModelThinkingLevel={onSelectModelThinkingLevel}
+        registryGroups={[
+          {
+            profile_id: "local-gateway",
+            name: "本地网关 (3425)",
+            provider: "custom",
+            base_url: "http://127.0.0.1:3425/v1",
+            protocol: "openai",
+            auth_type: "api_key",
+            source: "profile",
+            configured: true,
+            active: true,
+            api_key_hint: "ma••ie",
+            thinking_level: "low",
+            models: [
+              {
+                profile_id: "local-gateway",
+                profile_name: "本地网关 (3425)",
+                provider: "custom",
+                model_id: "workbuddy/deepseek-v4.1-flash",
+                label: "DeepSeek-V4.1-Flash",
+                base_url: "http://127.0.0.1:3425/v1",
+                protocol: "openai",
+                auth_type: "api_key",
+                source: "profile",
+                configured: true,
+                active: true,
+                api_key_hint: "ma••ie",
+                thinking_level: "low",
+                context_window: 1000000,
+                max_output_tokens: 128000,
+                is_reasoning: true,
+                supports_prompt_cache: false,
+                supports_vision: true,
+                input_modalities: ["text", "image"],
+                supported_thinking_levels: ["off", "low", "high", "max"],
+                visible_in_picker: true,
+              },
+            ],
+          },
+        ]}
+        onOpenContext={vi.fn()}
+        onOpenModelSettings={vi.fn()}
+      />,
+    );
+
+    const textarea = screen.getByRole("textbox");
+    await user.click(textarea);
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(onSelectModelThinkingLevel).toHaveBeenCalledWith(
+      "local-gateway",
+      "custom",
+      "workbuddy/deepseek-v4.1-flash",
+      "high",
+      true,
+    );
+
+    await user.click(screen.getByTestId("composer-model-picker-trigger"));
+    expect(
+      screen.getByTestId("picker-vision-local-gateway-workbuddy/deepseek-v4.1-flash"),
+    ).toHaveTextContent("视觉");
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(onSelectModelThinkingLevel).toHaveBeenCalledTimes(2);
+  });
+
+  it("支持图片上传按钮、粘贴图片、预览删除及非视觉模型防护提示", async () => {
+    const user = userEvent.setup();
+    const onAddImages = vi.fn();
+    const onRemoveAttachment = vi.fn();
+    const onSendPlain = vi.fn();
+
+    const { rerender } = render(
+      <ComposerSeat
+        input=""
+        composerRef={{ current: null }}
+        onInputChange={vi.fn()}
+        pending={false}
+        hasIndex
+        hasConversation
+        sendBehavior="queue"
+        queued={[]}
+        removeQueued={vi.fn()}
+        menu={null}
+        setMenu={vi.fn()}
+        menuIndex={0}
+        setMenuIndex={vi.fn()}
+        menuListRef={{ current: null }}
+        menuOptions={[]}
+        menuTotal={0}
+        addMenuSkills={[]}
+        onInsertCommand={vi.fn()}
+        onPickSkill={vi.fn()}
+        onPickFile={vi.fn()}
+        onOpenSkillDetail={vi.fn()}
+        onSend={onSendPlain}
+        onSendPlain={onSendPlain}
+        onInterject={vi.fn()}
+        onStop={vi.fn()}
+        promptDialog={null}
+        onPromptDialogChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        usedPct={0}
+        modelLabel="workbuddy/deepseek-v4.1-flash"
+        supportsVision={true}
+        attachments={[]}
+        onAddImages={onAddImages}
+        onRemoveAttachment={onRemoveAttachment}
+        onOpenContext={vi.fn()}
+        onOpenModelSettings={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId("composer-upload-image-btn")).toBeNull();
+
+    // 验证 + 号触发器存在，且加号菜单包含「图片」选项
+    const addBtn = screen.getByRole("button", { name: "添加内容或执行指令" });
+    expect(addBtn).toBeInTheDocument();
+    rerender(
+      <ComposerSeat
+        input=""
+        composerRef={{ current: null }}
+        onInputChange={vi.fn()}
+        pending={false}
+        hasIndex
+        hasConversation
+        sendBehavior="queue"
+        queued={[]}
+        removeQueued={vi.fn()}
+        menu={{ kind: "command", query: "", scope: "plus" }}
+        setMenu={vi.fn()}
+        menuIndex={0}
+        setMenuIndex={vi.fn()}
+        menuListRef={{ current: null }}
+        menuOptions={[]}
+        menuTotal={0}
+        addMenuSkills={[]}
+        onInsertCommand={vi.fn()}
+        onPickSkill={vi.fn()}
+        onPickFile={vi.fn()}
+        onOpenSkillDetail={vi.fn()}
+        onSend={onSendPlain}
+        onSendPlain={onSendPlain}
+        onInterject={vi.fn()}
+        onStop={vi.fn()}
+        promptDialog={null}
+        onPromptDialogChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        usedPct={0}
+        modelLabel="workbuddy/deepseek-v4.1-flash"
+        supportsVision={true}
+        attachments={[]}
+        onAddImages={onAddImages}
+        onRemoveAttachment={onRemoveAttachment}
+        onOpenContext={vi.fn()}
+        onOpenModelSettings={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("图片")).toBeInTheDocument();
+
+    const fileInput = screen.getByTestId("composer-image-input") as HTMLInputElement;
+    const pngFile = new File(["fake-png"], "demo.png", { type: "image/png" });
+    await user.upload(fileInput, pngFile);
+    expect(onAddImages).toHaveBeenCalledTimes(1);
+
+    // 粘贴图片事件触发上传回调
+    const textarea = screen.getByRole("textbox");
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        items: [
+          {
+            kind: "file",
+            type: "image/png",
+            getAsFile: () => pngFile,
+          },
+        ],
+      },
+    });
+    expect(onAddImages).toHaveBeenCalledTimes(2);
+
+    // 有待发附件、无文本时，视觉模型允许直接发送；缩略图位于输入框上方且支持点击预览
+    const attachments = [
+      {
+        id: "att-1",
+        name: "demo.png",
+        mime_type: "image/png",
+        size_bytes: 120,
+        url: "/api/workspaces/w/chat/attachments/att-1",
+        preview_url: "data:image/png;base64,AAA",
+      },
+    ];
+    rerender(
+      <ComposerSeat
+        input=""
+        composerRef={{ current: null }}
+        onInputChange={vi.fn()}
+        pending={false}
+        hasIndex
+        hasConversation
+        sendBehavior="queue"
+        queued={[]}
+        removeQueued={vi.fn()}
+        menu={null}
+        setMenu={vi.fn()}
+        menuIndex={0}
+        setMenuIndex={vi.fn()}
+        menuListRef={{ current: null }}
+        menuOptions={[]}
+        menuTotal={0}
+        addMenuSkills={[]}
+        onInsertCommand={vi.fn()}
+        onPickSkill={vi.fn()}
+        onPickFile={vi.fn()}
+        onOpenSkillDetail={vi.fn()}
+        onSend={onSendPlain}
+        onSendPlain={onSendPlain}
+        onInterject={vi.fn()}
+        onStop={vi.fn()}
+        promptDialog={null}
+        onPromptDialogChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        usedPct={0}
+        modelLabel="workbuddy/deepseek-v4.1-flash"
+        supportsVision={true}
+        attachments={attachments}
+        onAddImages={onAddImages}
+        onRemoveAttachment={onRemoveAttachment}
+        onOpenContext={vi.fn()}
+        onOpenModelSettings={vi.fn()}
+      />,
+    );
+    const bar = screen.getByTestId("composer-attachments-bar");
+    expect(bar).toBeInTheDocument();
+    // 确认预览条位于聊天框容器外上方（与 textarea 所在容器为兄弟前后关系）
+    const boxPos = bar.compareDocumentPosition(screen.getByRole("textbox"));
+    expect(boxPos & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await user.click(screen.getByTestId("composer-attachment-preview-att-1"));
+    expect(screen.getByTestId("composer-image-lightbox")).toBeInTheDocument();
+    await user.click(screen.getByTestId("composer-image-lightbox-close"));
+    expect(screen.queryByTestId("composer-image-lightbox")).toBeNull();
+
+    const sendBtn = screen.getByRole("button", { name: "发送" });
+    expect(sendBtn).toBeEnabled();
+    await user.click(sendBtn);
+    expect(onSendPlain).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByTestId("composer-attachment-remove-att-1"));
+    expect(onRemoveAttachment).toHaveBeenCalledWith("att-1");
+
+    // 切到非视觉模型后显示警示并禁用发送按钮
+    rerender(
+      <ComposerSeat
+        input="看看图"
+        composerRef={{ current: null }}
+        onInputChange={vi.fn()}
+        pending={false}
+        hasIndex
+        hasConversation
+        sendBehavior="queue"
+        queued={[]}
+        removeQueued={vi.fn()}
+        menu={null}
+        setMenu={vi.fn()}
+        menuIndex={0}
+        setMenuIndex={vi.fn()}
+        menuListRef={{ current: null }}
+        menuOptions={[]}
+        menuTotal={0}
+        addMenuSkills={[]}
+        onInsertCommand={vi.fn()}
+        onPickSkill={vi.fn()}
+        onPickFile={vi.fn()}
+        onOpenSkillDetail={vi.fn()}
+        onSend={onSendPlain}
+        onSendPlain={onSendPlain}
+        onInterject={vi.fn()}
+        onStop={vi.fn()}
+        promptDialog={null}
+        onPromptDialogChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        usedPct={0}
+        modelLabel="deepseek-reasoner"
+        supportsVision={false}
+        attachments={attachments}
+        onAddImages={onAddImages}
+        onRemoveAttachment={onRemoveAttachment}
+        onOpenContext={vi.fn()}
+        onOpenModelSettings={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("composer-vision-warning")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
   });
 });
 

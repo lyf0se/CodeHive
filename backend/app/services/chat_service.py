@@ -21,6 +21,7 @@ from .chat.persist import (
     _save_assistant,
     conversation_context,
     delete_conversation,
+    follow_up,
     interject,
     list_conversations,
     list_messages,
@@ -28,6 +29,7 @@ from .chat.persist import (
     rename_conversation,
     set_conversation_archived,
     trim_history,
+    update_conversation_model,
 )
 from .chat.prepare import (
     COMPACT_BATCH,
@@ -99,6 +101,7 @@ __all__ = [
     "default_chat_registry",
     "delete_conversation",
     "export_conversation",
+    "follow_up",
     "fork_conversation",
     "interject",
     "list_conversations",
@@ -111,4 +114,5 @@ __all__ = [
     "set_conversation_goal",
     "stream_answer",
     "trim_history",
+    "update_conversation_model",
 ]

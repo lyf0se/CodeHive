@@ -19,7 +19,7 @@ import { Modal } from "@/components/ui/Modal";
 import { PaneHeader, PaneHeaderButton } from "@/components/ui/PaneHeader";
 import { api } from "@/lib/api";
 import { useI18n } from "@/i18n";
-import type { Citation, ThinkingLevel } from "@/lib/types";
+import type { Citation, Conversation, ThinkingLevel } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useChatCommands } from "@/store/chatCommands";
 import { useChatDraftStore } from "@/store/chatDraft";
@@ -175,6 +175,12 @@ export function AiPanel({
   const handleSend = () => {
     const trimmed = input.trim();
 
+    if (attachments.length > 0 && effectiveSupportsVision === false) {
+      toast.error(t("chat.visionNotSupportedWarning"));
+      return;
+    }
+    if (uploadingAttachments) return;
+
     // 1. 如果激活了 goal 目标胶囊：以 Coding Agent 主会话长程推进（不发废弃 /agent-runs）
     if (composerMode?.type === "goal") {
       if (!trimmed) return;
@@ -185,7 +191,7 @@ export function AiPanel({
           .setConversationGoal(workspaceId, conversationId, trimmed)
           .catch(() => {});
       }
-      void send(trimmed);
+      void send(trimmed, { includeAttachments: true });
       return;
     }
 
@@ -195,7 +201,7 @@ export function AiPanel({
       const skillName = composerMode.name;
       setInput("");
       setComposerMode(null);
-      void send(`/${skillName} ${trimmed}`);
+      void send(`/${skillName} ${trimmed}`, { includeAttachments: true });
       return;
     }
 
@@ -204,11 +210,11 @@ export function AiPanel({
       if (!trimmed) return;
       setInput("");
       setComposerMode(null);
-      void send(`/plan ${trimmed}`);
+      void send(`/plan ${trimmed}`, { includeAttachments: true });
       return;
     }
 
-    if (!trimmed) return;
+    if (!trimmed && attachments.length === 0) return;
 
     // 4. 用户键盘键入的 /goal
     const goalMatch = /^\/(?:goal|目标)(?:\s+([\s\S]*))?$/i.exec(trimmed);
@@ -221,7 +227,7 @@ export function AiPanel({
             .setConversationGoal(workspaceId, conversationId, goalText)
             .catch(() => {});
         }
-        void send(goalText);
+        void send(goalText, { includeAttachments: true });
         return;
       }
       setComposerMode({ type: "goal" });
@@ -265,6 +271,9 @@ export function AiPanel({
 
   // 命令的实际执行体。
   const onAddAction = (action: AddMenuAction) => {
+    if (action === "image") {
+      return;
+    }
     if (action === "file") {
       setInput((prev) => (prev ? (prev.endsWith(" ") ? `${prev}@` : `${prev} @`) : "@"));
       setMenu({ kind: "file", query: "" });
@@ -304,6 +313,9 @@ export function AiPanel({
           if (result.compacted) {
             toast.success(t("chat.compacted", { count: result.compacted }));
             queryClient.invalidateQueries({ queryKey: ["messages", workspaceId] });
+            queryClient.invalidateQueries({
+              queryKey: ["context", workspaceId, conversationId],
+            });
           } else {
             toast.info(t("chat.compactTooShort"));
           }
@@ -347,6 +359,10 @@ export function AiPanel({
     messages,
     input,
     setInput,
+    attachments,
+    uploadingAttachments,
+    addImageFiles,
+    removeAttachment,
     pending,
     hasEarlier,
     loadingEarlier,
@@ -566,6 +582,108 @@ export function AiPanel({
     },
     onError: (error: Error) => toast.error(error.message),
   });
+  const switchConversationModel = useMutation({
+    mutationFn: ({
+      targetConversationId,
+      profileId,
+      provider,
+      modelId,
+      thinkingLevel,
+    }: {
+      targetConversationId: string;
+      profileId?: string;
+      provider?: string;
+      modelId: string;
+      thinkingLevel?: ThinkingLevel;
+      silent?: boolean;
+    }) =>
+      api.updateConversationModel(workspaceId, targetConversationId, {
+        ...(profileId ? { profile_id: profileId } : {}),
+        ...(provider ? { provider } : {}),
+        model: modelId,
+        ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
+      }),
+    onSuccess: (updated, variables) => {
+      queryClient.setQueriesData<Conversation[]>(
+        { queryKey: ["conversations", workspaceId] },
+        (prev) => {
+          if (!prev) return prev;
+          return prev.map((item) =>
+            item.id === updated.id ? { ...item, ...updated } : item,
+          );
+        },
+      );
+      queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
+      queryClient.invalidateQueries({
+        queryKey: ["context", workspaceId, variables.targetConversationId],
+      });
+      if (!variables.silent) {
+        toast.success(
+          t("chat.modelSwitched", { model: updated.model_id ?? variables.modelId }),
+        );
+      }
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  const activeConversation = conversationId
+    ? conversationById.get(conversationId)
+    : undefined;
+  const hasBoundModel = Boolean(
+    activeConversation &&
+      (activeConversation.model_id ||
+        activeConversation.model_profile_id ||
+        activeConversation.model_provider),
+  );
+  const effectiveModelLabel = hasBoundModel
+    ? activeConversation?.model_id || undefined
+    : aiConfig.data?.llm?.model;
+  const effectiveProfileId = hasBoundModel
+    ? activeConversation?.model_profile_id || undefined
+    : aiConfig.data?.llm?.profile_id;
+  const effectiveProvider = hasBoundModel
+    ? activeConversation?.model_provider || undefined
+    : aiConfig.data?.llm?.provider;
+  const effectiveThinkingLevel = hasBoundModel
+    ? activeConversation?.thinking_level || undefined
+    : aiConfig.data?.llm?.thinking_level;
+  const effectiveSupportedThinkingLevels = useMemo(() => {
+    const groups = aiRegistry.data?.groups;
+    if (groups && effectiveModelLabel) {
+      for (const group of groups) {
+        if (effectiveProfileId && group.profile_id !== effectiveProfileId) continue;
+        const found = group.models.find((m) => m.model_id === effectiveModelLabel);
+        if (found?.supported_thinking_levels?.length) {
+          return found.supported_thinking_levels;
+        }
+      }
+    }
+    return aiConfig.data?.llm?.supported_thinking_levels;
+  }, [
+    aiRegistry.data?.groups,
+    effectiveModelLabel,
+    effectiveProfileId,
+    aiConfig.data?.llm?.supported_thinking_levels,
+  ]);
+  const effectiveSupportsVision = useMemo(() => {
+    const groups = aiRegistry.data?.groups;
+    if (groups && effectiveModelLabel) {
+      for (const group of groups) {
+        if (effectiveProfileId && group.profile_id !== effectiveProfileId) continue;
+        const found = group.models.find((m) => m.model_id === effectiveModelLabel);
+        if (found && typeof found.supports_vision === "boolean") {
+          return found.supports_vision;
+        }
+      }
+    }
+    return aiConfig.data?.llm?.supports_vision;
+  }, [
+    aiRegistry.data?.groups,
+    effectiveModelLabel,
+    effectiveProfileId,
+    aiConfig.data?.llm?.supports_vision,
+  ]);
+
   const context = useQuery({
     queryKey: ["context", workspaceId, conversationId],
     queryFn: () => api.contextStats(workspaceId, conversationId!),
@@ -782,15 +900,19 @@ export function AiPanel({
       scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 280;
   };
 
+  const tabSwitchEpochRef = useRef(0);
+
   const switchTab = async (id: string) => {
     if (id === conversationId || pending) return;
+    const switchEpoch = ++tabSwitchEpochRef.current;
     const currentKey = conversationId ?? NEW_DRAFT_KEY;
     draftsRef.current[currentKey] = input;
     const nextDraft = draftsRef.current[id] ?? "";
     scrollPositionsRef.current[currentKey] =
       scrollerRef.current?.scrollTop ?? 0;
     restoreScrollRef.current = id;
-    await openConversation(id);
+    const opened = await openConversation(id);
+    if (!opened || switchEpoch !== tabSwitchEpochRef.current) return;
     draftsRef.current[id] = nextDraft;
     setInput(nextDraft);
   };
@@ -808,16 +930,26 @@ export function AiPanel({
     }
   };
 
-  // 监听器用 ref 拿最新的 closeTab，避免 useCallback 依赖链一路蔓延。
+  // 监听器用 ref 拿最新的 closeTab 与 handleNewSession，避免 useCallback 依赖链一路蔓延。
   const closeTabRef = useRef(closeTab);
   closeTabRef.current = closeTab;
+
+  const handleNewSession = () => {
+    const currentKey = conversationId ?? NEW_DRAFT_KEY;
+    draftsRef.current[currentKey] = input;
+    scrollPositionsRef.current[currentKey] =
+      scrollerRef.current?.scrollTop ?? 0;
+    startNewSession();
+  };
+  const handleNewSessionRef = useRef(handleNewSession);
+  handleNewSessionRef.current = handleNewSession;
 
   // 全局快捷键派发的会话动作（注册表在 lib/shortcuts.ts）。
   useEffect(() => {
     const handler = (event: Event) => {
       const command = (event as CustomEvent<string>).detail;
       if (command === "newConversation") {
-        startNewSession();
+        handleNewSessionRef.current();
         return;
       }
       if (!conversationId) return;
@@ -830,20 +962,13 @@ export function AiPanel({
       } else if (command === "renameConversation") {
         const list = conversations.data ?? [];
         const active = list.find((item) => item.id === conversationId);
+        setRenameTitle(active?.title ?? "");
         setRenameTarget({ id: conversationId, title: active?.title ?? "" });
       }
     };
     window.addEventListener("codehive:command", handler);
     return () => window.removeEventListener("codehive:command", handler);
-  }, [conversationId, conversations.data, startNewSession, archiveSession, forkSession, setRenameTarget, openConversation]);
-
-  const handleNewSession = () => {
-    const currentKey = conversationId ?? NEW_DRAFT_KEY;
-    draftsRef.current[currentKey] = input;
-    scrollPositionsRef.current[currentKey] =
-      scrollerRef.current?.scrollTop ?? 0;
-    startNewSession();
-  };
+  }, [conversationId, conversations.data, archiveSession, forkSession, setRenameTarget, openConversation]);
 
   const lastNewSessionTick = useRef(newSessionTick);
 
@@ -894,7 +1019,15 @@ export function AiPanel({
   };
 
   const pickFile = (path: string) => {
-    setInput((value) => value.replace(/@([\w./-]*)$/, `@${path} `));
+    const caret = composerRef.current?.selectionStart ?? input.length;
+    setInput((value) => {
+      const pos = Math.min(caret, value.length);
+      const before = value.slice(0, pos);
+      const after = value.slice(pos);
+      const replacedBefore = before.replace(/@([\w./-]*)$/, `@${path} `);
+      if (replacedBefore !== before) return `${replacedBefore}${after}`;
+      return value.replace(/@([\w./-]*)$/, `@${path} `);
+    });
     setMenu(null);
   };
 
@@ -1130,7 +1263,9 @@ export function AiPanel({
           branch: git.data?.available ? git.data.branch : undefined,
           changesCount: workspaceChanges.length,
           suggestions,
-          onOpenConversation: openConversation,
+          onOpenConversation: async (id) => {
+            await openConversation(id);
+          },
           onSend: send,
         }}
       />
@@ -1139,8 +1274,14 @@ export function AiPanel({
         input={input}
         composerRef={composerRef}
         onInputChange={handleComposerChange}
+        attachments={attachments}
+        uploadingAttachments={uploadingAttachments}
+        onAddImages={(files) => void addImageFiles(files)}
+        onRemoveAttachment={removeAttachment}
+        supportsVision={effectiveSupportsVision}
         pending={pending}
         hasIndex={hasIndex}
+        conversationId={conversationId}
         hasConversation={Boolean(conversationId)}
         sendBehavior={sendBehavior}
         queued={queued}
@@ -1172,25 +1313,70 @@ export function AiPanel({
         activeMode={composerMode}
         onClearMode={handleClearMode}
         usedPct={usedPct}
-        modelLabel={aiConfig.data?.llm?.model}
-        activeProfileId={aiConfig.data?.llm?.profile_id}
+        modelLabel={effectiveModelLabel}
+        activeProfileId={effectiveProfileId}
         llmProfiles={aiConfig.data?.llm_profiles ?? []}
         registryGroups={aiRegistry.data?.groups}
-        thinkingLevel={aiConfig.data?.llm?.thinking_level}
-        supportedThinkingLevels={aiConfig.data?.llm?.supported_thinking_levels}
-        onSelectModel={(profileId, provider, modelId, nextThinking) =>
-          switchChatModel.mutate({ profileId, provider, modelId, thinkingLevel: nextThinking })
-        }
-        onSelectThinkingLevel={(level) =>
+        thinkingLevel={effectiveThinkingLevel}
+        supportedThinkingLevels={effectiveSupportedThinkingLevels}
+        onSelectModel={(profileId, provider, modelId, nextThinking) => {
+          if (conversationId && typeof api.updateConversationModel === "function") {
+            switchConversationModel.mutate({
+              targetConversationId: conversationId,
+              profileId,
+              provider,
+              modelId,
+              thinkingLevel: nextThinking,
+            });
+            return;
+          }
+          switchChatModel.mutate({
+            profileId,
+            provider,
+            modelId,
+            thinkingLevel: nextThinking,
+          });
+        }}
+        onSelectThinkingLevel={(level) => {
+          if (
+            conversationId &&
+            typeof api.updateConversationModel === "function" &&
+            effectiveModelLabel
+          ) {
+            switchConversationModel.mutate({
+              targetConversationId: conversationId,
+              profileId: effectiveProfileId ?? "",
+              provider: effectiveProvider ?? "",
+              modelId: effectiveModelLabel,
+              thinkingLevel: level,
+              silent: true,
+            });
+            return;
+          }
           switchChatModel.mutate({
             profileId: aiConfig.data?.llm?.profile_id ?? "",
             provider: aiConfig.data?.llm?.provider ?? "",
             modelId: aiConfig.data?.llm?.model ?? "",
             thinkingLevel: level,
             silent: true,
-          })
-        }
-        onSelectModelThinkingLevel={(profileId, provider, modelId, level, isActive) =>
+          });
+        }}
+        onSelectModelThinkingLevel={(profileId, provider, modelId, level, isActive) => {
+          if (
+            isActive &&
+            conversationId &&
+            typeof api.updateConversationModel === "function"
+          ) {
+            switchConversationModel.mutate({
+              targetConversationId: conversationId,
+              profileId,
+              provider,
+              modelId,
+              thinkingLevel: level,
+              silent: true,
+            });
+            return;
+          }
           switchChatModel.mutate({
             profileId,
             provider,
@@ -1198,8 +1384,8 @@ export function AiPanel({
             thinkingLevel: level,
             activate: isActive,
             silent: true,
-          })
-        }
+          });
+        }}
         onRefreshModels={() => refreshRegistry.mutate()}
         refreshingModels={refreshRegistry.isPending}
         onToggleModelVisibility={(profileId, modelId, visible) =>

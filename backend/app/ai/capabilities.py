@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from app.ai.model_directory import (
     DEFAULT_CONTEXT_TOKENS,
@@ -87,6 +87,118 @@ _PROMPT_CACHE_MODEL_RE = re.compile(
 _PROMPT_CACHE_PROVIDERS = frozenset(
     {"anthropic", "claude", "openai", "deepseek", "gemini", "google"}
 )
+_VISION_INPUT_MODEL_RE = re.compile(
+    r"vl|vision|4o|omni|gemini|claude|gpt-4\.1|gpt-5|kimi-k2\.5|glm-4\.6v|mimo|hy4flash|deepseek-v4",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ModelPricing:
+    """单次调用 Token 计费单价（美元 / Token）。"""
+
+    input_per_token: float = 0.0
+    output_per_token: float = 0.0
+    cache_read_per_token: float = 0.0
+    cache_write_per_token: float = 0.0
+
+    def to_dict(self) -> dict[str, float]:
+        return {
+            "input_per_token": self.input_per_token,
+            "output_per_token": self.output_per_token,
+            "cache_read_per_token": self.cache_read_per_token,
+            "cache_write_per_token": self.cache_write_per_token,
+        }
+
+
+def _non_negative_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    if parsed < 0:
+        return None
+    return parsed
+
+
+def _first_non_none(*values: float | None) -> float | None:
+    """按顺序返回首个非 None 值，确保显式 0.0 免费定价不会被误当作 falsy 跳过。"""
+    for val in values:
+        if val is not None:
+            return val
+    return None
+
+
+def parse_model_pricing(raw: Mapping[str, Any] | ModelPricing | None) -> ModelPricing | None:
+    """兼容 OpenRouter/网关 `prompt`/`completion` 或标准 `input_per_token` 计费字典。"""
+    if raw is None:
+        return None
+    if isinstance(raw, ModelPricing):
+        return raw
+    if not isinstance(raw, Mapping):
+        return None
+    inp = _first_non_none(
+        _non_negative_float(raw.get("input_per_token")),
+        _non_negative_float(raw.get("input")),
+        _non_negative_float(raw.get("prompt")),
+    )
+    out = _first_non_none(
+        _non_negative_float(raw.get("output_per_token")),
+        _non_negative_float(raw.get("output")),
+        _non_negative_float(raw.get("completion")),
+    )
+    cr = _first_non_none(
+        _non_negative_float(raw.get("cache_read_per_token")),
+        _non_negative_float(raw.get("cache_read")),
+        _non_negative_float(raw.get("input_cache_read")),
+    )
+    cw = _first_non_none(
+        _non_negative_float(raw.get("cache_write_per_token")),
+        _non_negative_float(raw.get("cache_write")),
+        _non_negative_float(raw.get("input_cache_write")),
+    )
+    if inp is None and out is None and cr is None and cw is None:
+        return None
+    return ModelPricing(
+        input_per_token=float(inp if inp is not None else 0.0),
+        output_per_token=float(out if out is not None else 0.0),
+        cache_read_per_token=float(cr if cr is not None else 0.0),
+        cache_write_per_token=float(cw if cw is not None else 0.0),
+    )
+
+
+def calculate_usage_cost(
+    pricing: ModelPricing | Mapping[str, Any] | None,
+    *,
+    input_tokens: int,
+    output_tokens: int,
+    cache_read_tokens: int = 0,
+    cache_write_tokens: int = 0,
+) -> dict[str, float]:
+    """根据单价与用量计算精确开销（美元，保留 6 位小数）。"""
+    resolved = parse_model_pricing(pricing)
+    if resolved is None:
+        return {
+            "input_cost": 0.0,
+            "output_cost": 0.0,
+            "cache_read_cost": 0.0,
+            "cache_write_cost": 0.0,
+            "total_cost": 0.0,
+        }
+    inp_cost = max(0, int(input_tokens)) * resolved.input_per_token
+    out_cost = max(0, int(output_tokens)) * resolved.output_per_token
+    cr_cost = max(0, int(cache_read_tokens)) * resolved.cache_read_per_token
+    cw_cost = max(0, int(cache_write_tokens)) * resolved.cache_write_per_token
+    total = inp_cost + out_cost + cr_cost + cw_cost
+    return {
+        "input_cost": round(inp_cost, 6),
+        "output_cost": round(out_cost, 6),
+        "cache_read_cost": round(cr_cost, 6),
+        "cache_write_cost": round(cw_cost, 6),
+        "total_cost": round(total, 6),
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +212,13 @@ class ModelCapabilities:
     supports_parallel_tool_calls: bool
     supported_thinking_levels: tuple[ThinkingLevel, ...] = ("off",)
     thinking_level_map: ThinkingLevelMap | None = None
+    input_modalities: tuple[str, ...] = ("text",)
+    pricing: ModelPricing | None = None
+    supports_adaptive_thinking: bool = False
+
+    @property
+    def supports_vision(self) -> bool:
+        return "image" in self.input_modalities
 
 
 _EFFORT_LEVEL_NAMES: tuple[ThinkingLevel, ...] = (
@@ -242,6 +361,12 @@ def _resolve_max_output_tokens(
     return max(DEFAULT_CODING_MIN_OUTPUT_TOKENS, suggested)
 
 
+_ADAPTIVE_THINKING_MODEL_RE = re.compile(
+    r"claude[-_]?(?:opus|sonnet)[-_]?4[-_.]?6",
+    re.IGNORECASE,
+)
+
+
 def resolve_capabilities(
     model: str,
     *,
@@ -252,6 +377,9 @@ def resolve_capabilities(
     catalog_reasoning: bool | None = None,
     catalog_thinking_level_map: Mapping[str, str | None] | None = None,
     catalog_reasoning_levels: Sequence[str] | None = None,
+    catalog_input_modalities: Sequence[str] | None = None,
+    catalog_pricing: Mapping[str, Any] | ModelPricing | None = None,
+    catalog_adaptive_thinking: bool | None = None,
 ) -> ModelCapabilities:
     """结合模型目录元数据与命名特征推导模型能力画像。"""
     normalized_model = (model or "").strip()
@@ -275,8 +403,26 @@ def resolve_capabilities(
     )
     supports_cache = _supports_prompt_cache(normalized_model, provider, protocol)
     supports_parallel = _supports_parallel_tool_calls(normalized_model)
-
     supported_thinking = get_supported_thinking_levels(is_reasoning, effective_map)
+
+    if catalog_input_modalities:
+        cleaned_mods = tuple(
+            dict.fromkeys(
+                str(m).strip().lower() for m in catalog_input_modalities if str(m or "").strip()
+            )
+        )
+        input_modalities = cleaned_mods or ("text",)
+    elif normalized_model and _VISION_INPUT_MODEL_RE.search(normalized_model):
+        input_modalities = ("text", "image")
+    else:
+        input_modalities = ("text",)
+
+    pricing = parse_model_pricing(catalog_pricing)
+    supports_adaptive = (
+        bool(catalog_adaptive_thinking)
+        if catalog_adaptive_thinking is not None
+        else bool(normalized_model and _ADAPTIVE_THINKING_MODEL_RE.search(normalized_model))
+    )
 
     return ModelCapabilities(
         context_window=context_window,
@@ -286,4 +432,7 @@ def resolve_capabilities(
         supports_parallel_tool_calls=supports_parallel,
         supported_thinking_levels=supported_thinking,
         thinking_level_map=effective_map,
+        input_modalities=input_modalities,
+        pricing=pricing,
+        supports_adaptive_thinking=supports_adaptive,
     )

@@ -7,12 +7,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
 
 from app.agent.agent import AgentRuntime
-from app.agent.events import MessageEndEvent, ToolExecutionEndEvent
+from app.agent.events import ErrorEvent, MessageEndEvent, ToolExecutionEndEvent
 from app.agent.extensions.api import Extension, ExtensionAPI, ExtensionContext
 from app.agent.tools.base import ToolDefinition, ToolExecutionResult, ToolRegistry
 from app.agent.tools.core_tools import create_core_tools
@@ -117,6 +118,7 @@ async def run_subagent_task(
     *,
     task: str,
     workspace_root: Path,
+    workspace_root_origin: Path | None = None,
     provider: ModelProvider,
     agent_type: str = "explorer",
     context: str = "",
@@ -124,6 +126,7 @@ async def run_subagent_task(
     index_job_id: Any | None = None,
     conversation_id: str = "",
     max_rounds: int = SUBAGENT_MAX_ROUNDS,
+    abort_event: asyncio.Event | None = None,
 ) -> dict[str, Any]:
     """运行隔离只读子代理并返回结论与压缩统计指标。"""
     role_key = str(agent_type or "explorer").strip().lower()
@@ -155,38 +158,64 @@ async def run_subagent_task(
     rejected_tools: list[str] = []
     steps: list[dict[str, str]] = []
     final_text = ""
+    last_error = ""
 
-    async for ev in runtime.prompt(
-        prompt_text,
-        approval_mode="full",
-        plan_mode=True,
-        allowed_tools=list(SUBAGENT_READONLY_TOOLS),
-        persist_user_to_session=False,
-        db=db,
-        index_job_id=index_job_id,
-    ):
-        if isinstance(ev, MessageEndEvent):
-            rounds += 1
-            txt = ev.message.text_content().strip()
-            if txt:
-                final_text = txt
-        elif isinstance(ev, ToolExecutionEndEvent):
-            tool_calls += 1
-            raw_chars += len(ev.result.content or "")
-            if ev.result.is_error and "unknown tool:" in (ev.result.content or ""):
-                rejected_tools.append(ev.tool_call.name)
-            steps.append(
-                {
-                    "tool": ev.tool_call.name,
-                    "summary": _summarize_step_result(ev.result.content or "", ev.result.is_error),
-                }
-            )
+    watch_abort_task: asyncio.Task[None] | None = None
+    if abort_event is not None:
+        if abort_event.is_set():
+            runtime.abort()
+        else:
+            async def _bridge_abort() -> None:
+                await abort_event.wait()
+                runtime.abort()
+
+            watch_abort_task = asyncio.create_task(_bridge_abort())
+
+    try:
+        async for ev in runtime.prompt(
+            prompt_text,
+            approval_mode="full",
+            plan_mode=True,
+            allowed_tools=list(SUBAGENT_READONLY_TOOLS),
+            persist_user_to_session=False,
+            db=db,
+            index_job_id=index_job_id,
+            workspace_root_origin=workspace_root_origin,
+        ):
+            if isinstance(ev, MessageEndEvent):
+                rounds += 1
+                txt = ev.message.text_content().strip()
+                if txt:
+                    final_text = txt
+            elif isinstance(ev, ToolExecutionEndEvent):
+                tool_calls += 1
+                raw_chars += len(ev.result.content or "")
+                if ev.result.is_error and "unknown tool:" in (ev.result.content or ""):
+                    rejected_tools.append(ev.tool_call.name)
+                steps.append(
+                    {
+                        "tool": ev.tool_call.name,
+                        "summary": _summarize_step_result(
+                            ev.result.content or "", ev.result.is_error
+                        ),
+                    }
+                )
+            elif isinstance(ev, ErrorEvent):
+                last_error = str(ev.error or "subagent error")
+    finally:
+        if watch_abort_task is not None:
+            watch_abort_task.cancel()
+            try:
+                await watch_abort_task
+            except (asyncio.CancelledError, Exception):
+                pass
 
     summary = final_text[:SUBAGENT_MAX_OUTPUT_CHARS]
     summary_chars = len(summary)
     compression_ratio = round(raw_chars / max(1, summary_chars), 2) if raw_chars else 1.0
-    return {
-        "ok": True,
+    ok = not last_error or bool(summary)
+    payload: dict[str, Any] = {
+        "ok": ok,
         "agent_type": role_key,
         "summary": summary,
         "rounds": rounds,
@@ -197,6 +226,9 @@ async def run_subagent_task(
         "rejected_tools": rejected_tools,
         "steps": steps,
     }
+    if last_error:
+        payload["error"] = last_error
+    return payload
 
 
 async def _exec_run_subagent(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
@@ -213,13 +245,17 @@ async def _exec_run_subagent(args: dict[str, Any], ctx: ExtensionContext) -> Too
     res = await run_subagent_task(
         task=task,
         workspace_root=ctx.workspace_root,
+        workspace_root_origin=ctx.trust_root,
         provider=provider,
         agent_type=agent_type,
         context=context,
         db=ctx.db,
         index_job_id=ctx.index_job_id,
         conversation_id=ctx.conversation_id,
+        abort_event=getattr(ctx, "abort_event", None),
     )
+    if not res.get("ok") and res.get("error"):
+        return ToolExecutionResult.error_json(str(res["error"]), details=res)
     return ToolExecutionResult.ok_json(res)
 
 

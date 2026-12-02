@@ -171,9 +171,6 @@ export function MessageList({
                 })}
               </div>
             </div>
-            <p className="px-0.5 text-tiny leading-relaxed text-slate-500">
-              {t("chat.homeHint")}
-            </p>
           </div>
         ) : (
           <div className="space-y-4">
@@ -195,6 +192,13 @@ export function MessageList({
                 index === messages.length - 1 &&
                 !message.streaming &&
                 !pending;
+              const prevMessage = index > 0 ? messages[index - 1] : undefined;
+              const triggeredByPlanCmd =
+                prevMessage?.role === "user" &&
+                /^\/(?:plan|计划)(?:\s+|$)/i.test(prevMessage.content.trim());
+              const allowPlanApproval = Boolean(
+                isLastAssistant && (canApprovePlan || triggeredByPlanCmd),
+              );
               return (
                 <MessageRow
                   key={message.id}
@@ -212,7 +216,7 @@ export function MessageList({
                   onOpenFile={onOpenFile}
                   onOpenRun={onOpenRun}
                   onProceedPlan={isLastAssistant ? onProceedPlan : undefined}
-                  canApprovePlan={Boolean(canApprovePlan && isLastAssistant)}
+                  canApprovePlan={allowPlanApproval}
                   onRestoreCheckpoint={onRestoreCheckpoint}
                 />
               );

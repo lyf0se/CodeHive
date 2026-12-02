@@ -90,18 +90,37 @@ export function comboFromEvent(event: KeyboardEvent): string {
   return parts.join("+");
 }
 
-/** 展示形式："Ctrl+Alt+P" → "Ctrl + Alt + P"。 */
+function splitCombo(combo: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  for (let i = 0; i < combo.length; i += 1) {
+    const ch = combo[i];
+    if (ch === "+") {
+      if (current.trim()) {
+        parts.push(current.trim());
+        current = "";
+      } else if (i === combo.length - 1 || combo[i + 1] === "+") {
+        parts.push("+");
+        current = "";
+        if (combo[i + 1] === "+") i += 1;
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) parts.push(current.trim());
+  return parts;
+}
+
+/** 展示形式："Ctrl+Alt+P" → "Ctrl + Alt + P"；兼容字面 "+" 键。 */
 export function formatCombo(combo: string): string {
   if (!combo) return "";
-  return combo.split("+").join(" + ");
+  return splitCombo(combo).join(" + ");
 }
 
 /** 比较事件与绑定是否一致（大小写与修饰键顺序无关）。 */
 function normalize(combo: string): string {
-  return combo
-    .split("+")
-    .map((part) => part.trim())
-    .filter(Boolean)
+  return splitCombo(combo)
     .map((part) => (part.length === 1 ? part.toUpperCase() : part.toLowerCase()))
     .sort()
     .join("+");

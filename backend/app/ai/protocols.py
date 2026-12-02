@@ -92,6 +92,78 @@ def _apply_auth_headers(
     return merged
 
 
+def _to_anthropic_blocks(content: Any) -> list[dict[str, Any]]:
+    if isinstance(content, list):
+        out: list[dict[str, Any]] = []
+        for item in content:
+            if isinstance(item, dict):
+                out.append(dict(item))
+            elif item is not None:
+                out.append({"type": "text", "text": str(item)})
+        return out or [{"type": "text", "text": " "}]
+    if isinstance(content, str):
+        return [{"type": "text", "text": content or " "}]
+    return [{"type": "text", "text": str(content) if content is not None else " "}]
+
+
+def _append_anthropic_msg(
+    converted: list[dict[str, Any]], role: str, content: list[dict[str, Any]] | str
+) -> None:
+    norm_role = "assistant" if role == "assistant" else "user"
+    new_blocks = _to_anthropic_blocks(content)
+    if converted and converted[-1]["role"] == norm_role:
+        prev = _to_anthropic_blocks(converted[-1].get("content"))
+        converted[-1]["content"] = prev + new_blocks
+    else:
+        converted.append({"role": norm_role, "content": new_blocks})
+
+
+def _anthropic_messages(rest: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把 OpenAI 风格消息（含 assistant tool_calls 与 tool 结果）转换为 Anthropic Messages 格式。"""
+    converted: list[dict[str, Any]] = []
+    for msg in rest:
+        role = str(msg.get("role") or "user")
+        if role == "tool":
+            block = {
+                "type": "tool_result",
+                "tool_use_id": str(msg.get("tool_call_id") or ""),
+                "content": str(msg.get("content") or ""),
+            }
+            _append_anthropic_msg(converted, "user", [block])
+            continue
+        if role == "assistant" and msg.get("tool_calls"):
+            blocks: list[dict[str, Any]] = []
+            text_val = msg.get("content")
+            if isinstance(text_val, str) and text_val:
+                blocks.append({"type": "text", "text": text_val})
+            for tc in msg.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                raw_args = fn.get("arguments")
+                if isinstance(raw_args, str):
+                    try:
+                        parsed_args = json.loads(raw_args) if raw_args.strip() else {}
+                    except json.JSONDecodeError:
+                        parsed_args = {}
+                elif isinstance(raw_args, dict):
+                    parsed_args = raw_args
+                else:
+                    parsed_args = {}
+                blocks.append(
+                    {
+                        "type": "tool_use",
+                        "id": str(tc.get("id") or ""),
+                        "name": str(fn.get("name") or ""),
+                        "input": parsed_args if isinstance(parsed_args, dict) else {},
+                    }
+                )
+            _append_anthropic_msg(converted, "assistant", blocks or [{"type": "text", "text": " "}])
+            continue
+        _append_anthropic_msg(converted, role, _to_anthropic_blocks(msg.get("content")))
+    if converted and converted[0]["role"] != "user":
+        converted.insert(0, {"role": "user", "content": [{"type": "text", "text": " "}]})
+    return converted
+
+
 def build_request(
     protocol: Protocol,
     *,
@@ -119,7 +191,7 @@ def build_request(
         system, rest = _split_system(messages)
         payload: dict[str, Any] = {
             "model": model,
-            "messages": rest,
+            "messages": _anthropic_messages(rest),
             # Anthropic 要求 max_tokens 必填。
             "max_tokens": max_tokens or 4096,
         }
@@ -148,9 +220,12 @@ def build_request(
                 for tool in tools
             ]
             if tool_choice is not None and tool_choice != "auto":
-                payload["tool_choice"] = (
-                    {"type": "none"} if tool_choice == "none" else {"type": "auto"}
-                )
+                if tool_choice == "none":
+                    payload["tool_choice"] = {"type": "none"}
+                elif tool_choice == "required":
+                    payload["tool_choice"] = {"type": "any"}
+                else:
+                    payload["tool_choice"] = {"type": "auto"}
         payload.update(extra)
         headers = _apply_auth_headers(
             {
@@ -263,12 +338,37 @@ def parse_stream_event(protocol: Protocol, data: str) -> list[tuple[str, Any]]:
 
     if protocol == "anthropic":
         kind = payload.get("type")
+        if kind == "content_block_start":
+            cb = payload.get("content_block") or {}
+            if cb.get("type") == "tool_use":
+                return [
+                    (
+                        "tool",
+                        {
+                            "index": int(payload.get("index") or 0),
+                            "id": str(cb.get("id") or ""),
+                            "name": str(cb.get("name") or ""),
+                            "arguments": "",
+                        },
+                    )
+                ]
+            return []
         if kind == "content_block_delta":
             delta = payload.get("delta") or {}
             if delta.get("type") == "thinking_delta":
                 return [("reasoning", delta.get("thinking") or "")]
             if delta.get("type") == "text_delta":
                 return [("content", delta.get("text") or "")]
+            if delta.get("type") == "input_json_delta":
+                return [
+                    (
+                        "tool",
+                        {
+                            "index": int(payload.get("index") or 0),
+                            "arguments": delta.get("partial_json") or "",
+                        },
+                    )
+                ]
             return []
         if kind == "message_delta":
             usage = payload.get("usage") or {}
@@ -278,7 +378,9 @@ def parse_stream_event(protocol: Protocol, data: str) -> list[tuple[str, Any]]:
                     (
                         "usage",
                         {
-                            "tokens_in": int(usage.get("input_tokens") or 0),
+                            "tokens_in": int(usage.get("input_tokens") or 0)
+                            + int(usage.get("cache_read_input_tokens") or 0)
+                            + int(usage.get("cache_creation_input_tokens") or 0),
                             "tokens_out": int(usage.get("output_tokens") or 0),
                         },
                     )
@@ -291,16 +393,39 @@ def parse_stream_event(protocol: Protocol, data: str) -> list[tuple[str, Any]]:
                     (
                         "usage",
                         {
-                            "tokens_in": int(usage.get("input_tokens") or 0),
+                            "tokens_in": int(usage.get("input_tokens") or 0)
+                            + int(usage.get("cache_read_input_tokens") or 0)
+                            + int(usage.get("cache_creation_input_tokens") or 0),
                             "tokens_out": int(usage.get("output_tokens") or 0),
                         },
                     )
                 ]
             return []
+        if kind == "error":
+            err_obj = payload.get("error")
+            err_msg = (
+                str(err_obj.get("message") or err_obj.get("type") or payload)
+                if isinstance(err_obj, dict)
+                else str(err_obj or payload.get("message") or "Anthropic stream error")
+            )
+            return [("error", err_msg)]
         return []
 
     if protocol == "responses":
         kind = payload.get("type")
+        if kind in {"error", "response.failed"}:
+            resp_err = (
+                (payload.get("response") or {}).get("error")
+                if isinstance(payload.get("response"), dict)
+                else None
+            )
+            err_obj = payload.get("error") or resp_err
+            err_msg = (
+                str(err_obj.get("message") or err_obj.get("code") or err_obj)
+                if isinstance(err_obj, dict)
+                else str(payload.get("message") or err_obj or "Responses stream error")
+            )
+            return [("error", err_msg)]
         if kind == "response.output_text.delta":
             return [("content", payload.get("delta") or "")]
         if kind in {"response.reasoning_summary_text.delta", "response.reasoning_text.delta"}:
@@ -308,16 +433,14 @@ def parse_stream_event(protocol: Protocol, data: str) -> list[tuple[str, Any]]:
         if kind == "response.output_item.done":
             item = payload.get("item") or {}
             if item.get("type") == "function_call":
-                return [
-                    (
-                        "tool",
-                        {
-                            "id": item.get("call_id") or item.get("id") or "",
-                            "name": item.get("name") or "",
-                            "arguments": item.get("arguments") or "{}",
-                        },
-                    )
-                ]
+                tool_entry: dict[str, Any] = {
+                    "id": item.get("call_id") or item.get("id") or "",
+                    "name": item.get("name") or "",
+                    "arguments": item.get("arguments") or "{}",
+                }
+                if payload.get("output_index") is not None:
+                    tool_entry["index"] = int(payload["output_index"])
+                return [("tool", tool_entry)]
             return []
         if kind in {"response.completed", "response.incomplete"}:
             usage = (payload.get("response") or {}).get("usage") or {}
@@ -476,16 +599,21 @@ def parse_response(protocol: Protocol, payload: dict[str, Any]) -> ParsedRespons
                     }
                 )
         usage = payload.get("usage") or {}
+        tokens_in = (
+            int(usage.get("input_tokens") or 0)
+            + int(usage.get("cache_read_input_tokens") or 0)
+            + int(usage.get("cache_creation_input_tokens") or 0)
+        )
         return ParsedResponse(
             content=content,
             reasoning=reasoning,
             tool_calls=tool_calls,
-            tokens_in=int(usage.get("input_tokens") or 0),
+            tokens_in=tokens_in,
             tokens_out=int(usage.get("output_tokens") or 0),
         )
 
     if protocol == "responses":
-        content = payload.get("output_text") or ""
+        content = ""
         reasoning = ""
         tool_calls = []
         for item in payload.get("output") or []:
@@ -504,6 +632,8 @@ def parse_response(protocol: Protocol, payload: dict[str, Any]) -> ParsedRespons
                         "arguments": item.get("arguments") or "{}",
                     }
                 )
+        if not content:
+            content = payload.get("output_text") or ""
         usage = payload.get("usage") or {}
         return ParsedResponse(
             content=content,

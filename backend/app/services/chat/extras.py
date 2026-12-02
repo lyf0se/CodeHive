@@ -54,10 +54,14 @@ async def compact_conversation(
     *,
     keep_recent: int = 4,
 ) -> dict[str, Any]:
-    """把除最近若干条之外的对话压缩成摘要，写回 summary / summary_count。"""
+    """把除最近若干条之外的对话压缩成统一工程交接摘要，写回 DB 并同步会话树。"""
+    from app.agent.compaction import compaction as compaction_mod
+    from app.agent.compaction.context_stats import approx_tokens
+    from app.agent.session.store import JsonlSessionStore, default_session_file
     from app.ai.gateway import LLMGateway
 
     conversation = await _conversation(db, workspace_id, conversation_id)
+    workspace = await db.get(Workspace, workspace_id)
     messages = await _messages(db, conversation_id)
     if len(messages) <= keep_recent:
         return {
@@ -68,23 +72,61 @@ async def compact_conversation(
         }
 
     head = messages[: len(messages) - keep_recent]
-    transcript = "\n".join(f"{item.role}: {item.content}" for item in head)
-    result = await LLMGateway().complete(
-        [
-            {"role": "system", "content": COMPACT_SYSTEM},
-            {"role": "user", "content": transcript[:12000]},
-        ],
-        temperature=0,
-    )
-    summary = (result.content or "").strip()
+    start_offset = min(int(conversation.summary_count or 0), len(head))
+    delta_head = head[start_offset:]
+    if not delta_head:
+        return {
+            "compacted": 0,
+            "summary_count": conversation.summary_count,
+            "summary": conversation.summary,
+            "reason": "already_compacted",
+        }
+
+    res = await compaction_mod.summarize(LLMGateway(), conversation.summary or "", delta_head)
+    summary = (res.text or "").strip()
     if not summary:
         raise AppError(502, "compact_failed", "The model returned an empty summary")
 
     conversation.summary = summary
     conversation.summary_count = len(head)
     await db.commit()
+
+    if workspace is not None and workspace.root_path:
+        try:
+            sess_path = default_session_file(str(conversation_id), workspace_root=Path(workspace.root_path))
+            if sess_path.is_file():
+                store = JsonlSessionStore(sess_path, session_id=str(conversation_id))
+                kept_messages = messages[len(messages) - keep_recent :]
+                first_kept_id = ""
+                branch = store.tree.get_branch()
+                for kept_msg in kept_messages:
+                    matched_entry = store.tree.find_entry_for_db_message(str(kept_msg.id))
+                    if matched_entry is not None:
+                        first_kept_id = matched_entry.id
+                        break
+                if not first_kept_id and branch:
+                    msg_entries = [
+                        e
+                        for e in branch
+                        if e.kind == "message"
+                        and isinstance(e.payload.get("message"), dict)
+                        and e.payload["message"].get("role") in {"user", "assistant"}
+                    ]
+                    if msg_entries:
+                        anchor = msg_entries[max(0, len(msg_entries) - len(kept_messages))]
+                        first_kept_id = anchor.id
+                    else:
+                        first_kept_id = branch[-1].id
+                store.append_compaction(
+                    summary=summary,
+                    first_kept_entry_id=first_kept_id,
+                    tokens_before=sum(approx_tokens(m.content or "") for m in messages),
+                )
+        except Exception:
+            pass
+
     return {
-        "compacted": len(head),
+        "compacted": len(delta_head),
         "summary_count": conversation.summary_count,
         "summary": summary,
         "reason": "",

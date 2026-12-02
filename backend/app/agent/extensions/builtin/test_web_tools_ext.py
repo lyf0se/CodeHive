@@ -3,22 +3,27 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import posixpath
+import shutil
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 from app.agent.extensions.api import Extension, ExtensionAPI, ExtensionContext
+from app.agent.tools.base import consume_approved_dangerous_once
 from app.agent.sandbox import execution as execution_svc
 from app.agent.sandbox.execution import (
     ExecutionOrigin,
     ExecutionRequest,
     normalize_command,
+    parse_json_command_array,
 )
 from app.agent.sandbox.execution import get_execution_service as _orig_get_execution_service
 from app.agent.sandbox.sandbox import Enforcement, SandboxUnavailableError
-from app.agent.sandbox.test_runner import build_command as build_test_command
+from app.agent.sandbox.test_runner import build_command as build_test_command, validate_target
 from app.agent.tools.base import ToolDefinition, ToolExecutionResult
 from app.agent.tools.verification import summarize_test_failure
 from app.core.db import SessionLocal
@@ -35,22 +40,36 @@ from app.services.web_fetch import execute_web_fetch
 get_execution_service = _orig_get_execution_service
 
 
-def _command_to_argv(command: Any) -> list[str]:
+def _command_to_argv(command: Any, *, container_linux: bool = False) -> list[str]:
+    """将命令参数归一化为 argv 列表；进入 Linux 容器时统一使用 sh 避免调用宿主机 powershell。"""
     if isinstance(command, list):
         return [str(part) for part in command if str(part)]
     raw = str(command or "").strip()
     if not raw:
         return []
+    try:
+        json_argv = parse_json_command_array(raw)
+    except ValueError:
+        return []
+    if json_argv is not None:
+        return json_argv
+    shell_prefix = (
+        [
+            "pwsh" if shutil.which("pwsh") else "powershell",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            raw,
+        ]
+        if (not container_linux and os.name == "nt")
+        else ["sh", "-c", raw]
+    )
     if any(tok in raw for tok in ("&&", "||", "|", ";", ">", "<")):
-        if os.name == "nt":
-            return ["powershell", "-NoProfile", "-NonInteractive", "-Command", raw]
-        return ["sh", "-c", raw]
+        return shell_prefix
     try:
         return normalize_command(raw)
     except ValueError:
-        if os.name == "nt":
-            return ["powershell", "-NoProfile", "-NonInteractive", "-Command", raw]
-        return ["sh", "-c", raw]
+        return shell_prefix
 
 
 def _common_parent(paths: list[str]) -> str:
@@ -153,7 +172,7 @@ async def _exec_find_affected_tests(
         norm_paths.append(resolved.relative_to(root).as_posix())
 
     depth = max(1, min(int(args.get("depth") or 3), 5))
-    if ctx.index_job_id is not None and ctx.db is not None:
+    if ctx.index_job_id is not None:
         try:
             async with _maybe_db_session(ctx) as session:
                 analysis = await affected_service.analyse(
@@ -190,35 +209,71 @@ async def _exec_find_affected_tests(
 
 async def _exec_run_tests(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
     root = Path(ctx.workspace_root).resolve()
+    workspace_root = getattr(ctx, "workspace_root_origin", None) or root
+    require_isolation = bool(getattr(ctx, "require_isolation", False))
+    svc = (
+        get_execution_service()
+        if get_execution_service is not _orig_get_execution_service
+        else execution_svc.get_execution_service()
+    )
+    will_use_docker_fn = getattr(svc, "will_use_docker", None)
+    container_linux = (
+        bool(
+            will_use_docker_fn(
+                cwd=root,
+                workspace_root=Path(workspace_root),
+                require_isolation=require_isolation,
+            )
+        )
+        if callable(will_use_docker_fn)
+        else require_isolation
+    )
+
     raw_cmd = args.get("command")
     if raw_cmd is not None:
-        argv = _command_to_argv(raw_cmd)
+        argv = _command_to_argv(raw_cmd, container_linux=container_linux)
     elif args.get("language"):
+        lang_str = str(args["language"]).strip()
+        target_raw = str(args.get("target") or "")
         try:
-            argv = build_test_command(str(args["language"]), str(args.get("target") or ""))
+            if container_linux and lang_str.lower() == "java":
+                # Linux Docker 容器内固定使用离线 Maven，避免注入宿主机 cmd.exe/mvn.cmd。
+                validated_target = validate_target(target_raw)
+                argv = ["mvn", "-B", "-o", "test"]
+                if validated_target:
+                    argv.append(f"-Dtest={validated_target}")
+            else:
+                argv = build_test_command(lang_str, target_raw)
         except ValueError as exc:
             return ToolExecutionResult.error_json(str(exc))
+        if container_linux and argv and argv[0] == sys.executable:
+            # 容器内无宿主机绝对路径解释器，回退使用镜像默认 python。
+            argv = ["python", *argv[1:]]
     else:
         return ToolExecutionResult.error_json("command is required")
 
     if not argv:
         return ToolExecutionResult.error_json("command must not be empty")
 
-    timeout_s = max(5.0, min(float(args.get("timeout_s") or 120.0), 300.0))
-    workspace_root = getattr(ctx, "workspace_root_origin", None) or root
-    svc = (
-        get_execution_service()
-        if get_execution_service is not _orig_get_execution_service
-        else execution_svc.get_execution_service()
-    )
+    raw_timeout = args.get("timeout_s")
+    try:
+        timeout_s = float(raw_timeout if raw_timeout is not None else 120.0)
+    except (TypeError, ValueError):
+        timeout_s = 120.0
+    if not math.isfinite(timeout_s) or timeout_s <= 0:
+        timeout_s = 120.0
+    timeout_s = max(5.0, min(timeout_s, 300.0))
+    approved_once = consume_approved_dangerous_once(ctx, ("run_tests",))
     req = ExecutionRequest(
         origin=ExecutionOrigin.TEST,
         command=argv,
         cwd=root,
         workspace_root=Path(workspace_root),
+        language=str(args["language"]).strip() if args.get("language") else None,
         timeout_s=timeout_s,
-        require_isolation=bool(getattr(ctx, "require_isolation", False)),
-        allow_dangerous=bool(getattr(ctx, "allow_dangerous_commands", False)),
+        require_isolation=require_isolation,
+        allow_dangerous=bool(getattr(ctx, "allow_dangerous_commands", False)) or approved_once,
+        abort_event=getattr(ctx, "abort_event", None),
     )
     try:
         res = await svc.execute(req)
@@ -323,7 +378,7 @@ class TestWebToolsExtension(Extension):
                     "type": "object",
                     "properties": {
                         "command": {
-                            "description": "测试命令字符串或 argv 数组，如 ['pytest', 'tests/test_a.py']",
+                            "description": "测试命令字符串（如 'python -m pytest tests/test_a.py'）或字符串数组（不要把数组再次编码为字符串）",
                         },
                         "timeout_s": {"type": "number", "description": "超时秒数，默认 120"},
                     },

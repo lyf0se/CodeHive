@@ -28,17 +28,24 @@ export function InlineInteraction({
 }) {
   const { t } = useI18n();
 
-  // 审批区键盘操作：Enter 允许一次，Esc 拒绝（输入框内不抢 Enter）。
+  // 审批区键盘操作：Enter 允许一次，Esc 仅拒绝审批卡（不拦截弹窗或按钮自身的键盘操作）。
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      const element = event.target as HTMLElement | null;
-      const typing = Boolean(element && /^(INPUT|TEXTAREA)$/.test(element.tagName));
-      if (event.key === "Escape") {
+      if (document.querySelector('[role="dialog"]')) return;
+      const element = event.target instanceof HTMLElement ? event.target : null;
+      const typing = Boolean(
+        element &&
+          (/^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName) || element.isContentEditable),
+      );
+      if (event.key === "Escape" && interaction.kind === "approval" && !typing) {
         event.preventDefault();
         void onResolve({ approved: false });
         return;
       }
-      if (event.key === "Enter" && interaction.kind === "approval" && !typing) {
+      const interactiveTarget = Boolean(
+        element && (element.closest("button, a, select") || typing),
+      );
+      if (event.key === "Enter" && interaction.kind === "approval" && !interactiveTarget) {
         event.preventDefault();
         void onResolve({ approved: true, scope: "once" });
       }
@@ -72,20 +79,20 @@ export function InlineInteraction({
         className={cn(
           "rounded-xl border p-3.5 shadow-[inset_0_1px_0_0_var(--surface-highlight)]",
           isDangerous
-            ? "border-rose-500/45 bg-rose-500/[0.08]"
+            ? "border-rose/40 bg-rose/[0.07]"
             : "border-amber/35 bg-amber/[0.07]",
         )}
       >
         <div className="flex items-center gap-1.5">
           {isDangerous ? (
-            <ShieldAlert className="h-3.5 w-3.5 text-rose-400" />
+            <ShieldAlert className="h-3.5 w-3.5 text-rose" />
           ) : (
             <ShieldCheck className="h-3.5 w-3.5 text-amber" />
           )}
           <span
             className={cn(
               "mono-label",
-              isDangerous ? "text-rose-300" : "text-amber/80",
+              isDangerous ? "text-rose" : "text-amber",
             )}
           >
             {t("chat.approvalTitle")}
@@ -97,14 +104,14 @@ export function InlineInteraction({
           ) : null}
           {addedCount > 0 || deletedCount > 0 ? (
             <span className="inline-flex items-center gap-1 font-mono text-tiny ml-1">
-              {addedCount > 0 && <span className="text-emerald-400">+{addedCount}</span>}
-              {deletedCount > 0 && <span className="text-rose-400">-{deletedCount}</span>}
+              {addedCount > 0 && <span className="text-mint">+{addedCount}</span>}
+              {deletedCount > 0 && <span className="text-rose">-{deletedCount}</span>}
             </span>
           ) : null}
           <span
             className={cn(
               "ml-auto h-1.5 w-1.5 animate-pulse rounded-full",
-              isDangerous ? "bg-rose-400" : "bg-amber",
+              isDangerous ? "bg-rose" : "bg-amber",
             )}
           />
         </div>
@@ -114,9 +121,9 @@ export function InlineInteraction({
         {isDangerous ? (
           <div
             role="alert"
-            className="mt-2 flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-tiny font-medium text-rose-200"
+            className="mt-2 flex items-center gap-1.5 rounded-md border border-rose/40 bg-rose/10 px-2.5 py-1.5 text-tiny font-medium text-rose"
           >
-            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-rose" />
             <span>{t("chat.dangerousLineNotice")}</span>
           </div>
         ) : null}
@@ -132,9 +139,9 @@ export function InlineInteraction({
                     key={idx}
                     className={cn(
                       "px-1 py-0.5",
-                      isAdd && "bg-emerald-500/15 text-emerald-300",
-                      isDel && "bg-rose-500/15 text-rose-300",
-                      isHunk && "bg-sky-500/15 font-semibold text-sky-300",
+                      isAdd && "bg-mint/15 text-mint",
+                      isDel && "bg-rose/15 text-rose",
+                      isHunk && "bg-accent/15 font-semibold text-accent",
                       !isAdd && !isDel && !isHunk && "text-slate-400"
                     )}
                   >

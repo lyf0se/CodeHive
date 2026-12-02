@@ -38,11 +38,14 @@ _JEST_BULLET_FAIL_RE = re.compile(r"^[●✕×✗]\s+(.+?)\s*$")
 # 指纹规范化正则
 _HEX_ADDR_RE = re.compile(r"0x[0-9a-fA-F]+")
 _DURATION_RE = re.compile(
-    r"\b\d+(?:\.\d+)?\s*(?:ms|msec|s|sec|secs|second|seconds|min|mins|m)\b",
+    r'(?:"?(?:duration_s|elapsed_s|duration_ms)"?\s*:\s*\d+(?:\.\d+)?|\b\d+(?:\.\d+)?\s*(?:ms|msec|s|sec|secs|second|seconds|min|mins|m)\b)',
     flags=re.IGNORECASE,
 )
 _TIMESTAMP_RE = re.compile(
     r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b"
+)
+_SPILL_LOG_NAME_RE = re.compile(
+    r"\b\d{8}T\d{6}Z-[0-9a-f]{6,16}\.log\b", flags=re.IGNORECASE
 )
 _LINE_COL_WORD_RE = re.compile(r"\b(line|lines|col|column)\s+\d+\b", flags=re.IGNORECASE)
 _ABS_PATH_PREFIX_RE = re.compile(
@@ -359,6 +362,7 @@ def _normalize_for_fingerprint(
             )
 
     cleaned = _ABS_PATH_PREFIX_RE.sub(lambda m: m.group(1).replace("\\", "/"), cleaned)
+    cleaned = _SPILL_LOG_NAME_RE.sub("<SPILL_LOG>", cleaned)
     cleaned = _HEX_ADDR_RE.sub("<HEX>", cleaned)
     cleaned = _TIMESTAMP_RE.sub("<TS>", cleaned)
     cleaned = _DURATION_RE.sub("<DUR>", cleaned)

@@ -10,7 +10,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
+import json
 import logging
 import os
 import re
@@ -65,7 +67,7 @@ class CommandRiskLevel(str, Enum):
     DANGEROUS = "dangerous"
 
 
-_SHELL_OPERATOR_TOKENS = frozenset({"&&", "||", ";", "|", ">", ">>", "$(", "`"})
+_SHELL_OPERATOR_TOKENS = frozenset({"&&", "||", ";", "|", ">", ">>", "<", "&", "$(", "`"})
 _DESTRUCTIVE_COMMANDS = frozenset(
     {
         "rm",
@@ -170,6 +172,8 @@ class ExecutionRequest:
     workspace_root: Path | str | None = None
     require_isolation: bool = False
     sandbox_mode_override: Literal["auto", "subprocess", "docker"] | None = None
+    abort_event: asyncio.Event | None = None
+    shell: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,8 +218,21 @@ def build_execution_env(extra_env: dict[str, str] | None = None) -> dict[str, st
     return env
 
 
-def _has_unquoted_shell_operators(command: str) -> bool:
-    """检测命令行字符串中非引号内的链式/重定向操作符，以及非单引号内的命令替换符号。"""
+def _has_unquoted_shell_operators(command: str, *, shell: str | None = None) -> bool:
+    """检测命令行字符串中非引号内的链式/重定向操作符，以及非单引号内的命令替换符号。
+
+    注意跨 Shell 语义差异：
+    - Windows ``cmd.exe`` 不将单引号 ``'...'`` 视为引用定界符（且未显式指定 POSIX shell 的 Windows 字符串同样禁止靠单引号豁免）；
+    - ``cmd`` / ``powershell`` / ``pwsh`` 双引号内 ``\\`` 并非转义字符，禁止将 ``\\"`` 当作已转义引号从而忽略后续注入操作符。
+    """
+    eff_shell = (shell or "").strip().lower()
+    is_posix_shell = eff_shell in {"sh", "bash", "zsh", "dash", "ksh"}
+    single_quote_safe = eff_shell not in {"cmd", "cmd.exe"} and (
+        bool(eff_shell) or os.name != "nt"
+    )
+    # 仅显式 POSIX shell 或非 Windows 环境将 \" 视为双引号转义；Windows 默认/powershell/cmd 不视作转义。
+    backslash_escapes_dquote = is_posix_shell or (not eff_shell and os.name != "nt")
+
     quote: str | None = None
     i = 0
     n = len(command)
@@ -227,7 +244,12 @@ def _has_unquoted_shell_operators(command: str) -> bool:
             i += 1
             continue
         if quote == '"':
-            if ch == "\\" and i + 1 < n and command[i + 1] in ("\\", '"', "$", "`"):
+            if (
+                backslash_escapes_dquote
+                and ch == "\\"
+                and i + 1 < n
+                and command[i + 1] in ("\\", '"', "$", "`")
+            ):
                 i += 2
                 continue
             if ch == "`" or (ch == "$" and i + 1 < n and command[i + 1] == "("):
@@ -237,14 +259,18 @@ def _has_unquoted_shell_operators(command: str) -> bool:
             i += 1
             continue
 
-        if ch in ("'", '"'):
+        if ch == '"':
+            quote = ch
+            i += 1
+            continue
+        if ch == "'" and single_quote_safe:
             quote = ch
             i += 1
             continue
         two = command[i : i + 2]
         if two in ("&&", "||", ">>", "$("):
             return True
-        if ch in (";", "|", ">", "`", "&", "\n", "\r"):
+        if ch in (";", "|", ">", "<", "`", "&", "\n", "\r"):
             return True
         i += 1
     return False
@@ -262,7 +288,10 @@ def _has_operator_token(argv: Sequence[str]) -> bool:
 
 def _executable_name(token: str) -> str:
     """把可执行文件路径/名称归一化为小写无扩展名标识。"""
-    name = Path(token.replace("\\", "/")).name.lower()
+    cleaned = token.strip()
+    while len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ('"', "'"):
+        cleaned = cleaned[1:-1].strip()
+    name = Path(cleaned.replace("\\", "/")).name.lower()
     for ext in (".exe", ".cmd", ".bat"):
         if name.endswith(ext) and len(name) > len(ext):
             return name[: -len(ext)]
@@ -375,14 +404,113 @@ def _unwrap_uv_run(args: Sequence[str]) -> list[str]:
     return []
 
 
-def _classify_shell_wrapper(args: Sequence[str]) -> CommandRiskLevel:
+_PS_CMD_FLAGS = frozenset({"-c", "-co", "-com", "-comm", "-comma", "-comman", "-command"})
+_PS_ENC_FLAGS = frozenset(
+    {
+        "-e",
+        "-en",
+        "-enc",
+        "-enco",
+        "-encod",
+        "-encode",
+        "-encoded",
+        "-encodedc",
+        "-encodedco",
+        "-encodedcom",
+        "-encodedcomm",
+        "-encodedcomma",
+        "-encodedcomman",
+        "-encodedcommand",
+        "-ec",
+    }
+)
+_PS_VALUE_FLAGS = frozenset(
+    {
+        "-executionpolicy",
+        "-ep",
+        "-windowstyle",
+        "-w",
+        "-inputformat",
+        "-if",
+        "-outputformat",
+        "-of",
+        "-version",
+        "-v",
+        "-settingsfile",
+        "-configurationname",
+        "-custompipename",
+    }
+)
+_PS_FILE_FLAGS = frozenset({"-f", "-fi", "-fil", "-file"})
+
+
+def _classify_shell_wrapper(
+    args: Sequence[str], *, shell_name: str | None = None
+) -> CommandRiskLevel:
     """对 `sh -c` / `cmd /c` / `powershell -Command` 等包装执行检查内层命令。"""
+    eff_shell = (shell_name or "").strip().lower()
     lowered = [arg.lower() for arg in args]
-    if any(flag in lowered for flag in ("-encodedcommand", "-enc")):
+
+    if eff_shell in {"powershell", "pwsh"}:
+        skip_next = False
+        file_mode = False
+        for idx, raw_flag in enumerate(lowered):
+            if skip_next:
+                skip_next = False
+                continue
+            flag = "-" + raw_flag[1:] if raw_flag.startswith("/") else raw_flag
+            if flag in _PS_ENC_FLAGS:
+                return CommandRiskLevel.DANGEROUS
+            if flag in _PS_CMD_FLAGS:
+                inner = " ".join(str(a) for a in args[idx + 1 :]).strip()
+                if inner and classify_command(inner, shell=shell_name) == CommandRiskLevel.DANGEROUS:
+                    return CommandRiskLevel.DANGEROUS
+                return CommandRiskLevel.STANDARD
+            if flag in _PS_FILE_FLAGS:
+                file_mode = True
+                skip_next = True
+                continue
+            if flag in _PS_VALUE_FLAGS:
+                skip_next = True
+                continue
+            if flag.startswith("-"):
+                continue
+            if file_mode:
+                return CommandRiskLevel.STANDARD
+            # PowerShell 省略 -Command 时，将位置脚本片段整体视为命令字符串校验
+            inner = " ".join(str(a) for a in args[idx:]).strip()
+            if inner and classify_command(inner, shell=shell_name) == CommandRiskLevel.DANGEROUS:
+                return CommandRiskLevel.DANGEROUS
+            return CommandRiskLevel.STANDARD
+        return CommandRiskLevel.STANDARD
+
+    if eff_shell in {"cmd", "cmd.exe"}:
+        for idx, flag in enumerate(lowered):
+            if flag in {"/c", "/k", "-c", "-k"}:
+                inner = " ".join(str(a) for a in args[idx + 1 :]).strip()
+                if inner and classify_command(inner, shell="cmd") == CommandRiskLevel.DANGEROUS:
+                    return CommandRiskLevel.DANGEROUS
+                return CommandRiskLevel.STANDARD
+            if flag.startswith(("/c:", "/k:", "-c:", "-k:")):
+                inner = " ".join([str(args[idx])[3:], *(str(a) for a in args[idx + 1 :])]).strip()
+                if inner and classify_command(inner, shell="cmd") == CommandRiskLevel.DANGEROUS:
+                    return CommandRiskLevel.DANGEROUS
+                return CommandRiskLevel.STANDARD
+        return CommandRiskLevel.STANDARD
+
+    if any(flag in {"-encodedcommand", "-enc"} for flag in lowered):
         return CommandRiskLevel.DANGEROUS
     for idx, flag in enumerate(lowered):
-        if flag in {"-c", "/c", "-command"} and idx + 1 < len(args):
-            if classify_command(args[idx + 1]) == CommandRiskLevel.DANGEROUS:
+        if flag == "--":
+            break
+        is_c_flag = flag in {"-c", "-command", "--command"} or (
+            flag.startswith("-") and not flag.startswith("--") and "c" in flag[1:]
+        )
+        if is_c_flag and idx + 1 < len(args):
+            cmd_idx = idx + 1
+            if lowered[cmd_idx] == "--" and cmd_idx + 1 < len(args):
+                cmd_idx += 1
+            if classify_command(args[cmd_idx], shell=shell_name) == CommandRiskLevel.DANGEROUS:
                 return CommandRiskLevel.DANGEROUS
             return CommandRiskLevel.STANDARD
     return CommandRiskLevel.STANDARD
@@ -402,7 +530,7 @@ def _classify_argv(argv: list[str]) -> CommandRiskLevel:
         return CommandRiskLevel.DANGEROUS
 
     if exe in _SHELL_WRAPPERS:
-        return _classify_shell_wrapper(rest)
+        return _classify_shell_wrapper(rest, shell_name=exe)
 
     if exe == "uv" and rest and rest[0].lower() == "run":
         inner = _unwrap_uv_run(rest[1:])
@@ -440,16 +568,20 @@ def _classify_argv(argv: list[str]) -> CommandRiskLevel:
     return CommandRiskLevel.STANDARD
 
 
-def classify_command(command: Sequence[str] | str) -> CommandRiskLevel:
+def classify_command(
+    command: Sequence[str] | str,
+    *,
+    shell: str | None = None,
+) -> CommandRiskLevel:
     """对外部命令进行三级风险分级：只读探测 (READ_ONLY) / 常规 (STANDARD) / 危险 (DANGEROUS)。"""
     if isinstance(command, str):
         cleaned = command.strip()
         if not cleaned:
             return CommandRiskLevel.STANDARD
-        if _has_unquoted_shell_operators(cleaned) or is_dangerous_command(cleaned):
+        if _has_unquoted_shell_operators(cleaned, shell=shell) or is_dangerous_command(cleaned):
             return CommandRiskLevel.DANGEROUS
         try:
-            argv = normalize_command(cleaned)
+            argv = normalize_command(cleaned, shell=shell)
         except ValueError:
             # 未闭合引号等无法解析的命令字符串保守判定为高风险。
             return CommandRiskLevel.DANGEROUS
@@ -459,7 +591,7 @@ def classify_command(command: Sequence[str] | str) -> CommandRiskLevel:
     # 终端工具最终会用 list2cmdline 把 argv 拼成一条字符串交给 shell 重新解析
     # （见 chat_tools.resolve_terminal_shell_argv），因此换行、孤立 `&` 这类
     # 链式操作符在 list 形式里同样必须视为 DANGEROUS。
-    if _has_unquoted_shell_operators(subprocess.list2cmdline(argv)):
+    if _has_unquoted_shell_operators(subprocess.list2cmdline(argv), shell=shell):
         return CommandRiskLevel.DANGEROUS
     return _classify_argv(argv)
 
@@ -551,23 +683,53 @@ def _accepts_kwarg(func: Any, name: str) -> bool:
     return False
 
 
-def normalize_command(command: Sequence[str] | str) -> list[str]:
+def parse_json_command_array(raw: str) -> list[str] | None:
+    """尝试将 JSON 数组字符串形式的命令解包为 argv 列表；不匹配则返回 None。"""
+    cleaned = raw.strip()
+    if not (cleaned.startswith("[") and cleaned.endswith("]")):
+        return None
+    try:
+        parsed = json.loads(cleaned)
+    except ValueError:
+        return None
+    if not isinstance(parsed, list):
+        return None
+    if any(not isinstance(item, (str, int, float)) or isinstance(item, bool) for item in parsed):
+        return None
+    argv = [str(item) for item in parsed if str(item)]
+    if not argv:
+        raise ValueError("command must not be empty")
+    return argv
+
+
+def normalize_command(
+    command: Sequence[str] | str,
+    *,
+    shell: str | None = None,
+) -> list[str]:
     """把命令安全转为 argv 数组；防止 shell 字符串注入。"""
     if isinstance(command, str):
         cleaned = command.strip()
         if not cleaned:
             raise ValueError("command must not be empty")
+        json_argv = parse_json_command_array(cleaned)
+        if json_argv is not None:
+            return json_argv
+        eff_shell = (shell or "").strip().lower()
+        use_posix = (eff_shell in {"bash", "sh", "zsh", "dash", "ksh", "git_bash"}) or (
+            not eff_shell and os.name != "nt"
+        )
         try:
-            is_windows = os.name == "nt"
-            argv = shlex.split(cleaned, posix=not is_windows)
+            argv = shlex.split(cleaned, posix=use_posix)
         except ValueError as exc:
             raise ValueError(f"failed to parse command line: {exc}") from exc
-        if is_windows:
-            # Windows 下 posix=False 会保留路径反斜杠，但也会把外层引号留在 token 内，
-            # 直接传给 subprocess.run(..., shell=False) 会触发 WinError 5，需剥除成对引号。
+        if not use_posix:
+            # Windows / cmd 下 posix=False 会保留路径反斜杠，但也会把外层成对双引号留在 token 内，
+            # 直接传给 subprocess.run(..., shell=False) 会触发 WinError 5；对 cmd 不把单引号当作引号剥除。
+            strip_quotes = ('"',) if eff_shell in {"cmd", "cmd.exe"} or os.name == "nt" else ('"', "'")
             argv = [
                 token[1:-1]
-                if len(token) >= 2 and token[0] == token[-1] and token[0] in ('"', "'")
+                if len(token) >= 2 and token[0] == token[-1] and token[0] in strip_quotes
                 else token
                 for token in argv
             ]
@@ -639,9 +801,30 @@ class ExecutionService:
             return "docker", "sandbox_mode_docker"
         return "subprocess", None
 
+    def will_use_docker(
+        self,
+        *,
+        cwd: Path | str,
+        workspace_root: Path | str | None = None,
+        require_isolation: bool = False,
+        sandbox_mode_override: Literal["auto", "subprocess", "docker"] | None = None,
+    ) -> bool:
+        """判定目标执行路由是否会进入 Docker 容器。"""
+        cwd_path = Path(cwd).expanduser().resolve()
+        req = ExecutionRequest(
+            command=["true"],
+            cwd=cwd_path,
+            origin=ExecutionOrigin.COMMAND,
+            workspace_root=workspace_root,
+            require_isolation=require_isolation,
+            sandbox_mode_override=sandbox_mode_override,
+        )
+        mode, _reason = self._resolve_sandbox_route(cwd_path=cwd_path, req=req)
+        return mode == "docker"
+
     async def execute(self, req: ExecutionRequest) -> ExecutionResult:
         started = time.monotonic()
-        risk_level = classify_command(req.command)
+        risk_level = classify_command(req.command, shell=req.shell)
         cwd_path = Path(req.cwd).expanduser().resolve()
         if not cwd_path.is_dir():
             return ExecutionResult(
@@ -659,7 +842,7 @@ class ExecutionService:
 
         # 1. 参数归一化
         try:
-            argv = normalize_command(req.command)
+            argv = normalize_command(req.command, shell=req.shell)
         except ValueError as exc:
             return ExecutionResult(
                 ok=False,
@@ -703,8 +886,10 @@ class ExecutionService:
                 risk_level=risk_level,
             )
 
-        # 2. 危险命令策略拦截
-        if not req.allow_dangerous and is_dangerous_command(cmd_repr):
+        # 2. 危险命令策略拦截（同时校验三级分类 DANGEROUS 与危险模式表，未授权绝不放行）
+        if not req.allow_dangerous and (
+            risk_level == CommandRiskLevel.DANGEROUS or is_dangerous_command(cmd_repr)
+        ):
             logger.warning(
                 "Execution blocked dangerous command: %s (origin=%s)",
                 cmd_repr,
@@ -751,11 +936,12 @@ class ExecutionService:
             provider = self._docker
             # 如果是默认的 DockerSandbox 且指定了不同的语言镜像
             if isinstance(provider, DockerSandbox) and req.language:
+                norm_lang = req.language.strip().lower()
                 target_image = (
                     settings.sandbox_python_image
-                    if req.language == "python"
+                    if norm_lang == "python"
                     else settings.sandbox_java_image
-                    if req.language == "java"
+                    if norm_lang == "java"
                     else provider._image
                 )
                 if target_image != provider._image:
@@ -777,6 +963,8 @@ class ExecutionService:
                 if req.extra_env:
                     docker_env.update({str(k): str(v) for k, v in req.extra_env.items()})
                 run_kwargs["env"] = docker_env
+            if req.abort_event is not None and _accepts_kwarg(provider.run_command, "abort_event"):
+                run_kwargs["abort_event"] = req.abort_event
 
             cmd_res = await provider.run_command(argv, **run_kwargs)
             stdout, stderr, log_path = summarize_command_output(
@@ -808,6 +996,10 @@ class ExecutionService:
             run_kwargs["stdin"] = req.stdin
         if _accepts_kwarg(self._subprocess.run_command, "env"):
             run_kwargs["env"] = build_execution_env(req.extra_env)
+        if req.abort_event is not None and _accepts_kwarg(
+            self._subprocess.run_command, "abort_event"
+        ):
+            run_kwargs["abort_event"] = req.abort_event
 
         cmd_res = await self._subprocess.run_command(argv, **run_kwargs)
         stdout, stderr, log_path = summarize_command_output(

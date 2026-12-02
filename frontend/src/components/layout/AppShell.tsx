@@ -27,6 +27,7 @@ import { ShortcutsDialog } from "@/features/shortcuts/ShortcutsDialog";
 import { AddWorkspaceDialog } from "@/features/workspaces/AddWorkspaceDialog";
 import { usePresentationStore } from "@/store/presentation";
 import { useWorkspaceStore } from "@/store/workspace";
+import { useConsoleStore } from "@/features/console/consoleStore";
 
 const LAYOUT_KEY = "codehive-layout";
 
@@ -190,6 +191,10 @@ export function AppShell() {
       // 键位来自快捷键注册表（设置里可改，存 localStorage）。
       const id = matchShortcut(event, loadBindings());
       if (!id) return;
+      if (id === "refreshPage") {
+        // 放行浏览器原生页面刷新，避免阻断默认行为后却无替代动作
+        return;
+      }
       event.preventDefault();
       switch (id) {
         case "commandPalette":
@@ -208,6 +213,7 @@ export function AppShell() {
           setLayout((value) => ({ ...value, panelOpen: !value.panelOpen }));
           break;
         case "toggleAi":
+        case "toggleRightSidebar":
           if (current) setLayout((value) => ({ ...value, aiOpen: !value.aiOpen }));
           break;
         case "presentation":
@@ -228,12 +234,27 @@ export function AppShell() {
           useTypeScaleStore.getState().setScale(next);
           break;
         }
-        // 会话与工作区动作由对应组件监听执行（它们持有上下文）。
+        case "addWorkspace":
+          setAddWorkspaceOpen(true);
+          break;
+        // 会话与底栏动作：面板未展开时先自动展开，再执行或派发命令。
         case "newConversation":
         case "renameConversation":
         case "archiveConversation":
         case "forkConversation":
-          setAddWorkspaceOpen(true);
+          if (current) {
+            setLayout((value) => (value.aiOpen ? value : { ...value, aiOpen: true }));
+          }
+          window.dispatchEvent(new CustomEvent("codehive:command", { detail: id }));
+          break;
+        case "newTerminal":
+          if (current) {
+            setLayout((value) => (value.panelOpen ? value : { ...value, panelOpen: true }));
+            useConsoleStore.getState().addSession(current.id);
+          }
+          break;
+        case "closeTab":
+          window.dispatchEvent(new CustomEvent("codehive:command", { detail: id }));
           break;
         default:
           break;
