@@ -91,6 +91,21 @@ export interface ChatStreamRetry {
   attempt: number;
 }
 
+/** 限流 / mid-stream 断流触发的自动重试开始。 */
+export interface ChatStreamAutoRetryStart {
+  attempt: number;
+  max_attempts: number;
+  delay_s: number;
+  reason: string;
+}
+
+/** 自动重试生命周期结束。 */
+export interface ChatStreamAutoRetryEnd {
+  attempt: number;
+  status: "succeeded" | "failed" | "aborted";
+  error: string;
+}
+
 export interface ChatStep {
   /** 片段粒度：reasoning / text 片段带 kind 与 text；工具步骤没有。 */
   kind?: "reasoning" | "text";
@@ -220,6 +235,10 @@ export interface ChatStreamHandlers {
   onCompaction?: (payload: ChatStreamCompaction) => void;
   /** 失败尝试已丢弃、即将重试；前端应清空该气泡已流式的正文与过程片段。 */
   onRetry?: (payload: ChatStreamRetry) => void;
+  /** 自动重试开始：同样需要丢弃失败尝试已流式的正文与过程片段。 */
+  onAutoRetryStart?: (payload: ChatStreamAutoRetryStart) => void;
+  /** 自动重试结束（成功 / 失败 / 取消），用于轻量状态提示。 */
+  onAutoRetryEnd?: (payload: ChatStreamAutoRetryEnd) => void;
   onDone?: (payload: ChatStreamDone) => void;
   onEventId?: (id: string) => void;
   lastEventId?: string | number;
@@ -428,6 +447,24 @@ export async function _consumeChatStreamResponse(
       handlers.onRetry?.({
         reason: typeof data.reason === "string" ? data.reason : "",
         attempt: typeof data.attempt === "number" ? data.attempt : 1,
+      });
+    } else if (event === "auto_retry_start") {
+      handlers.onAutoRetryStart?.({
+        attempt: typeof data.attempt === "number" ? data.attempt : 0,
+        max_attempts:
+          typeof data.max_attempts === "number" ? data.max_attempts : 0,
+        delay_s: typeof data.delay_s === "number" ? data.delay_s : 0,
+        reason: typeof data.reason === "string" ? data.reason : "",
+      });
+    } else if (event === "auto_retry_end") {
+      // 与 compaction 一致：非法 status 统一归一到合法枚举（后端默认 succeeded）。
+      handlers.onAutoRetryEnd?.({
+        attempt: typeof data.attempt === "number" ? data.attempt : 0,
+        status:
+          data.status === "failed" || data.status === "aborted"
+            ? data.status
+            : "succeeded",
+        error: typeof data.error === "string" ? data.error : "",
       });
     } else if (event === "done") handlers.onDone?.(data as unknown as ChatStreamDone);
     else if (event === "error") {

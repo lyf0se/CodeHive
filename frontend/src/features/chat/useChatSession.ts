@@ -9,6 +9,8 @@ import {
   type ChatApproval,
   type ChatQuestion,
   type ChatStep,
+  type ChatStreamAutoRetryEnd,
+  type ChatStreamAutoRetryStart,
   type ChatStreamCompaction,
   type ChatStreamHandlers,
   type ChatTodoItem,
@@ -38,6 +40,11 @@ import {
   OPEN_CONVERSATION_EVENT,
   type PendingConversation,
 } from "./conversationBridge";
+
+/** 自动重试的 UI 状态：start 表示退避等待中，end 表示该次重试的最终结果。 */
+export type AutoRetryUiState =
+  | ({ kind: "start" } & ChatStreamAutoRetryStart)
+  | ({ kind: "end" } & ChatStreamAutoRetryEnd);
 
 export interface UiMessage {
   id: string;
@@ -139,6 +146,8 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   const [interaction, setInteraction] = useState<ChatInteraction | null>(null);
   /** 当前回合的上下文压缩提示；流结束后清空，不阻塞输入。 */
   const [compaction, setCompaction] = useState<ChatStreamCompaction | null>(null);
+  /** 当前回合的自动重试提示；流结束后清空，不阻塞输入。 */
+  const [autoRetry, setAutoRetry] = useState<AutoRetryUiState | null>(null);
   const planMode = usePlanModeStore((state) => state.enabled);
   const setPlanMode = usePlanModeStore((state) => state.setEnabled);
   const [queuedByKey, setQueuedByKey] = useState<QueueMap>(() => readQueues());
@@ -219,6 +228,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     setHasEarlier(false);
     setInteraction(null);
     setCompaction(null);
+    setAutoRetry(null);
     setConversationQuery("");
     setConversationLimit(50);
     lastEventIdRef.current = null;
@@ -237,6 +247,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   ) => {
     setPending(true);
     setCompaction(null);
+    setAutoRetry(null);
     const controller = new AbortController();
     abortRef.current = controller;
     let finished = false;
@@ -272,6 +283,27 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
               ),
             },
           ];
+        }),
+      );
+
+    // 失败尝试的流式正文与未完成片段：服务端已丢弃，前端同步清空，
+    // 让重试后的 delta / part 从干净状态继续（retry 与 auto_retry_start 共用）。
+    const discardFailedAttempt = () =>
+      setMessages((prev) =>
+        prev.map((item) => {
+          if (item.id !== assistantId) return item;
+          return {
+            ...item,
+            content: "",
+            reasoning: "",
+            // 只丢弃失败尝试遗留的未完成流式片段；已完成的工具/思考/过渡步骤
+            // 在服务端已落库，保留它们与重试后的片段衔接。
+            steps: (item.steps ?? []).filter(
+              (step) =>
+                step.status !== "running" ||
+                (step.kind !== "reasoning" && step.kind !== "text"),
+            ),
+          };
         }),
       );
 
@@ -398,25 +430,18 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
       },
       onRetry: () => {
         if (!isLiveStream()) return;
-        // 服务端已丢弃失败尝试的流式正文；前端同步清空当前气泡，
-        // 让重试后的 delta / part 从干净状态继续，避免截断片段与完整回答拼接。
-        setMessages((prev) =>
-          prev.map((item) => {
-            if (item.id !== assistantId) return item;
-            return {
-              ...item,
-              content: "",
-              reasoning: "",
-              // 只丢弃失败尝试遗留的未完成流式片段；已完成的工具/思考/过渡步骤
-              // 在服务端已落库，保留它们与重试后的片段衔接。
-              steps: (item.steps ?? []).filter(
-                (step) =>
-                  step.status !== "running" ||
-                  (step.kind !== "reasoning" && step.kind !== "text"),
-              ),
-            };
-          }),
-        );
+        discardFailedAttempt();
+      },
+      onAutoRetryStart: (payload) => {
+        if (!isLiveStream()) return;
+        // mid-stream 断流与上下文 retry 语义一致：后端已清空失败尝试累计，
+        // 前端同步丢弃半截正文，避免与重试回答拼接。
+        discardFailedAttempt();
+        setAutoRetry({ kind: "start", ...payload });
+      },
+      onAutoRetryEnd: (payload) => {
+        if (!isLiveStream()) return;
+        setAutoRetry({ kind: "end", ...payload });
       },
       onReasoning: (piece) =>
         setMessages((prev) =>
@@ -497,6 +522,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     } finally {
       setPending(false);
       setCompaction(null);
+      setAutoRetry(null);
       if (abortRef.current === controller) abortRef.current = null;
     }
   };
@@ -546,13 +572,15 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     setHasEarlier(false);
     setInteraction(null);
     setCompaction(null);
+    setAutoRetry(null);
   };
 
   const openConversation = async (id: string) => {
     if (!workspaceId) return;
-    // 显式打开会话意味着上一轮的压缩提示已过时；即使当前流仍在跑、
+    // 显式打开会话意味着上一轮的状态提示已过时；即使当前流仍在跑、
     // 切换被 pending 拒绝，也不让旧提示残留到新的导航意图之后。
     setCompaction(null);
+    setAutoRetry(null);
     if (pending) return;
     migrateQueueRef.current = false;
     abort();
@@ -924,6 +952,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     setInput,
     pending,
     compaction,
+    autoRetry,
     planMode,
     setPlanMode,
     approvePlan,

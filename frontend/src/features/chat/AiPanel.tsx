@@ -31,6 +31,7 @@ import { useIsolationModeStore } from "@/store/isolationMode";
 import { usePlanModeStore } from "@/store/planMode";
 import { useApprovalMode } from "@/store/approvalMode";
 import { buildChatSuggestions } from "./chatSuggestions";
+import { AutoRetryHint } from "./AutoRetryHint";
 import { CompactionHint } from "./CompactionHint";
 import { ContextBreakdown } from "./ContextBreakdown";
 import { PlanStrip, latestSteps, latestTodos } from "./TurnContext";
@@ -350,6 +351,7 @@ export function AiPanel({
     setInput,
     pending,
     compaction,
+    autoRetry,
     hasEarlier,
     loadingEarlier,
     loadEarlier,
@@ -1089,6 +1091,7 @@ export function AiPanel({
         onToggle={() => setPlanOpen((value) => !value)}
       />
       <CompactionHint compaction={compaction} />
+      <AutoRetryHint autoRetry={autoRetry} />
       <MessageListSeat
         scrollerRef={scrollerRef}
         onScroll={handleScroll}

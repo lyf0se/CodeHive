@@ -10,6 +10,7 @@ import {
   type ChatStreamHandlers,
 } from "@/lib/api";
 import { CompactionHint } from "./CompactionHint";
+import { AutoRetryHint } from "./AutoRetryHint";
 import { useChatSession } from "./useChatSession";
 
 function createTestWrapper() {
@@ -125,6 +126,51 @@ describe("聊天 SSE 的 retry / compaction 分发", () => {
     });
     expect(onRetry).toHaveBeenCalledWith({ reason: "", attempt: 1 });
     expect(onDelta).toHaveBeenCalledWith("后续");
+  });
+
+  it("分发 auto_retry_start / auto_retry_end 并归一化非法字段与 data: null", async () => {
+    const onAutoRetryStart = vi.fn();
+    const onAutoRetryEnd = vi.fn();
+    const response = makeSseResponse([
+      'event: auto_retry_start\ndata: {"attempt":2,"max_attempts":3,"delay_s":1.5,"reason":"stream_error"}\n\n',
+      'event: auto_retry_end\ndata: {"attempt":2,"status":"succeeded","error":""}\n\n',
+      'event: auto_retry_end\ndata: {"attempt":3,"status":"unknown"}\n\n',
+      "event: auto_retry_start\ndata: null\n\n",
+      "event: auto_retry_end\ndata: null\n\n",
+    ]);
+
+    await _consumeChatStreamResponse(response, {
+      onAutoRetryStart,
+      onAutoRetryEnd,
+    });
+
+    expect(onAutoRetryStart).toHaveBeenNthCalledWith(1, {
+      attempt: 2,
+      max_attempts: 3,
+      delay_s: 1.5,
+      reason: "stream_error",
+    });
+    expect(onAutoRetryStart).toHaveBeenNthCalledWith(2, {
+      attempt: 0,
+      max_attempts: 0,
+      delay_s: 0,
+      reason: "",
+    });
+    expect(onAutoRetryEnd).toHaveBeenNthCalledWith(1, {
+      attempt: 2,
+      status: "succeeded",
+      error: "",
+    });
+    expect(onAutoRetryEnd).toHaveBeenNthCalledWith(2, {
+      attempt: 3,
+      status: "succeeded",
+      error: "",
+    });
+    expect(onAutoRetryEnd).toHaveBeenNthCalledWith(3, {
+      attempt: 0,
+      status: "succeeded",
+      error: "",
+    });
   });
 });
 
@@ -527,6 +573,136 @@ describe("useChatSession 消费 retry / compaction", () => {
     });
     await waitFor(() => expect(result.current.compaction).toBeNull());
   });
+
+  it("auto_retry_start 清空半截正文并保留已完成的 tool / think 步骤", async () => {
+    const { result, getHandlers, finish } = setupStreaming();
+    await waitFor(() => expect(getHandlers()).toBeDefined());
+
+    act(() => {
+      getHandlers().onStep?.({ id: "tool-2", tool: "bash", status: "running" });
+      getHandlers().onStep?.({
+        id: "tool-2",
+        tool: "bash",
+        status: "done",
+        summary: "命令完成",
+      });
+      getHandlers().onStep?.({
+        id: "think-1",
+        tool: "thinking",
+        kind: "reasoning",
+        status: "done",
+        text: "已完成的思考",
+      });
+      getHandlers().onPart?.({ kind: "reasoning", text: "失败中的思考" });
+      getHandlers().onDelta?.("断流前的半截正文");
+    });
+
+    act(() => {
+      getHandlers().onAutoRetryStart?.({
+        attempt: 2,
+        max_attempts: 3,
+        delay_s: 1.5,
+        reason: "stream_error",
+      });
+    });
+
+    const msg = result.current.messages.at(-1)!;
+    expect(msg.content).toBe("");
+    expect(msg.reasoning).toBe("");
+    const steps = msg.steps ?? [];
+    expect(steps.map((step) => step.id)).toEqual(
+      expect.arrayContaining(["tool-2", "think-1"]),
+    );
+    expect(steps.some((step) => step.text === "失败中的思考")).toBe(false);
+    expect(result.current.autoRetry).toMatchObject({
+      kind: "start",
+      attempt: 2,
+      max_attempts: 3,
+    });
+
+    await act(async () => {
+      await finish();
+    });
+  });
+
+  it("auto_retry_end 展示结果状态，并在流结束后清理", async () => {
+    const { result, getHandlers, finish } = setupStreaming();
+    await waitFor(() => expect(getHandlers()).toBeDefined());
+
+    act(() => {
+      getHandlers().onAutoRetryStart?.({
+        attempt: 1,
+        max_attempts: 3,
+        delay_s: 0.5,
+        reason: "stream_error",
+      });
+    });
+    expect(result.current.autoRetry).toMatchObject({ kind: "start", attempt: 1 });
+
+    act(() => {
+      getHandlers().onAutoRetryEnd?.({
+        attempt: 1,
+        status: "failed",
+        error: "boom",
+      });
+    });
+    expect(result.current.autoRetry).toMatchObject({
+      kind: "end",
+      attempt: 1,
+      status: "failed",
+    });
+
+    act(() => {
+      getHandlers().onDelta?.("重试后的回答");
+      getHandlers().onDone?.({
+        conversation_id: "conv-1",
+        message_id: "m-ar",
+        citations: [],
+        content: "重试后的回答",
+      });
+    });
+    await act(async () => {
+      await finish();
+    });
+
+    expect(result.current.autoRetry).toBeNull();
+    expect(result.current.messages.at(-1)?.content).toBe("重试后的回答");
+  });
+
+  it("新建会话后旧流的 auto_retry 事件被守卫忽略", async () => {
+    const { result, getHandlers } = setupStreaming();
+    await waitFor(() => expect(getHandlers()).toBeDefined());
+
+    act(() => {
+      getHandlers().onAutoRetryStart?.({
+        attempt: 1,
+        max_attempts: 2,
+        delay_s: 0,
+        reason: "",
+      });
+    });
+    expect(result.current.autoRetry).not.toBeNull();
+
+    act(() => {
+      result.current.startNewSession();
+    });
+    expect(result.current.autoRetry).toBeNull();
+
+    act(() => {
+      getHandlers().onAutoRetryStart?.({
+        attempt: 2,
+        max_attempts: 2,
+        delay_s: 0,
+        reason: "",
+      });
+      getHandlers().onAutoRetryEnd?.({
+        attempt: 2,
+        status: "succeeded",
+        error: "",
+      });
+    });
+    expect(result.current.autoRetry).toBeNull();
+  });
 });
 
 describe("CompactionHint 状态条", () => {
@@ -605,5 +781,46 @@ describe("CompactionHint 状态条", () => {
       />,
     );
     expect(screen.getByRole("status").getAttribute("title")).toBeNull();
+  });
+});
+
+describe("AutoRetryHint 状态条", () => {
+  it("按自动重试状态展示文案，空状态不渲染", () => {
+    const { rerender } = render(
+      <AutoRetryHint
+        autoRetry={{
+          kind: "start",
+          attempt: 2,
+          max_attempts: 3,
+          delay_s: 1.5,
+          reason: "stream_error",
+        }}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("第 2/3 次");
+
+    rerender(
+      <AutoRetryHint
+        autoRetry={{ kind: "end", attempt: 2, status: "succeeded", error: "" }}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("已自动重试成功（第 2 次）");
+
+    rerender(
+      <AutoRetryHint
+        autoRetry={{ kind: "end", attempt: 2, status: "failed", error: "boom" }}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("自动重试失败（第 2 次）");
+
+    rerender(
+      <AutoRetryHint
+        autoRetry={{ kind: "end", attempt: 2, status: "aborted", error: "" }}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("自动重试已取消");
+
+    rerender(<AutoRetryHint autoRetry={null} />);
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });
