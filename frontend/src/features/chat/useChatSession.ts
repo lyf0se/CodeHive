@@ -9,6 +9,7 @@ import {
   type ChatApproval,
   type ChatQuestion,
   type ChatStep,
+  type ChatStreamCompaction,
   type ChatStreamHandlers,
   type ChatTodoItem,
   type ConversationStatus,
@@ -136,6 +137,8 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   const [hasEarlier, setHasEarlier] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [interaction, setInteraction] = useState<ChatInteraction | null>(null);
+  /** 当前回合的上下文压缩提示；流结束后清空，不阻塞输入。 */
+  const [compaction, setCompaction] = useState<ChatStreamCompaction | null>(null);
   const planMode = usePlanModeStore((state) => state.enabled);
   const setPlanMode = usePlanModeStore((state) => state.setEnabled);
   const [queuedByKey, setQueuedByKey] = useState<QueueMap>(() => readQueues());
@@ -215,6 +218,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     setPending(false);
     setHasEarlier(false);
     setInteraction(null);
+    setCompaction(null);
     setConversationQuery("");
     setConversationLimit(50);
     lastEventIdRef.current = null;
@@ -232,6 +236,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     invokeStream: (handlers: ChatStreamHandlers) => Promise<void>,
   ) => {
     setPending(true);
+    setCompaction(null);
     const controller = new AbortController();
     abortRef.current = controller;
     let finished = false;
@@ -382,6 +387,28 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
             return { ...item, steps };
           }),
         ),
+      onCompaction: (payload) => setCompaction(payload),
+      onRetry: () => {
+        // 服务端已丢弃失败尝试的流式正文；前端同步清空当前气泡，
+        // 让重试后的 delta / part 从干净状态继续，避免截断片段与完整回答拼接。
+        setMessages((prev) =>
+          prev.map((item) => {
+            if (item.id !== assistantId) return item;
+            return {
+              ...item,
+              content: "",
+              reasoning: "",
+              // 只丢弃失败尝试遗留的未完成流式片段；已完成的工具/思考/过渡步骤
+              // 在服务端已落库，保留它们与重试后的片段衔接。
+              steps: (item.steps ?? []).filter(
+                (step) =>
+                  step.status !== "running" ||
+                  (step.kind !== "reasoning" && step.kind !== "text"),
+              ),
+            };
+          }),
+        );
+      },
       onReasoning: (piece) =>
         setMessages((prev) =>
           prev.map((item) =>
@@ -460,6 +487,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
       );
     } finally {
       setPending(false);
+      setCompaction(null);
       if (abortRef.current === controller) abortRef.current = null;
     }
   };
@@ -508,6 +536,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     setPending(false);
     setHasEarlier(false);
     setInteraction(null);
+    setCompaction(null);
   };
 
   const openConversation = async (id: string) => {
@@ -881,6 +910,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     input,
     setInput,
     pending,
+    compaction,
     planMode,
     setPlanMode,
     approvePlan,

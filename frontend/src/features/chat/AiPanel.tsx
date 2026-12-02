@@ -31,6 +31,7 @@ import { useIsolationModeStore } from "@/store/isolationMode";
 import { usePlanModeStore } from "@/store/planMode";
 import { useApprovalMode } from "@/store/approvalMode";
 import { buildChatSuggestions } from "./chatSuggestions";
+import { CompactionHint } from "./CompactionHint";
 import { ContextBreakdown } from "./ContextBreakdown";
 import { PlanStrip, latestSteps, latestTodos } from "./TurnContext";
 import { WorktreeBar } from "./WorktreeBar";
@@ -348,6 +349,7 @@ export function AiPanel({
     input,
     setInput,
     pending,
+    compaction,
     hasEarlier,
     loadingEarlier,
     loadEarlier,
@@ -1086,6 +1088,7 @@ export function AiPanel({
         open={planOpen}
         onToggle={() => setPlanOpen((value) => !value)}
       />
+      <CompactionHint compaction={compaction} />
       <MessageListSeat
         scrollerRef={scrollerRef}
         onScroll={handleScroll}

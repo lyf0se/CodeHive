@@ -75,6 +75,22 @@ export interface ChatStreamDone {
   turn_checkpoint_id?: string;
 }
 
+/** 上下文溢出 / length 恢复触发的强制压缩生命周期。 */
+export interface ChatStreamCompaction {
+  status: "start" | "end";
+  reason: string;
+  applied: boolean;
+  tokens_before: number;
+  tokens_after: number;
+  detail: string;
+}
+
+/** 上下文恢复完成后对同一次模型调用的重试通知。 */
+export interface ChatStreamRetry {
+  reason: string;
+  attempt: number;
+}
+
 export interface ChatStep {
   /** 片段粒度：reasoning / text 片段带 kind 与 text；工具步骤没有。 */
   kind?: "reasoning" | "text";
@@ -200,6 +216,10 @@ export interface ChatStreamHandlers {
   onReasoning?: (text: string) => void;
   /** 有序过程片段（思考 / 中间正文 / 过渡语归档），用于交错展示。 */
   onPart?: (part: { kind: "reasoning" | "text" | "promote_text"; id?: string; text: string }) => void;
+  /** 压缩生命周期（start / end），用于轻量状态提示。 */
+  onCompaction?: (payload: ChatStreamCompaction) => void;
+  /** 失败尝试已丢弃、即将重试；前端应清空该气泡已流式的正文与过程片段。 */
+  onRetry?: (payload: ChatStreamRetry) => void;
   onDone?: (payload: ChatStreamDone) => void;
   onEventId?: (id: string) => void;
   lastEventId?: string | number;
@@ -387,6 +407,23 @@ export async function _consumeChatStreamResponse(
           text: String(payload.text ?? ""),
         });
       }
+    } else if (event === "compaction") {
+      // 强制压缩生命周期：字段缺失时退回安全默认值，避免未知 payload 中断流。
+      handlers.onCompaction?.({
+        status: payload.status === "end" ? "end" : "start",
+        reason: typeof payload.reason === "string" ? payload.reason : "",
+        applied: payload.applied === true,
+        tokens_before:
+          typeof payload.tokens_before === "number" ? payload.tokens_before : 0,
+        tokens_after:
+          typeof payload.tokens_after === "number" ? payload.tokens_after : 0,
+        detail: typeof payload.detail === "string" ? payload.detail : "",
+      });
+    } else if (event === "retry") {
+      handlers.onRetry?.({
+        reason: typeof payload.reason === "string" ? payload.reason : "",
+        attempt: typeof payload.attempt === "number" ? payload.attempt : 1,
+      });
     } else if (event === "done") handlers.onDone?.(payload as unknown as ChatStreamDone);
     else if (event === "error") {
       failure = new Error(String(payload.message ?? "stream failed"));
