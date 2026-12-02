@@ -114,7 +114,7 @@ def _mask_agent_messages(
     assistant_tool_indices = [
         idx
         for idx, msg in enumerate(messages)
-        if msg.role == "assistant" and msg.tool_calls()
+        if msg.model_visible and msg.role == "assistant" and msg.tool_calls()
     ]
     if len(assistant_tool_indices) <= keep_recent_rounds:
         return list(messages)
@@ -230,6 +230,9 @@ def build_deterministic_handoff(
     errors: list[str] = []
 
     for msg in messages:
+        if not msg.model_visible:
+            # 已被 context_edit 省略的失败尝试不进入交接摘要。
+            continue
         if msg.role == "user" and not msg.metadata.get("reminder"):
             txt = msg.text_content().strip()
             if txt:
@@ -298,7 +301,8 @@ def _safe_recent_split_index(
     round_anchors = [
         idx
         for idx, msg in enumerate(messages)
-        if msg.role == "user" or (msg.role == "assistant" and msg.tool_calls())
+        if msg.model_visible
+        and (msg.role == "user" or (msg.role == "assistant" and msg.tool_calls()))
     ]
     if len(round_anchors) <= keep_recent_rounds:
         return 0
@@ -311,6 +315,25 @@ def _safe_recent_split_index(
     return candidate
 
 
+def _record_compaction_state(
+    ctx: ExtensionContext,
+    *,
+    applied: bool,
+    tokens_before: int = 0,
+    tokens_after: int = 0,
+    reason: str = "",
+    split_turn: bool = False,
+) -> None:
+    """记录本次上下文压缩结果，供循环层生成 compaction 事件。"""
+    ctx.state["last_compaction"] = {
+        "applied": applied,
+        "tokens_before": tokens_before,
+        "tokens_after": tokens_after,
+        "reason": reason,
+        "split_turn": split_turn,
+    }
+
+
 def compact_messages_if_needed(
     messages: list[AgentMessage],
     ctx: ExtensionContext,
@@ -319,6 +342,7 @@ def compact_messages_if_needed(
     high_ratio: float = 0.75,
     keep_recent_rounds: int = 4,
     keep_recent_tokens: int = DEFAULT_KEEP_RECENT_TOKENS,
+    force: bool = False,
 ) -> list[AgentMessage]:
     """按 55% 微裁剪 / 75% 交接单压缩两级水位处理上下文。
 
@@ -326,16 +350,29 @@ def compact_messages_if_needed(
     的最近后缀；``keep_recent_rounds`` 作为上限安全约束，避免预算过大时保留过多
     历史导致压缩不推进。若单个 Turn 本身超过预算，切点会落在该 Turn 的
     assistant / tool_result 边界（前缀摘要 + 保留后缀），不再直接放弃压缩。
+
+    ``force=True`` 用于上下文溢出 / length 截断恢复：跳过两级水位判断，直接生成
+    交接摘要；若没有可用切点则保持原消息并记录 ``applied=False``。
     """
     budget = max(1000, int(ctx.context_window_tokens or 128_000))
     tokens_before = _estimate_messages_tokens(ctx.system_prompt, messages)
-    if tokens_before < int(budget * low_ratio):
+    if not force and tokens_before < int(budget * low_ratio):
+        _record_compaction_state(
+            ctx, applied=False, tokens_before=tokens_before, reason="below_low_watermark"
+        )
         return list(messages)
 
     trimmed = mask_stale_tool_observations(list(messages), keep_recent_rounds=2)
     tokens_after_mask = _estimate_messages_tokens(ctx.system_prompt, trimmed)
-    if tokens_after_mask < int(budget * high_ratio):
+    if not force and tokens_after_mask < int(budget * high_ratio):
         ctx.state["masked_observations"] = True
+        _record_compaction_state(
+            ctx,
+            applied=False,
+            tokens_before=tokens_before,
+            tokens_after=tokens_after_mask,
+            reason="masked_only",
+        )
         return trimmed  # type: ignore[return-value]
 
     # 保留预算不得超过窗口一半：既保证压缩后留出足够输出空间，也避免小窗口下
@@ -347,11 +384,25 @@ def compact_messages_if_needed(
     round_cut = _safe_recent_split_index(trimmed, keep_recent_rounds=keep_recent_rounds)
     split_idx = max(token_cut, round_cut)
     if split_idx <= 0 or split_idx >= len(trimmed):
+        _record_compaction_state(
+            ctx,
+            applied=False,
+            tokens_before=tokens_before,
+            tokens_after=tokens_after_mask,
+            reason="no_cut_point",
+        )
         return trimmed  # type: ignore[return-value]
 
     older = trimmed[:split_idx]
     recent = trimmed[split_idx:]
     if not older:
+        _record_compaction_state(
+            ctx,
+            applied=False,
+            tokens_before=tokens_before,
+            tokens_after=tokens_after_mask,
+            reason="no_cut_point",
+        )
         return trimmed  # type: ignore[return-value]
 
     # 切在 assistant 消息上意味着本轮被分裂；其后的 tool_result 与后续步骤原样保留。
@@ -388,7 +439,15 @@ def compact_messages_if_needed(
         f"【早期对话工程交接单】\n{summary}",
         metadata={"compaction": True, "reminder": True, "split_turn": split_turn},
     )
-    return [handoff_msg, *recent]
+    compacted_messages = [handoff_msg, *recent]
+    _record_compaction_state(
+        ctx,
+        applied=True,
+        tokens_before=tokens_before,
+        tokens_after=_estimate_messages_tokens(ctx.system_prompt, compacted_messages),
+        split_turn=split_turn,
+    )
+    return compacted_messages
 
 
 class CompactionExtension(Extension):
@@ -436,7 +495,9 @@ class CompactionExtension(Extension):
         async def _on_context(
             messages: list[AgentMessage], ctx: ExtensionContext
         ) -> list[AgentMessage]:
-            compacted = compact_messages_if_needed(messages, ctx)
+            # 溢出 / length 恢复会在循环层设置强制压缩标记，只消费一次。
+            force = bool(ctx.state.pop("force_compaction", False))
+            compacted = compact_messages_if_needed(messages, ctx, force=force)
             history_text = "\n".join(
                 m.text_content()
                 for m in compacted

@@ -17,7 +17,12 @@ from collections import deque
 from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
-from app.ai.stream import ModelProvider
+from app.ai.stream import (
+    ModelProvider,
+    is_context_overflow_error,
+    is_recoverable_length,
+    is_silent_context_overflow,
+)
 from app.ai.types import (
     AgentMessage,
     LLMMessage,
@@ -37,10 +42,12 @@ from .events import (
     AgentEndEvent,
     AgentEvent,
     AgentStartEvent,
+    CompactionEvent,
     ErrorEvent,
     MessageEndEvent,
     MessageStartEvent,
     MessageUpdateEvent,
+    RetryEvent,
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
     TurnEndEvent,
@@ -192,22 +199,64 @@ async def run_agent_loop(
     max_rounds: int = 35,
     allowed_tools: Sequence[str] | None = None,
     on_append_message: Callable[[AgentMessage], None] | None = None,
+    on_context_edit: Callable[[str, str | None], None] | None = None,
     session_id: str = "",
     thinking_level: str | None = None,
     target_provider: str = "",
     target_model: str = "",
     target_protocol: str = "openai",
 ) -> AsyncIterator[AgentEvent]:
-    """执行完整双层代理循环，实时产出生生命周期事件。"""
+    """执行完整双层代理循环，实时产出生生命周期事件。
+
+    上下文溢出或可恢复的长度截断只允许触发一次恢复：先把失败尝试以
+    ``context_edit`` 从模型投影中剔除（原文仍留在会话历史），再强制压缩并重试。
+    """
     total_usage = Usage()
     turn_index = 0
     read_sem = asyncio.Semaphore(_DEFAULT_READ_CONCURRENCY)
     tool_schemas = registry.schemas(allowed_tools)
+    _overflow_recovery_attempted = False
 
     def _record_msg(msg: AgentMessage) -> None:
         messages.append(msg)
         if on_append_message is not None:
             on_append_message(msg)
+
+    def _append_context_edit(target_message_id: str, replacement: str | None = None) -> None:
+        """追加 append-only 上下文编辑；无回调时退回内存会话树。"""
+        if on_context_edit is not None:
+            on_context_edit(target_message_id, replacement)
+        elif ctx is not None and ctx.session is not None:
+            ctx.session.append_context_edit(
+                target_message_id=target_message_id, replacement=replacement
+            )
+
+    def _omit_failed_attempt(failed: AgentMessage) -> None:
+        """从模型投影中省略失败 assistant，并同步省略其配对的 tool_result。"""
+        failed.model_visible = False
+        _append_context_edit(failed.id)
+        call_ids = {call.id for call in failed.tool_calls() if call.id}
+        if not call_ids:
+            return
+        for message in messages:
+            if message is failed or message.role != "tool_result":
+                continue
+            if any(result.tool_call_id in call_ids for result in message.tool_results()):
+                message.model_visible = False
+                _append_context_edit(message.id)
+
+    async def _force_compaction() -> dict[str, Any]:
+        """通过 context 扩展链执行强制压缩，并把压缩后消息写回主列表。"""
+        if ctx is None or extensions is None:
+            return {"applied": False, "reason": "no_extension"}
+        ctx.state.pop("last_compaction", None)
+        ctx.state["force_compaction"] = True
+        try:
+            compacted = await transform_context(messages, extensions, ctx)
+        finally:
+            ctx.state.pop("force_compaction", None)
+        messages[:] = compacted
+        return dict(ctx.state.pop("last_compaction", {}) or {})
 
     if ctx is not None:
         if not ctx.system_prompt:
@@ -282,9 +331,42 @@ async def run_agent_loop(
                         stream_err = ev
 
                 if stream_err is not None:
+                    overflow_error = is_context_overflow_error(
+                        stream_err.error, stream_err.status_code
+                    )
+                    if overflow_error and not _overflow_recovery_attempted:
+                        # 溢出错误发生在响应开始前：记录失败尝试（append-only 原文保留），
+                        # 从模型投影中剔除，再强制压缩并重试一次。
+                        _overflow_recovery_attempted = True
+                        failed = AgentMessage.assistant(
+                            metadata={
+                                "provider": target_provider,
+                                "model": target_model,
+                                "stop_reason": "error",
+                                "error": stream_err.error,
+                            }
+                        )
+                        _record_msg(failed)
+                        turn_messages.append(failed)
+                        _omit_failed_attempt(failed)
+                        yield CompactionEvent(status="start", reason="overflow")
+                        info = await _force_compaction()
+                        yield CompactionEvent(
+                            status="end",
+                            reason="overflow",
+                            applied=bool(info.get("applied")),
+                            tokens_before=int(info.get("tokens_before") or 0),
+                            tokens_after=int(info.get("tokens_after") or 0),
+                            detail=str(info.get("reason") or ""),
+                        )
+                        yield RetryEvent(reason="overflow", attempt=1)
+                        continue
                     yield ErrorEvent(
                         error=stream_err.error,
-                        details={"status_code": stream_err.status_code},
+                        details={
+                            "status_code": stream_err.status_code,
+                            "overflow_recovery": overflow_error,
+                        },
                     )
                     yield TurnEndEvent(
                         turn_index=turn_index, usage=turn_usage, messages=turn_messages
@@ -303,6 +385,62 @@ async def run_agent_loop(
                 assistant_msg = stream_end.message
                 turn_usage = turn_usage + stream_end.usage
                 total_usage = total_usage + stream_end.usage
+
+                # 可恢复 length 截断或“静默超窗”：本次响应不可继续使用，
+                # 统一按失败尝试处理（省略 + 强制压缩 + 单次重试）。
+                recovery_reason = ""
+                if is_recoverable_length(
+                    stream_end.stop_reason, stream_end.usage.output_tokens
+                ):
+                    recovery_reason = "length"
+                elif ctx is not None and is_silent_context_overflow(
+                    stream_end.usage,
+                    int(ctx.context_window_tokens or 0),
+                    target_protocol,
+                ):
+                    recovery_reason = "overflow"
+                if recovery_reason:
+                    _record_msg(assistant_msg)
+                    turn_messages.append(assistant_msg)
+                    yield MessageEndEvent(
+                        message=assistant_msg,
+                        usage=stream_end.usage,
+                        stop_reason=stream_end.stop_reason,
+                    )
+                    _omit_failed_attempt(assistant_msg)
+                    if _overflow_recovery_attempted:
+                        # 二次截断：绝不执行不完整的工具调用，直接报错结束。
+                        message_text = (
+                            "模型输出在压缩重试后仍被截断，已停止以避免执行不完整的工具调用。"
+                            if recovery_reason == "length"
+                            else "上下文溢出在压缩重试后仍然存在，请减少上下文或切换更大窗口的模型。"
+                        )
+                        yield ErrorEvent(
+                            error=message_text,
+                            details={
+                                "stop_reason": stream_end.stop_reason,
+                                "recovery_reason": recovery_reason,
+                            },
+                        )
+                        yield TurnEndEvent(
+                            turn_index=turn_index, usage=turn_usage, messages=turn_messages
+                        )
+                        yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                        return
+                    _overflow_recovery_attempted = True
+                    yield CompactionEvent(status="start", reason=recovery_reason)
+                    info = await _force_compaction()
+                    yield CompactionEvent(
+                        status="end",
+                        reason=recovery_reason,
+                        applied=bool(info.get("applied")),
+                        tokens_before=int(info.get("tokens_before") or 0),
+                        tokens_after=int(info.get("tokens_after") or 0),
+                        detail=str(info.get("reason") or ""),
+                    )
+                    yield RetryEvent(reason=recovery_reason, attempt=1)
+                    continue
+
                 _record_msg(assistant_msg)
                 turn_messages.append(assistant_msg)
                 yield MessageEndEvent(

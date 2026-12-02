@@ -104,6 +104,19 @@ class AgentRuntime:
         else:
             self.session.append_message(msg)
 
+    def _append_context_edit(
+        self, target_message_id: str, replacement: str | None = None
+    ) -> None:
+        """把 append-only 上下文编辑写入 JSONL（无 store 时退回内存会话树）。"""
+        if self.session_store is not None:
+            self.session_store.append_context_edit(
+                target_message_id=target_message_id, replacement=replacement
+            )
+        else:
+            self.session.append_context_edit(
+                target_message_id=target_message_id, replacement=replacement
+            )
+
     async def prompt(
         self,
         text: str | None = None,
@@ -223,6 +236,7 @@ class AgentRuntime:
                 max_rounds=self.max_rounds,
                 allowed_tools=allowed_tools,
                 on_append_message=self._append_to_session,
+                on_context_edit=self._append_context_edit,
                 session_id=self.conversation_id,
                 thinking_level=thinking_level,
                 target_provider=target_provider,

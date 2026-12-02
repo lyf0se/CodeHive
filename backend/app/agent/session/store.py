@@ -84,6 +84,23 @@ class JsonlSessionStore:
             self._write_line(entry)
             return entry
 
+    def append_context_edit(
+        self,
+        *,
+        target_message_id: str,
+        replacement: str | None = None,
+        parent_id: str | None = None,
+    ) -> SessionEntry:
+        """持久化一条 append-only 上下文编辑（``replacement=None`` 表示省略）。"""
+        with self._lock:
+            entry = self.tree.append_context_edit(
+                target_message_id=target_message_id,
+                replacement=replacement,
+                parent_id=parent_id,
+            )
+            self._write_line(entry)
+            return entry
+
     def branch(self, target_entry_id: str | None) -> str | None:
         with self._lock:
             return self.tree.branch(target_entry_id)

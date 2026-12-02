@@ -65,6 +65,123 @@ _XML_PARAM_RE = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 
+# 各供应商“输入超出上下文窗口 / 请求体超限”的常见报错文案。
+# 覆盖 Anthropic、OpenAI（Completions & Responses）、LiteLLM、Gemini、xAI、Groq、
+# OpenRouter、Together、llama.cpp、LM Studio、Copilot、MiniMax、Kimi、Mistral、DS4、
+# DashScope/Qwen 与通用兜底；HTTP 413 无论文案如何都视为请求体超限。
+_CONTEXT_OVERFLOW_PATTERNS = (
+    re.compile(r"prompt (?:is )?too long", re.IGNORECASE),
+    re.compile(r"prompt exceeds max length", re.IGNORECASE),
+    re.compile(r"(?<![a-z0-9_])request_too_large(?![a-z0-9_])", re.IGNORECASE),
+    re.compile(r"decoded body exceeds \d+ bytes", re.IGNORECASE),
+    re.compile(r"input is too long for requested model", re.IGNORECASE),
+    re.compile(r"exceeds the context window", re.IGNORECASE),
+    re.compile(
+        r"exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\d,]+ tokens?|\s*\([\d,]+\))",
+        re.IGNORECASE,
+    ),
+    re.compile(r"context window exceeded", re.IGNORECASE),
+    re.compile(r"input token count.*exceeds the maximum", re.IGNORECASE),
+    re.compile(r"maximum prompt length is \d+", re.IGNORECASE),
+    re.compile(r"reduce the length of the messages", re.IGNORECASE),
+    re.compile(r"maximum context length is \d+ tokens", re.IGNORECASE),
+    re.compile(r"exceeds (?:the )?maximum allowed input length of [\d,]+ tokens?", re.IGNORECASE),
+    re.compile(
+        r"input \(\d+ tokens\) is longer than the model'?s context length \(\d+ tokens\)",
+        re.IGNORECASE,
+    ),
+    re.compile(r"exceeds the limit of \d+", re.IGNORECASE),
+    re.compile(r"exceeds the available context size", re.IGNORECASE),
+    re.compile(r"greater than the context length", re.IGNORECASE),
+    re.compile(r"context window exceeds limit", re.IGNORECASE),
+    re.compile(r"exceeded model token limit", re.IGNORECASE),
+    re.compile(r"too large for model with \d+ maximum context length", re.IGNORECASE),
+    re.compile(
+        r"prompt has [\d,]+ tokens?, but the configured context size is [\d,]+ tokens?",
+        re.IGNORECASE,
+    ),
+    re.compile(r"model_context_window_exceeded", re.IGNORECASE),
+    re.compile(r"prompt too long; exceeded (?:max )?context length", re.IGNORECASE),
+    re.compile(r"range of input length should be", re.IGNORECASE),
+    re.compile(r"context[_ ]length[_ ]exceeded", re.IGNORECASE),
+    re.compile(r"too many tokens", re.IGNORECASE),
+    re.compile(r"token limit exceeded", re.IGNORECASE),
+)
+
+# 限流 / 服务不可用等非溢出错误即便命中上面的宽松模式也不应触发压缩恢复。
+_NON_OVERFLOW_PATTERNS = (
+    re.compile(r"^throttl", re.IGNORECASE),
+    re.compile(r"^service unavailable", re.IGNORECASE),
+    re.compile(r"rate limit", re.IGNORECASE),
+    re.compile(r"too many requests", re.IGNORECASE),
+)
+
+# Anthropic 的 max_tokens 与 OpenAI 的 length 都表示输出被截断。
+_LENGTH_STOP_REASONS = frozenset({"length", "max_tokens"})
+
+
+def is_context_overflow_error(error: str, status_code: int | None = None) -> bool:
+    """判断上游错误是否为上下文窗口 / 请求体超限。
+
+    先排除限流与服务不可用文案，再按供应商报错模式匹配；HTTP 413 一律视为
+    请求体超限（Pi 的 ``isContextOverflow`` 同等语义）。
+    """
+    text = str(error or "").strip()
+    if any(pattern.search(text) for pattern in _NON_OVERFLOW_PATTERNS):
+        return False
+    if status_code == 413:
+        return True
+    if not text:
+        return False
+    if any(pattern.search(text) for pattern in _CONTEXT_OVERFLOW_PATTERNS):
+        return True
+    # Cerebras 等供应商在 400/413 时可能返回空 body，仅保留状态码前缀。
+    return bool(re.match(r"^4(?:00|13)\s*(?:status code)?\s*\(no body\)", text, re.IGNORECASE))
+
+
+def context_input_tokens(usage: Usage, protocol: str = "openai") -> int:
+    """按协议口径计算本次请求占用的上下文输入 Token。
+
+    Anthropic 的 ``input_tokens`` 不含缓存命中部分；OpenAI / Responses 的
+    ``prompt_tokens`` 已包含缓存命中，重复相加会高估窗口占用。
+    """
+    if _normalize_protocol(protocol) == "anthropic":
+        return int(usage.input_tokens) + int(usage.cache_read_tokens)
+    return int(usage.input_tokens)
+
+
+def is_silent_context_overflow(
+    usage: Usage,
+    context_window: int,
+    protocol: str = "openai",
+) -> bool:
+    """识别供应商“静默超窗”：请求成功返回，但 usage 已超过上下文窗口。"""
+    if context_window <= 0:
+        return False
+    return context_input_tokens(usage, protocol) > context_window
+
+
+def is_length_stop(stop_reason: str) -> bool:
+    """是否为输出被截断的停止原因（OpenAI ``length`` / Anthropic ``max_tokens``）。"""
+    return str(stop_reason or "").strip().lower() in _LENGTH_STOP_REASONS
+
+
+def is_recoverable_length(
+    stop_reason: str,
+    output_tokens: int,
+    desired_max_output: int = 0,
+) -> bool:
+    """判断长度截断是否值得做一次有界压缩重试。
+
+    ``desired_max_output`` 未知（<=0）时按可恢复处理；已知时仅在输出未达到
+    期望上限（说明不是用户显式设置的硬截断）时恢复。
+    """
+    if not is_length_stop(stop_reason):
+        return False
+    if desired_max_output <= 0:
+        return True
+    return int(output_tokens) < int(desired_max_output)
+
 
 def _normalize_protocol(raw: str | None) -> str:
     value = (raw or "openai").strip().lower()

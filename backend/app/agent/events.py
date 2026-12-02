@@ -90,6 +90,28 @@ class ErrorEvent:
     kind: Literal["error"] = "error"
 
 
+@dataclass(frozen=True, slots=True)
+class CompactionEvent:
+    """溢出 / length 恢复触发的强制压缩生命周期事件。"""
+
+    status: Literal["start", "end"]
+    reason: str = "overflow"
+    applied: bool = False
+    tokens_before: int = 0
+    tokens_after: int = 0
+    detail: str = ""
+    kind: Literal["compaction"] = "compaction"
+
+
+@dataclass(frozen=True, slots=True)
+class RetryEvent:
+    """上下文恢复完成后的单次重试事件。"""
+
+    reason: str = "overflow"
+    attempt: int = 1
+    kind: Literal["retry"] = "retry"
+
+
 AgentEvent = Union[
     AgentStartEvent,
     TurnStartEvent,
@@ -102,4 +124,6 @@ AgentEvent = Union[
     TurnEndEvent,
     AgentEndEvent,
     ErrorEvent,
+    CompactionEvent,
+    RetryEvent,
 ]

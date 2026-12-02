@@ -130,8 +130,13 @@ class FileOps:
             self.record_patch(str(args.get("patch") or ""))
 
     def record_messages(self, messages: Sequence[AgentMessage]) -> FileOps:
-        """按时间顺序从 assistant 工具调用中提取文件操作，返回自身便于链式调用。"""
+        """按时间顺序从 assistant 工具调用中提取文件操作，返回自身便于链式调用。
+
+        被 ``context_edit`` 省略（``model_visible=False``）的失败尝试不再贡献文件台账。
+        """
         for message in messages:
+            if not message.model_visible:
+                continue
             for call in message.tool_calls():
                 self.record_tool_call(call.name, call.arguments)
         return self

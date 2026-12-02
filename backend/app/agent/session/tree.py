@@ -24,6 +24,7 @@ EntryKind = Literal[
     "message",
     "compaction",
     "branch_summary",
+    "context_edit",
     "model_change",
     "thinking_level_change",
     "custom",
@@ -110,6 +111,39 @@ def deserialize_message(raw: dict[str, Any]) -> AgentMessage:
     )
 
 
+def _apply_context_replacement(message: AgentMessage, replacement: str) -> AgentMessage:
+    """按 ``context_edit.replacement`` 替换消息可见正文，保留工具调用与元数据。"""
+    if message.role == "tool_result":
+        blocks: list[ContentBlock] = [
+            ToolResultBlock(
+                tool_call_id=block.tool_call_id,
+                tool_name=block.tool_name,
+                content=replacement,
+                is_error=block.is_error,
+                details=dict(block.details),
+            )
+            if isinstance(block, ToolResultBlock)
+            else block
+            for block in message.blocks
+        ]
+    elif message.role == "assistant":
+        # 保留 thinking / tool_calls，只替换文本正文，避免破坏工具配对。
+        blocks = [block for block in message.blocks if not isinstance(block, TextBlock)]
+        if replacement:
+            blocks.insert(0, TextBlock(text=replacement))
+    else:
+        blocks = [TextBlock(text=replacement)] if replacement else []
+    return AgentMessage(
+        id=message.id,
+        role=message.role,
+        blocks=blocks,
+        timestamp=message.timestamp,
+        custom_type=message.custom_type,
+        metadata=dict(message.metadata),
+        model_visible=message.model_visible,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class SessionEntry:
     """会话树中的单个不可变追加记录。"""
@@ -138,6 +172,7 @@ class SessionEntry:
             "message",
             "compaction",
             "branch_summary",
+            "context_edit",
             "model_change",
             "thinking_level_change",
             "custom",
@@ -229,6 +264,27 @@ class SessionTree:
             payload["file_ops"] = file_ops
         return self.append("compaction", payload, parent_id=parent_id)
 
+    def append_context_edit(
+        self,
+        *,
+        target_message_id: str,
+        replacement: str | None = None,
+        parent_id: str | None = None,
+    ) -> SessionEntry:
+        """追加一条 append-only 上下文编辑。
+
+        ``replacement`` 为 ``None`` 表示把目标消息从模型投影中省略（原文仍保留在
+        会话历史中）；传字符串则只替换该消息的可见正文。后追加的编辑覆盖先前的编辑。
+        """
+        return self.append(
+            "context_edit",
+            {
+                "target_message_id": str(target_message_id or ""),
+                "replacement": replacement,
+            },
+            parent_id=parent_id,
+        )
+
     def branch(self, target_entry_id: str | None) -> str | None:
         """将当前活跃游标切换至任意历史节点（``None`` 表示从根重新分支）。"""
         if target_entry_id is not None and target_entry_id not in self._by_id:
@@ -258,10 +314,18 @@ class SessionTree:
         return path
 
     def build_messages(self, leaf_id: str | None = None) -> list[AgentMessage]:
-        """从当前分支重建模型上下文：若存在最新 ``compaction`` 节点，则从该摘要锚点重建。"""
+        """从当前分支重建模型上下文：应用 ``context_edit`` 后按最新压缩锚点重建。"""
         branch_entries = self.get_branch(leaf_id)
         if not branch_entries:
             return []
+
+        # 收集每个目标消息的最新一次上下文编辑（append-only，后者覆盖前者）。
+        context_edits: dict[str, Any] = {}
+        for entry in branch_entries:
+            if entry.kind == "context_edit":
+                target_id = str(entry.payload.get("target_message_id") or "")
+                if target_id:
+                    context_edits[target_id] = entry.payload.get("replacement")
 
         compaction_idx = -1
         for idx, entry in enumerate(branch_entries):
@@ -295,7 +359,15 @@ class SessionTree:
             if entry.kind == "message":
                 raw_msg = entry.payload.get("message")
                 if isinstance(raw_msg, dict):
-                    messages.append(deserialize_message(raw_msg))
+                    message = deserialize_message(raw_msg)
+                    if message.id in context_edits:
+                        replacement = context_edits[message.id]
+                        if replacement is None:
+                            # 省略失败尝试：模型上下文不再包含该消息，但 JSONL 原文保留。
+                            continue
+                        if isinstance(replacement, str):
+                            message = _apply_context_replacement(message, replacement)
+                    messages.append(message)
             elif entry.kind == "branch_summary":
                 summary = str(entry.payload.get("summary") or "").strip()
                 if summary:

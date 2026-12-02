@@ -27,9 +27,11 @@ from app.ai.stream import HttpModelProvider, ModelProvider
 from app.ai.types import AgentMessage, TextDelta, ThinkingDelta
 from app.agent.agent import AgentRuntime
 from app.agent.events import (
+    CompactionEvent,
     ErrorEvent,
     MessageEndEvent,
     MessageUpdateEvent,
+    RetryEvent,
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
 )
@@ -438,6 +440,23 @@ async def stream_chat_events(
                                     existing[key] = ev.result.details[key]
                             break
                     yield "step", step_payload
+                elif isinstance(ev, CompactionEvent):
+                    yield "compaction", {
+                        "status": ev.status,
+                        "reason": ev.reason,
+                        "applied": ev.applied,
+                        "tokens_before": ev.tokens_before,
+                        "tokens_after": ev.tokens_after,
+                        "detail": ev.detail,
+                    }
+                elif isinstance(ev, RetryEvent):
+                    # 失败尝试的流式正文已通过 delta 发出，重试前清空累计，
+                    # 避免与恢复后的完整回答拼接。
+                    content = ""
+                    last_assistant_text = ""
+                    round_text_chunks.clear()
+                    round_thinking_chunks.clear()
+                    yield "retry", {"reason": ev.reason, "attempt": ev.attempt}
                 elif isinstance(ev, ErrorEvent):
                     yield "error", {"message": ev.error}
                     if not content:
