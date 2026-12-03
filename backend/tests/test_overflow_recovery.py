@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -169,6 +170,12 @@ def test_overflow_error_classification_covers_provider_messages() -> None:
     # "429 input tokens" 这种非紧邻形态同样不能误判为限流。
     assert is_context_overflow_error("429 input tokens are allowed", 400) is False
     assert is_context_overflow_error("LLM HTTP 429: rate limit exceeded") is False
+    # P2-4：exceeds the limit 必须带 token/上下文语境，工具数量上限不得误判为超窗。
+    assert is_context_overflow_error("exceeds the limit of 128 tools") is False
+    assert is_context_overflow_error("prompt exceeds the limit of 8192 tokens") is True
+    # 带 LLM HTTP 前缀的空 body 状态码规则必须能命中（旧正则为死规则）。
+    assert is_context_overflow_error("LLM HTTP 400: 400 (no body)", 400) is True
+    assert is_context_overflow_error("413 status code (no body)") is True
 
 
 def test_silent_overflow_and_length_recovery_helpers() -> None:
@@ -217,6 +224,9 @@ def test_silent_overflow_and_length_recovery_helpers() -> None:
     assert is_recoverable_length("length", 10) is True
     assert is_recoverable_length("max_tokens", 10) is True
     assert is_recoverable_length("stop", 10) is False
+    # P2-4：零输出的 length 截断没有可恢复内容，压缩重试只会空转。
+    assert is_recoverable_length("length", 0) is False
+    assert is_recoverable_length("max_tokens", 0) is False
     # 显式输出上限：达到上限的 length 不再做压缩恢复。
     assert is_recoverable_length("length", 10, 10) is False
     assert is_recoverable_length("length", 9, 10) is True
@@ -819,3 +829,87 @@ def test_context_edit_omission_is_append_only_and_persisted(tmp_path: Path) -> N
         "已替换的失败记录",
         "最终回答",
     ]
+
+
+@pytest.mark.asyncio
+async def test_overflow_recovery_budget_resets_per_follow_up_turn(tmp_path: Path) -> None:
+    """P2-4：溢出恢复机会按 Turn 重置，follow_up 后的新 Turn 不继承已用尽状态。"""
+    _session, messages, registry, extensions, ctx = _runtime_parts(tmp_path)
+    overflow = [
+        StreamError(
+            error="LLM HTTP 400: prompt is too long: 999999 tokens > 200000 maximum",
+            status_code=400,
+        )
+    ]
+    provider = _ScriptedProvider([overflow, _end("第一轮完成"), overflow, _end("第二轮完成")])
+    follow_ups: deque[AgentMessage] = deque([AgentMessage.user("继续处理")])
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=messages,
+            provider=provider,
+            registry=registry,
+            extensions=extensions,
+            ctx=ctx,
+            follow_up_queue=follow_ups,
+        )
+    ]
+
+    assert len(provider.calls) == 4
+    retries = [event for event in events if isinstance(event, RetryEvent)]
+    assert len(retries) == 2
+    assert not any(isinstance(event, ErrorEvent) for event in events)
+    assert isinstance(events[-1], AgentEndEvent) and events[-1].aborted is False
+
+
+@pytest.mark.asyncio
+async def test_regular_high_watermark_compaction_emits_events(tmp_path: Path) -> None:
+    """P2-5：常规 75% 水位压缩也必须推送 CompactionEvent 生命周期。"""
+    session = SessionTree("auto-compact")
+    messages: list[AgentMessage] = [AgentMessage.user("重构支付链路")]
+    session.append_message(messages[0])
+    for index in range(6):
+        assistant = AgentMessage.assistant(
+            tool_calls=[
+                ToolCallBlock(
+                    id=f"auto-{index}",
+                    name="read_file",
+                    arguments={"path": f"pay/mod_{index}.py"},
+                )
+            ]
+        )
+        result = AgentMessage.tool_result(
+            tool_call_id=f"auto-{index}",
+            tool_name="read_file",
+            content="Z" * 2000,
+        )
+        messages.extend([assistant, result])
+        session.append_message(assistant)
+        session.append_message(result)
+
+    registry = ToolRegistry()
+    extensions = ExtensionRunner(registry, [CompactionExtension()])
+    ctx = ExtensionContext(
+        workspace_root=tmp_path,
+        session=session,
+        system_prompt="STATIC",
+        context_window_tokens=1000,
+    )
+    provider = _ScriptedProvider([_end("完成")])
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=messages,
+            provider=provider,
+            registry=registry,
+            extensions=extensions,
+            ctx=ctx,
+        )
+    ]
+
+    compactions = [event for event in events if isinstance(event, CompactionEvent)]
+    assert [event.status for event in compactions] == ["start", "end"]
+    assert compactions[0].reason == "below_high_watermark"
+    assert compactions[-1].applied is True

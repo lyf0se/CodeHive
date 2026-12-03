@@ -21,6 +21,7 @@ from app.agent.compaction.compaction import (
 )
 from app.agent.extensions.api import ExtensionContext
 from app.agent.extensions.builtin.compaction_ext import (
+    _previous_file_ops,
     async_compact_messages_if_needed,
     build_deterministic_handoff,
     compact_messages_if_needed,
@@ -28,7 +29,7 @@ from app.agent.extensions.builtin.compaction_ext import (
 from app.agent.session.store import JsonlSessionStore, default_session_file
 from app.ai.runtime import AIConfig
 from app.ai.stream import HttpModelProvider
-from app.ai.types import AgentMessage, TextBlock, ToolCallBlock
+from app.ai.types import AgentMessage, ImageBlock, TextBlock, ToolCallBlock
 from app.core.db import get_db
 from app.services import chat_service, workspace_service
 
@@ -1132,3 +1133,73 @@ async def test_compact_service_preserves_and_extends_file_ops(
     # 本次被压缩区间内的工具调用必须合并进新锚点。
     assert "new_read.py" in file_ops["read"]
     assert "new_mod.py" in file_ops["modified"]
+
+
+def test_file_ops_merge_prefers_newer_write_over_older_delete() -> None:
+    """P2-5：先删后写以最新写入为准，旧台账 deleted 不得反杀新 modified。"""
+    newer = FileOps.from_dict({"read": [], "modified": ["rewritten.py"], "deleted": []})
+    older = FileOps.from_dict({"read": [], "modified": [], "deleted": ["rewritten.py"]})
+
+    newer.merge(older)
+
+    read_files, modified_files, deleted_files = newer.final_lists()
+    assert modified_files == ["rewritten.py"]
+    assert deleted_files == []
+    assert read_files == []
+
+    # 反方向：较新的删除仍然优先于旧台账的修改记录。
+    newer_delete = FileOps.from_dict({"read": [], "modified": [], "deleted": ["gone.py"]})
+    older_modify = FileOps.from_dict({"read": [], "modified": ["gone.py"], "deleted": []})
+    newer_delete.merge(older_modify)
+    assert newer_delete.final_lists() == ([], [], ["gone.py"])
+
+
+def test_previous_file_ops_prefers_tree_over_stale_state(tmp_path: Path) -> None:
+    """P2-5：会话树已提供台账时不得再混入陈旧的内存 state。"""
+    store = JsonlSessionStore(tmp_path / "prev-ops.jsonl", session_id="prev-ops")
+    seed = store.append_message(AgentMessage.user("历史起点"))
+    store.append_compaction(
+        summary="AUTO_SUMMARY",
+        first_kept_entry_id=seed.id,
+        tokens_before=10,
+        file_ops={"read": [], "modified": ["fresh.py"], "deleted": []},
+    )
+    ctx = ExtensionContext(
+        workspace_root=tmp_path,
+        session=store.tree,
+        system_prompt="STATIC",
+        context_window_tokens=1000,
+    )
+    ctx.state["compaction_file_ops"] = {
+        "read": ["stale.py"],
+        "modified": [],
+        "deleted": [],
+    }
+
+    ops = _previous_file_ops(ctx)
+
+    read_files, modified_files, deleted_files = ops.final_lists()
+    assert modified_files == ["fresh.py"]
+    assert read_files == []
+    assert deleted_files == []
+
+
+def test_message_tokens_counts_thinking_and_images() -> None:
+    """P2-5：token 估算必须覆盖 ThinkingBlock 与 ImageBlock。"""
+    plain = AgentMessage.assistant(text="hi")
+    thinking = AgentMessage.assistant(text="hi", thinking="思考过程" * 100)
+    assert message_tokens(thinking) > message_tokens(plain)
+
+    text_only = AgentMessage.user("看图")
+    with_image = AgentMessage.user(
+        "看图",
+        images=[
+            ImageBlock(
+                mime_type="image/png",
+                data="A" * 8192,
+                name="diagram.png",
+                attachment_id="att-img",
+            )
+        ],
+    )
+    assert message_tokens(with_image) >= message_tokens(text_only) + 1024

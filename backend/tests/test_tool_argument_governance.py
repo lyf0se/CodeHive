@@ -715,3 +715,106 @@ def test_arguments_error_survives_jsonl_session_roundtrip(tmp_path: Path) -> Non
     call = reopened.tree.build_messages()[0].tool_calls()[0]
     assert call.arguments_error == "Expecting value"
     assert call.raw_arguments == '{"path": '
+
+
+def test_schema_coercion_rejects_bool_null_nan_and_parses_json_array() -> None:
+    """P2-1：强转边界收紧，bool/null/NaN 不得绕过校验，JSON 数组串应安全解析。"""
+    int_schema = {
+        "type": "object",
+        "properties": {"start_line": {"type": "integer"}},
+        "required": ["start_line"],
+    }
+    assert not validate_arguments(int_schema, {"start_line": True}).ok
+
+    number_schema = {
+        "type": "object",
+        "properties": {"v": {"type": "number"}},
+        "required": ["v"],
+    }
+    assert not validate_arguments(number_schema, {"v": float("nan")}).ok
+    assert not validate_arguments(number_schema, {"v": float("inf")}).ok
+    assert validate_arguments(number_schema, {"v": 1.5}).ok
+
+    array_schema = {
+        "type": "object",
+        "properties": {"paths": {"type": "array", "items": {"type": "string"}}},
+        "required": ["paths"],
+    }
+    # null 不得被包装成 [None] 骗过 array 校验。
+    assert not validate_arguments(array_schema, {"paths": None}).ok
+    # JSON 数组串应解析为真正的数组，而非单元素列表。
+    parsed = validate_arguments(array_schema, {"paths": '["a.py", "b.py"]'})
+    assert parsed.ok
+    assert parsed.arguments == {"paths": ["a.py", "b.py"]}
+    # 普通单值仍按既有约定包装成单元素数组。
+    assert validate_arguments(array_schema, {"paths": "a.py"}).arguments == {"paths": ["a.py"]}
+
+    enum_schema = {
+        "type": "object",
+        "properties": {"v": {"type": "integer", "enum": [0, 1]}},
+        "required": ["v"],
+    }
+    assert not validate_arguments(enum_schema, {"v": True}).ok
+
+
+class _CountingGateExtension(Extension):
+    name = "counting_gate"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def setup(self, api: ExtensionAPI) -> None:
+        async def _on_tool_call(_call: ToolCallBlock, _ctx: Any) -> ToolCallDecision:
+            self.calls += 1
+            return ToolCallDecision()
+
+        api.on("tool_call", _on_tool_call)
+
+
+@pytest.mark.asyncio
+async def test_invalid_arguments_skip_gate_before_approval(tmp_path: Path) -> None:
+    """P2-3：静态参数错误必须在人工审批/checkpoint 之前拒执，不弹审批卡。"""
+    executed: list[dict[str, Any]] = []
+    registry = _registry(executed)
+    gate = _CountingGateExtension()
+    runner = ExtensionRunner(registry, [gate])
+    ctx = ExtensionContext(workspace_root=tmp_path)
+
+    broken = ToolCallBlock(
+        id="bad-json",
+        name="read_file",
+        arguments={},
+        raw_arguments='{"path": ',
+        arguments_error="Expecting value",
+    )
+    schema_invalid = ToolCallBlock(
+        id="missing-path",
+        name="read_file",
+        arguments={"start_line": 3},
+    )
+    provider = _ScriptedProvider(
+        [
+            _end(AgentMessage.assistant(tool_calls=[broken])),
+            _end(AgentMessage.assistant(tool_calls=[schema_invalid])),
+            _end(AgentMessage.assistant(text="完成")),
+        ]
+    )
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=[AgentMessage.user("读文件")],
+            provider=provider,
+            registry=registry,
+            extensions=runner,
+            ctx=ctx,
+        )
+    ]
+
+    assert executed == []
+    assert gate.calls == 0
+    ends = [event for event in events if isinstance(event, ToolExecutionEndEvent)]
+    assert len(ends) == 2
+    assert all(end.result.is_error for end in ends)
+    assert "Invalid arguments" in ends[0].result.content
+    assert "缺少必填字段" in ends[1].result.content

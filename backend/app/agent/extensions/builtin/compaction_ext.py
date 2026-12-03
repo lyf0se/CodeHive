@@ -403,6 +403,7 @@ def _previous_file_ops(ctx: ExtensionContext) -> FileOps:
     """读取上一次压缩累积的文件台账（会话树优先，兼容仅内存 state 的场景）。"""
     ops = FileOps()
     session = ctx.session
+    found_in_tree = False
     if session is not None:
         try:
             branch = session.get_branch()
@@ -414,10 +415,13 @@ def _previous_file_ops(ctx: ExtensionContext) -> FileOps:
             payload_ops = entry.payload.get("file_ops")
             if payload_ops:
                 ops.merge(FileOps.from_dict(payload_ops))
+                found_in_tree = True
                 break
             # 旧版锚点没有 file_ops 字段：继续向前寻找最近一份可继承台账，
             # 避免手动 /compact 写入无台账锚点后历史记录被整体清零。
-    ops.merge(FileOps.from_dict(ctx.state.get("compaction_file_ops")))
+    if not found_in_tree:
+        # 会话树没有可继承台账时才退回内存 state，避免旧 state 覆盖树上的新台账。
+        ops.merge(FileOps.from_dict(ctx.state.get("compaction_file_ops")))
     return ops
 
 

@@ -828,6 +828,8 @@ async def stream_chat_events(
                     last_tool_round_text = ""
                     round_text_chunks.clear()
                     round_thinking_chunks.clear()
+                    # 必须同时重置计时起点，否则重试退避时长会计入下一轮思考耗时。
+                    round_thinking_start = None
                     yield "retry", {"reason": ev.reason, "attempt": ev.attempt}
                 elif isinstance(ev, AutoRetryStartEvent):
                     # mid-stream 断流同样可能已发出部分正文，重试前清空累计。
@@ -836,6 +838,8 @@ async def stream_chat_events(
                     last_tool_round_text = ""
                     round_text_chunks.clear()
                     round_thinking_chunks.clear()
+                    # 退避等待不属于思考耗时，重试起点必须同时清空计时。
+                    round_thinking_start = None
                     yield (
                         "auto_retry_start",
                         {
@@ -923,6 +927,9 @@ async def run_chat_once(
             collected_content += str(payload.get("text") or "")
         elif event == "step":
             steps.append(payload)
+        elif event in {"retry", "auto_retry_start"}:
+            # 失败尝试的正文已被服务端丢弃，非流式兜底同样不能残留拼接。
+            collected_content = ""
         elif event == "done":
             final_done = payload
     if not final_done:

@@ -89,7 +89,8 @@ _CONTEXT_OVERFLOW_PATTERNS = (
         r"input \(\d+ tokens\) is longer than the model'?s context length \(\d+ tokens\)",
         re.IGNORECASE,
     ),
-    re.compile(r"exceeds the limit of \d+", re.IGNORECASE),
+    # 必须带 token/上下文语境，避免误伤“工具数量上限”等非上下文 400。
+    re.compile(r"exceeds the limit of [\d,]+ (?:tokens?|input|context)", re.IGNORECASE),
     re.compile(r"exceeds the available context size", re.IGNORECASE),
     re.compile(r"greater than the context length", re.IGNORECASE),
     re.compile(r"context window exceeds limit", re.IGNORECASE),
@@ -131,10 +132,17 @@ _NON_RETRYABLE_BILLING_PATTERNS = (
     re.compile(r"insufficient_quota", re.IGNORECASE),
     re.compile(r"quota exceeded", re.IGNORECASE),
     re.compile(r"out of budget", re.IGNORECASE),
-    re.compile(r"billing", re.IGNORECASE),
-    re.compile(r"usage limit", re.IGNORECASE),
+    # 限定账单语境，避免单独的 "billing" 单词误杀普通 429（如账单地址类提示）。
+    re.compile(
+        r"billing[_\s-]*(?:hard[_\s-]*)?(?:limit|quota|exceeded|disabled|inactive|error)",
+        re.IGNORECASE,
+    ),
+    # 仅“额度已用尽/超限”语义不可重试；普通 rate limit 仍必须重试。
+    re.compile(r"usage limit (?:reached|exceeded)", re.IGNORECASE),
     re.compile(r"(?:free|go)usagelimiterror", re.IGNORECASE),
     re.compile(r"monthly usage limit reached", re.IGNORECASE),
+    re.compile(r"insufficient (?:balance|credit)", re.IGNORECASE),
+    re.compile(r"credit balance", re.IGNORECASE),
     re.compile(r"available balance", re.IGNORECASE),
     re.compile(r"subscription_sharing_.*usage_limit_exceeded", re.IGNORECASE),
     re.compile(r'"code"\s*:\s*"?1308(?![0-9])'),
@@ -231,7 +239,14 @@ def is_context_overflow_error(error: str, status_code: int | None = None) -> boo
     if any(pattern.search(text) for pattern in _CONTEXT_OVERFLOW_PATTERNS):
         return True
     # Cerebras 等供应商在 400/413 时可能返回空 body，仅保留状态码前缀。
-    return bool(re.match(r"^4(?:00|13)\s*(?:status code)?\s*\(no body\)", text, re.IGNORECASE))
+    # 错误文本通常带 ``LLM HTTP <code>: `` 前缀，必须允许前缀才能命中。
+    return bool(
+        re.search(
+            r"(?:^|LLM HTTP \d{3}:\s*)4(?:00|13)\s*(?:status code)?\s*\(no body\)",
+            text,
+            re.IGNORECASE,
+        )
+    )
 
 
 def context_input_tokens(usage: Usage, protocol: str = "openai") -> int:
@@ -273,6 +288,9 @@ def is_recoverable_length(
     期望上限（说明不是用户显式设置的硬截断）时恢复。
     """
     if not is_length_stop(stop_reason):
+        return False
+    if int(output_tokens) <= 0:
+        # 零输出的 length 截断没有可压缩恢复的内容，重试只会空转。
         return False
     if desired_max_output <= 0:
         return True

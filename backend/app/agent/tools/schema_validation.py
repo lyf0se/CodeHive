@@ -349,7 +349,8 @@ def _validate_array(
     coerce: bool = True,
 ) -> Any:
     if not isinstance(value, list):
-        if not coerce:
+        if value is None or not coerce:
+            # null 不得包装成 [None]；精确匹配阶段同样不做单值包装。
             issues.append(
                 _issue(
                     path,
@@ -452,8 +453,9 @@ def _coerce_type(value: Any, type_name: str) -> Any:
             return str(value)
         return value if isinstance(value, str) else _MISSING
     if type_name == "integer":
+        # bool 是 int 的子类：绝不允许 True/False 静默变成 1/0 绕过数值范围校验。
         if isinstance(value, bool):
-            return 1 if value else 0
+            return _MISSING
         if isinstance(value, int):
             return value
         if isinstance(value, float):
@@ -470,9 +472,11 @@ def _coerce_type(value: Any, type_name: str) -> Any:
         return _MISSING
     if type_name == "number":
         if isinstance(value, bool):
-            return 1 if value else 0
-        if isinstance(value, (int, float)):
+            return _MISSING
+        if isinstance(value, int):
             return value
+        if isinstance(value, float):
+            return value if math.isfinite(value) else _MISSING
         if isinstance(value, str):
             try:
                 number = float(value.strip())
@@ -497,7 +501,21 @@ def _coerce_type(value: Any, type_name: str) -> Any:
                 return False
         return _MISSING
     if type_name == "array":
-        return value if isinstance(value, list) else [value]
+        if value is None:
+            # null 不是可包装的“单值”：避免变成 [None] 骗过 array 校验。
+            return _MISSING
+        if isinstance(value, list):
+            return value
+        if isinstance(value, str):
+            text = value.strip()
+            if text.startswith("["):
+                try:
+                    parsed = json.loads(text)
+                except (TypeError, ValueError):
+                    parsed = _MISSING
+                if isinstance(parsed, list):
+                    return parsed
+        return [value]
     if type_name == "object":
         return value if isinstance(value, dict) else _MISSING
     if type_name == "null":

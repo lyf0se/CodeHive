@@ -260,12 +260,22 @@ class FileOps:
         return self
 
     def merge(self, other: FileOps) -> FileOps:
-        """并入另一份台账；删除优先，避免旧修改记录掩盖最终删除。"""
+        """并入另一份更早的台账；冲突时以较新的写入/删除为准。
+
+        ``self`` 视为较新台账：其中已记录的 ``modified`` 不会被 ``other`` 的旧
+        ``deleted`` 反杀（先删后写以最新写入为准）；而 ``self.deleted`` 是较新
+        删除，仍优先于 ``other`` 的旧写入与旧读取。
+        """
+        newer_modified = set(self.modified)
         self.read |= other.read
         self.modified |= other.modified
         self.deleted |= other.deleted
-        self.read -= self.deleted
+        # 较新的写入优先于旧台账的删除记录。
+        self.deleted -= newer_modified
+        self.modified |= newer_modified
+        # 较新的删除仍优先于并入的旧修改与旧读取。
         self.modified -= self.deleted
+        self.read -= self.deleted
         return self
 
     def final_lists(self) -> tuple[list[str], list[str], list[str]]:
@@ -312,6 +322,11 @@ def message_tokens(message: AgentMessage) -> int:
     if not message.model_visible:
         return 0
     total = approx_tokens(message.text_content())
+    # 思维链与图片同样占用上下文窗口，漏算会让用量条与切点预算系统性偏低。
+    total += approx_tokens(message.thinking_content())
+    for image in message.images():
+        if image.data:
+            total += max(1024, min(4096, len(image.data) // 1024))
     for call in message.tool_calls():
         total += approx_tokens(call.name)
         total += approx_tokens(json.dumps(call.arguments, ensure_ascii=False))
