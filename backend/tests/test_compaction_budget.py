@@ -1343,6 +1343,87 @@ async def test_manual_compact_ignores_context_edit_omitted_failed_attempts(
 
 
 @pytest.mark.asyncio
+async def test_manual_compact_scans_context_edit_after_kept_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R3-5：位于保留边界之后的 omission 也必须生效，不能只扫 [start,end)。"""
+    extras, workspace_id, conversation_id, fake_db = _patch_compact_service_env(
+        tmp_path, monkeypatch
+    )
+    sess_path = default_session_file(str(conversation_id), workspace_root=tmp_path)
+    store = JsonlSessionStore(sess_path, session_id=str(conversation_id))
+
+    failed = AgentMessage.assistant(
+        tool_calls=[
+            ToolCallBlock(id="late", name="edit_file", arguments={"path": "late_omitted.py"})
+        ]
+    )
+    store.append_message(failed)
+    store.append_message(
+        AgentMessage.tool_result(tool_call_id="late", tool_name="edit_file", content='{"ok": true}')
+    )
+    # 最近保留消息构成 end_idx。
+    store.append_message(AgentMessage.user("最近一条消息"))
+    # context_edit 落在 end_idx 之后，旧实现扫描区间会漏掉。
+    store.append_context_edit(target_message_id=failed.id, replacement=None)
+
+    await extras.compact_conversation(fake_db, workspace_id, conversation_id, keep_recent=1)
+
+    reopened = JsonlSessionStore(sess_path, session_id=str(conversation_id))
+    entry = next(e for e in reversed(reopened.tree.get_branch()) if e.kind == "compaction")
+    file_ops = entry.payload["file_ops"]
+    assert "late_omitted.py" not in file_ops["modified"]
+    assert "late_omitted.py" not in file_ops["read"]
+
+
+@pytest.mark.asyncio
+async def test_manual_compact_context_edit_last_one_wins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R3-5：同一目标多次 context_edit 时，后一次覆盖前一次。"""
+    extras, workspace_id, conversation_id, fake_db = _patch_compact_service_env(
+        tmp_path, monkeypatch
+    )
+    sess_path = default_session_file(str(conversation_id), workspace_root=tmp_path)
+    store = JsonlSessionStore(sess_path, session_id=str(conversation_id))
+
+    # 先省略后恢复：最终应计入台账。
+    restored = AgentMessage.assistant(
+        tool_calls=[
+            ToolCallBlock(id="r", name="edit_file", arguments={"path": "restored_write.py"})
+        ]
+    )
+    store.append_message(restored)
+    store.append_message(
+        AgentMessage.tool_result(tool_call_id="r", tool_name="edit_file", content='{"ok": true}')
+    )
+    # 先恢复后省略：最终应被过滤。
+    omitted = AgentMessage.assistant(
+        tool_calls=[
+            ToolCallBlock(id="o", name="edit_file", arguments={"path": "finally_omitted.py"})
+        ]
+    )
+    store.append_message(omitted)
+    store.append_message(
+        AgentMessage.tool_result(tool_call_id="o", tool_name="edit_file", content='{"ok": true}')
+    )
+    store.append_message(AgentMessage.user("最近一条消息"))
+    store.append_context_edit(target_message_id=restored.id, replacement=None)
+    store.append_context_edit(target_message_id=restored.id, replacement="恢复的文本")
+    store.append_context_edit(target_message_id=omitted.id, replacement="短暂恢复")
+    store.append_context_edit(target_message_id=omitted.id, replacement=None)
+
+    await extras.compact_conversation(fake_db, workspace_id, conversation_id, keep_recent=1)
+
+    reopened = JsonlSessionStore(sess_path, session_id=str(conversation_id))
+    entry = next(e for e in reversed(reopened.tree.get_branch()) if e.kind == "compaction")
+    file_ops = entry.payload["file_ops"]
+    assert "restored_write.py" in file_ops["modified"]
+    assert "finally_omitted.py" not in file_ops["modified"]
+    assert "finally_omitted.py" not in file_ops["read"]
+
+
+@pytest.mark.asyncio
 async def test_manual_compact_scans_past_anchor_without_file_ops(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

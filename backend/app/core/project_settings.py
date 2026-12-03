@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -53,6 +55,18 @@ class LayeredSettings:
 
 def global_settings_path() -> Path:
     return Path.home() / CONFIG_DIR_NAME / SETTINGS_NAME
+
+
+def _is_link(path: Path) -> bool:
+    """识别 symlink 与 Windows junction（后者 is_symlink() 为 False）。"""
+    if path.is_symlink():
+        return True
+    if os.name == "nt":
+        try:
+            return bool(path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        except (OSError, AttributeError):
+            return False
+    return False
 
 
 def project_settings_path(root: str | Path) -> Path:
@@ -109,17 +123,28 @@ def load_layered_settings(
     result = LayeredSettings(project_trusted=project_trusted)
 
     global_path = global_settings_path()
-    global_data, global_error = _load_json_object(global_path)
-    result.sources.append(
-        SettingsSource(
-            scope="global",
-            path=str(global_path),
-            loaded=global_data is not None,
-            error=global_error,
+    # 全局配置目录本身若是 symlink/junction，可能整体指向敏感目录，直接跳过（R3-4）。
+    if _is_link(global_path.parent):
+        result.sources.append(
+            SettingsSource(
+                scope="global",
+                path=str(global_path),
+                loaded=False,
+                error=f"{global_path.parent}: 全局配置目录是符号链接，已忽略",
+            )
         )
-    )
-    if global_data is not None:
-        result.data = deep_merge(result.data, global_data)
+    else:
+        global_data, global_error = _load_json_object(global_path)
+        result.sources.append(
+            SettingsSource(
+                scope="global",
+                path=str(global_path),
+                loaded=global_data is not None,
+                error=global_error,
+            )
+        )
+        if global_data is not None:
+            result.data = deep_merge(result.data, global_data)
 
     project_path = project_settings_path(root_path)
     if not project_trusted:

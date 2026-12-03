@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import logging
 import re
 import uuid
@@ -37,7 +38,7 @@ from app.skills.commands import (
     skill_arguments,
     substitute_arguments,
 )
-from app.skills.registry import discover_skills
+from app.skills.registry import Skill, discover_skills
 
 from .attachments import (
     encode_attachment_steps,
@@ -72,6 +73,28 @@ COMPACT_BATCH = 30
 MAX_SKILL_INDEX_CHARS = 4000
 
 
+def _xml_attribute(value: str) -> str:
+    """转义 XML 属性值：折叠换行并转义引号/尖括号，防止注入闭合标签或新属性。"""
+    collapsed = " ".join(str(value or "").split())
+    return html.escape(collapsed, quote=True)
+
+
+def _skill_display_path(skill: Skill, workspace_root: Path) -> str:
+    """项目级技能用工作区相对路径；用户级技能避免暴露宿主机绝对路径。"""
+    path = Path(skill.path)
+    if skill.source == "user":
+        try:
+            relative = path.resolve().relative_to(Path.home().resolve())
+        except (ValueError, OSError):
+            return f"~/.codehive/skills/{skill.name}/SKILL.md"
+        return f"~/{relative.as_posix()}"
+    try:
+        relative = path.resolve().relative_to(Path(workspace_root).resolve())
+    except (ValueError, OSError):
+        return f".codehive/skills/{skill.name}/SKILL.md"
+    return relative.as_posix()
+
+
 def render_skill_index(workspace_root: Path) -> str:
     """构建技能索引，由模型按需 `read_file` 读取完整 SKILL.md（渐进加载）。"""
     skills = discover_skills(workspace_root)
@@ -81,8 +104,9 @@ def render_skill_index(workspace_root: Path) -> str:
     used = len(lines[0])
     for skill in skills:
         entry = (
-            f'<skill name="{skill.name}" description="{skill.description or "无描述"}" '
-            f'path="{skill.path}" />'
+            f'<skill name="{_xml_attribute(skill.name)}" '
+            f'description="{_xml_attribute(skill.description or "无描述")}" '
+            f'path="{_xml_attribute(_skill_display_path(skill, workspace_root))}" />'
         )
         if used + len(entry) + 1 > MAX_SKILL_INDEX_CHARS:
             break

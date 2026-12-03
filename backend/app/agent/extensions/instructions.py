@@ -284,8 +284,10 @@ def load_instructions(
     # Worktree 会话按主仓 trust_root 判定信任，否则 worktree 路径无法命中信任标记。
     trust_path = Path(trust_root) if trust_root is not None else root
     trusted = is_repo_exec_config_trusted(trust_path)
+    global_dir = home / CONFIG_DIR_NAME
+    # 全局配置目录本身若是 symlink/junction，可能整体指向敏感目录，直接跳过（R3-4）。
     candidates: list[InstructionFile | None] = [
-        _pick(home / CONFIG_DIR_NAME, "global"),
+        None if _is_link(global_dir) else _pick(global_dir, "global"),
     ]
     # 仓库级指令受信任门控制：未信任的工作区只注入用户全局文件。
     if trusted:
@@ -338,15 +340,17 @@ def load_system_prompt_layers(root: Path, *, trust_root: Path | None = None) -> 
     trusted = is_repo_exec_config_trusted(Path(trust_root) if trust_root is not None else root)
     project_dir = root / CONFIG_DIR_NAME
     global_dir = home / CONFIG_DIR_NAME
+    # 全局目录本身被替换为 symlink/junction 时跳过全局层（R3-4）。
+    global_dir_safe = not _is_link(global_dir)
 
     system: InstructionFile | None = None
     append: InstructionFile | None = None
     if trusted:
         system = _pick_system_file(project_dir, SYSTEM_NAME, root=root)
         append = _pick_system_file(project_dir, APPEND_SYSTEM_NAME, root=root)
-    if system is None:
+    if system is None and global_dir_safe:
         system = _read(global_dir / SYSTEM_NAME, "global")
-    if append is None:
+    if append is None and global_dir_safe:
         append = _read(global_dir / APPEND_SYSTEM_NAME, "global")
 
     remaining = MAX_TOTAL_CHARS
@@ -355,6 +359,9 @@ def load_system_prompt_layers(root: Path, *, trust_root: Path | None = None) -> 
         remaining -= len(system.text)
     if append is not None:
         append.text = append.text[:remaining]
+        # 系统层已占满上限时追加层被裁为空，应视为不存在（R3-3）。
+        if not append.text:
+            append = None
     return SystemPromptLayers(system=system, append=append)
 
 
@@ -367,6 +374,10 @@ def apply_system_prompt_layers(
     总长度受 ``MAX_TOTAL_CHARS`` 约束，超限部分不再注入模型上下文。
     """
     layers = load_system_prompt_layers(root, trust_root=trust_root)
+    # 没有任何 SYSTEM.md / APPEND_SYSTEM.md 时原样返回基础提示，
+    # 不得对调用方传入的系统提示做静默截断（R3-3）。
+    if layers.system is None and layers.append is None:
+        return base_prompt
     prompt = layers.system.text if layers.system is not None else base_prompt
     if layers.append is not None:
         combined = f"{prompt}\n\n{layers.append.text}" if prompt else layers.append.text
