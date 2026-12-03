@@ -749,3 +749,29 @@ def test_stop_releases_message_snapshot() -> None:
     assert manager.has_snapshot is False  # 不划算而终止后立即释放完整消息快照
     manager.close()
     assert manager.has_snapshot is False
+
+
+def test_registry_logs_capacity_pressure_when_all_active(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from app.agent.cache import warmer as warmer_module
+
+    monkeypatch.setattr(warmer_module, "MAX_CACHE_MANAGERS", 2)
+    caplog.set_level(logging.DEBUG, logger="app.agent.cache.warmer")
+
+    busy_first = get_cache_manager("conv-pressure-1")
+    busy_second = get_cache_manager("conv-pressure-2")
+    assert busy_first is not None and busy_second is not None
+    busy_first.begin_run()
+    busy_second.begin_run()
+
+    third = get_cache_manager("conv-pressure-3")
+
+    assert third is not None
+    # 全部活跃时无法淘汰，接受临时超限，但必须留下可观测日志。
+    assert len(warmer_module._MANAGERS) == 3
+    assert "容量压力" in caplog.text
+    busy_first.end_run()
+    busy_second.end_run()

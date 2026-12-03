@@ -378,16 +378,27 @@ async def _grep_with_ripgrep(
     pending_before: dict[str, list[str]] = {}
     last_match_by_file: dict[str, dict[str, Any]] = {}
     truncated = False
+    limit_reached = False
     stopped_early = False
 
     def _handle_line(line: str) -> bool:
-        """处理一行 rg 输出；返回 True 表示已达上限，应立即杀进程。"""
-        nonlocal total_matches
+        """处理一行 rg 输出；返回 True 表示已证明“还有更多结果”，应立即杀进程。
+
+        恰好达到 ``max_results`` 时先不标记截断，继续读到第 ``max_results + 1``
+        条有效结果才置 ``truncated=True``；因此“恰好 max_results 条”会如实返回
+        ``truncated=False``。
+        """
+        nonlocal total_matches, limit_reached, truncated
         if output_mode == "files_with_matches":
             rel = _safe_rel(line.strip())
-            if rel is not None:
-                files.append(rel)
-                return len(files) >= max_results
+            if rel is None:
+                return False
+            if limit_reached:
+                truncated = True
+                return True
+            files.append(rel)
+            if len(files) >= max_results:
+                limit_reached = True
             return False
 
         if output_mode == "count":
@@ -403,9 +414,14 @@ async def _grep_with_ripgrep(
             rel = _rel_posix(root, target) if target.is_file() else _safe_rel(raw_path.strip())
             if rel is None or num <= 0:
                 return False
+            if limit_reached:
+                truncated = True
+                return True
             counts.append({"path": rel, "count": num})
             total_matches += num
-            return len(counts) >= max_results
+            if len(counts) >= max_results:
+                limit_reached = True
+            return False
 
         try:
             event = json.loads(line)
@@ -429,6 +445,9 @@ async def _grep_with_ripgrep(
         safe_line = redact_secrets(line_text[:400])
 
         if kind == "context":
+            if limit_reached:
+                # 已达上限后不再收集尾随上下文，只等待“下一条 match”确认截断。
+                return False
             last_entry = last_match_by_file.get(rel)
             if (
                 last_entry is not None
@@ -443,6 +462,9 @@ async def _grep_with_ripgrep(
                     del buf[:-context_lines]
             return False
 
+        if limit_reached:
+            truncated = True
+            return True
         entry: dict[str, Any] = {
             "path": rel,
             "line": line_num,
@@ -453,10 +475,12 @@ async def _grep_with_ripgrep(
             entry["after"] = []
         matches.append(entry)
         last_match_by_file[rel] = entry
-        return len(matches) >= max_results
+        if len(matches) >= max_results:
+            limit_reached = True
+        return False
 
     async def _consume() -> None:
-        nonlocal truncated, stopped_early
+        nonlocal stopped_early
         assert proc is not None and proc.stdout is not None
         while True:
             raw = await proc.stdout.readline()
@@ -466,7 +490,6 @@ async def _grep_with_ripgrep(
             if not line.strip():
                 continue
             if _handle_line(line):
-                truncated = True
                 stopped_early = True
                 await _kill_ripgrep(proc)
                 break
@@ -521,34 +544,50 @@ async def _grep_with_ripgrep(
 
     aborted = abort_event is not None and abort_event.is_set()
     # 用户取消优先于回退：绝不能在取消后启动不受中断的 Python 全量扫描。
-    if (timed_out or stream_failed) and not aborted:
+    if (timed_out or stream_failed) and not aborted and not limit_reached:
         return None
+    if (timed_out or stream_failed) and limit_reached:
+        # 已达上限但扫描未完成（超时/流失败）：保守标记截断，避免误导为“只有这些”。
+        truncated = True
 
     # rg 退出码：0=有命中，1=无命中，>=2=报错（例如不兼容的 PCRE 特性）。
     if not stopped_early and not aborted and proc.returncode not in (0, 1):
-        return None
+        if not limit_reached:
+            return None
+        # 已收集到上限内的结果但 rg 报错：保留部分结果并保守标记截断。
+        truncated = True
 
     if output_mode == "files_with_matches":
-        return {
+        payload: dict[str, Any] = {
             "files": files,
             "count": len(files),
             "truncated": truncated,
             "engine": "ripgrep",
         }
-    if output_mode == "count":
-        return {
+    elif output_mode == "count":
+        payload = {
             "counts": counts,
             "total_matches": total_matches,
             "count": len(counts),
             "truncated": truncated,
             "engine": "ripgrep",
         }
-    return {
-        "matches": matches,
-        "count": len(matches),
-        "truncated": truncated,
-        "engine": "ripgrep",
-    }
+    else:
+        payload = {
+            "matches": matches,
+            "count": len(matches),
+            "truncated": truncated,
+            "engine": "ripgrep",
+        }
+    if aborted:
+        # 调用方（工具 UI / 日志）据此区分“用户取消后返回的部分结果”与正常完成。
+        payload["aborted"] = True
+        logger.debug(
+            "grep aborted by user after %d results (mode=%s)",
+            payload["count"],
+            output_mode,
+        )
+    return payload
 
 
 @asynccontextmanager

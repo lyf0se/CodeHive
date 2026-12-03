@@ -453,6 +453,7 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
         "stderr": stderr_text,
         "log_path": res.log_path,
         "fullOutputPath": res.log_path,
+        "fullOutputComplete": getattr(res, "log_complete", True),
         "output": output_text,
     }
     if res.isolation_reason:
@@ -468,6 +469,7 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
         "ok": res.ok,
         "log_path": res.log_path,
         "fullOutputPath": res.log_path,
+        "fullOutputComplete": getattr(res, "log_complete", True),
     }
     return ToolExecutionResult(
         content=redact_secrets(json.dumps(payload, ensure_ascii=False)),

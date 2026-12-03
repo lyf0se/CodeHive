@@ -193,6 +193,8 @@ class ExecutionResult:
     sandbox_mode: str
     warning: str | None = None
     log_path: str | None = None
+    # False 表示滚动日志可能缺少尾部（排空线程未在等待窗口内结束）。
+    log_complete: bool = True
     risk_level: CommandRiskLevel = CommandRiskLevel.STANDARD
     isolation_reason: str | None = None
 
@@ -208,6 +210,7 @@ class ExecutionResult:
             "sandbox_mode": self.sandbox_mode,
             "warning": self.warning,
             "log_path": self.log_path,
+            "log_complete": self.log_complete,
             "risk_level": self.risk_level.value,
             "isolation_reason": self.isolation_reason,
         }
@@ -1003,6 +1006,7 @@ class ExecutionService:
                 sandbox_mode="docker",
                 warning=None,
                 log_path=log_path,
+                log_complete=getattr(cmd_res, "log_complete", True),
                 risk_level=risk_level,
                 isolation_reason=isolation_reason,
             )
@@ -1041,6 +1045,7 @@ class ExecutionService:
             sandbox_mode="subprocess",
             warning="执行运行在宿主机进程中（未隔离），仅供本地开发调试使用",
             log_path=log_path,
+            log_complete=getattr(cmd_res, "log_complete", True),
             risk_level=risk_level,
             isolation_reason=None,
         )

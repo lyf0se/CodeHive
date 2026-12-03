@@ -99,9 +99,9 @@ async def test_grep_kills_ripgrep_once_match_limit_reached(
     assert result["engine"] == "ripgrep"
     assert result["count"] == 2
     assert result["truncated"] is True
-    assert proc.killed.is_set() is True  # 命中上限立即杀进程
-    # 早停后不应把剩余 48 行全部读完。
-    assert proc.lines_read == 2
+    assert proc.killed.is_set() is True  # 读到第 max+1 条后立即杀进程
+    # 恰好 max_results 时还不能判定截断，必须多读一条来证明“还有更多”。
+    assert proc.lines_read == 3
 
 
 async def test_grep_abort_kills_ripgrep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -134,6 +134,38 @@ async def test_grep_abort_kills_ripgrep(tmp_path: Path, monkeypatch: pytest.Monk
     assert proc.killed.is_set() is True
     assert result is not None
     assert result["count"] == 0
+    assert result["aborted"] is True
+
+
+async def test_grep_exact_limit_is_not_reported_as_truncated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "a.py").write_text("needle\n", encoding="utf-8")
+    proc = _FakeRgProc([_match_line("a.py", i) for i in range(1, 3)])
+
+    async def _fake_exec(*_cmd: Any, **_kwargs: Any) -> _FakeRgProc:
+        return proc
+
+    monkeypatch.setattr(kb_tools_ext.asyncio, "create_subprocess_exec", _fake_exec)
+
+    result = await kb_tools_ext._grep_with_ripgrep(
+        rg_bin="rg",
+        root=tmp_path,
+        target=tmp_path,
+        pattern="needle",
+        include_glob="",
+        max_results=2,
+        output_mode="content",
+        case_sensitive=True,
+        context_lines=0,
+    )
+
+    assert result is not None
+    assert result["count"] == 2
+    # 恰好 2 条命中且 EOF 先到：没有证据表明还有更多结果。
+    assert result["truncated"] is False
+    assert proc.killed.is_set() is False
+    assert proc.lines_read == 2
 
 
 async def test_bash_rolling_log_is_written_while_command_runs(tmp_path: Path) -> None:
@@ -196,9 +228,52 @@ async def test_bash_tool_returns_full_output_path_and_keeps_location_hint(
     assert payload["ok"] is True
     assert payload["fullOutputPath"]
     assert payload["fullOutputPath"] == payload["log_path"]
+    assert payload["fullOutputComplete"] is True
     log_file = Path(payload["fullOutputPath"])
     assert log_file.is_file()
     assert marker in log_file.read_text(encoding="utf-8")
     # core_tools 不得二次硬切片吞掉“完整日志见”的定位提示。
     assert payload["fullOutputPath"] in payload["stdout"]
     assert payload["fullOutputPath"] in payload["output"]
+
+
+def test_rolling_log_can_mark_incomplete(tmp_path: Path) -> None:
+    from app.agent.sandbox.sandbox import _RollingOutputLog
+
+    rolling = _RollingOutputLog(tmp_path / "logs")
+    rolling.append("stdout", "X" * 5000)
+    rolling.mark_incomplete()
+    path = rolling.finalize()
+
+    assert path is not None
+    text = Path(path).read_text(encoding="utf-8")
+    assert "X" * 5000 in text
+    assert "日志未完整落盘" in text
+
+
+async def test_grep_files_mode_exact_limit_not_truncated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proc = _FakeRgProc([b"a.py\n", b"b.py\n"])
+
+    async def _fake_exec(*_cmd: Any, **_kwargs: Any) -> _FakeRgProc:
+        return proc
+
+    monkeypatch.setattr(kb_tools_ext.asyncio, "create_subprocess_exec", _fake_exec)
+
+    result = await kb_tools_ext._grep_with_ripgrep(
+        rg_bin="rg",
+        root=tmp_path,
+        target=tmp_path,
+        pattern="needle",
+        include_glob="",
+        max_results=2,
+        output_mode="files_with_matches",
+        case_sensitive=True,
+        context_lines=0,
+    )
+
+    assert result is not None
+    assert result["files"] == ["a.py", "b.py"]
+    assert result["truncated"] is False
+    assert proc.killed.is_set() is False

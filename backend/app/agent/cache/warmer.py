@@ -372,6 +372,10 @@ class SessionCacheManager:
 # ----------------------------------------------------------------------
 # 进程级会话注册表
 # ----------------------------------------------------------------------
+# 线程约束：本注册表只在事件循环线程访问（CacheWarmingProvider / 聊天桥接 /
+# 归档删除 / 应用退出均由 async 主线程调用）。任务取消与 asyncio.Event 本身
+# 也不是线程安全的，因此不支持从工作线程调用 get/close/reset；若未来需要，
+# 必须整体迁移到事件循环调度（run_coroutine_threadsafe），而不是只加互斥锁。
 _MANAGERS: dict[str, SessionCacheManager] = {}
 # 跨请求预热需要会话 manager 在运行结束后继续存活，因此必须设置容量上限：
 # 超出时淘汰最久未使用且当前空闲（无运行中 Agent / 无在途预热）的条目。
@@ -421,7 +425,15 @@ def get_cache_manager(conversation_id: str, *, create: bool = True) -> SessionCa
     manager = _MANAGERS.get(key)
     if manager is None and create:
         if len(_MANAGERS) >= MAX_CACHE_MANAGERS:
-            _evict_oldest_idle_manager()
+            evicted = _evict_oldest_idle_manager()
+            if evicted is None:
+                # 全部会话都有活跃工作：接受临时超限，但留下可观测信号。
+                LOGGER.debug(
+                    "Prompt Cache manager 容量压力：%d/%d 全部活跃，临时超限创建会话 %s",
+                    len(_MANAGERS),
+                    MAX_CACHE_MANAGERS,
+                    key,
+                )
         manager = SessionCacheManager(key, policy=policy_from_settings())
         _MANAGERS[key] = manager
     return manager

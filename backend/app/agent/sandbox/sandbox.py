@@ -285,6 +285,13 @@ class _RollingOutputLog:
             self._file = None
             logger.warning("Rolling command log write failed: %s", exc)
 
+    def mark_incomplete(self, detail: str = "排空线程超时") -> None:
+        """在日志尾部标记“可能未完整落盘”（排空线程未在等待窗口内结束）。"""
+        with self._lock:
+            if self._closed or self._file is None:
+                return
+            self._write(f"\n=== [日志未完整落盘：{detail}] ===\n")
+
     def finalize(self) -> str | None:
         """关闭日志并返回路径；未触发阈值或写入失败时返回 ``None``。"""
         with self._lock:
@@ -399,6 +406,8 @@ class CommandResult:
     enforcement: Enforcement
     timed_out: bool
     log_path: str | None = None
+    # False 表示有排空线程未在等待窗口内结束，滚动日志可能缺少尾部内容。
+    log_complete: bool = True
 
     @property
     def ok(self) -> bool:
@@ -651,6 +660,7 @@ def _execute_cancellable(
         _force_remove_docker_container(docker_bin, container_name)
         _close_pipes_quietly(proc)
         if rolling is not None:
+            rolling.mark_incomplete("执行异常中断")
             rolling.finalize()
         raise
 
@@ -666,9 +676,16 @@ def _execute_cancellable(
     t_err.join(timeout=1.5)
     if t_in is not None:
         t_in.join(timeout=1.5)
+    drains_done = not (t_out.is_alive() or t_err.is_alive())
     stdout_text = _decode_process_bytes(b"".join(out_chunks))
     stderr_text = _decode_process_bytes(b"".join(err_chunks))
+    if rolling is not None and not drains_done:
+        rolling.mark_incomplete("排空线程 1.5s 内未结束")
+        logger.warning(
+            "Command output drain thread still alive after timeout; rolling log may be incomplete"
+        )
     log_path = rolling.finalize() if rolling is not None else None
+    log_complete = drains_done
 
     if aborted:
         return CommandResult(
@@ -679,6 +696,7 @@ def _execute_cancellable(
             enforcement=enforcement,
             timed_out=False,
             log_path=log_path,
+            log_complete=log_complete,
         )
     if timed_out:
         return CommandResult(
@@ -689,6 +707,7 @@ def _execute_cancellable(
             enforcement=enforcement,
             timed_out=True,
             log_path=log_path,
+            log_complete=log_complete,
         )
     returncode = proc.returncode if isinstance(proc.returncode, int) else -1
     return CommandResult(
@@ -699,6 +718,7 @@ def _execute_cancellable(
         enforcement=enforcement,
         timed_out=False,
         log_path=log_path,
+        log_complete=log_complete,
     )
 
 
