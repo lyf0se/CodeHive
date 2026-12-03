@@ -1203,3 +1203,53 @@ def test_message_tokens_counts_thinking_and_images() -> None:
         ],
     )
     assert message_tokens(with_image) >= message_tokens(text_only) + 1024
+
+
+def test_compaction_skips_prefix_with_only_reminders_or_custom_messages(
+    tmp_path: Path,
+) -> None:
+    """复审建议 2：前缀仅含 reminder / custom 消息时不得插入空转压缩锚点。"""
+
+    def _build(prefix_messages: list[AgentMessage]) -> tuple[list[AgentMessage], JsonlSessionStore]:
+        store = JsonlSessionStore(tmp_path / f"noop-{uuid.uuid4().hex}.jsonl", session_id="noop")
+        messages = [*prefix_messages]
+        # 末尾放一个大体积 Turn，保证 token 切点落在前缀与最近 Turn 之间。
+        messages.append(
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(id="big", name="read_file", arguments={"path": "huge.py"})
+                ]
+            )
+        )
+        messages.append(
+            AgentMessage.tool_result(tool_call_id="big", tool_name="read_file", content="H" * 8000)
+        )
+        for message in messages:
+            store.append_message(message)
+        return messages, store
+
+    prefixes = [
+        [AgentMessage.reminder("系统提醒：保持简洁")],
+        [AgentMessage.reminder("分支摘要", source="branch_summary")],
+        [
+            AgentMessage(
+                role="custom",
+                blocks=[TextBlock(text="扩展内部状态")],
+                custom_type="extension_state",
+            )
+        ],
+    ]
+    for prefix in prefixes:
+        messages, store = _build(prefix)
+        ctx = ExtensionContext(
+            workspace_root=tmp_path,
+            session=store.tree,
+            system_prompt="STATIC",
+            context_window_tokens=1000,
+        )
+
+        compacted = compact_messages_if_needed(messages, ctx, keep_recent_tokens=200, force=True)
+
+        assert ctx.state["last_compaction"]["applied"] is False
+        assert not [entry for entry in store.tree.entries if entry.kind == "compaction"]
+        assert [m.id for m in compacted] == [m.id for m in messages]

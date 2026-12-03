@@ -316,3 +316,35 @@ async def test_upload_get_attachment_and_chat_persistence_api(
             assert items[0]["steps"] == []
     finally:
         fastapi_app.dependency_overrides.clear()
+
+
+def test_replay_tool_arguments_prefers_modified_arguments_over_stale_raw() -> None:
+    """复审建议 1：raw 合法但与 arguments 不一致时，回放改写后的参数。"""
+    modified = ToolCallBlock(
+        id="call_modified",
+        name="write_file",
+        arguments={"path": "approved.py"},
+        raw_arguments='{"path": "original.py"}',
+    )
+    # 语义一致的合法 raw 仍按原字节回放，避免无谓改写。
+    identical_raw = '{"path":"compact.py"}'
+    equivalent = ToolCallBlock(
+        id="call_equivalent",
+        name="read_file",
+        arguments={"path": "compact.py"},
+        raw_arguments=identical_raw,
+    )
+    msgs = [
+        LLMMessage(role="user", content="hi"),
+        LLMMessage(role="assistant", tool_calls=(modified, equivalent)),
+    ]
+
+    openai_calls = _to_openai_messages(msgs, system_prompt="")[1]["tool_calls"]
+    assert json.loads(openai_calls[0]["function"]["arguments"]) == {"path": "approved.py"}
+    assert openai_calls[1]["function"]["arguments"] == identical_raw
+
+    responses_calls = [
+        item for item in _to_responses_input(msgs) if item.get("type") == "function_call"
+    ]
+    assert json.loads(responses_calls[0]["arguments"]) == {"path": "approved.py"}
+    assert responses_calls[1]["arguments"] == identical_raw

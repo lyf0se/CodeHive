@@ -236,9 +236,22 @@ def _is_compaction_message(msg: AgentMessage) -> bool:
     return msg.role == "user" and bool(meta.get("compaction") or meta.get("source") == "compaction")
 
 
+def _is_compressible_message(msg: AgentMessage) -> bool:
+    """该消息被摘要压缩后是否能真实缩减模型上下文中的对话内容。
+
+    交接单、运行时提醒（``reminder``/``is_reminder``）与 ``custom`` 内部消息
+    不贡献可压缩的对话内容：仅由它们构成的前缀不触发压缩，避免插入内容空洞的
+    空转锚点。
+    """
+    if not msg.model_visible or msg.role == "custom" or _is_compaction_message(msg):
+        return False
+    meta = msg.metadata or {}
+    return not (meta.get("reminder") or meta.get("is_reminder"))
+
+
 def _has_compressible_messages(messages: Sequence[AgentMessage]) -> bool:
-    """待压缩前缀是否包含除交接单以外的可见消息（用于拦截空转压缩）。"""
-    return any(msg.model_visible and not _is_compaction_message(msg) for msg in messages)
+    """待压缩前缀是否包含可真实压缩的可见消息（用于拦截空转压缩）。"""
+    return any(_is_compressible_message(msg) for msg in messages)
 
 
 def _extract_handoff_text(text: str) -> str:

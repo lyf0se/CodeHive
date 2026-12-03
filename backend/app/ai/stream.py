@@ -607,20 +607,22 @@ def _to_anthropic_messages(
 
 
 def _tool_call_arguments_for_replay(call: ToolCallBlock) -> str:
-    """回放历史工具调用参数：损坏的 ``raw_arguments`` 绝不原样发回上游。
+    """回放历史工具调用参数：以解析后的 ``arguments`` 为语义来源。
 
-    参数被 ``length`` 截断或 JSON 修复后，``raw_arguments`` 可能仍是未闭合的
-    原始串；OpenAI Chat / Responses 对历史 ``function.arguments`` 做严格 JSON
-    校验，原样回传会触发 HTTP 400 阻断模型自纠。此时退回规范化后的
-    ``arguments`` 序列化串（合法 JSON 原文保持不变，避免无谓改写）。
+    ``raw_arguments`` 合法且与 ``arguments`` 语义一致时原样回放，保留模型原始
+    输出（兼容对字节格式敏感的严格网关）；一旦 raw 被截断/非法，或人审与扩展
+    改写了 ``arguments`` 导致二者不一致，则回放规范化后的 ``arguments``，
+    确保历史中声明的调用参数与实际执行的参数一致，同时满足 OpenAI Chat /
+    Responses 对 ``function.arguments`` 的严格 JSON 校验。
     """
     if not call.arguments_error and call.raw_arguments:
         try:
-            json.loads(call.raw_arguments)
+            parsed = json.loads(call.raw_arguments)
         except (TypeError, ValueError):
-            pass
+            parsed = None
         else:
-            return call.raw_arguments
+            if parsed == call.arguments:
+                return call.raw_arguments
     return json.dumps(call.arguments, ensure_ascii=False)
 
 
