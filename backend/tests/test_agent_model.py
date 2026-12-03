@@ -13,6 +13,7 @@ from app.ai.stream import (
     HttpModelProvider,
     _extract_xml_tool_calls,
     build_wire_request,
+    clamp_max_tokens_to_context,
 )
 from app.ai.types import (
     LLMMessage,
@@ -41,6 +42,70 @@ def _sample_config(protocol: str = "openai", model: str = "gpt-4o") -> AIConfig:
         embedding_api_key="",
         embedding_dim=1024,
     )
+
+
+def test_explicit_small_max_tokens_passed_through_build_wire_request() -> None:
+    """显式小正整数（缓存预热 max_tokens=1）不被 64 下限抬高。"""
+    cfg = _sample_config("anthropic", "claude-sonnet-4-5")
+    caps = ModelCapabilities(
+        context_window=200_000,
+        max_output_tokens=16384,
+        supports_prompt_cache=True,
+        is_reasoning_model=False,
+        supports_parallel_tool_calls=True,
+    )
+    _url, _headers, payload = build_wire_request(
+        protocol="anthropic",
+        config=cfg,
+        model=cfg.llm_model,
+        messages=[LLMMessage(role="user", content="hi")],
+        system_prompt="SYS",
+        capabilities=caps,
+        max_tokens=1,
+    )
+    assert payload["max_tokens"] == 1
+    assert "thinking" not in payload
+
+    caps_openai = ModelCapabilities(
+        context_window=200_000,
+        max_output_tokens=16384,
+        supports_prompt_cache=True,
+        is_reasoning_model=False,
+        supports_parallel_tool_calls=True,
+    )
+    _url2, _headers2, payload2 = build_wire_request(
+        protocol="openai",
+        config=cfg,
+        model=cfg.llm_model,
+        messages=[LLMMessage(role="user", content="hi")],
+        system_prompt="SYS",
+        capabilities=caps_openai,
+        max_tokens=1,
+    )
+    assert payload2["max_tokens"] == 1
+
+
+def test_clamp_max_tokens_to_context_preserves_explicit_small_positive() -> None:
+    assert clamp_max_tokens_to_context(200_000, 199_000, 1) == 1
+    assert clamp_max_tokens_to_context(0, 0, 1) == 1
+    # 自动解析的上限仍受 256 下限钳制（available <= 0 时取 min(requested, 256)）。
+    assert clamp_max_tokens_to_context(200_000, 199_000, 512) == 256
+
+
+def test_resolved_max_output_tokens_preserves_small_positive() -> None:
+    cfg = _sample_config()
+    provider = HttpModelProvider(cfg)
+    caps = ModelCapabilities(
+        context_window=200_000,
+        max_output_tokens=8192,
+        supports_prompt_cache=False,
+        is_reasoning_model=False,
+        supports_parallel_tool_calls=True,
+    )
+    assert provider._resolved_max_output_tokens(cfg, cfg.llm_model, caps, explicit=1) == 1
+    assert provider._resolved_max_output_tokens(cfg, cfg.llm_model, caps, explicit=63) == 63
+    assert provider._resolved_max_output_tokens(cfg, cfg.llm_model, caps, explicit=64) == 64
+    assert provider._resolved_max_output_tokens(cfg, cfg.llm_model, caps) >= 64
 
 
 def test_build_wire_request_anthropic_multi_cache_breakpoints() -> None:

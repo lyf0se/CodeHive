@@ -403,6 +403,7 @@ class FakeProvider(ModelProvider):
     ) -> None:
         self.usages = list(usages)
         self.calls: list[int | None] = []
+        self.thinking_levels: list[str | None] = []
         self._capabilities = capabilities or ModelCapabilities(
             context_window=200_000,
             max_output_tokens=8_192,
@@ -437,6 +438,7 @@ class FakeProvider(ModelProvider):
         thinking_level: str | None = None,
     ):
         self.calls.append(max_tokens)
+        self.thinking_levels.append(thinking_level)
         usage = self.usages.pop(0) if self.usages else Usage(output_tokens=1)
         yield StreamEnd(
             message=AgentMessage.assistant(text="ok"),
@@ -467,6 +469,7 @@ async def test_provider_replays_with_one_output_token() -> None:
     await asyncio.sleep(0.15)
 
     assert inner.calls == [None, 1]
+    assert inner.thinking_levels[-1] == "off"
     assert manager.totals.warm_count == 1
     provider.notify_run_settled()
     manager.close()
