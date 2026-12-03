@@ -1321,6 +1321,9 @@ async def run_agent_loop(
                             content=res.content,
                             is_error=res.is_error,
                             details=res.details,
+                            # W2-P0-1：必须把工具产出的多模态图片一并写回会话，
+                            # 否则 read_file 等工具的图片在模型与 SessionTree 两处同时丢失。
+                            images=res.images,
                         )
                         _record_msg(tr_msg)
                         turn_messages.append(tr_msg)
