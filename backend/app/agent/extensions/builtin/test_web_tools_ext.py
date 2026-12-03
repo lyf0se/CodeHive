@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from app.agent.extensions.api import Extension, ExtensionAPI, ExtensionContext
-from app.agent.tools.base import consume_approved_dangerous_once
+from app.agent.tools.base import consume_approved_dangerous_once, get_active_output_sink
 from app.agent.sandbox import execution as execution_svc
 from app.agent.sandbox.execution import (
     ExecutionOrigin,
@@ -280,6 +280,7 @@ async def _exec_run_tests(args: dict[str, Any], ctx: ExtensionContext) -> ToolEx
         require_isolation=require_isolation,
         allow_dangerous=bool(getattr(ctx, "allow_dangerous_commands", False)) or approved_once,
         abort_event=getattr(ctx, "abort_event", None),
+        on_output=get_active_output_sink(),
     )
     try:
         res = await svc.execute(req)

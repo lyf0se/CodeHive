@@ -309,6 +309,72 @@ class _RollingOutputLog:
             return str(self._path) if self._path is not None else None
 
 
+OUTPUT_UPDATE_THROTTLE_S = 0.1
+
+
+class _ThrottledOutputEmitter:
+    """把子进程输出块按约 100ms 节流推送给回调（线程安全）。
+
+    每路输出各自缓冲；距上次推送不足节流窗口时合并到下一窗，窗口到期立即推送。
+    进程结束时调用 ``flush()`` 保证尾部块不丢失；abort 时同样会 flush 已收到的数据。
+    """
+
+    def __init__(
+        self,
+        callback: Callable[[str, str], None] | None,
+        *,
+        throttle_s: float = OUTPUT_UPDATE_THROTTLE_S,
+    ) -> None:
+        self._callback = callback
+        self._throttle_s = max(0.0, float(throttle_s))
+        self._lock = threading.Lock()
+        self._pending: dict[str, list[str]] = {"stdout": [], "stderr": []}
+        self._last_flush = 0.0
+        self._closed = False
+
+    def push(self, stream: str, text: str) -> None:
+        if self._callback is None or not text:
+            return
+        key = "stderr" if stream == "stderr" else "stdout"
+        with self._lock:
+            if self._closed:
+                return
+            self._pending[key].append(text)
+            now = time.monotonic()
+            if self._last_flush == 0.0:
+                self._last_flush = now
+            if now - self._last_flush >= self._throttle_s:
+                self._flush_locked()
+
+    def flush(self) -> None:
+        if self._callback is None:
+            return
+        with self._lock:
+            if self._closed:
+                return
+            self._flush_locked()
+
+    def close(self) -> None:
+        """停止接收并清空缓冲：abort 清理时调用，不再推送迟到输出。"""
+        with self._lock:
+            self._closed = True
+            for key in self._pending:
+                self._pending[key].clear()
+
+    def _flush_locked(self) -> None:
+        for key in ("stdout", "stderr"):
+            chunks = self._pending[key]
+            if not chunks:
+                continue
+            self._pending[key] = []
+            text = "".join(chunks)
+            try:
+                self._callback(key, text)  # type: ignore[misc]
+            except Exception:
+                logger.warning("command output callback failed", exc_info=True)
+        self._last_flush = time.monotonic()
+
+
 def _force_remove_docker_container(docker_bin: str, container_name: str | None) -> None:
     """超时或异常退出时尽力强制删除指定 Docker 容器，避免孤儿容器泄漏。"""
     if not container_name:
@@ -583,6 +649,7 @@ def _execute_cancellable(
     docker_bin: str = "docker",
     container_name: str | None = None,
     log_dir: str | None = None,
+    on_output: Callable[[str, str], None] | None = None,
 ) -> CommandResult:
     """支持通过 cancel_event 立刻打断并清理整棵进程树（含 Docker 容器）的执行路径。"""
     if cancel_event.is_set():
@@ -599,6 +666,7 @@ def _execute_cancellable(
     out_chunks: list[bytes] = []
     err_chunks: list[bytes] = []
     rolling = _RollingOutputLog(log_dir) if log_dir else None
+    emitter = _ThrottledOutputEmitter(on_output)
 
     def _drain(pipe: Any, bucket: list[bytes], stream: str) -> None:
         if pipe is None:
@@ -610,8 +678,10 @@ def _execute_cancellable(
                     break
                 raw = data if isinstance(data, bytes) else str(data).encode("utf-8", "replace")
                 bucket.append(raw)
+                text = _decode_process_bytes(raw)
                 if rolling is not None:
-                    rolling.append(stream, _decode_process_bytes(raw))
+                    rolling.append(stream, text)
+                emitter.push(stream, text)
         except OSError:
             pass
         finally:
@@ -656,6 +726,7 @@ def _execute_cancellable(
                 break
             time.sleep(0.08)
     except BaseException:
+        emitter.close()
         _kill_process_tree(proc)
         _force_remove_docker_container(docker_bin, container_name)
         _close_pipes_quietly(proc)
@@ -676,6 +747,8 @@ def _execute_cancellable(
     t_err.join(timeout=1.5)
     if t_in is not None:
         t_in.join(timeout=1.5)
+    # 排空线程结束后 flush 尾部缓冲，保证最后一次节流窗口内的输出不丢失。
+    emitter.flush()
     drains_done = not (t_out.is_alive() or t_err.is_alive())
     stdout_text = _decode_process_bytes(b"".join(out_chunks))
     stderr_text = _decode_process_bytes(b"".join(err_chunks))
@@ -735,6 +808,7 @@ def _execute(
     docker_bin: str = "docker",
     container_name: str | None = None,
     log_dir: str | None = None,
+    on_output: Callable[[str, str], None] | None = None,
 ) -> CommandResult:
     """同步执行（由 ``asyncio.to_thread`` 调用）；``shell=False`` 是硬约束。
 
@@ -768,8 +842,8 @@ def _execute(
     else:
         popen_kwargs["start_new_session"] = True
 
-    if cancel_event is not None or log_dir is not None:
-        # 需要取消响应或实时滚动落盘时统一走流式读取路径；
+    if cancel_event is not None or log_dir is not None or on_output is not None:
+        # 需要取消响应、实时滚动落盘或实时输出推送时统一走流式读取路径；
         # 无取消需求时用永不触发的事件复用同一实现。
         return _execute_cancellable(
             argv,
@@ -783,6 +857,7 @@ def _execute(
             docker_bin=docker_bin,
             container_name=container_name,
             log_dir=log_dir,
+            on_output=on_output,
         )
 
     proc = subprocess.Popen(argv, **popen_kwargs)  # noqa: S603 - 参数为 argv 列表且 shell=False
@@ -830,6 +905,7 @@ async def _run_execute_with_abort(
     docker_bin: str = "docker",
     container_name: str | None = None,
     log_dir: str | None = None,
+    on_output: Callable[[str, str], None] | None = None,
 ) -> CommandResult:
     """将异步 abort_event 桥接为线程安全取消事件，供工作线程立刻杀掉子进程。"""
     if abort_event is None or runner is not None:
@@ -845,6 +921,7 @@ async def _run_execute_with_abort(
             docker_bin=docker_bin,
             container_name=container_name,
             log_dir=log_dir,
+            on_output=on_output,
         )
     if abort_event.is_set():
         return CommandResult(
@@ -876,6 +953,7 @@ async def _run_execute_with_abort(
             docker_bin=docker_bin,
             container_name=container_name,
             log_dir=log_dir,
+            on_output=on_output,
         )
     finally:
         cancel_event.set()
@@ -986,6 +1064,7 @@ class SubprocessSandbox(SandboxProvider):
         env: dict[str, str] | None = None,
         abort_event: asyncio.Event | None = None,
         log_dir: str | None = None,
+        on_output: Callable[[str, str], None] | None = None,
     ) -> CommandResult:
         argv = _validated_command(command)
         argv = _resolve_host_executable(argv, cwd=cwd, env=env)
@@ -1000,6 +1079,7 @@ class SubprocessSandbox(SandboxProvider):
                 stdin=stdin,
                 env=env,
                 log_dir=log_dir,
+                on_output=on_output,
             )
         except OSError as exc:
             return CommandResult(
@@ -1134,6 +1214,7 @@ class DockerSandbox(SandboxProvider):
         abort_event: asyncio.Event | None = None,
         container_name: str | None = None,
         log_dir: str | None = None,
+        on_output: Callable[[str, str], None] | None = None,
     ) -> CommandResult:
         # 容器内环境已通过 _argv 的 -e 传入；宿主机 docker CLI 不应被局部容器 env 覆盖 PATH。
         runner_env = env if self._runner is not None else None
@@ -1150,6 +1231,7 @@ class DockerSandbox(SandboxProvider):
                 docker_bin=self._docker_bin,
                 container_name=container_name,
                 log_dir=log_dir,
+                on_output=on_output,
             )
         except OSError as exc:
             raise SandboxUnavailableError(
@@ -1167,6 +1249,7 @@ class DockerSandbox(SandboxProvider):
         env: dict[str, str] | None = None,
         abort_event: asyncio.Event | None = None,
         log_dir: str | None = None,
+        on_output: Callable[[str, str], None] | None = None,
     ) -> CommandResult:
         availability = self.availability()
         if not availability.full:
@@ -1191,6 +1274,7 @@ class DockerSandbox(SandboxProvider):
             abort_event=abort_event,
             container_name=container_name,
             log_dir=log_dir,
+            on_output=on_output,
         )
 
     async def run_tests(

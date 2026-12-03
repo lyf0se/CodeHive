@@ -15,7 +15,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from app.agent.tools.base import consume_approved_dangerous_once
+from app.agent.tools.base import consume_approved_dangerous_once, get_active_output_sink
 from app.agent.tools.file_editing import EditMatchError, fuzzy_replace
 from app.agent.tools.image import detect_image_mime, process_image
 from app.core.config import settings
@@ -456,6 +456,7 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
         extra_env=extra_env,
         abort_event=getattr(ctx, "abort_event", None),
         shell=eff_shell,
+        on_output=get_active_output_sink(),
     )
     try:
         res = await svc.execute(req)

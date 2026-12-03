@@ -20,6 +20,13 @@ _ACTIVE_TOOL_CALL_ID: contextvars.ContextVar[str | None] = contextvars.ContextVa
 )
 
 
+def get_active_output_sink() -> Callable[[str, str], None] | None:
+    """获取当前工具调用的实时输出回调（由循环层经 ContextVar 注入）。"""
+    from app.agent.loop import _ACTIVE_OUTPUT_SINK
+
+    return _ACTIVE_OUTPUT_SINK.get()
+
+
 def get_active_tool_call_id(ctx: Any | None) -> str | None:
     """获取当前协程正在执行的工具调用 ID（优先 ContextVar，兼容测试注入 state）。"""
     current_id = _ACTIVE_TOOL_CALL_ID.get()

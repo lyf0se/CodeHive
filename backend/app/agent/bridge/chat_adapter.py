@@ -1,8 +1,10 @@
 """聊天 SSE 适配器与新内核执行桥接。
 
 把核心运行时事件（``AgentEvent``）翻译为前端侧栏兼容的 SSE 事件格式
-（``meta / part / step / delta / approval / question / compaction / retry /
-auto_retry_start / auto_retry_end / persisted / done / error``），
+（``meta / part / step / tool_update / delta / approval / question / compaction /
+retry / auto_retry_start / auto_retry_end / persisted / done / error``）；
+其中 ``tool_update`` 携带工具执行期的实时增量输出，字段为
+``tool_call_id / tool_name / partial_output / sequence / stream``。
 并在结束或取消时安全落库到现有 Postgres ``Message`` / ``Conversation`` 表。
 """
 
@@ -44,6 +46,7 @@ from app.agent.events import (
     RetryEvent,
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
+    ToolExecutionUpdateEvent,
     TurnStartEvent,
 )
 from app.agent.extensions.api import Extension
@@ -777,6 +780,24 @@ async def stream_chat_events(
                     }
                     steps.append(step_item)
                     yield "step", dict(step_item)
+                elif isinstance(ev, ToolExecutionUpdateEvent):
+                    # 工具执行期实时输出（bash / run_tests，约 100ms 节流）。
+                    # SSE 契约：事件名 tool_update，字段：
+                    #   tool_call_id: 工具调用 ID
+                    #   tool_name: 工具名（bash / run_tests）
+                    #   partial_output: 本次增量输出文本
+                    #   sequence: 同一次调用内单调递增的块序号
+                    #   stream: 来源流（stdout / stderr）
+                    yield (
+                        "tool_update",
+                        {
+                            "tool_call_id": ev.tool_call_id,
+                            "tool_name": ev.tool_name,
+                            "partial_output": ev.partial_output,
+                            "sequence": ev.sequence,
+                            "stream": ev.stream,
+                        },
+                    )
                 elif isinstance(ev, ToolExecutionEndEvent):
                     status = "error" if ev.result.is_error else "done"
                     summary = _summarize_tool_result(ev.result.content, ev.result.is_error)
