@@ -269,33 +269,104 @@ CMD_LOG_MAX_BYTES = 16 * 1024 * 1024  # 单文件 16 MiB
 CMD_LOG_KEEP_COUNT = 20  # cmd_logs 目录保留最近 20 个日志文件
 OUTPUT_BUFFER_MAX_BYTES = 2 * 1024 * 1024  # 每路内存缓冲 2 MiB，超出用头尾预览
 
+# W2-P1-1：实时流式输出上限。单块限制推送体积，单工具累计达到上限后只保留
+# 尾窗并停止继续推送，避免高频刷屏命令把 SSE、前端与 SessionRun.events 撑爆。
+TOOL_UPDATE_BLOCK_MAX_BYTES = 8 * 1024  # 单次推送块上限 8 KiB
+TOOL_UPDATE_STREAM_MAX_BYTES = 512 * 1024  # 单工具单路累计推送上限 512 KiB
+TOOL_UPDATE_TAIL_WINDOW_BYTES = 64 * 1024  # 超限后保留的尾部窗口 64 KiB
+TOOL_UPDATE_OMITTED_MARKER = "\n... [实时输出超过上限，已折叠中间内容] ...\n"
 
-def safe_cmd_log_dir(log_dir: str | Path) -> Path:
-    """解析命令日志目录，拒绝任何符号链接逃逸。
 
-    逐级检查 ``.codehive`` / ``cache`` / ``cmd_logs`` 及最终目录本身：
-    任一级是 symlink 或解析后越出 root，都判定为不可信并抛 ``PathEscapeError``。
-    调用方（execution.py）在捕获后改用隔离临时目录。
+def _is_relative_to(path: Path, base: Path) -> bool:
+    try:
+        path.relative_to(base)
+        return True
+    except ValueError:
+        return False
+
+
+def _is_symlink_or_junction(path: Path) -> bool:
+    """判断路径是否为 symlink 或 Windows junction（含目标已删除的悬空联接）。"""
+    try:
+        if path.is_symlink():
+            return True
+    except OSError:
+        pass
+    if os.name != "nt":
+        return False
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        try:
+            if isjunction(path):
+                return True
+        except OSError:
+            pass
+    # junction 的 is_symlink() 为 False，且悬空 junction 的 exists() 也为 False；
+    # 必须直接读取 lstat 的 reparse point 属性（不依赖目标存在）。
+    try:
+        attrs = getattr(path.lstat(), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _select_trusted_base(raw: Path, trusted_root: str | Path | None) -> tuple[Path, Path]:
+    """选出可信基准根，返回（原始绝对形式, resolve 后形式）。
+
+    只把 ``trusted_root`` / ``tempfile.gettempdir()`` / 当前工作目录这类已信任
+    的根当作基准：基准根本身即使是 symlink（macOS ``/var -> /private/var``）
+    也不逐级拒绝，仅校验其下相对子段。
+    """
+    candidates: list[Path] = []
+    if trusted_root is not None:
+        candidates.append(Path(trusted_root))
+    candidates.append(Path(tempfile.gettempdir()))
+    candidates.append(Path.cwd())
+    for candidate in candidates:
+        base_raw = candidate.absolute()
+        try:
+            base_resolved = base_raw.resolve()
+        except OSError:
+            base_resolved = base_raw
+        if _is_relative_to(raw, base_raw):
+            return base_raw, base_resolved
+        if _is_relative_to(raw, base_resolved):
+            return base_resolved, base_resolved
+    # 兜底：以路径锚点（磁盘根或 /）为基准，仍只校验其下相对子段。
+    anchor = Path(raw.anchor) if raw.anchor else Path("/")
+    try:
+        return anchor, anchor.resolve()
+    except OSError:
+        return anchor, anchor
+
+
+def safe_cmd_log_dir(log_dir: str | Path, *, trusted_root: str | Path | None = None) -> Path:
+    """解析命令日志目录，拒绝可信基准根之下任一级的符号链接逃逸。
+
+    先对可信基准根（``trusted_root`` / 系统临时目录 / 当前工作目录）做
+    ``resolve()``，再只校验基准根之下的相对子段。这样 macOS 的系统级
+    ``/var -> /private/var`` 不会被误判为逃逸，而 ``.codehive`` / ``cache`` /
+    ``cmd_logs`` 中任意一级 symlink 或 junction 仍会被拒绝。Windows 使用
+    ``lstat()`` / ``os.path.isjunction()`` 检查 reparse point，可拦住悬空联接。
     """
     raw = Path(log_dir).absolute()
-    # 逐级校验实际存在的路径段，杜绝 symlink / junction 指向宿主机其他目录。
-    cursor = Path(raw.anchor) if raw.anchor else Path("/")
-    for part in raw.parts:
-        if part in (raw.anchor, raw.drive):
-            continue
+    base_raw, base_resolved = _select_trusted_base(raw, trusted_root)
+    relative: Path | None = None
+    for base in (base_raw, base_resolved):
+        if _is_relative_to(raw, base):
+            relative = raw.relative_to(base)
+            break
+    if relative is None:  # 兜底：基准根必然是祖先路径
+        relative = raw.relative_to(base_raw)
+    cursor = base_resolved
+    for part in relative.parts:
         cursor = cursor / part
-        is_link = cursor.is_symlink()
-        if os.name == "nt" and cursor.exists():
-            # Windows junction 的 is_symlink() 为 False，需查 reparse point 属性。
-            try:
-                is_link = is_link or bool(
-                    cursor.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
-                )
-            except (OSError, AttributeError):
-                pass
-        if is_link:
+        if _is_symlink_or_junction(cursor):
             raise PathEscapeError(f"命令日志路径含符号链接：{cursor}")
-    return raw.resolve()
+    try:
+        return cursor.resolve()
+    except OSError:
+        return cursor
 
 
 def prune_cmd_logs(log_dir: Path) -> None:
@@ -313,6 +384,43 @@ def prune_cmd_logs(log_dir: Path) -> None:
             stale.unlink()
         except OSError:
             pass
+
+
+def _truncate_utf8_head(data: bytes, limit: int) -> bytes:
+    """把字节串从头部截断到 ``limit`` 字节，并回退到完整 UTF-8 字符边界。"""
+    if limit <= 0:
+        return b""
+    if len(data) <= limit:
+        return data
+    # 从截断点向前最多回退 3 个续字节，找到最后一个字符的起始字节。
+    for back in range(1, 5):
+        index = limit - back
+        if index < 0:
+            break
+        byte = data[index]
+        if byte & 0xC0 == 0x80:  # 续字节：继续向前找起始字节
+            continue
+        if byte < 0x80:  # ASCII 单字节，截断点本身是合法边界
+            return data[:limit]
+        expected = 2 if byte < 0xE0 else 3 if byte < 0xF0 else 4
+        # 起始字节 + 期望长度未越过 limit 才完整，否则丢弃这个残缺字符。
+        return data[:limit] if index + expected <= limit else data[:index]
+    return data[:limit]
+
+
+def _tail_text_within_bytes(text: str, max_bytes: int, *, marker: str = "") -> str:
+    """按 UTF-8 字节数从尾部保留文本，开头被切断的续字节会被丢弃。"""
+    if max_bytes <= 0:
+        return ""
+    data = text.encode("utf-8", "replace")
+    if len(data) <= max_bytes:
+        return text
+    budget = max(0, max_bytes - len(marker.encode("utf-8")))
+    tail = data[-budget:] if budget > 0 else b""
+    start = 0
+    while start < len(tail) and (tail[start] & 0xC0) == 0x80:
+        start += 1
+    return marker + tail[start:].decode("utf-8", "replace")
 
 
 class _RollingOutputLog:
@@ -386,7 +494,8 @@ class _RollingOutputLog:
             for text in self._pending:
                 self._write(text)
             self._pending.clear()
-            prune_cmd_logs(self._log_dir)
+            # 必须传已校验并 resolve 的目录，避免对未解析路径做 glob 时再次踩到链接。
+            prune_cmd_logs(safe_dir)
         except OSError as exc:
             self._failed = True
             self._file = None
@@ -456,6 +565,10 @@ class _ThrottledOutputEmitter:
 
     每路输出各自缓冲；距上次推送不足节流窗口时合并到下一窗，窗口到期立即推送。
     进程结束时调用 ``flush()`` 保证尾部块不丢失；abort 时同样会 flush 已收到的数据。
+
+    推送前统一 ``redact_secrets()``，并对单块 / 单工具累计推送字节设上限：
+    累计超限后只保留最近 ``TOOL_UPDATE_TAIL_WINDOW_BYTES`` 的尾窗，达到
+    ``TOOL_UPDATE_STREAM_MAX_BYTES`` 后停止推送（完整输出仍写入磁盘日志）。
     """
 
     def __init__(
@@ -468,6 +581,10 @@ class _ThrottledOutputEmitter:
         self._throttle_s = max(0.0, float(throttle_s))
         self._lock = threading.Lock()
         self._pending: dict[str, list[str]] = {"stdout": [], "stderr": []}
+        self._pending_bytes: dict[str, int] = {"stdout": 0, "stderr": 0}
+        self._received_bytes: dict[str, int] = {"stdout": 0, "stderr": 0}
+        self._emitted_bytes: dict[str, int] = {"stdout": 0, "stderr": 0}
+        self._overflowed: dict[str, bool] = {"stdout": False, "stderr": False}
         self._last_flush = 0.0
         self._closed = False
 
@@ -475,10 +592,16 @@ class _ThrottledOutputEmitter:
         if self._callback is None or not text:
             return
         key = "stderr" if stream == "stderr" else "stdout"
+        size = len(text.encode("utf-8", "replace"))
         with self._lock:
             if self._closed:
                 return
+            self._received_bytes[key] += size
+            if self._received_bytes[key] > TOOL_UPDATE_STREAM_MAX_BYTES:
+                self._overflowed[key] = True
             self._pending[key].append(text)
+            self._pending_bytes[key] += size
+            self._trim_pending_locked(key)
             now = time.monotonic()
             if self._last_flush == 0.0:
                 self._last_flush = now
@@ -499,6 +622,18 @@ class _ThrottledOutputEmitter:
             self._closed = True
             for key in self._pending:
                 self._pending[key].clear()
+                self._pending_bytes[key] = 0
+
+    def _trim_pending_locked(self, key: str) -> None:
+        """累计超限后只保留尾窗，防止短时间内巨量输出撑爆内存。"""
+        if not self._overflowed[key]:
+            return
+        if self._pending_bytes[key] <= TOOL_UPDATE_TAIL_WINDOW_BYTES:
+            return
+        merged = "".join(self._pending[key])
+        tail = _tail_text_within_bytes(merged, TOOL_UPDATE_TAIL_WINDOW_BYTES)
+        self._pending[key] = [tail] if tail else []
+        self._pending_bytes[key] = len(tail.encode("utf-8", "replace"))
 
     def _flush_locked(self) -> None:
         for key in ("stdout", "stderr"):
@@ -506,7 +641,23 @@ class _ThrottledOutputEmitter:
             if not chunks:
                 continue
             self._pending[key] = []
+            self._pending_bytes[key] = 0
             text = "".join(chunks)
+            if self._overflowed[key] and TOOL_UPDATE_OMITTED_MARKER not in text:
+                text = TOOL_UPDATE_OMITTED_MARKER + text
+            # 单次推送块上限：超限只保留尾部窗口并留折叠提示。
+            text = _tail_text_within_bytes(
+                text, TOOL_UPDATE_BLOCK_MAX_BYTES, marker=TOOL_UPDATE_OMITTED_MARKER
+            )
+            # 推送前脱敏，避免命令打印的凭据经 SSE 明文泄露。
+            text = redact_secrets(text)
+            remaining = TOOL_UPDATE_STREAM_MAX_BYTES - self._emitted_bytes[key]
+            if remaining <= 0:
+                # 单工具累计推送已达上限：停止实时推送，完整输出仍在磁盘日志。
+                continue
+            if len(text.encode("utf-8", "replace")) > remaining:
+                text = _tail_text_within_bytes(text, remaining, marker=TOOL_UPDATE_OMITTED_MARKER)
+            self._emitted_bytes[key] += len(text.encode("utf-8", "replace"))
             try:
                 self._callback(key, text)  # type: ignore[misc]
             except Exception:
@@ -711,13 +862,16 @@ def _drain_process_pipe(
 
     def _append_bounded(raw: bytes) -> None:
         nonlocal buffered
-        if buffered + len(raw) <= OUTPUT_BUFFER_MAX_BYTES:
+        # 必须同时要求尚未进入截断状态：首次截断把 buffered 重置到约 1 MiB 后，
+        # 后续分块若再次满足大小条件会插到 notice 之后并突破 2 MiB 上限。
+        if not tail_holder and buffered + len(raw) <= OUTPUT_BUFFER_MAX_BYTES:
             bucket.append(raw)
             buffered += len(raw)
             return
         if not tail_holder:
             # 首次超限：头部只保留一半（头预览），插入提示，后续只覆盖尾部预览。
-            head = b"".join(bucket)[: OUTPUT_BUFFER_MAX_BYTES // 2]
+            # 截断点回退到完整 UTF-8 字符边界，避免 Windows 下解码整篇乱码。
+            head = _truncate_utf8_head(b"".join(bucket), OUTPUT_BUFFER_MAX_BYTES // 2)
             bucket[:] = [head, notice]
             buffered = len(head) + len(notice)
             tail_holder.append(b"")
@@ -926,29 +1080,31 @@ def _execute_cancellable(
             rolling.finalize()
         raise
 
-    if aborted or timed_out:
-        _kill_process_tree(proc)
-        _force_remove_docker_container(docker_bin, container_name)
-        try:
-            proc.wait(timeout=1.5)
-        except (subprocess.TimeoutExpired, OSError):
-            pass
-
-    t_out.join(timeout=1.5)
-    t_err.join(timeout=1.5)
-    if t_in is not None:
-        t_in.join(timeout=1.5)
-    drains_done = not (t_out.is_alive() or t_err.is_alive())
-    if not drains_done:
-        # 排空线程仍卡在 read()：主动关闭管道，强制其退出，避免线程与 fd 泄漏。
-        _close_pipes_quietly(proc)
-    # 排空线程结束后 flush 尾部缓冲，保证最后一次节流窗口内的输出不丢失。
-    emitter.flush()
-    stdout_text = _decode_process_bytes(b"".join(out_chunks))
-    stderr_text = _decode_process_bytes(b"".join(err_chunks))
-    log_complete = drains_done
-    log_path: str | None = None
+    # 从进程收尾到结果构造全程受 finally 保护：任一步骤异常（join/解码等）
+    # 都必须关闭滚动日志句柄，避免文件描述符泄漏。
     try:
+        if aborted or timed_out:
+            _kill_process_tree(proc)
+            _force_remove_docker_container(docker_bin, container_name)
+            try:
+                proc.wait(timeout=1.5)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+
+        t_out.join(timeout=1.5)
+        t_err.join(timeout=1.5)
+        if t_in is not None:
+            t_in.join(timeout=1.5)
+        drains_done = not (t_out.is_alive() or t_err.is_alive())
+        if not drains_done:
+            # 排空线程仍卡在 read()：主动关闭管道，强制其退出，避免线程与 fd 泄漏。
+            _close_pipes_quietly(proc)
+        # 排空线程结束后 flush 尾部缓冲，保证最后一次节流窗口内的输出不丢失。
+        emitter.flush()
+        stdout_text = _decode_process_bytes(b"".join(out_chunks))
+        stderr_text = _decode_process_bytes(b"".join(err_chunks))
+        log_complete = drains_done
+        log_path: str | None = None
         if rolling is not None:
             if not drains_done:
                 rolling.mark_incomplete("排空线程 1.5s 内未结束")

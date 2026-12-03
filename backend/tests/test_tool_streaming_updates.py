@@ -5,8 +5,12 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
+import uuid
 from collections.abc import AsyncIterator, Sequence
+from pathlib import Path
 from typing import Any
+
+import pytest
 
 from app.ai.stream import ModelProvider
 from app.ai.types import (
@@ -229,3 +233,134 @@ def test_sse_tool_update_contract_fields() -> None:
         "bash",
         "hello",
     )
+
+
+# ---------------------------------------------------------------------------
+# W2-P1-1：脱敏、单块/单工具累计上限、SessionRun.events 与订阅者队列上限
+# ---------------------------------------------------------------------------
+
+
+def test_emitter_redacts_secret_before_push() -> None:
+    """推送前必须脱敏：命令打印的凭据不得经 SSE 明文外泄。"""
+    secret = "sk-" + "A" * 30
+    received: list[tuple[str, str]] = []
+    emitter = _ThrottledOutputEmitter(
+        lambda stream, chunk: received.append((stream, chunk)), throttle_s=0
+    )
+    emitter.push("stdout", f"token={secret}\n")
+    emitter.flush()
+
+    text = "".join(chunk for _stream, chunk in received)
+    assert secret not in text
+    assert "[REDACTED]" in text
+
+
+def test_emitter_caps_single_block_and_total_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """单块与单工具累计推送字节都必须有上限，超限后折叠为尾窗。"""
+    import app.agent.sandbox.sandbox as sandbox_module
+
+    monkeypatch.setattr(sandbox_module, "TOOL_UPDATE_BLOCK_MAX_BYTES", 1000)
+    monkeypatch.setattr(sandbox_module, "TOOL_UPDATE_STREAM_MAX_BYTES", 2500)
+    monkeypatch.setattr(sandbox_module, "TOOL_UPDATE_TAIL_WINDOW_BYTES", 500)
+
+    received: list[tuple[str, str]] = []
+    emitter = _ThrottledOutputEmitter(
+        lambda stream, chunk: received.append((stream, chunk)), throttle_s=0
+    )
+    emitter.push("stdout", "A" * 5000)  # 单块即超上限
+    for _ in range(50):
+        emitter.push("stdout", "B" * 200)
+    emitter.flush()
+
+    assert all(len(chunk) <= 1000 for _stream, chunk in received)
+    total = sum(len(chunk.encode("utf-8")) for _stream, chunk in received)
+    assert total <= 2500
+    assert any("已折叠" in chunk for _stream, chunk in received)
+
+
+@pytest.mark.asyncio
+async def test_session_run_folds_tool_update_events(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """SessionRun.events 中的 tool_update 超出条目/字节上限时只保留最近尾窗。"""
+    from app.agent.bridge import session_runner as bridge_runner
+    from app.services.chat.session_runner import clear_runs, get_or_start_run
+    from app.services.chat.types import PreparedChat
+
+    clear_runs()
+    monkeypatch.setattr(bridge_runner, "TOOL_UPDATE_EVENT_MAX_COUNT", 5)
+    monkeypatch.setattr(bridge_runner, "TOOL_UPDATE_EVENT_MAX_BYTES", 10_000)
+
+    async def mock_stream(prepared: PreparedChat, *, runtime: Any = None):
+        yield "meta", {"conversation_id": str(prepared.conversation_id)}
+        for index in range(50):
+            yield (
+                "tool_update",
+                {
+                    "tool_call_id": "call_1",
+                    "tool_name": "bash",
+                    "partial_output": f"chunk-{index}",
+                    "sequence": index,
+                    "stream": "stdout",
+                },
+            )
+        yield "done", {"message_id": "m1"}
+
+    monkeypatch.setattr(bridge_runner, "stream_chat_events", mock_stream)
+
+    prepared = PreparedChat(
+        conversation_id=uuid.uuid4(),
+        index_job_id=uuid.uuid4(),
+        citations=[],
+        hits=[],
+        messages=[],
+        injection_warnings=[],
+        root=str(tmp_path),
+    )
+    run = await get_or_start_run(prepared)
+    await run.task
+
+    updates = [item for item in run.events if item[1] == "tool_update"]
+    assert len(updates) == 5
+    assert [item[2]["partial_output"] for item in updates] == [
+        f"chunk-{index}" for index in range(45, 50)
+    ]
+    assert run.tool_update_count == 5
+    assert any(item[1] == "done" for item in run.events)
+    # 非 tool_update 事件不受折叠影响。
+    assert run.events[0][1] == "meta"
+    clear_runs()
+
+
+@pytest.mark.asyncio
+async def test_deliver_drops_tool_update_but_keeps_critical_event() -> None:
+    """订阅者队列满时丢弃实时增量，但关键事件通过淘汰旧帧保证送达。"""
+    from app.agent.bridge.session_runner import _deliver
+
+    queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=1)
+    queue.put_nowait((1, "delta", {"text": "hi"}))
+    _deliver({queue}, (2, "tool_update", {"partial_output": "x"}))
+    assert queue.qsize() == 1
+
+    _deliver({queue}, (3, "done", {"message_id": "m1"}))
+    assert queue.qsize() == 1
+    assert queue.get_nowait()[1] == "done"
+
+
+def test_chat_adapter_bounds_and_redacts_tool_update() -> None:
+    """SSE 映射层兜底脱敏与单块截断，任何来源的增量都不会明文/超大入流。"""
+    from app.agent.bridge.chat_adapter import (
+        TOOL_UPDATE_PARTIAL_MAX_CHARS,
+        _bounded_tool_update_text,
+    )
+
+    secret = "sk-" + "B" * 30
+    redacted = _bounded_tool_update_text(f"token={secret}")
+    assert secret not in redacted
+    assert "[REDACTED]" in redacted
+
+    large = _bounded_tool_update_text("X" * (TOOL_UPDATE_PARTIAL_MAX_CHARS + 500))
+    assert len(large) == TOOL_UPDATE_PARTIAL_MAX_CHARS
+    assert large.endswith("XXXX")

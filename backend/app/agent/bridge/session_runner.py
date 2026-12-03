@@ -26,6 +26,91 @@ from .chat_adapter import build_chat_runtime, stream_chat_events
 
 logger = logging.getLogger(__name__)
 
+# W2-P1-1：tool_update 留存上限。命令高频刷屏时，无界的 events 列表与订阅者
+# 队列会持续膨胀（运行结束还要保留 120s），重连时更会一次性暴洪回放。
+TOOL_UPDATE_EVENT_BLOCK_MAX_BYTES = 8 * 1024  # 单条事件载荷上限
+TOOL_UPDATE_EVENT_MAX_COUNT = 200  # 单次运行留存的事件条数上限
+TOOL_UPDATE_EVENT_MAX_BYTES = 512 * 1024  # 单次运行留存的累计字节上限
+SUBSCRIBER_QUEUE_MAXSIZE = 1024  # 单个订阅者队列上限，慢消费者只丢实时增量
+TOOL_UPDATE_EVENT_OMITTED_MARKER = "\n... [更早的实时输出已折叠] ...\n"
+
+
+def _payload_bytes(payload: dict[str, Any]) -> int:
+    text = payload.get("partial_output")
+    if not isinstance(text, str):
+        return 0
+    return len(text.encode("utf-8", "replace"))
+
+
+def _tail_within_bytes(text: str, max_bytes: int) -> str:
+    """按 UTF-8 字节从尾部保留文本，丢弃被切断的多字节续字节。"""
+    if max_bytes <= 0:
+        return ""
+    data = text.encode("utf-8", "replace")
+    if len(data) <= max_bytes:
+        return text
+    tail = data[-max_bytes:]
+    start = 0
+    while start < len(tail) and (tail[start] & 0xC0) == 0x80:
+        start += 1
+    marker = TOOL_UPDATE_EVENT_OMITTED_MARKER
+    body = tail[start:].decode("utf-8", "replace")
+    return f"{marker}{body}"
+
+
+def _append_event(run: SessionRun, item: tuple[int, str, dict[str, Any]]) -> None:
+    """记录事件并折叠过量的 tool_update，保证 events 内存占用有上限。"""
+    _seq, event, payload = item
+    if event != "tool_update":
+        run.events.append(item)
+        return
+    text = payload.get("partial_output")
+    if isinstance(text, str):
+        bounded = _tail_within_bytes(text, TOOL_UPDATE_EVENT_BLOCK_MAX_BYTES)
+        if bounded != text:
+            payload = {**payload, "partial_output": bounded}
+            item = (_seq, event, payload)
+    run.events.append(item)
+    run.tool_update_count += 1
+    run.tool_update_bytes += _payload_bytes(payload)
+    _fold_tool_updates(run)
+
+
+def _fold_tool_updates(run: SessionRun) -> None:
+    """超出条目/字节上限时丢弃最旧的 tool_update，只保留最近的尾窗。"""
+    while (
+        run.tool_update_count > TOOL_UPDATE_EVENT_MAX_COUNT
+        or run.tool_update_bytes > TOOL_UPDATE_EVENT_MAX_BYTES
+    ):
+        index = next((i for i, item in enumerate(run.events) if item[1] == "tool_update"), None)
+        # 至少保留最新一条，避免把刚刚追加的事件也折叠掉。
+        if index is None or index == len(run.events) - 1:
+            break
+        _, _, payload = run.events.pop(index)
+        run.tool_update_count -= 1
+        run.tool_update_bytes -= _payload_bytes(payload)
+
+
+def _deliver(subscribers: set[asyncio.Queue[Any]], item: tuple[int, str, dict[str, Any]]) -> None:
+    """向订阅者投递事件；队列满时优先丢弃实时增量，绝不反压运行中的 worker。"""
+    for queue in list(subscribers):
+        try:
+            queue.put_nowait(item)
+            continue
+        except asyncio.QueueFull:
+            pass
+        if item[1] == "tool_update":
+            # tool_update 只是实时预览，丢弃本帧即可；完整结果仍由最终 step 事件承载。
+            continue
+        try:
+            queue.get_nowait()  # 淘汰最旧帧为关键事件腾位
+        except asyncio.QueueEmpty:
+            continue
+        try:
+            queue.put_nowait(item)
+        except asyncio.QueueFull:
+            pass
+
 
 @dataclass(slots=True)
 class SessionRun:
@@ -40,6 +125,8 @@ class SessionRun:
     error: str | None = None
     active_turn_start_seq: int = 0
     active_user_message_id: str = ""
+    tool_update_count: int = 0
+    tool_update_bytes: int = 0
     created_at: float = field(default_factory=time.monotonic)
 
 
@@ -68,12 +155,8 @@ async def _run_worker(run: SessionRun, prepared: PreparedChat) -> None:
                 if user_msg_id:
                     run.active_user_message_id = user_msg_id
             item = (seq, event, payload)
-            run.events.append(item)
-            for sub in list(run.subscribers):
-                try:
-                    sub.put_nowait(item)
-                except Exception:
-                    pass
+            _append_event(run, item)
+            _deliver(run.subscribers, item)
     except asyncio.CancelledError:
         logger.info("SessionRun %s cancelled by abort", run.conversation_id)
         run.error = "cancelled"
@@ -82,19 +165,20 @@ async def _run_worker(run: SessionRun, prepared: PreparedChat) -> None:
         run.error = str(exc)
         seq += 1
         err_item = (seq, "error", {"message": str(exc)})
-        run.events.append(err_item)
-        for sub in list(run.subscribers):
-            try:
-                sub.put_nowait(err_item)
-            except Exception:
-                pass
+        _append_event(run, err_item)
+        _deliver(run.subscribers, err_item)
     finally:
         run.finished = True
         for sub in list(run.subscribers):
             try:
                 sub.put_nowait(None)
             except Exception:
-                pass
+                # 队列满也要保证消费者能收到结束哨兵：淘汰一帧后再投递。
+                try:
+                    sub.get_nowait()
+                    sub.put_nowait(None)
+                except (asyncio.QueueEmpty, asyncio.QueueFull):
+                    pass
         asyncio.create_task(_delayed_cleanup(run, 120.0))
 
 
@@ -153,7 +237,9 @@ async def subscribe_run(
     last_event_id: int | None = None,
 ) -> AsyncIterator[tuple[int, str, dict[str, Any]]]:
     """订阅后台运行事件流：先补发 ``seq > last_event_id`` 的历史帧，再实时广播。"""
-    queue: asyncio.Queue[tuple[int, str, dict[str, Any]] | None] = asyncio.Queue()
+    queue: asyncio.Queue[tuple[int, str, dict[str, Any]] | None] = asyncio.Queue(
+        maxsize=SUBSCRIBER_QUEUE_MAXSIZE
+    )
     run.subscribers.add(queue)
     try:
         last_seen = last_event_id or 0

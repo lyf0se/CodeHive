@@ -33,14 +33,17 @@ from app.core.security import (
     PathEscapeError,
     find_sensitive_read_argument,
     is_repo_exec_config_trusted,
+    redact_secrets,
 )
 from app.agent.sandbox.sandbox import (
+    CMD_LOG_MAX_BYTES,
     DockerSandbox,
     Enforcement,
     SandboxAvailability,
     SandboxProvider,
     SandboxUnavailableError,
     SubprocessSandbox,
+    _truncate_utf8_head,
     prune_cmd_logs,
     safe_cmd_log_dir,
     sanitized_environment,
@@ -65,12 +68,16 @@ def resolve_cmd_log_dir(cwd_path: Path, *, isolated: bool) -> Path:
     candidate = cwd_path / ".codehive" / "cache" / "cmd_logs"
     if not isolated:
         try:
-            return safe_cmd_log_dir(candidate)
+            # 工作区根是可信基准：仅校验其下 .codehive/cache/cmd_logs 相对子段。
+            return safe_cmd_log_dir(candidate, trusted_root=cwd_path)
         except PathEscapeError:
             logger.warning("命令日志目录含符号链接，回退到隔离临时目录：%s", candidate)
-    base = Path(tempfile.gettempdir()) / "codehive-cmd-logs"
+    temp_root = Path(tempfile.gettempdir())
+    base = temp_root / "codehive-cmd-logs"
     try:
-        resolved = safe_cmd_log_dir(base)
+        # 系统临时目录本身可能是 symlink（macOS /var -> /private/var），
+        # 作为可信基准根 resolve 后再逐级校验其下相对子段。
+        resolved = safe_cmd_log_dir(base, trusted_root=temp_root)
         resolved.mkdir(parents=True, exist_ok=True)
         prune_cmd_logs(resolved)
         return resolved
@@ -720,6 +727,15 @@ def summarize_command_output(
                     f"=== STDOUT ({len(stdout)} chars) ===\n{stdout}\n\n"
                     f"=== STDERR ({len(stderr)} chars) ===\n{stderr}\n"
                 )
+                # 落盘前统一脱敏，并施加与滚动日志一致的单文件字节上限。
+                full_log = redact_secrets(full_log)
+                encoded = full_log.encode("utf-8", "replace")
+                if len(encoded) > CMD_LOG_MAX_BYTES:
+                    marker = f"\n=== [日志超过 {CMD_LOG_MAX_BYTES} 字节上限，已截断] ===\n"
+                    budget = max(0, CMD_LOG_MAX_BYTES - len(marker.encode("utf-8")))
+                    full_log = (
+                        _truncate_utf8_head(encoded, budget).decode("utf-8", "replace") + marker
+                    )
                 log_file.write_text(full_log, encoding="utf-8", errors="replace")
                 log_path_str = str(log_file)
             except OSError as exc:
