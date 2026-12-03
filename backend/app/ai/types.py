@@ -59,13 +59,18 @@ class ToolCallBlock:
 
 @dataclass(frozen=True, slots=True)
 class ToolResultBlock:
-    """宿主执行工具后的结构化结果块。"""
+    """宿主执行工具后的结构化结果块。
+
+    ``images`` 承载工具产出的多模态图片（如 ``read_file`` 读取工作区图片），
+    由模型转换层按协议能力与视觉能力决定直传或降级为文本占位。
+    """
 
     tool_call_id: str
     tool_name: str
     content: str
     is_error: bool = False
     details: dict[str, Any] = field(default_factory=dict)
+    images: tuple[ImageBlock, ...] = ()
     kind: Literal["tool_result"] = "tool_result"
 
 
@@ -166,6 +171,7 @@ class AgentMessage:
         content: str,
         is_error: bool = False,
         details: dict[str, Any] | None = None,
+        images: Sequence[ImageBlock] | None = None,
     ) -> AgentMessage:
         return cls(
             role="tool_result",
@@ -176,6 +182,7 @@ class AgentMessage:
                     content=content,
                     is_error=is_error,
                     details=dict(details or {}),
+                    images=tuple(images or ()),
                 )
             ],
         )
@@ -229,6 +236,8 @@ class LLMMessage:
     thinking_signature: str = ""
     thinking_blocks: tuple[ThinkingBlock, ...] = ()
     images: tuple[ImageBlock, ...] = ()
+    # 工具结果携带的图片：与 role="user" 的 images 分离，供三协议按工具结果语义编码。
+    tool_images: tuple[ImageBlock, ...] = ()
 
 
 # ---------------------------------------------------------------------------

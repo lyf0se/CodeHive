@@ -61,6 +61,12 @@ def serialize_block(block: ContentBlock) -> dict[str, Any]:
         "content": block.content,
         "is_error": block.is_error,
         "details": block.details,
+        # 图片数据不落 JSONL（体积大且属临时附件），仅记录元信息用于审计；
+        # 需要重放图片时由附件通道回填，避免会话文件膨胀。
+        "images": [
+            {"mime_type": img.mime_type, "name": img.name, "attachment_id": img.attachment_id}
+            for img in block.images
+        ],
     }
 
 
@@ -89,12 +95,23 @@ def deserialize_block(raw: dict[str, Any]) -> ContentBlock:
         )
     if kind == "tool_result":
         details = raw.get("details")
+        images = tuple(
+            ImageBlock(
+                mime_type=str(item.get("mime_type") or "image/png"),
+                data="",
+                name=str(item.get("name") or ""),
+                attachment_id=str(item.get("attachment_id") or ""),
+            )
+            for item in (raw.get("images") or [])
+            if isinstance(item, dict)
+        )
         return ToolResultBlock(
             tool_call_id=str(raw.get("tool_call_id") or ""),
             tool_name=str(raw.get("tool_name") or ""),
             content=str(raw.get("content") or ""),
             is_error=bool(raw.get("is_error", False)),
             details=details if isinstance(details, dict) else {},
+            images=images,
         )
     return TextBlock(text=str(raw.get("text") or ""))
 
@@ -139,6 +156,7 @@ def _apply_context_replacement(message: AgentMessage, replacement: str) -> Agent
                 content=replacement,
                 is_error=block.is_error,
                 details=dict(block.details),
+                images=block.images,
             )
             if isinstance(block, ToolResultBlock)
             else block

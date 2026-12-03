@@ -127,6 +127,7 @@ class ExtensionRunner:
                     content=res.content if res.content is not None else current.content,
                     is_error=res.is_error if res.is_error is not None else current.is_error,
                     details=merged_details,
+                    images=current.images,
                 )
         return current
 

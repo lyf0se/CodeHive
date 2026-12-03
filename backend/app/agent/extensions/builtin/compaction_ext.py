@@ -176,6 +176,7 @@ def _mask_agent_messages(
                     content=_fold_payload(block.tool_name, len(raw)),
                     is_error=block.is_error,
                     details=dict(block.details),
+                    images=block.images,
                 )
             )
         if not changed:

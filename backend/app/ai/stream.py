@@ -33,6 +33,7 @@ from app.core.errors import AppError
 from .types import (
     AgentMessage,
     ContentBlock,
+    ImageBlock,
     LLMMessage,
     StreamEnd,
     StreamError,
@@ -457,6 +458,26 @@ def _extract_xml_tool_calls(text: str) -> tuple[str, list[ToolCallBlock]]:
 _ANTHROPIC_IMAGE_B64_LIMIT = 5 * 1024 * 1024
 
 
+def _anthropic_image_source(img: ImageBlock) -> dict[str, Any]:
+    """构造 Anthropic 图片块（复用 5 MB 单图上限校验）。"""
+    if not img.data:
+        raise AppError(400, "image_too_large", "图片编码数据为空")
+    if len(img.data) > _ANTHROPIC_IMAGE_B64_LIMIT:
+        raise AppError(
+            400,
+            "image_too_large",
+            f"图片 {img.name or ''} 编码体积超过 Anthropic 5 MB 限制，请压缩或裁剪后再发送",
+        )
+    return {
+        "type": "image",
+        "source": {
+            "type": "base64",
+            "media_type": img.mime_type,
+            "data": img.data,
+        },
+    }
+
+
 def _strip_cache_controls(blocks: list[dict[str, Any]]) -> None:
     """移除同条 Anthropic 消息内旧块上的 cache_control，确保合并后断点唯一且不超上限。"""
     for blk in blocks:
@@ -477,22 +498,7 @@ def _to_anthropic_messages(
             for img in msg.images:
                 if not img.data:
                     continue
-                if len(img.data) > _ANTHROPIC_IMAGE_B64_LIMIT:
-                    raise AppError(
-                        400,
-                        "image_too_large",
-                        f"图片 {img.name or ''} 编码体积超过 Anthropic 5 MB 限制，请压缩或裁剪后再发送",
-                    )
-                user_blocks.append(
-                    {
-                        "type": "image",
-                        "source": {
-                            "type": "base64",
-                            "media_type": img.mime_type,
-                            "data": img.data,
-                        },
-                    }
-                )
+                user_blocks.append(_anthropic_image_source(img))
             if msg.content or not user_blocks:
                 user_blocks.append({"type": "text", "text": msg.content or " "})
             if use_cache and msg.cache_breakpoint and user_blocks:
@@ -591,10 +597,25 @@ def _to_anthropic_messages(
             continue
 
         if msg.role == "tool":
+            result_content: list[dict[str, Any]] = []
+            if msg.content:
+                result_content.append({"type": "text", "text": msg.content})
+            # Anthropic 错误工具结果内不允许图片块：拆出到工具结果之后的 user 消息，
+            # 避免 400；成功结果则直接内联在 tool_result.content 中。
+            trailing_images: tuple[ImageBlock, ...] = ()
+            for img in msg.tool_images:
+                if not img.data:
+                    continue
+                if msg.is_error:
+                    trailing_images += (img,)
+                else:
+                    result_content.append(_anthropic_image_source(img))
+            if not result_content:
+                result_content.append({"type": "text", "text": " "})
             result_block: dict[str, Any] = {
                 "type": "tool_result",
                 "tool_use_id": msg.tool_call_id,
-                "content": msg.content or "",
+                "content": result_content,
             }
             if msg.is_error:
                 result_block["is_error"] = True
@@ -607,6 +628,11 @@ def _to_anthropic_messages(
                 out[-1]["content"].append(result_block)
             else:
                 out.append({"role": "user", "content": [result_block]})
+            if trailing_images:
+                caption = f"工具 {msg.tool_name or msg.tool_call_id} 错误结果中的图片："
+                tail_blocks: list[dict[str, Any]] = [{"type": "text", "text": caption}]
+                tail_blocks.extend(_anthropic_image_source(img) for img in trailing_images)
+                out.append({"role": "user", "content": tail_blocks})
 
     if out and out[0]["role"] != "user":
         out.insert(0, {"role": "user", "content": [{"type": "text", "text": "继续"}]})
@@ -678,13 +704,30 @@ def _to_openai_messages(
                 ]
             out.append(item)
         elif msg.role == "tool":
+            has_images = any(bool(img.data) for img in msg.tool_images)
+            tool_text = msg.content or (
+                "(see attached image)" if has_images else "(no tool output)"
+            )
             out.append(
                 {
                     "role": "tool",
                     "tool_call_id": msg.tool_call_id,
-                    "content": msg.content,
+                    "content": tool_text,
                 }
             )
+            # OpenAI Chat Completions 的 role="tool" 不接受图片：按 Pi 做法在工具结果后
+            # 追加一条 user 消息承载图片，保证视觉模型仍能看到工具产出的图像。
+            if has_images:
+                parts: list[dict[str, Any]] = [{"type": "text", "text": "工具结果附带的图片："}]
+                for img in msg.tool_images:
+                    if img.data:
+                        parts.append(
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": f"data:{img.mime_type};base64,{img.data}"},
+                            }
+                        )
+                out.append({"role": "user", "content": parts})
     return out
 
 
@@ -720,11 +763,27 @@ def _to_responses_input(messages: Sequence[LLMMessage]) -> list[dict[str, Any]]:
                     }
                 )
         elif msg.role == "tool":
+            tool_images = [img for img in msg.tool_images if img.data]
+            if tool_images:
+                # Responses 的 function_call_output.output 支持内容数组，图片可直接内联。
+                output: list[dict[str, Any]] = []
+                if msg.content:
+                    output.append({"type": "input_text", "text": msg.content})
+                for img in tool_images:
+                    output.append(
+                        {
+                            "type": "input_image",
+                            "detail": "auto",
+                            "image_url": f"data:{img.mime_type};base64,{img.data}",
+                        }
+                    )
+            else:
+                output = msg.content
             items.append(
                 {
                     "type": "function_call_output",
                     "call_id": msg.tool_call_id,
-                    "output": msg.content,
+                    "output": output,
                 }
             )
     return items
@@ -753,7 +812,7 @@ def estimate_messages_tokens(
     image_tokens = 0
     for msg in messages:
         chars += len(msg.content or "") + len(msg.reasoning_content or "")
-        for img in msg.images:
+        for img in (*msg.images, *msg.tool_images):
             if img.data:
                 image_tokens += max(1024, min(4096, len(img.data) // 1024))
             else:

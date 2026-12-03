@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import inspect
 import json
 import logging
@@ -164,6 +165,11 @@ _VERSION_PROBE_TOOLS = frozenset({"node", "uv", "npm"})
 _PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
 
 
+# 输出块回调：(stream, chunk)，stream 为 "stdout" / "stderr"。
+# 回调在工作线程内触发，实现方必须保证线程安全且不执行阻塞操作。
+OutputChunkCallback = Callable[[str, str], None]
+
+
 @dataclass(frozen=True, slots=True)
 class ExecutionRequest:
     command: Sequence[str] | str
@@ -179,6 +185,8 @@ class ExecutionRequest:
     sandbox_mode_override: Literal["auto", "subprocess", "docker"] | None = None
     abort_event: asyncio.Event | None = None
     shell: str | None = None
+    # 实时输出回调：子进程每读到一块数据（约 100ms 节流）即推送；Docker 路径同样支持。
+    on_output: OutputChunkCallback | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -987,6 +995,8 @@ class ExecutionService:
                 run_kwargs["abort_event"] = req.abort_event
             if _accepts_kwarg(provider.run_command, "log_dir"):
                 run_kwargs["log_dir"] = str(log_dir)
+            if req.on_output is not None and _accepts_kwarg(provider.run_command, "on_output"):
+                run_kwargs["on_output"] = req.on_output
 
             cmd_res = await provider.run_command(argv, **run_kwargs)
             stdout, stderr, log_path = summarize_command_output(
@@ -1026,6 +1036,8 @@ class ExecutionService:
             run_kwargs["abort_event"] = req.abort_event
         if _accepts_kwarg(self._subprocess.run_command, "log_dir"):
             run_kwargs["log_dir"] = str(log_dir)
+        if req.on_output is not None and _accepts_kwarg(self._subprocess.run_command, "on_output"):
+            run_kwargs["on_output"] = req.on_output
 
         cmd_res = await self._subprocess.run_command(argv, **run_kwargs)
         stdout, stderr, log_path = summarize_command_output(

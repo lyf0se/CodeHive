@@ -37,6 +37,7 @@ from app.skills.commands import (
     skill_arguments,
     substitute_arguments,
 )
+from app.skills.registry import discover_skills
 
 from .attachments import (
     encode_attachment_steps,
@@ -68,6 +69,29 @@ SYSTEM_PROMPT = """你是 CodeHive Coding Agent（软件工程结对智能体）
 SKILL_BODY_CHARS = 8000
 COMPACT_TRIGGER = 10
 COMPACT_BATCH = 30
+MAX_SKILL_INDEX_CHARS = 4000
+
+
+def render_skill_index(workspace_root: Path) -> str:
+    """构建技能索引，由模型按需 `read_file` 读取完整 SKILL.md（渐进加载）。"""
+    skills = discover_skills(workspace_root)
+    if not skills:
+        return ""
+    lines = ["<available_skills>"]
+    used = len(lines[0])
+    for skill in skills:
+        entry = (
+            f'<skill name="{skill.name}" description="{skill.description or "无描述"}" '
+            f'path="{skill.path}" />'
+        )
+        if used + len(entry) + 1 > MAX_SKILL_INDEX_CHARS:
+            break
+        lines.append(entry)
+        used += len(entry) + 1
+    lines.append("</available_skills>")
+    if len(lines) == 2:
+        return ""
+    return "\n".join(lines)
 
 
 def _fallback_answer(hits: list[RetrievedChunk]) -> str:
@@ -470,6 +494,18 @@ async def prepare_chat(
 
     warnings = scan_untrusted(context)
     systems: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+    skill_index = render_skill_index(trust_root)
+    if skill_index:
+        systems.append(
+            {
+                "role": "system",
+                "content": (
+                    "以下技能可按需使用。需要时先用 `list_skills` 发现全部技能，"
+                    "再用 `read_file` 读取对应 SKILL.md 的完整说明后遵循其流程；"
+                    "不要把索引里的描述当作完整指令。\n\n" + skill_index
+                ),
+            }
+        )
     if payload.plan_mode:
         systems.append(
             {

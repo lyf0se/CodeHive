@@ -55,9 +55,17 @@ class ToolExecutionStartEvent:
 
 @dataclass(frozen=True, slots=True)
 class ToolExecutionUpdateEvent:
+    """工具执行期实时输出（约 100ms 节流），由 SSE 映射为 ``tool_update`` 事件。
+
+    ``sequence`` 为每次工具调用内单调递增的块序号；``stream`` 为来源流
+    （``stdout`` / ``stderr``）。
+    """
+
     tool_call_id: str
     tool_name: str
     partial_output: str
+    sequence: int = 0
+    stream: str = "stdout"
     kind: Literal["tool_execution_update"] = "tool_execution_update"
 
 

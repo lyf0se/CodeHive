@@ -10,11 +10,15 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 import json
+import threading
 import time
+import logging
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from app.ai.http import retry_delay_seconds
@@ -41,6 +45,14 @@ from app.ai.types import (
 )
 from app.agent.extensions.api import ExtensionContext
 from app.agent.extensions.runner import ExtensionRunner
+from app.agent.queue_mode import (
+    QueueMode,
+    TurnConfig,
+    TurnDecision,
+    drain_queue,
+    finish_turn,
+    normalize_mode,
+)
 from app.agent.tools.base import (
     _ACTIVE_TOOL_CALL_ID,
     ToolDefinition,
@@ -66,10 +78,104 @@ from .events import (
     RetryEvent,
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
+    ToolExecutionUpdateEvent,
     TurnEndEvent,
     TurnStartEvent,
 )
 from .pipeline import convert_to_llm, transform_context
+
+logger = logging.getLogger(__name__)
+
+# 当前协程正在执行的工具输出回调（ContextVar 隔离并发只读批次）。
+_ACTIVE_OUTPUT_SINK: contextvars.ContextVar[Callable[[str, str], None] | None] = (
+    contextvars.ContextVar("active_output_sink", default=None)
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _ToolOutputChunk:
+    """工具执行线程推送到循环层的单块实时输出。"""
+
+    tool_call_id: str
+    tool_name: str
+    stream: str
+    chunk: str
+    sequence: int
+
+
+class _ToolOutputRelay:
+    """把工作线程的工具输出回调桥接为循环层可消费的增量事件。
+
+    ``sink()`` 传给工具执行层（线程安全，不阻塞）；``drain()`` 由主循环在等待
+    工具任务期间反复调用，按到达顺序取出已产生的块并转成 ``ToolExecutionUpdateEvent``。
+    """
+
+    def __init__(self) -> None:
+        self._queue: asyncio.Queue[_ToolOutputChunk] = asyncio.Queue()
+        self._signal = asyncio.Event()
+        self._loop = asyncio.get_running_loop()
+        self._sequence = 0
+        self._sequence_lock = threading.Lock()
+        self._closed = False
+
+    def _enqueue(self, item: _ToolOutputChunk) -> None:
+        """在循环线程内先入队再置信号，避免两个回调乱序导致 wait 空转。"""
+        self._queue.put_nowait(item)
+        self._signal.set()
+
+    def sink(self, tool_call_id: str, tool_name: str) -> Callable[[str, str], None]:
+        """生成绑定单个工具调用的输出回调（供 ExecutionRequest.on_output 使用）。"""
+
+        def _on_output(stream: str, chunk: str) -> None:
+            if self._closed or not chunk:
+                return
+            with self._sequence_lock:
+                self._sequence += 1
+                sequence = self._sequence
+            item = _ToolOutputChunk(
+                tool_call_id=tool_call_id,
+                tool_name=tool_name,
+                stream=stream,
+                chunk=chunk,
+                sequence=sequence,
+            )
+            self._loop.call_soon_threadsafe(self._enqueue, item)
+
+        return _on_output
+
+    def drain(self) -> list[ToolExecutionUpdateEvent]:
+        """取出当前已到达的所有块，按 sequence 升序生成更新事件。"""
+        chunks: list[_ToolOutputChunk] = []
+        while True:
+            try:
+                chunks.append(self._queue.get_nowait())
+            except asyncio.QueueEmpty:
+                break
+        if not chunks:
+            return []
+        self._signal.clear()
+        chunks.sort(key=lambda item: item.sequence)
+        return [
+            ToolExecutionUpdateEvent(
+                tool_call_id=item.tool_call_id,
+                tool_name=item.tool_name,
+                partial_output=item.chunk,
+                sequence=item.sequence,
+                stream=item.stream,
+            )
+            for item in chunks
+        ]
+
+    async def wait_for_chunk(self) -> None:
+        """阻塞直到至少有一块输出到达，供主循环与工具任务竞速。"""
+        if self._closed or not self._queue.empty():
+            return
+        self._signal.clear()
+        await self._signal.wait()
+
+    def close(self) -> None:
+        self._closed = True
+
 
 _DEFAULT_READ_CONCURRENCY = 6
 # 自动重试预算按“连续失败链”计算：一次成功响应后清零，因此同一 turn 内
@@ -217,10 +323,12 @@ async def _execute_single_tool(
     registry: ToolRegistry,
     extensions: ExtensionRunner | None,
     ctx: ExtensionContext | None,
+    output_sink: Callable[[str, str], None] | None = None,
 ) -> tuple[ToolResultBlock, float]:
     started = time.perf_counter()
     active_call = call
     token = _ACTIVE_TOOL_CALL_ID.set(call.id)
+    sink_token = _ACTIVE_OUTPUT_SINK.set(output_sink)
 
     try:
         result: ToolResultBlock
@@ -289,6 +397,7 @@ async def _execute_single_tool(
                             content=exec_res.content,
                             is_error=exec_res.is_error,
                             details=dict(exec_res.details),
+                            images=tuple(getattr(exec_res, "images", ()) or ()),
                         )
                     except asyncio.CancelledError:
                         raise
@@ -308,6 +417,7 @@ async def _execute_single_tool(
 
         return result, time.perf_counter() - started
     finally:
+        _ACTIVE_OUTPUT_SINK.reset(sink_token)
         _ACTIVE_TOOL_CALL_ID.reset(token)
         if ctx is not None:
             approved_val = ctx.state.get("approved_dangerous_once")
@@ -318,6 +428,36 @@ async def _execute_single_tool(
                     ctx.state.pop("approved_dangerous_once", None)
             elif approved_val in {f"{call.id}:{call.name}", call.name}:
                 ctx.state.pop("approved_dangerous_once", None)
+
+
+async def _execute_tool_batch(
+    calls: Sequence[ToolCallBlock],
+    *,
+    is_ro_batch: bool,
+    registry: ToolRegistry,
+    extensions: ExtensionRunner | None,
+    ctx: ExtensionContext | None,
+    relay: _ToolOutputRelay,
+    read_sem: asyncio.Semaphore,
+) -> list[tuple[ToolResultBlock, float]]:
+    """执行一个工具批次；连续只读调用并发，其余串行。每个调用绑定独立输出 sink。"""
+
+    async def _bounded_exec(item: ToolCallBlock) -> tuple[ToolResultBlock, float]:
+        async with read_sem:
+            return await _execute_single_tool(
+                item,
+                registry=registry,
+                extensions=extensions,
+                ctx=ctx,
+                output_sink=relay.sink(item.id, item.name),
+            )
+
+    if is_ro_batch and len(calls) > 1:
+        return list(await asyncio.gather(*(_bounded_exec(call) for call in calls)))
+    results: list[tuple[ToolResultBlock, float]] = []
+    for call in calls:
+        results.append(await _bounded_exec(call))
+    return results
 
 
 def _drain_queue(queue: deque[AgentMessage] | None) -> list[AgentMessage]:
@@ -379,6 +519,11 @@ async def run_agent_loop(
     target_model: str = "",
     target_protocol: str = "openai",
     supports_vision: bool = True,
+    steering_mode: QueueMode | str = "all",
+    follow_up_mode: QueueMode | str = "all",
+    prepare_next_turn: Callable[[TurnConfig], TurnConfig | None] | None = None,
+    finish_turn_hook: Callable[[TurnDecision], TurnDecision | None] | None = None,
+    on_turn_config: Callable[[TurnConfig], Any] | None = None,
 ) -> AsyncIterator[AgentEvent]:
     """执行完整双层代理循环，实时产出生生命周期事件。
 
@@ -394,6 +539,21 @@ async def run_agent_loop(
     auto_retry_attempt = 0
     pending_auto_retry: int | None = None
     last_auto_retry_outcome = "exhausted"
+    _steer_mode = normalize_mode(steering_mode)
+    _follow_mode = normalize_mode(follow_up_mode)
+    # 轮间热切配置：由 prepare_next_turn / finish_turn 钩子驱动，默认锁定入参值。
+    _turn_config = TurnConfig(
+        provider=target_provider,
+        model=target_model,
+        thinking_level=thinking_level,
+        context_window_tokens=None,
+    )
+
+    def _drain_steer() -> list[AgentMessage]:
+        return drain_queue(steering_queue, _steer_mode)
+
+    def _drain_follow() -> list[AgentMessage]:
+        return drain_queue(follow_up_queue, _follow_mode)
 
     def _record_msg(msg: AgentMessage) -> None:
         messages.append(msg)
@@ -546,6 +706,19 @@ async def run_agent_loop(
             turn_messages: list[AgentMessage] = []
             # 溢出 / length 恢复预算按 Turn 重置：follow_up 新 Turn 不应继承上一轮已用尽的恢复机会。
             _overflow_recovery_attempted = False
+            # prepareNextTurn：每个 Turn 开始前解析热切配置（模型 / 思考级别 / 上下文）。
+            if turn_index > 1 and prepare_next_turn is not None:
+                try:
+                    updated = prepare_next_turn(_turn_config)
+                    if updated is not None:
+                        _turn_config = updated
+                except Exception:
+                    logger.warning("prepare_next_turn hook failed", exc_info=True)
+            if on_turn_config is not None:
+                try:
+                    on_turn_config(_turn_config)
+                except Exception:
+                    logger.warning("on_turn_config hook failed", exc_info=True)
             yield TurnStartEvent(
                 turn_index=turn_index,
                 trigger_messages=tuple(pending_trigger_messages),
@@ -575,7 +748,7 @@ async def run_agent_loop(
                     return
 
                 # 每轮开始前先吸纳暂存的 steering 插话
-                for steer_msg in _drain_queue(steering_queue):
+                for steer_msg in _drain_steer():
                     _record_msg(steer_msg)
                     turn_messages.append(steer_msg)
 
@@ -1066,7 +1239,7 @@ async def run_agent_loop(
 
                 if not calls:
                     # 模型未发起工具调用时，先检查是否有新到达的 steering 插话
-                    steered = _drain_queue(steering_queue)
+                    steered = _drain_steer()
                     if steered:
                         for steer_msg in steered:
                             _record_msg(steer_msg)
@@ -1094,31 +1267,41 @@ async def run_agent_loop(
                     for c in batch_calls:
                         yield ToolExecutionStartEvent(tool_call=c)
 
-                    if is_ro_batch and len(batch_calls) > 1:
-
-                        async def _bounded_exec(
-                            item: ToolCallBlock,
-                        ) -> tuple[ToolResultBlock, float]:
-                            async with read_sem:
-                                return await _execute_single_tool(
-                                    item,
-                                    registry=registry,
-                                    extensions=extensions,
-                                    ctx=ctx,
+                    # bash / run_tests 等命令工具的执行期增量输出经 relay 实时推送为
+                    # ToolExecutionUpdateEvent；并发批次用 ContextVar 隔离各调用的 sink。
+                    relay = _ToolOutputRelay()
+                    batch_task = asyncio.create_task(
+                        _execute_tool_batch(
+                            batch_calls,
+                            is_ro_batch=is_ro_batch,
+                            registry=registry,
+                            extensions=extensions,
+                            ctx=ctx,
+                            relay=relay,
+                            read_sem=read_sem,
+                        )
+                    )
+                    try:
+                        while not batch_task.done():
+                            wait_task = asyncio.create_task(relay.wait_for_chunk())
+                            try:
+                                await asyncio.wait(
+                                    {batch_task, wait_task},
+                                    return_when=asyncio.FIRST_COMPLETED,
                                 )
-
-                        outcomes = await asyncio.gather(*(_bounded_exec(c) for c in batch_calls))
-                    else:
-                        outcomes = []
-                        for c in batch_calls:
-                            outcomes.append(
-                                await _execute_single_tool(
-                                    c,
-                                    registry=registry,
-                                    extensions=extensions,
-                                    ctx=ctx,
-                                )
-                            )
+                            finally:
+                                if not wait_task.done():
+                                    wait_task.cancel()
+                            for update in relay.drain():
+                                yield update
+                        # 工具已结束，排空剩余增量，保证顺序在 ToolExecutionEndEvent 之前。
+                        for update in relay.drain():
+                            yield update
+                        outcomes = batch_task.result()
+                    finally:
+                        relay.close()
+                        if not batch_task.done():
+                            batch_task.cancel()
 
                     for c, (res, duration_s) in zip(batch_calls, outcomes, strict=True):
                         tr_msg = AgentMessage.tool_result(
@@ -1164,7 +1347,7 @@ async def run_agent_loop(
                 if interrupted_by_steer:
                     if round_idx < rounds_limit:
                         continue
-                    for steer_msg in _drain_queue(steering_queue):
+                    for steer_msg in _drain_steer():
                         _record_msg(steer_msg)
                         turn_messages.append(steer_msg)
 
@@ -1267,9 +1450,17 @@ async def run_agent_loop(
                 await extensions.emit_turn_end(turn_messages, ctx)
             yield TurnEndEvent(turn_index=turn_index, usage=turn_usage, messages=turn_messages)
 
-            # 外层循环：若无 follow_up 排队消息，整个会话运行结束
-            next_follow_ups = _drain_queue(follow_up_queue)
-            if not next_follow_ups:
+            # 外层循环：finishTurn 决定 end/continue；默认按 follow_up 队列是否为空判断。
+            next_follow_ups = _drain_follow()
+            decision = finish_turn(follow_ups=next_follow_ups)
+            if finish_turn_hook is not None:
+                try:
+                    hook_decision = finish_turn_hook(decision)
+                    if hook_decision is not None:
+                        decision = hook_decision
+                except Exception:
+                    logger.warning("finish_turn hook failed", exc_info=True)
+            if decision.action == "end" or not next_follow_ups:
                 break
             for item in next_follow_ups:
                 _record_msg(item)

@@ -15,8 +15,9 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from app.agent.tools.base import consume_approved_dangerous_once
+from app.agent.tools.base import consume_approved_dangerous_once, get_active_output_sink
 from app.agent.tools.file_editing import EditMatchError, fuzzy_replace
+from app.agent.tools.image import detect_image_mime, process_image
 from app.core.config import settings
 from app.core.security import (
     PathEscapeError,
@@ -122,6 +123,39 @@ async def _exec_read_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResult
         )
 
     raw_bytes = target.read_bytes()
+    # 图片文件：复用图片缩放编码流程，以多模态工具结果回传给视觉模型；
+    # 非视觉模型直接返回明确的“不支持图片”文本提示，不注入无效图片块。
+    image_mime = detect_image_mime(raw_bytes)
+    if image_mime is not None:
+        state = getattr(ctx, "state", None)
+        supports_vision = state.get("supports_vision", True) if isinstance(state, dict) else True
+        if not supports_vision:
+            return ToolExecutionResult.error_json(
+                "当前模型不支持图片输入，无法读取图片内容",
+                details={"path": rel, "image": True, "image_unsupported_by_model": True},
+                extra={"path": rel, "image": True},
+            )
+        processed = process_image(raw_bytes, name=target.name)
+        notes = processed.message or "\n".join(processed.hints)
+        if not processed.ok:
+            return ToolExecutionResult.error_json(
+                notes or "图片处理失败",
+                details={"path": rel, "image": True, "image_process_failed": True},
+                extra={"path": rel, "image": True},
+            )
+        payload = {
+            "ok": True,
+            "path": rel,
+            "image": True,
+            "mime_type": processed.mime_type,
+            "note": notes,
+        }
+        return ToolExecutionResult(
+            content=json.dumps(payload, ensure_ascii=False),
+            details={"path": rel, "image": True, "mime_type": processed.mime_type},
+            images=(processed.to_block(),),
+        )
+
     if is_binary_bytes(raw_bytes):
         return ToolExecutionResult.error_json(f"binary file cannot be read as text: {rel}")
 
@@ -422,6 +456,7 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
         extra_env=extra_env,
         abort_event=getattr(ctx, "abort_event", None),
         shell=eff_shell,
+        on_output=get_active_output_sink(),
     )
     try:
         res = await svc.execute(req)
@@ -486,7 +521,8 @@ def create_core_tools() -> list[ToolDefinition]:
             label="读取文件",
             read_only=True,
             description=(
-                "读取工作区内指定文本文件的行范围内容（带行号）。修改已有文件前应先读取真实内容。"
+                "读取工作区内文件：文本返回带行号的行范围内容（修改前应先读取真实内容）；"
+                "图片（PNG/JPEG/WEBP/GIF）返回多模态图片块供视觉模型查看，非视觉模型返回不支持提示。"
             ),
             parameters={
                 "type": "object",
