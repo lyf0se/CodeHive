@@ -7,6 +7,7 @@ import { useLocaleStore } from "@/i18n";
 import {
   _consumeChatStreamResponse,
   api,
+  type ChatStreamDone,
   type ChatStreamHandlers,
 } from "@/lib/api";
 import { CompactionHint } from "./CompactionHint";
@@ -126,6 +127,28 @@ describe("聊天 SSE 的 retry / compaction 分发", () => {
     });
     expect(onRetry).toHaveBeenCalledWith({ reason: "", attempt: 1 });
     expect(onDelta).toHaveBeenCalledWith("后续");
+  });
+
+  it("turn_done / turn_start 的 data: null 归一化为空对象且不中断后续帧", async () => {
+    const onTurnDone = vi.fn();
+    const onTurnStart = vi.fn();
+    const onDelta = vi.fn();
+    const response = makeSseResponse([
+      "event: turn_done\ndata: null\n\n",
+      "event: turn_start\ndata: null\n\n",
+      'event: delta\ndata: {"text":"后续回答"}\n\n',
+    ]);
+
+    await _consumeChatStreamResponse(response, {
+      onTurnDone,
+      onTurnStart,
+      onDelta,
+    });
+
+    // 必须收到归一化后的空对象：下游 finalizeAssistantMessage 访问 message_id 不再抛 TypeError。
+    expect(onTurnDone).toHaveBeenCalledWith({});
+    expect(onTurnStart).toHaveBeenCalledWith({});
+    expect(onDelta).toHaveBeenCalledWith("后续回答");
   });
 
   it("分发 auto_retry_start / auto_retry_end 并归一化非法字段与 data: null", async () => {
@@ -348,7 +371,7 @@ describe("useChatSession 消费 retry / compaction", () => {
     });
   });
 
-  it("已显示 compaction 后调用 openConversation 会立即清空提示", async () => {
+  it("pending 期间调用 openConversation 返回 false 且保留压缩 / 重试提示", async () => {
     const { result, getHandlers, finish } = setupStreaming();
     await waitFor(() => expect(getHandlers()).toBeDefined());
 
@@ -361,23 +384,188 @@ describe("useChatSession 消费 retry / compaction", () => {
         tokens_after: 0,
         detail: "",
       });
+      getHandlers().onAutoRetryStart?.({
+        attempt: 1,
+        max_attempts: 3,
+        delay_s: 0.5,
+        reason: "stream_error",
+      });
     });
     expect(result.current.compaction).not.toBeNull();
+    expect(result.current.autoRetry).not.toBeNull();
 
-    let openPromise!: Promise<boolean>;
-    act(() => {
-      openPromise = result.current.openConversation("conv-2");
-    });
-    expect(result.current.compaction).toBeNull();
-
+    let switched = true;
     await act(async () => {
-      await openPromise;
+      switched = await result.current.openConversation("conv-2");
     });
-    // 当前流仍在进行，切换被 pending 拒绝，但旧压缩提示已撤销。
+    // 当前流仍在进行，切换被 pending 拒绝，且不得擦除正在展示的提示。
+    expect(switched).toBe(false);
     expect(result.current.pending).toBe(true);
+    expect(result.current.compaction).not.toBeNull();
+    expect(result.current.autoRetry).not.toBeNull();
+
     await act(async () => {
       await finish();
     });
+  });
+
+  it("非 pending 时 openConversation 真正切换会话并保持提示为空", async () => {
+    vi.spyOn(api, "messages").mockResolvedValue([]);
+    vi.spyOn(api, "conversationStatus").mockResolvedValue({
+      running: false,
+      finished: true,
+      last_seq: 0,
+      pending_interactions: [],
+    });
+    const { result } = renderHook(() => useChatSession("ws-1"), {
+      wrapper: createTestWrapper(),
+    });
+
+    let switched = false;
+    await act(async () => {
+      switched = await result.current.openConversation("conv-2");
+    });
+
+    expect(switched).toBe(true);
+    expect(result.current.conversationId).toBe("conv-2");
+    expect(result.current.compaction).toBeNull();
+    expect(result.current.autoRetry).toBeNull();
+  });
+
+  it("turn_done 清空上一轮提示，turn_start 开新轮不残留且新气泡正确", async () => {
+    const { result, getHandlers, finish } = setupStreaming();
+    await waitFor(() => expect(getHandlers()).toBeDefined());
+
+    act(() => {
+      getHandlers().onCompaction?.({
+        status: "start",
+        reason: "overflow",
+        applied: false,
+        tokens_before: 1200,
+        tokens_after: 0,
+        detail: "",
+      });
+      getHandlers().onAutoRetryStart?.({
+        attempt: 2,
+        max_attempts: 3,
+        delay_s: 1.5,
+        reason: "stream_error",
+      });
+    });
+    expect(result.current.compaction).not.toBeNull();
+    expect(result.current.autoRetry).not.toBeNull();
+
+    act(() => {
+      getHandlers().onTurnDone?.({
+        conversation_id: "conv-1",
+        message_id: "m-turn-1",
+        citations: [],
+        content: "第一轮回答",
+      });
+    });
+    // 回合结束即清空：上一轮的压缩 / 重试提示不得跨轮残留。
+    expect(result.current.compaction).toBeNull();
+    expect(result.current.autoRetry).toBeNull();
+    expect(result.current.messages.at(-1)).toMatchObject({
+      id: "m-turn-1",
+      content: "第一轮回答",
+      streaming: false,
+    });
+
+    const assistantCount = result.current.messages.filter(
+      (item) => item.role === "assistant",
+    ).length;
+    act(() => {
+      getHandlers().onTurnStart?.({ turn_index: 2, user_message_ids: ["u-2"] });
+    });
+    expect(result.current.compaction).toBeNull();
+    expect(result.current.autoRetry).toBeNull();
+    const assistants = result.current.messages.filter(
+      (item) => item.role === "assistant",
+    );
+    expect(assistants).toHaveLength(assistantCount + 1);
+    const freshBubble = assistants.at(-1)!;
+    expect(freshBubble.id).not.toBe("m-turn-1");
+    expect(freshBubble.streaming).toBe(true);
+    expect(freshBubble.content).toBe("");
+
+    act(() => {
+      getHandlers().onDelta?.("第二轮回答");
+    });
+    expect(result.current.messages.at(-1)).toMatchObject({
+      id: freshBubble.id,
+      content: "第二轮回答",
+    });
+
+    await act(async () => {
+      await finish();
+    });
+  });
+
+  it("onTurnDone / onDone 收到不完整载荷时保留会话与消息状态且不抛异常", async () => {
+    const { result, getHandlers, finish } = setupStreaming();
+    await waitFor(() => expect(getHandlers()).toBeDefined());
+
+    act(() => {
+      getHandlers().onDelta?.("部分回答");
+    });
+    const beforeId = result.current.messages.at(-1)!.id;
+    expect(result.current.conversationId).toBeNull();
+
+    // data: null 归一化后的 {} 不得覆盖 conversationId / 消息 id / content。
+    expect(() => {
+      act(() => {
+        getHandlers().onTurnDone?.({} as ChatStreamDone);
+      });
+    }).not.toThrow();
+    expect(result.current.conversationId).toBeNull();
+    expect(result.current.messages.at(-1)).toMatchObject({
+      id: beforeId,
+      content: "部分回答",
+      streaming: true,
+    });
+
+    // 不完整 done 走 settle 收尾：气泡不残留 streaming，id 与内容不被改写。
+    expect(() => {
+      act(() => {
+        getHandlers().onDone?.({} as ChatStreamDone);
+      });
+    }).not.toThrow();
+    expect(result.current.conversationId).toBeNull();
+    expect(result.current.messages.at(-1)).toMatchObject({
+      id: beforeId,
+      content: "部分回答",
+      streaming: false,
+      failed: true,
+    });
+
+    await act(async () => {
+      await finish();
+    });
+  });
+
+  it("新建会话后旧流迟到的 turn_done / turn_start 不写入消息与会话状态", async () => {
+    const { result, getHandlers } = setupStreaming();
+    await waitFor(() => expect(getHandlers()).toBeDefined());
+
+    act(() => {
+      result.current.startNewSession();
+    });
+    expect(result.current.messages).toHaveLength(0);
+    expect(result.current.conversationId).toBeNull();
+
+    act(() => {
+      getHandlers().onTurnDone?.({
+        conversation_id: "conv-old",
+        message_id: "m-old",
+        citations: [],
+        content: "旧回答",
+      });
+      getHandlers().onTurnStart?.({ turn_index: 2, user_message_ids: ["u-old"] });
+    });
+
+    expect(result.current.messages).toHaveLength(0);
+    expect(result.current.conversationId).toBeNull();
   });
 
   it("abort 后清空 compaction，旧流迟到的事件被守卫忽略", async () => {
@@ -574,6 +762,119 @@ describe("useChatSession 消费 retry / compaction", () => {
     await waitFor(() => expect(result.current.compaction).toBeNull());
   });
 
+  it("重连按 active_turn_start_seq 增量回放：turn_start 开新轮创建独立气泡并清空提示", async () => {
+    vi.spyOn(api, "messages").mockResolvedValue([
+      {
+        id: "u-1",
+        role: "user",
+        content: "第一问",
+        citations: [],
+        created_at: "2026-12-01T00:00:00Z",
+      },
+      {
+        id: "a-1",
+        role: "assistant",
+        content: "第一答",
+        citations: [],
+        created_at: "2026-12-01T00:00:01Z",
+      },
+      {
+        id: "u-2",
+        role: "user",
+        content: "追问",
+        citations: [],
+        created_at: "2026-12-01T00:00:02Z",
+      },
+    ]);
+    vi.spyOn(api, "conversationStatus").mockResolvedValue({
+      running: true,
+      finished: false,
+      last_seq: 9,
+      active_turn_start_seq: 7,
+      active_user_message_id: "u-2",
+      pending_interactions: [],
+    });
+    let reconnectHandlers: ChatStreamHandlers | undefined;
+    let release!: () => void;
+    const reconnectSpy = vi.spyOn(api, "reconnectConversationStream").mockImplementation(
+      async (_ws, _conv, handlers) => {
+        reconnectHandlers = handlers;
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      },
+    );
+
+    const { result } = renderHook(() => useChatSession("ws-1"), {
+      wrapper: createTestWrapper(),
+    });
+    let openPromise!: Promise<boolean>;
+    act(() => {
+      openPromise = result.current.openConversation("conv-r");
+    });
+    await waitFor(() => expect(reconnectHandlers).toBeDefined());
+
+    // 只回放活跃轮次起点之后的事件，避免把更早轮次重复灌入。
+    expect(reconnectSpy).toHaveBeenCalledWith(
+      "ws-1",
+      "conv-r",
+      expect.objectContaining({ afterSeq: 7 }),
+    );
+
+    act(() => {
+      reconnectHandlers!.onCompaction?.({
+        status: "start",
+        reason: "overflow",
+        applied: false,
+        tokens_before: 1200,
+        tokens_after: 0,
+        detail: "",
+      });
+    });
+    expect(result.current.compaction).not.toBeNull();
+    const placeholder = result.current.messages.at(-1)!;
+    expect(placeholder).toMatchObject({ role: "assistant", streaming: true });
+
+    // 回放中的 turn_done 结算活跃轮次，随后 turn_start 开启下一轮。
+    act(() => {
+      reconnectHandlers!.onTurnDone?.({
+        conversation_id: "conv-r",
+        message_id: "a-2",
+        citations: [],
+        content: "第二轮回答",
+      });
+    });
+    expect(result.current.compaction).toBeNull();
+    act(() => {
+      reconnectHandlers!.onTurnStart?.({ turn_index: 3, user_message_ids: ["u-3"] });
+    });
+    expect(result.current.compaction).toBeNull();
+    const assistants = result.current.messages.filter(
+      (item) => item.role === "assistant",
+    );
+    // a-1 历史 + 已结算的 a-2 + 新轮 streaming 气泡。
+    expect(assistants.map((item) => item.id)).toEqual([
+      "a-1",
+      "a-2",
+      expect.any(String),
+    ]);
+    const freshBubble = assistants.at(-1)!;
+    expect(freshBubble.id).not.toBe(placeholder.id);
+    expect(freshBubble.streaming).toBe(true);
+    expect(result.current.messages.at(-1)!.id).toBe(freshBubble.id);
+
+    // 不完整 done 收尾，避免气泡停在 streaming。
+    act(() => {
+      reconnectHandlers!.onDone?.({} as ChatStreamDone);
+    });
+    expect(result.current.messages.some((item) => item.streaming)).toBe(false);
+
+    release();
+    await act(async () => {
+      await openPromise;
+    });
+  });
+
   it("auto_retry_start 清空半截正文并保留已完成的 tool / think 步骤", async () => {
     const { result, getHandlers, finish } = setupStreaming();
     await waitFor(() => expect(getHandlers()).toBeDefined());
@@ -734,6 +1035,31 @@ describe("CompactionHint 状态条", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
+  it("进行中才显示 loading 圈，结束态使用静态图标", () => {
+    const base = {
+      reason: "overflow",
+      tokens_before: 1200,
+      tokens_after: 0,
+      detail: "",
+    };
+    const { container, rerender } = render(
+      <CompactionHint compaction={{ ...base, status: "start", applied: false }} />,
+    );
+    expect(container.querySelector(".animate-spin")).not.toBeNull();
+
+    rerender(
+      <CompactionHint compaction={{ ...base, status: "end", applied: true }} />,
+    );
+    expect(container.querySelector(".animate-spin")).toBeNull();
+    expect(container.querySelector("svg")).not.toBeNull();
+
+    rerender(
+      <CompactionHint compaction={{ ...base, status: "end", applied: false }} />,
+    );
+    expect(container.querySelector(".animate-spin")).toBeNull();
+    expect(container.querySelector("svg")).not.toBeNull();
+  });
+
   it("title 只展示 token 数与已知 detail 文案，未知 code 不泄露", () => {
     const { rerender } = render(
       <CompactionHint
@@ -782,6 +1108,38 @@ describe("CompactionHint 状态条", () => {
     );
     expect(screen.getByRole("status").getAttribute("title")).toBeNull();
   });
+
+  it("新收录的 below_high_watermark / cooldown 有本地化文案，废弃 code 视为未知", () => {
+    const base = {
+      status: "end" as const,
+      reason: "overflow",
+      applied: false,
+      tokens_before: 0,
+      tokens_after: 0,
+    };
+    const { rerender } = render(
+      <CompactionHint
+        compaction={{ ...base, detail: "below_high_watermark" }}
+      />,
+    );
+    expect(screen.getByRole("status").getAttribute("title")).toContain(
+      "上下文未达到高水位线",
+    );
+
+    rerender(<CompactionHint compaction={{ ...base, detail: "cooldown" }} />);
+    expect(screen.getByRole("status").getAttribute("title")).toContain(
+      "压缩冷却期内",
+    );
+
+    // 已废弃的 below_low_watermark 不再有文案，且不得泄露原始 code。
+    rerender(
+      <CompactionHint compaction={{ ...base, detail: "below_low_watermark" }} />,
+    );
+    expect(screen.getByRole("status").getAttribute("title")).toBeNull();
+    expect(screen.getByRole("status").textContent).not.toContain(
+      "below_low_watermark",
+    );
+  });
 });
 
 describe("AutoRetryHint 状态条", () => {
@@ -798,6 +1156,21 @@ describe("AutoRetryHint 状态条", () => {
       />,
     );
     expect(screen.getByRole("status")).toHaveTextContent("第 2/3 次");
+    // 已解析的 delay_s 退避秒数需要展示给用户。
+    expect(screen.getByRole("status")).toHaveTextContent("将在 1.5 秒后重试");
+
+    rerender(
+      <AutoRetryHint
+        autoRetry={{
+          kind: "start",
+          attempt: 1,
+          max_attempts: 2,
+          delay_s: 0,
+          reason: "",
+        }}
+      />,
+    );
+    expect(screen.getByRole("status")).not.toHaveTextContent("将在");
 
     rerender(
       <AutoRetryHint
@@ -822,5 +1195,33 @@ describe("AutoRetryHint 状态条", () => {
 
     rerender(<AutoRetryHint autoRetry={null} />);
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("失败 / 取消状态不使用绿色图标，成功保持绿色", () => {
+    const { container, rerender } = render(
+      <AutoRetryHint
+        autoRetry={{ kind: "end", attempt: 1, status: "succeeded", error: "" }}
+      />,
+    );
+    let iconClass = container.querySelector("svg")!.getAttribute("class")!;
+    expect(iconClass).toContain("text-mint");
+
+    rerender(
+      <AutoRetryHint
+        autoRetry={{ kind: "end", attempt: 1, status: "failed", error: "boom" }}
+      />,
+    );
+    iconClass = container.querySelector("svg")!.getAttribute("class")!;
+    expect(iconClass).toContain("text-red-400");
+    expect(iconClass).not.toContain("text-mint");
+
+    rerender(
+      <AutoRetryHint
+        autoRetry={{ kind: "end", attempt: 1, status: "aborted", error: "" }}
+      />,
+    );
+    iconClass = container.querySelector("svg")!.getAttribute("class")!;
+    expect(iconClass).toContain("text-slate-400");
+    expect(iconClass).not.toContain("text-mint");
   });
 });

@@ -430,6 +430,7 @@ export async function _consumeChatStreamResponse(
     payload: Record<string, unknown> | null | undefined,
   ) => {
     // `data: null` 会解析出 null；统一归一化为空对象，避免任一分支抛异常中断流。
+    // turn_done / turn_start 也必须使用 data，否则 finalizeAssistantMessage(null) 会抛 TypeError。
     const data = payload ?? {};
     if (event === "meta") handlers.onMeta?.(data as unknown as ChatStreamMeta);
     else if (event === "approval") handlers.onApproval?.(data as unknown as ChatApproval);
@@ -448,10 +449,11 @@ export async function _consumeChatStreamResponse(
           text: String(data.text ?? ""),
         });
       }
-    } else if (event === "turn_done") handlers.onTurnDone?.(payload as unknown as ChatStreamDone);
+    } else if (event === "turn_done") handlers.onTurnDone?.(data as unknown as ChatStreamDone);
     else if (event === "turn_start") {
+      // 与其余分支一致传递归一化后的 data，避免 `data: null` 时下游访问字段抛 TypeError。
       handlers.onTurnStart?.(
-        payload as unknown as { turn_index: number; user_message_ids?: string[] },
+        data as unknown as { turn_index: number; user_message_ids?: string[] },
       );
     } else if (event === "compaction") {
       // 强制压缩生命周期：字段缺失时退回安全默认值，避免未知 payload 中断流。
