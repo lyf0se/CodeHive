@@ -818,3 +818,39 @@ async def test_invalid_arguments_skip_gate_before_approval(tmp_path: Path) -> No
     assert all(end.result.is_error for end in ends)
     assert "Invalid arguments" in ends[0].result.content
     assert "缺少必填字段" in ends[1].result.content
+
+
+def test_array_schema_without_type_parses_json_string_under_coercion() -> None:
+    """S1-R4-1：仅声明 items 的 Schema 强转时也须安全解析 JSON 数组串。
+
+    _validate_array 在 items-only 路径下原样收到 '["a.py", "b.py"]'，
+    旧逻辑把它整体包成单元素列表，导致元素校验失败或语义错误。
+    """
+    schema = {
+        "type": "object",
+        "properties": {"paths": {"items": {"type": "string"}}},
+        "required": ["paths"],
+    }
+    parsed = validate_arguments(schema, {"paths": '["a.py", "b.py"]'})
+    assert parsed.ok, parsed.errors
+    assert parsed.arguments == {"paths": ["a.py", "b.py"]}
+    # 单值仍按既有约定包装成单元素数组，不破坏原行为。
+    single = validate_arguments(schema, {"paths": "a.py"})
+    assert single.ok
+    assert single.arguments == {"paths": ["a.py"]}
+
+
+def test_number_schema_accepts_huge_int_without_overflow() -> None:
+    """S1-R4-2：number 类型匹配超大整数时不得经 float() 抛 OverflowError。"""
+    schema = {
+        "type": "object",
+        "properties": {"v": {"type": "number"}},
+        "required": ["v"],
+    }
+    huge = 10**400
+    result = validate_arguments(schema, {"v": huge})
+    assert result.ok, result.errors
+    assert result.arguments == {"v": huge}
+    # float 的 NaN/Inf 仍须拒绝。
+    assert not validate_arguments(schema, {"v": float("nan")}).ok
+    assert not validate_arguments(schema, {"v": float("inf")}).ok

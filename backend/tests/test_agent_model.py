@@ -401,3 +401,77 @@ async def test_mid_stream_invalid_request_error_stays_non_retryable(
     assert len(errors) == 1
     assert "invalid_request_error" in errors[0].error
     assert errors[0].retryable is False
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        # _describe_stream_error 格式化后的裸 api_error 必须词边界命中（R1-1）。
+        ("api_error: upstream crashed", True),
+        # JSON 原文形态保持兼容。
+        ('{"type": "api_error", "message": "boom"}', True),
+        # 相似但非同一 token 的 api_error_v2 不能误判为可重试。
+        ("api_error_v2: fatal", False),
+        # 泛化 type 仍在，但具体 code 为 server_error 时依旧可重试。
+        ("type: server_error: gateway down", True),
+    ],
+)
+def test_bare_api_error_pattern_is_retryable_with_word_boundary(error: str, expected: bool) -> None:
+    """裸 ``api_error`` 文案词边界命中；带后缀的相似 token 不误判。"""
+    from app.ai.stream import is_retryable_provider_error
+
+    assert is_retryable_provider_error(error) is expected
+
+
+def test_describe_stream_error_keeps_both_type_and_code() -> None:
+    """泛化 type 与具体 code 并存时，去重后的两者都要进入描述串（R1-2）。"""
+    from app.ai.stream import _describe_stream_error
+
+    # type 与 code 不同：两者都保留，且 code 不被 type 遮蔽。
+    assert (
+        _describe_stream_error({"type": "error", "code": "server_error", "message": "gateway down"})
+        == "error: server_error: gateway down"
+    )
+    # 去重：code 与 type 相同时不重复拼接。
+    assert (
+        _describe_stream_error({"type": "api_error", "code": "api_error", "message": "boom"})
+        == "api_error: boom"
+    )
+    # 无 message 时仅拼类型信息。
+    assert _describe_stream_error({"type": "error", "code": "rate_limit"}) == "error: rate_limit"
+
+
+@pytest.mark.asyncio
+async def test_responses_top_level_error_event_extracts_code_and_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Responses 顶层 ``event: error`` 无嵌套 error 键时提取 code/type/message（R1-3）。"""
+    sse_lines = [
+        "data: "
+        + json.dumps(
+            {
+                "type": "error",
+                "code": "server_error",
+                "message": "upstream overloaded, please retry",
+            }
+        ),
+    ]
+    monkeypatch.setattr("app.ai.stream.get_http_client", lambda: _FakeAsyncClient(sse_lines))
+
+    provider = HttpModelProvider(_sample_config("responses", "gpt-5"))
+    events = [
+        ev
+        async for ev in provider.stream(
+            [LLMMessage(role="user", content="hi")],
+            system_prompt="SYS",
+        )
+    ]
+
+    errors = [event for event in events if isinstance(event, StreamError)]
+    assert len(errors) == 1
+    # 泛化 type=error 与具体 code=server_error 都进入描述串。
+    assert "error" in errors[0].error
+    assert "server_error" in errors[0].error
+    assert "upstream overloaded" in errors[0].error
+    # 顶层 code 保留后 transient 分类生效。
+    assert errors[0].retryable is True

@@ -246,8 +246,12 @@ def _desired_max_output_tokens(provider: ModelProvider) -> int:
 
 
 def _compaction_end_event(ctx: ExtensionContext, *, reason: str) -> CompactionEvent:
-    """从扩展记录的 ``last_compaction`` 构造压缩结束事件。"""
-    info = dict(ctx.state.get("last_compaction") or {})
+    """从扩展记录的 ``last_compaction`` 构造压缩结束事件并消费该状态。
+
+    结束事件构造完成后必须清掉 ``last_compaction``，避免下一次未触发压缩的
+    transform_context 读到残留状态、把上一次的压缩结果错报为本次结果（S1-R3）。
+    """
+    info = dict(ctx.state.pop("last_compaction", None) or {})
     return CompactionEvent(
         status="end",
         reason=reason,
@@ -757,8 +761,8 @@ async def run_agent_loop(
                 if ctx is not None and ctx.state.pop("compacted_this_round", False):
                     messages[:] = ctx_messages
                     # 常规水位压缩同样推送生命周期事件，前端才能展示压缩提示条。
-                    yield CompactionEvent(status="start", reason="below_high_watermark")
-                    yield _compaction_end_event(ctx, reason="below_high_watermark")
+                    yield CompactionEvent(status="start", reason="high_watermark")
+                    yield _compaction_end_event(ctx, reason="high_watermark")
                 llm_messages = convert_to_llm(
                     ctx_messages,
                     target_provider=target_provider,
@@ -1064,11 +1068,18 @@ async def run_agent_loop(
                     desired_max_output,
                 ):
                     recovery_reason = "length"
-                elif ctx is not None and is_silent_context_overflow(
-                    stream_end.usage,
-                    int(ctx.context_window_tokens or 0),
-                    target_protocol,
+                elif (
+                    stream_end.stop_reason != "aborted"
+                    and not (abort_event is not None and abort_event.is_set())
+                    and ctx is not None
+                    and is_silent_context_overflow(
+                        stream_end.usage,
+                        int(ctx.context_window_tokens or 0),
+                        target_protocol,
+                    )
                 ):
+                    # S1-R5：中断态必须先排除，否则中断瞬间伴随超窗 usage 会
+                    # 误触发 _force_compaction + CompactionEvent + RetryEvent。
                     recovery_reason = "overflow"
                 if recovery_reason:
                     _record_msg(assistant_msg)
@@ -1370,8 +1381,8 @@ async def run_agent_loop(
                     ctx_messages = await transform_context(messages, extensions, ctx)
                     if ctx is not None and ctx.state.pop("compacted_this_round", False):
                         messages[:] = ctx_messages
-                        yield CompactionEvent(status="start", reason="below_high_watermark")
-                        yield _compaction_end_event(ctx, reason="below_high_watermark")
+                        yield CompactionEvent(status="start", reason="high_watermark")
+                        yield _compaction_end_event(ctx, reason="high_watermark")
                     llm_messages = convert_to_llm(
                         ctx_messages,
                         target_provider=target_provider,
@@ -1418,6 +1429,17 @@ async def run_agent_loop(
                         yield AgentEndEvent(total_usage=total_usage, aborted=False)
                         return
                     if force_end is None:
+                        # S1-R5：中断优先于断流错误——中断瞬间末轮强汇总断流时
+                        # 必须以 aborted=True 收口，不得误发 ErrorEvent 与
+                        # AgentEndEvent(aborted=False)。
+                        if abort_event is not None and abort_event.is_set():
+                            if extensions is not None and ctx is not None:
+                                await extensions.emit_turn_end(turn_messages, ctx)
+                            yield TurnEndEvent(
+                                turn_index=turn_index, usage=turn_usage, messages=turn_messages
+                            )
+                            yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                            return
                         yield ErrorEvent(error="model stream ended without completion event")
                         if extensions is not None and ctx is not None:
                             await extensions.emit_turn_end(turn_messages, ctx)

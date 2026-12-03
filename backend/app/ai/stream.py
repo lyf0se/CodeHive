@@ -171,7 +171,8 @@ _RETRYABLE_PROVIDER_PATTERNS = (
     re.compile(r"server.?error", re.IGNORECASE),
     re.compile(r"internal.?error", re.IGNORECASE),
     re.compile(r"provider.?returned.?(?:an.?)?error", re.IGNORECASE),
-    re.compile(r'"type"\s*:\s*"api_error"', re.IGNORECASE),
+    # 兼容 JSON 原文与 _describe_stream_error 格式化后的裸 ``api_error`` 文案。
+    re.compile(r'(?:"type"\s*:\s*"api_error"|(?<![a-z0-9_])api_error(?![a-z0-9_]))', re.IGNORECASE),
     re.compile(r"upstream", re.IGNORECASE),
     re.compile(r"stream (?:was )?interrupted", re.IGNORECASE),
     re.compile(r"stream ended before", re.IGNORECASE),
@@ -217,12 +218,18 @@ def _describe_stream_error(err_obj: Any) -> str:
     """把 SSE 流内错误对象拼成含 ``type``/``code`` 的可读文案。
 
     仅取 ``message`` 会在通用文案下丢失 ``overloaded_error`` / ``server_error``
-    等关键分类信息，导致重试分类与前端提示失真；空对象或非字典回退空串，
-    由调用方使用自身兜底文案。
+    等关键分类信息，导致重试分类与前端提示失真；``type`` 与 ``code`` 并存时
+    两者都要拼入（去重），避免泛化 ``type="error"`` 遮蔽具体 ``code``。
+    空对象或非字典回退空串，由调用方使用自身兜底文案。
     """
     if not isinstance(err_obj, dict):
         return ""
-    detail = str(err_obj.get("type") or err_obj.get("code") or "").strip()
+    details: list[str] = []
+    for key in ("type", "code"):
+        value = str(err_obj.get(key) or "").strip()
+        if value and value not in details:
+            details.append(value)
+    detail = ": ".join(details)
     message = str(err_obj.get("message") or "").strip()
     if detail and message:
         return f"{detail}: {message}"
@@ -1502,8 +1509,15 @@ class HttpModelProvider(ModelProvider):
                         else None
                     )
                     err_obj = chunk.get("error") or resp_err
+                    # Responses 顶层 ``event: error`` 无嵌套 ``error`` 键时，
+                    # code/type/message 直接挂在 chunk 顶层，必须一并提取。
+                    if not isinstance(err_obj, dict):
+                        top_level = {
+                            key: chunk[key] for key in ("type", "code", "message") if chunk.get(key)
+                        }
+                        err_obj = top_level or None
                     err_msg = _describe_stream_error(err_obj) or str(
-                        chunk.get("message") or err_obj or "Responses stream error"
+                        err_obj or chunk.get("message") or "Responses stream error"
                     )
                     # 流内 ``response.failed`` / ``error`` 不再一律不可重试：
                     # server_error / rate_limit 等瞬态错误交由会话级自动重试。

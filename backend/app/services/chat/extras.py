@@ -130,8 +130,11 @@ async def compact_conversation(
                 from app.agent.compaction.compaction import FileOps
                 from app.agent.session.tree import deserialize_message
 
-                # 手动 /compact 也必须延续文件台账：继承上一压缩锚点，并合并本次
-                # 被压缩区间消息的工具调用，避免下一次自动压缩因空锚点清零台账。
+                # 手动 /compact 也必须延续文件台账：继承上一份带 file_ops 的压缩
+                # 锚点，并合并本次被压缩区间消息的工具调用，避免下一次自动压缩
+                # 因空锚点清零台账。仅在命中真正含 file_ops 的锚点时才锁定起算
+                # 边界；跨越无 file_ops 的旧锚点不锁边界，否则会漏扫二者之间的
+                # 文件操作（S1-R2）。
                 file_ops = FileOps()
                 previous_kept_id = ""
                 previous_anchor_idx = -1
@@ -139,14 +142,14 @@ async def compact_conversation(
                     entry = branch[idx]
                     if entry.kind != "compaction":
                         continue
-                    if previous_anchor_idx < 0:
-                        previous_anchor_idx = idx
-                        previous_kept_id = str(entry.payload.get("first_kept_entry_id") or "")
                     payload_ops = entry.payload.get("file_ops")
-                    if payload_ops:
-                        file_ops.merge(FileOps.from_dict(payload_ops))
-                        break
-                    # 旧版锚点没有 file_ops 字段：继续向前寻找最近一份可继承台账。
+                    if not payload_ops:
+                        # 旧版/空台账锚点：不能作为起算边界，继续向前找。
+                        continue
+                    previous_anchor_idx = idx
+                    previous_kept_id = str(entry.payload.get("first_kept_entry_id") or "")
+                    file_ops.merge(FileOps.from_dict(payload_ops))
+                    break
                 start_idx = 0
                 if previous_kept_id:
                     start_idx = next(
@@ -159,10 +162,21 @@ async def compact_conversation(
                     (i for i, e in enumerate(branch) if e.id == first_kept_id),
                     len(branch),
                 )
+                # 与 SessionTree.build_messages 对齐：被 context_edit(replacement=None)
+                # 省略的失败尝试从未真正进入模型上下文与执行，不得虚增进文件台账。
+                omitted_ids = {
+                    str(entry.payload.get("target_message_id") or "")
+                    for entry in branch[start_idx:end_idx]
+                    if entry.kind == "context_edit"
+                    and entry.payload.get("replacement") is None
+                    and entry.payload.get("target_message_id")
+                }
                 compressed_messages = [
                     deserialize_message(entry.payload["message"])
                     for entry in branch[start_idx:end_idx]
-                    if entry.kind == "message" and isinstance(entry.payload.get("message"), dict)
+                    if entry.kind == "message"
+                    and isinstance(entry.payload.get("message"), dict)
+                    and str(entry.payload["message"].get("id") or "") not in omitted_ids
                 ]
                 file_ops.record_messages(compressed_messages)
 

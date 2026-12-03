@@ -1109,7 +1109,7 @@ describe("CompactionHint 状态条", () => {
     expect(screen.getByRole("status").getAttribute("title")).toBeNull();
   });
 
-  it("新收录的 below_high_watermark / cooldown 有本地化文案，废弃 code 视为未知", () => {
+  it("新收录的 high_watermark / below_high_watermark / cooldown 有本地化文案，废弃 code 视为未知", () => {
     const base = {
       status: "end" as const,
       reason: "overflow",
@@ -1118,6 +1118,13 @@ describe("CompactionHint 状态条", () => {
       tokens_after: 0,
     };
     const { rerender } = render(
+      <CompactionHint compaction={{ ...base, detail: "high_watermark" }} />,
+    );
+    expect(screen.getByRole("status").getAttribute("title")).toContain(
+      "上下文已达到高水位线",
+    );
+
+    rerender(
       <CompactionHint
         compaction={{ ...base, detail: "below_high_watermark" }}
       />,
