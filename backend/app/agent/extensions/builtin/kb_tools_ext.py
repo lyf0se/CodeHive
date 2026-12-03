@@ -517,8 +517,14 @@ async def _grep_with_ripgrep(
 
     timed_out = False
     stream_failed = False
+    cancelled = False
     try:
         await asyncio.wait_for(_consume(), timeout=_RG_TIMEOUT_SECONDS)
+    except asyncio.CancelledError:
+        # CancelledError 继承 BaseException，不会被下面的 except Exception 捕获。
+        # 必须显式标记并在 finally 中杀掉子进程，杜绝孤儿 rg（S2-P1-6）。
+        cancelled = True
+        raise
     except asyncio.TimeoutError:
         timed_out = True
     except ValueError:
@@ -530,7 +536,8 @@ async def _grep_with_ripgrep(
     finally:
         if abort_task is not None:
             abort_task.cancel()
-        if timed_out or stream_failed:
+        if cancelled or timed_out or stream_failed or proc.returncode is None:
+            # 非正常读完即终止：取消/超时/流失败/仍存活都杀子进程。
             await _kill_ripgrep(proc)
         if stderr_task is not None:
             try:

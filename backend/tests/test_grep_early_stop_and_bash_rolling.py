@@ -137,6 +137,38 @@ async def test_grep_abort_kills_ripgrep(tmp_path: Path, monkeypatch: pytest.Monk
     assert result["aborted"] is True
 
 
+async def test_grep_cancelled_task_kills_ripgrep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """asyncio.CancelledError 必须杀掉 rg 子进程，杜绝孤儿进程（S2-P1-6）。"""
+    proc = _FakeRgProc([], block_forever=True)
+
+    async def _fake_exec(*_cmd: Any, **_kwargs: Any) -> _FakeRgProc:
+        return proc
+
+    monkeypatch.setattr(kb_tools_ext.asyncio, "create_subprocess_exec", _fake_exec)
+
+    task = asyncio.create_task(
+        kb_tools_ext._grep_with_ripgrep(
+            rg_bin="rg",
+            root=tmp_path,
+            target=tmp_path,
+            pattern="needle",
+            include_glob="",
+            max_results=10,
+            output_mode="content",
+            case_sensitive=True,
+            context_lines=0,
+        )
+    )
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert proc.killed.is_set() is True
+
+
 async def test_grep_exact_limit_is_not_reported_as_truncated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
