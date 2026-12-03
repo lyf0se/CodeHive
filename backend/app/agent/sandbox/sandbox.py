@@ -379,6 +379,28 @@ def prune_cmd_logs(log_dir: Path) -> None:
             pass
 
 
+def _truncate_utf8_head(data: bytes, limit: int) -> bytes:
+    """把字节串从头部截断到 ``limit`` 字节，并回退到完整 UTF-8 字符边界。"""
+    if limit <= 0:
+        return b""
+    if len(data) <= limit:
+        return data
+    # 从截断点向前最多回退 3 个续字节，找到最后一个字符的起始字节。
+    for back in range(1, 5):
+        index = limit - back
+        if index < 0:
+            break
+        byte = data[index]
+        if byte & 0xC0 == 0x80:  # 续字节：继续向前找起始字节
+            continue
+        if byte < 0x80:  # ASCII 单字节，截断点本身是合法边界
+            return data[:limit]
+        expected = 2 if byte < 0xE0 else 3 if byte < 0xF0 else 4
+        # 起始字节 + 期望长度未越过 limit 才完整，否则丢弃这个残缺字符。
+        return data[:limit] if index + expected <= limit else data[:index]
+    return data[:limit]
+
+
 class _RollingOutputLog:
     """执行期实时滚动日志（线程安全）。
 
@@ -776,13 +798,16 @@ def _drain_process_pipe(
 
     def _append_bounded(raw: bytes) -> None:
         nonlocal buffered
-        if buffered + len(raw) <= OUTPUT_BUFFER_MAX_BYTES:
+        # 必须同时要求尚未进入截断状态：首次截断把 buffered 重置到约 1 MiB 后，
+        # 后续分块若再次满足大小条件会插到 notice 之后并突破 2 MiB 上限。
+        if not tail_holder and buffered + len(raw) <= OUTPUT_BUFFER_MAX_BYTES:
             bucket.append(raw)
             buffered += len(raw)
             return
         if not tail_holder:
             # 首次超限：头部只保留一半（头预览），插入提示，后续只覆盖尾部预览。
-            head = b"".join(bucket)[: OUTPUT_BUFFER_MAX_BYTES // 2]
+            # 截断点回退到完整 UTF-8 字符边界，避免 Windows 下解码整篇乱码。
+            head = _truncate_utf8_head(b"".join(bucket), OUTPUT_BUFFER_MAX_BYTES // 2)
             bucket[:] = [head, notice]
             buffered = len(head) + len(notice)
             tail_holder.append(b"")
@@ -991,29 +1016,31 @@ def _execute_cancellable(
             rolling.finalize()
         raise
 
-    if aborted or timed_out:
-        _kill_process_tree(proc)
-        _force_remove_docker_container(docker_bin, container_name)
-        try:
-            proc.wait(timeout=1.5)
-        except (subprocess.TimeoutExpired, OSError):
-            pass
-
-    t_out.join(timeout=1.5)
-    t_err.join(timeout=1.5)
-    if t_in is not None:
-        t_in.join(timeout=1.5)
-    drains_done = not (t_out.is_alive() or t_err.is_alive())
-    if not drains_done:
-        # 排空线程仍卡在 read()：主动关闭管道，强制其退出，避免线程与 fd 泄漏。
-        _close_pipes_quietly(proc)
-    # 排空线程结束后 flush 尾部缓冲，保证最后一次节流窗口内的输出不丢失。
-    emitter.flush()
-    stdout_text = _decode_process_bytes(b"".join(out_chunks))
-    stderr_text = _decode_process_bytes(b"".join(err_chunks))
-    log_complete = drains_done
-    log_path: str | None = None
+    # 从进程收尾到结果构造全程受 finally 保护：任一步骤异常（join/解码等）
+    # 都必须关闭滚动日志句柄，避免文件描述符泄漏。
     try:
+        if aborted or timed_out:
+            _kill_process_tree(proc)
+            _force_remove_docker_container(docker_bin, container_name)
+            try:
+                proc.wait(timeout=1.5)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+
+        t_out.join(timeout=1.5)
+        t_err.join(timeout=1.5)
+        if t_in is not None:
+            t_in.join(timeout=1.5)
+        drains_done = not (t_out.is_alive() or t_err.is_alive())
+        if not drains_done:
+            # 排空线程仍卡在 read()：主动关闭管道，强制其退出，避免线程与 fd 泄漏。
+            _close_pipes_quietly(proc)
+        # 排空线程结束后 flush 尾部缓冲，保证最后一次节流窗口内的输出不丢失。
+        emitter.flush()
+        stdout_text = _decode_process_bytes(b"".join(out_chunks))
+        stderr_text = _decode_process_bytes(b"".join(err_chunks))
+        log_complete = drains_done
+        log_path: str | None = None
         if rolling is not None:
             if not drains_done:
                 rolling.mark_incomplete("排空线程 1.5s 内未结束")

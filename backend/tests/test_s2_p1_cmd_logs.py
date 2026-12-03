@@ -5,13 +5,21 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+import app.agent.sandbox.execution as execution_module
+import app.agent.sandbox.sandbox as sandbox_module
 from app.agent.sandbox.sandbox import (
     OUTPUT_BUFFER_MAX_BYTES,
+    _drain_process_pipe,
+    _IncrementalTextDecoder,
     _RollingOutputLog,
+    _ThrottledOutputEmitter,
+    _truncate_utf8_head,
     prune_cmd_logs,
     safe_cmd_log_dir,
 )
@@ -121,6 +129,170 @@ async def test_bash_large_output_bounded_in_memory_with_truncation_notice(
     # 头尾预览总量受 2 MiB 上限约束，远小于原始 2.2 MiB 输出。
     assert len(result.stdout) < OUTPUT_BUFFER_MAX_BYTES
     assert result.log_path is not None
+
+
+# ---------------------------------------------------------------------------
+# R3-1：二次满载状态机、UTF-8 安全截断、落盘脱敏与上限、finally 覆盖
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_bash_output_second_overflow_does_not_grow_past_cap(tmp_path: Path) -> None:
+    """超过 3 MiB 触发二次满载后不得再次累积：截断状态一旦进入就只保留尾窗。"""
+    from app.agent.sandbox.sandbox import SubprocessSandbox
+
+    total = OUTPUT_BUFFER_MAX_BYTES + 3 * 1024 * 1024
+    script = tmp_path / "second_overflow.py"
+    script.write_text(f"import sys; sys.stdout.write('Z' * {total})", encoding="utf-8")
+    result = await SubprocessSandbox().run_command(
+        [sys.executable, str(script)],
+        cwd=str(tmp_path),
+        timeout_s=60.0,
+        log_dir=str(tmp_path / "cmd_logs"),
+    )
+
+    assert result.returncode == 0
+    assert "output truncated in memory" in result.stdout
+    # 新实现只剩“头预览 1 MiB + 提示 + 最近一块尾窗”，远小于 2 MiB；
+    # 旧实现会在 notice 之后再次累积到约 2 MiB。
+    assert len(result.stdout.encode("utf-8")) <= OUTPUT_BUFFER_MAX_BYTES // 2 + 200_000
+
+
+def test_truncate_utf8_head_backs_off_to_character_boundary() -> None:
+    """头部截断落在汉字/emoji 中间时必须回退到完整字符边界。"""
+    chinese = "中中中".encode("utf-8")  # 每个 3 字节
+    assert _truncate_utf8_head(chinese, 4) == chinese[:3]
+    assert _truncate_utf8_head(chinese, 5) == chinese[:3]
+    assert _truncate_utf8_head(chinese, 6) == chinese[:6]
+
+    emoji = "😀😀".encode("utf-8")  # 每个 4 字节
+    assert _truncate_utf8_head(emoji, 5) == emoji[:4]
+    assert _truncate_utf8_head(emoji, 7) == emoji[:4]
+    assert _truncate_utf8_head(emoji, 8) == emoji
+
+    # 任意截断点都必须能严格解码，且不丢失已完整的前缀字符。
+    for limit in range(1, len(chinese) + 1):
+        head = _truncate_utf8_head(chinese, limit)
+        head.decode("utf-8")  # 不抛 UnicodeDecodeError 即位于字符边界
+        assert head == chinese[: len(head)]
+
+
+class _ChunkPipe:
+    """按固定块大小返回字节的假管道，模拟子进程 read(65536)。"""
+
+    def __init__(self, data: bytes, chunk_size: int = 65535) -> None:
+        self._data = data
+        self._chunk_size = chunk_size
+        self._pos = 0
+        self.closed = False
+
+    def read(self, _size: int) -> bytes:
+        if self._pos >= len(self._data):
+            return b""
+        end = min(self._pos + self._chunk_size, len(self._data))
+        chunk = self._data[self._pos : end]
+        self._pos = end
+        return chunk
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_drain_process_pipe_keeps_multibyte_boundary_on_overflow() -> None:
+    """> 2 MiB 中文输出截断后，拼接结果仍可严格按 UTF-8 解码（Windows 不乱码）。"""
+    data = "中".encode("utf-8") * ((OUTPUT_BUFFER_MAX_BYTES // 3) + 1000)
+    pipe = _ChunkPipe(data, chunk_size=65535)  # 65535 是 3 的倍数，块边界对齐
+    bucket: list[bytes] = []
+    emitter = _ThrottledOutputEmitter(None)
+
+    _drain_process_pipe(pipe, bucket, "stdout", _IncrementalTextDecoder(), None, emitter)
+
+    merged = b"".join(bucket)
+    text = merged.decode("utf-8")  # 严格解码，旧实现会在头部切断汉字而抛错
+    assert "output truncated in memory" in text
+    assert "中" in text
+    assert len(merged) <= OUTPUT_BUFFER_MAX_BYTES
+
+
+def test_summarize_command_output_redacts_secret_before_persisting(tmp_path: Path) -> None:
+    """回退落盘前必须脱敏，完整日志中不得出现明文密钥。"""
+    secret = "sk-" + "A" * 30
+    stdout = f"token={secret}\n" + "X" * 5000
+    _, _, log_path = execution_module.summarize_command_output(
+        stdout, "", max_stdout=100, max_stderr=100, log_dir=tmp_path
+    )
+
+    assert log_path is not None
+    text = Path(log_path).read_text(encoding="utf-8")
+    assert secret not in text
+    assert "[REDACTED]" in text
+
+
+def test_summarize_command_output_respects_max_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """回退落盘必须遵守 CMD_LOG_MAX_BYTES，超出后写截断标记并停止膨胀。"""
+    monkeypatch.setattr(execution_module, "CMD_LOG_MAX_BYTES", 200)
+    _, _, log_path = execution_module.summarize_command_output(
+        "中" * 5000, "", max_stdout=100, max_stderr=100, log_dir=tmp_path
+    )
+
+    assert log_path is not None
+    raw = Path(log_path).read_bytes()
+    assert len(raw) <= 300
+    assert "已截断" in raw.decode("utf-8")
+
+
+class _FakeRolling:
+    """记录 finalize 调用的滚动日志替身，用于验证异常路径也会关闭句柄。"""
+
+    instances: list["_FakeRolling"] = []
+
+    def __init__(self, _log_dir: str | Path) -> None:
+        self.closed = False
+        self.finalized = False
+        _FakeRolling.instances.append(self)
+
+    def append(self, _stream: str, _text: str) -> None:
+        pass
+
+    def mark_incomplete(self, _detail: str = "") -> None:
+        pass
+
+    def finalize(self) -> str | None:
+        self.finalized = True
+        self.closed = True
+        return None
+
+    @property
+    def is_closed(self) -> bool:
+        return self.closed
+
+
+def test_execute_finalizes_rolling_log_when_decode_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """解码阶段抛异常时，扩大的 try/finally 仍必须 finalize 滚动日志。"""
+    _FakeRolling.instances.clear()
+    monkeypatch.setattr(sandbox_module, "_RollingOutputLog", _FakeRolling)
+
+    def _boom(_data: Any) -> str:
+        raise RuntimeError("decode boom")
+
+    monkeypatch.setattr(sandbox_module, "_decode_process_bytes", _boom)
+
+    with pytest.raises(RuntimeError, match="decode boom"):
+        sandbox_module._execute(
+            [sys.executable, "-c", "pass"],
+            cwd=str(tmp_path),
+            timeout_s=10.0,
+            enforcement=sandbox_module.Enforcement.PARTIAL,
+            cancel_event=threading.Event(),
+            log_dir=str(tmp_path / "logs"),
+        )
+
+    assert _FakeRolling.instances
+    assert _FakeRolling.instances[0].finalized is True
 
 
 # ---------------------------------------------------------------------------
