@@ -82,6 +82,8 @@ class SessionCacheManager:
         self._scheduled_task: asyncio.Task[None] | None = None
         self._abort_event: asyncio.Event | None = None
         self._warm_in_flight = False
+        # 终态：一旦 close() 置位，任何在途流收尾都不允许再复活孤儿预热循环。
+        self._closed = False
 
         self._phase: CacheWarmingPhase = "idle"
         self._active_runs = 0
@@ -130,7 +132,12 @@ class SessionCacheManager:
         self._previous = None
 
     def close(self) -> None:
-        """会话关闭：取消已调度/进行中的预热并清空消息快照，释放内存。"""
+        """会话关闭：进入终态，取消已调度/进行中的预热并清空消息快照，释放内存。
+
+        终态不可逆：关闭后 ``record_request`` / ``_schedule`` 直接 no-op，
+        防止在途流收尾时在一个已脱离注册表的 manager 实例上复活孤儿预热循环。
+        """
+        self._closed = True
         self._cancel_scheduled("inactive")
         self._warm = None
         self._previous = None
@@ -180,7 +187,12 @@ class SessionCacheManager:
     # 真实请求记录：归因 + 重新调度
     # ------------------------------------------------------------------
     def record_request(self, request: WarmRequest, usage: Usage) -> CacheMiss | None:
-        """记录一次成功的真实请求，返回本次缓存失配归因（若有）。"""
+        """记录一次成功的真实请求，返回本次缓存失配归因（若有）。
+
+        已关闭的 manager 进入终态：不再记录快照、不再调度预热。
+        """
+        if self._closed:
+            return None
         timestamp = request.created_at or self._clock()
         self.last_used_at = time.monotonic()
         miss = detect_cache_miss(
@@ -221,6 +233,8 @@ class SessionCacheManager:
     # 调度
     # ------------------------------------------------------------------
     def _schedule(self) -> None:
+        if self._closed:
+            return
         self._cancel_scheduled(None)
         warm = self._warm
         if not self.policy.enabled:
@@ -337,7 +351,7 @@ class SessionCacheManager:
             if self._scheduled_task is asyncio.current_task():
                 self._scheduled_task = None
 
-        if generation == self._generation:
+        if generation == self._generation and not self._closed:
             self._schedule()
 
     # ------------------------------------------------------------------
