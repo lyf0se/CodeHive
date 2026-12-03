@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from pathlib import Path
 
 from app.agent.queue_mode import (
     TurnConfig,
@@ -205,6 +206,110 @@ async def test_loop_turn_config_hot_switch_between_turns() -> None:
     assert [c.model for c in seen_configs] == ["m1", "m2"]
     assert [c.thinking_level for c in seen_configs] == ["low", "high"]
     assert len([e for e in events if isinstance(e, TurnEndEvent)]) == 2
+
+
+async def test_loop_hot_switch_refreshes_turn_runtime() -> None:
+    """W2-P1-3：轮间热切后思考档位、视觉、上下文窗口与跨模型签名剥离立即生效。"""
+    from types import SimpleNamespace
+
+    from app.agent.events import TurnEndEvent
+    from app.agent.extensions.api import ExtensionContext
+    from app.agent.loop import run_agent_loop
+    from app.agent.tools.base import ToolRegistry
+    from app.ai.stream import ModelProvider, StreamEnd
+    from app.ai.types import TextBlock, ThinkingBlock, Usage
+
+    class FakeProvider(ModelProvider):
+        def __init__(self) -> None:
+            self.calls: list[list[object]] = []
+            self.thinking_levels: list[str | None] = []
+            self.caps = SimpleNamespace(supports_vision=True, context_window=128000)
+            self._turn = 0
+
+        async def stream(
+            self,
+            messages,
+            *,
+            system_prompt: str = "",
+            tools=None,
+            tool_choice: str | None = "auto",
+            temperature: float | None = 0.0,
+            max_tokens: int | None = None,
+            role: str | None = "chat",
+            abort_event=None,
+            thinking_level: str | None = None,
+        ):
+            self.calls.append(list(messages))
+            self.thinking_levels.append(thinking_level)
+            self._turn += 1
+            if self._turn == 1:
+                # 旧模型带思考签名；跨模型重放时必须剥离，否则严格网关报 400。
+                msg = AgentMessage(
+                    role="assistant",
+                    blocks=[
+                        TextBlock(text="旧模型可见回答"),
+                        ThinkingBlock(thinking="旧模型思维链", signature="sig-old"),
+                    ],
+                    metadata={"provider": "p1", "model": "m1", "stop_reason": "stop"},
+                )
+            else:
+                msg = AgentMessage.assistant(text="新模型回答")
+            yield StreamEnd(message=msg, usage=Usage(), stop_reason="stop")
+
+        def capabilities_for(self, role=None):
+            return self.caps
+
+        def context_window(self, role=None):
+            return self.caps.context_window
+
+    provider = FakeProvider()
+
+    def prepare(config: TurnConfig) -> TurnConfig:
+        if config.model == "m1":
+            return prepare_next_turn(
+                config,
+                updates={"provider": "p2", "model": "m2", "thinking_level": "high"},
+            )
+        return config
+
+    def apply(config: TurnConfig) -> None:
+        if config.model == "m2":
+            provider.caps = SimpleNamespace(supports_vision=False, context_window=32000)
+
+    ctx = ExtensionContext(
+        workspace_root=Path("."),
+        context_window_tokens=128000,
+        state={"supports_vision": True},
+    )
+    follow_up = deque([AgentMessage.user("切换模型")])
+    events = []
+    async for ev in run_agent_loop(
+        messages=[AgentMessage.user("initial")],
+        provider=provider,
+        registry=ToolRegistry(),
+        ctx=ctx,
+        target_provider="p1",
+        target_model="m1",
+        thinking_level="low",
+        supports_vision=True,
+        follow_up_queue=follow_up,
+        prepare_next_turn=prepare,
+        on_turn_config=apply,
+    ):
+        events.append(ev)
+
+    assert len([e for e in events if isinstance(e, TurnEndEvent)]) == 2
+    # 热切后的思考档位必须透传到第二轮请求。
+    assert provider.thinking_levels == ["low", "high"]
+    # 视觉能力与上下文窗口必须同步刷新到扩展上下文。
+    assert ctx.state["supports_vision"] is False
+    assert ctx.context_window_tokens == 32000
+    # 跨模型：旧模型带签名的思考必须被剥离，第二轮请求不应带 reasoning/signature。
+    second_turn = provider.calls[1]
+    old_assistant = next(m for m in second_turn if m.role == "assistant")
+    assert old_assistant.content == "旧模型可见回答"
+    assert old_assistant.reasoning_content == ""
+    assert old_assistant.thinking_signature == ""
 
 
 async def test_abort_prevents_follow_up_continue() -> None:

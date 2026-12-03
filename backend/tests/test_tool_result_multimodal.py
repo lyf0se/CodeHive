@@ -8,6 +8,8 @@ import json
 
 from PIL import Image
 
+import pytest
+
 from app.agent.pipeline import convert_to_llm
 from app.agent.session.tree import deserialize_block, serialize_block
 from app.agent.tools.core_tools import create_core_tools
@@ -240,3 +242,62 @@ def test_tool_result_block_session_tree_roundtrip() -> None:
     assert len(restored.images) == 1
     assert restored.images[0].mime_type == "image/png"
     assert restored.images[0].data == ""
+
+
+@pytest.mark.asyncio
+async def test_run_agent_loop_write_back_tool_images_reaches_provider() -> None:
+    """W2-P0-1：run_agent_loop 写回 tool_result 必须保留图片，端到端到达 Provider。"""
+    from app.agent.events import ToolExecutionEndEvent
+    from app.agent.loop import run_agent_loop
+    from app.agent.tools.base import ToolDefinition, ToolExecutionResult, ToolRegistry
+    from app.ai.stream import ModelProvider, StreamEnd
+    from app.ai.types import Usage
+
+    image = ImageBlock(
+        mime_type="image/png",
+        data=base64.b64encode(_png_bytes()).decode("ascii"),
+        name="shot.png",
+    )
+
+    async def _read_pic(_args, _ctx) -> ToolExecutionResult:
+        return ToolExecutionResult(content='{"ok": true, "image": true}', images=(image,))
+
+    registry = ToolRegistry(
+        [ToolDefinition("read_pic", "read", {"type": "object"}, _read_pic, read_only=True)]
+    )
+
+    class _TwoTurnProvider(ModelProvider):
+        def __init__(self) -> None:
+            self.calls: list[list[LLMMessage]] = []
+
+        async def stream(self, messages, **kwargs):
+            self.calls.append(list(messages))
+            if len(self.calls) == 1:
+                msg = AgentMessage.assistant(
+                    tool_calls=[ToolCallBlock(id="call_pic", name="read_pic", arguments={})]
+                )
+            else:
+                msg = AgentMessage.assistant(text="图片已收到")
+            yield StreamEnd(message=msg, usage=Usage(), stop_reason="stop")
+
+    provider = _TwoTurnProvider()
+    recorded: list[AgentMessage] = []
+    events = [
+        ev
+        async for ev in run_agent_loop(
+            messages=[AgentMessage.user("看一下图片")],
+            provider=provider,
+            registry=registry,
+            on_append_message=recorded.append,
+        )
+    ]
+
+    # 写回会话的 tool_result 必须带图（此前漏传 images 导致 SessionTree 与模型双丢）。
+    tr_msg = next(m for m in recorded if m.role == "tool_result")
+    assert tr_msg.tool_results()[0].images[0].name == "shot.png"
+
+    # 第二轮发往 Provider 的 tool 消息必须携带图片。
+    tool_msgs = [m for m in provider.calls[1] if m.role == "tool"]
+    assert len(tool_msgs) == 1
+    assert tool_msgs[0].tool_images[0].name == "shot.png"
+    assert any(isinstance(e, ToolExecutionEndEvent) for e in events)

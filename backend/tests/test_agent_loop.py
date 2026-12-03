@@ -140,6 +140,24 @@ async def test_parallel_read_tools_and_write_barrier() -> None:
     assert any(isinstance(e, AgentEndEvent) and not e.aborted for e in events)
 
 
+def test_tool_output_relay_swallows_runtime_error_after_loop_closed() -> None:
+    """W2-P1-1：事件循环关闭后工作线程的晚到输出不得抛 RuntimeError。"""
+    from app.agent.loop import _ToolOutputRelay
+
+    loop = asyncio.new_event_loop()
+
+    async def _make_relay() -> _ToolOutputRelay:
+        return _ToolOutputRelay()
+
+    relay = loop.run_until_complete(_make_relay())
+    loop.close()
+
+    sink = relay.sink("call_1", "bash")
+    # 已关闭事件循环上的 call_soon_threadsafe 会抛 RuntimeError，这里必须被吞掉。
+    sink("stdout", "late chunk")
+    assert relay._closed is True
+
+
 @pytest.mark.asyncio
 async def test_steering_interrupts_remaining_tool_batches_and_follow_up_continues() -> None:
     steering: deque[AgentMessage] = deque()
