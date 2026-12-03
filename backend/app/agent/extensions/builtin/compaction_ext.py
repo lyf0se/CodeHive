@@ -883,7 +883,10 @@ class CompactionExtension(Extension):
         ) -> list[AgentMessage]:
             if not ctx.state.get("instructions_injected"):
                 focus = ctx.state.get("focus_path")
-                extra = render_instructions(ctx.workspace_root, focus=focus)
+                # Worktree 会话按主仓 trust_root 判定信任，分层指令才会生效。
+                extra = render_instructions(
+                    ctx.workspace_root, focus=focus, trust_root=ctx.trust_root
+                )
                 if extra:
                     if ctx.system_prompt:
                         ctx.system_prompt = f"{ctx.system_prompt}\n\n{extra}"

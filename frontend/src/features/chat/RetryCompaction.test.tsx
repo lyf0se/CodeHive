@@ -602,6 +602,35 @@ describe("useChatSession 消费 retry / compaction", () => {
     expect(result.current.compaction).toBeNull();
   });
 
+  it("abort 后旧流迟到的 onDone 不改写消息与会话状态", async () => {
+    const { result, getHandlers } = setupStreaming();
+    await waitFor(() => expect(getHandlers()).toBeDefined());
+
+    act(() => {
+      getHandlers().onDelta?.("部分回答");
+    });
+    const before = result.current.messages.at(-1)!;
+
+    act(() => {
+      result.current.stop();
+    });
+    await waitFor(() => expect(result.current.interaction).toBeNull());
+
+    // 迟到的 done 必须被 isLiveStream 守卫忽略，不得 finalizing 旧气泡或改写 conversationId。
+    act(() => {
+      getHandlers().onDone?.({
+        conversation_id: "conv-stale",
+        message_id: "m-stale",
+        citations: [],
+        content: "迟到完整回答",
+      });
+    });
+    expect(result.current.conversationId).toBeNull();
+    expect(result.current.messages.at(-1)).toMatchObject({
+      id: before.id,
+    });
+  });
+
   it("流中新建会话后，旧流迟到的 compaction 不会写回", async () => {
     const { result, getHandlers } = setupStreaming();
     await waitFor(() => expect(getHandlers()).toBeDefined());

@@ -177,7 +177,9 @@ def nested_directories(root: Path, focus: str | None) -> list[Path]:
     try:
         base_root = resolve_within(root, ".")
         target = resolve_within(root, focus)
-    except PathEscapeError:
+    except (PathEscapeError, OSError, ValueError):
+        # 非法 focus（越界/嵌入 NUL/超长路径等）只应返回空列表，
+        # 不能把 500 抛给调用方。
         return []
     if target == base_root:
         return []
@@ -234,10 +236,13 @@ def _settings_instruction_files(
     return items
 
 
-def load_instructions(root: Path, focus: str | None = None) -> AgentInstructions:
+def load_instructions(
+    root: Path, focus: str | None = None, *, trust_root: Path | None = None
+) -> AgentInstructions:
     root = Path(root)
     home = Path.home()
-    trusted = is_repo_exec_config_trusted(root)
+    # Worktree 会话按主仓 trust_root 判定信任，否则 worktree 路径无法命中信任标记。
+    trusted = is_repo_exec_config_trusted(Path(trust_root) if trust_root is not None else root)
     candidates: list[InstructionFile | None] = [
         _pick(home / CONFIG_DIR_NAME, "global"),
     ]
@@ -275,11 +280,15 @@ def _pick_system_file(directory: Path, name: str, *, root: Path) -> InstructionF
     return _read(directory / name, "project", root=root)
 
 
-def load_system_prompt_layers(root: Path) -> SystemPromptLayers:
-    """加载 SYSTEM.md / APPEND_SYSTEM.md：受信任项目优先，否则回退全局。"""
+def load_system_prompt_layers(root: Path, *, trust_root: Path | None = None) -> SystemPromptLayers:
+    """加载 SYSTEM.md / APPEND_SYSTEM.md：受信任项目优先，否则回退全局。
+
+    Worktree 会话的 ``root`` 是 worktree 路径，而信任标记登记在主工作区；
+    ``trust_root`` 显式指定信任判定用的主仓根目录。
+    """
     root = Path(root)
     home = Path.home()
-    trusted = is_repo_exec_config_trusted(root)
+    trusted = is_repo_exec_config_trusted(Path(trust_root) if trust_root is not None else root)
     project_dir = root / CONFIG_DIR_NAME
     global_dir = home / CONFIG_DIR_NAME
 
@@ -295,17 +304,21 @@ def load_system_prompt_layers(root: Path) -> SystemPromptLayers:
     return SystemPromptLayers(system=system, append=append)
 
 
-def apply_system_prompt_layers(root: Path, base_prompt: str) -> str:
+def apply_system_prompt_layers(
+    root: Path, base_prompt: str, *, trust_root: Path | None = None
+) -> str:
     """应用 SYSTEM.md 替换与 APPEND_SYSTEM.md 追加；无文件时原样返回。"""
-    layers = load_system_prompt_layers(root)
+    layers = load_system_prompt_layers(root, trust_root=trust_root)
     prompt = layers.system.text if layers.system is not None else base_prompt
     if layers.append is not None:
         prompt = f"{prompt}\n\n{layers.append.text}" if prompt else layers.append.text
     return prompt
 
 
-def render_instructions(root: Path, focus: str | None = None) -> str:
-    data = load_instructions(root, focus)
+def render_instructions(
+    root: Path, focus: str | None = None, *, trust_root: Path | None = None
+) -> str:
+    data = load_instructions(root, focus, trust_root=trust_root)
     return "\n\n".join(
         f"{SCOPE_LABELS.get(item.scope, '项目')}约定（{item.path}）：\n{item.text}"
         for item in data.files

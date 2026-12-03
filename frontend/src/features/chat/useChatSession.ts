@@ -772,6 +772,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
         ]);
       },
       onDone: (done) => {
+        if (!isLiveStream()) return;
         finished = true;
         lastEventIdRef.current = null;
         clearToolStreams();

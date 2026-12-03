@@ -308,7 +308,11 @@ def build_chat_runtime(
     )
     # 分层系统提示（审计 #15）：SYSTEM.md 替换基础提示、APPEND_SYSTEM.md 追加；
     # 项目层受信任门约束，未信任时回退全局层。指令文件仍由扩展链在运行期注入。
-    system_prompt = apply_system_prompt_layers(root, system_prompt)
+    # Worktree 会话的信任标记登记在主工作区，必须用 workspace_root_origin 判定。
+    trust_root = getattr(prepared, "workspace_root", None) or prepared.root
+    system_prompt = apply_system_prompt_layers(
+        root, system_prompt, trust_root=Path(trust_root or ".").resolve()
+    )
     active_extensions = list(extensions) if extensions is not None else create_default_extensions()
     active_provider = _resolve_session_provider(prepared, provider)
     # Prompt Cache 生命周期管理（审计 #26）：包装会话 Provider，记录缓存失配归因
