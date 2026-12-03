@@ -33,6 +33,7 @@ from app.services.ai_settings_service import resolve_config_for_session
 from app.ai.types import AgentMessage, TextDelta, ThinkingDelta
 from app.agent.agent import AgentRuntime
 from app.agent.cache import CacheWarmingProvider, cache_stats_for, get_cache_manager
+from app.agent.extensions.instructions import apply_system_prompt_layers
 from app.agent.events import (
     AutoRetryEndEvent,
     AutoRetryStartEvent,
@@ -302,6 +303,9 @@ def build_chat_runtime(
     system_prompt, _ = _split_prepared_messages(
         prepared.messages, workspace_id=prepared.workspace_id
     )
+    # 分层系统提示（审计 #15）：SYSTEM.md 替换基础提示、APPEND_SYSTEM.md 追加；
+    # 项目层受信任门约束，未信任时回退全局层。指令文件仍由扩展链在运行期注入。
+    system_prompt = apply_system_prompt_layers(root, system_prompt)
     active_extensions = list(extensions) if extensions is not None else create_default_extensions()
     active_provider = _resolve_session_provider(prepared, provider)
     # Prompt Cache 生命周期管理（审计 #26）：包装会话 Provider，记录缓存失配归因
