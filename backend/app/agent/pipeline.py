@@ -213,7 +213,9 @@ def convert_to_llm(
                     placeholders = " ".join(
                         f"[工具图片已省略: {img.name or img.mime_type}]" for img in tool_images
                     )
-                    tool_content = f"{tool_content}\n{placeholders}".strip() if tool_content else placeholders
+                    tool_content = (
+                        f"{tool_content}\n{placeholders}".strip() if tool_content else placeholders
+                    )
                     tool_images = ()
                 out.append(
                     LLMMessage(

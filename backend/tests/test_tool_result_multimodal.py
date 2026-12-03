@@ -114,9 +114,7 @@ def _with_tool_call(msg: AgentMessage) -> list[AgentMessage]:
     return [
         AgentMessage.assistant(
             tool_calls=[
-                ToolCallBlock(
-                    id="call_read", name="read_file", arguments={"path": "shot.png"}
-                )
+                ToolCallBlock(id="call_read", name="read_file", arguments={"path": "shot.png"})
             ]
         ),
         msg,
@@ -141,7 +139,15 @@ def test_anthropic_tool_result_image_block_and_error_split() -> None:
     """Anthropic 成功结果内联 image block，错误结果拆出到后续 user 消息。"""
     img = ImageBlock(mime_type="image/png", data=base64.b64encode(_png_bytes()).decode("ascii"))
     success = _to_anthropic_messages(
-        [LLMMessage(role="tool", tool_call_id="t1", tool_name="read_file", content="done", tool_images=(img,))]
+        [
+            LLMMessage(
+                role="tool",
+                tool_call_id="t1",
+                tool_name="read_file",
+                content="done",
+                tool_images=(img,),
+            )
+        ]
     )
     content = success[0]["content"]
     assert content[0]["type"] == "tool_result"
@@ -171,7 +177,15 @@ def test_openai_tool_result_image_degrades_to_followup_user_message() -> None:
     """OpenAI Chat Completions 工具结果图片拆到后续 user 消息。"""
     img = ImageBlock(mime_type="image/png", data=base64.b64encode(_png_bytes()).decode("ascii"))
     out = _to_openai_messages(
-        [LLMMessage(role="tool", tool_call_id="t1", tool_name="read_file", content="", tool_images=(img,))],
+        [
+            LLMMessage(
+                role="tool",
+                tool_call_id="t1",
+                tool_name="read_file",
+                content="",
+                tool_images=(img,),
+            )
+        ],
         system_prompt="",
     )
     assert out[0] == {"role": "tool", "tool_call_id": "t1", "content": "(see attached image)"}
@@ -183,7 +197,15 @@ def test_responses_tool_result_inline_image() -> None:
     """Responses function_call_output.output 内联 input_image。"""
     img = ImageBlock(mime_type="image/png", data=base64.b64encode(_png_bytes()).decode("ascii"))
     out = _to_responses_input(
-        [LLMMessage(role="tool", tool_call_id="t1", tool_name="read_file", content="done", tool_images=(img,))]
+        [
+            LLMMessage(
+                role="tool",
+                tool_call_id="t1",
+                tool_name="read_file",
+                content="done",
+                tool_images=(img,),
+            )
+        ]
     )
     assert out[0]["type"] == "function_call_output"
     assert out[0]["output"][0] == {"type": "input_text", "text": "done"}
@@ -208,9 +230,7 @@ def test_tool_result_block_session_tree_roundtrip() -> None:
         data=base64.b64encode(_png_bytes()).decode("ascii"),
         name="shot.png",
     )
-    block = ToolResultBlock(
-        tool_call_id="t1", tool_name="read_file", content="done", images=(img,)
-    )
+    block = ToolResultBlock(tool_call_id="t1", tool_name="read_file", content="done", images=(img,))
     raw = serialize_block(block)
     assert raw["images"] == [{"mime_type": "image/png", "name": "shot.png", "attachment_id": ""}]
     assert "data" not in str(raw)

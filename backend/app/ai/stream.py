@@ -645,7 +645,9 @@ def _to_openai_messages(
             out.append(item)
         elif msg.role == "tool":
             has_images = any(bool(img.data) for img in msg.tool_images)
-            tool_text = msg.content or ("(see attached image)" if has_images else "(no tool output)")
+            tool_text = msg.content or (
+                "(see attached image)" if has_images else "(no tool output)"
+            )
             out.append(
                 {
                     "role": "tool",
@@ -656,9 +658,7 @@ def _to_openai_messages(
             # OpenAI Chat Completions 的 role="tool" 不接受图片：按 Pi 做法在工具结果后
             # 追加一条 user 消息承载图片，保证视觉模型仍能看到工具产出的图像。
             if has_images:
-                parts: list[dict[str, Any]] = [
-                    {"type": "text", "text": "工具结果附带的图片："}
-                ]
+                parts: list[dict[str, Any]] = [{"type": "text", "text": "工具结果附带的图片："}]
                 for img in msg.tool_images:
                     if img.data:
                         parts.append(

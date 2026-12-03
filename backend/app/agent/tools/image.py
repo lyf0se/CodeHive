@@ -112,7 +112,9 @@ def process_image(raw: bytes, name: str = "") -> ProcessedImage:
     """识别并缩放编码图片；失败时返回明确文本提示供工具结果回传。"""
     real_mime = detect_image_mime(raw)
     if real_mime is None or real_mime not in _SUPPORTED_MIMES:
-        return ProcessedImage(message="[图片已省略：仅支持 PNG / JPEG / WEBP / GIF 格式的真实图片。]")
+        return ProcessedImage(
+            message="[图片已省略：仅支持 PNG / JPEG / WEBP / GIF 格式的真实图片。]"
+        )
     try:
         from PIL import Image
     except ImportError:
