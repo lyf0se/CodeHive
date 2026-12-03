@@ -327,9 +327,15 @@ def test_incremental_decoder_keeps_multibyte_char_across_chunks() -> None:
     assert decoded == text
 
 
-def test_incremental_decoder_handles_gbk_chunks() -> None:
+def test_incremental_decoder_handles_gbk_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
     """系统编码为 GBK 的输出跨块解码同样不乱码。"""
+    from app.agent.sandbox import sandbox as sandbox_module
     from app.agent.sandbox.sandbox import _IncrementalTextDecoder
+
+    # Linux CI 默认 locale 为 UTF-8，显式模拟 GBK 系统编码以确保跨平台确定性。
+    monkeypatch.setattr(
+        sandbox_module.locale, "getpreferredencoding", lambda *_args, **_kwargs: "gbk"
+    )
 
     text = "中文测试" * 50
     raw = text.encode("gbk")
@@ -345,13 +351,21 @@ def test_incremental_decoder_handles_gbk_chunks() -> None:
     assert decoded == text
 
 
-def test_incremental_decoder_ascii_prefix_does_not_lock_utf8() -> None:
+def test_incremental_decoder_ascii_prefix_does_not_lock_utf8(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """纯 ASCII 英文前导不得锁定解码器，后续 GBK 输出仍正确解码。
 
     构建工具常先打印英文头（如 "Starting build..."），若首块据此锁定 UTF-8，
     同一流随后的 GBK 中文会全部变成替换符。
     """
+    from app.agent.sandbox import sandbox as sandbox_module
     from app.agent.sandbox.sandbox import _IncrementalTextDecoder
+
+    # Linux CI 默认 locale 为 UTF-8，显式模拟 GBK 系统编码以确保跨平台确定性。
+    monkeypatch.setattr(
+        sandbox_module.locale, "getpreferredencoding", lambda *_args, **_kwargs: "gbk"
+    )
 
     decoder = _IncrementalTextDecoder()
     raw = "构建失败：权限不足\n".encode("gbk")

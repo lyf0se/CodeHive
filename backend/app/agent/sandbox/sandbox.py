@@ -208,14 +208,24 @@ class _IncrementalTextDecoder:
     def _ensure_decoder(self, raw: bytes) -> None:
         if self._decoder is not None:
             return
+        seen = {"utf-8"}
         encodings = ["utf-8"]
         preferred = locale.getpreferredencoding(False)
-        if preferred and preferred.lower().replace("_", "-") != "utf-8":
-            encodings.append(preferred)
+        if preferred:
+            norm = preferred.lower().replace("_", "-")
+            if norm not in seen:
+                seen.add(norm)
+                encodings.append(preferred)
         if os.name == "nt":
-            encodings.extend(["cp936", "gbk", "cp437"])
+            for enc in ("cp936", "gbk", "cp437"):
+                if enc not in seen:
+                    seen.add(enc)
+                    encodings.append(enc)
         for enc in encodings:
-            probe = codecs.getincrementaldecoder(enc)(errors="strict")
+            try:
+                probe = codecs.getincrementaldecoder(enc)(errors="strict")
+            except LookupError:
+                continue
             try:
                 probe.decode(raw, final=False)
             except UnicodeDecodeError as exc:
