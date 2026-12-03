@@ -965,8 +965,10 @@ async def run_agent_loop(
                         # 一轮触发可恢复 length / 静默超窗时，现有语义是直接报错收口、
                         # 不再压缩重试（由 test_overflow_recovery_on_last_round_reports_error
                         # 与 test_length_recovery_on_last_round_fails_calls_explicitly 固化）。
-                        # 彻底修复需让恢复重试不占用普通轮次，必须重构整个轮次循环及相关
-                        # 提前退出路径，风险高于收益，故保留现状并在此记录。
+                        # 当前“最后一轮明确报错”是安全兜底：绝不执行残缺工具调用、也不
+                        # 只发压缩事件却不再请求模型。恢复重试的重构（让恢复不占用普通
+                        # 轮次）需改写整个轮次循环及相关提前退出路径，风险高于收益，
+                        # 故保留现状并在此记录。
                         retry_calls = assistant_msg.tool_calls()
                         if recovery_reason == "length" and retry_calls:
                             # 该尝试被保留（残缺调用逐个回传 is_error），正常结算。

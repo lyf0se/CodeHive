@@ -173,6 +173,12 @@ def test_overflow_error_classification_covers_provider_messages() -> None:
     # P2-4：exceeds the limit 必须带 token/上下文语境，工具数量上限不得误判为超窗。
     assert is_context_overflow_error("exceeds the limit of 128 tools") is False
     assert is_context_overflow_error("prompt exceeds the limit of 8192 tokens") is True
+    # 兜底：部分供应商只返回裸数字，仍应识别为上下文超窗。
+    assert is_context_overflow_error("Request exceeds the limit of 131072") is True
+    assert is_context_overflow_error("Input exceeds the limit of 1,048,576") is True
+    # 但裸数字兜底不得把工具/图片等非上下文限额误判为超窗。
+    assert is_context_overflow_error("exceeds the limit of 1000 tools") is False
+    assert is_context_overflow_error("exceeds the limit of 2048 images") is False
     # 带 LLM HTTP 前缀的空 body 状态码规则必须能命中（旧正则为死规则）。
     assert is_context_overflow_error("LLM HTTP 400: 400 (no body)", 400) is True
     assert is_context_overflow_error("413 status code (no body)") is True

@@ -91,6 +91,14 @@ _CONTEXT_OVERFLOW_PATTERNS = (
     ),
     # 必须带 token/上下文语境，避免误伤“工具数量上限”等非上下文 400。
     re.compile(r"exceeds the limit of [\d,]+ (?:tokens?|input|context)", re.IGNORECASE),
+    # 兜底：部分供应商只返回裸数字（如 "exceeds the limit of 131072"）而不带
+    # tokens 语境词。限定为上下文量级（≥4 位数字）并排除工具/图片/文件等
+    # 非上下文限额文案，避免重新放宽成误判。
+    re.compile(
+        r"exceeds the limit of [\d,]{4,}(?![\d,])"
+        r"(?!\s*(?:tools?|images?|attachments?|files?|characters?|messages?|items?|functions?))",
+        re.IGNORECASE,
+    ),
     re.compile(r"exceeds the available context size", re.IGNORECASE),
     re.compile(r"greater than the context length", re.IGNORECASE),
     re.compile(r"context window exceeds limit", re.IGNORECASE),

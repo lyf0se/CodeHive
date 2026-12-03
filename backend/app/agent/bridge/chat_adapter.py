@@ -929,6 +929,9 @@ async def run_chat_once(
             steps.append(payload)
         elif event in {"retry", "auto_retry_start"}:
             # 失败尝试的正文已被服务端丢弃，非流式兜底同样不能残留拼接。
+            # steps 不在此清空：重试只发生在工具执行之前（流错误 / 断流 / 超窗与
+            # length 恢复），失败尝试不会产生工具步骤；而此前已完成轮次的工具
+            # 步骤必须保留，与流式路径的 discardFailedAttempt 语义保持一致。
             collected_content = ""
         elif event == "done":
             final_done = payload

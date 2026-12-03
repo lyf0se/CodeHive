@@ -326,6 +326,8 @@ def message_tokens(message: AgentMessage) -> int:
     total += approx_tokens(message.thinking_content())
     for image in message.images():
         if image.data:
+            # 图片按 base64 数据量粗略折算视觉 token（1KB→1 个、钳制在 1024~4096），
+            # 仅供上下文用量与切点估算参考，不影响任何正确性判定。
             total += max(1024, min(4096, len(image.data) // 1024))
     for call in message.tool_calls():
         total += approx_tokens(call.name)
