@@ -917,5 +917,10 @@ async def test_regular_high_watermark_compaction_emits_events(tmp_path: Path) ->
 
     compactions = [event for event in events if isinstance(event, CompactionEvent)]
     assert [event.status for event in compactions] == ["start", "end"]
-    assert compactions[0].reason == "below_high_watermark"
+    # S1-R3：实际触发高水位压缩时 reason 必须是 high_watermark 而非写反的
+    # below_high_watermark（后者表示未达到水位、未触发压缩）。
+    assert compactions[0].reason == "high_watermark"
+    assert compactions[-1].reason == "high_watermark"
     assert compactions[-1].applied is True
+    # 结束事件必须消费 last_compaction，不留残留污染下一次 transform_context。
+    assert "last_compaction" not in ctx.state

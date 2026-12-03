@@ -9,6 +9,7 @@ import type { ChatStreamCompaction } from "@/lib/api";
  * 未收录的 code 一律不展示，避免把内部实现细节暴露给用户。
  */
 const DETAIL_KEYS: Record<string, string> = {
+  high_watermark: "chat.compactionDetail.highWatermark",
   below_high_watermark: "chat.compactionDetail.belowHighWatermark",
   cooldown: "chat.compactionDetail.cooldown",
   masked_only: "chat.compactionDetail.maskedOnly",

@@ -246,8 +246,12 @@ def _desired_max_output_tokens(provider: ModelProvider) -> int:
 
 
 def _compaction_end_event(ctx: ExtensionContext, *, reason: str) -> CompactionEvent:
-    """从扩展记录的 ``last_compaction`` 构造压缩结束事件。"""
-    info = dict(ctx.state.get("last_compaction") or {})
+    """从扩展记录的 ``last_compaction`` 构造压缩结束事件并消费该状态。
+
+    结束事件构造完成后必须清掉 ``last_compaction``，避免下一次未触发压缩的
+    transform_context 读到残留状态、把上一次的压缩结果错报为本次结果（S1-R3）。
+    """
+    info = dict(ctx.state.pop("last_compaction", None) or {})
     return CompactionEvent(
         status="end",
         reason=reason,
@@ -757,8 +761,8 @@ async def run_agent_loop(
                 if ctx is not None and ctx.state.pop("compacted_this_round", False):
                     messages[:] = ctx_messages
                     # 常规水位压缩同样推送生命周期事件，前端才能展示压缩提示条。
-                    yield CompactionEvent(status="start", reason="below_high_watermark")
-                    yield _compaction_end_event(ctx, reason="below_high_watermark")
+                    yield CompactionEvent(status="start", reason="high_watermark")
+                    yield _compaction_end_event(ctx, reason="high_watermark")
                 llm_messages = convert_to_llm(
                     ctx_messages,
                     target_provider=target_provider,
@@ -1370,8 +1374,8 @@ async def run_agent_loop(
                     ctx_messages = await transform_context(messages, extensions, ctx)
                     if ctx is not None and ctx.state.pop("compacted_this_round", False):
                         messages[:] = ctx_messages
-                        yield CompactionEvent(status="start", reason="below_high_watermark")
-                        yield _compaction_end_event(ctx, reason="below_high_watermark")
+                        yield CompactionEvent(status="start", reason="high_watermark")
+                        yield _compaction_end_event(ctx, reason="high_watermark")
                     llm_messages = convert_to_llm(
                         ctx_messages,
                         target_provider=target_provider,
