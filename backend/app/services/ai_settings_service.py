@@ -281,6 +281,9 @@ async def load_into_runtime(session: AsyncSession) -> AIConfig:
     config = await _apply_model_directory(session, config)
     set_config(config)
     reset_embedder_cache()
+    # 多 worker 场景下重载配置后必须清理本进程旧预热：旧 WarmRequest 闭包仍持有
+    # 旧模型/旧凭据，否则会继续后台重放计费（S2-P1-3）。
+    reset_cache_managers_safely()
     _runtime_row_updated_at = row.updated_at if row is not None else None
     _runtime_refreshed_at = time.monotonic()
     return config

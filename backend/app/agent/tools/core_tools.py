@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 import json
 import math
@@ -135,7 +136,8 @@ async def _exec_read_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResult
                 details={"path": rel, "image": True, "image_unsupported_by_model": True},
                 extra={"path": rel, "image": True},
             )
-        processed = process_image(raw_bytes, name=target.name)
+        # 大图解码/缩放是 CPU 密集操作，放到线程池避免阻塞事件循环。
+        processed = await asyncio.to_thread(process_image, raw_bytes, name=target.name)
         notes = processed.message or "\n".join(processed.hints)
         if not processed.ok:
             return ToolExecutionResult.error_json(

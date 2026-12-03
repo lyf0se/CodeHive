@@ -61,3 +61,13 @@ async def test_ensure_current_reloads_when_row_updated(db_session) -> None:
     ai_settings_service._runtime_refreshed_at = original_refreshed
     async with SessionLocal() as session:
         await ai_settings_service.load_into_runtime(session)
+
+
+async def test_load_into_runtime_resets_cache_managers(db_session, monkeypatch) -> None:
+    """多 worker 重载配置后必须清理本进程旧预热，避免旧模型/凭据继续计费。"""
+    calls: list[int] = []
+    monkeypatch.setattr(ai_settings_service, "reset_cache_managers_safely", lambda: calls.append(1))
+
+    await ai_settings_service.load_into_runtime(db_session)
+
+    assert calls == [1]

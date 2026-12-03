@@ -143,6 +143,126 @@ async def _async_value(value: Any) -> Any:
     return value
 
 
+def _caps() -> Any:
+    from app.ai.capabilities import ModelCapabilities
+
+    return ModelCapabilities(
+        context_window=200_000,
+        max_output_tokens=8_192,
+        supports_prompt_cache=True,
+        is_reasoning_model=False,
+        supports_parallel_tool_calls=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_update_conversation_model_closes_warm_on_provider_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """同模型名切换供应商（端点/凭据不同）也必须关闭旧预热。"""
+    from app.services.chat import persist
+    from app.ai.registry import ModelRegistry
+
+    conv_id = uuid.uuid4()
+    workspace_id = uuid.uuid4()
+    conversation = SimpleNamespace(
+        id=conv_id,
+        workspace_id=workspace_id,
+        context_stats={
+            "session_model": {
+                "model": "same-model",
+                "profile_id": "p",
+                "provider": "provider-a",
+                "thinking_level": "off",
+            }
+        },
+        updated_at=None,
+    )
+    monkeypatch.setattr(
+        persist, "_conversation_for_workspace", lambda *a, **k: _async_value(conversation)
+    )
+    monkeypatch.setattr(persist, "current_ai", lambda: _config())
+    monkeypatch.setattr(persist, "_conversation_out", lambda c: c)
+    monkeypatch.setattr(
+        ModelRegistry,
+        "from_config",
+        lambda cfg: SimpleNamespace(
+            find=lambda **k: SimpleNamespace(
+                profile_id="p",
+                provider="provider-b",
+                model_id="same-model",
+                thinking_level="off",
+                capabilities=_caps(),
+            )
+        ),
+    )
+    closed: list[str] = []
+    from app.agent import cache as cache_module
+
+    monkeypatch.setattr(cache_module, "close_cache_manager", lambda cid: closed.append(cid) or True)
+
+    from app.schemas.chat import ConversationModelUpdate
+
+    payload = ConversationModelUpdate(provider="provider-b", model="same-model", profile_id="p")
+    await persist.update_conversation_model(_FakeDb([]), workspace_id, conv_id, payload)
+
+    assert closed == [str(conv_id)]
+
+
+@pytest.mark.asyncio
+async def test_update_conversation_model_compares_after_hit_normalization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """先按 registry 归一化别名再比较，避免误判切换而清掉仍有效的预热。"""
+    from app.services.chat import persist
+    from app.ai.registry import ModelRegistry
+
+    conv_id = uuid.uuid4()
+    workspace_id = uuid.uuid4()
+    conversation = SimpleNamespace(
+        id=conv_id,
+        workspace_id=workspace_id,
+        context_stats={
+            "session_model": {
+                "model": "canonical-model",
+                "profile_id": "p",
+                "provider": "provider-a",
+                "thinking_level": "off",
+            }
+        },
+        updated_at=None,
+    )
+    monkeypatch.setattr(
+        persist, "_conversation_for_workspace", lambda *a, **k: _async_value(conversation)
+    )
+    monkeypatch.setattr(persist, "current_ai", lambda: _config())
+    monkeypatch.setattr(persist, "_conversation_out", lambda c: c)
+    monkeypatch.setattr(
+        ModelRegistry,
+        "from_config",
+        lambda cfg: SimpleNamespace(
+            find=lambda **k: SimpleNamespace(
+                profile_id="p",
+                provider="provider-a",
+                model_id="canonical-model",
+                thinking_level="off",
+                capabilities=_caps(),
+            )
+        ),
+    )
+    closed: list[str] = []
+    from app.agent import cache as cache_module
+
+    monkeypatch.setattr(cache_module, "close_cache_manager", lambda cid: closed.append(cid) or True)
+
+    from app.schemas.chat import ConversationModelUpdate
+
+    payload = ConversationModelUpdate(provider="provider-a", model="alias-model", profile_id="p")
+    await persist.update_conversation_model(_FakeDb([]), workspace_id, conv_id, payload)
+
+    assert closed == []
+
+
 @pytest.mark.asyncio
 async def test_update_conversation_model_keeps_warm_when_model_unchanged(
     monkeypatch: pytest.MonkeyPatch,

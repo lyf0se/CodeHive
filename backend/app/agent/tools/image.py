@@ -59,6 +59,11 @@ def _encoded_size(data: str) -> int:
     return len(data) * 3 // 4
 
 
+def _base64_encoded_size(raw_bytes: int) -> int:
+    """计算原始字节经 Base64 编码后的精确长度（不实际编码，供上限预校验）。"""
+    return 4 * ((max(0, raw_bytes) + 2) // 3)
+
+
 def _resize_loop(
     image: Any,
     mime_type: str,
@@ -118,6 +123,12 @@ def process_image(raw: bytes, name: str = "") -> ProcessedImage:
     try:
         from PIL import Image
     except ImportError:
+        # 无 Pillow 时只能原样 Base64 编码：先按编码后长度预校验，避免 5MB
+        # 原图编码膨胀到约 6.7MB 后仍被回传，触发上游单图 5MB 限制报 400。
+        if _base64_encoded_size(len(raw)) > MAX_ENCODED_BYTES:
+            return ProcessedImage(
+                message="[图片已省略：缺少 Pillow 无法缩放，原图编码后超过 4.5 MB 内联上限。]"
+            )
         data = base64.b64encode(raw).decode("ascii")
         return ProcessedImage(
             data=data,
