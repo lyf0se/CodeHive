@@ -139,7 +139,12 @@ class _ToolOutputRelay:
                 chunk=chunk,
                 sequence=sequence,
             )
-            self._loop.call_soon_threadsafe(self._enqueue, item)
+            try:
+                self._loop.call_soon_threadsafe(self._enqueue, item)
+            except RuntimeError:
+                # W2-P1-1：运行结束/取消后事件循环可能已关闭，工作线程的晚到输出
+                # 不得再抛 RuntimeError 上抛，直接标记关闭并丢弃后续块。
+                self._closed = True
 
         return _on_output
 
