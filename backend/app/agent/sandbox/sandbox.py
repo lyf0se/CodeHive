@@ -408,6 +408,29 @@ def _truncate_utf8_head(data: bytes, limit: int) -> bytes:
     return data[:limit]
 
 
+def _sanitize_utf8_chunk(data: bytes) -> bytes:
+    """丢弃分块首部孤立的 UTF-8 续字节与尾部残缺的多字节序列。"""
+    if not data:
+        return b""
+    start = 0
+    while start < len(data) and (data[start] & 0xC0) == 0x80:
+        start += 1
+    trimmed = data[start:]
+    if not trimmed:
+        return b""
+    end = len(trimmed)
+    for back in range(1, min(5, end + 1)):
+        index = end - back
+        byte = trimmed[index]
+        if byte & 0xC0 == 0x80:
+            continue
+        if byte < 0x80:
+            return trimmed
+        expected = 2 if byte < 0xE0 else 3 if byte < 0xF0 else 4
+        return trimmed if index + expected <= end else trimmed[:index]
+    return trimmed
+
+
 def _tail_text_within_bytes(text: str, max_bytes: int, *, marker: str = "") -> str:
     """按 UTF-8 字节数从尾部保留文本，开头被切断的续字节会被丢弃。"""
     if max_bytes <= 0:
@@ -897,8 +920,10 @@ def _drain_process_pipe(
     except (OSError, ValueError):
         pass
     finally:
-        if tail_holder:
-            bucket.append(tail_holder[0])
+        if tail_holder and tail_holder[0]:
+            sanitized_tail = _sanitize_utf8_chunk(tail_holder[0])
+            if sanitized_tail:
+                bucket.append(sanitized_tail)
         try:
             pipe.close()
         except (OSError, ValueError):
@@ -1050,18 +1075,17 @@ def _execute_cancellable(
     t_err = threading.Thread(
         target=_drain, args=(proc.stderr, err_chunks, "stderr", err_decoder), daemon=True
     )
-    t_out.start()
-    t_err.start()
-
     t_in: threading.Thread | None = None
-    if stdin is not None and proc.stdin is not None:
-        t_in = threading.Thread(target=_feed_stdin, args=(proc.stdin, stdin), daemon=True)
-        t_in.start()
-
     deadline = started + timeout_s
     aborted = False
     timed_out = False
     try:
+        t_out.start()
+        t_err.start()
+        if stdin is not None and proc.stdin is not None:
+            t_in = threading.Thread(target=_feed_stdin, args=(proc.stdin, stdin), daemon=True)
+            t_in.start()
+
         while proc.poll() is None:
             if cancel_event.is_set():
                 aborted = True

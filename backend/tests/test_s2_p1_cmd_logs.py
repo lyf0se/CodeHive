@@ -19,6 +19,7 @@ from app.agent.sandbox.sandbox import (
     _IncrementalTextDecoder,
     _RollingOutputLog,
     _ThrottledOutputEmitter,
+    _sanitize_utf8_chunk,
     _truncate_utf8_head,
     prune_cmd_logs,
     safe_cmd_log_dir,
@@ -214,6 +215,37 @@ def test_drain_process_pipe_keeps_multibyte_boundary_on_overflow() -> None:
     assert len(merged) <= OUTPUT_BUFFER_MAX_BYTES
 
 
+def test_sanitize_utf8_chunk_strips_orphan_head_and_incomplete_tail() -> None:
+    """首部孤立续字节与尾部残缺多字节序列应被裁除，完整内容保持不变。"""
+    # 首部包含汉字“中”（\xe4\xb8\xad）被切断后的后两字节续字节
+    assert _sanitize_utf8_chunk(b"\xb8\xad" + "中文".encode("utf-8")) == "中文".encode("utf-8")
+    # 尾部保留残缺 3 字节与 4 字节序列
+    assert _sanitize_utf8_chunk("中文".encode("utf-8") + b"\xe4\xb8") == "中文".encode("utf-8")
+    assert _sanitize_utf8_chunk(b"abc\xf0\x9f\x98") == b"abc"
+    # 全为续字节或空字节串时应返回空
+    assert _sanitize_utf8_chunk(b"\x80\x81") == b""
+    assert _sanitize_utf8_chunk(b"") == b""
+    # 完整 UTF-8 原样返回
+    valid = "混合ascii与Emoji🎉".encode("utf-8")
+    assert _sanitize_utf8_chunk(valid) == valid
+
+
+def test_drain_process_pipe_sanitizes_unaligned_65536_multibyte_tail() -> None:
+    """真实 read(65536) 非 3 倍数分块溢出时，尾块仍可严格按 UTF-8 解码。"""
+    data = "中".encode("utf-8") * ((OUTPUT_BUFFER_MAX_BYTES // 3) + 1000)
+    pipe = _ChunkPipe(data, chunk_size=65536)  # 65536 % 3 == 1，尾块首尾均可能切半个汉字
+    bucket: list[bytes] = []
+    emitter = _ThrottledOutputEmitter(None)
+
+    _drain_process_pipe(pipe, bucket, "stdout", _IncrementalTextDecoder(), None, emitter)
+
+    merged = b"".join(bucket)
+    text = merged.decode("utf-8")
+    assert "output truncated in memory" in text
+    assert "中" in text
+    assert len(merged) <= OUTPUT_BUFFER_MAX_BYTES
+
+
 def test_summarize_command_output_redacts_secret_before_persisting(tmp_path: Path) -> None:
     """回退落盘前必须脱敏，完整日志中不得出现明文密钥。"""
     secret = "sk-" + "A" * 30
@@ -282,6 +314,46 @@ def test_execute_finalizes_rolling_log_when_decode_raises(
     monkeypatch.setattr(sandbox_module, "_decode_process_bytes", _boom)
 
     with pytest.raises(RuntimeError, match="decode boom"):
+        sandbox_module._execute(
+            [sys.executable, "-c", "pass"],
+            cwd=str(tmp_path),
+            timeout_s=10.0,
+            enforcement=sandbox_module.Enforcement.PARTIAL,
+            cancel_event=threading.Event(),
+            log_dir=str(tmp_path / "logs"),
+        )
+
+    assert _FakeRolling.instances
+    assert _FakeRolling.instances[0].finalized is True
+
+
+def test_execute_finalizes_rolling_log_when_thread_start_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """排空线程启动阶段抛异常时，try/except 仍必须关闭滚动日志句柄。"""
+    _FakeRolling.instances.clear()
+    monkeypatch.setattr(sandbox_module, "_RollingOutputLog", _FakeRolling)
+
+    real_thread_cls = threading.Thread
+    start_calls = 0
+
+    class _FailSecondStartThread(real_thread_cls):
+        def start(self) -> None:
+            nonlocal start_calls
+            start_calls += 1
+            if start_calls == 2:
+                raise RuntimeError("thread start boom")
+            super().start()
+
+    class _ThreadProxy:
+        def __getattr__(self, name: str) -> Any:
+            if name == "Thread":
+                return _FailSecondStartThread
+            return getattr(threading, name)
+
+    monkeypatch.setattr(sandbox_module, "threading", _ThreadProxy())
+
+    with pytest.raises(RuntimeError, match="thread start boom"):
         sandbox_module._execute(
             [sys.executable, "-c", "pass"],
             cwd=str(tmp_path),
