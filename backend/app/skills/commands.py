@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +19,8 @@ from app.skills.registry import Skill, find_skill
 MAX_MENTION_FILES = 3
 MAX_MENTION_CHARS = 20_000
 MENTION_RE = re.compile(r"(?<![\w@])@([A-Za-z0-9_][A-Za-z0-9_./\-]*\.[A-Za-z0-9]+)")
+
+_ARG_SPLIT_RE = re.compile(r"[,\s]+")
 
 MAX_SKILL_COMMANDS = 5
 COMMAND_TIMEOUT = 10.0
@@ -92,13 +95,85 @@ def skill_arguments(text: str) -> str:
     return _extract_skill_head_and_rest(stripped)[1].strip()
 
 
+_ARG_PLACEHOLDER_RE = re.compile(
+    r"\$\{(ARGUMENTS|\d+|@)(?::(-?(?:\d+):(?:\d+)|[^}]*))?\}"
+    r"|\$(ARGUMENTS|\d+|@)(?::(\d+):(\d+))?"
+)
+
+
+def _split_arguments(arguments: str) -> list[str]:
+    """按空白切分参数；支持调用方传入的 JSON 字符串数组。"""
+    stripped = (arguments or "").strip()
+    if stripped.startswith("["):
+        try:
+            parsed = json.loads(stripped)
+        except (ValueError, TypeError):
+            parsed = None
+        if isinstance(parsed, (list, tuple)):
+            return [str(item) for item in parsed]
+    return [item for item in _ARG_SPLIT_RE.split(stripped) if item]
+
+
+def _argument_value(
+    token: str,
+    args: list[str],
+    default: str | None = None,
+    start: int | None = None,
+    length: int | None = None,
+) -> str:
+    """计算单个占位符的替换值（支持 `:start:length` 切片与缺省值）。"""
+    if token in {"ARGUMENTS", "@"}:
+        value = " ".join(args)
+    else:
+        index = int(token) - 1
+        value = args[index] if 0 <= index < len(args) else ""
+    if not value and default is not None:
+        # `:-0:5` 表示对「所有参数的拼接串」按字符位置切片；`${1:-abc}` 返回纯文本默认值。
+        if re.fullmatch(r"-?\d+:\d+", default):
+            m = re.fullmatch(r"(-?\d+):(\d+)", default)
+            assert m is not None
+            s, e = int(m.group(1)), int(m.group(2))
+            joined = " ".join(args)
+            value = joined[s : s + e] if s >= 0 else joined[:e]
+        else:
+            value = default
+    if start is not None:
+        s = max(0, start)
+        value = value[s : s + length] if length is not None else value[s:]
+    return value
+
+
 def substitute_arguments(body: str, arguments: str) -> str:
-    """把 `$ARGUMENTS` 换成调用参数；正文没写占位符时把参数附在末尾。"""
-    if "$ARGUMENTS" in body:
-        return body.replace("$ARGUMENTS", arguments)
-    if arguments:
+    """替换 `$1`/`$2`/`$@`/`$ARGUMENTS` 与 `${1:-default}` 等占位符。
+
+    兼容 Pi `prompt-templates.ts`：`$N` 取第 N 个参数，`$@` 取全部参数；
+    `${...:-default}` 在参数为空时用默认值，`${@:-0:5}` 支持按字符切片默认值；
+    `$N:start:length` 与 `${N:start:length}` 对单个参数做字符切片。
+    正文没有任何占位符时，把参数原文附在末尾（保持旧行为）。
+    """
+    args = _split_arguments(arguments)
+
+    def replace(match: re.Match[str]) -> str:
+        token = match.group(1) or match.group(3)
+        spec = match.group(2)
+        start = int(match.group(4)) if match.group(4) is not None else None
+        length = int(match.group(5)) if match.group(5) is not None else None
+        default: str | None = None
+        if spec is not None:
+            if spec.startswith("-"):
+                default = spec[1:]
+            else:
+                m = re.fullmatch(r"(\d+):(\d+)", spec)
+                if m:
+                    start, length = int(m.group(1)), int(m.group(2))
+                else:
+                    default = spec
+        return _argument_value(token or "", args, default, start, length)
+
+    rendered = _ARG_PLACEHOLDER_RE.sub(replace, body)
+    if rendered == body and arguments and "$ARGUMENTS" not in body:
         return f"{body}\n\n本次参数：{arguments}"
-    return body
+    return rendered
 
 
 def extract_commands(body: str) -> tuple[str, list[str]]:
