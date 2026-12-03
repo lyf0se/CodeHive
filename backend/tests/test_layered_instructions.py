@@ -182,6 +182,32 @@ def test_missing_system_files_keep_base_prompt(tmp_path: Path, monkeypatch) -> N
     assert apply_system_prompt_layers(workspace, "基础提示") == "基础提示"
 
 
+def test_long_base_prompt_not_truncated_without_system_files(tmp_path: Path, monkeypatch) -> None:
+    """R3-3：无 SYSTEM/APPEND 时原样返回 base_prompt，不做 32 KiB 静默截断。"""
+    from app.agent.extensions.instructions import MAX_TOTAL_CHARS
+
+    monkeypatch.setattr(Path, "home", lambda: _home(tmp_path))
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    base_prompt = "B" * (MAX_TOTAL_CHARS + 500)
+
+    assert apply_system_prompt_layers(workspace, base_prompt) == base_prompt
+
+
+def test_long_base_prompt_truncated_when_append_exists(tmp_path: Path, monkeypatch) -> None:
+    """R3-3：存在 APPEND_SYSTEM.md 时才启用总长上限。"""
+    from app.agent.extensions.instructions import MAX_TOTAL_CHARS
+
+    home = _home(tmp_path)
+    _write(home / ".codehive" / "APPEND_SYSTEM.md", "追加提示")
+    monkeypatch.setattr(Path, "home", lambda: home)
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    base_prompt = "B" * (MAX_TOTAL_CHARS + 500)
+
+    assert len(apply_system_prompt_layers(workspace, base_prompt)) == MAX_TOTAL_CHARS
+
+
 # ----------------------------------------------------------------------
 # settings.json 分层合并
 # ----------------------------------------------------------------------
@@ -396,8 +422,9 @@ def test_system_prompt_layers_respect_total_32k_limit(tmp_path: Path, monkeypatc
 
     layers = load_system_prompt_layers(workspace)
 
-    assert len(layers.system.text) + len(layers.append.text) <= MAX_TOTAL_CHARS
-    assert len(layers.append.text) == 0
+    assert len(layers.system.text) <= MAX_TOTAL_CHARS
+    # R3-3：追加层被系统层占满后裁为空，应归一化为 None。
+    assert layers.append is None
 
 
 # ----------------------------------------------------------------------
