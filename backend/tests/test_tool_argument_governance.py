@@ -228,6 +228,46 @@ def test_schema_validation_anyof_oneof_allof_and_additional_properties() -> None
     assert not extra.ok and extra.issues[0].path == "extra"
 
 
+def test_oneof_anyof_prefer_exact_match_over_coercion() -> None:
+    """P1-11：精确匹配优先，避免 oneOf 误拒合法参数与 anyOf 篡改类型。"""
+    one_schema = {
+        "type": "object",
+        "properties": {"v": {"oneOf": [{"type": "string"}, {"type": "integer"}]}},
+        "required": ["v"],
+    }
+    string_exact = validate_arguments(one_schema, {"v": "123"})
+    assert string_exact.ok
+    assert string_exact.arguments == {"v": "123"}
+
+    integer_exact = validate_arguments(one_schema, {"v": 123})
+    assert integer_exact.ok
+    assert integer_exact.arguments == {"v": 123}
+
+    any_schema = {
+        "type": "object",
+        "properties": {
+            "v": {"anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]}
+        },
+        "required": ["v"],
+    }
+    string_value = validate_arguments(any_schema, {"v": "pytest"})
+    assert string_value.ok
+    # 合法字符串不得被数组分支强转成 ["pytest"]。
+    assert string_value.arguments == {"v": "pytest"}
+
+    # 精确匹配全部落空时才退回强转兜底。
+    coerced = validate_arguments(
+        {
+            "type": "object",
+            "properties": {"v": {"oneOf": [{"type": "integer"}, {"type": "boolean"}]}},
+            "required": ["v"],
+        },
+        {"v": "true"},
+    )
+    assert coerced.ok
+    assert coerced.arguments == {"v": True}
+
+
 def test_schema_validation_rejects_enum_and_handles_huge_numbers() -> None:
     enum_schema = {
         "type": "object",

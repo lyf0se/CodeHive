@@ -12,20 +12,29 @@ import pytest
 
 from app import main as main_mod
 from app.agent.compaction.compaction import (
+    MAX_SUMMARY_CHARS,
     FileOps,
     find_token_cut_index,
     message_tokens,
+    render_transcript,
     summarize,
 )
 from app.agent.extensions.api import ExtensionContext
 from app.agent.extensions.builtin.compaction_ext import (
+    async_compact_messages_if_needed,
     build_deterministic_handoff,
     compact_messages_if_needed,
 )
-from app.agent.session.store import JsonlSessionStore
-from app.ai.types import AgentMessage, ToolCallBlock
+from app.agent.session.store import JsonlSessionStore, default_session_file
+from app.ai.runtime import AIConfig
+from app.ai.stream import HttpModelProvider
+from app.ai.types import AgentMessage, TextBlock, ToolCallBlock
 from app.core.db import get_db
 from app.services import chat_service, workspace_service
+
+_SPLIT_TURN_NOTICE_TEXT = (
+    "（本轮在 assistant / tool_result 边界分裂：以下摘要覆盖较早部分，最近后缀保持原样）\n"
+)
 
 
 def _round(
@@ -707,3 +716,419 @@ def test_jsonl_compaction_anchor_persists_file_ops(tmp_path: Path) -> None:
     assert entry.kind == "compaction"
     assert entry.payload["file_ops"]["read"] == ["a.py"]
     assert entry.payload["file_ops"]["deleted"] == ["b.py"]
+
+
+# ---------------------------------------------------------------------------
+# S1 审查清单 P1-6 / P1-7 / P1-8 / P1-9 回归
+# ---------------------------------------------------------------------------
+
+
+def test_token_cut_index_returns_zero_when_budget_not_reached() -> None:
+    """P1-6：可见 token 未达预算时不得预设最早切点，避免空转压缩。"""
+    messages = [AgentMessage.user("短对话"), AgentMessage.assistant(text="简短回复")]
+    assert find_token_cut_index(messages, keep_recent_tokens=10_000) == 0
+
+    hidden = AgentMessage.assistant(text="被 context_edit 省略的失败尝试")
+    hidden.model_visible = False
+    assert find_token_cut_index([hidden, AgentMessage.user("hi")], keep_recent_tokens=10_000) == 0
+
+
+def test_recompaction_of_handoff_plus_split_turn_does_not_append_anchor(tmp_path: Path) -> None:
+    """P1-6：大 Turn 分裂后再次强制压缩不得产生零缩减的重复锚点。"""
+    store = JsonlSessionStore(tmp_path / "noop.jsonl", session_id="noop")
+    session = store.tree
+    handoff = AgentMessage.user(
+        "【早期对话工程交接单】\n1. 【核心目标与约束】：\n- 迁移支付模块",
+        metadata={"compaction": True, "reminder": True, "is_reminder": True},
+    )
+    big_assistant = AgentMessage.assistant(
+        tool_calls=[ToolCallBlock(id="big", name="read_file", arguments={"path": "huge.py"})]
+    )
+    big_result = AgentMessage.tool_result(
+        tool_call_id="big",
+        tool_name="read_file",
+        content="H" * 8000,
+    )
+    messages = [handoff, big_assistant, big_result]
+    for message in messages:
+        store.append_message(message)
+
+    ctx = ExtensionContext(
+        workspace_root=tmp_path,
+        session=session,
+        system_prompt="STATIC",
+        context_window_tokens=1000,
+    )
+    compacted = compact_messages_if_needed(messages, ctx, keep_recent_tokens=200, force=True)
+
+    assert ctx.state["last_compaction"]["applied"] is False
+    assert ctx.state["last_compaction"]["reason"] == "no_cut_point"
+    assert not [entry for entry in session.entries if entry.kind == "compaction"]
+    # 主消息保持原样，不插入新的交接单消息（原历史交接单保留）。
+    assert compacted is not messages and [m.id for m in compacted] == [m.id for m in messages]
+    assert sum(1 for msg in compacted if msg.metadata.get("compaction")) == 1
+
+
+@pytest.mark.asyncio
+async def test_async_recompaction_of_pure_handoff_does_not_summarize_or_anchor(
+    tmp_path: Path,
+) -> None:
+    """P1-6：异步路径在切点前只有交接单时直接回退，不调用摘要也不写锚点。"""
+    store = JsonlSessionStore(tmp_path / "noop-async.jsonl", session_id="noop-async")
+    session = store.tree
+    handoff = AgentMessage.user(
+        "【早期对话工程交接单】\n1. 【核心目标与约束】：\n- 迁移支付模块",
+        metadata={"compaction": True, "reminder": True, "is_reminder": True},
+    )
+    messages = [
+        handoff,
+        AgentMessage.assistant(
+            tool_calls=[ToolCallBlock(id="big", name="read_file", arguments={"path": "huge.py"})]
+        ),
+        AgentMessage.tool_result(tool_call_id="big", tool_name="read_file", content="H" * 8000),
+    ]
+    for message in messages:
+        store.append_message(message)
+
+    ctx = ExtensionContext(
+        workspace_root=tmp_path,
+        session=session,
+        system_prompt="STATIC",
+        context_window_tokens=1000,
+    )
+    compacted = await async_compact_messages_if_needed(
+        messages, ctx, keep_recent_tokens=200, force=True
+    )
+
+    assert ctx.state["last_compaction"]["applied"] is False
+    assert not [entry for entry in session.entries if entry.kind == "compaction"]
+    assert [m.id for m in compacted] == [m.id for m in messages]
+
+
+def test_compaction_skips_when_only_hidden_prefix_message(tmp_path: Path) -> None:
+    """P1-6：首条消息不可见且可见 token 未达预算时不得跳过兜底而空转压缩。"""
+    hidden = AgentMessage.assistant(text="被省略的失败尝试")
+    hidden.model_visible = False
+    messages = [hidden, AgentMessage.user("继续任务")]
+
+    ctx = ExtensionContext(
+        workspace_root=tmp_path,
+        system_prompt="STATIC",
+        context_window_tokens=1000,
+    )
+    compacted = compact_messages_if_needed(messages, ctx, force=True)
+
+    assert ctx.state["last_compaction"]["applied"] is False
+    assert [m.id for m in compacted] == [m.id for m in messages]
+
+
+def test_file_ops_records_new_file_and_rejects_disguised_headers() -> None:
+    """P1-7：unified diff 新建文件必须入账，git diff 内裸路径伪装必须拦截。"""
+    created = FileOps.from_messages(
+        [
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="new",
+                        name="apply_patch",
+                        arguments={
+                            "patch": (
+                                "diff --git a/src/created.py b/src/created.py\n"
+                                "new file mode 100644\n"
+                                "--- /dev/null\n"
+                                "+++ b/src/created.py\n"
+                                "@@ -0,0 +1,2 @@\n"
+                                "+print('hi')\n"
+                                "+print('there')\n"
+                            )
+                        },
+                    )
+                ]
+            )
+        ]
+    )
+    assert created.final_lists() == ([], ["src/created.py"], [])
+
+    disguised = FileOps.from_messages(
+        [
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="evil",
+                        name="apply_patch",
+                        arguments={
+                            "patch": (
+                                "diff --git a/real.py b/real.py\n"
+                                "--- a/real.py\n"
+                                "+++ b/real.py\n"
+                                "@@ -1,2 +1,2 @@\n"
+                                "-old\n"
+                                "+new\n"
+                                " context\n"
+                                "--- evil.py\n"
+                                "+++ evil.py\n"
+                            )
+                        },
+                    )
+                ]
+            )
+        ]
+    )
+    assert disguised.final_lists() == ([], ["real.py"], [])
+
+
+def test_handoff_ignores_reminder_messages_in_goals() -> None:
+    """P1-8：系统提醒（is_reminder）不得挤占第 1 段用户目标。"""
+    messages = [
+        AgentMessage.reminder("系统提醒：不要执行危险命令", source="guard"),
+        AgentMessage.user("旧式提醒文本", metadata={"reminder": True}),
+        AgentMessage.user("真实用户目标：迁移支付模块"),
+    ]
+    text = build_deterministic_handoff(messages)
+
+    assert "真实用户目标：迁移支付模块" in text
+    assert "不要执行危险命令" not in text
+    assert "旧式提醒文本" not in text
+
+
+def test_split_turn_notice_reserves_budget_and_keeps_tail_error() -> None:
+    """P1-8：split_turn 说明必须预留预算，第 4 段末尾报错不得被硬截断。"""
+    marker = "TAIL_MARKER_" + "X" * 60
+    previous = "背景填充。" * 400
+    ops = FileOps()
+    for index in range(6):
+        ops.mark_modified(f"modified/{index}/{'m' * 70}.py")
+    for index in range(4):
+        ops.mark_deleted(f"deleted/{index}/{'d' * 70}.py")
+    for index in range(8):
+        ops.mark_read(f"read/{index}/{'r' * 70}.py")
+    messages: list[AgentMessage] = [
+        AgentMessage.user(
+            f"【早期对话工程交接单】\n{previous}",
+            metadata={"compaction": True, "reminder": True, "is_reminder": True},
+        ),
+        AgentMessage.user("目标" * 120),
+        AgentMessage.user("约束" * 120),
+        AgentMessage.user("决策" * 120),
+    ]
+    for index in range(5):
+        # 每条报错带唯一前缀，避免 _dedupe_errors 折叠重复项导致内容不足。
+        suffix = f"ERR{index}_" + "E" * 100 + marker if index == 4 else f"ERR{index}_" + "E" * 170
+        messages.append(
+            AgentMessage.tool_result(
+                tool_call_id=f"err-{index}",
+                tool_name="bash",
+                content=suffix,
+                is_error=True,
+            )
+        )
+
+    text = build_deterministic_handoff(messages, file_ops=ops, split_turn=True)
+
+    assert len(text) <= MAX_SUMMARY_CHARS
+    assert text.count(_SPLIT_TURN_NOTICE_TEXT) == 1
+    assert marker in text
+
+
+def test_render_transcript_skips_invisible_and_custom_messages() -> None:
+    """P1-9：被省略的失败尝试与扩展内部消息不得进入摘要提示词。"""
+    hidden = AgentMessage.assistant(text="HIDDEN_FAILED_ATTEMPT")
+    hidden.model_visible = False
+    custom = AgentMessage(
+        role="custom",
+        blocks=[TextBlock(text="CUSTOM_INTERNAL_STATE")],
+        custom_type="extension_state",
+    )
+    rows = [
+        AgentMessage.user("VISIBLE_USER_GOAL"),
+        hidden,
+        custom,
+        AgentMessage.assistant(text="VISIBLE_ASSISTANT"),
+    ]
+
+    transcript = render_transcript(rows)
+
+    assert "VISIBLE_USER_GOAL" in transcript
+    assert "VISIBLE_ASSISTANT" in transcript
+    assert "HIDDEN_FAILED_ATTEMPT" not in transcript
+    assert "CUSTOM_INTERNAL_STATE" not in transcript
+
+
+@pytest.mark.asyncio
+async def test_async_compaction_filters_omitted_messages_and_inherits_prior_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-9：异步摘要跳过省略消息、继承前序摘要，并统一附加 split_turn 提示。"""
+    store = JsonlSessionStore(tmp_path / "async.jsonl", session_id="async")
+    session = store.tree
+    seed = store.append_message(AgentMessage.user("历史起点"))
+    store.append_compaction(
+        summary="PREV_SUMMARY_MARKER",
+        first_kept_entry_id=seed.id,
+        tokens_before=1,
+    )
+
+    hidden_assistant = AgentMessage.assistant(
+        text="HIDDEN_FAILED_ATTEMPT",
+        tool_calls=[ToolCallBlock(id="hidden", name="read_file", arguments={"path": "secret.py"})],
+    )
+    hidden_assistant.model_visible = False
+    hidden_result = AgentMessage.tool_result(
+        tool_call_id="hidden",
+        tool_name="read_file",
+        content="HIDDEN_TOOL_OUTPUT",
+    )
+    hidden_result.model_visible = False
+    custom_message = AgentMessage(
+        role="custom",
+        blocks=[TextBlock(text="CUSTOM_INTERNAL_STATE")],
+        custom_type="extension_state",
+    )
+    messages: list[AgentMessage] = [
+        AgentMessage.user("目标：继续迁移支付模块"),
+        hidden_assistant,
+        hidden_result,
+        custom_message,
+    ]
+    for index in range(6):
+        _append_round(store, messages, index, path=f"async/mod_{index}.py", result_chars=2000)
+
+    captured: dict[str, Any] = {}
+
+    async def fake_summarize(gateway: Any, previous: str, rows: list[Any], **_kwargs: Any) -> Any:
+        captured["previous"] = previous
+        captured["rows"] = list(rows)
+        return SimpleNamespace(text="LLM_SUMMARY_TEXT", covered=len(rows))
+
+    monkeypatch.setattr("app.agent.compaction.compaction.summarize", fake_summarize)
+
+    provider = HttpModelProvider(
+        AIConfig(
+            llm_provider="openai",
+            llm_base_url="https://api.example.com/v1",
+            llm_api_key="sk-test",
+            llm_model="gpt-4o",
+            llm_protocol="openai",
+            llm_temperature=0.1,
+            llm_max_tokens=4096,
+            embedding_provider="hash",
+            embedding_base_url="",
+            embedding_model="hash-1024",
+            embedding_api_key="",
+            embedding_dim=1024,
+        )
+    )
+    ctx = ExtensionContext(
+        workspace_root=tmp_path,
+        session=session,
+        system_prompt="STATIC",
+        context_window_tokens=1000,
+    )
+    ctx.state["provider"] = provider
+
+    compacted = await async_compact_messages_if_needed(
+        messages, ctx, keep_recent_tokens=600, keep_recent_rounds=6
+    )
+
+    assert compacted[0].metadata.get("compaction") is True
+    assert compacted[0].metadata.get("split_turn") is True
+    assert captured["previous"] == "PREV_SUMMARY_MARKER"
+    # 异步入口把未过滤的消息交给摘要器，render_transcript 必须自行剔除
+    # 被 context_edit 省略的尝试与 custom 扩展消息。
+    transcript = render_transcript(captured["rows"])
+    assert "HIDDEN_FAILED_ATTEMPT" not in transcript
+    assert "HIDDEN_TOOL_OUTPUT" not in transcript
+    assert "CUSTOM_INTERNAL_STATE" not in transcript
+    assert "目标：继续迁移支付模块" in transcript
+
+    summary = next(
+        entry.payload["summary"]
+        for entry in reversed(session.entries)
+        if entry.kind == "compaction"
+    )
+    assert summary.startswith(_SPLIT_TURN_NOTICE_TEXT)
+    assert "LLM_SUMMARY_TEXT" in summary
+
+
+@pytest.mark.asyncio
+async def test_compact_service_preserves_and_extends_file_ops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-10：手动 /compact 写入的锚点必须继承并合并文件台账，不得清零。"""
+    import app.services.chat.extras as extras
+
+    workspace_id = "ws"
+    conversation_id = uuid.uuid4()
+    conversation = SimpleNamespace(workspace_id=workspace_id, summary="", summary_count=0)
+    db_messages = [
+        SimpleNamespace(id=uuid.uuid4(), role="user" if index % 2 == 0 else "assistant")
+        for index in range(6)
+    ]
+    for index, message in enumerate(db_messages):
+        message.content = f"m{index}"
+
+    async def fake_conversation(_db: Any, _workspace_id: Any, _conversation_id: Any) -> Any:
+        return conversation
+
+    async def fake_messages(_db: Any, _conversation_id: Any) -> Any:
+        return db_messages
+
+    class FakeGateway:
+        async def complete(self, _messages: Any, **_kwargs: Any) -> Any:
+            return SimpleNamespace(content="新摘要", text="新摘要")
+
+    class FakeDB:
+        async def commit(self) -> None:
+            return None
+
+        async def get(self, _model: Any, _key: Any) -> Any:
+            return SimpleNamespace(root_path=str(tmp_path))
+
+    monkeypatch.setattr(extras, "_conversation", fake_conversation)
+    monkeypatch.setattr(extras, "_messages", fake_messages)
+    monkeypatch.setattr("app.ai.gateway.LLMGateway", FakeGateway)
+
+    sess_path = default_session_file(str(conversation_id), workspace_root=tmp_path)
+    store = JsonlSessionStore(sess_path, session_id=str(conversation_id))
+    seed = store.append_message(AgentMessage.user("历史目标"))
+    store.append_compaction(
+        summary="AUTO_SUMMARY",
+        first_kept_entry_id=seed.id,
+        tokens_before=100,
+        file_ops={"read": ["legacy_read.py"], "modified": ["legacy_mod.py"], "deleted": []},
+    )
+    rounds = [
+        ("r1", "read_file", {"path": "new_read.py"}),
+        ("r2", "edit_file", {"path": "new_mod.py"}),
+        ("f1", "read_file", {"path": "filler1.py"}),
+        ("f2", "read_file", {"path": "filler2.py"}),
+        ("f3", "read_file", {"path": "filler3.py"}),
+    ]
+    for call_id, tool_name, arguments in rounds:
+        store.append_message(
+            AgentMessage.assistant(
+                tool_calls=[ToolCallBlock(id=call_id, name=tool_name, arguments=arguments)]
+            )
+        )
+        store.append_message(
+            AgentMessage.tool_result(
+                tool_call_id=call_id,
+                tool_name=tool_name,
+                content='{"ok": true}',
+            )
+        )
+
+    result = await extras.compact_conversation(
+        FakeDB(), workspace_id, conversation_id, keep_recent=3
+    )
+    assert result["summary"] == "新摘要"
+
+    reopened = JsonlSessionStore(sess_path, session_id=str(conversation_id))
+    entry = next(e for e in reversed(reopened.tree.get_branch()) if e.kind == "compaction")
+    file_ops = entry.payload["file_ops"]
+    # 上一锚点台账必须继承。
+    assert "legacy_read.py" in file_ops["read"]
+    assert "legacy_mod.py" in file_ops["modified"]
+    # 本次被压缩区间内的工具调用必须合并进新锚点。
+    assert "new_read.py" in file_ops["read"]
+    assert "new_mod.py" in file_ops["modified"]

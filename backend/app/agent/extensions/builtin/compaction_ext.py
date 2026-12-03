@@ -215,6 +215,9 @@ def mask_stale_tool_observations(
 
 _HANDOFF_PREFIX = "【早期对话工程交接单】"
 _REBUILT_HANDOFF_PREFIX = "此前对话历史已被压缩为以下工程交接摘要，请在此基础上继续工作："
+_SPLIT_TURN_NOTICE = (
+    "（本轮在 assistant / tool_result 边界分裂：以下摘要覆盖较早部分，最近后缀保持原样）\n"
+)
 _PREV_HANDOFF_CHARS = 2000
 _MAX_MERGED_ERRORS = 5
 _MAX_SUMMARY_PATH_CHARS = 80
@@ -225,6 +228,17 @@ _HANDOFF_SECTION4_RE = re.compile(
     r"(?=\n\s*(?:#{1,6}\s*)?\d+\s*(?:[.、．)）])\s*【|$)",
     re.DOTALL,
 )
+
+
+def _is_compaction_message(msg: AgentMessage) -> bool:
+    """是否为压缩交接单消息（兼容新版 ``compaction`` 与旧版 ``source`` 标记）。"""
+    meta = msg.metadata or {}
+    return msg.role == "user" and bool(meta.get("compaction") or meta.get("source") == "compaction")
+
+
+def _has_compressible_messages(messages: Sequence[AgentMessage]) -> bool:
+    """待压缩前缀是否包含除交接单以外的可见消息（用于拦截空转压缩）。"""
+    return any(msg.model_visible and not _is_compaction_message(msg) for msg in messages)
 
 
 def _extract_handoff_text(text: str) -> str:
@@ -291,9 +305,7 @@ def build_deterministic_handoff(
         if not msg.model_visible:
             # 已被 context_edit 省略的失败尝试不进入交接摘要。
             continue
-        if msg.role == "user" and (
-            msg.metadata.get("compaction") or msg.metadata.get("source") == "compaction"
-        ):
+        if _is_compaction_message(msg):
             # 连续压缩时保留上一份交接单的核心目标、失败方案与报错。
             handoff_text = _extract_handoff_text(msg.text_content())
             if handoff_text:
@@ -301,7 +313,9 @@ def build_deterministic_handoff(
                 prev_errors.extend(_extract_handoff_errors(handoff_text))
                 prev_handoffs.append(handoff_text[:_PREV_HANDOFF_CHARS])
             continue
-        if msg.role == "user" and not msg.metadata.get("reminder"):
+        if msg.role == "user" and not (
+            msg.metadata.get("reminder") or msg.metadata.get("is_reminder")
+        ):
             txt = msg.text_content().strip()
             if txt:
                 goals.append(txt[:240])
@@ -361,23 +375,23 @@ def build_deterministic_handoff(
             ),
         ]
     )
+    # split_turn 说明会在拼装后前插，必须提前从预算中扣除，否则末尾第 4 段
+    # 排障台账会被最后的硬截断砍掉。
+    split_notice = _SPLIT_TURN_NOTICE if split_turn else ""
+    available = MAX_SUMMARY_CHARS - len(split_notice)
     text = "\n\n".join(sections)
     if (
-        len(text) > MAX_SUMMARY_CHARS
+        len(text) > available
         and len(sections) > 1
         and sections[0].startswith("0. 【前序交接背景】")
     ):
         # 总长超限时只裁剪第 0 段背景，保证末尾第 4 段排障台账不被截掉。
-        overflow = len(text) - MAX_SUMMARY_CHARS
+        overflow = len(text) - available
         prev_body = prev_handoffs[-1]
         keep = max(400, len(prev_body) - overflow)
         sections[0] = "0. 【前序交接背景】：\n" + prev_body[:keep]
         text = "\n\n".join(sections)
-    if split_turn:
-        text = (
-            "（本轮在 assistant / tool_result 边界分裂：以下摘要覆盖较早部分，最近后缀保持原样）\n"
-            + text
-        )
+    text = split_notice + text
     return text[:MAX_SUMMARY_CHARS]
 
 
@@ -395,9 +409,14 @@ def _previous_file_ops(ctx: ExtensionContext) -> FileOps:
         except Exception:
             branch = []
         for entry in reversed(branch):
-            if entry.kind == "compaction":
-                ops.merge(FileOps.from_dict(entry.payload.get("file_ops")))
+            if entry.kind != "compaction":
+                continue
+            payload_ops = entry.payload.get("file_ops")
+            if payload_ops:
+                ops.merge(FileOps.from_dict(payload_ops))
                 break
+            # 旧版锚点没有 file_ops 字段：继续向前寻找最近一份可继承台账，
+            # 避免手动 /compact 写入无台账锚点后历史记录被整体清零。
     ops.merge(FileOps.from_dict(ctx.state.get("compaction_file_ops")))
     return ops
 
@@ -632,7 +651,9 @@ def compact_messages_if_needed(
 
     older = trimmed[:split_idx]
     recent = trimmed[split_idx:]
-    if not older:
+    if not older or not _has_compressible_messages(older):
+        # 切点之前只有交接单（或没有可见消息）时压缩零收益：不插入新锚点，
+        # 否则会形成 repeated compaction 的空转循环。
         ctx.state["compaction_cooldown_len"] = len(trimmed)
         _record_compaction_state(
             ctx,
@@ -647,12 +668,17 @@ def compact_messages_if_needed(
     split_turn = recent[0].role == "assistant"
     file_ops = _previous_file_ops(ctx).copy().record_messages(older)
     file_ops_payload = file_ops.to_dict()
-    summary = (llm_summary or "").strip() or build_deterministic_handoff(
-        older,
-        file_ops=file_ops,
-        split_turn=split_turn,
-        previous_summary=_previous_compaction_summary(ctx),
-    )
+    raw_summary = (llm_summary or "").strip()
+    if raw_summary:
+        # 异步 LLM 摘要同样补充分裂边界说明，与确定性交接单保持一致。
+        summary = f"{_SPLIT_TURN_NOTICE}{raw_summary}" if split_turn else raw_summary
+    else:
+        summary = build_deterministic_handoff(
+            older,
+            file_ops=file_ops,
+            split_turn=split_turn,
+            previous_summary=_previous_compaction_summary(ctx),
+        )
 
     branch: Sequence[Any] = []
     if ctx.session is not None:
@@ -777,7 +803,18 @@ async def async_compact_messages_if_needed(
 
     llm_summary: str | None = None
     older = list(messages[:split_idx])
-    if len(older) == 1 and older[0].metadata.get("compaction"):
+    if not _has_compressible_messages(older):
+        # 切点前只有交接单（或无可见消息）：回退同步路径记录 applied=False，
+        # 不向 JSONL 追加重复的压缩锚点。
+        return compact_messages_if_needed(
+            messages,
+            ctx,
+            high_ratio=high_ratio,
+            keep_recent_rounds=keep_recent_rounds,
+            keep_recent_tokens=keep_recent_tokens,
+            force=force,
+        )
+    if len(older) == 1 and _is_compaction_message(older[0]):
         raw_prev = _extract_handoff_text(older[0].text_content())
         if raw_prev:
             llm_summary = raw_prev
@@ -794,9 +831,12 @@ async def async_compact_messages_if_needed(
 
                     # 使用未 mask 的原始消息进行摘要，确保工具输出与报错完整保留。
                     prev_summary = ""
-                    if older and older[0].metadata.get("compaction"):
+                    if older and _is_compaction_message(older[0]):
                         prev_summary = _extract_handoff_text(older[0].text_content())
                         older = older[1:]
+                    if not prev_summary:
+                        # 消息内没有交接单时继承会话树上一压缩锚点的摘要，避免丢失前序目标。
+                        prev_summary = _previous_compaction_summary(ctx)
                     res = await compaction_mod.summarize(gw, prev_summary, older)
                     if res.text:
                         llm_summary = res.text

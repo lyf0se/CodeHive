@@ -126,10 +126,51 @@ async def compact_conversation(
                         first_kept_id = anchor.id
                     else:
                         first_kept_id = branch[-1].id
+
+                from app.agent.compaction.compaction import FileOps
+                from app.agent.session.tree import deserialize_message
+
+                # 手动 /compact 也必须延续文件台账：继承上一压缩锚点，并合并本次
+                # 被压缩区间消息的工具调用，避免下一次自动压缩因空锚点清零台账。
+                file_ops = FileOps()
+                previous_kept_id = ""
+                previous_anchor_idx = -1
+                for idx in range(len(branch) - 1, -1, -1):
+                    entry = branch[idx]
+                    if entry.kind != "compaction":
+                        continue
+                    if previous_anchor_idx < 0:
+                        previous_anchor_idx = idx
+                        previous_kept_id = str(entry.payload.get("first_kept_entry_id") or "")
+                    payload_ops = entry.payload.get("file_ops")
+                    if payload_ops:
+                        file_ops.merge(FileOps.from_dict(payload_ops))
+                        break
+                    # 旧版锚点没有 file_ops 字段：继续向前寻找最近一份可继承台账。
+                start_idx = 0
+                if previous_kept_id:
+                    start_idx = next(
+                        (i for i, e in enumerate(branch) if e.id == previous_kept_id),
+                        previous_anchor_idx + 1,
+                    )
+                elif previous_anchor_idx >= 0:
+                    start_idx = previous_anchor_idx + 1
+                end_idx = next(
+                    (i for i, e in enumerate(branch) if e.id == first_kept_id),
+                    len(branch),
+                )
+                compressed_messages = [
+                    deserialize_message(entry.payload["message"])
+                    for entry in branch[start_idx:end_idx]
+                    if entry.kind == "message" and isinstance(entry.payload.get("message"), dict)
+                ]
+                file_ops.record_messages(compressed_messages)
+
                 store.append_compaction(
                     summary=summary,
                     first_kept_entry_id=first_kept_id,
                     tokens_before=sum(approx_tokens(m.content or "") for m in messages),
+                    file_ops=file_ops.to_dict(),
                 )
         except Exception:
             pass

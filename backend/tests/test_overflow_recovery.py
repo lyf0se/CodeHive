@@ -584,6 +584,111 @@ async def test_silent_usage_overflow_recovers_after_compaction(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
+async def test_force_compaction_applied_does_not_write_back_next_mask_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-5：强制压缩成功后，下一轮 cooldown/mask 副本不得覆写主消息列表。"""
+    _session, messages, registry, extensions, ctx = _runtime_parts(tmp_path)
+    marker = "MASK_COPY_MARKER"
+
+    async def _fake_transform(
+        messages_arg: list[AgentMessage], _extensions: Any, ctx_arg: ExtensionContext
+    ) -> list[AgentMessage]:
+        if ctx_arg.state.get("force_compaction"):
+            ctx_arg.state["last_compaction"] = {
+                "applied": True,
+                "tokens_before": 100,
+                "tokens_after": 50,
+            }
+            ctx_arg.state["compacted_this_round"] = True
+            return [AgentMessage.user("COMPACTED_HANDOFF"), *messages_arg[-2:]]
+        # 模拟冷却期 / masked_only：仅返回本次请求用的 mask 副本。
+        return [AgentMessage.user(marker), *messages_arg[-2:]]
+
+    monkeypatch.setattr("app.agent.loop.transform_context", _fake_transform)
+    provider = _ScriptedProvider(
+        [
+            [
+                StreamError(
+                    error="LLM HTTP 400: prompt is too long: 999999 tokens > 200000 maximum",
+                    status_code=400,
+                )
+            ],
+            _end("恢复成功"),
+        ]
+    )
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=messages,
+            provider=provider,
+            registry=registry,
+            extensions=extensions,
+            ctx=ctx,
+        )
+    ]
+
+    assert len(provider.calls) == 2
+    assert any(isinstance(event, CompactionEvent) for event in events)
+    main_text = "\n".join(message.text_content() for message in messages)
+    assert marker not in main_text
+    assert "COMPACTED_HANDOFF" in main_text
+
+
+@pytest.mark.asyncio
+async def test_force_compaction_not_applied_keeps_main_messages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-5：no_cut_point 等 applied=False 的强制压缩绝不覆写主消息列表。"""
+    _session, messages, registry, extensions, ctx = _runtime_parts(tmp_path)
+    marker = "MASKED_FOR_THIS_REQUEST"
+
+    async def _fake_transform(
+        messages_arg: list[AgentMessage], _extensions: Any, ctx_arg: ExtensionContext
+    ) -> list[AgentMessage]:
+        if ctx_arg.state.get("force_compaction"):
+            ctx_arg.state["last_compaction"] = {
+                "applied": False,
+                "reason": "no_cut_point",
+            }
+            return [AgentMessage.user(marker), *messages_arg[-2:]]
+        return list(messages_arg)
+
+    monkeypatch.setattr("app.agent.loop.transform_context", _fake_transform)
+    provider = _ScriptedProvider(
+        [
+            [
+                StreamError(
+                    error="LLM HTTP 400: prompt is too long: 999999 tokens > 200000 maximum",
+                    status_code=400,
+                )
+            ],
+            _end("恢复成功"),
+        ]
+    )
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=messages,
+            provider=provider,
+            registry=registry,
+            extensions=extensions,
+            ctx=ctx,
+        )
+    ]
+
+    assert len(provider.calls) == 2
+    compactions = [event for event in events if isinstance(event, CompactionEvent)]
+    assert compactions and compactions[-1].applied is False
+    main_text = "\n".join(message.text_content() for message in messages)
+    assert marker not in main_text
+    # 原始历史（含首条用户目标）必须完整保留，不能被单次 mask 副本替换。
+    assert "修复支付模块并补全测试" in main_text
+
+
+@pytest.mark.asyncio
 async def test_agent_runtime_persists_context_edit_to_jsonl(tmp_path: Path) -> None:
     path = tmp_path / "sessions" / "conv.jsonl"
     store = JsonlSessionStore(path, session_id="conv")

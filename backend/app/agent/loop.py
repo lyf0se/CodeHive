@@ -383,7 +383,14 @@ async def run_agent_loop(
                 _append_context_edit(message.id)
 
     async def _force_compaction() -> dict[str, Any]:
-        """通过 context 扩展链执行强制压缩，并把压缩后消息写回主列表。"""
+        """通过 context 扩展链执行强制压缩，仅真实压缩时才写回主消息列表。
+
+        cooldown / ``masked_only`` / ``no_cut_point`` 等路径返回的只是本次请求
+        用的 mask 副本（``applied=False``），绝不能覆写主 ``messages``，否则
+        折叠文本会被永久折叠进会话并污染后续轮次。只有扩展明确报告
+        ``applied=True`` 且本轮置位 ``compacted_this_round`` 时才写回，并同时
+        清掉该标记，避免下一轮误把 mask 副本当成已压缩结果写回。
+        """
         if ctx is None or extensions is None:
             return {"applied": False, "reason": "no_extension"}
         ctx.state.pop("last_compaction", None)
@@ -392,8 +399,11 @@ async def run_agent_loop(
             compacted = await transform_context(messages, extensions, ctx)
         finally:
             ctx.state.pop("force_compaction", None)
-        messages[:] = compacted
-        return dict(ctx.state.pop("last_compaction", {}) or {})
+        info = dict(ctx.state.pop("last_compaction", {}) or {})
+        compacted_this_round = bool(ctx.state.pop("compacted_this_round", False))
+        if bool(info.get("applied")) and compacted_this_round:
+            messages[:] = compacted
+        return info
 
     def _resolve_pending_auto_retry(status: str, error: str = "") -> list[AgentEvent]:
         """结束当前挂起的自动重试生命周期，返回待发送事件。"""
