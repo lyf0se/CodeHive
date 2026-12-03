@@ -402,7 +402,16 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
       );
     };
 
+    /** 只有同时带 message_id 与 conversation_id 的 done 才是可安全落库的完整载荷。 */
+    const isCompleteDone = (
+      done: ChatStreamDone | null | undefined,
+    ): done is ChatStreamDone =>
+      Boolean(done?.message_id && done?.conversation_id);
+
     const finalizeAssistantMessage = (done: ChatStreamDone) => {
+      // 不完整的 done（如 `data: null` 归一化后的 {}）不得写入会话 / 消息状态，
+      // 否则会把 conversationId、消息 id、citations 等字段覆盖成 undefined。
+      if (!isCompleteDone(done)) return;
       const targetId = currentAssistantId;
       const turnStartedAt = currentStartedAt;
       if (targetId && done.message_id && targetId !== done.message_id) {
@@ -640,21 +649,20 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
         );
       },
       onTurnDone: (done) => {
+        // 旧流迟到事件（stop / 新建会话 / 切换会话之后）不得再写消息与会话状态。
+        if (!isLiveStream()) return;
         // 提示条只在当前回合内有效：回合结束即清空，避免 follow_up 多轮时跨轮残留。
-        // 仅活跃流可写共享提示状态，旧流迟到事件不得擦除新流刚展示的提示。
-        if (isLiveStream()) {
-          setCompaction(null);
-          setAutoRetry(null);
-        }
+        setCompaction(null);
+        setAutoRetry(null);
         finalizeAssistantMessage(done);
       },
       onTurnStart: (payload) => {
+        // 旧流迟到的新轮事件同样不得写入，避免污染当前会话的消息列表。
+        if (!isLiveStream()) return;
         // 新一轮开始同样清空上一轮提示（与重连只回放 active_turn_start_seq 之后的
         // 事件语义一致：新一轮不会继承旧轮次的压缩/重试提示）。
-        if (isLiveStream()) {
-          setCompaction(null);
-          setAutoRetry(null);
-        }
+        setCompaction(null);
+        setAutoRetry(null);
         // follow_up 开启新一轮：在队列追加的用户消息末尾创建独立的新助手占位气泡。
         const nextAssistantId = crypto.randomUUID();
         for (const uid of payload?.user_message_ids ?? []) {
@@ -671,7 +679,12 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
       onDone: (done) => {
         finished = true;
         lastEventIdRef.current = null;
-        finalizeAssistantMessage(done);
+        if (isCompleteDone(done)) {
+          finalizeAssistantMessage(done);
+        } else {
+          // 不完整 done 无法安全落库：按流提前结束收尾，避免气泡永远停在 streaming。
+          settle();
+        }
       },
     };
 

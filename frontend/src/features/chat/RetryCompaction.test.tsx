@@ -7,6 +7,7 @@ import { useLocaleStore } from "@/i18n";
 import {
   _consumeChatStreamResponse,
   api,
+  type ChatStreamDone,
   type ChatStreamHandlers,
 } from "@/lib/api";
 import { CompactionHint } from "./CompactionHint";
@@ -501,6 +502,72 @@ describe("useChatSession 消费 retry / compaction", () => {
     });
   });
 
+  it("onTurnDone / onDone 收到不完整载荷时保留会话与消息状态且不抛异常", async () => {
+    const { result, getHandlers, finish } = setupStreaming();
+    await waitFor(() => expect(getHandlers()).toBeDefined());
+
+    act(() => {
+      getHandlers().onDelta?.("部分回答");
+    });
+    const beforeId = result.current.messages.at(-1)!.id;
+    expect(result.current.conversationId).toBeNull();
+
+    // data: null 归一化后的 {} 不得覆盖 conversationId / 消息 id / content。
+    expect(() => {
+      act(() => {
+        getHandlers().onTurnDone?.({} as ChatStreamDone);
+      });
+    }).not.toThrow();
+    expect(result.current.conversationId).toBeNull();
+    expect(result.current.messages.at(-1)).toMatchObject({
+      id: beforeId,
+      content: "部分回答",
+      streaming: true,
+    });
+
+    // 不完整 done 走 settle 收尾：气泡不残留 streaming，id 与内容不被改写。
+    expect(() => {
+      act(() => {
+        getHandlers().onDone?.({} as ChatStreamDone);
+      });
+    }).not.toThrow();
+    expect(result.current.conversationId).toBeNull();
+    expect(result.current.messages.at(-1)).toMatchObject({
+      id: beforeId,
+      content: "部分回答",
+      streaming: false,
+      failed: true,
+    });
+
+    await act(async () => {
+      await finish();
+    });
+  });
+
+  it("新建会话后旧流迟到的 turn_done / turn_start 不写入消息与会话状态", async () => {
+    const { result, getHandlers } = setupStreaming();
+    await waitFor(() => expect(getHandlers()).toBeDefined());
+
+    act(() => {
+      result.current.startNewSession();
+    });
+    expect(result.current.messages).toHaveLength(0);
+    expect(result.current.conversationId).toBeNull();
+
+    act(() => {
+      getHandlers().onTurnDone?.({
+        conversation_id: "conv-old",
+        message_id: "m-old",
+        citations: [],
+        content: "旧回答",
+      });
+      getHandlers().onTurnStart?.({ turn_index: 2, user_message_ids: ["u-old"] });
+    });
+
+    expect(result.current.messages).toHaveLength(0);
+    expect(result.current.conversationId).toBeNull();
+  });
+
   it("abort 后清空 compaction，旧流迟到的事件被守卫忽略", async () => {
     const { result, getHandlers } = setupStreaming();
     await waitFor(() => expect(getHandlers()).toBeDefined());
@@ -693,6 +760,119 @@ describe("useChatSession 消费 retry / compaction", () => {
       await openPromise;
     });
     await waitFor(() => expect(result.current.compaction).toBeNull());
+  });
+
+  it("重连按 active_turn_start_seq 增量回放：turn_start 开新轮创建独立气泡并清空提示", async () => {
+    vi.spyOn(api, "messages").mockResolvedValue([
+      {
+        id: "u-1",
+        role: "user",
+        content: "第一问",
+        citations: [],
+        created_at: "2026-12-01T00:00:00Z",
+      },
+      {
+        id: "a-1",
+        role: "assistant",
+        content: "第一答",
+        citations: [],
+        created_at: "2026-12-01T00:00:01Z",
+      },
+      {
+        id: "u-2",
+        role: "user",
+        content: "追问",
+        citations: [],
+        created_at: "2026-12-01T00:00:02Z",
+      },
+    ]);
+    vi.spyOn(api, "conversationStatus").mockResolvedValue({
+      running: true,
+      finished: false,
+      last_seq: 9,
+      active_turn_start_seq: 7,
+      active_user_message_id: "u-2",
+      pending_interactions: [],
+    });
+    let reconnectHandlers: ChatStreamHandlers | undefined;
+    let release!: () => void;
+    const reconnectSpy = vi.spyOn(api, "reconnectConversationStream").mockImplementation(
+      async (_ws, _conv, handlers) => {
+        reconnectHandlers = handlers;
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      },
+    );
+
+    const { result } = renderHook(() => useChatSession("ws-1"), {
+      wrapper: createTestWrapper(),
+    });
+    let openPromise!: Promise<boolean>;
+    act(() => {
+      openPromise = result.current.openConversation("conv-r");
+    });
+    await waitFor(() => expect(reconnectHandlers).toBeDefined());
+
+    // 只回放活跃轮次起点之后的事件，避免把更早轮次重复灌入。
+    expect(reconnectSpy).toHaveBeenCalledWith(
+      "ws-1",
+      "conv-r",
+      expect.objectContaining({ afterSeq: 7 }),
+    );
+
+    act(() => {
+      reconnectHandlers!.onCompaction?.({
+        status: "start",
+        reason: "overflow",
+        applied: false,
+        tokens_before: 1200,
+        tokens_after: 0,
+        detail: "",
+      });
+    });
+    expect(result.current.compaction).not.toBeNull();
+    const placeholder = result.current.messages.at(-1)!;
+    expect(placeholder).toMatchObject({ role: "assistant", streaming: true });
+
+    // 回放中的 turn_done 结算活跃轮次，随后 turn_start 开启下一轮。
+    act(() => {
+      reconnectHandlers!.onTurnDone?.({
+        conversation_id: "conv-r",
+        message_id: "a-2",
+        citations: [],
+        content: "第二轮回答",
+      });
+    });
+    expect(result.current.compaction).toBeNull();
+    act(() => {
+      reconnectHandlers!.onTurnStart?.({ turn_index: 3, user_message_ids: ["u-3"] });
+    });
+    expect(result.current.compaction).toBeNull();
+    const assistants = result.current.messages.filter(
+      (item) => item.role === "assistant",
+    );
+    // a-1 历史 + 已结算的 a-2 + 新轮 streaming 气泡。
+    expect(assistants.map((item) => item.id)).toEqual([
+      "a-1",
+      "a-2",
+      expect.any(String),
+    ]);
+    const freshBubble = assistants.at(-1)!;
+    expect(freshBubble.id).not.toBe(placeholder.id);
+    expect(freshBubble.streaming).toBe(true);
+    expect(result.current.messages.at(-1)!.id).toBe(freshBubble.id);
+
+    // 不完整 done 收尾，避免气泡停在 streaming。
+    act(() => {
+      reconnectHandlers!.onDone?.({} as ChatStreamDone);
+    });
+    expect(result.current.messages.some((item) => item.streaming)).toBe(false);
+
+    release();
+    await act(async () => {
+      await openPromise;
+    });
   });
 
   it("auto_retry_start 清空半截正文并保留已完成的 tool / think 步骤", async () => {
