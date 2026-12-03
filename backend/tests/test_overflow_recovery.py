@@ -924,3 +924,100 @@ async def test_regular_high_watermark_compaction_emits_events(tmp_path: Path) ->
     assert compactions[-1].applied is True
     # 结束事件必须消费 last_compaction，不留残留污染下一次 transform_context。
     assert "last_compaction" not in ctx.state
+
+
+class _AbortInForcedSummaryProvider(ModelProvider):
+    """首轮返回工具调用，末轮强汇总时中断且不产出 StreamEnd。"""
+
+    def __init__(self, abort_event: Any) -> None:
+        self.abort_event = abort_event
+        self.calls = 0
+
+    async def stream(
+        self, _messages: Sequence[LLMMessage], **_kwargs: Any
+    ) -> AsyncIterator[StreamEvent]:
+        self.calls += 1
+        if self.calls == 1:
+            for event in _end(
+                "调用工具",
+                tool_calls=[
+                    ToolCallBlock(id="abort-sum", name="read_file", arguments={"path": "a.py"})
+                ],
+            ):
+                yield event
+            return
+        # 末轮 tool_choice=none 的强制汇总：中断后断流，无 completion event。
+        self.abort_event.set()
+        yield TextDelta(delta="半截汇总")
+
+
+@pytest.mark.asyncio
+async def test_forced_summary_drop_prefers_abort_over_error() -> None:
+    """S1-R5-1：末轮强汇总断流且已中断时必须以 aborted 收口。"""
+    import asyncio
+
+    abort_event = asyncio.Event()
+    provider = _AbortInForcedSummaryProvider(abort_event)
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=[AgentMessage.user("hi")],
+            provider=provider,
+            registry=ToolRegistry(),
+            max_rounds=1,
+            abort_event=abort_event,
+        )
+    ]
+
+    assert provider.calls == 2
+    assert not any(isinstance(event, ErrorEvent) for event in events)
+    assert isinstance(events[-1], AgentEndEvent)
+    assert events[-1].aborted is True
+
+
+class _AbortWithOverflowUsageProvider(ModelProvider):
+    """流式返回正常 stop 但 usage 超窗，同时在产出 StreamEnd 前触发中断。"""
+
+    def __init__(self, abort_event: Any) -> None:
+        self.abort_event = abort_event
+        self.calls = 0
+
+    async def stream(
+        self, _messages: Sequence[LLMMessage], **_kwargs: Any
+    ) -> AsyncIterator[StreamEvent]:
+        self.calls += 1
+        self.abort_event.set()
+        for event in _end(
+            "中断时的超窗响应",
+            usage=Usage(input_tokens=2000, output_tokens=5),
+        ):
+            yield event
+
+
+@pytest.mark.asyncio
+async def test_silent_overflow_check_excludes_aborted_state(tmp_path: Path) -> None:
+    """S1-R5-2：中断瞬间伴随超窗 usage 不得误触发压缩与重试事件。"""
+    import asyncio
+
+    abort_event = asyncio.Event()
+    provider = _AbortWithOverflowUsageProvider(abort_event)
+    _session, messages, registry, extensions, ctx = _runtime_parts(tmp_path)
+    # 确保 ctx 窗口远小于 usage，若未排除中断态必走静默超窗恢复分支。
+    assert int(ctx.context_window_tokens or 0) <= 1000
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=messages,
+            provider=provider,
+            registry=registry,
+            extensions=extensions,
+            ctx=ctx,
+            abort_event=abort_event,
+        )
+    ]
+
+    assert provider.calls == 1
+    assert not any(isinstance(event, (CompactionEvent, RetryEvent)) for event in events)
+    assert isinstance(events[-1], AgentEndEvent)
+    assert events[-1].aborted is True

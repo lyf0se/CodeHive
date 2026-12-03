@@ -1068,11 +1068,18 @@ async def run_agent_loop(
                     desired_max_output,
                 ):
                     recovery_reason = "length"
-                elif ctx is not None and is_silent_context_overflow(
-                    stream_end.usage,
-                    int(ctx.context_window_tokens or 0),
-                    target_protocol,
+                elif (
+                    stream_end.stop_reason != "aborted"
+                    and not (abort_event is not None and abort_event.is_set())
+                    and ctx is not None
+                    and is_silent_context_overflow(
+                        stream_end.usage,
+                        int(ctx.context_window_tokens or 0),
+                        target_protocol,
+                    )
                 ):
+                    # S1-R5：中断态必须先排除，否则中断瞬间伴随超窗 usage 会
+                    # 误触发 _force_compaction + CompactionEvent + RetryEvent。
                     recovery_reason = "overflow"
                 if recovery_reason:
                     _record_msg(assistant_msg)
@@ -1422,6 +1429,17 @@ async def run_agent_loop(
                         yield AgentEndEvent(total_usage=total_usage, aborted=False)
                         return
                     if force_end is None:
+                        # S1-R5：中断优先于断流错误——中断瞬间末轮强汇总断流时
+                        # 必须以 aborted=True 收口，不得误发 ErrorEvent 与
+                        # AgentEndEvent(aborted=False)。
+                        if abort_event is not None and abort_event.is_set():
+                            if extensions is not None and ctx is not None:
+                                await extensions.emit_turn_end(turn_messages, ctx)
+                            yield TurnEndEvent(
+                                turn_index=turn_index, usage=turn_usage, messages=turn_messages
+                            )
+                            yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                            return
                         yield ErrorEvent(error="model stream ended without completion event")
                         if extensions is not None and ctx is not None:
                             await extensions.emit_turn_end(turn_messages, ctx)
