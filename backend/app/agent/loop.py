@@ -352,6 +352,7 @@ async def run_agent_loop(
     _overflow_recovery_attempted = False
     auto_retry_attempt = 0
     pending_auto_retry: int | None = None
+    last_auto_retry_outcome = "exhausted"
 
     def _record_msg(msg: AgentMessage) -> None:
         messages.append(msg)
@@ -407,37 +408,41 @@ async def run_agent_loop(
 
     async def _schedule_auto_retry(
         reason: str, retry_after_s: float = 0.0
-    ) -> tuple[list[AgentEvent], str]:
-        """计划一次可中断自动重试，返回 ``(事件, 结果)``。
+    ) -> AsyncIterator[AgentEvent]:
+        """计划一次可中断自动重试，按生命周期顺序即时产出事件。
 
-        结果取值：``retrying``（退避完成，等待下一轮请求）、``aborted``
-        （等待期间用户停止）、``exhausted``（重试预算耗尽）。
+        事件顺序契约（退避期间前端不再盲区）：
+        1. 若上一次重试仍挂起，先产出 ``AutoRetryEndEvent(status="failed")`` 结算它；
+        2. 预算未耗尽时立即产出 ``AutoRetryStartEvent`` 并登记 ``pending_auto_retry``，
+           **随后**才进入可中断退避睡眠，保证 SSE 在等待前就推送重试提示与倒计时；
+        3. 睡眠期间被中断时即时产出 ``AutoRetryEndEvent(status="aborted")``。
+
+        结果写入外层 ``last_auto_retry_outcome``：``retrying``（退避完成，等待
+        下一轮请求）、``aborted``（等待期间用户停止）、``exhausted``（预算耗尽）。
         """
-        nonlocal auto_retry_attempt, pending_auto_retry
-        events: list[AgentEvent] = []
+        nonlocal auto_retry_attempt, pending_auto_retry, last_auto_retry_outcome
+        last_auto_retry_outcome = "exhausted"
         if pending_auto_retry is not None:
             # 上一次重试也失败了：先结算它的生命周期，再决定是否继续。
-            events.append(
-                AutoRetryEndEvent(attempt=pending_auto_retry, status="failed", error=reason)
-            )
+            yield AutoRetryEndEvent(attempt=pending_auto_retry, status="failed", error=reason)
             pending_auto_retry = None
         if auto_retry_attempt >= _MAX_AUTO_RETRIES:
-            return events, "exhausted"
+            return
         auto_retry_attempt += 1
         delay_s = retry_delay_seconds(auto_retry_attempt, retry_after_s)
-        events.append(
-            AutoRetryStartEvent(
-                attempt=auto_retry_attempt,
-                max_attempts=_MAX_AUTO_RETRIES,
-                delay_s=delay_s,
-                reason=reason,
-            )
+        pending_auto_retry = auto_retry_attempt
+        yield AutoRetryStartEvent(
+            attempt=auto_retry_attempt,
+            max_attempts=_MAX_AUTO_RETRIES,
+            delay_s=delay_s,
+            reason=reason,
         )
         if await _abortable_sleep(delay_s, abort_event):
-            events.append(AutoRetryEndEvent(attempt=auto_retry_attempt, status="aborted"))
-            return events, "aborted"
-        pending_auto_retry = auto_retry_attempt
-        return events, "retrying"
+            pending_auto_retry = None
+            yield AutoRetryEndEvent(attempt=auto_retry_attempt, status="aborted")
+            last_auto_retry_outcome = "aborted"
+            return
+        last_auto_retry_outcome = "retrying"
 
     async def _fail_truncated_calls(
         calls: Sequence[ToolCallBlock],
@@ -648,12 +653,11 @@ async def run_agent_loop(
                             )
                             yield AgentEndEvent(total_usage=total_usage, aborted=False)
                             return
-                        retry_events, retry_outcome = await _schedule_auto_retry(
+                        async for retry_event in _schedule_auto_retry(
                             stream_err.error, stream_err.retry_after_s
-                        )
-                        for event in retry_events:
-                            yield event
-                        if retry_outcome == "aborted":
+                        ):
+                            yield retry_event
+                        if last_auto_retry_outcome == "aborted":
                             yield TurnEndEvent(
                                 turn_index=turn_index,
                                 usage=turn_usage,
@@ -661,7 +665,7 @@ async def run_agent_loop(
                             )
                             yield AgentEndEvent(total_usage=total_usage, aborted=True)
                             return
-                        if retry_outcome == "retrying":
+                        if last_auto_retry_outcome == "retrying":
                             continue
                     terminal_status = "aborted" if stream_err.error == "aborted" else "failed"
                     for event in _resolve_pending_auto_retry(terminal_status, stream_err.error):
@@ -701,10 +705,9 @@ async def run_agent_loop(
                         )
                         yield AgentEndEvent(total_usage=total_usage, aborted=False)
                         return
-                    retry_events, retry_outcome = await _schedule_auto_retry(stream_drop_reason)
-                    for event in retry_events:
-                        yield event
-                    if retry_outcome == "aborted":
+                    async for retry_event in _schedule_auto_retry(stream_drop_reason):
+                        yield retry_event
+                    if last_auto_retry_outcome == "aborted":
                         yield TurnEndEvent(
                             turn_index=turn_index,
                             usage=turn_usage,
@@ -712,7 +715,7 @@ async def run_agent_loop(
                         )
                         yield AgentEndEvent(total_usage=total_usage, aborted=True)
                         return
-                    if retry_outcome == "retrying":
+                    if last_auto_retry_outcome == "retrying":
                         continue
                     for event in _resolve_pending_auto_retry("failed", stream_drop_reason):
                         yield event
@@ -751,10 +754,9 @@ async def run_agent_loop(
                         )
                         yield AgentEndEvent(total_usage=total_usage, aborted=False)
                         return
-                    retry_events, retry_outcome = await _schedule_auto_retry(provider_error_reason)
-                    for event in retry_events:
-                        yield event
-                    if retry_outcome == "aborted":
+                    async for retry_event in _schedule_auto_retry(provider_error_reason):
+                        yield retry_event
+                    if last_auto_retry_outcome == "aborted":
                         yield TurnEndEvent(
                             turn_index=turn_index,
                             usage=turn_usage,
@@ -762,7 +764,7 @@ async def run_agent_loop(
                         )
                         yield AgentEndEvent(total_usage=total_usage, aborted=True)
                         return
-                    if retry_outcome == "retrying":
+                    if last_auto_retry_outcome == "retrying":
                         continue
                     for event in _resolve_pending_auto_retry("failed", provider_error_reason):
                         yield event
