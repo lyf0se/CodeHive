@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.ai.types import ImageBlock
 from app.core.security import redact_secrets
 
 DEFAULT_MAX_OUTPUT_CHARS = 8000
@@ -80,6 +81,8 @@ class ToolExecutionResult:
     content: str
     is_error: bool = False
     details: dict[str, Any] = field(default_factory=dict)
+    # 工具产出的图片内容块，由循环层写入 ToolResultBlock 并随多模态工具结果回传模型。
+    images: tuple[ImageBlock, ...] = ()
 
     @classmethod
     def ok_json(

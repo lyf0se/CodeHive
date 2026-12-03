@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from app.ai.types import AgentMessage, LLMMessage, ThinkingBlock, ToolCallBlock
+from app.ai.types import AgentMessage, ImageBlock, LLMMessage, ThinkingBlock, ToolCallBlock
 
 _SAFE_CALL_ID_RE = re.compile(r"[^A-Za-z0-9_-]")
 
@@ -206,13 +206,23 @@ def convert_to_llm(
         for orig_call, norm_call in zip(calls, normalized_calls, strict=True):
             tr = results_by_id.get(norm_call.id) or results_by_id.get(orig_call.id)
             if tr is not None:
+                tool_content = tr.content
+                tool_images: tuple[ImageBlock, ...] = tuple(img for img in tr.images if img.data)
+                if tool_images and not supports_vision:
+                    # 非视觉模型：明确提示图片被省略，避免静默丢失或多模态协议报错。
+                    placeholders = " ".join(
+                        f"[工具图片已省略: {img.name or img.mime_type}]" for img in tool_images
+                    )
+                    tool_content = f"{tool_content}\n{placeholders}".strip() if tool_content else placeholders
+                    tool_images = ()
                 out.append(
                     LLMMessage(
                         role="tool",
-                        content=tr.content,
+                        content=tool_content,
                         tool_call_id=norm_call.id,
                         tool_name=tr.tool_name or norm_call.name,
                         is_error=tr.is_error,
+                        tool_images=tool_images,
                     )
                 )
             else:

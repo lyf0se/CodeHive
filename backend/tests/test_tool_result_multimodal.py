@@ -1,0 +1,222 @@
+"""工具结果多模态：read_file 读图、ToolResultBlock 图片通道与三协议转换/降级测试。"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+
+from PIL import Image
+
+from app.agent.pipeline import convert_to_llm
+from app.agent.session.tree import deserialize_block, serialize_block
+from app.agent.tools.core_tools import create_core_tools
+from app.agent.tools.image import detect_image_mime, process_image
+from app.ai.stream import (
+    _to_anthropic_messages,
+    _to_openai_messages,
+    _to_responses_input,
+    estimate_messages_tokens,
+)
+from app.ai.types import AgentMessage, ImageBlock, LLMMessage, ToolCallBlock, ToolResultBlock
+
+
+def _png_bytes(size: tuple[int, int] = (4, 4)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, (30, 90, 200)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class _Ctx:
+    """最小执行上下文：只提供工作区根与视觉能力标记。"""
+
+    def __init__(self, root, *, supports_vision: bool = True):
+        self.workspace_root = root
+        self.state = {"supports_vision": supports_vision}
+
+
+def _read_tool():
+    return next(tool for tool in create_core_tools() if tool.name == "read_file")
+
+
+async def test_read_file_image_magic_and_multimodal_result(tmp_path) -> None:
+    """read_file 识别真实 PNG 魔数，返回图片块与缩放说明。"""
+    (tmp_path / "shot.png").write_bytes(_png_bytes((3000, 1500)))
+    result = await _read_tool().execute({"path": "shot.png"}, _Ctx(tmp_path))
+
+    assert result.is_error is False
+    assert len(result.images) == 1
+    payload = json.loads(result.content)
+    assert payload["ok"] is True and payload["image"] is True
+    assert payload["mime_type"] == "image/png"
+    assert "original 3000x1500" in payload["note"]
+    image = Image.open(io.BytesIO(base64.b64decode(result.images[0].data)))
+    assert max(image.size) <= 2000
+    assert result.images[0].name == "shot.png"
+
+
+async def test_read_file_image_non_vision_model_gets_explicit_hint(tmp_path) -> None:
+    """非视觉模型读取图片时返回明确提示，且不含图片块。"""
+    (tmp_path / "shot.png").write_bytes(_png_bytes())
+    result = await _read_tool().execute({"path": "shot.png"}, _Ctx(tmp_path, supports_vision=False))
+
+    assert result.is_error is True
+    assert result.images == ()
+    assert "不支持图片" in result.content
+
+
+async def test_read_file_rejects_fake_image_and_binary(tmp_path) -> None:
+    """伪造图片魔数与真实二进制仍按原安全策略拒绝。"""
+    (tmp_path / "fake.png").write_bytes(b"not-a-real-png")
+    fake = await _read_tool().execute({"path": "fake.png"}, _Ctx(tmp_path))
+    # 伪造 PNG 魔数不匹配，按普通文本读取，不注入图片块。
+    assert fake.is_error is False and fake.images == ()
+
+    (tmp_path / "binary.bin").write_bytes(b"\x00\x01\x02\xff")
+    binary = await _read_tool().execute({"path": "binary.bin"}, _Ctx(tmp_path))
+    assert binary.is_error is True and "binary file cannot be read" in binary.content
+
+    (tmp_path / "real.txt").write_bytes(b"plain text\nsecond line\n")
+    text = await _read_tool().execute({"path": "real.txt"}, _Ctx(tmp_path))
+    assert text.is_error is False and not text.images
+    assert "second line" in text.content
+
+
+def test_detect_image_mime_and_processing_failure() -> None:
+    """魔数识别四种格式，非图片/损坏图片返回明确降级文本。"""
+    assert detect_image_mime(_png_bytes()) == "image/png"
+    assert detect_image_mime(b"\xff\xd8\xff" + b"\x00" * 16) == "image/jpeg"
+    assert detect_image_mime(b"GIF89a" + b"\x00" * 16) == "image/gif"
+    assert detect_image_mime(b"RIFF\x00\x00\x00\x00WEBP" + b"\x00" * 16) == "image/webp"
+    assert detect_image_mime(b"plain text") is None
+
+    failed = process_image(b"not-an-image", "x.png")
+    assert not failed.ok and "图片已省略" in failed.message
+
+
+def _tool_result_message(*, is_error: bool = False) -> AgentMessage:
+    return AgentMessage.tool_result(
+        tool_call_id="call_read",
+        tool_name="read_file",
+        content='{"ok": true, "image": true}',
+        is_error=is_error,
+        images=[
+            ImageBlock(
+                mime_type="image/png",
+                data=base64.b64encode(_png_bytes()).decode("ascii"),
+                name="shot.png",
+            )
+        ],
+    )
+
+
+def _with_tool_call(msg: AgentMessage) -> list[AgentMessage]:
+    return [
+        AgentMessage.assistant(
+            tool_calls=[
+                ToolCallBlock(
+                    id="call_read", name="read_file", arguments={"path": "shot.png"}
+                )
+            ]
+        ),
+        msg,
+    ]
+
+
+def test_convert_to_llm_tool_images_and_non_vision_fallback() -> None:
+    """convert_to_llm 将工具结果图片写入 tool_images，非视觉模型降级为文本占位。"""
+    vision = convert_to_llm(_with_tool_call(_tool_result_message()), supports_vision=True)
+    tool_msg = next(m for m in vision if m.role == "tool")
+    assert len(tool_msg.tool_images) == 1
+    assert tool_msg.tool_images[0].name == "shot.png"
+    assert tool_msg.content == '{"ok": true, "image": true}'
+
+    text_only = convert_to_llm(_with_tool_call(_tool_result_message()), supports_vision=False)
+    tool_msg = next(m for m in text_only if m.role == "tool")
+    assert tool_msg.tool_images == ()
+    assert "[工具图片已省略: shot.png]" in tool_msg.content
+
+
+def test_anthropic_tool_result_image_block_and_error_split() -> None:
+    """Anthropic 成功结果内联 image block，错误结果拆出到后续 user 消息。"""
+    img = ImageBlock(mime_type="image/png", data=base64.b64encode(_png_bytes()).decode("ascii"))
+    success = _to_anthropic_messages(
+        [LLMMessage(role="tool", tool_call_id="t1", tool_name="read_file", content="done", tool_images=(img,))]
+    )
+    content = success[0]["content"]
+    assert content[0]["type"] == "tool_result"
+    assert content[0]["content"][0] == {"type": "text", "text": "done"}
+    assert content[0]["content"][1]["type"] == "image"
+    assert content[0]["content"][1]["source"]["media_type"] == "image/png"
+
+    error = _to_anthropic_messages(
+        [
+            LLMMessage(
+                role="tool",
+                tool_call_id="t2",
+                tool_name="read_file",
+                content="failed",
+                is_error=True,
+                tool_images=(img,),
+            )
+        ]
+    )
+    assert error[0]["content"][0]["is_error"] is True
+    assert all(block.get("type") != "image" for block in error[0]["content"][0]["content"])
+    assert error[1]["role"] == "user"
+    assert any(block.get("type") == "image" for block in error[1]["content"])
+
+
+def test_openai_tool_result_image_degrades_to_followup_user_message() -> None:
+    """OpenAI Chat Completions 工具结果图片拆到后续 user 消息。"""
+    img = ImageBlock(mime_type="image/png", data=base64.b64encode(_png_bytes()).decode("ascii"))
+    out = _to_openai_messages(
+        [LLMMessage(role="tool", tool_call_id="t1", tool_name="read_file", content="", tool_images=(img,))],
+        system_prompt="",
+    )
+    assert out[0] == {"role": "tool", "tool_call_id": "t1", "content": "(see attached image)"}
+    assert out[1]["role"] == "user"
+    assert out[1]["content"][1]["type"] == "image_url"
+
+
+def test_responses_tool_result_inline_image() -> None:
+    """Responses function_call_output.output 内联 input_image。"""
+    img = ImageBlock(mime_type="image/png", data=base64.b64encode(_png_bytes()).decode("ascii"))
+    out = _to_responses_input(
+        [LLMMessage(role="tool", tool_call_id="t1", tool_name="read_file", content="done", tool_images=(img,))]
+    )
+    assert out[0]["type"] == "function_call_output"
+    assert out[0]["output"][0] == {"type": "input_text", "text": "done"}
+    assert out[0]["output"][1]["type"] == "input_image"
+    assert out[0]["output"][1]["detail"] == "auto"
+
+
+def test_token_estimation_counts_tool_images() -> None:
+    """Token 估算把工具结果图片计入视觉预算。"""
+    img = ImageBlock(mime_type="image/png", data=base64.b64encode(_png_bytes()).decode("ascii"))
+    base = estimate_messages_tokens([LLMMessage(role="tool", content="done")])
+    with_image = estimate_messages_tokens(
+        [LLMMessage(role="tool", content="done", tool_images=(img,))]
+    )
+    assert with_image >= base + 1024
+
+
+def test_tool_result_block_session_tree_roundtrip() -> None:
+    """会话树序列化保留工具结果图片元信息，不落 base64 数据。"""
+    img = ImageBlock(
+        mime_type="image/png",
+        data=base64.b64encode(_png_bytes()).decode("ascii"),
+        name="shot.png",
+    )
+    block = ToolResultBlock(
+        tool_call_id="t1", tool_name="read_file", content="done", images=(img,)
+    )
+    raw = serialize_block(block)
+    assert raw["images"] == [{"mime_type": "image/png", "name": "shot.png", "attachment_id": ""}]
+    assert "data" not in str(raw)
+
+    restored = deserialize_block(raw)
+    assert isinstance(restored, ToolResultBlock)
+    assert len(restored.images) == 1
+    assert restored.images[0].mime_type == "image/png"
+    assert restored.images[0].data == ""

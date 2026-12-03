@@ -248,6 +248,7 @@ async def _execute_single_tool(
                         content=exec_res.content,
                         is_error=exec_res.is_error,
                         details=dict(exec_res.details),
+                        images=tuple(getattr(exec_res, "images", ()) or ()),
                     )
                 except asyncio.CancelledError:
                     raise

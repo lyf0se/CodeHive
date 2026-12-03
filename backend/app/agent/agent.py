@@ -265,6 +265,8 @@ class AgentRuntime:
                     supports_vision = bool(getattr(caps, "supports_vision", True))
             except Exception:
                 supports_vision = True
+            # 工具执行期读取视觉能力：read_file 读图时据此返回明确的“不支持图片”提示。
+            ctx.state["supports_vision"] = supports_vision
 
             # 若本轮模型或思考深度较会话树上一条记录发生变化，写入不可变审计节点（对齐 Pi SessionTree）
             if target_provider and target_model:
