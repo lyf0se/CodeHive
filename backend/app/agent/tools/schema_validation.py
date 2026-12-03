@@ -360,8 +360,14 @@ def _validate_array(
                 )
             )
             return value
-        # 单值自动包装成单元素数组是模型高频错误，直接强转。
-        value = [value]
+        # 先复用 _coerce_type 的安全解析：JSON 数组串（如 '["a.py", "b.py"]'）
+        # 应还原为多元素列表，而不是整体被包成单元素数组（S1-R4）。
+        coerced = _coerce_type(value, "array")
+        if coerced is not _MISSING:
+            value = coerced
+        else:
+            # 单值自动包装成单元素数组是模型高频错误，兜底强转。
+            value = [value]
     result: list[Any] = []
     for index, item in enumerate(value):
         item_node = node.tuple_items[index] if index < len(node.tuple_items) else node.items
@@ -531,11 +537,13 @@ def _matches_type(value: Any, type_name: str) -> bool:
             isinstance(value, float) and value.is_integer()
         )
     if type_name == "number":
-        return (
-            isinstance(value, (int, float))
-            and not isinstance(value, bool)
-            and math.isfinite(float(value))
-        )
+        if isinstance(value, bool):
+            return False
+        # int 直接接受，绝不调用 float()：超大整数（如 10**400）会在 float()
+        # 处抛 OverflowError；只有 float 才需要 isfinite 排除 NaN/Inf（S1-R4）。
+        if isinstance(value, int):
+            return True
+        return isinstance(value, float) and math.isfinite(value)
     if type_name == "boolean":
         return isinstance(value, bool)
     if type_name == "array":
