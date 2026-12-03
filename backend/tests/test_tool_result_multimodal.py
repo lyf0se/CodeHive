@@ -136,7 +136,7 @@ def test_convert_to_llm_tool_images_and_non_vision_fallback() -> None:
 
 
 def test_anthropic_tool_result_image_block_and_error_split() -> None:
-    """Anthropic 成功结果内联 image block，错误结果拆出到后续 user 消息。"""
+    """Anthropic 成功结果内联 image block，错误结果图片合并进同一条 user 消息。"""
     img = ImageBlock(mime_type="image/png", data=base64.b64encode(_png_bytes()).decode("ascii"))
     success = _to_anthropic_messages(
         [
@@ -167,10 +167,66 @@ def test_anthropic_tool_result_image_block_and_error_split() -> None:
             )
         ]
     )
-    assert error[0]["content"][0]["is_error"] is True
-    assert all(block.get("type") != "image" for block in error[0]["content"][0]["content"])
-    assert error[1]["role"] == "user"
-    assert any(block.get("type") == "image" for block in error[1]["content"])
+    # 错误结果的图片不能进 tool_result.content，且不允许紧跟相邻的第二条 user；
+    # 统一合并进承载 tool_result 的同一条 user 消息。
+    assert len(error) == 1 and error[0]["role"] == "user"
+    blocks = error[0]["content"]
+    assert blocks[0]["type"] == "tool_result" and blocks[0]["is_error"] is True
+    assert all(block.get("type") != "image" for block in blocks[0]["content"])
+    assert any(block.get("type") == "image" for block in blocks[1:])
+
+
+def test_parallel_tool_results_with_images_keep_protocol_order() -> None:
+    """并行多工具均返回图片：先输出本批全部 tool/tool_result，再统一承载图片。"""
+    img1 = ImageBlock(mime_type="image/png", data=base64.b64encode(_png_bytes()).decode("ascii"))
+    img2 = ImageBlock(
+        mime_type="image/png", data=base64.b64encode(_png_bytes((8, 8))).decode("ascii")
+    )
+    msgs = [
+        LLMMessage(role="user", content="看这两张图"),
+        LLMMessage(
+            role="assistant",
+            tool_calls=(
+                ToolCallBlock(id="c1", name="read_file", arguments={"path": "a.png"}),
+                ToolCallBlock(id="c2", name="read_file", arguments={"path": "b.png"}),
+            ),
+        ),
+        LLMMessage(
+            role="tool",
+            tool_call_id="c1",
+            tool_name="read_file",
+            content="first failed",
+            is_error=True,
+            tool_images=(img1,),
+        ),
+        LLMMessage(
+            role="tool",
+            tool_call_id="c2",
+            tool_name="read_file",
+            content="second failed",
+            is_error=True,
+            tool_images=(img2,),
+        ),
+    ]
+
+    # OpenAI Chat：user -> assistant(c1,c2) -> tool(c1) -> tool(c2) -> 单条 user(两张图)
+    oa = _to_openai_messages(msgs, system_prompt="")
+    assert [m["role"] for m in oa] == ["user", "assistant", "tool", "tool", "user"]
+    assert oa[2]["tool_call_id"] == "c1" and oa[3]["tool_call_id"] == "c2"
+    image_parts = [part for part in oa[4]["content"] if part["type"] == "image_url"]
+    assert len(image_parts) == 2
+
+    # Anthropic：user -> assistant -> 单条 user（两条 tool_result 在最前，图片统一追加其后）
+    ant = _to_anthropic_messages(msgs)
+    assert [m["role"] for m in ant] == ["user", "assistant", "user"]
+    blocks = ant[2]["content"]
+    assert [b["tool_use_id"] for b in blocks[:2]] == ["c1", "c2"]
+    assert all(b.get("type") == "tool_result" for b in blocks[:2])
+    assert sum(1 for b in blocks if b.get("type") == "image") == 2
+    # 不得出现相邻 user 消息
+    assert all(
+        not (ant[i]["role"] == "user" and ant[i + 1]["role"] == "user") for i in range(len(ant) - 1)
+    )
 
 
 def test_openai_tool_result_image_degrades_to_followup_user_message() -> None:

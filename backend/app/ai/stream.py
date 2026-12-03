@@ -499,7 +499,24 @@ def _to_anthropic_messages(
 ) -> list[dict[str, Any]]:
     """把纯净 ``LLMMessage`` 列表转为 Anthropic Messages 格式（支持图片与缓存断点）。"""
     out: list[dict[str, Any]] = []
+    # 错误工具结果的图片不能放进 tool_result.content，也不能紧跟一条新的 user
+    # 消息（会与承载 tool_result 的 user 相邻、并拆断连续 tool_result）。因此先
+    # 暂存，等本批全部 tool 消息输出完毕后合并进同一条 user 消息。
+    pending_tool_images: list[dict[str, Any]] = []
+
+    def _flush_pending_tool_images() -> None:
+        if not pending_tool_images:
+            return
+        tail = list(pending_tool_images)
+        pending_tool_images.clear()
+        if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
+            out[-1]["content"].extend(tail)
+        else:
+            out.append({"role": "user", "content": tail})
+
     for msg in messages:
+        if msg.role != "tool":
+            _flush_pending_tool_images()
         if msg.role == "user":
             user_blocks: list[dict[str, Any]] = []
             for img in msg.images:
@@ -607,8 +624,9 @@ def _to_anthropic_messages(
             result_content: list[dict[str, Any]] = []
             if msg.content:
                 result_content.append({"type": "text", "text": msg.content})
-            # Anthropic 错误工具结果内不允许图片块：拆出到工具结果之后的 user 消息，
-            # 避免 400；成功结果则直接内联在 tool_result.content 中。
+            # Anthropic 错误工具结果内不允许图片块：拆出后暂存，待本批 tool_result
+            # 全部写入同一条 user 消息再统一追加，避免相邻 user 与拆断 tool_result；
+            # 成功结果则直接内联在 tool_result.content 中。
             trailing_images: tuple[ImageBlock, ...] = ()
             for img in msg.tool_images:
                 if not img.data:
@@ -637,9 +655,10 @@ def _to_anthropic_messages(
                 out.append({"role": "user", "content": [result_block]})
             if trailing_images:
                 caption = f"工具 {msg.tool_name or msg.tool_call_id} 错误结果中的图片："
-                tail_blocks: list[dict[str, Any]] = [{"type": "text", "text": caption}]
-                tail_blocks.extend(_anthropic_image_source(img) for img in trailing_images)
-                out.append({"role": "user", "content": tail_blocks})
+                pending_tool_images.append({"type": "text", "text": caption})
+                pending_tool_images.extend(_anthropic_image_source(img) for img in trailing_images)
+
+    _flush_pending_tool_images()
 
     if out and out[0]["role"] != "user":
         out.insert(0, {"role": "user", "content": [{"type": "text", "text": "继续"}]})
@@ -676,7 +695,29 @@ def _to_openai_messages(
     out: list[dict[str, Any]] = []
     if system_prompt.strip():
         out.append({"role": "system", "content": system_prompt})
+    # 并行工具调用时，图片必须等本批全部 role="tool" 消息输出完毕后再统一追加
+    # 单条 user 消息；否则 tool(c1) -> user(image) -> tool(c2) 会破坏 OpenAI
+    # “tool 消息紧跟 assistant 且连续”的硬约束，直接触发 HTTP 400。
+    pending_tool_images: list[ImageBlock] = []
+
+    def _flush_pending_tool_images() -> None:
+        if not pending_tool_images:
+            return
+        parts: list[dict[str, Any]] = [{"type": "text", "text": "工具结果附带的图片："}]
+        for img in pending_tool_images:
+            if img.data:
+                parts.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{img.mime_type};base64,{img.data}"},
+                    }
+                )
+        pending_tool_images.clear()
+        out.append({"role": "user", "content": parts})
+
     for msg in messages:
+        if msg.role != "tool":
+            _flush_pending_tool_images()
         if msg.role == "user":
             if msg.images:
                 parts: list[dict[str, Any]] = []
@@ -722,19 +763,12 @@ def _to_openai_messages(
                     "content": tool_text,
                 }
             )
-            # OpenAI Chat Completions 的 role="tool" 不接受图片：按 Pi 做法在工具结果后
-            # 追加一条 user 消息承载图片，保证视觉模型仍能看到工具产出的图像。
-            if has_images:
-                parts: list[dict[str, Any]] = [{"type": "text", "text": "工具结果附带的图片："}]
-                for img in msg.tool_images:
-                    if img.data:
-                        parts.append(
-                            {
-                                "type": "image_url",
-                                "image_url": {"url": f"data:{img.mime_type};base64,{img.data}"},
-                            }
-                        )
-                out.append({"role": "user", "content": parts})
+            # OpenAI Chat Completions 的 role="tool" 不接受图片：先暂存，等本批全部
+            # tool 消息输出后再统一追加单条 user 消息承载图片，保证视觉模型仍能
+            # 看到工具产出的图像且不破坏并行工具调用顺序。
+            pending_tool_images.extend(img for img in msg.tool_images if img.data)
+
+    _flush_pending_tool_images()
     return out
 
 
