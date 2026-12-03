@@ -68,6 +68,19 @@ from app.schemas.ai import (
 logger = logging.getLogger(__name__)
 
 
+def reset_cache_managers_safely() -> None:
+    """配置更新/清除后清空全部会话缓存预热，避免旧凭据/旧模型继续后台计费。
+
+    安全兜底：预热清理是旁路能力，任何异常都不能阻断配置持久化。
+    """
+    try:
+        from app.agent.cache import reset_cache_managers
+
+        reset_cache_managers()
+    except Exception:  # noqa: BLE001 - 旁路能力尽力而为
+        logger.warning("清空会话缓存预热失败", exc_info=True)
+
+
 # ---------------------------------------------------------------- persistence
 
 
@@ -703,6 +716,7 @@ async def update(session: AsyncSession, payload: AIConfigUpdate) -> AIConfig:
     config = await _apply_model_directory(session, config)
     set_config(config)
     reset_embedder_cache()
+    reset_cache_managers_safely()
     # 取回服务器端 onupdate 写入的 updated_at，供 ensure_current 做版本比对。
     await session.refresh(row, ["updated_at"])
     _runtime_row_updated_at = row.updated_at
@@ -760,6 +774,7 @@ async def switch_model(session: AsyncSession, payload: ModelSwitchRequest) -> AI
         _write_row(row, updated)
         await session.commit()
         set_config(updated)
+        reset_cache_managers_safely()
         await session.refresh(row, ["updated_at"])
         _runtime_row_updated_at = row.updated_at
         _runtime_refreshed_at = time.monotonic()
@@ -837,6 +852,7 @@ async def update_picker_visibility(
     _write_row(row, updated)
     await session.commit()
     set_config(updated)
+    reset_cache_managers_safely()
     await session.refresh(row, ["updated_at"])
     _runtime_row_updated_at = row.updated_at
     _runtime_refreshed_at = time.monotonic()

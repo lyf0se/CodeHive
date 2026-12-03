@@ -385,6 +385,17 @@ async def update_conversation_model(
 
     hit = registry.find(profile_id=pid, provider=prov, model_id=mid) if mid else None
     model_changed = mid != str(prev.get("model") or "") or pid != str(prev.get("profile_id") or "")
+    if model_changed:
+        # 切换会话模型时关闭旧预热：WarmRequest 重放闭包持有旧模型的
+        # CacheWarmingProvider，不取消会继续用旧模型计费（S2-P1-3）。
+        from app.agent.cache import close_cache_manager
+
+        try:
+            close_cache_manager(str(conversation_id))
+        except Exception:  # noqa: BLE001 - 清理旁路，绝不影响模型切换
+            logger.warning(
+                "切换模型时关闭缓存预热失败：conversation=%s", conversation_id, exc_info=True
+            )
     raw_thinking = (
         payload.thinking_level
         if payload.thinking_level is not None
