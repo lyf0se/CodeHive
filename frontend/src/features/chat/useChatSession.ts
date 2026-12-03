@@ -640,9 +640,21 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
         );
       },
       onTurnDone: (done) => {
+        // 提示条只在当前回合内有效：回合结束即清空，避免 follow_up 多轮时跨轮残留。
+        // 仅活跃流可写共享提示状态，旧流迟到事件不得擦除新流刚展示的提示。
+        if (isLiveStream()) {
+          setCompaction(null);
+          setAutoRetry(null);
+        }
         finalizeAssistantMessage(done);
       },
       onTurnStart: (payload) => {
+        // 新一轮开始同样清空上一轮提示（与重连只回放 active_turn_start_seq 之后的
+        // 事件语义一致：新一轮不会继承旧轮次的压缩/重试提示）。
+        if (isLiveStream()) {
+          setCompaction(null);
+          setAutoRetry(null);
+        }
         // follow_up 开启新一轮：在队列追加的用户消息末尾创建独立的新助手占位气泡。
         const nextAssistantId = crypto.randomUUID();
         for (const uid of payload?.user_message_ids ?? []) {
@@ -795,11 +807,11 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
 
   const openConversation = async (id: string): Promise<boolean> => {
     if (!workspaceId) return false;
-    // 显式打开会话意味着上一轮的状态提示已过时；即使当前流仍在跑、
-    // 切换被 pending 拒绝，也不让旧提示残留到新的导航意图之后。
+    if (pending) return false;
+    // 只有真正执行会话切换时才清空上一轮的提示条；pending 期间误点历史项
+    // 会被上面的守卫拒绝，不能顺带擦除仍在运行回合的压缩/重试提示。
     setCompaction(null);
     setAutoRetry(null);
-    if (pending) return false;
     const epoch = ++sessionEpochRef.current;
     turnStartBubbleByUserMsgIdRef.current.clear();
     bubbleIdAliasRef.current.clear();

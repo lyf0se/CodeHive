@@ -1,21 +1,23 @@
-import { Loader2 } from "lucide-react";
+import { CheckCircle2, Loader2, MinusCircle } from "lucide-react";
 
 import { useI18n } from "@/i18n";
 import type { ChatStreamCompaction } from "@/lib/api";
 
 /**
  * 后端 compaction detail 的内部原因串到 i18n key 的映射。
+ * 枚举以 backend/app/agent/extensions/builtin/compaction_ext.py 的 reason 为准；
  * 未收录的 code 一律不展示，避免把内部实现细节暴露给用户。
  */
 const DETAIL_KEYS: Record<string, string> = {
-  below_low_watermark: "chat.compactionDetail.belowLowWatermark",
+  below_high_watermark: "chat.compactionDetail.belowHighWatermark",
+  cooldown: "chat.compactionDetail.cooldown",
   masked_only: "chat.compactionDetail.maskedOnly",
   no_cut_point: "chat.compactionDetail.noCutPoint",
 };
 
 /**
  * 上下文压缩的轻量状态条：仅在当前回合内出现，不阻塞输入。
- * start 展示进行中文案；end 按 applied 展示已压缩或未生效。
+ * start 展示进行中转圈；end 按 applied 展示静态的成功 / 未生效图标。
  */
 export function CompactionHint({
   compaction,
@@ -44,11 +46,13 @@ export function CompactionHint({
       title={title}
       className="flex shrink-0 items-center gap-1.5 border-b border-line bg-ink-900/60 px-3 py-1 text-micro text-slate-400"
     >
-      <Loader2
-        className={
-          running ? "h-3 w-3 animate-spin text-mint" : "h-3 w-3 text-mint"
-        }
-      />
+      {running ? (
+        <Loader2 className="h-3 w-3 animate-spin text-mint" />
+      ) : compaction.applied ? (
+        <CheckCircle2 className="h-3 w-3 text-mint" />
+      ) : (
+        <MinusCircle className="h-3 w-3 text-slate-500" />
+      )}
       <span>{label}</span>
     </div>
   );
