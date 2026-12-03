@@ -356,6 +356,41 @@ def test_global_system_symlink_is_rejected(tmp_path: Path, monkeypatch) -> None:
     assert "SUPER_SECRET_CONTENT" not in str(layers)
 
 
+def test_global_config_dir_symlink_is_rejected(tmp_path: Path, monkeypatch) -> None:
+    """R3-4：~/.codehive 目录本身是 symlink/junction 时跳过全局指令与系统层。"""
+    home = tmp_path / "home"
+    home.mkdir()
+    external = tmp_path / "external"
+    external.mkdir()
+    _write(external / "AGENTS.md", "GLOBAL_SECRET_RULE")
+    _write(external / "SYSTEM.md", "GLOBAL_SYSTEM_SECRET")
+    _make_dir_link(home / ".codehive", external)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    assert load_instructions(workspace).files == []
+    assert load_system_prompt_layers(workspace).system is None
+
+
+def test_global_settings_dir_symlink_is_rejected(tmp_path: Path, monkeypatch) -> None:
+    """R3-4：~/.codehive 目录本身是 symlink/junction 时忽略全局 settings。"""
+    home = tmp_path / "home"
+    home.mkdir()
+    external = tmp_path / "external"
+    external.mkdir()
+    _settings(external / "settings.json", {"instructions": {"files": ["secret.md"]}})
+    _make_dir_link(home / ".codehive", external)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    result = load_layered_settings(workspace)
+
+    assert result.data == {}
+    assert any("符号链接" in error for error in result.errors)
+
+
 def test_settings_instruction_files_block_key_suffixes_and_redact(
     tmp_path: Path, monkeypatch
 ) -> None:
