@@ -15,6 +15,7 @@ import inspect
 import json
 import threading
 import time
+import logging
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
@@ -44,6 +45,14 @@ from app.ai.types import (
 )
 from app.agent.extensions.api import ExtensionContext
 from app.agent.extensions.runner import ExtensionRunner
+from app.agent.queue_mode import (
+    QueueMode,
+    TurnConfig,
+    TurnDecision,
+    drain_queue,
+    finish_turn,
+    normalize_mode,
+)
 from app.agent.tools.base import (
     _ACTIVE_TOOL_CALL_ID,
     ToolExecutionResult,
@@ -73,6 +82,8 @@ from .events import (
     TurnStartEvent,
 )
 from .pipeline import convert_to_llm, transform_context
+
+logger = logging.getLogger(__name__)
 
 # 当前协程正在执行的工具输出回调（ContextVar 隔离并发只读批次）。
 _ACTIVE_OUTPUT_SINK: contextvars.ContextVar[Callable[[str, str], None] | None] = (
@@ -467,6 +478,11 @@ async def run_agent_loop(
     target_model: str = "",
     target_protocol: str = "openai",
     supports_vision: bool = True,
+    steering_mode: QueueMode | str = "all",
+    follow_up_mode: QueueMode | str = "all",
+    prepare_next_turn: Callable[[TurnConfig], TurnConfig | None] | None = None,
+    finish_turn_hook: Callable[[TurnDecision], TurnDecision | None] | None = None,
+    on_turn_config: Callable[[TurnConfig], Any] | None = None,
 ) -> AsyncIterator[AgentEvent]:
     """执行完整双层代理循环，实时产出生生命周期事件。
 
@@ -481,6 +497,21 @@ async def run_agent_loop(
     _overflow_recovery_attempted = False
     auto_retry_attempt = 0
     pending_auto_retry: int | None = None
+    _steer_mode = normalize_mode(steering_mode)
+    _follow_mode = normalize_mode(follow_up_mode)
+    # 轮间热切配置：由 prepare_next_turn / finish_turn 钩子驱动，默认锁定入参值。
+    _turn_config = TurnConfig(
+        provider=target_provider,
+        model=target_model,
+        thinking_level=thinking_level,
+        context_window_tokens=None,
+    )
+
+    def _drain_steer() -> list[AgentMessage]:
+        return drain_queue(steering_queue, _steer_mode)
+
+    def _drain_follow() -> list[AgentMessage]:
+        return drain_queue(follow_up_queue, _follow_mode)
 
     def _record_msg(msg: AgentMessage) -> None:
         messages.append(msg)
@@ -617,6 +648,19 @@ async def run_agent_loop(
             turn_index += 1
             turn_usage = Usage()
             turn_messages: list[AgentMessage] = []
+            # prepareNextTurn：每个 Turn 开始前解析热切配置（模型 / 思考级别 / 上下文）。
+            if turn_index > 1 and prepare_next_turn is not None:
+                try:
+                    updated = prepare_next_turn(_turn_config)
+                    if updated is not None:
+                        _turn_config = updated
+                except Exception:
+                    logger.warning("prepare_next_turn hook failed", exc_info=True)
+            if on_turn_config is not None:
+                try:
+                    on_turn_config(_turn_config)
+                except Exception:
+                    logger.warning("on_turn_config hook failed", exc_info=True)
             yield TurnStartEvent(
                 turn_index=turn_index,
                 trigger_messages=tuple(pending_trigger_messages),
@@ -646,7 +690,7 @@ async def run_agent_loop(
                     return
 
                 # 每轮开始前先吸纳暂存的 steering 插话
-                for steer_msg in _drain_queue(steering_queue):
+                for steer_msg in _drain_steer():
                     _record_msg(steer_msg)
                     turn_messages.append(steer_msg)
 
@@ -1070,7 +1114,7 @@ async def run_agent_loop(
 
                 if not calls:
                     # 模型未发起工具调用时，先检查是否有新到达的 steering 插话
-                    steered = _drain_queue(steering_queue)
+                    steered = _drain_steer()
                     if steered:
                         for steer_msg in steered:
                             _record_msg(steer_msg)
@@ -1178,7 +1222,7 @@ async def run_agent_loop(
                 if interrupted_by_steer:
                     if round_idx < rounds_limit:
                         continue
-                    for steer_msg in _drain_queue(steering_queue):
+                    for steer_msg in _drain_steer():
                         _record_msg(steer_msg)
                         turn_messages.append(steer_msg)
 
@@ -1279,9 +1323,17 @@ async def run_agent_loop(
                 await extensions.emit_turn_end(turn_messages, ctx)
             yield TurnEndEvent(turn_index=turn_index, usage=turn_usage, messages=turn_messages)
 
-            # 外层循环：若无 follow_up 排队消息，整个会话运行结束
-            next_follow_ups = _drain_queue(follow_up_queue)
-            if not next_follow_ups:
+            # 外层循环：finishTurn 决定 end/continue；默认按 follow_up 队列是否为空判断。
+            next_follow_ups = _drain_follow()
+            decision = finish_turn(follow_ups=next_follow_ups)
+            if finish_turn_hook is not None:
+                try:
+                    hook_decision = finish_turn_hook(decision)
+                    if hook_decision is not None:
+                        decision = hook_decision
+                except Exception:
+                    logger.warning("finish_turn hook failed", exc_info=True)
+            if decision.action == "end" or not next_follow_ups:
                 break
             for item in next_follow_ups:
                 _record_msg(item)

@@ -17,6 +17,11 @@ from app.ai.types import AgentMessage
 from app.agent.extensions.api import Extension, ExtensionContext
 from app.agent.extensions.runner import ExtensionRunner
 from app.agent.extensions.ui_bridge import UIBridge, get_ui_bridge
+from app.agent.queue_mode import (
+    QueueMode,
+    TurnConfig,
+    normalize_mode,
+)
 from app.agent.session.store import JsonlSessionStore
 from app.agent.session.tree import EntryKind, SessionTree
 from app.agent.tools.base import ToolRegistry
@@ -81,6 +86,9 @@ class AgentRuntime:
         workspace_id: str = "",
         ui_bridge: UIBridge | None = None,
         max_rounds: int = 35,
+        steering_mode: QueueMode | str = "all",
+        follow_up_mode: QueueMode | str = "all",
+        turn_config: TurnConfig | None = None,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
         self.provider = provider
@@ -99,6 +107,12 @@ class AgentRuntime:
         self.workspace_id = workspace_id
         self.ui = ui_bridge or get_ui_bridge()
         self.max_rounds = max_rounds
+        self.steering_mode = normalize_mode(steering_mode)
+        self.follow_up_mode = normalize_mode(follow_up_mode)
+        self.turn_config = turn_config
+        # 轮间热切暂存：由外部（API / 扩展）调用 set_turn_overrides 注入，
+        # 在下一个 Turn 开始时由 prepare_next_turn 消费。
+        self._pending_turn_overrides: dict[str, Any] | None = None
 
         self._steering_queue: deque[AgentMessage] = deque()
         self._follow_up_queue: deque[AgentMessage] = deque()
@@ -125,6 +139,66 @@ class AgentRuntime:
         """触发中断信号并唤醒当前会话所有挂起交互卡片。"""
         self._abort_event.set()
         self.ui.cancel_conversation(self.conversation_id)
+
+    def set_turn_overrides(
+        self,
+        *,
+        model: str = "",
+        thinking_level: str | None = None,
+        context_window_tokens: int | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        """登记下一轮生效的 Provider / 模型 / 思考级别 / 上下文热切参数。
+
+        与 abort 共存：abort 后调用不会改变当前已中断的 Turn，仅在后续运行时生效。
+        """
+        overrides: dict[str, Any] = {}
+        if model.strip():
+            overrides["model"] = model.strip()
+        if thinking_level is not None:
+            overrides["thinking_level"] = thinking_level.strip() if thinking_level else None
+        if context_window_tokens is not None:
+            overrides["context_window_tokens"] = context_window_tokens
+        if metadata:
+            overrides["metadata"] = dict(metadata)
+        if overrides:
+            self._pending_turn_overrides = {
+                **(self._pending_turn_overrides or {}),
+                **overrides,
+            }
+
+    def _apply_pending_turn_overrides(self, config: TurnConfig) -> TurnConfig:
+        """消费暂存的轮间热切参数；返回更新后的配置。"""
+        pending = self._pending_turn_overrides
+        if not pending:
+            return config
+        self._pending_turn_overrides = None
+        from app.agent.queue_mode import prepare_next_turn
+
+        return prepare_next_turn(config, updates=pending)
+
+    def _apply_turn_config(self, config: TurnConfig) -> None:
+        """把轮间热切配置应用到当前 Provider（模型 / 思考级别 / 上下文窗口）。"""
+        provider = self.provider
+        cfg = getattr(provider, "config", None)
+        if config.model and cfg is not None:
+            for field_name in ("llm_model", "model"):
+                if hasattr(cfg, field_name):
+                    setattr(cfg, field_name, config.model)
+                    break
+            role_models = getattr(cfg, "role_models", None)
+            if isinstance(role_models, dict):
+                role_models["chat"] = config.model
+        if config.thinking_level is not None and cfg is not None:
+            for field_name in ("llm_thinking_level", "thinking_level"):
+                if hasattr(cfg, field_name):
+                    setattr(cfg, field_name, config.thinking_level)
+                    break
+        if config.context_window_tokens is not None and cfg is not None:
+            for field_name in ("llm_context_tokens", "context_window_tokens"):
+                if hasattr(cfg, field_name):
+                    setattr(cfg, field_name, config.context_window_tokens)
+                    break
 
     def _append_to_session(self, msg: AgentMessage) -> None:
         if self.session_store is not None:
@@ -321,6 +395,10 @@ class AgentRuntime:
                 target_model=target_model,
                 target_protocol=target_protocol,
                 supports_vision=supports_vision,
+                steering_mode=self.steering_mode,
+                follow_up_mode=self.follow_up_mode,
+                prepare_next_turn=self._apply_pending_turn_overrides,
+                on_turn_config=self._apply_turn_config,
             ):
                 yield ev
         finally:
