@@ -205,6 +205,16 @@ def _parse_live_model_items(payload: Any) -> list[dict[str, Any]]:
         parsed_pricing = parse_model_pricing(
             item.get("pricing") if isinstance(item.get("pricing"), dict) else None
         )
+        # Prompt Cache TTL：仅采信上游显式声明的秒数；缺失保持 None，
+        # 由 capabilities 回落到预设；预设也没有时预热自动停用。
+        ttl_short = (
+            _positive_int(item.get("prompt_cache_ttl_short_s"))
+            or _positive_int(item.get("cache_ttl_short_s"))
+            or _positive_int(item.get("prompt_cache_ttl_seconds"))
+        )
+        ttl_long = _positive_int(item.get("prompt_cache_ttl_long_s")) or _positive_int(
+            item.get("cache_ttl_long_s")
+        )
 
         parsed.append(
             {
@@ -217,6 +227,8 @@ def _parse_live_model_items(payload: Any) -> list[dict[str, Any]]:
                 "thinking_level_map": thinking_level_map,
                 "input_modalities": input_modalities or None,
                 "pricing": parsed_pricing.to_dict() if parsed_pricing is not None else None,
+                "prompt_cache_ttl_short_s": ttl_short,
+                "prompt_cache_ttl_long_s": ttl_long,
             }
         )
     return parsed
@@ -479,6 +491,8 @@ async def fetch_provider_models(
                         or suggest_context_tokens(model.id),
                         "suggested_max_output_tokens": model.max_output_tokens
                         or suggest_max_output_tokens(model.id),
+                        "prompt_cache_ttl_short_s": model.prompt_cache_ttl_short_s or None,
+                        "prompt_cache_ttl_long_s": model.prompt_cache_ttl_long_s or None,
                     }
                     for model in builtin
                 ],
@@ -567,6 +581,18 @@ async def fetch_provider_models(
                     "input_modalities": mods,
                     "supports_vision": bool(mods and "image" in mods),
                     "pricing": entry.get("pricing"),
+                    "prompt_cache_ttl_short_s": entry.get("prompt_cache_ttl_short_s")
+                    or (
+                        pm.prompt_cache_ttl_short_s
+                        if pm and pm.prompt_cache_ttl_short_s > 0
+                        else None
+                    ),
+                    "prompt_cache_ttl_long_s": entry.get("prompt_cache_ttl_long_s")
+                    or (
+                        pm.prompt_cache_ttl_long_s
+                        if pm and pm.prompt_cache_ttl_long_s > 0
+                        else None
+                    ),
                 }
             )
         if cache_live and models:

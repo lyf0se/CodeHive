@@ -990,6 +990,8 @@ def view_of(config: AIConfig) -> AIConfigView:
     active_live_thinking_map = active_live.get("thinking_level_map")
     active_live_mods = active_live.get("input_modalities")
     active_live_pricing = active_live.get("pricing")
+    active_live_ttl_short = active_live.get("prompt_cache_ttl_short_s")
+    active_live_ttl_long = active_live.get("prompt_cache_ttl_long_s")
     active_pm = next(
         (pm for pm in (preset.models if preset else ()) if pm.id == config.llm_model),
         None,
@@ -1040,6 +1042,16 @@ def view_of(config: AIConfig) -> AIConfigView:
             if isinstance(active_live_pricing, dict)
             else (active_pm.pricing if active_pm is not None else None)
         ),
+        catalog_prompt_cache_ttl_short_s=(
+            active_live_ttl_short
+            if isinstance(active_live_ttl_short, int) and active_live_ttl_short > 0
+            else (active_pm.prompt_cache_ttl_short_s if active_pm is not None else None)
+        ),
+        catalog_prompt_cache_ttl_long_s=(
+            active_live_ttl_long
+            if isinstance(active_live_ttl_long, int) and active_live_ttl_long > 0
+            else (active_pm.prompt_cache_ttl_long_s if active_pm is not None else None)
+        ),
     )
     active_thinking = clamp_thinking_level(active_caps, config.llm_thinking_level)
 
@@ -1051,6 +1063,8 @@ def view_of(config: AIConfig) -> AIConfigView:
         p_thinking_map = prof_live.get("thinking_level_map")
         p_mods = prof_live.get("input_modalities")
         p_pricing = prof_live.get("pricing")
+        p_ttl_short = prof_live.get("prompt_cache_ttl_short_s")
+        p_ttl_long = prof_live.get("prompt_cache_ttl_long_s")
         p_preset = get_llm_provider(prof.provider)
         p_pm = next(
             (pm for pm in (p_preset.models if p_preset else ()) if pm.id == prof.model),
@@ -1087,6 +1101,16 @@ def view_of(config: AIConfig) -> AIConfigView:
                 p_pricing
                 if isinstance(p_pricing, dict)
                 else (p_pm.pricing if p_pm is not None else None)
+            ),
+            catalog_prompt_cache_ttl_short_s=(
+                p_ttl_short
+                if isinstance(p_ttl_short, int) and p_ttl_short > 0
+                else (p_pm.prompt_cache_ttl_short_s if p_pm is not None else None)
+            ),
+            catalog_prompt_cache_ttl_long_s=(
+                p_ttl_long
+                if isinstance(p_ttl_long, int) and p_ttl_long > 0
+                else (p_pm.prompt_cache_ttl_long_s if p_pm is not None else None)
             ),
         )
         p_is_active = prof.id == active_id

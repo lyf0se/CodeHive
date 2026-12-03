@@ -32,6 +32,7 @@ from app.ai.stream import HttpModelProvider, ModelProvider
 from app.services.ai_settings_service import resolve_config_for_session
 from app.ai.types import AgentMessage, TextDelta, ThinkingDelta
 from app.agent.agent import AgentRuntime
+from app.agent.cache import CacheWarmingProvider, cache_stats_for, get_cache_manager
 from app.agent.events import (
     AutoRetryEndEvent,
     AutoRetryStartEvent,
@@ -303,10 +304,17 @@ def build_chat_runtime(
     )
     active_extensions = list(extensions) if extensions is not None else create_default_extensions()
     active_provider = _resolve_session_provider(prepared, provider)
+    # Prompt Cache 生命周期管理（审计 #26）：包装会话 Provider，记录缓存失配归因
+    # 并在 TTL 90% 处安排 maxTokens:1 预热；开关关闭/无 TTL 时包装层自动停用预热。
+    cache_provider = (
+        active_provider
+        if isinstance(active_provider, CacheWarmingProvider)
+        else CacheWarmingProvider(active_provider, conversation_id=conv_id)
+    )
 
     return AgentRuntime(
         workspace_root=root,
-        provider=active_provider,
+        provider=cache_provider,
         session_store=session_store,
         registry=registry,
         extensions=active_extensions,
@@ -751,6 +759,11 @@ async def stream_chat_events(
                                 float(stats.get("cost_usd") or 0.0) + cost_info["total_cost"],
                                 6,
                             )
+                    # Prompt Cache 失配归因（审计 #26）：把会话累计的重复计费
+                    # token / 美元与预热成本并入会话统计，供日志与历史视图读取。
+                    cache_snapshot = cache_stats_for(str(prepared.conversation_id))
+                    if cache_snapshot:
+                        stats.update(cache_snapshot)
                 elif isinstance(ev, ToolExecutionStartEvent):
                     step_item = {
                         "id": ev.tool_call.id,
@@ -808,6 +821,13 @@ async def stream_chat_events(
                             break
                     yield "step", step_payload
                 elif isinstance(ev, CompactionEvent):
+                    if ev.status == "end" and ev.applied:
+                        # 压缩改写了上下文前缀，下一轮不是“重复计费”，重置归因基线。
+                        cache_manager = get_cache_manager(
+                            str(prepared.conversation_id), create=False
+                        )
+                        if cache_manager is not None:
+                            cache_manager.note_context_reset()
                     yield (
                         "compaction",
                         {

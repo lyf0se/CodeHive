@@ -249,6 +249,9 @@ class ModelFetchItem(BaseModel):
     reasoning_levels: list[str] | None = None
     input_modalities: list[str] | None = None
     pricing: dict[str, float] | None = None
+    # Prompt Cache 生命周期（秒）：上游/预设未提供时为 None。
+    prompt_cache_ttl_short_s: int | None = None
+    prompt_cache_ttl_long_s: int | None = None
 
 
 class ModelFetchOut(BaseModel):

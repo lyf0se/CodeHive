@@ -26,6 +26,11 @@ class ModelPreset:
     input_modalities: tuple[str, ...] | None = None
     pricing: dict[str, float] | None = None
     adaptive_thinking: bool = False
+    # Prompt Cache 生命周期（秒），仅收录可确认的上游 TTL：
+    # short 对应默认短暂缓存（如 Anthropic 5 分钟），long 对应显式长缓存（如 1 小时）。
+    # 0 表示未知/不适用——本地网关没有 TTL 信息时，缓存预热会自动停用。
+    prompt_cache_ttl_short_s: int = 0
+    prompt_cache_ttl_long_s: int = 0
 
 
 @dataclass(frozen=True)
@@ -353,6 +358,7 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
                 32_768,
                 reasoning=False,
                 input_modalities=("text", "image"),
+                prompt_cache_ttl_short_s=300,
             ),
             ModelPreset(
                 "gpt-4.1-mini",
@@ -361,6 +367,7 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
                 32_768,
                 reasoning=False,
                 input_modalities=("text", "image"),
+                prompt_cache_ttl_short_s=300,
             ),
             ModelPreset(
                 "o4-mini",
@@ -378,6 +385,7 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
                     "max": None,
                 },
                 input_modalities=("text", "image"),
+                prompt_cache_ttl_short_s=300,
             ),
             ModelPreset(
                 "gpt-4o",
@@ -386,6 +394,7 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
                 16_384,
                 reasoning=False,
                 input_modalities=("text", "image"),
+                prompt_cache_ttl_short_s=300,
             ),
         ),
         default_model="gpt-4.1-mini",
@@ -406,6 +415,8 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
                 64_000,
                 reasoning=True,
                 input_modalities=("text", "image"),
+                prompt_cache_ttl_short_s=300,
+                prompt_cache_ttl_long_s=3600,
             ),
             ModelPreset(
                 "claude-opus-4-6",
@@ -424,6 +435,8 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
                 },
                 input_modalities=("text", "image"),
                 adaptive_thinking=True,
+                prompt_cache_ttl_short_s=300,
+                prompt_cache_ttl_long_s=3600,
             ),
             ModelPreset(
                 "claude-haiku-4-5",
@@ -432,6 +445,8 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
                 64_000,
                 reasoning=True,
                 input_modalities=("text", "image"),
+                prompt_cache_ttl_short_s=300,
+                prompt_cache_ttl_long_s=3600,
             ),
         ),
         default_model="claude-sonnet-4-5",

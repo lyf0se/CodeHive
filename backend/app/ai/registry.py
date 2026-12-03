@@ -80,6 +80,8 @@ class RegisteredModel:
             "max_output_tokens": self.capabilities.max_output_tokens,
             "is_reasoning": self.capabilities.is_reasoning_model,
             "supports_prompt_cache": self.capabilities.supports_prompt_cache,
+            "prompt_cache_ttl_short_s": self.capabilities.prompt_cache_ttl_short_s or None,
+            "prompt_cache_ttl_long_s": self.capabilities.prompt_cache_ttl_long_s or None,
             "supported_thinking_levels": list(self.capabilities.supported_thinking_levels),
             "input_modalities": list(self.capabilities.input_modalities),
             "supports_vision": self.capabilities.supports_vision,
@@ -203,6 +205,8 @@ class ModelRegistry:
         active_live_thinking_map = active_live_meta.get("thinking_level_map")
         active_live_mods = active_live_meta.get("input_modalities")
         active_live_pricing = active_live_meta.get("pricing")
+        active_live_ttl_short = active_live_meta.get("prompt_cache_ttl_short_s")
+        active_live_ttl_long = active_live_meta.get("prompt_cache_ttl_long_s")
         active_preset = get_llm_provider(config.llm_provider)
         active_pm = next(
             (
@@ -263,6 +267,16 @@ class ModelRegistry:
             catalog_adaptive_thinking=(
                 active_pm.adaptive_thinking if active_pm is not None else None
             ),
+            catalog_prompt_cache_ttl_short_s=(
+                active_live_ttl_short
+                if isinstance(active_live_ttl_short, int) and active_live_ttl_short > 0
+                else (active_pm.prompt_cache_ttl_short_s if active_pm is not None else None)
+            ),
+            catalog_prompt_cache_ttl_long_s=(
+                active_live_ttl_long
+                if isinstance(active_live_ttl_long, int) and active_live_ttl_long > 0
+                else (active_pm.prompt_cache_ttl_long_s if active_pm is not None else None)
+            ),
         )
         active_thinking = clamp_thinking_level(active_caps, config.llm_thinking_level)
 
@@ -309,6 +323,8 @@ class ModelRegistry:
                 live_thinking_map = (lm or {}).get("thinking_level_map")
                 live_mods = (lm or {}).get("input_modalities")
                 live_pricing = (lm or {}).get("pricing")
+                live_ttl_short = (lm or {}).get("prompt_cache_ttl_short_s")
+                live_ttl_long = (lm or {}).get("prompt_cache_ttl_long_s")
                 caps = resolve_capabilities(
                     m_id,
                     provider=prof.provider,
@@ -346,6 +362,16 @@ class ModelRegistry:
                         else (pm.pricing if pm is not None else None)
                     ),
                     catalog_adaptive_thinking=(pm.adaptive_thinking if pm is not None else None),
+                    catalog_prompt_cache_ttl_short_s=(
+                        live_ttl_short
+                        if isinstance(live_ttl_short, int) and live_ttl_short > 0
+                        else (pm.prompt_cache_ttl_short_s if pm is not None else None)
+                    ),
+                    catalog_prompt_cache_ttl_long_s=(
+                        live_ttl_long
+                        if isinstance(live_ttl_long, int) and live_ttl_long > 0
+                        else (pm.prompt_cache_ttl_long_s if pm is not None else None)
+                    ),
                 )
                 is_model_active = is_group_active and m_id == config.llm_model
                 visible = not group_hidden and f"{prof.id}::{m_id}" not in hidden_set
@@ -422,6 +448,8 @@ class ModelRegistry:
                 live_thinking_map = (lm or {}).get("thinking_level_map")
                 live_mods = (lm or {}).get("input_modalities")
                 live_pricing = (lm or {}).get("pricing")
+                live_ttl_short = (lm or {}).get("prompt_cache_ttl_short_s")
+                live_ttl_long = (lm or {}).get("prompt_cache_ttl_long_s")
                 caps = resolve_capabilities(
                     m_id,
                     provider=preset.id,
@@ -459,6 +487,16 @@ class ModelRegistry:
                         else (pm.pricing if pm is not None else None)
                     ),
                     catalog_adaptive_thinking=(pm.adaptive_thinking if pm is not None else None),
+                    catalog_prompt_cache_ttl_short_s=(
+                        live_ttl_short
+                        if isinstance(live_ttl_short, int) and live_ttl_short > 0
+                        else (pm.prompt_cache_ttl_short_s if pm is not None else None)
+                    ),
+                    catalog_prompt_cache_ttl_long_s=(
+                        live_ttl_long
+                        if isinstance(live_ttl_long, int) and live_ttl_long > 0
+                        else (pm.prompt_cache_ttl_long_s if pm is not None else None)
+                    ),
                 )
                 visible = not group_hidden and f"{preset.id}::{m_id}" not in hidden_set
                 raw_env_thinking = model_thinking_map.get(f"{preset.id}::{m_id}", "off")

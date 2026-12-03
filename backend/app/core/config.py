@@ -106,6 +106,10 @@ class Settings(BaseSettings):
     # 工具循环轮数：一轮 = 模型一次工具调用回合。35 轮用于支撑 Coding 多步探查与修复闭环。
     agent_max_tool_rounds: int = 35
     agent_subagent_rounds: int = 4
+    # Prompt Cache 生命周期管理（审计 #26）：会话级 TTL 预热开关与最小预期节省
+    # 门槛（美元）。模型目录没有 TTL 元数据（如本地网关）时预热自动停用。
+    agent_prompt_cache_warming: bool = True
+    agent_prompt_cache_warming_min_savings_usd: float = 0.05
     # 分层记忆：core memory 保留在 memory.md，归档记忆进 Postgres。
     memory_v2_enabled: bool = True
     memory_auto_extract_enabled: bool = True
