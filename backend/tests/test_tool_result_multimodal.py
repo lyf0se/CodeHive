@@ -94,6 +94,48 @@ def test_detect_image_mime_and_processing_failure() -> None:
     assert not failed.ok and "图片已省略" in failed.message
 
 
+def test_process_image_without_pillow_checks_size_before_encoding(monkeypatch) -> None:
+    """无 Pillow 回退路径必须在 Base64 编码前拦截超过 4.5MB 的原图。"""
+    import sys
+
+    monkeypatch.setitem(sys.modules, "PIL", None)
+
+    small = b"\x89PNG\r\n\x1a\n" + b"0" * 64
+    accepted = process_image(small, "small.png")
+    assert accepted.ok and accepted.data
+    assert any("未缩放" in hint for hint in accepted.hints)
+
+    # 4MB 原图经 Base64 膨胀约 5.33MB > 4.5MB，编码前即应拒绝，避免上游 400。
+    oversized = b"\x89PNG\r\n\x1a\n" + b"0" * (4 * 1024 * 1024)
+    rejected = process_image(oversized, "big.png")
+    assert not rejected.ok
+    assert rejected.data == ""
+    assert "超过 4.5 MB" in rejected.message
+
+
+async def test_read_file_decodes_image_in_worker_thread(tmp_path, monkeypatch) -> None:
+    """read_file 的图片解码/缩放必须放到 asyncio.to_thread，避免阻塞事件循环。"""
+    import threading
+
+    from app.agent.tools import core_tools
+
+    seen: list[int] = []
+    real_process = core_tools.process_image
+
+    def _spy(raw: bytes, name: str = ""):
+        seen.append(threading.get_ident())
+        return real_process(raw, name=name)
+
+    monkeypatch.setattr(core_tools, "process_image", _spy)
+    loop_thread = threading.get_ident()
+    (tmp_path / "shot.png").write_bytes(_png_bytes((16, 16)))
+
+    result = await _read_tool().execute({"path": "shot.png"}, _Ctx(tmp_path))
+
+    assert result.is_error is False and len(result.images) == 1
+    assert seen and seen[0] != loop_thread
+
+
 def _tool_result_message(*, is_error: bool = False) -> AgentMessage:
     return AgentMessage.tool_result(
         tool_call_id="call_read",
