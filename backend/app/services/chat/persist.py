@@ -435,6 +435,14 @@ async def conversation_context(
     cache_read_tokens = int(stats.pop("cache_read_tokens", 0) or 0)
     stats.pop("cache_write_tokens", None)
     cost_usd = round(float(stats.pop("cost_usd", 0.0) or 0.0), 6)
+    # Prompt Cache 归因统计是浮点美元值：若混入 breakdown 会被 int() 截断为 0，
+    # 且这些累计字段本就不属于 token 分项，展示时单独剔除。
+    for _cache_cost_key in (
+        "cache_miss_cost_usd",
+        "cache_warm_cost_usd",
+        "cache_cost_usd",
+    ):
+        stats.pop(_cache_cost_key, None)
     session_model = stats.pop("session_model", None)
     session_model_dict = session_model if isinstance(session_model, dict) else {}
 

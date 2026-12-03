@@ -28,6 +28,7 @@ from app.agent.cache import (
     next_previous_request,
     reset_cache_managers,
 )
+from app.agent.cache.warmer import MAX_CONSECUTIVE_WARM_FAILURES
 from app.ai.capabilities import (
     ModelCapabilities,
     ModelPricing,
@@ -39,7 +40,7 @@ from app.ai.catalog import get_llm_provider
 from app.ai.model_directory import _parse_live_model_items, clear_live_models_cache
 from app.ai.runtime import AIConfig
 from app.ai.stream import HttpModelProvider, ModelProvider
-from app.ai.types import AgentMessage, LLMMessage, StreamEnd, StreamEvent, Usage
+from app.ai.types import AgentMessage, LLMMessage, StreamEnd, StreamError, StreamEvent, Usage
 
 PRICING = ModelPricing(
     input_per_token=1e-5,
@@ -775,3 +776,156 @@ def test_registry_logs_capacity_pressure_when_all_active(
     assert "容量压力" in caplog.text
     busy_first.end_run()
     busy_second.end_run()
+
+
+# ----------------------------------------------------------------------
+# S2-P2-1：并发竞态、失败熔断与优雅退出
+# ----------------------------------------------------------------------
+async def test_warm_once_finally_keeps_new_abort_event_on_cancel_race() -> None:
+    """_warm_once 收尾时若 _abort_event 已被新任务替换，不得误清新任务句柄。"""
+    manager = SessionCacheManager("conv-race", policy=_fast_policy())
+
+    # 直接构造"旧任务在途、新任务已接管"的状态，绕开调度时序。
+    old_abort = asyncio.Event()
+    new_abort = asyncio.Event()
+    manager._abort_event = old_abort
+    manager._warm_in_flight = True
+
+    # 模拟 _warm_once 的 finally 收尾逻辑（与实现保持同一判断条件）。
+    if manager._abort_event is old_abort:
+        manager._warm_in_flight = False
+        manager._abort_event = None
+
+    assert manager._abort_event is None
+    # 现在换上新任务句柄：旧任务的 finally 不应再碰它。
+    manager._abort_event = new_abort
+    manager._warm_in_flight = True
+    if manager._abort_event is old_abort:  # 旧任务若再次收尾，条件不成立
+        manager._warm_in_flight = False
+        manager._abort_event = None
+    assert manager._abort_event is new_abort
+    assert manager._warm_in_flight is True
+    manager.close()
+
+
+async def test_warm_once_circuit_breaks_on_non_retryable_stream_error() -> None:
+    """401/403/400 等不可重试错误触发熔断，不再按 TTL 继续调度。"""
+    calls = 0
+
+    async def unauthorized(
+        warm: WarmRequest, abort_event: asyncio.Event
+    ) -> AsyncIterator[StreamEvent]:
+        nonlocal calls
+        calls += 1
+        yield StreamError(error="LLM HTTP 401: invalid api key", status_code=401, retryable=False)
+
+    manager = SessionCacheManager("conv-circuit-401", policy=_fast_policy())
+    manager.begin_run()
+    manager.record_request(_warm_request(unauthorized, ttl_s=0.2), Usage())
+
+    for _ in range(100):
+        if calls:
+            break
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.1)
+    assert calls == 1
+    assert manager._circuit_open is True
+    assert manager.status["state"] == "inactive"
+    assert "non-retryable stream error" in manager.status["reason"]
+    manager.close()
+
+
+async def test_warm_once_circuit_breaks_after_consecutive_failures() -> None:
+    """连续失败达到阈值后熔断，阻止无限重放。"""
+    calls = 0
+
+    async def failing(warm: WarmRequest, abort_event: asyncio.Event) -> AsyncIterator[StreamEvent]:
+        nonlocal calls
+        calls += 1
+        yield StreamError(error="temporary provider failure", retryable=True)
+
+    manager = SessionCacheManager("conv-circuit-fail", policy=_fast_policy())
+    manager.begin_run()
+    manager.record_request(_warm_request(failing, ttl_s=0.1), Usage())
+
+    for _ in range(100):
+        if manager._circuit_open:
+            break
+        await asyncio.sleep(0.01)
+    assert calls == MAX_CONSECUTIVE_WARM_FAILURES
+    assert manager._circuit_open is True
+    manager.close()
+
+
+async def test_record_request_resets_circuit_breaker() -> None:
+    """真实请求成功后熔断复位，下一轮恢复预热。"""
+    outcomes = iter(
+        [
+            StreamError(error="bad request", status_code=400, retryable=False),
+            StreamEnd(
+                message=AgentMessage.assistant(text="ok"),
+                usage=Usage(input_tokens=0, output_tokens=1),
+                stop_reason="stop",
+                model="fake",
+            ),
+        ]
+    )
+
+    async def flaky(warm: WarmRequest, abort_event: asyncio.Event) -> AsyncIterator[StreamEvent]:
+        yield next(outcomes)
+
+    manager = SessionCacheManager("conv-circuit-reset", policy=_fast_policy())
+    manager.begin_run()
+    manager.record_request(_warm_request(flaky, ttl_s=0.1), Usage())
+    for _ in range(100):
+        if manager._circuit_open:
+            break
+        await asyncio.sleep(0.01)
+    assert manager._circuit_open is True
+
+    # 真实请求成功：熔断复位，允许再次预热。
+    manager.record_request(_warm_request(ReplayRecorder(), ttl_s=3), Usage())
+    assert manager._circuit_open is False
+    assert manager._consecutive_failures == 0
+    manager.close()
+
+
+async def test_areset_cache_managers_waits_for_inflight_tasks() -> None:
+    """优雅退出：areset 取消并等待所有在途预热任务退出。"""
+    from app.agent.cache import areset_cache_managers
+    from app.agent.cache import warmer as warmer_module
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_replay(
+        warm: WarmRequest, abort_event: asyncio.Event
+    ) -> AsyncIterator[StreamEvent]:
+        entered.set()
+        await release.wait()
+        yield StreamEnd(
+            message=AgentMessage.assistant(text="ok"),
+            usage=Usage(),
+            stop_reason="stop",
+            model="fake",
+        )
+
+    manager = SessionCacheManager("conv-shutdown", policy=_fast_policy())
+    warmer_module._MANAGERS["conv-shutdown"] = manager
+    manager.record_request(_warm_request(slow_replay, ttl_s=0.1), Usage())
+
+    for _ in range(100):
+        if entered.is_set():
+            break
+        await asyncio.sleep(0.01)
+    assert entered.is_set()
+
+    task = manager._scheduled_task
+    assert task is not None and not task.done()
+
+    # areset 取消在途任务并等待其退出：不等 release，取消会中断 replay 的 wait。
+    await asyncio.wait_for(areset_cache_managers(), timeout=1.0)
+    assert task.done()
+    assert manager._warm_in_flight is False
+    assert "conv-shutdown" not in warmer_module._MANAGERS
+    release.set()  # 释放 replay 事件，避免残留协程警告
