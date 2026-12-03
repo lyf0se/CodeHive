@@ -634,6 +634,8 @@ async def run_agent_loop(
                     if overflow_error and not _overflow_recovery_attempted:
                         if round_idx >= rounds_limit:
                             # 没有剩余轮次可重试：明确报错，避免只发压缩事件却不再请求模型。
+                            # 同 P2-4 已知限制（max_rounds=1 的恢复重试延后），详见下方
+                            # “可恢复 length 截断或静默超窗”分支的延后说明。
                             for event in _resolve_pending_auto_retry("failed", stream_err.error):
                                 yield event
                             yield ErrorEvent(
@@ -958,6 +960,13 @@ async def run_agent_loop(
                         return
                     if round_idx >= rounds_limit:
                         # 最后一轮无法真正发起重试：明确报错，避免空转的压缩/重试事件。
+                        #
+                        # 已知限制（P2-4，经 tech-lead 同意延后）：max_rounds=1 等最后
+                        # 一轮触发可恢复 length / 静默超窗时，现有语义是直接报错收口、
+                        # 不再压缩重试（由 test_overflow_recovery_on_last_round_reports_error
+                        # 与 test_length_recovery_on_last_round_fails_calls_explicitly 固化）。
+                        # 彻底修复需让恢复重试不占用普通轮次，必须重构整个轮次循环及相关
+                        # 提前退出路径，风险高于收益，故保留现状并在此记录。
                         retry_calls = assistant_msg.tool_calls()
                         if recovery_reason == "length" and retry_calls:
                             # 该尝试被保留（残缺调用逐个回传 is_error），正常结算。
