@@ -269,6 +269,13 @@ CMD_LOG_MAX_BYTES = 16 * 1024 * 1024  # 单文件 16 MiB
 CMD_LOG_KEEP_COUNT = 20  # cmd_logs 目录保留最近 20 个日志文件
 OUTPUT_BUFFER_MAX_BYTES = 2 * 1024 * 1024  # 每路内存缓冲 2 MiB，超出用头尾预览
 
+# W2-P1-1：实时流式输出上限。单块限制推送体积，单工具累计达到上限后只保留
+# 尾窗并停止继续推送，避免高频刷屏命令把 SSE、前端与 SessionRun.events 撑爆。
+TOOL_UPDATE_BLOCK_MAX_BYTES = 8 * 1024  # 单次推送块上限 8 KiB
+TOOL_UPDATE_STREAM_MAX_BYTES = 512 * 1024  # 单工具单路累计推送上限 512 KiB
+TOOL_UPDATE_TAIL_WINDOW_BYTES = 64 * 1024  # 超限后保留的尾部窗口 64 KiB
+TOOL_UPDATE_OMITTED_MARKER = "\n... [实时输出超过上限，已折叠中间内容] ...\n"
+
 
 def _is_relative_to(path: Path, base: Path) -> bool:
     try:
@@ -399,6 +406,21 @@ def _truncate_utf8_head(data: bytes, limit: int) -> bytes:
         # 起始字节 + 期望长度未越过 limit 才完整，否则丢弃这个残缺字符。
         return data[:limit] if index + expected <= limit else data[:index]
     return data[:limit]
+
+
+def _tail_text_within_bytes(text: str, max_bytes: int, *, marker: str = "") -> str:
+    """按 UTF-8 字节数从尾部保留文本，开头被切断的续字节会被丢弃。"""
+    if max_bytes <= 0:
+        return ""
+    data = text.encode("utf-8", "replace")
+    if len(data) <= max_bytes:
+        return text
+    budget = max(0, max_bytes - len(marker.encode("utf-8")))
+    tail = data[-budget:] if budget > 0 else b""
+    start = 0
+    while start < len(tail) and (tail[start] & 0xC0) == 0x80:
+        start += 1
+    return marker + tail[start:].decode("utf-8", "replace")
 
 
 class _RollingOutputLog:
@@ -543,6 +565,10 @@ class _ThrottledOutputEmitter:
 
     每路输出各自缓冲；距上次推送不足节流窗口时合并到下一窗，窗口到期立即推送。
     进程结束时调用 ``flush()`` 保证尾部块不丢失；abort 时同样会 flush 已收到的数据。
+
+    推送前统一 ``redact_secrets()``，并对单块 / 单工具累计推送字节设上限：
+    累计超限后只保留最近 ``TOOL_UPDATE_TAIL_WINDOW_BYTES`` 的尾窗，达到
+    ``TOOL_UPDATE_STREAM_MAX_BYTES`` 后停止推送（完整输出仍写入磁盘日志）。
     """
 
     def __init__(
@@ -555,6 +581,10 @@ class _ThrottledOutputEmitter:
         self._throttle_s = max(0.0, float(throttle_s))
         self._lock = threading.Lock()
         self._pending: dict[str, list[str]] = {"stdout": [], "stderr": []}
+        self._pending_bytes: dict[str, int] = {"stdout": 0, "stderr": 0}
+        self._received_bytes: dict[str, int] = {"stdout": 0, "stderr": 0}
+        self._emitted_bytes: dict[str, int] = {"stdout": 0, "stderr": 0}
+        self._overflowed: dict[str, bool] = {"stdout": False, "stderr": False}
         self._last_flush = 0.0
         self._closed = False
 
@@ -562,10 +592,16 @@ class _ThrottledOutputEmitter:
         if self._callback is None or not text:
             return
         key = "stderr" if stream == "stderr" else "stdout"
+        size = len(text.encode("utf-8", "replace"))
         with self._lock:
             if self._closed:
                 return
+            self._received_bytes[key] += size
+            if self._received_bytes[key] > TOOL_UPDATE_STREAM_MAX_BYTES:
+                self._overflowed[key] = True
             self._pending[key].append(text)
+            self._pending_bytes[key] += size
+            self._trim_pending_locked(key)
             now = time.monotonic()
             if self._last_flush == 0.0:
                 self._last_flush = now
@@ -586,6 +622,18 @@ class _ThrottledOutputEmitter:
             self._closed = True
             for key in self._pending:
                 self._pending[key].clear()
+                self._pending_bytes[key] = 0
+
+    def _trim_pending_locked(self, key: str) -> None:
+        """累计超限后只保留尾窗，防止短时间内巨量输出撑爆内存。"""
+        if not self._overflowed[key]:
+            return
+        if self._pending_bytes[key] <= TOOL_UPDATE_TAIL_WINDOW_BYTES:
+            return
+        merged = "".join(self._pending[key])
+        tail = _tail_text_within_bytes(merged, TOOL_UPDATE_TAIL_WINDOW_BYTES)
+        self._pending[key] = [tail] if tail else []
+        self._pending_bytes[key] = len(tail.encode("utf-8", "replace"))
 
     def _flush_locked(self) -> None:
         for key in ("stdout", "stderr"):
@@ -593,7 +641,23 @@ class _ThrottledOutputEmitter:
             if not chunks:
                 continue
             self._pending[key] = []
+            self._pending_bytes[key] = 0
             text = "".join(chunks)
+            if self._overflowed[key] and TOOL_UPDATE_OMITTED_MARKER not in text:
+                text = TOOL_UPDATE_OMITTED_MARKER + text
+            # 单次推送块上限：超限只保留尾部窗口并留折叠提示。
+            text = _tail_text_within_bytes(
+                text, TOOL_UPDATE_BLOCK_MAX_BYTES, marker=TOOL_UPDATE_OMITTED_MARKER
+            )
+            # 推送前脱敏，避免命令打印的凭据经 SSE 明文泄露。
+            text = redact_secrets(text)
+            remaining = TOOL_UPDATE_STREAM_MAX_BYTES - self._emitted_bytes[key]
+            if remaining <= 0:
+                # 单工具累计推送已达上限：停止实时推送，完整输出仍在磁盘日志。
+                continue
+            if len(text.encode("utf-8", "replace")) > remaining:
+                text = _tail_text_within_bytes(text, remaining, marker=TOOL_UPDATE_OMITTED_MARKER)
+            self._emitted_bytes[key] += len(text.encode("utf-8", "replace"))
             try:
                 self._callback(key, text)  # type: ignore[misc]
             except Exception:

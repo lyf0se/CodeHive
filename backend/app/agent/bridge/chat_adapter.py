@@ -62,6 +62,19 @@ from app.services import git_service
 
 logger = logging.getLogger(__name__)
 
+# 单条 tool_update SSE 载荷上限：上游沙箱发射器已按字节限流，这里再做一层
+# 防御性截断与脱敏，保证任何来源的增量都不会以明文/超大块进入 SSE。
+TOOL_UPDATE_PARTIAL_MAX_CHARS = 8 * 1024
+TOOL_UPDATE_PARTIAL_OMITTED_MARKER = "... [实时输出已截断，仅显示最新片段] ...\n"
+
+
+def _bounded_tool_update_text(text: str) -> str:
+    redacted = redact_secrets(str(text or ""))
+    if len(redacted) <= TOOL_UPDATE_PARTIAL_MAX_CHARS:
+        return redacted
+    budget = max(0, TOOL_UPDATE_PARTIAL_MAX_CHARS - len(TOOL_UPDATE_PARTIAL_OMITTED_MARKER))
+    return TOOL_UPDATE_PARTIAL_OMITTED_MARKER + redacted[-budget:] if budget else ""
+
 
 async def _save_assistant_db(*args: Any, **kwargs: Any) -> Any:
     from app.services.chat.persist import _save_assistant
@@ -797,7 +810,7 @@ async def stream_chat_events(
                         {
                             "tool_call_id": ev.tool_call_id,
                             "tool_name": ev.tool_name,
-                            "partial_output": ev.partial_output,
+                            "partial_output": _bounded_tool_update_text(ev.partial_output),
                             "sequence": ev.sequence,
                             "stream": ev.stream,
                         },
