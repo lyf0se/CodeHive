@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useLocaleStore } from "@/i18n";
 import { api, type ChatStreamHandlers } from "@/lib/api";
+import type { ChatMessage } from "@/lib/types";
 import { MessageRow } from "./MessageRow";
 import { render } from "@testing-library/react";
 import type { ChatStreamToolUpdate } from "@/lib/api";
@@ -173,7 +174,7 @@ describe("useChatSession 消费 tool_update 增量", () => {
     expect(JSON.stringify(last)).not.toContain("after-abort");
   });
 
-  it("openConversation 切会话后清空缓冲，旧流迟到的增量被忽略", async () => {
+  it("openConversation 切会话后旧流迟到的增量被忽略", async () => {
     // mock 历史与状态为空，让 openConversation 走真实的 pending=false 切换路径。
     vi.spyOn(api, "messages").mockResolvedValue([]);
     vi.spyOn(api, "conversationStatus").mockResolvedValue({
@@ -183,9 +184,8 @@ describe("useChatSession 消费 tool_update 增量", () => {
       pending_interactions: [],
       session_approval_rules: [],
     });
-    // 用一条会自行收尾的流：发出 running step + 增量后 resolve，
-    // 使 pending 归零而消息与缓冲仍保留（settle 不清 toolStreams），
-    // 这样 openConversation 才能走 pending=false 的真实切换路径。
+    // 用一条会自行收尾的流：发出 running step + 增量后 resolve（无 done），
+    // 收尾时缓冲即被清空、pending 归零，这样 openConversation 能走真实切换路径。
     let captured!: ChatStreamHandlers;
     vi.spyOn(api, "chatStream").mockImplementation(
       async (_wsId, _body, handlers) => {
@@ -202,7 +202,8 @@ describe("useChatSession 消费 tool_update 增量", () => {
     });
 
     expect(result.current.pending).toBe(false);
-    expect(result.current.messages.at(-1)!.toolStreams?.["call-1"]).toBeDefined();
+    // W2-P2-2：无 done 提前关闭走 settle 时会一并清空实时缓冲。
+    expect(result.current.messages.at(-1)!.toolStreams).toBeUndefined();
 
     let switched = false;
     await act(async () => {
@@ -322,6 +323,116 @@ describe("useChatSession 消费 tool_update 增量", () => {
     });
 
     expect(result.current.messages.at(-1)!.toolStreams).toBeUndefined();
+  });
+
+  it("无 done 提前关闭时清空实时缓冲并按失败收尾", async () => {
+    const { result, getHandlers, finish } = setupStreaming();
+    await waitFor(() => expect(getHandlers()).toBeDefined());
+
+    act(() => {
+      getHandlers().onStep?.({ id: "call-1", tool: "bash", status: "running" });
+      getHandlers().onToolUpdate?.(update(1, "half-output"));
+    });
+    expect(result.current.messages.at(-1)!.toolStreams?.["call-1"]).toBeDefined();
+
+    // 流直接关闭且没有 done 事件：按提前结束收尾。
+    await act(async () => {
+      await finish();
+    });
+
+    const settled = result.current.messages.at(-1)!;
+    expect(settled.streaming).toBe(false);
+    expect(settled.failed).toBe(true);
+    expect(settled.toolStreams).toBeUndefined();
+    expect(settled.steps?.find((step) => step.id === "call-1")?.status).toBe(
+      "error",
+    );
+    expect(JSON.stringify(result.current.messages)).not.toContain("half-output");
+  });
+
+  it("无 done 提前关闭后，旧流迟到的 tool_update 不复活缓冲", async () => {
+    const { result, getHandlers, finish } = setupStreaming();
+    await waitFor(() => expect(getHandlers()).toBeDefined());
+
+    act(() => {
+      getHandlers().onStep?.({ id: "call-1", tool: "bash", status: "running" });
+    });
+    await act(async () => {
+      await finish();
+    });
+    expect(result.current.messages.at(-1)!.toolStreams).toBeUndefined();
+
+    // 流已收尾，迟到的增量不得把缓冲写回来。
+    act(() => {
+      getHandlers().onToolUpdate?.(update(1, "late-output"));
+    });
+    expect(result.current.messages.at(-1)!.toolStreams).toBeUndefined();
+    expect(JSON.stringify(result.current.messages)).not.toContain("late-output");
+  });
+
+  it("旧流无 done 收尾被 streamToken 守卫拦截，不误伤切换后加载的消息", async () => {
+    vi.spyOn(api, "messages").mockResolvedValue([
+      { id: "m-1", role: "assistant", content: "历史回答" } as ChatMessage,
+    ]);
+    vi.spyOn(api, "conversationStatus").mockResolvedValue({
+      running: false,
+      finished: true,
+      last_seq: 0,
+      pending_interactions: [],
+      session_approval_rules: [],
+    });
+    let captured!: ChatStreamHandlers;
+    let release!: () => void;
+    vi.spyOn(api, "chatStream").mockImplementation(
+      async (_wsId, _body, handlers) => {
+        captured = handlers;
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      },
+    );
+    const { result } = renderHook(() => useChatSession("ws-1"), {
+      wrapper: createTestWrapper(),
+    });
+    let sendPromise!: Promise<void>;
+    act(() => {
+      sendPromise = result.current.send("请回答");
+    });
+    await waitFor(() => expect(captured).toBeDefined());
+
+    // 旧流先完成一个回合，气泡 id 已被服务端 id 取代。
+    act(() => {
+      captured.onTurnDone?.({
+        conversation_id: "conv-1",
+        message_id: "m-1",
+        citations: [],
+        content: "旧回答",
+      });
+    });
+
+    // 用户新建会话（streamToken++），再切换会话加载出同 id 的历史消息。
+    act(() => {
+      result.current.startNewSession();
+    });
+    await act(async () => {
+      expect(await result.current.openConversation("conv-2")).toBe(true);
+    });
+    expect(result.current.messages.at(-1)).toMatchObject({
+      id: "m-1",
+      content: "历史回答",
+    });
+
+    // 旧流此刻才以“无 done”关闭：守卫必须拦住它，不能把新加载的消息标记失败。
+    await act(async () => {
+      release();
+      await sendPromise;
+    });
+    expect(result.current.messages.at(-1)).toMatchObject({
+      id: "m-1",
+      content: "历史回答",
+    });
+    expect(result.current.messages.at(-1)!.failed).toBeFalsy();
+    expect(result.current.messages.at(-1)!.streaming).toBeFalsy();
   });
 });
 
