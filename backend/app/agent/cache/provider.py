@@ -250,7 +250,12 @@ class CacheWarmingProvider(ModelProvider):
         manager.record_request(request, usage)
 
     async def _replay(self, warm: WarmRequest, abort_event: Any) -> AsyncIterator[StreamEvent]:
-        """以 ``maxTokens:1`` 重放真实请求，刷新服务端缓存生命周期。"""
+        """以 ``maxTokens:1`` 重放真实请求，刷新服务端缓存生命周期。
+
+        预热请求只刷新缓存不产出正文，显式关闭思考模式避免浪费推理额度；
+        思考预算在 ``build_wire_request`` 中依赖 ``config.llm_thinking_level``，
+        因此这里直接传 ``thinking_level="off"`` 覆盖配置档位。
+        """
         async for event in self._call_inner(
             warm.messages,
             system_prompt=warm.system_prompt,
@@ -260,6 +265,6 @@ class CacheWarmingProvider(ModelProvider):
             max_tokens=1,
             role=warm.role,
             abort_event=abort_event,
-            thinking_level=warm.thinking_level,
+            thinking_level="off",
         ):
             yield event

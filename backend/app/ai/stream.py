@@ -839,12 +839,23 @@ def clamp_max_tokens_to_context(
     safety_margin: int = _CONTEXT_SAFETY_MARGIN,
     min_tokens: int = 256,
 ) -> int:
-    """按剩余上下文窗口动态裁剪 `max_tokens`，防止超窗报 400。"""
+    """按剩余上下文窗口动态裁剪 `max_tokens`，防止超窗报 400。
+
+    显式传入的小正整数（如缓存预热 ``max_tokens=1``）按原值透传，
+    不被 ``min_tokens`` 下限抬高；仅自动解析的上限受下限钳制。
+    """
+    explicit_small = (
+        0 < requested_max_tokens < min_tokens
+        and isinstance(requested_max_tokens, int)
+        and not isinstance(requested_max_tokens, bool)
+    )
     if context_window <= 0:
-        return max(min_tokens, requested_max_tokens)
+        return max(min_tokens, requested_max_tokens) if not explicit_small else requested_max_tokens
     available = context_window - max(0, estimated_input_tokens) - max(0, safety_margin)
     if available <= 0:
         return min(requested_max_tokens, min_tokens)
+    if explicit_small:
+        return requested_max_tokens
     return min(requested_max_tokens, max(min_tokens, available))
 
 
@@ -1164,9 +1175,20 @@ class HttpModelProvider(ModelProvider):
         caps: ModelCapabilities,
         explicit: int | None = None,
     ) -> int:
-        """与 ``stream`` 请求一致的输出上限解析（含运行时 cfg 的 min 钳制）。"""
+        """与 ``stream`` 请求一致的输出上限解析（含运行时 cfg 的 min 钳制）。
+
+        显式传入的小正整数（如缓存预热 ``max_tokens=1``）按原值透传，
+        不被 ``64`` 下限抬高，避免后台刷新产生多余生成与计费失真。
+        """
+        explicit_value = (
+            int(explicit) if isinstance(explicit, int) and not isinstance(explicit, bool) else None
+        )
+        if explicit_value is not None and 0 < explicit_value < 64:
+            return explicit_value
         resolved = (
-            explicit if explicit is not None else max(cfg.llm_max_tokens, caps.max_output_tokens)
+            explicit_value
+            if explicit_value is not None
+            else max(cfg.llm_max_tokens, caps.max_output_tokens)
         )
         if cfg.llm_max_output_tokens and model == cfg.llm_model:
             resolved = min(resolved, cfg.llm_max_output_tokens)
@@ -1299,7 +1321,7 @@ class HttpModelProvider(ModelProvider):
                 tools=tools,
                 tool_choice=tool_choice,
                 temperature=cfg.llm_temperature if temperature is None else temperature,
-                max_tokens=max(64, resolved_max_tokens),
+                max_tokens=resolved_max_tokens,
                 auth_headers=auth_headers,
                 capabilities=caps,
                 stream=True,

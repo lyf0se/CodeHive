@@ -403,6 +403,7 @@ class FakeProvider(ModelProvider):
     ) -> None:
         self.usages = list(usages)
         self.calls: list[int | None] = []
+        self.thinking_levels: list[str | None] = []
         self._capabilities = capabilities or ModelCapabilities(
             context_window=200_000,
             max_output_tokens=8_192,
@@ -437,6 +438,7 @@ class FakeProvider(ModelProvider):
         thinking_level: str | None = None,
     ):
         self.calls.append(max_tokens)
+        self.thinking_levels.append(thinking_level)
         usage = self.usages.pop(0) if self.usages else Usage(output_tokens=1)
         yield StreamEnd(
             message=AgentMessage.assistant(text="ok"),
@@ -467,6 +469,7 @@ async def test_provider_replays_with_one_output_token() -> None:
     await asyncio.sleep(0.15)
 
     assert inner.calls == [None, 1]
+    assert inner.thinking_levels[-1] == "off"
     assert manager.totals.warm_count == 1
     provider.notify_run_settled()
     manager.close()
@@ -562,6 +565,47 @@ async def test_close_cache_manager_aborts_in_flight_warm() -> None:
     assert close_cache_manager("conv-inflight") is True
     await asyncio.wait_for(cancelled.wait(), timeout=2.0)
     assert get_cache_manager("conv-inflight", create=False) is None
+
+
+async def test_closed_manager_never_resurrects_warm_from_inflight_stream() -> None:
+    """已关闭 manager 在在途流收尾调用 record_request 时不得复活孤儿预热。"""
+    recorder = ReplayRecorder()
+    manager = SessionCacheManager(
+        "conv-closed-resurrect",
+        policy=_fast_policy(ttl_ratio=0.1),
+    )
+    manager.begin_run()
+    manager.close()
+
+    # 在途流收尾（例如会话归档后 finally 中的 record_request）传入旧请求。
+    result = manager.record_request(_warm_request(recorder, ttl_s=1.0), Usage())
+    assert result is None
+    assert manager._scheduled_task is None
+    assert manager._warm is None
+    assert manager.status["state"] == "inactive"
+
+    await asyncio.sleep(0.15)
+    assert recorder.calls == []
+    assert manager.totals.warm_count == 0
+
+
+async def test_close_manager_terminal_state_blocks_all_schedule_entries() -> None:
+    """close() 后 begin_run/end_run/record_request/_schedule 均不得调度预热。"""
+    recorder = ReplayRecorder()
+    manager = SessionCacheManager(
+        "conv-terminal",
+        policy=_fast_policy(ttl_ratio=0.1),
+    )
+    manager.close()
+
+    manager.begin_run()
+    manager.end_run()
+    manager.record_request(_warm_request(recorder, ttl_s=1.0), Usage())
+    manager._schedule()
+
+    assert manager._scheduled_task is None
+    await asyncio.sleep(0.15)
+    assert recorder.calls == []
 
 
 def test_registry_evicts_oldest_idle_manager_at_capacity(

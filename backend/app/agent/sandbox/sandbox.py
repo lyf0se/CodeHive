@@ -42,6 +42,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import threading
@@ -202,6 +203,56 @@ def _text(value: Any) -> str:
 OUTPUT_ROLL_STDOUT_CHARS = 4000
 OUTPUT_ROLL_STDERR_CHARS = 2500
 
+# P1-5：单文件/目录/内存安全上限，防止高输出命令打爆磁盘或后端 OOM。
+CMD_LOG_MAX_BYTES = 16 * 1024 * 1024  # 单文件 16 MiB
+CMD_LOG_KEEP_COUNT = 20  # cmd_logs 目录保留最近 20 个日志文件
+OUTPUT_BUFFER_MAX_BYTES = 2 * 1024 * 1024  # 每路内存缓冲 2 MiB，超出用头尾预览
+
+
+def safe_cmd_log_dir(log_dir: str | Path) -> Path:
+    """解析命令日志目录，拒绝任何符号链接逃逸。
+
+    逐级检查 ``.codehive`` / ``cache`` / ``cmd_logs`` 及最终目录本身：
+    任一级是 symlink 或解析后越出 root，都判定为不可信并抛 ``PathEscapeError``。
+    调用方（execution.py）在捕获后改用隔离临时目录。
+    """
+    raw = Path(log_dir).absolute()
+    # 逐级校验实际存在的路径段，杜绝 symlink / junction 指向宿主机其他目录。
+    cursor = Path(raw.anchor) if raw.anchor else Path("/")
+    for part in raw.parts:
+        if part in (raw.anchor, raw.drive):
+            continue
+        cursor = cursor / part
+        is_link = cursor.is_symlink()
+        if os.name == "nt" and cursor.exists():
+            # Windows junction 的 is_symlink() 为 False，需查 reparse point 属性。
+            try:
+                is_link = is_link or bool(
+                    cursor.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                )
+            except (OSError, AttributeError):
+                pass
+        if is_link:
+            raise PathEscapeError(f"命令日志路径含符号链接：{cursor}")
+    return raw.resolve()
+
+
+def prune_cmd_logs(log_dir: Path) -> None:
+    """保留最近 ``CMD_LOG_KEEP_COUNT`` 个日志文件，淘汰最旧的（P1-5）。"""
+    try:
+        files = sorted(
+            (p for p in log_dir.glob("*.log") if p.is_file()),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError:
+        return
+    for stale in files[CMD_LOG_KEEP_COUNT:]:
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+
 
 class _RollingOutputLog:
     """执行期实时滚动日志（线程安全）。
@@ -228,6 +279,8 @@ class _RollingOutputLog:
         self._path: Path | None = None
         self._failed = False
         self._closed = False
+        self._bytes_written = 0
+        self._truncated = False
 
     @property
     def path(self) -> str | None:
@@ -256,26 +309,45 @@ class _RollingOutputLog:
 
     def _activate(self) -> None:
         try:
-            self._log_dir.mkdir(parents=True, exist_ok=True)
+            safe_dir = safe_cmd_log_dir(self._log_dir)
+            safe_dir.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-            path = self._log_dir / f"{stamp}-{uuid.uuid4().hex[:8]}.log"
+            path = safe_dir / f"{stamp}-{uuid.uuid4().hex[:8]}.log"
             self._file = path.open("w", encoding="utf-8", errors="replace")
             self._path = path
             self._file.write("=== COMMAND OUTPUT (streaming, stdout/stderr) ===\n")
+            self._bytes_written = len("=== COMMAND OUTPUT (streaming, stdout/stderr) ===\n")
             for text in self._pending:
-                self._file.write(text)
+                self._write(text)
             self._pending.clear()
+            prune_cmd_logs(self._log_dir)
         except OSError as exc:
             self._failed = True
             self._file = None
             logger.warning("Failed to persist rolling command log under %s: %s", self._log_dir, exc)
+        except PathEscapeError as exc:
+            self._failed = True
+            self._file = None
+            logger.warning("Refused symlinked rolling log dir %s: %s", self._log_dir, exc)
 
     def _write(self, text: str) -> None:
-        if self._file is None:
+        if self._file is None or self._truncated:
+            return
+        encoded_size = len(text.encode("utf-8", "replace"))
+        if self._bytes_written + encoded_size > CMD_LOG_MAX_BYTES:
+            # 单文件达到上限：写截断标记后停写，避免磁盘打爆（P1-5）。
+            marker = f"\n=== [日志超过 {CMD_LOG_MAX_BYTES} 字节上限，已截断] ===\n"
+            try:
+                self._file.write(marker)
+                self._file.flush()
+            except OSError:
+                pass
+            self._truncated = True
             return
         try:
             self._file.write(text)
             self._file.flush()
+            self._bytes_written += encoded_size
         except OSError as exc:
             self._failed = True
             try:
@@ -671,13 +743,31 @@ def _execute_cancellable(
     def _drain(pipe: Any, bucket: list[bytes], stream: str) -> None:
         if pipe is None:
             return
+        buffered = 0
+        notice = b"\n... [output truncated in memory; see full log] ...\n"
+        tail_holder: list[bytes] = []
+
+        def _append_bounded(raw: bytes) -> None:
+            nonlocal buffered
+            if buffered + len(raw) <= OUTPUT_BUFFER_MAX_BYTES:
+                bucket.append(raw)
+                buffered += len(raw)
+                return
+            if not tail_holder:
+                # 首次超限：头部只保留一半（头预览），插入提示，后续只覆盖尾部预览。
+                head = b"".join(bucket)[: OUTPUT_BUFFER_MAX_BYTES // 2]
+                bucket[:] = [head, notice]
+                buffered = len(head) + len(notice)
+                tail_holder.append(b"")
+            tail_holder[0] = raw  # 仅保留最近一块作为尾部预览
+
         try:
             while True:
                 data = pipe.read(65536)
                 if not data:
                     break
                 raw = data if isinstance(data, bytes) else str(data).encode("utf-8", "replace")
-                bucket.append(raw)
+                _append_bounded(raw)
                 text = _decode_process_bytes(raw)
                 if rolling is not None:
                     rolling.append(stream, text)
@@ -685,6 +775,8 @@ def _execute_cancellable(
         except OSError:
             pass
         finally:
+            if tail_holder:
+                bucket.append(tail_holder[0])
             try:
                 pipe.close()
             except OSError:

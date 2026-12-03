@@ -24,6 +24,7 @@ from app.core.security import (
     validate_workspace_path,
 )
 from app.kb.registry import detect_languages
+from app.models.chat import Conversation
 from app.models.enums import WorkspaceSource, WorkspaceStatus
 from app.models.workspace import Workspace
 from app.schemas.workspace import WorkspaceCloneCreate, WorkspaceLocalCreate
@@ -192,6 +193,25 @@ async def create_clone(db: AsyncSession, payload: WorkspaceCloneCreate) -> Works
 async def delete_workspace(db: AsyncSession, workspace_id: uuid.UUID) -> None:
     workspace = await get_workspace(db, workspace_id)
     root = Path(workspace.root_path)
+    # 级联关闭旗下会话的缓存预热：WarmRequest 闭包持有旧凭据/旧模型的
+    # Provider，若不取消会在工作区删除后继续用旧配置发后台请求（S2-P1-3）。
+    from app.agent.cache import close_cache_manager
+
+    conversation_ids = (
+        (await db.execute(select(Conversation.id).where(Conversation.workspace_id == workspace_id)))
+        .scalars()
+        .all()
+    )
+    for conversation_id in conversation_ids:
+        try:
+            close_cache_manager(str(conversation_id))
+        except Exception:  # noqa: BLE001 - 清理旁路，绝不影响工作区删除
+            logger.warning(
+                "关闭会话缓存预热失败：workspace=%s conversation=%s",
+                workspace_id,
+                conversation_id,
+                exc_info=True,
+            )
     await db.delete(workspace)
     await db.commit()
     if workspace.source_type == WorkspaceSource.GIT.value:

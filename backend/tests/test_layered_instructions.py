@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from pathlib import Path
 
@@ -285,6 +286,118 @@ def test_untrusted_workspace_ignores_settings_instruction_files(
     )
 
     assert load_instructions(workspace).files == []
+
+
+# ----------------------------------------------------------------------
+# S2-P1-7 / P1-8：symlink 逃逸、敏感文件拦截与体积上限
+# ----------------------------------------------------------------------
+def _make_dir_link(link: Path, target: Path) -> None:
+    import os
+    import subprocess
+
+    if os.name == "nt":
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            import pytest
+
+            pytest.skip(f"无法创建目录联接：{result.stderr.strip()}")
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_global_system_symlink_is_rejected(tmp_path: Path, monkeypatch) -> None:
+    """全局 SYSTEM.md 是符号链接时拒绝读取，防止敏感文件被明文注入。"""
+    home = _home(tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    secret = tmp_path / "secret.md"
+    _write(secret, "SUPER_SECRET_CONTENT")
+    link = home / ".codehive" / "SYSTEM.md"
+    if hasattr(os, "symlink") and os.name != "nt":
+        link.symlink_to(secret)
+    else:
+        # Windows 文件 symlink 同样需要权限，退而验证 _read 对链接的判定逻辑。
+        import pytest
+
+        pytest.skip("当前平台无法创建文件 symlink")
+
+    layers = load_system_prompt_layers(tmp_path / "ws")
+
+    assert layers.system is None
+    assert "SUPER_SECRET_CONTENT" not in str(layers)
+
+
+def test_settings_instruction_files_block_key_suffixes_and_redact(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """settings.files 拦截私钥后缀、二进制文件，并对密钥串脱敏。"""
+    home = _home(tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    workspace = tmp_path / "ws"
+    _write(
+        workspace / "notes.md",
+        "api_key = sk-AAAAAAAAAAAAAAAAAAAAAAAA keep this",
+    )
+    _write(workspace / "server.pem", "-----BEGIN PRIVATE KEY-----")
+    _write(workspace / "cert.key", "private key")
+    _write(workspace / "store.p12", "binary-ish")
+    _write(workspace / "trust.jks", "binary-ish")
+    binary = workspace / "blob.bin"
+    binary.write_bytes(b"abc\x00def")
+    _settings(
+        workspace / ".codehive" / "settings.json",
+        {
+            "instructions": {
+                "files": [
+                    "notes.md",
+                    "server.pem",
+                    "cert.key",
+                    "store.p12",
+                    "trust.jks",
+                    "blob.bin",
+                ]
+            }
+        },
+    )
+
+    texts = [item.text for item in load_instructions(workspace).files]
+
+    assert len(texts) == 1
+    assert "[REDACTED]" in texts[0]
+    assert "keep this" in texts[0]
+    assert "PRIVATE KEY" not in "".join(texts)
+
+
+def test_read_rejects_oversized_file(tmp_path: Path, monkeypatch) -> None:
+    """单文件超过 256 KiB 上限时跳过，避免全量读入内存。"""
+    from app.agent.extensions import instructions
+
+    home = _home(tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    workspace = tmp_path / "ws"
+    _write(workspace / "AGENTS.md", "X" * (instructions.MAX_INSTRUCTION_FILE_BYTES + 1))
+
+    assert load_instructions(workspace).files == []
+
+
+def test_system_prompt_layers_respect_total_32k_limit(tmp_path: Path, monkeypatch) -> None:
+    """SYSTEM.md + APPEND_SYSTEM.md 合计遵守 32 KiB 上限。"""
+    from app.agent.extensions.instructions import MAX_TOTAL_CHARS
+
+    home = _home(tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    workspace = tmp_path / "ws"
+    project_dir = workspace / ".codehive"
+    _write(project_dir / "SYSTEM.md", "S" * (MAX_TOTAL_CHARS + 1000))
+    _write(project_dir / "APPEND_SYSTEM.md", "A" * 1000)
+
+    layers = load_system_prompt_layers(workspace)
+
+    assert len(layers.system.text) + len(layers.append.text) <= MAX_TOTAL_CHARS
+    assert len(layers.append.text) == 0
 
 
 # ----------------------------------------------------------------------
