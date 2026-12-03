@@ -173,6 +173,111 @@ describe("useChatSession 消费 tool_update 增量", () => {
     expect(JSON.stringify(last)).not.toContain("after-abort");
   });
 
+  it("openConversation 切会话后清空缓冲，旧流迟到的增量被忽略", async () => {
+    // mock 历史与状态为空，让 openConversation 走真实的 pending=false 切换路径。
+    vi.spyOn(api, "messages").mockResolvedValue([]);
+    vi.spyOn(api, "conversationStatus").mockResolvedValue({
+      running: false,
+      finished: true,
+      last_seq: 0,
+      pending_interactions: [],
+      session_approval_rules: [],
+    });
+    // 用一条会自行收尾的流：发出 running step + 增量后 resolve，
+    // 使 pending 归零而消息与缓冲仍保留（settle 不清 toolStreams），
+    // 这样 openConversation 才能走 pending=false 的真实切换路径。
+    let captured!: ChatStreamHandlers;
+    vi.spyOn(api, "chatStream").mockImplementation(
+      async (_wsId, _body, handlers) => {
+        captured = handlers;
+        handlers.onStep?.({ id: "call-1", tool: "bash", status: "running" });
+        handlers.onToolUpdate?.(update(1, "before-switch"));
+      },
+    );
+    const { result } = renderHook(() => useChatSession("ws-1"), {
+      wrapper: createTestWrapper(),
+    });
+    await act(async () => {
+      await result.current.send("请回答");
+    });
+
+    expect(result.current.pending).toBe(false);
+    expect(result.current.messages.at(-1)!.toolStreams?.["call-1"]).toBeDefined();
+
+    let switched = false;
+    await act(async () => {
+      switched = await result.current.openConversation("conv-2");
+    });
+    expect(switched).toBe(true);
+    // 切换完成后历史为空；旧消息的缓冲不得残留。
+    expect(result.current.messages).toHaveLength(0);
+
+    act(() => {
+      captured.onToolUpdate?.(update(2, "after-switch"));
+    });
+    expect(JSON.stringify(result.current.messages)).not.toContain("after-switch");
+    expect(JSON.stringify(result.current.messages)).not.toContain("before-switch");
+  });
+
+  it("workspace 切换后清空缓冲，旧流的迟到增量被忽略", async () => {
+    vi.spyOn(api, "messages").mockResolvedValue([]);
+    vi.spyOn(api, "conversationStatus").mockResolvedValue({
+      running: false,
+      finished: true,
+      last_seq: 0,
+      pending_interactions: [],
+      session_approval_rules: [],
+    });
+    let workspaceId = "ws-1";
+    let captured: ChatStreamHandlers | undefined;
+    let release!: () => void;
+    vi.spyOn(api, "chatStream").mockImplementation(
+      async (_wsId, _body, handlers) => {
+        captured = handlers;
+        await new Promise<void>((resolve, reject) => {
+          release = resolve;
+          handlers.signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("Aborted", "AbortError")),
+            { once: true },
+          );
+        });
+      },
+    );
+    const { result, rerender } = renderHook(
+      () => useChatSession(workspaceId),
+      { wrapper: createTestWrapper() },
+    );
+    let sendPromise!: Promise<void>;
+    act(() => {
+      sendPromise = result.current.send("请回答");
+    });
+    await waitFor(() => expect(captured).toBeDefined());
+
+    act(() => {
+      captured!.onToolUpdate?.(update(1, "before-workspace-switch"));
+    });
+    expect(result.current.messages.at(-1)!.toolStreams?.["call-1"]).toBeDefined();
+
+    act(() => {
+      workspaceId = "ws-2";
+      rerender();
+    });
+    expect(result.current.messages).toHaveLength(0);
+
+    act(() => {
+      captured!.onToolUpdate?.(update(2, "after-workspace-switch"));
+    });
+    expect(JSON.stringify(result.current.messages)).not.toContain(
+      "after-workspace-switch",
+    );
+
+    await act(async () => {
+      release();
+      await sendPromise;
+    });
+  });
+
   it("新会话后旧流的迟到增量被忽略", async () => {
     const { result, getHandlers, finish } = setupStreaming();
     await waitFor(() => expect(getHandlers()).toBeDefined());

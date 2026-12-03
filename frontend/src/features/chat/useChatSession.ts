@@ -130,12 +130,11 @@ export type AutoRetryUiState =
   | ({ kind: "start" } & ChatStreamAutoRetryStart)
   | ({ kind: "end" } & ChatStreamAutoRetryEnd);
 
-/** 单次工具调用的实时输出缓冲；settled 后由 step.output 最终摘要接管展示。 */
+/** 单次工具调用的实时输出缓冲；工具结束后由 step.output 最终摘要接管展示。 */
 export interface ToolStreamState {
   toolName: string;
   /** 按 sequence 去重并升序排列的增量块。 */
   chunks: ToolStreamChunk[];
-  settled?: boolean;
 }
 
 /** 防止异常流导致内存无限增长。 */
@@ -645,7 +644,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
                 step.id === update.tool_call_id &&
                 (step.status === "done" || step.status === "error"),
             );
-            if (previous?.settled || settledStep) return item;
+            if (settledStep) return item;
             const next: ToolStreamState = {
               toolName: previous?.toolName || update.tool_name || "tool",
               chunks: appendToolChunk(previous?.chunks ?? [], update),
