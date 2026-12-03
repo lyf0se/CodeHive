@@ -2,7 +2,8 @@
 
 - 全局：``~/.codehive/settings.json``（用户所有，始终加载）；
 - 项目：``<workspace>/.codehive/settings.json``（仅当仓库执行配置受信任时加载，
-  与 hooks / mcp / skills / 指令文件共用同一信任门）；
+  与 hooks / mcp / skills / 指令文件共用同一信任门；Worktree 会话可用
+  ``trust_root`` 指定主仓根做信任判定）；
 - 合并：JSON 对象递归深合并，项目值覆盖全局；数组与标量整体替换；
 - 容错：缺失、非法 JSON、非对象、超限或读取失败只记录诊断并跳过，不阻断启动。
 
@@ -94,10 +95,17 @@ def _load_json_object(path: Path) -> tuple[dict[str, Any] | None, str]:
     return payload, ""
 
 
-def load_layered_settings(root: str | Path) -> LayeredSettings:
-    """加载并合并全局/项目 settings；未信任工作区的项目配置完全不读取。"""
+def load_layered_settings(
+    root: str | Path, *, trust_root: str | Path | None = None
+) -> LayeredSettings:
+    """加载并合并全局/项目 settings；未信任工作区的项目配置完全不读取。
+
+    ``trust_root`` 仅用于信任判定（Worktree 会话传主仓根，否则 worktree 路径
+    无法命中信任标记）；项目 settings 的读取路径始终基于 ``root``。
+    """
     root_path = Path(root)
-    project_trusted = is_repo_exec_config_trusted(root_path)
+    trust_path = Path(trust_root) if trust_root is not None else root_path
+    project_trusted = is_repo_exec_config_trusted(trust_path)
     result = LayeredSettings(project_trusted=project_trusted)
 
     global_path = global_settings_path()

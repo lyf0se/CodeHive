@@ -35,6 +35,9 @@ from .stats import (
 
 LOGGER = logging.getLogger(__name__)
 
+# 连续预热失败达到该次数后熔断，避免对无效快照无限重放浪费上游额度。
+MAX_CONSECUTIVE_WARM_FAILURES = 3
+
 ReplayCallable = Callable[["WarmRequest", asyncio.Event], AsyncIterator[StreamEvent]]
 
 
@@ -84,6 +87,10 @@ class SessionCacheManager:
         self._warm_in_flight = False
         # 终态：一旦 close() 置位，任何在途流收尾都不允许再复活孤儿预热循环。
         self._closed = False
+        # 熔断：不可重试错误（401/403/400）或连续失败达到阈值后停止调度，
+        # 直到下一次真实请求成功（record_request）时重置计数。
+        self._consecutive_failures = 0
+        self._circuit_open = False
 
         self._phase: CacheWarmingPhase = "idle"
         self._active_runs = 0
@@ -224,6 +231,9 @@ class SessionCacheManager:
             model_key=request.model_key,
             timestamp=timestamp,
         )
+        # 真实请求成功：预热熔断恢复到试探状态，下一轮重新尝试。
+        self._circuit_open = False
+        self._consecutive_failures = 0
         self._warm = request
         self._chain_started_at = timestamp
         self._schedule()
@@ -239,6 +249,9 @@ class SessionCacheManager:
         warm = self._warm
         if not self.policy.enabled:
             self._stop("cache warming disabled")
+            return
+        if self._circuit_open:
+            self._stop("warming circuit open")
             return
         if warm is None:
             self._stop("waiting for first request")
@@ -322,6 +335,8 @@ class SessionCacheManager:
         self._warm_in_flight = True
         self._state = "refreshing"
         self._reason = ""
+        failed = False
+        circuit_reason = ""
         try:
             async with self.request_lock:
                 if generation != self._generation:
@@ -329,29 +344,56 @@ class SessionCacheManager:
                 async for event in warm.replay(warm, abort_event):
                     if isinstance(event, StreamEnd):
                         if event.stop_reason in {"error", "aborted"}:
+                            failed = True
                             continue
                         self.totals.warm_count += 1
                         self.totals.warm_cost += estimate_usage_cost(warm.pricing, event.usage)
                     elif isinstance(event, StreamError):
+                        failed = True
                         self._logger.debug(
                             "Prompt Cache 预热失败：会话=%s 错误=%s",
                             self.conversation_id,
                             event.error,
                         )
+                        # 不可重试错误（401/403/400 等）立即熔断，不再按 TTL 反复重放。
+                        if not event.retryable or event.status_code in {400, 401, 403}:
+                            circuit_reason = f"non-retryable stream error: {event.error}"
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - 预热是尽力而为，绝不影响真实请求
+            failed = True
             self._logger.debug(
                 "Prompt Cache 预热异常：会话=%s", self.conversation_id, exc_info=True
             )
         finally:
-            self._warm_in_flight = False
-            self._abort_event = None
+            # 只在本轮仍归属于当前 abort 事件时清理状态：外部取消后可能已经
+            # 排入新的预热任务并写入了新的 _abort_event，不能误清新任务句柄。
+            if self._abort_event is abort_event:
+                self._warm_in_flight = False
+                self._abort_event = None
             # 只清理自己：外部取消后可能已排入新的预热任务，不能误清新任务的引用。
             if self._scheduled_task is asyncio.current_task():
                 self._scheduled_task = None
 
-        if generation == self._generation and not self._closed:
+        if generation != self._generation:
+            return
+        # 失败计数与熔断：不可重试错误立即断开，连续失败达到阈值后熔断。
+        if circuit_reason:
+            self._circuit_open = True
+            self._stop(circuit_reason)
+            return
+        if failed:
+            self._consecutive_failures += 1
+            if self._consecutive_failures >= MAX_CONSECUTIVE_WARM_FAILURES:
+                self._circuit_open = True
+                self._stop(
+                    f"circuit opened after {self._consecutive_failures} consecutive warm failures"
+                )
+                return
+        else:
+            self._consecutive_failures = 0
+        # 会话已关闭（终态）时不再复活预热循环；否则按既有节奏调度下一轮。
+        if not self._closed:
             self._schedule()
 
     # ------------------------------------------------------------------
@@ -468,8 +510,28 @@ def cache_stats_for(conversation_id: str) -> dict[str, Any] | None:
     }
 
 
+async def areset_cache_managers() -> None:
+    """异步清空进程内会话预热状态（进程优雅关闭阶段使用）。
+
+    先取消所有 manager 的在途预热，再逐个等待其任务退出，
+    确保 HTTP 客户端关闭前不再有后台重放使用旧连接。
+    """
+    managers = list(_MANAGERS.values())
+    _MANAGERS.clear()
+    # close() 会清空 _scheduled_task 引用，必须先收集在途任务再取消。
+    pending_tasks = [
+        manager._scheduled_task
+        for manager in managers
+        if manager._scheduled_task is not None and not manager._scheduled_task.done()
+    ]
+    for manager in managers:
+        manager.close()
+    if pending_tasks:
+        await asyncio.wait(set(pending_tasks))
+
+
 def reset_cache_managers() -> None:
-    """清空进程内会话预热状态（测试隔离 / 进程收尾）。"""
+    """同步重置（测试隔离 / 无事件循环场景）。"""
     for manager in list(_MANAGERS.values()):
         manager.close()
     _MANAGERS.clear()

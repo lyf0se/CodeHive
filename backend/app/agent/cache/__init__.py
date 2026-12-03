@@ -30,6 +30,7 @@ from .warmer import (
     MAX_CACHE_MANAGERS,
     SessionCacheManager,
     WarmRequest,
+    areset_cache_managers,
     cache_stats_for,
     close_cache_manager,
     get_cache_manager,
@@ -38,6 +39,7 @@ from .warmer import (
 
 __all__ = [
     "DEFAULT_IDLE_CONTINUATION_PROBABILITY",
+    "areset_cache_managers",
     "DEFAULT_MINIMUM_EXPECTED_SAVINGS_USD",
     "MAX_CACHE_MANAGERS",
     "NOISE_FLOOR_TOKENS",

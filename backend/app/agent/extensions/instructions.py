@@ -5,7 +5,8 @@
 1. ``~/.codehive/``（全局，始终加载）；
 2. 工作区根、``.agents/``、``.codehive/``；
 3. 工作区根之上的祖先目录（仅在仓库受信任时，最多向上 8 层；与 Pi 一致，
-   更外层先注入）；
+   更外层先注入；Worktree 会话按主仓 ``trust_root`` 计算祖先，避免注入
+   工作区所在临时目录/用户目录的无关指令文件）；
 4. 从工作区根到当前聚焦文件所在目录的每一层（仅限工作区内）。
 
 每个目录按以下优先级只取一个文件，且大小写不敏感（兼容 ``AGENTS.MD`` /
@@ -205,7 +206,9 @@ def nested_directories(root: Path, focus: str | None) -> list[Path]:
     try:
         base_root = resolve_within(root, ".")
         target = resolve_within(root, focus)
-    except PathEscapeError:
+    except (PathEscapeError, OSError, ValueError):
+        # 非法 focus（越界/嵌入 NUL/超长路径等）只应返回空列表，
+        # 不能把 500 抛给调用方。
         return []
     if target == base_root:
         return []
@@ -228,13 +231,18 @@ def nested_directories(root: Path, focus: str | None) -> list[Path]:
 def _settings_instruction_files(
     root: Path,
     *,
+    trust_root: Path,
     trusted: bool,
     seen: set[str],
 ) -> list[InstructionFile]:
-    """读取 settings ``instructions.files`` 追加的额外指令文件（仅受信任工作区）。"""
+    """读取 settings ``instructions.files`` 追加的额外指令文件（仅受信任工作区）。
+
+    ``trust_root`` 只用于信任判定（Worktree 会话传主仓根）；settings 读取路径与
+    指令文件相对路径仍基于 ``root``（Worktree 路径本身）。
+    """
     if not trusted:
         return []
-    settings = load_layered_settings(root)
+    settings = load_layered_settings(root, trust_root=trust_root)
     node = settings.data.get("instructions")
     raw_files = node.get("files") if isinstance(node, dict) else None
     if not isinstance(raw_files, list):
@@ -268,16 +276,23 @@ def _settings_instruction_files(
     return items
 
 
-def load_instructions(root: Path, focus: str | None = None) -> AgentInstructions:
+def load_instructions(
+    root: Path, focus: str | None = None, *, trust_root: Path | None = None
+) -> AgentInstructions:
     root = Path(root)
     home = Path.home()
-    trusted = is_repo_exec_config_trusted(root)
+    # Worktree 会话按主仓 trust_root 判定信任，否则 worktree 路径无法命中信任标记。
+    trust_path = Path(trust_root) if trust_root is not None else root
+    trusted = is_repo_exec_config_trusted(trust_path)
     candidates: list[InstructionFile | None] = [
         _pick(home / CONFIG_DIR_NAME, "global"),
     ]
     # 仓库级指令受信任门控制：未信任的工作区只注入用户全局文件。
     if trusted:
-        candidates.extend(_pick(item, "ancestor") for item in ancestor_directories(root))
+        # Worktree 可能位于 %TEMP% 或用户目录之下，按 worktree 路径向上扫描会把
+        # 与项目无关的父目录 AGENTS.md/CLAUDE.md 注入进来；祖先层从主仓信任根
+        # 计算（非 Worktree 时 trust_path 即 root），与直接打开主仓时保持一致。
+        candidates.extend(_pick(item, "ancestor") for item in ancestor_directories(trust_path))
         candidates.extend(
             [
                 _pick(root, "project", root=root),
@@ -288,7 +303,9 @@ def load_instructions(root: Path, focus: str | None = None) -> AgentInstructions
         candidates.extend(
             _pick(item, "nested", root=root) for item in nested_directories(root, focus)
         )
-        candidates.extend(_settings_instruction_files(root, trusted=trusted, seen=set()))
+        candidates.extend(
+            _settings_instruction_files(root, trust_root=trust_path, trusted=trusted, seen=set())
+        )
 
     files: list[InstructionFile] = []
     remaining = MAX_TOTAL_CHARS
@@ -309,14 +326,16 @@ def _pick_system_file(directory: Path, name: str, *, root: Path) -> InstructionF
     return _read(directory / name, "project", root=root)
 
 
-def load_system_prompt_layers(root: Path) -> SystemPromptLayers:
+def load_system_prompt_layers(root: Path, *, trust_root: Path | None = None) -> SystemPromptLayers:
     """加载 SYSTEM.md / APPEND_SYSTEM.md：受信任项目优先，否则回退全局。
 
+    Worktree 会话的 ``root`` 是 worktree 路径，而信任标记登记在主工作区；
+    ``trust_root`` 显式指定信任判定用的主仓根目录。
     两层合计遵守 ``MAX_TOTAL_CHARS``（32 KiB）总上限，防止大文件耗尽上下文（S2-P1-8）。
     """
     root = Path(root)
     home = Path.home()
-    trusted = is_repo_exec_config_trusted(root)
+    trusted = is_repo_exec_config_trusted(Path(trust_root) if trust_root is not None else root)
     project_dir = root / CONFIG_DIR_NAME
     global_dir = home / CONFIG_DIR_NAME
 
@@ -339,12 +358,15 @@ def load_system_prompt_layers(root: Path) -> SystemPromptLayers:
     return SystemPromptLayers(system=system, append=append)
 
 
-def apply_system_prompt_layers(root: Path, base_prompt: str) -> str:
+def apply_system_prompt_layers(
+    root: Path, base_prompt: str, *, trust_root: Path | None = None
+) -> str:
     """应用 SYSTEM.md 替换与 APPEND_SYSTEM.md 追加；无文件时原样返回。
 
+    Worktree 会话通过 ``trust_root`` 指定信任判定用的主仓根目录；
     总长度受 ``MAX_TOTAL_CHARS`` 约束，超限部分不再注入模型上下文。
     """
-    layers = load_system_prompt_layers(root)
+    layers = load_system_prompt_layers(root, trust_root=trust_root)
     prompt = layers.system.text if layers.system is not None else base_prompt
     if layers.append is not None:
         combined = f"{prompt}\n\n{layers.append.text}" if prompt else layers.append.text
@@ -353,8 +375,10 @@ def apply_system_prompt_layers(root: Path, base_prompt: str) -> str:
     return combined[:MAX_TOTAL_CHARS]
 
 
-def render_instructions(root: Path, focus: str | None = None) -> str:
-    data = load_instructions(root, focus)
+def render_instructions(
+    root: Path, focus: str | None = None, *, trust_root: Path | None = None
+) -> str:
+    data = load_instructions(root, focus, trust_root=trust_root)
     return "\n\n".join(
         f"{SCOPE_LABELS.get(item.scope, '项目')}约定（{item.path}）：\n{item.text}"
         for item in data.files

@@ -110,10 +110,10 @@ async def lifespan(_: FastAPI):
         logger.warning("关闭常驻 LSP 进程失败", exc_info=True)
     try:
         # 进程收尾：取消所有会话的 Prompt Cache 预热任务（含在途重放），
-        # 必须在关闭 HTTP 客户端之前完成。
-        from app.agent.cache import reset_cache_managers
+        # 并等待其真正退出后才关闭 HTTP 客户端，避免后台重放继续使用旧连接。
+        from app.agent.cache import areset_cache_managers
 
-        reset_cache_managers()
+        await areset_cache_managers()
     except Exception:
         logger.warning("关闭会话缓存预热管理器失败", exc_info=True)
     from app.ai.http import close_http_client

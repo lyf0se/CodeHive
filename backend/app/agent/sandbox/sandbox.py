@@ -36,6 +36,7 @@ TestSandbox / ApplyGate）。
 from __future__ import annotations
 
 import asyncio
+import codecs
 import locale
 import logging
 import os
@@ -59,7 +60,7 @@ from enum import StrEnum
 
 from app.agent.tools.file_editing import EditMatchError, fuzzy_replace
 from app.core.config import settings
-from app.core.security import PathEscapeError, is_write_protected_relative_path
+from app.core.security import PathEscapeError, is_write_protected_relative_path, redact_secrets
 from app.kb.patch import (
     PatchError as KBPatchError,
     _apply_hunks,
@@ -191,6 +192,66 @@ def _decode_process_bytes(data: bytes | bytearray) -> str:
     return raw.decode("utf-8", "replace")
 
 
+class _IncrementalTextDecoder:
+    """跨块增量解码器：消除固定 64 KiB 分块切断多字节字符导致的乱码。
+
+    纯 ASCII 分块在全部候选编码下字节一致，直接透传且**不锁定**解码器；
+    直到首个含非 ASCII 字节（>=0x80）的分块才做编码探测，避免构建工具的
+    英文前导把后续 GBK 输出永久误判为 UTF-8。锁定后各块沿用同一解码器，
+    尾部用 ``final=True`` 冲刷残留字节。
+    """
+
+    def __init__(self) -> None:
+        self._decoder: codecs.IncrementalDecoder | None = None
+        self._encoding = ""
+
+    def _ensure_decoder(self, raw: bytes) -> None:
+        if self._decoder is not None:
+            return
+        encodings = ["utf-8"]
+        preferred = locale.getpreferredencoding(False)
+        if preferred and preferred.lower().replace("_", "-") != "utf-8":
+            encodings.append(preferred)
+        if os.name == "nt":
+            encodings.extend(["cp936", "gbk", "cp437"])
+        for enc in encodings:
+            probe = codecs.getincrementaldecoder(enc)(errors="strict")
+            try:
+                probe.decode(raw, final=False)
+            except UnicodeDecodeError as exc:
+                # 只放过"块尾被截断的多字节序列"（合法，等待下一块）：UTF-8 的
+                # "unexpected end of data" 与部分多字节编码的 "incomplete
+                # multibyte sequence" 均属此类；其余非法字节说明该编码不匹配，
+                # 例如 GBK 字节流用 UTF-8 解。
+                reason = str(exc)
+                if (
+                    "unexpected end of data" not in reason
+                    and "incomplete multibyte sequence" not in reason
+                ):
+                    continue
+            self._decoder = codecs.getincrementaldecoder(enc)(errors="replace")
+            self._encoding = enc
+            return
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self._encoding = "utf-8"
+
+    def decode(self, raw: bytes) -> str:
+        if not raw:
+            return ""
+        if self._decoder is None and raw.isascii():
+            # 尚未遇到非 ASCII 字节：纯 ASCII 直接透传，保持编码探测延迟，
+            # 否则英文头会把解码器永久锁成 UTF-8，后续 GBK 字节全部变成替换符。
+            return raw.decode("ascii")
+        self._ensure_decoder(raw)
+        assert self._decoder is not None
+        return self._decoder.decode(raw, final=False)
+
+    def finalize(self) -> str:
+        if self._decoder is None:
+            return ""
+        return self._decoder.decode(b"", final=True)
+
+
 def _text(value: Any) -> str:
     if value is None:
         return ""
@@ -287,6 +348,11 @@ class _RollingOutputLog:
         with self._lock:
             return str(self._path) if self._path is not None and not self._failed else None
 
+    @property
+    def is_closed(self) -> bool:
+        with self._lock:
+            return self._closed
+
     def append(self, stream: str, text: str) -> None:
         if not text:
             return
@@ -345,7 +411,8 @@ class _RollingOutputLog:
             self._truncated = True
             return
         try:
-            self._file.write(text)
+            # 磁盘日志可能被工具读取或同步到 UI：写入前统一脱敏密钥/令牌。
+            self._file.write(redact_secrets(text))
             self._file.flush()
             self._bytes_written += encoded_size
         except OSError as exc:
@@ -621,6 +688,69 @@ def _close_pipes_quietly(proc: subprocess.Popen[Any]) -> None:
                 pass
 
 
+def _drain_process_pipe(
+    pipe: Any,
+    bucket: list[bytes],
+    stream: str,
+    decoder: _IncrementalTextDecoder,
+    rolling: _RollingOutputLog | None,
+    emitter: _ThrottledOutputEmitter,
+) -> None:
+    """排空一条子进程输出管道，跨块增量解码后写入滚动日志与节流回调。
+
+    主线程在超时/取消后会调用 ``_close_pipes_quietly`` 强制关闭仍被本线程
+    ``read()`` 的管道：Windows 上这会让读取端抛 ``ValueError``（read of
+    closed file），与 ``OSError`` 一样属于预期的清理竞态，必须静默退出，
+    不能在排空线程里冒出未捕获异常。
+    """
+    if pipe is None:
+        return
+    buffered = 0
+    notice = b"\n... [output truncated in memory; see full log] ...\n"
+    tail_holder: list[bytes] = []
+
+    def _append_bounded(raw: bytes) -> None:
+        nonlocal buffered
+        if buffered + len(raw) <= OUTPUT_BUFFER_MAX_BYTES:
+            bucket.append(raw)
+            buffered += len(raw)
+            return
+        if not tail_holder:
+            # 首次超限：头部只保留一半（头预览），插入提示，后续只覆盖尾部预览。
+            head = b"".join(bucket)[: OUTPUT_BUFFER_MAX_BYTES // 2]
+            bucket[:] = [head, notice]
+            buffered = len(head) + len(notice)
+            tail_holder.append(b"")
+        tail_holder[0] = raw  # 仅保留最近一块作为尾部预览
+
+    try:
+        while True:
+            data = pipe.read(65536)
+            if not data:
+                break
+            raw = data if isinstance(data, bytes) else str(data).encode("utf-8", "replace")
+            _append_bounded(raw)
+            # 增量解码：跨块的多字节字符不再被切成替换符。
+            text = decoder.decode(raw)
+            if rolling is not None:
+                rolling.append(stream, text)
+            emitter.push(stream, text)
+        tail = decoder.finalize()
+        if tail:
+            if rolling is not None:
+                rolling.append(stream, tail)
+            emitter.push(stream, tail)
+    except (OSError, ValueError):
+        pass
+    finally:
+        if tail_holder:
+            bucket.append(tail_holder[0])
+        try:
+            pipe.close()
+        except (OSError, ValueError):
+            pass
+
+
 def _collect_timed_out_output(
     proc: subprocess.Popen[Any],
     exc: subprocess.TimeoutExpired,
@@ -739,48 +869,13 @@ def _execute_cancellable(
     err_chunks: list[bytes] = []
     rolling = _RollingOutputLog(log_dir) if log_dir else None
     emitter = _ThrottledOutputEmitter(on_output)
+    out_decoder = _IncrementalTextDecoder()
+    err_decoder = _IncrementalTextDecoder()
 
-    def _drain(pipe: Any, bucket: list[bytes], stream: str) -> None:
-        if pipe is None:
-            return
-        buffered = 0
-        notice = b"\n... [output truncated in memory; see full log] ...\n"
-        tail_holder: list[bytes] = []
-
-        def _append_bounded(raw: bytes) -> None:
-            nonlocal buffered
-            if buffered + len(raw) <= OUTPUT_BUFFER_MAX_BYTES:
-                bucket.append(raw)
-                buffered += len(raw)
-                return
-            if not tail_holder:
-                # 首次超限：头部只保留一半（头预览），插入提示，后续只覆盖尾部预览。
-                head = b"".join(bucket)[: OUTPUT_BUFFER_MAX_BYTES // 2]
-                bucket[:] = [head, notice]
-                buffered = len(head) + len(notice)
-                tail_holder.append(b"")
-            tail_holder[0] = raw  # 仅保留最近一块作为尾部预览
-
-        try:
-            while True:
-                data = pipe.read(65536)
-                if not data:
-                    break
-                raw = data if isinstance(data, bytes) else str(data).encode("utf-8", "replace")
-                _append_bounded(raw)
-                text = _decode_process_bytes(raw)
-                if rolling is not None:
-                    rolling.append(stream, text)
-                emitter.push(stream, text)
-        except OSError:
-            pass
-        finally:
-            if tail_holder:
-                bucket.append(tail_holder[0])
-            try:
-                pipe.close()
-            except OSError:
-                pass
+    def _drain(
+        pipe: Any, bucket: list[bytes], stream: str, decoder: _IncrementalTextDecoder
+    ) -> None:
+        _drain_process_pipe(pipe, bucket, stream, decoder, rolling, emitter)
 
     def _feed_stdin(pipe: Any, data: str | bytes) -> None:
         try:
@@ -795,8 +890,12 @@ def _execute_cancellable(
                 pass
 
     # 先启动 stdout/stderr 排空线程，再异步写入 stdin，避免大输入触发双管道缓冲区死锁。
-    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_chunks, "stdout"), daemon=True)
-    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_chunks, "stderr"), daemon=True)
+    t_out = threading.Thread(
+        target=_drain, args=(proc.stdout, out_chunks, "stdout", out_decoder), daemon=True
+    )
+    t_err = threading.Thread(
+        target=_drain, args=(proc.stderr, err_chunks, "stderr", err_decoder), daemon=True
+    )
     t_out.start()
     t_err.start()
 
@@ -839,52 +938,63 @@ def _execute_cancellable(
     t_err.join(timeout=1.5)
     if t_in is not None:
         t_in.join(timeout=1.5)
+    drains_done = not (t_out.is_alive() or t_err.is_alive())
+    if not drains_done:
+        # 排空线程仍卡在 read()：主动关闭管道，强制其退出，避免线程与 fd 泄漏。
+        _close_pipes_quietly(proc)
     # 排空线程结束后 flush 尾部缓冲，保证最后一次节流窗口内的输出不丢失。
     emitter.flush()
-    drains_done = not (t_out.is_alive() or t_err.is_alive())
     stdout_text = _decode_process_bytes(b"".join(out_chunks))
     stderr_text = _decode_process_bytes(b"".join(err_chunks))
-    if rolling is not None and not drains_done:
-        rolling.mark_incomplete("排空线程 1.5s 内未结束")
-        logger.warning(
-            "Command output drain thread still alive after timeout; rolling log may be incomplete"
-        )
-    log_path = rolling.finalize() if rolling is not None else None
     log_complete = drains_done
+    log_path: str | None = None
+    try:
+        if rolling is not None:
+            if not drains_done:
+                rolling.mark_incomplete("排空线程 1.5s 内未结束")
+                logger.warning(
+                    "Command output drain thread still alive after timeout; "
+                    "rolling log may be incomplete"
+                )
+            log_path = rolling.finalize()
 
-    if aborted:
+        if aborted:
+            return CommandResult(
+                returncode=-1,
+                stdout=stdout_text,
+                stderr=stderr_text or "command aborted by user",
+                duration_s=time.monotonic() - started,
+                enforcement=enforcement,
+                timed_out=False,
+                log_path=log_path,
+                log_complete=log_complete,
+            )
+        if timed_out:
+            return CommandResult(
+                returncode=-1,
+                stdout=stdout_text,
+                stderr=stderr_text or f"command timed out after {timeout_s:g}s",
+                duration_s=time.monotonic() - started,
+                enforcement=enforcement,
+                timed_out=True,
+                log_path=log_path,
+                log_complete=log_complete,
+            )
+        returncode = proc.returncode if isinstance(proc.returncode, int) else -1
         return CommandResult(
-            returncode=-1,
+            returncode=returncode,
             stdout=stdout_text,
-            stderr=stderr_text or "command aborted by user",
+            stderr=stderr_text,
             duration_s=time.monotonic() - started,
             enforcement=enforcement,
             timed_out=False,
             log_path=log_path,
             log_complete=log_complete,
         )
-    if timed_out:
-        return CommandResult(
-            returncode=-1,
-            stdout=stdout_text,
-            stderr=stderr_text or f"command timed out after {timeout_s:g}s",
-            duration_s=time.monotonic() - started,
-            enforcement=enforcement,
-            timed_out=True,
-            log_path=log_path,
-            log_complete=log_complete,
-        )
-    returncode = proc.returncode if isinstance(proc.returncode, int) else -1
-    return CommandResult(
-        returncode=returncode,
-        stdout=stdout_text,
-        stderr=stderr_text,
-        duration_s=time.monotonic() - started,
-        enforcement=enforcement,
-        timed_out=False,
-        log_path=log_path,
-        log_complete=log_complete,
-    )
+    finally:
+        # 即使构造 CommandResult 抛异常，也确保滚动日志句柄被关闭。
+        if rolling is not None and not rolling.is_closed:
+            rolling.finalize()
 
 
 def _execute(

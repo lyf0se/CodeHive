@@ -155,3 +155,45 @@ def test_repo_instructions_denied_until_trusted(tmp_path: Path, monkeypatch) -> 
     rendered = render_instructions(workspace, "src/api/routes.py")
     assert "注入的项目规则" in rendered
     assert "注入的局部规则" in rendered
+
+
+# ----------------------------------------------------------------------
+# S2-P2-3：异常容错与 Worktree 信任根
+# ----------------------------------------------------------------------
+def test_nested_directories_tolerates_invalid_focus(tmp_path: Path) -> None:
+    """非法 focus（含 NUL 等）不得抛异常，返回空列表。"""
+    from app.agent.extensions.instructions import nested_directories
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    assert nested_directories(root, "\x00invalid") == []
+    assert nested_directories(root, "") == []
+    assert nested_directories(root, "../escape") == []
+
+
+def test_load_instructions_uses_trust_root_for_worktree(tmp_path: Path, monkeypatch) -> None:
+    """Worktree 路径未受信任，但主仓 trust_root 受信任时仍加载项目级指令。"""
+    from app.agent.extensions import instructions as instructions_mod
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    (tmp_path / "home" / ".codehive").mkdir(parents=True)
+
+    main_repo = tmp_path / "main-repo"
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    (worktree / "AGENT.md").write_text("Worktree 规则", encoding="utf-8")
+
+    trusted_roots: list[Path] = []
+
+    def fake_trust(root: Path) -> bool:
+        trusted_roots.append(Path(root))
+        return Path(root) == main_repo
+
+    monkeypatch.setattr(instructions_mod, "is_repo_exec_config_trusted", fake_trust)
+
+    # 不传 trust_root：按 worktree 判定 -> 未信任，项目级指令不加载。
+    assert load_instructions(worktree).files == []
+    # 传主仓 trust_root：按主仓判定 -> 受信任，项目级指令加载。
+    data = load_instructions(worktree, trust_root=main_repo)
+    assert [item.text for item in data.files] == ["Worktree 规则"]
+    assert trusted_roots[-1] == main_repo

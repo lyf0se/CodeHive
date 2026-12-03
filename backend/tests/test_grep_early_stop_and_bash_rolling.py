@@ -309,3 +309,129 @@ async def test_grep_files_mode_exact_limit_not_truncated(
     assert result["files"] == ["a.py", "b.py"]
     assert result["truncated"] is False
     assert proc.killed.is_set() is False
+
+
+# ----------------------------------------------------------------------
+# S2-P2-2：跨块解码、日志脱敏与 finalize 幂等
+# ----------------------------------------------------------------------
+def test_incremental_decoder_keeps_multibyte_char_across_chunks() -> None:
+    """UTF-8 三字节中文字符被 64 KiB 边界切开时不得乱码。"""
+    from app.agent.sandbox.sandbox import _IncrementalTextDecoder
+
+    text = "中文测试" * 100
+    raw = text.encode("utf-8")
+    # 刻意在第一字符的中间字节处切块。
+    split = 1
+    decoder = _IncrementalTextDecoder()
+    decoded = decoder.decode(raw[:split]) + decoder.decode(raw[split:]) + decoder.finalize()
+    assert decoded == text
+
+
+def test_incremental_decoder_handles_gbk_chunks() -> None:
+    """系统编码为 GBK 的输出跨块解码同样不乱码。"""
+    from app.agent.sandbox.sandbox import _IncrementalTextDecoder
+
+    text = "中文测试" * 50
+    raw = text.encode("gbk")
+    decoder = _IncrementalTextDecoder()
+    # 首块含完整 GBK 双字节字符，使编码探测可判定 UTF-8 不适用；
+    # 后续块在第二字节处再次切断，验证跨块的字节缓冲。
+    decoded = (
+        decoder.decode(raw[:2])
+        + decoder.decode(raw[2:5])
+        + decoder.decode(raw[5:])
+        + decoder.finalize()
+    )
+    assert decoded == text
+
+
+def test_incremental_decoder_ascii_prefix_does_not_lock_utf8() -> None:
+    """纯 ASCII 英文前导不得锁定解码器，后续 GBK 输出仍正确解码。
+
+    构建工具常先打印英文头（如 "Starting build..."），若首块据此锁定 UTF-8，
+    同一流随后的 GBK 中文会全部变成替换符。
+    """
+    from app.agent.sandbox.sandbox import _IncrementalTextDecoder
+
+    decoder = _IncrementalTextDecoder()
+    raw = "构建失败：权限不足\n".encode("gbk")
+    decoded = (
+        decoder.decode(b"Starting build...\n")
+        # 首块故意只给半个 GBK 字符，验证非 ASCII 分块触发的编码探测
+        # 能接受"块尾截断"并锁定 GBK。
+        + decoder.decode(raw[:1])
+        + decoder.decode(raw[1:])
+        + decoder.finalize()
+    )
+    assert decoded == "Starting build...\n构建失败：权限不足\n"
+
+
+def test_incremental_decoder_ascii_prefix_then_utf8() -> None:
+    """ASCII 前导之后的首个 UTF-8 分块无论是否切断多字节字符都正确解码。"""
+    from app.agent.sandbox.sandbox import _IncrementalTextDecoder
+
+    decoder = _IncrementalTextDecoder()
+    raw = "首个非 ASCII 分块".encode("utf-8")
+    decoded = (
+        decoder.decode(b"> build\n")
+        + decoder.decode(raw[:2])
+        + decoder.decode(raw[2:])
+        + decoder.finalize()
+    )
+    assert decoded == "> build\n首个非 ASCII 分块"
+
+
+def test_drain_process_pipe_ignores_value_error_on_closed_pipe() -> None:
+    """主线程超时关闭管道后，排空线程 read 抛 ValueError 必须静默退出。"""
+    from app.agent.sandbox import sandbox
+
+    class _ClosedPipe:
+        def __init__(self) -> None:
+            self.close_calls = 0
+
+        def read(self, _size: int) -> bytes:
+            raise ValueError("read of closed file")
+
+        def close(self) -> None:
+            self.close_calls += 1
+
+    pipe = _ClosedPipe()
+    sandbox._drain_process_pipe(
+        pipe,
+        [],
+        "stdout",
+        sandbox._IncrementalTextDecoder(),
+        None,
+        sandbox._ThrottledOutputEmitter(None),
+    )
+
+    assert pipe.close_calls == 1
+
+
+def test_rolling_log_redacts_secrets_before_writing(tmp_path: Path) -> None:
+    """滚动日志落盘前脱敏密钥，避免磁盘日志泄露凭据。"""
+    from app.agent.sandbox.sandbox import _RollingOutputLog
+
+    rolling = _RollingOutputLog(tmp_path / "logs")
+    secret = "sk-" + "a" * 24  # 匹配 redact_secrets 的 sk-<20+ 字母数字> 模式
+    rolling.append("stdout", ("api_key=" + secret + "\n") * 200)
+    path = rolling.finalize()
+
+    assert path is not None
+    text = Path(path).read_text(encoding="utf-8")
+    assert secret not in text
+    assert "[REDACTED]" in text
+
+
+def test_rolling_log_finalize_is_idempotent(tmp_path: Path) -> None:
+    """try/finally 二次 finalize 不得重复关闭或抛异常。"""
+    from app.agent.sandbox.sandbox import _RollingOutputLog
+
+    rolling = _RollingOutputLog(tmp_path / "logs")
+    rolling.append("stdout", "Y" * 5000)
+    first = rolling.finalize()
+    second = rolling.finalize()
+
+    assert first is not None
+    assert second is None
+    assert rolling.is_closed is True
