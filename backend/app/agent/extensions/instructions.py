@@ -33,18 +33,24 @@
 
 from __future__ import annotations
 
+import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
 from app.core.project_settings import load_layered_settings
 from app.core.security import (
+    IGNORED_SUFFIXES,
     PathEscapeError,
+    is_binary_bytes,
     is_repo_exec_config_trusted,
     is_sensitive_relative_path,
+    redact_secrets,
     resolve_within,
 )
 
 MAX_TOTAL_CHARS = 32 * 1024
+MAX_INSTRUCTION_FILE_BYTES = 256 * 1024  # 单文件读取上限（S2-P1-8）
 MAX_SETTINGS_INSTRUCTION_FILES = 32
 MAX_ANCESTOR_DEPTH = 8
 CONFIG_DIR_NAME = ".codehive"
@@ -105,16 +111,38 @@ class SystemPromptLayers:
     append: InstructionFile | None = None
 
 
+def _is_link(path: Path) -> bool:
+    """识别 symlink 与 Windows junction（后者 is_symlink() 为 False）。"""
+    if path.is_symlink():
+        return True
+    if os.name == "nt":
+        try:
+            return bool(path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        except (OSError, AttributeError):
+            return False
+    return False
+
+
 def _read(path: Path, scope: str, *, root: Path | None = None) -> InstructionFile | None:
     if root is not None:
         try:
             path = resolve_within(root, path)
         except (PathEscapeError, OSError, ValueError):
             return None
+    # 祖先/全局层无 root 约束：必须显式拒绝符号链接（含 Windows junction），
+    # 防止 AGENTS.md -> ~/.ssh/id_rsa 被读进 Prompt 或 API 明文返回（S2-P1-7）。
+    if _is_link(path):
+        return None
     if not path.is_file():
         return None
     try:
-        text = path.read_text(encoding="utf-8", errors="replace").strip()
+        # 读前先查体积，避免超大文件全量进内存（S2-P1-8）。
+        if path.stat().st_size > MAX_INSTRUCTION_FILE_BYTES:
+            return None
+        raw = path.read_bytes()
+        if is_binary_bytes(raw):
+            return None
+        text = raw.decode("utf-8", errors="replace").strip()
     except OSError:
         return None
     return InstructionFile(text=text, path=str(path), scope=scope) if text else None
@@ -220,14 +248,20 @@ def _settings_instruction_files(
             rel = path.relative_to(root.resolve()).as_posix()
         except (PathEscapeError, OSError, ValueError):
             continue
-        # 敏感路径与硬编码忽略目录（.env/.git 等）绝不作为指令注入。
-        if is_sensitive_relative_path(rel):
+        # 敏感路径、密钥后缀（.pem/.key/.p12/.jks 等）与硬编码忽略目录
+        # （.env/.git 等）绝不作为指令注入（S2-P1-7）。
+        if is_sensitive_relative_path(rel) or any(
+            rel.lower().endswith(suffix) for suffix in IGNORED_SUFFIXES
+        ):
             continue
         key = str(path)
         if key in seen:
             continue
         item = _read(path, "settings", root=root)
         if item is None:
+            continue
+        item.text = redact_secrets(item.text)
+        if not item.text:
             continue
         seen.add(key)
         items.append(item)
@@ -276,7 +310,10 @@ def _pick_system_file(directory: Path, name: str, *, root: Path) -> InstructionF
 
 
 def load_system_prompt_layers(root: Path) -> SystemPromptLayers:
-    """加载 SYSTEM.md / APPEND_SYSTEM.md：受信任项目优先，否则回退全局。"""
+    """加载 SYSTEM.md / APPEND_SYSTEM.md：受信任项目优先，否则回退全局。
+
+    两层合计遵守 ``MAX_TOTAL_CHARS``（32 KiB）总上限，防止大文件耗尽上下文（S2-P1-8）。
+    """
     root = Path(root)
     home = Path.home()
     trusted = is_repo_exec_config_trusted(root)
@@ -292,16 +329,28 @@ def load_system_prompt_layers(root: Path) -> SystemPromptLayers:
         system = _read(global_dir / SYSTEM_NAME, "global")
     if append is None:
         append = _read(global_dir / APPEND_SYSTEM_NAME, "global")
+
+    remaining = MAX_TOTAL_CHARS
+    if system is not None:
+        system.text = system.text[:remaining]
+        remaining -= len(system.text)
+    if append is not None:
+        append.text = append.text[:remaining]
     return SystemPromptLayers(system=system, append=append)
 
 
 def apply_system_prompt_layers(root: Path, base_prompt: str) -> str:
-    """应用 SYSTEM.md 替换与 APPEND_SYSTEM.md 追加；无文件时原样返回。"""
+    """应用 SYSTEM.md 替换与 APPEND_SYSTEM.md 追加；无文件时原样返回。
+
+    总长度受 ``MAX_TOTAL_CHARS`` 约束，超限部分不再注入模型上下文。
+    """
     layers = load_system_prompt_layers(root)
     prompt = layers.system.text if layers.system is not None else base_prompt
     if layers.append is not None:
-        prompt = f"{prompt}\n\n{layers.append.text}" if prompt else layers.append.text
-    return prompt
+        combined = f"{prompt}\n\n{layers.append.text}" if prompt else layers.append.text
+    else:
+        combined = prompt
+    return combined[:MAX_TOTAL_CHARS]
 
 
 def render_instructions(root: Path, focus: str | None = None) -> str:
