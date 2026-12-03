@@ -121,3 +121,55 @@ async def test_bash_large_output_bounded_in_memory_with_truncation_notice(
     # 头尾预览总量受 2 MiB 上限约束，远小于原始 2.2 MiB 输出。
     assert len(result.stdout) < OUTPUT_BUFFER_MAX_BYTES
     assert result.log_path is not None
+
+
+# ---------------------------------------------------------------------------
+# R3-2：可信基准根（macOS /var）与悬空 junction
+# ---------------------------------------------------------------------------
+
+
+def test_safe_cmd_log_dir_allows_symlinked_trusted_root(tmp_path: Path) -> None:
+    """可信基准根本身是 symlink 时应放行，仅校验其下相对子段。"""
+    real = tmp_path / "real"
+    (real / "work" / "cmd_logs").mkdir(parents=True)
+    link = tmp_path / "link"
+    _make_dir_link(link, real)
+
+    resolved = safe_cmd_log_dir(link / "work" / "cmd_logs", trusted_root=link)
+    assert resolved == (real / "work" / "cmd_logs").resolve()
+
+    # 基准根之下的子段仍是 symlink 时必须拒绝。
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _make_dir_link(real / "work" / "evil", outside)
+    with pytest.raises(PathEscapeError):
+        safe_cmd_log_dir(link / "work" / "evil", trusted_root=link)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows 用 junction 用例覆盖悬空联接")
+def test_safe_cmd_log_dir_rejects_dangling_symlink(tmp_path: Path) -> None:
+    """指向不存在目标的悬空 symlink 同样必须拒绝。"""
+    link = tmp_path / "dangling"
+    link.symlink_to(tmp_path / "missing", target_is_directory=True)
+    with pytest.raises(PathEscapeError):
+        safe_cmd_log_dir(link, trusted_root=tmp_path)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="仅 Windows 支持 junction")
+def test_safe_cmd_log_dir_rejects_dangling_junction(tmp_path: Path) -> None:
+    """目标已删除的悬空 junction 的 exists() 为 False，仍必须被拦下。"""
+    target = tmp_path / "junction_target"
+    target.mkdir()
+    link = tmp_path / "dangling_junction"
+    result = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        pytest.skip(f"无法创建目录联接：{result.stderr.strip()}")
+    target.rmdir()  # 删除目标，留下悬空 junction
+
+    assert link.exists() is False
+    with pytest.raises(PathEscapeError):
+        safe_cmd_log_dir(link, trusted_root=tmp_path)

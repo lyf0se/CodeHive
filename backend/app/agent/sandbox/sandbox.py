@@ -270,32 +270,96 @@ CMD_LOG_KEEP_COUNT = 20  # cmd_logs 目录保留最近 20 个日志文件
 OUTPUT_BUFFER_MAX_BYTES = 2 * 1024 * 1024  # 每路内存缓冲 2 MiB，超出用头尾预览
 
 
-def safe_cmd_log_dir(log_dir: str | Path) -> Path:
-    """解析命令日志目录，拒绝任何符号链接逃逸。
+def _is_relative_to(path: Path, base: Path) -> bool:
+    try:
+        path.relative_to(base)
+        return True
+    except ValueError:
+        return False
 
-    逐级检查 ``.codehive`` / ``cache`` / ``cmd_logs`` 及最终目录本身：
-    任一级是 symlink 或解析后越出 root，都判定为不可信并抛 ``PathEscapeError``。
-    调用方（execution.py）在捕获后改用隔离临时目录。
+
+def _is_symlink_or_junction(path: Path) -> bool:
+    """判断路径是否为 symlink 或 Windows junction（含目标已删除的悬空联接）。"""
+    try:
+        if path.is_symlink():
+            return True
+    except OSError:
+        pass
+    if os.name != "nt":
+        return False
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        try:
+            if isjunction(path):
+                return True
+        except OSError:
+            pass
+    # junction 的 is_symlink() 为 False，且悬空 junction 的 exists() 也为 False；
+    # 必须直接读取 lstat 的 reparse point 属性（不依赖目标存在）。
+    try:
+        attrs = getattr(path.lstat(), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _select_trusted_base(raw: Path, trusted_root: str | Path | None) -> tuple[Path, Path]:
+    """选出可信基准根，返回（原始绝对形式, resolve 后形式）。
+
+    只把 ``trusted_root`` / ``tempfile.gettempdir()`` / 当前工作目录这类已信任
+    的根当作基准：基准根本身即使是 symlink（macOS ``/var -> /private/var``）
+    也不逐级拒绝，仅校验其下相对子段。
+    """
+    candidates: list[Path] = []
+    if trusted_root is not None:
+        candidates.append(Path(trusted_root))
+    candidates.append(Path(tempfile.gettempdir()))
+    candidates.append(Path.cwd())
+    for candidate in candidates:
+        base_raw = candidate.absolute()
+        try:
+            base_resolved = base_raw.resolve()
+        except OSError:
+            base_resolved = base_raw
+        if _is_relative_to(raw, base_raw):
+            return base_raw, base_resolved
+        if _is_relative_to(raw, base_resolved):
+            return base_resolved, base_resolved
+    # 兜底：以路径锚点（磁盘根或 /）为基准，仍只校验其下相对子段。
+    anchor = Path(raw.anchor) if raw.anchor else Path("/")
+    try:
+        return anchor, anchor.resolve()
+    except OSError:
+        return anchor, anchor
+
+
+def safe_cmd_log_dir(log_dir: str | Path, *, trusted_root: str | Path | None = None) -> Path:
+    """解析命令日志目录，拒绝可信基准根之下任一级的符号链接逃逸。
+
+    先对可信基准根（``trusted_root`` / 系统临时目录 / 当前工作目录）做
+    ``resolve()``，再只校验基准根之下的相对子段。这样 macOS 的系统级
+    ``/var -> /private/var`` 不会被误判为逃逸，而 ``.codehive`` / ``cache`` /
+    ``cmd_logs`` 中任意一级 symlink 或 junction 仍会被拒绝。Windows 使用
+    ``lstat()`` / ``os.path.isjunction()`` 检查 reparse point，可拦住悬空联接。
     """
     raw = Path(log_dir).absolute()
-    # 逐级校验实际存在的路径段，杜绝 symlink / junction 指向宿主机其他目录。
-    cursor = Path(raw.anchor) if raw.anchor else Path("/")
-    for part in raw.parts:
-        if part in (raw.anchor, raw.drive):
-            continue
+    base_raw, base_resolved = _select_trusted_base(raw, trusted_root)
+    relative: Path | None = None
+    for base in (base_raw, base_resolved):
+        if _is_relative_to(raw, base):
+            relative = raw.relative_to(base)
+            break
+    if relative is None:  # 兜底：基准根必然是祖先路径
+        relative = raw.relative_to(base_raw)
+    cursor = base_resolved
+    for part in relative.parts:
         cursor = cursor / part
-        is_link = cursor.is_symlink()
-        if os.name == "nt" and cursor.exists():
-            # Windows junction 的 is_symlink() 为 False，需查 reparse point 属性。
-            try:
-                is_link = is_link or bool(
-                    cursor.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
-                )
-            except (OSError, AttributeError):
-                pass
-        if is_link:
+        if _is_symlink_or_junction(cursor):
             raise PathEscapeError(f"命令日志路径含符号链接：{cursor}")
-    return raw.resolve()
+    try:
+        return cursor.resolve()
+    except OSError:
+        return cursor
 
 
 def prune_cmd_logs(log_dir: Path) -> None:
@@ -386,7 +450,8 @@ class _RollingOutputLog:
             for text in self._pending:
                 self._write(text)
             self._pending.clear()
-            prune_cmd_logs(self._log_dir)
+            # 必须传已校验并 resolve 的目录，避免对未解析路径做 glob 时再次踩到链接。
+            prune_cmd_logs(safe_dir)
         except OSError as exc:
             self._failed = True
             self._file = None

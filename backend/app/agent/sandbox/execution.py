@@ -65,12 +65,16 @@ def resolve_cmd_log_dir(cwd_path: Path, *, isolated: bool) -> Path:
     candidate = cwd_path / ".codehive" / "cache" / "cmd_logs"
     if not isolated:
         try:
-            return safe_cmd_log_dir(candidate)
+            # 工作区根是可信基准：仅校验其下 .codehive/cache/cmd_logs 相对子段。
+            return safe_cmd_log_dir(candidate, trusted_root=cwd_path)
         except PathEscapeError:
             logger.warning("命令日志目录含符号链接，回退到隔离临时目录：%s", candidate)
-    base = Path(tempfile.gettempdir()) / "codehive-cmd-logs"
+    temp_root = Path(tempfile.gettempdir())
+    base = temp_root / "codehive-cmd-logs"
     try:
-        resolved = safe_cmd_log_dir(base)
+        # 系统临时目录本身可能是 symlink（macOS /var -> /private/var），
+        # 作为可信基准根 resolve 后再逐级校验其下相对子段。
+        resolved = safe_cmd_log_dir(base, trusted_root=temp_root)
         resolved.mkdir(parents=True, exist_ok=True)
         prune_cmd_logs(resolved)
         return resolved
