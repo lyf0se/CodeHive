@@ -13,6 +13,7 @@ from app.agent.events import (
     AgentEndEvent,
     CompactionEvent,
     ErrorEvent,
+    MessageEndEvent,
     RetryEvent,
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
@@ -26,6 +27,7 @@ from app.agent.session.tree import SessionTree
 from app.agent.tools.base import ToolRegistry
 from app.ai.stream import (
     ModelProvider,
+    context_input_tokens,
     is_context_overflow_error,
     is_recoverable_length,
     is_silent_context_overflow,
@@ -37,6 +39,7 @@ from app.ai.types import (
     StreamError,
     StreamEvent,
     TextDelta,
+    ThinkingDelta,
     ToolCallBlock,
     Usage,
 )
@@ -169,17 +172,18 @@ def test_overflow_error_classification_covers_provider_messages() -> None:
 
 
 def test_silent_overflow_and_length_recovery_helpers() -> None:
-    # OpenAI/Responses 的 input 已包含缓存命中；Anthropic 需要额外累加 cache_read。
+    # stream.py 归一化后三种协议的 Usage 口径一致：input 只含未命中缓存的输入，
+    # 总上下文输入恒为 input_tokens + cache_read_tokens + cache_write_tokens。
     assert is_silent_context_overflow(Usage(input_tokens=120), 100, "openai") is True
     assert (
         is_silent_context_overflow(Usage(input_tokens=80, cache_read_tokens=30), 100, "openai")
-        is False
+        is True
     )
     assert (
         is_silent_context_overflow(Usage(input_tokens=80, cache_read_tokens=30), 100, "anthropic")
         is True
     )
-    # Anthropic 的 cache_write_tokens 同样占用上下文窗口。
+    # cache_write_tokens 同样占用上下文窗口，且不再因协议不同被漏算。
     assert (
         is_silent_context_overflow(
             Usage(
@@ -202,8 +206,14 @@ def test_silent_overflow_and_length_recovery_helpers() -> None:
             100,
             "openai",
         )
-        is False
+        is True
     )
+    # 回归：OpenAI/Responses 高缓存命中时不得低估真实窗口占用。
+    cached_usage = Usage(input_tokens=10_000, cache_read_tokens=195_000)
+    assert context_input_tokens(cached_usage, "openai") == 205_000
+    assert context_input_tokens(cached_usage, "responses") == 205_000
+    assert context_input_tokens(cached_usage, "anthropic") == 205_000
+    assert is_silent_context_overflow(cached_usage, 200_000, "openai") is True
     assert is_recoverable_length("length", 10) is True
     assert is_recoverable_length("max_tokens", 10) is True
     assert is_recoverable_length("stop", 10) is False
@@ -325,6 +335,69 @@ async def test_length_truncation_omits_partial_attempt_and_retries(tmp_path: Pat
     rebuilt = session.build_messages()
     assert all(message.id != target_id for message in rebuilt)
     assert "TRUNCATED_ATTEMPT" not in "\n".join(m.text_content() for m in rebuilt)
+
+
+@pytest.mark.asyncio
+async def test_recoverable_length_retry_skips_message_end_for_discarded_attempt(
+    tmp_path: Path,
+) -> None:
+    """P1-4：被压缩重试丢弃的失败尝试不结算 MessageEnd，避免 think/note 残留落库。"""
+    session, messages, registry, extensions, ctx = _runtime_parts(tmp_path)
+    partial = AgentMessage.assistant(
+        text="DISCARDED_TEXT",
+        thinking="DISCARDED_THINKING",
+        tool_calls=[
+            ToolCallBlock(id="truncated-call", name="read_file", arguments={"path": "x.py"})
+        ],
+    )
+    provider = _ScriptedProvider(
+        [
+            [
+                ThinkingDelta(delta="DISCARDED_THINKING"),
+                TextDelta(delta="DISCARDED_TEXT"),
+                StreamEnd(
+                    message=partial,
+                    usage=Usage(input_tokens=10, output_tokens=3),
+                    stop_reason="length",
+                    model="mock",
+                ),
+            ],
+            _end("完整回答"),
+        ]
+    )
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=messages,
+            provider=provider,
+            registry=registry,
+            extensions=extensions,
+            ctx=ctx,
+            on_append_message=session.append_message,
+            on_context_edit=lambda target, replacement: session.append_context_edit(
+                target_message_id=target, replacement=replacement
+            ),
+        )
+    ]
+
+    assert len(provider.calls) == 2
+    # 失败尝试不再产生 MessageEndEvent；唯一的结算事件属于重试后的成功轮，
+    # 且必须发生在 RetryEvent 之后，桥接层因此不会为失败尝试落 think/note 步骤。
+    message_ends = [event for event in events if isinstance(event, MessageEndEvent)]
+    assert len(message_ends) == 1
+    assert message_ends[0].message.text_content() == "完整回答"
+    retry_index = next(index for index, event in enumerate(events) if isinstance(event, RetryEvent))
+    end_index = next(
+        index for index, event in enumerate(events) if isinstance(event, MessageEndEvent)
+    )
+    assert retry_index < end_index
+
+    # append-only 原文保留，但通过 context_edit 移出模型投影。
+    edits = [entry for entry in session.entries if entry.kind == "context_edit"]
+    assert len(edits) == 1
+    target_id = edits[0].payload["target_message_id"]
+    assert all(message.id != target_id for message in session.build_messages())
 
 
 @pytest.mark.asyncio

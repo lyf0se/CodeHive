@@ -804,14 +804,18 @@ async def run_agent_loop(
                 if recovery_reason:
                     _record_msg(assistant_msg)
                     turn_messages.append(assistant_msg)
-                    yield MessageEndEvent(
-                        message=assistant_msg,
-                        usage=stream_end.usage,
-                        stop_reason=stream_end.stop_reason,
-                    )
+                    # 先判定本次尝试的归属：将被 _omit_failed_attempt 丢弃的失败
+                    # 尝试绝不发 MessageEndEvent，否则桥接层会把它的 think-N /
+                    # note-N 以 done 状态结算并随重试后的回答一起落库。
                     if _overflow_recovery_attempted:
                         truncated_calls = assistant_msg.tool_calls()
                         if recovery_reason == "length" and truncated_calls:
+                            # 该尝试被保留（残缺调用逐个回传 is_error），正常结算。
+                            yield MessageEndEvent(
+                                message=assistant_msg,
+                                usage=stream_end.usage,
+                                stop_reason=stream_end.stop_reason,
+                            )
                             # 恢复次数已用尽：绝不执行残缺调用，改为逐个回传
                             # is_error 结果并继续循环，让模型重新发起完整调用。
                             async for event in _fail_truncated_calls(truncated_calls):
@@ -858,6 +862,12 @@ async def run_agent_loop(
                         # 最后一轮无法真正发起重试：明确报错，避免空转的压缩/重试事件。
                         retry_calls = assistant_msg.tool_calls()
                         if recovery_reason == "length" and retry_calls:
+                            # 该尝试被保留（残缺调用逐个回传 is_error），正常结算。
+                            yield MessageEndEvent(
+                                message=assistant_msg,
+                                usage=stream_end.usage,
+                                stop_reason=stream_end.stop_reason,
+                            )
                             async for event in _fail_truncated_calls(retry_calls):
                                 yield event
                         else:

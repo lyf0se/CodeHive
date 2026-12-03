@@ -305,3 +305,99 @@ async def test_http_model_provider_reports_retryable_pre_stream_error(
     assert error.status_code == 503
     assert error.retryable is True
     assert error.retry_after_s == 1.5
+
+
+@pytest.mark.asyncio
+async def test_anthropic_mid_stream_error_is_classified_retryable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """HTTP 200 的 Anthropic SSE 流内 overloaded_error 必须可进入自动重试。"""
+    sse_lines = [
+        "data: " + json.dumps({"type": "message_start", "message": {"usage": {}}}),
+        "data: "
+        + json.dumps(
+            {
+                "type": "error",
+                "error": {"type": "overloaded_error", "message": "Overloaded"},
+            }
+        ),
+    ]
+    monkeypatch.setattr("app.ai.stream.get_http_client", lambda: _FakeAsyncClient(sse_lines))
+
+    provider = HttpModelProvider(_sample_config("anthropic", "claude-sonnet-4-5"))
+    events = [
+        ev
+        async for ev in provider.stream(
+            [LLMMessage(role="user", content="hi")],
+            system_prompt="SYS",
+        )
+    ]
+
+    errors = [event for event in events if isinstance(event, StreamError)]
+    assert len(errors) == 1
+    # message 为泛化文案时必须拼入 error.type，避免丢失瞬态分类信息。
+    assert "overloaded_error" in errors[0].error
+    assert "Overloaded" in errors[0].error
+    assert errors[0].retryable is True
+
+
+@pytest.mark.asyncio
+async def test_responses_mid_stream_server_error_is_classified_retryable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Responses 流内 response.failed(code=server_error) 同样进入自动重试。"""
+    sse_lines = [
+        "data: "
+        + json.dumps(
+            {
+                "type": "response.failed",
+                "response": {"error": {"code": "server_error", "message": "upstream failed"}},
+            }
+        ),
+    ]
+    monkeypatch.setattr("app.ai.stream.get_http_client", lambda: _FakeAsyncClient(sse_lines))
+
+    provider = HttpModelProvider(_sample_config("responses", "gpt-5"))
+    events = [
+        ev
+        async for ev in provider.stream(
+            [LLMMessage(role="user", content="hi")],
+            system_prompt="SYS",
+        )
+    ]
+
+    errors = [event for event in events if isinstance(event, StreamError)]
+    assert len(errors) == 1
+    assert "server_error" in errors[0].error
+    assert errors[0].retryable is True
+
+
+@pytest.mark.asyncio
+async def test_mid_stream_invalid_request_error_stays_non_retryable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """非瞬态流内错误（参数非法）不得被误升级为自动重试。"""
+    sse_lines = [
+        "data: "
+        + json.dumps(
+            {
+                "type": "error",
+                "error": {"type": "invalid_request_error", "message": "bad request"},
+            }
+        ),
+    ]
+    monkeypatch.setattr("app.ai.stream.get_http_client", lambda: _FakeAsyncClient(sse_lines))
+
+    provider = HttpModelProvider(_sample_config("anthropic", "claude-sonnet-4-5"))
+    events = [
+        ev
+        async for ev in provider.stream(
+            [LLMMessage(role="user", content="hi")],
+            system_prompt="SYS",
+        )
+    ]
+
+    errors = [event for event in events if isinstance(event, StreamError)]
+    assert len(errors) == 1
+    assert "invalid_request_error" in errors[0].error
+    assert errors[0].retryable is False

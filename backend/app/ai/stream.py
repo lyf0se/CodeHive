@@ -196,6 +196,22 @@ def is_retryable_provider_error(error: str, status_code: int | None = None) -> b
     return any(pattern.search(text) for pattern in _RETRYABLE_PROVIDER_PATTERNS)
 
 
+def _describe_stream_error(err_obj: Any) -> str:
+    """把 SSE 流内错误对象拼成含 ``type``/``code`` 的可读文案。
+
+    仅取 ``message`` 会在通用文案下丢失 ``overloaded_error`` / ``server_error``
+    等关键分类信息，导致重试分类与前端提示失真；空对象或非字典回退空串，
+    由调用方使用自身兜底文案。
+    """
+    if not isinstance(err_obj, dict):
+        return ""
+    detail = str(err_obj.get("type") or err_obj.get("code") or "").strip()
+    message = str(err_obj.get("message") or "").strip()
+    if detail and message:
+        return f"{detail}: {message}"
+    return message or detail or str(err_obj)
+
+
 def is_context_overflow_error(error: str, status_code: int | None = None) -> bool:
     """判断上游错误是否为上下文窗口 / 请求体超限。
 
@@ -219,16 +235,15 @@ def is_context_overflow_error(error: str, status_code: int | None = None) -> boo
 
 
 def context_input_tokens(usage: Usage, protocol: str = "openai") -> int:
-    """按协议口径计算本次请求占用的上下文输入 Token。
+    """计算本次请求占用的上下文输入 Token（所有协议统一口径）。
 
-    Anthropic 的 ``input_tokens`` 不含缓存读写部分；OpenAI / Responses 的
-    ``prompt_tokens`` 已包含缓存命中，重复相加会高估窗口占用。
+    ``stream.py`` 归一化后的 ``Usage`` 在三种协议下语义一致：``input_tokens``
+    只含未命中缓存的输入，缓存命中与写入分别计入 ``cache_read_tokens`` /
+    ``cache_write_tokens``（OpenAI / Responses 解析时已从 ``prompt_tokens``
+    中扣减 ``cached_tokens``）。因此总上下文输入恒为三者之和；``protocol``
+    参数仅为兼容既有调用方保留。
     """
-    if _normalize_protocol(protocol) == "anthropic":
-        return (
-            int(usage.input_tokens) + int(usage.cache_read_tokens) + int(usage.cache_write_tokens)
-        )
-    return int(usage.input_tokens)
+    return int(usage.input_tokens) + int(usage.cache_read_tokens) + int(usage.cache_write_tokens)
 
 
 def is_silent_context_overflow(
@@ -573,6 +588,24 @@ def _to_anthropic_messages(
     return out
 
 
+def _tool_call_arguments_for_replay(call: ToolCallBlock) -> str:
+    """回放历史工具调用参数：损坏的 ``raw_arguments`` 绝不原样发回上游。
+
+    参数被 ``length`` 截断或 JSON 修复后，``raw_arguments`` 可能仍是未闭合的
+    原始串；OpenAI Chat / Responses 对历史 ``function.arguments`` 做严格 JSON
+    校验，原样回传会触发 HTTP 400 阻断模型自纠。此时退回规范化后的
+    ``arguments`` 序列化串（合法 JSON 原文保持不变，避免无谓改写）。
+    """
+    if not call.arguments_error and call.raw_arguments:
+        try:
+            json.loads(call.raw_arguments)
+        except (TypeError, ValueError):
+            pass
+        else:
+            return call.raw_arguments
+    return json.dumps(call.arguments, ensure_ascii=False)
+
+
 def _to_openai_messages(
     messages: Sequence[LLMMessage],
     *,
@@ -610,8 +643,7 @@ def _to_openai_messages(
                         "type": "function",
                         "function": {
                             "name": c.name,
-                            "arguments": c.raw_arguments
-                            or json.dumps(c.arguments, ensure_ascii=False),
+                            "arguments": _tool_call_arguments_for_replay(c),
                         },
                     }
                     for c in msg.tool_calls
@@ -656,8 +688,7 @@ def _to_responses_input(messages: Sequence[LLMMessage]) -> list[dict[str, Any]]:
                         "type": "function_call",
                         "call_id": call.id,
                         "name": call.name,
-                        "arguments": call.raw_arguments
-                        or json.dumps(call.arguments, ensure_ascii=False),
+                        "arguments": _tool_call_arguments_for_replay(call),
                     }
                 )
         elif msg.role == "tool":
@@ -1351,11 +1382,15 @@ class HttpModelProvider(ModelProvider):
                         )
                 elif ev_type == "error":
                     err_obj = chunk.get("error")
-                    if isinstance(err_obj, dict):
-                        err_msg = str(err_obj.get("message") or err_obj.get("type") or chunk)
-                    else:
-                        err_msg = str(err_obj or chunk.get("message") or "Anthropic stream error")
-                    yield StreamError(error=err_msg, retryable=False)
+                    err_msg = _describe_stream_error(err_obj) or str(
+                        err_obj or chunk.get("message") or "Anthropic stream error"
+                    )
+                    # HTTP 200 的 SSE 流内错误同样按文案做瞬态分类：overloaded /
+                    # rate_limit / api_error 等必须能进入会话级自动重试。
+                    yield StreamError(
+                        error=err_msg,
+                        retryable=is_retryable_provider_error(err_msg),
+                    )
                     return
                 continue
 
@@ -1368,11 +1403,15 @@ class HttpModelProvider(ModelProvider):
                         else None
                     )
                     err_obj = chunk.get("error") or resp_err
-                    if isinstance(err_obj, dict):
-                        err_msg = str(err_obj.get("message") or err_obj.get("code") or err_obj)
-                    else:
-                        err_msg = str(chunk.get("message") or err_obj or "Responses stream error")
-                    yield StreamError(error=err_msg, retryable=False)
+                    err_msg = _describe_stream_error(err_obj) or str(
+                        chunk.get("message") or err_obj or "Responses stream error"
+                    )
+                    # 流内 ``response.failed`` / ``error`` 不再一律不可重试：
+                    # server_error / rate_limit 等瞬态错误交由会话级自动重试。
+                    yield StreamError(
+                        error=err_msg,
+                        retryable=is_retryable_provider_error(err_msg),
+                    )
                     return
                 if ev_type == "response.output_text.delta" and chunk.get("delta"):
                     piece = str(chunk["delta"])

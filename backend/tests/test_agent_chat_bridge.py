@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
@@ -18,6 +19,7 @@ from app.ai.types import (
     StreamEvent,
     StreamStart,
     TextDelta,
+    ThinkingDelta,
     ToolCallBlock,
     Usage,
 )
@@ -266,3 +268,101 @@ async def test_stream_chat_events_interleaves_steps_and_promotes_tool_preface(
         "text",
         "read_file",
     ]
+
+
+@pytest.mark.asyncio
+async def test_stream_chat_events_does_not_persist_discarded_attempt_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-4：可恢复 length 重试时，失败尝试的 think/note 不进入落库 steps。"""
+    captured_saved: dict[str, Any] = {}
+
+    class _DummySession:
+        async def __aenter__(self) -> _DummySession:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    async def _fake_save_assistant(*_args: Any, **kwargs: Any) -> Any:
+        captured_saved["steps"] = kwargs.get("steps")
+
+        class _Msg:
+            id = uuid.uuid4()
+
+        return _Msg()
+
+    monkeypatch.setattr("app.agent.bridge.chat_adapter._save_assistant_db", _fake_save_assistant)
+    monkeypatch.setattr("app.agent.bridge.chat_adapter.SessionLocal", lambda: _DummySession())
+
+    class _RecoveryProvider(ModelProvider):
+        """首轮可恢复 length 截断（思考 + 正文 + 残缺工具调用），重试后成功。"""
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def stream(
+            self,
+            messages: Sequence[LLMMessage],
+            **_kwargs: Any,
+        ) -> AsyncIterator[StreamEvent]:
+            self.calls += 1
+            yield StreamStart(model="mock")
+            if self.calls == 1:
+                yield ThinkingDelta(delta="DISCARDED_THINKING")
+                yield TextDelta(delta="DISCARDED_TEXT")
+                yield StreamEnd(
+                    message=AgentMessage.assistant(
+                        text="DISCARDED_TEXT",
+                        thinking="DISCARDED_THINKING",
+                        tool_calls=[
+                            ToolCallBlock(
+                                id="truncated-call",
+                                name="read_file",
+                                arguments={"path": "a.py"},
+                            )
+                        ],
+                    ),
+                    usage=Usage(input_tokens=10, output_tokens=3),
+                    stop_reason="length",
+                    model="mock",
+                )
+                return
+            yield ThinkingDelta(delta="GOOD_THINKING")
+            yield TextDelta(delta="重试后的完整回答")
+            yield StreamEnd(
+                message=AgentMessage.assistant(
+                    text="重试后的完整回答",
+                    thinking="GOOD_THINKING",
+                ),
+                usage=Usage(input_tokens=10, output_tokens=5),
+                stop_reason="stop",
+                model="mock",
+            )
+
+    provider = _RecoveryProvider()
+    conv_id = uuid.uuid4()
+    prepared = _dummy_prepared(tmp_path, conv_id)
+    runtime = AgentRuntime(
+        workspace_root=tmp_path,
+        provider=provider,
+        session_store=JsonlSessionStore(tmp_path / "sess_recovery.jsonl", session_id=str(conv_id)),
+        registry=ToolRegistry(),
+        conversation_id=str(conv_id),
+    )
+
+    events = [
+        item async for item in stream_chat_events(prepared, runtime=runtime, provider=provider)
+    ]
+
+    assert provider.calls == 2
+    names = [name for name, _payload in events]
+    assert "retry" in names
+    persisted_steps = captured_saved["steps"]
+    serialized_steps = json.dumps(persisted_steps, ensure_ascii=False)
+    # 失败尝试的思考/过渡正文不得作为 think-/note- 步骤落库。
+    assert "DISCARDED_THINKING" not in serialized_steps
+    assert "DISCARDED_TEXT" not in serialized_steps
+    assert any(step.get("text") == "GOOD_THINKING" for step in persisted_steps)
+    done_payload = [p for n, p in events if n == "done"][0]
+    assert done_payload["content"] == "重试后的完整回答"
