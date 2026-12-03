@@ -149,6 +149,27 @@ export interface ChatStep {
   };
 }
 
+/** 工具执行期实时输出的来源流；非法值由 SSE 分发归一化为 stdout。 */
+export type ChatToolStream = "stdout" | "stderr";
+
+/** 工具执行期实时输出增量（SSE 事件 tool_update）。 */
+export interface ChatStreamToolUpdate {
+  tool_call_id: string;
+  tool_name: string;
+  /** 本次增量文本，不是全量输出。 */
+  partial_output: string;
+  /** 同一次工具调用内单调递增的块序号，用于去重与排序。 */
+  sequence: number;
+  stream: ChatToolStream;
+}
+
+/** 单块增量输出，按 sequence 去重后有序展示。 */
+export interface ToolStreamChunk {
+  sequence: number;
+  text: string;
+  stream: ChatToolStream;
+}
+
 export interface ChatTodoItem {
   content: string;
   status: "pending" | "in_progress" | "completed";
@@ -238,6 +259,8 @@ export interface ChatStreamHandlers {
   onApproval?: (payload: ChatApproval) => void;
   onQuestion?: (payload: ChatQuestion) => void;
   onStep?: (step: ChatStep) => void;
+  /** 工具执行期实时增量输出（bash / run_tests）；约 100ms 节流。 */
+  onToolUpdate?: (update: ChatStreamToolUpdate) => void;
   onTodo?: (items: ChatTodoItem[]) => void;
   onDelta?: (text: string) => void;
   /** 推理模型的思考过程增量（折叠展示）。 */
@@ -436,7 +459,18 @@ export async function _consumeChatStreamResponse(
     else if (event === "approval") handlers.onApproval?.(data as unknown as ChatApproval);
     else if (event === "question") handlers.onQuestion?.(data as unknown as ChatQuestion);
     else if (event === "step") handlers.onStep?.(data as unknown as ChatStep);
-    else if (event === "todo") {
+    else if (event === "tool_update") {
+      // 后端约 100ms 节流推送增量块；字段缺失或类型异常时退回安全默认值，
+      // 避免脏 payload 让下游 step / sequence 状态机抛异常中断流。
+      const sequence = Number(data.sequence);
+      handlers.onToolUpdate?.({
+        tool_call_id: typeof data.tool_call_id === "string" ? data.tool_call_id : "",
+        tool_name: typeof data.tool_name === "string" ? data.tool_name : "",
+        partial_output: typeof data.partial_output === "string" ? data.partial_output : "",
+        sequence: Number.isFinite(sequence) ? Math.max(0, Math.trunc(sequence)) : 0,
+        stream: data.stream === "stderr" ? "stderr" : "stdout",
+      });
+    } else if (event === "todo") {
       handlers.onTodo?.((data.items ?? []) as ChatTodoItem[]);
     } else if (event === "delta") handlers.onDelta?.(String(data.text ?? ""));
     else if (event === "reasoning") handlers.onReasoning?.(String(data.text ?? ""));

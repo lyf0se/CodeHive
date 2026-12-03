@@ -14,8 +14,10 @@ import {
   type ChatStreamCompaction,
   type ChatStreamDone,
   type ChatStreamHandlers,
+  type ChatStreamToolUpdate,
   type ChatTodoItem,
   type ConversationStatus,
+  type ToolStreamChunk,
 } from "@/lib/api";
 import type {
   AIConfig,
@@ -128,6 +130,37 @@ export type AutoRetryUiState =
   | ({ kind: "start" } & ChatStreamAutoRetryStart)
   | ({ kind: "end" } & ChatStreamAutoRetryEnd);
 
+/** 单次工具调用的实时输出缓冲；settled 后由 step.output 最终摘要接管展示。 */
+export interface ToolStreamState {
+  toolName: string;
+  /** 按 sequence 去重并升序排列的增量块。 */
+  chunks: ToolStreamChunk[];
+  settled?: boolean;
+}
+
+/** 防止异常流导致内存无限增长。 */
+const MAX_TOOL_STREAM_CHUNKS = 500;
+
+/** 同一 tool_call_id 内按 sequence 去重并升序插入增量块。 */
+function appendToolChunk(
+  chunks: ToolStreamChunk[],
+  update: ChatStreamToolUpdate,
+): ToolStreamChunk[] {
+  if (chunks.some((chunk) => chunk.sequence === update.sequence)) return chunks;
+  const next = [
+    ...chunks,
+    {
+      sequence: update.sequence,
+      text: update.partial_output,
+      stream: update.stream,
+    },
+  ] satisfies ToolStreamChunk[];
+  next.sort((a, b) => a.sequence - b.sequence);
+  return next.length > MAX_TOOL_STREAM_CHUNKS
+    ? next.slice(-MAX_TOOL_STREAM_CHUNKS)
+    : next;
+}
+
 export interface UiMessage {
   id: string;
   role: "user" | "assistant";
@@ -138,6 +171,8 @@ export interface UiMessage {
   injection?: string[];
   skill?: string;
   steps?: ChatStep[];
+  /** tool_call_id → 实时输出缓冲；step 到达前也可承载轻量展示。 */
+  toolStreams?: Record<string, ToolStreamState>;
   elapsedMs?: number;
   todos?: ChatTodoItem[];
   changedFiles?: ChangedFile[];
@@ -331,6 +366,9 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     setInteraction(null);
     setCompaction(null);
     setAutoRetry(null);
+    setMessages((prev) =>
+      prev.map((item) => (item.toolStreams ? { ...item, toolStreams: undefined } : item)),
+    );
     setConversationQuery("");
     setConversationLimit(50);
     lastEventIdRef.current = null;
@@ -486,6 +524,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
             ...item,
             content: "",
             reasoning: "",
+            toolStreams: undefined,
             // 只丢弃失败尝试遗留的未完成流式片段；已完成的工具/思考/过渡步骤
             // 在服务端已落库，保留它们与重试后的片段衔接。
             steps: (item.steps ?? []).filter(
@@ -496,6 +535,18 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
           };
         }),
       );
+
+    /** 整条消息的实时缓冲清空，供 abort / 重试 / 切会话 / 收尾使用。 */
+    const clearToolStreams = () => {
+      const targetId = currentAssistantId;
+      setMessages((prev) =>
+        prev.map((item) =>
+          item.id === targetId && item.toolStreams
+            ? { ...item, toolStreams: undefined }
+            : item,
+        ),
+      );
+    };
 
     const handlers: ChatStreamHandlers = {
       signal: controller.signal,
@@ -545,9 +596,24 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
             const existsIdx = nextSteps.findIndex((existing) => existing.id === step.id);
             if (existsIdx !== -1) {
               nextSteps[existsIdx] = { ...nextSteps[existsIdx], ...step };
-              return { ...item, steps: nextSteps };
+            } else {
+              nextSteps.push(step);
             }
-            return { ...item, steps: [...nextSteps, step] };
+            // step 到达后与缓冲合并：若已结束则清理，避免与 step.output 摘要重复展示。
+            const streams = { ...(item.toolStreams ?? {}) };
+            const buffered = streams[step.id];
+            if (buffered) {
+              if (step.status === "done" || step.status === "error") {
+                delete streams[step.id];
+              } else {
+                streams[step.id] = { ...buffered, toolName: step.tool || buffered.toolName };
+              }
+            }
+            return {
+              ...item,
+              steps: nextSteps,
+              toolStreams: Object.keys(streams).length > 0 ? streams : undefined,
+            };
           }),
         );
         if (
@@ -562,6 +628,34 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
           queryClient.invalidateQueries({ queryKey: ["files", workspaceId] });
           queryClient.invalidateQueries({ queryKey: ["git", workspaceId] });
         }
+      },
+      onToolUpdate: (update) => {
+        // 旧流迟到事件（stop / 新建会话 / 切换会话之后）不得写入流式缓冲。
+        if (!isLiveStream()) return;
+        const targetId = currentAssistantId;
+        setMessages((prev) =>
+          prev.map((item) => {
+            if (item.id !== targetId) return item;
+            const streams = item.toolStreams ?? {};
+            const previous = streams[update.tool_call_id];
+            // 工具已结束：step.output 最终摘要为准，忽略迟到的增量块。
+            // 以已到达的 step 状态为准（缓冲可能已被清理），避免迟到增量复活展示。
+            const settledStep = (item.steps ?? []).find(
+              (step) =>
+                step.id === update.tool_call_id &&
+                (step.status === "done" || step.status === "error"),
+            );
+            if (previous?.settled || settledStep) return item;
+            const next: ToolStreamState = {
+              toolName: previous?.toolName || update.tool_name || "tool",
+              chunks: appendToolChunk(previous?.chunks ?? [], update),
+            };
+            return {
+              ...item,
+              toolStreams: { ...streams, [update.tool_call_id]: next },
+            };
+          }),
+        );
       },
       onTodo: (items) => patch({ todos: items }),
       onDelta: (piece) => {
@@ -654,6 +748,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
         // 提示条只在当前回合内有效：回合结束即清空，避免 follow_up 多轮时跨轮残留。
         setCompaction(null);
         setAutoRetry(null);
+        clearToolStreams();
         finalizeAssistantMessage(done);
       },
       onTurnStart: (payload) => {
@@ -663,6 +758,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
         // 事件语义一致：新一轮不会继承旧轮次的压缩/重试提示）。
         setCompaction(null);
         setAutoRetry(null);
+        clearToolStreams();
         // follow_up 开启新一轮：在队列追加的用户消息末尾创建独立的新助手占位气泡。
         const nextAssistantId = crypto.randomUUID();
         for (const uid of payload?.user_message_ids ?? []) {
@@ -679,6 +775,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
       onDone: (done) => {
         finished = true;
         lastEventIdRef.current = null;
+        clearToolStreams();
         if (isCompleteDone(done)) {
           finalizeAssistantMessage(done);
         } else {
@@ -701,6 +798,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
       }
       if (controller.signal.aborted) {
         setInteraction(null);
+        clearToolStreams();
         settle();
         return;
       }
@@ -716,6 +814,7 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
                 streaming: false,
                 failed: true,
                 content: item.content || t("chat.failedMessage", { message }),
+                toolStreams: undefined,
                 steps: (item.steps ?? []).map((s) =>
                   s.status === "running" ? { ...s, status: "error" as const } : s,
                 ),
@@ -816,6 +915,9 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     setInteraction(null);
     setCompaction(null);
     setAutoRetry(null);
+    setMessages((prev) =>
+      prev.map((item) => (item.toolStreams ? { ...item, toolStreams: undefined } : item)),
+    );
   };
 
   const openConversation = async (id: string): Promise<boolean> => {
@@ -825,6 +927,9 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
     // 会被上面的守卫拒绝，不能顺带擦除仍在运行回合的压缩/重试提示。
     setCompaction(null);
     setAutoRetry(null);
+    setMessages((prev) =>
+      prev.map((item) => (item.toolStreams ? { ...item, toolStreams: undefined } : item)),
+    );
     const epoch = ++sessionEpochRef.current;
     turnStartBubbleByUserMsgIdRef.current.clear();
     bubbleIdAliasRef.current.clear();

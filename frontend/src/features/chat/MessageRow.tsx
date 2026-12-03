@@ -1057,6 +1057,48 @@ export const MessageRow = memo(function MessageRow({
           </div>
         ) : null}
 
+        {/* 工具执行期实时增量输出（bash / run_tests），不阻塞输入；结束后由 step.output 摘要接管。 */}
+        {streaming && message.toolStreams && Object.keys(message.toolStreams).length > 0 ? (
+          <div className="mb-3 ml-1.5 space-y-2" data-testid="tool-live-outputs">
+            {Object.entries(message.toolStreams).map(([callId, state]) => {
+              if (state.chunks.length === 0) return null;
+              const stdout = state.chunks
+                .filter((chunk) => chunk.stream === "stdout")
+                .map((chunk) => chunk.text)
+                .join("");
+              const stderr = state.chunks
+                .filter((chunk) => chunk.stream === "stderr")
+                .map((chunk) => chunk.text)
+                .join("");
+              return (
+                <div
+                  key={callId}
+                  className="rounded-md border border-accent/20 bg-terminal p-2 font-mono text-tiny"
+                  data-testid="tool-live-output"
+                >
+                  <div className="mb-1 flex items-center gap-1.5 text-accent-soft">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    <span>{state.toolName}</span>
+                    <span className="text-slate-500">· {t("chat.toolLiveOutput")}</span>
+                  </div>
+                  {stdout ? (
+                    <div data-testid="tool-live-stdout">
+                      <span className="text-slate-500">{t("chat.toolStdout")}: </span>
+                      <pre className="whitespace-pre-wrap break-words text-slate-300">{stdout}</pre>
+                    </div>
+                  ) : null}
+                  {stderr ? (
+                    <div data-testid="tool-live-stderr">
+                      <span className="text-amber-400">{t("chat.toolStderr")}: </span>
+                      <pre className="whitespace-pre-wrap break-words text-amber-300">{stderr}</pre>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+
         {message.todos?.length && !hideTodos ? (
 
           <div className="mb-2 space-y-1 rounded-lg border border-line bg-white/[0.02] p-2">
