@@ -948,6 +948,8 @@ def build_wire_request(
         # 缓存预热以 max_tokens=1 重放：调用方显式要求关闭思考时，不因模型不支持
         # off 而被 clamp_thinking_level 抬到最低推理档（会额外烧推理额度，且与
         # 真实请求档位不一致）。预热策略层还会对无法对齐的模型整体跳过预热。
+        # 注意：这里是按 max_tokens=1 识别预热的启发式；若未来真实请求也可能
+        # 合法使用 1 token，调用侧必须显式传入“预热”标记来区分，不能依赖该值。
         if (
             max_tokens == 1
             and normalize_thinking_level(raw_thinking) == "off"

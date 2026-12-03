@@ -271,6 +271,62 @@ def test_parallel_tool_results_with_images_keep_protocol_order() -> None:
     )
 
 
+def test_responses_parallel_tool_results_with_images_keep_protocol_order() -> None:
+    """Responses 并行多工具 + 图片：function_call 与 function_call_output 保持成对顺序。
+
+    图片内联进各自的 ``function_call_output.output``，不额外插入 user 消息，
+    因此不会出现 Chat/Anthropic 那种 tool 结果与图片消息交错的顺序破坏。
+    """
+    img1 = ImageBlock(mime_type="image/png", data=base64.b64encode(_png_bytes()).decode("ascii"))
+    img2 = ImageBlock(
+        mime_type="image/png", data=base64.b64encode(_png_bytes((8, 8))).decode("ascii")
+    )
+    msgs = [
+        LLMMessage(role="user", content="看这两张图"),
+        LLMMessage(
+            role="assistant",
+            tool_calls=(
+                ToolCallBlock(id="c1", name="read_file", arguments={"path": "a.png"}),
+                ToolCallBlock(id="c2", name="read_file", arguments={"path": "b.png"}),
+            ),
+        ),
+        LLMMessage(
+            role="tool",
+            tool_call_id="c1",
+            tool_name="read_file",
+            content="first failed",
+            is_error=True,
+            tool_images=(img1,),
+        ),
+        LLMMessage(
+            role="tool",
+            tool_call_id="c2",
+            tool_name="read_file",
+            content="second done",
+            tool_images=(img2,),
+        ),
+    ]
+
+    out = _to_responses_input(msgs)
+    # user -> function_call(c1) -> function_call(c2) -> output(c1) -> output(c2)
+    assert [item.get("type", "message") for item in out] == [
+        "message",
+        "function_call",
+        "function_call",
+        "function_call_output",
+        "function_call_output",
+    ]
+    assert out[1]["call_id"] == "c1" and out[2]["call_id"] == "c2"
+    assert out[3]["call_id"] == "c1" and out[4]["call_id"] == "c2"
+    # 图片必须留在各自的 function_call_output 内，且不追加额外的 user 消息。
+    assert out[3]["output"][0] == {"type": "input_text", "text": "first failed"}
+    assert out[3]["output"][1]["type"] == "input_image"
+    assert out[3]["output"][1]["detail"] == "auto"
+    assert out[4]["output"][0] == {"type": "input_text", "text": "second done"}
+    assert out[4]["output"][1]["type"] == "input_image"
+    assert all(item["type"] in {"function_call", "function_call_output"} for item in out[1:])
+
+
 def test_openai_tool_result_image_degrades_to_followup_user_message() -> None:
     """OpenAI Chat Completions 工具结果图片拆到后续 user 消息。"""
     img = ImageBlock(mime_type="image/png", data=base64.b64encode(_png_bytes()).decode("ascii"))

@@ -41,13 +41,19 @@ _LONG_CACHE_WRITTEN = False
 def _warm_thinking_alignable(capabilities: ModelCapabilities, thinking_level: str | None) -> bool:
     """预热能否在不抬档、不改变缓存键的前提下对齐真实请求的思考配置。
 
-    - 关闭思考或非推理模型：预热可安全发送 ``off``；
+    - 非推理模型：预热可安全发送 ``off``；
+    - 关闭思考：仅当模型确实允许 ``off``（``clamp_thinking_level`` 不会抬档，
+      非推理模型天然满足）时才可重放。强制推理模型的真实请求会被 clamp 到
+      最低推理档，而预热走 ``max_tokens=1`` 分支仍会强制发送 ``off``，
+      导致档位/缓存键与真实请求不一致，部分上游还会直接拒绝 ``off``；
     - 自适应思考：必须透传真实档位（``disabled`` 与 ``adaptive`` 的缓存键不同）；
     - 强制推理且无法关闭思考：无法对齐，直接跳过预热。
     """
     level = normalize_thinking_level(thinking_level)
-    if level == "off" or not capabilities.is_reasoning_model:
+    if not capabilities.is_reasoning_model:
         return True
+    if level == "off":
+        return clamp_thinking_level(capabilities, "off") == "off"
     if capabilities.supports_adaptive_thinking:
         return True
     return clamp_thinking_level(capabilities, "off") == "off"

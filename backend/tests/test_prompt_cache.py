@@ -559,6 +559,51 @@ async def test_provider_skips_warm_for_forced_reasoning_model() -> None:
     manager.close()
 
 
+async def test_provider_skips_warm_for_forced_model_with_explicit_off() -> None:
+    """强制推理模型 + 显式 off：真实请求被 clamp 抬档，预热不得再发 off。"""
+    forced = ModelCapabilities(
+        context_window=200_000,
+        max_output_tokens=8_192,
+        supports_prompt_cache=True,
+        is_reasoning_model=True,
+        supports_parallel_tool_calls=True,
+        supports_adaptive_thinking=False,
+        supported_thinking_levels=("high",),
+        pricing=PRICING,
+        prompt_cache_ttl_short_s=1,
+    )
+    inner = FakeProvider(
+        [Usage(input_tokens=5_000, cache_read_tokens=5_000, output_tokens=10)],
+        capabilities=forced,
+    )
+    manager = SessionCacheManager(
+        "conv-forced-off",
+        policy=_fast_policy(ttl_ratio=0.1, ttl_safety_margin_s=0.0),
+    )
+    provider = CacheWarmingProvider(inner, conversation_id="conv-forced-off", manager=manager)
+    provider.notify_run_started()
+
+    async for _ in provider.stream(
+        [LLMMessage(role="user", content="hello")],
+        system_prompt="sys",
+        thinking_level="off",
+    ):
+        pass
+
+    await asyncio.sleep(0.15)
+
+    # 真实请求的 off 会被 build_wire_request clamp 成 high，而预热走 max_tokens=1
+    # 分支会强制发送 off：两者档位/缓存键不一致，且部分强制推理模型直接拒绝 off。
+    # 因此该组合必须整体跳过预热，只发生真实请求。
+    assert inner.calls == [None]
+    assert inner.thinking_levels == ["off"]
+    assert manager._warm is None
+    assert manager._state == "inactive"
+    assert "cannot be replayed" in manager._reason
+    provider.notify_run_settled()
+    manager.close()
+
+
 async def test_provider_records_cache_miss_totals() -> None:
     inner = FakeProvider(
         [
