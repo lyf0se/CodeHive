@@ -1424,7 +1424,9 @@ async def run_agent_loop(
                 if interrupted_by_steer:
                     if round_idx < rounds_limit:
                         continue
-                    for steer_msg in _drain_steer():
+                    # W2-P2-3：末轮无法再开新一轮消费 steering，必须一次性排空队列，
+                    # 否则 one-at-a-time 下第 2 条及之后的插话会永久滞留、被静默丢弃。
+                    for steer_msg in drain_queue(steering_queue, "all"):
                         _record_msg(steer_msg)
                         turn_messages.append(steer_msg)
 
