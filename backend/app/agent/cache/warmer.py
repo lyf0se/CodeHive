@@ -94,12 +94,15 @@ class SessionCacheManager:
 
         self.totals = CacheWasteTotals()
         self.last_miss: CacheMiss | None = None
+        # 供进程级注册表做容量淘汰：仅在收到真实请求/启动运行时更新。
+        self.last_used_at = time.monotonic()
 
     # ------------------------------------------------------------------
     # 生命周期
     # ------------------------------------------------------------------
     def begin_run(self) -> None:
         """Agent 运行开始：后续预热按“运行中”续用概率评估。"""
+        self.last_used_at = time.monotonic()
         self._active_runs += 1
         if self._phase == "streaming":
             return
@@ -127,11 +130,24 @@ class SessionCacheManager:
         self._previous = None
 
     def close(self) -> None:
-        """会话关闭：取消调度并清空快照。"""
+        """会话关闭：取消已调度/进行中的预热并清空消息快照，释放内存。"""
         self._cancel_scheduled("inactive")
         self._warm = None
+        self._previous = None
         self._state = "inactive"
         self._reason = "inactive"
+
+    @property
+    def has_active_work(self) -> bool:
+        """是否仍有运行中的 Agent、待执行或进行中的预热（容量淘汰时跳过）。"""
+        if self._active_runs > 0 or self._warm_in_flight:
+            return True
+        return self._scheduled_task is not None and not self._scheduled_task.done()
+
+    @property
+    def has_snapshot(self) -> bool:
+        """是否仍持有可重放的消息快照（终止/关闭后应为 False）。"""
+        return self._warm is not None
 
     @property
     def status(self) -> dict[str, Any]:
@@ -166,6 +182,7 @@ class SessionCacheManager:
     def record_request(self, request: WarmRequest, usage: Usage) -> CacheMiss | None:
         """记录一次成功的真实请求，返回本次缓存失配归因（若有）。"""
         timestamp = request.created_at or self._clock()
+        self.last_used_at = time.monotonic()
         miss = detect_cache_miss(
             self._previous,
             usage=usage,
@@ -174,15 +191,20 @@ class SessionCacheManager:
             timestamp=timestamp,
         )
         if miss is not None:
-            self.totals.add_miss(miss)
+            # 模型切换会重计整段前缀，但不是空闲导致的浪费：只保留标志与日志，
+            # 不累计进 cache_miss_tokens / cache_miss_cost_usd。
+            if miss.counts_as_waste:
+                self.totals.add_miss(miss)
             self.last_miss = miss
             self._logger.info(
-                "Prompt Cache 失配：会话=%s 空闲=%dms 重复计费=%d tokens ($%.6f) 模型切换=%s",
+                "Prompt Cache 失配：会话=%s 空闲=%dms 重复计费=%d tokens ($%.6f) "
+                "模型切换=%s 计入浪费=%s",
                 self.conversation_id,
                 miss.idle_ms,
                 miss.missed_tokens,
                 miss.missed_cost,
                 miss.model_changed,
+                miss.counts_as_waste,
             )
         self._previous = next_previous_request(
             self._previous,
@@ -342,12 +364,39 @@ class SessionCacheManager:
             self._last_decision = decision
         self._state = "inactive"
         self._reason = reason
+        # 预热已终止（开关关闭/TTL 缺失/不划算/超龄）：立即释放完整消息快照，
+        # 避免 manager 常驻注册表时长期占用大对象；下次真实请求会重新写入。
+        self._warm = None
 
 
 # ----------------------------------------------------------------------
 # 进程级会话注册表
 # ----------------------------------------------------------------------
 _MANAGERS: dict[str, SessionCacheManager] = {}
+# 跨请求预热需要会话 manager 在运行结束后继续存活，因此必须设置容量上限：
+# 超出时淘汰最久未使用且当前空闲（无运行中 Agent / 无在途预热）的条目。
+MAX_CACHE_MANAGERS = 256
+
+
+def _evict_oldest_idle_manager() -> str | None:
+    candidates = [key for key, manager in _MANAGERS.items() if not manager.has_active_work]
+    if not candidates:
+        return None
+    oldest_key = min(candidates, key=lambda key: _MANAGERS[key].last_used_at)
+    manager = _MANAGERS.pop(oldest_key, None)
+    if manager is not None:
+        manager.close()
+    return oldest_key
+
+
+def close_cache_manager(conversation_id: str) -> bool:
+    """会话关闭/删除/归档：取消预热并从注册表移除，返回是否实际命中条目。"""
+    key = str(conversation_id or "")
+    manager = _MANAGERS.pop(key, None)
+    if manager is None:
+        return False
+    manager.close()
+    return True
 
 
 def policy_from_settings() -> CacheWarmingPolicy:
@@ -371,6 +420,8 @@ def get_cache_manager(conversation_id: str, *, create: bool = True) -> SessionCa
         return None
     manager = _MANAGERS.get(key)
     if manager is None and create:
+        if len(_MANAGERS) >= MAX_CACHE_MANAGERS:
+            _evict_oldest_idle_manager()
         manager = SessionCacheManager(key, policy=policy_from_settings())
         _MANAGERS[key] = manager
     return manager

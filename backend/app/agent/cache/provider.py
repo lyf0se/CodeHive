@@ -17,7 +17,11 @@ import logging
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
-from app.ai.capabilities import ModelCapabilities, prompt_cache_ttl_seconds
+from app.ai.capabilities import (
+    ModelCapabilities,
+    prompt_cache_retention_for_request,
+    prompt_cache_ttl_seconds,
+)
 from app.ai.stream import ModelProvider
 from app.ai.types import LLMMessage, StreamEnd, StreamError, StreamEvent, Usage
 
@@ -26,6 +30,10 @@ from .stats import usage_prompt_tokens
 from .warmer import SessionCacheManager, WarmRequest, get_cache_manager
 
 LOGGER = logging.getLogger(__name__)
+
+# 长缓存（1h）的启用条件：请求侧确实写入了 1h 缓存断点（审计 #18）。
+# CodeHive 目前尚未发送 ttl="1h"，因此预热固定按 short TTL 调度。
+_LONG_CACHE_WRITTEN = False
 
 
 class CacheWarmingProvider(ModelProvider):
@@ -209,7 +217,10 @@ class CacheWarmingProvider(ModelProvider):
         effective_thinking = thinking_level
         if effective_thinking is None:
             effective_thinking = str(getattr(config, "llm_thinking_level", "") or "") or None
-        ttl_s = prompt_cache_ttl_seconds(capabilities, "short")
+        retention = prompt_cache_retention_for_request(
+            capabilities, long_cache_written=_LONG_CACHE_WRITTEN
+        )
+        ttl_s = prompt_cache_ttl_seconds(capabilities, retention)
         replayable = bool(
             capabilities is not None
             and is_cache_warming_replayable(capabilities, protocol, effective_thinking)

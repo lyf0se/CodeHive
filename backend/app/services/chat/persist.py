@@ -250,6 +250,16 @@ async def set_conversation_archived(
     conversation.archived_at = datetime.now(timezone.utc) if archived else None
     await db.commit()
     await db.refresh(conversation)
+    if archived:
+        # 归档后不会再有新请求：结束该会话的缓存预热并释放消息快照。
+        try:
+            from app.agent.cache import close_cache_manager
+
+            close_cache_manager(str(conversation_id))
+        except Exception:
+            logger.debug(
+                "close_cache_manager failed during archive: %s", conversation_id, exc_info=True
+            )
     return _conversation_out(conversation)
 
 
@@ -279,6 +289,18 @@ async def _abort_conversation_runtime(conv_id_str: str) -> None:
         clear_read_records(conv_id_str)
     except Exception:
         pass
+    try:
+        # 删除/归档清理：取消已调度与在途的 Prompt Cache 预热，并从进程注册表移除，
+        # 避免 manager 与完整消息快照随会话生命周期滞留。
+        from app.agent.cache import close_cache_manager
+
+        close_cache_manager(conv_id_str)
+    except Exception:
+        logger.debug(
+            "close_cache_manager failed during conversation cleanup: %s",
+            conv_id_str,
+            exc_info=True,
+        )
 
 
 async def _cleanup_conversation_artifacts(conv_id_str: str, ws_root: Path | None) -> None:

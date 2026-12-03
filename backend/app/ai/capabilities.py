@@ -251,6 +251,24 @@ def prompt_cache_ttl_seconds(
     return int(ttl) if ttl and int(ttl) > 0 else None
 
 
+def prompt_cache_retention_for_request(
+    capabilities: ModelCapabilities | None,
+    *,
+    long_cache_written: bool = False,
+) -> str:
+    """预热应采用的缓存档位（``short`` / ``long``）。
+
+    长缓存（1h）只有在请求侧**确实写入**了 1h 缓存断点时才可使用；CodeHive
+    当前尚未发送 ``ttl: "1h"``（审计 #18），因此调用方默认传
+    ``long_cache_written=False``，预热恒按 short TTL 调度，避免按 1 小时排程
+    但实际缓存 5 分钟即过期。等 #18 落地后，请求构建处把实际写入档位透传进来
+    即可自动切到 long。
+    """
+    if long_cache_written and prompt_cache_ttl_seconds(capabilities, "long") is not None:
+        return "long"
+    return "short"
+
+
 _EFFORT_LEVEL_NAMES: tuple[ThinkingLevel, ...] = (
     "minimal",
     "low",

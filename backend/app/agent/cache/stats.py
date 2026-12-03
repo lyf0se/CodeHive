@@ -28,10 +28,15 @@ class CacheMiss:
     idle_ms: int
     model_changed: bool
 
+    @property
+    def counts_as_waste(self) -> bool:
+        """模型切换导致的整段前缀重计费不是“空闲浪费”，只保留标志供日志展示。"""
+        return not self.model_changed
+
 
 @dataclass(slots=True)
 class CacheWasteTotals:
-    """会话累计的缓存失配与预热成本。"""
+    """会话累计的空闲缓存失配与预热成本（模型切换的整段重计费不计入）。"""
 
     missed_tokens: int = 0
     missed_cost: float = 0.0

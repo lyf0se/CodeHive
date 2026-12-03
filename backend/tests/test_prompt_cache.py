@@ -7,7 +7,9 @@ maxTokens:1 重放、取消/互斥，以及缓存失配归因的噪声下限与�
 from __future__ import annotations
 
 import asyncio
+import uuid
 from collections.abc import AsyncIterator
+from typing import Any
 
 import pytest
 
@@ -18,6 +20,7 @@ from app.agent.cache import (
     SessionCacheManager,
     WarmRequest,
     cache_stats_for,
+    close_cache_manager,
     detect_cache_miss,
     evaluate_cache_warming,
     get_cache_manager,
@@ -28,6 +31,7 @@ from app.agent.cache import (
 from app.ai.capabilities import (
     ModelCapabilities,
     ModelPricing,
+    prompt_cache_retention_for_request,
     prompt_cache_ttl_seconds,
     resolve_capabilities,
 )
@@ -395,6 +399,7 @@ class FakeProvider(ModelProvider):
         *,
         ttl_s: int = 1,
         capabilities: ModelCapabilities | None = None,
+        pricing: ModelPricing | None = PRICING,
     ) -> None:
         self.usages = list(usages)
         self.calls: list[int | None] = []
@@ -404,7 +409,7 @@ class FakeProvider(ModelProvider):
             supports_prompt_cache=True,
             is_reasoning_model=False,
             supports_parallel_tool_calls=True,
-            pricing=PRICING,
+            pricing=pricing,
             prompt_cache_ttl_short_s=ttl_s,
         )
 
@@ -504,3 +509,243 @@ def test_registry_reads_switch_from_settings(monkeypatch: pytest.MonkeyPatch) ->
         "cache_warm_cost_usd": 0.0,
     }
     assert cache_stats_for("missing") is None
+
+
+# ----------------------------------------------------------------------
+# 会话关闭生命周期 / 注册表淘汰
+# ----------------------------------------------------------------------
+async def test_close_cache_manager_cancels_scheduled_and_evicts_registry() -> None:
+    recorder = ReplayRecorder()
+    manager = get_cache_manager("conv-close")
+    assert manager is not None
+    manager.policy = _fast_policy()
+    manager.begin_run()
+    manager.record_request(_warm_request(recorder, ttl_s=5.0), Usage())
+    assert manager.status["state"] == "scheduled"
+
+    assert close_cache_manager("conv-close") is True
+    assert get_cache_manager("conv-close", create=False) is None
+    assert manager.status["state"] == "inactive"
+    await asyncio.sleep(0.05)
+    assert recorder.calls == []
+
+
+async def test_close_cache_manager_aborts_in_flight_warm() -> None:
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def _blocking_replay(
+        warm: WarmRequest, abort_event: asyncio.Event
+    ) -> AsyncIterator[StreamEvent]:
+        started.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        yield StreamEnd(  # pragma: no cover - 正常路径不会走到
+            message=AgentMessage.assistant(text="ok"),
+            usage=Usage(output_tokens=1),
+            stop_reason="stop",
+            model="fake",
+        )
+
+    manager = get_cache_manager("conv-inflight")
+    assert manager is not None
+    manager.policy = _fast_policy()
+    manager.begin_run()
+    manager.record_request(_warm_request(_blocking_replay, ttl_s=0.1), Usage())
+
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+    assert manager.status["state"] == "refreshing"
+
+    assert close_cache_manager("conv-inflight") is True
+    await asyncio.wait_for(cancelled.wait(), timeout=2.0)
+    assert get_cache_manager("conv-inflight", create=False) is None
+
+
+def test_registry_evicts_oldest_idle_manager_at_capacity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.agent.cache import warmer as warmer_module
+
+    monkeypatch.setattr(warmer_module, "MAX_CACHE_MANAGERS", 2)
+    first = get_cache_manager("conv-oldest")
+    second = get_cache_manager("conv-second")
+    third = get_cache_manager("conv-third")
+
+    assert first is not None and second is not None and third is not None
+    assert warmer_module._MANAGERS.get("conv-oldest") is None
+    assert set(warmer_module._MANAGERS) == {"conv-second", "conv-third"}
+
+
+def test_registry_never_evicts_manager_with_active_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.agent.cache import warmer as warmer_module
+
+    monkeypatch.setattr(warmer_module, "MAX_CACHE_MANAGERS", 2)
+    busy = get_cache_manager("conv-busy")
+    idle = get_cache_manager("conv-idle")
+    assert busy is not None and idle is not None
+    busy.begin_run()  # 有运行中的 Agent：即使最老也不应被淘汰
+
+    get_cache_manager("conv-new")
+
+    assert warmer_module._MANAGERS.get("conv-busy") is busy
+    assert warmer_module._MANAGERS.get("conv-idle") is None
+    busy.end_run()
+
+
+async def test_conversation_cleanup_closes_cache_manager() -> None:
+    from app.services.chat.persist import _abort_conversation_runtime
+
+    manager = get_cache_manager("conv-cleanup")
+    assert manager is not None
+    manager.policy = _fast_policy()
+    manager.begin_run()
+    manager.record_request(_warm_request(ReplayRecorder(), ttl_s=5.0), Usage())
+
+    await _abort_conversation_runtime("conv-cleanup")
+
+    assert get_cache_manager("conv-cleanup", create=False) is None
+
+
+async def test_archive_conversation_closes_cache_manager(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.chat import persist
+
+    manager = get_cache_manager("conv-archive")
+    assert manager is not None
+
+    class _FakeConversation:
+        def __init__(self, workspace_id: uuid.UUID) -> None:
+            self.workspace_id = workspace_id
+            self.archived_at = None
+
+    workspace_id = uuid.uuid4()
+    conversation = _FakeConversation(workspace_id)
+
+    class _FakeDB:
+        async def get(self, _model: Any, _key: Any) -> _FakeConversation:
+            return conversation
+
+        async def commit(self) -> None:
+            return None
+
+        async def refresh(self, _item: Any) -> None:
+            return None
+
+    monkeypatch.setattr(persist, "_conversation_out", lambda item: item)
+
+    result = await persist.set_conversation_archived(
+        _FakeDB(), workspace_id, uuid.UUID("11111111-1111-1111-1111-111111111111"), True
+    )
+
+    assert result is conversation
+    assert get_cache_manager("11111111-1111-1111-1111-111111111111", create=False) is None
+
+
+# ----------------------------------------------------------------------
+# long TTL / model_changed 成本口径 / settings 透传
+# ----------------------------------------------------------------------
+def test_long_ttl_requires_explicit_long_cache_write() -> None:
+    caps = ModelCapabilities(
+        context_window=200_000,
+        max_output_tokens=8_192,
+        supports_prompt_cache=True,
+        is_reasoning_model=False,
+        supports_parallel_tool_calls=True,
+        prompt_cache_ttl_short_s=300,
+        prompt_cache_ttl_long_s=3600,
+    )
+    assert prompt_cache_ttl_seconds(caps, "long") == 3600
+    # 未实际写入 1h 缓存断点时，预热仍按 short 档调度。
+    assert prompt_cache_retention_for_request(caps) == "short"
+    assert prompt_cache_retention_for_request(caps, long_cache_written=True) == "long"
+
+    no_long = ModelCapabilities(
+        context_window=200_000,
+        max_output_tokens=8_192,
+        supports_prompt_cache=True,
+        is_reasoning_model=False,
+        supports_parallel_tool_calls=True,
+        prompt_cache_ttl_short_s=300,
+    )
+    assert prompt_cache_retention_for_request(no_long, long_cache_written=True) == "short"
+
+
+def test_model_changed_miss_is_flagged_but_not_counted_as_waste() -> None:
+    manager = SessionCacheManager("conv-switch", policy=_fast_policy(enabled=False))
+    manager.record_request(
+        _warm_request(ReplayRecorder(), ttl_s=None, prompt_tokens=10_000),
+        Usage(input_tokens=5_000, cache_read_tokens=5_000),
+    )
+    switched = WarmRequest(
+        messages=(),
+        replay=ReplayRecorder(),
+        prompt_tokens=8_000,
+        pricing=PRICING,
+        model_key="openai/gpt-4.1",
+        replayable=True,
+    )
+    miss = manager.record_request(switched, Usage(input_tokens=8_000))
+
+    assert miss is not None
+    assert miss.model_changed is True
+    assert miss.counts_as_waste is False
+    assert manager.last_miss is miss
+    assert manager.totals.miss_count == 0
+    assert manager.totals.missed_tokens == 0
+    assert manager.totals.missed_cost == 0.0
+
+
+async def test_official_preset_without_pricing_never_warms() -> None:
+    inner = FakeProvider(
+        [Usage(input_tokens=5_000, cache_read_tokens=5_000, output_tokens=10)],
+        ttl_s=300,
+        pricing=None,
+    )
+    manager = SessionCacheManager("conv-nopricing", policy=_fast_policy())
+    provider = CacheWarmingProvider(inner, conversation_id="conv-nopricing", manager=manager)
+    provider.notify_run_started()
+
+    async for _ in provider.stream([LLMMessage(role="user", content="hello")]):
+        pass
+    await asyncio.sleep(0.05)
+
+    assert inner.calls == [None]
+    assert manager.status["state"] == "inactive"
+    assert manager.status["reason"] == "cache economics unavailable"
+    provider.notify_run_settled()
+    manager.close()
+
+
+def test_registry_reads_min_savings_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "agent_prompt_cache_warming_min_savings_usd", 1.25)
+    manager = get_cache_manager("conv-min-savings")
+    assert manager is not None
+    assert manager.policy.minimum_expected_savings_usd == pytest.approx(1.25)
+
+
+def test_official_anthropic_preset_has_ttl_but_no_pricing() -> None:
+    clear_live_models_cache()
+    provider = HttpModelProvider(config=_config("anthropic", "claude-sonnet-4-5", "anthropic"))
+    caps = provider.capabilities_for("chat")
+    assert prompt_cache_ttl_seconds(caps) == 300
+    # 官方预设没有 pricing 元数据：经济学不可得，预热自动停用（端到端降级）。
+    assert caps.pricing is None
+
+
+def test_stop_releases_message_snapshot() -> None:
+    manager = SessionCacheManager(
+        "conv-release", policy=_fast_policy(minimum_expected_savings_usd=10.0)
+    )
+    manager.record_request(_warm_request(ReplayRecorder(), ttl_s=0.1), Usage())
+
+    assert manager.has_snapshot is False  # 不划算而终止后立即释放完整消息快照
+    manager.close()
+    assert manager.has_snapshot is False

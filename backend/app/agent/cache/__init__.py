@@ -27,9 +27,11 @@ from .stats import (
     next_previous_request,
 )
 from .warmer import (
+    MAX_CACHE_MANAGERS,
     SessionCacheManager,
     WarmRequest,
     cache_stats_for,
+    close_cache_manager,
     get_cache_manager,
     reset_cache_managers,
 )
@@ -37,6 +39,7 @@ from .warmer import (
 __all__ = [
     "DEFAULT_IDLE_CONTINUATION_PROBABILITY",
     "DEFAULT_MINIMUM_EXPECTED_SAVINGS_USD",
+    "MAX_CACHE_MANAGERS",
     "NOISE_FLOOR_TOKENS",
     "CacheMiss",
     "CacheWarmingAction",
@@ -49,6 +52,7 @@ __all__ = [
     "SessionCacheManager",
     "WarmRequest",
     "cache_stats_for",
+    "close_cache_manager",
     "detect_cache_miss",
     "estimate_usage_cost",
     "evaluate_cache_warming",
