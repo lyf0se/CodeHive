@@ -162,14 +162,20 @@ async def compact_conversation(
                     (i for i, e in enumerate(branch) if e.id == first_kept_id),
                     len(branch),
                 )
-                # 与 SessionTree.build_messages 对齐：被 context_edit(replacement=None)
-                # 省略的失败尝试从未真正进入模型上下文与执行，不得虚增进文件台账。
+                # 与 SessionTree.build_messages 对齐：context_edit 是 append-only 的，
+                # 后一次覆盖前一次；必须扫描整条 branch —— 只扫 [start_idx, end_idx)
+                # 会漏掉位于 end_idx 之后、针对区间内消息的 omission（R3-5）。
+                context_edits: dict[str, Any] = {}
+                for entry in branch:
+                    if entry.kind != "context_edit":
+                        continue
+                    target_id = str(entry.payload.get("target_message_id") or "")
+                    if target_id:
+                        context_edits[target_id] = entry.payload.get("replacement")
                 omitted_ids = {
-                    str(entry.payload.get("target_message_id") or "")
-                    for entry in branch[start_idx:end_idx]
-                    if entry.kind == "context_edit"
-                    and entry.payload.get("replacement") is None
-                    and entry.payload.get("target_message_id")
+                    target_id
+                    for target_id, replacement in context_edits.items()
+                    if replacement is None
                 }
                 compressed_messages = [
                     deserialize_message(entry.payload["message"])
