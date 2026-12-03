@@ -782,29 +782,63 @@ def test_registry_logs_capacity_pressure_when_all_active(
 # S2-P2-1：并发竞态、失败熔断与优雅退出
 # ----------------------------------------------------------------------
 async def test_warm_once_finally_keeps_new_abort_event_on_cancel_race() -> None:
-    """_warm_once 收尾时若 _abort_event 已被新任务替换，不得误清新任务句柄。"""
+    """_warm_once 收尾时若 _abort_event 已被新任务替换，不得误清新任务句柄。
+
+    真实时序：旧预热任务在等待 request_lock 时被取消，而新预热任务已经接管
+    并写入自己的 abort 事件；旧任务的 finally 只能清理自己持有的旧句柄。
+    """
     manager = SessionCacheManager("conv-race", policy=_fast_policy())
+    started = asyncio.Event()
+    release = asyncio.Event()
+    captured: dict[str, asyncio.Event] = {}
 
-    # 直接构造"旧任务在途、新任务已接管"的状态，绕开调度时序。
-    old_abort = asyncio.Event()
-    new_abort = asyncio.Event()
-    manager._abort_event = old_abort
-    manager._warm_in_flight = True
+    async def replay(warm: WarmRequest, abort_event: asyncio.Event) -> AsyncIterator[StreamEvent]:
+        captured["abort"] = abort_event
+        started.set()
+        await release.wait()
+        yield StreamEnd(
+            message=AgentMessage.assistant(text="ok"),
+            usage=Usage(input_tokens=0, output_tokens=1, cache_read_tokens=warm.prompt_tokens),
+            stop_reason="stop",
+            model="fake",
+        )
 
-    # 模拟 _warm_once 的 finally 收尾逻辑（与实现保持同一判断条件）。
-    if manager._abort_event is old_abort:
-        manager._warm_in_flight = False
-        manager._abort_event = None
+    async def _wait_until(predicate) -> None:
+        for _ in range(200):
+            if predicate():
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("等待条件超时")
 
-    assert manager._abort_event is None
-    # 现在换上新任务句柄：旧任务的 finally 不应再碰它。
-    manager._abort_event = new_abort
-    manager._warm_in_flight = True
-    if manager._abort_event is old_abort:  # 旧任务若再次收尾，条件不成立
-        manager._warm_in_flight = False
-        manager._abort_event = None
+    manager._warm = _warm_request(replay)
+    # 模拟真实请求持锁：旧任务的 _warm_once 在拿到 request_lock 前被取消。
+    await manager.request_lock.acquire()
+    old_task = asyncio.create_task(manager._warm_once(manager._generation))
+    await _wait_until(lambda: manager._abort_event is not None)
+    old_abort = manager._abort_event
+
+    # 新任务接管：generation 递增后启动新一轮 _warm_once，写入新的 abort 事件。
+    manager._generation += 1
+    new_task = asyncio.create_task(manager._warm_once(manager._generation))
+    await _wait_until(lambda: manager._abort_event is not old_abort)
+    new_abort = manager._abort_event
+    assert new_abort is not None and new_abort is not old_abort
+
+    # 取消旧任务并等待其收尾：finally 不得清掉新任务的句柄与在途标志。
+    old_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await old_task
     assert manager._abort_event is new_abort
     assert manager._warm_in_flight is True
+
+    # 释放锁后新任务进入重放，拿到的必须是自己那份 abort 事件。
+    manager._warm = None  # 本轮收尾后不再调度下一轮
+    manager.request_lock.release()
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+    assert captured["abort"] is new_abort
+    release.set()
+    await asyncio.wait_for(new_task, timeout=2.0)
+    assert manager._abort_event is None
     manager.close()
 
 

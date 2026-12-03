@@ -323,3 +323,116 @@ def test_build_chat_runtime_applies_system_prompt_layers(tmp_path: Path, monkeyp
     from app.agent.cache import close_cache_manager
 
     close_cache_manager(str(prepared.conversation_id))
+
+
+# ----------------------------------------------------------------------
+# S2-P2 复审条件：Worktree 信任根（祖先扫描 / settings / SYSTEM / 扩展接线）
+# ----------------------------------------------------------------------
+def test_worktree_ancestor_scan_starts_from_trust_root(tmp_path: Path, monkeypatch) -> None:
+    """Worktree 会话按主仓 trust_root 计算祖先层，不注入 worktree 父目录规则。"""
+    from app.core.config import settings
+    from app.services import workspace_service
+
+    monkeypatch.setattr(Path, "home", lambda: _home(tmp_path))
+    monkeypatch.setattr(settings, "workspace_exec_config", "deny")
+
+    main_repo = tmp_path / "main-repo"
+    main_repo.mkdir()
+    # Worktree 位于独立的临时目录下：该父目录只与 worktree 有关，和主仓无关。
+    temp_parent = tmp_path / "temp-space"
+    worktree = temp_parent / "worktree"
+    worktree.mkdir(parents=True)
+    _write(temp_parent / "AGENTS.md", "临时目录注入规则")
+    _write(tmp_path / "AGENTS.md", "主仓共同祖先规则")
+    _write(worktree / "AGENTS.md", "Worktree 项目规则")
+    workspace_service.set_exec_trust(main_repo, True)
+
+    texts = [item.text for item in load_instructions(worktree, trust_root=main_repo).files]
+
+    # 主仓祖先层仍生效。
+    assert "主仓共同祖先规则" in texts
+    # worktree 自身的临时父目录规则绝不注入。
+    assert "临时目录注入规则" not in texts
+    assert "Worktree 项目规则" in texts
+
+
+def test_worktree_settings_instruction_files_use_trust_root(tmp_path: Path, monkeypatch) -> None:
+    """Worktree 下项目级 settings.json 的 instructions.files 按主仓信任根加载。"""
+    from app.core.config import settings
+    from app.services import workspace_service
+
+    monkeypatch.setattr(Path, "home", lambda: _home(tmp_path))
+    monkeypatch.setattr(settings, "workspace_exec_config", "deny")
+
+    main_repo = tmp_path / "main-repo"
+    main_repo.mkdir()
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    _write(worktree / "CONTRIBUTING.md", "Worktree 贡献指南")
+    _settings(
+        worktree / ".codehive" / "settings.json",
+        {"instructions": {"files": ["CONTRIBUTING.md"]}},
+    )
+    workspace_service.set_exec_trust(main_repo, True)
+
+    # 不传 trust_root：worktree 未受信任，settings 指令文件不加载。
+    assert load_instructions(worktree).files == []
+    # 传主仓 trust_root：worktree 内的 settings.json 生效，路径仍相对 worktree 解析。
+    data = load_instructions(worktree, trust_root=main_repo)
+    assert [item.text for item in data.files] == ["Worktree 贡献指南"]
+    assert data.files[0].scope == "settings"
+
+
+def test_system_prompt_layers_use_trust_root_for_worktree(tmp_path: Path, monkeypatch) -> None:
+    """Worktree 的 SYSTEM/APPEND_SYSTEM 按主仓信任根加载。"""
+    from app.core.config import settings
+    from app.services import workspace_service
+
+    monkeypatch.setattr(Path, "home", lambda: _home(tmp_path))
+    monkeypatch.setattr(settings, "workspace_exec_config", "deny")
+
+    main_repo = tmp_path / "main-repo"
+    main_repo.mkdir()
+    worktree = tmp_path / "worktree"
+    _write(worktree / ".codehive" / "SYSTEM.md", "Worktree 系统提示")
+    _write(worktree / ".codehive" / "APPEND_SYSTEM.md", "Worktree 追加提示")
+    workspace_service.set_exec_trust(main_repo, True)
+
+    assert apply_system_prompt_layers(worktree, "基础提示") == "基础提示"
+    assert (
+        apply_system_prompt_layers(worktree, "基础提示", trust_root=main_repo)
+        == "Worktree 系统提示\n\nWorktree 追加提示"
+    )
+
+
+async def test_compaction_extension_uses_trust_root_for_worktree(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """compaction 扩展的 after-start 指令注入按 ctx.trust_root 判定信任。"""
+    from app.agent.extensions.api import ExtensionContext
+    from app.agent.extensions.builtin.compaction_ext import CompactionExtension
+    from app.agent.extensions.runner import ExtensionRunner
+    from app.agent.tools.base import ToolRegistry
+    from app.core.config import settings
+    from app.services import workspace_service
+
+    monkeypatch.setattr(Path, "home", lambda: _home(tmp_path))
+    monkeypatch.setattr(settings, "workspace_exec_config", "deny")
+
+    main_repo = tmp_path / "main-repo"
+    main_repo.mkdir()
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    _write(worktree / "AGENTS.md", "Worktree 指令")
+    workspace_service.set_exec_trust(main_repo, True)
+
+    runner = ExtensionRunner(ToolRegistry(), [CompactionExtension()])
+    ctx = ExtensionContext(
+        workspace_root=worktree,
+        workspace_root_origin=main_repo,
+        system_prompt="基础系统",
+    )
+    await runner.emit_before_agent_start([], ctx)
+
+    assert "Worktree 指令" in ctx.system_prompt
+    assert ctx.state.get("instructions_injected") is True

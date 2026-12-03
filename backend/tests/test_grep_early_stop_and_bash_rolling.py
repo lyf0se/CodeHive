@@ -313,6 +313,69 @@ def test_incremental_decoder_handles_gbk_chunks() -> None:
     assert decoded == text
 
 
+def test_incremental_decoder_ascii_prefix_does_not_lock_utf8() -> None:
+    """纯 ASCII 英文前导不得锁定解码器，后续 GBK 输出仍正确解码。
+
+    构建工具常先打印英文头（如 "Starting build..."），若首块据此锁定 UTF-8，
+    同一流随后的 GBK 中文会全部变成替换符。
+    """
+    from app.agent.sandbox.sandbox import _IncrementalTextDecoder
+
+    decoder = _IncrementalTextDecoder()
+    raw = "构建失败：权限不足\n".encode("gbk")
+    decoded = (
+        decoder.decode(b"Starting build...\n")
+        # 首块故意只给半个 GBK 字符，验证非 ASCII 分块触发的编码探测
+        # 能接受"块尾截断"并锁定 GBK。
+        + decoder.decode(raw[:1])
+        + decoder.decode(raw[1:])
+        + decoder.finalize()
+    )
+    assert decoded == "Starting build...\n构建失败：权限不足\n"
+
+
+def test_incremental_decoder_ascii_prefix_then_utf8() -> None:
+    """ASCII 前导之后的首个 UTF-8 分块无论是否切断多字节字符都正确解码。"""
+    from app.agent.sandbox.sandbox import _IncrementalTextDecoder
+
+    decoder = _IncrementalTextDecoder()
+    raw = "首个非 ASCII 分块".encode("utf-8")
+    decoded = (
+        decoder.decode(b"> build\n")
+        + decoder.decode(raw[:2])
+        + decoder.decode(raw[2:])
+        + decoder.finalize()
+    )
+    assert decoded == "> build\n首个非 ASCII 分块"
+
+
+def test_drain_process_pipe_ignores_value_error_on_closed_pipe() -> None:
+    """主线程超时关闭管道后，排空线程 read 抛 ValueError 必须静默退出。"""
+    from app.agent.sandbox import sandbox
+
+    class _ClosedPipe:
+        def __init__(self) -> None:
+            self.close_calls = 0
+
+        def read(self, _size: int) -> bytes:
+            raise ValueError("read of closed file")
+
+        def close(self) -> None:
+            self.close_calls += 1
+
+    pipe = _ClosedPipe()
+    sandbox._drain_process_pipe(
+        pipe,
+        [],
+        "stdout",
+        sandbox._IncrementalTextDecoder(),
+        None,
+        sandbox._ThrottledOutputEmitter(None),
+    )
+
+    assert pipe.close_calls == 1
+
+
 def test_rolling_log_redacts_secrets_before_writing(tmp_path: Path) -> None:
     """滚动日志落盘前脱敏密钥，避免磁盘日志泄露凭据。"""
     from app.agent.sandbox.sandbox import _RollingOutputLog

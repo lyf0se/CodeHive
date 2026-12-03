@@ -194,8 +194,10 @@ def _decode_process_bytes(data: bytes | bytearray) -> str:
 class _IncrementalTextDecoder:
     """跨块增量解码器：消除固定 64 KiB 分块切断多字节字符导致的乱码。
 
-    优先 UTF-8；首块解码失败时按系统首选编码/GBK 重建解码器，
-    后续块沿用同一解码器，尾部用 ``final=True`` 冲刷残留字节。
+    纯 ASCII 分块在全部候选编码下字节一致，直接透传且**不锁定**解码器；
+    直到首个含非 ASCII 字节（>=0x80）的分块才做编码探测，避免构建工具的
+    英文前导把后续 GBK 输出永久误判为 UTF-8。锁定后各块沿用同一解码器，
+    尾部用 ``final=True`` 冲刷残留字节。
     """
 
     def __init__(self) -> None:
@@ -216,11 +218,15 @@ class _IncrementalTextDecoder:
             try:
                 probe.decode(raw, final=False)
             except UnicodeDecodeError as exc:
-                # 区分"块尾被截断的多字节序列"（合法，等待下一块）与
-                # "非法字节"（说明该编码不匹配，例如 GBK 字节流用 UTF-8 解）。
-                if exc.start == len(raw) - 1 and "unexpected end of data" in str(exc):
-                    pass  # 不完整序列：候选编码仍然有效
-                else:
+                # 只放过"块尾被截断的多字节序列"（合法，等待下一块）：UTF-8 的
+                # "unexpected end of data" 与部分多字节编码的 "incomplete
+                # multibyte sequence" 均属此类；其余非法字节说明该编码不匹配，
+                # 例如 GBK 字节流用 UTF-8 解。
+                reason = str(exc)
+                if (
+                    "unexpected end of data" not in reason
+                    and "incomplete multibyte sequence" not in reason
+                ):
                     continue
             self._decoder = codecs.getincrementaldecoder(enc)(errors="replace")
             self._encoding = enc
@@ -231,6 +237,10 @@ class _IncrementalTextDecoder:
     def decode(self, raw: bytes) -> str:
         if not raw:
             return ""
+        if self._decoder is None and raw.isascii():
+            # 尚未遇到非 ASCII 字节：纯 ASCII 直接透传，保持编码探测延迟，
+            # 否则英文头会把解码器永久锁成 UTF-8，后续 GBK 字节全部变成替换符。
+            return raw.decode("ascii")
         self._ensure_decoder(raw)
         assert self._decoder is not None
         return self._decoder.decode(raw, final=False)
@@ -606,6 +616,49 @@ def _close_pipes_quietly(proc: subprocess.Popen[Any]) -> None:
                 pass
 
 
+def _drain_process_pipe(
+    pipe: Any,
+    bucket: list[bytes],
+    stream: str,
+    decoder: _IncrementalTextDecoder,
+    rolling: _RollingOutputLog | None,
+    emitter: _ThrottledOutputEmitter,
+) -> None:
+    """排空一条子进程输出管道，跨块增量解码后写入滚动日志与节流回调。
+
+    主线程在超时/取消后会调用 ``_close_pipes_quietly`` 强制关闭仍被本线程
+    ``read()`` 的管道：Windows 上这会让读取端抛 ``ValueError``（read of
+    closed file），与 ``OSError`` 一样属于预期的清理竞态，必须静默退出，
+    不能在排空线程里冒出未捕获异常。
+    """
+    if pipe is None:
+        return
+    try:
+        while True:
+            data = pipe.read(65536)
+            if not data:
+                break
+            raw = data if isinstance(data, bytes) else str(data).encode("utf-8", "replace")
+            bucket.append(raw)
+            # 增量解码：跨块的多字节字符不再被切成替换符。
+            text = decoder.decode(raw)
+            if rolling is not None:
+                rolling.append(stream, text)
+            emitter.push(stream, text)
+        tail = decoder.finalize()
+        if tail:
+            if rolling is not None:
+                rolling.append(stream, tail)
+            emitter.push(stream, tail)
+    except (OSError, ValueError):
+        pass
+    finally:
+        try:
+            pipe.close()
+        except (OSError, ValueError):
+            pass
+
+
 def _collect_timed_out_output(
     proc: subprocess.Popen[Any],
     exc: subprocess.TimeoutExpired,
@@ -730,32 +783,7 @@ def _execute_cancellable(
     def _drain(
         pipe: Any, bucket: list[bytes], stream: str, decoder: _IncrementalTextDecoder
     ) -> None:
-        if pipe is None:
-            return
-        try:
-            while True:
-                data = pipe.read(65536)
-                if not data:
-                    break
-                raw = data if isinstance(data, bytes) else str(data).encode("utf-8", "replace")
-                bucket.append(raw)
-                # 增量解码：跨块的多字节字符不再被切成替换符。
-                text = decoder.decode(raw)
-                if rolling is not None:
-                    rolling.append(stream, text)
-                emitter.push(stream, text)
-            tail = decoder.finalize()
-            if tail:
-                if rolling is not None:
-                    rolling.append(stream, tail)
-                emitter.push(stream, tail)
-        except OSError:
-            pass
-        finally:
-            try:
-                pipe.close()
-            except OSError:
-                pass
+        _drain_process_pipe(pipe, bucket, stream, decoder, rolling, emitter)
 
     def _feed_stdin(pipe: Any, data: str | bytes) -> None:
         try:
