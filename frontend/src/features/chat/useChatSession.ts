@@ -430,6 +430,8 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
               ...item,
               streaming: false,
               failed: true,
+              // 收尾时一并丢弃实时增量缓冲，避免半截输出残留在失败气泡上。
+              toolStreams: undefined,
               steps: (item.steps ?? []).map((s) =>
                 s.status === "running" ? { ...s, status: "error" as const } : s,
               ),
@@ -790,6 +792,10 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
 
       if (!finished) {
         // The stream closed without a done event.
+        // 旧流已被 stop / 新流 / 切会话取代时不得再收尾，避免把已归属新流的状态写回来。
+        if (streamTokenRef.current !== streamToken) return;
+        // 流已实际结束：标记终结，阻止后续迟到的 tool_update 等事件复活缓冲。
+        finished = true;
         settle();
       }
     } catch (error) {
