@@ -22,6 +22,7 @@ import httpx
 from app.ai.capabilities import (
     ModelCapabilities,
     clamp_thinking_level,
+    normalize_thinking_level,
     resolve_capabilities,
 )
 from app.ai.catalog import get_llm_provider
@@ -942,9 +943,19 @@ def build_wire_request(
     )
     use_cache = bool(capabilities is not None and capabilities.supports_prompt_cache)
     raw_thinking = thinking_level if thinking_level is not None else config.llm_thinking_level
-    clamped_thinking = (
-        clamp_thinking_level(capabilities, raw_thinking) if capabilities is not None else "off"
-    )
+    if capabilities is not None:
+        clamped_thinking = clamp_thinking_level(capabilities, raw_thinking)
+        # 缓存预热以 max_tokens=1 重放：调用方显式要求关闭思考时，不因模型不支持
+        # off 而被 clamp_thinking_level 抬到最低推理档（会额外烧推理额度，且与
+        # 真实请求档位不一致）。预热策略层还会对无法对齐的模型整体跳过预热。
+        if (
+            max_tokens == 1
+            and normalize_thinking_level(raw_thinking) == "off"
+            and clamped_thinking != "off"
+        ):
+            clamped_thinking = "off"
+    else:
+        clamped_thinking = "off"
     mapped_thinking, off_allowed = _mapped_thinking_value(capabilities, clamped_thinking)
 
     if proto == "anthropic":

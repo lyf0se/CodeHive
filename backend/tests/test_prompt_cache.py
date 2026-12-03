@@ -476,6 +476,89 @@ async def test_provider_replays_with_one_output_token() -> None:
     manager.close()
 
 
+async def test_provider_replays_adaptive_thinking_with_real_level() -> None:
+    """自适应思考预热必须透传真实档位，避免 disabled 与 adaptive 缓存键不一致。"""
+    adaptive = ModelCapabilities(
+        context_window=200_000,
+        max_output_tokens=8_192,
+        supports_prompt_cache=True,
+        is_reasoning_model=True,
+        supports_parallel_tool_calls=True,
+        supports_adaptive_thinking=True,
+        supported_thinking_levels=("off", "low", "medium", "high"),
+        pricing=PRICING,
+        prompt_cache_ttl_short_s=1,
+    )
+    inner = FakeProvider(
+        [Usage(input_tokens=5_000, cache_read_tokens=5_000, output_tokens=10)],
+        capabilities=adaptive,
+    )
+    manager = SessionCacheManager(
+        "conv-adaptive",
+        policy=_fast_policy(ttl_ratio=0.1, ttl_safety_margin_s=0.0),
+    )
+    provider = CacheWarmingProvider(inner, conversation_id="conv-adaptive", manager=manager)
+    provider.notify_run_started()
+
+    async for _ in provider.stream(
+        [LLMMessage(role="user", content="hello")],
+        system_prompt="sys",
+        thinking_level="high",
+    ):
+        pass
+
+    await asyncio.sleep(0.15)
+
+    assert inner.calls == [None, 1]
+    # 真实请求 high，预热也必须是 high，而不是被强制关闭成 off/disabled。
+    assert inner.thinking_levels[-1] == "high"
+    assert manager.totals.warm_count == 1
+    provider.notify_run_settled()
+    manager.close()
+
+
+async def test_provider_skips_warm_for_forced_reasoning_model() -> None:
+    """不允许关闭思考的强制推理模型无法对齐真实档位，应整体跳过预热。"""
+    forced = ModelCapabilities(
+        context_window=200_000,
+        max_output_tokens=8_192,
+        supports_prompt_cache=True,
+        is_reasoning_model=True,
+        supports_parallel_tool_calls=True,
+        supports_adaptive_thinking=False,
+        supported_thinking_levels=("high",),
+        pricing=PRICING,
+        prompt_cache_ttl_short_s=1,
+    )
+    inner = FakeProvider(
+        [Usage(input_tokens=5_000, cache_read_tokens=5_000, output_tokens=10)],
+        capabilities=forced,
+    )
+    manager = SessionCacheManager(
+        "conv-forced",
+        policy=_fast_policy(ttl_ratio=0.1, ttl_safety_margin_s=0.0),
+    )
+    provider = CacheWarmingProvider(inner, conversation_id="conv-forced", manager=manager)
+    provider.notify_run_started()
+
+    async for _ in provider.stream(
+        [LLMMessage(role="user", content="hello")],
+        system_prompt="sys",
+        thinking_level="high",
+    ):
+        pass
+
+    await asyncio.sleep(0.15)
+
+    # 只发生真实请求，不安排预热（否则 off 会被 clamp 抬成 high 并额外计费）。
+    assert inner.calls == [None]
+    assert manager._warm is None
+    assert manager._state == "inactive"
+    assert "cannot be replayed" in manager._reason
+    provider.notify_run_settled()
+    manager.close()
+
+
 async def test_provider_records_cache_miss_totals() -> None:
     inner = FakeProvider(
         [

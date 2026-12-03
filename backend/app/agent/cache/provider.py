@@ -19,6 +19,8 @@ from typing import Any
 
 from app.ai.capabilities import (
     ModelCapabilities,
+    clamp_thinking_level,
+    normalize_thinking_level,
     prompt_cache_retention_for_request,
     prompt_cache_ttl_seconds,
 )
@@ -34,6 +36,21 @@ LOGGER = logging.getLogger(__name__)
 # 长缓存（1h）的启用条件：请求侧确实写入了 1h 缓存断点（审计 #18）。
 # CodeHive 目前尚未发送 ttl="1h"，因此预热固定按 short TTL 调度。
 _LONG_CACHE_WRITTEN = False
+
+
+def _warm_thinking_alignable(capabilities: ModelCapabilities, thinking_level: str | None) -> bool:
+    """预热能否在不抬档、不改变缓存键的前提下对齐真实请求的思考配置。
+
+    - 关闭思考或非推理模型：预热可安全发送 ``off``；
+    - 自适应思考：必须透传真实档位（``disabled`` 与 ``adaptive`` 的缓存键不同）；
+    - 强制推理且无法关闭思考：无法对齐，直接跳过预热。
+    """
+    level = normalize_thinking_level(thinking_level)
+    if level == "off" or not capabilities.is_reasoning_model:
+        return True
+    if capabilities.supports_adaptive_thinking:
+        return True
+    return clamp_thinking_level(capabilities, "off") == "off"
 
 
 class CacheWarmingProvider(ModelProvider):
@@ -224,6 +241,7 @@ class CacheWarmingProvider(ModelProvider):
         replayable = bool(
             capabilities is not None
             and is_cache_warming_replayable(capabilities, protocol, effective_thinking)
+            and _warm_thinking_alignable(capabilities, effective_thinking)
         )
         provider = str(getattr(config, "llm_provider", "") or "")
         model = ""
@@ -249,12 +267,36 @@ class CacheWarmingProvider(ModelProvider):
         )
         manager.record_request(request, usage)
 
+    def _warm_thinking_level(self, warm: WarmRequest) -> str:
+        """选择与真实请求缓存键一致、且不会被抬档的预热思考档位。
+
+        真实请求关闭思考（或非推理模型）时继续用 ``off`` 省推理额度；
+        自适应思考必须透传真实档位，否则上游收到 ``disabled`` 会与 ``adaptive``
+        的真实请求产生不同缓存键；强制推理模型无法关闭时透传真实档位而非被
+        ``clamp_thinking_level`` 抬到最低档（此类请求在记录阶段已不可重放）。
+        """
+        raw = warm.thinking_level
+        if raw is None:
+            raw = getattr(self.config, "llm_thinking_level", "") or None
+        level = normalize_thinking_level(raw)
+        try:
+            capabilities = self.capabilities_for(warm.role)
+        except Exception:  # noqa: BLE001 - 能力画像缺失时按无推理处理
+            capabilities = None
+        if level == "off" or capabilities is None or not capabilities.is_reasoning_model:
+            return "off"
+        if capabilities.supports_adaptive_thinking:
+            return level
+        if clamp_thinking_level(capabilities, "off") == "off":
+            return "off"
+        return level
+
     async def _replay(self, warm: WarmRequest, abort_event: Any) -> AsyncIterator[StreamEvent]:
         """以 ``maxTokens:1`` 重放真实请求，刷新服务端缓存生命周期。
 
-        预热请求只刷新缓存不产出正文，显式关闭思考模式避免浪费推理额度；
-        思考预算在 ``build_wire_request`` 中依赖 ``config.llm_thinking_level``，
-        因此这里直接传 ``thinking_level="off"`` 覆盖配置档位。
+        预热请求只刷新缓存不产出正文，但思考档位必须与真实请求对齐：普通请求
+        发送 ``off`` 避免浪费推理额度；自适应思考透传真实档位；强制推理模型
+        若无法关闭思考，则在记录阶段已被判定为不可重放而不会走到这里。
         """
         async for event in self._call_inner(
             warm.messages,
@@ -265,6 +307,6 @@ class CacheWarmingProvider(ModelProvider):
             max_tokens=1,
             role=warm.role,
             abort_event=abort_event,
-            thinking_level="off",
+            thinking_level=self._warm_thinking_level(warm),
         ):
             yield event

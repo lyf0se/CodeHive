@@ -183,6 +183,19 @@ def test_clamp_thinking_level_and_wire_request_injection() -> None:
     )
     assert hy_payload["reasoning_effort"] == "high"
 
+    # 缓存预热以 max_tokens=1 重放且显式关闭思考时，不得被抬档到模型最低推理档。
+    _, _, hy_warm_payload = build_wire_request(
+        protocol="openai",
+        config=cfg,
+        model="workbuddy/hy4flash-free",
+        messages=llm_msgs,
+        system_prompt="SYS",
+        capabilities=hy_mapped_caps,
+        thinking_level="off",
+        max_tokens=1,
+    )
+    assert "reasoning_effort" not in hy_warm_payload
+
 
 def test_cross_provider_convert_to_llm_normalizes_tool_ids_and_thinking() -> None:
     long_pipe_id = "call_12345|fc_" + ("x" * 60)

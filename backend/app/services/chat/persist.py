@@ -384,7 +384,20 @@ async def update_conversation_model(
     mid = payload.model.strip() or str(prev.get("model") or base_cfg.llm_model or "")
 
     hit = registry.find(profile_id=pid, provider=prov, model_id=mid) if mid else None
-    model_changed = mid != str(prev.get("model") or "") or pid != str(prev.get("profile_id") or "")
+    # 先按 registry 命中结果归一化（模型别名/简写可能解析为不同 canonical id），
+    # 再比较是否真正切换模型，避免“看起来没变”却换了实际模型而不清理旧预热。
+    if hit is not None:
+        pid = hit.profile_id
+        prov = hit.provider
+        mid = hit.model_id
+    # provider 也纳入比较：同一模型名换供应商（如官方直连 ↔ 兼容网关）会使用
+    # 不同端点与凭据，旧预热必须关闭，否则会继续向旧供应商后台计费（S2-P1-3）。
+    prev_provider = str(prev.get("provider") or "") or str(base_cfg.llm_provider or "")
+    model_changed = (
+        mid != str(prev.get("model") or "")
+        or pid != str(prev.get("profile_id") or "")
+        or prov != prev_provider
+    )
     if model_changed:
         # 切换会话模型时关闭旧预热：WarmRequest 重放闭包持有旧模型的
         # CacheWarmingProvider，不取消会继续用旧模型计费（S2-P1-3）。
@@ -410,9 +423,6 @@ async def update_conversation_model(
     )
     if hit is not None:
         effective_thinking = clamp_thinking_level(hit.capabilities, raw_thinking)
-        pid = hit.profile_id
-        prov = hit.provider
-        mid = hit.model_id
     else:
         caps = resolve_capabilities(
             mid or base_cfg.llm_model, provider=prov or base_cfg.llm_provider
