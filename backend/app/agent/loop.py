@@ -553,6 +553,64 @@ async def run_agent_loop(
         context_window_tokens=None,
     )
 
+    def _provider_capabilities() -> Any | None:
+        """读取 Provider 当前模型能力画像；不支持或异常时返回 None。"""
+        caps_fn = getattr(provider, "capabilities_for", None)
+        if not callable(caps_fn):
+            return None
+        try:
+            try:
+                return caps_fn("chat")
+            except TypeError:
+                return caps_fn()
+        except Exception:
+            logger.warning("provider capabilities_for failed during turn switch", exc_info=True)
+            return None
+
+    def _provider_context_window() -> int | None:
+        """读取 Provider 当前模型上下文窗口；无法解析时返回 None。"""
+        cw_fn = getattr(provider, "context_window", None)
+        if not callable(cw_fn):
+            return None
+        for call in (lambda: cw_fn("chat"), lambda: cw_fn()):
+            try:
+                value = int(call() or 0)
+            except TypeError:
+                continue
+            except Exception:
+                return None
+            if value > 0:
+                return value
+        return None
+
+    def _refresh_turn_runtime() -> None:
+        """轮间热切后同步刷新当前轮循环局部变量与扩展上下文（W2-P1-3）。
+
+        ``convert_to_llm`` 的跨模型签名剥离、``_call_provider_stream`` 的思考档位、
+        工具读图的视觉能力以及溢出判定依赖的上下文窗口都读取这些局部变量；
+        若只更新 ``on_turn_config`` 而不回写，热切在这些消费点会全部失效。
+        """
+        nonlocal target_provider, target_model, thinking_level, supports_vision
+        if _turn_config.provider:
+            target_provider = _turn_config.provider
+        if _turn_config.model:
+            target_model = _turn_config.model
+        if _turn_config.thinking_level is not None:
+            thinking_level = _turn_config.thinking_level
+
+        caps = _provider_capabilities()
+        if caps is not None:
+            supports_vision = bool(getattr(caps, "supports_vision", supports_vision))
+        if ctx is not None:
+            # read_file 等工具执行期读取该标记决定是否返回图片块。
+            ctx.state["supports_vision"] = supports_vision
+
+        window = _turn_config.context_window_tokens
+        if window is None:
+            window = _provider_context_window()
+        if window is not None and int(window) > 0 and ctx is not None:
+            ctx.context_window_tokens = max(1000, int(window))
+
     def _drain_steer() -> list[AgentMessage]:
         return drain_queue(steering_queue, _steer_mode)
 
@@ -711,10 +769,12 @@ async def run_agent_loop(
             # 溢出 / length 恢复预算按 Turn 重置：follow_up 新 Turn 不应继承上一轮已用尽的恢复机会。
             _overflow_recovery_attempted = False
             # prepareNextTurn：每个 Turn 开始前解析热切配置（模型 / 思考级别 / 上下文）。
+            hot_switched = False
             if turn_index > 1 and prepare_next_turn is not None:
                 try:
                     updated = prepare_next_turn(_turn_config)
                     if updated is not None:
+                        hot_switched = updated != _turn_config
                         _turn_config = updated
                 except Exception:
                     logger.warning("prepare_next_turn hook failed", exc_info=True)
@@ -723,6 +783,9 @@ async def run_agent_loop(
                     on_turn_config(_turn_config)
                 except Exception:
                     logger.warning("on_turn_config hook failed", exc_info=True)
+            if hot_switched:
+                # W2-P1-3：配置应用完成后立即回写本轮实际消费的局部变量与上下文。
+                _refresh_turn_runtime()
             yield TurnStartEvent(
                 turn_index=turn_index,
                 trigger_messages=tuple(pending_trigger_messages),

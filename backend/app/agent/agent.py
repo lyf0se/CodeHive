@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import deque
 from collections.abc import AsyncIterator, Sequence
+from dataclasses import is_dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +32,31 @@ from app.core.security import is_repo_exec_config_trusted
 
 from .events import AgentEvent
 from .loop import run_agent_loop
+
+logger = logging.getLogger(__name__)
+
+
+def _install_provider_config(provider: ModelProvider, new_config: Any) -> bool:
+    """把克隆后的配置安装到 Provider，必要时穿透缓存预热包装层。
+
+    只替换 Provider 持有的配置引用，绝不原地修改配置对象本身；未持有该引用的
+    其他会话仍沿用原值，避免跨会话污染。
+    """
+    target: Any = provider
+    for _ in range(4):
+        inner = getattr(target, "_inner", None)
+        if inner is None or inner is target:
+            break
+        target = inner
+    # HttpModelProvider 的 config 是只读 property，实际存储于 _explicit_config。
+    if hasattr(target, "_explicit_config"):
+        target._explicit_config = new_config
+        return True
+    try:
+        target.config = new_config
+        return True
+    except (AttributeError, TypeError):
+        return False
 
 
 def _current_context_window_tokens() -> int:
@@ -178,27 +205,55 @@ class AgentRuntime:
         return prepare_next_turn(config, updates=pending)
 
     def _apply_turn_config(self, config: TurnConfig) -> None:
-        """把轮间热切配置应用到当前 Provider（模型 / 思考级别 / 上下文窗口）。"""
+        """把轮间热切配置克隆安装到当前 Provider（模型 / 思考级别 / 上下文窗口）。
+
+        W2-P1-3：Provider 的 config 是可能被多会话共享的不可变对象，必须用
+        ``dataclasses.replace`` 克隆后整体替换，禁止原地 ``setattr`` 污染其他会话。
+        """
         provider = self.provider
         cfg = getattr(provider, "config", None)
-        if config.model and cfg is not None:
+        if cfg is None or isinstance(cfg, type) or not is_dataclass(cfg):
+            return
+
+        changes: dict[str, Any] = {}
+        model_changed = False
+        if config.model:
             for field_name in ("llm_model", "model"):
                 if hasattr(cfg, field_name):
-                    setattr(cfg, field_name, config.model)
+                    if getattr(cfg, field_name) != config.model:
+                        changes[field_name] = config.model
+                        model_changed = True
                     break
-            role_models = getattr(cfg, "role_models", None)
-            if isinstance(role_models, dict):
-                role_models["chat"] = config.model
-        if config.thinking_level is not None and cfg is not None:
+            if model_changed:
+                role_models = getattr(cfg, "role_models", None)
+                if isinstance(role_models, dict):
+                    # 克隆映射，避免替换后的配置与原配置共享同一个可变 dict。
+                    changes["role_models"] = {**role_models, "chat": config.model}
+                if config.context_window_tokens is None and hasattr(cfg, "llm_context_tokens"):
+                    # 换模型后旧模型的窗口不再可信，清空后由能力画像重新解析。
+                    changes["llm_context_tokens"] = None
+        if config.thinking_level is not None:
             for field_name in ("llm_thinking_level", "thinking_level"):
                 if hasattr(cfg, field_name):
-                    setattr(cfg, field_name, config.thinking_level)
+                    if getattr(cfg, field_name) != config.thinking_level:
+                        changes[field_name] = config.thinking_level
                     break
-        if config.context_window_tokens is not None and cfg is not None:
+        if config.context_window_tokens is not None:
             for field_name in ("llm_context_tokens", "context_window_tokens"):
                 if hasattr(cfg, field_name):
-                    setattr(cfg, field_name, config.context_window_tokens)
+                    if getattr(cfg, field_name) != config.context_window_tokens:
+                        changes[field_name] = config.context_window_tokens
                     break
+
+        if not changes:
+            return
+        try:
+            new_cfg = replace(cfg, **changes)
+        except Exception:
+            logger.warning("failed to clone provider config for turn switch", exc_info=True)
+            return
+        if not _install_provider_config(provider, new_cfg):
+            logger.warning("provider does not accept runtime config replacement")
 
     def _append_to_session(self, msg: AgentMessage) -> None:
         if self.session_store is not None:
