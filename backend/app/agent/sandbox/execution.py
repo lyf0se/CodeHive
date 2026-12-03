@@ -19,6 +19,7 @@ import os
 import re
 import shlex
 import subprocess
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass
@@ -28,7 +29,11 @@ from pathlib import Path
 from typing import Any, Literal, Sequence
 
 from app.core.config import settings
-from app.core.security import find_sensitive_read_argument, is_repo_exec_config_trusted
+from app.core.security import (
+    PathEscapeError,
+    find_sensitive_read_argument,
+    is_repo_exec_config_trusted,
+)
 from app.agent.sandbox.sandbox import (
     DockerSandbox,
     Enforcement,
@@ -36,6 +41,8 @@ from app.agent.sandbox.sandbox import (
     SandboxProvider,
     SandboxUnavailableError,
     SubprocessSandbox,
+    prune_cmd_logs,
+    safe_cmd_log_dir,
     sanitized_environment,
 )
 from app.skills.commands import is_dangerous_command
@@ -45,6 +52,30 @@ logger = logging.getLogger(__name__)
 
 def _is_windows() -> bool:
     return os.name == "nt"
+
+
+def resolve_cmd_log_dir(cwd_path: Path, *, isolated: bool) -> Path:
+    """为命令日志挑选安全目录（S2-P1-4）。
+
+    未信任仓库或 Docker 隔离模式下，日志写在宿主机受控临时目录，
+    绝不落在被挂载进容器、可被仓库 symlink 劫持的 ``.codehive/cache``。
+    已信任的本地开发路径先经 ``safe_cmd_log_dir`` 逐级拒绝 symlink，
+    校验失败同样回退到隔离临时目录。
+    """
+    candidate = cwd_path / ".codehive" / "cache" / "cmd_logs"
+    if not isolated:
+        try:
+            return safe_cmd_log_dir(candidate)
+        except PathEscapeError:
+            logger.warning("命令日志目录含符号链接，回退到隔离临时目录：%s", candidate)
+    base = Path(tempfile.gettempdir()) / "codehive-cmd-logs"
+    try:
+        resolved = safe_cmd_log_dir(base)
+        resolved.mkdir(parents=True, exist_ok=True)
+        prune_cmd_logs(resolved)
+        return resolved
+    except (OSError, PathEscapeError):
+        return base
 
 
 # 防卡死环境变量：禁用常见工具的交互式终端提示与颜色输出。
@@ -669,21 +700,30 @@ def summarize_command_output(
 
     log_path_str = existing_log_path
     if needs_log and log_path_str is None:
-        target_dir = (
+        from app.agent.sandbox.sandbox import prune_cmd_logs, safe_cmd_log_dir
+
+        target_dir_orig = (
             log_dir if log_dir is not None else (Path.cwd() / ".codehive" / "cache" / "cmd_logs")
         )
         try:
-            target_dir.mkdir(parents=True, exist_ok=True)
-            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-            log_file = target_dir / f"{stamp}-{uuid.uuid4().hex[:8]}.log"
-            full_log = (
-                f"=== STDOUT ({len(stdout)} chars) ===\n{stdout}\n\n"
-                f"=== STDERR ({len(stderr)} chars) ===\n{stderr}\n"
-            )
-            log_file.write_text(full_log, encoding="utf-8", errors="replace")
-            log_path_str = str(log_file)
-        except OSError as exc:
-            logger.warning("Failed to persist command log under %s: %s", target_dir, exc)
+            target_dir = safe_cmd_log_dir(target_dir_orig)
+        except PathEscapeError:
+            logger.warning("命令日志目录含符号链接，拒绝写入：%s", target_dir_orig)
+            target_dir = None
+        if target_dir is not None:
+            try:
+                target_dir.mkdir(parents=True, exist_ok=True)
+                prune_cmd_logs(target_dir)
+                stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+                log_file = target_dir / f"{stamp}-{uuid.uuid4().hex[:8]}.log"
+                full_log = (
+                    f"=== STDOUT ({len(stdout)} chars) ===\n{stdout}\n\n"
+                    f"=== STDERR ({len(stderr)} chars) ===\n{stderr}\n"
+                )
+                log_file.write_text(full_log, encoding="utf-8", errors="replace")
+                log_path_str = str(log_file)
+            except OSError as exc:
+                logger.warning("Failed to persist command log under %s: %s", target_dir, exc)
 
     return (
         _truncate_stream(stdout, max_stdout, log_path_str),
@@ -945,7 +985,7 @@ class ExecutionService:
             req=req,
         )
         timeout_s = max(1.0, min(float(req.timeout_s), 600.0))
-        log_dir = cwd_path / ".codehive" / "cache" / "cmd_logs"
+        log_dir = resolve_cmd_log_dir(cwd_path, isolated=target_mode == "docker")
 
         if target_mode == "docker":
             availability = self._docker.availability()
