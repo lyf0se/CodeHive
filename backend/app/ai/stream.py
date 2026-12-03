@@ -89,7 +89,16 @@ _CONTEXT_OVERFLOW_PATTERNS = (
         r"input \(\d+ tokens\) is longer than the model'?s context length \(\d+ tokens\)",
         re.IGNORECASE,
     ),
-    re.compile(r"exceeds the limit of \d+", re.IGNORECASE),
+    # 必须带 token/上下文语境，避免误伤“工具数量上限”等非上下文 400。
+    re.compile(r"exceeds the limit of [\d,]+ (?:tokens?|input|context)", re.IGNORECASE),
+    # 兜底：部分供应商只返回裸数字（如 "exceeds the limit of 131072"）而不带
+    # tokens 语境词。限定为上下文量级（≥4 位数字）并排除工具/图片/文件等
+    # 非上下文限额文案，避免重新放宽成误判。
+    re.compile(
+        r"exceeds the limit of [\d,]{4,}(?![\d,])"
+        r"(?!\s*(?:tools?|images?|attachments?|files?|characters?|messages?|items?|functions?))",
+        re.IGNORECASE,
+    ),
     re.compile(r"exceeds the available context size", re.IGNORECASE),
     re.compile(r"greater than the context length", re.IGNORECASE),
     re.compile(r"context window exceeds limit", re.IGNORECASE),
@@ -131,10 +140,17 @@ _NON_RETRYABLE_BILLING_PATTERNS = (
     re.compile(r"insufficient_quota", re.IGNORECASE),
     re.compile(r"quota exceeded", re.IGNORECASE),
     re.compile(r"out of budget", re.IGNORECASE),
-    re.compile(r"billing", re.IGNORECASE),
-    re.compile(r"usage limit", re.IGNORECASE),
+    # 限定账单语境，避免单独的 "billing" 单词误杀普通 429（如账单地址类提示）。
+    re.compile(
+        r"billing[_\s-]*(?:hard[_\s-]*)?(?:limit|quota|exceeded|disabled|inactive|error)",
+        re.IGNORECASE,
+    ),
+    # 仅“额度已用尽/超限”语义不可重试；普通 rate limit 仍必须重试。
+    re.compile(r"usage limit (?:reached|exceeded)", re.IGNORECASE),
     re.compile(r"(?:free|go)usagelimiterror", re.IGNORECASE),
     re.compile(r"monthly usage limit reached", re.IGNORECASE),
+    re.compile(r"insufficient (?:balance|credit)", re.IGNORECASE),
+    re.compile(r"credit balance", re.IGNORECASE),
     re.compile(r"available balance", re.IGNORECASE),
     re.compile(r"subscription_sharing_.*usage_limit_exceeded", re.IGNORECASE),
     re.compile(r'"code"\s*:\s*"?1308(?![0-9])'),
@@ -196,6 +212,22 @@ def is_retryable_provider_error(error: str, status_code: int | None = None) -> b
     return any(pattern.search(text) for pattern in _RETRYABLE_PROVIDER_PATTERNS)
 
 
+def _describe_stream_error(err_obj: Any) -> str:
+    """把 SSE 流内错误对象拼成含 ``type``/``code`` 的可读文案。
+
+    仅取 ``message`` 会在通用文案下丢失 ``overloaded_error`` / ``server_error``
+    等关键分类信息，导致重试分类与前端提示失真；空对象或非字典回退空串，
+    由调用方使用自身兜底文案。
+    """
+    if not isinstance(err_obj, dict):
+        return ""
+    detail = str(err_obj.get("type") or err_obj.get("code") or "").strip()
+    message = str(err_obj.get("message") or "").strip()
+    if detail and message:
+        return f"{detail}: {message}"
+    return message or detail or str(err_obj)
+
+
 def is_context_overflow_error(error: str, status_code: int | None = None) -> bool:
     """判断上游错误是否为上下文窗口 / 请求体超限。
 
@@ -215,20 +247,26 @@ def is_context_overflow_error(error: str, status_code: int | None = None) -> boo
     if any(pattern.search(text) for pattern in _CONTEXT_OVERFLOW_PATTERNS):
         return True
     # Cerebras 等供应商在 400/413 时可能返回空 body，仅保留状态码前缀。
-    return bool(re.match(r"^4(?:00|13)\s*(?:status code)?\s*\(no body\)", text, re.IGNORECASE))
+    # 错误文本通常带 ``LLM HTTP <code>: `` 前缀，必须允许前缀才能命中。
+    return bool(
+        re.search(
+            r"(?:^|LLM HTTP \d{3}:\s*)4(?:00|13)\s*(?:status code)?\s*\(no body\)",
+            text,
+            re.IGNORECASE,
+        )
+    )
 
 
 def context_input_tokens(usage: Usage, protocol: str = "openai") -> int:
-    """按协议口径计算本次请求占用的上下文输入 Token。
+    """计算本次请求占用的上下文输入 Token（所有协议统一口径）。
 
-    Anthropic 的 ``input_tokens`` 不含缓存读写部分；OpenAI / Responses 的
-    ``prompt_tokens`` 已包含缓存命中，重复相加会高估窗口占用。
+    ``stream.py`` 归一化后的 ``Usage`` 在三种协议下语义一致：``input_tokens``
+    只含未命中缓存的输入，缓存命中与写入分别计入 ``cache_read_tokens`` /
+    ``cache_write_tokens``（OpenAI / Responses 解析时已从 ``prompt_tokens``
+    中扣减 ``cached_tokens``）。因此总上下文输入恒为三者之和；``protocol``
+    参数仅为兼容既有调用方保留。
     """
-    if _normalize_protocol(protocol) == "anthropic":
-        return (
-            int(usage.input_tokens) + int(usage.cache_read_tokens) + int(usage.cache_write_tokens)
-        )
-    return int(usage.input_tokens)
+    return int(usage.input_tokens) + int(usage.cache_read_tokens) + int(usage.cache_write_tokens)
 
 
 def is_silent_context_overflow(
@@ -258,6 +296,9 @@ def is_recoverable_length(
     期望上限（说明不是用户显式设置的硬截断）时恢复。
     """
     if not is_length_stop(stop_reason):
+        return False
+    if int(output_tokens) <= 0:
+        # 零输出的 length 截断没有可压缩恢复的内容，重试只会空转。
         return False
     if desired_max_output <= 0:
         return True
@@ -573,6 +614,26 @@ def _to_anthropic_messages(
     return out
 
 
+def _tool_call_arguments_for_replay(call: ToolCallBlock) -> str:
+    """回放历史工具调用参数：以解析后的 ``arguments`` 为语义来源。
+
+    ``raw_arguments`` 合法且与 ``arguments`` 语义一致时原样回放，保留模型原始
+    输出（兼容对字节格式敏感的严格网关）；一旦 raw 被截断/非法，或人审与扩展
+    改写了 ``arguments`` 导致二者不一致，则回放规范化后的 ``arguments``，
+    确保历史中声明的调用参数与实际执行的参数一致，同时满足 OpenAI Chat /
+    Responses 对 ``function.arguments`` 的严格 JSON 校验。
+    """
+    if not call.arguments_error and call.raw_arguments:
+        try:
+            parsed = json.loads(call.raw_arguments)
+        except (TypeError, ValueError):
+            parsed = None
+        else:
+            if parsed == call.arguments:
+                return call.raw_arguments
+    return json.dumps(call.arguments, ensure_ascii=False)
+
+
 def _to_openai_messages(
     messages: Sequence[LLMMessage],
     *,
@@ -610,8 +671,7 @@ def _to_openai_messages(
                         "type": "function",
                         "function": {
                             "name": c.name,
-                            "arguments": c.raw_arguments
-                            or json.dumps(c.arguments, ensure_ascii=False),
+                            "arguments": _tool_call_arguments_for_replay(c),
                         },
                     }
                     for c in msg.tool_calls
@@ -656,8 +716,7 @@ def _to_responses_input(messages: Sequence[LLMMessage]) -> list[dict[str, Any]]:
                         "type": "function_call",
                         "call_id": call.id,
                         "name": call.name,
-                        "arguments": call.raw_arguments
-                        or json.dumps(call.arguments, ensure_ascii=False),
+                        "arguments": _tool_call_arguments_for_replay(call),
                     }
                 )
         elif msg.role == "tool":
@@ -1351,11 +1410,15 @@ class HttpModelProvider(ModelProvider):
                         )
                 elif ev_type == "error":
                     err_obj = chunk.get("error")
-                    if isinstance(err_obj, dict):
-                        err_msg = str(err_obj.get("message") or err_obj.get("type") or chunk)
-                    else:
-                        err_msg = str(err_obj or chunk.get("message") or "Anthropic stream error")
-                    yield StreamError(error=err_msg, retryable=False)
+                    err_msg = _describe_stream_error(err_obj) or str(
+                        err_obj or chunk.get("message") or "Anthropic stream error"
+                    )
+                    # HTTP 200 的 SSE 流内错误同样按文案做瞬态分类：overloaded /
+                    # rate_limit / api_error 等必须能进入会话级自动重试。
+                    yield StreamError(
+                        error=err_msg,
+                        retryable=is_retryable_provider_error(err_msg),
+                    )
                     return
                 continue
 
@@ -1368,11 +1431,15 @@ class HttpModelProvider(ModelProvider):
                         else None
                     )
                     err_obj = chunk.get("error") or resp_err
-                    if isinstance(err_obj, dict):
-                        err_msg = str(err_obj.get("message") or err_obj.get("code") or err_obj)
-                    else:
-                        err_msg = str(chunk.get("message") or err_obj or "Responses stream error")
-                    yield StreamError(error=err_msg, retryable=False)
+                    err_msg = _describe_stream_error(err_obj) or str(
+                        chunk.get("message") or err_obj or "Responses stream error"
+                    )
+                    # 流内 ``response.failed`` / ``error`` 不再一律不可重试：
+                    # server_error / rate_limit 等瞬态错误交由会话级自动重试。
+                    yield StreamError(
+                        error=err_msg,
+                        retryable=is_retryable_provider_error(err_msg),
+                    )
                     return
                 if ev_type == "response.output_text.delta" and chunk.get("delta"):
                     piece = str(chunk["delta"])

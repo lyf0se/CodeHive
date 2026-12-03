@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from app.agent.events import (
     AgentEndEvent,
     CompactionEvent,
     ErrorEvent,
+    MessageEndEvent,
     RetryEvent,
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
@@ -26,6 +28,7 @@ from app.agent.session.tree import SessionTree
 from app.agent.tools.base import ToolRegistry
 from app.ai.stream import (
     ModelProvider,
+    context_input_tokens,
     is_context_overflow_error,
     is_recoverable_length,
     is_silent_context_overflow,
@@ -37,6 +40,7 @@ from app.ai.types import (
     StreamError,
     StreamEvent,
     TextDelta,
+    ThinkingDelta,
     ToolCallBlock,
     Usage,
 )
@@ -166,20 +170,33 @@ def test_overflow_error_classification_covers_provider_messages() -> None:
     # "429 input tokens" 这种非紧邻形态同样不能误判为限流。
     assert is_context_overflow_error("429 input tokens are allowed", 400) is False
     assert is_context_overflow_error("LLM HTTP 429: rate limit exceeded") is False
+    # P2-4：exceeds the limit 必须带 token/上下文语境，工具数量上限不得误判为超窗。
+    assert is_context_overflow_error("exceeds the limit of 128 tools") is False
+    assert is_context_overflow_error("prompt exceeds the limit of 8192 tokens") is True
+    # 兜底：部分供应商只返回裸数字，仍应识别为上下文超窗。
+    assert is_context_overflow_error("Request exceeds the limit of 131072") is True
+    assert is_context_overflow_error("Input exceeds the limit of 1,048,576") is True
+    # 但裸数字兜底不得把工具/图片等非上下文限额误判为超窗。
+    assert is_context_overflow_error("exceeds the limit of 1000 tools") is False
+    assert is_context_overflow_error("exceeds the limit of 2048 images") is False
+    # 带 LLM HTTP 前缀的空 body 状态码规则必须能命中（旧正则为死规则）。
+    assert is_context_overflow_error("LLM HTTP 400: 400 (no body)", 400) is True
+    assert is_context_overflow_error("413 status code (no body)") is True
 
 
 def test_silent_overflow_and_length_recovery_helpers() -> None:
-    # OpenAI/Responses 的 input 已包含缓存命中；Anthropic 需要额外累加 cache_read。
+    # stream.py 归一化后三种协议的 Usage 口径一致：input 只含未命中缓存的输入，
+    # 总上下文输入恒为 input_tokens + cache_read_tokens + cache_write_tokens。
     assert is_silent_context_overflow(Usage(input_tokens=120), 100, "openai") is True
     assert (
         is_silent_context_overflow(Usage(input_tokens=80, cache_read_tokens=30), 100, "openai")
-        is False
+        is True
     )
     assert (
         is_silent_context_overflow(Usage(input_tokens=80, cache_read_tokens=30), 100, "anthropic")
         is True
     )
-    # Anthropic 的 cache_write_tokens 同样占用上下文窗口。
+    # cache_write_tokens 同样占用上下文窗口，且不再因协议不同被漏算。
     assert (
         is_silent_context_overflow(
             Usage(
@@ -202,11 +219,20 @@ def test_silent_overflow_and_length_recovery_helpers() -> None:
             100,
             "openai",
         )
-        is False
+        is True
     )
+    # 回归：OpenAI/Responses 高缓存命中时不得低估真实窗口占用。
+    cached_usage = Usage(input_tokens=10_000, cache_read_tokens=195_000)
+    assert context_input_tokens(cached_usage, "openai") == 205_000
+    assert context_input_tokens(cached_usage, "responses") == 205_000
+    assert context_input_tokens(cached_usage, "anthropic") == 205_000
+    assert is_silent_context_overflow(cached_usage, 200_000, "openai") is True
     assert is_recoverable_length("length", 10) is True
     assert is_recoverable_length("max_tokens", 10) is True
     assert is_recoverable_length("stop", 10) is False
+    # P2-4：零输出的 length 截断没有可恢复内容，压缩重试只会空转。
+    assert is_recoverable_length("length", 0) is False
+    assert is_recoverable_length("max_tokens", 0) is False
     # 显式输出上限：达到上限的 length 不再做压缩恢复。
     assert is_recoverable_length("length", 10, 10) is False
     assert is_recoverable_length("length", 9, 10) is True
@@ -325,6 +351,69 @@ async def test_length_truncation_omits_partial_attempt_and_retries(tmp_path: Pat
     rebuilt = session.build_messages()
     assert all(message.id != target_id for message in rebuilt)
     assert "TRUNCATED_ATTEMPT" not in "\n".join(m.text_content() for m in rebuilt)
+
+
+@pytest.mark.asyncio
+async def test_recoverable_length_retry_skips_message_end_for_discarded_attempt(
+    tmp_path: Path,
+) -> None:
+    """P1-4：被压缩重试丢弃的失败尝试不结算 MessageEnd，避免 think/note 残留落库。"""
+    session, messages, registry, extensions, ctx = _runtime_parts(tmp_path)
+    partial = AgentMessage.assistant(
+        text="DISCARDED_TEXT",
+        thinking="DISCARDED_THINKING",
+        tool_calls=[
+            ToolCallBlock(id="truncated-call", name="read_file", arguments={"path": "x.py"})
+        ],
+    )
+    provider = _ScriptedProvider(
+        [
+            [
+                ThinkingDelta(delta="DISCARDED_THINKING"),
+                TextDelta(delta="DISCARDED_TEXT"),
+                StreamEnd(
+                    message=partial,
+                    usage=Usage(input_tokens=10, output_tokens=3),
+                    stop_reason="length",
+                    model="mock",
+                ),
+            ],
+            _end("完整回答"),
+        ]
+    )
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=messages,
+            provider=provider,
+            registry=registry,
+            extensions=extensions,
+            ctx=ctx,
+            on_append_message=session.append_message,
+            on_context_edit=lambda target, replacement: session.append_context_edit(
+                target_message_id=target, replacement=replacement
+            ),
+        )
+    ]
+
+    assert len(provider.calls) == 2
+    # 失败尝试不再产生 MessageEndEvent；唯一的结算事件属于重试后的成功轮，
+    # 且必须发生在 RetryEvent 之后，桥接层因此不会为失败尝试落 think/note 步骤。
+    message_ends = [event for event in events if isinstance(event, MessageEndEvent)]
+    assert len(message_ends) == 1
+    assert message_ends[0].message.text_content() == "完整回答"
+    retry_index = next(index for index, event in enumerate(events) if isinstance(event, RetryEvent))
+    end_index = next(
+        index for index, event in enumerate(events) if isinstance(event, MessageEndEvent)
+    )
+    assert retry_index < end_index
+
+    # append-only 原文保留，但通过 context_edit 移出模型投影。
+    edits = [entry for entry in session.entries if entry.kind == "context_edit"]
+    assert len(edits) == 1
+    target_id = edits[0].payload["target_message_id"]
+    assert all(message.id != target_id for message in session.build_messages())
 
 
 @pytest.mark.asyncio
@@ -511,6 +600,111 @@ async def test_silent_usage_overflow_recovers_after_compaction(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
+async def test_force_compaction_applied_does_not_write_back_next_mask_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-5：强制压缩成功后，下一轮 cooldown/mask 副本不得覆写主消息列表。"""
+    _session, messages, registry, extensions, ctx = _runtime_parts(tmp_path)
+    marker = "MASK_COPY_MARKER"
+
+    async def _fake_transform(
+        messages_arg: list[AgentMessage], _extensions: Any, ctx_arg: ExtensionContext
+    ) -> list[AgentMessage]:
+        if ctx_arg.state.get("force_compaction"):
+            ctx_arg.state["last_compaction"] = {
+                "applied": True,
+                "tokens_before": 100,
+                "tokens_after": 50,
+            }
+            ctx_arg.state["compacted_this_round"] = True
+            return [AgentMessage.user("COMPACTED_HANDOFF"), *messages_arg[-2:]]
+        # 模拟冷却期 / masked_only：仅返回本次请求用的 mask 副本。
+        return [AgentMessage.user(marker), *messages_arg[-2:]]
+
+    monkeypatch.setattr("app.agent.loop.transform_context", _fake_transform)
+    provider = _ScriptedProvider(
+        [
+            [
+                StreamError(
+                    error="LLM HTTP 400: prompt is too long: 999999 tokens > 200000 maximum",
+                    status_code=400,
+                )
+            ],
+            _end("恢复成功"),
+        ]
+    )
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=messages,
+            provider=provider,
+            registry=registry,
+            extensions=extensions,
+            ctx=ctx,
+        )
+    ]
+
+    assert len(provider.calls) == 2
+    assert any(isinstance(event, CompactionEvent) for event in events)
+    main_text = "\n".join(message.text_content() for message in messages)
+    assert marker not in main_text
+    assert "COMPACTED_HANDOFF" in main_text
+
+
+@pytest.mark.asyncio
+async def test_force_compaction_not_applied_keeps_main_messages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-5：no_cut_point 等 applied=False 的强制压缩绝不覆写主消息列表。"""
+    _session, messages, registry, extensions, ctx = _runtime_parts(tmp_path)
+    marker = "MASKED_FOR_THIS_REQUEST"
+
+    async def _fake_transform(
+        messages_arg: list[AgentMessage], _extensions: Any, ctx_arg: ExtensionContext
+    ) -> list[AgentMessage]:
+        if ctx_arg.state.get("force_compaction"):
+            ctx_arg.state["last_compaction"] = {
+                "applied": False,
+                "reason": "no_cut_point",
+            }
+            return [AgentMessage.user(marker), *messages_arg[-2:]]
+        return list(messages_arg)
+
+    monkeypatch.setattr("app.agent.loop.transform_context", _fake_transform)
+    provider = _ScriptedProvider(
+        [
+            [
+                StreamError(
+                    error="LLM HTTP 400: prompt is too long: 999999 tokens > 200000 maximum",
+                    status_code=400,
+                )
+            ],
+            _end("恢复成功"),
+        ]
+    )
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=messages,
+            provider=provider,
+            registry=registry,
+            extensions=extensions,
+            ctx=ctx,
+        )
+    ]
+
+    assert len(provider.calls) == 2
+    compactions = [event for event in events if isinstance(event, CompactionEvent)]
+    assert compactions and compactions[-1].applied is False
+    main_text = "\n".join(message.text_content() for message in messages)
+    assert marker not in main_text
+    # 原始历史（含首条用户目标）必须完整保留，不能被单次 mask 副本替换。
+    assert "修复支付模块并补全测试" in main_text
+
+
+@pytest.mark.asyncio
 async def test_agent_runtime_persists_context_edit_to_jsonl(tmp_path: Path) -> None:
     path = tmp_path / "sessions" / "conv.jsonl"
     store = JsonlSessionStore(path, session_id="conv")
@@ -641,3 +835,87 @@ def test_context_edit_omission_is_append_only_and_persisted(tmp_path: Path) -> N
         "已替换的失败记录",
         "最终回答",
     ]
+
+
+@pytest.mark.asyncio
+async def test_overflow_recovery_budget_resets_per_follow_up_turn(tmp_path: Path) -> None:
+    """P2-4：溢出恢复机会按 Turn 重置，follow_up 后的新 Turn 不继承已用尽状态。"""
+    _session, messages, registry, extensions, ctx = _runtime_parts(tmp_path)
+    overflow = [
+        StreamError(
+            error="LLM HTTP 400: prompt is too long: 999999 tokens > 200000 maximum",
+            status_code=400,
+        )
+    ]
+    provider = _ScriptedProvider([overflow, _end("第一轮完成"), overflow, _end("第二轮完成")])
+    follow_ups: deque[AgentMessage] = deque([AgentMessage.user("继续处理")])
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=messages,
+            provider=provider,
+            registry=registry,
+            extensions=extensions,
+            ctx=ctx,
+            follow_up_queue=follow_ups,
+        )
+    ]
+
+    assert len(provider.calls) == 4
+    retries = [event for event in events if isinstance(event, RetryEvent)]
+    assert len(retries) == 2
+    assert not any(isinstance(event, ErrorEvent) for event in events)
+    assert isinstance(events[-1], AgentEndEvent) and events[-1].aborted is False
+
+
+@pytest.mark.asyncio
+async def test_regular_high_watermark_compaction_emits_events(tmp_path: Path) -> None:
+    """P2-5：常规 75% 水位压缩也必须推送 CompactionEvent 生命周期。"""
+    session = SessionTree("auto-compact")
+    messages: list[AgentMessage] = [AgentMessage.user("重构支付链路")]
+    session.append_message(messages[0])
+    for index in range(6):
+        assistant = AgentMessage.assistant(
+            tool_calls=[
+                ToolCallBlock(
+                    id=f"auto-{index}",
+                    name="read_file",
+                    arguments={"path": f"pay/mod_{index}.py"},
+                )
+            ]
+        )
+        result = AgentMessage.tool_result(
+            tool_call_id=f"auto-{index}",
+            tool_name="read_file",
+            content="Z" * 2000,
+        )
+        messages.extend([assistant, result])
+        session.append_message(assistant)
+        session.append_message(result)
+
+    registry = ToolRegistry()
+    extensions = ExtensionRunner(registry, [CompactionExtension()])
+    ctx = ExtensionContext(
+        workspace_root=tmp_path,
+        session=session,
+        system_prompt="STATIC",
+        context_window_tokens=1000,
+    )
+    provider = _ScriptedProvider([_end("完成")])
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=messages,
+            provider=provider,
+            registry=registry,
+            extensions=extensions,
+            ctx=ctx,
+        )
+    ]
+
+    compactions = [event for event in events if isinstance(event, CompactionEvent)]
+    assert [event.status for event in compactions] == ["start", "end"]
+    assert compactions[0].reason == "below_high_watermark"
+    assert compactions[-1].applied is True

@@ -20,8 +20,11 @@ from app.agent.events import (
     AutoRetryStartEvent,
     ErrorEvent,
     MessageEndEvent,
+    MessageUpdateEvent,
     RetryEvent,
 )
+from app.agent.extensions.api import Extension, ExtensionAPI, ExtensionContext
+from app.agent.extensions.runner import ExtensionRunner
 from app.agent.loop import _abortable_sleep, run_agent_loop
 from app.agent.tools.base import ToolRegistry
 from app.ai.http import parse_retry_after, parse_retry_after_s, retry_delay_seconds
@@ -33,6 +36,7 @@ from app.ai.types import (
     StreamError,
     StreamEvent,
     TextDelta,
+    ThinkingDelta,
     ToolCallBlock,
     Usage,
 )
@@ -275,6 +279,157 @@ async def test_abort_interrupts_retry_backoff(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.asyncio
+async def test_auto_retry_start_emitted_before_backoff_sleep_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P0-1：进入退避睡眠前就必须收到 AutoRetryStartEvent，而非睡完才收到。"""
+    monkeypatch.setattr("app.agent.loop.retry_delay_seconds", lambda *args, **kwargs: 30.0)
+    sleep_entered = asyncio.Event()
+    release_sleep = asyncio.Event()
+
+    async def _gated_sleep(_delay_s: float, _abort_event: asyncio.Event | None) -> bool:
+        sleep_entered.set()
+        await release_sleep.wait()
+        return False
+
+    monkeypatch.setattr("app.agent.loop._abortable_sleep", _gated_sleep)
+    provider = _ScriptedProvider(
+        [
+            _error("LLM HTTP 429: rate limit exceeded"),
+            _end("恢复成功"),
+        ]
+    )
+
+    agen = run_agent_loop(
+        messages=[AgentMessage.user("hi")],
+        provider=provider,
+        registry=ToolRegistry(),
+    )
+    received: list[Any] = []
+    # 睡眠闸门未放行前必须已收到 Start；旧实现会一直阻塞在睡眠里，此处超时失败。
+    while True:
+        event = await asyncio.wait_for(agen.__anext__(), timeout=1.0)
+        received.append(event)
+        if isinstance(event, AutoRetryStartEvent):
+            break
+
+    starts = [event for event in received if isinstance(event, AutoRetryStartEvent)]
+    assert starts[0].delay_s == 30.0
+
+    next_event_task = asyncio.create_task(agen.__anext__())
+    await asyncio.wait_for(sleep_entered.wait(), timeout=1.0)
+    # 生成器已挂起在退避睡眠中，而 Start 已经先行送达消费方。
+    assert next_event_task.done() is False
+    release_sleep.set()
+    received.append(await next_event_task)
+    async for event in agen:
+        received.append(event)
+
+    end_statuses = [event.status for event in received if isinstance(event, AutoRetryEndEvent)]
+    assert end_statuses == ["succeeded"]
+    assert len(provider.calls) == 2
+    start_index = next(
+        index for index, event in enumerate(received) if isinstance(event, AutoRetryStartEvent)
+    )
+    end_index = next(
+        index for index, event in enumerate(received) if isinstance(event, AutoRetryEndEvent)
+    )
+    assert start_index < end_index
+
+
+@pytest.mark.asyncio
+async def test_auto_retry_abort_during_backoff_emits_end_after_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P0-1：退避期间中断时，必须在 Start 之后即时收到 status="aborted" 的 End。"""
+    monkeypatch.setattr("app.agent.loop.retry_delay_seconds", lambda *args, **kwargs: 30.0)
+    abort_event = asyncio.Event()
+    sleep_entered = asyncio.Event()
+
+    async def _interruptible_sleep(_delay_s: float, event: asyncio.Event | None) -> bool:
+        assert event is not None
+        sleep_entered.set()
+        await event.wait()
+        return True
+
+    monkeypatch.setattr("app.agent.loop._abortable_sleep", _interruptible_sleep)
+    provider = _ScriptedProvider([_error("LLM HTTP 429: rate limit exceeded")])
+
+    agen = run_agent_loop(
+        messages=[AgentMessage.user("hi")],
+        provider=provider,
+        registry=ToolRegistry(),
+        abort_event=abort_event,
+    )
+    received: list[Any] = []
+    while True:
+        event = await asyncio.wait_for(agen.__anext__(), timeout=1.0)
+        received.append(event)
+        if isinstance(event, AutoRetryStartEvent):
+            break
+
+    next_event_task = asyncio.create_task(agen.__anext__())
+    await asyncio.wait_for(sleep_entered.wait(), timeout=1.0)
+    abort_event.set()
+    received.append(await asyncio.wait_for(next_event_task, timeout=1.0))
+    async for event in agen:
+        received.append(event)
+
+    start_index = next(
+        index for index, event in enumerate(received) if isinstance(event, AutoRetryStartEvent)
+    )
+    aborted_ends = [
+        (index, event)
+        for index, event in enumerate(received)
+        if isinstance(event, AutoRetryEndEvent) and event.status == "aborted"
+    ]
+    assert aborted_ends, "退避被中断后必须收到 AutoRetryEndEvent(status='aborted')"
+    aborted_index, aborted_event = aborted_ends[0]
+    assert start_index < aborted_index
+    assert aborted_event.attempt == 1
+    assert len(provider.calls) == 1
+    assert isinstance(received[-1], AgentEndEvent) and received[-1].aborted is True
+
+
+@pytest.mark.asyncio
+async def test_auto_retry_lifecycle_order_on_consecutive_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """连续失败链顺序：Start(1) -> End(1, failed) -> Start(2) -> End(2, succeeded)。"""
+    monkeypatch.setattr("app.agent.loop.retry_delay_seconds", lambda *args, **kwargs: 0.0)
+    provider = _ScriptedProvider(
+        [
+            _error("LLM HTTP 429: rate limit exceeded"),
+            _error("LLM HTTP 429: rate limit exceeded"),
+            _end("恢复成功"),
+        ]
+    )
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=[AgentMessage.user("hi")],
+            provider=provider,
+            registry=ToolRegistry(),
+        )
+    ]
+
+    lifecycle: list[tuple[Any, ...]] = []
+    for event in events:
+        if isinstance(event, AutoRetryStartEvent):
+            lifecycle.append(("start", event.attempt))
+        elif isinstance(event, AutoRetryEndEvent):
+            lifecycle.append(("end", event.attempt, event.status))
+    assert lifecycle == [
+        ("start", 1),
+        ("end", 1, "failed"),
+        ("start", 2),
+        ("end", 2, "succeeded"),
+    ]
+    assert len(provider.calls) == 3
+
+
+@pytest.mark.asyncio
 async def test_retry_budget_exhaustion_reports_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -365,8 +520,8 @@ class _FakeRuntime:
             yield event
 
 
-async def _collect_chat_sse(
-    events: list[Any],
+async def _run_chat_sse(
+    runtime: Any,
     tmp_path: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> list[tuple[str, dict[str, Any]]]:
@@ -414,10 +569,18 @@ async def _collect_chat_sse(
         (event, payload)
         async for event, payload in chat_adapter.stream_chat_events(
             prepared,
-            runtime=_FakeRuntime(events, tmp_path),
+            runtime=runtime,
             provider=provider,
         )
     ]
+
+
+async def _collect_chat_sse(
+    events: list[Any],
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[str, dict[str, Any]]]:
+    return await _run_chat_sse(_FakeRuntime(events, tmp_path), tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
@@ -553,3 +716,185 @@ async def test_retry_event_clears_failed_tool_round_text(
     done = next(payload for name, payload in emitted if name == "done")
     # 失败尝试的工具轮过渡文本不能通过 last_tool_round_text 回填到最终回答。
     assert failed_tool_text not in done["content"]
+
+
+class _TurnEndProbe(Extension):
+    name = "turn_end_probe"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def setup(self, api: ExtensionAPI) -> None:
+        async def _on_turn_end(_messages: Any, _ctx: Any) -> None:
+            self.calls += 1
+
+        api.on("turn_end", _on_turn_end)
+
+
+@pytest.mark.asyncio
+async def test_retryable_last_round_calls_turn_end_hook(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """P2-2：提前退出路径（重试预算用完）也必须触发 turn_end 扩展钩子。"""
+    monkeypatch.setattr("app.agent.loop.retry_delay_seconds", lambda *args, **kwargs: 0.0)
+    probe = _TurnEndProbe()
+    registry = ToolRegistry()
+    provider = _ScriptedProvider([_error("LLM HTTP 429: rate limit exceeded")])
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=[AgentMessage.user("hi")],
+            provider=provider,
+            registry=registry,
+            extensions=ExtensionRunner(registry, [probe]),
+            ctx=ExtensionContext(workspace_root=tmp_path),
+            max_rounds=1,
+        )
+    ]
+
+    assert probe.calls == 1
+    assert isinstance(events[-1], AgentEndEvent) and events[-1].aborted is False
+
+
+class _AbortAfterDeltaProvider(ModelProvider):
+    """产出半截正文后立即触发中断，模拟 mid-stream 断流瞬间用户停止。"""
+
+    def __init__(self, abort_event: asyncio.Event) -> None:
+        self.abort_event = abort_event
+        self.calls = 0
+
+    async def stream(self, _messages: Sequence[LLMMessage], **_kwargs: Any) -> AsyncIterator[Any]:
+        self.calls += 1
+        yield TextDelta(delta="半截正文")
+        self.abort_event.set()
+
+
+class _AbortBeforeErrorEndProvider(ModelProvider):
+    """返回 finish_reason=error 的同时用户已中断。"""
+
+    def __init__(self, abort_event: asyncio.Event) -> None:
+        self.abort_event = abort_event
+        self.calls = 0
+
+    async def stream(self, _messages: Sequence[LLMMessage], **_kwargs: Any) -> AsyncIterator[Any]:
+        self.calls += 1
+        self.abort_event.set()
+        yield StreamEnd(
+            message=AgentMessage.assistant(text="失败"),
+            usage=Usage(),
+            stop_reason="error",
+            model="mock",
+        )
+
+
+@pytest.mark.asyncio
+async def test_mid_stream_drop_prefers_abort_over_auto_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P2-2：断流瞬间已中断时不得再发起自动重试。"""
+    monkeypatch.setattr("app.agent.loop.retry_delay_seconds", lambda *args, **kwargs: 0.0)
+    abort_event = asyncio.Event()
+    provider = _AbortAfterDeltaProvider(abort_event)
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=[AgentMessage.user("hi")],
+            provider=provider,
+            registry=ToolRegistry(),
+            abort_event=abort_event,
+        )
+    ]
+
+    assert provider.calls == 1
+    assert not any(isinstance(event, AutoRetryStartEvent) for event in events)
+    assert isinstance(events[-1], AgentEndEvent) and events[-1].aborted is True
+
+
+@pytest.mark.asyncio
+async def test_provider_error_prefers_abort_over_auto_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P2-2：finish_reason=error 与中断同时发生时按中断收口。"""
+    monkeypatch.setattr("app.agent.loop.retry_delay_seconds", lambda *args, **kwargs: 0.0)
+    abort_event = asyncio.Event()
+    provider = _AbortBeforeErrorEndProvider(abort_event)
+
+    events = [
+        event
+        async for event in run_agent_loop(
+            messages=[AgentMessage.user("hi")],
+            provider=provider,
+            registry=ToolRegistry(),
+            abort_event=abort_event,
+        )
+    ]
+
+    assert provider.calls == 1
+    assert not any(isinstance(event, AutoRetryStartEvent) for event in events)
+    assert isinstance(events[-1], AgentEndEvent) and events[-1].aborted is True
+
+
+def test_billing_balance_patterns_and_plain_rate_limit() -> None:
+    """P2-4：补齐余额类不可重试文案，同时避免 billing 单词误杀普通限流。"""
+    assert is_retryable_provider_error("Your credit balance is too low", 429) is False
+    assert is_retryable_provider_error("insufficient balance", 429) is False
+    assert (
+        is_retryable_provider_error(
+            "LLM HTTP 429: rate limit exceeded while charging billing account", 429
+        )
+        is True
+    )
+
+
+@pytest.mark.asyncio
+async def test_auto_retry_start_resets_thinking_timer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """P2-6：退避等待时长不得计入重试后的思考耗时。"""
+
+    class _TimedRuntime(_FakeRuntime):
+        async def prompt(self, **_kwargs: Any) -> AsyncIterator[Any]:
+            yield MessageUpdateEvent(stream_event=ThinkingDelta(delta="旧思考"))
+            await asyncio.sleep(0.12)
+            yield AutoRetryStartEvent(attempt=1, max_attempts=2, delay_s=0.0, reason="429")
+            yield MessageUpdateEvent(stream_event=ThinkingDelta(delta="新思考"))
+            yield MessageEndEvent(
+                message=AgentMessage.assistant(text="完成"),
+                usage=Usage(),
+                stop_reason="stop",
+            )
+
+    emitted = await _run_chat_sse(_TimedRuntime([], tmp_path), tmp_path, monkeypatch)
+    think_steps = [
+        payload
+        for name, payload in emitted
+        if name == "step" and payload.get("kind") == "reasoning"
+    ]
+    assert think_steps
+    assert think_steps[-1]["text"] == "新思考"
+    assert think_steps[-1]["duration_s"] < 0.06
+
+
+@pytest.mark.asyncio
+async def test_run_chat_once_discards_failed_attempt_content(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P2-6：非流式兜底同样要在 retry / auto_retry_start 时清空失败尝试正文。"""
+
+    async def _fake_stream(
+        _prepared: Any, *, provider: Any = None
+    ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
+        yield "delta", {"text": "半截正文"}
+        yield "retry", {"reason": "length", "attempt": 1}
+        yield "delta", {"text": "完整回答"}
+        yield "auto_retry_start", {"attempt": 1}
+        yield "delta", {"text": "最终回答"}
+
+    monkeypatch.setattr(chat_adapter, "stream_chat_events", _fake_stream)
+    prepared = SimpleNamespace(conversation_id="conv-once", citations=[], index_job_id=None)
+
+    done = await chat_adapter.run_chat_once(prepared)
+
+    assert done["content"] == "最终回答"

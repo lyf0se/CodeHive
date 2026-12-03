@@ -131,6 +131,8 @@ class FileOps:
         """
         text = patch or ""
         pending_old = ""
+        # ``--- /dev/null`` 的路径为空，必须用独立标记区分“无 pending”。
+        pending_old_valid = False
         pending_plain_allowed = False
 
         if any(raw_line.startswith("*** Begin Patch") for raw_line in text.splitlines()):
@@ -154,12 +156,14 @@ class FileOps:
                 diff_context = True
                 allow_plain_header = False
                 pending_old = ""
+                pending_old_valid = False
                 continue
             if raw.startswith("@@"):
                 match = _HUNK_HEADER_RE.match(raw)
                 in_hunk = True
                 allow_plain_header = False
                 pending_old = ""
+                pending_old_valid = False
                 if match:
                     # 用 hunk 声明的行数精确判断正文结束，避免正文里的
                     # ---/+++ 伪装成文件头，同时支持无 diff --git 的多文件 plain diff。
@@ -190,30 +194,38 @@ class FileOps:
                 continue
             if raw.startswith("--- "):
                 raw_path = _raw_diff_path(raw[4:])
-                plain_allowed = diff_context or allow_plain_header
+                # git diff 的 ``---`` 行只认 ``a/`` / ``b/`` / ``/dev/null`` 前缀；
+                # 裸路径仅允许出现在没有 ``diff --git`` 的 plain diff 中。
+                plain_allowed = allow_plain_header
                 if _diff_header_path_ok(raw_path, plain_allowed):
                     pending_old = _diff_path(raw[4:])
+                    pending_old_valid = True
                     pending_plain_allowed = plain_allowed
                 else:
                     pending_old = ""
+                    pending_old_valid = False
                     pending_plain_allowed = False
                 allow_plain_header = False
                 continue
             if raw.startswith("+++ "):
-                if pending_old:
+                if pending_old_valid:
                     raw_path = _raw_diff_path(raw[4:])
                     new_path = _diff_path(raw[4:])
                     if new_path and _diff_header_path_ok(raw_path, pending_plain_allowed):
                         self.mark_modified(new_path)
                     elif not new_path:
-                        # 形如 ``+++ /dev/null`` 的 unified diff 表示删除旧文件。
-                        self.mark_deleted(pending_old)
+                        # ``--- /dev/null`` + ``+++ b/new.py`` = 新建文件（pending_old 为空）；
+                        # ``--- a/old.py`` + ``+++ /dev/null`` = 删除旧文件。
+                        if pending_old:
+                            self.mark_deleted(pending_old)
                 pending_old = ""
+                pending_old_valid = False
                 pending_plain_allowed = False
                 continue
             if raw.strip():
                 allow_plain_header = False
             pending_old = ""
+            pending_old_valid = False
             pending_plain_allowed = False
 
     def record_tool_call(self, tool_name: str, arguments: dict[str, Any] | None) -> None:
@@ -248,12 +260,22 @@ class FileOps:
         return self
 
     def merge(self, other: FileOps) -> FileOps:
-        """并入另一份台账；删除优先，避免旧修改记录掩盖最终删除。"""
+        """并入另一份更早的台账；冲突时以较新的写入/删除为准。
+
+        ``self`` 视为较新台账：其中已记录的 ``modified`` 不会被 ``other`` 的旧
+        ``deleted`` 反杀（先删后写以最新写入为准）；而 ``self.deleted`` 是较新
+        删除，仍优先于 ``other`` 的旧写入与旧读取。
+        """
+        newer_modified = set(self.modified)
         self.read |= other.read
         self.modified |= other.modified
         self.deleted |= other.deleted
-        self.read -= self.deleted
+        # 较新的写入优先于旧台账的删除记录。
+        self.deleted -= newer_modified
+        self.modified |= newer_modified
+        # 较新的删除仍优先于并入的旧修改与旧读取。
         self.modified -= self.deleted
+        self.read -= self.deleted
         return self
 
     def final_lists(self) -> tuple[list[str], list[str], list[str]]:
@@ -300,6 +322,13 @@ def message_tokens(message: AgentMessage) -> int:
     if not message.model_visible:
         return 0
     total = approx_tokens(message.text_content())
+    # 思维链与图片同样占用上下文窗口，漏算会让用量条与切点预算系统性偏低。
+    total += approx_tokens(message.thinking_content())
+    for image in message.images():
+        if image.data:
+            # 图片按 base64 数据量粗略折算视觉 token（1KB→1 个、钳制在 1024~4096），
+            # 仅供上下文用量与切点估算参考，不影响任何正确性判定。
+            total += max(1024, min(4096, len(image.data) // 1024))
     for call in message.tool_calls():
         total += approx_tokens(call.name)
         total += approx_tokens(json.dumps(call.arguments, ensure_ascii=False))
@@ -319,6 +348,9 @@ def find_token_cut_index(
     预算后，优先取该位置之后最近的合法切点；若其后没有合法切点（典型场景是末尾
     巨型 tool_result 本身超预算），只能退回其前一条 assistant 工具调用，此时保留
     后缀会超过预算，这是维持工具配对合法的必要代价。
+
+    可见 token 总量未达到预算时返回 ``0``（不压缩），绝不预设为最早切点，
+    否则会压缩掉零条有效消息却插入交接单，形成空转循环锚点。
     """
     if not messages:
         return 0
@@ -332,7 +364,7 @@ def find_token_cut_index(
         return 0
 
     accumulated = 0
-    cut_index = cut_points[0]
+    cut_index = 0
     for idx in range(len(messages) - 1, -1, -1):
         tokens = message_tokens(messages[idx])
         if tokens <= 0:
@@ -352,6 +384,11 @@ def find_token_cut_index(
 def render_transcript(rows: list[Any]) -> str:
     lines: list[str] = []
     for row in rows:
+        # 被 context_edit 省略的失败尝试与扩展内部消息不得泄露进摘要提示词。
+        if not getattr(row, "model_visible", True):
+            continue
+        if str(getattr(row, "role", "") or "") == "custom":
+            continue
         role = str(getattr(row, "role", "user") or "user")
         text_fn = getattr(row, "text_content", None)
         if callable(text_fn):

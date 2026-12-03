@@ -191,6 +191,8 @@ def _validate(
     node: CompiledSchema,
     path: str,
     issues: list[ValidationIssue],
+    *,
+    coerce: bool = True,
 ) -> Any:
     if node.has_const:
         if not _same(value, node.const):
@@ -204,7 +206,10 @@ def _validate(
             )
             return value
     if node.enum is not None:
-        coerced = _coerce_enum(value, node.enum)
+        if coerce:
+            coerced = _coerce_enum(value, node.enum)
+        else:
+            coerced = next((member for member in node.enum if _same(value, member)), _MISSING)
         if coerced is _MISSING:
             issues.append(
                 _issue(
@@ -218,9 +223,9 @@ def _validate(
         value = coerced
 
     for branch in node.all_of:
-        value = _validate(value, branch, path, issues)
+        value = _validate(value, branch, path, issues, coerce=coerce)
     if node.any_of:
-        matched = _first_matching_branch(value, node.any_of, path)
+        matched = _first_matching_branch(value, node.any_of, path, coerce=coerce)
         if matched is _MISSING:
             issues.append(
                 _issue(
@@ -233,7 +238,7 @@ def _validate(
             return value
         value = matched
     if node.one_of:
-        matches = _matching_branches(value, node.one_of, path)
+        matches = _matching_branches(value, node.one_of, path, coerce=coerce)
         if len(matches) != 1:
             issues.append(
                 _issue(
@@ -249,11 +254,12 @@ def _validate(
     if node.types:
         for type_name in node.types:
             if _matches_type(value, type_name):
-                return _validate_typed(value, type_name, node, path, issues)
-        for type_name in node.types:
-            coerced = _coerce_type(value, type_name)
-            if coerced is not _MISSING:
-                return _validate_typed(coerced, type_name, node, path, issues)
+                return _validate_typed(value, type_name, node, path, issues, coerce=coerce)
+        if coerce:
+            for type_name in node.types:
+                coerced = _coerce_type(value, type_name)
+                if coerced is not _MISSING:
+                    return _validate_typed(coerced, type_name, node, path, issues, coerce=coerce)
         expected = " | ".join(node.types)
         issues.append(
             _issue(
@@ -267,9 +273,9 @@ def _validate(
 
     # 允许省略 type 的宽松 Schema（如 run_tests.command）：按声明的结构推断。
     if node.properties or node.required:
-        return _validate_object(value, node, path, issues)
+        return _validate_object(value, node, path, issues, coerce=coerce)
     if node.items is not None or node.tuple_items:
-        return _validate_array(value, node, path, issues)
+        return _validate_array(value, node, path, issues, coerce=coerce)
     return value
 
 
@@ -279,11 +285,13 @@ def _validate_typed(
     node: CompiledSchema,
     path: str,
     issues: list[ValidationIssue],
+    *,
+    coerce: bool = True,
 ) -> Any:
     if type_name == "object":
-        return _validate_object(value, node, path, issues)
+        return _validate_object(value, node, path, issues, coerce=coerce)
     if type_name == "array":
-        return _validate_array(value, node, path, issues)
+        return _validate_array(value, node, path, issues, coerce=coerce)
     return value
 
 
@@ -292,6 +300,8 @@ def _validate_object(
     node: CompiledSchema,
     path: str,
     issues: list[ValidationIssue],
+    *,
+    coerce: bool = True,
 ) -> Any:
     if not isinstance(value, dict):
         issues.append(
@@ -315,7 +325,7 @@ def _validate_object(
             # 可选字段传 null 等价于未提供。
             result.pop(key, None)
             continue
-        result[key] = _validate(raw, prop, _child(path, key), issues)
+        result[key] = _validate(raw, prop, _child(path, key), issues, coerce=coerce)
     for key in list(result.keys()):
         if key in node.properties:
             continue
@@ -324,7 +334,9 @@ def _validate_object(
                 _issue(_child(path, key), "不允许的额外字段", received=_preview(result[key]))
             )
         elif isinstance(node.additional, CompiledSchema):
-            result[key] = _validate(result[key], node.additional, _child(path, key), issues)
+            result[key] = _validate(
+                result[key], node.additional, _child(path, key), issues, coerce=coerce
+            )
     return result
 
 
@@ -333,8 +345,21 @@ def _validate_array(
     node: CompiledSchema,
     path: str,
     issues: list[ValidationIssue],
+    *,
+    coerce: bool = True,
 ) -> Any:
     if not isinstance(value, list):
+        if value is None or not coerce:
+            # null 不得包装成 [None]；精确匹配阶段同样不做单值包装。
+            issues.append(
+                _issue(
+                    path,
+                    f"期望 array，实际收到 {_type_name(value)}",
+                    expected="array",
+                    received=_preview(value),
+                )
+            )
+            return value
         # 单值自动包装成单元素数组是模型高频错误，直接强转。
         value = [value]
     result: list[Any] = []
@@ -343,7 +368,9 @@ def _validate_array(
         if item_node is None:
             result.append(item)
         else:
-            result.append(_validate(item, item_node, _child(path, str(index)), issues))
+            result.append(
+                _validate(item, item_node, _child(path, str(index)), issues, coerce=coerce)
+            )
     return result
 
 
@@ -351,10 +378,25 @@ def _matching_branches(
     value: Any,
     branches: tuple[CompiledSchema, ...],
     path: str,
+    *,
+    coerce: bool = True,
 ) -> list[Any]:
-    matches: list[Any] = []
+    """两阶段匹配：先在禁止强转下精确匹配，全部落空才退回强转结果。
+
+    精确阶段可避免 ``oneOf: [string, integer]`` 收到 ``"123"`` 时两个分支同时
+    命中而被误拒，也避免 ``anyOf: [array, string]`` 把合法字符串强转成数组。
+    """
+    exact: list[Any] = []
     for branch in branches:
         scratch: list[ValidationIssue] = []
+        candidate = _validate(copy.deepcopy(value), branch, path, scratch, coerce=False)
+        if not scratch:
+            exact.append(candidate)
+    if exact or not coerce:
+        return exact
+    matches: list[Any] = []
+    for branch in branches:
+        scratch = []
         candidate = _validate(copy.deepcopy(value), branch, path, scratch)
         if not scratch:
             matches.append(candidate)
@@ -365,8 +407,10 @@ def _first_matching_branch(
     value: Any,
     branches: tuple[CompiledSchema, ...],
     path: str,
+    *,
+    coerce: bool = True,
 ) -> Any:
-    matches = _matching_branches(value, branches, path)
+    matches = _matching_branches(value, branches, path, coerce=coerce)
     return matches[0] if matches else _MISSING
 
 
@@ -409,8 +453,9 @@ def _coerce_type(value: Any, type_name: str) -> Any:
             return str(value)
         return value if isinstance(value, str) else _MISSING
     if type_name == "integer":
+        # bool 是 int 的子类：绝不允许 True/False 静默变成 1/0 绕过数值范围校验。
         if isinstance(value, bool):
-            return 1 if value else 0
+            return _MISSING
         if isinstance(value, int):
             return value
         if isinstance(value, float):
@@ -427,9 +472,11 @@ def _coerce_type(value: Any, type_name: str) -> Any:
         return _MISSING
     if type_name == "number":
         if isinstance(value, bool):
-            return 1 if value else 0
-        if isinstance(value, (int, float)):
+            return _MISSING
+        if isinstance(value, int):
             return value
+        if isinstance(value, float):
+            return value if math.isfinite(value) else _MISSING
         if isinstance(value, str):
             try:
                 number = float(value.strip())
@@ -454,7 +501,21 @@ def _coerce_type(value: Any, type_name: str) -> Any:
                 return False
         return _MISSING
     if type_name == "array":
-        return value if isinstance(value, list) else [value]
+        if value is None:
+            # null 不是可包装的“单值”：避免变成 [None] 骗过 array 校验。
+            return _MISSING
+        if isinstance(value, list):
+            return value
+        if isinstance(value, str):
+            text = value.strip()
+            if text.startswith("["):
+                try:
+                    parsed = json.loads(text)
+                except (TypeError, ValueError):
+                    parsed = _MISSING
+                if isinstance(parsed, list):
+                    return parsed
+        return [value]
     if type_name == "object":
         return value if isinstance(value, dict) else _MISSING
     if type_name == "null":
