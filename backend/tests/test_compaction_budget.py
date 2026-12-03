@@ -1082,7 +1082,7 @@ async def test_compact_service_preserves_and_extends_file_ops(
         async def commit(self) -> None:
             return None
 
-        async def get(self, _model: Any, _key: Any) -> Any:
+        async def get(self, *_args: Any) -> Any:
             return SimpleNamespace(root_path=str(tmp_path))
 
     monkeypatch.setattr(extras, "_conversation", fake_conversation)
@@ -1253,3 +1253,138 @@ def test_compaction_skips_prefix_with_only_reminders_or_custom_messages(
         assert ctx.state["last_compaction"]["applied"] is False
         assert not [entry for entry in store.tree.entries if entry.kind == "compaction"]
         assert [m.id for m in compacted] == [m.id for m in messages]
+
+
+def _patch_compact_service_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, str, uuid.UUID, Any]:
+    """为手动 /compact 测试准备最小可用的 db / 会话 / 网关桩。"""
+    import app.services.chat.extras as extras
+
+    workspace_id = "ws"
+    conversation_id = uuid.uuid4()
+    conversation = SimpleNamespace(workspace_id=workspace_id, summary="", summary_count=0)
+    db_messages = [
+        SimpleNamespace(id=uuid.uuid4(), role="user" if index % 2 == 0 else "assistant")
+        for index in range(8)
+    ]
+    for index, message in enumerate(db_messages):
+        message.content = f"m{index}"
+
+    async def fake_conversation(_db: Any, _ws: Any, _cid: Any) -> Any:
+        return conversation
+
+    async def fake_messages(_db: Any, _cid: Any) -> Any:
+        return db_messages
+
+    class FakeGateway:
+        async def complete(self, _messages: Any, **_kwargs: Any) -> Any:
+            return SimpleNamespace(content="新摘要", text="新摘要")
+
+    class FakeDB:
+        async def commit(self) -> None:
+            return None
+
+        async def get(self, *_args: Any) -> Any:
+            return SimpleNamespace(root_path=str(tmp_path))
+
+    monkeypatch.setattr(extras, "_conversation", fake_conversation)
+    monkeypatch.setattr(extras, "_messages", fake_messages)
+    monkeypatch.setattr("app.ai.gateway.LLMGateway", FakeGateway)
+    return extras, workspace_id, conversation_id, FakeDB()
+
+
+@pytest.mark.asyncio
+async def test_manual_compact_ignores_context_edit_omitted_failed_attempts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S1-R2-1：被 context_edit(replacement=None) 省略的失败尝试不得虚增 file_ops。"""
+    extras, workspace_id, conversation_id, fake_db = _patch_compact_service_env(
+        tmp_path, monkeypatch
+    )
+    sess_path = default_session_file(str(conversation_id), workspace_root=tmp_path)
+    store = JsonlSessionStore(sess_path, session_id=str(conversation_id))
+
+    # 真正执行的成功读取。
+    ok_call = ToolCallBlock(id="ok", name="read_file", arguments={"path": "real_read.py"})
+    store.append_message(AgentMessage.assistant(tool_calls=[ok_call]))
+    store.append_message(
+        AgentMessage.tool_result(tool_call_id="ok", tool_name="read_file", content='{"ok": true}')
+    )
+    # 失败尝试：带工具调用但从未真正执行，随后被 context_edit 省略。
+    # 注意 tool_result 未标记 is_error —— 这正是被省略尝试的真实危害：
+    # 仅靠 result 的 is_error 不足以过滤，必须应用 context_edit 省略语义。
+    failed = AgentMessage.assistant(
+        tool_calls=[
+            ToolCallBlock(id="failed", name="edit_file", arguments={"path": "omitted_write.py"})
+        ]
+    )
+    store.append_message(failed)
+    # 配对的 tool_result 同样被省略（_omit_failed_attempt 的语义）。
+    result_entry = store.append_message(
+        AgentMessage.tool_result(
+            tool_call_id="failed", tool_name="edit_file", content='{"ok": true}'
+        )
+    )
+    store.append_context_edit(target_message_id=failed.id, replacement=None)
+    store.append_context_edit(
+        target_message_id=result_entry.payload["message"]["id"], replacement=None
+    )
+    store.append_message(AgentMessage.user("最近一条消息"))
+
+    await extras.compact_conversation(fake_db, workspace_id, conversation_id, keep_recent=1)
+
+    reopened = JsonlSessionStore(sess_path, session_id=str(conversation_id))
+    entry = next(e for e in reversed(reopened.tree.get_branch()) if e.kind == "compaction")
+    file_ops = entry.payload["file_ops"]
+    assert "real_read.py" in file_ops["read"]
+    assert "omitted_write.py" not in file_ops["modified"]
+    assert "omitted_write.py" not in file_ops["read"]
+
+
+@pytest.mark.asyncio
+async def test_manual_compact_scans_past_anchor_without_file_ops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S1-R2-2：倒序扫描跨越无 file_ops 的旧锚点时仍须收集其间文件操作。"""
+    extras, workspace_id, conversation_id, fake_db = _patch_compact_service_env(
+        tmp_path, monkeypatch
+    )
+    sess_path = default_session_file(str(conversation_id), workspace_root=tmp_path)
+    store = JsonlSessionStore(sess_path, session_id=str(conversation_id))
+
+    seed = store.append_message(AgentMessage.user("最早目标"))
+    # 真实台账锚点：带 file_ops。
+    store.append_compaction(
+        summary="OLD_ANCHOR",
+        first_kept_entry_id=seed.id,
+        tokens_before=100,
+        file_ops={"read": ["old_read.py"], "modified": [], "deleted": []},
+    )
+    # 位于两个锚点之间的新文件操作：旧逻辑会把它漏掉。
+    between_call = ToolCallBlock(
+        id="between", name="edit_file", arguments={"path": "between_anchor.py"}
+    )
+    store.append_message(AgentMessage.assistant(tool_calls=[between_call]))
+    store.append_message(
+        AgentMessage.tool_result(
+            tool_call_id="between", tool_name="edit_file", content='{"ok": true}'
+        )
+    )
+    recent = store.append_message(AgentMessage.user("最近一条消息"))
+    # 旧版锚点：无 file_ops，且 first_kept 指向 recent（在 between 之后）。
+    # 旧逻辑锁定该边界后 start_idx 落在 between 之后，文件操作被漏扫。
+    store.append_compaction(
+        summary="LEGACY_ANCHOR_WITHOUT_OPS",
+        first_kept_entry_id=recent.id,
+        tokens_before=50,
+    )
+
+    await extras.compact_conversation(fake_db, workspace_id, conversation_id, keep_recent=1)
+
+    reopened = JsonlSessionStore(sess_path, session_id=str(conversation_id))
+    entry = next(e for e in reversed(reopened.tree.get_branch()) if e.kind == "compaction")
+    file_ops = entry.payload["file_ops"]
+    # 旧锚点的台账继承 + 两锚点之间的文件操作均不能丢。
+    assert "old_read.py" in file_ops["read"]
+    assert "between_anchor.py" in file_ops["modified"]
