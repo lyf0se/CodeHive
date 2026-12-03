@@ -40,13 +40,16 @@ def test_ignores_global_agents_directory(tmp_path: Path, monkeypatch) -> None:
     assert load_instructions(workspace).files == []
 
 
-def test_ignores_agents_md(tmp_path: Path, monkeypatch) -> None:
+def test_loads_plural_agents_md(tmp_path: Path, monkeypatch) -> None:
+    """审计 #15：兼容 AGENTS.md（复数）与跨工具 CLAUDE.md。"""
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     workspace = tmp_path / "ws"
     workspace.mkdir()
-    (workspace / "AGENTS.md").write_text("旧的复数文件名", encoding="utf-8")
+    (workspace / "AGENTS.md").write_text("复数 AGENTS 规则", encoding="utf-8")
 
-    assert load_instructions(workspace).files == []
+    data = load_instructions(workspace)
+
+    assert [item.text for item in data.files] == ["复数 AGENTS 规则"]
 
 
 def test_total_size_is_capped(tmp_path: Path, monkeypatch) -> None:

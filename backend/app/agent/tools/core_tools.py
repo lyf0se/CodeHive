@@ -447,10 +447,14 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
         "enforcement": res.enforcement.value,
         "sandbox_mode": sandbox_mode,
         "duration_s": round(res.duration_s, 3),
-        "stdout": stdout_text[:2800],
-        "stderr": stderr_text[:1500],
+        # 引擎已按首尾保留策略截断并携带“完整日志见”尾注；这里禁止二次硬切片，
+        # 否则会把定位提示或尾部关键错误一并吞掉。
+        "stdout": stdout_text,
+        "stderr": stderr_text,
         "log_path": res.log_path,
-        "output": output_text[:3000],
+        "fullOutputPath": res.log_path,
+        "fullOutputComplete": getattr(res, "log_complete", True),
+        "output": output_text,
     }
     if res.isolation_reason:
         payload["isolation_reason"] = res.isolation_reason
@@ -464,6 +468,8 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
         "risk_level": res.risk_level.value,
         "ok": res.ok,
         "log_path": res.log_path,
+        "fullOutputPath": res.log_path,
+        "fullOutputComplete": getattr(res, "log_complete", True),
     }
     return ToolExecutionResult(
         content=redact_secrets(json.dumps(payload, ensure_ascii=False)),

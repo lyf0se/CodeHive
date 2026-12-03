@@ -1135,6 +1135,8 @@ class HttpModelProvider(ModelProvider):
         live_thinking_map = live_meta.get("thinking_level_map")
         live_mods = live_meta.get("input_modalities")
         live_pricing = live_meta.get("pricing")
+        live_ttl_short = live_meta.get("prompt_cache_ttl_short_s")
+        live_ttl_long = live_meta.get("prompt_cache_ttl_long_s")
         preset = get_llm_provider(cfg.llm_provider)
         pm = next(
             (p for p in (preset.models if preset else ()) if p.id == target_model),
@@ -1175,6 +1177,16 @@ class HttpModelProvider(ModelProvider):
                 else (pm.pricing if pm is not None else None)
             ),
             catalog_adaptive_thinking=(pm.adaptive_thinking if pm is not None else None),
+            catalog_prompt_cache_ttl_short_s=(
+                live_ttl_short
+                if isinstance(live_ttl_short, int) and live_ttl_short > 0
+                else (pm.prompt_cache_ttl_short_s if pm is not None else None)
+            ),
+            catalog_prompt_cache_ttl_long_s=(
+                live_ttl_long
+                if isinstance(live_ttl_long, int) and live_ttl_long > 0
+                else (pm.prompt_cache_ttl_long_s if pm is not None else None)
+            ),
         )
 
     def context_window(self, role: str | None = None) -> int:

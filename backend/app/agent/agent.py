@@ -193,6 +193,9 @@ class AgentRuntime:
         """启动一次完整的多轮运行并流式产生 ``AgentEvent``。"""
         self._abort_event.clear()
         self._is_running = True
+        notify_started = getattr(self.provider, "notify_run_started", None)
+        if callable(notify_started):
+            notify_started()
         try:
             messages = (
                 list(initial_messages)
@@ -320,3 +323,6 @@ class AgentRuntime:
                 yield ev
         finally:
             self._is_running = False
+            notify_settled = getattr(self.provider, "notify_run_settled", None)
+            if callable(notify_settled):
+                notify_settled()

@@ -123,6 +123,17 @@ def _non_negative_float(value: Any) -> float | None:
     return parsed
 
 
+def _non_negative_int(value: Any) -> int:
+    """把 TTL 等整型元数据规范为非负整数；非法/缺失一律回落到 0（未知）。"""
+    if isinstance(value, bool) or value is None:
+        return 0
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return parsed if parsed > 0 else 0
+
+
 def _first_non_none(*values: float | None) -> float | None:
     """按顺序返回首个非 None 值，确保显式 0.0 免费定价不会被误当作 falsy 跳过。"""
     for val in values:
@@ -215,10 +226,47 @@ class ModelCapabilities:
     input_modalities: tuple[str, ...] = ("text",)
     pricing: ModelPricing | None = None
     supports_adaptive_thinking: bool = False
+    # Prompt Cache 生命周期（秒）：short 为默认缓存档，long 为显式长缓存档。
+    # 0 表示上游未提供 TTL——缓存预热必须据此自动停用，避免对本地网关盲猜。
+    prompt_cache_ttl_short_s: int = 0
+    prompt_cache_ttl_long_s: int = 0
 
     @property
     def supports_vision(self) -> bool:
         return "image" in self.input_modalities
+
+
+def prompt_cache_ttl_seconds(
+    capabilities: ModelCapabilities | None,
+    retention: str = "short",
+) -> int | None:
+    """返回模型某缓存档位的 TTL 秒数；未知时返回 ``None``（不预热）。"""
+    if capabilities is None:
+        return None
+    ttl = (
+        capabilities.prompt_cache_ttl_long_s
+        if str(retention or "").strip().lower() == "long"
+        else capabilities.prompt_cache_ttl_short_s
+    )
+    return int(ttl) if ttl and int(ttl) > 0 else None
+
+
+def prompt_cache_retention_for_request(
+    capabilities: ModelCapabilities | None,
+    *,
+    long_cache_written: bool = False,
+) -> str:
+    """预热应采用的缓存档位（``short`` / ``long``）。
+
+    长缓存（1h）只有在请求侧**确实写入**了 1h 缓存断点时才可使用；CodeHive
+    当前尚未发送 ``ttl: "1h"``（审计 #18），因此调用方默认传
+    ``long_cache_written=False``，预热恒按 short TTL 调度，避免按 1 小时排程
+    但实际缓存 5 分钟即过期。等 #18 落地后，请求构建处把实际写入档位透传进来
+    即可自动切到 long。
+    """
+    if long_cache_written and prompt_cache_ttl_seconds(capabilities, "long") is not None:
+        return "long"
+    return "short"
 
 
 _EFFORT_LEVEL_NAMES: tuple[ThinkingLevel, ...] = (
@@ -382,6 +430,8 @@ def resolve_capabilities(
     catalog_input_modalities: Sequence[str] | None = None,
     catalog_pricing: Mapping[str, Any] | ModelPricing | None = None,
     catalog_adaptive_thinking: bool | None = None,
+    catalog_prompt_cache_ttl_short_s: int | None = None,
+    catalog_prompt_cache_ttl_long_s: int | None = None,
 ) -> ModelCapabilities:
     """结合模型目录元数据与命名特征推导模型能力画像。"""
     normalized_model = (model or "").strip()
@@ -424,6 +474,8 @@ def resolve_capabilities(
         if catalog_adaptive_thinking is not None
         else bool(normalized_model and _ADAPTIVE_THINKING_MODEL_RE.search(normalized_model))
     )
+    ttl_short = _non_negative_int(catalog_prompt_cache_ttl_short_s)
+    ttl_long = _non_negative_int(catalog_prompt_cache_ttl_long_s)
 
     return ModelCapabilities(
         context_window=context_window,
@@ -436,4 +488,6 @@ def resolve_capabilities(
         input_modalities=input_modalities,
         pricing=pricing,
         supports_adaptive_thinking=supports_adaptive,
+        prompt_cache_ttl_short_s=ttl_short,
+        prompt_cache_ttl_long_s=ttl_long,
     )

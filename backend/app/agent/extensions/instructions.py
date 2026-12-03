@@ -1,19 +1,34 @@
-"""AGENT.md：全局、项目与局部三级 Agent 指令（对齐 Codex 的发现顺序）。
+"""分层 Agent 指令与系统提示覆写（审计 #15）。
 
-组合顺序（从宽到具体，后面的覆盖前面的）：
+指令文件发现（从宽到具体，后者追加在后者之后）：
 
-1. `~/.codehive/AGENT.md`（全局）
-2. `<workspace>/AGENT.md`（存在 `AGENT.override.md` 时用它）
-3. `<workspace>/.agents/AGENT.md`
-4. `<workspace>/.codehive/AGENT.md`
-5. 从工作区根到当前聚焦文件所在目录的每一层：`AGENT.override.md` 优先，其次 `AGENT.md`
+1. ``~/.codehive/``（全局，始终加载）；
+2. 工作区根、``.agents/``、``.codehive/``；
+3. 工作区根之上的祖先目录（仅在仓库受信任时，最多向上 8 层；与 Pi 一致，
+   更外层先注入）；
+4. 从工作区根到当前聚焦文件所在目录的每一层（仅限工作区内）。
 
-不读取 `~/.agents/AGENT.md`。单文件与合计都有上限（合计 32 KiB，与 Codex 的
-project_doc_max_bytes 默认值一致）。
+每个目录按以下优先级只取一个文件，且大小写不敏感（兼容 ``AGENTS.MD`` /
+``CLAUDE.MD`` 等变体）::
 
-信任门（审计遗留·wave-2 instructions 单元）：2–5 读的都是被摄取仓库的内容，
-可能携带指令注入——与 hooks/mcp/skills 共用同一信任门：全局
-WORKSPACE_EXEC_CONFIG=deny 且工作区未标记信任时，只加载第 1 级。
+    AGENTS.override.md > AGENT.override.md > AGENTS.md > CLAUDE.md > AGENT.md
+
+其中 ``AGENT.override.md`` / ``AGENT.md`` 是 CodeHive 既有命名，保持向后兼容；
+现代覆盖文件 ``AGENTS.override.md`` 与旧覆盖文件处于同一目录时，前者优先。
+
+4. 受信任工作区的 ``.codehive/settings.json``（与全局 settings 深合并）可通过
+   ``instructions.files`` 追加额外指令文件（相对工作区根，越界/敏感路径忽略）。
+
+系统提示：
+
+- ``~/.codehive/SYSTEM.md`` 或（受信任时）``<workspace>/.codehive/SYSTEM.md``
+  替换基础系统提示；
+- 同目录 ``APPEND_SYSTEM.md`` 追加到系统提示末尾。
+
+信任门（与 hooks/mcp/skills 一致）：工作区内的指令、系统提示与 settings 只有在
+``is_repo_exec_config_trusted`` 通过时才读取；未信任工作区只加载全局层。项目文件
+统一经 ``resolve_within`` 限制在工作区内，避免符号链接逃逸。单文件与合计上限
+32 KiB（与 Codex ``project_doc_max_bytes`` 默认值一致）。
 """
 
 from __future__ import annotations
@@ -21,23 +36,46 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.core.project_settings import load_layered_settings
 from app.core.security import (
     PathEscapeError,
     is_repo_exec_config_trusted,
+    is_sensitive_relative_path,
     resolve_within,
 )
 
 MAX_TOTAL_CHARS = 32 * 1024
+MAX_SETTINGS_INSTRUCTION_FILES = 32
+MAX_ANCESTOR_DEPTH = 8
+CONFIG_DIR_NAME = ".codehive"
+SYSTEM_NAME = "SYSTEM.md"
+APPEND_SYSTEM_NAME = "APPEND_SYSTEM.md"
+SCOPE_LABELS = {
+    "global": "全局",
+    "ancestor": "祖先",
+    "project": "项目",
+    "nested": "局部",
+    "settings": "设置",
+}
+
+# 每个目录的候选文件名（小写），按优先级从高到低；匹配时大小写不敏感。
+CANDIDATE_NAMES: tuple[str, ...] = (
+    "agents.override.md",
+    "agent.override.md",
+    "agents.md",
+    "claude.md",
+    "agent.md",
+)
+# 兼容旧代码的别名。
 OVERRIDE_NAME = "AGENT.override.md"
 DEFAULT_NAME = "AGENT.md"
-SCOPE_LABELS = {"global": "全局", "project": "项目", "nested": "局部"}
 
 
 @dataclass(slots=True)
 class InstructionFile:
     text: str
     path: str
-    scope: str  # global | project | nested
+    scope: str  # global | project | nested | settings
 
 
 @dataclass(slots=True)
@@ -59,7 +97,20 @@ class AgentInstructions:
         return None
 
 
-def _read(path: Path, scope: str) -> InstructionFile | None:
+@dataclass(slots=True)
+class SystemPromptLayers:
+    """SYSTEM.md 替换层与 APPEND_SYSTEM.md 追加层（各取一个文件）。"""
+
+    system: InstructionFile | None = None
+    append: InstructionFile | None = None
+
+
+def _read(path: Path, scope: str, *, root: Path | None = None) -> InstructionFile | None:
+    if root is not None:
+        try:
+            path = resolve_within(root, path)
+        except (PathEscapeError, OSError, ValueError):
+            return None
     if not path.is_file():
         return None
     try:
@@ -69,13 +120,50 @@ def _read(path: Path, scope: str) -> InstructionFile | None:
     return InstructionFile(text=text, path=str(path), scope=scope) if text else None
 
 
-def _pick(directory: Path, scope: str) -> InstructionFile | None:
-    """一个目录只取一个文件：override 优先，其次 AGENT.md。"""
-    for name in (OVERRIDE_NAME, DEFAULT_NAME):
-        item = _read(directory / name, scope)
-        if item is not None:
-            return item
+def _find_case_insensitive(directory: Path, name: str) -> Path | None:
+    """按小写名查找文件：优先精确名，其次任意大小写变体（确定性排序）。"""
+    exact = directory / name
+    if exact.is_file():
+        return exact
+    try:
+        entries = sorted(directory.iterdir(), key=lambda item: item.name)
+    except OSError:
+        return None
+    for entry in entries:
+        if entry.name.lower() == name and entry.is_file():
+            return entry
     return None
+
+
+def _pick(directory: Path, scope: str, *, root: Path | None = None) -> InstructionFile | None:
+    """一个目录只取一个文件，按 CANDIDATE_NAMES 优先级返回首个可读文件。"""
+    for name in CANDIDATE_NAMES:
+        path = _find_case_insensitive(directory, name)
+        if path is not None:
+            item = _read(path, scope, root=root)
+            if item is not None:
+                return item
+    return None
+
+
+def ancestor_directories(root: Path, *, max_depth: int = MAX_ANCESTOR_DEPTH) -> list[Path]:
+    """工作区根之上的祖先目录，从最外层到最近层（不含文件系统根）。
+
+    仅在仓库执行配置受信任时由调用方使用；限制深度以避免异常挂载路径导致
+    向上遍历过深。
+    """
+    try:
+        current = Path(root).expanduser().resolve().parent
+    except OSError:
+        return []
+    directories: list[Path] = []
+    for _ in range(max(0, max_depth)):
+        if current == current.parent:
+            break
+        directories.append(current)
+        current = current.parent
+    directories.reverse()
+    return directories
 
 
 def nested_directories(root: Path, focus: str | None) -> list[Path]:
@@ -102,39 +190,118 @@ def nested_directories(root: Path, focus: str | None) -> list[Path]:
     current = target
     while current != base_root and base_root in current.parents:
         # 根下的 .codehive / .agents 已经按项目级读过一次，避免重复注入。
-        if not (current.parent == base_root and current.name in {".codehive", ".agents"}):
+        if not (current.parent == base_root and current.name in {CONFIG_DIR_NAME, ".agents"}):
             directories.append(current)
         current = current.parent
     directories.reverse()
     return directories
 
 
+def _settings_instruction_files(
+    root: Path,
+    *,
+    trusted: bool,
+    seen: set[str],
+) -> list[InstructionFile]:
+    """读取 settings ``instructions.files`` 追加的额外指令文件（仅受信任工作区）。"""
+    if not trusted:
+        return []
+    settings = load_layered_settings(root)
+    node = settings.data.get("instructions")
+    raw_files = node.get("files") if isinstance(node, dict) else None
+    if not isinstance(raw_files, list):
+        return []
+    items: list[InstructionFile] = []
+    for raw in raw_files[:MAX_SETTINGS_INSTRUCTION_FILES]:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        try:
+            path = resolve_within(root, raw.strip())
+            rel = path.relative_to(root.resolve()).as_posix()
+        except (PathEscapeError, OSError, ValueError):
+            continue
+        # 敏感路径与硬编码忽略目录（.env/.git 等）绝不作为指令注入。
+        if is_sensitive_relative_path(rel):
+            continue
+        key = str(path)
+        if key in seen:
+            continue
+        item = _read(path, "settings", root=root)
+        if item is None:
+            continue
+        seen.add(key)
+        items.append(item)
+    return items
+
+
 def load_instructions(root: Path, focus: str | None = None) -> AgentInstructions:
     root = Path(root)
     home = Path.home()
+    trusted = is_repo_exec_config_trusted(root)
     candidates: list[InstructionFile | None] = [
-        _read(home / ".codehive" / DEFAULT_NAME, "global"),
+        _pick(home / CONFIG_DIR_NAME, "global"),
     ]
     # 仓库级指令受信任门控制：未信任的工作区只注入用户全局文件。
-    if is_repo_exec_config_trusted(root):
+    if trusted:
+        candidates.extend(_pick(item, "ancestor") for item in ancestor_directories(root))
         candidates.extend(
             [
-                _pick(root, "project"),
-                _read(root / ".agents" / DEFAULT_NAME, "project"),
-                _read(root / ".codehive" / DEFAULT_NAME, "project"),
+                _pick(root, "project", root=root),
+                _pick(root / ".agents", "project", root=root),
+                _pick(root / CONFIG_DIR_NAME, "project", root=root),
             ]
         )
-        candidates.extend(_pick(item, "nested") for item in nested_directories(root, focus))
+        candidates.extend(
+            _pick(item, "nested", root=root) for item in nested_directories(root, focus)
+        )
+        candidates.extend(_settings_instruction_files(root, trusted=trusted, seen=set()))
 
     files: list[InstructionFile] = []
     remaining = MAX_TOTAL_CHARS
+    seen_paths: set[str] = set()
     for item in candidates:
         if item is None or remaining <= 0:
             continue
+        if item.path in seen_paths:
+            continue
         item.text = item.text[:remaining]
         remaining -= len(item.text)
+        seen_paths.add(item.path)
         files.append(item)
     return AgentInstructions(files=files)
+
+
+def _pick_system_file(directory: Path, name: str, *, root: Path) -> InstructionFile | None:
+    return _read(directory / name, "project", root=root)
+
+
+def load_system_prompt_layers(root: Path) -> SystemPromptLayers:
+    """加载 SYSTEM.md / APPEND_SYSTEM.md：受信任项目优先，否则回退全局。"""
+    root = Path(root)
+    home = Path.home()
+    trusted = is_repo_exec_config_trusted(root)
+    project_dir = root / CONFIG_DIR_NAME
+    global_dir = home / CONFIG_DIR_NAME
+
+    system: InstructionFile | None = None
+    append: InstructionFile | None = None
+    if trusted:
+        system = _pick_system_file(project_dir, SYSTEM_NAME, root=root)
+        append = _pick_system_file(project_dir, APPEND_SYSTEM_NAME, root=root)
+    if system is None:
+        system = _read(global_dir / SYSTEM_NAME, "global")
+    if append is None:
+        append = _read(global_dir / APPEND_SYSTEM_NAME, "global")
+    return SystemPromptLayers(system=system, append=append)
+
+
+def apply_system_prompt_layers(root: Path, base_prompt: str) -> str:
+    """应用 SYSTEM.md 替换与 APPEND_SYSTEM.md 追加；无文件时原样返回。"""
+    layers = load_system_prompt_layers(root)
+    prompt = layers.system.text if layers.system is not None else base_prompt
+    if layers.append is not None:
+        prompt = f"{prompt}\n\n{layers.append.text}" if prompt else layers.append.text
+    return prompt
 
 
 def render_instructions(root: Path, focus: str | None = None) -> str:

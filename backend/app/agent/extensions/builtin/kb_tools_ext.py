@@ -53,6 +53,8 @@ _MAX_EXPLORE_CHARS = 30_000
 _MAX_GREP_FILE_BYTES = 1_000_000
 _GREP_OUTPUT_MODES = ("content", "files_with_matches", "count")
 _RG_TIMEOUT_SECONDS = 15.0
+# rg --json 单行上限：超长压缩行超出 StreamReader 默认 64K 时回退 Python 引擎。
+_RG_STREAM_LIMIT_BYTES = 1024 * 1024
 
 
 def _resolve_root(ctx: ExtensionContext) -> Path:
@@ -290,6 +292,19 @@ def _grep_python_sync(
     }
 
 
+async def _kill_ripgrep(proc: asyncio.subprocess.Process) -> None:
+    """尽力杀掉 rg 子进程并回收，避免早停/取消后留下僵尸进程或管道。"""
+    if proc.returncode is None:
+        try:
+            proc.kill()
+        except (ProcessLookupError, OSError):
+            pass
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=2.0)
+    except Exception:  # noqa: BLE001 - 清理阶段吞掉回收异常，避免影响工具结果
+        pass
+
+
 async def _grep_with_ripgrep(
     *,
     rg_bin: str,
@@ -301,8 +316,13 @@ async def _grep_with_ripgrep(
     output_mode: str,
     case_sensitive: bool,
     context_lines: int,
+    abort_event: asyncio.Event | None = None,
 ) -> dict[str, Any] | None:
-    """使用系统 ripgrep 执行结构化搜索；失败或超时时返回 None 由调用方平滑回退。"""
+    """流式执行系统 ripgrep：逐行解析 ``--json``，命中上限或取消时立即杀进程。
+
+    失败、超时或超长单行（超过 StreamReader 上限）时返回 ``None``，由调用方
+    平滑回退到 Python 引擎。
+    """
     cmd: list[str] = [
         rg_bin,
         "--no-messages",
@@ -334,26 +354,11 @@ async def _grep_with_ripgrep(
             cwd=str(root),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            limit=_RG_STREAM_LIMIT_BYTES,
         )
-        stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=_RG_TIMEOUT_SECONDS)
     except Exception:
-        if proc is not None and proc.returncode is None:
-            try:
-                proc.kill()
-            except OSError:
-                pass
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=2.0)
-            except Exception:
-                pass
         logger.debug("ripgrep subprocess failed, falling back to python", exc_info=True)
         return None
-
-    # rg 退出码：0=有命中，1=无命中，>=2=报错（例如不兼容的 PCRE 特性）
-    if proc.returncode not in (0, 1):
-        return None
-
-    text = stdout_bytes.decode("utf-8", errors="replace")
 
     def _safe_rel(raw_path: str) -> str | None:
         if not raw_path:
@@ -366,79 +371,83 @@ async def _grep_with_ripgrep(
             return None
         return _rel_posix(root, resolved)
 
-    if output_mode == "files_with_matches":
-        files: list[str] = []
-        truncated = False
-        for line in text.splitlines():
+    matches: list[dict[str, Any]] = []
+    files: list[str] = []
+    counts: list[dict[str, Any]] = []
+    total_matches = 0
+    pending_before: dict[str, list[str]] = {}
+    last_match_by_file: dict[str, dict[str, Any]] = {}
+    truncated = False
+    limit_reached = False
+    stopped_early = False
+
+    def _handle_line(line: str) -> bool:
+        """处理一行 rg 输出；返回 True 表示已证明“还有更多结果”，应立即杀进程。
+
+        恰好达到 ``max_results`` 时先不标记截断，继续读到第 ``max_results + 1``
+        条有效结果才置 ``truncated=True``；因此“恰好 max_results 条”会如实返回
+        ``truncated=False``。
+        """
+        nonlocal total_matches, limit_reached, truncated
+        if output_mode == "files_with_matches":
             rel = _safe_rel(line.strip())
             if rel is None:
-                continue
+                return False
+            if limit_reached:
+                truncated = True
+                return True
             files.append(rel)
             if len(files) >= max_results:
-                truncated = True
-                break
-        return {
-            "files": files,
-            "count": len(files),
-            "truncated": truncated,
-            "engine": "ripgrep",
-        }
+                limit_reached = True
+            return False
 
-    if output_mode == "count":
-        counts: list[dict[str, Any]] = []
-        total_matches = 0
-        truncated = False
-        for line in text.splitlines():
+        if output_mode == "count":
             if ":" not in line:
-                continue
+                return False
             raw_path, raw_num = line.rsplit(":", 1)
             if target.is_file() and not raw_num.strip().isdigit():
-                continue
+                return False
             try:
                 num = int(raw_num.strip())
             except ValueError:
-                continue
+                return False
             rel = _rel_posix(root, target) if target.is_file() else _safe_rel(raw_path.strip())
             if rel is None or num <= 0:
-                continue
+                return False
+            if limit_reached:
+                truncated = True
+                return True
             counts.append({"path": rel, "count": num})
             total_matches += num
             if len(counts) >= max_results:
-                truncated = True
-                break
-        return {
-            "counts": counts,
-            "total_matches": total_matches,
-            "count": len(counts),
-            "truncated": truncated,
-            "engine": "ripgrep",
-        }
+                limit_reached = True
+            return False
 
-    # content 模式解析 rg --json 输出，关联上下文字段 before/after
-    matches: list[dict[str, Any]] = []
-    truncated = False
-    pending_before: dict[str, list[str]] = {}
-    last_match_by_file: dict[str, dict[str, Any]] = {}
-    for raw_line in text.splitlines():
-        if not raw_line.strip():
-            continue
         try:
-            event = json.loads(raw_line)
+            event = json.loads(line)
         except ValueError:
-            continue
+            return False
+        if not isinstance(event, dict):
+            return False
         kind = event.get("type")
         data = event.get("data") or {}
-        if kind not in ("match", "context"):
-            continue
+        if kind not in ("match", "context") or not isinstance(data, dict):
+            return False
         raw_path = ((data.get("path") or {}).get("text") or "").strip()
         rel = _safe_rel(raw_path)
         if rel is None:
-            continue
-        line_num = int(data.get("line_number") or 0)
+            return False
+        try:
+            line_num = int(data.get("line_number") or 0)
+        except (TypeError, ValueError):
+            return False
         line_text = ((data.get("lines") or {}).get("text") or "").rstrip("\r\n")
         safe_line = redact_secrets(line_text[:400])
 
         if kind == "context":
+            if limit_reached:
+                # 已达上限后不再收集尾随上下文，只等待“下一条 match”确认截断。
+                return False
             last_entry = last_match_by_file.get(rel)
             if (
                 last_entry is not None
@@ -451,8 +460,11 @@ async def _grep_with_ripgrep(
                 buf.append(safe_line)
                 if context_lines > 0 and len(buf) > context_lines:
                     del buf[:-context_lines]
-            continue
+            return False
 
+        if limit_reached:
+            truncated = True
+            return True
         entry: dict[str, Any] = {
             "path": rel,
             "line": line_num,
@@ -464,15 +476,118 @@ async def _grep_with_ripgrep(
         matches.append(entry)
         last_match_by_file[rel] = entry
         if len(matches) >= max_results:
-            truncated = True
-            break
+            limit_reached = True
+        return False
 
-    return {
-        "matches": matches,
-        "count": len(matches),
-        "truncated": truncated,
-        "engine": "ripgrep",
-    }
+    async def _consume() -> None:
+        nonlocal stopped_early
+        assert proc is not None and proc.stdout is not None
+        while True:
+            raw = await proc.stdout.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8", "replace").rstrip("\r\n")
+            if not line.strip():
+                continue
+            if _handle_line(line):
+                stopped_early = True
+                await _kill_ripgrep(proc)
+                break
+        if not stopped_early:
+            await proc.wait()
+
+    async def _watch_abort() -> None:
+        assert abort_event is not None and proc is not None
+        try:
+            await abort_event.wait()
+        except asyncio.CancelledError:
+            return
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except (ProcessLookupError, OSError):
+                pass
+
+    abort_task: asyncio.Task[None] | None = (
+        asyncio.create_task(_watch_abort()) if abort_event is not None else None
+    )
+    stderr_task: asyncio.Task[bytes] | None = (
+        asyncio.create_task(proc.stderr.read()) if proc.stderr is not None else None
+    )
+
+    timed_out = False
+    stream_failed = False
+    try:
+        await asyncio.wait_for(_consume(), timeout=_RG_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        timed_out = True
+    except ValueError:
+        # 单行超过 StreamReader 上限（例如压缩后的超长行）：回退 Python 引擎。
+        stream_failed = True
+    except Exception:
+        stream_failed = True
+        logger.debug("ripgrep streaming failed, falling back to python", exc_info=True)
+    finally:
+        if abort_task is not None:
+            abort_task.cancel()
+        if timed_out or stream_failed:
+            await _kill_ripgrep(proc)
+        if stderr_task is not None:
+            try:
+                await asyncio.wait_for(stderr_task, timeout=2.0)
+            except Exception:
+                stderr_task.cancel()
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=2.0)
+        except Exception:
+            pass
+
+    aborted = abort_event is not None and abort_event.is_set()
+    # 用户取消优先于回退：绝不能在取消后启动不受中断的 Python 全量扫描。
+    if (timed_out or stream_failed) and not aborted and not limit_reached:
+        return None
+    if (timed_out or stream_failed) and limit_reached:
+        # 已达上限但扫描未完成（超时/流失败）：保守标记截断，避免误导为“只有这些”。
+        truncated = True
+
+    # rg 退出码：0=有命中，1=无命中，>=2=报错（例如不兼容的 PCRE 特性）。
+    if not stopped_early and not aborted and proc.returncode not in (0, 1):
+        if not limit_reached:
+            return None
+        # 已收集到上限内的结果但 rg 报错：保留部分结果并保守标记截断。
+        truncated = True
+
+    if output_mode == "files_with_matches":
+        payload: dict[str, Any] = {
+            "files": files,
+            "count": len(files),
+            "truncated": truncated,
+            "engine": "ripgrep",
+        }
+    elif output_mode == "count":
+        payload = {
+            "counts": counts,
+            "total_matches": total_matches,
+            "count": len(counts),
+            "truncated": truncated,
+            "engine": "ripgrep",
+        }
+    else:
+        payload = {
+            "matches": matches,
+            "count": len(matches),
+            "truncated": truncated,
+            "engine": "ripgrep",
+        }
+    if aborted:
+        # 调用方（工具 UI / 日志）据此区分“用户取消后返回的部分结果”与正常完成。
+        payload["aborted"] = True
+        logger.debug(
+            "grep aborted by user after %d results (mode=%s)",
+            payload["count"],
+            output_mode,
+        )
+    return payload
 
 
 @asynccontextmanager
@@ -636,6 +751,7 @@ async def _exec_grep(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecuti
             output_mode=output_mode,
             case_sensitive=case_sensitive,
             context_lines=context_lines,
+            abort_event=getattr(ctx, "abort_event", None),
         )
     if payload is None:
         payload = await asyncio.to_thread(

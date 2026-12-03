@@ -297,39 +297,61 @@ async def test_gitignore_and_grep_output_modes_and_rg_branch(
     )
     captured_cmds: list[tuple[Any, ...]] = []
 
-    class _FakeProc:
-        returncode = 0
+    class _FakeStdout:
+        def __init__(self, data: bytes) -> None:
+            self._lines = data.splitlines(keepends=True)
 
-        async def communicate(self) -> tuple[bytes, bytes]:
-            stdout = "\n".join(
-                [
-                    json.dumps(
-                        {
-                            "type": "match",
-                            "data": {
-                                "path": {"text": "src/a.py"},
-                                "line_number": 2,
-                                "lines": {"text": "Target_Token = 4\n"},
-                            },
-                        }
-                    ),
-                    json.dumps(
-                        {
-                            "type": "match",
-                            "data": {
-                                "path": {"text": ".env"},
-                                "line_number": 1,
-                                "lines": {"text": "TARGET_TOKEN=secret\n"},
-                            },
-                        }
-                    ),
-                ]
-            ).encode("utf-8")
-            return stdout, b""
+        async def readline(self) -> bytes:
+            if not self._lines:
+                return b""
+            return self._lines.pop(0)
+
+    class _FakeStderr:
+        async def read(self) -> bytes:
+            return b""
+
+    class _FakeProc:
+        def __init__(self, data: bytes) -> None:
+            self.returncode: int | None = None
+            self.stdout = _FakeStdout(data)
+            self.stderr = _FakeStderr()
+
+        async def wait(self) -> int:
+            if self.returncode is None:
+                self.returncode = 0
+            return self.returncode
+
+        def kill(self) -> None:
+            self.returncode = -9
+
+    stdout = "\n".join(
+        [
+            json.dumps(
+                {
+                    "type": "match",
+                    "data": {
+                        "path": {"text": "src/a.py"},
+                        "line_number": 2,
+                        "lines": {"text": "Target_Token = 4\n"},
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "match",
+                    "data": {
+                        "path": {"text": ".env"},
+                        "line_number": 1,
+                        "lines": {"text": "TARGET_TOKEN=secret\n"},
+                    },
+                }
+            ),
+        ]
+    ).encode("utf-8")
 
     async def _fake_exec(*cmd: Any, **_kwargs: Any) -> _FakeProc:
         captured_cmds.append(cmd)
-        return _FakeProc()
+        return _FakeProc(stdout)
 
     monkeypatch.setattr(
         "app.agent.extensions.builtin.kb_tools_ext.asyncio.create_subprocess_exec",
