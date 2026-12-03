@@ -645,27 +645,34 @@ def summarize_command_output(
     max_stdout: int = 4000,
     max_stderr: int = 2500,
     log_dir: Path | None = None,
+    existing_log_path: str | None = None,
 ) -> tuple[str, str, str | None]:
-    """未超限时原样返回；超限时将完整原始内容落盘并按首尾保留策略截断输出。"""
-    if len(stdout) <= max_stdout and len(stderr) <= max_stderr:
+    """未超限时原样返回；超限时按首尾保留策略截断输出并返回完整日志路径。
+
+    执行引擎若已实时滚动写入日志（``existing_log_path``），这里直接复用该路径，
+    不再等进程结束后重写一遍，从而保持“执行中即可读取完整日志”的语义。
+    """
+    needs_log = len(stdout) > max_stdout or len(stderr) > max_stderr
+    if not needs_log and existing_log_path is None:
         return stdout, stderr, None
 
-    target_dir = (
-        log_dir if log_dir is not None else (Path.cwd() / ".codehive" / "cache" / "cmd_logs")
-    )
-    log_path_str: str | None = None
-    try:
-        target_dir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-        log_file = target_dir / f"{stamp}-{uuid.uuid4().hex[:8]}.log"
-        full_log = (
-            f"=== STDOUT ({len(stdout)} chars) ===\n{stdout}\n\n"
-            f"=== STDERR ({len(stderr)} chars) ===\n{stderr}\n"
+    log_path_str = existing_log_path
+    if needs_log and log_path_str is None:
+        target_dir = (
+            log_dir if log_dir is not None else (Path.cwd() / ".codehive" / "cache" / "cmd_logs")
         )
-        log_file.write_text(full_log, encoding="utf-8", errors="replace")
-        log_path_str = str(log_file)
-    except OSError as exc:
-        logger.warning("Failed to persist command log under %s: %s", target_dir, exc)
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+            log_file = target_dir / f"{stamp}-{uuid.uuid4().hex[:8]}.log"
+            full_log = (
+                f"=== STDOUT ({len(stdout)} chars) ===\n{stdout}\n\n"
+                f"=== STDERR ({len(stderr)} chars) ===\n{stderr}\n"
+            )
+            log_file.write_text(full_log, encoding="utf-8", errors="replace")
+            log_path_str = str(log_file)
+        except OSError as exc:
+            logger.warning("Failed to persist command log under %s: %s", target_dir, exc)
 
     return (
         _truncate_stream(stdout, max_stdout, log_path_str),
@@ -975,12 +982,15 @@ class ExecutionService:
                 run_kwargs["env"] = docker_env
             if req.abort_event is not None and _accepts_kwarg(provider.run_command, "abort_event"):
                 run_kwargs["abort_event"] = req.abort_event
+            if _accepts_kwarg(provider.run_command, "log_dir"):
+                run_kwargs["log_dir"] = str(log_dir)
 
             cmd_res = await provider.run_command(argv, **run_kwargs)
             stdout, stderr, log_path = summarize_command_output(
                 cmd_res.stdout,
                 cmd_res.stderr,
                 log_dir=log_dir,
+                existing_log_path=getattr(cmd_res, "log_path", None),
             )
             return ExecutionResult(
                 ok=cmd_res.ok,
@@ -1010,12 +1020,15 @@ class ExecutionService:
             self._subprocess.run_command, "abort_event"
         ):
             run_kwargs["abort_event"] = req.abort_event
+        if _accepts_kwarg(self._subprocess.run_command, "log_dir"):
+            run_kwargs["log_dir"] = str(log_dir)
 
         cmd_res = await self._subprocess.run_command(argv, **run_kwargs)
         stdout, stderr, log_path = summarize_command_output(
             cmd_res.stdout,
             cmd_res.stderr,
             log_dir=log_dir,
+            existing_log_path=getattr(cmd_res, "log_path", None),
         )
         return ExecutionResult(
             ok=cmd_res.ok,
