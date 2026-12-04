@@ -197,6 +197,32 @@ def test_parse_model_pricing_reads_tiers_and_inherits_base_rates() -> None:
     assert pricing.tiers[0].cache_read_per_token == pytest.approx(1e-7)
 
 
+def test_tiers_only_catalog_defaults_base_rates_to_zero() -> None:
+    """只给 tiers 的目录也有效：基础价按 0，只有命中阶梯才计费。"""
+    pricing = parse_model_pricing(
+        {
+            "tiers": [
+                {
+                    "input_tokens_above": 100,
+                    "input": "0.000002",
+                    "output": "0.000003",
+                }
+            ]
+        }
+    )
+
+    assert pricing is not None
+    assert pricing.input_per_token == 0.0
+    assert pricing.output_per_token == 0.0
+
+    below = calculate_usage_cost(pricing, input_tokens=100, output_tokens=100)
+    assert below["total_cost"] == 0.0
+
+    above = calculate_usage_cost(pricing, input_tokens=101, output_tokens=100)
+    assert above["input_cost"] == pytest.approx(101 * 2e-6)
+    assert above["output_cost"] == pytest.approx(100 * 3e-6)
+
+
 def test_parse_model_pricing_ignores_invalid_tiers() -> None:
     """非法阶梯（非映射/非正阈值）直接跳过，不影响基础线性计价。"""
     pricing = parse_model_pricing(

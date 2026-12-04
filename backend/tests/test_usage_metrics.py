@@ -182,6 +182,91 @@ async def test_save_assistant_persists_message_cache_and_cost(db_session, worksp
     assert "turn_cost_usd" not in conversation.context_stats
 
 
+async def test_save_assistant_no_turn_usage_does_not_copy_session_totals(
+    db_session, workspace
+) -> None:
+    """会话已有累计、但本条消息本轮无用量：缓存/费用必须写 0，不能复制历史累计。"""
+    conversation = Conversation(workspace_id=workspace.id, title="no-usage")
+    db_session.add(conversation)
+    await db_session.flush()
+
+    stats = {
+        # 会话累计（历史值）
+        "tokens_in": 500,
+        "tokens_out": 200,
+        "cache_read_tokens": 300,
+        "cache_write_tokens": 100,
+        "cost_usd": 0.42,
+        # 本轮无用量：_persist_turn_assistant 会写入 turn_usage=False
+        "turn_usage": False,
+        "turn_tokens_in": 0,
+        "turn_tokens_out": 0,
+    }
+
+    message = await persist._save_assistant(db_session, conversation.id, "answer", [], stats)
+
+    assert message.tokens_in == 0
+    assert message.tokens_out == 0
+    assert message.cache_read_tokens == 0
+    assert message.cache_write_tokens == 0
+    assert float(message.cost_usd) == 0.0
+
+    await db_session.refresh(conversation)
+    # 会话累计保持不变，且 turn_usage 标记不会写入 context_stats。
+    assert conversation.context_stats["cache_read_tokens"] == 300
+    assert conversation.context_stats["cost_usd"] == pytest.approx(0.42)
+    assert "turn_usage" not in conversation.context_stats
+
+
+async def test_persist_turn_assistant_marks_no_usage_for_empty_turn(monkeypatch) -> None:
+    """_persist_turn_assistant 在本轮无用量时显式置 turn_usage=False 且不写 turn_cache。"""
+    from app.agent.bridge import chat_adapter
+    from app.services.chat.types import PreparedChat
+
+    captured: dict[str, object] = {}
+
+    class _FakeMessage:
+        id = uuid.uuid4()
+
+    async def _fake_save(_session, _conversation_id, _content, _citations, stats, **_kwargs):
+        captured.update(stats)
+        return _FakeMessage()
+
+    monkeypatch.setattr(chat_adapter, "_save_assistant_db", _fake_save)
+    prepared = PreparedChat(
+        conversation_id=uuid.uuid4(),
+        index_job_id=None,
+        citations=[],
+        hits=[],
+        messages=[],
+        injection_warnings=[],
+        context_stats={
+            "tokens_in": 500,
+            "tokens_out": 200,
+            "cache_read_tokens": 300,
+            "cache_write_tokens": 100,
+            "cost_usd": 0.42,
+        },
+    )
+
+    await chat_adapter._persist_turn_assistant(
+        prepared,
+        None,
+        "answer",
+        [],
+        [],
+        [],
+        "",
+        turn_tokens_in=0,
+        turn_tokens_out=0,
+    )
+
+    assert captured["turn_usage"] is False
+    assert "turn_cache_read_tokens" not in captured
+    assert "turn_cache_write_tokens" not in captured
+    assert "turn_cost_usd" not in captured
+
+
 async def test_save_assistant_without_new_fields_defaults_to_zero(db_session, workspace) -> None:
     """旧调用方不传缓存/费用字段时，消息列保持 0（向后兼容）。"""
     conversation = Conversation(workspace_id=workspace.id, title="legacy")

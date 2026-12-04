@@ -158,20 +158,21 @@ async def _save_assistant(
     stats_dict = dict(stats or {})
     msg_tokens_in = int(stats_dict.pop("turn_tokens_in", stats_dict.get("tokens_in", 0)) or 0)
     msg_tokens_out = int(stats_dict.pop("turn_tokens_out", stats_dict.get("tokens_out", 0)) or 0)
-    # 消息级缓存与费用：优先取本轮值；仅当本次请求确实产生了用量（如中断兜底
-    # 直接复用会话累计）时才回退累计值，避免把历史累计重复记到一条新消息上。
-    has_usage = bool(stats_dict.get("tokens_in") or stats_dict.get("tokens_out"))
+    # 消息级缓存与费用：只认本轮用量标记。会话累计 tokens_in/out 无法证明本条
+    # 消息真的消耗了 Token——"会话已有累计 + 本轮无用量"时若据此回退，会把历史
+    # 累计重复记到新消息上，usage_service 按消息求和即重复计费。
+    turn_has_usage = bool(stats_dict.pop("turn_usage", False))
     msg_cache_read = int(
         stats_dict.pop(
             "turn_cache_read_tokens",
-            stats_dict.get("cache_read_tokens", 0) if has_usage else 0,
+            stats_dict.get("cache_read_tokens", 0) if turn_has_usage else 0,
         )
         or 0
     )
     msg_cache_write = int(
         stats_dict.pop(
             "turn_cache_write_tokens",
-            stats_dict.get("cache_write_tokens", 0) if has_usage else 0,
+            stats_dict.get("cache_write_tokens", 0) if turn_has_usage else 0,
         )
         or 0
     )
@@ -179,7 +180,7 @@ async def _save_assistant(
         float(
             stats_dict.pop(
                 "turn_cost_usd",
-                stats_dict.get("cost_usd", 0.0) if has_usage else 0.0,
+                stats_dict.get("cost_usd", 0.0) if turn_has_usage else 0.0,
             )
             or 0.0
         ),

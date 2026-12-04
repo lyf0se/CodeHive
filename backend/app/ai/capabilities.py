@@ -114,7 +114,7 @@ class PricingTier:
     cache_read_per_token: float = 0.0
     cache_write_per_token: float = 0.0
 
-    def to_dict(self) -> dict[str, float]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "input_tokens_above": self.input_tokens_above,
             "input_per_token": self.input_per_token,
@@ -273,6 +273,7 @@ def parse_model_pricing(raw: Mapping[str, Any] | ModelPricing | None) -> ModelPr
 
     除基础四项线性单价外，还支持 ``tiers`` 阶梯、``cache_write_1h_per_token``
     与 ``service_tier_multipliers``；缺失这些新字段时行为与旧版完全一致。
+    只提供 ``tiers`` 的目录按基础价 0 处理，请求落入阶梯后才产生费用。
     """
     if raw is None:
         return None
@@ -300,12 +301,17 @@ def parse_model_pricing(raw: Mapping[str, Any] | ModelPricing | None) -> ModelPr
         _non_negative_float(raw.get("cache_write")),
         _non_negative_float(raw.get("input_cache_write")),
     )
-    if inp is None and out is None and cr is None and cw is None:
-        return None
     base_inp = float(inp if inp is not None else 0.0)
     base_out = float(out if out is not None else 0.0)
     base_cr = float(cr if cr is not None else 0.0)
     base_cw = float(cw if cw is not None else 0.0)
+    # 只有阶梯、没有基础价的目录也有效：基础价按 0 处理，命中阶梯才计费。
+    tiers = _parse_pricing_tiers(
+        raw.get("tiers"),
+        fallback=(base_inp, base_out, base_cr, base_cw),
+    )
+    if inp is None and out is None and cr is None and cw is None and not tiers:
+        return None
     cw_1h = _first_non_none(
         _non_negative_float(raw.get("cache_write_1h_per_token")),
         _non_negative_float(raw.get("input_cache_write_1h")),
@@ -316,10 +322,7 @@ def parse_model_pricing(raw: Mapping[str, Any] | ModelPricing | None) -> ModelPr
         output_per_token=base_out,
         cache_read_per_token=base_cr,
         cache_write_per_token=base_cw,
-        tiers=_parse_pricing_tiers(
-            raw.get("tiers"),
-            fallback=(base_inp, base_out, base_cr, base_cw),
-        ),
+        tiers=tiers,
         cache_write_1h_per_token=float(cw_1h) if cw_1h is not None else None,
         service_tier_multipliers=_parse_service_tier_multipliers(raw),
     )

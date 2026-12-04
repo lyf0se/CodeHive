@@ -393,13 +393,17 @@ async def _persist_turn_assistant(
             save_stats["turn_tokens_out"] = 0
         # 本轮（多 Turn 时逐 Turn）缓存命中/写入与费用，落库到单条助手消息；
         # 会话级累计仍由 context_stats 的 cache_read_tokens/cache_write_tokens/cost_usd 承载。
-        if (
+        turn_has_usage = bool(
             turn_tokens_in
             or turn_tokens_out
             or turn_cache_read_tokens
             or turn_cache_write_tokens
             or turn_cost_usd
-        ):
+        )
+        # 显式标记"本轮是否真的产生用量"，供 _save_assistant 判断能否回退会话累计；
+        # 仅有会话累计而本轮无用量时必须写 0，避免历史累计被重复计入消息级聚合。
+        save_stats["turn_usage"] = turn_has_usage
+        if turn_has_usage:
             save_stats["turn_cache_read_tokens"] = max(0, int(turn_cache_read_tokens))
             save_stats["turn_cache_write_tokens"] = max(0, int(turn_cache_write_tokens))
             save_stats["turn_cost_usd"] = round(max(0.0, float(turn_cost_usd)), 6)

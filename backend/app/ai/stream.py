@@ -1490,6 +1490,10 @@ class HttpModelProvider(ModelProvider):
                         cache_write_1h_tokens=int(
                             (cache_creation or {}).get("ephemeral_1h_input_tokens") or 0
                         ),
+                        # Anthropic 若回传 service_tier（message 顶层或 usage 内）一并解析。
+                        service_tier=str(
+                            msg_obj.get("service_tier") or u.get("service_tier") or ""
+                        ),
                     )
                 elif ev_type == "content_block_start":
                     idx = int(chunk.get("index") or 0)
@@ -1564,7 +1568,11 @@ class HttpModelProvider(ModelProvider):
                                 (cache_creation or {}).get("ephemeral_1h_input_tokens")
                                 or usage.cache_write_1h_tokens
                             ),
-                            service_tier=usage.service_tier,
+                            service_tier=str(
+                                chunk.get("service_tier")
+                                or u.get("service_tier")
+                                or usage.service_tier
+                            ),
                         )
                 elif ev_type == "error":
                     err_obj = chunk.get("error")
@@ -1726,6 +1734,8 @@ class HttpModelProvider(ModelProvider):
                     input_tokens=max(0, raw_in - cached_tok),
                     output_tokens=int(u.get("completion_tokens") or 0),
                     cache_read_tokens=cached_tok,
+                    # OpenAI Chat Completions 的 service_tier 在 chunk 顶层。
+                    service_tier=str(chunk.get("service_tier") or ""),
                 )
             choices = chunk.get("choices") or []
             if not choices:
