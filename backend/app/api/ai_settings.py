@@ -209,6 +209,7 @@ async def oauth_pkce_exchange(
     token = await oauth.exchange_pkce_code(
         payload.provider,
         code=payload.code,
+        state=payload.state,
         code_verifier=payload.code_verifier,
         redirect_uri=payload.redirect_uri or "",
     )

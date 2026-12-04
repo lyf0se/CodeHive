@@ -121,11 +121,13 @@ async def test_pkce_exchange_posts_code_verifier(monkeypatch: pytest.MonkeyPatch
         }
 
     monkeypatch.setattr(oauth, "_post_form", fake_post)
+    start = oauth.start_pkce_authorization("openai")
 
     token = await oauth.exchange_pkce_code(
         "openai",
         code="auth-code",
-        code_verifier="verifier-123",
+        state=start["state"],
+        code_verifier=start["code_verifier"],
         redirect_uri="http://localhost:1455/auth/callback",
     )
 
@@ -136,7 +138,54 @@ async def test_pkce_exchange_posts_code_verifier(monkeypatch: pytest.MonkeyPatch
     assert url == "https://auth.openai.com/oauth/token"
     assert data["grant_type"] == "authorization_code"
     assert data["code"] == "auth-code"
-    assert data["code_verifier"] == "verifier-123"
+    # 服务端保存的 verifier 优先于客户端传入值。
+    assert data["code_verifier"] == start["code_verifier"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_pkce_exchange_rejects_missing_mismatch_expired_and_replayed_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_post(url: str, data: dict[str, str]) -> dict[str, object]:
+        return {"access_token": "pkce-token", "expires_in": 3600}
+
+    monkeypatch.setattr(oauth, "_post_form", fake_post)
+
+    with pytest.raises(AppError) as missing:
+        await oauth.exchange_pkce_code("openai", code="c", state="")
+    assert missing.value.code == "oauth_state_missing"
+
+    with pytest.raises(AppError) as invalid:
+        await oauth.exchange_pkce_code("openai", code="c", state="forged-state")
+    assert invalid.value.code == "oauth_state_invalid"
+
+    mismatched = oauth.start_pkce_authorization("openai")
+    with pytest.raises(AppError) as provider_mismatch:
+        await oauth.exchange_pkce_code("anthropic", code="c", state=mismatched["state"])
+    assert provider_mismatch.value.code == "oauth_state_mismatch"
+
+    monkeypatch.setattr(oauth, "PKCE_STATE_TTL_S", -1.0)
+    expired = oauth.start_pkce_authorization("openai")
+    with pytest.raises(AppError) as expired_error:
+        await oauth.exchange_pkce_code("openai", code="c", state=expired["state"])
+    assert expired_error.value.code == "oauth_state_invalid"
+    monkeypatch.setattr(oauth, "PKCE_STATE_TTL_S", 600.0)
+
+    replayed = oauth.start_pkce_authorization("openai")
+    await oauth.exchange_pkce_code("openai", code="c", state=replayed["state"])
+    with pytest.raises(AppError) as replay_error:
+        await oauth.exchange_pkce_code("openai", code="c", state=replayed["state"])
+    assert replay_error.value.code == "oauth_state_invalid"
+
+    with pytest.raises(AppError) as verifier_mismatch:
+        started = oauth.start_pkce_authorization("openai")
+        await oauth.exchange_pkce_code(
+            "openai",
+            code="c",
+            state=started["state"],
+            code_verifier="other-verifier",
+        )
+    assert verifier_mismatch.value.code == "oauth_code_verifier_mismatch"
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -145,10 +194,37 @@ async def test_pkce_exchange_surfaces_upstream_error(monkeypatch: pytest.MonkeyP
         return {"error": "invalid_grant", "error_description": "code expired"}
 
     monkeypatch.setattr(oauth, "_post_form", fake_post)
+    start = oauth.start_pkce_authorization("openai")
     with pytest.raises(AppError) as error:
-        await oauth.exchange_pkce_code("openai", code="bad", code_verifier="v")
+        await oauth.exchange_pkce_code("openai", code="bad", state=start["state"])
     assert error.value.code == "oauth_invalid_grant"
     assert "code expired" in error.value.message
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_post_form_reuses_shared_http_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Response:
+        status_code = 200
+
+        def json(self) -> dict[str, object]:
+            return {"ok": True}
+
+    class _Client:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict[str, str], float]] = []
+
+        async def post(self, url, *, data, headers, timeout):
+            assert headers["Accept"] == "application/json"
+            self.calls.append((url, dict(data), timeout))
+            return _Response()
+
+    fake_client = _Client()
+    monkeypatch.setattr(oauth, "get_http_client", lambda: fake_client)
+
+    payload = await oauth._post_form("https://example.test/token", {"a": "b"})
+
+    assert payload == {"ok": True}
+    assert fake_client.calls == [("https://example.test/token", {"a": "b"}, 30.0)]
 
 
 # ----------------------------------------------------------------- Device
@@ -420,3 +496,51 @@ async def test_oauth_api_device_flow_and_status(
         assert body["has_token"] is True
         assert body["token_hint"] == "••••cess"
         assert body["configured"] is True
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_oauth_api_pkce_requires_matching_state(
+    db_session, protected_oauth_row, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fake_post(url: str, data: dict[str, str]) -> dict[str, object]:
+        return {"access_token": "pkce-access", "expires_in": 3600, "scope": "openid"}
+
+    monkeypatch.setattr(oauth, "_post_form", fake_post)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        start = await client.post("/api/ai/oauth/pkce/start", json={"provider": "openai"})
+        assert start.status_code == 200
+        start_body = start.json()
+        assert start_body["state"]
+
+        missing = await client.post(
+            "/api/ai/oauth/pkce/exchange",
+            json={"provider": "openai", "code": "code-1"},
+        )
+        assert missing.status_code == 400
+        assert missing.json()["error"]["code"] == "oauth_state_missing"
+
+        forged = await client.post(
+            "/api/ai/oauth/pkce/exchange",
+            json={"provider": "openai", "code": "code-1", "state": "forged"},
+        )
+        assert forged.status_code == 400
+        assert forged.json()["error"]["code"] == "oauth_state_invalid"
+
+        ok = await client.post(
+            "/api/ai/oauth/pkce/exchange",
+            json={
+                "provider": "openai",
+                "code": "code-1",
+                "state": start_body["state"],
+                "code_verifier": start_body["code_verifier"],
+            },
+        )
+        assert ok.status_code == 200
+        assert ok.json()["status"] == "authorized"
+
+        status = await client.get("/api/ai/oauth/status")
+        assert status.json()["provider"] == "openai"
+        assert status.json()["has_token"] is True

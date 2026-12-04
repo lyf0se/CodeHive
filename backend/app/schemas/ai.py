@@ -335,9 +335,11 @@ class OAuthPkceStartOut(BaseModel):
 class OAuthPkceExchangeRequest(BaseModel):
     provider: str = Field(min_length=1, max_length=48)
     code: str = Field(min_length=1, max_length=4000)
-    code_verifier: str = Field(min_length=1, max_length=200)
-    redirect_uri: str | None = Field(default=None, max_length=400)
+    # state 必填（缺失时服务端返回 400）：用于一次性校验并取出服务端保存的
+    # code_verifier / redirect_uri，客户端传入的 verifier 仅作一致性校验。
     state: str = Field(default="", max_length=200)
+    code_verifier: str = Field(default="", max_length=200)
+    redirect_uri: str | None = Field(default=None, max_length=400)
 
 
 class OAuthExchangeOut(BaseModel):

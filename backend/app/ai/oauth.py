@@ -21,12 +21,14 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal
 from urllib.parse import urlencode
 
-import httpx
-
 from app.ai.credentials import OAUTH_REFRESH_SKEW_S, OAuthToken, TokenRefresher
+from app.ai.http import get_http_client
 from app.core.errors import AppError
 
 OAuthFlow = Literal["pkce", "device_code"]
+
+# PKCE state 在进程内的有效期：覆盖用户在浏览器完成授权所需时间。
+PKCE_STATE_TTL_S = 600.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +56,63 @@ class DevicePollResult:
     token: OAuthToken | None = None
     interval: int | None = None
     detail: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class PendingPkceAuthorization:
+    """一次待完成的 PKCE 授权（以 state 为一次性句柄）。"""
+
+    provider: str
+    code_verifier: str
+    redirect_uri: str
+    created_at: float
+
+
+# state -> 待完成授权。进程内存储服务 CSRF 防护与 code_verifier 托管；
+# 多 worker 部署下 start 与 exchange 需要落在同一进程（本地单进程默认满足）。
+_PENDING_PKCE: dict[str, PendingPkceAuthorization] = {}
+_PENDING_PKCE_LOCK = threading.Lock()
+
+
+def _purge_expired_pkce(now: float) -> None:
+    """清理超过 TTL 的待完成授权；调用方必须已持有 ``_PENDING_PKCE_LOCK``。"""
+    expired = [
+        state
+        for state, pending in _PENDING_PKCE.items()
+        if now - pending.created_at > PKCE_STATE_TTL_S
+    ]
+    for state in expired:
+        _PENDING_PKCE.pop(state, None)
+
+
+def _remember_pkce_state(
+    state: str, *, provider: str, code_verifier: str, redirect_uri: str
+) -> None:
+    now = time.time()
+    with _PENDING_PKCE_LOCK:
+        _purge_expired_pkce(now)
+        _PENDING_PKCE[state] = PendingPkceAuthorization(
+            provider=provider,
+            code_verifier=code_verifier,
+            redirect_uri=redirect_uri,
+            created_at=now,
+        )
+
+
+def _consume_pkce_state(state: str, provider: str) -> PendingPkceAuthorization:
+    """一次性取出并校验 state；缺失/不匹配/过期/重放均返回 400。"""
+    key = str(state or "").strip()
+    if not key:
+        raise AppError(400, "oauth_state_missing", "PKCE 回调缺少 state 参数")
+    now = time.time()
+    with _PENDING_PKCE_LOCK:
+        _purge_expired_pkce(now)
+        pending = _PENDING_PKCE.pop(key, None)
+    if pending is None:
+        raise AppError(400, "oauth_state_invalid", "state 无效、已使用或已过期")
+    if pending.provider != provider:
+        raise AppError(400, "oauth_state_mismatch", "state 与当前供应商不匹配")
+    return pending
 
 
 # 内置 Provider 使用各官方 CLI 公开的客户端 ID（可被环境变量覆盖），
@@ -173,6 +232,14 @@ def start_pkce_authorization(provider_id: str, redirect_uri: str = "") -> dict[s
         raise AppError(400, "oauth_redirect_missing", "PKCE 流程需要 redirect_uri")
     verifier, challenge = generate_pkce_pair()
     state = secrets.token_urlsafe(24)
+    # 服务端保存 state→(provider, verifier, redirect_uri)，exchange 时一次性校验，
+    # 防止攻击者用伪造 state 的回调做登录 CSRF 或替换授权码。
+    _remember_pkce_state(
+        state,
+        provider=spec.id,
+        code_verifier=verifier,
+        redirect_uri=redirect,
+    )
     return {
         "provider": spec.id,
         "authorize_url": build_pkce_authorize_url(
@@ -192,13 +259,16 @@ def start_pkce_authorization(provider_id: str, redirect_uri: str = "") -> dict[s
 
 
 async def _post_form(url: str, data: dict[str, str]) -> dict[str, Any]:
-    """向 OAuth 端点提交表单并解析 JSON；测试通过 monkeypatch 本函数模拟上游。"""
+    """向 OAuth 端点提交表单并解析 JSON；测试通过 monkeypatch 本函数模拟上游。
+
+    复用 #12 收口的进程级共享客户端：继承其 trust_env/代理与连接池配置，
+    同时用较短的请求级超时避免登录流程被长连接拖住。
+    """
     headers = {
         "Accept": "application/json",
         "Content-Type": "application/x-www-form-urlencoded",
     }
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        response = await client.post(url, data=data, headers=headers)
+    response = await get_http_client().post(url, data=data, headers=headers, timeout=30.0)
     try:
         payload = response.json()
     except ValueError as exc:
@@ -358,10 +428,11 @@ async def exchange_pkce_code(
     provider_id: str,
     *,
     code: str,
-    code_verifier: str,
+    state: str,
+    code_verifier: str = "",
     redirect_uri: str = "",
 ) -> OAuthToken:
-    """用授权码 + code_verifier 换取令牌。"""
+    """用授权码 + 一次性 state 换取令牌（state 防止登录 CSRF/回调伪造）。"""
     spec = get_oauth_provider(provider_id)
     if spec.flow != "pkce":
         raise AppError(
@@ -369,16 +440,25 @@ async def exchange_pkce_code(
             "oauth_flow_unsupported",
             f"供应商 {spec.id} 不支持 PKCE 授权码流程",
         )
+    # 先消费 state：即使后续兑换失败也不允许同一 state 被重放。
+    pending = _consume_pkce_state(state, spec.id)
     auth_code = str(code or "").strip()
-    verifier = str(code_verifier or "").strip()
-    if not auth_code or not verifier:
-        raise AppError(400, "oauth_code_missing", "code 与 code_verifier 均不能为空")
+    if not auth_code:
+        raise AppError(400, "oauth_code_missing", "授权码 code 不能为空")
+    submitted_verifier = str(code_verifier or "").strip()
+    if submitted_verifier and submitted_verifier != pending.code_verifier:
+        raise AppError(
+            400,
+            "oauth_code_verifier_mismatch",
+            "code_verifier 与发起授权时不一致",
+        )
+    # code_verifier 与 redirect_uri 以服务端保存的为准，客户端无法替换。
     data = {
         "grant_type": "authorization_code",
         "code": auth_code,
-        "code_verifier": verifier,
+        "code_verifier": pending.code_verifier,
         "client_id": spec.client_id,
-        "redirect_uri": (redirect_uri or spec.redirect_uri).strip(),
+        "redirect_uri": (pending.redirect_uri or redirect_uri or spec.redirect_uri).strip(),
     }
     data.update(dict(spec.token_extra_params))
     payload = await _post_form(spec.token_url, data)
@@ -393,6 +473,8 @@ async def exchange_pkce_code(
 
 # 同一 (事件循环, 持久化行/Provider) 只允许一个刷新在飞，避免并发请求
 # 各自构造的 OAuthTokenProvider 同时刷新消耗一次性 refresh_token。
+# 注：键数量等于「事件循环 × Provider」组合数，单进程生产环境规模很小，
+# 暂不主动回收（复审建议留待后续按 loop 关闭钩子清理）。
 _REFRESH_LOCKS: dict[tuple[int, str], asyncio.Lock] = {}
 _REFRESH_LOCKS_GUARD = threading.Lock()
 

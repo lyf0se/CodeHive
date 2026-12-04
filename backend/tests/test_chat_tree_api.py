@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from pathlib import Path
@@ -168,6 +169,37 @@ async def test_branch_summary_falls_back_when_llm_fails(
     assert summary_entry.payload["generated_by"] == "fallback"
     assert "分支切换摘要（确定性生成）" in summary_entry.payload["summary"]
     assert b1_id in {entry.id for entry in reloaded.tree.entries}
+
+
+async def test_branch_switch_is_serialized_per_conversation(
+    db_session, workspace, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """并发切换同一会话必须串行执行，避免 branch_cursor/摘要节点交错写入。"""
+    conversation = await _conversation(db_session, workspace.id)
+    store, u1_id, b1_id = _seed_branching_tree(tmp_path, conversation.id)
+    a1_id = next(
+        entry.id
+        for entry in store.tree.entries
+        if entry.kind == "message" and entry.id not in {u1_id, b1_id}
+    )
+    gate = {"active": 0, "max": 0}
+
+    async def slow_summary(segment):
+        gate["active"] += 1
+        gate["max"] = max(gate["max"], gate["active"])
+        await asyncio.sleep(0.05)
+        gate["active"] -= 1
+        return "串行摘要", "fallback"
+
+    monkeypatch.setattr(tree_service, "_generate_branch_summary", slow_summary)
+
+    results = await asyncio.gather(
+        switch_conversation_branch(db_session, workspace.id, conversation.id, a1_id, summary=True),
+        switch_conversation_branch(db_session, workspace.id, conversation.id, u1_id, summary=True),
+    )
+
+    assert gate["max"] == 1
+    assert all(item["summary_added"] for item in results)
 
 
 async def test_branch_switch_rejects_unknown_entry_and_foreign_conversation(

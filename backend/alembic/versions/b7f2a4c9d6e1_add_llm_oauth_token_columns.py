@@ -1,7 +1,12 @@
 """新增 ai_settings 的 OAuth 登录令牌持久化列
 
+依赖 s3-b 分支的迁移 ``2d8e36e0f41d``（messages 缓存/费用列）：
+按评审约定的「先 s3-b 后 s3-d」合并顺序，把本迁移接在其后形成单链，
+避免二者同时以 ``a8e3d9c1f206`` 为父节点产生双 head。
+单独检出本分支时 ``alembic`` 需要 s3-b 的迁移文件同时存在。
+
 Revision ID: b7f2a4c9d6e1
-Revises: a8e3d9c1f206
+Revises: 2d8e36e0f41d
 Create Date: 2026-12-04 10:00:00.000000
 
 """
@@ -14,7 +19,7 @@ from alembic import op
 
 # Alembic 修订标识
 revision: str = "b7f2a4c9d6e1"
-down_revision: Union[str, Sequence[str], None] = "a8e3d9c1f206"
+down_revision: Union[str, Sequence[str], None] = "2d8e36e0f41d"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

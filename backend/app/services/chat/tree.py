@@ -8,7 +8,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
 import uuid
 from pathlib import Path
 
@@ -34,6 +36,22 @@ BRANCH_SUMMARY_FOCUS = (
     "关键文件与符号、已尝试但失败的方案，以及对后续继续有价值的结论；"
     "不要把它当作当前主线，也不要编造未出现过的内容。"
 )
+
+# 会话级分支切换锁：同一进程内把“读取游标 → 生成摘要 → 写游标/摘要节点”
+# 串行化，避免两次切换交错写出互相覆盖的 branch_cursor。
+# 多进程部署仍依赖各自进程锁，跨进程写竞争由 JSONL append-only 语义兜底。
+_BRANCH_LOCKS: dict[tuple[int, str], asyncio.Lock] = {}
+_BRANCH_LOCKS_GUARD = threading.Lock()
+
+
+def _conversation_branch_lock(conversation_id: uuid.UUID) -> asyncio.Lock:
+    key = (id(asyncio.get_running_loop()), str(conversation_id))
+    with _BRANCH_LOCKS_GUARD:
+        lock = _BRANCH_LOCKS.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            _BRANCH_LOCKS[key] = lock
+        return lock
 
 
 def _truncate(text: str, limit: int = PREVIEW_MAX_CHARS) -> str:
@@ -198,7 +216,21 @@ async def switch_conversation_branch(
     target_id = str(entry_id or "").strip()
     if not target_id:
         raise AppError(400, "invalid_entry_id", "entry_id 不能为空")
+    async with _conversation_branch_lock(conversation_id):
+        return await _switch_branch_locked(
+            db, workspace_id, conversation_id, target_id, summary=summary
+        )
 
+
+async def _switch_branch_locked(
+    db: AsyncSession,
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    target_id: str,
+    *,
+    summary: bool,
+) -> dict[str, object]:
+    """持有会话级分支锁后的实际切换逻辑。"""
     store = await _load_store(db, workspace_id, conversation_id)
     # 运行中的 AgentRuntime 持有自己的 SessionTree 与 JSONL 写句柄，
     # 此时切换分支会与后续追加写入竞争，明确拒绝而不是静默覆盖。
