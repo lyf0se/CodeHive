@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import shutil
+import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -24,7 +25,7 @@ from sqlalchemy import select
 
 from app.agent.extensions.api import Extension, ExtensionAPI, ExtensionContext
 from app.agent.tools.base import ToolDefinition, ToolExecutionResult
-from app.agent.tools.file_editing import file_write_locks
+from app.agent.tools.file_editing import atomic_write_bytes, file_write_locks
 from app.ai.types import ToolCallBlock, ToolResultBlock
 from app.core.db import SessionLocal
 from app.core.security import (
@@ -40,7 +41,12 @@ from app.kb.explore import explore as kb_explore
 from app.kb.freshness import FreshnessReport, check_files as kb_check_files
 from app.kb.gitignore import GitIgnoreMatcher
 from app.kb.hot_graph import _norm_path, get_hot_graph, get_index_scheduler
-from app.kb.patch import PatchError, apply_patch as apply_unified_patch, strip_code_fence
+from app.kb.patch import (
+    PatchError,
+    apply_patch as apply_unified_patch,
+    parse_unified_diff,
+    strip_code_fence,
+)
 from app.kb.retrieval import SEARCH_MODES, hybrid_search, pack_context
 from app.models.index import RepoFile
 
@@ -1014,7 +1020,15 @@ def _apply_star_patch_files(root: Path, patch_text: str) -> list[str]:
                 raise PatchError(f"update target does not exist: {rel}")
             raw_bytes = target.read_bytes()
             eol = "\r\n" if b"\r\n" in raw_bytes else "\n"
-            original = raw_bytes.decode("utf-8", errors="replace").splitlines()
+            # 严格 UTF-8 解码：非 UTF-8 文件禁止用 errors="replace" 解码后回写，
+            # 否则未命中 hunk 的非法字节会被替换符覆盖，造成静默数据损坏。
+            try:
+                original = raw_bytes.decode("utf-8").splitlines()
+            except UnicodeDecodeError as exc:
+                raise PatchError(
+                    f"patch target is not valid UTF-8: {rel} "
+                    f"(invalid byte sequence at offset {exc.start})"
+                ) from exc
             # 按 @@ 拆分多 hunk 块并依次匹配替换；兼容裸空行，纯 '+' hunk 在非空/多 hunk 场景按位置插入。
             hunks: list[list[str]] = []
             current_hunk: list[str] = []
@@ -1080,8 +1094,40 @@ def _apply_star_patch_files(root: Path, patch_text: str) -> list[str]:
             target.unlink(missing_ok=True)
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes((content or "").encode("utf-8"))
+            # 同目录临时文件 + os.replace：所有 hunk 校验通过后才逐文件原子替换
+            atomic_write_bytes(target, (content or "").encode("utf-8"))
     return touched
+
+
+def _apply_unified_patch_atomically(root: Path, patch_text: str) -> list[str]:
+    """在临时目录副本上应用 unified diff，再把结果逐文件原子替换回工作区。
+
+    ``apply_patch`` 内部会直接写目标文件；这里先复制目标到临时副本，确保解析、
+    上下文校验与 hunks 应用全部成功后才用 ``os.replace`` 一次性替换真实文件，
+    失败时工作区保持零副作用，成功时也不会留下半截文件。
+    """
+    patches = parse_unified_diff(patch_text)
+    rel_paths = [patch.path for patch in patches]
+    with tempfile.TemporaryDirectory(prefix="codehive-patch-") as tmp_dir:
+        staging_root = Path(tmp_dir)
+        for rel in rel_paths:
+            source = resolve_within(root, rel)
+            if not source.is_file():
+                continue
+            staged_target = staging_root / rel
+            staged_target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, staged_target)
+
+        applied = apply_unified_patch(staging_root, patch_text)
+        for rel in applied:
+            staged_target = staging_root / rel
+            real_target = resolve_within(root, rel)
+            if staged_target.is_file():
+                real_target.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_bytes(real_target, staged_target.read_bytes())
+            else:
+                real_target.unlink(missing_ok=True)
+    return applied
 
 
 async def _exec_apply_patch(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
@@ -1127,8 +1173,8 @@ async def _exec_apply_patch(args: dict[str, Any], ctx: ExtensionContext) -> Tool
             if "*** Begin Patch" in cleaned:
                 applied = _apply_star_patch_files(root, cleaned)
             else:
-                applied = apply_unified_patch(root, cleaned)
-    except (PatchError, PathEscapeError, PermissionError, ValueError) as exc:
+                applied = _apply_unified_patch_atomically(root, cleaned)
+    except (PatchError, PathEscapeError, PermissionError, ValueError, OSError) as exc:
         return ToolExecutionResult.error_json(str(exc))
 
     return ToolExecutionResult.ok_json(

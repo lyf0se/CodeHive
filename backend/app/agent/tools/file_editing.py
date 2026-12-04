@@ -11,10 +11,14 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import heapq
 import os
 import re
+import stat
+import tempfile
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
+from contextvars import ContextVar
 
 _SIMILARITY_THRESHOLD = 0.35
 _CONTEXT_LINES = 2
@@ -22,6 +26,14 @@ _MAX_SNIPPET_CHARS = 800
 _TRUNCATION_SUFFIX = "\n... (truncated)"
 _EXHAUSTIVE_SCAN_LINE_LIMIT = 400
 _MAX_CANDIDATE_WINDOWS = 80
+
+# 多块编辑安全阈值：块数上限防止一次请求展开过多匹配扫描；
+# 内容体积上限防止 replace_all 在多块之间指数放大导致 OOM；
+# 命中数上限防止超大命中集合在重叠检测前被完整枚举并两两比较。
+MAX_EDIT_BLOCKS = 100
+MAX_EDIT_CONTENT_BYTES = 5 * 1024 * 1024
+MAX_EDIT_MATCH_HITS = 10_000
+MAX_TOTAL_EDIT_SPANS = 50_000
 
 # 智能引号 / 破折号 / 特殊空格到 ASCII 的长度不变映射：
 # 长度为 1 对 1，归一后的匹配偏移可以安全回写到原文，避免改写未命中行的字符。
@@ -61,6 +73,13 @@ _UNICODE_MATCH_TRANSLATION = str.maketrans(
 # 进程内文件写锁表：键为 (事件循环 id, 规范化绝对路径)，值为 (锁, 引用计数)。
 _FILE_WRITE_LOCKS: dict[tuple[int, str], tuple[asyncio.Lock, int]] = {}
 
+# 当前任务已持有的写锁集合，元素为 (规范化路径, 任务 id)。
+# 绑定任务 id 是为了支持同一任务内的嵌套重入，同时避免父任务持锁时创建的子任务
+# 继承上下文后被误判为“已持锁”而绕过互斥。
+_HELD_WRITE_LOCKS: ContextVar[frozenset[tuple[str, int]]] = ContextVar(
+    "codehive_held_write_locks", default=frozenset()
+)
+
 
 def _lock_key(path: str | os.PathLike[str]) -> str:
     """生成写锁键：realpath 解析符号链接别名后再做大小写归一。
@@ -76,9 +95,20 @@ async def file_write_lock(path: str | os.PathLike[str]) -> AsyncIterator[None]:
 
     锁按事件循环隔离，避免 pytest 等场景下跨事件循环复用同一把锁；
     引用计数归零后自动回收，长时间运行不会累积路径键。
+
+    同一 asyncio 任务内对同一路径的嵌套获取是可重入的（直接放行，不会自锁死）；
+    父任务持锁期间创建的子任务不视为重入，仍需排队等待。
     """
     loop = asyncio.get_running_loop()
     key = (id(loop), _lock_key(path))
+    current_task = asyncio.current_task()
+    holder = (key[1], id(current_task) if current_task is not None else id(loop))
+    held = _HELD_WRITE_LOCKS.get()
+    if holder in held:
+        # 当前任务已持有同一把锁，直接放行，由最外层负责释放
+        yield
+        return
+
     entry = _FILE_WRITE_LOCKS.get(key)
     if entry is None:
         entry = (asyncio.Lock(), 0)
@@ -86,7 +116,11 @@ async def file_write_lock(path: str | os.PathLike[str]) -> AsyncIterator[None]:
     _FILE_WRITE_LOCKS[key] = (lock, refs + 1)
     try:
         async with lock:
-            yield
+            token = _HELD_WRITE_LOCKS.set(held | {holder})
+            try:
+                yield
+            finally:
+                _HELD_WRITE_LOCKS.reset(token)
     finally:
         current = _FILE_WRITE_LOCKS.get(key)
         if current is not None:
@@ -95,6 +129,43 @@ async def file_write_lock(path: str | os.PathLike[str]) -> AsyncIterator[None]:
                 _FILE_WRITE_LOCKS.pop(key, None)
             else:
                 _FILE_WRITE_LOCKS[key] = (current_lock, current_refs - 1)
+
+
+def atomic_write_bytes(path: str | os.PathLike[str], data: bytes) -> None:
+    """同目录临时文件 + ``os.replace`` 原子落盘。
+
+    写入过程先落到目标同目录的临时文件并 ``fsync``，完成后一次性替换目标；
+    进程中断或写入失败只会留下临时文件（本函数负责清理），不会产生半截文件。
+    已存在文件沿用原权限位，新文件使用常见默认权限 ``0o644``。
+    """
+    target = os.fspath(path)
+    directory = os.path.dirname(os.path.abspath(target)) or os.curdir
+    fd, temp_path = tempfile.mkstemp(
+        prefix=f".{os.path.basename(target)}.",
+        suffix=".tmp",
+        dir=directory,
+    )
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            mode = stat.S_IMODE(os.stat(target).st_mode)
+        except OSError:
+            mode = 0o644
+        try:
+            os.chmod(temp_path, mode)
+        except OSError:
+            # Windows 上 chmod 能力有限，权限保持失败不应阻断写入
+            pass
+        os.replace(temp_path, target)
+    except BaseException:
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
+        raise
 
 
 @asynccontextmanager
@@ -181,6 +252,91 @@ def _format_line_list(lines: Sequence[int]) -> str:
     if len(lines) == 1:
         return f"line {lines[0]}"
     return f"lines {', '.join(str(line) for line in lines)}"
+
+
+def _encoded_len(text: str) -> int:
+    """返回文本的 UTF-8 字节长度（与落盘体积口径一致）。"""
+    return len(text.encode("utf-8"))
+
+
+def _raise_if_content_too_large(projected_bytes: int, *, path: str, context: str) -> None:
+    """替换真正构建结果前预检体积，超限立即失败，避免先分配巨大字符串再检查。"""
+    if projected_bytes <= MAX_EDIT_CONTENT_BYTES:
+        return
+    target = f"{path!r}" if path else "content"
+    raise EditMatchError(
+        f"edited content exceeds 5 MiB safety limit: {context} would grow {target} to "
+        f"{projected_bytes} bytes. Reduce replace_all scope or new_string size.",
+        path=path,
+        reason="content_too_large",
+    )
+
+
+def _raise_too_many_matches(*, path: str, limit: int, detail: str = "") -> None:
+    """命中数超过安全上限时立即失败，避免枚举与比较超大区间集合耗尽内存。"""
+    target = f"{path!r}" if path else "the target content"
+    suffix = f" ({detail})" if detail else ""
+    raise EditMatchError(
+        f"edit matches exceed the safety limit of {limit} hits in {target}{suffix}; "
+        "this edit could exhaust memory. Provide a longer old_string with more surrounding "
+        "context, split the change into smaller edits, or avoid replace_all for this pattern.",
+        path=path,
+        reason="too_many_matches",
+    )
+
+
+def _enforce_exact_growth(
+    content: str,
+    target_old: str,
+    target_new: str,
+    hits: int,
+    *,
+    path: str,
+    max_bytes: int | None,
+) -> None:
+    """精确子串替换前按命中次数预估输出体积。"""
+    if max_bytes is None or hits <= 0:
+        return
+    projected = _encoded_len(content) + hits * (_encoded_len(target_new) - _encoded_len(target_old))
+    if projected > max_bytes:
+        _raise_if_content_too_large(projected, path=path, context="edit")
+
+
+def _project_line_replacement_bytes(
+    content_lines: Sequence[str],
+    replacements: Sequence[tuple[int, int, list[str]]],
+    *,
+    eol: str,
+    has_trailing_nl: bool,
+) -> int:
+    """按行窗口替换列表精确预估结果字节数（含换行符）。"""
+    eol_bytes = _encoded_len(eol)
+    total = sum(_encoded_len(line) for line in content_lines)
+    total += (max(0, len(content_lines) - 1) + (1 if has_trailing_nl else 0)) * eol_bytes
+    for start, end, new_lines in replacements:
+        removed = sum(_encoded_len(line) for line in content_lines[start:end])
+        added = sum(_encoded_len(line) for line in new_lines)
+        total += added - removed + (len(new_lines) - (end - start)) * eol_bytes
+    return max(total, 0)
+
+
+def _enforce_line_replacements(
+    content_lines: Sequence[str],
+    replacements: Sequence[tuple[int, int, list[str]]],
+    *,
+    eol: str,
+    has_trailing_nl: bool,
+    path: str,
+    max_bytes: int | None,
+) -> None:
+    """按行窗口替换前预检输出体积上限。"""
+    if max_bytes is None:
+        return
+    projected = _project_line_replacement_bytes(
+        content_lines, replacements, eol=eol, has_trailing_nl=has_trailing_nl
+    )
+    if projected > max_bytes:
+        _raise_if_content_too_large(projected, path=path, context="edit")
 
 
 def _detect_eol(content: str) -> tuple[str, bool]:
@@ -337,6 +493,65 @@ def _format_multi_match_error(
     )
 
 
+def _scan_offsets(
+    content: str,
+    needle: str,
+    *,
+    max_hits: int | None = None,
+    path: str = "",
+) -> list[int]:
+    """扫描 ``needle`` 在 ``content`` 中的非重叠命中起点。
+
+    ``max_hits`` 非空时，命中数超过上限立即抛出 ``too_many_matches``，
+    避免为病态输入（如 5 MiB 文件里 ``old_string="a"``）构造巨型偏移列表。
+    """
+    offsets: list[int] = []
+    pos = 0
+    step = len(needle)
+    while True:
+        idx = content.find(needle, pos)
+        if idx == -1:
+            break
+        offsets.append(idx)
+        if max_hits is not None and len(offsets) > max_hits:
+            _raise_too_many_matches(path=path, limit=max_hits)
+        pos = idx + step
+    return offsets
+
+
+def _replace_at_offsets(
+    content: str,
+    offsets: Sequence[int],
+    span_len: int,
+    replacement: str,
+) -> str:
+    """按升序非重叠偏移一次性拼装替换结果，避免逐次切片造成 O(hits × size) 复制。"""
+    parts: list[str] = []
+    cursor = 0
+    for idx in offsets:
+        parts.append(content[cursor:idx])
+        parts.append(replacement)
+        cursor = idx + span_len
+    parts.append(content[cursor:])
+    return "".join(parts)
+
+
+def _resolve_exact_target_old(
+    content: str,
+    old_string: str,
+    *,
+    eol: str,
+    is_uniform_eol: bool,
+) -> str:
+    """当文件换行统一时，兼容模型传入的 LF/CRLF 差异。"""
+    target_old = old_string
+    if target_old not in content and is_uniform_eol and "\n" in content:
+        adapted_old = _normalize_eol(old_string, eol)
+        if adapted_old in content:
+            target_old = adapted_old
+    return target_old
+
+
 def _try_exact_replace(
     content: str,
     old_string: str,
@@ -346,38 +561,33 @@ def _try_exact_replace(
     path: str,
     eol: str,
     is_uniform_eol: bool,
+    max_bytes: int | None = None,
 ) -> str | None:
     """Level 1：精确子串匹配；当文件换行统一时兼容模型传入的换行符差异。"""
-    target_old = old_string
-    if target_old not in content and is_uniform_eol and "\n" in content:
-        adapted_old = _normalize_eol(old_string, eol)
-        if adapted_old in content:
-            target_old = adapted_old
-
-    offsets: list[int] = []
-    pos = 0
-    step = len(target_old)
-    while True:
-        idx = content.find(target_old, pos)
-        if idx == -1:
-            break
-        offsets.append(idx)
-        pos = idx + step
-
-    if not offsets:
+    target_old = _resolve_exact_target_old(
+        content, old_string, eol=eol, is_uniform_eol=is_uniform_eol
+    )
+    # 先用 C 级 count 获得非重叠命中数：replace_all 无需枚举偏移，
+    # 可在构建结果前按命中数完成体积预检，命中量再大也不会产生偏移列表。
+    hits = content.count(target_old)
+    if hits == 0:
         return None
 
     # 若原文件自身带有换行符，则统一新片段的换行风格，避免 CRLF 文件混入孤立 \n
     target_new = _normalize_eol(new_string, eol) if "\n" in content else new_string
-    if len(offsets) == 1:
+    if hits == 1:
+        _enforce_exact_growth(content, target_old, target_new, 1, path=path, max_bytes=max_bytes)
         return content.replace(target_old, target_new, 1)
     if replace_all:
+        _enforce_exact_growth(content, target_old, target_new, hits, path=path, max_bytes=max_bytes)
         return content.replace(target_old, target_new)
 
+    # 多处命中且未开启 replace_all：最多枚举上限内的起点用于歧义诊断
+    offsets = _scan_offsets(content, target_old, max_hits=MAX_EDIT_MATCH_HITS, path=path)
     candidate_lines = tuple(dict.fromkeys(content.count("\n", 0, idx) + 1 for idx in offsets))
     raise _format_multi_match_error(
         path=path,
-        count=len(offsets),
+        count=hits,
         candidate_lines=candidate_lines,
         reason="multiple_exact_matches",
     )
@@ -392,6 +602,7 @@ def _try_normalized_exact_replace(
     path: str,
     eol: str,
     is_uniform_eol: bool,
+    max_bytes: int | None = None,
 ) -> str | None:
     """Level 1.5：BOM / 智能标点归一后的精确子串匹配。
 
@@ -410,37 +621,97 @@ def _try_normalized_exact_replace(
     if not normalized_old:
         return None
 
-    offsets: list[int] = []
-    pos = 0
-    step = len(normalized_old)
-    while True:
-        idx = normalized_content.find(normalized_old, pos)
-        if idx == -1:
-            break
-        offsets.append(idx)
-        pos = idx + step
-
-    if not offsets:
+    # 与精确匹配一致：先做无分配的计数，replace_all 超限可在枚举偏移前失败
+    hits = normalized_content.count(normalized_old)
+    if hits == 0:
         return None
 
     target_new = _normalize_eol(new_string, eol) if "\n" in content else new_string
-    if len(offsets) == 1:
-        idx = offsets[0]
+    if hits == 1:
+        idx = normalized_content.find(normalized_old)
+        if max_bytes is not None:
+            removed = _encoded_len(content[idx : idx + len(normalized_old)])
+            _raise_if_content_too_large(
+                _encoded_len(content) - removed + _encoded_len(target_new),
+                path=path,
+                context="edit",
+            )
         return content[:idx] + target_new + content[idx + len(normalized_old) :]
     if replace_all:
-        updated = content
-        for idx in reversed(offsets):
-            updated = updated[:idx] + target_new + updated[idx + len(normalized_old) :]
-        return updated
+        if hits > MAX_EDIT_MATCH_HITS:
+            _raise_too_many_matches(
+                path=path,
+                limit=MAX_EDIT_MATCH_HITS,
+                detail="replace_all on a unicode-normalized match",
+            )
+        offsets = _scan_offsets(
+            normalized_content,
+            normalized_old,
+            max_hits=MAX_EDIT_MATCH_HITS,
+            path=path,
+        )
+        if max_bytes is not None:
+            removed = sum(_encoded_len(content[idx : idx + len(normalized_old)]) for idx in offsets)
+            _raise_if_content_too_large(
+                _encoded_len(content) - removed + len(offsets) * _encoded_len(target_new),
+                path=path,
+                context="edit",
+            )
+        return _replace_at_offsets(content, offsets, len(normalized_old), target_new)
 
+    offsets = _scan_offsets(
+        normalized_content,
+        normalized_old,
+        max_hits=MAX_EDIT_MATCH_HITS,
+        path=path,
+    )
     candidate_lines = tuple(dict.fromkeys(content.count("\n", 0, idx) + 1 for idx in offsets))
     raise _format_multi_match_error(
         path=path,
-        count=len(offsets),
+        count=hits,
         candidate_lines=candidate_lines,
         reason="multiple_normalized_matches",
         qualifier="after unicode normalization",
     )
+
+
+def _find_trailing_ws_matches(
+    content_lines: Sequence[str],
+    old_lines: Sequence[str],
+    match_content_lines: Sequence[str] | None = None,
+    match_old_lines: Sequence[str] | None = None,
+    *,
+    max_hits: int | None = None,
+    path: str = "",
+) -> list[int]:
+    """忽略行尾空白进行非重叠滑动窗口匹配，返回命中的起始行下标。
+
+    ``max_hits`` 非空时命中数超限立即报错，避免构造超大窗口列表。
+    """
+    window_len = len(old_lines)
+    if window_len == 0 or window_len > len(content_lines):
+        return []
+    compare_content = match_content_lines if match_content_lines is not None else content_lines
+    compare_old = match_old_lines if match_old_lines is not None else old_lines
+    if len(compare_content) != len(content_lines) or len(compare_old) != window_len:
+        return []
+
+    content_rstripped = [line.rstrip() for line in compare_content]
+    old_rstripped = [line.rstrip() for line in compare_old]
+
+    matches: list[int] = []
+    idx = 0
+    limit = len(content_lines) - window_len
+    while idx <= limit:
+        if content_rstripped[idx : idx + window_len] == old_rstripped:
+            matches.append(idx)
+            if max_hits is not None and len(matches) > max_hits:
+                _raise_too_many_matches(path=path, limit=max_hits)
+            # 非重叠步进，与 Level 1 及 replace_all 语义保持一致
+            idx += window_len
+        else:
+            idx += 1
+    return matches
 
 
 def _try_trailing_ws_replace(
@@ -454,38 +725,34 @@ def _try_trailing_ws_replace(
     has_trailing_nl: bool,
     match_content_lines: Sequence[str] | None = None,
     match_old_lines: Sequence[str] | None = None,
+    max_bytes: int | None = None,
 ) -> str | None:
     """Level 2：忽略每行行尾空白进行非重叠滑动窗口匹配。
 
     ``match_*`` 允许在归一视图上比较，而替换始终落到原始 ``content_lines``。
     """
     window_len = len(old_lines)
-    if window_len == 0 or window_len > len(content_lines):
-        return None
-    compare_content = match_content_lines if match_content_lines is not None else content_lines
-    compare_old = match_old_lines if match_old_lines is not None else old_lines
-    if len(compare_content) != len(content_lines) or len(compare_old) != window_len:
-        return None
-
-    content_rstripped = [line.rstrip() for line in compare_content]
-    old_rstripped = [line.rstrip() for line in compare_old]
-
-    matches: list[int] = []
-    idx = 0
-    limit = len(content_lines) - window_len
-    while idx <= limit:
-        if content_rstripped[idx : idx + window_len] == old_rstripped:
-            matches.append(idx)
-            # 非重叠步进，与 Level 1 及 replace_all 语义保持一致
-            idx += window_len
-        else:
-            idx += 1
-
+    matches = _find_trailing_ws_matches(
+        content_lines,
+        old_lines,
+        match_content_lines,
+        match_old_lines,
+        max_hits=MAX_EDIT_MATCH_HITS,
+        path=path,
+    )
     if not matches:
         return None
 
     if len(matches) == 1 or replace_all:
         replacements = [(start, start + window_len, new_lines) for start in matches]
+        _enforce_line_replacements(
+            content_lines,
+            replacements,
+            eol=eol,
+            has_trailing_nl=has_trailing_nl,
+            path=path,
+            max_bytes=max_bytes,
+        )
         return _apply_line_replacements(
             content_lines,
             replacements,
@@ -506,6 +773,9 @@ def _try_trailing_ws_replace(
 def _find_indent_matches(
     content_lines: list[str],
     old_lines: list[str],
+    *,
+    max_hits: int | None = None,
+    path: str = "",
 ) -> tuple[str, list[tuple[int, str]]]:
     """在原文行中查找与 ``old_lines`` 相对缩进结构一致的非重叠窗口。"""
     window_len = len(old_lines)
@@ -531,11 +801,46 @@ def _find_indent_matches(
             win_common, win_dedented = _dedent_lines(window)
             if win_dedented == old_dedented:
                 matches.append((idx, win_common))
+                if max_hits is not None and len(matches) > max_hits:
+                    _raise_too_many_matches(path=path, limit=max_hits)
                 idx += window_len
                 continue
         idx += 1
 
     return old_common, matches
+
+
+def _resolve_indent_matches(
+    compare_content: Sequence[str],
+    compare_old: Sequence[str],
+    *,
+    max_hits: int | None = None,
+    path: str = "",
+) -> tuple[str, list[tuple[int, str]], int, int, int]:
+    """查找缩进归一化匹配，并在无命中时应用首尾空行兜底。
+
+    返回 ``(old_common, matches, effective_old_len, lead_removed, tail_removed)``。
+    """
+    old_common, matches = _find_indent_matches(
+        compare_content, compare_old, max_hits=max_hits, path=path
+    )
+    effective_old_len = len(compare_old)
+    lead_removed = 0
+    tail_removed = 0
+
+    if not matches:
+        # 兜底：若模型在 old_string 首尾多写了空行，去掉首尾空行后再尝试一次缩进匹配
+        trimmed_old, lead_removed, tail_removed = _strip_edge_blank_lines(list(compare_old))
+        if trimmed_old and len(trimmed_old) < len(compare_old):
+            old_common, matches = _find_indent_matches(
+                compare_content, trimmed_old, max_hits=max_hits, path=path
+            )
+            if matches:
+                effective_old_len = len(trimmed_old)
+            else:
+                lead_removed = 0
+                tail_removed = 0
+    return old_common, matches, effective_old_len, lead_removed, tail_removed
 
 
 def _try_indent_replace(
@@ -549,6 +854,7 @@ def _try_indent_replace(
     has_trailing_nl: bool,
     match_content_lines: Sequence[str] | None = None,
     match_old_lines: Sequence[str] | None = None,
+    max_bytes: int | None = None,
 ) -> str | None:
     """Level 3：缩进归一化匹配，并按目标真实缩进重新对齐回写 ``new_lines``。
 
@@ -559,20 +865,15 @@ def _try_indent_replace(
     if len(compare_content) != len(content_lines) or len(compare_old) != len(old_lines):
         return None
 
-    old_common, matches = _find_indent_matches(compare_content, compare_old)
-    effective_old_len = len(old_lines)
+    old_common, matches, effective_old_len, lead_removed, tail_removed = _resolve_indent_matches(
+        compare_content,
+        compare_old,
+        max_hits=MAX_EDIT_MATCH_HITS,
+        path=path,
+    )
     effective_new_lines = list(new_lines)
-
-    if not matches:
-        # 兜底：若模型在 old_string 首尾多写了空行，去掉首尾空行后再尝试一次缩进匹配
-        trimmed_old, lead_removed, tail_removed = _strip_edge_blank_lines(list(compare_old))
-        if trimmed_old and len(trimmed_old) < len(compare_old):
-            old_common, matches = _find_indent_matches(compare_content, trimmed_old)
-            if matches:
-                effective_old_len = len(trimmed_old)
-                effective_new_lines = _trim_blank_edges(
-                    effective_new_lines, lead_removed, tail_removed
-                )
+    if matches and effective_old_len != len(old_lines):
+        effective_new_lines = _trim_blank_edges(effective_new_lines, lead_removed, tail_removed)
 
     if not matches:
         return None
@@ -586,6 +887,14 @@ def _try_indent_replace(
             )
             for start, win_common in matches
         ]
+        _enforce_line_replacements(
+            content_lines,
+            replacements,
+            eol=eol,
+            has_trailing_nl=has_trailing_nl,
+            path=path,
+            max_bytes=max_bytes,
+        )
         return _apply_line_replacements(
             content_lines,
             replacements,
@@ -770,6 +1079,7 @@ def _fuzzy_replace_body(
     replace_all: bool,
     path: str,
     use_normalized: bool,
+    max_bytes: int | None = None,
 ) -> str:
     """在原始或 Unicode 归一视图上执行四级匹配流水线。"""
     eol, is_uniform_eol = _detect_eol(content)
@@ -784,6 +1094,7 @@ def _fuzzy_replace_body(
             path=path,
             eol=eol,
             is_uniform_eol=is_uniform_eol,
+            max_bytes=max_bytes,
         )
     else:
         exact_result = _try_exact_replace(
@@ -794,6 +1105,7 @@ def _fuzzy_replace_body(
             path=path,
             eol=eol,
             is_uniform_eol=is_uniform_eol,
+            max_bytes=max_bytes,
         )
     if exact_result is not None:
         return exact_result
@@ -820,6 +1132,7 @@ def _fuzzy_replace_body(
         has_trailing_nl=has_trailing_nl,
         match_content_lines=match_content_lines,
         match_old_lines=match_old_lines,
+        max_bytes=max_bytes,
     )
     if trailing_ws_result is not None:
         return trailing_ws_result
@@ -835,6 +1148,7 @@ def _fuzzy_replace_body(
         has_trailing_nl=has_trailing_nl,
         match_content_lines=match_content_lines,
         match_old_lines=match_old_lines,
+        max_bytes=max_bytes,
     )
     if indent_result is not None:
         return indent_result
@@ -850,18 +1164,23 @@ def fuzzy_replace(
     *,
     replace_all: bool = False,
     path: str = "",
+    max_bytes: int | None = None,
 ) -> str:
     """四级容错代码块替换引擎。
 
     按顺序依次尝试：精确匹配 → Unicode 归一匹配 → 忽略行尾空白匹配
     → 缩进与空白归一化匹配 → 诊断式失败提示。
     所有替换路径均严格保持原文件换行符风格（``\\r\\n`` vs ``\\n``）、末尾换行习惯
-    以及文件开头的 UTF-8 BOM。
+    以及文件开头的 UTF-8 BOM。``max_bytes`` 非空时，会在真正构建替换结果前按
+    命中次数预估输出体积，超限立即抛错，防止 ``replace_all`` 造成内存膨胀。
     """
     if not old_string:
         raise ValueError("old_string cannot be empty")
 
     bom, body = _split_bom(content)
+    # 文件已有 BOM 时，模型误带的 new_string 前导 BOM 不应再拼出一个双 BOM
+    if bom and new_string.startswith("﻿"):
+        new_string = new_string[1:]
 
     try:
         updated = _fuzzy_replace_body(
@@ -871,6 +1190,7 @@ def fuzzy_replace(
             replace_all=replace_all,
             path=path,
             use_normalized=False,
+            max_bytes=max_bytes,
         )
     except EditMatchError as original_error:
         # 多处命中等歧义不应通过归一化“绕过”，直接回传原始诊断
@@ -887,6 +1207,7 @@ def fuzzy_replace(
                 replace_all=replace_all,
                 path=path,
                 use_normalized=True,
+                max_bytes=max_bytes,
             )
         except EditMatchError as normalized_error:
             # 归一视图仍未命中时保留原始诊断，便于模型按真实内容修正
@@ -897,6 +1218,249 @@ def fuzzy_replace(
     return bom + updated
 
 
+def _line_start_offsets(text: str) -> list[int]:
+    """返回每行起始字符偏移，兼容 ``\\r\\n`` 与 ``\\n`` 混合换行。"""
+    starts = [0]
+    for match in re.finditer(r"\r\n|\n", text):
+        starts.append(match.end())
+    return starts
+
+
+def _line_window_span(
+    starts: Sequence[int],
+    text_length: int,
+    start: int,
+    end: int,
+) -> tuple[int, int]:
+    """把行窗口 ``[start, end)`` 映射为字符区间（包含窗口末尾换行符）。"""
+    span_start = starts[start] if start < len(starts) else text_length
+    span_end = starts[end] if end < len(starts) else text_length
+    return span_start, span_end
+
+
+def _find_edit_spans(
+    content: str,
+    old_string: str,
+    *,
+    path: str = "",
+) -> list[tuple[int, int]]:
+    """按 :func:`fuzzy_replace` 的匹配优先级返回 ``old_string`` 的命中字符区间。
+
+    区间坐标基于去掉文件头 BOM 后的原文；长度不变的 Unicode 归一映射可直接
+    映射回原文。未命中时抛出与 ``fuzzy_replace`` 一致的诊断异常。
+    """
+    _, body = _split_bom(content)
+    eol, is_uniform_eol = _detect_eol(body)
+
+    # Level 1：精确匹配（含 LF/CRLF 适配）
+    target_old = _resolve_exact_target_old(body, old_string, eol=eol, is_uniform_eol=is_uniform_eol)
+    offsets = _scan_offsets(body, target_old, max_hits=MAX_EDIT_MATCH_HITS, path=path)
+    if offsets:
+        return [(offset, offset + len(target_old)) for offset in offsets]
+
+    content_lines, _ = _split_lines_with_eol(body)
+    old_lines, _ = _split_lines_with_eol(old_string)
+    line_starts = _line_start_offsets(body)
+    body_len = len(body)
+
+    # Level 2：忽略行尾空白
+    starts = _find_trailing_ws_matches(
+        content_lines,
+        old_lines,
+        max_hits=MAX_EDIT_MATCH_HITS,
+        path=path,
+    )
+    if starts:
+        return [
+            _line_window_span(line_starts, body_len, start, start + len(old_lines))
+            for start in starts
+        ]
+
+    # Level 3：缩进归一化（含首尾空行兜底）
+    _, matches, effective_old_len, _, _ = _resolve_indent_matches(
+        content_lines,
+        old_lines,
+        max_hits=MAX_EDIT_MATCH_HITS,
+        path=path,
+    )
+    if matches:
+        return [
+            _line_window_span(line_starts, body_len, start, start + effective_old_len)
+            for start, _ in matches
+        ]
+
+    # 归一化第二遍：仅在归一确实改变文本时尝试，与 fuzzy_replace 保持一致
+    if _normalize_for_match(body) != body or _normalize_for_match(old_string) != old_string:
+        normalized_content = _normalize_for_match(body)
+        normalized_target_old = old_string
+        if normalized_target_old not in body and is_uniform_eol and "\n" in body:
+            normalized_target_old = _normalize_eol(old_string, eol)
+        normalized_old = _normalize_for_match(normalized_target_old)
+        if len(normalized_content) == len(body) and normalized_old:
+            offsets = _scan_offsets(
+                normalized_content,
+                normalized_old,
+                max_hits=MAX_EDIT_MATCH_HITS,
+                path=path,
+            )
+            if offsets:
+                return [(offset, offset + len(normalized_old)) for offset in offsets]
+
+        normalized_lines, _ = _split_lines_with_eol(normalized_content)
+        normalized_old_lines, _ = _split_lines_with_eol(normalized_old)
+        starts = _find_trailing_ws_matches(
+            content_lines,
+            old_lines,
+            normalized_lines,
+            normalized_old_lines,
+            max_hits=MAX_EDIT_MATCH_HITS,
+            path=path,
+        )
+        if starts:
+            return [
+                _line_window_span(line_starts, body_len, start, start + len(old_lines))
+                for start in starts
+            ]
+
+        _, matches, effective_old_len, _, _ = _resolve_indent_matches(
+            normalized_lines,
+            normalized_old_lines,
+            max_hits=MAX_EDIT_MATCH_HITS,
+            path=path,
+        )
+        if matches:
+            return [
+                _line_window_span(line_starts, body_len, start, start + effective_old_len)
+                for start, _ in matches
+            ]
+
+    raise _build_diagnostic_error(content_lines, old_lines, path=path)
+
+
+def _span_lines(body: str, spans: Sequence[tuple[int, int]]) -> tuple[int, ...]:
+    """把字符区间折算为去重后的 1-based 起始行号。"""
+    return tuple(sorted({body.count("\n", 0, start) + 1 for start, _ in spans}))
+
+
+def _normalize_for_containment(text: str, *, strip_bom: bool) -> str:
+    """把文本换行统一为 ``\\n``，用于检测 new_string 是否包含后续块的 old_string。"""
+    if strip_bom and text.startswith("﻿"):
+        text = text[1:]
+    return _normalize_eol(text, "\n")
+
+
+def _validate_independent_edits(
+    content: str,
+    blocks: Sequence[Mapping[str, object]],
+    *,
+    path: str,
+) -> None:
+    """校验多块编辑互不重叠、互不级联，避免顺序应用时悄悄改错。
+
+    1. 每块的 ``old_string`` 必须能独立命中原始文件（不允许依赖前一块插入的文本）；
+    2. 任意两块在原文中的命中区间不得重叠（交换/覆盖同一区域直接报错）；
+    3. 后续块的 ``old_string`` 不得出现在前一块的 ``new_string`` 中（级联/交换
+       可能让 ``replace_all`` 误改新插入的文本）。
+    """
+    bom, body = _split_bom(content)
+    total = len(blocks)
+    spans_per_block: list[list[tuple[int, int]]] = []
+    total_spans = 0
+
+    for index, block in enumerate(blocks):
+        old_string = str(block["old_string"])
+        try:
+            spans = _find_edit_spans(content, old_string, path=path)
+        except EditMatchError as exc:
+            if exc.reason != "not_found":
+                raise EditMatchError(
+                    f"edits[{index}] of {total} failed; no changes were written:\n{exc}",
+                    path=exc.path,
+                    reason=exc.reason,
+                    candidate_lines=exc.candidate_lines,
+                    closest_snippet=exc.closest_snippet,
+                ) from exc
+            raise EditMatchError(
+                f"edits[{index}] of {total} does not match the original file content; "
+                "no changes were written. Multi-block edits must be independent and cannot "
+                f"target text inserted or changed by an earlier block:\n{exc}",
+                path=exc.path,
+                reason=exc.reason,
+                candidate_lines=exc.candidate_lines,
+                closest_snippet=exc.closest_snippet,
+            ) from exc
+        spans_per_block.append(spans)
+        total_spans += len(spans)
+        if total_spans > MAX_TOTAL_EDIT_SPANS:
+            _raise_too_many_matches(
+                path=path,
+                limit=MAX_TOTAL_EDIT_SPANS,
+                detail="across all edit blocks",
+            )
+
+    def _raise_overlap(left: int, right: int) -> None:
+        left_lines = _format_line_list(_span_lines(body, spans_per_block[left]))
+        right_lines = _format_line_list(_span_lines(body, spans_per_block[right]))
+        target = f"{path!r}" if path else "the target content"
+        raise EditMatchError(
+            f"edits[{left}] and edits[{right}] of {total} target overlapping "
+            f"regions in {target} ({left_lines} vs {right_lines}). "
+            "Split them into separate edit_file calls or provide non-overlapping "
+            "old_string values.",
+            path=path,
+            reason="overlapping_edits",
+            candidate_lines=_span_lines(body, spans_per_block[left] + spans_per_block[right]),
+        )
+
+    # 全部区间按起点排序后单次扫描（O(H log H)），避免两两比较的 O(H^2)。
+    # 同一块的多个区间互不重叠，因此活动堆中同一块至多有一个区间。
+    events = [
+        (start, end, block_index)
+        for block_index, spans in enumerate(spans_per_block)
+        for start, end in spans
+    ]
+    events.sort(key=lambda item: (item[0], item[1]))
+    active: list[tuple[int, int]] = []  # (-end, block_index)
+    for start, end, block_index in events:
+        while active and -active[0][0] <= start:
+            heapq.heappop(active)
+        if active:
+            if active[0][1] != block_index:
+                _raise_overlap(active[0][1], block_index)
+            else:
+                # 防御块内区间重叠的异常输入：暂存同块区间，清理过期项后再判断
+                current_item = heapq.heappop(active)
+                while active and -active[0][0] <= start:
+                    heapq.heappop(active)
+                if active:
+                    _raise_overlap(active[0][1], block_index)
+                heapq.heappush(active, current_item)
+        heapq.heappush(active, (-end, block_index))
+
+    normalized_new = [
+        _normalize_for_containment(str(block["new_string"]), strip_bom=bool(bom))
+        for block in blocks
+    ]
+    normalized_old = [
+        _normalize_for_containment(str(block["old_string"]), strip_bom=False) for block in blocks
+    ]
+    for left in range(total):
+        for right in range(left + 1, total):
+            needle = normalized_old[right]
+            if not needle or needle not in normalized_new[left]:
+                continue
+            target = f"{path!r}" if path else "the target content"
+            raise EditMatchError(
+                f"edits[{right}].old_string also appears in edits[{left}].new_string in "
+                f"{target}; sequential application could rewrite text inserted by the "
+                "earlier block (cascade/swap). Split them into separate edit_file calls "
+                "and verify the final content.",
+                path=path,
+                reason="cascading_edits",
+                candidate_lines=_span_lines(body, spans_per_block[right]),
+            )
+
+
 def apply_edits(
     content: str,
     edits: Sequence[Mapping[str, object]],
@@ -905,16 +1469,19 @@ def apply_edits(
 ) -> str:
     """在内存中顺序应用多个编辑块，实现“全有或全无”的原子编辑。
 
-    任一块校验失败或匹配失败都会抛出带块序号的 :class:`EditMatchError`，
+    任一块校验失败、命中区间重叠/级联、或替换后体积超过 5 MiB 安全上限，
+    都会抛出带块序号的 :class:`EditMatchError`（参数格式错误为 ``ValueError``）；
     调用方此时不应把任何中间结果写回磁盘。全部成功才返回最终内容。
     """
     if isinstance(edits, (str, bytes, bytearray)) or not isinstance(edits, Sequence):
         raise ValueError("edits must be an array of {old_string, new_string} objects")
     if not edits:
         raise ValueError("edits must contain at least one replacement")
+    if len(edits) > MAX_EDIT_BLOCKS:
+        raise ValueError(f"edits supports at most {MAX_EDIT_BLOCKS} blocks, got {len(edits)}")
 
     total = len(edits)
-    current = content
+    blocks: list[dict[str, object]] = []
     for index, edit in enumerate(edits):
         if not isinstance(edit, Mapping):
             raise ValueError(f"edits[{index}] must be an object")
@@ -924,14 +1491,28 @@ def apply_edits(
             raise ValueError(f"edits[{index}].old_string is required and cannot be empty")
         if not isinstance(new_string, str):
             raise ValueError(f"edits[{index}].new_string is required")
-        replace_all = _coerce_bool(edit.get("replace_all", False))
+        blocks.append(
+            {
+                "old_string": old_string,
+                "new_string": new_string,
+                "replace_all": _coerce_bool(edit.get("replace_all", False)),
+            }
+        )
+
+    # 多块编辑先做独立性与重叠校验，避免顺序应用产生难以察觉的错改
+    if total > 1:
+        _validate_independent_edits(content, blocks, path=path)
+
+    current = content
+    for index, block in enumerate(blocks):
         try:
             current = fuzzy_replace(
                 current,
-                old_string,
-                new_string,
-                replace_all=replace_all,
+                str(block["old_string"]),
+                str(block["new_string"]),
+                replace_all=bool(block["replace_all"]),
                 path=path,
+                max_bytes=MAX_EDIT_CONTENT_BYTES,
             )
         except EditMatchError as exc:
             location = f" in {path!r}" if path else ""
@@ -942,4 +1523,11 @@ def apply_edits(
                 candidate_lines=exc.candidate_lines,
                 closest_snippet=exc.closest_snippet,
             ) from exc
+        if _encoded_len(current) > MAX_EDIT_CONTENT_BYTES:
+            raise EditMatchError(
+                f"edits[{index}] of {total} would produce content larger than the 5 MiB "
+                "safety limit; no changes were written.",
+                path=path,
+                reason="content_too_large",
+            )
     return current
