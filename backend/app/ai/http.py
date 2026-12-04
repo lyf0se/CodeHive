@@ -29,8 +29,12 @@ _lock = asyncio.Lock()
 _DEFAULT_TIMEOUT = 120.0
 DEFAULT_MAX_RETRY_DELAY_S = 60.0
 
-# 匹配 URL userinfo 段（scheme:// 与 @ 之间的账密）；替换为 ***@ 保留主机可读性。
-_CREDENTIAL_URL_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*://)([^/@\s]+)@")
+# 匹配 URL userinfo 段（scheme:// 与 @ 之间的账密）；用户名允许为空
+# （如 ``http://:pass@host``），统一替换为 ``***@`` 保留主机可读性。
+# 使用固定宽度 lookbehind 锚定 ``://``：旧写法把 scheme 前缀放进正则，对不含
+# ``://`` 的长字母串会在每个起始位置回溯扫描整段，退化为 O(n²)
+# （128 KB 需十余秒）；lookbehind 版本对 2 MiB 文本约 15ms。
+URL_USERINFO_RE = re.compile(r"(?i)(?<=://)(?:[^/\s:@]*:[^/\s@]*|[^/\s:@]+)@")
 _VALID_PROXY_SCHEMES = frozenset({"http", "https", "socks5", "socks5h"})
 
 # Anthropic 1h 缓存断点对应的官方 beta 标记；第三方兼容代理可能因未知 beta 报错，
@@ -39,8 +43,11 @@ ANTHROPIC_EXTENDED_CACHE_TTL_BETA = "extended-cache-ttl-2025-04-11"
 
 
 def redact_url_credentials(value: Any) -> str:
-    """脱敏文本中的 URL 账密（代理密码不得进入日志或错误消息）。"""
-    return _CREDENTIAL_URL_RE.sub(r"\1***@", str(value))
+    """脱敏文本中的 URL 账密（代理密码不得进入日志或错误消息）。
+
+    security.redact_secrets 与 stream 的错误文案共用本函数，确保三方口径一致。
+    """
+    return URL_USERINFO_RE.sub("***@", str(value))
 
 
 def is_official_anthropic_endpoint(base_url: Any) -> bool:

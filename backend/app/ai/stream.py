@@ -38,6 +38,7 @@ from app.ai.http import (
     merge_headers,
     parse_retry_after_s,
     payload_uses_cache_ttl,
+    redact_url_credentials,
     resolve_anthropic_cache_ttl,
     resolve_custom_headers,
     sanitize_outbound_text,
@@ -69,10 +70,6 @@ logger = logging.getLogger(__name__)
 
 _ANTHROPIC_VERSION = "2023-06-01"
 _RETRYABLE_STATUS = frozenset({408, 409, 429, 500, 502, 503, 504, 520, 524, 525})
-
-# 异常文案里的 URL 用户信息（代理账密），例如 http://user:pass@proxy:7890。
-# 固定宽度 lookbehind 锚定 ``://``（用户名可空），避免对长文本逐位置回溯。
-_URL_CREDENTIALS_RE = re.compile(r"(?i)(?<=://)(?:[^/\s:@]*:[^/\s@]*|[^/\s:@]+)@")
 
 # 兼容弱网关输出的 XML 风格工具调用兜底正则。
 _XML_TOOL_CALL_RE = re.compile(
@@ -346,11 +343,6 @@ def _endpoint(base_url: str, path: str) -> str:
     if base.endswith("/v1") and path.startswith("/v1/"):
         return f"{base}{path[3:]}"
     return f"{base}{path}"
-
-
-def redact_url_credentials(text: str) -> str:
-    """脱敏文本中的 URL 用户信息（代理账号密码），避免异常文案泄露凭证。"""
-    return _URL_CREDENTIALS_RE.sub("***@", str(text or ""))
 
 
 def _finalize_wire(

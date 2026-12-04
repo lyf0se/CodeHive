@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from dataclasses import replace
 
 import httpx
@@ -408,6 +409,27 @@ def test_redact_url_credentials_masks_userinfo() -> None:
     assert "http://***@proxy.local:8080" in redacted
     # 无账密的 URL 原样保留。
     assert redact_url_credentials("http://127.0.0.1:7890") == "http://127.0.0.1:7890"
+
+
+def test_redact_url_credentials_masks_empty_username_userinfo() -> None:
+    """用户名可空的 userinfo（http://:dummy-pw@host）与无密码账号同样脱敏。"""
+    redacted = redact_url_credentials("proxy error: http://:dummy-pw@proxy.local:8080 refused")
+    assert "dummy-pw" not in redacted
+    assert "http://***@proxy.local:8080" in redacted
+    assert (
+        redact_url_credentials("socks5://bob@proxy.local:1080") == "socks5://***@proxy.local:1080"
+    )
+
+
+def test_redact_url_credentials_long_text_completes_quickly() -> None:
+    """长字母串不得触发 O(n²) 回溯：旧正则 128 KB 需十余秒、2 MiB 超过 180s。"""
+    blob = "Z" * (1024 * 1024)
+    started = time.perf_counter()
+    cleaned = redact_url_credentials(blob)
+    elapsed = time.perf_counter() - started
+    assert cleaned == blob
+    # 新实现 2 MiB 约 15ms；阈值放宽到 1s，避免 CI 抖动误报。
+    assert elapsed < 1.0
 
 
 def test_invalid_proxy_url_falls_back_without_leaking_credentials(

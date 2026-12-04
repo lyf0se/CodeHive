@@ -11,6 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from app.ai.http import redact_url_credentials
 from app.core.config import settings
 
 SECRET_PATTERNS = [
@@ -19,10 +20,6 @@ SECRET_PATTERNS = [
     re.compile(r"ghp_[A-Za-z0-9]{36}"),
     re.compile(r"-----BEGIN (RSA|EC|OPENSSH) PRIVATE KEY-----"),
 ]
-
-# URL userinfo 段（scheme:// 与 @ 之间的账密）；用户名允许为空
-# （如 ``http://:password@host``），统一替换为 ``***@`` 保留主机可读性。
-_URL_USERINFO_RE = re.compile(r"(?i)(?<=://)(?:[^/\s:@]*:[^/\s@]*|[^/\s:@]+)@")
 
 IGNORED_DIRS = {
     ".git",
@@ -208,8 +205,9 @@ def redact_secrets(text: str) -> str:
     """Mask credential-looking spans so tool output can enter the LLM context."""
     for pattern in SECRET_PATTERNS:
         text = pattern.sub("[REDACTED]", text)
-    # 代理/URL 账密常出现在命令输出与异常文案中，必须与 token 一并脱敏。
-    return _URL_USERINFO_RE.sub("***@", text)
+    # 代理/URL 账密常出现在命令输出与异常文案中，必须与 token 一并脱敏；
+    # 统一复用 http.redact_url_credentials，避免各模块维护多份正则。
+    return redact_url_credentials(text)
 
 
 SENSITIVE_PATH_PARTS = {".git", ".svn", ".hg"}
