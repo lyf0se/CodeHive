@@ -457,6 +457,32 @@ LLM_PROVIDERS: tuple[ProviderPreset, ...] = (
         env_keys=("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN"),
     ),
     ProviderPreset(
+        id="github-copilot",
+        label="GitHub Copilot",
+        description="使用 GitHub Copilot 账号的 OAuth 令牌访问 OpenAI 兼容端点。",
+        base_url="https://api.githubcopilot.com",
+        models=(
+            ModelPreset(
+                "gpt-4o",
+                "gpt-4o",
+                128_000,
+                16_384,
+                input_modalities=("text", "image"),
+            ),
+            ModelPreset(
+                "claude-sonnet-4-5",
+                "claude-sonnet-4-5",
+                200_000,
+                64_000,
+                reasoning=True,
+                input_modalities=("text", "image"),
+            ),
+        ),
+        default_model="gpt-4o",
+        docs_url="https://docs.github.com/copilot",
+        category="global",
+    ),
+    ProviderPreset(
         id="openrouter",
         label="OpenRouter",
         description="多模型统一路由网关，支持 /models 实时同步全量定价与上下文窗口。",

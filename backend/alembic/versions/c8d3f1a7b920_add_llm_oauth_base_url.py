@@ -36,9 +36,12 @@ def upgrade() -> None:
             server_default="",
         ),
     )
-    op.alter_column("ai_settings", "llm_oauth_base_url", server_default=None)
+    # SQLite 不支持直接 ALTER COLUMN，使用 batch 模式重建表以保证兼容。
+    with op.batch_alter_table("ai_settings") as batch_op:
+        batch_op.alter_column("llm_oauth_base_url", server_default=None)
 
 
 def downgrade() -> None:
     """回滚：移除 OAuth 登录 base_url 归属列。"""
-    op.drop_column("ai_settings", "llm_oauth_base_url")
+    with op.batch_alter_table("ai_settings") as batch_op:
+        batch_op.drop_column("llm_oauth_base_url")

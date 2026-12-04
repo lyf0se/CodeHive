@@ -25,6 +25,60 @@ TokenRefresher = Callable[[], Awaitable[tuple[str, float | None]] | tuple[str, f
 OAUTH_REFRESH_SKEW_S = 60.0
 
 
+def normalize_oauth_provider_id(value: str) -> str:
+    """归一化 OAuth provider：去空白并转小写，用于归属比对。"""
+    return str(value or "").strip().lower()
+
+
+def normalize_oauth_base_url(value: str) -> str:
+    """归一化 OAuth 归属 base_url：去空白与末尾斜杠。"""
+    return str(value or "").strip().rstrip("/")
+
+
+def oauth_ownership_matches(
+    *,
+    provider: str,
+    base_url: str,
+    oauth_provider: str,
+    oauth_base_url: str,
+) -> bool:
+    """判断持久化 OAuth 令牌是否归属当前 provider + base_url。
+
+    两者都必须非空且（归一化后）完全一致，才允许把令牌注入运行时配置、
+    凭证提供器或展示掩码；历史迁移行的空 ``llm_oauth_base_url`` 因此
+    永远无法被继承。
+    """
+    stored_provider = normalize_oauth_provider_id(oauth_provider)
+    stored_base = normalize_oauth_base_url(oauth_base_url)
+    return (
+        bool(stored_provider)
+        and bool(stored_base)
+        and (
+            stored_provider == normalize_oauth_provider_id(provider)
+            and stored_base == normalize_oauth_base_url(base_url)
+        )
+    )
+
+
+def refresh_skew_for_ttl(
+    expires_at: float | None,
+    *,
+    now: float | None = None,
+    max_skew_s: float = OAUTH_REFRESH_SKEW_S,
+) -> float:
+    """按令牌剩余 TTL 计算提前刷新窗：``min(max_skew_s, ttl / 2)``。
+
+    短 TTL 令牌（例如 30 秒）若仍使用 60 秒提前窗会在拿到令牌后立刻再次
+    触发刷新；以剩余寿命的一半为上限可避免这种刷新风暴。长 TTL 令牌的
+    剩余寿命通常远大于默认窗口，行为保持不变。
+    """
+    if expires_at is None:
+        return float(max_skew_s)
+    current = time.time() if now is None else now
+    ttl = max(0.0, float(expires_at) - current)
+    return min(float(max_skew_s), ttl / 2.0)
+
+
 @dataclass(frozen=True, slots=True)
 class OAuthToken:
     """一次 OAuth 登录/刷新得到的令牌集合（仅持久化所需字段）。"""
@@ -90,19 +144,31 @@ class OAuthTokenProvider(CredentialProvider):
         *,
         expires_at: float | None = None,
         refresher: TokenRefresher | None = None,
-        refresh_skew_s: float = OAUTH_REFRESH_SKEW_S,
+        refresh_skew_s: float | None = None,
     ) -> None:
         self._access_token = (access_token or "").strip()
         self._expires_at = expires_at
         self._refresher = refresher
-        self._refresh_skew_s = float(refresh_skew_s)
+        # 显式传入的提前窗保持原义（调用方明确知道令牌生命周期）；
+        # 未指定时按实际剩余 TTL 动态收缩，避免短 TTL 令牌刷新风暴。
+        self._explicit_skew_s = None if refresh_skew_s is None else float(refresh_skew_s)
+        self._refresh_skew_s = (
+            self._explicit_skew_s
+            if self._explicit_skew_s is not None
+            else refresh_skew_for_ttl(expires_at)
+        )
         self._lock = asyncio.Lock()
+
+    def _update_skew(self) -> None:
+        if self._explicit_skew_s is None:
+            self._refresh_skew_s = refresh_skew_for_ttl(self._expires_at)
 
     def _needs_refresh(self) -> bool:
         if not self._access_token:
             return True
         if self._expires_at is None:
             return False
+        self._update_skew()
         return time.time() >= (self._expires_at - self._refresh_skew_s)
 
     def is_configured(self) -> bool:
@@ -169,6 +235,16 @@ def resolve_credential_provider(config: AIConfig) -> CredentialProvider:
     if auth_type == "oauth":
         # OAuth 模式只认真实登录/持久化得到的令牌，绝不把静态 API Key 当作
         # Bearer 令牌隐式发送；缺失时由 OAuthTokenProvider 明确报错。
+        # 只有令牌的持久化归属（provider + base_url）与当前目标完全一致时
+        # 才允许使用，防止“先改 base 再切 oauth”把 Bearer 发往攻击者主机。
+        owned = oauth_ownership_matches(
+            provider=str(getattr(config, "llm_provider", "") or ""),
+            base_url=str(getattr(config, "llm_base_url", "") or ""),
+            oauth_provider=str(getattr(config, "llm_oauth_provider", "") or ""),
+            oauth_base_url=str(getattr(config, "llm_oauth_base_url", "") or ""),
+        )
+        if not owned:
+            return OAuthTokenProvider("")
         return OAuthTokenProvider(
             oauth_token,
             expires_at=oauth_expires_at,

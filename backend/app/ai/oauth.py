@@ -27,7 +27,14 @@ from urllib.parse import urlencode, urlparse
 
 import httpx
 
-from app.ai.credentials import OAUTH_REFRESH_SKEW_S, OAuthToken, TokenRefresher
+from app.ai.credentials import (
+    OAuthToken,
+    TokenRefresher,
+    normalize_oauth_base_url,
+    normalize_oauth_provider_id,
+    oauth_ownership_matches,
+    refresh_skew_for_ttl,
+)
 from app.ai.http import get_http_client
 from app.core.config import settings
 from app.core.errors import AppError
@@ -216,6 +223,30 @@ def generate_pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
+def _validate_external_url(value: str, *, field: str) -> str:
+    """校验上游返回的外链：仅允许 http(s)、必须含主机、禁止内嵌账号密码。
+
+    Device Code 的验证地址与 PKCE 授权地址都会交给浏览器打开；若上游被
+    投毒返回 ``javascript:`` / ``data:`` 或带 userinfo 的地址，可能诱导
+    用户执行脚本或把凭据发送到伪造主机，因此必须在进入响应前拦截。
+    """
+    candidate = str(value or "").strip()
+    parsed = urlparse(candidate)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+    ):
+        raise AppError(
+            502,
+            "oauth_insecure_url",
+            f"OAuth 返回的 {field} 不是安全的 http(s) 地址",
+        )
+    return candidate
+
+
 def build_pkce_authorize_url(
     spec: OAuthProviderSpec,
     *,
@@ -235,7 +266,10 @@ def build_pkce_authorize_url(
     if spec.scopes:
         params["scope"] = " ".join(spec.scopes)
     params.update(dict(spec.extra_authorize_params))
-    return f"{spec.authorize_url}?{urlencode(params)}"
+    return _validate_external_url(
+        f"{spec.authorize_url}?{urlencode(params)}",
+        field="authorize_url",
+    )
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -411,6 +445,17 @@ async def start_device_authorization(provider_id: str) -> dict[str, Any]:
     ).strip()
     if not device_code or not user_code or not verification_uri:
         raise AppError(502, "oauth_bad_device_response", "Device Code 响应缺少必要字段")
+    verification_uri = _validate_external_url(verification_uri, field="verification_uri")
+    complete_raw = str(payload.get("verification_uri_complete") or "").strip()
+    verification_uri_complete: str | None = None
+    if complete_raw:
+        try:
+            verification_uri_complete = _validate_external_url(
+                complete_raw, field="verification_uri_complete"
+            )
+        except AppError:
+            # 可选字段不合规时置空，不把危险链接带进响应。
+            verification_uri_complete = None
     try:
         expires_in = max(1, int(payload.get("expires_in") or 900))
     except (TypeError, ValueError):
@@ -424,7 +469,7 @@ async def start_device_authorization(provider_id: str) -> dict[str, Any]:
         "device_code": device_code,
         "user_code": user_code,
         "verification_uri": verification_uri,
-        "verification_uri_complete": str(payload.get("verification_uri_complete") or "") or None,
+        "verification_uri_complete": verification_uri_complete,
         "expires_in": expires_in,
         "interval": interval,
     }
@@ -574,6 +619,10 @@ def _refresh_lock_file() -> Path:
     return Path(tempfile.gettempdir()) / f"codehive-oauth-refresh-{digest}.lock"
 
 
+class _RefreshFileLockAborted(Exception):
+    """acquire 因任务取消而主动退出（仅内部使用）。"""
+
+
 class _RefreshFileLock:
     """跨进程 OAuth 刷新互斥锁（O_CREAT|O_EXCL 原子创建锁文件）。
 
@@ -587,66 +636,117 @@ class _RefreshFileLock:
         *,
         timeout_s: float = _REFRESH_FILE_LOCK_TIMEOUT_S,
         stale_s: float = _REFRESH_FILE_LOCK_STALE_S,
+        abort_event: threading.Event | None = None,
     ) -> None:
         self._path = path
         self._timeout_s = timeout_s
         self._stale_s = stale_s
         self._fd: int | None = None
+        self._token: str | None = None
+        # 任务被取消时由事件循环置位，让后台线程尽快退出而不是空等超时。
+        self._abort = abort_event if abort_event is not None else threading.Event()
+
+    def abort(self) -> None:
+        """请求后台 acquire 线程尽快退出（取消路径使用）。"""
+        self._abort.set()
 
     def acquire(self) -> None:
         deadline = time.monotonic() + self._timeout_s
         while True:
+            if self._abort.is_set():
+                raise _RefreshFileLockAborted()
             try:
                 fd = os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             except FileExistsError:
-                self._discard_if_stale()
+                if self._discard_if_stale():
+                    continue
                 if time.monotonic() >= deadline:
                     raise AppError(
                         503,
                         "oauth_refresh_busy",
                         "OAuth 令牌刷新正在其他进程中执行，请稍后重试",
                     ) from None
-                time.sleep(0.05)
+                if self._abort.wait(0.05):
+                    raise _RefreshFileLockAborted() from None
             else:
+                token = f"{os.getpid()}:{time.time():.3f}:{secrets.token_hex(8)}"
                 try:
-                    os.write(fd, f"{os.getpid()}:{time.time():.3f}".encode("ascii"))
-                finally:
-                    self._fd = fd
+                    os.write(fd, token.encode("ascii"))
+                except OSError:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    try:
+                        self._path.unlink()
+                    except OSError:
+                        pass
+                    raise
+                self._fd = fd
+                self._token = token
                 return
 
-    def _discard_if_stale(self) -> None:
+    def _read_identity(self) -> tuple[str, os.stat_result] | None:
+        """读取锁文件当前的持有 token 与文件身份；文件不存在时返回 None。"""
         try:
-            age = time.time() - self._path.stat().st_mtime
-        except FileNotFoundError:
-            return
-        except OSError:
-            return
+            # 使用 with 确保句柄在 unlink 前关闭（Windows 不允许删除打开中的文件）。
+            with self._path.open("rb") as handle:
+                token = handle.read(256).decode("ascii", "replace")
+                stat = os.fstat(handle.fileno())
+        except (FileNotFoundError, OSError):
+            return None
+        return token, stat
+
+    def _discard_if_stale(self) -> bool:
+        first = self._read_identity()
+        if first is None:
+            return False
+        token, stat = first
+        try:
+            age = time.time() - stat.st_mtime
+        except (AttributeError, OSError):
+            return False
         if age <= self._stale_s:
-            return
+            return False
+        # 回收前按持有 token + 文件身份复核：若期间已有新持有者重建锁文件，
+        # 绝不能把新锁误删。
+        second = self._read_identity()
+        if second is None:
+            return False
+        new_token, new_stat = second
+        if new_token != token:
+            return False
+        if (new_stat.st_ino, new_stat.st_dev) != (stat.st_ino, stat.st_dev):
+            return False
         try:
             self._path.unlink()
-        except FileNotFoundError:
-            pass
-        except OSError:
-            pass
+        except (FileNotFoundError, OSError):
+            return False
+        return True
 
     def release(self) -> None:
         fd, self._fd = self._fd, None
+        token, self._token = self._token, None
         if fd is not None:
             try:
                 os.close(fd)
             except OSError:
                 pass
+        if token is None:
+            # 从未成功持锁：不得删除其他进程持有的锁文件。
+            return
+        current = self._read_identity()
+        if current is not None and current[0] != token:
+            # 锁已被陈旧回收并重建为其他持有者的锁，不能误删。
+            return
         try:
             self._path.unlink()
-        except FileNotFoundError:
-            pass
-        except OSError:
+        except (FileNotFoundError, OSError):
             pass
 
 
 def _normalized_oauth_base(value: str) -> str:
-    return str(value or "").strip().rstrip("/")
+    return normalize_oauth_base_url(value)
 
 
 def _sync_runtime_refreshed_token(
@@ -666,6 +766,14 @@ def _sync_runtime_refreshed_token(
 
     stored_base = _normalized_oauth_base(oauth_base_url)
     config = current()
+    # 只有当前激活配置确实是该令牌的归属目标时，才更新全局令牌字段；
+    # 否则只刷新归属匹配的套餐快照，避免把令牌“挂”到无关/被篡改的配置上。
+    owned = oauth_ownership_matches(
+        provider=config.llm_provider,
+        base_url=config.llm_base_url,
+        oauth_provider=provider,
+        oauth_base_url=stored_base,
+    )
     updated_profiles = tuple(
         replace(profile, oauth_token=access_token, oauth_expires_at=expires_at)
         if (
@@ -680,10 +788,10 @@ def _sync_runtime_refreshed_token(
     set_config(
         replace(
             config,
-            llm_oauth_provider=provider or config.llm_oauth_provider,
-            llm_oauth_base_url=stored_base or config.llm_oauth_base_url,
-            llm_oauth_token=access_token,
-            llm_oauth_expires_at=expires_at,
+            llm_oauth_provider=provider if owned else config.llm_oauth_provider,
+            llm_oauth_base_url=stored_base if owned else config.llm_oauth_base_url,
+            llm_oauth_token=access_token if owned else config.llm_oauth_token,
+            llm_oauth_expires_at=expires_at if owned else config.llm_oauth_expires_at,
             llm_profiles=updated_profiles,
         )
     )
@@ -700,15 +808,31 @@ async def _refresh_persisted_token_locked() -> tuple[str, float | None]:
         row = await session.get(AISettings, SINGLETON_ID)
         if row is None:
             raise AppError(401, "oauth_token_missing", "尚未完成 OAuth 登录")
-        provider = str(getattr(row, "llm_oauth_provider", "") or row.llm_provider or "").strip()
+        # 只认 llm_oauth_provider，绝不回退 row.llm_provider：后者是当前
+        # 激活配置，可能在登出/切换后被改写，会把令牌发往错误端点。
+        provider = normalize_oauth_provider_id(getattr(row, "llm_oauth_provider", ""))
         oauth_base_url = _normalized_oauth_base(getattr(row, "llm_oauth_base_url", ""))
+        if not provider or not oauth_base_url:
+            raise AppError(
+                401,
+                "oauth_token_missing",
+                "OAuth 令牌缺少归属信息，请重新登录",
+            )
         old_access_token = str(getattr(row, "llm_oauth_access_token", "") or "").strip()
         expires_at = getattr(row, "llm_oauth_expires_at", None)
         refresh_token = str(getattr(row, "llm_oauth_refresh_token", "") or "").strip()
         if old_access_token and (
-            expires_at is None or expires_at - OAUTH_REFRESH_SKEW_S > time.time()
+            expires_at is None or expires_at - refresh_skew_for_ttl(expires_at) > time.time()
         ):
             # 其他并发请求/Worker 已完成刷新：直接复用，绝不再发一次 HTTP。
+            # 同时同步本进程运行时快照，避免继续使用旧令牌。
+            _sync_runtime_refreshed_token(
+                provider=provider,
+                oauth_base_url=oauth_base_url,
+                old_access_token=old_access_token,
+                access_token=old_access_token,
+                expires_at=expires_at,
+            )
             return old_access_token, expires_at
         if not refresh_token:
             raise AppError(
@@ -719,16 +843,21 @@ async def _refresh_persisted_token_locked() -> tuple[str, float | None]:
 
     token = await refresh_oauth_token(provider, refresh_token)
 
-    # 第二段短会话：写回新令牌；若期间登录流程已切换供应商则不覆盖新令牌。
+    # 第二段短会话：写回新令牌前必须确认凭据归属与刷新链均未被改写。
+    # 若刷新 HTTP 期间用户登出、修改 base_url 或完成了一次新登录，这里
+    # 直接放弃写回（DB 与 runtime 都不写），否则会把已清空的令牌“诈尸”。
     async with SessionLocal() as session:
         row = await session.get(AISettings, SINGLETON_ID)
         if row is None:
             raise AppError(401, "oauth_token_missing", "尚未完成 OAuth 登录")
-        current_provider = str(
-            getattr(row, "llm_oauth_provider", "") or row.llm_provider or ""
-        ).strip()
+        current_provider = normalize_oauth_provider_id(getattr(row, "llm_oauth_provider", ""))
         current_base_url = _normalized_oauth_base(getattr(row, "llm_oauth_base_url", ""))
-        if current_provider and current_provider != provider:
+        current_refresh = str(getattr(row, "llm_oauth_refresh_token", "") or "").strip()
+        if (
+            current_provider != provider
+            or current_refresh != refresh_token
+            or current_base_url != oauth_base_url
+        ):
             return token.access_token, token.expires_at
         # 登录流程可能在刷新期间写入了更新的令牌：以数据库里的新值为准，
         # 避免用旧刷新令牌的结果覆盖刚完成的登录。
@@ -737,11 +866,14 @@ async def _refresh_persisted_token_locked() -> tuple[str, float | None]:
         if (
             latest_access
             and latest_access != old_access_token
-            and (latest_expires is None or latest_expires - OAUTH_REFRESH_SKEW_S > time.time())
+            and (
+                latest_expires is None
+                or latest_expires - refresh_skew_for_ttl(latest_expires) > time.time()
+            )
         ):
             _sync_runtime_refreshed_token(
-                provider=current_provider or provider,
-                oauth_base_url=current_base_url or oauth_base_url,
+                provider=provider,
+                oauth_base_url=oauth_base_url,
                 old_access_token=old_access_token,
                 access_token=latest_access,
                 expires_at=latest_expires,
@@ -756,12 +888,48 @@ async def _refresh_persisted_token_locked() -> tuple[str, float | None]:
 
     _sync_runtime_refreshed_token(
         provider=provider,
-        oauth_base_url=current_base_url or oauth_base_url,
+        oauth_base_url=oauth_base_url,
         old_access_token=old_access_token,
         access_token=token.access_token,
         expires_at=token.expires_at,
     )
     return token.access_token, token.expires_at
+
+
+async def _acquire_refresh_file_lock(file_lock: _RefreshFileLock) -> None:
+    """在线程中获取文件锁；任务被取消时等待线程退出并清理锁文件。
+
+    ``asyncio.to_thread`` 无法真正取消底层线程：直接放弃 await 会让线程
+    继续运行并在稍后创建锁文件，从而永久泄漏。这里先置 abort 信号让线程
+    快速退出，再等待其结束并兜底释放。
+    """
+    task = asyncio.ensure_future(asyncio.to_thread(file_lock.acquire))
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        file_lock.abort()
+        try:
+            await asyncio.shield(task)
+        except BaseException:  # noqa: BLE001 - 取消路径尽力清理，保留原始取消
+            pass
+        try:
+            await asyncio.shield(asyncio.to_thread(file_lock.release))
+        except BaseException:  # noqa: BLE001
+            pass
+        raise
+
+
+async def _release_refresh_file_lock(file_lock: _RefreshFileLock) -> None:
+    """在线程中释放文件锁；取消时也必须等线程完成后再传播取消。"""
+    task = asyncio.ensure_future(asyncio.to_thread(file_lock.release))
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        try:
+            await asyncio.shield(task)
+        except BaseException:  # noqa: BLE001
+            pass
+        raise
 
 
 async def refresh_persisted_token() -> tuple[str, float | None]:
@@ -771,11 +939,11 @@ async def refresh_persisted_token() -> tuple[str, float | None]:
     """
     async with _refresh_lock("ai_settings"):
         file_lock = _RefreshFileLock(_refresh_lock_file())
-        await asyncio.to_thread(file_lock.acquire)
+        await _acquire_refresh_file_lock(file_lock)
         try:
             return await _refresh_persisted_token_locked()
         finally:
-            await asyncio.to_thread(file_lock.release)
+            await _release_refresh_file_lock(file_lock)
 
 
 def build_oauth_refresher() -> TokenRefresher:
