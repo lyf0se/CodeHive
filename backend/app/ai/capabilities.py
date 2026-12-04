@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -113,6 +114,8 @@ class PricingTier:
     output_per_token: float = 0.0
     cache_read_per_token: float = 0.0
     cache_write_per_token: float = 0.0
+    # 该档位的 1h 缓存写单价；缺省时按本档 input 单价 ×2 派生。
+    cache_write_1h_per_token: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -121,6 +124,7 @@ class PricingTier:
             "output_per_token": self.output_per_token,
             "cache_read_per_token": self.cache_read_per_token,
             "cache_write_per_token": self.cache_write_per_token,
+            "cache_write_1h_per_token": self.cache_write_1h_per_token,
         }
 
 
@@ -154,13 +158,14 @@ class ModelPricing:
 
 
 def _non_negative_float(value: Any) -> float | None:
+    """解析非负浮点数；NaN / inf 与负数一律视为非法，避免污染计价。"""
     if isinstance(value, bool) or value is None:
         return None
     try:
         parsed = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    if parsed < 0:
+    if not math.isfinite(parsed) or parsed < 0:
         return None
     return parsed
 
@@ -171,7 +176,7 @@ def _non_negative_int(value: Any) -> int:
         return 0
     try:
         parsed = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
     return parsed if parsed > 0 else 0
 
@@ -255,6 +260,11 @@ def _parse_pricing_tiers(
             _non_negative_float(item.get("cache_write")),
             _non_negative_float(item.get("input_cache_write")),
         )
+        cw_1h = _first_non_none(
+            _non_negative_float(item.get("cache_write_1h_per_token")),
+            _non_negative_float(item.get("input_cache_write_1h")),
+            _non_negative_float(item.get("cache_write_1h")),
+        )
         tiers.append(
             PricingTier(
                 input_tokens_above=threshold,
@@ -262,6 +272,7 @@ def _parse_pricing_tiers(
                 output_per_token=float(out if out is not None else base_out),
                 cache_read_per_token=float(cr if cr is not None else base_cr),
                 cache_write_per_token=float(cw if cw is not None else base_cw),
+                cache_write_1h_per_token=float(cw_1h) if cw_1h is not None else None,
             )
         )
     tiers.sort(key=lambda tier: tier.input_tokens_above)
@@ -344,33 +355,89 @@ def resolve_service_tier_multiplier(
     return float(DEFAULT_SERVICE_TIER_MULTIPLIERS.get(cleaned, 1.0))
 
 
-def _select_pricing_rates(
+def _select_pricing_tier(
     pricing: ModelPricing,
     input_tokens: int,
     cache_read_tokens: int,
     cache_write_tokens: int,
-) -> tuple[float, float, float, float]:
+) -> PricingTier | None:
     """按请求总输入（input + cache_read + cache_write）选择整单适用的阶梯。"""
     total_input = (
         max(0, int(input_tokens)) + max(0, int(cache_read_tokens)) + max(0, int(cache_write_tokens))
     )
-    rates: tuple[float, float, float, float] = (
-        pricing.input_per_token,
-        pricing.output_per_token,
-        pricing.cache_read_per_token,
-        pricing.cache_write_per_token,
-    )
-    matched_threshold = -1
+    matched: PricingTier | None = None
     for tier in pricing.tiers:
-        if total_input > tier.input_tokens_above and tier.input_tokens_above > matched_threshold:
-            matched_threshold = tier.input_tokens_above
-            rates = (
-                tier.input_per_token,
-                tier.output_per_token,
-                tier.cache_read_per_token,
-                tier.cache_write_per_token,
-            )
-    return rates
+        if total_input > tier.input_tokens_above and (
+            matched is None or tier.input_tokens_above > matched.input_tokens_above
+        ):
+            matched = tier
+    return matched
+
+
+@dataclass(frozen=True, slots=True)
+class EffectivePricingRates:
+    """一次请求最终适用的单价（已选择阶梯并叠加服务档位倍率）。
+
+    ``cache_write_1h_per_token`` 是 1h 缓存写的实际单价：命中阶梯时优先取
+    该档显式覆盖，否则按该档 input 单价 ×2 派生；未命中阶梯时才使用基础档
+    的显式覆盖/派生值。切到 >200k 档时 1h 单价随之切换，不再固定使用基础档
+    价格。
+    """
+
+    input_per_token: float
+    output_per_token: float
+    cache_read_per_token: float
+    cache_write_per_token: float
+    cache_write_1h_per_token: float
+
+
+def resolve_effective_rates(
+    pricing: ModelPricing | Mapping[str, Any] | None,
+    *,
+    input_tokens: int = 0,
+    cache_read_tokens: int = 0,
+    cache_write_tokens: int = 0,
+    service_tier: str | None = None,
+) -> EffectivePricingRates | None:
+    """解析请求最终适用的五项单价；无定价时返回 ``None``。"""
+    resolved = parse_model_pricing(pricing)
+    if resolved is None:
+        return None
+    tier = _select_pricing_tier(
+        resolved,
+        input_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+    )
+    if tier is not None:
+        rate_in = tier.input_per_token
+        rate_out = tier.output_per_token
+        rate_cr = tier.cache_read_per_token
+        rate_cw = tier.cache_write_per_token
+        # 阶梯内的 1h 单价缺省时按本档 input ×2 派生，随阶梯一起切换。
+        one_hour = (
+            tier.cache_write_1h_per_token
+            if tier.cache_write_1h_per_token is not None
+            else rate_in * DEFAULT_CACHE_WRITE_1H_MULTIPLIER
+        )
+    else:
+        rate_in = resolved.input_per_token
+        rate_out = resolved.output_per_token
+        rate_cr = resolved.cache_read_per_token
+        rate_cw = resolved.cache_write_per_token
+        one_hour = (
+            resolved.cache_write_1h_per_token
+            if resolved.cache_write_1h_per_token is not None
+            else rate_in * DEFAULT_CACHE_WRITE_1H_MULTIPLIER
+        )
+    multiplier = resolve_service_tier_multiplier(resolved, service_tier)
+    return EffectivePricingRates(
+        input_per_token=rate_in * multiplier,
+        output_per_token=rate_out * multiplier,
+        cache_read_per_token=rate_cr * multiplier,
+        cache_write_per_token=rate_cw * multiplier,
+        cache_write_1h_per_token=one_hour * multiplier,
+    )
 
 
 def calculate_usage_cost(
@@ -404,28 +471,32 @@ def calculate_usage_cost(
     output_tokens = max(0, int(output_tokens))
     cache_read_tokens = max(0, int(cache_read_tokens))
     cache_write_tokens = max(0, int(cache_write_tokens))
-    rate_in, rate_out, rate_cr, rate_cw = _select_pricing_rates(
-        resolved, input_tokens, cache_read_tokens, cache_write_tokens
+    rates = resolve_effective_rates(
+        resolved,
+        input_tokens=input_tokens,
+        cache_read_tokens=cache_read_tokens,
+        cache_write_tokens=cache_write_tokens,
+        service_tier=service_tier,
     )
+    if rates is None:  # pragma: no cover - resolved 非 None 时必然有结果
+        return {
+            "input_cost": 0.0,
+            "output_cost": 0.0,
+            "cache_read_cost": 0.0,
+            "cache_write_cost": 0.0,
+            "total_cost": 0.0,
+        }
     # Anthropic 的 cache_creation_input_tokens 已包含 ephemeral_1h 部分：
-    # 这里把 1h 子集单独拆出按 2× input 计价，剩余部分仍走短缓存写单价。
+    # 这里把 1h 子集单独拆出按同档 1h 单价计价，剩余部分仍走短缓存写单价。
     one_hour_tokens = min(max(0, int(cache_write_1h_tokens)), cache_write_tokens)
     short_write_tokens = cache_write_tokens - one_hour_tokens
-    one_hour_rate = (
-        resolved.cache_write_1h_per_token
-        if resolved.cache_write_1h_per_token is not None
-        else rate_in * DEFAULT_CACHE_WRITE_1H_MULTIPLIER
+    inp_cost = input_tokens * rates.input_per_token
+    out_cost = output_tokens * rates.output_per_token
+    cr_cost = cache_read_tokens * rates.cache_read_per_token
+    cw_cost = (
+        short_write_tokens * rates.cache_write_per_token
+        + one_hour_tokens * rates.cache_write_1h_per_token
     )
-    inp_cost = input_tokens * rate_in
-    out_cost = output_tokens * rate_out
-    cr_cost = cache_read_tokens * rate_cr
-    cw_cost = short_write_tokens * rate_cw + one_hour_tokens * one_hour_rate
-
-    multiplier = resolve_service_tier_multiplier(resolved, service_tier)
-    inp_cost *= multiplier
-    out_cost *= multiplier
-    cr_cost *= multiplier
-    cw_cost *= multiplier
     total = inp_cost + out_cost + cr_cost + cw_cost
     return {
         "input_cost": round(inp_cost, 6),

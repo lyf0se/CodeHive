@@ -72,6 +72,43 @@ COMPACT_TRIGGER = 10
 COMPACT_BATCH = 30
 MAX_SKILL_INDEX_CHARS = 4000
 
+# 跨请求累计字段：本次请求只重建上下文估算，用量/费用必须从旧 context_stats 续传。
+_CUMULATIVE_INT_STATS = (
+    "tokens_in",
+    "tokens_out",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "cache_write_1h_tokens",
+    "cache_miss_tokens",
+    "cache_miss_count",
+    "cache_warm_count",
+)
+_CUMULATIVE_FLOAT_STATS = (
+    "cost_usd",
+    "cache_miss_cost_usd",
+    "cache_warm_cost_usd",
+    "cache_cost_usd",
+)
+
+
+def _carry_cumulative_stats(
+    prev_stats: dict[str, Any], merged_stats: dict[str, Any]
+) -> None:
+    """把会话累计 token/费用字段续传到本轮统计（P2）。
+
+    ``context_stats`` 每轮根据当前上下文重新估算分类占用；若只保留新估算，
+    ``tokens_in`` / ``cost_usd`` 等累计值会在每轮提问后归零，历史视图与
+    用量面板随之失真。这里只续传累计计量字段，不覆盖本轮的新估算。
+    """
+    for key in _CUMULATIVE_INT_STATS:
+        value = prev_stats.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            merged_stats[key] = max(0, int(value))
+    for key in _CUMULATIVE_FLOAT_STATS:
+        value = prev_stats.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            merged_stats[key] = round(max(0.0, float(value)), 6)
+
 
 def _xml_attribute(value: str) -> str:
     """转义 XML 属性值：折叠换行并转义引号/尖括号，防止注入闭合标签或新属性。"""
@@ -610,8 +647,7 @@ async def prepare_chat(
             "model": session_model_id,
             "thinking_level": effective_thinking or "",
         }
-    if prev_stats.get("cost_usd"):
-        merged_stats["cost_usd"] = round(float(prev_stats.get("cost_usd") or 0.0), 6)
+    _carry_cumulative_stats(prev_stats, merged_stats)
     conversation.context_stats = merged_stats
     await db.commit()
 

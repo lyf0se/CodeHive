@@ -16,7 +16,12 @@ import math
 from dataclasses import dataclass
 from typing import Literal
 
-from app.ai.capabilities import ModelCapabilities, ModelPricing, normalize_thinking_level
+from app.ai.capabilities import (
+    ModelCapabilities,
+    ModelPricing,
+    normalize_thinking_level,
+    resolve_effective_rates,
+)
 
 CacheWarmingPhase = Literal["streaming", "idle"]
 CacheWarmingAction = Literal["warm", "stop"]
@@ -66,8 +71,21 @@ class CacheWarmingPolicy:
         """
         return next_warm_at + max(0.0, (float(ttl_s) - float(delay_s)) / 2.0)
 
-    def max_age_s(self, phase: CacheWarmingPhase) -> float:
-        return self.idle_max_age_s if phase == "idle" else self.streaming_max_age_s
+    def max_age_s(self, phase: CacheWarmingPhase, ttl_s: float | None = None) -> float:
+        """预热链最长存活时间；有效期较长的缓存档位自动放宽上限。
+
+        默认上限按 5 分钟短缓存设计（运行中 1h、空闲 30min）。long 档的
+        1h 缓存按 TTL 90% 排程（约 54 分钟），若仍套用空闲 30min 上限，
+        首次刷新就会被安全限制立即终止。这里以 ``TTL + 安全余量`` 作为
+        下限，保证 1h 预热至少能完成一次按 TTL 排程的刷新。
+        """
+        base = self.idle_max_age_s if phase == "idle" else self.streaming_max_age_s
+        if ttl_s is None:
+            return base
+        ttl = float(ttl_s)
+        if ttl <= 0:
+            return base
+        return max(base, ttl + max(0.0, float(self.ttl_safety_margin_s)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,17 +106,29 @@ def evaluate_cache_warming(
     pricing: ModelPricing | None,
     phase: CacheWarmingPhase,
     policy: CacheWarmingPolicy | None = None,
+    *,
+    cache_retention: str = "short",
+    service_tier: str | None = None,
 ) -> CacheWarmingDecision:
     """判断为 ``prompt_tokens`` 大小的请求续命缓存是否划算。
 
     - ``warm_cost``：缓存读价格 × 前缀 token + 1 个输出 token；
     - ``miss_cost``：若缓存失效，这部分前缀会按输入/缓存写价格重复计费，
       减去本应支付的缓存读价格；
+    - ``cache_retention="long"`` 时缓存写按 1h 档单价估算（同档 input ×2
+      或目录覆盖），避免 long 档预热收益被低估；
+    - 阶梯定价按本次前缀 token 选择 >200k 等档位，服务档位倍率一并生效，
+      与 :func:`calculate_usage_cost` 的实际计费口径保持一致；
     - ``continuation_probability``：运行中按 1 估算，空闲时用保守常数。
     """
     active_policy = policy or CacheWarmingPolicy()
     tokens = max(0, int(prompt_tokens))
-    if pricing is None or tokens <= 0:
+    rates = resolve_effective_rates(
+        pricing,
+        input_tokens=tokens,
+        service_tier=service_tier,
+    )
+    if rates is None or tokens <= 0:
         return CacheWarmingDecision(
             phase=phase,
             warm_cost=0.0,
@@ -109,15 +139,19 @@ def evaluate_cache_warming(
             action="stop",
         )
 
-    cache_hit_cost = pricing.cache_read_per_token * tokens
+    cache_hit_cost = rates.cache_read_per_token * tokens
     # 部分供应商不单列缓存写价格，此时失效前缀按普通输入价格重复计费。
-    miss_unit_price = (
-        pricing.cache_write_per_token
-        if pricing.cache_write_per_token > 0
-        else pricing.input_per_token
-    )
+    long_retention = str(cache_retention or "short").strip().lower() == "long"
+    if long_retention:
+        miss_unit_price = rates.cache_write_1h_per_token
+    else:
+        miss_unit_price = (
+            rates.cache_write_per_token
+            if rates.cache_write_per_token > 0
+            else rates.input_per_token
+        )
     cache_miss_cost = miss_unit_price * tokens
-    warm_cost = cache_hit_cost + pricing.output_per_token
+    warm_cost = cache_hit_cost + rates.output_per_token
     miss_cost = max(0.0, cache_miss_cost - cache_hit_cost)
     continuation_probability = (
         1.0 if phase == "streaming" else max(0.0, active_policy.idle_continuation_probability)

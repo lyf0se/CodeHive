@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from app.ai.capabilities import ModelPricing, calculate_usage_cost
+from app.ai.capabilities import ModelPricing, calculate_usage_cost, resolve_effective_rates
 from app.ai.types import Usage
 
 # 单轮失配低于该 token 数视为缓存断点粒度噪声，不计入浪费。
@@ -115,15 +115,29 @@ def detect_cache_miss(
         return None
 
     paid_tokens = int(usage.input_tokens) + int(usage.cache_write_tokens)
-    if pricing is not None and paid_tokens > 0:
-        paid_rate = (
-            int(usage.input_tokens) * pricing.input_per_token
-            + int(usage.cache_write_tokens) * pricing.cache_write_per_token
-        ) / paid_tokens
-        read_rate = pricing.cache_read_per_token
+    missed_cost = 0.0
+    # 与实际计费共用同一套有效单价：阶梯档位、1h 缓存写子集与 service_tier
+    # 倍率都参与计算，避免归因金额与实际账单口径不一致。
+    rates = resolve_effective_rates(
+        pricing,
+        input_tokens=usage.input_tokens,
+        cache_read_tokens=usage.cache_read_tokens,
+        cache_write_tokens=usage.cache_write_tokens,
+        service_tier=usage.service_tier or None,
+    )
+    if rates is not None and paid_tokens > 0:
+        one_hour_tokens = min(
+            max(0, int(usage.cache_write_1h_tokens)), int(usage.cache_write_tokens)
+        )
+        short_write_tokens = int(usage.cache_write_tokens) - one_hour_tokens
+        paid_cost = (
+            int(usage.input_tokens) * rates.input_per_token
+            + short_write_tokens * rates.cache_write_per_token
+            + one_hour_tokens * rates.cache_write_1h_per_token
+        )
+        paid_rate = paid_cost / paid_tokens
+        read_rate = rates.cache_read_per_token
         missed_cost = missed_tokens * max(0.0, paid_rate - read_rate)
-    else:
-        missed_cost = 0.0
 
     return CacheMiss(
         missed_tokens=missed_tokens,

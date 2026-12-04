@@ -350,6 +350,35 @@ def build_chat_runtime(
     )
 
 
+def _turn_usage_stats(
+    *,
+    tokens_in: int = 0,
+    tokens_out: int = 0,
+    cache_read_tokens: int = 0,
+    cache_write_tokens: int = 0,
+    cost_usd: float = 0.0,
+) -> dict[str, Any]:
+    """构造单个 Turn 的增量用量统计，供消息级落库使用。
+
+    只包含本轮增量（``turn_*`` 与 ``turn_usage``），不携带会话累计的
+    ``tokens_in`` / ``cost_usd`` 等字段；否则 follow_up 或断流部分落库时
+    会把前序轮次重复计入单条消息（P1-10）。
+    """
+    has_usage = bool(
+        tokens_in or tokens_out or cache_read_tokens or cache_write_tokens or cost_usd
+    )
+    stats: dict[str, Any] = {
+        "turn_tokens_in": max(0, int(tokens_in)),
+        "turn_tokens_out": max(0, int(tokens_out)),
+        "turn_usage": has_usage,
+    }
+    if has_usage:
+        stats["turn_cache_read_tokens"] = max(0, int(cache_read_tokens))
+        stats["turn_cache_write_tokens"] = max(0, int(cache_write_tokens))
+        stats["turn_cost_usd"] = round(max(0.0, float(cost_usd)), 6)
+    return stats
+
+
 async def _persist_turn_assistant(
     prepared: PreparedChat,
     runtime: AgentRuntime | None,
@@ -384,29 +413,18 @@ async def _persist_turn_assistant(
             )
             unverified_refs = list(check.unverified)
         changed_files = await _collect_changed_files_safe(prepared)
+        # 会话级累计仍由 context_stats 承载；单条消息只取本轮增量，避免
+        # follow_up 多轮时把前序用量重复记到当前消息（P1-10）。
         save_stats = dict(prepared.context_stats)
-        if turn_tokens_in or turn_tokens_out:
-            save_stats["turn_tokens_in"] = max(0, int(turn_tokens_in))
-            save_stats["turn_tokens_out"] = max(0, int(turn_tokens_out))
-        elif save_stats.get("tokens_in") or save_stats.get("tokens_out"):
-            save_stats["turn_tokens_in"] = 0
-            save_stats["turn_tokens_out"] = 0
-        # 本轮（多 Turn 时逐 Turn）缓存命中/写入与费用，落库到单条助手消息；
-        # 会话级累计仍由 context_stats 的 cache_read_tokens/cache_write_tokens/cost_usd 承载。
-        turn_has_usage = bool(
-            turn_tokens_in
-            or turn_tokens_out
-            or turn_cache_read_tokens
-            or turn_cache_write_tokens
-            or turn_cost_usd
+        save_stats.update(
+            _turn_usage_stats(
+                tokens_in=turn_tokens_in,
+                tokens_out=turn_tokens_out,
+                cache_read_tokens=turn_cache_read_tokens,
+                cache_write_tokens=turn_cache_write_tokens,
+                cost_usd=turn_cost_usd,
+            )
         )
-        # 显式标记"本轮是否真的产生用量"，供 _save_assistant 判断能否回退会话累计；
-        # 仅有会话累计而本轮无用量时必须写 0，避免历史累计被重复计入消息级聚合。
-        save_stats["turn_usage"] = turn_has_usage
-        if turn_has_usage:
-            save_stats["turn_cache_read_tokens"] = max(0, int(turn_cache_read_tokens))
-            save_stats["turn_cache_write_tokens"] = max(0, int(turn_cache_write_tokens))
-            save_stats["turn_cost_usd"] = round(max(0.0, float(turn_cost_usd)), 6)
         message = await _save_assistant_db(
             session,
             prepared.conversation_id,
@@ -487,6 +505,12 @@ async def _persist_partial_answer(
     content: str,
     steps: list[dict[str, Any]],
     already_persisted: bool,
+    *,
+    turn_tokens_in: int = 0,
+    turn_tokens_out: int = 0,
+    turn_cache_read_tokens: int = 0,
+    turn_cache_write_tokens: int = 0,
+    turn_cost_usd: float = 0.0,
 ) -> None:
     if already_persisted or not prepared.conversation_id:
         return
@@ -497,6 +521,15 @@ async def _persist_partial_answer(
     normalized_steps = [
         {**s, "status": "error" if s.get("status") == "running" else s.get("status")} for s in steps
     ]
+    # 只落本轮增量：直接传 prepared.context_stats 会把前序 follow_up 轮次的
+    # tokens_in/out 重复记到这条部分答案上，且丢掉本轮 cache/cost（P1-10）。
+    partial_stats = _turn_usage_stats(
+        tokens_in=turn_tokens_in,
+        tokens_out=turn_tokens_out,
+        cache_read_tokens=turn_cache_read_tokens,
+        cache_write_tokens=turn_cache_write_tokens,
+        cost_usd=turn_cost_usd,
+    )
     try:
         async with SessionLocal() as session:
             await _save_assistant_db(
@@ -504,7 +537,7 @@ async def _persist_partial_answer(
                 prepared.conversation_id,
                 clean,
                 prepared.citations,
-                prepared.context_stats,
+                partial_stats,
                 steps=normalized_steps,
                 todos=[],
                 changed_files=[],
@@ -968,7 +1001,19 @@ async def stream_chat_events(
                 content = last_assistant_text or last_tool_round_text
         except asyncio.CancelledError:
             producer_task.cancel()
-            await asyncio.shield(_persist_partial_answer(prepared, content, steps, persisted))
+            await asyncio.shield(
+                _persist_partial_answer(
+                    prepared,
+                    content,
+                    steps,
+                    persisted,
+                    turn_tokens_in=turn_tokens_in,
+                    turn_tokens_out=turn_tokens_out,
+                    turn_cache_read_tokens=turn_cache_read_tokens,
+                    turn_cache_write_tokens=turn_cache_write_tokens,
+                    turn_cost_usd=turn_cost_usd,
+                )
+            )
             raise
         finally:
             if not producer_task.done():

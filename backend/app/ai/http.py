@@ -8,8 +8,10 @@ LLM 网关与 embedder 每次调用都新建 AsyncClient，等于每次请求都
 from __future__ import annotations
 
 import asyncio
+import logging
 import random
-from collections.abc import Mapping
+import re
+from collections.abc import AsyncIterator, Mapping
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -18,11 +20,38 @@ import httpx
 
 from app.core.config import settings
 
+logger = logging.getLogger(__name__)
+
 _client: httpx.AsyncClient | None = None
 _lock = asyncio.Lock()
 
 _DEFAULT_TIMEOUT = 120.0
 DEFAULT_MAX_RETRY_DELAY_S = 60.0
+
+# 匹配 URL userinfo 段（scheme:// 与 @ 之间的账密）；替换为 ***@ 保留主机可读性。
+_CREDENTIAL_URL_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*://)([^/@\s]+)@")
+_VALID_PROXY_SCHEMES = frozenset({"http", "https", "socks5", "socks5h"})
+
+
+def redact_url_credentials(value: Any) -> str:
+    """脱敏文本中的 URL 账密（代理密码不得进入日志或错误消息）。"""
+    return _CREDENTIAL_URL_RE.sub(r"\1***@", str(value))
+
+
+def _validated_proxy_url(raw: Any) -> str | None:
+    """校验显式代理 URL；非法值返回 ``None`` 并记录脱敏告警，而不是让启动崩溃。"""
+    value = str(raw or "").strip()
+    if not value:
+        return None
+    try:
+        parsed = httpx.URL(value)
+    except (httpx.InvalidURL, ValueError, TypeError):
+        logger.warning("忽略非法代理 URL：%s", redact_url_credentials(value))
+        return None
+    if parsed.scheme.lower() not in _VALID_PROXY_SCHEMES or not parsed.host:
+        logger.warning("忽略非法代理 URL：%s", redact_url_credentials(value))
+        return None
+    return value
 
 
 def _client_timeout() -> float:
@@ -35,15 +64,30 @@ def _client_timeout() -> float:
 
 
 def _new_http_client() -> httpx.AsyncClient:
-    """构造共享客户端：显式代理优先生效，trust_env 控制是否沿用环境变量代理。"""
-    proxy = str(getattr(settings, "llm_proxy_url", "") or "").strip() or None
+    """构造共享客户端：显式代理优先生效，trust_env 控制是否沿用环境变量代理。
+
+    非法代理 URL 或代理依赖缺失时回退为直连，避免一个配置笔误让整个进程
+    在首次出站请求时崩溃；回退日志中的 URL 账密已脱敏。
+    """
+    proxy = _validated_proxy_url(getattr(settings, "llm_proxy_url", ""))
     trust_env = bool(getattr(settings, "llm_trust_env_proxy", True))
-    return httpx.AsyncClient(
-        timeout=_client_timeout(),
-        proxy=proxy,
-        trust_env=trust_env,
-        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
-    )
+    try:
+        return httpx.AsyncClient(
+            timeout=_client_timeout(),
+            proxy=proxy,
+            trust_env=trust_env,
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+    except (httpx.InvalidURL, ImportError, TypeError, ValueError) as exc:
+        logger.warning(
+            "创建带代理的 HTTP 客户端失败，已回退直连：%s",
+            redact_url_credentials(exc),
+        )
+        return httpx.AsyncClient(
+            timeout=_client_timeout(),
+            trust_env=trust_env,
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
 
 
 def get_http_client() -> httpx.AsyncClient:
@@ -94,9 +138,15 @@ def resolve_custom_headers(config: Any) -> dict[str, str]:
     """合并全局与 provider/profile 级用户自定义请求头（后两者优先级更高）。
 
     provider 级配置以 profile id 或 provider id 为键；同一键两个都配置时
-    profile 级更具体，先合并 provider，再用 profile 覆盖。
+    profile 级更具体，先合并 provider，再用 profile 覆盖。除 env 解析路径
+    外，直接构造的 ``AIConfig`` 也必须逐项走同一套请求头合规校验，避免
+    注入非法头名/换行值或被 httpx 管理的逐跳头。
     """
-    merged: dict[str, str] = dict(getattr(config, "llm_custom_headers", None) or {})
+    from app.ai.runtime import normalize_custom_headers
+
+    merged: dict[str, str] = normalize_custom_headers(
+        getattr(config, "llm_custom_headers", None) or {}
+    )
     scoped = getattr(config, "llm_provider_headers", None)
     if isinstance(scoped, Mapping):
         for key in (
@@ -105,8 +155,35 @@ def resolve_custom_headers(config: Any) -> dict[str, str]:
         ):
             headers = scoped.get(key) if key else None
             if isinstance(headers, Mapping):
-                merged = merge_headers(merged, headers)
+                merged = merge_headers(merged, normalize_custom_headers(dict(headers)))
     return merged
+
+
+async def iter_sse_lines(
+    response: Any,
+    *,
+    idle_timeout_s: float = 0.0,
+) -> AsyncIterator[str]:
+    """逐行读取 SSE 响应，并在两次数据之间施加空闲超时。
+
+    上游只发心跳但长期不产出有效数据时，httpx 的读超时不会触发；这里用
+    逐行等待的超时看门狗把“流空闲”归类为可重试的 ``httpx.ReadTimeout``。
+    """
+    timeout = max(0.0, float(idle_timeout_s or 0.0))
+    line_iter = response.aiter_lines()
+    while True:
+        try:
+            if timeout > 0:
+                line = await asyncio.wait_for(line_iter.__anext__(), timeout=timeout)
+            else:
+                line = await line_iter.__anext__()
+        except StopAsyncIteration:
+            return
+        except TimeoutError as exc:
+            raise httpx.ReadTimeout(
+                f"LLM stream idle for more than {timeout:g}s without data"
+            ) from exc
+        yield line
 
 
 def sanitize_lone_surrogates(text: str) -> str:
