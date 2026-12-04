@@ -20,7 +20,17 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Literal, Sequence
 
 from app.ai.capabilities import ModelCapabilities
-from app.ai.http import ascii_safe_headers, merge_headers, sanitize_outbound_text
+from app.ai.http import (
+    ANTHROPIC_EXTENDED_CACHE_TTL_BETA,
+    append_anthropic_beta,
+    apply_auth_headers,
+    ascii_safe_headers,
+    is_official_anthropic_endpoint,
+    merge_headers,
+    payload_uses_cache_ttl,
+    resolve_anthropic_cache_ttl,
+    sanitize_outbound_text,
+)
 
 Protocol = Literal["openai", "responses", "anthropic"]
 
@@ -86,33 +96,32 @@ def _split_system(messages: Sequence[dict[str, Any]]) -> tuple[str, list[dict[st
     return "\n\n".join(system_parts), rest
 
 
-def _apply_auth_headers(
-    headers: dict[str, str], auth_headers: dict[str, str] | None
-) -> dict[str, str]:
-    """用外部凭证头覆盖默认鉴权头；传入空字典时清空旧鉴权头，防止残留空头或冲突头。"""
-    if auth_headers is None:
-        return headers
-    merged = {
-        key: value
-        for key, value in headers.items()
-        if key.lower() not in {"authorization", "x-api-key"}
-    }
-    merged.update(auth_headers)
-    return merged
+def _static_auth_header(api_key: str, *, bearer: bool) -> dict[str, str]:
+    """构造静态密钥鉴权头；空密钥返回空字典，禁止发送空鉴权头。"""
+    key = str(api_key or "").strip()
+    if not key:
+        return {}
+    if bearer:
+        return {"Authorization": f"Bearer {key}"}
+    return {"x-api-key": key}
 
 
 def _anthropic_cache_control(
     capabilities: ModelCapabilities | None,
     retention: str = "short",
+    base_url: str = "",
 ) -> dict[str, str]:
-    """构造 Anthropic 缓存断点；仅 long 档 + 模型声明 1h TTL 时下发 ``ttl``。"""
+    """构造 Anthropic 缓存断点；仅官方端点 + long 档 + 模型声明 1h TTL 时下发 ``ttl``。"""
     control: dict[str, str] = {"type": "ephemeral"}
-    if (
-        str(retention or "short").strip().lower() == "long"
-        and capabilities is not None
-        and capabilities.prompt_cache_ttl_long_s > 0
-    ):
-        control["ttl"] = "1h"
+    ttl = resolve_anthropic_cache_ttl(
+        retention=retention,
+        base_url=base_url,
+        prompt_cache_ttl_long_s=(
+            capabilities.prompt_cache_ttl_long_s if capabilities is not None else 0
+        ),
+    )
+    if ttl:
+        control["ttl"] = ttl
     return control
 
 
@@ -251,7 +260,9 @@ def build_request(
                     {
                         "type": "text",
                         "text": system,
-                        "cache_control": _anthropic_cache_control(capabilities, cache_retention),
+                        "cache_control": _anthropic_cache_control(
+                            capabilities, cache_retention, base_url
+                        ),
                     }
                 ]
             else:
@@ -284,10 +295,16 @@ def build_request(
             },
             custom_headers,
         )
-        headers = _apply_auth_headers(
+        headers = apply_auth_headers(
             headers,
-            auth_headers if auth_headers is not None else {"x-api-key": api_key},
+            auth_headers
+            if auth_headers is not None
+            else _static_auth_header(api_key, bearer=False),
         )
+        # 1h 缓存 beta 仅 Anthropic 官方端点支持：第三方兼容代理加上未知 beta
+        # 反而可能直接报错，因此只在确实下发 ttl="1h" 且域名为官方时追加。
+        if payload_uses_cache_ttl(payload) and is_official_anthropic_endpoint(base_url):
+            headers = append_anthropic_beta(headers, ANTHROPIC_EXTENDED_CACHE_TTL_BETA)
         return _finalize_wire_request(_endpoint(base_url, "/v1/messages"), headers, payload)
 
     if protocol == "responses":
@@ -318,9 +335,9 @@ def build_request(
             {"content-type": "application/json"},
             custom_headers,
         )
-        headers = _apply_auth_headers(
+        headers = apply_auth_headers(
             headers,
-            auth_headers if auth_headers is not None else {"Authorization": f"Bearer {api_key}"},
+            auth_headers if auth_headers is not None else _static_auth_header(api_key, bearer=True),
         )
         return _finalize_wire_request(_endpoint(base_url, "/v1/responses"), headers, payload)
 
@@ -342,9 +359,9 @@ def build_request(
         {"content-type": "application/json"},
         custom_headers,
     )
-    headers = _apply_auth_headers(
+    headers = apply_auth_headers(
         headers,
-        auth_headers if auth_headers is not None else {"Authorization": f"Bearer {api_key}"},
+        auth_headers if auth_headers is not None else _static_auth_header(api_key, bearer=True),
     )
     return _finalize_wire_request(_endpoint(base_url, "/v1/chat/completions"), headers, payload)
 

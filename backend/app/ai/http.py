@@ -15,6 +15,7 @@ from collections.abc import AsyncIterator, Mapping
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -32,10 +33,94 @@ DEFAULT_MAX_RETRY_DELAY_S = 60.0
 _CREDENTIAL_URL_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*://)([^/@\s]+)@")
 _VALID_PROXY_SCHEMES = frozenset({"http", "https", "socks5", "socks5h"})
 
+# Anthropic 1h 缓存断点对应的官方 beta 标记；第三方兼容代理可能因未知 beta 报错，
+# 只允许在官方端点且请求确实下发 ttl="1h" 时合并。
+ANTHROPIC_EXTENDED_CACHE_TTL_BETA = "extended-cache-ttl-2025-04-11"
+
 
 def redact_url_credentials(value: Any) -> str:
     """脱敏文本中的 URL 账密（代理密码不得进入日志或错误消息）。"""
     return _CREDENTIAL_URL_RE.sub(r"\1***@", str(value))
+
+
+def is_official_anthropic_endpoint(base_url: Any) -> bool:
+    """是否为 Anthropic 官方 API 端点（1h 缓存与对应 beta 仅官方支持）。"""
+    parsed = urlsplit(str(base_url or "").strip())
+    return (
+        parsed.scheme.lower() == "https"
+        and (parsed.hostname or "").lower() == "api.anthropic.com"
+        and parsed.port in (None, 443)
+    )
+
+
+def resolve_anthropic_cache_ttl(
+    *,
+    retention: str | None,
+    base_url: Any,
+    prompt_cache_ttl_long_s: int | None,
+) -> str | None:
+    """统一 1h 缓存开关：长保留档 + 官方端点 + 模型声明 1h TTL 同时成立才启用。
+
+    第三方兼容代理即使配置 ``long`` 也不得收到 ``ttl="1h"``，否则会因未知
+    beta/字段直接报 400；预热调度同样以本函数结果判定是否按 1h 排程。
+    """
+    if str(retention or "short").strip().lower() != "long":
+        return None
+    if not is_official_anthropic_endpoint(base_url):
+        return None
+    try:
+        long_ttl = int(prompt_cache_ttl_long_s or 0)
+    except (TypeError, ValueError):
+        return None
+    return "1h" if long_ttl > 0 else None
+
+
+def payload_uses_cache_ttl(payload: Any, ttl: str = "1h") -> bool:
+    """递归检查请求载荷是否真的下发了指定 TTL 的缓存断点。
+
+    没有实际断点时（例如 use_cache=False 或所有消息都没有 cache_breakpoint）
+    不应追加 1h beta 头，避免向未使用该特性的请求发送无意义的 beta 标记。
+    """
+    if isinstance(payload, dict):
+        control = payload.get("cache_control")
+        if isinstance(control, dict) and control.get("ttl") == ttl:
+            return True
+        return any(payload_uses_cache_ttl(value, ttl) for value in payload.values())
+    if isinstance(payload, (list, tuple)):
+        return any(payload_uses_cache_ttl(value, ttl) for value in payload)
+    return False
+
+
+def append_anthropic_beta(headers: dict[str, str], beta: str) -> dict[str, str]:
+    """追加 Anthropic beta 标记，逗号合并并保留用户已配置的其他 beta。"""
+    existing_key = next((key for key in headers if key.lower() == "anthropic-beta"), None)
+    existing = str(headers.get(existing_key, "")) if existing_key else ""
+    values = [item.strip() for item in existing.split(",") if item.strip()]
+    if beta not in values:
+        values.append(beta)
+    merged = {key: value for key, value in headers.items() if key.lower() != "anthropic-beta"}
+    merged["anthropic-beta"] = ",".join(values)
+    return merged
+
+
+def apply_auth_headers(
+    headers: dict[str, str], auth_headers: dict[str, str] | None
+) -> dict[str, str]:
+    """统一鉴权头合并语义（三种协议与两种请求构建器共用）。
+
+    - ``None``：凭证提供器未表态，保留调用方已有请求头；
+    - ``{}``：显式无鉴权（如 ``NoAuthProvider``），清除冲突的
+      ``authorization`` / ``x-api-key`` 头，避免残留旧凭证或空鉴权头；
+    - 非空字典：先清除冲突头，再按大小写不敏感语义合并真实凭证。
+    """
+    if auth_headers is None:
+        return dict(headers)
+    stripped = {
+        key: value
+        for key, value in headers.items()
+        if key.lower() not in {"authorization", "x-api-key"}
+    }
+    return merge_headers(stripped, auth_headers)
 
 
 def _validated_proxy_url(raw: Any) -> str | None:
@@ -83,9 +168,11 @@ def _new_http_client() -> httpx.AsyncClient:
             "创建带代理的 HTTP 客户端失败，已回退直连：%s",
             redact_url_credentials(exc),
         )
+        # 回退直连时必须忽略环境变量代理：构造失败往往正是非法 env 代理导致，
+        # 若继续 trust_env=True，下一次出站请求仍会因同一代理配置报 500。
         return httpx.AsyncClient(
             timeout=_client_timeout(),
-            trust_env=trust_env,
+            trust_env=False,
             limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
         )
 
@@ -171,25 +258,30 @@ async def iter_sse_lines(
     """
     timeout = max(0.0, float(idle_timeout_s or 0.0))
     line_iter = response.aiter_lines()
-    while True:
-        try:
-            if timeout > 0:
-                line = await asyncio.wait_for(line_iter.__anext__(), timeout=timeout)
-            else:
-                line = await line_iter.__anext__()
-        except StopAsyncIteration:
-            return
-        except TimeoutError as exc:
-            # 超时后显式关闭行迭代器，及时释放底层连接/缓冲；关闭失败不能
-            # 掩盖原始的空闲超时语义。
+    try:
+        while True:
             try:
-                await line_iter.aclose()
-            except Exception:  # noqa: BLE001 - 关闭失败不覆盖原始超时
+                if timeout > 0:
+                    line = await asyncio.wait_for(line_iter.__anext__(), timeout=timeout)
+                else:
+                    line = await line_iter.__anext__()
+            except StopAsyncIteration:
+                return
+            except TimeoutError as exc:
+                # 超时统一交由 finally 关闭行迭代器，及时释放底层连接/缓冲。
+                raise httpx.ReadTimeout(
+                    f"LLM stream idle for more than {timeout:g}s without data"
+                ) from exc
+            yield line
+    finally:
+        # 无论正常结束、空闲超时、解析异常还是调用方取消，都必须关闭行迭代器，
+        # 避免底层连接与解析状态悬挂；关闭失败不能掩盖原始异常。
+        aclose = getattr(line_iter, "aclose", None)
+        if aclose is not None:
+            try:
+                await aclose()
+            except Exception:  # noqa: BLE001 - 清理失败不覆盖原始错误
                 pass
-            raise httpx.ReadTimeout(
-                f"LLM stream idle for more than {timeout:g}s without data"
-            ) from exc
-        yield line
 
 
 def sanitize_lone_surrogates(text: str) -> str:

@@ -181,6 +181,8 @@ def test_responses_include_when_model_cannot_disable_thinking() -> None:
     )
 
     assert payload["reasoning"]["effort"] == "low"
+    # 不可关闭思考的模型同样必须索取摘要，保证 reasoning 项始终携带 summary。
+    assert payload["reasoning"]["summary"] == "auto"
     assert payload["include"] == ["reasoning.encrypted_content"]
 
 
@@ -424,6 +426,78 @@ def test_oauth_without_auth_headers_never_sends_static_key(protocol: str) -> Non
     assert "x-api-key" not in headers
 
 
+def test_apply_auth_headers_distinguishes_none_and_empty() -> None:
+    """None 保留原头；{} 表示显式无鉴权并清除冲突头；非空凭证覆盖旧头。"""
+    from app.ai.http import apply_auth_headers
+
+    headers = {"Authorization": "Bearer old", "x-api-key": "old", "X-Keep": "1"}
+
+    assert apply_auth_headers(headers, None) == headers
+
+    cleared = apply_auth_headers(headers, {})
+    assert "Authorization" not in cleared
+    assert "x-api-key" not in cleared
+    assert cleared == {"X-Keep": "1"}
+
+    merged = apply_auth_headers(headers, {"x-api-key": "new"})
+    assert merged == {"X-Keep": "1", "x-api-key": "new"}
+
+
+def test_oauth_without_auth_headers_strips_custom_auth_headers() -> None:
+    """OAuth 凭证提供器未返回头（None）时，不得残留自定义鉴权头或静态密钥。"""
+    cfg = _sample_config(
+        "openai",
+        llm_auth_type="oauth",
+        llm_api_key="static-should-not-be-sent",
+        llm_custom_headers={
+            "Authorization": "Bearer custom",
+            "x-api-key": "custom-key",
+            "X-Keep": "1",
+        },
+    )
+    _url, headers, _payload = build_wire_request(
+        protocol="openai",
+        config=cfg,
+        model="gpt-5",
+        messages=[LLMMessage(role="user", content="hi")],
+        system_prompt="SYS",
+        auth_headers=None,
+    )
+
+    assert "Authorization" not in headers
+    assert "x-api-key" not in headers
+    assert headers["X-Keep"] == "1"
+
+
+def test_protocols_empty_api_key_never_sends_empty_auth_header() -> None:
+    """空 api_key 不得生成空的 authorization / x-api-key 鉴权头。"""
+    from app.ai.protocols import build_request
+
+    openai_wire = build_request(
+        "openai",
+        base_url="https://api.example.com/v1",
+        api_key="",
+        model="gpt-4o",
+        messages=[{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=16,
+        stream=False,
+    )
+    assert "Authorization" not in openai_wire.headers
+
+    anthropic_wire = build_request(
+        "anthropic",
+        base_url="https://api.example.com/v1",
+        api_key="",
+        model="claude-sonnet-4-5",
+        messages=[{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=16,
+        stream=False,
+    )
+    assert "x-api-key" not in anthropic_wire.headers
+
+
 # ----------------------------------------------------------------- P1-9 1h 缓存 beta
 
 
@@ -452,7 +526,7 @@ def test_anthropic_one_hour_ttl_adds_beta_only_for_official_endpoint() -> None:
     assert payload["messages"][0]["content"][-1]["cache_control"]["ttl"] == "1h"
     assert official_headers["anthropic-beta"] == "extended-cache-ttl-2025-04-11"
 
-    # 第三方兼容代理：即使同样下发 ttl=1h，也不加官方 beta 标记。
+    # 第三方兼容代理：不得下发 ttl=1h，也不加官方 beta 标记（R4-P0-4）。
     _url, proxy_headers, proxy_payload = build_wire_request(
         protocol="anthropic",
         config=_long_cache_cfg("https://proxy.example.com/anthropic"),
@@ -462,7 +536,8 @@ def test_anthropic_one_hour_ttl_adds_beta_only_for_official_endpoint() -> None:
         capabilities=caps,
         tool_choice=None,
     )
-    assert proxy_payload["messages"][0]["content"][-1]["cache_control"]["ttl"] == "1h"
+    assert "ttl" not in proxy_payload["messages"][0]["content"][-1]["cache_control"]
+    assert "ttl" not in proxy_payload["system"][0]["cache_control"]
     assert "anthropic-beta" not in proxy_headers
 
     # short 档未下发 1h TTL：官方端点也不加 beta。
@@ -476,6 +551,42 @@ def test_anthropic_one_hour_ttl_adds_beta_only_for_official_endpoint() -> None:
         tool_choice=None,
     )
     assert "anthropic-beta" not in short_headers
+
+
+def test_protocols_one_hour_ttl_and_beta_gated_by_official_endpoint() -> None:
+    """网关（protocols）路径与 Agent 路径同一口径：仅官方端点启用 1h 与 beta。"""
+    from app.ai.protocols import build_request
+
+    caps = _caps(long_ttl=3600)
+
+    def _wire(base_url: str, retention: str):
+        return build_request(
+            "anthropic",
+            base_url=base_url,
+            api_key="sk-test",
+            model="claude-sonnet-4-5",
+            messages=[{"role": "system", "content": "SYS"}, {"role": "user", "content": "hi"}],
+            temperature=0.0,
+            max_tokens=128,
+            stream=True,
+            cache_retention=retention,
+            capabilities=caps,
+        )
+
+    official = _wire("https://api.anthropic.com", "long")
+    assert official.payload["system"][0]["cache_control"] == {
+        "type": "ephemeral",
+        "ttl": "1h",
+    }
+    assert official.headers["anthropic-beta"] == "extended-cache-ttl-2025-04-11"
+
+    proxy = _wire("https://proxy.example.com/anthropic", "long")
+    assert "ttl" not in proxy.payload["system"][0]["cache_control"]
+    assert "anthropic-beta" not in proxy.headers
+
+    short = _wire("https://api.anthropic.com", "short")
+    assert "ttl" not in short.payload["system"][0]["cache_control"]
+    assert "anthropic-beta" not in short.headers
 
 
 def test_anthropic_beta_preserves_existing_custom_beta_values() -> None:
@@ -772,3 +883,260 @@ def test_protocols_build_request_headers_are_ascii_encodable() -> None:
         assert key.encode("ascii")
         assert value.encode("ascii")
     assert httpx.Headers(wire.headers)["x-bad"].startswith("bad")
+
+
+# ----------------------------------------------------------------- R4-P1-6 跨模型保守判定
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"protocol": "anthropic", "model": "claude-sonnet-4-5"},
+        {"protocol": "anthropic", "provider": "anthropic"},
+    ],
+)
+def test_pipeline_protocol_without_source_identity_strips_reasoning(
+    metadata: dict[str, str],
+) -> None:
+    """含 protocol 但缺源 provider/model 时无法确认载荷归属，按跨模型保守剥离。"""
+    message = AgentMessage(
+        role="assistant",
+        blocks=[
+            ThinkingBlock(thinking="秘密思维", signature="sig-old"),
+            TextBlock(text="答案"),
+        ],
+        metadata=metadata,
+    )
+
+    converted = convert_to_llm(
+        [message],
+        target_provider="anthropic",
+        target_model="claude-sonnet-4-5",
+        target_protocol="anthropic",
+    )
+
+    assistant = converted[0]
+    assert assistant.reasoning_content == ""
+    assert assistant.thinking_blocks == ()
+    assert assistant.thinking_signature == ""
+    assert assistant.content == "答案"
+
+
+def test_anthropic_empty_thinking_block_never_degrades_to_empty_marker() -> None:
+    """空 thinking 块降级时不得产生无意义的 ``<thinking>\\n\\n</thinking>``。"""
+    messages = [
+        LLMMessage(role="assistant", content="第一段"),
+        LLMMessage(
+            role="assistant",
+            thinking_blocks=(ThinkingBlock(thinking="", signature="sig-empty"),),
+        ),
+    ]
+
+    converted = _to_anthropic_messages(messages)
+    serialized = json.dumps(converted, ensure_ascii=False)
+    assert "<thinking>\\n\\n</thinking>" not in serialized
+    # 首条 assistant 前会补一条 user 引导消息；连续 assistant 合并后空思考块
+    # 被跳过，仅保留合法占位块。
+    assert converted[1]["content"] == [
+        {"type": "text", "text": "第一段"},
+        {"type": "text", "text": " "},
+    ]
+
+
+# ----------------------------------------------------------------- R4-P1-8 脱敏与控制字符
+
+
+def test_redact_url_credentials_masks_empty_username() -> None:
+    """用户名可空的 userinfo（http://:pass@host）同样必须脱敏。"""
+    cleaned = redact_url_credentials("connect failed: http://:proxy-pass@proxy.local:7890 refused")
+
+    assert "proxy-pass" not in cleaned
+    assert "http://***@proxy.local:7890" in cleaned
+
+
+def test_security_redact_secrets_masks_url_userinfo() -> None:
+    from app.core.security import redact_secrets
+
+    cleaned = redact_secrets(
+        "push failed: http://alice:proxy-pass@proxy.local:8080 and "
+        "http://:proxy-pass@proxy.local:8080"
+    )
+
+    assert "alice" not in cleaned
+    assert "proxy-pass" not in cleaned
+    assert cleaned.count("http://***@proxy.local:8080") == 2
+
+
+def test_normalize_custom_headers_rejects_control_chars_and_dedupes_case() -> None:
+    from app.ai.runtime import normalize_custom_headers
+
+    headers = normalize_custom_headers(
+        {
+            "X-Test": "first",
+            "x-test": "last",
+            "X-Null": "a\x00b",
+            "X-Newline": "a\nb",
+            "X-Del": "a\x7fb",
+        }
+    )
+
+    # 同名头按小写去重且保留最后一次出现的键名与值；控制字符值全部丢弃。
+    assert headers == {"x-test": "last"}
+
+
+@pytest.mark.asyncio
+async def test_iter_sse_lines_closes_iterator_on_exception() -> None:
+    from app.ai.http import iter_sse_lines
+
+    class _RaisingIterator:
+        def __init__(self) -> None:
+            self.closed = False
+            self._served = False
+
+        def __aiter__(self) -> _RaisingIterator:
+            return self
+
+        async def __anext__(self) -> str:
+            if not self._served:
+                self._served = True
+                return "data: first"
+            raise RuntimeError("boom")
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    class _Response:
+        def __init__(self, iterator: _RaisingIterator) -> None:
+            self._iterator = iterator
+
+        def aiter_lines(self) -> _RaisingIterator:
+            return self._iterator
+
+    iterator = _RaisingIterator()
+    generator = iter_sse_lines(_Response(iterator), idle_timeout_s=0)
+    assert await generator.__anext__() == "data: first"
+    with pytest.raises(RuntimeError):
+        await generator.__anext__()
+    assert iterator.closed is True
+
+
+@pytest.mark.asyncio
+async def test_iter_sse_lines_closes_iterator_on_consumer_close() -> None:
+    from app.ai.http import iter_sse_lines
+
+    class _StallingIterator:
+        def __init__(self) -> None:
+            self.closed = False
+            self._served = False
+
+        def __aiter__(self) -> _StallingIterator:
+            return self
+
+        async def __anext__(self) -> str:
+            if not self._served:
+                self._served = True
+                return "data: first"
+            await asyncio.sleep(30)
+            raise StopAsyncIteration
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    class _Response:
+        def __init__(self, iterator: _StallingIterator) -> None:
+            self._iterator = iterator
+
+        def aiter_lines(self) -> _StallingIterator:
+            return self._iterator
+
+    iterator = _StallingIterator()
+    generator = iter_sse_lines(_Response(iterator), idle_timeout_s=0)
+    assert await generator.__anext__() == "data: first"
+    await generator.aclose()
+    assert iterator.closed is True
+
+
+# ----------------------------------------------------------------- S3-P2-1 计价口径
+
+
+@pytest.mark.asyncio
+async def test_openai_chat_stream_preserves_earlier_service_tier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """后续 usage 尾块缺 service_tier 时不得覆盖早先的非空档位。"""
+    lines = _sse(
+        {
+            "choices": [{"delta": {"content": "a"}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 1},
+            "service_tier": "flex",
+        },
+        {
+            "choices": [{"delta": {"content": "b"}}],
+            "usage": {"prompt_tokens": 6, "completion_tokens": 2},
+        },
+        {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+    )
+    events = await _collect(_sample_config(), monkeypatch, lines=lines)
+
+    end = next(event for event in events if isinstance(event, StreamEnd))
+    assert end.usage.service_tier == "flex"
+
+
+@pytest.mark.asyncio
+async def test_gateway_stream_preserves_earlier_service_tier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """网关（protocols）路径同样保留早先 chunk 的非空 service_tier。"""
+    from app.ai import http as ai_http
+    from app.ai.credentials import NoAuthProvider
+    from app.ai.gateway import LLMGateway
+
+    lines = _sse(
+        {
+            "choices": [{"delta": {"content": "a"}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 1},
+            "service_tier": "priority",
+        },
+        {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+        {"choices": [], "usage": {"prompt_tokens": 6, "completion_tokens": 2}},
+    )
+    monkeypatch.setattr(ai_http, "_client", _FakeClient(lines))
+    gateway = LLMGateway(_sample_config(), credential_provider=NoAuthProvider())
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "noop", "description": "", "parameters": {"type": "object"}},
+        }
+    ]
+
+    events = [
+        event
+        async for event in gateway.stream_with_tools([{"role": "user", "content": "hi"}], tools)
+    ]
+    result = next(value for kind, value in events if kind == "result")
+    assert result.service_tier == "priority"
+
+
+@pytest.mark.asyncio
+async def test_model_directory_error_redacts_proxy_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.ai import model_directory
+
+    class _FailingClient:
+        async def get(self, *_args: object, **_kwargs: object) -> None:
+            raise httpx.ConnectError(
+                "proxy error: http://alice:proxy-pass@proxy.local:8080 refused"
+            )
+
+    monkeypatch.setattr(model_directory, "get_http_client", lambda: _FailingClient())
+    result = await model_directory.fetch_provider_models(
+        "custom",
+        base_url="https://api.example.com/v1",
+        api_key="sk-test",
+        protocol="openai",
+    )
+
+    assert "alice" not in result["error"]
+    assert "proxy-pass" not in result["error"]
+    assert "http://***@proxy.local:8080" in result["error"]

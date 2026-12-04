@@ -131,7 +131,7 @@ def test_one_hour_cache_write_rate_can_be_overridden_by_catalog() -> None:
 
 
 def test_service_tier_multiplies_all_cost_components() -> None:
-    """fast / priority 双倍、flex 半价、未知或 default 保持原价。"""
+    """fast / priority / batch 双倍或半价、flex 半价、未知或 default 保持原价。"""
     pricing = ModelPricing(input_per_token=1e-6, output_per_token=2e-6)
 
     base = calculate_usage_cost(pricing, input_tokens=1_000, output_tokens=1_000)
@@ -144,6 +144,9 @@ def test_service_tier_multiplies_all_cost_components() -> None:
     flex = calculate_usage_cost(
         pricing, input_tokens=1_000, output_tokens=1_000, service_tier="flex"
     )
+    batch = calculate_usage_cost(
+        pricing, input_tokens=1_000, output_tokens=1_000, service_tier="batch"
+    )
     default = calculate_usage_cost(
         pricing, input_tokens=1_000, output_tokens=1_000, service_tier="default"
     )
@@ -152,6 +155,8 @@ def test_service_tier_multiplies_all_cost_components() -> None:
     assert fast["total_cost"] == pytest.approx(0.006)
     assert priority["total_cost"] == pytest.approx(0.006)
     assert flex["total_cost"] == pytest.approx(0.0015)
+    # OpenAI Batch API 半价，与 flex 同倍率（S3-P2-1）。
+    assert batch["total_cost"] == pytest.approx(0.0015)
     assert default["total_cost"] == pytest.approx(base["total_cost"])
 
 

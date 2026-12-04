@@ -20,6 +20,10 @@ SECRET_PATTERNS = [
     re.compile(r"-----BEGIN (RSA|EC|OPENSSH) PRIVATE KEY-----"),
 ]
 
+# URL userinfo 段（scheme:// 与 @ 之间的账密）；用户名允许为空
+# （如 ``http://:password@host``），统一替换为 ``***@`` 保留主机可读性。
+_URL_USERINFO_RE = re.compile(r"(?i)(?<=://)(?:[^/\s:@]*:[^/\s@]*|[^/\s:@]+)@")
+
 IGNORED_DIRS = {
     ".git",
     ".svn",
@@ -204,7 +208,8 @@ def redact_secrets(text: str) -> str:
     """Mask credential-looking spans so tool output can enter the LLM context."""
     for pattern in SECRET_PATTERNS:
         text = pattern.sub("[REDACTED]", text)
-    return text
+    # 代理/URL 账密常出现在命令输出与异常文案中，必须与 token 一并脱敏。
+    return _URL_USERINFO_RE.sub("***@", text)
 
 
 SENSITIVE_PATH_PARTS = {".git", ".svn", ".hg"}

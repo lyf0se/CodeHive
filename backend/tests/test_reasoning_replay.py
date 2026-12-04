@@ -332,7 +332,13 @@ async def test_anthropic_stream_parses_redacted_thinking_blocks(
 
 
 def test_anthropic_long_retention_emits_one_hour_cache_ttl() -> None:
-    cfg = _sample_config("anthropic", "claude-sonnet-4-5", llm_cache_retention="long")
+    # 1h 缓存仅官方端点支持；第三方代理必须退回默认 5 分钟缓存（R4-P0-4）。
+    cfg = _sample_config(
+        "anthropic",
+        "claude-sonnet-4-5",
+        llm_base_url="https://api.anthropic.com",
+        llm_cache_retention="long",
+    )
     caps = _caps(model="claude-sonnet-4-5", long_ttl=3600)
     user = LLMMessage(role="user", content="hi", cache_breakpoint=True)
     tools = [

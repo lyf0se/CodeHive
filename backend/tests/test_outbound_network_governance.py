@@ -454,11 +454,14 @@ def test_proxy_client_construction_failure_falls_back_and_masks(
         "llm_proxy_url",
         "http://alice:secret@127.0.0.1:7890",
     )
+    monkeypatch.setattr(settings, "llm_trust_env_proxy", True)
     monkeypatch.setattr(ai_http.httpx, "AsyncClient", _FailingClient)
 
     client = get_http_client()
 
     assert "proxy" not in client.kwargs
+    # 代理构造失败往往源于非法 env 代理：回退直连必须忽略环境代理，避免继续 500。
+    assert client.kwargs["trust_env"] is False
     assert "dummy-pw" not in caplog.text
     assert "***@127.0.0.1:7890" in caplog.text
 

@@ -16,7 +16,6 @@ import uuid
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
 
@@ -29,10 +28,17 @@ from app.ai.capabilities import (
 from app.ai.catalog import get_llm_provider
 from app.ai.credentials import resolve_credential_provider
 from app.ai.http import (
+    ANTHROPIC_EXTENDED_CACHE_TTL_BETA,
+    append_anthropic_beta,
+    apply_auth_headers,
     ascii_safe_headers,
     get_http_client,
+    is_official_anthropic_endpoint,
+    iter_sse_lines,
     merge_headers,
     parse_retry_after_s,
+    payload_uses_cache_ttl,
+    resolve_anthropic_cache_ttl,
     resolve_custom_headers,
     sanitize_outbound_text,
 )
@@ -62,16 +68,11 @@ from .types import (
 logger = logging.getLogger(__name__)
 
 _ANTHROPIC_VERSION = "2023-06-01"
-# Anthropic 1h 缓存断点的官方 beta 标记：仅官方端点接受，第三方兼容代理可能因
-# 未知 beta 直接报错，因此只在确认官方域名时下发。
-_ANTHROPIC_EXTENDED_CACHE_TTL_BETA = "extended-cache-ttl-2025-04-11"
 _RETRYABLE_STATUS = frozenset({408, 409, 429, 500, 502, 503, 504, 520, 524, 525})
 
-# 自定义请求头里与鉴权冲突的头名；合并真实凭证前必须清理，避免同时携带两套鉴权。
-_AUTH_HEADER_NAMES = frozenset({"authorization", "x-api-key"})
-
 # 异常文案里的 URL 用户信息（代理账密），例如 http://user:pass@proxy:7890。
-_URL_CREDENTIALS_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+(?::[^/\s@]*)?@")
+# 固定宽度 lookbehind 锚定 ``://``（用户名可空），避免对长文本逐位置回溯。
+_URL_CREDENTIALS_RE = re.compile(r"(?i)(?<=://)(?:[^/\s:@]*:[^/\s@]*|[^/\s:@]+)@")
 
 # 兼容弱网关输出的 XML 风格工具调用兜底正则。
 _XML_TOOL_CALL_RE = re.compile(
@@ -349,7 +350,7 @@ def _endpoint(base_url: str, path: str) -> str:
 
 def redact_url_credentials(text: str) -> str:
     """脱敏文本中的 URL 用户信息（代理账号密码），避免异常文案泄露凭证。"""
-    return _URL_CREDENTIALS_RE.sub(r"\1***@", str(text or ""))
+    return _URL_CREDENTIALS_RE.sub("***@", str(text or ""))
 
 
 def _finalize_wire(
@@ -366,11 +367,6 @@ def _finalize_wire(
     )
 
 
-def _strip_auth_headers(headers: dict[str, str]) -> dict[str, str]:
-    """移除自定义鉴权头，避免与真实凭证或无鉴权模式产生冲突/残留。"""
-    return {key: value for key, value in headers.items() if key.lower() not in _AUTH_HEADER_NAMES}
-
-
 def _merge_auth_headers(
     headers: dict[str, str],
     *,
@@ -378,59 +374,22 @@ def _merge_auth_headers(
     auth_type: str,
     static_auth: dict[str, str] | None,
 ) -> dict[str, str]:
-    """按鉴权模式收口请求头（三种协议共用）。
+    """按鉴权模式统一收口请求头（三种协议共用，底层复用 http.apply_auth_headers）。
 
-    - 真实凭证（OAuth / 自定义 provider）优先：合并前先清理同名的
-      ``authorization`` / ``x-api-key`` 自定义头，避免同时出现两套鉴权；
-    - ``auth_type="none"`` 时不得残留任何自定义鉴权头；
-    - 只有 ``auth_type="api_key"`` 才允许回退到配置里的静态密钥；``oauth``
-      在没有 auth_headers 时绝不把静态 llm_api_key 当作 Bearer 令牌发送。
+    - ``auth_headers`` 非 ``None``（含空字典）时以凭证提供器为准：非空字典合并
+      真实凭证，空字典表示显式无鉴权（如 ``NoAuthProvider``）并清除冲突头；
+    - ``auth_headers is None`` 才允许回退：仅 ``auth_type="api_key"`` 且有静态
+      密钥时发送静态鉴权头；
+    - ``none`` / ``oauth`` / 无静态密钥的 ``api_key`` 一律视为显式无鉴权，
+      绝不把空 ``api_key`` 作为空鉴权头发送，也不残留自定义鉴权头。
     """
-    if auth_headers:
-        return merge_headers(_strip_auth_headers(headers), auth_headers)
-    if auth_type == "none":
-        return _strip_auth_headers(headers)
-    if auth_type == "api_key" and static_auth:
-        return merge_headers(_strip_auth_headers(headers), static_auth)
-    return headers
-
-
-def _is_official_anthropic_endpoint(base_url: str) -> bool:
-    """是否为 Anthropic 官方 API 端点（1h 缓存 beta 仅官方支持）。"""
-    parsed = urlsplit(str(base_url or "").strip())
-    return (
-        parsed.scheme.lower() == "https"
-        and (parsed.hostname or "").lower() == "api.anthropic.com"
-        and parsed.port in (None, 443)
-    )
-
-
-def _append_anthropic_beta(headers: dict[str, str], beta: str) -> dict[str, str]:
-    """追加 Anthropic beta 标记，保留用户已配置的其他 beta。"""
-    existing_key = next((key for key in headers if key.lower() == "anthropic-beta"), None)
-    existing = str(headers.get(existing_key, "")) if existing_key else ""
-    values = [item.strip() for item in existing.split(",") if item.strip()]
-    if beta not in values:
-        values.append(beta)
-    merged = {key: value for key, value in headers.items() if key.lower() != "anthropic-beta"}
-    merged["anthropic-beta"] = ",".join(values)
-    return merged
-
-
-def _payload_uses_cache_ttl(payload: Any, ttl: str = "1h") -> bool:
-    """递归检查请求载荷是否真的下发了指定 TTL 的缓存断点。
-
-    没有实际断点时（例如 use_cache=False 或所有消息都没有 cache_breakpoint）
-    不应追加 1h beta 头，避免向未使用该特性的请求发送无意义的 beta 标记。
-    """
-    if isinstance(payload, dict):
-        control = payload.get("cache_control")
-        if isinstance(control, dict) and control.get("ttl") == ttl:
-            return True
-        return any(_payload_uses_cache_ttl(value, ttl) for value in payload.values())
-    if isinstance(payload, (list, tuple)):
-        return any(_payload_uses_cache_ttl(value, ttl) for value in payload)
-    return False
+    if auth_headers is not None:
+        effective = auth_headers
+    elif auth_type == "api_key" and static_auth:
+        effective = static_auth
+    else:
+        effective = {}
+    return apply_auth_headers(headers, effective)
 
 
 _VALID_JSON_ESCAPES = frozenset({'"', "\\", "/", "b", "f", "n", "r", "t"})
@@ -719,12 +678,16 @@ def _to_anthropic_messages(
                     for blk in blocks:
                         btype = blk.get("type")
                         if btype == "thinking":
-                            safe_blocks.append(
-                                {
-                                    "type": "text",
-                                    "text": f"<thinking>\n{blk.get('thinking', '')}\n</thinking>",
-                                }
-                            )
+                            # 空思考块降级为文本只会产生无意义的 <thinking>\n\n</thinking>，
+                            # 直接跳过；仅保留确有文本的思维链。
+                            thinking_text = str(blk.get("thinking") or "")
+                            if thinking_text.strip():
+                                safe_blocks.append(
+                                    {
+                                        "type": "text",
+                                        "text": f"<thinking>\n{thinking_text}\n</thinking>",
+                                    }
+                                )
                         elif btype == "redacted_thinking":
                             continue
                         else:
@@ -1105,18 +1068,20 @@ def _anthropic_cache_control(
 ) -> dict[str, str]:
     """构造 Anthropic 缓存断点。
 
-    只有显式选择 ``long`` 保留档、且模型目录确实声明了 1h TTL 时才下发
-    ``ttl="1h"``；否则保持默认 5 分钟缓存，避免在计费口径未对齐时产生
-    2× 缓存写入成本（审计 #11/#18）。
+    只有显式选择 ``long`` 保留档、目标为官方 Anthropic 端点且模型目录确实
+    声明了 1h TTL 时才下发 ``ttl="1h"``；第三方兼容代理与默认档位保持 5 分钟
+    缓存，避免未知字段/计费口径（审计 #11/#18、R4-P0-4）。
     """
     control: dict[str, str] = {"type": "ephemeral"}
-    retention = str(getattr(config, "llm_cache_retention", "short") or "short").strip().lower()
-    if (
-        retention == "long"
-        and capabilities is not None
-        and capabilities.prompt_cache_ttl_long_s > 0
-    ):
-        control["ttl"] = "1h"
+    ttl = resolve_anthropic_cache_ttl(
+        retention=getattr(config, "llm_cache_retention", "short"),
+        base_url=getattr(config, "llm_base_url", ""),
+        prompt_cache_ttl_long_s=(
+            capabilities.prompt_cache_ttl_long_s if capabilities is not None else 0
+        ),
+    )
+    if ttl:
+        control["ttl"] = ttl
     return control
 
 
@@ -1270,10 +1235,8 @@ def build_wire_request(
         )
         # 1h 缓存 beta 仅 Anthropic 官方端点支持；第三方兼容代理加上未知 beta
         # 反而可能直接报错，因此只在确实下发 ttl="1h" 且域名为官方时追加。
-        if _payload_uses_cache_ttl(payload) and _is_official_anthropic_endpoint(
-            config.llm_base_url
-        ):
-            headers = _append_anthropic_beta(headers, _ANTHROPIC_EXTENDED_CACHE_TTL_BETA)
+        if payload_uses_cache_ttl(payload) and is_official_anthropic_endpoint(config.llm_base_url):
+            headers = append_anthropic_beta(headers, ANTHROPIC_EXTENDED_CACHE_TTL_BETA)
         return _finalize_wire(config.llm_base_url, "/v1/messages", headers, payload)
 
     if proto == "responses":
@@ -1293,7 +1256,12 @@ def build_wire_request(
                 "summary": "auto",
             }
         elif isinstance(mapped_thinking, str):
-            payload["reasoning"] = {"effort": mapped_thinking}
+            reasoning_cfg: dict[str, Any] = {"effort": mapped_thinking}
+            if mapped_thinking.strip().lower() != "none":
+                # 不可关闭思考的模型即使请求 off 仍会开启推理，同样必须索取摘要，
+                # 保证 reasoning 项始终携带 summary 字段（S3-P0-2）。
+                reasoning_cfg["summary"] = "auto"
+            payload["reasoning"] = reasoning_cfg
         # 只要推理处于开启状态（含“不可关闭思考”的模型）就统一索取加密推理项；
         # mapped_thinking == "none" 或 None 表示上游明确关闭/不支持，保持不请求。
         if reasoning_effort and reasoning_effort.lower() != "none":
@@ -1701,28 +1669,9 @@ class HttpModelProvider(ModelProvider):
         stop_reason = "stop"
         resolved_model = model
 
-        line_iter = response.aiter_lines()
-        while True:
-            try:
-                if idle_timeout_s > 0:
-                    # 流式空闲看门狗：两次 SSE 数据之间超过阈值即中断为可重试错误。
-                    raw_line = await asyncio.wait_for(line_iter.__anext__(), timeout=idle_timeout_s)
-                else:
-                    raw_line = await line_iter.__anext__()
-            except StopAsyncIteration:
-                break
-            except TimeoutError as exc:
-                # 空闲超时退出前显式关闭行迭代器，立即释放底层连接与解析状态；
-                # 关闭本身失败不能覆盖真正的超时错误。
-                aclose = getattr(line_iter, "aclose", None)
-                if aclose is not None:
-                    try:
-                        await aclose()
-                    except Exception:  # noqa: BLE001 - 清理失败不应掩盖超时
-                        pass
-                raise httpx.ReadTimeout(
-                    f"LLM stream idle for more than {idle_timeout_s:g}s without data"
-                ) from exc
+        # 统一走 http.iter_sse_lines：空闲超时与显式关闭行迭代器都由其
+        # try/finally 保证（正常结束、异常、取消均释放底层连接）。
+        async for raw_line in iter_sse_lines(response, idle_timeout_s=idle_timeout_s):
             if abort_event is not None and abort_event.is_set():
                 stop_reason = "aborted"
                 break
@@ -2043,8 +1992,9 @@ class HttpModelProvider(ModelProvider):
                     input_tokens=max(0, raw_in - cached_tok),
                     output_tokens=int(u.get("completion_tokens") or 0),
                     cache_read_tokens=cached_tok,
-                    # OpenAI Chat Completions 的 service_tier 在 chunk 顶层。
-                    service_tier=str(chunk.get("service_tier") or ""),
+                    # OpenAI Chat Completions 的 service_tier 在 chunk 顶层；部分网关
+                    # 只在早先 chunk 带档位、后续 usage 尾块留空，必须保留早先非空值。
+                    service_tier=str(chunk.get("service_tier") or usage.service_tier or ""),
                 )
             choices = chunk.get("choices") or []
             if not choices:

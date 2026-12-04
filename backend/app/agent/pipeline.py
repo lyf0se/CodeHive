@@ -182,8 +182,12 @@ def convert_to_llm(
         msg_model = str(msg.metadata.get("model") or "").strip().lower()
         msg_protocol = _wire_protocol(msg.metadata.get("protocol"))
         target_protocol_name = _wire_protocol(target_protocol)
+        # 含 protocol 却缺失源 provider/model 时无法确认签名/密文归属，按跨模型
+        # 保守剥离，避免把原厂推理载荷发给无法验证身份的目标（R4-P1-6）。
+        missing_source_identity = bool(msg_protocol) and (not msg_provider or not msg_model)
         is_cross_model = bool(
-            (norm_target_provider and msg_provider and msg_provider != norm_target_provider)
+            missing_source_identity
+            or (norm_target_provider and msg_provider and msg_provider != norm_target_provider)
             or (norm_target_model and msg_model and msg_model != norm_target_model)
         )
         # 源或目标协议元数据任一缺失时，无法确认推理载荷能在目标协议原样回放，

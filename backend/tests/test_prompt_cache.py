@@ -64,10 +64,11 @@ def _config(
     protocol: str = "anthropic",
     *,
     retention: str = "short",
+    base_url: str = "https://api.example.com/v1",
 ) -> AIConfig:
     return AIConfig(
         llm_provider=provider,
-        llm_base_url="https://api.example.com/v1",
+        llm_base_url=base_url,
         llm_api_key="test-key",
         llm_model=model,
         llm_protocol=protocol,
@@ -410,12 +411,14 @@ class FakeProvider(ModelProvider):
         protocol: str = "anthropic",
         capabilities: ModelCapabilities | None = None,
         pricing: ModelPricing | None = PRICING,
+        base_url: str = "https://api.example.com/v1",
     ) -> None:
         self.usages = list(usages)
         self.calls: list[int | None] = []
         self.thinking_levels: list[str | None] = []
         self.retention = retention
         self.protocol = protocol
+        self.base_url = base_url
         self._capabilities = capabilities or ModelCapabilities(
             context_window=200_000,
             max_output_tokens=8_192,
@@ -435,7 +438,13 @@ class FakeProvider(ModelProvider):
 
     @property
     def config(self) -> AIConfig:
-        return _config("anthropic", "fake-model", self.protocol, retention=self.retention)
+        return _config(
+            "anthropic",
+            "fake-model",
+            self.protocol,
+            retention=self.retention,
+            base_url=self.base_url,
+        )
 
     async def stream(
         self,
@@ -655,12 +664,13 @@ def _long_caps(*, long_ttl_s: int = 3600) -> ModelCapabilities:
 
 
 async def test_provider_long_retention_schedules_one_hour_warm_ttl() -> None:
-    """配置 long 且模型支持 1h 时，预热按 3600s 调度，请求带 1h 标记并按 2× 计价。"""
+    """官方端点 + long 且模型支持 1h 时，预热按 3600s 调度，请求带 1h 标记并按 2× 计价。"""
     caps = _long_caps()
     inner = FakeProvider(
         [Usage(input_tokens=5_000, cache_read_tokens=5_000, output_tokens=10)],
         capabilities=caps,
         retention="long",
+        base_url="https://api.anthropic.com",
     )
     manager = SessionCacheManager("conv-long")
     provider = CacheWarmingProvider(inner, conversation_id="conv-long", manager=manager)
@@ -687,6 +697,43 @@ async def test_provider_long_retention_schedules_one_hour_warm_ttl() -> None:
     usage = Usage(cache_write_tokens=100, cache_write_1h_tokens=40)
     expected = 60 * PRICING.cache_write_per_token + 40 * (PRICING.input_per_token * 2)
     assert estimate_usage_cost(PRICING, usage) == pytest.approx(expected)
+
+    provider.notify_run_settled()
+    # 1h 预热不因进入空闲期被提前停掉：状态回到 idle 且调度仍按 3600s。
+    assert manager._phase == "idle"
+    manager.close()
+
+
+async def test_provider_long_retention_on_third_party_proxy_falls_back_to_short() -> None:
+    """第三方兼容代理不下发 1h（R4-P0-4），预热调度必须同步退回 short。"""
+    caps = _long_caps()
+    inner = FakeProvider(
+        [Usage(input_tokens=5_000, cache_read_tokens=5_000, output_tokens=10)],
+        capabilities=caps,
+        retention="long",
+        base_url="https://proxy.example.com/anthropic",
+    )
+    manager = SessionCacheManager("conv-long-proxy")
+    provider = CacheWarmingProvider(inner, conversation_id="conv-long-proxy", manager=manager)
+    provider.notify_run_started()
+
+    async for _ in provider.stream([LLMMessage(role="user", content="hello")], system_prompt="sys"):
+        pass
+
+    assert manager._warm is not None
+    assert manager._warm.ttl_s == 300.0
+    assert manager._warm.cache_retention == "short"
+
+    _url, headers, payload = build_wire_request(
+        protocol="anthropic",
+        config=inner.config,
+        model="fake-model",
+        messages=[LLMMessage(role="user", content="hi", cache_breakpoint=True)],
+        system_prompt="sys",
+        capabilities=caps,
+    )
+    assert "ttl" not in payload["system"][0]["cache_control"]
+    assert "anthropic-beta" not in headers
 
     provider.notify_run_settled()
     manager.close()

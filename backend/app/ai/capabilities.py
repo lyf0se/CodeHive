@@ -94,10 +94,11 @@ _VISION_INPUT_MODEL_RE = re.compile(
 )
 
 
-# 服务档位默认倍率：flex 半价，priority / fast 双倍（个别模型可由目录覆盖）。
+# 服务档位默认倍率：flex / batch 半价，priority / fast 双倍（个别模型可由目录覆盖）。
 # 未识别或 default/standard/auto 一律按 1×，保证老目录行为不变。
 DEFAULT_SERVICE_TIER_MULTIPLIERS: dict[str, float] = {
     "flex": 0.5,
+    "batch": 0.5,
     "priority": 2.0,
     "fast": 2.0,
 }
