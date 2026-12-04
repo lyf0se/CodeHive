@@ -93,6 +93,21 @@ def _apply_auth_headers(
     return merged
 
 
+def _anthropic_cache_control(
+    capabilities: ModelCapabilities | None,
+    retention: str = "short",
+) -> dict[str, str]:
+    """构造 Anthropic 缓存断点；仅 long 档 + 模型声明 1h TTL 时下发 ``ttl``。"""
+    control: dict[str, str] = {"type": "ephemeral"}
+    if (
+        str(retention or "short").strip().lower() == "long"
+        and capabilities is not None
+        and capabilities.prompt_cache_ttl_long_s > 0
+    ):
+        control["ttl"] = "1h"
+    return control
+
+
 def _finalize_wire_request(
     url: str,
     headers: dict[str, str],
@@ -193,6 +208,7 @@ def build_request(
     extra_body: dict[str, Any] | None = None,
     auth_headers: dict[str, str] | None = None,
     custom_headers: dict[str, str] | None = None,
+    cache_retention: str = "short",
     capabilities: ModelCapabilities | None = None,
 ) -> WireRequest:
     """把统一请求翻译成指定协议的 URL / 头 / 请求体。
@@ -220,7 +236,7 @@ def build_request(
                     {
                         "type": "text",
                         "text": system,
-                        "cache_control": {"type": "ephemeral"},
+                        "cache_control": _anthropic_cache_control(capabilities, cache_retention),
                     }
                 ]
             else:
@@ -620,6 +636,9 @@ def parse_response(protocol: Protocol, payload: dict[str, Any]) -> ParsedRespons
                 content += block.get("text") or ""
             elif block.get("type") == "thinking":
                 reasoning += block.get("thinking") or ""
+            elif block.get("type") == "redacted_thinking":
+                # 加密思考块没有可读文本；流式路径由 ThinkingBlock.redacted 承载。
+                continue
             elif block.get("type") == "tool_use":
                 tool_calls.append(
                     {
@@ -654,6 +673,12 @@ def parse_response(protocol: Protocol, payload: dict[str, Any]) -> ParsedRespons
             elif item.get("type") == "reasoning":
                 for summary in item.get("summary") or []:
                     reasoning += summary.get("text") or ""
+                for part in item.get("content") or []:
+                    if isinstance(part, dict) and part.get("type") in {
+                        "reasoning_text",
+                        "summary_text",
+                    }:
+                        reasoning += str(part.get("text") or "")
             elif item.get("type") == "function_call":
                 tool_calls.append(
                     {

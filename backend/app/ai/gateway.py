@@ -271,6 +271,7 @@ class LLMGateway:
             extra_body=extra_body,
             auth_headers=auth_headers,
             custom_headers=resolve_custom_headers(config),
+            cache_retention=str(getattr(config, "llm_cache_retention", "short") or "short"),
             capabilities=capabilities,
         )
 

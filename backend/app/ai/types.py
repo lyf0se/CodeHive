@@ -34,10 +34,23 @@ class ImageBlock:
 
 @dataclass(frozen=True, slots=True)
 class ThinkingBlock:
-    """推理/思维链内容块。"""
+    """推理/思维链内容块。
+
+    除可读文本与厂商签名外，还承载两类“不可读但需原样回放”的推理载荷：
+
+    - ``redacted`` + ``redacted_data``：Anthropic ``redacted_thinking`` 块；
+    - ``encrypted_content`` + ``reasoning_id``：OpenAI Responses 加密推理项，
+      后续请求必须带 ``include=["reasoning.encrypted_content"]`` 取回并回放。
+
+    旧 JSONL 没有这些字段，反序列化时按默认值补齐以保持兼容。
+    """
 
     thinking: str
     signature: str = ""
+    redacted: bool = False
+    redacted_data: str = ""
+    encrypted_content: str = ""
+    reasoning_id: str = ""
     kind: Literal["thinking"] = "thinking"
 
 

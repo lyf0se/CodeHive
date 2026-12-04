@@ -44,7 +44,22 @@ def serialize_block(block: ContentBlock) -> dict[str, Any]:
             "attachment_id": block.attachment_id,
         }
     if isinstance(block, ThinkingBlock):
-        return {"kind": "thinking", "thinking": block.thinking, "signature": block.signature}
+        payload: dict[str, Any] = {
+            "kind": "thinking",
+            "thinking": block.thinking,
+            "signature": block.signature,
+        }
+        # 只写非默认字段：旧版 CodeHive 读取时仍能按 thinking/signature 正常解析，
+        # 新版本读取旧 JSONL 时则由反序列化默认值补齐。
+        if block.redacted:
+            payload["redacted"] = True
+        if block.redacted_data:
+            payload["redacted_data"] = block.redacted_data
+        if block.encrypted_content:
+            payload["encrypted_content"] = block.encrypted_content
+        if block.reasoning_id:
+            payload["reasoning_id"] = block.reasoning_id
+        return payload
     if isinstance(block, ToolCallBlock):
         return {
             "kind": "tool_call",
@@ -83,6 +98,10 @@ def deserialize_block(raw: dict[str, Any]) -> ContentBlock:
         return ThinkingBlock(
             thinking=str(raw.get("thinking") or ""),
             signature=str(raw.get("signature") or ""),
+            redacted=bool(raw.get("redacted", False)),
+            redacted_data=str(raw.get("redacted_data") or ""),
+            encrypted_content=str(raw.get("encrypted_content") or ""),
+            reasoning_id=str(raw.get("reasoning_id") or ""),
         )
     if kind == "tool_call":
         args = raw.get("arguments")

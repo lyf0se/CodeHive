@@ -120,7 +120,9 @@ def test_clamp_thinking_level_and_wire_request_injection() -> None:
         capabilities=resolve_capabilities("o3-mini", provider="openai"),
         thinking_level="medium",
     )
-    assert resp_payload["reasoning"] == {"effort": "medium"}
+    # 审计 #18：推理请求同时索取摘要与可回放的加密推理载荷。
+    assert resp_payload["reasoning"] == {"effort": "medium", "summary": "auto"}
+    assert resp_payload["include"] == ["reasoning.encrypted_content"]
 
     _, _, ant_payload = build_wire_request(
         protocol="anthropic",

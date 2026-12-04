@@ -517,9 +517,12 @@ def _to_anthropic_messages(
     messages: Sequence[LLMMessage],
     *,
     use_cache: bool = True,
+    cache_control: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """把纯净 ``LLMMessage`` 列表转为 Anthropic Messages 格式（支持图片与缓存断点）。"""
     out: list[dict[str, Any]] = []
+    # 缓存断点统一由调用方决定是否携带 ttl（审计 #18：1h 保留档）。
+    control = dict(cache_control) if cache_control else {"type": "ephemeral"}
     # 错误工具结果的图片不能放进 tool_result.content，也不能紧跟一条新的 user
     # 消息（会与承载 tool_result 的 user 相邻、并拆断连续 tool_result）。因此先
     # 暂存，等本批全部 tool 消息输出完毕后合并进同一条 user 消息。
@@ -547,7 +550,7 @@ def _to_anthropic_messages(
             if msg.content or not user_blocks:
                 user_blocks.append({"type": "text", "text": msg.content or " "})
             if use_cache and msg.cache_breakpoint and user_blocks:
-                user_blocks[-1]["cache_control"] = {"type": "ephemeral"}
+                user_blocks[-1]["cache_control"] = dict(control)
             if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
                 if use_cache and msg.cache_breakpoint:
                     _strip_cache_controls(out[-1]["content"])
@@ -560,7 +563,10 @@ def _to_anthropic_messages(
             blocks: list[dict[str, Any]] = []
             if msg.thinking_blocks:
                 for tb in msg.thinking_blocks:
-                    if tb.thinking and tb.signature:
+                    if tb.redacted and tb.redacted_data:
+                        # Anthropic redacted_thinking：不可读，只能带原始 data 原样回放。
+                        blocks.append({"type": "redacted_thinking", "data": tb.redacted_data})
+                    elif tb.thinking and tb.signature:
                         blocks.append(
                             {
                                 "type": "thinking",
@@ -637,7 +643,7 @@ def _to_anthropic_messages(
                 # Anthropic 禁止将 cache_control 打在 thinking / redacted_thinking 块上，倒序寻找最后一个非 thinking 块。
                 for blk in reversed(target_blocks):
                     if blk.get("type") not in {"thinking", "redacted_thinking"}:
-                        blk["cache_control"] = {"type": "ephemeral"}
+                        blk["cache_control"] = dict(control)
                         break
             continue
 
@@ -666,7 +672,7 @@ def _to_anthropic_messages(
             if msg.is_error:
                 result_block["is_error"] = True
             if use_cache and msg.cache_breakpoint:
-                result_block["cache_control"] = {"type": "ephemeral"}
+                result_block["cache_control"] = dict(control)
             # Anthropic 要求 tool_result 必须落在 role="user" 内，连续工具结果自动合并。
             if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
                 if use_cache and msg.cache_breakpoint:
@@ -813,6 +819,20 @@ def _to_responses_input(messages: Sequence[LLMMessage]) -> list[dict[str, Any]]:
             else:
                 items.append({"role": "user", "content": msg.content})
         elif msg.role == "assistant":
+            # 回放 Responses 加密推理项：必须位于同一轮的正文/工具调用之前。
+            for tb in msg.thinking_blocks:
+                if not tb.encrypted_content:
+                    continue
+                reasoning_item: dict[str, Any] = {
+                    "type": "reasoning",
+                    "encrypted_content": tb.encrypted_content,
+                }
+                if tb.reasoning_id:
+                    reasoning_item["id"] = tb.reasoning_id
+                summary_text = (tb.thinking or "").strip()
+                if summary_text:
+                    reasoning_item["summary"] = [{"type": "summary_text", "text": summary_text}]
+                items.append(reasoning_item)
             if msg.content:
                 items.append({"role": "assistant", "content": msg.content})
             for call in msg.tool_calls:
@@ -849,6 +869,45 @@ def _to_responses_input(messages: Sequence[LLMMessage]) -> list[dict[str, Any]]:
                 }
             )
     return items
+
+
+def _responses_reasoning_text(item: dict[str, Any]) -> str:
+    """提取 Responses reasoning 项的可读文本（摘要优先，其次 reasoning_text）。"""
+    parts: list[str] = []
+    for summary in item.get("summary") or []:
+        if isinstance(summary, dict) and summary.get("text"):
+            parts.append(str(summary["text"]))
+    if not parts:
+        for part in item.get("content") or []:
+            if isinstance(part, dict) and part.get("text"):
+                parts.append(str(part["text"]))
+    return "".join(parts)
+
+
+def _responses_thinking_blocks(
+    items: Sequence[dict[str, Any]],
+    fallback_text: str,
+) -> list[ThinkingBlock]:
+    """把 Responses reasoning 项重建为可持久化/回放的 ``ThinkingBlock``。"""
+    texts = [_responses_reasoning_text(item) for item in items]
+    if not any(texts) and fallback_text:
+        # 流内只有增量摘要事件时，把已累计文本挂到首个推理项上。
+        texts = [fallback_text, *([""] * (len(items) - 1))]
+    blocks: list[ThinkingBlock] = []
+    for item, text in zip(items, texts, strict=True):
+        encrypted = str(item.get("encrypted_content") or "")
+        if not text and not encrypted:
+            continue
+        blocks.append(
+            ThinkingBlock(
+                thinking=text,
+                encrypted_content=encrypted,
+                reasoning_id=str(item.get("id") or ""),
+            )
+        )
+    if not blocks and fallback_text:
+        blocks.append(ThinkingBlock(thinking=fallback_text))
+    return blocks
 
 
 _THINKING_BUDGETS: dict[str, int] = {
@@ -936,6 +995,27 @@ def _mapped_thinking_value(
     return level_map[level], off_allowed
 
 
+def _anthropic_cache_control(
+    config: AIConfig,
+    capabilities: ModelCapabilities | None,
+) -> dict[str, str]:
+    """构造 Anthropic 缓存断点。
+
+    只有显式选择 ``long`` 保留档、且模型目录确实声明了 1h TTL 时才下发
+    ``ttl="1h"``；否则保持默认 5 分钟缓存，避免在计费口径未对齐时产生
+    2× 缓存写入成本（审计 #11/#18）。
+    """
+    control: dict[str, str] = {"type": "ephemeral"}
+    retention = str(getattr(config, "llm_cache_retention", "short") or "short").strip().lower()
+    if (
+        retention == "long"
+        and capabilities is not None
+        and capabilities.prompt_cache_ttl_long_s > 0
+    ):
+        control["ttl"] = "1h"
+    return control
+
+
 def build_wire_request(
     *,
     protocol: str,
@@ -988,9 +1068,14 @@ def build_wire_request(
             (compat is not None and compat.force_adaptive_thinking)
             or (capabilities is not None and capabilities.supports_adaptive_thinking)
         )
+        cache_control = _anthropic_cache_control(config, capabilities) if use_cache else None
         payload: dict[str, Any] = {
             "model": model,
-            "messages": _to_anthropic_messages(messages, use_cache=use_cache),
+            "messages": _to_anthropic_messages(
+                messages,
+                use_cache=use_cache,
+                cache_control=cache_control,
+            ),
             "max_tokens": effective_max_tokens,
             "stream": stream,
         }
@@ -1030,7 +1115,7 @@ def build_wire_request(
                     {
                         "type": "text",
                         "text": system_prompt,
-                        "cache_control": {"type": "ephemeral"},
+                        "cache_control": dict(cache_control or {"type": "ephemeral"}),
                     }
                 ]
             else:
@@ -1048,7 +1133,7 @@ def build_wire_request(
             ]
             # 工具定义末尾打上第二个缓存断点，稳定复用系统提示 + 工具集合前缀。
             if use_cache and ant_tools:
-                ant_tools[-1]["cache_control"] = {"type": "ephemeral"}
+                ant_tools[-1]["cache_control"] = dict(cache_control or {"type": "ephemeral"})
             payload["tools"] = ant_tools
             if tool_choice is not None and tool_choice != "auto":
                 if tool_choice == "none":
@@ -1084,7 +1169,13 @@ def build_wire_request(
             "stream": stream,
         }
         if clamped_thinking != "off":
-            payload["reasoning"] = {"effort": mapped_thinking or clamped_thinking}
+            # 请求加密推理载荷并索取摘要：无状态（store=false）下必须回放
+            # encrypted_content，否则多轮工具调用的推理上下文会丢失。
+            payload["reasoning"] = {
+                "effort": mapped_thinking or clamped_thinking,
+                "summary": "auto",
+            }
+            payload["include"] = ["reasoning.encrypted_content"]
         elif isinstance(mapped_thinking, str):
             payload["reasoning"] = {"effort": mapped_thinking}
         if system_prompt.strip():
@@ -1471,6 +1562,8 @@ class HttpModelProvider(ModelProvider):
         thinking_parts: list[str] = []
         thinking_sigs: list[str] = []
         ant_thinking_blocks: dict[int, dict[str, list[str]]] = {}
+        ant_redacted_blocks: dict[int, str] = {}
+        resp_reasoning_items: list[dict[str, Any]] = []
         tool_buffers: dict[int, dict[str, Any]] = {}
         ant_index_to_call: dict[int, int] = {}
         resp_item_to_idx: dict[str, int] = {}
@@ -1533,6 +1626,11 @@ class HttpModelProvider(ModelProvider):
                     cb_type = cb.get("type")
                     if cb_type == "thinking":
                         ant_thinking_blocks[idx] = {"thinking": [], "sig": []}
+                    elif cb_type == "redacted_thinking":
+                        # 不可读的加密思考块：data 一次性给全，直接原样留存。
+                        redacted_data = str(cb.get("data") or "")
+                        if redacted_data:
+                            ant_redacted_blocks[idx] = redacted_data
                     elif cb_type == "tool_use":
                         call_idx = len(tool_buffers)
                         ant_index_to_call[idx] = call_idx
@@ -1702,7 +1800,9 @@ class HttpModelProvider(ModelProvider):
                             )
                 elif ev_type == "response.output_item.done":
                     item = chunk.get("item") or {}
-                    if item.get("type") == "function_call":
+                    if item.get("type") == "reasoning":
+                        resp_reasoning_items.append(dict(item))
+                    elif item.get("type") == "function_call":
                         item_id = str(item.get("id") or "")
                         out_idx = chunk.get("output_index")
                         call_idx_opt: int | None = None
@@ -1742,6 +1842,15 @@ class HttpModelProvider(ModelProvider):
                     if ev_type == "response.incomplete":
                         reason = str((resp_obj.get("incomplete_details") or {}).get("reason") or "")
                         stop_reason = "content_filter" if reason == "content_filter" else "length"
+                    if not resp_reasoning_items:
+                        # 部分网关只发 response.completed 而省略 output_item.done，
+                        # 从完整 output 中补齐 reasoning 项及其 encrypted_content。
+                        for output_item in resp_obj.get("output") or []:
+                            if (
+                                isinstance(output_item, dict)
+                                and output_item.get("type") == "reasoning"
+                            ):
+                                resp_reasoning_items.append(dict(output_item))
                 continue
 
             # OpenAI Chat Completions 增量解析（input_tokens 统一扣除 cached_tokens 与 Anthropic 对齐）
@@ -1842,9 +1951,19 @@ class HttpModelProvider(ModelProvider):
                     yield ToolCallEnd(call=call, index=idx)
 
         blocks: list[ContentBlock] = []
-        if ant_thinking_blocks:
-            for tb_idx in sorted(ant_thinking_blocks):
-                tb_data = ant_thinking_blocks[tb_idx]
+        if ant_thinking_blocks or ant_redacted_blocks:
+            for tb_idx in sorted(set(ant_thinking_blocks) | set(ant_redacted_blocks)):
+                redacted_data = ant_redacted_blocks.get(tb_idx)
+                if redacted_data:
+                    blocks.append(
+                        ThinkingBlock(
+                            thinking="",
+                            redacted=True,
+                            redacted_data=redacted_data,
+                        )
+                    )
+                    continue
+                tb_data = ant_thinking_blocks.get(tb_idx) or {"thinking": [], "sig": []}
                 tb_text = "".join(tb_data["thinking"])
                 if tb_text:
                     blocks.append(
@@ -1853,6 +1972,8 @@ class HttpModelProvider(ModelProvider):
                             signature="".join(tb_data["sig"]),
                         )
                     )
+        elif resp_reasoning_items:
+            blocks.extend(_responses_thinking_blocks(resp_reasoning_items, full_thinking))
         elif full_thinking:
             blocks.append(
                 ThinkingBlock(
