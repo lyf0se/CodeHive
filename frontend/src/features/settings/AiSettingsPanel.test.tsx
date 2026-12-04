@@ -18,6 +18,12 @@ vi.mock("@/lib/api", () => ({
     fetchModels: vi.fn(),
     updatePickerVisibility: vi.fn(),
     startIndex: vi.fn(),
+    oauthProviders: vi.fn(),
+    oauthStatus: vi.fn(),
+    oauthDeviceStart: vi.fn(),
+    oauthDevicePoll: vi.fn(),
+    oauthPkceStart: vi.fn(),
+    oauthPkceExchange: vi.fn(),
   },
 }));
 
@@ -27,6 +33,8 @@ const mockedTestAiConfig = vi.mocked(api.testAIConfig);
 const mockedModelEntries = vi.mocked(api.modelEntries);
 const mockedFetchModels = vi.mocked(api.fetchModels);
 const mockedUpdatePickerVisibility = vi.mocked(api.updatePickerVisibility);
+const mockedOAuthProviders = vi.mocked(api.oauthProviders);
+const mockedOAuthStatus = vi.mocked(api.oauthStatus);
 
 function makeConfig(overrides: Partial<AIConfig["llm"]> = {}): AIConfig {
   return {
@@ -129,6 +137,17 @@ beforeEach(() => {
   useLocaleStore.setState({ locale: "zh" });
   useSettingsStore.setState({ open: true, section: "ai" });
   mockedModelEntries.mockResolvedValue([]);
+  mockedOAuthProviders.mockResolvedValue([]);
+  mockedOAuthStatus.mockResolvedValue({
+    auth_type: "api_key",
+    provider: "",
+    has_token: false,
+    token_hint: null,
+    expires_at: null,
+    scope: "",
+    configured: false,
+    refresher_available: false,
+  });
 });
 
 describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", () => {

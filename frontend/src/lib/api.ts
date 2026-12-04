@@ -553,6 +553,73 @@ async function readEventStream(
   }
 }
 
+// ------------------------------------------------------------------ OAuth 登录
+
+/** OAuth 登录流程类型：PKCE 授权码或设备码。 */
+export type OAuthFlow = "pkce" | "device_code";
+
+/** 支持 OAuth 登录的供应商。 */
+export interface OAuthProviderView {
+  id: string;
+  label: string;
+  flow: OAuthFlow;
+  scopes: string[];
+  redirect_uri: string;
+  /** 是否配置了 OAuth client_id；未配置时不可发起登录。 */
+  configured: boolean;
+}
+
+/** Device Code 发起结果。 */
+export interface OAuthDeviceStart {
+  provider: string;
+  device_code: string;
+  user_code: string;
+  verification_uri: string;
+  verification_uri_complete?: string | null;
+  expires_in: number;
+  interval: number;
+}
+
+/** Device Code 轮询 / PKCE 兑换的统一结果状态。 */
+export type OAuthExchangeStatus =
+  | "pending"
+  | "slow_down"
+  | "authorized"
+  | "expired"
+  | "denied";
+
+/** OAuth 授权结果（Device 轮询可能返回中间状态）。 */
+export interface OAuthExchangeOut {
+  status: OAuthExchangeStatus;
+  provider: string;
+  expires_at?: number | null;
+  scope?: string;
+  detail?: string;
+  interval?: number | null;
+}
+
+/** PKCE 发起结果。 */
+export interface OAuthPkceStart {
+  provider: string;
+  authorize_url: string;
+  state: string;
+  code_verifier: string;
+  redirect_uri: string;
+  expires_in: number;
+}
+
+/** 持久化 OAuth 令牌的只读状态（不含明文令牌）。 */
+export interface OAuthStatus {
+  auth_type: string;
+  provider: string;
+  has_token: boolean;
+  token_hint?: string | null;
+  expires_at?: number | null;
+  scope: string;
+  configured: boolean;
+  refresher_available: boolean;
+}
+
 function query(
   params: Record<string, string | number | boolean | undefined>,
 ): string {
@@ -604,6 +671,41 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+
+  /** 列出支持 OAuth 登录的供应商。 */
+  oauthProviders: () => request<OAuthProviderView[]>("/ai/oauth/providers"),
+  /** 发起 Device Code 登录，获取用户码与验证地址。 */
+  oauthDeviceStart: (body: { provider: string }) =>
+    request<OAuthDeviceStart>("/ai/oauth/device/start", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  /** 轮询 Device Code 授权状态。 */
+  oauthDevicePoll: (body: { provider: string; device_code: string }) =>
+    request<OAuthExchangeOut>("/ai/oauth/device/poll", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  /** 发起 PKCE 授权码登录，获取授权链接与 code_verifier。 */
+  oauthPkceStart: (body: { provider: string; redirect_uri?: string }) =>
+    request<OAuthPkceStart>("/ai/oauth/pkce/start", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  /** 用授权码 + code_verifier 兑换并持久化令牌。 */
+  oauthPkceExchange: (body: {
+    provider: string;
+    code: string;
+    code_verifier: string;
+    redirect_uri?: string;
+    state?: string;
+  }) =>
+    request<OAuthExchangeOut>("/ai/oauth/pkce/exchange", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  /** 查询已持久化 OAuth 令牌状态（仅掩码提示）。 */
+  oauthStatus: () => request<OAuthStatus>("/ai/oauth/status"),
 
   fsRoots: () => request<FsRoot[]>("/fs/roots"),
   fsList: (path?: string) => request<FsList>(`/fs/list${query({ path })}`),

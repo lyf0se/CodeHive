@@ -40,6 +40,7 @@ import type {
 import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/store/settings";
 import { ModelDirectorySection } from "./ModelDirectorySection";
+import { OAuthLoginSection } from "./OAuthLoginSection";
 
 type Kind = "llm" | "embedding";
 type RoleTab = Kind | "web_fetch";
@@ -2122,30 +2123,33 @@ function ProviderCard({
 
         {kind === "llm" ? (
           draft.authType === "none" ? null : draft.authType === "oauth" ? (
-            <div>
-              <Label hint={keySet && keyHint ? t("ai.keySaved", { hint: keyHint }) : undefined}>
-                {t("ai.oauthToken")}
-              </Label>
-              <div className="relative">
-                <Input
-                  type={showSecret ? "text" : "password"}
-                  aria-label={t("ai.oauthToken")}
-                  value={draft.apiKey}
-                  onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
-                  placeholder={keySet ? "••••••••" : t("ai.oauthTokenPlaceholder")}
-                  className="h-9 pr-9 font-mono text-[13px]"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowSecret((v) => !v)}
-                  aria-label={showSecret ? "隐藏令牌" : "显示令牌"}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition hover:text-slate-200"
-                >
-                  {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                </button>
+            <div className="space-y-3">
+              <div>
+                <Label hint={keySet && keyHint ? t("ai.keySaved", { hint: keyHint }) : undefined}>
+                  {t("ai.oauthToken")}
+                </Label>
+                <div className="relative">
+                  <Input
+                    type={showSecret ? "text" : "password"}
+                    aria-label={t("ai.oauthToken")}
+                    value={draft.apiKey}
+                    onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
+                    placeholder={keySet ? "••••••••" : t("ai.oauthTokenPlaceholder")}
+                    className="h-9 pr-9 font-mono text-[13px]"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowSecret((v) => !v)}
+                    aria-label={showSecret ? "隐藏令牌" : "显示令牌"}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition hover:text-slate-200"
+                  >
+                    {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
               </div>
+              <OAuthLoginSection preferredProvider={draft.provider} />
             </div>
           ) : (
             <div>
