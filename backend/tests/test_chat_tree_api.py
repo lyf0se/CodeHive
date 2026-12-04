@@ -966,6 +966,53 @@ async def test_approve_plan_falls_back_to_db_for_legacy_jsonl_without_links(
     assert "旧版计划内容" in captured["message"]
 
 
+async def test_approve_plan_does_not_cross_branches_when_active_branch_has_no_assistant(
+    db_session, workspace, tmp_path, monkeypatch
+) -> None:
+    """新树当前分支只有 user 时不得回退执行其他分支的计划（复审阻断项）。"""
+    from app.api import chat as chat_api
+    from app.schemas.chat import ApprovePlanRequest
+    from app.services import ai_settings_service
+
+    conversation = await _conversation(db_session, workspace.id)
+    u1, a_main = await _seed_db_messages(
+        db_session,
+        conversation,
+        [("user", "做计划"), ("assistant", "另一分支计划内容")],
+    )
+    store = _open_store(tmp_path, conversation.id)
+    e_u1 = store.append_message(AgentMessage.user("做计划", metadata={"message_id": str(u1.id)}))
+    store.append_message(
+        AgentMessage.assistant(text="另一分支计划内容", metadata={"message_id": str(a_main.id)})
+    )
+    # 活跃游标切回 user 节点：当前分支只有已关联的 user，没有任何 assistant。
+    store.branch(e_u1.id)
+
+    prepared_calls: list[object] = []
+
+    async def fake_prepare(db, ws, payload):
+        prepared_calls.append(payload)
+        raise AssertionError("当前分支没有计划时不应进入准备阶段")
+
+    async def fake_ensure(db) -> None:
+        return None
+
+    monkeypatch.setattr(chat_api.chat_service, "prepare_chat", fake_prepare)
+    monkeypatch.setattr(ai_settings_service, "ensure_current", fake_ensure)
+
+    with pytest.raises(AppError) as error:
+        await chat_api.approve_plan(
+            workspace.id,
+            conversation.id,
+            ApprovePlanRequest(plan_text=""),
+            db=db_session,
+        )
+
+    assert error.value.status_code == 400
+    assert error.value.code == "plan_not_found"
+    assert prepared_calls == []
+
+
 async def test_fork_uses_active_branch_and_accepts_branch_summary_id(
     db_session, workspace, tmp_path
 ) -> None:

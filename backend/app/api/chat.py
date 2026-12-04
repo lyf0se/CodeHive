@@ -46,7 +46,11 @@ from app.services import (
 )
 from app.services.chat import attachments as chat_attachments
 from app.services.chat import session_runner
-from app.services.chat.persist import _load_session_store, latest_branch_message
+from app.services.chat.persist import (
+    _branch_display_items,
+    _load_session_store,
+    latest_branch_message,
+)
 from app.services.execution_root import resolve_execution_root
 
 
@@ -279,17 +283,23 @@ async def approve_plan(
             # 另一条探索分支，直接取 DB 最新会执行错分支的计划（R4-P1-5）。
             latest_assistant = None
             store = _load_session_store(conversation_id, workspace.root_path)
-            if store is not None:
+            # 只有当前分支确实存在已关联的 DB 消息时才采用分支视图。旧版 JSONL
+            # （message 节点无 metadata.message_id、也无 db_message_link）分支视图
+            # 为空，此时整体回退 DB；新树即使当前分支没有 assistant，也不能回退
+            # 到其他分支的计划，否则会跨分支执行（复审阻断项）。
+            branch_has_db_messages = store is not None and any(
+                kind == "db" for kind, _value in _branch_display_items(store, conversation_id)
+            )
+            if branch_has_db_messages:
                 latest_assistant = await latest_branch_message(
                     db,
                     workspace.root_path,
                     conversation_id,
                     MessageRole.ASSISTANT.value,
                 )
-            if latest_assistant is None:
-                # 旧版 JSONL 可能完全没有消息关联（message 节点无 metadata.message_id，
-                # 也没有 db_message_link）：分支视图定位不到计划，此时回退 DB 最新
-                # assistant，与 regenerate 路径一致，避免把已有计划误判为 plan_not_found。
+            if latest_assistant is None and not branch_has_db_messages:
+                # 旧版 JSONL 定位不到任何消息关联：回退 DB 最新 assistant，与
+                # regenerate 路径一致，避免把已有计划误判为 plan_not_found。
                 latest_assistant = (
                     await db.execute(
                         select(Message)
