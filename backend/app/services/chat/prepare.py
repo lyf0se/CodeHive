@@ -45,7 +45,12 @@ from .attachments import (
     extract_attachments_from_steps,
     resolve_attachments,
 )
-from .persist import _conversation_for, trim_history
+from .persist import (
+    _conversation_for,
+    branch_messages_after,
+    latest_branch_user_message,
+    trim_history,
+)
 from .types import HISTORY_MESSAGES, PreparedChat
 
 logger = logging.getLogger(__name__)
@@ -220,11 +225,38 @@ async def _remove_messages_after(
     await db.flush()
 
 
+async def _remove_branch_messages_after(
+    db: AsyncSession,
+    workspace_root: str | Path | None,
+    conversation_id: uuid.UUID,
+    message: Message,
+) -> None:
+    """只清理当前分支上位于 ``message`` 之后的消息，保留其他探索分支的 DB 记录。
+
+    会话树可用且目标在分支路径上时按节点顺序精确删除；否则退回按时间清理
+    （旧会话没有树，DB 时间序就是唯一真相）。
+    """
+    branch_ids = await branch_messages_after(db, workspace_root, conversation_id, message)
+    if branch_ids is None:
+        await _remove_messages_after(db, conversation_id, message)
+        return
+    if branch_ids:
+        await db.execute(
+            delete(Message).where(
+                Message.conversation_id == conversation_id,
+                Message.id.in_(branch_ids),
+            )
+        )
+    await db.flush()
+
+
 async def _edited_user_message(
     db: AsyncSession,
     conversation: Conversation,
     message_id: uuid.UUID,
     content: str,
+    *,
+    workspace_root: str | Path | None = None,
 ) -> Message:
     message = await db.get(Message, message_id)
     if message is None or message.conversation_id != conversation.id:
@@ -232,7 +264,8 @@ async def _edited_user_message(
     if message.role != MessageRole.USER.value:
         raise AppError(400, "invalid_edit", "只能编辑用户消息")
     message.content = content
-    await _remove_messages_after(db, conversation.id, message)
+    # 只删除当前分支的后续消息：其他分支的 DB 记录必须保留，切回时仍可展示。
+    await _remove_branch_messages_after(db, workspace_root, conversation.id, message)
     # 删掉后续历史后清空旧压缩摘要，防止已裁剪片段继续污染后续上下文。
     conversation.summary = ""
     conversation.summary_count = 0
@@ -391,7 +424,11 @@ async def prepare_chat(
     if payload.regenerate:
         if payload.conversation_id is None:
             raise AppError(400, "nothing_to_regenerate", "没有可重新生成的会话")
-        user_message = await _last_user_message(db, conversation.id)
+        # 重生成必须锚定当前分支的最后一条用户消息：切分支后 DB 里最新的
+        # 用户消息可能属于另一条探索分支，直接取 DB 最新会重生成错分支。
+        user_message = await latest_branch_user_message(db, workspace.root_path, conversation.id)
+        if user_message is None:
+            user_message = await _last_user_message(db, conversation.id)
         if user_message is None:
             raise AppError(400, "nothing_to_regenerate", "会话里还没有用户消息")
         resolved_attachments, _ = extract_attachments_from_steps(user_message.steps)
@@ -401,11 +438,15 @@ async def prepare_chat(
                 "model_vision_unsupported",
                 f"当前模型 {session_cfg.llm_model} 不支持图片/视觉输入，请切换带「视觉」标记的模型后再重新生成",
             )
-        await _remove_messages_after(db, conversation.id, user_message)
+        await _remove_branch_messages_after(db, workspace.root_path, conversation.id, user_message)
         message_text = user_message.content
     elif payload.edit_message_id is not None:
         user_message = await _edited_user_message(
-            db, conversation, payload.edit_message_id, payload.message
+            db,
+            conversation,
+            payload.edit_message_id,
+            payload.message,
+            workspace_root=workspace.root_path,
         )
         if resolved_attachments:
             user_message.steps = encode_attachment_steps(resolved_attachments)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,7 +19,8 @@ from app.agent.session.tree import SessionEntry
 from app.ai.types import AgentMessage
 from app.core.errors import AppError, ConflictError
 from app.main import app
-from app.models.chat import Conversation
+from app.models.chat import Conversation, Message
+from app.models.enums import MessageRole
 from app.services.chat import tree as tree_service
 from app.services.chat.tree import conversation_tree, switch_conversation_branch
 
@@ -111,7 +113,7 @@ async def test_branch_switch_generates_summary_and_replays(
     class _ConfiguredGateway:
         configured = True
 
-    monkeypatch.setattr(tree_service, "LLMGateway", lambda: _ConfiguredGateway())
+    monkeypatch.setattr(tree_service, "LLMGateway", lambda config=None: _ConfiguredGateway())
     monkeypatch.setattr(tree_service.compaction, "summarize", fake_summarize)
 
     result = await switch_conversation_branch(
@@ -149,7 +151,7 @@ async def test_branch_summary_falls_back_when_llm_fails(
     class _ConfiguredGateway:
         configured = True
 
-    def fake_gateway():
+    def fake_gateway(config=None):
         return _ConfiguredGateway()
 
     async def boom(*args, **kwargs):
@@ -184,7 +186,7 @@ async def test_branch_switch_is_serialized_per_conversation(
     )
     gate = {"active": 0, "max": 0}
 
-    async def slow_summary(segment):
+    async def slow_summary(segment, *, gateway=None):
         gate["active"] += 1
         gate["max"] = max(gate["max"], gate["active"])
         await asyncio.sleep(0.05)
@@ -298,3 +300,334 @@ async def test_tree_and_branch_http_contract(db_session, workspace, tmp_path) ->
         )
         assert missing_resp.status_code == 404
         assert missing_resp.json()["error"]["code"] == "entry_not_found"
+
+
+# ---------------------------------------------------------------------------
+# P1-5：分支切换与运行的互斥、摘要超时与会话级模型配置
+# ---------------------------------------------------------------------------
+
+
+async def _seed_db_messages(
+    db_session,
+    conversation: Conversation,
+    specs: list[tuple[str, str]],
+) -> list[Message]:
+    """按 (role, content) 顺序写入 DB 消息，时间戳递增，返回消息列表。"""
+    base = datetime(2026, 3, 1, 8, 0, 0, tzinfo=timezone.utc)
+    rows: list[Message] = []
+    for index, (role, content) in enumerate(specs):
+        row = Message(
+            conversation_id=conversation.id,
+            role=role,
+            content=content,
+            created_at=base + timedelta(seconds=index),
+        )
+        db_session.add(row)
+        rows.append(row)
+    await db_session.commit()
+    return rows
+
+
+async def test_branch_switch_rejects_pending_start_window(db_session, workspace, tmp_path) -> None:
+    """POST /chat 已占位但尚未登记 SessionRun 时，切换也必须 409（补 TOCTOU 窗口）。"""
+    conversation = await _conversation(db_session, workspace.id)
+    _, u1_id, _ = _seed_branching_tree(tmp_path, conversation.id)
+    conv_key = str(conversation.id)
+
+    async with session_runner.reserve_conversation_run(conv_key):
+        # 占位已登记、_RUNS 仍为空：只查 get_run 的实现会误判为空闲。
+        assert session_runner.get_run(conv_key) is None
+        assert session_runner.conversation_in_flight(conv_key) is True
+        with pytest.raises(ConflictError) as conflict:
+            await switch_conversation_branch(db_session, workspace.id, conversation.id, u1_id)
+    assert conflict.value.status_code == 409
+    assert conflict.value.code == "conversation_running"
+    # 占位释放后切换恢复正常。
+    result = await switch_conversation_branch(db_session, workspace.id, conversation.id, u1_id)
+    assert result["entry_id"] == u1_id
+
+
+async def test_non_stream_chat_rejected_while_switch_holds_reservation(
+    db_session, workspace, tmp_path
+) -> None:
+    """切换持有会话占位期间，非流式 POST /chat 同样被 409 拒绝。"""
+    from app.schemas.chat import ChatRequest
+    from app.services.chat.answer import answer_question
+
+    conversation = await _conversation(db_session, workspace.id)
+    _seed_branching_tree(tmp_path, conversation.id)
+
+    async with session_runner.reserve_conversation_run(str(conversation.id)):
+        with pytest.raises(ConflictError) as conflict:
+            await answer_question(
+                db_session,
+                workspace,
+                ChatRequest(message="占位期间的并发提问", conversation_id=conversation.id),
+            )
+    assert conflict.value.status_code == 409
+
+
+async def test_branch_summary_timeout_falls_back_without_blocking_switch(
+    db_session, workspace, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """摘要上游卡住时按独立超时降级为确定性摘要，切换本身不被拖住。"""
+    conversation = await _conversation(db_session, workspace.id)
+    store, u1_id, b1_id = _seed_branching_tree(tmp_path, conversation.id)
+    a1_id = next(
+        entry.id
+        for entry in store.tree.entries
+        if entry.kind == "message" and entry.id not in {u1_id, b1_id}
+    )
+
+    class _ConfiguredGateway:
+        configured = True
+
+    async def hanging_summarize(gateway, previous, rows, *, custom_instructions=""):
+        await asyncio.sleep(5)
+        return SummaryResult(text="不应到达", covered=len(rows))
+
+    monkeypatch.setattr(tree_service, "LLMGateway", lambda config=None: _ConfiguredGateway())
+    monkeypatch.setattr(tree_service.compaction, "summarize", hanging_summarize)
+    monkeypatch.setattr(tree_service, "BRANCH_SUMMARY_TIMEOUT_SECONDS", 0.05)
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    result = await switch_conversation_branch(
+        db_session, workspace.id, conversation.id, a1_id, summary=True
+    )
+    elapsed = loop.time() - started
+
+    assert result["summary_added"] is True
+    assert elapsed < 1.0
+    reloaded = _open_store(tmp_path, conversation.id)
+    summary_entry = reloaded.tree.entries[-1]
+    assert summary_entry.kind == "branch_summary"
+    assert summary_entry.payload["generated_by"] == "fallback"
+    assert "分支切换摘要（确定性生成）" in summary_entry.payload["summary"]
+
+
+async def test_branch_summary_uses_conversation_model_config(
+    db_session, workspace, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """摘要网关必须继承会话级模型选择，而不是始终使用全局配置。"""
+    conversation = await _conversation(db_session, workspace.id)
+    conversation.context_stats = {
+        "session_model": {"model": "session-model-x", "provider": "openai"}
+    }
+    await db_session.commit()
+    store, u1_id, b1_id = _seed_branching_tree(tmp_path, conversation.id)
+    a1_id = next(
+        entry.id
+        for entry in store.tree.entries
+        if entry.kind == "message" and entry.id not in {u1_id, b1_id}
+    )
+    captured: dict[str, object] = {}
+
+    class _CaptureGateway:
+        configured = True
+
+        def __init__(self, config=None):
+            captured["config"] = config
+
+    async def fake_summarize(gateway, previous, rows, *, custom_instructions=""):
+        captured["gateway"] = gateway
+        return SummaryResult(text="会话模型生成的摘要", covered=len(rows))
+
+    monkeypatch.setattr(tree_service, "LLMGateway", _CaptureGateway)
+    monkeypatch.setattr(tree_service.compaction, "summarize", fake_summarize)
+
+    result = await switch_conversation_branch(
+        db_session, workspace.id, conversation.id, a1_id, summary=True
+    )
+
+    assert result["summary_added"] is True
+    config = captured["config"]
+    assert config is not None
+    assert config.llm_model == "session-model-x"
+    assert config.llm_provider == "openai"
+
+
+# ---------------------------------------------------------------------------
+# P1-6：切换分支后的消息视图、摘要可见、regenerate 锚点与旧预热关闭
+# ---------------------------------------------------------------------------
+
+
+def _seed_linked_tree(
+    tmp_path: Path,
+    conversation_id: uuid.UUID,
+    u1_id: uuid.UUID,
+    a1_id: uuid.UUID,
+    b1_id: uuid.UUID,
+) -> tuple[JsonlSessionStore, str, str, str]:
+    """构造 u1 → a1 与 u1 → b1 两条分支，节点携带对应 DB 消息 ID。"""
+    store = _open_store(tmp_path, conversation_id)
+    e_u1 = store.append_message(
+        AgentMessage.user("分支问题一", metadata={"message_id": str(u1_id)})
+    )
+    e_a1 = store.append_message(
+        AgentMessage.assistant(text="主线回答", metadata={"message_id": str(a1_id)})
+    )
+    store.branch(e_u1.id)
+    e_b1 = store.append_message(
+        AgentMessage.assistant(text="分支回答", metadata={"message_id": str(b1_id)})
+    )
+    return store, e_u1.id, e_a1.id, e_b1.id
+
+
+async def test_messages_follow_active_branch_and_show_branch_summary(
+    db_session, workspace, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """/messages 必须按分支游标过滤 DB 消息，并在切换后展示 branch_summary。"""
+    from app.services.chat.persist import list_messages
+
+    conversation = await _conversation(db_session, workspace.id)
+    u1, a1, b1 = await _seed_db_messages(
+        db_session,
+        conversation,
+        [("user", "分支问题一"), ("assistant", "主线回答"), ("assistant", "分支回答")],
+    )
+    _, e_u1, e_a1, e_b1 = _seed_linked_tree(tmp_path, conversation.id, u1.id, a1.id, b1.id)
+
+    class _ConfiguredGateway:
+        configured = True
+
+    async def fake_summarize(gateway, previous, rows, *, custom_instructions=""):
+        return SummaryResult(text="被放弃分支的摘要内容", covered=len(rows))
+
+    monkeypatch.setattr(tree_service, "LLMGateway", lambda config=None: _ConfiguredGateway())
+    monkeypatch.setattr(tree_service.compaction, "summarize", fake_summarize)
+
+    # 当前活跃分支是 u1 → b1：只应看到分支消息。
+    before_switch = await list_messages(db_session, workspace.id, conversation.id)
+    assert [row.content for row in before_switch] == ["分支问题一", "分支回答"]
+
+    # 切到主线并生成摘要：消息视图切换到 u1 → a1，尾部出现摘要。
+    await switch_conversation_branch(db_session, workspace.id, conversation.id, e_a1, summary=True)
+    after_switch = await list_messages(db_session, workspace.id, conversation.id)
+    assert [row.content for row in after_switch[:2]] == ["分支问题一", "主线回答"]
+    assert "被放弃分支的摘要内容" in after_switch[-1].content
+    summary_id = after_switch[-1].id
+
+    # 摘要伪消息 ID 可作为分页游标。
+    older = await list_messages(
+        db_session, workspace.id, conversation.id, limit=1, before=summary_id
+    )
+    assert [row.content for row in older] == ["主线回答"]
+
+    # 切回分支：摘要节点不在该分支路径上，视图只保留分支自己的消息。
+    await switch_conversation_branch(db_session, workspace.id, conversation.id, e_b1)
+    back_to_branch = await list_messages(db_session, workspace.id, conversation.id)
+    assert [row.content for row in back_to_branch] == ["分支问题一", "分支回答"]
+
+
+async def test_regenerate_uses_latest_user_message_on_current_branch(
+    db_session, workspace, tmp_path
+) -> None:
+    """切换分支后 regenerate 必须锚定该分支的最后一条用户消息，而非 DB 最新。"""
+    from app.schemas.chat import ChatRequest
+    from app.services.chat.prepare import prepare_chat
+
+    conversation = await _conversation(db_session, workspace.id)
+    u1, a1, u2, a2 = await _seed_db_messages(
+        db_session,
+        conversation,
+        [
+            ("user", "公共问题"),
+            ("assistant", "公共回答"),
+            ("user", "主线后续问题"),
+            ("assistant", "主线后续回答"),
+        ],
+    )
+    # 主线 u1 → a1 → u2 → a2；再从 a1 派生一条更早写入的探索分支 u3 → b1。
+    store = _open_store(tmp_path, conversation.id)
+    store.append_message(AgentMessage.user("公共问题", metadata={"message_id": str(u1.id)}))
+    e_a1 = store.append_message(
+        AgentMessage.assistant(text="公共回答", metadata={"message_id": str(a1.id)})
+    )
+    branch_user = Message(
+        conversation_id=conversation.id,
+        role=MessageRole.USER.value,
+        content="分支后续问题",
+    )
+    branch_answer = Message(
+        conversation_id=conversation.id,
+        role=MessageRole.ASSISTANT.value,
+        content="分支后续回答",
+    )
+    db_session.add_all([branch_user, branch_answer])
+    await db_session.commit()
+    store.append_message(
+        AgentMessage.user("分支后续问题", metadata={"message_id": str(branch_user.id)})
+    )
+    e_b1 = store.append_message(
+        AgentMessage.assistant(text="分支后续回答", metadata={"message_id": str(branch_answer.id)})
+    )
+    store.branch(e_a1.id)
+    store.append_message(AgentMessage.user("主线后续问题", metadata={"message_id": str(u2.id)}))
+    store.append_message(
+        AgentMessage.assistant(text="主线后续回答", metadata={"message_id": str(a2.id)})
+    )
+    # 切到探索分支 b1（它比主线 u2 更早写入，DB 最新用户仍是 u2）。
+    await switch_conversation_branch(db_session, workspace.id, conversation.id, e_b1.id)
+
+    prepared = await prepare_chat(
+        db_session,
+        workspace,
+        ChatRequest(message="重新生成", conversation_id=conversation.id, regenerate=True),
+    )
+
+    assert prepared.user_message_id == branch_user.id
+    assert "分支后续问题" in prepared.messages[-1]["content"]
+    # 主线分支的后续消息不能被 regenerate 的时间清理误删。
+    assert await db_session.get(Message, u2.id) is not None
+    assert await db_session.get(Message, a2.id) is not None
+    assert await db_session.get(Message, branch_user.id) is not None
+
+
+async def test_branch_switch_closes_old_branch_cache_manager(
+    db_session, workspace, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """切换分支后旧分支的预热前缀失效，必须关闭会话级缓存管理器。"""
+    import app.agent.cache as cache_module
+
+    conversation = await _conversation(db_session, workspace.id)
+    _, u1_id, _ = _seed_branching_tree(tmp_path, conversation.id)
+    closed: list[str] = []
+    monkeypatch.setattr(cache_module, "close_cache_manager", lambda conv_id: closed.append(conv_id))
+
+    await switch_conversation_branch(db_session, workspace.id, conversation.id, u1_id)
+
+    assert closed == [str(conversation.id)]
+
+
+async def test_messages_keep_pre_tree_legacy_history_visible(
+    db_session, workspace, tmp_path
+) -> None:
+    """树建立之前的旧 DB 消息没有节点关联，分支视图仍需把它们补回最前面。"""
+    from app.services.chat.persist import list_messages
+
+    conversation = await _conversation(db_session, workspace.id)
+    legacy_user, legacy_answer, u1, a1, b1 = await _seed_db_messages(
+        db_session,
+        conversation,
+        [
+            ("user", "树建立前的旧问题"),
+            ("assistant", "树建立前的旧回答"),
+            ("user", "分支问题一"),
+            ("assistant", "主线回答"),
+            ("assistant", "分支回答"),
+        ],
+    )
+    # 树只从 u1 开始建立关联，前两条旧消息刻意不写入树。
+    _, e_u1, e_a1, e_b1 = _seed_linked_tree(tmp_path, conversation.id, u1.id, a1.id, b1.id)
+
+    rows = await list_messages(db_session, workspace.id, conversation.id)
+
+    assert [row.content for row in rows] == [
+        "树建立前的旧问题",
+        "树建立前的旧回答",
+        "分支问题一",
+        "分支回答",
+    ]
+    assert rows[0].id == legacy_user.id
+    assert rows[1].id == legacy_answer.id
