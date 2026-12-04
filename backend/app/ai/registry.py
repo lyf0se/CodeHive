@@ -291,9 +291,9 @@ class ModelRegistry:
             if prof_auth == "none" or not requires_key:
                 is_configured = bool(prof.base_url and prof.model)
             elif prof_auth == "oauth":
+                # 只认真实 OAuth 令牌/刷新器；静态 API Key 不再作为 oauth 回退。
                 has_oauth = bool(
-                    effective_key.strip()
-                    or (getattr(prof, "oauth_token", "") or "").strip()
+                    (getattr(prof, "oauth_token", "") or "").strip()
                     or getattr(prof, "oauth_refresher", None) is not None
                     or (
                         is_group_active

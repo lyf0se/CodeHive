@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai import model_directory
+from app.ai import model_directory, oauth
 from app.ai.registry import ModelRegistry
 from app.ai.runtime import current
 from app.core.db import get_db
@@ -20,6 +20,15 @@ from app.schemas.ai import (
     ModelFetchOut,
     ModelSwitchRequest,
     ModelUpsertRequest,
+    OAuthDevicePollRequest,
+    OAuthDeviceStartOut,
+    OAuthDeviceStartRequest,
+    OAuthExchangeOut,
+    OAuthPkceExchangeRequest,
+    OAuthPkceStartOut,
+    OAuthPkceStartRequest,
+    OAuthProviderView,
+    OAuthStatusOut,
     PickerVisibilityRequest,
     RegistryRefreshRequest,
 )
@@ -136,3 +145,83 @@ async def delete_model_entry(entry_id: uuid.UUID, db: AsyncSession = Depends(get
 async def test_ai_config(payload: AITestRequest) -> AITestResult:
     """Probe the draft configuration without saving it."""
     return await ai_settings_service.test_connection(payload)
+
+
+# ------------------------------------------------------------------ OAuth 登录
+
+
+@router.get("/oauth/providers", response_model=list[OAuthProviderView])
+async def list_oauth_providers_route() -> list[OAuthProviderView]:
+    """列出支持 OAuth 登录的供应商及其流程类型（PKCE / Device Code）。"""
+    return [
+        OAuthProviderView(
+            id=spec.id,
+            label=spec.label,
+            flow=spec.flow,
+            scopes=list(spec.scopes),
+            redirect_uri=spec.redirect_uri,
+            configured=bool(spec.client_id),
+        )
+        for spec in oauth.list_oauth_providers()
+    ]
+
+
+@router.post("/oauth/device/start", response_model=OAuthDeviceStartOut)
+async def oauth_device_start(payload: OAuthDeviceStartRequest) -> OAuthDeviceStartOut:
+    """发起 Device Code 流程，返回用户码与验证地址。"""
+    return OAuthDeviceStartOut(**await oauth.start_device_authorization(payload.provider))
+
+
+@router.post("/oauth/device/poll", response_model=OAuthExchangeOut)
+async def oauth_device_poll(
+    payload: OAuthDevicePollRequest,
+    db: AsyncSession = Depends(get_db),
+) -> OAuthExchangeOut:
+    """轮询 Device Code 授权；授权成功后立即持久化令牌。"""
+    result = await oauth.poll_device_authorization(payload.provider, payload.device_code)
+    if result.status == "authorized" and result.token is not None:
+        await ai_settings_service.store_oauth_token(db, result.token, payload.provider)
+    token = result.token
+    return OAuthExchangeOut(
+        status=result.status,
+        provider=payload.provider,
+        expires_at=token.expires_at if token is not None else None,
+        scope=token.scope if token is not None else "",
+        detail=result.detail,
+        interval=result.interval,
+    )
+
+
+@router.post("/oauth/pkce/start", response_model=OAuthPkceStartOut)
+async def oauth_pkce_start(payload: OAuthPkceStartRequest) -> OAuthPkceStartOut:
+    """发起 PKCE 授权码流程，返回授权 URL、state 与 code_verifier。"""
+    return OAuthPkceStartOut(
+        **oauth.start_pkce_authorization(payload.provider, payload.redirect_uri or "")
+    )
+
+
+@router.post("/oauth/pkce/exchange", response_model=OAuthExchangeOut)
+async def oauth_pkce_exchange(
+    payload: OAuthPkceExchangeRequest,
+    db: AsyncSession = Depends(get_db),
+) -> OAuthExchangeOut:
+    """用授权码 + code_verifier 换取令牌并持久化。"""
+    token = await oauth.exchange_pkce_code(
+        payload.provider,
+        code=payload.code,
+        code_verifier=payload.code_verifier,
+        redirect_uri=payload.redirect_uri or "",
+    )
+    await ai_settings_service.store_oauth_token(db, token, payload.provider)
+    return OAuthExchangeOut(
+        status="authorized",
+        provider=payload.provider,
+        expires_at=token.expires_at,
+        scope=token.scope,
+    )
+
+
+@router.get("/oauth/status", response_model=OAuthStatusOut)
+async def oauth_status_route(db: AsyncSession = Depends(get_db)) -> OAuthStatusOut:
+    """查询持久化 OAuth 令牌状态（只返回掩码提示）。"""
+    return OAuthStatusOut(**await ai_settings_service.oauth_status(db))

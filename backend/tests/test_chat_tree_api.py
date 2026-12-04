@@ -130,6 +130,13 @@ async def test_branch_switch_generates_summary_and_replays(
     replayed = reloaded.tree.build_messages()
     assert "分支切换背景摘要" in replayed[-1].text_content()
     assert "用户曾尝试分支 B1" in replayed[-1].text_content()
+    # 树视图应把 branch_summary 作为独立节点返回，并指向新的活跃游标。
+    tree_after = await conversation_tree(db_session, workspace.id, conversation.id)
+    assert tree_after["active_entry_id"] == summary_entry.id
+    assert any(
+        node["kind"] == "branch_summary" and "用户曾尝试分支 B1" in node["preview"]
+        for node in tree_after["nodes"]
+    )
 
 
 async def test_branch_summary_falls_back_when_llm_fails(

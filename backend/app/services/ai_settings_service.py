@@ -6,6 +6,7 @@ import logging
 import time
 from dataclasses import replace
 from datetime import datetime
+from typing import Any
 from urllib.parse import urlparse
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +23,7 @@ from app.ai.catalog import (
     get_embedding_provider,
     get_llm_provider,
 )
+from app.ai.credentials import OAuthToken
 from app.ai.model_directory import _same_host_as_preset, extract_authoritative_live_limits
 from app.ai.protocols import normalize_protocol
 from app.ai.registry import ModelRegistry
@@ -159,6 +161,16 @@ def config_from_row(row: AISettings) -> AIConfig:
     llm_key = row.llm_api_key or _env_api_key(row.llm_provider, "llm")
     llm_proto = getattr(row, "llm_protocol", "openai") or "openai"
     llm_auth = _normalize_auth_type(getattr(row, "llm_auth_type", None))
+    # OAuth 令牌始终从持久化字段读取（与当前 auth_type 无关）：
+    # 这样用户先完成登录、再切换到 oauth 模式时不会丢失刚拿到的令牌。
+    # credential provider 只会在 auth_type=oauth 时使用这些字段。
+    oauth_access_token = str(getattr(row, "llm_oauth_access_token", "") or "").strip()
+    oauth_expires_at: float | None = getattr(row, "llm_oauth_expires_at", None)
+    oauth_refresher: Any = None
+    if str(getattr(row, "llm_oauth_refresh_token", "") or "").strip():
+        from app.ai.oauth import build_oauth_refresher
+
+        oauth_refresher = build_oauth_refresher()
     raw_profiles = getattr(row, "llm_profiles", "") or ""
     stored_profiles = parse_llm_profiles(raw_profiles)
     hidden_picker_models = parse_hidden_picker_models(raw_profiles)
@@ -203,6 +215,9 @@ def config_from_row(row: AISettings) -> AIConfig:
             temperature=row.llm_temperature,
             max_tokens=row.llm_max_tokens,
             thinking_level=active_thinking,
+            oauth_token=oauth_access_token,
+            oauth_expires_at=oauth_expires_at,
+            oauth_refresher=oauth_refresher,
         )
         stored_profiles = _upsert_profile_list(stored_profiles, active_prof)
 
@@ -232,6 +247,9 @@ def config_from_row(row: AISettings) -> AIConfig:
         llm_profile_id=active_id,
         llm_profiles=stored_profiles,
         hidden_picker_models=hidden_picker_models,
+        llm_oauth_token=oauth_access_token,
+        llm_oauth_expires_at=oauth_expires_at,
+        llm_oauth_refresher=oauth_refresher,
     )
 
 
@@ -242,6 +260,18 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
     row.llm_api_key = config.llm_api_key
     row.llm_protocol = config.llm_protocol
     row.llm_auth_type = _normalize_auth_type(config.llm_auth_type)
+    if row.llm_auth_type == "oauth":
+        # access token 随配置快照回写；refresh/scope/provider 由登录流程维护，
+        # 保存其他设置时不能被空值覆盖，否则自动续期会失效。
+        oauth_access = (config.llm_oauth_token or "").strip()
+        row.llm_oauth_access_token = oauth_access
+        row.llm_oauth_expires_at = config.llm_oauth_expires_at if oauth_access else None
+        # 显式清空访问令牌且没有刷新器时，视为登出并清掉整套令牌。
+        if not oauth_access and config.llm_oauth_refresher is None:
+            row.llm_oauth_refresh_token = ""
+            row.llm_oauth_scope = ""
+            row.llm_oauth_provider = ""
+    # 非 oauth 模式下保存其他设置不得清空已登录令牌：用户可能稍后再切回 oauth。
     row.llm_role_models = (
         json.dumps(config.role_models, ensure_ascii=False) if config.role_models else ""
     )
@@ -499,6 +529,24 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         fallback=fallback_auth,
         strict=True,
     )
+    # OAuth 令牌来源优先级：显式提交的密钥 > 该套餐已持久化令牌 > 当前全局令牌。
+    # 显式传空字符串表示清空；不再把 api_key 当作 oauth 模式的隐式回退。
+    oauth_token = ""
+    oauth_expires_at: float | None = None
+    oauth_refresher: Any = None
+    if auth_type == "oauth":
+        if data.api_key is not None:
+            oauth_token = data.api_key.strip()
+        else:
+            profile_token = existing_prof.oauth_token if existing_prof is not None else ""
+            if profile_token:
+                oauth_token = profile_token
+                oauth_expires_at = existing_prof.oauth_expires_at if existing_prof else None
+                oauth_refresher = existing_prof.oauth_refresher if existing_prof else None
+            elif existing_prof is None or same_provider_as_active:
+                oauth_token = config.llm_oauth_token
+                oauth_expires_at = config.llm_oauth_expires_at
+                oauth_refresher = config.llm_oauth_refresher
     fallback_proto = existing_prof.protocol if existing_prof is not None else config.llm_protocol
     protocol = normalize_protocol(data.protocol or fallback_proto)
     role_models = (
@@ -560,6 +608,9 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         temperature=temperature,
         max_tokens=max_tokens,
         thinking_level=resolved_thinking,
+        oauth_token=oauth_token,
+        oauth_expires_at=oauth_expires_at,
+        oauth_refresher=oauth_refresher,
     )
     updated_profiles = _upsert_profile_list(config.llm_profiles, updated_profile)
 
@@ -585,6 +636,9 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         role_models=role_models,
         llm_profile_id=resolved_profile_id,
         llm_profiles=updated_profiles,
+        llm_oauth_token=oauth_token,
+        llm_oauth_expires_at=oauth_expires_at,
+        llm_oauth_refresher=oauth_refresher,
     )
 
 
@@ -862,6 +916,60 @@ async def update_picker_visibility(
     return updated
 
 
+async def store_oauth_token(
+    session: AsyncSession,
+    token: OAuthToken,
+    provider: str,
+) -> AIConfig:
+    """持久化一次 OAuth 登录/刷新得到的令牌，并重载进程内运行时配置。"""
+    row = await session.get(AISettings, SINGLETON_ID)
+    if row is None:
+        row = AISettings(id=SINGLETON_ID)
+        session.add(row)
+    row.llm_oauth_access_token = token.access_token
+    if token.refresh_token:
+        row.llm_oauth_refresh_token = token.refresh_token
+    row.llm_oauth_expires_at = token.expires_at
+    if token.scope:
+        row.llm_oauth_scope = token.scope
+    row.llm_oauth_provider = str(provider or "").strip()
+    await session.commit()
+    # commit 会过期 ORM 属性；先显式刷新，避免 config_from_row 在同步上下文
+    # 触发懒加载（MissingGreenlet）。
+    await session.refresh(row)
+    return await load_into_runtime(session)
+
+
+async def oauth_status(session: AsyncSession) -> dict[str, Any]:
+    """返回 OAuth 令牌的只读状态（只暴露掩码，不返回明文令牌）。"""
+    row = await session.get(AISettings, SINGLETON_ID)
+    if row is None:
+        return {
+            "auth_type": "api_key",
+            "provider": "",
+            "has_token": False,
+            "token_hint": None,
+            "expires_at": None,
+            "scope": "",
+            "configured": False,
+            "refresher_available": False,
+        }
+    access_token = str(getattr(row, "llm_oauth_access_token", "") or "").strip()
+    refresh_token = str(getattr(row, "llm_oauth_refresh_token", "") or "").strip()
+    expires_at = getattr(row, "llm_oauth_expires_at", None)
+    access_valid = bool(access_token) and (expires_at is None or float(expires_at) > time.time())
+    return {
+        "auth_type": _normalize_auth_type(getattr(row, "llm_auth_type", None)),
+        "provider": str(getattr(row, "llm_oauth_provider", "") or ""),
+        "has_token": bool(access_token),
+        "token_hint": _mask(access_token),
+        "expires_at": expires_at,
+        "scope": str(getattr(row, "llm_oauth_scope", "") or ""),
+        "configured": bool(access_valid or refresh_token),
+        "refresher_available": bool(refresh_token),
+    }
+
+
 def resolve_config_for_session(
     base: AIConfig,
     *,
@@ -916,6 +1024,24 @@ def resolve_config_for_session(
     )
     raw_thinking = thinking_level if thinking_level is not None else hit.thinking_level
     clamped = clamp_thinking_level(hit.capabilities, raw_thinking)
+    if eff_auth == "oauth":
+        # 会话级 oauth 路由必须把持久化令牌与刷新器一并带过去，否则
+        # credential provider 会因为没有令牌而明确报错。
+        oauth_token = (
+            matched_prof.oauth_token if matched_prof is not None else ""
+        ) or base.llm_oauth_token
+        oauth_expires_at = (
+            matched_prof.oauth_expires_at
+            if matched_prof is not None and matched_prof.oauth_expires_at is not None
+            else base.llm_oauth_expires_at
+        )
+        oauth_refresher = (
+            matched_prof.oauth_refresher if matched_prof is not None else None
+        ) or base.llm_oauth_refresher
+    else:
+        oauth_token = ""
+        oauth_expires_at = None
+        oauth_refresher = None
     if eff_auth == "none":
         eff_key = ""
     else:
@@ -948,6 +1074,9 @@ def resolve_config_for_session(
         llm_thinking_level=clamped,
         llm_context_tokens=hit.capabilities.context_window,
         llm_max_output_tokens=hit.capabilities.max_output_tokens,
+        llm_oauth_token=oauth_token,
+        llm_oauth_expires_at=oauth_expires_at,
+        llm_oauth_refresher=oauth_refresher,
     )
 
 
@@ -994,6 +1123,10 @@ def view_of(config: AIConfig) -> AIConfigView:
         active_prof.models
         if active_prof is not None and active_prof.models
         else normalize_profile_models(None, config.llm_model, config.llm_provider)
+    )
+    # oauth 模式下 api_key_set/hint 应反映真正的 OAuth 令牌，而不是静态密钥。
+    active_effective_key = (
+        config.llm_oauth_token if config.llm_auth_type == "oauth" else config.llm_api_key
     )
 
     def _live_meta_for(profile_key: str, provider_key: str, model_id: str) -> dict[str, object]:
@@ -1139,14 +1272,17 @@ def view_of(config: AIConfig) -> AIConfigView:
             and _same_host_as_preset(prof.base_url, p_preset)
         )
         p_effective_key = (
-            config.llm_api_key
+            active_effective_key
             if p_is_active
             else (
                 ""
                 if prof.auth_type == "none"
                 else (
-                    prof.api_key
-                    or (prof.oauth_token if prof.auth_type == "oauth" else "")
+                    (
+                        prof.oauth_token or config.llm_oauth_token
+                        if prof.auth_type == "oauth"
+                        else prof.api_key
+                    )
                     or (_env_api_key(prof.provider, "llm") if p_allow_env else "")
                 )
             )
@@ -1166,7 +1302,6 @@ def view_of(config: AIConfig) -> AIConfigView:
                 oauth_refresher=prof.oauth_refresher or config.llm_oauth_refresher,
             )
             p_configured = p_effective_oauth.configured
-            p_effective_key = p_effective_key or config.llm_oauth_token
         else:
             p_configured = prof.configured or (
                 p_allow_env
@@ -1206,8 +1341,8 @@ def view_of(config: AIConfig) -> AIConfigView:
                 base_url=config.llm_base_url,
                 model=config.llm_model,
                 models=active_models,
-                api_key_set=bool(config.llm_api_key),
-                api_key_hint=_mask(config.llm_api_key),
+                api_key_set=bool(active_effective_key),
+                api_key_hint=_mask(active_effective_key),
                 protocol=config.llm_protocol,
                 auth_type=config.llm_auth_type,
                 temperature=config.llm_temperature,
@@ -1232,8 +1367,8 @@ def view_of(config: AIConfig) -> AIConfigView:
             base_url=config.llm_base_url,
             model=config.llm_model,
             models=active_models,
-            api_key_set=bool(config.llm_api_key),
-            api_key_hint=_mask(config.llm_api_key),
+            api_key_set=bool(active_effective_key),
+            api_key_hint=_mask(active_effective_key),
             temperature=config.llm_temperature,
             max_tokens=config.llm_max_tokens,
             configured=config.llm_configured,

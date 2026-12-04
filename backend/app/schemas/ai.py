@@ -288,6 +288,80 @@ class PickerVisibilityRequest(BaseModel):
     visible: bool = True
 
 
+class OAuthProviderView(BaseModel):
+    """支持 OAuth 登录的供应商及其流程类型。"""
+
+    id: str
+    label: str
+    flow: Literal["pkce", "device_code"]
+    scopes: list[str] = Field(default_factory=list)
+    redirect_uri: str = ""
+    configured: bool = True
+
+
+class OAuthDeviceStartRequest(BaseModel):
+    provider: str = Field(min_length=1, max_length=48)
+
+
+class OAuthDeviceStartOut(BaseModel):
+    provider: str
+    device_code: str
+    user_code: str
+    verification_uri: str
+    verification_uri_complete: str | None = None
+    expires_in: int = 900
+    interval: int = 5
+
+
+class OAuthDevicePollRequest(BaseModel):
+    provider: str = Field(min_length=1, max_length=48)
+    device_code: str = Field(min_length=1, max_length=4000)
+
+
+class OAuthPkceStartRequest(BaseModel):
+    provider: str = Field(min_length=1, max_length=48)
+    redirect_uri: str | None = Field(default=None, max_length=400)
+
+
+class OAuthPkceStartOut(BaseModel):
+    provider: str
+    authorize_url: str
+    state: str
+    code_verifier: str
+    redirect_uri: str
+    expires_in: int = 600
+
+
+class OAuthPkceExchangeRequest(BaseModel):
+    provider: str = Field(min_length=1, max_length=48)
+    code: str = Field(min_length=1, max_length=4000)
+    code_verifier: str = Field(min_length=1, max_length=200)
+    redirect_uri: str | None = Field(default=None, max_length=400)
+    state: str = Field(default="", max_length=200)
+
+
+class OAuthExchangeOut(BaseModel):
+    """统一登录结果：device 轮询可能返回 pending/slow_down 等中间状态。"""
+
+    status: Literal["pending", "slow_down", "authorized", "expired", "denied"]
+    provider: str
+    expires_at: float | None = None
+    scope: str = ""
+    detail: str = ""
+    interval: int | None = None
+
+
+class OAuthStatusOut(BaseModel):
+    auth_type: str = "api_key"
+    provider: str = ""
+    has_token: bool = False
+    token_hint: str | None = None
+    expires_at: float | None = None
+    scope: str = ""
+    configured: bool = False
+    refresher_available: bool = False
+
+
 class RegisteredModelView(BaseModel):
     profile_id: str
     profile_name: str
