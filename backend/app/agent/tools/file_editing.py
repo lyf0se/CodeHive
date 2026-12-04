@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import heapq
 import os
 import re
 import stat
@@ -27,9 +28,12 @@ _EXHAUSTIVE_SCAN_LINE_LIMIT = 400
 _MAX_CANDIDATE_WINDOWS = 80
 
 # 多块编辑安全阈值：块数上限防止一次请求展开过多匹配扫描；
-# 内容体积上限防止 replace_all 在多块之间指数放大导致 OOM。
+# 内容体积上限防止 replace_all 在多块之间指数放大导致 OOM；
+# 命中数上限防止超大命中集合在重叠检测前被完整枚举并两两比较。
 MAX_EDIT_BLOCKS = 100
 MAX_EDIT_CONTENT_BYTES = 5 * 1024 * 1024
+MAX_EDIT_MATCH_HITS = 10_000
+MAX_TOTAL_EDIT_SPANS = 50_000
 
 # 智能引号 / 破折号 / 特殊空格到 ASCII 的长度不变映射：
 # 长度为 1 对 1，归一后的匹配偏移可以安全回写到原文，避免改写未命中行的字符。
@@ -268,6 +272,19 @@ def _raise_if_content_too_large(projected_bytes: int, *, path: str, context: str
     )
 
 
+def _raise_too_many_matches(*, path: str, limit: int, detail: str = "") -> None:
+    """命中数超过安全上限时立即失败，避免枚举与比较超大区间集合耗尽内存。"""
+    target = f"{path!r}" if path else "the target content"
+    suffix = f" ({detail})" if detail else ""
+    raise EditMatchError(
+        f"edit matches exceed the safety limit of {limit} hits in {target}{suffix}; "
+        "this edit could exhaust memory. Provide a longer old_string with more surrounding "
+        "context, split the change into smaller edits, or avoid replace_all for this pattern.",
+        path=path,
+        reason="too_many_matches",
+    )
+
+
 def _enforce_exact_growth(
     content: str,
     target_old: str,
@@ -476,8 +493,18 @@ def _format_multi_match_error(
     )
 
 
-def _scan_offsets(content: str, needle: str) -> list[int]:
-    """扫描 ``needle`` 在 ``content`` 中的全部非重叠命中起点。"""
+def _scan_offsets(
+    content: str,
+    needle: str,
+    *,
+    max_hits: int | None = None,
+    path: str = "",
+) -> list[int]:
+    """扫描 ``needle`` 在 ``content`` 中的非重叠命中起点。
+
+    ``max_hits`` 非空时，命中数超过上限立即抛出 ``too_many_matches``，
+    避免为病态输入（如 5 MiB 文件里 ``old_string="a"``）构造巨型偏移列表。
+    """
     offsets: list[int] = []
     pos = 0
     step = len(needle)
@@ -486,8 +513,27 @@ def _scan_offsets(content: str, needle: str) -> list[int]:
         if idx == -1:
             break
         offsets.append(idx)
+        if max_hits is not None and len(offsets) > max_hits:
+            _raise_too_many_matches(path=path, limit=max_hits)
         pos = idx + step
     return offsets
+
+
+def _replace_at_offsets(
+    content: str,
+    offsets: Sequence[int],
+    span_len: int,
+    replacement: str,
+) -> str:
+    """按升序非重叠偏移一次性拼装替换结果，避免逐次切片造成 O(hits × size) 复制。"""
+    parts: list[str] = []
+    cursor = 0
+    for idx in offsets:
+        parts.append(content[cursor:idx])
+        parts.append(replacement)
+        cursor = idx + span_len
+    parts.append(content[cursor:])
+    return "".join(parts)
 
 
 def _resolve_exact_target_old(
@@ -521,26 +567,27 @@ def _try_exact_replace(
     target_old = _resolve_exact_target_old(
         content, old_string, eol=eol, is_uniform_eol=is_uniform_eol
     )
-    offsets = _scan_offsets(content, target_old)
-
-    if not offsets:
+    # 先用 C 级 count 获得非重叠命中数：replace_all 无需枚举偏移，
+    # 可在构建结果前按命中数完成体积预检，命中量再大也不会产生偏移列表。
+    hits = content.count(target_old)
+    if hits == 0:
         return None
 
     # 若原文件自身带有换行符，则统一新片段的换行风格，避免 CRLF 文件混入孤立 \n
     target_new = _normalize_eol(new_string, eol) if "\n" in content else new_string
-    if len(offsets) == 1:
+    if hits == 1:
         _enforce_exact_growth(content, target_old, target_new, 1, path=path, max_bytes=max_bytes)
         return content.replace(target_old, target_new, 1)
     if replace_all:
-        _enforce_exact_growth(
-            content, target_old, target_new, len(offsets), path=path, max_bytes=max_bytes
-        )
+        _enforce_exact_growth(content, target_old, target_new, hits, path=path, max_bytes=max_bytes)
         return content.replace(target_old, target_new)
 
+    # 多处命中且未开启 replace_all：最多枚举上限内的起点用于歧义诊断
+    offsets = _scan_offsets(content, target_old, max_hits=MAX_EDIT_MATCH_HITS, path=path)
     candidate_lines = tuple(dict.fromkeys(content.count("\n", 0, idx) + 1 for idx in offsets))
     raise _format_multi_match_error(
         path=path,
-        count=len(offsets),
+        count=hits,
         candidate_lines=candidate_lines,
         reason="multiple_exact_matches",
     )
@@ -574,23 +621,35 @@ def _try_normalized_exact_replace(
     if not normalized_old:
         return None
 
-    offsets = _scan_offsets(normalized_content, normalized_old)
-
-    if not offsets:
+    # 与精确匹配一致：先做无分配的计数，replace_all 超限可在枚举偏移前失败
+    hits = normalized_content.count(normalized_old)
+    if hits == 0:
         return None
 
     target_new = _normalize_eol(new_string, eol) if "\n" in content else new_string
-    if len(offsets) == 1:
+    if hits == 1:
+        idx = normalized_content.find(normalized_old)
         if max_bytes is not None:
-            removed = _encoded_len(content[offsets[0] : offsets[0] + len(normalized_old)])
+            removed = _encoded_len(content[idx : idx + len(normalized_old)])
             _raise_if_content_too_large(
                 _encoded_len(content) - removed + _encoded_len(target_new),
                 path=path,
                 context="edit",
             )
-        idx = offsets[0]
         return content[:idx] + target_new + content[idx + len(normalized_old) :]
     if replace_all:
+        if hits > MAX_EDIT_MATCH_HITS:
+            _raise_too_many_matches(
+                path=path,
+                limit=MAX_EDIT_MATCH_HITS,
+                detail="replace_all on a unicode-normalized match",
+            )
+        offsets = _scan_offsets(
+            normalized_content,
+            normalized_old,
+            max_hits=MAX_EDIT_MATCH_HITS,
+            path=path,
+        )
         if max_bytes is not None:
             removed = sum(_encoded_len(content[idx : idx + len(normalized_old)]) for idx in offsets)
             _raise_if_content_too_large(
@@ -598,15 +657,18 @@ def _try_normalized_exact_replace(
                 path=path,
                 context="edit",
             )
-        updated = content
-        for idx in reversed(offsets):
-            updated = updated[:idx] + target_new + updated[idx + len(normalized_old) :]
-        return updated
+        return _replace_at_offsets(content, offsets, len(normalized_old), target_new)
 
+    offsets = _scan_offsets(
+        normalized_content,
+        normalized_old,
+        max_hits=MAX_EDIT_MATCH_HITS,
+        path=path,
+    )
     candidate_lines = tuple(dict.fromkeys(content.count("\n", 0, idx) + 1 for idx in offsets))
     raise _format_multi_match_error(
         path=path,
-        count=len(offsets),
+        count=hits,
         candidate_lines=candidate_lines,
         reason="multiple_normalized_matches",
         qualifier="after unicode normalization",
@@ -618,8 +680,14 @@ def _find_trailing_ws_matches(
     old_lines: Sequence[str],
     match_content_lines: Sequence[str] | None = None,
     match_old_lines: Sequence[str] | None = None,
+    *,
+    max_hits: int | None = None,
+    path: str = "",
 ) -> list[int]:
-    """忽略行尾空白进行非重叠滑动窗口匹配，返回命中的起始行下标。"""
+    """忽略行尾空白进行非重叠滑动窗口匹配，返回命中的起始行下标。
+
+    ``max_hits`` 非空时命中数超限立即报错，避免构造超大窗口列表。
+    """
     window_len = len(old_lines)
     if window_len == 0 or window_len > len(content_lines):
         return []
@@ -637,6 +705,8 @@ def _find_trailing_ws_matches(
     while idx <= limit:
         if content_rstripped[idx : idx + window_len] == old_rstripped:
             matches.append(idx)
+            if max_hits is not None and len(matches) > max_hits:
+                _raise_too_many_matches(path=path, limit=max_hits)
             # 非重叠步进，与 Level 1 及 replace_all 语义保持一致
             idx += window_len
         else:
@@ -663,7 +733,12 @@ def _try_trailing_ws_replace(
     """
     window_len = len(old_lines)
     matches = _find_trailing_ws_matches(
-        content_lines, old_lines, match_content_lines, match_old_lines
+        content_lines,
+        old_lines,
+        match_content_lines,
+        match_old_lines,
+        max_hits=MAX_EDIT_MATCH_HITS,
+        path=path,
     )
     if not matches:
         return None
@@ -698,6 +773,9 @@ def _try_trailing_ws_replace(
 def _find_indent_matches(
     content_lines: list[str],
     old_lines: list[str],
+    *,
+    max_hits: int | None = None,
+    path: str = "",
 ) -> tuple[str, list[tuple[int, str]]]:
     """在原文行中查找与 ``old_lines`` 相对缩进结构一致的非重叠窗口。"""
     window_len = len(old_lines)
@@ -723,6 +801,8 @@ def _find_indent_matches(
             win_common, win_dedented = _dedent_lines(window)
             if win_dedented == old_dedented:
                 matches.append((idx, win_common))
+                if max_hits is not None and len(matches) > max_hits:
+                    _raise_too_many_matches(path=path, limit=max_hits)
                 idx += window_len
                 continue
         idx += 1
@@ -733,12 +813,17 @@ def _find_indent_matches(
 def _resolve_indent_matches(
     compare_content: Sequence[str],
     compare_old: Sequence[str],
+    *,
+    max_hits: int | None = None,
+    path: str = "",
 ) -> tuple[str, list[tuple[int, str]], int, int, int]:
     """查找缩进归一化匹配，并在无命中时应用首尾空行兜底。
 
     返回 ``(old_common, matches, effective_old_len, lead_removed, tail_removed)``。
     """
-    old_common, matches = _find_indent_matches(compare_content, compare_old)
+    old_common, matches = _find_indent_matches(
+        compare_content, compare_old, max_hits=max_hits, path=path
+    )
     effective_old_len = len(compare_old)
     lead_removed = 0
     tail_removed = 0
@@ -747,7 +832,9 @@ def _resolve_indent_matches(
         # 兜底：若模型在 old_string 首尾多写了空行，去掉首尾空行后再尝试一次缩进匹配
         trimmed_old, lead_removed, tail_removed = _strip_edge_blank_lines(list(compare_old))
         if trimmed_old and len(trimmed_old) < len(compare_old):
-            old_common, matches = _find_indent_matches(compare_content, trimmed_old)
+            old_common, matches = _find_indent_matches(
+                compare_content, trimmed_old, max_hits=max_hits, path=path
+            )
             if matches:
                 effective_old_len = len(trimmed_old)
             else:
@@ -779,7 +866,10 @@ def _try_indent_replace(
         return None
 
     old_common, matches, effective_old_len, lead_removed, tail_removed = _resolve_indent_matches(
-        compare_content, compare_old
+        compare_content,
+        compare_old,
+        max_hits=MAX_EDIT_MATCH_HITS,
+        path=path,
     )
     effective_new_lines = list(new_lines)
     if matches and effective_old_len != len(old_lines):
@@ -1148,11 +1238,6 @@ def _line_window_span(
     return span_start, span_end
 
 
-def _spans_overlap(a: tuple[int, int], b: tuple[int, int]) -> bool:
-    """判断两个半开字符区间是否重叠。"""
-    return a[0] < b[1] and b[0] < a[1]
-
-
 def _find_edit_spans(
     content: str,
     old_string: str,
@@ -1169,7 +1254,7 @@ def _find_edit_spans(
 
     # Level 1：精确匹配（含 LF/CRLF 适配）
     target_old = _resolve_exact_target_old(body, old_string, eol=eol, is_uniform_eol=is_uniform_eol)
-    offsets = _scan_offsets(body, target_old)
+    offsets = _scan_offsets(body, target_old, max_hits=MAX_EDIT_MATCH_HITS, path=path)
     if offsets:
         return [(offset, offset + len(target_old)) for offset in offsets]
 
@@ -1179,7 +1264,12 @@ def _find_edit_spans(
     body_len = len(body)
 
     # Level 2：忽略行尾空白
-    starts = _find_trailing_ws_matches(content_lines, old_lines)
+    starts = _find_trailing_ws_matches(
+        content_lines,
+        old_lines,
+        max_hits=MAX_EDIT_MATCH_HITS,
+        path=path,
+    )
     if starts:
         return [
             _line_window_span(line_starts, body_len, start, start + len(old_lines))
@@ -1187,7 +1277,12 @@ def _find_edit_spans(
         ]
 
     # Level 3：缩进归一化（含首尾空行兜底）
-    _, matches, effective_old_len, _, _ = _resolve_indent_matches(content_lines, old_lines)
+    _, matches, effective_old_len, _, _ = _resolve_indent_matches(
+        content_lines,
+        old_lines,
+        max_hits=MAX_EDIT_MATCH_HITS,
+        path=path,
+    )
     if matches:
         return [
             _line_window_span(line_starts, body_len, start, start + effective_old_len)
@@ -1202,14 +1297,24 @@ def _find_edit_spans(
             normalized_target_old = _normalize_eol(old_string, eol)
         normalized_old = _normalize_for_match(normalized_target_old)
         if len(normalized_content) == len(body) and normalized_old:
-            offsets = _scan_offsets(normalized_content, normalized_old)
+            offsets = _scan_offsets(
+                normalized_content,
+                normalized_old,
+                max_hits=MAX_EDIT_MATCH_HITS,
+                path=path,
+            )
             if offsets:
                 return [(offset, offset + len(normalized_old)) for offset in offsets]
 
         normalized_lines, _ = _split_lines_with_eol(normalized_content)
         normalized_old_lines, _ = _split_lines_with_eol(normalized_old)
         starts = _find_trailing_ws_matches(
-            content_lines, old_lines, normalized_lines, normalized_old_lines
+            content_lines,
+            old_lines,
+            normalized_lines,
+            normalized_old_lines,
+            max_hits=MAX_EDIT_MATCH_HITS,
+            path=path,
         )
         if starts:
             return [
@@ -1218,7 +1323,10 @@ def _find_edit_spans(
             ]
 
         _, matches, effective_old_len, _, _ = _resolve_indent_matches(
-            normalized_lines, normalized_old_lines
+            normalized_lines,
+            normalized_old_lines,
+            max_hits=MAX_EDIT_MATCH_HITS,
+            path=path,
         )
         if matches:
             return [
@@ -1257,6 +1365,7 @@ def _validate_independent_edits(
     bom, body = _split_bom(content)
     total = len(blocks)
     spans_per_block: list[list[tuple[int, int]]] = []
+    total_spans = 0
 
     for index, block in enumerate(blocks):
         old_string = str(block["old_string"])
@@ -1281,27 +1390,52 @@ def _validate_independent_edits(
                 closest_snippet=exc.closest_snippet,
             ) from exc
         spans_per_block.append(spans)
+        total_spans += len(spans)
+        if total_spans > MAX_TOTAL_EDIT_SPANS:
+            _raise_too_many_matches(
+                path=path,
+                limit=MAX_TOTAL_EDIT_SPANS,
+                detail="across all edit blocks",
+            )
 
-    for left in range(total):
-        for right in range(left + 1, total):
-            for left_span in spans_per_block[left]:
-                for right_span in spans_per_block[right]:
-                    if not _spans_overlap(left_span, right_span):
-                        continue
-                    left_lines = _format_line_list(_span_lines(body, spans_per_block[left]))
-                    right_lines = _format_line_list(_span_lines(body, spans_per_block[right]))
-                    target = f"{path!r}" if path else "the target content"
-                    raise EditMatchError(
-                        f"edits[{left}] and edits[{right}] of {total} target overlapping "
-                        f"regions in {target} ({left_lines} vs {right_lines}). "
-                        "Split them into separate edit_file calls or provide non-overlapping "
-                        "old_string values.",
-                        path=path,
-                        reason="overlapping_edits",
-                        candidate_lines=_span_lines(
-                            body, spans_per_block[left] + spans_per_block[right]
-                        ),
-                    )
+    def _raise_overlap(left: int, right: int) -> None:
+        left_lines = _format_line_list(_span_lines(body, spans_per_block[left]))
+        right_lines = _format_line_list(_span_lines(body, spans_per_block[right]))
+        target = f"{path!r}" if path else "the target content"
+        raise EditMatchError(
+            f"edits[{left}] and edits[{right}] of {total} target overlapping "
+            f"regions in {target} ({left_lines} vs {right_lines}). "
+            "Split them into separate edit_file calls or provide non-overlapping "
+            "old_string values.",
+            path=path,
+            reason="overlapping_edits",
+            candidate_lines=_span_lines(body, spans_per_block[left] + spans_per_block[right]),
+        )
+
+    # 全部区间按起点排序后单次扫描（O(H log H)），避免两两比较的 O(H^2)。
+    # 同一块的多个区间互不重叠，因此活动堆中同一块至多有一个区间。
+    events = [
+        (start, end, block_index)
+        for block_index, spans in enumerate(spans_per_block)
+        for start, end in spans
+    ]
+    events.sort(key=lambda item: (item[0], item[1]))
+    active: list[tuple[int, int]] = []  # (-end, block_index)
+    for start, end, block_index in events:
+        while active and -active[0][0] <= start:
+            heapq.heappop(active)
+        if active:
+            if active[0][1] != block_index:
+                _raise_overlap(active[0][1], block_index)
+            else:
+                # 防御块内区间重叠的异常输入：暂存同块区间，清理过期项后再判断
+                current_item = heapq.heappop(active)
+                while active and -active[0][0] <= start:
+                    heapq.heappop(active)
+                if active:
+                    _raise_overlap(active[0][1], block_index)
+                heapq.heappush(active, current_item)
+        heapq.heappush(active, (-end, block_index))
 
     normalized_new = [
         _normalize_for_containment(str(block["new_string"]), strip_bom=bool(bom))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -304,6 +305,83 @@ def test_apply_edits_rejects_overlap_in_unicode_normalized_view() -> None:
         )
 
     assert exc_info.value.reason in {"overlapping_edits", "cascading_edits"}
+
+
+def test_apply_edits_rejects_excessive_match_hits_before_span_comparison() -> None:
+    # 20 万次命中：旧实现会枚举 20 万 span 并两两比较（约 4e10 次），此处必须立即返回结构化错误
+    content = "a" * 200_000
+    started = time.perf_counter()
+    with pytest.raises(EditMatchError) as exc_info:
+        apply_edits(
+            content,
+            [
+                {"old_string": "a", "new_string": "b"},
+                {"old_string": "aa", "new_string": "bb"},
+            ],
+            path="huge_hits.txt",
+        )
+    elapsed = time.perf_counter() - started
+
+    assert exc_info.value.reason == "too_many_matches"
+    assert "safety limit" in str(exc_info.value)
+    assert "old_string" in str(exc_info.value)
+    assert elapsed < 10, f"高命中数预检耗时过长（{elapsed:.2f}s），可能退化为全量枚举"
+
+
+@pytest.mark.asyncio
+async def test_edit_file_rejects_excessive_match_hits_without_writing(tmp_path: Path) -> None:
+    target = tmp_path / "huge_hits.txt"
+    original = "a" * 200_000
+    target.write_text(original, encoding="utf-8")
+
+    result = (
+        await _registry()
+        .get("edit_file")
+        .execute(  # type: ignore[union-attr]
+            {
+                "path": "huge_hits.txt",
+                "edits": [
+                    {"old_string": "a", "new_string": "b"},
+                    {"old_string": "aa", "new_string": "bb"},
+                ],
+            },
+            _ctx(tmp_path),
+        )
+    )
+
+    assert result.is_error
+    assert "safety limit" in result.content
+    assert "old_string" in result.content
+    assert target.read_text(encoding="utf-8") == original
+
+
+def test_apply_edits_rejects_excessive_line_window_hits() -> None:
+    # Level 2（忽略行尾空白）同样要有命中数上限，避免构造 2 万个窗口区间
+    content = "value = 1  \n" * 20_000
+    with pytest.raises(EditMatchError) as exc_info:
+        apply_edits(
+            content,
+            [{"old_string": "value = 1\n", "new_string": "value = 2\n", "replace_all": True}],
+            path="many_lines.txt",
+        )
+
+    assert exc_info.value.reason == "too_many_matches"
+
+
+def test_apply_edits_handles_thousands_of_disjoint_spans() -> None:
+    # 3 块各 1500 个命中，全部互不重叠；区间扫描应为 O(H log H) 并正常完成
+    content = "".join(f"a{index} b{index} c{index}\n" for index in range(1500))
+    updated = apply_edits(
+        content,
+        [
+            {"old_string": "a", "new_string": "A", "replace_all": True},
+            {"old_string": "b", "new_string": "B", "replace_all": True},
+            {"old_string": "c", "new_string": "C", "replace_all": True},
+        ],
+        path="many_spans.txt",
+    )
+
+    assert updated == "".join(f"A{index} B{index} C{index}\n" for index in range(1500))
 
 
 @pytest.mark.asyncio
