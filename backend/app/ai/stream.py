@@ -1480,11 +1480,16 @@ class HttpModelProvider(ModelProvider):
                     if msg_obj.get("model"):
                         resolved_model = str(msg_obj["model"])
                     u = msg_obj.get("usage") or {}
+                    cache_creation = u.get("cache_creation") or {}
                     usage = Usage(
                         input_tokens=int(u.get("input_tokens") or 0),
                         output_tokens=int(u.get("output_tokens") or 0),
                         cache_read_tokens=int(u.get("cache_read_input_tokens") or 0),
                         cache_write_tokens=int(u.get("cache_creation_input_tokens") or 0),
+                        # 1h 缓存写是 cache_creation_input_tokens 的子集，单独拆出按 2× 计价。
+                        cache_write_1h_tokens=int(
+                            (cache_creation or {}).get("ephemeral_1h_input_tokens") or 0
+                        ),
                     )
                 elif ev_type == "content_block_start":
                     idx = int(chunk.get("index") or 0)
@@ -1545,6 +1550,7 @@ class HttpModelProvider(ModelProvider):
                         stop_reason = str(delta["stop_reason"])
                     u = chunk.get("usage") or {}
                     if u:
+                        cache_creation = u.get("cache_creation") or {}
                         usage = Usage(
                             input_tokens=usage.input_tokens or int(u.get("input_tokens") or 0),
                             output_tokens=int(u.get("output_tokens") or usage.output_tokens),
@@ -1554,6 +1560,11 @@ class HttpModelProvider(ModelProvider):
                             cache_write_tokens=int(
                                 u.get("cache_creation_input_tokens") or usage.cache_write_tokens
                             ),
+                            cache_write_1h_tokens=int(
+                                (cache_creation or {}).get("ephemeral_1h_input_tokens")
+                                or usage.cache_write_1h_tokens
+                            ),
+                            service_tier=usage.service_tier,
                         )
                 elif ev_type == "error":
                     err_obj = chunk.get("error")
@@ -1697,6 +1708,8 @@ class HttpModelProvider(ModelProvider):
                         input_tokens=max(0, raw_in - cached_tok),
                         output_tokens=int(u.get("output_tokens") or 0),
                         cache_read_tokens=cached_tok,
+                        # Responses API 会在响应体回传实际生效的服务档位。
+                        service_tier=str(resp_obj.get("service_tier") or ""),
                     )
                     if ev_type == "response.incomplete":
                         reason = str((resp_obj.get("incomplete_details") or {}).get("reason") or "")

@@ -363,6 +363,9 @@ async def _persist_turn_assistant(
     target_asst_entry_id: str = "",
     turn_tokens_in: int = 0,
     turn_tokens_out: int = 0,
+    turn_cache_read_tokens: int = 0,
+    turn_cache_write_tokens: int = 0,
+    turn_cost_usd: float = 0.0,
 ) -> tuple[Any, dict[str, Any]]:
     """落库单个 Turn 的助手回答、绑定 SessionTree 的 DB ID 关联并对齐 follow_up 用户消息时间。"""
     clean_content = sanitize_model_text(content)
@@ -388,6 +391,18 @@ async def _persist_turn_assistant(
         elif save_stats.get("tokens_in") or save_stats.get("tokens_out"):
             save_stats["turn_tokens_in"] = 0
             save_stats["turn_tokens_out"] = 0
+        # 本轮（多 Turn 时逐 Turn）缓存命中/写入与费用，落库到单条助手消息；
+        # 会话级累计仍由 context_stats 的 cache_read_tokens/cache_write_tokens/cost_usd 承载。
+        if (
+            turn_tokens_in
+            or turn_tokens_out
+            or turn_cache_read_tokens
+            or turn_cache_write_tokens
+            or turn_cost_usd
+        ):
+            save_stats["turn_cache_read_tokens"] = max(0, int(turn_cache_read_tokens))
+            save_stats["turn_cache_write_tokens"] = max(0, int(turn_cache_write_tokens))
+            save_stats["turn_cost_usd"] = round(max(0.0, float(turn_cost_usd)), 6)
         message = await _save_assistant_db(
             session,
             prepared.conversation_id,
@@ -530,6 +545,9 @@ async def stream_chat_events(
     last_turn_asst_entry_id = ""
     turn_tokens_in = 0
     turn_tokens_out = 0
+    turn_cache_read_tokens = 0
+    turn_cache_write_tokens = 0
+    turn_cost_usd = 0.0
 
     if todos:
         yield "todo", {"items": list(todos)}
@@ -642,6 +660,9 @@ async def stream_chat_events(
                                 target_asst_entry_id=last_turn_asst_entry_id,
                                 turn_tokens_in=turn_tokens_in,
                                 turn_tokens_out=turn_tokens_out,
+                                turn_cache_read_tokens=turn_cache_read_tokens,
+                                turn_cache_write_tokens=turn_cache_write_tokens,
+                                turn_cost_usd=turn_cost_usd,
                             )
                         except Exception:
                             metrics.record("chat.persist_failed")
@@ -676,6 +697,9 @@ async def stream_chat_events(
                         last_turn_asst_entry_id = ""
                         turn_tokens_in = 0
                         turn_tokens_out = 0
+                        turn_cache_read_tokens = 0
+                        turn_cache_write_tokens = 0
+                        turn_cost_usd = 0.0
                         if prepared.root and prepared.changes_before is not None:
                             try:
                                 prepared.changes_before = await git_service.worktree_snapshot(
@@ -766,6 +790,14 @@ async def stream_chat_events(
                     stats["cache_read_tokens"] = (
                         stats.get("cache_read_tokens", 0) + ev.usage.cache_read_tokens
                     )
+                    stats["cache_write_tokens"] = (
+                        stats.get("cache_write_tokens", 0) + ev.usage.cache_write_tokens
+                    )
+                    stats["cache_write_1h_tokens"] = (
+                        stats.get("cache_write_1h_tokens", 0) + ev.usage.cache_write_1h_tokens
+                    )
+                    turn_cache_read_tokens += ev.usage.cache_read_tokens
+                    turn_cache_write_tokens += ev.usage.cache_write_tokens
                     if hasattr(active_provider, "capabilities_for"):
                         try:
                             cap_pricing = active_provider.capabilities_for("chat").pricing
@@ -778,11 +810,14 @@ async def stream_chat_events(
                                 output_tokens=ev.usage.output_tokens,
                                 cache_read_tokens=ev.usage.cache_read_tokens,
                                 cache_write_tokens=ev.usage.cache_write_tokens,
+                                cache_write_1h_tokens=ev.usage.cache_write_1h_tokens,
+                                service_tier=ev.usage.service_tier or None,
                             )
                             stats["cost_usd"] = round(
                                 float(stats.get("cost_usd") or 0.0) + cost_info["total_cost"],
                                 6,
                             )
+                            turn_cost_usd += cost_info["total_cost"]
                     # Prompt Cache 失配归因（审计 #26）：把会话累计的重复计费
                     # token / 美元与预热成本并入会话统计，供日志与历史视图读取。
                     cache_snapshot = cache_stats_for(str(prepared.conversation_id))
@@ -963,6 +998,9 @@ async def stream_chat_events(
             target_asst_entry_id=last_turn_asst_entry_id,
             turn_tokens_in=turn_tokens_in,
             turn_tokens_out=turn_tokens_out,
+            turn_cache_read_tokens=turn_cache_read_tokens,
+            turn_cache_write_tokens=turn_cache_write_tokens,
+            turn_cost_usd=turn_cost_usd,
         )
         persisted = True
     except Exception:

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from app.ai.model_directory import (
@@ -93,10 +93,22 @@ _VISION_INPUT_MODEL_RE = re.compile(
 )
 
 
-@dataclass(frozen=True, slots=True)
-class ModelPricing:
-    """单次调用 Token 计费单价（美元 / Token）。"""
+# 服务档位默认倍率：flex 半价，priority / fast 双倍（个别模型可由目录覆盖）。
+# 未识别或 default/standard/auto 一律按 1×，保证老目录行为不变。
+DEFAULT_SERVICE_TIER_MULTIPLIERS: dict[str, float] = {
+    "flex": 0.5,
+    "priority": 2.0,
+    "fast": 2.0,
+}
+# Anthropic 1h 缓存写的默认倍率：按同档 input 单价 2× 计费。
+DEFAULT_CACHE_WRITE_1H_MULTIPLIER = 2.0
 
+
+@dataclass(frozen=True, slots=True)
+class PricingTier:
+    """长上下文阶梯定价：请求总输入超过阈值时整单切换单价。"""
+
+    input_tokens_above: int = 0
     input_per_token: float = 0.0
     output_per_token: float = 0.0
     cache_read_per_token: float = 0.0
@@ -104,10 +116,40 @@ class ModelPricing:
 
     def to_dict(self) -> dict[str, float]:
         return {
+            "input_tokens_above": self.input_tokens_above,
             "input_per_token": self.input_per_token,
             "output_per_token": self.output_per_token,
             "cache_read_per_token": self.cache_read_per_token,
             "cache_write_per_token": self.cache_write_per_token,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ModelPricing:
+    """单次调用 Token 计费单价（美元 / Token）。
+
+    ``tiers`` 为长上下文阶梯：命中输入区间最高的阈值后，整单按该档单价计价；
+    ``cache_write_1h_per_token`` 缺省时按同档 input 单价 ×2 计算 1h 缓存写；
+    ``service_tier_multipliers`` 覆盖 fast/flex/priority 的默认倍率。
+    """
+
+    input_per_token: float = 0.0
+    output_per_token: float = 0.0
+    cache_read_per_token: float = 0.0
+    cache_write_per_token: float = 0.0
+    tiers: tuple[PricingTier, ...] = ()
+    cache_write_1h_per_token: float | None = None
+    service_tier_multipliers: Mapping[str, float] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "input_per_token": self.input_per_token,
+            "output_per_token": self.output_per_token,
+            "cache_read_per_token": self.cache_read_per_token,
+            "cache_write_per_token": self.cache_write_per_token,
+            "tiers": [tier.to_dict() for tier in self.tiers],
+            "cache_write_1h_per_token": self.cache_write_1h_per_token,
+            "service_tier_multipliers": dict(self.service_tier_multipliers),
         }
 
 
@@ -142,8 +184,96 @@ def _first_non_none(*values: float | None) -> float | None:
     return None
 
 
+def _parse_service_tier_multipliers(raw: Mapping[str, Any]) -> dict[str, float]:
+    """解析目录里的服务档位倍率，非法值忽略；键统一小写。"""
+    source = _first_non_none_mapping(
+        raw.get("service_tier_multipliers"),
+        raw.get("service_tiers"),
+    )
+    if source is None:
+        return {}
+    result: dict[str, float] = {}
+    for key, value in source.items():
+        multiplier = _non_negative_float(value)
+        if multiplier is None:
+            continue
+        cleaned = str(key or "").strip().lower()
+        if cleaned:
+            result[cleaned] = float(multiplier)
+    return result
+
+
+def _first_non_none_mapping(*values: Any) -> Mapping[str, Any] | None:
+    for value in values:
+        if isinstance(value, Mapping):
+            return value
+    return None
+
+
+def _parse_pricing_tiers(
+    raw: Any,
+    *,
+    fallback: tuple[float, float, float, float],
+) -> tuple[PricingTier, ...]:
+    """解析阶梯定价列表；未列出的单价沿用基础档（与 Pi 的语义一致）。
+
+    阈值支持 ``input_tokens_above`` / ``min_prompt_tokens`` / ``input_tokens`` 三种写法。
+    """
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
+        return ()
+    base_inp, base_out, base_cr, base_cw = fallback
+    tiers: list[PricingTier] = []
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        threshold = _non_negative_int(
+            _first_non_none(
+                _non_negative_float(item.get("input_tokens_above")),
+                _non_negative_float(item.get("min_prompt_tokens")),
+                _non_negative_float(item.get("input_tokens")),
+            )
+        )
+        if threshold <= 0:
+            continue
+        inp = _first_non_none(
+            _non_negative_float(item.get("input_per_token")),
+            _non_negative_float(item.get("input")),
+            _non_negative_float(item.get("prompt")),
+        )
+        out = _first_non_none(
+            _non_negative_float(item.get("output_per_token")),
+            _non_negative_float(item.get("output")),
+            _non_negative_float(item.get("completion")),
+        )
+        cr = _first_non_none(
+            _non_negative_float(item.get("cache_read_per_token")),
+            _non_negative_float(item.get("cache_read")),
+            _non_negative_float(item.get("input_cache_read")),
+        )
+        cw = _first_non_none(
+            _non_negative_float(item.get("cache_write_per_token")),
+            _non_negative_float(item.get("cache_write")),
+            _non_negative_float(item.get("input_cache_write")),
+        )
+        tiers.append(
+            PricingTier(
+                input_tokens_above=threshold,
+                input_per_token=float(inp if inp is not None else base_inp),
+                output_per_token=float(out if out is not None else base_out),
+                cache_read_per_token=float(cr if cr is not None else base_cr),
+                cache_write_per_token=float(cw if cw is not None else base_cw),
+            )
+        )
+    tiers.sort(key=lambda tier: tier.input_tokens_above)
+    return tuple(tiers)
+
+
 def parse_model_pricing(raw: Mapping[str, Any] | ModelPricing | None) -> ModelPricing | None:
-    """兼容 OpenRouter/网关 `prompt`/`completion` 或标准 `input_per_token` 计费字典。"""
+    """兼容 OpenRouter/网关 `prompt`/`completion` 或标准 `input_per_token` 计费字典。
+
+    除基础四项线性单价外，还支持 ``tiers`` 阶梯、``cache_write_1h_per_token``
+    与 ``service_tier_multipliers``；缺失这些新字段时行为与旧版完全一致。
+    """
     if raw is None:
         return None
     if isinstance(raw, ModelPricing):
@@ -172,12 +302,72 @@ def parse_model_pricing(raw: Mapping[str, Any] | ModelPricing | None) -> ModelPr
     )
     if inp is None and out is None and cr is None and cw is None:
         return None
-    return ModelPricing(
-        input_per_token=float(inp if inp is not None else 0.0),
-        output_per_token=float(out if out is not None else 0.0),
-        cache_read_per_token=float(cr if cr is not None else 0.0),
-        cache_write_per_token=float(cw if cw is not None else 0.0),
+    base_inp = float(inp if inp is not None else 0.0)
+    base_out = float(out if out is not None else 0.0)
+    base_cr = float(cr if cr is not None else 0.0)
+    base_cw = float(cw if cw is not None else 0.0)
+    cw_1h = _first_non_none(
+        _non_negative_float(raw.get("cache_write_1h_per_token")),
+        _non_negative_float(raw.get("input_cache_write_1h")),
+        _non_negative_float(raw.get("cache_write_1h")),
     )
+    return ModelPricing(
+        input_per_token=base_inp,
+        output_per_token=base_out,
+        cache_read_per_token=base_cr,
+        cache_write_per_token=base_cw,
+        tiers=_parse_pricing_tiers(
+            raw.get("tiers"),
+            fallback=(base_inp, base_out, base_cr, base_cw),
+        ),
+        cache_write_1h_per_token=float(cw_1h) if cw_1h is not None else None,
+        service_tier_multipliers=_parse_service_tier_multipliers(raw),
+    )
+
+
+def resolve_service_tier_multiplier(
+    pricing: ModelPricing | Mapping[str, Any] | None,
+    service_tier: str | None,
+) -> float:
+    """返回服务档位倍率：目录覆盖优先，其次内置默认，未知档位按 1×。"""
+    cleaned = str(service_tier or "").strip().lower()
+    if cleaned in {"", "default", "standard", "auto"}:
+        return 1.0
+    resolved = parse_model_pricing(pricing)
+    if resolved is not None:
+        override = resolved.service_tier_multipliers.get(cleaned)
+        if override is not None:
+            return float(override)
+    return float(DEFAULT_SERVICE_TIER_MULTIPLIERS.get(cleaned, 1.0))
+
+
+def _select_pricing_rates(
+    pricing: ModelPricing,
+    input_tokens: int,
+    cache_read_tokens: int,
+    cache_write_tokens: int,
+) -> tuple[float, float, float, float]:
+    """按请求总输入（input + cache_read + cache_write）选择整单适用的阶梯。"""
+    total_input = (
+        max(0, int(input_tokens)) + max(0, int(cache_read_tokens)) + max(0, int(cache_write_tokens))
+    )
+    rates: tuple[float, float, float, float] = (
+        pricing.input_per_token,
+        pricing.output_per_token,
+        pricing.cache_read_per_token,
+        pricing.cache_write_per_token,
+    )
+    matched_threshold = -1
+    for tier in pricing.tiers:
+        if total_input > tier.input_tokens_above and tier.input_tokens_above > matched_threshold:
+            matched_threshold = tier.input_tokens_above
+            rates = (
+                tier.input_per_token,
+                tier.output_per_token,
+                tier.cache_read_per_token,
+                tier.cache_write_per_token,
+            )
+    return rates
 
 
 def calculate_usage_cost(
@@ -187,8 +377,17 @@ def calculate_usage_cost(
     output_tokens: int,
     cache_read_tokens: int = 0,
     cache_write_tokens: int = 0,
+    cache_write_1h_tokens: int = 0,
+    service_tier: str | None = None,
 ) -> dict[str, float]:
-    """根据单价与用量计算精确开销（美元，保留 6 位小数）。"""
+    """根据单价与用量计算精确开销（美元，保留 6 位小数）。
+
+    - 长上下文：请求总输入命中 ``tiers`` 最高阈值后整单切换单价；
+    - 1h 缓存写：``cache_write_1h_tokens`` 为 ``cache_write_tokens`` 的子集，
+      按同档 input 单价 ×2 计价（可由目录覆盖）；
+    - 服务档位：fast/priority 双倍、flex 半价，未知档位 1×；
+    - 不传任何新参数时与旧版线性计价完全一致。
+    """
     resolved = parse_model_pricing(pricing)
     if resolved is None:
         return {
@@ -198,10 +397,32 @@ def calculate_usage_cost(
             "cache_write_cost": 0.0,
             "total_cost": 0.0,
         }
-    inp_cost = max(0, int(input_tokens)) * resolved.input_per_token
-    out_cost = max(0, int(output_tokens)) * resolved.output_per_token
-    cr_cost = max(0, int(cache_read_tokens)) * resolved.cache_read_per_token
-    cw_cost = max(0, int(cache_write_tokens)) * resolved.cache_write_per_token
+    input_tokens = max(0, int(input_tokens))
+    output_tokens = max(0, int(output_tokens))
+    cache_read_tokens = max(0, int(cache_read_tokens))
+    cache_write_tokens = max(0, int(cache_write_tokens))
+    rate_in, rate_out, rate_cr, rate_cw = _select_pricing_rates(
+        resolved, input_tokens, cache_read_tokens, cache_write_tokens
+    )
+    # Anthropic 的 cache_creation_input_tokens 已包含 ephemeral_1h 部分：
+    # 这里把 1h 子集单独拆出按 2× input 计价，剩余部分仍走短缓存写单价。
+    one_hour_tokens = min(max(0, int(cache_write_1h_tokens)), cache_write_tokens)
+    short_write_tokens = cache_write_tokens - one_hour_tokens
+    one_hour_rate = (
+        resolved.cache_write_1h_per_token
+        if resolved.cache_write_1h_per_token is not None
+        else rate_in * DEFAULT_CACHE_WRITE_1H_MULTIPLIER
+    )
+    inp_cost = input_tokens * rate_in
+    out_cost = output_tokens * rate_out
+    cr_cost = cache_read_tokens * rate_cr
+    cw_cost = short_write_tokens * rate_cw + one_hour_tokens * one_hour_rate
+
+    multiplier = resolve_service_tier_multiplier(resolved, service_tier)
+    inp_cost *= multiplier
+    out_cost *= multiplier
+    cr_cost *= multiplier
+    cw_cost *= multiplier
     total = inp_cost + out_cost + cr_cost + cw_cost
     return {
         "input_cost": round(inp_cost, 6),
