@@ -79,12 +79,19 @@ ContentBlock = Union[TextBlock, ImageBlock, ThinkingBlock, ToolCallBlock, ToolRe
 
 @dataclass(frozen=True, slots=True)
 class Usage:
-    """单次模型响应的 Token 用量与缓存命中统计。"""
+    """单次模型响应的 Token 用量与缓存命中统计。
+
+    ``cache_write_1h_tokens`` 是 ``cache_write_tokens`` 中 1 小时缓存写的子集
+    （Anthropic ``cache_creation.ephemeral_1h_input_tokens``），用于 2× 计价；
+    ``service_tier`` 记录上游返回的服务档位（fast/flex/priority）。
+    """
 
     input_tokens: int = 0
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    cache_write_1h_tokens: int = 0
+    service_tier: str = ""
 
     def __add__(self, other: Usage) -> Usage:
         return Usage(
@@ -92,6 +99,8 @@ class Usage:
             output_tokens=self.output_tokens + other.output_tokens,
             cache_read_tokens=self.cache_read_tokens + other.cache_read_tokens,
             cache_write_tokens=self.cache_write_tokens + other.cache_write_tokens,
+            cache_write_1h_tokens=self.cache_write_1h_tokens + other.cache_write_1h_tokens,
+            service_tier=self.service_tier or other.service_tier,
         )
 
 

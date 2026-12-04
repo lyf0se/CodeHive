@@ -407,6 +407,96 @@ async def test_anthropic_mid_stream_error_is_classified_retryable(
 
 
 @pytest.mark.asyncio
+async def test_anthropic_stream_reads_one_hour_cache_creation_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Anthropic 的 ephemeral_1h_input_tokens 必须进入 Usage，供 2× 计价使用。"""
+    sse_lines = [
+        "data: "
+        + json.dumps(
+            {
+                "type": "message_start",
+                "message": {
+                    "service_tier": "priority",
+                    "usage": {
+                        "input_tokens": 100,
+                        "output_tokens": 1,
+                        "cache_read_input_tokens": 20,
+                        "cache_creation_input_tokens": 30,
+                        "cache_creation": {"ephemeral_1h_input_tokens": 10},
+                    },
+                },
+            }
+        ),
+        "data: "
+        + json.dumps(
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": "hi"},
+            }
+        ),
+        "data: "
+        + json.dumps(
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn"},
+                "usage": {"output_tokens": 5},
+            }
+        ),
+    ]
+    monkeypatch.setattr("app.ai.stream.get_http_client", lambda: _FakeAsyncClient(sse_lines))
+
+    provider = HttpModelProvider(_sample_config("anthropic", "claude-sonnet-4-5"))
+    events = [
+        ev
+        async for ev in provider.stream(
+            [LLMMessage(role="user", content="hi")],
+            system_prompt="SYS",
+        )
+    ]
+
+    end = [event for event in events if isinstance(event, StreamEnd)][0]
+    assert end.usage.cache_write_tokens == 30
+    assert end.usage.cache_write_1h_tokens == 10
+    assert end.usage.cache_read_tokens == 20
+    assert end.usage.service_tier == "priority"
+
+
+@pytest.mark.asyncio
+async def test_openai_chat_stream_reads_service_tier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OpenAI Chat Completions 在 chunk 顶层回传 service_tier 时也要记录。"""
+    sse_lines = [
+        "data: " + json.dumps({"choices": [{"delta": {"content": "hi"}}]}),
+        "data: "
+        + json.dumps(
+            {
+                "choices": [],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 2},
+                "service_tier": "flex",
+            }
+        ),
+    ]
+    monkeypatch.setattr("app.ai.stream.get_http_client", lambda: _FakeAsyncClient(sse_lines))
+
+    provider = HttpModelProvider(_sample_config("openai", "gpt-4o"))
+    events = [
+        ev
+        async for ev in provider.stream(
+            [LLMMessage(role="user", content="hi")],
+            system_prompt="SYS",
+        )
+    ]
+
+    end = [event for event in events if isinstance(event, StreamEnd)][0]
+    assert end.usage.service_tier == "flex"
+    assert end.usage.input_tokens == 10
+    assert end.usage.output_tokens == 2
+
+
+@pytest.mark.asyncio
 async def test_responses_mid_stream_server_error_is_classified_retryable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

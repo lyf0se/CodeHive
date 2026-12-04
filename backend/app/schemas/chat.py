@@ -139,6 +139,7 @@ class ContextStatsOut(BaseModel):
     tokens_in: int = 0
     tokens_out: int = 0
     cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
     cost_usd: float = 0.0
     breakdown: dict[str, int] = Field(default_factory=dict)
     updated_at: str | None = None
@@ -156,6 +157,10 @@ class MessageOut(BaseModel):
     agent_run_id: uuid.UUID | None = None
     run_status: str | None = None
     created_at: str
+    # 审计 #11：消息级缓存与费用明细（新增可选字段，旧客户端可忽略）。
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cost_usd: float = 0.0
 
 
 class ArchivedPurgeOut(BaseModel):

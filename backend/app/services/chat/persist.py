@@ -158,6 +158,34 @@ async def _save_assistant(
     stats_dict = dict(stats or {})
     msg_tokens_in = int(stats_dict.pop("turn_tokens_in", stats_dict.get("tokens_in", 0)) or 0)
     msg_tokens_out = int(stats_dict.pop("turn_tokens_out", stats_dict.get("tokens_out", 0)) or 0)
+    # 消息级缓存与费用：只认本轮用量标记。会话累计 tokens_in/out 无法证明本条
+    # 消息真的消耗了 Token——"会话已有累计 + 本轮无用量"时若据此回退，会把历史
+    # 累计重复记到新消息上，usage_service 按消息求和即重复计费。
+    turn_has_usage = bool(stats_dict.pop("turn_usage", False))
+    msg_cache_read = int(
+        stats_dict.pop(
+            "turn_cache_read_tokens",
+            stats_dict.get("cache_read_tokens", 0) if turn_has_usage else 0,
+        )
+        or 0
+    )
+    msg_cache_write = int(
+        stats_dict.pop(
+            "turn_cache_write_tokens",
+            stats_dict.get("cache_write_tokens", 0) if turn_has_usage else 0,
+        )
+        or 0
+    )
+    msg_cost_usd = round(
+        float(
+            stats_dict.pop(
+                "turn_cost_usd",
+                stats_dict.get("cost_usd", 0.0) if turn_has_usage else 0.0,
+            )
+            or 0.0
+        ),
+        6,
+    )
     assistant_message = Message(
         conversation_id=conversation_id,
         role=MessageRole.ASSISTANT.value,
@@ -168,6 +196,9 @@ async def _save_assistant(
         changed_files=changed_files or [],
         tokens_in=msg_tokens_in,
         tokens_out=msg_tokens_out,
+        cache_read_tokens=msg_cache_read,
+        cache_write_tokens=msg_cache_write,
+        cost_usd=msg_cost_usd,
     )
     db.add(assistant_message)
     conversation = await db.get(Conversation, conversation_id)
@@ -454,7 +485,9 @@ async def conversation_context(
     tokens_in = int(stats.pop("tokens_in", 0) or 0)
     tokens_out = int(stats.pop("tokens_out", 0) or 0)
     cache_read_tokens = int(stats.pop("cache_read_tokens", 0) or 0)
-    stats.pop("cache_write_tokens", None)
+    cache_write_tokens = int(stats.pop("cache_write_tokens", 0) or 0)
+    # 1h 缓存写只是 cache_write_tokens 的子集，仅用于计费拆分，不属于展示分项。
+    stats.pop("cache_write_1h_tokens", None)
     cost_usd = round(float(stats.pop("cost_usd", 0.0) or 0.0), 6)
     # Prompt Cache 归因统计是浮点美元值：若混入 breakdown 会被 int() 截断为 0，
     # 且这些累计字段本就不属于 token 分项，展示时单独剔除。
@@ -494,6 +527,7 @@ async def conversation_context(
         tokens_in=tokens_in,
         tokens_out=tokens_out,
         cache_read_tokens=cache_read_tokens,
+        cache_write_tokens=cache_write_tokens,
         cost_usd=cost_usd,
         breakdown=breakdown,
         updated_at=conversation.updated_at.isoformat(),
@@ -675,6 +709,9 @@ async def list_messages(
                 agent_run_id=item.agent_run_id,
                 run_status=run.status if run is not None else None,
                 created_at=item.created_at.isoformat(),
+                cache_read_tokens=int(item.cache_read_tokens or 0),
+                cache_write_tokens=int(item.cache_write_tokens or 0),
+                cost_usd=round(float(item.cost_usd or 0.0), 6),
             )
         )
     return result

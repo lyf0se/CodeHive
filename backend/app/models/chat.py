@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, JSON, String, Text, Uuid
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, JSON, Numeric, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -52,5 +52,9 @@ class Message(Base, TimestampMixin):
     # 本轮的 LLM 用量（CR-09 采集，Phase 4 仪表盘聚合用）；用户消息恒为 0。
     tokens_in: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     tokens_out: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # 审计 #11：按消息落库 Prompt Cache 命中/写入与费用明细，供仪表盘聚合。
+    cache_read_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cache_write_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cost_usd: Mapped[float] = mapped_column(Numeric(12, 6), nullable=False, default=0)
 
     __table_args__ = (Index("ix_messages_conversation", "conversation_id", "created_at"),)
