@@ -19,6 +19,65 @@ from app.ai.types import AgentMessage, ImageBlock, LLMMessage, ThinkingBlock, To
 
 _SAFE_CALL_ID_RE = re.compile(r"[^A-Za-z0-9_-]")
 
+# 统一 wire 协议别名；未知或缺失时不能假定推理载荷可在目标协议回放。
+_PROTOCOL_ALIASES = {
+    "openai": "openai",
+    "responses": "responses",
+    "openai_responses": "responses",
+    "anthropic": "anthropic",
+    "claude": "anthropic",
+}
+
+
+def _wire_protocol(raw: str | None) -> str:
+    """把协议别名归一化为三种 wire 协议；未知/缺失返回空串。"""
+    return _PROTOCOL_ALIASES.get(str(raw or "").strip().lower(), "")
+
+
+def _filter_thinking_block(blk: ThinkingBlock, target_protocol: str) -> ThinkingBlock | None:
+    """按目标协议剔除不可回放的推理载荷；块内再无可用字段时返回 None。
+
+    - ``redacted_thinking`` 与 ``signature`` 只有 Anthropic 能理解；
+    - ``encrypted_content`` / ``reasoning_id`` 只有 OpenAI Responses 能理解；
+    - OpenAI Chat 只保留可读思考文本（由 ``reasoning_content`` 承载）。
+
+    注意：``reasoning_id`` 只是推理项的定位标识，单独存在时没有可回放载荷
+    （Responses 必须依赖 ``encrypted_content``），因此仅含 ``reasoning_id``
+    的块会被当作空块丢弃，避免发出无法被上游识别的 reasoning 项。
+    """
+    signature = blk.signature
+    redacted = bool(blk.redacted and blk.redacted_data)
+    encrypted_content = blk.encrypted_content
+    reasoning_id = blk.reasoning_id
+    if target_protocol == "anthropic":
+        encrypted_content = ""
+        reasoning_id = ""
+    elif target_protocol == "responses":
+        signature = ""
+        redacted = False
+    else:
+        signature = ""
+        redacted = False
+        encrypted_content = ""
+        reasoning_id = ""
+    if not (blk.thinking or signature or redacted or encrypted_content):
+        return None
+    if (
+        signature == blk.signature
+        and redacted == blk.redacted
+        and encrypted_content == blk.encrypted_content
+        and reasoning_id == blk.reasoning_id
+    ):
+        return blk
+    return replace(
+        blk,
+        signature=signature,
+        redacted=redacted,
+        redacted_data=blk.redacted_data if redacted else "",
+        encrypted_content=encrypted_content,
+        reasoning_id=reasoning_id,
+    )
+
 
 def normalize_tool_call_id(raw_id: str, *, protocol: str = "openai") -> str:
     """跨 Provider/协议归一化工具调用 ID。
@@ -121,30 +180,38 @@ def convert_to_llm(
         text = msg.text_content()
         msg_provider = str(msg.metadata.get("provider") or "").strip().lower()
         msg_model = str(msg.metadata.get("model") or "").strip().lower()
+        msg_protocol = _wire_protocol(msg.metadata.get("protocol"))
+        target_protocol_name = _wire_protocol(target_protocol)
         is_cross_model = bool(
             (norm_target_provider and msg_provider and msg_provider != norm_target_provider)
             or (norm_target_model and msg_model and msg_model != norm_target_model)
         )
-        # 跨模型/跨供应商切换时，剥离可能带有原厂商推理签名的思考文本，只保留干净可见正文；
-        # 同模型多轮调用则保留思维链文本与签名以供严格网关回放 reasoning_content / thinking。
+        # 源或目标协议元数据任一缺失时，无法确认推理载荷能在目标协议原样回放，
+        # 按跨模型保守剥离；协议不一致时同样禁止回放原厂签名/密文。
+        same_protocol = bool(msg_protocol) and msg_protocol == target_protocol_name
+        strip_reasoning = is_cross_model or not same_protocol
+        # 跨模型/跨供应商/跨协议切换时，剥离可能带有原厂商推理签名的思考文本，只保留
+        # 干净可见正文；同模型同协议多轮调用则保留思维链文本与签名以供严格网关回放。
         same_model_thinking = ""
         same_model_signature = ""
         same_model_thinking_blocks: tuple[ThinkingBlock, ...] = ()
-        if is_cross_model and not text:
+        if strip_reasoning and not text:
             thinking = msg.thinking_content().strip()
             if thinking and not calls:
                 text = thinking
-        elif not is_cross_model:
-            same_model_thinking = msg.thinking_content()
+        elif not strip_reasoning:
             collected_blocks: list[ThinkingBlock] = []
             for blk in msg.blocks:
-                # redacted/encrypted 块没有可读文本与签名，但也必须保留以原样回放。
-                if isinstance(blk, ThinkingBlock) and (
-                    blk.thinking or blk.signature or blk.redacted or blk.encrypted_content
-                ):
-                    collected_blocks.append(blk)
-                    if blk.signature and not same_model_signature:
-                        same_model_signature = blk.signature
+                if not isinstance(blk, ThinkingBlock):
+                    continue
+                # 按目标协议剔除 redacted_thinking/signature/encrypted_content 等
+                # 不兼容载荷，再判定该 assistant 消息是否还有可发送内容。
+                filtered = _filter_thinking_block(blk, target_protocol_name)
+                if filtered is not None:
+                    collected_blocks.append(filtered)
+                    if filtered.signature and not same_model_signature:
+                        same_model_signature = filtered.signature
+            same_model_thinking = "".join(blk.thinking for blk in collected_blocks)
             same_model_thinking_blocks = tuple(collected_blocks)
 
         if not calls:

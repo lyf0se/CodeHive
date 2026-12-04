@@ -423,7 +423,11 @@ def test_pipeline_keeps_redacted_and_encrypted_thinking_blocks() -> None:
             ThinkingBlock(thinking="摘要", encrypted_content="enc", reasoning_id="rs_1"),
             TextBlock(text="答案"),
         ],
-        metadata={"provider": "anthropic", "model": "claude-sonnet-4-5"},
+        metadata={
+            "provider": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "protocol": "anthropic",
+        },
     )
 
     converted = convert_to_llm(
@@ -435,7 +439,20 @@ def test_pipeline_keeps_redacted_and_encrypted_thinking_blocks() -> None:
 
     assistant = converted[-1]
     assert [blk.redacted for blk in assistant.thinking_blocks] == [True, False]
-    assert assistant.thinking_blocks[1].encrypted_content == "enc"
+    # Anthropic 目标协议只保留 redacted/signature；Responses 专用加密载荷被剔除，
+    # 但可读摘要文本仍以普通思考文本保留。
+    assert assistant.thinking_blocks[1].thinking == "摘要"
+    assert assistant.thinking_blocks[1].encrypted_content == ""
+
+    responses_converted = convert_to_llm(
+        [replace(message, metadata={**message.metadata, "protocol": "responses"})],
+        target_provider="anthropic",
+        target_model="claude-sonnet-4-5",
+        target_protocol="responses",
+    )
+    # 反向：Responses 目标保留 encrypted_content，Anthropic 专用 redacted 载荷被剔除。
+    assert [blk.encrypted_content for blk in responses_converted[-1].thinking_blocks] == ["enc"]
+    assert all(not blk.redacted for blk in responses_converted[-1].thinking_blocks)
 
 
 def test_non_streaming_parse_response_only_exposes_readable_text() -> None:

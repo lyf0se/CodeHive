@@ -16,6 +16,7 @@ import uuid
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -28,6 +29,7 @@ from app.ai.capabilities import (
 from app.ai.catalog import get_llm_provider
 from app.ai.credentials import resolve_credential_provider
 from app.ai.http import (
+    ascii_safe_headers,
     get_http_client,
     merge_headers,
     parse_retry_after_s,
@@ -60,7 +62,16 @@ from .types import (
 logger = logging.getLogger(__name__)
 
 _ANTHROPIC_VERSION = "2023-06-01"
+# Anthropic 1h 缓存断点的官方 beta 标记：仅官方端点接受，第三方兼容代理可能因
+# 未知 beta 直接报错，因此只在确认官方域名时下发。
+_ANTHROPIC_EXTENDED_CACHE_TTL_BETA = "extended-cache-ttl-2025-04-11"
 _RETRYABLE_STATUS = frozenset({408, 409, 429, 500, 502, 503, 504, 520, 524, 525})
+
+# 自定义请求头里与鉴权冲突的头名；合并真实凭证前必须清理，避免同时携带两套鉴权。
+_AUTH_HEADER_NAMES = frozenset({"authorization", "x-api-key"})
+
+# 异常文案里的 URL 用户信息（代理账密），例如 http://user:pass@proxy:7890。
+_URL_CREDENTIALS_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+(?::[^/\s@]*)?@")
 
 # 兼容弱网关输出的 XML 风格工具调用兜底正则。
 _XML_TOOL_CALL_RE = re.compile(
@@ -336,6 +347,11 @@ def _endpoint(base_url: str, path: str) -> str:
     return f"{base}{path}"
 
 
+def redact_url_credentials(text: str) -> str:
+    """脱敏文本中的 URL 用户信息（代理账号密码），避免异常文案泄露凭证。"""
+    return _URL_CREDENTIALS_RE.sub(r"\1***@", str(text or ""))
+
+
 def _finalize_wire(
     base_url: str,
     path: str,
@@ -345,9 +361,76 @@ def _finalize_wire(
     """统一收口出站请求：清洗孤立代理对，避免上游按 UTF-8 解码时报 400。"""
     return (
         sanitize_outbound_text(_endpoint(base_url, path)),
-        sanitize_outbound_text(headers),
+        ascii_safe_headers(sanitize_outbound_text(headers)),
         sanitize_outbound_text(payload),
     )
+
+
+def _strip_auth_headers(headers: dict[str, str]) -> dict[str, str]:
+    """移除自定义鉴权头，避免与真实凭证或无鉴权模式产生冲突/残留。"""
+    return {key: value for key, value in headers.items() if key.lower() not in _AUTH_HEADER_NAMES}
+
+
+def _merge_auth_headers(
+    headers: dict[str, str],
+    *,
+    auth_headers: dict[str, str] | None,
+    auth_type: str,
+    static_auth: dict[str, str] | None,
+) -> dict[str, str]:
+    """按鉴权模式收口请求头（三种协议共用）。
+
+    - 真实凭证（OAuth / 自定义 provider）优先：合并前先清理同名的
+      ``authorization`` / ``x-api-key`` 自定义头，避免同时出现两套鉴权；
+    - ``auth_type="none"`` 时不得残留任何自定义鉴权头；
+    - 只有 ``auth_type="api_key"`` 才允许回退到配置里的静态密钥；``oauth``
+      在没有 auth_headers 时绝不把静态 llm_api_key 当作 Bearer 令牌发送。
+    """
+    if auth_headers:
+        return merge_headers(_strip_auth_headers(headers), auth_headers)
+    if auth_type == "none":
+        return _strip_auth_headers(headers)
+    if auth_type == "api_key" and static_auth:
+        return merge_headers(_strip_auth_headers(headers), static_auth)
+    return headers
+
+
+def _is_official_anthropic_endpoint(base_url: str) -> bool:
+    """是否为 Anthropic 官方 API 端点（1h 缓存 beta 仅官方支持）。"""
+    parsed = urlsplit(str(base_url or "").strip())
+    return (
+        parsed.scheme.lower() == "https"
+        and (parsed.hostname or "").lower() == "api.anthropic.com"
+        and parsed.port in (None, 443)
+    )
+
+
+def _append_anthropic_beta(headers: dict[str, str], beta: str) -> dict[str, str]:
+    """追加 Anthropic beta 标记，保留用户已配置的其他 beta。"""
+    existing_key = next((key for key in headers if key.lower() == "anthropic-beta"), None)
+    existing = str(headers.get(existing_key, "")) if existing_key else ""
+    values = [item.strip() for item in existing.split(",") if item.strip()]
+    if beta not in values:
+        values.append(beta)
+    merged = {key: value for key, value in headers.items() if key.lower() != "anthropic-beta"}
+    merged["anthropic-beta"] = ",".join(values)
+    return merged
+
+
+def _payload_uses_cache_ttl(payload: Any, ttl: str = "1h") -> bool:
+    """递归检查请求载荷是否真的下发了指定 TTL 的缓存断点。
+
+    没有实际断点时（例如 use_cache=False 或所有消息都没有 cache_breakpoint）
+    不应追加 1h beta 头，避免向未使用该特性的请求发送无意义的 beta 标记。
+    """
+    if isinstance(payload, dict):
+        control = payload.get("cache_control")
+        if isinstance(control, dict) and control.get("ttl") == ttl:
+            return True
+        return any(_payload_uses_cache_ttl(value, ttl) for value in payload.values())
+    if isinstance(payload, (list, tuple)):
+        return any(_payload_uses_cache_ttl(value, ttl) for value in payload)
+    return False
 
 
 _VALID_JSON_ESCAPES = frozenset({'"', "\\", "/", "b", "f", "n", "r", "t"})
@@ -562,12 +645,24 @@ def _to_anthropic_messages(
         if msg.role == "assistant":
             blocks: list[dict[str, Any]] = []
             if msg.thinking_blocks:
+                # Anthropic 要求 thinking/redacted_thinking 必须是 assistant 内容的
+                # 最前缀。签名缺失的思考块要降级为文本，若按原顺序边遍历边追加，会
+                # 出现“文本 -> thinking”的非法顺序；因此先收集全部原生 thinking
+                # 块，再追加降级文本块（仍排在正文与 tool_use 之前）。
+                thinking_prefix: list[dict[str, Any]] = []
+                degraded_thinking: list[dict[str, Any]] = []
                 for tb in msg.thinking_blocks:
                     if tb.redacted and tb.redacted_data:
                         # Anthropic redacted_thinking：不可读，只能带原始 data 原样回放。
-                        blocks.append({"type": "redacted_thinking", "data": tb.redacted_data})
-                    elif tb.thinking and tb.signature:
-                        blocks.append(
+                        thinking_prefix.append(
+                            {"type": "redacted_thinking", "data": tb.redacted_data}
+                        )
+                    elif tb.signature:
+                        # 只要有签名就必须按原生 thinking 块回放：部分网关会把
+                        # 空文本 + signature 作为独立块下发（thinking=""）。
+                        # 若这里要求 tb.thinking 非空，回放时签名凭证会被丢弃，
+                        # 只剩其它块时还可能拼出空 assistant 消息。
+                        thinking_prefix.append(
                             {
                                 "type": "thinking",
                                 "thinking": tb.thinking,
@@ -575,12 +670,14 @@ def _to_anthropic_messages(
                             }
                         )
                     elif tb.thinking:
-                        blocks.append(
+                        degraded_thinking.append(
                             {
                                 "type": "text",
                                 "text": f"<thinking>\n{tb.thinking}\n</thinking>",
                             }
                         )
+                blocks.extend(thinking_prefix)
+                blocks.extend(degraded_thinking)
             elif msg.reasoning_content and msg.thinking_signature:
                 blocks.append(
                     {
@@ -762,6 +859,10 @@ def _to_openai_messages(
             else:
                 out.append({"role": "user", "content": msg.content})
         elif msg.role == "assistant":
+            if not msg.content and not msg.tool_calls:
+                # 纯推理载荷（如仅 redacted_thinking）没有可编码的正文或工具调用，
+                # content=None 的空 assistant 会被 OpenAI Chat 判为非法请求（400）。
+                continue
             item: dict[str, Any] = {"role": "assistant", "content": msg.content or None}
             if msg.reasoning_content or (requires_reasoning_content and msg.tool_calls):
                 item["reasoning_content"] = msg.reasoning_content or ""
@@ -830,8 +931,11 @@ def _to_responses_input(messages: Sequence[LLMMessage]) -> list[dict[str, Any]]:
                 if tb.reasoning_id:
                     reasoning_item["id"] = tb.reasoning_id
                 summary_text = (tb.thinking or "").strip()
-                if summary_text:
-                    reasoning_item["summary"] = [{"type": "summary_text", "text": summary_text}]
+                # Responses 要求 reasoning 项显式携带 summary 字段；摘要为空时也必须
+                # 下发 []，缺省字段会被上游按 400 拒绝。
+                reasoning_item["summary"] = (
+                    [{"type": "summary_text", "text": summary_text}] if summary_text else []
+                )
                 items.append(reasoning_item)
             if msg.content:
                 items.append({"role": "assistant", "content": msg.content})
@@ -1061,6 +1165,13 @@ def build_wire_request(
     else:
         clamped_thinking = "off"
     mapped_thinking, off_allowed = _mapped_thinking_value(capabilities, clamped_thinking)
+    # 统一解析本次请求实际生效的推理档位：clamped 为 off 但模型无法关闭思考时，
+    # mapped_thinking 仍可能是具体档位（如 low/minimal），必须按“已开启推理”处理。
+    reasoning_effort: str | None = None
+    if isinstance(mapped_thinking, str) and mapped_thinking.strip():
+        reasoning_effort = mapped_thinking.strip()
+    elif clamped_thinking != "off":
+        reasoning_effort = clamped_thinking
 
     if proto == "anthropic":
         effective_max_tokens = max_tokens or 8192
@@ -1149,12 +1260,20 @@ def build_wire_request(
             user_headers,
         )
         auth_type = (getattr(config, "llm_auth_type", "api_key") or "api_key").strip().lower()
-        if auth_headers:
-            headers = merge_headers(headers, auth_headers)
-        elif auth_type == "api_key" and (config.llm_api_key or "").strip():
-            # 配置鉴权最终无条件合并：用户自定义 Authorization/x-api-key
-            # 不得抑制真实密钥，避免请求实际未鉴权。
-            headers = merge_headers(headers, {"x-api-key": config.llm_api_key})
+        static_key = (config.llm_api_key or "").strip()
+        # 配置鉴权最终收口：清理冲突的自定义鉴权头后，凭证头仍然最高优先。
+        headers = _merge_auth_headers(
+            headers,
+            auth_headers=auth_headers,
+            auth_type=auth_type,
+            static_auth={"x-api-key": static_key} if static_key else None,
+        )
+        # 1h 缓存 beta 仅 Anthropic 官方端点支持；第三方兼容代理加上未知 beta
+        # 反而可能直接报错，因此只在确实下发 ttl="1h" 且域名为官方时追加。
+        if _payload_uses_cache_ttl(payload) and _is_official_anthropic_endpoint(
+            config.llm_base_url
+        ):
+            headers = _append_anthropic_beta(headers, _ANTHROPIC_EXTENDED_CACHE_TTL_BETA)
         return _finalize_wire(config.llm_base_url, "/v1/messages", headers, payload)
 
     if proto == "responses":
@@ -1162,17 +1281,23 @@ def build_wire_request(
             "model": model,
             "input": _to_responses_input(messages),
             "stream": stream,
+            # 本应用始终无状态回放历史：必须显式关闭服务端存储，推理上下文
+            # 全靠 reasoning 项的 encrypted_content 回传，避免静默丢失。
+            "store": False,
         }
         if clamped_thinking != "off":
             # 请求加密推理载荷并索取摘要：无状态（store=false）下必须回放
             # encrypted_content，否则多轮工具调用的推理上下文会丢失。
             payload["reasoning"] = {
-                "effort": mapped_thinking or clamped_thinking,
+                "effort": reasoning_effort or clamped_thinking,
                 "summary": "auto",
             }
-            payload["include"] = ["reasoning.encrypted_content"]
         elif isinstance(mapped_thinking, str):
             payload["reasoning"] = {"effort": mapped_thinking}
+        # 只要推理处于开启状态（含“不可关闭思考”的模型）就统一索取加密推理项；
+        # mapped_thinking == "none" 或 None 表示上游明确关闭/不支持，保持不请求。
+        if reasoning_effort and reasoning_effort.lower() != "none":
+            payload["include"] = ["reasoning.encrypted_content"]
         if system_prompt.strip():
             payload["instructions"] = system_prompt
         if effective_temp is not None:
@@ -1198,12 +1323,13 @@ def build_wire_request(
             user_headers,
         )
         auth_type = (getattr(config, "llm_auth_type", "api_key") or "api_key").strip().lower()
-        if auth_headers:
-            headers = merge_headers(headers, auth_headers)
-        elif auth_type != "none" and (config.llm_api_key or "").strip():
-            headers = merge_headers(
-                headers, {"Authorization": f"Bearer {config.llm_api_key.strip()}"}
-            )
+        static_key = (config.llm_api_key or "").strip()
+        headers = _merge_auth_headers(
+            headers,
+            auth_headers=auth_headers,
+            auth_type=auth_type,
+            static_auth={"Authorization": f"Bearer {static_key}"} if static_key else None,
+        )
         return _finalize_wire(config.llm_base_url, "/v1/responses", headers, payload)
 
     # 默认 OpenAI Chat Completions 协议（结合 compat 声明式差异参数）
@@ -1264,10 +1390,13 @@ def build_wire_request(
         user_headers,
     )
     auth_type = (getattr(config, "llm_auth_type", "api_key") or "api_key").strip().lower()
-    if auth_headers:
-        headers = merge_headers(headers, auth_headers)
-    elif auth_type != "none" and (config.llm_api_key or "").strip():
-        headers = merge_headers(headers, {"Authorization": f"Bearer {config.llm_api_key.strip()}"})
+    static_key = (config.llm_api_key or "").strip()
+    headers = _merge_auth_headers(
+        headers,
+        auth_headers=auth_headers,
+        auth_type=auth_type,
+        static_auth={"Authorization": f"Bearer {static_key}"} if static_key else None,
+    )
     return _finalize_wire(config.llm_base_url, "/v1/chat/completions", headers, payload)
 
 
@@ -1501,6 +1630,7 @@ class HttpModelProvider(ModelProvider):
                     metadata={
                         "provider": cfg.llm_provider,
                         "model": model,
+                        "protocol": proto,
                         "stop_reason": "aborted",
                     }
                 ),
@@ -1537,7 +1667,10 @@ class HttpModelProvider(ModelProvider):
                     yield ev
                 return
         except (httpx.TimeoutException, httpx.TransportError) as exc:
-            yield StreamError(error=f"LLM transport error: {exc}", retryable=True)
+            # httpx 异常文案可能内嵌代理 URL（含账号密码），日志与用户提示都必须先脱敏。
+            detail = redact_url_credentials(str(exc))
+            logger.warning("LLM transport error: %s", detail)
+            yield StreamError(error=f"LLM transport error: {detail}", retryable=True)
             return
         except AppError as exc:
             yield StreamError(error=exc.message, retryable=False)
@@ -1579,6 +1712,14 @@ class HttpModelProvider(ModelProvider):
             except StopAsyncIteration:
                 break
             except TimeoutError as exc:
+                # 空闲超时退出前显式关闭行迭代器，立即释放底层连接与解析状态；
+                # 关闭本身失败不能覆盖真正的超时错误。
+                aclose = getattr(line_iter, "aclose", None)
+                if aclose is not None:
+                    try:
+                        await aclose()
+                    except Exception:  # noqa: BLE001 - 清理失败不应掩盖超时
+                        pass
                 raise httpx.ReadTimeout(
                     f"LLM stream idle for more than {idle_timeout_s:g}s without data"
                 ) from exc
@@ -1629,7 +1770,30 @@ class HttpModelProvider(ModelProvider):
                     cb = chunk.get("content_block") or {}
                     cb_type = cb.get("type")
                     if cb_type == "thinking":
-                        ant_thinking_blocks[idx] = {"thinking": [], "sig": []}
+                        # content_block_start 可能直接携带初始 thinking/signature
+                        # （部分网关不拆成 delta），必须并入缓冲区，否则首段内容丢失。
+                        tb = ant_thinking_blocks.setdefault(idx, {"thinking": [], "sig": []})
+                        initial_thinking = str(cb.get("thinking") or "")
+                        initial_signature = str(cb.get("signature") or "")
+                        if initial_thinking:
+                            tb["thinking"].append(initial_thinking)
+                            thinking_parts.append(initial_thinking)
+                            yield ThinkingDelta(delta=initial_thinking)
+                        if initial_signature:
+                            tb["sig"].append(initial_signature)
+                            thinking_sigs.append(initial_signature)
+                    elif cb_type == "text":
+                        # text 块同样可能带初始正文；另有个别兼容网关把签名挂在
+                        # text 块起始事件上，单独留存为“空文本 + 签名”的思考块。
+                        initial_text = str(cb.get("text") or "")
+                        if initial_text:
+                            text_parts.append(initial_text)
+                            yield TextDelta(delta=initial_text)
+                        initial_signature = str(cb.get("signature") or "")
+                        if initial_signature:
+                            tb = ant_thinking_blocks.setdefault(idx, {"thinking": [], "sig": []})
+                            tb["sig"].append(initial_signature)
+                            thinking_sigs.append(initial_signature)
                     elif cb_type == "redacted_thinking":
                         # 不可读的加密思考块：data 一次性给全，直接原样留存。
                         redacted_data = str(cb.get("data") or "")
@@ -1983,11 +2147,14 @@ class HttpModelProvider(ModelProvider):
                     continue
                 tb_data = ant_thinking_blocks.get(tb_idx) or {"thinking": [], "sig": []}
                 tb_text = "".join(tb_data["thinking"])
-                if tb_text:
+                tb_signature = "".join(tb_data["sig"])
+                # 空文本但带签名的思考块同样必须保留：签名是后续回放的凭证，
+                # 直接丢弃会让下一轮 Anthropic 请求无法复用该推理块。
+                if tb_text or tb_signature:
                     blocks.append(
                         ThinkingBlock(
                             thinking=tb_text,
-                            signature="".join(tb_data["sig"]),
+                            signature=tb_signature,
                         )
                     )
         elif resp_reasoning_items:
@@ -2006,7 +2173,12 @@ class HttpModelProvider(ModelProvider):
         message = AgentMessage(
             role="assistant",
             blocks=blocks,
-            metadata={"provider": provider, "model": resolved_model, "stop_reason": stop_reason},
+            metadata={
+                "provider": provider,
+                "model": resolved_model,
+                "protocol": proto,
+                "stop_reason": stop_reason,
+            },
         )
         yield StreamEnd(
             message=message,

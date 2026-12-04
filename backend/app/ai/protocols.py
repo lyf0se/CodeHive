@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Literal, Sequence
 
 from app.ai.capabilities import ModelCapabilities
-from app.ai.http import merge_headers, sanitize_outbound_text
+from app.ai.http import ascii_safe_headers, merge_headers, sanitize_outbound_text
 
 Protocol = Literal["openai", "responses", "anthropic"]
 
@@ -124,7 +124,9 @@ def _finalize_wire_request(
     """统一清洗出站请求（审计 #12：孤立代理对会让上游 UTF-8 解码 400）。"""
     return WireRequest(
         sanitize_outbound_text(url),
-        sanitize_outbound_text(headers),
+        # 与 stream._finalize_wire 同一口径：清理孤立代理对后仍要做 ASCII 兜底，
+        # 否则 U+FFFD 等非 ASCII 头值会让 httpx 抛 UnicodeEncodeError。
+        ascii_safe_headers(sanitize_outbound_text(headers)),
         sanitize_outbound_text(payload),
     )
 

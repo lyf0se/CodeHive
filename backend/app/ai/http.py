@@ -147,6 +147,21 @@ def sanitize_lone_surrogates(text: str) -> str:
     return "".join(out)
 
 
+def ascii_safe_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    """把请求头压成 httpx 可编码的 ASCII。
+
+    httpx 用 ASCII 编码请求头键与值：孤立代理对经 ``sanitize_outbound_text``
+    替换成 U+FFFD 后仍非 ASCII，同样会触发 ``UnicodeEncodeError``。这里做最终
+    兜底，把不可编码字符统一替换为 ``?``，保证请求不会在传输层直接崩溃。
+    """
+    return {
+        str(key).encode("ascii", "replace").decode("ascii"): (
+            str(value).encode("ascii", "replace").decode("ascii")
+        )
+        for key, value in headers.items()
+    }
+
+
 def sanitize_outbound_text(value: Any) -> Any:
     """递归清洗出站载荷中的字符串（dict 键与值、list/tuple 元素）。"""
     if isinstance(value, str):

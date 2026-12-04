@@ -518,7 +518,11 @@ def test_multiturn_reasoning_replay_dynamic_clamping_and_budgets() -> None:
                 ThinkingBlock(thinking="中间思维步骤", signature="sig_ds_001"),
                 ToolCallBlock(id="call_a", name="read_file", arguments={"path": "a.py"}),
             ],
-            metadata={"provider": "deepseek", "model": "deepseek-reasoner"},
+            metadata={
+                "provider": "deepseek",
+                "model": "deepseek-reasoner",
+                "protocol": "openai",
+            },
         ),
         AgentMessage.tool_result(tool_call_id="call_a", tool_name="read_file", content="ok"),
     ]
@@ -530,7 +534,8 @@ def test_multiturn_reasoning_replay_dynamic_clamping_and_budgets() -> None:
     )
     same_assistant = next(m for m in same_msgs if m.role == "assistant")
     assert same_assistant.reasoning_content == "中间思维步骤"
-    assert same_assistant.thinking_signature == "sig_ds_001"
+    # 目标协议是 OpenAI Chat：Anthropic 专用签名属于不兼容推理字段，必须剔除。
+    assert same_assistant.thinking_signature == ""
 
     wire_ds = _to_openai_messages(
         same_msgs,
@@ -549,8 +554,19 @@ def test_multiturn_reasoning_replay_dynamic_clamping_and_budgets() -> None:
     assert cross_assistant.reasoning_content == ""
     assert cross_assistant.thinking_signature == ""
 
-    # 2) Anthropic 协议还原带 signature 的 thinking 内容块
-    anth_msgs = _to_anthropic_messages(same_msgs)
+    # 2) Anthropic 协议还原带 signature 的 thinking 内容块（直接构造 LLMMessage，
+    # 不经过目标协议过滤，验证编码层本身的原样回放能力）。
+    anth_msgs = _to_anthropic_messages(
+        [
+            LLMMessage(role="user", content="推理一步"),
+            LLMMessage(
+                role="assistant",
+                content="",
+                reasoning_content="中间思维步骤",
+                thinking_signature="sig_ds_001",
+            ),
+        ]
+    )
     assert anth_msgs[1]["content"][0] == {
         "type": "thinking",
         "thinking": "中间思维步骤",
