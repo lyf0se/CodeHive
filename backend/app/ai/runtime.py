@@ -340,7 +340,12 @@ class AIConfig:
     llm_provider_headers: dict[str, dict[str, str]] = field(default_factory=dict)
     # Prompt Cache 保留档位：short | long（审计 #18）。
     llm_cache_retention: str = "short"
-    # OAuth 运行时扩展令牌字段（与 CredentialProvider 契约对齐）
+    # OAuth 运行时扩展令牌字段（与 CredentialProvider 契约对齐）。
+    # llm_oauth_provider + llm_oauth_base_url 共同记录持久化令牌的归属：
+    # 只有目标 provider 与 base_url 都与登录时一致，才允许把令牌/刷新器
+    # 继承给新配置，防止攻击者改写 base_url 后把真实令牌发往任意主机。
+    llm_oauth_provider: str = ""
+    llm_oauth_base_url: str = ""
     llm_oauth_token: str = ""
     llm_oauth_expires_at: float | None = None
     llm_oauth_refresher: Any = None

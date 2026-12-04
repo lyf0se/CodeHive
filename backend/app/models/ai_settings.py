@@ -38,6 +38,9 @@ class AISettings(Base, TimestampMixin):
     llm_oauth_scope: Mapped[str] = mapped_column(String(400), nullable=False, default="")
     # 登录令牌所属的 OAuth Provider（刷新时据此选择 token 端点）。
     llm_oauth_provider: Mapped[str] = mapped_column(String(48), nullable=False, default="")
+    # 登录令牌所属的 base_url：provider + base_url 共同构成凭据归属。
+    # 继承持久化令牌时必须同时匹配二者，防止先改 base 再切 oauth 的两步外泄。
+    llm_oauth_base_url: Mapped[str] = mapped_column(String(400), nullable=False, default="")
     llm_temperature: Mapped[float] = mapped_column(nullable=False, default=0.1)
     llm_max_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=2048)
     # 按角色覆写的模型路由 JSON 映射（例如 subagent / compaction / planner）
