@@ -8,8 +8,10 @@
 
 from __future__ import annotations
 
+import html as html_lib
 import json
 import uuid
+from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -19,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.compaction.compaction import SUMMARY_SYSTEM, summarize as summarize_conversation
 from app.core.errors import AppError
+from app.core.security import redact_secrets
 from app.models.chat import Conversation, Message
 from app.models.workspace import Workspace
 
@@ -203,6 +206,350 @@ async def compact_conversation(
     }
 
 
+# ----------------------------------------------------------------------
+# HTML 导出：自包含单文件 + 左侧会话树导航
+# ----------------------------------------------------------------------
+
+# 树导航中展示的节点类型；context_edit / model_change / custom 等内部节点不展示。
+_HTML_TREE_KINDS = {"message", "compaction", "branch_summary", "session_info"}
+_HTML_KIND_LABELS = {
+    "message": "消息",
+    "compaction": "压缩",
+    "branch_summary": "分支摘要",
+    "session_info": "里程碑",
+}
+_HTML_ROLE_LABELS = {
+    "user": "你",
+    "assistant": "CodeHive",
+    "system": "系统",
+    "tool_result": "工具",
+}
+_HTML_ROLE_CLASSES = {"user", "assistant", "system", "tool_result"}
+
+
+def _html_escape(value: Any) -> str:
+    """导出 HTML 的唯一出口：先脱敏密钥，再做 HTML 转义（防 XSS）。"""
+    return html_lib.escape(redact_secrets(str(value if value is not None else "")), quote=True)
+
+
+def _collapse_text(value: Any, limit: int = 120) -> str:
+    """把节点正文压成单行预览（仅用于导航，不影响消息正文）。"""
+    text = " ".join(str(value or "").split())
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 1)] + "…"
+
+
+def _export_entry_preview(entry: Any) -> str:
+    """为树节点生成一段可读预览：消息正文/压缩摘要/命名节点标题。"""
+    if entry.kind == "session_info":
+        return str(entry.payload.get("title") or "")
+    if entry.kind in {"compaction", "branch_summary"}:
+        return _collapse_text(entry.payload.get("summary"))
+    if entry.kind == "message":
+        from app.agent.session.tree import deserialize_message
+
+        raw_message = entry.payload.get("message")
+        if not isinstance(raw_message, dict):
+            return ""
+        try:
+            message = deserialize_message(raw_message)
+        except Exception:  # pragma: no cover - 防御损坏节点
+            return ""
+        text = message.text_content().strip()
+        if not text:
+            calls = message.tool_calls()
+            text = "、".join(call.name for call in calls if call.name)
+        if not text:
+            text = message.thinking_content().strip()
+        return _collapse_text(text)
+    return ""
+
+
+def _entry_db_message_id(entry: Any) -> str:
+    """从消息节点 metadata 读取关联的 DB 消息 ID。"""
+    if entry.kind != "message":
+        return ""
+    raw_message = entry.payload.get("message")
+    metadata = raw_message.get("metadata") if isinstance(raw_message, dict) else None
+    if not isinstance(metadata, dict):
+        return ""
+    return str(metadata.get("message_id") or "")
+
+
+def _db_message_links(store: Any) -> dict[str, str]:
+    """构建 ``entry_id -> message_id`` 反查表（来自 db_message_link 记录）。"""
+    links: dict[str, str] = {}
+    for entry in store.tree.entries:
+        if entry.kind != "custom" or entry.payload.get("type") != "db_message_link":
+            continue
+        entry_id = str(entry.payload.get("entry_id") or "")
+        message_id = str(entry.payload.get("message_id") or "")
+        if entry_id and message_id:
+            links[entry_id] = message_id
+    return links
+
+
+def _load_export_store(conversation_id: uuid.UUID, workspace: Workspace | None) -> Any | None:
+    """只读加载导出用的会话树；文件不存在或损坏时返回 ``None``。"""
+    if workspace is None or not workspace.root_path:
+        return None
+    from app.agent.session.store import JsonlSessionStore, default_session_file
+
+    try:
+        path = default_session_file(
+            str(conversation_id), workspace_root=Path(workspace.root_path).resolve()
+        )
+        if not path.is_file() or path.stat().st_size <= 0:
+            return None
+        return JsonlSessionStore(
+            path,
+            session_id=str(conversation_id),
+            conversation_id=str(conversation_id),
+            workspace_id=str(workspace.id),
+        )
+    except Exception:  # pragma: no cover - 导出不能因树文件异常而失败
+        return None
+
+
+def _build_export_nodes(store: Any) -> list[dict[str, Any]]:
+    """把会话树投影成导出导航节点（含 label、session_info 与活跃分支标记）。"""
+    if store is None:
+        return []
+    active_ids = {entry.id for entry in store.tree.get_branch()}
+    links = _db_message_links(store)
+    leaf_id = store.tree.leaf_id
+    nodes: list[dict[str, Any]] = []
+    for entry in store.tree.entries:
+        if entry.kind not in _HTML_TREE_KINDS:
+            continue
+        label = store.tree.label_for(entry)
+        message_id = _entry_db_message_id(entry) or links.get(entry.id, "")
+        session_info: dict[str, str] | None = None
+        if entry.kind == "session_info":
+            session_info = {
+                "title": str(entry.payload.get("title") or ""),
+                "description": str(entry.payload.get("description") or ""),
+            }
+        nodes.append(
+            {
+                "id": entry.id,
+                "parent_id": entry.parent_id,
+                "kind": entry.kind,
+                "kind_label": _HTML_KIND_LABELS.get(entry.kind, entry.kind),
+                "label": label,
+                "preview": _export_entry_preview(entry),
+                "session_info": session_info,
+                "active": entry.id in active_ids,
+                "cursor": entry.id == leaf_id,
+                # 有对应 DB 消息时锚到正文；否则锚到树节点自身（正文中不存在则忽略）。
+                "anchor": f"msg-{message_id}" if message_id else f"entry-{entry.id}",
+            }
+        )
+    return nodes
+
+
+def _render_nav_item(node: dict[str, Any]) -> str:
+    """渲染单个导航节点（所有用户内容均经过转义）。"""
+    node_id = _html_escape(node["id"])
+    anchor = _html_escape(node["anchor"])
+    classes = ["tree-item"]
+    if node["active"]:
+        classes.append("active")
+    if node["cursor"]:
+        classes.append("cursor")
+    session_info = node["session_info"]
+    title = (
+        node["label"]
+        or (str(session_info.get("title") or "") if session_info else "")
+        or node["preview"]
+        or node["kind_label"]
+    )
+    parts = [
+        f'<li class="{" ".join(classes)}">',
+        f'<a href="#{anchor}" data-target="{anchor}" id="entry-{node_id}">',
+        f'<span class="kind">{_html_escape(node["kind_label"])}</span>',
+        f'<span class="title">{_html_escape(title)}</span>',
+        "</a>",
+    ]
+    # label 与正文预览同时存在时补一行小字，避免书签遮住上下文。
+    if node["label"] and node["preview"] and node["label"] != node["preview"]:
+        parts.append(f'<div class="preview">{_html_escape(node["preview"])}</div>')
+    if session_info is not None:
+        parts.append('<div class="session-info">')
+        parts.append(f'<div class="si-title">{_html_escape(session_info["title"])}</div>')
+        if session_info.get("description"):
+            parts.append(f'<div class="si-desc">{_html_escape(session_info["description"])}</div>')
+        parts.append("</div>")
+    return "".join(parts)
+
+
+def _render_nav_tree(nodes: list[dict[str, Any]]) -> str:
+    """按 parent_id 递归渲染树状导航；缺失父节点的节点提升为根节点。"""
+    if not nodes:
+        return '<p class="empty">该会话暂无结构化树数据。</p>'
+    included = {node["id"] for node in nodes}
+    children: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    roots: list[dict[str, Any]] = []
+    for node in nodes:
+        parent = node["parent_id"]
+        if parent and parent in included:
+            children[parent].append(node)
+        else:
+            roots.append(node)
+
+    seen: set[str] = set()
+
+    def render(items: list[dict[str, Any]]) -> str:
+        rendered: list[str] = []
+        for node in items:
+            if node["id"] in seen:
+                # 损坏文件可能形成环：跳过已访问节点，保证导出不会死循环。
+                continue
+            seen.add(node["id"])
+            item_html = _render_nav_item(node)
+            child_items = children.get(node["id"], [])
+            if child_items:
+                item_html += f'<ul class="tree-children">{render(child_items)}</ul>'
+            rendered.append(item_html + "</li>")
+        return "".join(rendered)
+
+    return f'<ul class="tree-root">{"".join(render(roots))}</ul>'
+
+
+def _render_message_article(item: Message) -> str:
+    """渲染右侧单条消息；正文先脱敏再严格转义。"""
+    role = str(item.role or "assistant")
+    role_class = role if role in _HTML_ROLE_CLASSES else "other"
+    role_label = _HTML_ROLE_LABELS.get(role, role)
+    created_at = item.created_at.isoformat() if item.created_at is not None else ""
+    return (
+        f'<article class="message role-{role_class}" id="msg-{_html_escape(item.id)}">'
+        "<header>"
+        f'<span class="role">{_html_escape(role_label)}</span>'
+        f"<time>{_html_escape(created_at)}</time>"
+        "</header>"
+        f'<pre class="body">{_html_escape(item.content or "")}</pre>'
+        "</article>"
+    )
+
+
+_HTML_STYLE = """
+:root{color-scheme:light dark;--bg:#f7f7f5;--panel:#ffffff;--text:#1f2328;--muted:#6b7280;
+--line:#e5e7eb;--accent:#2563eb;--accent-soft:#dbeafe;--code:#f3f4f6;}
+@media (prefers-color-scheme:dark){:root{--bg:#111318;--panel:#171a21;--text:#e6e6e6;
+--muted:#9ca3af;--line:#2a2f3a;--accent:#60a5fa;--accent-soft:#1e3a5f;--code:#0d1117;}}
+*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--text);font:14px/1.6 -apple-system,BlinkMacSystemFont,
+"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.layout{display:flex;min-height:100vh}
+.sidebar{width:320px;flex:0 0 320px;border-right:1px solid var(--line);background:var(--panel);
+padding:20px 16px;overflow:auto;position:sticky;top:0;height:100vh}
+.sidebar h1{font-size:16px;line-height:1.4;margin:0 0 6px}
+.meta{color:var(--muted);font-size:12px;margin-bottom:18px}
+.tree-root,.tree-children{list-style:none;margin:0;padding:0}
+.tree-children{margin-left:14px;border-left:1px dashed var(--line);padding-left:10px}
+.tree-item{margin:2px 0}
+.tree-item>a{display:flex;gap:8px;align-items:baseline;text-decoration:none;color:inherit;
+padding:5px 7px;border-radius:7px}
+.tree-item>a:hover{background:var(--accent-soft)}
+.tree-item.active>a{background:var(--accent-soft)}
+.tree-item.cursor>a{box-shadow:inset 3px 0 0 var(--accent)}
+.kind{flex:none;font-size:10px;color:var(--muted);border:1px solid var(--line);
+border-radius:999px;padding:1px 6px}
+.title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.preview{color:var(--muted);font-size:12px;padding:0 8px 4px 8px;overflow:hidden;
+text-overflow:ellipsis;white-space:nowrap}
+.session-info{margin:3px 8px 6px;padding:6px 8px;border-left:3px solid var(--accent);
+background:var(--accent-soft);border-radius:4px}
+.si-title{font-weight:600}
+.si-desc{color:var(--muted);font-size:12px;white-space:pre-wrap}
+.content{flex:1;min-width:0;padding:28px clamp(16px,4vw,56px) 64px}
+.content>h1{font-size:22px;margin:0 0 6px}
+.goal{color:var(--muted);margin:0 0 24px;white-space:pre-wrap}
+.message{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+padding:14px 16px;margin:0 0 14px;scroll-margin-top:20px}
+.message.flash{animation:flash 1.2s ease}
+@keyframes flash{0%{box-shadow:0 0 0 3px var(--accent)}100%{box-shadow:0 0 0 0 transparent}}
+.message header{display:flex;justify-content:space-between;gap:12px;margin-bottom:8px}
+.role{font-weight:600}
+.role-user{box-shadow:inset 3px 0 0 #16a34a}
+.role-assistant{box-shadow:inset 3px 0 0 var(--accent)}
+.role-system,.role-tool_result{box-shadow:inset 3px 0 0 #d97706}
+.message time{color:var(--muted);font-size:12px}
+.body{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit}
+.empty{color:var(--muted)}
+@media (max-width:800px){.layout{display:block}.sidebar{width:auto;height:auto;position:static;
+border-right:0;border-bottom:1px solid var(--line)}}
+"""
+
+_HTML_SCRIPT = """
+(function(){
+  document.querySelectorAll('a[data-target]').forEach(function(link){
+    link.addEventListener('click', function(event){
+      var target = document.getElementById(link.getAttribute('data-target'));
+      if (!target) { return; }
+      event.preventDefault();
+      target.scrollIntoView({behavior:'smooth', block:'start'});
+      target.classList.add('flash');
+      setTimeout(function(){ target.classList.remove('flash'); }, 1200);
+    });
+  });
+})();
+"""
+
+
+def _render_conversation_html(
+    conversation: Conversation,
+    messages: list[Message],
+    workspace: Workspace | None,
+) -> str:
+    """把会话渲染成自包含 HTML：左侧树导航，右侧消息正文。
+
+    - 所有消息正文、标题、label、session_info 均经 :func:`_html_escape` 转义；
+    - 不引用任何外部脚本/样式/字体/图片，离线可直接打开；
+    - 会话树（含 label 与活跃分支/游标）来自现有 JSONL，缺失时给出占位提示。
+    """
+    store = _load_export_store(conversation.id, workspace)
+    nav_nodes = _build_export_nodes(store)
+    nav_html = _render_nav_tree(nav_nodes)
+    body_html = "".join(_render_message_article(item) for item in messages)
+    if not body_html:
+        body_html = '<p class="empty">该会话暂无消息。</p>'
+    exported_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    goal_html = (
+        f'<p class="goal">{_html_escape(conversation.goal)}</p>' if conversation.goal else ""
+    )
+    active_count = sum(1 for node in nav_nodes if node["active"])
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>{_html_escape(conversation.title)}</title>
+<style>{_HTML_STYLE}</style>
+</head>
+<body>
+<div class="layout">
+<aside class="sidebar">
+<h1>{_html_escape(conversation.title)}</h1>
+<div class="meta">{len(messages)} 条消息 · {len(nav_nodes)} 个树节点 · 活跃分支 {active_count} 个 · 导出于 {_html_escape(exported_at)}</div>
+<nav class="tree">{nav_html}</nav>
+</aside>
+<main class="content">
+<h1>{_html_escape(conversation.title)}</h1>
+{goal_html}
+{body_html}
+</main>
+</div>
+<script>{_HTML_SCRIPT}</script>
+</body>
+</html>
+"""
+
+
 async def export_conversation(
     db: AsyncSession,
     workspace_id: uuid.UUID,
@@ -213,6 +560,10 @@ async def export_conversation(
     """导出整段对话，返回 (内容, 媒体类型)。"""
     conversation = await _conversation(db, workspace_id, conversation_id)
     messages = await _messages(db, conversation_id)
+
+    if fmt == "html":
+        workspace = await db.get(Workspace, workspace_id)
+        return _render_conversation_html(conversation, messages, workspace), "text/html"
 
     if fmt == "json":
         payload = {

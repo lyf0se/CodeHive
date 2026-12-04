@@ -1,0 +1,191 @@
+"""会话 Header v3 迁移、节点书签与命名节点测试。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from app.agent.session.store import (
+    HEADER_TYPE,
+    HEADER_VERSION,
+    JsonlSessionStore,
+)
+from app.agent.session.tree import (
+    LABEL_MAX_CHARS,
+    SessionEntry,
+    serialize_message,
+)
+from app.ai.types import AgentMessage
+
+
+def _message_line(entry_id: str, parent_id: str | None, seq: int, text: str) -> str:
+    """构造一行旧版（无 header）消息节点。"""
+    entry = SessionEntry(
+        id=entry_id,
+        parent_id=parent_id,
+        seq=seq,
+        kind="message",
+        payload={"message": serialize_message(AgentMessage.user(text))},
+    )
+    return json.dumps(entry.to_dict(), ensure_ascii=False)
+
+
+def _read_lines(path: Path) -> list[dict]:
+    return [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+
+
+def test_v1_file_is_completed_in_memory_and_rewritten_as_v3(tmp_path: Path) -> None:
+    """v1（无 header）旧文件：可加载、可续写，下一次追加写回 v3。"""
+    path = tmp_path / "v1.jsonl"
+    path.write_text(
+        "\n".join(
+            [
+                _message_line("ent-1", None, 1, "第一问"),
+                _message_line("ent-2", "ent-1", 2, "第二问"),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    store = JsonlSessionStore(
+        path,
+        session_id="conv-v1",
+        conversation_id="conv-v1",
+        workspace_id="ws-v1",
+    )
+    header = store.current_header()
+    assert header["type"] == HEADER_TYPE
+    assert header["version"] == HEADER_VERSION
+    assert header["conversation_id"] == "conv-v1"
+    assert header["workspace_id"] == "ws-v1"
+    assert isinstance(header["created_at"], float)
+    assert header["created_at"] > 0
+    # 旧节点仍可完整回放。
+    assert [m.text_content() for m in store.tree.build_messages()] == ["第一问", "第二问"]
+
+    store.append_message(AgentMessage.assistant(text="新回答"))
+
+    lines = _read_lines(path)
+    assert lines[0]["type"] == HEADER_TYPE
+    assert lines[0]["version"] == HEADER_VERSION
+    for key in ("created_at", "conversation_id", "workspace_id"):
+        assert key in lines[0]
+    assert len(lines) == 4  # 1 header + 2 旧节点 + 1 新节点
+
+    reloaded = JsonlSessionStore(
+        path,
+        session_id="conv-v1",
+        conversation_id="conv-v1",
+        workspace_id="ws-v1",
+    )
+    assert [m.text_content() for m in reloaded.tree.build_messages()] == [
+        "第一问",
+        "第二问",
+        "新回答",
+    ]
+
+
+def test_v2_header_is_upgraded_on_next_append(tmp_path: Path) -> None:
+    """v2 header（字段不全）加载时补齐 v3，追加时写回完整 header。"""
+    path = tmp_path / "v2.jsonl"
+    old_header = {"type": HEADER_TYPE, "version": 2, "session_id": "conv-v2"}
+    path.write_text(
+        json.dumps(old_header, ensure_ascii=False)
+        + "\n"
+        + _message_line("ent-1", None, 1, "旧消息")
+        + "\n",
+        encoding="utf-8",
+    )
+
+    store = JsonlSessionStore(
+        path,
+        session_id="conv-v2",
+        conversation_id="conv-v2",
+        workspace_id="ws-v2",
+    )
+    header = store.current_header()
+    assert header["version"] == HEADER_VERSION
+    assert header["conversation_id"] == "conv-v2"
+    assert header["workspace_id"] == "ws-v2"
+    assert header["created_at"] > 0
+
+    store.append_message(AgentMessage.assistant(text="续写"))
+
+    lines = _read_lines(path)
+    assert lines[0]["version"] == HEADER_VERSION
+    assert lines[0]["conversation_id"] == "conv-v2"
+    assert lines[0]["workspace_id"] == "ws-v2"
+    assert len([line for line in lines if line.get("type") == HEADER_TYPE]) == 1
+
+
+def test_v3_header_is_idempotent(tmp_path: Path) -> None:
+    """v3 文件追加节点时 header 行逐字节不变。"""
+    path = tmp_path / "v3.jsonl"
+    store = JsonlSessionStore(
+        path,
+        session_id="conv-v3",
+        conversation_id="conv-v3",
+        workspace_id="ws-v3",
+    )
+    store.append_message(AgentMessage.user("第一问"))
+    first_header_line = path.read_text(encoding="utf-8").splitlines()[0]
+
+    store.append_message(AgentMessage.assistant(text="回答"))
+
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == first_header_line
+    assert len([line for line in lines if json.loads(line).get("type") == HEADER_TYPE]) == 1
+    assert store.current_header()["version"] == HEADER_VERSION
+
+
+def test_node_label_sanitize_persist_and_clear(tmp_path: Path) -> None:
+    """label：控制字符清理、100 字截断、跨重启持久化与清除。"""
+    path = tmp_path / "labels.jsonl"
+    store = JsonlSessionStore(path, session_id="conv-label")
+    entry = store.append_message(AgentMessage.user("需要标记的消息"))
+
+    raw_label = "  第一\x00步\n完成  " + "x" * 200
+    label = store.set_entry_label(entry.id, raw_label)
+    assert "\x00" not in label and "\n" not in label
+    assert len(label) <= LABEL_MAX_CHARS
+    assert label.startswith("第一 步 完成")
+    # 书签记录不进入树节点列表。
+    assert [item.id for item in store.tree.entries] == [entry.id]
+
+    reloaded = JsonlSessionStore(path, session_id="conv-label")
+    assert reloaded.entry_label(entry.id) == label
+    assert reloaded.tree.leaf_id == entry.id
+
+    assert reloaded.set_entry_label(entry.id, "") == ""
+    reopened = JsonlSessionStore(path, session_id="conv-label")
+    assert reopened.entry_label(entry.id) == ""
+
+
+def test_session_info_node_persists_without_moving_cursor(tmp_path: Path) -> None:
+    """session_info：持久化为独立节点，随树读取返回，且不移动活跃游标。"""
+    path = tmp_path / "session-info.jsonl"
+    store = JsonlSessionStore(path, session_id="conv-info")
+    first = store.append_message(AgentMessage.user("第一问"))
+    second = store.append_message(AgentMessage.assistant(text="回答"))
+    assert store.tree.leaf_id == second.id
+
+    info = store.append_session_info(
+        title="里程碑\x00一",
+        description="  完成第一阶段\n进入第二阶段  ",
+        parent_id=first.id,
+    )
+    assert info.kind == "session_info"
+    assert store.tree.leaf_id == second.id
+
+    reloaded = JsonlSessionStore(path, session_id="conv-info")
+    assert reloaded.tree.leaf_id == second.id
+    loaded = reloaded.tree.get_entry(info.id)
+    assert loaded is not None
+    assert loaded.kind == "session_info"
+    assert loaded.payload["title"] == "里程碑 一"
+    assert loaded.payload["description"] == "完成第一阶段\n进入第二阶段"
+    # 命名节点是注释，不进入当前分支上下文。
+    assert info.id not in {item.id for item in reloaded.tree.get_branch()}
