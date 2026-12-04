@@ -22,6 +22,7 @@ from app.agent.cache import (
     cache_stats_for,
     close_cache_manager,
     detect_cache_miss,
+    estimate_usage_cost,
     evaluate_cache_warming,
     get_cache_manager,
     is_cache_warming_replayable,
@@ -39,7 +40,7 @@ from app.ai.capabilities import (
 from app.ai.catalog import get_llm_provider
 from app.ai.model_directory import _parse_live_model_items, clear_live_models_cache
 from app.ai.runtime import AIConfig
-from app.ai.stream import HttpModelProvider, ModelProvider
+from app.ai.stream import HttpModelProvider, ModelProvider, build_wire_request
 from app.ai.types import AgentMessage, LLMMessage, StreamEnd, StreamError, StreamEvent, Usage
 
 PRICING = ModelPricing(
@@ -58,7 +59,11 @@ def _isolate_cache_managers():
 
 
 def _config(
-    provider: str = "anthropic", model: str = "claude-sonnet-4-5", protocol: str = "anthropic"
+    provider: str = "anthropic",
+    model: str = "claude-sonnet-4-5",
+    protocol: str = "anthropic",
+    *,
+    retention: str = "short",
 ) -> AIConfig:
     return AIConfig(
         llm_provider=provider,
@@ -73,6 +78,7 @@ def _config(
         embedding_model="hash-1024",
         embedding_api_key="",
         embedding_dim=1024,
+        llm_cache_retention=retention,
     )
 
 
@@ -399,12 +405,15 @@ class FakeProvider(ModelProvider):
         usages: list[Usage],
         *,
         ttl_s: int = 1,
+        long_ttl_s: int = 0,
+        retention: str = "short",
         capabilities: ModelCapabilities | None = None,
         pricing: ModelPricing | None = PRICING,
     ) -> None:
         self.usages = list(usages)
         self.calls: list[int | None] = []
         self.thinking_levels: list[str | None] = []
+        self.retention = retention
         self._capabilities = capabilities or ModelCapabilities(
             context_window=200_000,
             max_output_tokens=8_192,
@@ -413,6 +422,7 @@ class FakeProvider(ModelProvider):
             supports_parallel_tool_calls=True,
             pricing=pricing,
             prompt_cache_ttl_short_s=ttl_s,
+            prompt_cache_ttl_long_s=long_ttl_s,
         )
 
     def capabilities_for(self, role: str | None = None) -> ModelCapabilities:
@@ -423,7 +433,7 @@ class FakeProvider(ModelProvider):
 
     @property
     def config(self) -> AIConfig:
-        return _config("anthropic", "fake-model", "openai")
+        return _config("anthropic", "fake-model", "openai", retention=self.retention)
 
     async def stream(
         self,
@@ -624,6 +634,114 @@ async def test_provider_records_cache_miss_totals() -> None:
     assert manager.totals.missed_cost > 0
     assert manager.last_miss is not None
     assert manager.last_miss.model_changed is False
+
+
+# ----------------------------------------------------------------------
+# 统一保留档位：long 预热 TTL 与 1h 计费口径（#11/#18 整合）
+# ----------------------------------------------------------------------
+def _long_caps(*, long_ttl_s: int = 3600) -> ModelCapabilities:
+    return ModelCapabilities(
+        context_window=200_000,
+        max_output_tokens=8_192,
+        supports_prompt_cache=True,
+        is_reasoning_model=False,
+        supports_parallel_tool_calls=True,
+        pricing=PRICING,
+        prompt_cache_ttl_short_s=300,
+        prompt_cache_ttl_long_s=long_ttl_s,
+    )
+
+
+async def test_provider_long_retention_schedules_one_hour_warm_ttl() -> None:
+    """配置 long 且模型支持 1h 时，预热按 3600s 调度，请求带 1h 标记并按 2× 计价。"""
+    caps = _long_caps()
+    inner = FakeProvider(
+        [Usage(input_tokens=5_000, cache_read_tokens=5_000, output_tokens=10)],
+        capabilities=caps,
+        retention="long",
+    )
+    manager = SessionCacheManager("conv-long")
+    provider = CacheWarmingProvider(inner, conversation_id="conv-long", manager=manager)
+    provider.notify_run_started()
+
+    async for _ in provider.stream([LLMMessage(role="user", content="hello")], system_prompt="sys"):
+        pass
+
+    assert manager._warm is not None
+    assert manager._warm.ttl_s == 3600.0
+
+    # 真实请求与预热重放共用同一 config：long 档下缓存断点必须带 ttl="1h"。
+    _url, _headers, payload = build_wire_request(
+        protocol="anthropic",
+        config=inner.config,
+        model="fake-model",
+        messages=[LLMMessage(role="user", content="hi", cache_breakpoint=True)],
+        system_prompt="sys",
+        capabilities=caps,
+    )
+    assert payload["system"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+
+    # 预热成本同样走 1h 口径：子集按同档 input ×2，其余按普通缓存写单价。
+    usage = Usage(cache_write_tokens=100, cache_write_1h_tokens=40)
+    expected = 60 * PRICING.cache_write_per_token + 40 * (PRICING.input_per_token * 2)
+    assert estimate_usage_cost(PRICING, usage) == pytest.approx(expected)
+
+    provider.notify_run_settled()
+    manager.close()
+
+
+async def test_provider_short_retention_keeps_short_warm_ttl() -> None:
+    """默认 short 档行为不变：按 300s 调度，缓存断点不带 ttl。"""
+    caps = _long_caps()
+    inner = FakeProvider(
+        [Usage(input_tokens=5_000, cache_read_tokens=5_000, output_tokens=10)],
+        capabilities=caps,
+        retention="short",
+    )
+    manager = SessionCacheManager("conv-short")
+    provider = CacheWarmingProvider(inner, conversation_id="conv-short", manager=manager)
+    provider.notify_run_started()
+
+    async for _ in provider.stream([LLMMessage(role="user", content="hello")], system_prompt="sys"):
+        pass
+
+    assert manager._warm is not None
+    assert manager._warm.ttl_s == 300.0
+
+    _url, _headers, payload = build_wire_request(
+        protocol="anthropic",
+        config=inner.config,
+        model="fake-model",
+        messages=[LLMMessage(role="user", content="hi", cache_breakpoint=True)],
+        system_prompt="sys",
+        capabilities=caps,
+    )
+    assert payload["system"][0]["cache_control"] == {"type": "ephemeral"}
+
+    provider.notify_run_settled()
+    manager.close()
+
+
+async def test_provider_long_retention_without_long_ttl_falls_back_to_short() -> None:
+    """配置 long 但模型未声明 1h TTL 时，预热仍按 short 调度，不能盲按 1h 排程。"""
+    caps = _long_caps(long_ttl_s=0)
+    inner = FakeProvider(
+        [Usage(input_tokens=5_000, cache_read_tokens=5_000, output_tokens=10)],
+        capabilities=caps,
+        retention="long",
+    )
+    manager = SessionCacheManager("conv-long-unsupported")
+    provider = CacheWarmingProvider(inner, conversation_id="conv-long-unsupported", manager=manager)
+    provider.notify_run_started()
+
+    async for _ in provider.stream([LLMMessage(role="user", content="hello")], system_prompt="sys"):
+        pass
+
+    assert manager._warm is not None
+    assert manager._warm.ttl_s == 300.0
+
+    provider.notify_run_settled()
+    manager.close()
 
 
 def test_registry_reads_switch_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:

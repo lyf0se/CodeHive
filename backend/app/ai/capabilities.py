@@ -482,11 +482,11 @@ def prompt_cache_retention_for_request(
 ) -> str:
     """预热应采用的缓存档位（``short`` / ``long``）。
 
-    长缓存（1h）只有在请求侧**确实写入**了 1h 缓存断点时才可使用；CodeHive
-    当前尚未发送 ``ttl: "1h"``（审计 #18），因此调用方默认传
-    ``long_cache_written=False``，预热恒按 short TTL 调度，避免按 1 小时排程
-    但实际缓存 5 分钟即过期。等 #18 落地后，请求构建处把实际写入档位透传进来
-    即可自动切到 long。
+    长缓存（1h）只有在请求侧**确实写入**了 1h 缓存断点时才可使用。调用方
+    根据统一保留档位判断：配置为 ``long`` 且模型声明了 1h TTL 时传
+    ``long_cache_written=True``，真实请求与预热重放都会带 ``ttl="1h"``，
+    预热按 1 小时排程；否则保持 short，避免按 1 小时排程但实际缓存 5 分钟
+    即过期。
     """
     if long_cache_written and prompt_cache_ttl_seconds(capabilities, "long") is not None:
         return "long"

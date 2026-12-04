@@ -33,9 +33,21 @@ from .warmer import SessionCacheManager, WarmRequest, get_cache_manager
 
 LOGGER = logging.getLogger(__name__)
 
-# 长缓存（1h）的启用条件：请求侧确实写入了 1h 缓存断点（审计 #18）。
-# CodeHive 目前尚未发送 ttl="1h"，因此预热固定按 short TTL 调度。
-_LONG_CACHE_WRITTEN = False
+
+def _long_cache_active(config: Any, capabilities: ModelCapabilities | None) -> bool:
+    """统一保留档位是否真正生效（审计 #11/#18）。
+
+    仅当用户显式选择 ``long`` 保留档、且模型确实声明了 1h TTL 时，
+    真实请求与预热重放才会下发 ``ttl="1h"`` 缓存断点。此时预热必须按
+    long TTL 调度，否则会在 1h 缓存仍有效时过早/过晚重放；未满足条件时
+    退回 short，保持既有行为。
+    """
+    retention = str(getattr(config, "llm_cache_retention", "short") or "short").strip().lower()
+    return (
+        retention == "long"
+        and capabilities is not None
+        and capabilities.prompt_cache_ttl_long_s > 0
+    )
 
 
 def _warm_thinking_alignable(capabilities: ModelCapabilities, thinking_level: str | None) -> bool:
@@ -241,7 +253,8 @@ class CacheWarmingProvider(ModelProvider):
         if effective_thinking is None:
             effective_thinking = str(getattr(config, "llm_thinking_level", "") or "") or None
         retention = prompt_cache_retention_for_request(
-            capabilities, long_cache_written=_LONG_CACHE_WRITTEN
+            capabilities,
+            long_cache_written=_long_cache_active(config, capabilities),
         )
         ttl_s = prompt_cache_ttl_seconds(capabilities, retention)
         replayable = bool(

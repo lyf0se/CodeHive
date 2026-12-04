@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from app.ai.capabilities import ModelPricing
+from app.ai.capabilities import ModelPricing, calculate_usage_cost
 from app.ai.types import Usage
 
 # 单轮失配低于该 token 数视为缓存断点粒度噪声，不计入浪费。
@@ -71,15 +71,22 @@ def usage_prompt_tokens(usage: Usage) -> int:
 
 
 def estimate_usage_cost(pricing: ModelPricing | None, usage: Usage) -> float:
-    """按单价估算一次用量成本（美元）。"""
+    """按单价估算一次用量成本（美元）。
+
+    与全局计价口径保持一致：1h 缓存写子集按同档 input ×2（可被目录覆盖），
+    服务档位倍率同样生效，避免预热成本在 long 档下被低估。
+    """
     if pricing is None:
         return 0.0
-    return (
-        max(0, int(usage.input_tokens)) * pricing.input_per_token
-        + max(0, int(usage.output_tokens)) * pricing.output_per_token
-        + max(0, int(usage.cache_read_tokens)) * pricing.cache_read_per_token
-        + max(0, int(usage.cache_write_tokens)) * pricing.cache_write_per_token
-    )
+    return calculate_usage_cost(
+        pricing,
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+        cache_read_tokens=usage.cache_read_tokens,
+        cache_write_tokens=usage.cache_write_tokens,
+        cache_write_1h_tokens=usage.cache_write_1h_tokens,
+        service_tier=usage.service_tier or None,
+    )["total_cost"]
 
 
 def detect_cache_miss(
