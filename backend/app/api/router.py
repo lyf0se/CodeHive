@@ -7,6 +7,7 @@ from app.api import (
     benchmarks,
     chat,
     console,
+    diagnostics,
     files,
     fs,
     health,
@@ -21,6 +22,7 @@ from app.api import (
 
 api_router = APIRouter()
 api_router.include_router(health.router)
+api_router.include_router(diagnostics.router)
 api_router.include_router(ai_settings.router)
 api_router.include_router(fs.router)
 api_router.include_router(workspaces.router)

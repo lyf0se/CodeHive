@@ -1,0 +1,249 @@
+"""#33 崩溃日志与一键问题报告包测试。
+
+覆盖：未处理异常入缓冲与脱敏、报告 zip 结构契约、include_session 开关与
+降级、环形缓冲上限、client-error 端点以及沿用现有 API Token 鉴权。
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import logging
+import zipfile
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.api import diagnostics
+from app.core import logging as diag_logging
+from app.core.config import settings
+from app.core.request_log import log_requests
+from app.main import _record_unhandled_error, app
+
+# 形如真实 token 与带账密的 URL，用于验证脱敏覆盖两条路径。
+_SECRET = "sk-" + "a" * 24
+_SECRET_MESSAGE = f"boom {_SECRET} http://user:{_SECRET}@internal.example/path"
+
+
+@pytest.fixture(autouse=True)
+def _clean_diagnostics():
+    diag_logging.reset_diagnostics()
+    yield
+    diag_logging.reset_diagnostics()
+
+
+def _crash_client() -> TestClient:
+    """最小 app：复用 request_log 中间件与生产同款全局异常处理函数。"""
+    probe = FastAPI()
+    probe.middleware("http")(log_requests)
+    probe.add_exception_handler(Exception, _record_unhandled_error)
+
+    @probe.get("/api/boom")
+    async def boom() -> None:
+        raise RuntimeError(_SECRET_MESSAGE)
+
+    return TestClient(probe, raise_server_exceptions=False)
+
+
+def test_unhandled_exception_recorded_with_request_context() -> None:
+    response = _crash_client().get("/api/boom", headers={"X-Request-ID": "rid-crash-1"})
+
+    # 原有 500 行为保持不变。
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "INTERNAL_ERROR"
+
+    records = diag_logging.crash_records()
+    assert len(records) == 1
+    record = records[0]
+    assert record["source"] == "server"
+    assert record["request_id"] == "rid-crash-1"
+    assert record["method"] == "GET"
+    assert record["path"] == "/api/boom"
+    assert record["exception_type"] == "RuntimeError"
+    assert record["app_version"] == settings.app_version
+    assert record["env"] == settings.env
+    assert record["ts"]
+    assert "[REDACTED]" in record["message"]
+    assert "***@" in record["message"]
+    assert "user:" not in record["message"]
+    assert _SECRET not in json.dumps(record, ensure_ascii=False)
+
+
+def test_app_registers_crash_recording_handler() -> None:
+    assert app.exception_handlers.get(Exception) is _record_unhandled_error
+
+
+def _zip_of(response) -> zipfile.ZipFile:
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/zip"
+    disposition = response.headers["content-disposition"]
+    assert disposition.startswith("attachment;")
+    assert disposition.endswith('.zip"')
+    return zipfile.ZipFile(io.BytesIO(response.content))
+
+
+def test_crash_report_zip_contract_and_redaction() -> None:
+    diag_logging.install_log_capture()
+    logging.getLogger("app.test_crash").warning("异常警告 %s", _SECRET_MESSAGE)
+    diag_logging.record_unhandled_exception(RuntimeError(_SECRET_MESSAGE))
+
+    client = TestClient(app, raise_server_exceptions=False)
+    archive = _zip_of(client.get("/api/diagnostics/crash-report"))
+
+    assert set(archive.namelist()) == {
+        "summary.json",
+        "env.json",
+        "crashes.jsonl",
+        "recent_logs.txt",
+    }
+
+    summary = json.loads(archive.read("summary.json"))
+    assert summary["crash_count"] == 1
+    assert summary["app_version"] == settings.app_version
+    assert summary["env"] == settings.env
+    assert summary["python_version"]
+    assert summary["recent_crashes"][0]["exception_type"] == "RuntimeError"
+
+    env = json.loads(archive.read("env.json"))
+    for dependency in ("fastapi", "pydantic", "sqlalchemy", "httpx"):
+        assert env["dependencies"][dependency] not in (None, "not-installed")
+
+    crash_lines = archive.read("crashes.jsonl").decode("utf-8").strip().splitlines()
+    assert len(crash_lines) == 1
+    crash = json.loads(crash_lines[0])
+    assert "[REDACTED]" in crash["message"]
+    assert "***@" in crash["message"]
+
+    logs = archive.read("recent_logs.txt").decode("utf-8")
+    assert "异常警告" in logs
+    assert "[REDACTED]" in logs
+
+    exported_text = "\n".join(
+        archive.read(name).decode("utf-8")
+        for name in ("summary.json", "env.json", "crashes.jsonl", "recent_logs.txt")
+    )
+    assert _SECRET not in exported_text
+    assert "user:" not in exported_text
+
+
+def test_session_metadata_only_when_requested(monkeypatch) -> None:
+    diag_logging.record_unhandled_exception(RuntimeError("boom"))
+    client = TestClient(app, raise_server_exceptions=False)
+
+    default_archive = _zip_of(client.get("/api/diagnostics/crash-report"))
+    assert "session_metadata.json" not in default_archive.namelist()
+
+    fake_metadata = {
+        "conversation_id": "conv-1",
+        "message_count": 2,
+        "created_at": "2026-01-01T00:00:00+00:00",
+        "updated_at": "2026-01-01T00:10:00+00:00",
+        "last_messages": [
+            {"role": "user", "length": 12, "created_at": "2026-01-01T00:00:00+00:00"},
+            {"role": "assistant", "length": 34, "created_at": "2026-01-01T00:01:00+00:00"},
+        ],
+        "note": "仅包含角色与长度元数据，不包含消息正文",
+    }
+
+    async def fake_collect(limit: int = diagnostics.SESSION_MESSAGE_LIMIT):
+        return fake_metadata
+
+    monkeypatch.setattr(diagnostics, "collect_session_metadata", fake_collect)
+
+    archive = _zip_of(
+        client.get("/api/diagnostics/crash-report", params={"include_session": "true"})
+    )
+    assert "session_metadata.json" in archive.namelist()
+    metadata = json.loads(archive.read("session_metadata.json"))
+    assert metadata["conversation_id"] == "conv-1"
+    assert metadata["message_count"] == 2
+    assert len(metadata["last_messages"]) == 2
+    for message in metadata["last_messages"]:
+        # 只有角色与长度，没有任何正文/标题字段。
+        assert set(message) == {"role", "length", "created_at"}
+    summary = json.loads(archive.read("summary.json"))
+    assert summary["session_requested"] is True
+    assert summary["session_included"] is True
+
+
+def test_session_failure_degrades_without_breaking_zip(monkeypatch) -> None:
+    async def broken_collect(limit: int = diagnostics.SESSION_MESSAGE_LIMIT):
+        raise RuntimeError("database is down")
+
+    monkeypatch.setattr(diagnostics, "collect_session_metadata", broken_collect)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    response = client.get("/api/diagnostics/crash-report", params={"include_session": "true"})
+    archive = _zip_of(response)
+    assert "session_metadata.json" not in archive.namelist()
+
+    summary = json.loads(archive.read("summary.json"))
+    assert summary["session_requested"] is True
+    assert summary["session_included"] is False
+
+
+def test_crash_ring_buffer_is_bounded() -> None:
+    total = diag_logging.MAX_CRASH_RECORDS + 7
+    for index in range(total):
+        diag_logging.record_unhandled_exception(RuntimeError(f"boom-{index}"))
+
+    records = diag_logging.crash_records()
+    assert len(records) == diag_logging.MAX_CRASH_RECORDS
+    assert records[-1]["message"] == f"boom-{total - 1}"
+    assert all(record["message"] != "boom-0" for record in records)
+
+
+def test_recent_log_ring_is_bounded_and_redacted() -> None:
+    diag_logging.install_log_capture()
+    logger = logging.getLogger("app.test_crash.ring")
+    total = diag_logging.MAX_RECENT_LOG_LINES + 9
+    for index in range(total):
+        logger.warning("ring-%d %s", index, _SECRET)
+
+    lines = diag_logging.recent_log_lines()
+    assert len(lines) == diag_logging.MAX_RECENT_LOG_LINES
+    assert all(f"ring-{index} " not in line for line in lines[:5])
+    assert f"ring-{total - 1} " in lines[-1]
+    assert "[REDACTED]" in lines[-1]
+    assert _SECRET not in "\n".join(lines)
+
+
+def test_client_error_endpoint_records_redacted_entry() -> None:
+    client = TestClient(app, raise_server_exceptions=False)
+    response = client.post(
+        "/api/diagnostics/client-error",
+        json={
+            "message": f"前端崩溃 {_SECRET}",
+            "stack": f"Error: {_SECRET}\n at http://user:{_SECRET}@host/app.js",
+            "url": f"http://user:{_SECRET}@host/page?q=1",
+            "ts": "2026-12-04T00:00:00Z",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+
+    records = diag_logging.crash_records()
+    assert len(records) == 1
+    record = records[0]
+    assert record["source"] == "client"
+    assert record["client_ts"] == "2026-12-04T00:00:00Z"
+    assert "***@" in record["url"]
+    assert _SECRET not in json.dumps(record, ensure_ascii=False)
+
+
+def test_crash_report_reuses_api_token_guard(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "api_token", "crash-report-token")
+    client = TestClient(app, raise_server_exceptions=False)
+
+    assert client.get("/api/diagnostics/crash-report").status_code == 401
+
+    authorized = client.get(
+        "/api/diagnostics/crash-report",
+        headers={"Authorization": "Bearer crash-report-token"},
+    )
+    assert authorized.status_code == 200
+    assert authorized.headers["content-type"] == "application/zip"
+
+    assert client.post("/api/diagnostics/client-error", json={"message": "x"}).status_code == 401
