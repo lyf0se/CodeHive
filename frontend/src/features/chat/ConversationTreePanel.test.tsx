@@ -17,8 +17,8 @@ function makeNodes(): ConversationTreeNode[] {
     {
       id: "root",
       parent_id: null,
-      kind: "message",
-      role: "user",
+      kind: "branch_summary",
+      role: null,
       preview: "根节点问题",
       created_at: 1,
     },
@@ -34,14 +34,14 @@ function makeNodes(): ConversationTreeNode[] {
       id: "a2",
       parent_id: "root",
       kind: "message",
-      role: "assistant",
+      role: "user",
       preview: "第二个回答",
       created_at: 3,
     },
     {
       id: "deep",
       parent_id: "a1",
-      kind: "summary",
+      kind: "compaction",
       role: null,
       preview: "深层摘要",
       created_at: 4,
@@ -61,18 +61,26 @@ function renderPanel(
   });
   const onSwitched = overrides.onSwitched ?? vi.fn();
   const onClose = overrides.onClose ?? vi.fn();
-  const view = render(
+  const tree = (disabled: boolean) => (
     <QueryClientProvider client={client}>
       <ConversationTreePanel
+        workspaceId="ws-1"
         conversationId="conv-1"
         open
-        disabled={overrides.disabled}
+        disabled={disabled}
         onClose={onClose}
         onSwitched={onSwitched}
       />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { ...view, onSwitched, onClose };
+  const view = render(tree(overrides.disabled ?? false));
+  return {
+    ...view,
+    onSwitched,
+    onClose,
+    // 复用同一 QueryClient，模拟会话在确认框打开后进入生成态。
+    rerenderDisabled: (disabled: boolean) => view.rerender(tree(disabled)),
+  };
 }
 
 beforeEach(() => {
@@ -137,7 +145,9 @@ describe("ConversationTreePanel", () => {
 
     expect(screen.getByText("根节点问题")).toBeInTheDocument();
     expect(screen.getByText("深层摘要")).toBeInTheDocument();
-    expect(screen.getByText(/message · user/)).toBeInTheDocument();
+    expect(screen.getByText(/branch_summary/)).toBeInTheDocument();
+    expect(screen.getByText(/compaction/)).toBeInTheDocument();
+    expect(screen.getByText(/message · assistant/)).toBeInTheDocument();
 
     const active = items.find(
       (item) => item.getAttribute("data-active") === "true",
@@ -199,7 +209,7 @@ describe("ConversationTreePanel", () => {
     await user.click(screen.getByRole("button", { name: "切换分支" }));
 
     await waitFor(() => {
-      expect(switchSpy).toHaveBeenCalledWith("conv-1", "a2", false);
+      expect(switchSpy).toHaveBeenCalledWith("ws-1", "conv-1", "a2", false);
     });
     expect(toastSpy).toHaveBeenCalledWith("已切换到该分支");
     // 成功后复用 openConversation 的刷新入口。
@@ -229,7 +239,7 @@ describe("ConversationTreePanel", () => {
     await user.click(screen.getByRole("button", { name: "切换分支" }));
 
     await waitFor(() => {
-      expect(switchSpy).toHaveBeenCalledWith("conv-1", "a2", true);
+      expect(switchSpy).toHaveBeenCalledWith("ws-1", "conv-1", "a2", true);
     });
     expect(toastSpy).toHaveBeenCalledWith("已切换分支并生成摘要");
     expect(onSwitched).toHaveBeenCalledWith("conv-2");
@@ -288,5 +298,21 @@ describe("ConversationTreePanel", () => {
 
     const node = await screen.findByRole("button", { name: /第二个回答/ });
     expect(node).toBeDisabled();
+  });
+
+  it("确认框打开后会话进入生成态时禁用确认按钮", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, "getConversationTree").mockResolvedValue({
+      active_entry_id: "root",
+      nodes: makeNodes(),
+    });
+    const { rerenderDisabled } = renderPanel();
+
+    await user.click(await screen.findByText("第二个回答"));
+    expect(screen.getByRole("button", { name: "切换分支" })).toBeEnabled();
+
+    rerenderDisabled(true);
+
+    expect(screen.getByRole("button", { name: "切换分支" })).toBeDisabled();
   });
 });

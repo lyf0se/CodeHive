@@ -1281,19 +1281,20 @@ export const api = {
       { method: "DELETE" },
     ),
 
-  // 会话树 / 分支切换（契约由后端 s3-d 提供，不依赖 workspace 前缀）。
-  getConversationTree: (conversationId: string) =>
+  // 会话树 / 分支切换（后端 chat router 前缀为 /workspaces/{workspace_id}）。
+  getConversationTree: (workspaceId: string, conversationId: string) =>
     request<ConversationTree>(
-      `/chat/conversations/${encodeURIComponent(conversationId)}/tree`,
+      `/workspaces/${workspaceId}/conversations/${conversationId}/tree`,
     ),
 
   switchConversationBranch: (
+    workspaceId: string,
     conversationId: string,
     entryId: string,
     summary: boolean,
   ) =>
     request<ConversationBranchSwitchResult>(
-      `/chat/conversations/${encodeURIComponent(conversationId)}/branch`,
+      `/workspaces/${workspaceId}/conversations/${conversationId}/branch`,
       {
         method: "POST",
         body: JSON.stringify({ entry_id: entryId, summary }),

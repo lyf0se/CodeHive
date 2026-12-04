@@ -1171,6 +1171,7 @@ export function AiPanel({
 
       {treeOpen && conversationId ? (
         <ConversationTreePanel
+          workspaceId={workspaceId}
           conversationId={conversationId}
           open={open}
           disabled={pending}

@@ -81,12 +81,14 @@ function describeSwitchError(error: unknown, t: Translate): string {
  * 复用既有 openConversation 机制重新加载消息。
  */
 export function ConversationTreePanel({
+  workspaceId,
   conversationId,
   open,
   disabled = false,
   onClose,
   onSwitched,
 }: {
+  workspaceId: string;
   conversationId: string;
   open: boolean;
   /** 会话正在生成时禁止切换，避免与进行中的回合冲突。 */
@@ -101,9 +103,9 @@ export function ConversationTreePanel({
   const [switchError, setSwitchError] = useState<string | null>(null);
 
   const treeQuery = useQuery({
-    queryKey: ["conversation-tree", conversationId],
-    queryFn: () => api.getConversationTree(conversationId),
-    enabled: open && Boolean(conversationId),
+    queryKey: ["conversation-tree", workspaceId, conversationId],
+    queryFn: () => api.getConversationTree(workspaceId, conversationId),
+    enabled: open && Boolean(workspaceId && conversationId),
     retry: false,
   });
 
@@ -116,6 +118,7 @@ export function ConversationTreePanel({
   const switchMutation = useMutation({
     mutationFn: (input: { entryId: string; summary: boolean }) =>
       api.switchConversationBranch(
+        workspaceId,
         conversationId,
         input.entryId,
         input.summary,
@@ -130,7 +133,7 @@ export function ConversationTreePanel({
           : t("chat.tree.switched"),
       );
       await queryClient.invalidateQueries({
-        queryKey: ["conversation-tree", conversationId],
+        queryKey: ["conversation-tree", workspaceId, conversationId],
       });
       onSwitched(result.conversation_id || conversationId);
     },
@@ -295,6 +298,7 @@ export function ConversationTreePanel({
               size="sm"
               variant="primary"
               loading={switchMutation.isPending}
+              disabled={disabled}
               onClick={confirmSwitch}
             >
               {t("chat.tree.confirm")}
