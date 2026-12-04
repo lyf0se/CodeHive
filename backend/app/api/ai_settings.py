@@ -178,13 +178,15 @@ async def oauth_device_poll(
     db: AsyncSession = Depends(get_db),
 ) -> OAuthExchangeOut:
     """轮询 Device Code 授权；授权成功后立即持久化令牌。"""
-    result = await oauth.poll_device_authorization(payload.provider, payload.device_code)
+    # provider 统一按内置规格归一化（大小写/别名），写库与响应保持一致。
+    provider_id = oauth.get_oauth_provider(payload.provider).id
+    result = await oauth.poll_device_authorization(provider_id, payload.device_code)
     if result.status == "authorized" and result.token is not None:
-        await ai_settings_service.store_oauth_token(db, result.token, payload.provider)
+        await ai_settings_service.store_oauth_token(db, result.token, provider_id)
     token = result.token
     return OAuthExchangeOut(
         status=result.status,
-        provider=payload.provider,
+        provider=provider_id,
         expires_at=token.expires_at if token is not None else None,
         scope=token.scope if token is not None else "",
         detail=result.detail,
@@ -206,17 +208,19 @@ async def oauth_pkce_exchange(
     db: AsyncSession = Depends(get_db),
 ) -> OAuthExchangeOut:
     """用授权码 + code_verifier 换取令牌并持久化。"""
+    # provider 归一化后再兑换/写库，避免 "OpenAI" 之类的写法落库后归属失效。
+    provider_id = oauth.get_oauth_provider(payload.provider).id
     token = await oauth.exchange_pkce_code(
-        payload.provider,
+        provider_id,
         code=payload.code,
         state=payload.state,
         code_verifier=payload.code_verifier,
         redirect_uri=payload.redirect_uri or "",
     )
-    await ai_settings_service.store_oauth_token(db, token, payload.provider)
+    await ai_settings_service.store_oauth_token(db, token, provider_id)
     return OAuthExchangeOut(
         status="authorized",
-        provider=payload.provider,
+        provider=provider_id,
         expires_at=token.expires_at,
         scope=token.scope,
     )

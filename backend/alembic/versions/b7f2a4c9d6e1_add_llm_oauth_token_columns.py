@@ -56,16 +56,20 @@ def upgrade() -> None:
             server_default="",
         ),
     )
-    op.alter_column("ai_settings", "llm_oauth_access_token", server_default=None)
-    op.alter_column("ai_settings", "llm_oauth_refresh_token", server_default=None)
-    op.alter_column("ai_settings", "llm_oauth_scope", server_default=None)
-    op.alter_column("ai_settings", "llm_oauth_provider", server_default=None)
+    # 使用 batch 模式改写列默认值：SQLite 不支持直接 ALTER COLUMN，
+    # batch_alter_table 会以“重建表”方式兼容升降级。
+    with op.batch_alter_table("ai_settings") as batch_op:
+        batch_op.alter_column("llm_oauth_access_token", server_default=None)
+        batch_op.alter_column("llm_oauth_refresh_token", server_default=None)
+        batch_op.alter_column("llm_oauth_scope", server_default=None)
+        batch_op.alter_column("llm_oauth_provider", server_default=None)
 
 
 def downgrade() -> None:
     """回滚：移除 ai_settings 的 OAuth 令牌持久化列。"""
-    op.drop_column("ai_settings", "llm_oauth_provider")
-    op.drop_column("ai_settings", "llm_oauth_scope")
-    op.drop_column("ai_settings", "llm_oauth_expires_at")
-    op.drop_column("ai_settings", "llm_oauth_refresh_token")
-    op.drop_column("ai_settings", "llm_oauth_access_token")
+    with op.batch_alter_table("ai_settings") as batch_op:
+        batch_op.drop_column("llm_oauth_provider")
+        batch_op.drop_column("llm_oauth_scope")
+        batch_op.drop_column("llm_oauth_expires_at")
+        batch_op.drop_column("llm_oauth_refresh_token")
+        batch_op.drop_column("llm_oauth_access_token")
