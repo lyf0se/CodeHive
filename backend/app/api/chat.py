@@ -277,6 +277,7 @@ async def approve_plan(
         if not plan_text:
             # 计划必须来自当前活跃分支：切分支后 DB 里最新的助手消息可能属于
             # 另一条探索分支，直接取 DB 最新会执行错分支的计划（R4-P1-5）。
+            latest_assistant = None
             store = _load_session_store(conversation_id, workspace.root_path)
             if store is not None:
                 latest_assistant = await latest_branch_message(
@@ -285,7 +286,10 @@ async def approve_plan(
                     conversation_id,
                     MessageRole.ASSISTANT.value,
                 )
-            else:
+            if latest_assistant is None:
+                # 旧版 JSONL 可能完全没有消息关联（message 节点无 metadata.message_id，
+                # 也没有 db_message_link）：分支视图定位不到计划，此时回退 DB 最新
+                # assistant，与 regenerate 路径一致，避免把已有计划误判为 plan_not_found。
                 latest_assistant = (
                     await db.execute(
                         select(Message)

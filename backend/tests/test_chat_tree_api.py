@@ -909,6 +909,63 @@ async def test_approve_plan_reads_plan_from_active_branch(
     assert "主线计划内容" not in captured["message"]
 
 
+async def test_approve_plan_falls_back_to_db_for_legacy_jsonl_without_links(
+    db_session, workspace, tmp_path, monkeypatch
+) -> None:
+    """旧版 JSONL 无任何消息关联时，approve_plan 回退 DB 最新计划而非 400。"""
+    from app.api import chat as chat_api
+    from app.schemas.chat import ApprovePlanRequest
+    from app.services import ai_settings_service
+    from app.services.chat.types import PreparedChat
+
+    conversation = await _conversation(db_session, workspace.id)
+    await _seed_db_messages(
+        db_session,
+        conversation,
+        [("user", "做计划"), ("assistant", "旧版计划内容")],
+    )
+    # 旧版 JSONL：消息节点既无 metadata.message_id，也没有 db_message_link，
+    # 分支视图解析不到任何 DB 关联，必须整体回退 DB 最新 assistant。
+    store = _open_store(tmp_path, conversation.id)
+    store.append_message(AgentMessage.user("做计划"))
+    store.append_message(AgentMessage.assistant(text="旧版计划内容"))
+
+    captured: dict[str, str] = {}
+
+    async def fake_prepare(db, ws, payload):
+        captured["message"] = payload.message
+        return PreparedChat(
+            conversation_id=conversation.id,
+            index_job_id=None,
+            citations=[],
+            hits=[],
+            messages=[],
+            injection_warnings=[],
+            root=str(tmp_path),
+            workspace_id=ws.id,
+        )
+
+    async def fake_get_or_start(prepared, *, runtime=None):
+        task = asyncio.create_task(asyncio.sleep(0))
+        return session_runner.SessionRun(conversation_id=str(prepared.conversation_id), task=task)
+
+    async def fake_ensure(db) -> None:
+        return None
+
+    monkeypatch.setattr(chat_api.chat_service, "prepare_chat", fake_prepare)
+    monkeypatch.setattr(chat_api.session_runner, "get_or_start_run", fake_get_or_start)
+    monkeypatch.setattr(ai_settings_service, "ensure_current", fake_ensure)
+
+    await chat_api.approve_plan(
+        workspace.id,
+        conversation.id,
+        ApprovePlanRequest(plan_text=""),
+        db=db_session,
+    )
+
+    assert "旧版计划内容" in captured["message"]
+
+
 async def test_fork_uses_active_branch_and_accepts_branch_summary_id(
     db_session, workspace, tmp_path
 ) -> None:
