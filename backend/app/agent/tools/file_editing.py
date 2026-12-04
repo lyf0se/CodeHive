@@ -9,10 +9,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 
 _SIMILARITY_THRESHOLD = 0.35
 _CONTEXT_LINES = 2
@@ -20,6 +22,117 @@ _MAX_SNIPPET_CHARS = 800
 _TRUNCATION_SUFFIX = "\n... (truncated)"
 _EXHAUSTIVE_SCAN_LINE_LIMIT = 400
 _MAX_CANDIDATE_WINDOWS = 80
+
+# 智能引号 / 破折号 / 特殊空格到 ASCII 的长度不变映射：
+# 长度为 1 对 1，归一后的匹配偏移可以安全回写到原文，避免改写未命中行的字符。
+_UNICODE_MATCH_TRANSLATION = str.maketrans(
+    {
+        0x2018: "'",
+        0x2019: "'",
+        0x201A: "'",
+        0x201B: "'",
+        0x201C: '"',
+        0x201D: '"',
+        0x201E: '"',
+        0x201F: '"',
+        0x2010: "-",
+        0x2011: "-",
+        0x2012: "-",
+        0x2013: "-",
+        0x2014: "-",
+        0x2015: "-",
+        0x2212: "-",
+        0x00A0: " ",
+        0x2002: " ",
+        0x2003: " ",
+        0x2004: " ",
+        0x2005: " ",
+        0x2006: " ",
+        0x2007: " ",
+        0x2008: " ",
+        0x2009: " ",
+        0x200A: " ",
+        0x202F: " ",
+        0x205F: " ",
+        0x3000: " ",
+    }
+)
+
+# 进程内文件写锁表：键为 (事件循环 id, 规范化绝对路径)，值为 (锁, 引用计数)。
+_FILE_WRITE_LOCKS: dict[tuple[int, str], tuple[asyncio.Lock, int]] = {}
+
+
+def _lock_key(path: str | os.PathLike[str]) -> str:
+    """生成写锁键：realpath 解析符号链接别名后再做大小写归一。
+
+    同一文件经 symlink / junction / ``..`` 等不同写法访问时必须命中同一把锁。
+    """
+    return os.path.normcase(os.path.realpath(os.fspath(path)))
+
+
+@asynccontextmanager
+async def file_write_lock(path: str | os.PathLike[str]) -> AsyncIterator[None]:
+    """按解析后路径串行化同一文件的写操作（仅进程内，不跨进程）。
+
+    锁按事件循环隔离，避免 pytest 等场景下跨事件循环复用同一把锁；
+    引用计数归零后自动回收，长时间运行不会累积路径键。
+    """
+    loop = asyncio.get_running_loop()
+    key = (id(loop), _lock_key(path))
+    entry = _FILE_WRITE_LOCKS.get(key)
+    if entry is None:
+        entry = (asyncio.Lock(), 0)
+    lock, refs = entry
+    _FILE_WRITE_LOCKS[key] = (lock, refs + 1)
+    try:
+        async with lock:
+            yield
+    finally:
+        current = _FILE_WRITE_LOCKS.get(key)
+        if current is not None:
+            current_lock, current_refs = current
+            if current_refs <= 1:
+                _FILE_WRITE_LOCKS.pop(key, None)
+            else:
+                _FILE_WRITE_LOCKS[key] = (current_lock, current_refs - 1)
+
+
+@asynccontextmanager
+async def file_write_locks(
+    paths: Iterable[str | os.PathLike[str]],
+) -> AsyncIterator[None]:
+    """按排序后的规范化路径一次性获取多把写锁，供 apply_patch 等跨文件写入使用。
+
+    统一排序可避免两个并发补丁以相反顺序加锁造成死锁。
+    """
+    unique_keys = sorted({_lock_key(path) for path in paths})
+    async with AsyncExitStack() as stack:
+        for key in unique_keys:
+            await stack.enter_async_context(file_write_lock(key))
+        yield
+
+
+def _split_bom(text: str) -> tuple[str, str]:
+    """拆分文件开头的 UTF-8 BOM，返回 ``(bom, 正文)``；正文不含 BOM。"""
+    if text.startswith("\ufeff"):
+        return "\ufeff", text[1:]
+    return "", text
+
+
+def _normalize_for_match(text: str) -> str:
+    """归一 BOM、智能引号/破折号与特殊空格，专用于容错匹配。
+
+    逐字符映射不改变文本长度，因此归一空间的匹配偏移可直接用于原文替换。
+    """
+    _, body = _split_bom(text)
+    return body.translate(_UNICODE_MATCH_TRANSLATION)
+
+
+def _coerce_bool(value: object) -> bool:
+    """把模型常见的字符串布尔值（"true"/"false"）归一为布尔量。"""
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
 
 
 class EditMatchError(ValueError):
@@ -270,6 +383,66 @@ def _try_exact_replace(
     )
 
 
+def _try_normalized_exact_replace(
+    content: str,
+    old_string: str,
+    new_string: str,
+    *,
+    replace_all: bool,
+    path: str,
+    eol: str,
+    is_uniform_eol: bool,
+) -> str | None:
+    """Level 1.5：BOM / 智能标点归一后的精确子串匹配。
+
+    匹配在归一视图中进行，但替换只改写命中区间，未命中行保持原有字符
+    （例如保留文件里的中文引号，而不是把全文改写成 ASCII）。
+    """
+    target_old = old_string
+    if target_old not in content and is_uniform_eol and "\n" in content:
+        target_old = _normalize_eol(old_string, eol)
+
+    normalized_content = _normalize_for_match(content)
+    # 归一映射必须长度不变，否则无法把偏移安全映射回原文
+    if len(normalized_content) != len(content):
+        return None
+    normalized_old = _normalize_for_match(target_old)
+    if not normalized_old:
+        return None
+
+    offsets: list[int] = []
+    pos = 0
+    step = len(normalized_old)
+    while True:
+        idx = normalized_content.find(normalized_old, pos)
+        if idx == -1:
+            break
+        offsets.append(idx)
+        pos = idx + step
+
+    if not offsets:
+        return None
+
+    target_new = _normalize_eol(new_string, eol) if "\n" in content else new_string
+    if len(offsets) == 1:
+        idx = offsets[0]
+        return content[:idx] + target_new + content[idx + len(normalized_old) :]
+    if replace_all:
+        updated = content
+        for idx in reversed(offsets):
+            updated = updated[:idx] + target_new + updated[idx + len(normalized_old) :]
+        return updated
+
+    candidate_lines = tuple(dict.fromkeys(content.count("\n", 0, idx) + 1 for idx in offsets))
+    raise _format_multi_match_error(
+        path=path,
+        count=len(offsets),
+        candidate_lines=candidate_lines,
+        reason="multiple_normalized_matches",
+        qualifier="after unicode normalization",
+    )
+
+
 def _try_trailing_ws_replace(
     content_lines: list[str],
     old_lines: list[str],
@@ -279,14 +452,23 @@ def _try_trailing_ws_replace(
     path: str,
     eol: str,
     has_trailing_nl: bool,
+    match_content_lines: Sequence[str] | None = None,
+    match_old_lines: Sequence[str] | None = None,
 ) -> str | None:
-    """Level 2：忽略每行行尾空白进行非重叠滑动窗口匹配。"""
+    """Level 2：忽略每行行尾空白进行非重叠滑动窗口匹配。
+
+    ``match_*`` 允许在归一视图上比较，而替换始终落到原始 ``content_lines``。
+    """
     window_len = len(old_lines)
     if window_len == 0 or window_len > len(content_lines):
         return None
+    compare_content = match_content_lines if match_content_lines is not None else content_lines
+    compare_old = match_old_lines if match_old_lines is not None else old_lines
+    if len(compare_content) != len(content_lines) or len(compare_old) != window_len:
+        return None
 
-    content_rstripped = [line.rstrip() for line in content_lines]
-    old_rstripped = [line.rstrip() for line in old_lines]
+    content_rstripped = [line.rstrip() for line in compare_content]
+    old_rstripped = [line.rstrip() for line in compare_old]
 
     matches: list[int] = []
     idx = 0
@@ -365,17 +547,27 @@ def _try_indent_replace(
     path: str,
     eol: str,
     has_trailing_nl: bool,
+    match_content_lines: Sequence[str] | None = None,
+    match_old_lines: Sequence[str] | None = None,
 ) -> str | None:
-    """Level 3：缩进归一化匹配，并按目标真实缩进重新对齐回写 ``new_lines``。"""
-    old_common, matches = _find_indent_matches(content_lines, old_lines)
+    """Level 3：缩进归一化匹配，并按目标真实缩进重新对齐回写 ``new_lines``。
+
+    ``match_*`` 允许在归一视图上比较，替换仍基于原始 ``content_lines``。
+    """
+    compare_content = match_content_lines if match_content_lines is not None else content_lines
+    compare_old = match_old_lines if match_old_lines is not None else old_lines
+    if len(compare_content) != len(content_lines) or len(compare_old) != len(old_lines):
+        return None
+
+    old_common, matches = _find_indent_matches(compare_content, compare_old)
     effective_old_len = len(old_lines)
     effective_new_lines = list(new_lines)
 
     if not matches:
         # 兜底：若模型在 old_string 首尾多写了空行，去掉首尾空行后再尝试一次缩进匹配
-        trimmed_old, lead_removed, tail_removed = _strip_edge_blank_lines(old_lines)
-        if trimmed_old and len(trimmed_old) < len(old_lines):
-            old_common, matches = _find_indent_matches(content_lines, trimmed_old)
+        trimmed_old, lead_removed, tail_removed = _strip_edge_blank_lines(list(compare_old))
+        if trimmed_old and len(trimmed_old) < len(compare_old):
+            old_common, matches = _find_indent_matches(compare_content, trimmed_old)
             if matches:
                 effective_old_len = len(trimmed_old)
                 effective_new_lines = _trim_blank_edges(
@@ -570,40 +762,52 @@ def _build_diagnostic_error(
     )
 
 
-def fuzzy_replace(
+def _fuzzy_replace_body(
     content: str,
     old_string: str,
     new_string: str,
     *,
-    replace_all: bool = False,
-    path: str = "",
+    replace_all: bool,
+    path: str,
+    use_normalized: bool,
 ) -> str:
-    """四级容错代码块替换引擎。
-
-    按顺序依次尝试：精确匹配 → 忽略行尾空白匹配 → 缩进与空白归一化匹配 → 诊断式失败提示。
-    所有替换路径均严格保持原文件换行符风格（``\\r\\n`` vs ``\\n``）及末尾换行习惯。
-    """
-    if not old_string:
-        raise ValueError("old_string cannot be empty")
-
+    """在原始或 Unicode 归一视图上执行四级匹配流水线。"""
     eol, is_uniform_eol = _detect_eol(content)
 
-    # Level 1：精确匹配
-    exact_result = _try_exact_replace(
-        content,
-        old_string,
-        new_string,
-        replace_all=replace_all,
-        path=path,
-        eol=eol,
-        is_uniform_eol=is_uniform_eol,
-    )
+    # Level 1 / 1.5：精确匹配（归一视图下先尝试智能标点容错）
+    if use_normalized:
+        exact_result = _try_normalized_exact_replace(
+            content,
+            old_string,
+            new_string,
+            replace_all=replace_all,
+            path=path,
+            eol=eol,
+            is_uniform_eol=is_uniform_eol,
+        )
+    else:
+        exact_result = _try_exact_replace(
+            content,
+            old_string,
+            new_string,
+            replace_all=replace_all,
+            path=path,
+            eol=eol,
+            is_uniform_eol=is_uniform_eol,
+        )
     if exact_result is not None:
         return exact_result
 
     content_lines, has_trailing_nl = _split_lines_with_eol(content)
     old_lines, _ = _split_lines_with_eol(old_string)
     new_lines, _ = _split_lines_with_eol(new_string)
+
+    if use_normalized:
+        match_content_lines, _ = _split_lines_with_eol(_normalize_for_match(content))
+        match_old_lines, _ = _split_lines_with_eol(_normalize_for_match(old_string))
+    else:
+        match_content_lines = content_lines
+        match_old_lines = old_lines
 
     # Level 2：忽略行尾空白匹配
     trailing_ws_result = _try_trailing_ws_replace(
@@ -614,6 +818,8 @@ def fuzzy_replace(
         path=path,
         eol=eol,
         has_trailing_nl=has_trailing_nl,
+        match_content_lines=match_content_lines,
+        match_old_lines=match_old_lines,
     )
     if trailing_ws_result is not None:
         return trailing_ws_result
@@ -627,9 +833,113 @@ def fuzzy_replace(
         path=path,
         eol=eol,
         has_trailing_nl=has_trailing_nl,
+        match_content_lines=match_content_lines,
+        match_old_lines=match_old_lines,
     )
     if indent_result is not None:
         return indent_result
 
     # Level 4：前 3 级均未命中，生成带最近片段与行号范围的诊断错误
     raise _build_diagnostic_error(content_lines, old_lines, path=path)
+
+
+def fuzzy_replace(
+    content: str,
+    old_string: str,
+    new_string: str,
+    *,
+    replace_all: bool = False,
+    path: str = "",
+) -> str:
+    """四级容错代码块替换引擎。
+
+    按顺序依次尝试：精确匹配 → Unicode 归一匹配 → 忽略行尾空白匹配
+    → 缩进与空白归一化匹配 → 诊断式失败提示。
+    所有替换路径均严格保持原文件换行符风格（``\\r\\n`` vs ``\\n``）、末尾换行习惯
+    以及文件开头的 UTF-8 BOM。
+    """
+    if not old_string:
+        raise ValueError("old_string cannot be empty")
+
+    bom, body = _split_bom(content)
+
+    try:
+        updated = _fuzzy_replace_body(
+            body,
+            old_string,
+            new_string,
+            replace_all=replace_all,
+            path=path,
+            use_normalized=False,
+        )
+    except EditMatchError as original_error:
+        # 多处命中等歧义不应通过归一化“绕过”，直接回传原始诊断
+        if original_error.reason != "not_found":
+            raise
+        # 归一化不改变任何字符时无需重复扫描
+        if _normalize_for_match(body) == body and _normalize_for_match(old_string) == old_string:
+            raise
+        try:
+            updated = _fuzzy_replace_body(
+                body,
+                old_string,
+                new_string,
+                replace_all=replace_all,
+                path=path,
+                use_normalized=True,
+            )
+        except EditMatchError as normalized_error:
+            # 归一视图仍未命中时保留原始诊断，便于模型按真实内容修正
+            if normalized_error.reason == "not_found":
+                raise original_error from None
+            raise
+
+    return bom + updated
+
+
+def apply_edits(
+    content: str,
+    edits: Sequence[Mapping[str, object]],
+    *,
+    path: str = "",
+) -> str:
+    """在内存中顺序应用多个编辑块，实现“全有或全无”的原子编辑。
+
+    任一块校验失败或匹配失败都会抛出带块序号的 :class:`EditMatchError`，
+    调用方此时不应把任何中间结果写回磁盘。全部成功才返回最终内容。
+    """
+    if isinstance(edits, (str, bytes, bytearray)) or not isinstance(edits, Sequence):
+        raise ValueError("edits must be an array of {old_string, new_string} objects")
+    if not edits:
+        raise ValueError("edits must contain at least one replacement")
+
+    total = len(edits)
+    current = content
+    for index, edit in enumerate(edits):
+        if not isinstance(edit, Mapping):
+            raise ValueError(f"edits[{index}] must be an object")
+        old_string = edit.get("old_string")
+        new_string = edit.get("new_string")
+        if not isinstance(old_string, str) or not old_string:
+            raise ValueError(f"edits[{index}].old_string is required and cannot be empty")
+        if not isinstance(new_string, str):
+            raise ValueError(f"edits[{index}].new_string is required")
+        replace_all = _coerce_bool(edit.get("replace_all", False))
+        try:
+            current = fuzzy_replace(
+                current,
+                old_string,
+                new_string,
+                replace_all=replace_all,
+                path=path,
+            )
+        except EditMatchError as exc:
+            location = f" in {path!r}" if path else ""
+            raise EditMatchError(
+                f"edits[{index}] of {total} failed{location}; no changes were written:\n{exc}",
+                path=exc.path,
+                reason=exc.reason,
+                candidate_lines=exc.candidate_lines,
+                closest_snippet=exc.closest_snippet,
+            ) from exc
+    return current
