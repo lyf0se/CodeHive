@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -332,6 +333,13 @@ class AIConfig:
     model_thinking_levels: dict[str, str] = field(default_factory=dict)
     # 自定义每档思考预算（仅对 budget_tokens 协议生效）
     thinking_budgets: dict[str, int] = field(default_factory=dict)
+    # 出站网络治理（审计 #12）：流式空闲看门狗与自定义请求头。
+    # 代理与 HTTP 超时是进程级设置，直接由 app.ai.http 读取 Settings。
+    llm_stream_idle_timeout_s: float = 0.0
+    llm_custom_headers: dict[str, str] = field(default_factory=dict)
+    llm_provider_headers: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Prompt Cache 保留档位：short | long（审计 #18）。
+    llm_cache_retention: str = "short"
     # OAuth 运行时扩展令牌字段（与 CredentialProvider 契约对齐）
     llm_oauth_token: str = ""
     llm_oauth_expires_at: float | None = None
@@ -426,6 +434,80 @@ def parse_role_models(raw: str) -> dict[str, str]:
     return normalize_role_models(payload)
 
 
+# 出站请求头名称的保守白名单：RFC 7230 token 字符；含冒号/空白的键直接丢弃，
+# 避免请求头注入。值与键中的换行一律拒绝。
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+# 由 httpx 自行管理的逐跳/框架头，用户覆盖只会制造无效请求。
+_FORBIDDEN_CUSTOM_HEADERS = frozenset(
+    {"host", "content-length", "transfer-encoding", "connection", "upgrade"}
+)
+_MAX_CUSTOM_HEADERS = 64
+
+
+def normalize_custom_headers(raw: object) -> dict[str, str]:
+    """规范化自定义请求头：仅保留合法的字符串键值对。"""
+    if not isinstance(raw, dict):
+        return {}
+    headers: dict[str, str] = {}
+    for raw_key, raw_value in raw.items():
+        if not isinstance(raw_key, str) or not isinstance(raw_value, str):
+            continue
+        name = raw_key.strip()
+        value = raw_value.strip()
+        if not name or not value or not _HEADER_NAME_RE.fullmatch(name):
+            continue
+        if name.lower() in _FORBIDDEN_CUSTOM_HEADERS:
+            continue
+        if "\r" in value or "\n" in value:
+            continue
+        headers[name] = value
+        if len(headers) >= _MAX_CUSTOM_HEADERS:
+            break
+    return headers
+
+
+def parse_custom_headers(raw: str | None) -> dict[str, str]:
+    """解析全局自定义请求头 JSON；非法输入按空表处理。"""
+    if not raw or not str(raw).strip():
+        return {}
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return normalize_custom_headers(payload)
+
+
+def parse_provider_headers(raw: str | None) -> dict[str, dict[str, str]]:
+    """解析 provider/profile 级自定义请求头 JSON（键为 provider 或 profile id）。"""
+    if not raw or not str(raw).strip():
+        return {}
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    parsed: dict[str, dict[str, str]] = {}
+    for raw_key, raw_headers in payload.items():
+        if not isinstance(raw_key, str):
+            continue
+        key = raw_key.strip()[:120]
+        if not key:
+            continue
+        cleaned = normalize_custom_headers(raw_headers)
+        if cleaned:
+            parsed[key] = cleaned
+        if len(parsed) >= 64:
+            break
+    return parsed
+
+
+def normalize_cache_retention(raw: str | None) -> str:
+    """归一化 Prompt Cache 保留档位：仅 ``long`` 开启 1h，其余一律 ``short``。"""
+    value = str(raw or "").strip().lower()
+    return "long" if value == "long" else "short"
+
+
 def _infer_provider(base_url: str) -> str:
     url = (base_url or "").lower()
     if "anthropic" in url:
@@ -467,6 +549,10 @@ def env_config() -> AIConfig:
         role_models=parse_role_models(settings.llm_role_models),
         web_fetch_url=normalize_web_fetch_url(settings.web_fetch_url),
         web_fetch_api_key=settings.web_fetch_api_key,
+        llm_stream_idle_timeout_s=max(0.0, float(settings.llm_stream_idle_timeout_s or 0.0)),
+        llm_custom_headers=parse_custom_headers(settings.llm_custom_headers),
+        llm_provider_headers=parse_provider_headers(settings.llm_provider_headers),
+        llm_cache_retention=normalize_cache_retention(settings.llm_cache_retention),
     )
 
 

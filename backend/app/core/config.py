@@ -76,6 +76,27 @@ class Settings(BaseSettings):
     # 上下文窗口大小（token），用于在 AI 面板展示用量；按所用模型调整。
     llm_context_window: int = 1_000_000
 
+    # ---- 出站网络治理（审计 #12） ----
+    # 显式代理地址（http:// / https://）。留空表示不额外指定代理；
+    # 此时是否沿用 HTTP_PROXY / HTTPS_PROXY 由 llm_trust_env_proxy 决定。
+    llm_proxy_url: str = ""
+    # 是否信任环境变量代理（httpx trust_env）。设为 false 可完全绕开系统代理。
+    llm_trust_env_proxy: bool = True
+    # 共享 HTTP 客户端的单次操作超时（connect/read/write/pool，秒）。
+    llm_http_timeout_s: float = 120.0
+    # 流式读取空闲超时（秒）：SSE 两次数据之间超过该间隔即中断为可重试错误。
+    # 0 表示关闭独立看门狗（仍受上面的 HTTP 操作超时约束）。
+    llm_stream_idle_timeout_s: float = 0.0
+    # 全局自定义请求头（JSON 对象），对全部供应商生效。
+    # 合并顺序：供应商预设 < 全局自定义 < provider 级自定义 < 鉴权头。
+    llm_custom_headers: str = ""
+    # provider / profile 级自定义请求头（JSON 对象，键为 provider 或 profile id）。
+    llm_provider_headers: str = ""
+
+    # Anthropic Prompt Cache 保留档位：short（默认 5 分钟）| long（1 小时）。
+    # long 仅在模型目录声明了 1h TTL 能力时下发；缓存写入会按 1h 费率计费。
+    llm_cache_retention: str = "short"
+
     sandbox_mode: str = "subprocess"  # subprocess | docker
     # Agent 终端命令工具（pwsh）默认使用的终端 Shell：powershell | pwsh | bash | git_bash | cmd | sh
     default_terminal_shell: str = "powershell"

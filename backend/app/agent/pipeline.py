@@ -138,7 +138,10 @@ def convert_to_llm(
             same_model_thinking = msg.thinking_content()
             collected_blocks: list[ThinkingBlock] = []
             for blk in msg.blocks:
-                if isinstance(blk, ThinkingBlock) and (blk.thinking or blk.signature):
+                # redacted/encrypted 块没有可读文本与签名，但也必须保留以原样回放。
+                if isinstance(blk, ThinkingBlock) and (
+                    blk.thinking or blk.signature or blk.redacted or blk.encrypted_content
+                ):
                     collected_blocks.append(blk)
                     if blk.signature and not same_model_signature:
                         same_model_signature = blk.signature

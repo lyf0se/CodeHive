@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Literal, Sequence
 
 from app.ai.capabilities import ModelCapabilities
+from app.ai.http import merge_headers, sanitize_outbound_text
 
 Protocol = Literal["openai", "responses", "anthropic"]
 
@@ -48,6 +49,14 @@ class WireRequest:
 
 @dataclass
 class ParsedResponse:
+    """非流式响应解析结果（仅可读文本与用量）。
+
+    结构化推理块不在本类型中承载：Anthropic ``redacted_thinking`` 与 Responses
+    ``reasoning.encrypted_content`` 属于“不可读但需原样回放”的载荷，只有流式
+    Agent 路径（``app.ai.stream.HttpModelProvider`` → ``ThinkingBlock``）负责解析、
+    持久化与回放。网关的非流式调用方只读取可读正文/思考文本，不参与多轮推理回放。
+    """
+
     content: str = ""
     reasoning: str = ""
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
@@ -90,6 +99,34 @@ def _apply_auth_headers(
     }
     merged.update(auth_headers)
     return merged
+
+
+def _anthropic_cache_control(
+    capabilities: ModelCapabilities | None,
+    retention: str = "short",
+) -> dict[str, str]:
+    """构造 Anthropic 缓存断点；仅 long 档 + 模型声明 1h TTL 时下发 ``ttl``。"""
+    control: dict[str, str] = {"type": "ephemeral"}
+    if (
+        str(retention or "short").strip().lower() == "long"
+        and capabilities is not None
+        and capabilities.prompt_cache_ttl_long_s > 0
+    ):
+        control["ttl"] = "1h"
+    return control
+
+
+def _finalize_wire_request(
+    url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+) -> WireRequest:
+    """统一清洗出站请求（审计 #12：孤立代理对会让上游 UTF-8 解码 400）。"""
+    return WireRequest(
+        sanitize_outbound_text(url),
+        sanitize_outbound_text(headers),
+        sanitize_outbound_text(payload),
+    )
 
 
 def _to_anthropic_blocks(content: Any) -> list[dict[str, Any]]:
@@ -178,9 +215,15 @@ def build_request(
     tool_choice: str | dict[str, Any] | None = None,
     extra_body: dict[str, Any] | None = None,
     auth_headers: dict[str, str] | None = None,
+    custom_headers: dict[str, str] | None = None,
+    cache_retention: str = "short",
     capabilities: ModelCapabilities | None = None,
 ) -> WireRequest:
-    """把统一请求翻译成指定协议的 URL / 头 / 请求体。"""
+    """把统一请求翻译成指定协议的 URL / 头 / 请求体。
+
+    ``custom_headers`` 为用户自定义请求头；合并顺序为
+    协议默认头 < 用户自定义 < 鉴权头。
+    """
     extra = dict(extra_body or {})
     # 推理模型通常不支持或禁止自由温度参数，按能力画像剥除 temperature。
     effective_temperature = (
@@ -201,7 +244,7 @@ def build_request(
                     {
                         "type": "text",
                         "text": system,
-                        "cache_control": {"type": "ephemeral"},
+                        "cache_control": _anthropic_cache_control(capabilities, cache_retention),
                     }
                 ]
             else:
@@ -227,15 +270,18 @@ def build_request(
                 else:
                     payload["tool_choice"] = {"type": "auto"}
         payload.update(extra)
-        headers = _apply_auth_headers(
+        headers = merge_headers(
             {
-                "x-api-key": api_key,
                 "anthropic-version": ANTHROPIC_VERSION,
                 "content-type": "application/json",
             },
-            auth_headers,
+            custom_headers,
         )
-        return WireRequest(_endpoint(base_url, "/v1/messages"), headers, payload)
+        headers = _apply_auth_headers(
+            headers,
+            auth_headers if auth_headers is not None else {"x-api-key": api_key},
+        )
+        return _finalize_wire_request(_endpoint(base_url, "/v1/messages"), headers, payload)
 
     if protocol == "responses":
         payload = {
@@ -261,11 +307,15 @@ def build_request(
             if tool_choice is not None and tool_choice != "auto":
                 payload["tool_choice"] = tool_choice
         payload.update(extra)
-        headers = _apply_auth_headers(
-            {"Authorization": f"Bearer {api_key}", "content-type": "application/json"},
-            auth_headers,
+        headers = merge_headers(
+            {"content-type": "application/json"},
+            custom_headers,
         )
-        return WireRequest(_endpoint(base_url, "/v1/responses"), headers, payload)
+        headers = _apply_auth_headers(
+            headers,
+            auth_headers if auth_headers is not None else {"Authorization": f"Bearer {api_key}"},
+        )
+        return _finalize_wire_request(_endpoint(base_url, "/v1/responses"), headers, payload)
 
     payload = {
         "model": model,
@@ -281,11 +331,15 @@ def build_request(
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
     payload.update(extra)
-    headers = _apply_auth_headers(
-        {"Authorization": f"Bearer {api_key}", "content-type": "application/json"},
-        auth_headers,
+    headers = merge_headers(
+        {"content-type": "application/json"},
+        custom_headers,
     )
-    return WireRequest(_endpoint(base_url, "/v1/chat/completions"), headers, payload)
+    headers = _apply_auth_headers(
+        headers,
+        auth_headers if auth_headers is not None else {"Authorization": f"Bearer {api_key}"},
+    )
+    return _finalize_wire_request(_endpoint(base_url, "/v1/chat/completions"), headers, payload)
 
 
 def _responses_input(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -580,7 +634,12 @@ def extract_xml_tool_calls(text: str) -> list[dict[str, Any]]:
 
 
 def parse_response(protocol: Protocol, payload: dict[str, Any]) -> ParsedResponse:
-    """解析非流式响应。"""
+    """解析非流式响应（可读正文/思考文本、工具调用与用量）。
+
+    审计 #18 的取舍：``redacted_thinking`` 与 Responses 加密推理项无法在
+    ``ParsedResponse`` 中结构化表达，也没有回放载体；本函数只提取可读文本。
+    需要跨轮回放加密推理的调用必须走流式 Agent 路径（``ThinkingBlock``）。
+    """
     if protocol == "anthropic":
         content = ""
         reasoning = ""
@@ -590,6 +649,9 @@ def parse_response(protocol: Protocol, payload: dict[str, Any]) -> ParsedRespons
                 content += block.get("text") or ""
             elif block.get("type") == "thinking":
                 reasoning += block.get("thinking") or ""
+            elif block.get("type") == "redacted_thinking":
+                # 加密思考块没有可读文本；流式路径由 ThinkingBlock.redacted 承载。
+                continue
             elif block.get("type") == "tool_use":
                 tool_calls.append(
                     {
@@ -624,6 +686,12 @@ def parse_response(protocol: Protocol, payload: dict[str, Any]) -> ParsedRespons
             elif item.get("type") == "reasoning":
                 for summary in item.get("summary") or []:
                     reasoning += summary.get("text") or ""
+                for part in item.get("content") or []:
+                    if isinstance(part, dict) and part.get("type") in {
+                        "reasoning_text",
+                        "summary_text",
+                    }:
+                        reasoning += str(part.get("text") or "")
             elif item.get("type") == "function_call":
                 tool_calls.append(
                     {
