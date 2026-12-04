@@ -29,6 +29,7 @@ from app.ai.capabilities import (
 from app.ai.catalog import get_llm_provider
 from app.ai.credentials import resolve_credential_provider
 from app.ai.http import (
+    ascii_safe_headers,
     get_http_client,
     merge_headers,
     parse_retry_after_s,
@@ -351,21 +352,6 @@ def redact_url_credentials(text: str) -> str:
     return _URL_CREDENTIALS_RE.sub(r"\1***@", str(text or ""))
 
 
-def _ascii_safe_headers(headers: dict[str, str]) -> dict[str, str]:
-    """把请求头压成 httpx 可编码的 ASCII。
-
-    httpx 用 ASCII 编码请求头键与值：孤立代理对经 ``sanitize_outbound_text``
-    替换成 U+FFFD 后仍非 ASCII，同样会触发 ``UnicodeEncodeError``。这里做最终
-    兜底，把不可编码字符统一替换为 ``?``，保证请求不会在传输层直接崩溃。
-    """
-    return {
-        str(key).encode("ascii", "replace").decode("ascii"): (
-            str(value).encode("ascii", "replace").decode("ascii")
-        )
-        for key, value in headers.items()
-    }
-
-
 def _finalize_wire(
     base_url: str,
     path: str,
@@ -375,7 +361,7 @@ def _finalize_wire(
     """统一收口出站请求：清洗孤立代理对，避免上游按 UTF-8 解码时报 400。"""
     return (
         sanitize_outbound_text(_endpoint(base_url, path)),
-        _ascii_safe_headers(sanitize_outbound_text(headers)),
+        ascii_safe_headers(sanitize_outbound_text(headers)),
         sanitize_outbound_text(payload),
     )
 
@@ -671,7 +657,11 @@ def _to_anthropic_messages(
                         thinking_prefix.append(
                             {"type": "redacted_thinking", "data": tb.redacted_data}
                         )
-                    elif tb.thinking and tb.signature:
+                    elif tb.signature:
+                        # 只要有签名就必须按原生 thinking 块回放：部分网关会把
+                        # 空文本 + signature 作为独立块下发（thinking=""）。
+                        # 若这里要求 tb.thinking 非空，回放时签名凭证会被丢弃，
+                        # 只剩其它块时还可能拼出空 assistant 消息。
                         thinking_prefix.append(
                             {
                                 "type": "thinking",

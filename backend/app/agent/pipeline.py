@@ -40,6 +40,10 @@ def _filter_thinking_block(blk: ThinkingBlock, target_protocol: str) -> Thinking
     - ``redacted_thinking`` 与 ``signature`` 只有 Anthropic 能理解；
     - ``encrypted_content`` / ``reasoning_id`` 只有 OpenAI Responses 能理解；
     - OpenAI Chat 只保留可读思考文本（由 ``reasoning_content`` 承载）。
+
+    注意：``reasoning_id`` 只是推理项的定位标识，单独存在时没有可回放载荷
+    （Responses 必须依赖 ``encrypted_content``），因此仅含 ``reasoning_id``
+    的块会被当作空块丢弃，避免发出无法被上游识别的 reasoning 项。
     """
     signature = blk.signature
     redacted = bool(blk.redacted and blk.redacted_data)

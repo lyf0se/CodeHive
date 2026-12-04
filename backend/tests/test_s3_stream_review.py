@@ -563,6 +563,49 @@ async def test_anthropic_content_block_start_initial_values_and_signature_only_b
     assert blocks[2].text == "初始正文续写正文"
 
 
+@pytest.mark.asyncio
+async def test_signature_only_thinking_roundtrips_from_stream_to_anthropic_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """端到端：流式解析出的空文本 + signature 块必须能原样回放到 Anthropic。"""
+    lines = _sse(
+        {
+            "type": "message_start",
+            "message": {"model": "claude-sonnet-4-5", "usage": {"input_tokens": 5}},
+        },
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "text", "text": "", "signature": "sig-only"},
+        },
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn"},
+            "usage": {"output_tokens": 0},
+        },
+    )
+    events = await _collect(
+        _sample_config("anthropic", "claude-sonnet-4-5"), monkeypatch, lines=lines
+    )
+    end = next(event for event in events if isinstance(event, StreamEnd))
+    assert [(block.thinking, block.signature) for block in end.message.blocks] == [("", "sig-only")]
+
+    llm_messages = convert_to_llm(
+        [AgentMessage.user("问"), end.message],
+        target_provider="anthropic",
+        target_model="claude-sonnet-4-5",
+        target_protocol="anthropic",
+    )
+    # Anthropic 目标下 signature-only 块必须保留，不能被 _filter_thinking_block 丢弃。
+    assistant = llm_messages[-1]
+    assert [(block.thinking, block.signature) for block in assistant.thinking_blocks] == [
+        ("", "sig-only")
+    ]
+
+    replay = _to_anthropic_messages(llm_messages)
+    assert replay[1]["content"] == [{"type": "thinking", "thinking": "", "signature": "sig-only"}]
+
+
 class _TrackingLineIterator:
     """首行后长期无数据，并记录 aclose 是否被显式调用的行迭代器。"""
 
@@ -706,3 +749,26 @@ def test_build_wire_request_headers_are_ascii_encodable() -> None:
     assert "?" in headers["X-Bad"]
     # 真正交给 httpx 时也不应抛 UnicodeEncodeError。
     assert httpx.Headers(headers)["x-bad"].startswith("bad")
+
+
+def test_protocols_build_request_headers_are_ascii_encodable() -> None:
+    """protocols 构建器复用同一 ASCII 兜底，避免孤立代理对打到 httpx。"""
+    from app.ai.protocols import build_request
+
+    wire = build_request(
+        "openai",
+        base_url="https://api.example.com/v1",
+        api_key="sk-test",
+        model="gpt-4o",
+        messages=[{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=128,
+        stream=True,
+        custom_headers={"X-Bad": "bad\ud800header"},
+    )
+
+    assert "\ud800" not in wire.headers["X-Bad"]
+    for key, value in wire.headers.items():
+        assert key.encode("ascii")
+        assert value.encode("ascii")
+    assert httpx.Headers(wire.headers)["x-bad"].startswith("bad")
