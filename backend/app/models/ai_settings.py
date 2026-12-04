@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import Integer, String, Text
+from sqlalchemy import Float, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -30,6 +30,14 @@ class AISettings(Base, TimestampMixin):
     # 模型鉴权方式：api_key / oauth / none
     llm_auth_type: Mapped[str] = mapped_column(String(24), nullable=False, default="api_key")
     llm_api_key: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # OAuth 登录令牌（PKCE / Device Code 流程写入）：与 api_key 同样按本地
+    # 明文规范保存在本机 PostgreSQL；API 只返回掩码提示。
+    llm_oauth_access_token: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    llm_oauth_refresh_token: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    llm_oauth_expires_at: Mapped[float | None] = mapped_column(Float, nullable=True, default=None)
+    llm_oauth_scope: Mapped[str] = mapped_column(String(400), nullable=False, default="")
+    # 登录令牌所属的 OAuth Provider（刷新时据此选择 token 端点）。
+    llm_oauth_provider: Mapped[str] = mapped_column(String(48), nullable=False, default="")
     llm_temperature: Mapped[float] = mapped_column(nullable=False, default=0.1)
     llm_max_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=2048)
     # 按角色覆写的模型路由 JSON 映射（例如 subagent / compaction / planner）

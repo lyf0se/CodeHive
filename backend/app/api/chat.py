@@ -21,6 +21,8 @@ from app.models.enums import MessageRole
 from app.schemas.chat import (
     ApprovePlanRequest,
     ArchivedPurgeOut,
+    BranchOut,
+    BranchRequest,
     ChatAttachmentOut,
     ChatAttachmentUploadIn,
     ChatRequest,
@@ -28,6 +30,7 @@ from app.schemas.chat import (
     ContextStatsOut,
     ConversationModelUpdate,
     ConversationOut,
+    ConversationTreeOut,
     ConversationUpdate,
     InterjectRequest,
     MessageOut,
@@ -221,6 +224,39 @@ async def stream_conversation(
     if run is None or (run.finished and last_seq <= (last_event_id or 0)):
         return _empty_sse_response()
     return _sse_streaming_response(run, last_event_id=last_event_id)
+
+
+@router.get("/conversations/{conversation_id}/tree", response_model=ConversationTreeOut)
+async def conversation_tree_route(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> ConversationTreeOut:
+    """返回会话树的扁平节点列表与当前活跃节点（预览已截断）。"""
+    await workspace_service.get_workspace(db, workspace_id)
+    return ConversationTreeOut(
+        **await chat_service.conversation_tree(db, workspace_id, conversation_id)
+    )
+
+
+@router.post("/conversations/{conversation_id}/branch", response_model=BranchOut)
+async def switch_conversation_branch_route(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    payload: BranchRequest,
+    db: AsyncSession = Depends(get_db),
+) -> BranchOut:
+    """把会话活跃游标切换到指定分支节点，可选生成 branch_summary 摘要。"""
+    await workspace_service.get_workspace(db, workspace_id)
+    return BranchOut(
+        **await chat_service.switch_conversation_branch(
+            db,
+            workspace_id,
+            conversation_id,
+            payload.entry_id,
+            summary=payload.summary,
+        )
+    )
 
 
 @router.post("/conversations/{conversation_id}/approve-plan")

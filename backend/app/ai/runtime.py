@@ -69,7 +69,8 @@ class LLMProfile:
         if auth == "oauth":
             if self.oauth_refresher is not None:
                 return bool(self.base_url and self.model)
-            token = (self.oauth_token or self.api_key or "").strip()
+            # OAuth 模式只认真正的 OAuth 令牌，静态 API Key 不再隐式回退。
+            token = (self.oauth_token or "").strip()
             if not token:
                 return False
             if self.oauth_expires_at is not None and time.time() >= self.oauth_expires_at:

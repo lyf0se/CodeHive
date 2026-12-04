@@ -190,3 +190,36 @@ class WorktreeMergeRequest(BaseModel):
     """将 Worktree 会话改动合入主工作区的请求载荷。"""
 
     cleanup: bool = True
+
+
+class TreeEntryOut(BaseModel):
+    """会话树中的单个节点（预览已截断，仅用于导航展示）。"""
+
+    id: str
+    parent_id: str | None = None
+    kind: str
+    role: str | None = None
+    preview: str = ""
+    created_at: float
+
+
+class ConversationTreeOut(BaseModel):
+    """整棵会话树的扁平节点列表与当前活跃节点。"""
+
+    active_entry_id: str | None = None
+    nodes: list[TreeEntryOut] = Field(default_factory=list)
+
+
+class BranchRequest(BaseModel):
+    """切换到会话树中指定分支节点的请求载荷。"""
+
+    entry_id: str = Field(min_length=1, max_length=64)
+    summary: bool = False
+
+
+class BranchOut(BaseModel):
+    """分支切换结果：目标节点与是否写入了 branch_summary。"""
+
+    conversation_id: uuid.UUID
+    entry_id: str
+    summary_added: bool = False

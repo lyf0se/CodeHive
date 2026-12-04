@@ -15,6 +15,7 @@ from .persist import (
 )
 from .prepare import prepare_chat
 from .stream import stream_answer
+from .tree import conversation_tree, switch_conversation_branch
 from .types import (
     HISTORY_ITEM_CHARS,
     HISTORY_MESSAGES,
@@ -29,6 +30,7 @@ __all__ = [
     "PreparedChat",
     "answer_question",
     "conversation_context",
+    "conversation_tree",
     "delete_conversation",
     "interject",
     "list_conversations",
@@ -38,6 +40,7 @@ __all__ = [
     "rename_conversation",
     "set_conversation_archived",
     "stream_answer",
+    "switch_conversation_branch",
     "trim_history",
     "update_conversation_model",
 ]

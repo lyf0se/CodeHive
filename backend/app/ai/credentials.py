@@ -11,12 +11,29 @@ import inspect
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+from app.core.errors import AppError
 
 if TYPE_CHECKING:
     from app.ai.runtime import AIConfig
 
 TokenRefresher = Callable[[], Awaitable[tuple[str, float | None]] | tuple[str, float | None]]
+
+# 访问令牌到期前提前刷新的默认窗口（秒）。
+OAUTH_REFRESH_SKEW_S = 60.0
+
+
+@dataclass(frozen=True, slots=True)
+class OAuthToken:
+    """一次 OAuth 登录/刷新得到的令牌集合（仅持久化所需字段）。"""
+
+    access_token: str
+    refresh_token: str = ""
+    expires_at: float | None = None
+    scope: str = ""
+    token_type: str = "Bearer"
 
 
 class CredentialProvider(ABC):
@@ -73,7 +90,7 @@ class OAuthTokenProvider(CredentialProvider):
         *,
         expires_at: float | None = None,
         refresher: TokenRefresher | None = None,
-        refresh_skew_s: float = 60.0,
+        refresh_skew_s: float = OAUTH_REFRESH_SKEW_S,
     ) -> None:
         self._access_token = (access_token or "").strip()
         self._expires_at = expires_at
@@ -110,7 +127,17 @@ class OAuthTokenProvider(CredentialProvider):
                     self._expires_at = new_expires_at
 
         if not self._access_token:
-            return {}
+            raise AppError(
+                401,
+                "oauth_token_missing",
+                "OAuth 访问令牌缺失，请先在设置 → AI 模型 中完成 OAuth 登录",
+            )
+        if self._expires_at is not None and time.time() >= self._expires_at:
+            raise AppError(
+                401,
+                "oauth_token_expired",
+                "OAuth 访问令牌已过期且无法自动刷新，请重新登录",
+            )
         return {"Authorization": f"Bearer {self._access_token}"}
 
 
@@ -139,10 +166,11 @@ def resolve_credential_provider(config: AIConfig) -> CredentialProvider:
     ).strip()
     oauth_expires_at = getattr(config, "llm_oauth_expires_at", None)
 
-    if auth_type == "oauth" or oauth_refresher is not None or oauth_token:
-        token = oauth_token or (config.llm_api_key or "").strip()
+    if auth_type == "oauth":
+        # OAuth 模式只认真实登录/持久化得到的令牌，绝不把静态 API Key 当作
+        # Bearer 令牌隐式发送；缺失时由 OAuthTokenProvider 明确报错。
         return OAuthTokenProvider(
-            token,
+            oauth_token,
             expires_at=oauth_expires_at,
             refresher=oauth_refresher,
         )

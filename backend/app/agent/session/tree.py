@@ -245,6 +245,10 @@ class SessionTree:
     def __len__(self) -> int:
         return len(self._entries)
 
+    def has_entry(self, entry_id: str) -> bool:
+        """判断指定节点 ID 是否存在于当前会话树中。"""
+        return str(entry_id or "") in self._by_id
+
     def load_entry(self, entry: SessionEntry) -> None:
         """从存储加载已有节点（保持原 id/seq/parent_id，并将游标推到最新节点）。"""
         if entry.id in self._by_id:

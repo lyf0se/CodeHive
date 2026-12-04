@@ -47,6 +47,7 @@ from .chat.prepare import (
     prepare_chat,
 )
 from .chat.stream import stream_answer
+from .chat.tree import conversation_tree, switch_conversation_branch
 from .chat.tools import (
     CORE_TOOL_NAMES,
     _approval_required,
@@ -98,6 +99,7 @@ __all__ = [
     "answer_question",
     "compact_conversation",
     "conversation_context",
+    "conversation_tree",
     "default_chat_registry",
     "delete_conversation",
     "export_conversation",
@@ -113,6 +115,7 @@ __all__ = [
     "set_conversation_archived",
     "set_conversation_goal",
     "stream_answer",
+    "switch_conversation_branch",
     "trim_history",
     "update_conversation_model",
 ]
