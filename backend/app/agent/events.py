@@ -78,6 +78,26 @@ class ToolExecutionEndEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class ToolsAddedEvent:
+    """本轮新增生效工具（按名称升序）；``tools`` 仅含 name/snippet，不重复完整 Schema。"""
+
+    tools: tuple[dict[str, str], ...] = ()
+    reason: str = ""
+    version: int = 0
+    kind: Literal["tools_added"] = "tools_added"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolsRemovedEvent:
+    """本轮移出生效工具（按名称升序）；字段契约与 ``ToolsAddedEvent`` 一致。"""
+
+    tools: tuple[dict[str, str], ...] = ()
+    reason: str = ""
+    version: int = 0
+    kind: Literal["tools_removed"] = "tools_removed"
+
+
+@dataclass(frozen=True, slots=True)
 class TurnEndEvent:
     turn_index: int
     usage: Usage = field(default_factory=Usage)
@@ -151,6 +171,8 @@ AgentEvent = Union[
     ToolExecutionStartEvent,
     ToolExecutionUpdateEvent,
     ToolExecutionEndEvent,
+    ToolsAddedEvent,
+    ToolsRemovedEvent,
     TurnEndEvent,
     AgentEndEvent,
     ErrorEvent,

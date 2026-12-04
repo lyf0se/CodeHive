@@ -12,9 +12,10 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
+from app.agent.tools.base import ToolDefinition, ToolRegistry
 from app.ai.types import AgentMessage, ImageBlock, LLMMessage, ThinkingBlock, ToolCallBlock
 
 _SAFE_CALL_ID_RE = re.compile(r"[^A-Za-z0-9_-]")
@@ -98,6 +99,114 @@ def normalize_tool_call_id(raw_id: str, *, protocol: str = "openai") -> str:
     prefix_budget = max(8, max_len - len(digest) - 1)
     prefix = (cleaned or "call")[:prefix_budget]
     return f"{prefix}_{digest}"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolDeclaration:
+    """工具自描述的轻量声明：只含提示所需字段，不携带完整参数 Schema。
+
+    ``guidelines`` 只参与系统提示渲染；事件载荷仅取 ``name`` / ``snippet``，
+    避免每轮把完整工具 Schema 重复塞进系统提示或 SSE。
+    """
+
+    name: str
+    snippet: str = ""
+    guidelines: tuple[str, ...] = ()
+
+    def event_payload(self) -> dict[str, str]:
+        """增量事件中的单条工具声明（字段名固定为 name/snippet）。"""
+        return {"name": self.name, "snippet": self.snippet}
+
+
+@dataclass(frozen=True, slots=True)
+class ToolDeclarationDelta:
+    """同一 run 内相邻两次工具声明的增量（按名称升序，空增量表示无变化）。"""
+
+    added: tuple[ToolDeclaration, ...] = ()
+    removed: tuple[ToolDeclaration, ...] = ()
+    reason: str = ""
+    initialized: bool = False
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.added or self.removed)
+
+
+def _declaration_snippet(tool: ToolDefinition) -> str:
+    """取工具自描述摘要；缺失时退回首行 description，保证提示不出现空条目。"""
+    snippet = str(tool.prompt_snippet or "").strip()
+    if snippet:
+        return snippet
+    first_line = str(tool.description or "").strip().splitlines()
+    return first_line[0].strip()[:160] if first_line else ""
+
+
+def collect_tool_declarations(
+    registry: ToolRegistry,
+    allowed_tools: Sequence[str] | None = None,
+) -> tuple[ToolDeclaration, ...]:
+    """按当前生效工具集收集声明，并按工具名升序固定顺序（缓存友好）。"""
+    declarations: list[ToolDeclaration] = []
+    for name in registry.effective_names(allowed_tools):
+        tool = registry.get(name)
+        if tool is None:
+            continue
+        declarations.append(
+            ToolDeclaration(
+                name=tool.name,
+                snippet=_declaration_snippet(tool),
+                guidelines=tuple(tool.prompt_guidelines),
+            )
+        )
+    return tuple(declarations)
+
+
+class ToolDeclarationTracker:
+    """记录上一轮工具声明，检测同一 run 内的工具集变化并生成稳定增量。"""
+
+    def __init__(self) -> None:
+        self._declarations: tuple[ToolDeclaration, ...] = ()
+        self._initialized = False
+        self._version = 0
+
+    @property
+    def version(self) -> int:
+        """工具声明版本号：首次快照为 1，之后每次集合变化递增。"""
+        return self._version
+
+    @property
+    def initialized(self) -> bool:
+        return self._initialized
+
+    def snapshot(self) -> tuple[ToolDeclaration, ...]:
+        return self._declarations
+
+    def update(
+        self,
+        declarations: Sequence[ToolDeclaration],
+        *,
+        reason: str = "",
+    ) -> ToolDeclarationDelta:
+        """提交本轮声明；首次调用只建立基线，不产生增量事件。"""
+        current = tuple(sorted(declarations, key=lambda item: item.name))
+        previous = self._declarations
+        self._declarations = current
+        if not self._initialized:
+            self._initialized = True
+            self._version = 1
+            return ToolDeclarationDelta(reason=reason, initialized=True)
+        prev_by_name = {item.name: item for item in previous}
+        curr_by_name = {item.name: item for item in current}
+        added_names = sorted(curr_by_name.keys() - prev_by_name.keys())
+        removed_names = sorted(prev_by_name.keys() - curr_by_name.keys())
+        delta = ToolDeclarationDelta(
+            added=tuple(curr_by_name[name] for name in added_names),
+            removed=tuple(prev_by_name[name] for name in removed_names),
+            reason=reason,
+        )
+        if delta.changed:
+            self._version += 1
+        return delta
 
 
 if TYPE_CHECKING:
