@@ -14,7 +14,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/Button";
 import { Input, Label } from "@/components/ui/Field";
-import { useI18n } from "@/i18n";
+import { useI18n, type Locale } from "@/i18n";
 import { api } from "@/lib/api";
 import type {
   OAuthDeviceStart,
@@ -105,12 +105,73 @@ function safeExternalUrl(value: string | null | undefined): string | null {
   }
 }
 
+/** PKCE 授权码输入在本地解析失败的原因。 */
+type PkceCodeErrorReason = "invalidUrl" | "missingCode" | "stateMismatch";
+
+/**
+ * 本地解析错误文案。
+ * 本次收口仅允许改动本组件文件，无法在 i18n 资源中新增键，
+ * 因此按当前语言在这里给出可读提示，避免直接把解析异常抛给用户。
+ */
+const PKCE_CODE_ERROR_TEXT: Record<Locale, Record<PkceCodeErrorReason, string>> = {
+  zh: {
+    invalidUrl: "回调地址无法解析，请粘贴完整的回调页地址或直接粘贴授权码",
+    missingCode: "回调地址中缺少 code 参数，请确认复制的是完整的回调页地址",
+    stateMismatch: "回调地址中的 state 与当前登录会话不匹配，请重新发起登录",
+  },
+  en: {
+    invalidUrl:
+      "The callback URL could not be parsed. Paste the full callback page URL or the authorization code directly.",
+    missingCode:
+      "The callback URL does not contain a code parameter. Make sure you copied the complete callback page URL.",
+    stateMismatch:
+      "The state in the callback URL does not match this sign-in session. Start a new sign-in.",
+  },
+};
+
+/** 判断输入是否形如带 scheme 的绝对 URL。 */
+function looksLikeAbsoluteUrl(value: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(value);
+}
+
+/**
+ * 解析 PKCE 授权码输入：
+ * - 纯授权码原样返回；
+ * - 完整回调 URL（http/https）提取 `code`，若 URL 携带 `state`
+ *   则与本次登录会话的 state 校验，避免把其他会话的回调误交上来。
+ */
+function parsePkceCodeInput(
+  raw: string,
+  expectedState: string,
+): { ok: true; code: string } | { ok: false; reason: PkceCodeErrorReason } {
+  const value = raw.trim();
+  if (!value) return { ok: false, reason: "missingCode" };
+  if (!looksLikeAbsoluteUrl(value)) return { ok: true, code: value };
+
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return { ok: false, reason: "invalidUrl" };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, reason: "invalidUrl" };
+  }
+  const code = (parsed.searchParams.get("code") ?? "").trim();
+  if (!code) return { ok: false, reason: "missingCode" };
+  const state = parsed.searchParams.get("state");
+  if (state !== null && expectedState && state !== expectedState) {
+    return { ok: false, reason: "stateMismatch" };
+  }
+  return { ok: true, code };
+}
+
 /**
  * OAuth 登录区：展示供应商、Device Code 轮询与 PKCE 授权码两种流程，
  * 并显示后端持久化令牌的掩码状态。仅在 LLM 鉴权方式为 oauth 时挂载。
  */
 export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: string }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const queryClient = useQueryClient();
 
   const providersQuery = useQuery({
@@ -131,6 +192,12 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
   const [device, setDevice] = useState<DeviceSession | null>(null);
   const [pkce, setPkce] = useState<PkceSession | null>(null);
   const [authCode, setAuthCode] = useState("");
+  /** 授权码输入的本地解析错误（不消费 state，可修正后重试）。 */
+  const [codeError, setCodeError] = useState<PkceCodeErrorReason | null>(null);
+  // 发起失败的本地快照：只在错误所属纪元仍是当前纪元时写入，
+  // 避免 react-query 为旧请求保留的错误状态覆盖新流程。
+  const [deviceStartError, setDeviceStartError] = useState<string | null>(null);
+  const [pkceStartError, setPkceStartError] = useState<string | null>(null);
   /** 到期展示的轻量时间基准，随状态轮询同步推进。 */
   const [statusNow, setStatusNow] = useState(() => Date.now());
 
@@ -201,12 +268,16 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
   const startDevice = useMutation({
     mutationFn: ({ providerId }: SessionMutationVars) =>
       api.oauthDeviceStart({ provider: providerId }),
+    onMutate: () => {
+      setDeviceStartError(null);
+    },
     onSuccess: (start, { providerId, epoch }) => {
       if (!mountedRef.current || epoch !== epochRef.current) return;
       if (providerId !== selectedIdRef.current) return;
       activeDeviceRef.current = start.device_code;
       setPkce(null);
       setAuthCode("");
+      setCodeError(null);
       setDevice({
         providerId,
         start,
@@ -215,16 +286,26 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
         deadline: Date.now() + normalizeInterval(start.expires_in, 900) * 1000,
       });
     },
+    onError: (error, { providerId, epoch }) => {
+      // 过期请求的迟到错误不得写状态或提示。
+      if (!mountedRef.current || epoch !== epochRef.current) return;
+      if (providerId !== selectedIdRef.current) return;
+      setDeviceStartError(errorText(error));
+    },
   });
 
   const startPkce = useMutation({
     mutationFn: ({ providerId }: SessionMutationVars) =>
       api.oauthPkceStart({ provider: providerId }),
+    onMutate: () => {
+      setPkceStartError(null);
+    },
     onSuccess: (start, { providerId, epoch }) => {
       if (!mountedRef.current || epoch !== epochRef.current) return;
       if (providerId !== selectedIdRef.current) return;
       clearDevice();
       setAuthCode("");
+      setCodeError(null);
       setPkce({ providerId, start, authorized: false, invalidated: false });
       // noopener 下部分浏览器会返回 null，因此不以返回值判断弹窗是否成功；
       // 授权页未能自动打开时，用户仍可通过面板内的链接手动进入。
@@ -233,6 +314,11 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
       if (authorizeUrl) {
         window.open(authorizeUrl, "_blank", "noopener,noreferrer");
       }
+    },
+    onError: (error, { providerId, epoch }) => {
+      if (!mountedRef.current || epoch !== epochRef.current) return;
+      if (providerId !== selectedIdRef.current) return;
+      setPkceStartError(errorText(error));
     },
   });
 
@@ -280,10 +366,38 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
     setDevice(null);
     setPkce(null);
     setAuthCode("");
+    setCodeError(null);
+    setDeviceStartError(null);
+    setPkceStartError(null);
     resetStartDevice();
     resetStartPkce();
     resetExchangePkce();
   }, [resetStartDevice, resetStartPkce, resetExchangePkce]);
+
+  /** 清空 PKCE 会话与授权码输入；取消、关闭与重试共用。 */
+  const clearPkce = useCallback(() => {
+    setPkce(null);
+    setAuthCode("");
+    setCodeError(null);
+    setPkceStartError(null);
+    resetExchangePkce();
+  }, [resetExchangePkce]);
+
+  /** 取消/关闭 Device 流程：递增纪元，使在途发起请求与迟到错误全部失效。 */
+  const cancelDevice = useCallback(() => {
+    epochRef.current += 1;
+    activeDeviceRef.current = null;
+    setDevice(null);
+    setDeviceStartError(null);
+    resetStartDevice();
+  }, [resetStartDevice]);
+
+  /** 取消/关闭 PKCE 流程：递增纪元，迟到的兑换回调不得写回新会话。 */
+  const cancelPkce = useCallback(() => {
+    epochRef.current += 1;
+    clearPkce();
+    resetStartPkce();
+  }, [clearPkce, resetStartPkce]);
 
   // 响应外部 preferredProvider 变化：指向已配置且不同于当前选中的供应商时切换并重置流程。
   // 初始挂载由上方默认选中逻辑处理，这里只处理挂载后的外部变更。
@@ -410,6 +524,27 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
   const statusProviderLabel =
     providers.find((item) => item.id === status?.provider)?.label || status?.provider || "";
 
+  // mutation 的 error 状态本身不受纪元守卫控制，发起失败统一写入经纪元过滤的本地状态，
+  // 避免取消/关闭/重试后旧请求的迟到失败覆盖新流程。
+  /** 提交授权码：先本地解析完整回调 URL，再以当前会话 state 兑换令牌。 */
+  const submitPkceCode = () => {
+    if (!pkce || exchangePkce.isPending) return;
+    const parsed = parsePkceCodeInput(authCode, pkce.start.state);
+    if (!parsed.ok) {
+      setCodeError(parsed.reason);
+      return;
+    }
+    setCodeError(null);
+    exchangePkce.mutate({
+      providerId: pkce.providerId,
+      epoch: epochRef.current,
+      code: parsed.code,
+      codeVerifier: pkce.start.code_verifier,
+      redirectUri: pkce.start.redirect_uri,
+      state: pkce.start.state,
+    });
+  };
+
   const renderDevicePanel = (provider: OAuthProviderView) => {
     if (!device || device.providerId !== provider.id) {
       return (
@@ -426,9 +561,9 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
             <Smartphone className="h-3.5 w-3.5" />
             {startDevice.isPending ? t("ai.oauthDeviceStarting") : t("ai.oauthDeviceStart")}
           </Button>
-          {startDevice.error ? (
+          {deviceStartError ? (
             <p data-testid="oauth-device-start-error" className="text-[11.5px] text-rose">
-              {t("ai.oauthDeviceStartFailed")} · {errorText(startDevice.error)}
+              {t("ai.oauthDeviceStartFailed")} · {deviceStartError}
             </p>
           ) : null}
         </div>
@@ -558,7 +693,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
               data-testid="oauth-device-cancel-btn"
               size="sm"
               variant="secondary"
-              onClick={() => clearDevice()}
+              onClick={() => cancelDevice()}
             >
               <X className="h-3.5 w-3.5" />
               {t("ai.oauthCancel")}
@@ -571,7 +706,9 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
               variant="secondary"
               loading={startDevice.isPending}
               onClick={() => {
-                startDevice.reset();
+                // 重试视为全新会话：先递增纪元并清空旧流程，再以新纪元发起，
+                // 旧请求的迟到响应与错误一律被守卫丢弃。
+                cancelDevice();
                 startDevice.mutate({ providerId: provider.id, epoch: epochRef.current });
               }}
             >
@@ -584,15 +721,15 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
               data-testid="oauth-device-close-btn"
               size="sm"
               variant="ghost"
-              onClick={() => clearDevice()}
+              onClick={() => cancelDevice()}
             >
               {t("common.close")}
             </Button>
           ) : null}
         </div>
-        {startDevice.error ? (
+        {deviceStartError ? (
           <p data-testid="oauth-device-start-error" className="text-[11.5px] text-rose">
-            {t("ai.oauthDeviceStartFailed")} · {errorText(startDevice.error)}
+            {t("ai.oauthDeviceStartFailed")} · {deviceStartError}
           </p>
         ) : null}
       </div>
@@ -615,9 +752,9 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
             <ShieldCheck className="h-3.5 w-3.5" />
             {startPkce.isPending ? t("ai.oauthPkceStarting") : t("ai.oauthPkceStart")}
           </Button>
-          {startPkce.error ? (
+          {pkceStartError ? (
             <p data-testid="oauth-pkce-start-error" className="text-[11.5px] text-rose">
-              {t("ai.oauthPkceStartFailed")} · {errorText(startPkce.error)}
+              {t("ai.oauthPkceStartFailed")} · {pkceStartError}
             </p>
           ) : null}
         </div>
@@ -668,10 +805,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
               data-testid="oauth-pkce-close-btn"
               size="sm"
               variant="ghost"
-              onClick={() => {
-                setPkce(null);
-                setAuthCode("");
-              }}
+              onClick={() => cancelPkce()}
             >
               {t("common.close")}
             </Button>
@@ -692,7 +826,10 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
                 variant="primary"
                 loading={startPkce.isPending}
                 onClick={() => {
-                  exchangePkce.reset();
+                  // 旧 state 已被消费：清空会话并递增纪元后再重新发起，
+                  // 旧兑换请求的迟到回调不会污染新会话。
+                  clearPkce();
+                  epochRef.current += 1;
                   startPkce.mutate({ providerId: provider.id, epoch: epochRef.current });
                 }}
               >
@@ -703,11 +840,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
                 data-testid="oauth-pkce-close-btn"
                 size="sm"
                 variant="ghost"
-                onClick={() => {
-                  setPkce(null);
-                  setAuthCode("");
-                  exchangePkce.reset();
-                }}
+                onClick={() => cancelPkce()}
               >
                 {t("common.close")}
               </Button>
@@ -721,12 +854,24 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
                 data-testid="oauth-pkce-code-input"
                 aria-label={t("ai.oauthPkceCodeLabel")}
                 value={authCode}
-                onChange={(event) => setAuthCode(event.target.value)}
+                onChange={(event) => {
+                  setAuthCode(event.target.value);
+                  if (codeError) setCodeError(null);
+                }}
                 placeholder={t("ai.oauthPkceCodePlaceholder")}
                 className="font-mono text-[13px]"
                 autoComplete="off"
                 spellCheck={false}
               />
+              {codeError ? (
+                <p
+                  data-testid="oauth-pkce-code-error"
+                  role="alert"
+                  className="mt-1 text-[11.5px] text-rose"
+                >
+                  {PKCE_CODE_ERROR_TEXT[locale][codeError]}
+                </p>
+              ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button
@@ -735,16 +880,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
                 variant="primary"
                 disabled={!authCode.trim()}
                 loading={exchangePkce.isPending}
-                onClick={() =>
-                  exchangePkce.mutate({
-                    providerId: pkce.providerId,
-                    epoch: epochRef.current,
-                    code: authCode.trim(),
-                    codeVerifier: pkce.start.code_verifier,
-                    redirectUri: pkce.start.redirect_uri,
-                    state: pkce.start.state,
-                  })
-                }
+                onClick={submitPkceCode}
               >
                 <Check className="h-3.5 w-3.5" />
                 {exchangePkce.isPending ? t("ai.oauthPkceExchanging") : t("ai.oauthPkceExchange")}
@@ -753,11 +889,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
                 data-testid="oauth-pkce-cancel-btn"
                 size="sm"
                 variant="secondary"
-                onClick={() => {
-                  setPkce(null);
-                  setAuthCode("");
-                  exchangePkce.reset();
-                }}
+                onClick={() => cancelPkce()}
               >
                 {t("ai.oauthCancel")}
               </Button>

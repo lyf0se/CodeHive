@@ -710,3 +710,194 @@ describe("OAuthLoginSection · 竞态与外部状态同步", () => {
   });
 });
 
+describe("OAuthLoginSection · 回调地址解析与迟到错误隔离", () => {
+  it("粘贴完整回调 URL 时提取 code，并以当前会话 state 兑换", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    mockedPkceStart.mockResolvedValue(PKCE_START);
+    mockedPkceExchange.mockResolvedValue({ status: "authorized", provider: "openai" });
+
+    renderSection("openai");
+    fireEvent.click(await screen.findByTestId("oauth-pkce-start-btn"));
+    fireEvent.change(await screen.findByTestId("oauth-pkce-code-input"), {
+      target: {
+        value: "http://localhost:1455/auth/callback?code=parsed-code&state=state-1",
+      },
+    });
+    fireEvent.click(screen.getByTestId("oauth-pkce-exchange-btn"));
+
+    await waitFor(() =>
+      expect(mockedPkceExchange).toHaveBeenCalledWith({
+        provider: "openai",
+        code: "parsed-code",
+        code_verifier: "verifier-1",
+        redirect_uri: "http://localhost:1455/auth/callback",
+        state: "state-1",
+      }),
+    );
+    expect(await screen.findByTestId("oauth-pkce-authorized")).toBeInTheDocument();
+  });
+
+  it("回调 URL 的 state 与会话不一致时给出可读错误且不发起兑换", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    mockedPkceStart.mockResolvedValue(PKCE_START);
+
+    renderSection("openai");
+    fireEvent.click(await screen.findByTestId("oauth-pkce-start-btn"));
+    fireEvent.change(await screen.findByTestId("oauth-pkce-code-input"), {
+      target: {
+        value: "http://localhost:1455/auth/callback?code=someone-else&state=state-other",
+      },
+    });
+    fireEvent.click(screen.getByTestId("oauth-pkce-exchange-btn"));
+
+    expect(await screen.findByTestId("oauth-pkce-code-error")).toHaveTextContent(
+      "回调地址中的 state 与当前登录会话不匹配",
+    );
+    expect(mockedPkceExchange).not.toHaveBeenCalled();
+    // 解析失败不消费 state：输入框仍在，可修正后继续兑换。
+    expect(screen.getByTestId("oauth-pkce-code-input")).toBeInTheDocument();
+    expect(screen.queryByTestId("oauth-pkce-invalidated")).not.toBeInTheDocument();
+  });
+
+  it("非法回调 URL 与缺少 code 的回调地址分别给出可读错误", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    mockedPkceStart.mockResolvedValue(PKCE_START);
+
+    renderSection("openai");
+    fireEvent.click(await screen.findByTestId("oauth-pkce-start-btn"));
+
+    const input = await screen.findByTestId("oauth-pkce-code-input");
+    fireEvent.change(input, {
+      target: { value: "http://[::1/auth/callback?code=broken" },
+    });
+    fireEvent.click(screen.getByTestId("oauth-pkce-exchange-btn"));
+    expect(await screen.findByTestId("oauth-pkce-code-error")).toHaveTextContent(
+      "回调地址无法解析",
+    );
+
+    // 修改输入会清空上一次的本地错误。
+    fireEvent.change(input, {
+      target: { value: "https://callback.example/auth?state=state-1" },
+    });
+    expect(screen.queryByTestId("oauth-pkce-code-error")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("oauth-pkce-exchange-btn"));
+    expect(await screen.findByTestId("oauth-pkce-code-error")).toHaveTextContent(
+      "回调地址中缺少 code 参数",
+    );
+    expect(mockedPkceExchange).not.toHaveBeenCalled();
+  });
+
+  it("切换供应商并重新发起后，旧 Device 发起请求的迟到失败不会污染新流程", async () => {
+    vi.useFakeTimers();
+    let rejectFirst!: (error: Error) => void;
+    mockedDeviceStart
+      .mockImplementationOnce(
+        () =>
+          new Promise<OAuthDeviceStart>((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockResolvedValue(DEVICE_START);
+    mockedDevicePoll.mockResolvedValue({ status: "pending", provider: "github-copilot" });
+
+    renderSection("github-copilot");
+    await flush();
+    fireEvent.click(screen.getByTestId("oauth-device-start-btn"));
+    await flush();
+
+    // 第一个请求仍在途时切换供应商（推进纪元），再切回并重新发起。
+    fireEvent.click(screen.getByTestId("oauth-provider-openai"));
+    await flush();
+    fireEvent.click(screen.getByTestId("oauth-provider-github-copilot"));
+    await flush();
+    fireEvent.click(screen.getByTestId("oauth-device-start-btn"));
+    await flush();
+
+    expect(mockedDeviceStart).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("oauth-user-code")).toHaveTextContent("ABCD-1234");
+
+    // 旧请求迟到失败：不得显示错误，也不得覆盖新流程。
+    await act(async () => {
+      rejectFirst(new Error("stale device boom"));
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(screen.queryByTestId("oauth-device-start-error")).not.toBeInTheDocument();
+    expect(screen.getByTestId("oauth-device-panel")).toBeInTheDocument();
+    expect(screen.getByTestId("oauth-user-code")).toHaveTextContent("ABCD-1234");
+  });
+
+  it("旧的 PKCE 发起请求迟到失败，不会出现在后续空闲面板", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    let rejectFirst!: (error: Error) => void;
+    mockedPkceStart
+      .mockImplementationOnce(
+        () =>
+          new Promise<OAuthPkceStart>((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockResolvedValue(PKCE_START);
+
+    renderSection("openai");
+    fireEvent.click(await screen.findByTestId("oauth-pkce-start-btn"));
+
+    // 第一个请求在途时切到 Device 供应商再切回，最后重新发起并成功。
+    fireEvent.click(screen.getByTestId("oauth-provider-github-copilot"));
+    expect(await screen.findByTestId("oauth-device-start-btn")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("oauth-provider-openai"));
+    fireEvent.click(await screen.findByTestId("oauth-pkce-start-btn"));
+    expect(await screen.findByTestId("oauth-pkce-panel")).toBeInTheDocument();
+
+    // 旧请求迟到失败后关闭当前会话：回到空闲面板时必须保持干净。
+    await act(async () => {
+      rejectFirst(new Error("stale pkce boom"));
+      await Promise.resolve();
+    });
+    fireEvent.click(screen.getByTestId("oauth-pkce-cancel-btn"));
+
+    expect(
+      await screen.findByTestId("oauth-pkce-start-btn"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("oauth-pkce-start-error")).not.toBeInTheDocument();
+  });
+
+  it("取消并重新发起后，旧 PKCE 兑换请求的迟到失败不会标记新会话失效", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    mockedPkceStart
+      .mockResolvedValueOnce(PKCE_START)
+      .mockResolvedValue({ ...PKCE_START, state: "state-2" });
+    let rejectExchange!: (error: Error) => void;
+    mockedPkceExchange.mockImplementationOnce(
+      () =>
+        new Promise<OAuthExchangeOut>((_resolve, reject) => {
+          rejectExchange = reject;
+        }),
+    );
+
+    renderSection("openai");
+    fireEvent.click(await screen.findByTestId("oauth-pkce-start-btn"));
+    fireEvent.change(await screen.findByTestId("oauth-pkce-code-input"), {
+      target: { value: "first-code" },
+    });
+    fireEvent.click(screen.getByTestId("oauth-pkce-exchange-btn"));
+    await waitFor(() => expect(mockedPkceExchange).toHaveBeenCalledTimes(1));
+
+    // 兑换在途时取消，再重新发起新的 PKCE 会话（新 state）。
+    fireEvent.click(screen.getByTestId("oauth-pkce-cancel-btn"));
+    fireEvent.click(await screen.findByTestId("oauth-pkce-start-btn"));
+    expect(await screen.findByTestId("oauth-pkce-code-input")).toBeInTheDocument();
+
+    // 旧兑换请求迟到失败：不得把新会话标记为失效。
+    await act(async () => {
+      rejectExchange(new Error("stale exchange boom"));
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByTestId("oauth-pkce-invalidated")).not.toBeInTheDocument();
+    expect(screen.getByTestId("oauth-pkce-code-input")).toBeInTheDocument();
+    expect(screen.queryByTestId("oauth-pkce-code-error")).not.toBeInTheDocument();
+  });
+});
+

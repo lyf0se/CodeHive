@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { GitBranch, RefreshCw, X } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -88,6 +88,7 @@ export function ConversationTreePanel({
   onClose,
   onSwitched,
   isSessionCurrent,
+  onSwitchPendingChange,
 }: {
   workspaceId: string;
   conversationId: string;
@@ -101,6 +102,8 @@ export function ConversationTreePanel({
    * 面板会因 key 变化而卸载重挂，迟到的切换回调只能通过该回调感知“已换会话”。
    */
   isSessionCurrent?: () => boolean;
+  /** 切换请求进出在途态时通知父组件，用于阻断发送、自动出队与切换类快捷键。 */
+  onSwitchPendingChange?: (pending: boolean) => void;
 }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
@@ -151,6 +154,11 @@ export function ConversationTreePanel({
       await queryClient.invalidateQueries({
         queryKey: ["conversation-tree", workspaceId, conversationId],
       });
+      // 分支切换会改写当前分支的消息视图与上下文占用，必须同步失效
+      // AiPanel 依赖的 context 查询，否则头部统计仍停留在旧分支。
+      await queryClient.invalidateQueries({
+        queryKey: ["context", workspaceId, conversationId],
+      });
       onSwitched(result.conversation_id || conversationId);
     },
     onError: (error: unknown, _input, context) => {
@@ -161,6 +169,20 @@ export function ConversationTreePanel({
       toast.error(message);
     },
   });
+
+  // 切换在途态上抛：父组件据此暂停发送、队列自动出队与切换类快捷键。
+  // 回调存进 ref，避免父组件传入新函数导致重复通知；卸载时复位，防止状态卡死。
+  const switchPendingCallbackRef = useRef(onSwitchPendingChange);
+  switchPendingCallbackRef.current = onSwitchPendingChange;
+  useEffect(() => {
+    switchPendingCallbackRef.current?.(switchMutation.isPending);
+  }, [switchMutation.isPending]);
+  useEffect(
+    () => () => {
+      switchPendingCallbackRef.current?.(false);
+    },
+    [],
+  );
 
   const selectNode = (node: ConversationTreeNode) => {
     setSwitchError(null);

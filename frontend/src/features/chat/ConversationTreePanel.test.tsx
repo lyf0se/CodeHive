@@ -55,6 +55,7 @@ function renderPanel(
     onSwitched?: (id: string) => void;
     onClose?: () => void;
     isSessionCurrent?: () => boolean;
+    onSwitchPendingChange?: (pending: boolean) => void;
   } = {},
 ) {
   const client = new QueryClient({
@@ -74,6 +75,7 @@ function renderPanel(
         open
         disabled={props.disabled}
         isSessionCurrent={overrides.isSessionCurrent}
+        onSwitchPendingChange={overrides.onSwitchPendingChange}
         onClose={onClose}
         onSwitched={onSwitched}
       />
@@ -88,6 +90,7 @@ function renderPanel(
   );
   return {
     ...view,
+    client,
     onSwitched,
     onClose,
     // 复用同一 QueryClient，模拟会话在确认框打开后进入生成态。
@@ -461,5 +464,74 @@ describe("ConversationTreePanel", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
     expect(onSwitched).toHaveBeenCalledWith("conv-1");
+  });
+
+  it("切换成功后同时失效会话树与 context 查询，刷新分支视图", async () => {
+    const user = userEvent.setup();
+    const treeSpy = vi.spyOn(api, "getConversationTree").mockResolvedValue({
+      active_entry_id: "root",
+      nodes: makeNodes(),
+    });
+    vi.spyOn(api, "switchConversationBranch").mockResolvedValue({
+      conversation_id: "conv-1",
+      entry_id: "a2",
+      summary_added: false,
+    });
+    vi.spyOn(toast, "success").mockImplementation(() => "1");
+    const { client } = renderPanel();
+
+    // 预置 context 查询缓存：切换分支会改写当前分支的消息视图与上下文占用。
+    client.setQueryData(["context", "ws-1", "conv-1"], { used: 10, limit: 1000 });
+    expect(client.getQueryState(["context", "ws-1", "conv-1"])?.isInvalidated).toBe(false);
+    expect(treeSpy).toHaveBeenCalledTimes(1);
+
+    await user.click(await screen.findByText("第二个回答"));
+    await user.click(screen.getByRole("button", { name: "切换分支" }));
+
+    // context 查询无观察者，失效标记会保留；会话树查询会被重新拉取。
+    await waitFor(() => {
+      expect(client.getQueryState(["context", "ws-1", "conv-1"])?.isInvalidated).toBe(true);
+    });
+    await waitFor(() => {
+      expect(treeSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it("切换请求在途态上抛给父组件，结束后复位", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, "getConversationTree").mockResolvedValue({
+      active_entry_id: "root",
+      nodes: makeNodes(),
+    });
+    const gate = deferred<{
+      conversation_id: string;
+      entry_id: string;
+      summary_added: boolean;
+    }>();
+    vi.spyOn(api, "switchConversationBranch").mockImplementation(() => gate.promise);
+    vi.spyOn(toast, "success").mockImplementation(() => "1");
+    const onSwitchPendingChange = vi.fn();
+    renderPanel({ onSwitchPendingChange });
+
+    await user.click(await screen.findByText("第二个回答"));
+    await user.click(screen.getByRole("button", { name: "切换分支" }));
+
+    // 提交期间父组件必须收到 true，才能阻断发送、自动出队与切换类快捷键。
+    await waitFor(() => {
+      expect(onSwitchPendingChange).toHaveBeenLastCalledWith(true);
+    });
+
+    await act(async () => {
+      gate.resolve({
+        conversation_id: "conv-1",
+        entry_id: "a2",
+        summary_added: false,
+      });
+      await gate.promise;
+    });
+
+    await waitFor(() => {
+      expect(onSwitchPendingChange).toHaveBeenLastCalledWith(false);
+    });
   });
 });

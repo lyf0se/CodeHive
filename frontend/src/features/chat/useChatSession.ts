@@ -251,7 +251,20 @@ function toPendingChatInteraction(
  * Conversation state shared by the AI side panel. Kept out of the component so
  * the panel can be unmounted/re-mounted without losing the thread identity.
  */
-export function useChatSession(workspaceId?: string, activePath?: string) {
+export interface ChatSessionOptions {
+  /**
+   * 分支切换请求在途时为 true：阻断新发送与排队消息自动出队，
+   * 避免切换尚未落地时把消息写到旧分支上。
+   */
+  blockSend?: boolean;
+}
+
+export function useChatSession(
+  workspaceId?: string,
+  activePath?: string,
+  options: ChatSessionOptions = {},
+) {
+  const blockSend = options.blockSend ?? false;
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const [messages, setMessages] = useState<UiMessage[]>([]);
@@ -1317,16 +1330,19 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
   };
 
   // 回答生成中继续输入：先入队，当前流结束后自动发送下一条（手工停止后暂停自动出队）。
+  // 分支切换在途时同样暂停出队，避免把排队消息发送到即将被替换的分支。
   useEffect(() => {
-    if (pending || queuePaused || !workspaceId || !queued.length) return;
+    if (blockSend || pending || queuePaused || !workspaceId || !queued.length) return;
     const next = queued[0];
     updateCurrentQueue((items) => items.filter((item) => item.id !== next.id));
     void runStream(next.text);
     // runStream 读取当前渲染的最新状态，队列由 pending/queued 驱动。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pending, queuePaused, queued, workspaceId, currentQueueKey]);
+  }, [blockSend, pending, queuePaused, queued, workspaceId, currentQueueKey]);
 
   const send = async (override?: string, opts?: { includeAttachments?: boolean }) => {
+    // 分支切换提交期间不接受新消息，避免与切换后的消息视图竞争。
+    if (blockSend) return;
     const text = (override ?? input).trim();
     const useAttachments = override === undefined || Boolean(opts?.includeAttachments);
     const pendingAttachments = useAttachments ? attachments : [];

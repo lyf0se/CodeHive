@@ -106,6 +106,8 @@ export function AiPanel({
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [treeOpen, setTreeOpen] = useState(false);
+  // 会话树分支切换请求是否在途：用于阻断发送、队列自动出队与切换类快捷键。
+  const [treeSwitching, setTreeSwitching] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [skillDetail, setSkillDetail] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null);
@@ -178,6 +180,8 @@ export function AiPanel({
 
   // 发送时处理：胶囊模式优先分派，同时兼容内联指令
   const handleSend = () => {
+    // 分支切换提交期间禁止发送：既避免切换竞争，也避免胶囊模式先产生副作用。
+    if (treeSwitchingRef.current) return;
     const trimmed = input.trim();
 
     if (attachments.length > 0 && effectiveSupportsVision === false) {
@@ -392,12 +396,15 @@ export function AiPanel({
     interaction,
     resolveInteraction,
     approvePlan,
-  } = useChatSession(workspaceId, activePath);
+  } = useChatSession(workspaceId, activePath, { blockSend: treeSwitching });
 
   // 当前会话身份：会话树切换的迟到回调据此判断是否仍然属于同一会话。
   const sessionKey = `${workspaceId}:${conversationId ?? ""}`;
   const sessionKeyRef = useRef(sessionKey);
   sessionKeyRef.current = sessionKey;
+  // 切换在途镜像：事件监听器与快捷键派发读取最新值，无需重注册。
+  const treeSwitchingRef = useRef(treeSwitching);
+  treeSwitchingRef.current = treeSwitching;
 
   // Esc Esc 停止生成（与参考实现一致：两次 Esc 间隔小于 800ms）。
   useEffect(() => {
@@ -798,7 +805,11 @@ export function AiPanel({
     onSuccess: (_data, id) => {
       toast.success(t("chat.archived"));
       setOpenTabs((tabs) => tabs.filter((tab) => tab.id !== id));
-      if (id === conversationId) startNewSession();
+      if (id === conversationId) {
+        // 归档当前会话后已无树可导航，同步收起会话树入口。
+        setTreeOpen(false);
+        startNewSession();
+      }
       queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
     },
     onError: (error: Error) =>
@@ -938,6 +949,8 @@ export function AiPanel({
       if (remaining.length) {
         void switchTab(remaining[remaining.length - 1].id);
       } else {
+        // 关闭最后一个标签后回到空态，会话树入口一并收起。
+        setTreeOpen(false);
         startNewSession();
       }
     }
@@ -963,6 +976,16 @@ export function AiPanel({
   useEffect(() => {
     const handler = (event: Event) => {
       const command = (event as CustomEvent<string>).detail;
+      // 分支切换在途时，所有会改变当前会话的快捷键一律不响应，避免切换结果错位。
+      if (
+        treeSwitchingRef.current &&
+        (command === "newConversation" ||
+          command === "archiveConversation" ||
+          command === "forkConversation" ||
+          command === "closeTab")
+      ) {
+        return;
+      }
       if (command === "newConversation") {
         handleNewSessionRef.current();
         return;
@@ -1188,6 +1211,7 @@ export function AiPanel({
           isSessionCurrent={() =>
             sessionKeyRef.current === `${workspaceId}:${conversationId}`
           }
+          onSwitchPendingChange={setTreeSwitching}
           onClose={() => setTreeOpen(false)}
           onSwitched={(id) => {
             // 双保险：父组件再次确认仍停留在发起切换的会话。
@@ -1316,7 +1340,11 @@ export function AiPanel({
           onOpenConversation: async (id) => {
             await openConversation(id);
           },
-          onSend: send,
+          onSend: (...args: Parameters<typeof send>) => {
+            // 空态建议卡片的发送同样受分支切换在途态阻断。
+            if (treeSwitchingRef.current) return Promise.resolve();
+            return send(...args);
+          },
         }}
       />
 

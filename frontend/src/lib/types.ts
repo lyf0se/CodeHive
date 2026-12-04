@@ -290,6 +290,12 @@ export interface ChatMessage {
   agent_run_id?: string | null;
   run_status?: string | null;
   created_at: string;
+  /** 消息级缓存读取 token 数（对齐后端 MessageOut，旧数据可能缺省）。 */
+  cache_read_tokens?: number;
+  /** 消息级缓存写入 token 数（对齐后端 MessageOut，旧数据可能缺省）。 */
+  cache_write_tokens?: number;
+  /** 消息级费用（美元，对齐后端 MessageOut，旧数据可能缺省）。 */
+  cost_usd?: number;
 }
 
 export interface AgentRun {
