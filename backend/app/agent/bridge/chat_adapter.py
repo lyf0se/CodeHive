@@ -377,6 +377,104 @@ def _turn_usage_stats(
     return stats
 
 
+def _session_has_db_message(store: JsonlSessionStore, message_id: str) -> bool:
+    """整棵会话树（含其他分支）是否已关联指定 DB 消息。"""
+    from app.services.chat.persist import _entry_db_message_id
+
+    try:
+        target = uuid.UUID(str(message_id))
+    except (TypeError, ValueError):
+        return False
+    return any(_entry_db_message_id(entry) == target for entry in store.tree.entries)
+
+
+def _append_turn_messages_to_session(
+    prepared: PreparedChat,
+    store: JsonlSessionStore | None,
+    append_message: Any,
+    *,
+    message_id: str,
+    content: str,
+) -> None:
+    """在已有会话树上补写本轮 user/assistant 消息节点。
+
+    直接答复（/memory）、未配置 LLM 的兜底回答与中断的部分答案都不经过
+    Agent 运行时的消息入树链路；补节点后 ``list_messages`` 的分支投影才能
+    看到它们（R4-P1-5）。
+    """
+    if store is None or _session_has_db_message(store, message_id):
+        return
+    user_id = str(getattr(prepared, "user_message_id", "") or "")
+    if user_id and not _session_has_db_message(store, user_id):
+        _, conv_msgs = _split_prepared_messages(
+            prepared.messages, workspace_id=prepared.workspace_id
+        )
+        current_user = conv_msgs[-1] if conv_msgs and conv_msgs[-1].role == "user" else None
+        if current_user is not None:
+            current_user.metadata["message_id"] = user_id
+            append_message(current_user)
+    append_message(
+        AgentMessage.assistant(text=str(content or ""), metadata={"message_id": message_id})
+    )
+
+
+def _attach_persisted_answer(
+    prepared: PreparedChat,
+    runtime: AgentRuntime | None,
+    *,
+    message_id: str,
+    content: str,
+    target_entry_id: str = "",
+    last_assistant_fallback: bool = True,
+) -> None:
+    """把已落库的回答挂回 JSONL 会话树，保证分支消息视图可见（R4-P1-5）。"""
+    conv_id = str(getattr(prepared, "conversation_id", "") or "")
+    msg_id = str(message_id or "")
+    if not conv_id or not msg_id:
+        return
+    if runtime is not None:
+        store = getattr(runtime, "session_store", None)
+        entry_id = target_entry_id
+        if not entry_id and last_assistant_fallback:
+            last_asst = runtime.session.last_message_entry(role="assistant")
+            entry_id = last_asst.id if last_asst is not None else ""
+        if entry_id:
+            # 真实助手节点已存在：只补 db_message_link，不重复写正文。
+            if runtime.session.find_entry_for_db_message(msg_id) is None:
+                runtime._append_entry(
+                    "custom",
+                    {"type": "db_message_link", "entry_id": entry_id, "message_id": msg_id},
+                )
+            return
+        append_message = getattr(runtime, "_append_to_session", None)
+        if store is not None and callable(append_message):
+            _append_turn_messages_to_session(
+                prepared,
+                store,
+                append_message,
+                message_id=msg_id,
+                content=content,
+            )
+        return
+    # 无运行时（直接答复/无 LLM 兜底）：仅在会话已建树时补节点；否则
+    # list_messages 会走 DB 全量回退，自然可见。
+    try:
+        root = Path(getattr(prepared, "workspace_root", "") or prepared.root or ".").resolve()
+        path = default_session_file(conv_id, workspace_root=root)
+        if not path.is_file() or path.stat().st_size <= 0:
+            return
+        store = JsonlSessionStore(path, session_id=conv_id)
+        _append_turn_messages_to_session(
+            prepared,
+            store,
+            store.append_message,
+            message_id=msg_id,
+            content=content,
+        )
+    except Exception:
+        logger.warning("could not attach persisted answer to session tree", exc_info=True)
+
+
 async def _persist_turn_assistant(
     prepared: PreparedChat,
     runtime: AgentRuntime | None,
@@ -459,20 +557,13 @@ async def _persist_turn_assistant(
                 await session.commit()
 
     msg_id = str(getattr(message, "id", "") or "")
-    if runtime is not None and msg_id:
-        entry_id = target_asst_entry_id
-        if not entry_id:
-            last_asst = runtime.session.last_message_entry(role="assistant")
-            entry_id = last_asst.id if last_asst is not None else ""
-        if entry_id:
-            runtime._append_entry(
-                "custom",
-                {
-                    "type": "db_message_link",
-                    "entry_id": entry_id,
-                    "message_id": msg_id,
-                },
-            )
+    _attach_persisted_answer(
+        prepared,
+        runtime,
+        message_id=msg_id,
+        content=clean_content,
+        target_entry_id=target_asst_entry_id,
+    )
 
     done_payload: dict[str, Any] = {
         "conversation_id": str(prepared.conversation_id),
@@ -509,6 +600,8 @@ async def _persist_partial_answer(
     turn_cache_read_tokens: int = 0,
     turn_cache_write_tokens: int = 0,
     turn_cost_usd: float = 0.0,
+    runtime: AgentRuntime | None = None,
+    target_entry_id: str = "",
 ) -> None:
     if already_persisted or not prepared.conversation_id:
         return
@@ -530,7 +623,7 @@ async def _persist_partial_answer(
     )
     try:
         async with SessionLocal() as session:
-            await _save_assistant_db(
+            saved = await _save_assistant_db(
                 session,
                 prepared.conversation_id,
                 clean,
@@ -539,7 +632,19 @@ async def _persist_partial_answer(
                 steps=normalized_steps,
                 todos=[],
                 changed_files=[],
+                # 消息行只落本轮增量；会话累计统计用 prepared 的完整口径单独更新，
+                # 避免中途取消后 context_stats 停留在上一轮（R4-P1-5）。
+                context_stats=dict(prepared.context_stats) if prepared.context_stats else None,
             )
+        _attach_persisted_answer(
+            prepared,
+            runtime,
+            message_id=str(getattr(saved, "id", "") or ""),
+            content=clean,
+            target_entry_id=target_entry_id,
+            # 部分答案可能没有任何已完成的助手节点：不要误挂到上一轮回答上。
+            last_assistant_fallback=False,
+        )
     except Exception:
         logger.warning("persist partial answer failed", exc_info=True)
 
@@ -1010,6 +1115,12 @@ async def stream_chat_events(
                     turn_cache_read_tokens=turn_cache_read_tokens,
                     turn_cache_write_tokens=turn_cache_write_tokens,
                     turn_cost_usd=turn_cost_usd,
+                    runtime=(
+                        active_runtime
+                        if not prepared.direct_answer and active_provider.configured
+                        else None
+                    ),
+                    target_entry_id=last_turn_asst_entry_id,
                 )
             )
             raise

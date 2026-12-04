@@ -11,6 +11,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -402,7 +403,8 @@ async def test_persist_partial_answer_uses_turn_stats_only(
     async def _fake_save(session, conversation_id, content, citations, stats, **kwargs):
         captured["stats"] = dict(stats)
         captured["content"] = content
-        return object()
+        captured["context_stats"] = kwargs.get("context_stats")
+        return SimpleNamespace(id=uuid.uuid4())
 
     monkeypatch.setattr(chat_adapter, "SessionLocal", lambda: _FakeSession())
     monkeypatch.setattr(chat_adapter, "_save_assistant_db", _fake_save)
@@ -447,6 +449,13 @@ async def test_persist_partial_answer_uses_turn_stats_only(
     assert "cost_usd" not in stats
     assert "total" not in stats
     assert "连接中断" in str(captured["content"])
+    # 会话累计统计必须用 prepared 的完整口径单独更新，不能被部分答案的
+    # turn_* 增量覆盖，也不能停留在上一轮（R4-P1-5）。
+    context_stats = captured["context_stats"]
+    assert isinstance(context_stats, dict)
+    assert context_stats["tokens_in"] == 99_999
+    assert context_stats["tokens_out"] == 88_888
+    assert context_stats["cost_usd"] == pytest.approx(1.25)
 
 
 # ----------------------------------------------------------------------

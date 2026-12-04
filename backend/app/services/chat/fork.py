@@ -16,6 +16,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import AppError
 from app.models.chat import Conversation, Message
 
+from .persist import (
+    _branch_display_items,
+    _branch_item_key,
+    _load_session_store,
+    _prepend_legacy_prefix,
+)
+
 
 async def fork_conversation(
     db: AsyncSession,
@@ -25,21 +32,68 @@ async def fork_conversation(
     message_id: uuid.UUID | None = None,
     workspace_root: Path | str | None = None,
 ) -> Conversation:
-    """复制会话（可截断到某条消息）并返回新会话；若存在 JSONL 会话树则同步派生分支。"""
+    """复制会话（可截断到某条消息）并返回新会话；若存在 JSONL 会话树则同步派生分支。
+
+    存在会话树时只复制**当前活跃分支**上的消息，而不是整张 DB 表；截断点也
+    按分支顺序定位，支持 ``branch_summary`` 的伪消息 ID（R4-P1-5）。
+    """
     original = await db.get(Conversation, conversation_id)
     if original is None or original.workspace_id != workspace_id:
         raise AppError(404, "conversation_not_found", "Conversation not found")
 
     statement = select(Message).where(Message.conversation_id == conversation_id)
     statement = statement.order_by(Message.created_at, Message.id)
-    messages = list((await db.execute(statement)).scalars().all())
+    db_messages = list((await db.execute(statement)).scalars().all())
+
+    store = _load_session_store(conversation_id, workspace_root) if workspace_root else None
+    branch_ids: list[uuid.UUID] | None = None
+    summary_cutoff_entry_id = ""
+    if store is not None:
+        items = _branch_display_items(store, conversation_id)
+        if items:
+            items = await _prepend_legacy_prefix(db, conversation_id, items)
+            ordered_ids = [value for kind, value in items if kind == "db"]
+            if message_id is None:
+                branch_ids = ordered_ids
+            else:
+                pivot = str(message_id)
+                db_index = next(
+                    (idx for idx, mid in enumerate(ordered_ids) if str(mid) == pivot),
+                    None,
+                )
+                if db_index is not None:
+                    branch_ids = ordered_ids[: db_index + 1]
+                else:
+                    item_index = next(
+                        (
+                            idx
+                            for idx, item in enumerate(items)
+                            if _branch_item_key(conversation_id, item) == pivot
+                        ),
+                        None,
+                    )
+                    if item_index is None:
+                        raise AppError(
+                            404, "message_not_found", "Message not found on the active branch"
+                        )
+                    branch_ids = [value for kind, value in items[:item_index] if kind == "db"]
+                    if items[item_index][0] == "summary":
+                        summary_cutoff_entry_id = str(items[item_index][1].id)
+
+    rows_by_id = {message.id: message for message in db_messages}
+    if branch_ids is None:
+        messages = db_messages
+    else:
+        messages = [rows_by_id[mid] for mid in branch_ids if mid in rows_by_id]
 
     cutoff: Message | None = None
     if message_id is not None:
         cutoff = next((item for item in messages if item.id == message_id), None)
-        if cutoff is None:
+        if cutoff is not None:
+            messages = messages[: messages.index(cutoff) + 1]
+        elif branch_ids is None:
+            # 无会话树时退化为原来的 DB 全表截断语义。
             raise AppError(404, "message_not_found", "Message not found in this conversation")
-        messages = messages[: messages.index(cutoff) + 1]
 
     title = original.title if original.title.startswith("分叉 ·") else f"分叉 · {original.title}"
     forked = Conversation(
@@ -84,7 +138,20 @@ async def fork_conversation(
             if src_path.is_file() and src_path.stat().st_size > 0:
                 src_store = JsonlSessionStore(src_path, session_id=str(conversation_id))
                 branch_entries = src_store.tree.get_branch()
-                if message_id is not None:
+                if message_id is not None and summary_cutoff_entry_id:
+                    # 摘要是分支投影里的伪消息：按节点位置截断，包含摘要节点本身。
+                    cutoff_idx = next(
+                        (
+                            idx
+                            for idx, entry in enumerate(branch_entries)
+                            if entry.id == summary_cutoff_entry_id
+                        ),
+                        None,
+                    )
+                    branch_entries = (
+                        branch_entries[: cutoff_idx + 1] if cutoff_idx is not None else []
+                    )
+                elif message_id is not None:
                     target_mid = str(message_id)
                     cutoff_entry = src_store.tree.find_entry_for_db_message(target_mid)
                     cutoff_idx: int | None = None

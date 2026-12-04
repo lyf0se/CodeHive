@@ -46,6 +46,7 @@ from app.services import (
 )
 from app.services.chat import attachments as chat_attachments
 from app.services.chat import session_runner
+from app.services.chat.persist import _load_session_store, latest_branch_message
 from app.services.execution_root import resolve_execution_root
 
 
@@ -274,17 +275,28 @@ async def approve_plan(
     async with session_runner.reserve_conversation_run(str(conversation_id)):
         plan_text = payload.plan_text.strip()
         if not plan_text:
-            latest_assistant = (
-                await db.execute(
-                    select(Message)
-                    .where(
-                        Message.conversation_id == conversation_id,
-                        Message.role == MessageRole.ASSISTANT.value,
-                    )
-                    .order_by(Message.created_at.desc(), Message.id.desc())
-                    .limit(1)
+            # 计划必须来自当前活跃分支：切分支后 DB 里最新的助手消息可能属于
+            # 另一条探索分支，直接取 DB 最新会执行错分支的计划（R4-P1-5）。
+            store = _load_session_store(conversation_id, workspace.root_path)
+            if store is not None:
+                latest_assistant = await latest_branch_message(
+                    db,
+                    workspace.root_path,
+                    conversation_id,
+                    MessageRole.ASSISTANT.value,
                 )
-            ).scalar_one_or_none()
+            else:
+                latest_assistant = (
+                    await db.execute(
+                        select(Message)
+                        .where(
+                            Message.conversation_id == conversation_id,
+                            Message.role == MessageRole.ASSISTANT.value,
+                        )
+                        .order_by(Message.created_at.desc(), Message.id.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
             plan_text = (
                 str(latest_assistant.content or "").strip() if latest_assistant is not None else ""
             )
