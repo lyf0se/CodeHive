@@ -254,6 +254,31 @@ export interface ConversationWorktreeDiscardResult {
   message: string;
 }
 
+/** 会话树节点：扁平结构，靠 parent_id 还原成树。 */
+export interface ConversationTreeNode {
+  id: string;
+  parent_id: string | null;
+  /** 节点类型（如 message / summary），由后端定义，前端原样展示。 */
+  kind: string;
+  /** 消息角色（user / assistant 等），非消息节点可能为 null。 */
+  role: string | null;
+  /** 节点内容预览，前端负责截断展示。 */
+  preview: string;
+  created_at: number;
+}
+
+export interface ConversationTree {
+  active_entry_id: string | null;
+  nodes: ConversationTreeNode[];
+}
+
+export interface ConversationBranchSwitchResult {
+  conversation_id: string;
+  entry_id: string;
+  /** 切换时是否额外生成了分支摘要。 */
+  summary_added: boolean;
+}
+
 export interface ChatStreamHandlers {
   onMeta?: (payload: ChatStreamMeta) => void;
   onApproval?: (payload: ChatApproval) => void;
@@ -1254,5 +1279,25 @@ export const api = {
         force,
       })}`,
       { method: "DELETE" },
+    ),
+
+  // 会话树 / 分支切换（后端 chat router 前缀为 /workspaces/{workspace_id}）。
+  getConversationTree: (workspaceId: string, conversationId: string) =>
+    request<ConversationTree>(
+      `/workspaces/${workspaceId}/conversations/${conversationId}/tree`,
+    ),
+
+  switchConversationBranch: (
+    workspaceId: string,
+    conversationId: string,
+    entryId: string,
+    summary: boolean,
+  ) =>
+    request<ConversationBranchSwitchResult>(
+      `/workspaces/${workspaceId}/conversations/${conversationId}/branch`,
+      {
+        method: "POST",
+        body: JSON.stringify({ entry_id: entryId, summary }),
+      },
     ),
 };

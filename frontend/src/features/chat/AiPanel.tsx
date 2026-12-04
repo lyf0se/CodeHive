@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Columns2,
+  GitBranch,
   History,
   Plus,
   Settings2,
@@ -34,6 +35,7 @@ import { buildChatSuggestions } from "./chatSuggestions";
 import { AutoRetryHint } from "./AutoRetryHint";
 import { CompactionHint } from "./CompactionHint";
 import { ContextBreakdown } from "./ContextBreakdown";
+import { ConversationTreePanel } from "./ConversationTreePanel";
 import { PlanStrip, latestSteps, latestTodos } from "./TurnContext";
 import { WorktreeBar } from "./WorktreeBar";
 import { useChatSession, type UiMessage } from "./useChatSession";
@@ -103,6 +105,7 @@ export function AiPanel({
   const activePath = searchParams.get("path") ?? undefined;
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [treeOpen, setTreeOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [skillDetail, setSkillDetail] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null);
@@ -1131,6 +1134,19 @@ export function AiPanel({
             </PaneHeaderButton>
             <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
             <PaneHeaderButton
+              label={t("chat.tree.title")}
+              onClick={() => {
+                if (!conversationId) {
+                  toast.info(t("chat.tree.noConversation"));
+                  return;
+                }
+                setTreeOpen((value) => !value);
+              }}
+              pressed={treeOpen}
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+            </PaneHeaderButton>
+            <PaneHeaderButton
               label={t("chat.history")}
               onClick={() => setHistoryOpen((value) => !value)}
               pressed={historyOpen}
@@ -1152,6 +1168,17 @@ export function AiPanel({
           </>
         }
       />
+
+      {treeOpen && conversationId ? (
+        <ConversationTreePanel
+          workspaceId={workspaceId}
+          conversationId={conversationId}
+          open={open}
+          disabled={pending}
+          onClose={() => setTreeOpen(false)}
+          onSwitched={(id) => void openConversation(id)}
+        />
+      ) : null}
 
       {statusOpen ? (
         <StatusSeat
