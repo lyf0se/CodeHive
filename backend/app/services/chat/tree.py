@@ -21,6 +21,7 @@ from app.agent.session.store import JsonlSessionStore, default_session_file
 from app.agent.session.tree import SessionEntry, deserialize_message
 from app.ai.gateway import LLMGateway
 from app.core.errors import AppError, ConflictError, NotFoundError
+from app.models.chat import Conversation
 from app.models.workspace import Workspace
 from app.services.chat.persist import _conversation_for_workspace
 
@@ -30,6 +31,8 @@ logger = logging.getLogger(__name__)
 PREVIEW_MAX_CHARS = 160
 # branch_summary 正文上限：与压缩摘要保持一致，避免单节点膨胀 JSONL。
 BRANCH_SUMMARY_MAX_CHARS = compaction.MAX_SUMMARY_CHARS
+# 分支摘要是切换链路上的可选增强，必须有独立超时：上游卡住时不能拖住切换本身。
+BRANCH_SUMMARY_TIMEOUT_SECONDS = 30.0
 # 分支摘要的额外关注点：明确告诉模型这是被放弃的探索分支。
 BRANCH_SUMMARY_FOCUS = (
     "这是用户在会话树中切换分支时被放弃的一条探索分支。请总结该分支中已完成的工作、"
@@ -52,6 +55,10 @@ def _conversation_branch_lock(conversation_id: uuid.UUID) -> asyncio.Lock:
             lock = asyncio.Lock()
             _BRANCH_LOCKS[key] = lock
         return lock
+
+
+# 切换被运行中会话拒绝时的统一文案：预检、占位竞争与写盘前复检共用。
+RUNNING_CONFLICT_MESSAGE = "当前会话正在生成回答，请先中断或等待完成后再切换分支"
 
 
 def _truncate(text: str, limit: int = PREVIEW_MAX_CHARS) -> str:
@@ -175,8 +182,33 @@ def _fallback_branch_summary(segment: list[SessionEntry]) -> str:
     return _truncate("\n".join(lines), BRANCH_SUMMARY_MAX_CHARS)
 
 
-async def _generate_branch_summary(segment: list[SessionEntry]) -> tuple[str, str]:
-    """复用压缩摘要链路生成分支摘要；失败时降级为确定性文本。"""
+def _session_gateway(conversation: Conversation | None) -> LLMGateway:
+    """按会话级模型配置（``context_stats.session_model``）构造网关。
+
+    会话未显式选择模型时 ``resolve_config_for_session`` 直接返回全局配置，
+    与旧行为兼容；一旦用户为会话切换过模型/供应商，摘要请求也必须走同一
+    配置，避免摘要与主对话落在不同模型或计费主体上。
+    """
+    from app.ai.runtime import current as current_ai_config
+    from app.services.ai_settings_service import resolve_config_for_session
+
+    base = current_ai_config()
+    raw = (getattr(conversation, "context_stats", None) or {}).get("session_model")
+    session_model = raw if isinstance(raw, dict) else {}
+    config = resolve_config_for_session(
+        base,
+        profile_id=str(session_model.get("profile_id") or ""),
+        provider=str(session_model.get("provider") or ""),
+        model=str(session_model.get("model") or ""),
+        thinking_level=str(session_model.get("thinking_level") or "").strip() or None,
+    )
+    return LLMGateway(config=config)
+
+
+async def _generate_branch_summary(
+    segment: list[SessionEntry], *, gateway: LLMGateway | None = None
+) -> tuple[str, str]:
+    """复用压缩摘要链路生成分支摘要；失败或超时降级为确定性文本。"""
     messages = [
         deserialize_message(entry.payload["message"])
         for entry in segment
@@ -185,16 +217,26 @@ async def _generate_branch_summary(segment: list[SessionEntry]) -> tuple[str, st
     fallback = _fallback_branch_summary(segment)
     if not messages:
         return fallback, "fallback"
-    gateway = LLMGateway()
+    gateway = gateway or _session_gateway(None)
     if not gateway.configured:
         return fallback, "fallback"
     try:
-        result = await compaction.summarize(
-            gateway,
-            "",
-            messages,
-            custom_instructions=BRANCH_SUMMARY_FOCUS,
+        result = await asyncio.wait_for(
+            compaction.summarize(
+                gateway,
+                "",
+                messages,
+                custom_instructions=BRANCH_SUMMARY_FOCUS,
+            ),
+            timeout=BRANCH_SUMMARY_TIMEOUT_SECONDS,
         )
+    except TimeoutError:
+        # 摘要只是切换的附带产物：上游卡住时必须按时降级，不能拖住分支切换。
+        logger.warning(
+            "branch summary generation timed out after %.1fs",
+            BRANCH_SUMMARY_TIMEOUT_SECONDS,
+        )
+        return fallback, "fallback"
     except Exception:
         logger.warning("branch summary generation failed", exc_info=True)
         return fallback, "fallback"
@@ -212,14 +254,32 @@ async def switch_conversation_branch(
     *,
     summary: bool = False,
 ) -> dict[str, object]:
-    """把会话的活跃分支游标切换到 ``entry_id``，可选写入 branch_summary。"""
+    """把会话的活跃分支游标切换到 ``entry_id``，可选写入 branch_summary。
+
+    与 ``POST /chat``（流式/非流式）通过 ``reserve_conversation_run`` 共用同一
+    会话级占位：整个切换（含摘要生成与写盘）期间，新的对话启动会被拒绝；
+    反之会话正在生成时切换会直接 409，避免运行中的运行器与游标写盘竞争。
+    """
     target_id = str(entry_id or "").strip()
     if not target_id:
         raise AppError(400, "invalid_entry_id", "entry_id 不能为空")
+    from app.agent.bridge import session_runner
+
+    conv_key = str(conversation_id)
     async with _conversation_branch_lock(conversation_id):
-        return await _switch_branch_locked(
-            db, workspace_id, conversation_id, target_id, summary=summary
-        )
+        # 快速失败：活跃运行或处于启动占位窗口时无需排队等锁。
+        if session_runner.conversation_in_flight(conv_key):
+            raise ConflictError("conversation_running", RUNNING_CONFLICT_MESSAGE)
+        try:
+            async with session_runner.reserve_conversation_run(conv_key):
+                return await _switch_branch_locked(
+                    db, workspace_id, conversation_id, target_id, summary=summary
+                )
+        except ConflictError as exc:
+            # 占位竞争失败与运行中语义一致，统一返回 conversation_running。
+            if exc.code == "stream_already_running":
+                raise ConflictError("conversation_running", RUNNING_CONFLICT_MESSAGE) from exc
+            raise
 
 
 async def _switch_branch_locked(
@@ -230,7 +290,7 @@ async def _switch_branch_locked(
     *,
     summary: bool,
 ) -> dict[str, object]:
-    """持有会话级分支锁后的实际切换逻辑。"""
+    """持有会话级分支锁与运行占位后的实际切换逻辑。"""
     store = await _load_store(db, workspace_id, conversation_id)
     # 运行中的 AgentRuntime 持有自己的 SessionTree 与 JSONL 写句柄，
     # 此时切换分支会与后续追加写入竞争，明确拒绝而不是静默覆盖。
@@ -238,10 +298,7 @@ async def _switch_branch_locked(
 
     run = get_run(str(conversation_id))
     if run is not None and not run.finished:
-        raise ConflictError(
-            "conversation_running",
-            "当前会话正在生成回答，请先中断或等待完成后再切换分支",
-        )
+        raise ConflictError("conversation_running", RUNNING_CONFLICT_MESSAGE)
     if not store.tree.has_entry(target_id):
         raise NotFoundError("entry_not_found", f"entry {target_id} not found in session tree")
 
@@ -250,7 +307,16 @@ async def _switch_branch_locked(
     summary_text = ""
     generated_by = ""
     if summary and segment:
-        summary_text, generated_by = await _generate_branch_summary(segment)
+        conversation = await db.get(Conversation, conversation_id)
+        summary_text, generated_by = await _generate_branch_summary(
+            segment, gateway=_session_gateway(conversation)
+        )
+
+    # 摘要生成可能耗时较长：写盘前再复检一次运行状态，避免占位泄漏或
+    # 绕过占位直接启动的运行器在切换落盘时仍在追加 JSONL。
+    run = get_run(str(conversation_id))
+    if run is not None and not run.finished:
+        raise ConflictError("conversation_running", RUNNING_CONFLICT_MESSAGE)
 
     store.branch(target_id)
     summary_added = False
@@ -267,6 +333,16 @@ async def _switch_branch_locked(
             parent_id=target_id,
         )
         summary_added = True
+
+    # 旧分支的预热前缀已失效：关闭会话级缓存管理器，停止基于旧上下文的预热任务。
+    try:
+        from app.agent.cache import close_cache_manager
+
+        close_cache_manager(str(conversation_id))
+    except Exception:
+        logger.warning(
+            "close_cache_manager failed after branch switch: %s", conversation_id, exc_info=True
+        )
 
     return {
         "conversation_id": str(conversation_id),

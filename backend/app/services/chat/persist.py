@@ -16,6 +16,8 @@ from typing import Any
 from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.session.store import JsonlSessionStore, default_session_file
+from app.agent.session.tree import SessionEntry
 from app.ai.runtime import current as current_ai
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.kb.patch import diff_file_changes
@@ -639,6 +641,258 @@ async def follow_up(
     return message
 
 
+_BRANCH_SUMMARY_PREFIX = "分支切换背景摘要：\n"
+
+
+def _load_session_store(
+    conversation_id: uuid.UUID, workspace_root: str | Path | None
+) -> JsonlSessionStore | None:
+    """加载会话 JSONL 树；文件不存在或不可读时返回 ``None``（走 DB 全量回退）。"""
+    if not workspace_root:
+        return None
+    try:
+        path = default_session_file(
+            str(conversation_id), workspace_root=Path(workspace_root).resolve()
+        )
+        if not path.is_file() or path.stat().st_size <= 0:
+            return None
+        return JsonlSessionStore(path, session_id=str(conversation_id))
+    except Exception:
+        logger.warning("could not load session tree for %s", conversation_id, exc_info=True)
+        return None
+
+
+def _entry_db_message_id(entry: SessionEntry) -> uuid.UUID | None:
+    """从树节点提取关联的 DB 消息 ID（用户消息 metadata 或 db_message_link）。"""
+    raw = entry.payload.get("message") if entry.kind == "message" else entry.payload
+    if not isinstance(raw, dict):
+        return None
+    if entry.kind == "message":
+        meta = raw.get("metadata")
+        raw_id = str(meta.get("message_id") or "") if isinstance(meta, dict) else ""
+    elif entry.kind == "custom" and raw.get("type") == "db_message_link":
+        raw_id = str(raw.get("message_id") or "")
+    else:
+        return None
+    try:
+        return uuid.UUID(raw_id) if raw_id else None
+    except ValueError:
+        return None
+
+
+def _branch_display_items(
+    store: JsonlSessionStore, conversation_id: uuid.UUID
+) -> list[tuple[str, uuid.UUID | SessionEntry]]:
+    """按当前分支顺序组装展示项：DB 消息与 branch_summary 摘要节点。
+
+    返回 ``("db", message_id)`` 与 ``("summary", SessionEntry)`` 的混排列表；
+    同一 DB 消息可能同时出现在消息节点与 db_message_link 中，按首次出现去重。
+    """
+    items: list[tuple[str, uuid.UUID | SessionEntry]] = []
+    seen: set[uuid.UUID] = set()
+    for entry in store.tree.get_branch():
+        message_id = _entry_db_message_id(entry)
+        if message_id is not None:
+            if message_id not in seen:
+                seen.add(message_id)
+                items.append(("db", message_id))
+            continue
+        if entry.kind == "branch_summary" and str(entry.payload.get("summary") or "").strip():
+            items.append(("summary", entry))
+    return items
+
+
+def _branch_summary_message_id(conversation_id: uuid.UUID, entry_id: str) -> uuid.UUID:
+    """为 branch_summary 生成稳定伪消息 ID，供前端定位与分页游标使用。"""
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"codehive:branch-summary:{conversation_id}:{entry_id}")
+
+
+def _branch_item_key(conversation_id: uuid.UUID, item: tuple[str, Any]) -> str:
+    kind, value = item
+    if kind == "db":
+        return str(value)
+    return str(_branch_summary_message_id(conversation_id, value.id))
+
+
+def _message_out(item: Message, run: AgentRun | None) -> MessageOut:
+    """把 DB 消息行转换为 API 输出（分页与分支过滤共用）。"""
+    changed = _run_changed_files(run) if run is not None else []
+    if not changed:
+        changed = _changed_files_out(item.changed_files)
+    att_list, clean_steps = extract_attachments_from_steps(item.steps)
+    return MessageOut(
+        id=item.id,
+        role=item.role,
+        content=item.content,
+        attachments=att_list if item.role == MessageRole.USER.value else [],
+        citations=[Citation(**citation) for citation in item.citations or []],
+        steps=clean_steps,
+        todos=item.todos or [],
+        changed_files=changed,
+        agent_run_id=item.agent_run_id,
+        run_status=run.status if run is not None else None,
+        created_at=item.created_at.isoformat(),
+        cache_read_tokens=int(item.cache_read_tokens or 0),
+        cache_write_tokens=int(item.cache_write_tokens or 0),
+        cost_usd=round(float(item.cost_usd or 0.0), 6),
+    )
+
+
+def _branch_summary_out(conversation_id: uuid.UUID, entry: SessionEntry) -> MessageOut:
+    """把 branch_summary 节点投影成一条只读的 assistant 消息，供刷新后展示。"""
+    return MessageOut(
+        id=_branch_summary_message_id(conversation_id, entry.id),
+        role=MessageRole.ASSISTANT.value,
+        content=f"{_BRANCH_SUMMARY_PREFIX}{str(entry.payload.get('summary') or '').strip()}",
+        created_at=datetime.fromtimestamp(entry.created_at, tz=timezone.utc).isoformat(),
+    )
+
+
+async def _list_branch_messages(
+    db: AsyncSession,
+    conversation_id: uuid.UUID,
+    items: list[tuple[str, Any]],
+    *,
+    limit: int,
+    before: uuid.UUID | None,
+) -> list[MessageOut]:
+    """按分支路径分页：游标既可以是 DB 消息 ID，也可以是摘要的伪消息 ID。"""
+    if before is not None:
+        pivot = str(before)
+        index = next(
+            (
+                idx
+                for idx, item in enumerate(items)
+                if _branch_item_key(conversation_id, item) == pivot
+            ),
+            None,
+        )
+        candidates = items[:index] if index is not None else items
+    else:
+        candidates = items
+    page = candidates[-limit:]
+    db_ids = [value for kind, value in page if kind == "db"]
+    rows: dict[uuid.UUID, Message] = {}
+    runs: dict[uuid.UUID, AgentRun] = {}
+    if db_ids:
+        rows = {
+            row.id: row
+            for row in (await db.execute(select(Message).where(Message.id.in_(db_ids)))).scalars()
+        }
+        run_ids = [row.agent_run_id for row in rows.values() if row.agent_run_id is not None]
+        if run_ids:
+            runs = {
+                run.id: run
+                for run in (
+                    await db.execute(select(AgentRun).where(AgentRun.id.in_(run_ids)))
+                ).scalars()
+            }
+    result: list[MessageOut] = []
+    for kind, value in page:
+        if kind == "summary":
+            result.append(_branch_summary_out(conversation_id, value))
+            continue
+        row = rows.get(value)
+        if row is None:
+            # 分支路径引用的 DB 消息已被删除（如旧版编辑清理），跳过而不是报错。
+            continue
+        result.append(_message_out(row, runs.get(row.agent_run_id) if row.agent_run_id else None))
+    return result
+
+
+async def latest_branch_user_message(
+    db: AsyncSession,
+    workspace_root: str | Path | None,
+    conversation_id: uuid.UUID,
+) -> Message | None:
+    """返回当前分支上最后一条用户消息；无会话树或未关联时返回 ``None``。"""
+    store = _load_session_store(conversation_id, workspace_root)
+    if store is None:
+        return None
+    for entry in reversed(store.tree.get_branch()):
+        if entry.kind != "message":
+            continue
+        raw = entry.payload.get("message")
+        if not isinstance(raw, dict) or raw.get("role") != MessageRole.USER.value:
+            continue
+        message_id = _entry_db_message_id(entry)
+        if message_id is None:
+            continue
+        message = await db.get(Message, message_id)
+        if message is not None and message.conversation_id == conversation_id:
+            return message
+    return None
+
+
+async def branch_messages_after(
+    db: AsyncSession,
+    workspace_root: str | Path | None,
+    conversation_id: uuid.UUID,
+    target: Message,
+) -> list[uuid.UUID] | None:
+    """列出当前分支上位于 ``target`` 之后的 DB 消息 ID。
+
+    返回 ``None`` 表示会话树缺失或目标不在当前分支，调用方可回退为按时间清理。
+    """
+    store = _load_session_store(conversation_id, workspace_root)
+    if store is None:
+        return None
+    target_entry = store.tree.find_entry_for_db_message(str(target.id))
+    if target_entry is None:
+        return None
+    branch = store.tree.get_branch()
+    passed_target = False
+    ids: list[uuid.UUID] = []
+    for entry in branch:
+        if entry.id == target_entry.id:
+            passed_target = True
+            continue
+        if not passed_target:
+            continue
+        message_id = _entry_db_message_id(entry)
+        if message_id is not None:
+            ids.append(message_id)
+    return ids
+
+
+async def _prepend_legacy_prefix(
+    db: AsyncSession,
+    conversation_id: uuid.UUID,
+    items: list[tuple[str, Any]],
+) -> list[tuple[str, Any]]:
+    """把会话树建立之前的历史 DB 消息补到分支视图最前面。
+
+    旧会话首次生成 JSONL 时只会把最近窗口的消息写入树，更早的 DB 历史没有
+    节点关联。若严格只显示分支节点，用户升级后会“丢失”全部旧消息；这里以
+    分支首个已关联消息为水位，把时间上更早的 DB 消息按原顺序补回。
+    """
+    first_db_id = next((value for kind, value in items if kind == "db"), None)
+    if first_db_id is None:
+        return items
+    first_row = await db.get(Message, first_db_id)
+    if first_row is None:
+        return items
+    linked = {value for kind, value in items if kind == "db"}
+    older_ids = (
+        await db.execute(
+            select(Message.id)
+            .where(
+                Message.conversation_id == conversation_id,
+                or_(
+                    Message.created_at < first_row.created_at,
+                    and_(
+                        Message.created_at == first_row.created_at,
+                        Message.id < first_row.id,
+                    ),
+                ),
+            )
+            .order_by(Message.created_at.asc(), Message.id.asc())
+        )
+    ).scalars()
+    prefix = [("db", message_id) for message_id in older_ids if message_id not in linked]
+    return prefix + items
+
+
 async def list_messages(
     db: AsyncSession,
     workspace_id: uuid.UUID,
@@ -651,12 +905,26 @@ async def list_messages(
 
     游标分页（CR-18）：不给 ``before`` 时返回**最新** ``limit`` 条（长会话
     截断时保留最近上下文）；给 ``before`` 时返回该消息之前的一页。
-    游标用消息 id 解析出 ``(created_at, id)`` 元组比较——同秒写入的消息
-    不会跳漏或重复。
+
+    分支视图：会话存在 JSONL 会话树时，只返回**当前分支路径**上的消息，并在
+    原位置插入 ``branch_summary`` 摘要伪消息；否则（旧会话/无树）退回按 DB
+    时间排序的全量视图。游标可以是 DB 消息 id 或摘要伪消息 id。
     """
     conversation = await db.get(Conversation, conversation_id)
     if conversation is None or conversation.workspace_id != workspace_id:
         raise NotFoundError("conversation_not_found", f"conversation {conversation_id} not found")
+    page_limit = max(1, min(limit, 200))
+    workspace = await db.get(Workspace, workspace_id)
+    store = _load_session_store(
+        conversation_id, workspace.root_path if workspace is not None else None
+    )
+    if store is not None:
+        items = _branch_display_items(store, conversation_id)
+        if items:
+            items = await _prepend_legacy_prefix(db, conversation_id, items)
+            return await _list_branch_messages(
+                db, conversation_id, items, limit=page_limit, before=before
+            )
     statement = select(Message).where(Message.conversation_id == conversation_id)
     if before is not None:
         cursor = await db.get(Message, before)
@@ -673,9 +941,7 @@ async def list_messages(
     rows = list(
         (
             await db.execute(
-                statement.order_by(Message.created_at.desc(), Message.id.desc()).limit(
-                    max(1, min(limit, 200))
-                )
+                statement.order_by(Message.created_at.desc(), Message.id.desc()).limit(page_limit)
             )
         ).scalars()
     )
@@ -689,29 +955,7 @@ async def list_messages(
                 await db.execute(select(AgentRun).where(AgentRun.id.in_(run_ids)))
             ).scalars()
         }
-    result: list[MessageOut] = []
-    for item in rows:
-        run = runs.get(item.agent_run_id) if item.agent_run_id else None
-        changed = _run_changed_files(run) if run is not None else []
-        if not changed:
-            changed = _changed_files_out(item.changed_files)
-        att_list, clean_steps = extract_attachments_from_steps(item.steps)
-        result.append(
-            MessageOut(
-                id=item.id,
-                role=item.role,
-                content=item.content,
-                attachments=att_list if item.role == MessageRole.USER.value else [],
-                citations=[Citation(**citation) for citation in item.citations or []],
-                steps=clean_steps,
-                todos=item.todos or [],
-                changed_files=changed,
-                agent_run_id=item.agent_run_id,
-                run_status=run.status if run is not None else None,
-                created_at=item.created_at.isoformat(),
-                cache_read_tokens=int(item.cache_read_tokens or 0),
-                cache_write_tokens=int(item.cache_write_tokens or 0),
-                cost_usd=round(float(item.cost_usd or 0.0), 6),
-            )
-        )
-    return result
+    return [
+        _message_out(item, runs.get(item.agent_run_id) if item.agent_run_id else None)
+        for item in rows
+    ]

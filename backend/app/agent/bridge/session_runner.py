@@ -305,9 +305,20 @@ def get_run_status(conversation_id: str) -> dict[str, Any]:
 
 
 def has_active_run(conversation_id: str) -> bool:
-    """判断指定会话当前是否存在尚未结束的活跃运行。"""
-    run = get_run(conversation_id)
-    return run is not None and not run.finished and run.runtime is not None
+    """判断指定会话当前是否存在尚未结束的活跃运行（含启动占位窗口）。"""
+    return conversation_in_flight(conversation_id)
+
+
+def conversation_in_flight(conversation_id: str) -> bool:
+    """会话是否正被占用：已有未结束的运行，或正处于 ``_PENDING_STARTS`` 占位窗口。
+
+    ``reserve_conversation_run`` 在写 DB 前先登记占位，但此时尚未在 ``_RUNS``
+    建立 ``SessionRun``；只查 ``_RUNS`` 会漏掉这一小段窗口，从而让分支切换等
+    互斥操作误判为空闲。本函数同时覆盖两种状态。
+    """
+    conv_id = str(conversation_id)
+    run = _RUNS.get(conv_id)
+    return (run is not None and not run.finished) or conv_id in _PENDING_STARTS
 
 
 def steer_run(conversation_id: str, text: str, *, message_id: str = "") -> bool:
