@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from app.agent.tools.base import consume_approved_dangerous_once, get_active_output_sink
-from app.agent.tools.file_editing import EditMatchError, fuzzy_replace
+from app.agent.tools.file_editing import EditMatchError, apply_edits, file_write_lock
 from app.agent.tools.image import detect_image_mime, process_image
 from app.core.config import settings
 from app.core.security import (
@@ -98,6 +98,50 @@ def _resolve_safe_file(root: Path, raw_path: str, *, for_write: bool = False) ->
     if for_write and is_write_protected_relative_path(rel):
         raise PermissionError(f"path is protected from write: {rel}")
     return target, rel
+
+
+def _coerce_bool(value: Any) -> bool:
+    """把模型常见的字符串布尔值（"true"/"false"）转换为布尔量。"""
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
+def _parse_edit_blocks(raw: Any) -> list[dict[str, Any]]:
+    """校验并规范化 edit_file 的 ``edits`` 数组参数。
+
+    兼容模型把数组序列化成 JSON 字符串、或只传单个编辑对象的常见偏差。
+    """
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"edits must be a JSON array: {exc}") from exc
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not isinstance(raw, list):
+        raise ValueError("edits must be an array of {old_string, new_string, replace_all?} objects")
+    if not raw:
+        raise ValueError("edits must contain at least one replacement")
+
+    blocks: list[dict[str, Any]] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise ValueError(f"edits[{index}] must be an object")
+        old_string = item.get("old_string")
+        new_string = item.get("new_string")
+        if not isinstance(old_string, str) or not old_string:
+            raise ValueError(f"edits[{index}].old_string is required and cannot be empty")
+        if not isinstance(new_string, str):
+            raise ValueError(f"edits[{index}].new_string is required")
+        blocks.append(
+            {
+                "old_string": old_string,
+                "new_string": new_string,
+                "replace_all": _coerce_bool(item.get("replace_all", False)),
+            }
+        )
+    return blocks
 
 
 async def _exec_read_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
@@ -243,30 +287,35 @@ async def _exec_write_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResul
             f"content exceeds 5 MiB safety limit for write_file: {rel}"
         )
 
-    existed = target.exists()
-    if existed and target.is_dir():
-        return ToolExecutionResult.error_json(f"cannot overwrite directory: {rel}")
+    # 与 edit_file / apply_patch 共用同一路径写锁，避免并发写互相覆盖
+    try:
+        async with file_write_lock(target):
+            existed = target.exists()
+            if existed and target.is_dir():
+                return ToolExecutionResult.error_json(f"cannot overwrite directory: {rel}")
 
-    if existed:
-        try:
-            file_size = target.stat().st_size
-        except OSError:
-            file_size = 0
-        if file_size <= 5 * 1024 * 1024:
-            raw_before = target.read_bytes()
-            before = raw_before.decode("utf-8", errors="replace")
-            if (
-                b"\r\n" in raw_before
-                and b"\n" not in raw_before.replace(b"\r\n", b"")
-                and "\r\n" not in content
-            ):
-                content = content.replace("\n", "\r\n")
-        else:
-            before = ""
-    else:
-        before = ""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8", newline="")
+            if existed:
+                try:
+                    file_size = target.stat().st_size
+                except OSError:
+                    file_size = 0
+                if file_size <= 5 * 1024 * 1024:
+                    raw_before = target.read_bytes()
+                    before = raw_before.decode("utf-8", errors="replace")
+                    if (
+                        b"\r\n" in raw_before
+                        and b"\n" not in raw_before.replace(b"\r\n", b"")
+                        and "\r\n" not in content
+                    ):
+                        content = content.replace("\n", "\r\n")
+                else:
+                    before = ""
+            else:
+                before = ""
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8", newline="")
+    except OSError as exc:
+        return ToolExecutionResult.error_json(f"failed to write {rel}: {exc}")
     diff = _unified_diff(rel, before, content)
 
     return ToolExecutionResult.ok_json(
@@ -292,57 +341,82 @@ async def _exec_edit_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResult
     if not target.is_file():
         return ToolExecutionResult.error_json(f"file not found: {rel}")
 
-    if "new_string" not in args or args.get("new_string") is None:
-        return ToolExecutionResult.error_json("new_string is required")
-    old_string = str(args.get("old_string") or "")
-    new_string = str(args["new_string"])
-    replace_all = bool(args.get("replace_all", False))
-    if not old_string:
-        return ToolExecutionResult.error_json("old_string is required")
-
-    if len(new_string.encode("utf-8")) > 5 * 1024 * 1024:
-        return ToolExecutionResult.error_json(
-            f"new_string exceeds 5 MiB safety limit for edit_file: {rel}"
-        )
-
-    try:
-        if target.stat().st_size > 5 * 1024 * 1024:
+    raw_edits = args.get("edits")
+    if raw_edits is not None:
+        try:
+            edit_blocks = _parse_edit_blocks(raw_edits)
+        except ValueError as exc:
+            return ToolExecutionResult.error_json(str(exc))
+        for index, block in enumerate(edit_blocks):
+            if len(block["new_string"].encode("utf-8")) > 5 * 1024 * 1024:
+                return ToolExecutionResult.error_json(
+                    f"edits[{index}].new_string exceeds 5 MiB safety limit for edit_file: {rel}"
+                )
+        multi_block = True
+    else:
+        if "new_string" not in args or args.get("new_string") is None:
             return ToolExecutionResult.error_json(
-                f"file exceeds 5 MiB safety limit for edit_file: {rel}"
+                "new_string is required when edits is not provided"
             )
-    except OSError as exc:
-        return ToolExecutionResult.error_json(str(exc))
+        old_string = str(args.get("old_string") or "")
+        new_string = str(args["new_string"])
+        if not old_string:
+            return ToolExecutionResult.error_json("old_string is required")
+        if len(new_string.encode("utf-8")) > 5 * 1024 * 1024:
+            return ToolExecutionResult.error_json(
+                f"new_string exceeds 5 MiB safety limit for edit_file: {rel}"
+            )
+        edit_blocks = [
+            {
+                "old_string": old_string,
+                "new_string": new_string,
+                "replace_all": _coerce_bool(args.get("replace_all", False)),
+            }
+        ]
+        multi_block = False
 
-    raw_bytes = target.read_bytes()
-    if len(raw_bytes) > 5 * 1024 * 1024:
-        return ToolExecutionResult.error_json(
-            f"file exceeds 5 MiB safety limit for edit_file: {rel}"
-        )
-    if is_binary_bytes(raw_bytes):
-        return ToolExecutionResult.error_json(f"binary file cannot be edited: {rel}")
-    before = raw_bytes.decode("utf-8", errors="replace")
-
+    # 同一路径的写操作串行化；所有编辑块先在内存中应用成功后才落盘
     try:
-        after = fuzzy_replace(
-            before,
-            old_string,
-            new_string,
-            replace_all=replace_all,
-            path=rel,
-        )
-    except (EditMatchError, ValueError) as exc:
-        return ToolExecutionResult.error_json(str(exc))
+        async with file_write_lock(target):
+            if not target.is_file():
+                return ToolExecutionResult.error_json(f"file not found: {rel}")
+            try:
+                if target.stat().st_size > 5 * 1024 * 1024:
+                    return ToolExecutionResult.error_json(
+                        f"file exceeds 5 MiB safety limit for edit_file: {rel}"
+                    )
+            except OSError as exc:
+                return ToolExecutionResult.error_json(str(exc))
 
-    target.write_bytes(after.encode("utf-8"))
+            raw_bytes = target.read_bytes()
+            if len(raw_bytes) > 5 * 1024 * 1024:
+                return ToolExecutionResult.error_json(
+                    f"file exceeds 5 MiB safety limit for edit_file: {rel}"
+                )
+            if is_binary_bytes(raw_bytes):
+                return ToolExecutionResult.error_json(f"binary file cannot be edited: {rel}")
+            before = raw_bytes.decode("utf-8", errors="replace")
+
+            try:
+                after = apply_edits(before, edit_blocks, path=rel)
+            except (EditMatchError, ValueError) as exc:
+                return ToolExecutionResult.error_json(str(exc))
+
+            target.write_bytes(after.encode("utf-8"))
+    except OSError as exc:
+        return ToolExecutionResult.error_json(f"failed to edit {rel}: {exc}")
+
     diff = _unified_diff(rel, before, after)
 
     return ToolExecutionResult.ok_json(
         {
             "ok": True,
             "path": rel,
+            "edits_applied": len(edit_blocks),
+            "multi_block": multi_block,
             "diff": diff[:4000],
         },
-        details={"path": rel, "diff": diff},
+        details={"path": rel, "diff": diff, "edits_applied": len(edit_blocks)},
         spill_dir=_spill_dir(ctx),
     )
 
@@ -557,20 +631,50 @@ def create_core_tools() -> list[ToolDefinition]:
             label="局部编辑",
             read_only=False,
             description=(
-                "使用 old_string / new_string 对已有文件进行局部精准替换，支持缩进容错匹配。"
+                "对已有文件做局部精准替换：可用 edits 数组一次提交多个互不重叠的编辑块"
+                "（任一块匹配失败则整次调用不写入任何修改），也可继续使用单块 old_string/new_string。"
+                "支持 BOM、智能引号/破折号与缩进容错匹配。"
             ),
             parameters={
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "相对工作区根的文件路径"},
-                    "old_string": {"type": "string", "description": "待替换的原代码片段"},
-                    "new_string": {"type": "string", "description": "替换后的新代码片段"},
+                    "edits": {
+                        "type": "array",
+                        "description": "多块原子编辑列表；提供后优先于 old_string/new_string",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old_string": {
+                                    "type": "string",
+                                    "description": "待替换的原代码片段",
+                                },
+                                "new_string": {
+                                    "type": "string",
+                                    "description": "替换后的新代码片段",
+                                },
+                                "replace_all": {
+                                    "type": "boolean",
+                                    "description": "是否替换该块的所有匹配项，默认 false",
+                                },
+                            },
+                            "required": ["old_string", "new_string"],
+                        },
+                    },
+                    "old_string": {
+                        "type": "string",
+                        "description": "待替换的原代码片段（单块模式）",
+                    },
+                    "new_string": {
+                        "type": "string",
+                        "description": "替换后的新代码片段（单块模式）",
+                    },
                     "replace_all": {
                         "type": "boolean",
-                        "description": "是否替换所有匹配项，默认 false",
+                        "description": "是否替换所有匹配项，默认 false（单块模式）",
                     },
                 },
-                "required": ["path", "old_string", "new_string"],
+                "required": ["path"],
             },
             execute=_exec_edit_file,
         ),

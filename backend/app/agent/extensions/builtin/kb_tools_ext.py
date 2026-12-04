@@ -24,6 +24,7 @@ from sqlalchemy import select
 
 from app.agent.extensions.api import Extension, ExtensionAPI, ExtensionContext
 from app.agent.tools.base import ToolDefinition, ToolExecutionResult
+from app.agent.tools.file_editing import file_write_locks
 from app.ai.types import ToolCallBlock, ToolResultBlock
 from app.core.db import SessionLocal
 from app.core.security import (
@@ -1093,13 +1094,15 @@ async def _exec_apply_patch(args: dict[str, Any], ctx: ExtensionContext) -> Tool
     if not paths:
         return ToolExecutionResult.error_json("could not parse valid workspace paths from patch")
 
+    targets: list[Path] = []
     for rel in paths:
         try:
-            resolve_within(root, rel)
+            target = resolve_within(root, rel)
         except (PathEscapeError, ValueError) as exc:
             return ToolExecutionResult.error_json(str(exc))
         if is_sensitive_relative_path(rel) or is_write_protected_relative_path(rel):
             return ToolExecutionResult.error_json(f"path is protected from write: {rel}")
+        targets.append(target)
 
     if ctx.state.get("human_gate_passed") is False:
         return ToolExecutionResult(
@@ -1119,10 +1122,12 @@ async def _exec_apply_patch(args: dict[str, Any], ctx: ExtensionContext) -> Tool
 
     cleaned = strip_code_fence(raw_patch)
     try:
-        if "*** Begin Patch" in cleaned:
-            applied = _apply_star_patch_files(root, cleaned)
-        else:
-            applied = apply_unified_patch(root, cleaned)
+        # 与 write_file / edit_file 共用路径写锁；多路径按排序加锁避免死锁
+        async with file_write_locks(targets):
+            if "*** Begin Patch" in cleaned:
+                applied = _apply_star_patch_files(root, cleaned)
+            else:
+                applied = apply_unified_patch(root, cleaned)
     except (PatchError, PathEscapeError, PermissionError, ValueError) as exc:
         return ToolExecutionResult.error_json(str(exc))
 
