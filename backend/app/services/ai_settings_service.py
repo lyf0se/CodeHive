@@ -175,25 +175,64 @@ def config_from_row(row: AISettings) -> AIConfig:
     # 保存/切换路径再次继承历史令牌（迁移后的空 base 行也因此失效）。
     oauth_provider_raw = str(getattr(row, "llm_oauth_provider", "") or "").strip()
     oauth_base_raw = normalize_oauth_base_url(getattr(row, "llm_oauth_base_url", ""))
+    raw_oauth_access = str(getattr(row, "llm_oauth_access_token", "") or "").strip()
+    raw_oauth_expires: float | None = getattr(row, "llm_oauth_expires_at", None)
+    raw_oauth_refresh = str(getattr(row, "llm_oauth_refresh_token", "") or "").strip()
+    raw_oauth_refresher: Any = None
+    if oauth_provider_raw and oauth_base_raw and raw_oauth_refresh:
+        from app.ai.oauth import build_oauth_refresher
+
+        raw_oauth_refresher = build_oauth_refresher()
+    persisted_oauth: tuple[str, str, str, float | None, Any] | None = (
+        (
+            oauth_provider_raw,
+            oauth_base_raw,
+            raw_oauth_access,
+            raw_oauth_expires,
+            raw_oauth_refresher,
+        )
+        if (
+            oauth_provider_raw
+            and oauth_base_raw
+            and (raw_oauth_access or raw_oauth_refresher is not None)
+        )
+        else None
+    )
     oauth_owned = oauth_ownership_matches(
         provider=row.llm_provider,
         base_url=row.llm_base_url,
         oauth_provider=oauth_provider_raw,
         oauth_base_url=oauth_base_raw,
     )
-    oauth_access_token = (
-        str(getattr(row, "llm_oauth_access_token", "") or "").strip() if oauth_owned else ""
-    )
-    oauth_expires_at: float | None = (
-        getattr(row, "llm_oauth_expires_at", None) if oauth_owned else None
-    )
-    oauth_refresher: Any = None
-    if oauth_owned and str(getattr(row, "llm_oauth_refresh_token", "") or "").strip():
-        from app.ai.oauth import build_oauth_refresher
-
-        oauth_refresher = build_oauth_refresher()
+    oauth_access_token = raw_oauth_access if oauth_owned else ""
+    oauth_expires_at: float | None = raw_oauth_expires if oauth_owned else None
+    oauth_refresher: Any = raw_oauth_refresher if oauth_owned else None
     raw_profiles = getattr(row, "llm_profiles", "") or ""
     stored_profiles = parse_llm_profiles(raw_profiles)
+    if persisted_oauth is not None:
+        stored_profiles = tuple(
+            replace(
+                prof,
+                oauth_token=prof.oauth_token or raw_oauth_access,
+                oauth_expires_at=(
+                    prof.oauth_expires_at
+                    if prof.oauth_expires_at is not None
+                    else raw_oauth_expires
+                ),
+                oauth_refresher=prof.oauth_refresher or raw_oauth_refresher,
+            )
+            if (
+                prof.auth_type == "oauth"
+                and oauth_ownership_matches(
+                    provider=prof.provider,
+                    base_url=prof.base_url,
+                    oauth_provider=oauth_provider_raw,
+                    oauth_base_url=oauth_base_raw,
+                )
+            )
+            else prof
+            for prof in stored_profiles
+        )
     hidden_picker_models = parse_hidden_picker_models(raw_profiles)
     model_thinking_levels = parse_model_thinking_levels(raw_profiles)
     thinking_budgets = parse_thinking_budgets(raw_profiles)
@@ -273,6 +312,7 @@ def config_from_row(row: AISettings) -> AIConfig:
         llm_oauth_token=oauth_access_token,
         llm_oauth_expires_at=oauth_expires_at,
         llm_oauth_refresher=oauth_refresher,
+        persisted_oauth=persisted_oauth,
         # 出站网络治理与缓存档位来自进程级 Settings（env），数据库行不持久化。
         llm_stream_idle_timeout_s=max(0.0, float(settings.llm_stream_idle_timeout_s or 0.0)),
         llm_custom_headers=parse_custom_headers(settings.llm_custom_headers),
@@ -299,9 +339,16 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
         # 显式提交了不同的新令牌：旧 refresh_token/scope 属于旧令牌，必须清空。
         # 否则旧刷新令牌会被用于续期新令牌，甚至跨供应商发往错误端点。
         explicit_new_token = bool(oauth_access) and oauth_access != previous_access
-        if base_changed and not explicit_new_token:
-            # 当前 base 已变化，旧令牌的归属（provider + base）不再可信：
-            # 整体清除，禁止“先改 base、再切 oauth”的两步继承绕过。
+        persisted_oauth_owned = oauth_ownership_matches(
+            provider=row.llm_provider,
+            base_url=new_base,
+            oauth_provider=getattr(row, "llm_oauth_provider", ""),
+            oauth_base_url=getattr(row, "llm_oauth_base_url", ""),
+        )
+        if base_changed and not explicit_new_token and not persisted_oauth_owned:
+            # 当前 base 已变化且与已持久化登录归属不匹配：
+            # 整体清除，禁止“先改 base、再切 oauth”的两步继承绕过；
+            # 但当目标配置与持久化登录归属完全匹配时（例如先登录再切换/切回套餐）必须保留。
             row.llm_oauth_access_token = ""
             row.llm_oauth_expires_at = None
             row.llm_oauth_refresh_token = ""
@@ -607,15 +654,32 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
     )
     # OAuth 持久化令牌只属于登录时的 provider + base_url；目标任一变化都不得
     # 继承，否则 /api/ai/test 这类“演练”请求可把真实令牌发往任意主机。
+    # 当其他供应商激活时，全局 llm_oauth_* 会被隔离置空，但合法持久化快照仍保存在
+    # config.persisted_oauth 中，允许“先登录非激活供应商、再保存/切回该套餐”。
+    persisted_tuple = getattr(config, "persisted_oauth", None)
     oauth_provider_stored = (config.llm_oauth_provider or "").strip()
-    # 必须使用“登录时持久化的 base”，不能拿当前配置 base 比较：否则攻击者
-    # 可先以 api_key 模式把 base 改成 evil，再切 oauth 直接继承真实令牌。
     oauth_base_stored = (config.llm_oauth_base_url or "").strip().rstrip("/")
-    oauth_inheritable = (
-        auth_type == "oauth"
-        and bool(oauth_provider_stored)
-        and resolved_provider == oauth_provider_stored
-        and base_url == oauth_base_stored
+    persisted_token_stored = config.llm_oauth_token
+    persisted_expires_stored = config.llm_oauth_expires_at
+    persisted_refresher_stored = config.llm_oauth_refresher
+    if not (oauth_provider_stored and oauth_base_stored) and persisted_tuple:
+        (
+            p_prov,
+            p_base,
+            p_tok,
+            p_exp,
+            p_ref,
+        ) = persisted_tuple
+        oauth_provider_stored = (p_prov or "").strip()
+        oauth_base_stored = (p_base or "").strip().rstrip("/")
+        persisted_token_stored = p_tok or ""
+        persisted_expires_stored = p_exp
+        persisted_refresher_stored = p_ref
+    oauth_inheritable = auth_type == "oauth" and oauth_ownership_matches(
+        provider=resolved_provider,
+        base_url=base_url,
+        oauth_provider=oauth_provider_stored,
+        oauth_base_url=oauth_base_stored,
     )
     # 防外泄守卫：OAuth 令牌/刷新器同样是敏感凭据，换 base_url 时必须显式给新 key。
     stored_oauth_secret = ""
@@ -625,17 +689,34 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         elif config.llm_oauth_token:
             stored_oauth_secret = config.llm_oauth_token
         elif (
-            existing_prof is not None and existing_prof.oauth_refresher is not None
-        ) or config.llm_oauth_refresher is not None:
+            oauth_provider_stored
+            and resolved_provider.lower() == oauth_provider_stored.lower()
+            and persisted_token_stored
+        ):
+            stored_oauth_secret = persisted_token_stored
+        elif (
+            (existing_prof is not None and existing_prof.oauth_refresher is not None)
+            or config.llm_oauth_refresher is not None
+            or (
+                oauth_provider_stored
+                and resolved_provider.lower() == oauth_provider_stored.lower()
+                and persisted_refresher_stored is not None
+            )
+        ):
             # 刷新器本身就能换出新令牌，同样视为敏感凭据。
             stored_oauth_secret = "<oauth-refresher>"
     guard_old_base = stored_base_for_check
     if (
         auth_type == "oauth"
         and oauth_provider_stored
-        and resolved_provider == oauth_provider_stored
+        and resolved_provider.lower() == oauth_provider_stored.lower()
         and oauth_base_stored
-        and (config.llm_oauth_token or config.llm_oauth_refresher is not None)
+        and (
+            config.llm_oauth_token
+            or config.llm_oauth_refresher is not None
+            or persisted_token_stored
+            or persisted_refresher_stored is not None
+        )
     ):
         # 同一个 OAuth provider 下，base 变更必须相对“登录 base”判断；
         # 当前配置 base 可能已被前一步改写，不能作为守卫基准。
@@ -680,9 +761,9 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
                 oauth_expires_at = existing_prof.oauth_expires_at if existing_prof else None
                 oauth_refresher = existing_prof.oauth_refresher if existing_prof else None
             else:
-                oauth_token = config.llm_oauth_token
-                oauth_expires_at = config.llm_oauth_expires_at
-                oauth_refresher = config.llm_oauth_refresher
+                oauth_token = persisted_token_stored
+                oauth_expires_at = persisted_expires_stored
+                oauth_refresher = persisted_refresher_stored
             oauth_provider = oauth_provider_stored
             oauth_base = oauth_base_stored
     fallback_proto = existing_prof.protocol if existing_prof is not None else config.llm_protocol
@@ -1206,16 +1287,33 @@ def resolve_config_for_session(
         target_base_url = (hit.base_url or base.llm_base_url or "").strip().rstrip("/")
         oauth_provider_stored = (base.llm_oauth_provider or "").strip()
         oauth_base_stored = (base.llm_oauth_base_url or "").strip().rstrip("/")
-        inheritable = (
-            bool(oauth_provider_stored)
-            and hit.provider == oauth_provider_stored
-            # 必须匹配登录时的持久化 base，而不是当前配置 base。
-            and target_base_url == oauth_base_stored
+        persisted_token_stored = base.llm_oauth_token
+        persisted_expires_stored = base.llm_oauth_expires_at
+        persisted_refresher_stored = base.llm_oauth_refresher
+        persisted_tuple = getattr(base, "persisted_oauth", None)
+        if not (oauth_provider_stored and oauth_base_stored) and persisted_tuple:
+            (
+                p_prov,
+                p_base,
+                p_tok,
+                p_exp,
+                p_ref,
+            ) = persisted_tuple
+            oauth_provider_stored = (p_prov or "").strip()
+            oauth_base_stored = (p_base or "").strip().rstrip("/")
+            persisted_token_stored = p_tok or ""
+            persisted_expires_stored = p_exp
+            persisted_refresher_stored = p_ref
+        inheritable = oauth_ownership_matches(
+            provider=hit.provider,
+            base_url=target_base_url,
+            oauth_provider=oauth_provider_stored,
+            oauth_base_url=oauth_base_stored,
         )
         if not oauth_token and oauth_refresher is None and inheritable:
-            oauth_token = base.llm_oauth_token
-            oauth_expires_at = base.llm_oauth_expires_at
-            oauth_refresher = base.llm_oauth_refresher
+            oauth_token = persisted_token_stored
+            oauth_expires_at = persisted_expires_stored
+            oauth_refresher = persisted_refresher_stored
     else:
         oauth_token = ""
         oauth_expires_at = None
@@ -1313,9 +1411,17 @@ def view_of(config: AIConfig) -> AIConfigView:
         if active_prof is not None and active_prof.models
         else normalize_profile_models(None, config.llm_model, config.llm_provider)
     )
-    # oauth 模式下 api_key_set/hint 应反映真正的 OAuth 令牌，而不是静态密钥。
+    # oauth 模式下 api_key_set/hint 应反映真正的 OAuth 令牌，且仅在归属匹配时展示。
+    active_oauth_owned = oauth_ownership_matches(
+        provider=config.llm_provider,
+        base_url=config.llm_base_url,
+        oauth_provider=config.llm_oauth_provider,
+        oauth_base_url=config.llm_oauth_base_url,
+    )
     active_effective_key = (
-        config.llm_oauth_token if config.llm_auth_type == "oauth" else config.llm_api_key
+        (config.llm_oauth_token if active_oauth_owned else "")
+        if config.llm_auth_type == "oauth"
+        else config.llm_api_key
     )
 
     def _live_meta_for(profile_key: str, provider_key: str, model_id: str) -> dict[str, object]:
@@ -1455,14 +1561,22 @@ def view_of(config: AIConfig) -> AIConfigView:
             ),
         )
         p_is_active = prof.id == active_id
-        # 非激活套餐只有在其 provider + base_url 与全局登录归属一致时，
-        # 才能展示全局 OAuth 令牌掩码/configured；否则会误导用户以为
-        # 任意 oauth 套餐都已可用。
+        # 非激活套餐只有在自身携带或与全局持久化 OAuth 归属一致时，
+        # 才能展示 OAuth 令牌掩码/configured；切到别的供应商期间保留的
+        # persisted_oauth 允许所属非激活套餐维持已连接显示。
+        persisted_tuple = getattr(config, "persisted_oauth", None)
+        p_oauth_prov = config.llm_oauth_provider
+        p_oauth_base = config.llm_oauth_base_url
+        p_oauth_tok = config.llm_oauth_token
+        p_oauth_exp = config.llm_oauth_expires_at
+        p_oauth_ref = config.llm_oauth_refresher
+        if not (p_oauth_prov and p_oauth_base) and persisted_tuple:
+            p_oauth_prov, p_oauth_base, p_oauth_tok, p_oauth_exp, p_oauth_ref = persisted_tuple
         p_global_oauth_owned = oauth_ownership_matches(
             provider=prof.provider,
             base_url=prof.base_url,
-            oauth_provider=config.llm_oauth_provider,
-            oauth_base_url=config.llm_oauth_base_url,
+            oauth_provider=p_oauth_prov,
+            oauth_base_url=p_oauth_base,
         )
         p_allow_env = (
             prof.auth_type == "api_key"
@@ -1477,7 +1591,7 @@ def view_of(config: AIConfig) -> AIConfigView:
                 if prof.auth_type == "none"
                 else (
                     (
-                        prof.oauth_token or (config.llm_oauth_token if p_global_oauth_owned else "")
+                        prof.oauth_token or (p_oauth_tok if p_global_oauth_owned else "")
                         if prof.auth_type == "oauth"
                         else prof.api_key
                     )
@@ -1491,15 +1605,14 @@ def view_of(config: AIConfig) -> AIConfigView:
             # 与全局 OAuth 过期逻辑保持一致，但仅在归属匹配时借用全局令牌。
             p_effective_oauth = replace(
                 prof,
-                oauth_token=prof.oauth_token
-                or (config.llm_oauth_token if p_global_oauth_owned else ""),
+                oauth_token=prof.oauth_token or (p_oauth_tok if p_global_oauth_owned else ""),
                 oauth_expires_at=(
                     prof.oauth_expires_at
                     if prof.oauth_expires_at is not None
-                    else (config.llm_oauth_expires_at if p_global_oauth_owned else None)
+                    else (p_oauth_exp if p_global_oauth_owned else None)
                 ),
                 oauth_refresher=prof.oauth_refresher
-                or (config.llm_oauth_refresher if p_global_oauth_owned else None),
+                or (p_oauth_ref if p_global_oauth_owned else None),
             )
             p_configured = p_effective_oauth.configured
         else:

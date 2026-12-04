@@ -536,18 +536,21 @@ def parse_stream_event(protocol: Protocol, data: str) -> list[tuple[str, Any]]:
         return []
 
     events: list[tuple[str, Any]] = []
+    chunk_tier = str(payload.get("service_tier") or "").strip()
     usage = payload.get("usage")
     if isinstance(usage, dict) and usage:
         usage_event: dict[str, Any] = {
             "tokens_in": int(usage.get("prompt_tokens") or 0),
             "tokens_out": int(usage.get("completion_tokens") or 0),
         }
-        # OpenAI Chat 的尾块把 service_tier 放在 chunk 顶层（个别网关放 usage 内），
-        # 只有该尾块带 usage；解析后供网关归因/计价使用。
-        tier = str(payload.get("service_tier") or usage.get("service_tier") or "").strip()
+        # OpenAI Chat 的尾块把 service_tier 放在 chunk 顶层（个别网关放 usage 内）；
+        # 若首块 usage 为 null 而仅尾块带 usage，也要先透出供网关缓存。
+        tier = str(chunk_tier or usage.get("service_tier") or "").strip()
         if tier:
             usage_event["service_tier"] = tier
         events.append(("usage", usage_event))
+    elif chunk_tier:
+        events.append(("usage", {"tokens_in": 0, "tokens_out": 0, "service_tier": chunk_tier}))
     choices = payload.get("choices") or []
     if not choices:
         return events

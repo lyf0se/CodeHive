@@ -1140,3 +1140,41 @@ async def test_model_directory_error_redacts_proxy_credentials(
     assert "alice" not in result["error"]
     assert "proxy-pass" not in result["error"]
     assert "http://***@proxy.local:8080" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_openai_chat_stream_first_chunk_null_usage_preserves_service_tier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """真实 OpenAI 流首块 usage=null 带 service_tier、尾块 usage 缺 service_tier 时均须保留档位。"""
+    from app.ai import http as ai_http
+    from app.ai.credentials import NoAuthProvider
+    from app.ai.gateway import LLMGateway
+
+    lines = _sse(
+        {
+            "choices": [{"delta": {"role": "assistant", "content": "hi"}}],
+            "service_tier": "flex",
+            "usage": None,
+        },
+        {"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": None},
+        {"choices": [], "usage": {"prompt_tokens": 8, "completion_tokens": 3}},
+    )
+    events = await _collect(_sample_config(), monkeypatch, lines=lines)
+    end = next(event for event in events if isinstance(event, StreamEnd))
+    assert end.usage.service_tier == "flex"
+
+    monkeypatch.setattr(ai_http, "_client", _FakeClient(lines))
+    gateway = LLMGateway(_sample_config(), credential_provider=NoAuthProvider())
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "noop", "description": "", "parameters": {"type": "object"}},
+        }
+    ]
+    gw_events = [
+        event
+        async for event in gateway.stream_with_tools([{"role": "user", "content": "hi"}], tools)
+    ]
+    gw_result = next(value for kind, value in gw_events if kind == "result")
+    assert gw_result.service_tier == "flex"

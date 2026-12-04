@@ -19,6 +19,8 @@ from app.models.chat import Conversation, Message
 from .persist import (
     _branch_display_items,
     _branch_item_key,
+    _db_message_links,
+    _entry_db_message_id,
     _load_session_store,
     _prepend_legacy_prefix,
 )
@@ -137,6 +139,7 @@ async def fork_conversation(
             src_path = default_session_file(str(conversation_id), workspace_root=root)
             if src_path.is_file() and src_path.stat().st_size > 0:
                 src_store = JsonlSessionStore(src_path, session_id=str(conversation_id))
+                links = _db_message_links(src_store)
                 branch_entries = src_store.tree.get_branch()
                 if message_id is not None and summary_cutoff_entry_id:
                     # 摘要是分支投影里的伪消息：按节点位置截断，包含摘要节点本身。
@@ -153,37 +156,65 @@ async def fork_conversation(
                     )
                 elif message_id is not None:
                     target_mid = str(message_id)
-                    cutoff_entry = src_store.tree.find_entry_for_db_message(target_mid)
-                    cutoff_idx: int | None = None
-                    if cutoff_entry is not None:
-                        cutoff_idx = next(
-                            (i for i, e in enumerate(branch_entries) if e.id == cutoff_entry.id),
-                            None,
-                        )
+                    cutoff_idx: int | None = next(
+                        (
+                            i
+                            for i, entry in enumerate(branch_entries)
+                            if entry.kind == "message"
+                            and (
+                                _entry_db_message_id(entry) == message_id
+                                or links.get(entry.id) == message_id
+                            )
+                        ),
+                        None,
+                    )
+                    if cutoff_idx is not None:
                         if (
-                            cutoff_idx is not None
-                            and cutoff_idx + 1 < len(branch_entries)
+                            cutoff_idx + 1 < len(branch_entries)
                             and branch_entries[cutoff_idx + 1].kind == "custom"
                             and branch_entries[cutoff_idx + 1].payload.get("type")
                             == "db_message_link"
                             and str(branch_entries[cutoff_idx + 1].payload.get("entry_id") or "")
-                            == cutoff_entry.id
+                            == branch_entries[cutoff_idx].id
                         ):
                             cutoff_idx += 1
                     else:
-                        # 兼容旧版未记录 message_id 的历史 JSONL：按截至 cutoff 的同角色序号回退定位
-                        target_role = cutoff.role if cutoff is not None else ""
-                        target_ord = sum(1 for item in messages if item.role == target_role)
-                        matched_ord = 0
-                        for idx, entry in enumerate(branch_entries):
-                            if entry.kind != "message":
-                                continue
-                            raw_msg = entry.payload.get("message") or {}
-                            if isinstance(raw_msg, dict) and raw_msg.get("role") == target_role:
-                                matched_ord += 1
-                                if matched_ord == target_ord:
-                                    cutoff_idx = idx
-                                    break
+                        cutoff_entry = src_store.tree.find_entry_for_db_message(target_mid)
+                        if cutoff_entry is not None:
+                            cutoff_idx = next(
+                                (
+                                    i
+                                    for i, e in enumerate(branch_entries)
+                                    if e.id == cutoff_entry.id
+                                ),
+                                None,
+                            )
+                            if (
+                                cutoff_idx is not None
+                                and cutoff_idx + 1 < len(branch_entries)
+                                and branch_entries[cutoff_idx + 1].kind == "custom"
+                                and branch_entries[cutoff_idx + 1].payload.get("type")
+                                == "db_message_link"
+                                and str(
+                                    branch_entries[cutoff_idx + 1].payload.get("entry_id") or ""
+                                )
+                                == cutoff_entry.id
+                            ):
+                                cutoff_idx += 1
+                        else:
+                            # 兼容旧版未记录 message_id 的历史 JSONL：按截至 cutoff 的同角色序号回退定位
+                            target_role = cutoff.role if cutoff is not None else ""
+                            target_ord = sum(1 for item in messages if item.role == target_role)
+                            matched_ord = 0
+                            for idx, entry in enumerate(branch_entries):
+                                if entry.kind != "message":
+                                    continue
+                                raw_msg = entry.payload.get("message") or {}
+                                if isinstance(raw_msg, dict) and raw_msg.get("role") == target_role:
+                                    matched_ord += 1
+                                    if matched_ord == target_ord:
+                                        cutoff_idx = idx
+                                        break
                     branch_entries = (
                         branch_entries[: cutoff_idx + 1] if cutoff_idx is not None else []
                     )
@@ -197,23 +228,44 @@ async def fork_conversation(
                             raw_msg = payload_copy.get("message")
                             if isinstance(raw_msg, dict):
                                 meta = raw_msg.get("metadata")
-                                if isinstance(meta, dict) and meta.get("message_id"):
-                                    old_mid = str(meta["message_id"])
-                                    if old_mid in old_to_new_id:
-                                        meta["message_id"] = old_to_new_id[old_mid]
+                                direct_mid = (
+                                    str(meta.get("message_id") or "")
+                                    if isinstance(meta, dict)
+                                    else ""
+                                )
+                                linked_mid = links.get(entry.id)
+                                old_mid = direct_mid or (
+                                    str(linked_mid) if linked_mid is not None else ""
+                                )
+                                if old_mid and old_mid in old_to_new_id:
+                                    if not isinstance(meta, dict):
+                                        meta = {}
+                                        raw_msg["metadata"] = meta
+                                    meta["message_id"] = old_to_new_id[old_mid]
                         elif (
                             entry.kind == "custom" and payload_copy.get("type") == "db_message_link"
                         ):
                             old_mid = str(payload_copy.get("message_id") or "")
+                            old_eid = str(payload_copy.get("entry_id") or "")
+                            if (old_eid and old_eid not in old_entry_to_new) or (
+                                old_mid and old_mid not in old_to_new_id
+                            ):
+                                continue
                             if old_mid in old_to_new_id:
                                 payload_copy["message_id"] = old_to_new_id[old_mid]
-                            old_eid = str(payload_copy.get("entry_id") or "")
                             if old_eid in old_entry_to_new:
                                 payload_copy["entry_id"] = old_entry_to_new[old_eid]
                         elif entry.kind == "compaction":
                             old_kept = str(payload_copy.get("first_kept_entry_id") or "")
                             if old_kept in old_entry_to_new:
                                 payload_copy["first_kept_entry_id"] = old_entry_to_new[old_kept]
+                        elif entry.kind == "branch_summary":
+                            old_target = str(payload_copy.get("target_entry_id") or "")
+                            if old_target in old_entry_to_new:
+                                payload_copy["target_entry_id"] = old_entry_to_new[old_target]
+                            old_from = str(payload_copy.get("from_entry_id") or "")
+                            if old_from in old_entry_to_new:
+                                payload_copy["from_entry_id"] = old_entry_to_new[old_from]
                         created = dst_store.append(entry.kind, payload_copy)
                         old_entry_to_new[entry.id] = created.id
         except Exception:

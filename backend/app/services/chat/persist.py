@@ -928,39 +928,34 @@ async def branch_messages_after(
     store = _load_session_store(conversation_id, workspace_root)
     if store is None:
         return None
-    target_entry = store.tree.find_entry_for_db_message(str(target.id))
-    if target_entry is not None:
-        # 目标在当前分支：只清理当前分支路径上的后续消息，兄弟分支必须保留。
-        passed_target = False
-        ids: list[uuid.UUID] = []
-        for entry in store.tree.get_branch():
-            if entry.id == target_entry.id:
-                passed_target = True
-                continue
-            if not passed_target:
-                continue
-            message_id = _entry_db_message_id(entry)
-            if message_id is not None and message_id != target.id:
-                ids.append(message_id)
-        return ids
-    # 目标不在当前分支：在整棵树中定位其节点，清理该节点子树里的 DB 消息
-    # （即目标所在分支及其派生分支），绝不回退到全表时间戳删除。
+    links = _db_message_links(store)
+    branch_db_ids = [
+        value for kind, value in _branch_display_items(store, conversation_id) if kind == "db"
+    ]
+    if target.id in branch_db_ids:
+        # 目标在当前分支（按整树 db_message_link 归位后的逻辑顺序）：
+        # 只清理当前分支上严格位于 target 之后的消息，既避免 follow_up 中
+        # 后置的祖先 link 误删前轮回答，也能清理切分支到助手节点后的旧回答。
+        idx = branch_db_ids.index(target.id)
+        return branch_db_ids[idx + 1 :]
+    # 目标不在当前分支：优先按消息节点自身（直写 metadata 或整树 link 反查）
+    # 在整棵树中定位，再清理该节点子树里的 DB 消息，绝不回退全表时间戳删除。
     target_entry = next(
+        (
+            entry
+            for entry in store.tree.entries
+            if entry.kind == "message"
+            and (_entry_db_message_id(entry) == target.id or links.get(entry.id) == target.id)
+        ),
+        None,
+    ) or next(
         (entry for entry in store.tree.entries if _entry_db_message_id(entry) == target.id),
         None,
     )
     if target_entry is not None:
-        return _descendant_db_message_ids(store, target_entry.id, exclude=target.id)
+        return _descendant_db_message_ids(store, target_entry.id, exclude=target.id, links=links)
     # 目标未写入会话树：只有树建立之前的旧消息才能确定位于分支之前。
-    branch = store.tree.get_branch()
-    first_db_id = next(
-        (
-            _entry_db_message_id(entry)
-            for entry in branch
-            if _entry_db_message_id(entry) is not None
-        ),
-        None,
-    )
+    first_db_id = branch_db_ids[0] if branch_db_ids else None
     first_row = await db.get(Message, first_db_id) if first_db_id is not None else None
     if (
         first_row is not None
@@ -970,17 +965,19 @@ async def branch_messages_after(
     ):
         # 无法确定目标在分支中的位置：保守地不清理任何分支消息。
         return []
-    return [
-        message_id
-        for entry in branch
-        if (message_id := _entry_db_message_id(entry)) is not None and message_id != target.id
-    ]
+    return [message_id for message_id in branch_db_ids if message_id != target.id]
 
 
 def _descendant_db_message_ids(
-    store: JsonlSessionStore, root_entry_id: str, *, exclude: uuid.UUID
+    store: JsonlSessionStore,
+    root_entry_id: str,
+    *,
+    exclude: uuid.UUID,
+    links: dict[str, uuid.UUID] | None = None,
 ) -> list[uuid.UUID]:
     """列出 ``root_entry_id`` 子树（不含自身）关联的 DB 消息 ID，按首次出现去重。"""
+    links_map = links if links is not None else _db_message_links(store)
+    entry_ids = {entry.id for entry in store.tree.entries}
     children: dict[str, list[SessionEntry]] = {}
     for entry in store.tree.entries:
         if entry.parent_id:
@@ -990,7 +987,17 @@ def _descendant_db_message_ids(
     stack = list(children.get(root_entry_id, []))
     while stack:
         entry = stack.pop()
-        message_id = _entry_db_message_id(entry)
+        message_id: uuid.UUID | None = None
+        if entry.kind == "message":
+            message_id = _entry_db_message_id(entry) or links_map.get(entry.id)
+        elif entry.kind == "custom" and entry.payload.get("type") == "db_message_link":
+            linked_entry_id = str(entry.payload.get("entry_id") or "")
+            # 若目标 message 节点存在于树中（如 follow_up 中后置的祖先 link），
+            # 归属由目标节点所属子树决定，不得在此误当成当前子树的后续消息。
+            if not linked_entry_id or linked_entry_id not in entry_ids:
+                message_id = _entry_db_message_id(entry)
+        else:
+            message_id = _entry_db_message_id(entry)
         if message_id is not None and message_id != exclude and message_id not in seen:
             seen.add(message_id)
             ids.append(message_id)

@@ -350,6 +350,11 @@ class AIConfig:
     llm_oauth_token: str = ""
     llm_oauth_expires_at: float | None = None
     llm_oauth_refresher: Any = None
+    # 当非空且归属合法（oauth_provider + oauth_base_url 非空）时，保存一份
+    # 独立于当前激活套餐的持久化 OAuth 快照 (provider, base, access, expires, refresher)，
+    # 供先登录后切换保存、多套餐切出再切回及非激活套餐会话路由按归属继承；
+    # 历史空 base 行始终保持 None。
+    persisted_oauth: tuple[str, str, str, float | None, Any] | None = None
 
     @property
     def effective_web_fetch_url(self) -> str:

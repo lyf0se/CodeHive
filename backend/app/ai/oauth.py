@@ -28,12 +28,12 @@ from urllib.parse import urlencode, urlparse
 import httpx
 
 from app.ai.credentials import (
+    OAUTH_REFRESH_SKEW_S,
     OAuthToken,
     TokenRefresher,
     normalize_oauth_base_url,
     normalize_oauth_provider_id,
     oauth_ownership_matches,
-    refresh_skew_for_ttl,
 )
 from app.ai.http import get_http_client
 from app.core.config import settings
@@ -682,7 +682,13 @@ class _RefreshFileLock:
                     except OSError:
                         pass
                     raise
-                self._fd = fd
+                # 写入持有 token 后立刻关闭句柄：Windows 上持打开的 fd 会导致
+                # 其他进程回收陈旧锁执行 unlink() 时被占用阻塞。
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                self._fd = None
                 self._token = token
                 return
 
@@ -785,6 +791,14 @@ def _sync_runtime_refreshed_token(
         else profile
         for profile in config.llm_profiles
     )
+    updated_persisted = config.persisted_oauth
+    if updated_persisted is not None and len(updated_persisted) == 5:
+        p_prov, p_base, _p_tok, _p_exp, p_ref = updated_persisted
+        if (
+            normalize_oauth_provider_id(p_prov) == provider
+            and _normalized_oauth_base(p_base) == stored_base
+        ):
+            updated_persisted = (p_prov, p_base, access_token, expires_at, p_ref)
     set_config(
         replace(
             config,
@@ -793,6 +807,7 @@ def _sync_runtime_refreshed_token(
             llm_oauth_token=access_token if owned else config.llm_oauth_token,
             llm_oauth_expires_at=expires_at if owned else config.llm_oauth_expires_at,
             llm_profiles=updated_profiles,
+            persisted_oauth=updated_persisted,
         )
     )
 
@@ -822,7 +837,7 @@ async def _refresh_persisted_token_locked() -> tuple[str, float | None]:
         expires_at = getattr(row, "llm_oauth_expires_at", None)
         refresh_token = str(getattr(row, "llm_oauth_refresh_token", "") or "").strip()
         if old_access_token and (
-            expires_at is None or expires_at - refresh_skew_for_ttl(expires_at) > time.time()
+            expires_at is None or expires_at - OAUTH_REFRESH_SKEW_S > time.time()
         ):
             # 其他并发请求/Worker 已完成刷新：直接复用，绝不再发一次 HTTP。
             # 同时同步本进程运行时快照，避免继续使用旧令牌。
@@ -866,10 +881,7 @@ async def _refresh_persisted_token_locked() -> tuple[str, float | None]:
         if (
             latest_access
             and latest_access != old_access_token
-            and (
-                latest_expires is None
-                or latest_expires - refresh_skew_for_ttl(latest_expires) > time.time()
-            )
+            and (latest_expires is None or latest_expires > time.time())
         ):
             _sync_runtime_refreshed_token(
                 provider=provider,

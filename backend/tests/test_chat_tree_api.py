@@ -1475,3 +1475,107 @@ async def test_partial_answer_is_visible_and_merges_context_stats(
     await db_session.refresh(conversation)
     assert conversation.context_stats["tokens_in"] == 3
     assert conversation.context_stats["cost_usd"] == pytest.approx(0.01)
+
+
+async def test_branch_messages_after_handles_real_db_message_link_in_followup_and_switched_branch(
+    db_session, workspace, tmp_path
+) -> None:
+    """真实 db_message_link 形态：follow_up 改第 2 轮不误删第 1 轮，切到助手节点改前轮可清理旧答。"""
+    from app.services.chat.persist import branch_messages_after, list_messages
+
+    conversation = await _conversation(db_session, workspace.id)
+    u1, a1, u2, a2 = await _seed_db_messages(
+        db_session,
+        conversation,
+        [
+            ("user", "第1问"),
+            ("assistant", "第1答"),
+            ("user", "第2问"),
+            ("assistant", "第2答"),
+        ],
+    )
+    store = _open_store(tmp_path, conversation.id)
+    store.append_message(AgentMessage.user("第1问", metadata={"message_id": str(u1.id)}))
+    e_a1 = store.append_message(AgentMessage.assistant(text="第1答"))  # 真实入树无 message_id
+    store.append_message(AgentMessage.user("第2问", metadata={"message_id": str(u2.id)}))
+    store.append(
+        "custom",
+        {"type": "db_message_link", "entry_id": e_a1.id, "message_id": str(a1.id)},
+    )
+    e_a2 = store.append_message(AgentMessage.assistant(text="第2答"))
+    store.append(
+        "custom",
+        {"type": "db_message_link", "entry_id": e_a2.id, "message_id": str(a2.id)},
+    )
+
+    # follow_up 下编辑/重生成第 2 轮 u2：只能清理 a2，绝不能误删 e_u2 之后 link 指向的 a1
+    after_u2 = await branch_messages_after(db_session, tmp_path, conversation.id, u2)
+    assert after_u2 == [a2.id]
+
+    # 切分支到真实助手节点 e_a1（当前路径不含 e_link1）：编辑/重生成 u1 必须清理旧 a1
+    store.branch(e_a1.id)
+    after_u1 = await branch_messages_after(db_session, tmp_path, conversation.id, u1)
+    assert after_u1 == [a1.id]
+
+    # 再派生一条并行分支到 e_u_alt，验证非当前分支中对 u2 的子树清理同样不误删祖先 a1
+    e_u_alt = store.append_message(AgentMessage.user("旁支"))
+    store.branch(e_u_alt.id)
+    after_u2_other_branch = await branch_messages_after(db_session, tmp_path, conversation.id, u2)
+    assert after_u2_other_branch == [a2.id]
+    rows = await list_messages(db_session, workspace.id, conversation.id)
+    assert [row.id for row in rows] == [u1.id, a1.id]
+
+
+async def test_fork_conversation_preserves_real_db_message_link_on_switched_and_followup_branch(
+    db_session, workspace, tmp_path
+) -> None:
+    """切分支到真实助手节点后整段 fork、以及 follow_up 按第 1 轮助手 fork 均不得丢助手回答。"""
+    from app.services.chat.fork import fork_conversation
+    from app.services.chat.persist import list_messages
+
+    conversation = await _conversation(db_session, workspace.id)
+    u1, a1, u2, a2 = await _seed_db_messages(
+        db_session,
+        conversation,
+        [
+            ("user", "问题1"),
+            ("assistant", "回答1"),
+            ("user", "问题2"),
+            ("assistant", "回答2"),
+        ],
+    )
+    store = _open_store(tmp_path, conversation.id)
+    store.append_message(AgentMessage.user("问题1", metadata={"message_id": str(u1.id)}))
+    e_a1 = store.append_message(AgentMessage.assistant(text="回答1"))
+    store.append_message(AgentMessage.user("问题2", metadata={"message_id": str(u2.id)}))
+    store.append(
+        "custom",
+        {"type": "db_message_link", "entry_id": e_a1.id, "message_id": str(a1.id)},
+    )
+    e_a2 = store.append_message(AgentMessage.assistant(text="回答2"))
+    store.append(
+        "custom",
+        {"type": "db_message_link", "entry_id": e_a2.id, "message_id": str(a2.id)},
+    )
+
+    # 场景 A：follow_up 全分支下按 a1 截断分叉
+    fork_a = await fork_conversation(
+        db_session,
+        workspace.id,
+        conversation.id,
+        message_id=a1.id,
+        workspace_root=tmp_path,
+    )
+    rows_a = await list_messages(db_session, workspace.id, fork_a.id)
+    assert [row.content for row in rows_a] == ["问题1", "回答1"]
+
+    # 场景 B：先切换分支到真实助手节点 e_a1（当前路径不含 db_message_link），再整段分叉
+    store.branch(e_a1.id)
+    fork_b = await fork_conversation(
+        db_session,
+        workspace.id,
+        conversation.id,
+        workspace_root=tmp_path,
+    )
+    rows_b = await list_messages(db_session, workspace.id, fork_b.id)
+    assert [row.content for row in rows_b] == ["问题1", "回答1"]

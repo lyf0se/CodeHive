@@ -1658,6 +1658,7 @@ class HttpModelProvider(ModelProvider):
         resp_output_to_idx: dict[int, int] = {}
         resp_call_seq = 0
         usage = Usage()
+        seen_service_tier = ""
         stop_reason = "stop"
         resolved_model = model
 
@@ -1975,6 +1976,9 @@ class HttpModelProvider(ModelProvider):
                 continue
 
             # OpenAI Chat Completions 增量解析（input_tokens 统一扣除 cached_tokens 与 Anthropic 对齐）
+            raw_tier = str(chunk.get("service_tier") or "").strip()
+            if raw_tier:
+                seen_service_tier = raw_tier
             u = chunk.get("usage")
             if isinstance(u, dict):
                 prompt_details = u.get("prompt_tokens_details") or {}
@@ -1984,9 +1988,15 @@ class HttpModelProvider(ModelProvider):
                     input_tokens=max(0, raw_in - cached_tok),
                     output_tokens=int(u.get("completion_tokens") or 0),
                     cache_read_tokens=cached_tok,
-                    # OpenAI Chat Completions 的 service_tier 在 chunk 顶层；部分网关
-                    # 只在早先 chunk 带档位、后续 usage 尾块留空，必须保留早先非空值。
-                    service_tier=str(chunk.get("service_tier") or usage.service_tier or ""),
+                    # OpenAI Chat Completions 的 service_tier 在 chunk 顶层；真实流中
+                    # 首 chunk 常带 service_tier 且 usage 为 null，必须跨 chunk 保留。
+                    service_tier=str(
+                        raw_tier
+                        or u.get("service_tier")
+                        or seen_service_tier
+                        or usage.service_tier
+                        or ""
+                    ),
                 )
             choices = chunk.get("choices") or []
             if not choices:

@@ -1875,3 +1875,218 @@ def test_oauth_migrations_roundtrip_on_sqlite(tmp_path) -> None:
         "llm_oauth_provider",
     }
     engine.dispose()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_login_inactive_oauth_provider_then_switch_and_roundtrip(
+    db_session, protected_oauth_row
+) -> None:
+    """非目标激活时先 OAuth 登录再切换保存、以及切出后切回都不得清库或丢失视图。"""
+    from sqlalchemy import inspect as sa_inspect
+
+    from app.ai import runtime
+
+    row = await db_session.get(AISettings, SINGLETON_ID)
+    if row is None:
+        row = AISettings(id=SINGLETON_ID)
+        db_session.add(row)
+        await db_session.commit()
+    all_columns = [column.key for column in sa_inspect(AISettings).columns]
+    full_snapshot = {column: getattr(row, column) for column in all_columns}
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            # 1. 先以 deepseek 作为当前激活套餐
+            ds = await client.put(
+                "/api/ai/config",
+                json={
+                    "llm": {
+                        "provider": "deepseek",
+                        "base_url": "https://api.deepseek.com",
+                        "model": "deepseek-chat",
+                        "api_key": "ds-secret-key",
+                        "auth_type": "api_key",
+                    }
+                },
+            )
+            assert ds.status_code == 200
+
+            # 2. 在 deepseek 激活期间完成 github-copilot OAuth 登录
+            await db_session.refresh(row)
+            await ai_settings_service.store_oauth_token(
+                db_session,
+                OAuthToken(
+                    access_token="gh-copilot-access-1234",
+                    refresh_token="gh-copilot-refresh-1234",
+                    expires_at=time.time() + 3600,
+                ),
+                "github-copilot",
+            )
+            # 此时激活仍是 deepseek，激活视图不可泄露 Copilot 令牌，但内部持久化快照保留
+            assert runtime.current().llm_oauth_token == ""
+            assert runtime.current().persisted_oauth is not None
+
+            # 3. 随后切换到 github-copilot oauth（省略 api_key）：必须继承刚登录的令牌而不被清库
+            sw_gh = await client.put(
+                "/api/ai/config",
+                json={
+                    "llm": {
+                        "provider": "github-copilot",
+                        "base_url": "https://api.githubcopilot.com",
+                        "model": "gpt-4o",
+                        "auth_type": "oauth",
+                    }
+                },
+            )
+            assert sw_gh.status_code == 200
+            await db_session.refresh(row)
+            assert row.llm_oauth_provider == "github-copilot"
+            assert row.llm_oauth_base_url == "https://api.githubcopilot.com"
+            assert row.llm_oauth_access_token == "gh-copilot-access-1234"
+            assert row.llm_oauth_refresh_token == "gh-copilot-refresh-1234"
+            assert sw_gh.json()["llm"]["api_key_set"] is True
+
+            # 4. 切出到 deepseek api_key 后，非激活 github-copilot 套餐视图与会话路由仍可用
+            sw_ds = await client.put(
+                "/api/ai/config",
+                json={
+                    "llm": {
+                        "provider": "deepseek",
+                        "base_url": "https://api.deepseek.com",
+                        "model": "deepseek-chat",
+                        "auth_type": "api_key",
+                    }
+                },
+            )
+            assert sw_ds.status_code == 200
+            gh_profile_view = next(
+                p for p in sw_ds.json()["llm_profiles"] if p["provider"] == "github-copilot"
+            )
+            assert gh_profile_view["configured"] is True
+            assert gh_profile_view["api_key_set"] is True
+
+            routed_gh = resolve_config_for_session(
+                runtime.current(),
+                profile_id=gh_profile_view["id"],
+                provider="github-copilot",
+                model="gpt-4o",
+            )
+            assert routed_gh.llm_oauth_token == "gh-copilot-access-1234"
+            assert routed_gh.llm_oauth_refresher is not None
+
+            # 5. 再切回 github-copilot oauth：令牌与刷新令牌完好无损
+            sw_back = await client.put(
+                "/api/ai/config",
+                json={
+                    "profile_id": gh_profile_view["id"],
+                    "llm": {
+                        "profile_id": gh_profile_view["id"],
+                        "provider": "github-copilot",
+                        "base_url": "https://api.githubcopilot.com",
+                        "model": "gpt-4o",
+                        "auth_type": "oauth",
+                    },
+                },
+            )
+            assert sw_back.status_code == 200
+            await db_session.refresh(row)
+            assert row.llm_oauth_access_token == "gh-copilot-access-1234"
+            assert row.llm_oauth_refresh_token == "gh-copilot-refresh-1234"
+    finally:
+        await db_session.refresh(row)
+        for column, value in full_snapshot.items():
+            setattr(row, column, value)
+        await db_session.commit()
+        await ai_settings_service.load_into_runtime(db_session)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_short_ttl_token_refreshes_once_past_half_ttl_and_persisted_skew(
+    db_session, protected_oauth_row, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """短 TTL 过半后必须能提前刷新（防芝诺悖论），且持久化剩 30s 令牌必须实际刷新。"""
+    import app.ai.credentials as credentials_module
+
+    base_now = 2_000_000_000.0
+    clock = {"now": base_now}
+    monkeypatch.setattr(credentials_module.time, "time", lambda: clock["now"])
+
+    refresh_calls: list[int] = []
+
+    async def refresher() -> tuple[str, float | None]:
+        refresh_calls.append(1)
+        return "fresh-after-half", clock["now"] + 3600
+
+    provider = OAuthTokenProvider(
+        "short-20s",
+        expires_at=base_now + 20.0,
+        refresher=refresher,
+    )
+    # t=+1s：未过半（剩 19s > skew 10s），不刷新
+    clock["now"] = base_now + 1.0
+    assert await provider.get_headers("openai") == {"Authorization": "Bearer short-20s"}
+    assert refresh_calls == []
+
+    # t=+11s：已过半（剩 9s <= skew 10s），必须提前触发刷新
+    clock["now"] = base_now + 11.0
+    assert await provider.get_headers("openai") == {"Authorization": "Bearer fresh-after-half"}
+    assert refresh_calls == [1]
+
+    # 持久化令牌仅剩 30s（< OAUTH_REFRESH_SKEW_S=60s）时，refresh_persisted_token 必须真正发起刷新
+    row = await db_session.get(AISettings, SINGLETON_ID)
+    if row is None:
+        row = AISettings(id=SINGLETON_ID)
+        db_session.add(row)
+    row.llm_provider = "openai"
+    row.llm_base_url = "https://api.openai.com/v1"
+    row.llm_oauth_provider = "openai"
+    row.llm_oauth_base_url = "https://api.openai.com/v1"
+    row.llm_oauth_access_token = "about-to-expire"
+    row.llm_oauth_refresh_token = "valid-refresh"
+    row.llm_oauth_expires_at = time.time() + 30.0
+    await db_session.commit()
+
+    http_calls: list[str] = []
+
+    async def fake_refresh(prov: str, rt: str) -> OAuthToken:
+        http_calls.append(f"{prov}:{rt}")
+        return OAuthToken(
+            access_token="renewed-access",
+            refresh_token="renewed-refresh",
+            expires_at=time.time() + 3600.0,
+        )
+
+    monkeypatch.setattr(oauth, "refresh_oauth_token", fake_refresh)
+    monkeypatch.setattr(oauth, "_refresh_lock_file", lambda: tmp_path / "persisted-skew.lock")
+    monkeypatch.setattr(oauth, "_sync_runtime_refreshed_token", lambda **_kwargs: None)
+
+    new_token, _ = await oauth.refresh_persisted_token()
+    assert new_token == "renewed-access"
+    assert http_calls == ["openai:valid-refresh"]
+
+
+def test_refresh_file_lock_stale_cleanup_works_while_owner_still_alive(tmp_path) -> None:
+    """acquire 写完 token 即关 fd：Windows 下原持锁者未 release 时陈旧锁仍可被回收。"""
+    import os
+
+    lock_path = tmp_path / "stale-owner-alive.lock"
+    first = oauth._RefreshFileLock(lock_path, stale_s=1.0)
+    first.acquire()
+    assert first._fd is None
+    assert lock_path.exists() is True
+
+    # 模拟超过 stale_s（原对象尚未 release），跨进程视角应能成功 unlink 回收
+    old = time.time() - 10.0
+    os.utime(lock_path, (old, old))
+    second = oauth._RefreshFileLock(lock_path, stale_s=1.0)
+    assert second._discard_if_stale() is True
+    assert lock_path.exists() is False
+
+    # 新持有者重新上锁后，旧持有者迟到 release 不得误删新锁
+    second.acquire()
+    first.release()
+    assert lock_path.exists() is True
+    second.release()
+    assert lock_path.exists() is False

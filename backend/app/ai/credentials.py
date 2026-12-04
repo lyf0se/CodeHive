@@ -168,7 +168,8 @@ class OAuthTokenProvider(CredentialProvider):
             return True
         if self._expires_at is None:
             return False
-        self._update_skew()
+        # 只在初始化与刷新成功后重算 _refresh_skew_s；每次检查都按当前
+        # 剩余寿命的一半重算会陷入“过期前永远不需要刷新”的数学陷阱。
         return time.time() >= (self._expires_at - self._refresh_skew_s)
 
     def is_configured(self) -> bool:
@@ -191,6 +192,7 @@ class OAuthTokenProvider(CredentialProvider):
                     new_token, new_expires_at = result
                     self._access_token = (new_token or "").strip()
                     self._expires_at = new_expires_at
+                    self._update_skew()
 
         if not self._access_token:
             raise AppError(
