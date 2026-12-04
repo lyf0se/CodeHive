@@ -753,7 +753,11 @@ async def test_anthropic_multi_thinking_blocks_openai_cached_deduction_and_loop_
             ThinkingBlock(thinking="think-1", signature="sig-1"),
             ThinkingBlock(thinking="think-2", signature="sig-2"),
         ],
-        metadata={"provider": "anthropic", "model": "claude-3-7-sonnet"},
+        metadata={
+            "provider": "anthropic",
+            "model": "claude-3-7-sonnet",
+            "protocol": "anthropic",
+        },
     )
     llm_msgs = convert_to_llm(
         [AgentMessage.user("hi"), assistant_multi],
@@ -1056,10 +1060,18 @@ def test_r2_f5_anthropic_thinking_merge_and_cache_control_and_pipeline() -> None
         AgentMessage(
             role="assistant",
             blocks=[ThinkingBlock(thinking="", signature="opaque-sig")],
+            metadata={
+                "provider": "anthropic",
+                "model": "claude-3-7-sonnet",
+                "protocol": "anthropic",
+            },
         )
     ]
     converted = convert_to_llm(
-        agent_msgs, target_model="claude-3-7-sonnet", target_provider="anthropic"
+        agent_msgs,
+        target_model="claude-3-7-sonnet",
+        target_provider="anthropic",
+        target_protocol="anthropic",
     )
     assert len(converted) == 1
     assert len(converted[0].thinking_blocks) == 1
