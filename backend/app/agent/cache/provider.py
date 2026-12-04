@@ -24,6 +24,7 @@ from app.ai.capabilities import (
     prompt_cache_retention_for_request,
     prompt_cache_ttl_seconds,
 )
+from app.ai.http import resolve_anthropic_cache_ttl
 from app.ai.stream import ModelProvider
 from app.ai.types import LLMMessage, StreamEnd, StreamError, StreamEvent, Usage
 
@@ -35,12 +36,12 @@ LOGGER = logging.getLogger(__name__)
 
 
 def _long_cache_active(config: Any, capabilities: ModelCapabilities | None) -> bool:
-    """统一保留档位是否真正生效（审计 #11/#18）。
+    """统一保留档位是否真正生效（审计 #11/#18、R4-P0-4）。
 
-    仅当用户显式选择 ``long`` 保留档、且模型确实声明了 1h TTL 时，
-    真实请求与预热重放才会下发 ``ttl="1h"`` 缓存断点。此时预热必须按
-    long TTL 调度，否则会在 1h 缓存仍有效时过早/过晚重放；未满足条件时
-    退回 short，保持既有行为。
+    仅当用户显式选择 ``long`` 保留档、模型确实声明了 1h TTL、目标为
+    Anthropic 官方端点时，真实请求与预热重放才会下发 ``ttl="1h"`` 缓存断点；
+    第三方兼容代理没有官方 beta 支持，必须同步退回 ``short`` 排程，避免预热
+    请求发到不支持 1h 缓存的端点而持续失败。
     """
     retention = str(getattr(config, "llm_cache_retention", "short") or "short").strip().lower()
     protocol = str(getattr(config, "llm_protocol", "") or "").strip().lower()
@@ -51,7 +52,12 @@ def _long_cache_active(config: Any, capabilities: ModelCapabilities | None) -> b
         and protocol in {"anthropic", "claude"}
         and capabilities is not None
         and capabilities.supports_prompt_cache
-        and capabilities.prompt_cache_ttl_long_s > 0
+        and resolve_anthropic_cache_ttl(
+            retention=retention,
+            base_url=getattr(config, "llm_base_url", ""),
+            prompt_cache_ttl_long_s=capabilities.prompt_cache_ttl_long_s,
+        )
+        == "1h"
     )
 
 

@@ -198,16 +198,34 @@ async def test_short_ttl_idle_scheduling_is_unchanged() -> None:
 # ----------------------------------------------------------------------
 def test_long_cache_active_requires_anthropic_and_cache_support() -> None:
     caps = _long_caps()
-    assert _long_cache_active(_config(retention="long"), caps) is True
+    official = replace(_config(retention="long"), llm_base_url="https://api.anthropic.com")
+    assert _long_cache_active(official, caps) is True
+    # 非官方第三方代理即使 anthropic 协议 + long，也不得按 1h 排程（R4-P0-4）。
+    assert _long_cache_active(_config(retention="long"), caps) is False
     # 非 Anthropic 协议即使目录声明 1h TTL，也不得按 54 分钟排程。
-    assert _long_cache_active(_config(protocol="openai", retention="long"), caps) is False
-    assert _long_cache_active(_config(protocol="responses", retention="long"), caps) is False
-    # 模型不支持 Prompt Cache 时同样回退 short。
     assert (
-        _long_cache_active(_config(retention="long"), replace(caps, supports_prompt_cache=False))
+        _long_cache_active(
+            replace(
+                _config(protocol="openai", retention="long"),
+                llm_base_url="https://api.anthropic.com",
+            ),
+            caps,
+        )
         is False
     )
-    assert _long_cache_active(_config(retention="short"), caps) is False
+    assert (
+        _long_cache_active(
+            replace(
+                _config(protocol="responses", retention="long"),
+                llm_base_url="https://api.anthropic.com",
+            ),
+            caps,
+        )
+        is False
+    )
+    # 模型不支持 Prompt Cache 时同样回退 short。
+    assert _long_cache_active(official, replace(caps, supports_prompt_cache=False)) is False
+    assert _long_cache_active(replace(official, llm_cache_retention="short"), caps) is False
 
 
 def test_gateway_capabilities_passes_live_prompt_cache_ttl(
@@ -252,7 +270,7 @@ def test_gateway_capabilities_falls_back_to_preset_ttl(
 def test_gateway_wire_emits_one_hour_cache_control(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """LLMGateway 走 long 档时，wire 请求必须真正带 ttl=1h 缓存断点。"""
+    """LLMGateway 在官方端点走 long 档时必须真正带 ttl=1h 缓存断点；第三方代理不得下发。"""
     from app.ai import model_directory
 
     monkeypatch.setattr(
@@ -268,21 +286,39 @@ def test_gateway_wire_emits_one_hour_cache_control(
             ]
         },
     )
-    gateway = LLMGateway(_config(profile_id="profile-1", retention="long"))
-    capabilities = gateway.capabilities_for()
-    wire = gateway._wire(
+    official_gateway = LLMGateway(
+        replace(
+            _config(profile_id="profile-1", retention="long"),
+            llm_base_url="https://api.anthropic.com",
+        )
+    )
+    wire = official_gateway._wire(
         messages=[{"role": "system", "content": "SYS"}, {"role": "user", "content": "hi"}],
         model="claude-sonnet-4-5",
         temperature=0.0,
         max_tokens=16,
         stream=False,
-        capabilities=capabilities,
+        capabilities=official_gateway.capabilities_for(),
     )
 
     assert wire.payload["system"][0]["cache_control"] == {
         "type": "ephemeral",
         "ttl": "1h",
     }
+    assert wire.headers["anthropic-beta"] == "extended-cache-ttl-2025-04-11"
+
+    # 第三方兼容端点：不得下发 ttl=1h，也不得追加官方 beta 头（R4-P0-4）。
+    proxy_gateway = LLMGateway(_config(profile_id="profile-1", retention="long"))
+    proxy_wire = proxy_gateway._wire(
+        messages=[{"role": "system", "content": "SYS"}, {"role": "user", "content": "hi"}],
+        model="claude-sonnet-4-5",
+        temperature=0.0,
+        max_tokens=16,
+        stream=False,
+        capabilities=proxy_gateway.capabilities_for(),
+    )
+    assert "ttl" not in proxy_wire.payload["system"][0]["cache_control"]
+    assert "anthropic-beta" not in proxy_wire.headers
 
 
 # ----------------------------------------------------------------------

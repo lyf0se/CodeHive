@@ -24,7 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.catalog import LLM_PROVIDERS, get_llm_provider
-from app.ai.http import get_http_client
+from app.ai.http import get_http_client, redact_url_credentials
 from app.core.config import settings
 from app.models.ai_models import AIModelEntry
 
@@ -532,7 +532,8 @@ async def fetch_provider_models(
         try:
             response = await client.get(url, headers=headers)
         except httpx.HTTPError as exc:
-            last_error = str(exc)[:300]
+            # 异常文案可能内嵌代理 URL（含账号密码），预览错误必须先脱敏。
+            last_error = redact_url_credentials(str(exc))[:300]
             continue
         if response.status_code >= 400:
             last_error = f"HTTP {response.status_code}: {response.text[:200]}"

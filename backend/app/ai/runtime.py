@@ -451,10 +451,16 @@ _MAX_CUSTOM_HEADERS = 64
 
 
 def normalize_custom_headers(raw: object) -> dict[str, str]:
-    """规范化自定义请求头：仅保留合法的字符串键值对（兼容任意 Mapping）。"""
+    """规范化自定义请求头：仅保留合法的字符串键值对（兼容任意 Mapping）。
+
+    请求头名大小写不敏感：同名头按小写去重，保留最后一次出现的键名与值；
+    值中的一切控制字符（含 CR/LF 与 ``\\x00``）一律拒绝，避免把非法字节
+    透传给 httpx 或上游。
+    """
     if not isinstance(raw, Mapping):
         return {}
     headers: dict[str, str] = {}
+    index: dict[str, str] = {}
     for raw_key, raw_value in raw.items():
         if not isinstance(raw_key, str) or not isinstance(raw_value, str):
             continue
@@ -464,8 +470,13 @@ def normalize_custom_headers(raw: object) -> dict[str, str]:
             continue
         if name.lower() in _FORBIDDEN_CUSTOM_HEADERS:
             continue
-        if "\r" in value or "\n" in value:
+        if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
             continue
+        lowered = name.lower()
+        previous = index.get(lowered)
+        if previous is not None:
+            headers.pop(previous, None)
+        index[lowered] = name
         headers[name] = value
         if len(headers) >= _MAX_CUSTOM_HEADERS:
             break

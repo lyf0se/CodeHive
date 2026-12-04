@@ -11,6 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from app.ai.http import redact_url_credentials
 from app.core.config import settings
 
 SECRET_PATTERNS = [
@@ -204,7 +205,9 @@ def redact_secrets(text: str) -> str:
     """Mask credential-looking spans so tool output can enter the LLM context."""
     for pattern in SECRET_PATTERNS:
         text = pattern.sub("[REDACTED]", text)
-    return text
+    # 代理/URL 账密常出现在命令输出与异常文案中，必须与 token 一并脱敏；
+    # 统一复用 http.redact_url_credentials，避免各模块维护多份正则。
+    return redact_url_credentials(text)
 
 
 SENSITIVE_PATH_PARTS = {".git", ".svn", ".hg"}
