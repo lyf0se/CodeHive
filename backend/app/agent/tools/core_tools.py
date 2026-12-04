@@ -310,6 +310,12 @@ async def _exec_write_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResul
                         and "\r\n" not in content
                     ):
                         content = content.replace("\n", "\r\n")
+                        # CRLF 归一会让每个 \n 多占 1 字节，必须重新校验体积上限，
+                        # 防止归一后才越过 5 MiB 而静默写入超大文件。
+                        if len(content.encode("utf-8")) > 5 * 1024 * 1024:
+                            return ToolExecutionResult.error_json(
+                                f"content exceeds 5 MiB safety limit for write_file: {rel}"
+                            )
                 else:
                     before = ""
             else:

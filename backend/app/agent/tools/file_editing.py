@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import errno
 import heapq
 import os
 import re
 import stat
 import tempfile
+import time
+import weakref
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
@@ -70,8 +73,12 @@ _UNICODE_MATCH_TRANSLATION = str.maketrans(
     }
 )
 
-# 进程内文件写锁表：键为 (事件循环 id, 规范化绝对路径)，值为 (锁, 引用计数)。
-_FILE_WRITE_LOCKS: dict[tuple[int, str], tuple[asyncio.Lock, int]] = {}
+# 进程内文件写锁表：弱引用事件循环 -> {规范化绝对路径: (锁, 引用计数)}。
+# 以事件循环对象为弱键，循环被回收时整张子表随之释放；子表内引用计数归零后
+# 立即弹出路径键，长时间运行不会累积已关闭循环或已释放文件的锁对象。
+_FILE_WRITE_LOCKS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[str, tuple[asyncio.Lock, int]]
+] = weakref.WeakKeyDictionary()
 
 # 当前任务已持有的写锁集合，元素为 (规范化路径, 任务 id)。
 # 绑定任务 id 是为了支持同一任务内的嵌套重入，同时避免父任务持锁时创建的子任务
@@ -93,27 +100,32 @@ def _lock_key(path: str | os.PathLike[str]) -> str:
 async def file_write_lock(path: str | os.PathLike[str]) -> AsyncIterator[None]:
     """按解析后路径串行化同一文件的写操作（仅进程内，不跨进程）。
 
-    锁按事件循环隔离，避免 pytest 等场景下跨事件循环复用同一把锁；
-    引用计数归零后自动回收，长时间运行不会累积路径键。
+    锁按事件循环隔离（弱引用键，事件循环回收后整张子表自动释放），避免 pytest
+    等场景下跨事件循环复用同一把锁；引用计数归零后立即回收路径键，长时间运行
+    不会累积路径键。
 
     同一 asyncio 任务内对同一路径的嵌套获取是可重入的（直接放行，不会自锁死）；
     父任务持锁期间创建的子任务不视为重入，仍需排队等待。
     """
     loop = asyncio.get_running_loop()
-    key = (id(loop), _lock_key(path))
+    key = _lock_key(path)
     current_task = asyncio.current_task()
-    holder = (key[1], id(current_task) if current_task is not None else id(loop))
+    holder = (key, id(current_task) if current_task is not None else id(loop))
     held = _HELD_WRITE_LOCKS.get()
     if holder in held:
         # 当前任务已持有同一把锁，直接放行，由最外层负责释放
         yield
         return
 
-    entry = _FILE_WRITE_LOCKS.get(key)
+    loop_locks = _FILE_WRITE_LOCKS.get(loop)
+    if loop_locks is None:
+        loop_locks = {}
+        _FILE_WRITE_LOCKS[loop] = loop_locks
+    entry = loop_locks.get(key)
     if entry is None:
         entry = (asyncio.Lock(), 0)
     lock, refs = entry
-    _FILE_WRITE_LOCKS[key] = (lock, refs + 1)
+    loop_locks[key] = (lock, refs + 1)
     try:
         async with lock:
             token = _HELD_WRITE_LOCKS.set(held | {holder})
@@ -122,13 +134,77 @@ async def file_write_lock(path: str | os.PathLike[str]) -> AsyncIterator[None]:
             finally:
                 _HELD_WRITE_LOCKS.reset(token)
     finally:
-        current = _FILE_WRITE_LOCKS.get(key)
+        current = loop_locks.get(key)
         if current is not None:
             current_lock, current_refs = current
             if current_refs <= 1:
-                _FILE_WRITE_LOCKS.pop(key, None)
+                loop_locks.pop(key, None)
+                # 子表清空后连同弱键条目一并移除，便于观察回收结果
+                if not loop_locks:
+                    _FILE_WRITE_LOCKS.pop(loop, None)
             else:
-                _FILE_WRITE_LOCKS[key] = (current_lock, current_refs - 1)
+                loop_locks[key] = (current_lock, current_refs - 1)
+
+
+# 临时文件前缀预留字节数：常见 NAME_MAX 为 255，扣除 mkstemp 随机串与 ".tmp" 后缀后仍安全
+_TEMP_PREFIX_BYTE_BUDGET = 200
+# Windows 上 os.replace 常见瞬时失败（杀毒/索引器占用）的退避重试间隔（秒）
+_REPLACE_RETRY_DELAYS = (0.01, 0.02, 0.05, 0.1, 0.2)
+
+
+def _temp_prefix(target_basename: str) -> str:
+    """构造不会超过文件名长度上限的临时文件前缀（长文件名按字节安全截断）。"""
+    basename = target_basename
+    prefix = f".{basename}."
+    while basename and len(os.fsencode(prefix)) > _TEMP_PREFIX_BYTE_BUDGET:
+        basename = basename[:-1]
+        prefix = f".{basename}."
+    return prefix
+
+
+def _default_new_file_mode() -> int:
+    """读取当前 umask，返回新文件应使用的默认权限位（与直接 open 创建一致）。"""
+    try:
+        current_umask = os.umask(0)
+        os.umask(current_umask)
+    except OSError:
+        return 0o644
+    return 0o666 & ~current_umask
+
+
+def _is_transient_replace_error(exc: OSError) -> bool:
+    """判断 ``os.replace`` 失败是否属于可短暂退避重试的 Windows 占用类错误。"""
+    winerror = getattr(exc, "winerror", None)
+    if winerror in {5, 32}:  # ERROR_ACCESS_DENIED / ERROR_SHARING_VIOLATION
+        return True
+    return exc.errno in {errno.EACCES, errno.EPERM, errno.EBUSY}
+
+
+def _replace_with_retry(source: str, target: str) -> None:
+    """``os.replace`` 遇到瞬时占用错误时短暂退避重试，其余错误立即抛出。"""
+    for delay in _REPLACE_RETRY_DELAYS:
+        try:
+            os.replace(source, target)
+            return
+        except OSError as exc:
+            if not _is_transient_replace_error(exc):
+                raise
+            time.sleep(delay)
+    os.replace(source, target)
+
+
+def _restore_writable_and_unlink(path: str) -> None:
+    """清理临时文件；只读文件（含 Windows 只读位）先恢复写权限再删除。"""
+    try:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+        if not mode & stat.S_IWRITE:
+            os.chmod(path, mode | stat.S_IWRITE)
+    except OSError:
+        pass
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 def atomic_write_bytes(path: str | os.PathLike[str], data: bytes) -> None:
@@ -136,12 +212,14 @@ def atomic_write_bytes(path: str | os.PathLike[str], data: bytes) -> None:
 
     写入过程先落到目标同目录的临时文件并 ``fsync``，完成后一次性替换目标；
     进程中断或写入失败只会留下临时文件（本函数负责清理），不会产生半截文件。
-    已存在文件沿用原权限位，新文件使用常见默认权限 ``0o644``。
+    已存在文件沿用原权限位，新文件按当前 ``umask`` 计算默认权限。Windows 上
+    ``os.replace`` 遇到杀毒/索引器短暂占用会退避重试；只读目标导致的残留临时
+    文件在清理前会先恢复写权限；超长文件名会截断临时前缀以避开 NAME_MAX。
     """
     target = os.fspath(path)
     directory = os.path.dirname(os.path.abspath(target)) or os.curdir
     fd, temp_path = tempfile.mkstemp(
-        prefix=f".{os.path.basename(target)}.",
+        prefix=_temp_prefix(os.path.basename(target)),
         suffix=".tmp",
         dir=directory,
     )
@@ -153,18 +231,16 @@ def atomic_write_bytes(path: str | os.PathLike[str], data: bytes) -> None:
         try:
             mode = stat.S_IMODE(os.stat(target).st_mode)
         except OSError:
-            mode = 0o644
+            # 新建文件：0o666 扣除当前 umask，避免固定 0o644 覆盖用户 umask 策略
+            mode = _default_new_file_mode()
         try:
             os.chmod(temp_path, mode)
         except OSError:
             # Windows 上 chmod 能力有限，权限保持失败不应阻断写入
             pass
-        os.replace(temp_path, target)
+        _replace_with_retry(temp_path, target)
     except BaseException:
-        try:
-            os.unlink(temp_path)
-        except OSError:
-            pass
+        _restore_writable_and_unlink(temp_path)
         raise
 
 
@@ -259,14 +335,35 @@ def _encoded_len(text: str) -> int:
     return len(text.encode("utf-8"))
 
 
-def _raise_if_content_too_large(projected_bytes: int, *, path: str, context: str) -> None:
-    """替换真正构建结果前预检体积，超限立即失败，避免先分配巨大字符串再检查。"""
-    if projected_bytes <= MAX_EDIT_CONTENT_BYTES:
+def _format_bytes_limit(limit: int) -> str:
+    """把字节上限格式化为便于模型理解的 5 MiB / 800 KiB / 512 bytes 描述。"""
+    if limit and limit % (1024 * 1024) == 0:
+        return f"{limit // (1024 * 1024)} MiB"
+    if limit and limit % 1024 == 0:
+        return f"{limit // 1024} KiB"
+    return f"{limit} bytes"
+
+
+def _raise_if_content_too_large(
+    projected_bytes: int,
+    *,
+    path: str,
+    context: str,
+    max_bytes: int | None = None,
+) -> None:
+    """替换真正构建结果前预检体积，超限立即失败，避免先分配巨大字符串再检查。
+
+    ``max_bytes`` 为空时退回全局 ``MAX_EDIT_CONTENT_BYTES``；调用方传入自定义
+    上限时必须实际采用该上限，否则局部收紧的安全阈值会静默失效。
+    """
+    limit = MAX_EDIT_CONTENT_BYTES if max_bytes is None else max_bytes
+    if projected_bytes <= limit:
         return
     target = f"{path!r}" if path else "content"
     raise EditMatchError(
-        f"edited content exceeds 5 MiB safety limit: {context} would grow {target} to "
-        f"{projected_bytes} bytes. Reduce replace_all scope or new_string size.",
+        f"edited content exceeds {_format_bytes_limit(limit)} safety limit: {context} "
+        f"would grow {target} to {projected_bytes} bytes. "
+        "Reduce replace_all scope or new_string size.",
         path=path,
         reason="content_too_large",
     )
@@ -299,7 +396,7 @@ def _enforce_exact_growth(
         return
     projected = _encoded_len(content) + hits * (_encoded_len(target_new) - _encoded_len(target_old))
     if projected > max_bytes:
-        _raise_if_content_too_large(projected, path=path, context="edit")
+        _raise_if_content_too_large(projected, path=path, context="edit", max_bytes=max_bytes)
 
 
 def _project_line_replacement_bytes(
@@ -336,7 +433,68 @@ def _enforce_line_replacements(
         content_lines, replacements, eol=eol, has_trailing_nl=has_trailing_nl
     )
     if projected > max_bytes:
-        _raise_if_content_too_large(projected, path=path, context="edit")
+        _raise_if_content_too_large(projected, path=path, context="edit", max_bytes=max_bytes)
+
+
+def _reindent_byte_profile(new_lines: Sequence[str], old_common: str) -> tuple[int, int, int]:
+    """在不构造结果的前提下计算 Level 3 重缩进后的字节特征。
+
+    返回 ``(base_len, nonblank_count, suffix_bytes)``：``base_len`` 为
+    ``_reindent_lines`` 实际采用的基准缩进长度，``nonblank_count`` 为非空行数，
+    ``suffix_bytes`` 为所有非空行去除基准缩进后的 UTF-8 字节总和。由于这些量
+    与命中窗口的 ``win_common`` 无关，可在全部命中上复用，从而把体积预检降为
+    O(命中数) 的纯数学计算，避免 10,000 × 5 MiB 的重缩进结果被提前物化。
+    """
+    # 与 _reindent_lines 的基准选择逻辑保持完全一致
+    if all((not line.strip()) or line.startswith(old_common) for line in new_lines):
+        base_common = old_common
+    else:
+        base_common = _common_indent(new_lines)
+    base_len = len(base_common)
+    nonblank_count = 0
+    suffix_bytes = 0
+    for line in new_lines:
+        if not line.strip():
+            continue
+        nonblank_count += 1
+        suffix_bytes += _encoded_len(line[base_len:])
+    return base_len, nonblank_count, suffix_bytes
+
+
+def _enforce_indent_replacements(
+    content_lines: Sequence[str],
+    matches: Sequence[tuple[int, str]],
+    old_common: str,
+    new_lines: Sequence[str],
+    effective_old_len: int,
+    *,
+    eol: str,
+    has_trailing_nl: bool,
+    path: str,
+    max_bytes: int | None,
+) -> None:
+    """Level 3 重缩进前的数学体积预检：先算字节数，超限则不物化任何新行。
+
+    ``matches`` 为非重叠窗口，因此所有命中窗口的 ``removed`` 字节之和不超过
+    整个文件，整体复杂度为 O(文件行数 + 命中数)，不会随单个大 ``new_string``
+    与命中数相乘而放大内存。
+    """
+    if max_bytes is None or not matches:
+        return
+    _, nonblank_count, suffix_bytes = _reindent_byte_profile(new_lines, old_common)
+    eol_bytes = _encoded_len(eol)
+    projected = _project_line_replacement_bytes(
+        content_lines, [], eol=eol, has_trailing_nl=has_trailing_nl
+    )
+    line_delta = len(new_lines) - effective_old_len
+    for start, win_common in matches:
+        removed = sum(
+            _encoded_len(line) for line in content_lines[start : start + effective_old_len]
+        )
+        added = suffix_bytes + nonblank_count * _encoded_len(win_common)
+        projected += added - removed + line_delta * eol_bytes
+    if projected > max_bytes:
+        _raise_if_content_too_large(projected, path=path, context="edit", max_bytes=max_bytes)
 
 
 def _detect_eol(content: str) -> tuple[str, bool]:
@@ -635,6 +793,7 @@ def _try_normalized_exact_replace(
                 _encoded_len(content) - removed + _encoded_len(target_new),
                 path=path,
                 context="edit",
+                max_bytes=max_bytes,
             )
         return content[:idx] + target_new + content[idx + len(normalized_old) :]
     if replace_all:
@@ -656,6 +815,7 @@ def _try_normalized_exact_replace(
                 _encoded_len(content) - removed + len(offsets) * _encoded_len(target_new),
                 path=path,
                 context="edit",
+                max_bytes=max_bytes,
             )
         return _replace_at_offsets(content, offsets, len(normalized_old), target_new)
 
@@ -879,6 +1039,19 @@ def _try_indent_replace(
         return None
 
     if len(matches) == 1 or replace_all:
+        # 先做纯数学字节预检：命中数 × 单块 new_string 的重缩进结果不能被提前物化，
+        # 否则 10,000 命中 × 5 MiB 会瞬间分配数十 GB 内存。
+        _enforce_indent_replacements(
+            content_lines,
+            matches,
+            old_common,
+            effective_new_lines,
+            effective_old_len,
+            eol=eol,
+            has_trailing_nl=has_trailing_nl,
+            path=path,
+            max_bytes=max_bytes,
+        )
         replacements = [
             (
                 start,
@@ -887,6 +1060,7 @@ def _try_indent_replace(
             )
             for start, win_common in matches
         ]
+        # 预检通过后再以真实结果复核一次，兼容混合换行等近似口径差异
         _enforce_line_replacements(
             content_lines,
             replacements,
@@ -1322,17 +1496,22 @@ def _find_edit_spans(
                 for start in starts
             ]
 
-        _, matches, effective_old_len, _, _ = _resolve_indent_matches(
-            normalized_lines,
-            normalized_old_lines,
-            max_hits=MAX_EDIT_MATCH_HITS,
-            path=path,
-        )
-        if matches:
-            return [
-                _line_window_span(line_starts, body_len, start, start + effective_old_len)
-                for start, _ in matches
-            ]
+        # Level 3 归一：除偏移映射前提（长度不变）外，还要求归一前后行数完全相等，
+        # 否则行窗口下标可能错位，把替换写到错误行。
+        if len(normalized_lines) == len(content_lines) and len(normalized_old_lines) == len(
+            old_lines
+        ):
+            _, matches, effective_old_len, _, _ = _resolve_indent_matches(
+                normalized_lines,
+                normalized_old_lines,
+                max_hits=MAX_EDIT_MATCH_HITS,
+                path=path,
+            )
+            if matches:
+                return [
+                    _line_window_span(line_starts, body_len, start, start + effective_old_len)
+                    for start, _ in matches
+                ]
 
     raise _build_diagnostic_error(content_lines, old_lines, path=path)
 
@@ -1340,6 +1519,323 @@ def _find_edit_spans(
 def _span_lines(body: str, spans: Sequence[tuple[int, int]]) -> tuple[int, ...]:
     """把字符区间折算为去重后的 1-based 起始行号。"""
     return tuple(sorted({body.count("\n", 0, start) + 1 for start, _ in spans}))
+
+
+def _raise_multi_match_for_offsets(
+    content: str,
+    offsets: Sequence[int],
+    *,
+    path: str,
+    reason: str,
+    qualifier: str = "",
+) -> None:
+    """按字符偏移集合抛出与 ``fuzzy_replace`` 一致的多处命中歧义错误。"""
+    candidate_lines = tuple(dict.fromkeys(content.count("\n", 0, offset) + 1 for offset in offsets))
+    raise _format_multi_match_error(
+        path=path,
+        count=len(offsets),
+        candidate_lines=candidate_lines,
+        reason=reason,
+        qualifier=qualifier,
+    )
+
+
+def _raise_multi_match_for_lines(
+    starts: Sequence[int],
+    *,
+    path: str,
+    reason: str,
+    qualifier: str = "",
+) -> None:
+    """按行窗口起点抛出与 ``fuzzy_replace`` 一致的多处命中歧义错误。"""
+    raise _format_multi_match_error(
+        path=path,
+        count=len(starts),
+        candidate_lines=tuple(start + 1 for start in starts),
+        reason=reason,
+        qualifier=qualifier,
+    )
+
+
+def _line_window_operation(
+    start: int,
+    end: int,
+    replacement_lines: Sequence[str],
+    *,
+    content_line_count: int,
+    line_starts: Sequence[int],
+    body_len: int,
+    has_trailing_nl: bool,
+    eol: str,
+) -> tuple[int, int, str]:
+    """把行窗口替换折算为字符区间替换，结果与 ``_apply_line_replacements`` 一致。"""
+    char_start, char_end = _line_window_span(line_starts, body_len, start, end)
+    text = eol.join(replacement_lines)
+    # 窗口末行在原文中带有换行符时才补回换行；文件末尾无换行时保持无换行
+    if replacement_lines and (end < content_line_count or has_trailing_nl):
+        text += eol
+    return char_start, char_end, text
+
+
+def _resolve_edit_operations(
+    content: str,
+    old_string: str,
+    new_string: str,
+    *,
+    replace_all: bool,
+    path: str = "",
+    max_bytes: int | None = None,
+) -> list[tuple[int, int, str]]:
+    """在原文上统一定位单块编辑的全部命中，返回 ``(start, end, replacement)``。
+
+    匹配优先级与 :func:`fuzzy_replace` 完全一致，但只做一次定位、不在块间传递
+    修改结果；所有坐标均相对去掉 BOM 后的原文，由 :func:`apply_edits` 一次性
+    按偏移倒序拼接，从根本上消除跨块级联、BOM 不对称与混合 EOL 漂移。
+    体积预检在构造任何重缩进结果之前完成，超限立即抛出 ``content_too_large``。
+    """
+    bom, body = _split_bom(content)
+    # 与 fuzzy_replace 一致：文件已有 BOM 时，模型误带的 new_string 前导 BOM 需去掉
+    if bom and new_string.startswith("﻿"):
+        new_string = new_string[1:]
+    eol, is_uniform_eol = _detect_eol(body)
+
+    # Level 1：精确匹配（含 LF/CRLF 适配）
+    target_old = _resolve_exact_target_old(body, old_string, eol=eol, is_uniform_eol=is_uniform_eol)
+    # 先用 C 级 count 完成体积预检，replace_all 命中量再大也能在枚举偏移前失败
+    hits = body.count(target_old)
+    if hits:
+        target_new = _normalize_eol(new_string, eol) if "\n" in body else new_string
+        _enforce_exact_growth(body, target_old, target_new, hits, path=path, max_bytes=max_bytes)
+        if hits > 1 and not replace_all:
+            ambiguous_offsets = _scan_offsets(
+                body, target_old, max_hits=MAX_EDIT_MATCH_HITS, path=path
+            )
+            _raise_multi_match_for_offsets(
+                body, ambiguous_offsets, path=path, reason="multiple_exact_matches"
+            )
+        offsets = _scan_offsets(body, target_old, max_hits=MAX_EDIT_MATCH_HITS, path=path)
+        return [(offset, offset + len(target_old), target_new) for offset in offsets]
+
+    content_lines, has_trailing_nl = _split_lines_with_eol(body)
+    old_lines, _ = _split_lines_with_eol(old_string)
+    new_lines, _ = _split_lines_with_eol(new_string)
+    line_starts = _line_start_offsets(body)
+    body_len = len(body)
+    line_count = len(content_lines)
+
+    # Level 2：忽略行尾空白
+    starts = _find_trailing_ws_matches(
+        content_lines,
+        old_lines,
+        max_hits=MAX_EDIT_MATCH_HITS,
+        path=path,
+    )
+    if starts:
+        if len(starts) > 1 and not replace_all:
+            _raise_multi_match_for_lines(
+                starts,
+                path=path,
+                reason="multiple_trailing_whitespace_matches",
+                qualifier="ignoring trailing whitespace",
+            )
+        replacements = [(start, start + len(old_lines), new_lines) for start in starts]
+        _enforce_line_replacements(
+            content_lines,
+            replacements,
+            eol=eol,
+            has_trailing_nl=has_trailing_nl,
+            path=path,
+            max_bytes=max_bytes,
+        )
+        return [
+            _line_window_operation(
+                start,
+                start + len(old_lines),
+                new_lines,
+                content_line_count=line_count,
+                line_starts=line_starts,
+                body_len=body_len,
+                has_trailing_nl=has_trailing_nl,
+                eol=eol,
+            )
+            for start in starts
+        ]
+
+    # Level 3：缩进归一化（含首尾空行兜底）
+    old_common, matches, effective_old_len, lead_removed, tail_removed = _resolve_indent_matches(
+        content_lines,
+        old_lines,
+        max_hits=MAX_EDIT_MATCH_HITS,
+        path=path,
+    )
+    if matches:
+        if len(matches) > 1 and not replace_all:
+            _raise_multi_match_for_lines(
+                [start for start, _ in matches],
+                path=path,
+                reason="multiple_indent_matches",
+                qualifier="ignoring indentation offset",
+            )
+        effective_new_lines = list(new_lines)
+        if effective_old_len != len(old_lines):
+            effective_new_lines = _trim_blank_edges(effective_new_lines, lead_removed, tail_removed)
+        _enforce_indent_replacements(
+            content_lines,
+            matches,
+            old_common,
+            effective_new_lines,
+            effective_old_len,
+            eol=eol,
+            has_trailing_nl=has_trailing_nl,
+            path=path,
+            max_bytes=max_bytes,
+        )
+        return [
+            _line_window_operation(
+                start,
+                start + effective_old_len,
+                _reindent_lines(effective_new_lines, old_common, win_common),
+                content_line_count=line_count,
+                line_starts=line_starts,
+                body_len=body_len,
+                has_trailing_nl=has_trailing_nl,
+                eol=eol,
+            )
+            for start, win_common in matches
+        ]
+
+    # 归一化第二遍：仅在归一确实改变文本时尝试，与 fuzzy_replace 保持一致
+    if _normalize_for_match(body) != body or _normalize_for_match(old_string) != old_string:
+        normalized_content = _normalize_for_match(body)
+        normalized_target_old = old_string
+        if normalized_target_old not in body and is_uniform_eol and "\n" in body:
+            normalized_target_old = _normalize_eol(old_string, eol)
+        normalized_old = _normalize_for_match(normalized_target_old)
+        if len(normalized_content) == len(body) and normalized_old:
+            offsets = _scan_offsets(
+                normalized_content,
+                normalized_old,
+                max_hits=MAX_EDIT_MATCH_HITS,
+                path=path,
+            )
+            if offsets:
+                if len(offsets) > 1 and not replace_all:
+                    _raise_multi_match_for_offsets(
+                        body,
+                        offsets,
+                        path=path,
+                        reason="multiple_normalized_matches",
+                        qualifier="after unicode normalization",
+                    )
+                target_new = _normalize_eol(new_string, eol) if "\n" in body else new_string
+                if max_bytes is not None:
+                    removed = sum(
+                        _encoded_len(body[idx : idx + len(normalized_old)]) for idx in offsets
+                    )
+                    _raise_if_content_too_large(
+                        _encoded_len(body) - removed + len(offsets) * _encoded_len(target_new),
+                        path=path,
+                        context="edit",
+                        max_bytes=max_bytes,
+                    )
+                return [(offset, offset + len(normalized_old), target_new) for offset in offsets]
+
+        normalized_lines, _ = _split_lines_with_eol(normalized_content)
+        normalized_old_lines, _ = _split_lines_with_eol(normalized_old)
+        starts = _find_trailing_ws_matches(
+            content_lines,
+            old_lines,
+            normalized_lines,
+            normalized_old_lines,
+            max_hits=MAX_EDIT_MATCH_HITS,
+            path=path,
+        )
+        if starts:
+            if len(starts) > 1 and not replace_all:
+                _raise_multi_match_for_lines(
+                    starts,
+                    path=path,
+                    reason="multiple_trailing_whitespace_matches",
+                    qualifier="ignoring trailing whitespace",
+                )
+            replacements = [(start, start + len(old_lines), new_lines) for start in starts]
+            _enforce_line_replacements(
+                content_lines,
+                replacements,
+                eol=eol,
+                has_trailing_nl=has_trailing_nl,
+                path=path,
+                max_bytes=max_bytes,
+            )
+            return [
+                _line_window_operation(
+                    start,
+                    start + len(old_lines),
+                    new_lines,
+                    content_line_count=line_count,
+                    line_starts=line_starts,
+                    body_len=body_len,
+                    has_trailing_nl=has_trailing_nl,
+                    eol=eol,
+                )
+                for start in starts
+            ]
+
+        # Level 3 归一同样要求行数完全相等，防止行窗口下标错位
+        if len(normalized_lines) == len(content_lines) and len(normalized_old_lines) == len(
+            old_lines
+        ):
+            (
+                normalized_common,
+                matches,
+                effective_old_len,
+                lead_removed,
+                tail_removed,
+            ) = _resolve_indent_matches(
+                normalized_lines,
+                normalized_old_lines,
+                max_hits=MAX_EDIT_MATCH_HITS,
+                path=path,
+            )
+            if matches:
+                if len(matches) > 1 and not replace_all:
+                    _raise_multi_match_for_lines(
+                        [start for start, _ in matches],
+                        path=path,
+                        reason="multiple_indent_matches",
+                        qualifier="ignoring indentation offset",
+                    )
+                effective_new_lines = list(new_lines)
+                if effective_old_len != len(old_lines):
+                    effective_new_lines = _trim_blank_edges(
+                        effective_new_lines, lead_removed, tail_removed
+                    )
+                _enforce_indent_replacements(
+                    content_lines,
+                    matches,
+                    normalized_common,
+                    effective_new_lines,
+                    effective_old_len,
+                    eol=eol,
+                    has_trailing_nl=has_trailing_nl,
+                    path=path,
+                    max_bytes=max_bytes,
+                )
+                return [
+                    _line_window_operation(
+                        start,
+                        start + effective_old_len,
+                        _reindent_lines(effective_new_lines, normalized_common, win_common),
+                        content_line_count=line_count,
+                        line_starts=line_starts,
+                        body_len=body_len,
+                        has_trailing_nl=has_trailing_nl,
+                        eol=eol,
+                    )
+                    for start, win_common in matches
+                ]
+
+    raise _build_diagnostic_error(content_lines, old_lines, path=path)
 
 
 def _normalize_for_containment(text: str, *, strip_bom: bool) -> str:
@@ -1466,12 +1962,15 @@ def apply_edits(
     edits: Sequence[Mapping[str, object]],
     *,
     path: str = "",
+    max_bytes: int | None = None,
 ) -> str:
-    """在内存中顺序应用多个编辑块，实现“全有或全无”的原子编辑。
+    """在内存中基于原文统一应用多个编辑块，实现“全有或全无”的原子编辑。
 
-    任一块校验失败、命中区间重叠/级联、或替换后体积超过 5 MiB 安全上限，
-    都会抛出带块序号的 :class:`EditMatchError`（参数格式错误为 ``ValueError``）；
-    调用方此时不应把任何中间结果写回磁盘。全部成功才返回最终内容。
+    所有块都相对原始文件定位，经重叠/级联校验后按原文偏移一次性拼接，块与块
+    之间不会因文本插入顺序不同而产生级联、BOM 不对称或混合 EOL 漂移。任一块
+    校验失败、命中区间重叠/级联、或替换后体积超过 ``max_bytes``（默认 5 MiB）
+    安全上限，都会抛出带块序号的 :class:`EditMatchError`（参数格式错误为
+    ``ValueError``）；调用方此时不应把任何中间结果写回磁盘。
     """
     if isinstance(edits, (str, bytes, bytearray)) or not isinstance(edits, Sequence):
         raise ValueError("edits must be an array of {old_string, new_string} objects")
@@ -1480,6 +1979,7 @@ def apply_edits(
     if len(edits) > MAX_EDIT_BLOCKS:
         raise ValueError(f"edits supports at most {MAX_EDIT_BLOCKS} blocks, got {len(edits)}")
 
+    effective_max_bytes = MAX_EDIT_CONTENT_BYTES if max_bytes is None else max_bytes
     total = len(edits)
     blocks: list[dict[str, object]] = []
     for index, edit in enumerate(edits):
@@ -1503,16 +2003,19 @@ def apply_edits(
     if total > 1:
         _validate_independent_edits(content, blocks, path=path)
 
-    current = content
+    bom, body = _split_bom(content)
+    operations: list[tuple[int, int, str]] = []
+    # 以完整原文（含 BOM）的字节数作为累计体积基准
+    projected_bytes = _encoded_len(content)
     for index, block in enumerate(blocks):
         try:
-            current = fuzzy_replace(
-                current,
+            block_operations = _resolve_edit_operations(
+                content,
                 str(block["old_string"]),
                 str(block["new_string"]),
                 replace_all=bool(block["replace_all"]),
                 path=path,
-                max_bytes=MAX_EDIT_CONTENT_BYTES,
+                max_bytes=effective_max_bytes,
             )
         except EditMatchError as exc:
             location = f" in {path!r}" if path else ""
@@ -1523,11 +2026,32 @@ def apply_edits(
                 candidate_lines=exc.candidate_lines,
                 closest_snippet=exc.closest_snippet,
             ) from exc
-        if _encoded_len(current) > MAX_EDIT_CONTENT_BYTES:
+        for start, end, replacement in block_operations:
+            projected_bytes += _encoded_len(replacement) - _encoded_len(body[start:end])
+        if projected_bytes > effective_max_bytes:
             raise EditMatchError(
-                f"edits[{index}] of {total} would produce content larger than the 5 MiB "
-                "safety limit; no changes were written.",
+                f"edits[{index}] of {total} would produce content larger than the "
+                f"{_format_bytes_limit(effective_max_bytes)} safety limit; "
+                "no changes were written.",
                 path=path,
                 reason="content_too_large",
             )
-    return current
+        operations.extend(block_operations)
+
+    # 按原文偏移升序一次性拼接：各块互不重叠，任意顺序都不会互相影响
+    operations.sort(key=lambda operation: (operation[0], operation[1]))
+    parts: list[str] = []
+    cursor = 0
+    for start, end, replacement in operations:
+        if start < cursor:
+            raise EditMatchError(
+                f"edits contain overlapping replacement ranges in {path!r}; "
+                "no changes were written.",
+                path=path,
+                reason="overlapping_edits",
+            )
+        parts.append(body[cursor:start])
+        parts.append(replacement)
+        cursor = end
+    parts.append(body[cursor:])
+    return bom + "".join(parts)

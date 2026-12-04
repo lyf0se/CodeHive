@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import os
+import weakref
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -15,7 +17,7 @@ from app.agent.extensions.api import ExtensionContext
 from app.agent.extensions.builtin import KBToolsExtension
 from app.agent.extensions.builtin import kb_tools_ext
 from app.agent.extensions.runner import ExtensionRunner
-from app.agent.tools import core_tools
+from app.agent.tools import core_tools, file_editing
 from app.agent.tools.base import ToolRegistry
 from app.agent.tools.core_tools import register_core_tools
 from app.agent.tools.file_editing import _lock_key, apply_edits, file_write_lock
@@ -428,6 +430,39 @@ def test_lock_key_resolves_symlink_alias(tmp_path: Path) -> None:
         pytest.skip("当前平台不允许创建符号链接")
 
     assert _lock_key(target) == _lock_key(alias)
+
+
+def test_write_lock_table_uses_weak_event_loop_keys() -> None:
+    """写锁表以事件循环对象为弱键，循环回收时整张子表可被释放。"""
+    assert isinstance(file_editing._FILE_WRITE_LOCKS, weakref.WeakKeyDictionary)
+
+
+@pytest.mark.asyncio
+async def test_write_lock_entry_released_after_scope(tmp_path: Path) -> None:
+    loop = asyncio.get_running_loop()
+    target = tmp_path / "cleanup.txt"
+
+    async with file_write_lock(target):
+        assert _lock_key(target) in file_editing._FILE_WRITE_LOCKS[loop]
+
+    # 引用计数归零后路径键与空子表都应立即回收
+    assert loop not in file_editing._FILE_WRITE_LOCKS
+
+
+def test_write_lock_table_reclaims_closed_event_loops(tmp_path: Path) -> None:
+    async def use_lock() -> None:
+        async with file_write_lock(tmp_path / "gc.txt"):
+            pass
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(use_lock())
+    finally:
+        loop.close()
+    del loop
+    gc.collect()
+
+    assert len(file_editing._FILE_WRITE_LOCKS) == 0
 
 
 @pytest.mark.asyncio
