@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from alembic import command
+from alembic.script import ScriptDirectory
 from sqlalchemy import inspect
 
 from app.core.db import engine
@@ -301,8 +302,12 @@ async def test_message_cache_cost_migration_upgrade_and_downgrade(database_ready
         return set(columns)
 
     assert added_columns <= await message_columns()
+    # 缓存/成本列由 2d8e36e0f41d 引入；显式回滚到它的父版本，
+    # 避免后续迁移叠加到 head 后 "-1" 只降级了别的迁移。
+    adding_revision = ScriptDirectory.from_config(config).get_revision("2d8e36e0f41d")
+    assert adding_revision is not None
     try:
-        await asyncio.to_thread(command.downgrade, config, "-1")
+        await asyncio.to_thread(command.downgrade, config, adding_revision.down_revision)
         assert not (added_columns & await message_columns())
     finally:
         await asyncio.to_thread(command.upgrade, config, "head")
