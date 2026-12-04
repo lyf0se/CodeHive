@@ -49,6 +49,14 @@ class WireRequest:
 
 @dataclass
 class ParsedResponse:
+    """非流式响应解析结果（仅可读文本与用量）。
+
+    结构化推理块不在本类型中承载：Anthropic ``redacted_thinking`` 与 Responses
+    ``reasoning.encrypted_content`` 属于“不可读但需原样回放”的载荷，只有流式
+    Agent 路径（``app.ai.stream.HttpModelProvider`` → ``ThinkingBlock``）负责解析、
+    持久化与回放。网关的非流式调用方只读取可读正文/思考文本，不参与多轮推理回放。
+    """
+
     content: str = ""
     reasoning: str = ""
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
@@ -115,7 +123,7 @@ def _finalize_wire_request(
 ) -> WireRequest:
     """统一清洗出站请求（审计 #12：孤立代理对会让上游 UTF-8 解码 400）。"""
     return WireRequest(
-        url,
+        sanitize_outbound_text(url),
         sanitize_outbound_text(headers),
         sanitize_outbound_text(payload),
     )
@@ -626,7 +634,12 @@ def extract_xml_tool_calls(text: str) -> list[dict[str, Any]]:
 
 
 def parse_response(protocol: Protocol, payload: dict[str, Any]) -> ParsedResponse:
-    """解析非流式响应。"""
+    """解析非流式响应（可读正文/思考文本、工具调用与用量）。
+
+    审计 #18 的取舍：``redacted_thinking`` 与 Responses 加密推理项无法在
+    ``ParsedResponse`` 中结构化表达，也没有回放载体；本函数只提取可读文本。
+    需要跨轮回放加密推理的调用必须走流式 Agent 路径（``ThinkingBlock``）。
+    """
     if protocol == "anthropic":
         content = ""
         reasoning = ""

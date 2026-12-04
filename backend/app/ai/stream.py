@@ -344,7 +344,7 @@ def _finalize_wire(
 ) -> tuple[str, dict[str, str], dict[str, Any]]:
     """统一收口出站请求：清洗孤立代理对，避免上游按 UTF-8 解码时报 400。"""
     return (
-        _endpoint(base_url, path),
+        sanitize_outbound_text(_endpoint(base_url, path)),
         sanitize_outbound_text(headers),
         sanitize_outbound_text(payload),
     )
@@ -1148,18 +1148,13 @@ def build_wire_request(
             {"anthropic-version": _ANTHROPIC_VERSION, "content-type": "application/json"},
             user_headers,
         )
-        has_auth_header = any(
-            k.lower() in {"authorization", "x-api-key"}
-            for k in (*headers.keys(), *(auth_headers or {}).keys())
-        )
-        if (
-            not has_auth_header
-            and (getattr(config, "llm_auth_type", "api_key") or "api_key").lower() == "api_key"
-            and (config.llm_api_key or "").strip()
-        ):
-            headers = merge_headers(headers, {"x-api-key": config.llm_api_key})
+        auth_type = (getattr(config, "llm_auth_type", "api_key") or "api_key").strip().lower()
         if auth_headers:
             headers = merge_headers(headers, auth_headers)
+        elif auth_type == "api_key" and (config.llm_api_key or "").strip():
+            # 配置鉴权最终无条件合并：用户自定义 Authorization/x-api-key
+            # 不得抑制真实密钥，避免请求实际未鉴权。
+            headers = merge_headers(headers, {"x-api-key": config.llm_api_key})
         return _finalize_wire(config.llm_base_url, "/v1/messages", headers, payload)
 
     if proto == "responses":

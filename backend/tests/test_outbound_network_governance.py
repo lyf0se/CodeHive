@@ -360,3 +360,64 @@ def test_protocols_build_request_sanitizes_and_merges_custom_headers() -> None:
     assert wire.headers["Authorization"] == "Bearer auth"
     assert "authorization" not in wire.headers
     assert wire.payload["messages"][0]["content"] == "hi�"
+
+
+def test_anthropic_configured_auth_is_not_suppressed_by_custom_headers() -> None:
+    """用户自定义鉴权头不得抑制配置中的密钥；凭证头仍最高优先。"""
+    cfg = _sample_config(
+        llm_provider="anthropic",
+        llm_protocol="anthropic",
+        llm_api_key="configured-key",
+        llm_custom_headers={
+            "x-api-key": "custom-key",
+            "Authorization": "Bearer custom",
+        },
+    )
+
+    _url, headers, _payload = build_wire_request(
+        protocol="anthropic",
+        config=cfg,
+        model="claude-sonnet-4-5",
+        messages=[LLMMessage(role="user", content="hi")],
+        system_prompt="SYS",
+    )
+    assert headers["x-api-key"] == "configured-key"
+
+    _url, oauth_headers, _payload = build_wire_request(
+        protocol="anthropic",
+        config=cfg,
+        model="claude-sonnet-4-5",
+        messages=[LLMMessage(role="user", content="hi")],
+        system_prompt="SYS",
+        auth_headers={"x-api-key": "credential-key"},
+    )
+    assert oauth_headers["x-api-key"] == "credential-key"
+
+
+def test_wire_url_is_sanitized_in_both_request_builders() -> None:
+    from app.ai.protocols import build_request
+
+    cfg = _sample_config(llm_base_url="https://api.example.com/v1\ud800")
+
+    url, _headers, _payload = build_wire_request(
+        protocol="openai",
+        config=cfg,
+        model="gpt-4o",
+        messages=[LLMMessage(role="user", content="hi")],
+        system_prompt="SYS",
+    )
+    assert "\ud800" not in url
+    assert "�" in url
+
+    wire = build_request(
+        "openai",
+        base_url="https://api.example.com/v1\ud800",
+        api_key="test-key",
+        model="gpt-4o",
+        messages=[{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=128,
+        stream=True,
+    )
+    assert "\ud800" not in wire.url
+    assert "�" in wire.url

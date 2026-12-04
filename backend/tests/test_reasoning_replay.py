@@ -436,3 +436,42 @@ def test_pipeline_keeps_redacted_and_encrypted_thinking_blocks() -> None:
     assistant = converted[-1]
     assert [blk.redacted for blk in assistant.thinking_blocks] == [True, False]
     assert assistant.thinking_blocks[1].encrypted_content == "enc"
+
+
+def test_non_streaming_parse_response_only_exposes_readable_text() -> None:
+    """非流式 ParsedResponse 不承载不可回放的加密推理块（仅流式 Agent 路径支持）。"""
+    from app.ai.protocols import parse_response
+
+    anthropic = parse_response(
+        "anthropic",
+        {
+            "content": [
+                {"type": "redacted_thinking", "data": "opaque"},
+                {"type": "thinking", "thinking": "可见思考"},
+                {"type": "text", "text": "答案"},
+            ],
+            "usage": {"input_tokens": 3, "output_tokens": 2},
+        },
+    )
+    assert anthropic.reasoning == "可见思考"
+    assert anthropic.content == "答案"
+
+    responses = parse_response(
+        "responses",
+        {
+            "output": [
+                {
+                    "type": "reasoning",
+                    "summary": [{"type": "summary_text", "text": "摘要"}],
+                    "encrypted_content": "enc-blob",
+                },
+                {
+                    "type": "message",
+                    "content": [{"type": "output_text", "text": "答"}],
+                },
+            ],
+            "usage": {"input_tokens": 3, "output_tokens": 2},
+        },
+    )
+    assert responses.reasoning == "摘要"
+    assert responses.content == "答"
