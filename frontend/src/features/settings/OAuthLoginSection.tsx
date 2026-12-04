@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
@@ -49,9 +49,27 @@ interface PkceSession {
   providerId: string;
   start: OAuthPkceStart;
   authorized: boolean;
+  /** 兑换失败后后端已一次性消费 state，会话不可复用，必须重新发起。 */
+  invalidated: boolean;
+}
+
+/** Device Code 发起/轮询与 PKCE 发起/兑换的统一请求变量：携带会话纪元用于竞态守卫。 */
+interface SessionMutationVars {
+  providerId: string;
+  /** 发起请求时捕获的会话纪元；切供应商/重置后旧回调据此丢弃。 */
+  epoch: number;
+}
+
+interface ExchangeMutationVars extends SessionMutationVars {
+  code: string;
+  codeVerifier: string;
+  redirectUri: string;
+  state: string;
 }
 
 const OAUTH_STATUS_QUERY_KEY = ["oauth-status"];
+/** 登录成功后需要一并失效的相关查询：供应商注册表、健康状态与 AI 配置。 */
+const AUTH_RELATED_QUERY_KEYS = [["ai-registry"], ["health"], ["ai-config"]];
 /** 令牌状态轻量轮询间隔：保持到期时间与自动刷新能力的最新展示。 */
 const STATUS_REFRESH_MS = 30_000;
 
@@ -69,6 +87,22 @@ function formatExpiry(seconds: number | null | undefined): string {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error ?? "");
+}
+
+/**
+ * 外部链接白名单：仅允许 http/https。
+ * 远端返回的授权地址在用于 window.open / <a href> 前必须经过此校验，
+ * 非法协议（javascript:、data: 等）或无法解析时返回 null。
+ */
+function safeExternalUrl(value: string | null | undefined): string | null {
+  const raw = (value ?? "").trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? raw : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -104,6 +138,15 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
   // 避免卸载、取消或切换供应商后的迟到响应写回状态。
   const mountedRef = useRef(true);
   const activeDeviceRef = useRef<string | null>(null);
+  // 会话纪元：切换供应商、响应外部 preferredProvider 或重置流程时递增；
+  // mutation 发起时捕获纪元，回调发现纪元已变即丢弃，避免旧供应商的结果污染新会话。
+  const epochRef = useRef(0);
+  // 当前选中供应商与最新翻译函数的镜像，供异步回调在不重启轮询的前提下读取。
+  const selectedIdRef = useRef(selectedId);
+  const tRef = useRef(t);
+  // PKCE 会话镜像：兑换前校验传入的 state 仍属于当前有效会话。
+  const pkceRef = useRef<PkceSession | null>(pkce);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -111,10 +154,30 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
     };
   }, []);
 
-  const clearDevice = () => {
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
+
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
+
+  useEffect(() => {
+    pkceRef.current = pkce;
+  }, [pkce]);
+
+  const clearDevice = useCallback(() => {
     activeDeviceRef.current = null;
     setDevice(null);
-  };
+  }, []);
+
+  /** 登录成功后的统一失效：令牌状态、供应商注册表、健康检查与 AI 配置。 */
+  const invalidateAuthQueries = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: OAUTH_STATUS_QUERY_KEY });
+    for (const key of AUTH_RELATED_QUERY_KEYS) {
+      void queryClient.invalidateQueries({ queryKey: key });
+    }
+  }, [queryClient]);
 
   // 轻量刷新令牌状态：每 30 秒重取一次状态并推进到期基准，
   // 使“已过期”标记与自动刷新能力保持最新。
@@ -136,9 +199,11 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
   }, [providers, preferredProvider, selectedId]);
 
   const startDevice = useMutation({
-    mutationFn: (providerId: string) => api.oauthDeviceStart({ provider: providerId }),
-    onSuccess: (start, providerId) => {
-      if (!mountedRef.current) return;
+    mutationFn: ({ providerId }: SessionMutationVars) =>
+      api.oauthDeviceStart({ provider: providerId }),
+    onSuccess: (start, { providerId, epoch }) => {
+      if (!mountedRef.current || epoch !== epochRef.current) return;
+      if (providerId !== selectedIdRef.current) return;
       activeDeviceRef.current = start.device_code;
       setPkce(null);
       setAuthCode("");
@@ -153,40 +218,90 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
   });
 
   const startPkce = useMutation({
-    mutationFn: (providerId: string) => api.oauthPkceStart({ provider: providerId }),
-    onSuccess: (start, providerId) => {
-      if (!mountedRef.current) return;
+    mutationFn: ({ providerId }: SessionMutationVars) =>
+      api.oauthPkceStart({ provider: providerId }),
+    onSuccess: (start, { providerId, epoch }) => {
+      if (!mountedRef.current || epoch !== epochRef.current) return;
+      if (providerId !== selectedIdRef.current) return;
       clearDevice();
       setAuthCode("");
-      setPkce({ providerId, start, authorized: false });
+      setPkce({ providerId, start, authorized: false, invalidated: false });
       // noopener 下部分浏览器会返回 null，因此不以返回值判断弹窗是否成功；
       // 授权页未能自动打开时，用户仍可通过面板内的链接手动进入。
-      window.open(start.authorize_url, "_blank", "noopener,noreferrer");
+      // 链接必须是 http/https，非法地址不打开、由面板展示错误。
+      const authorizeUrl = safeExternalUrl(start.authorize_url);
+      if (authorizeUrl) {
+        window.open(authorizeUrl, "_blank", "noopener,noreferrer");
+      }
     },
   });
 
   const exchangePkce = useMutation({
-    mutationFn: () => {
-      if (!pkce) throw new Error("no active PKCE session");
+    mutationFn: (vars: ExchangeMutationVars) => {
+      const current = pkceRef.current;
+      // 防御：无会话或 state 已随失败被消费时禁止提交旧 state。
+      if (!current || current.invalidated || current.start.state !== vars.state) {
+        throw new Error(tRef.current("ai.oauthPkceNoSession"));
+      }
       return api.oauthPkceExchange({
-        provider: pkce.providerId,
-        code: authCode.trim(),
-        code_verifier: pkce.start.code_verifier,
-        redirect_uri: pkce.start.redirect_uri,
-        state: pkce.start.state,
+        provider: vars.providerId,
+        code: vars.code,
+        code_verifier: vars.codeVerifier,
+        redirect_uri: vars.redirectUri,
+        state: vars.state,
       });
     },
-    onSuccess: () => {
-      if (!mountedRef.current) return;
-      setPkce((prev) => (prev ? { ...prev, authorized: true } : prev));
-      void queryClient.invalidateQueries({ queryKey: OAUTH_STATUS_QUERY_KEY });
-      toast.success(t("ai.oauthAuthorized"));
+    onSuccess: (_result, { providerId, epoch }) => {
+      if (!mountedRef.current || epoch !== epochRef.current) return;
+      if (providerId !== selectedIdRef.current) return;
+      setPkce((prev) =>
+        prev && prev.providerId === providerId ? { ...prev, authorized: true } : prev,
+      );
+      invalidateAuthQueries();
+      toast.success(tRef.current("ai.oauthAuthorized"));
+    },
+    onError: (_error, { providerId, epoch }) => {
+      if (!mountedRef.current || epoch !== epochRef.current) return;
+      if (providerId !== selectedIdRef.current) return;
+      // 后端在兑换前已消费 state，失败后同一 state 不可重放：标记会话失效。
+      setPkce((prev) =>
+        prev && prev.providerId === providerId ? { ...prev, invalidated: true } : prev,
+      );
     },
   });
+
+  const resetStartDevice = startDevice.reset;
+  const resetStartPkce = startPkce.reset;
+  const resetExchangePkce = exchangePkce.reset;
+
+  const resetFlows = useCallback(() => {
+    epochRef.current += 1;
+    activeDeviceRef.current = null;
+    setDevice(null);
+    setPkce(null);
+    setAuthCode("");
+    resetStartDevice();
+    resetStartPkce();
+    resetExchangePkce();
+  }, [resetStartDevice, resetStartPkce, resetExchangePkce]);
+
+  // 响应外部 preferredProvider 变化：指向已配置且不同于当前选中的供应商时切换并重置流程。
+  // 初始挂载由上方默认选中逻辑处理，这里只处理挂载后的外部变更。
+  const prevPreferredRef = useRef(preferredProvider);
+  useEffect(() => {
+    if (preferredProvider === prevPreferredRef.current) return;
+    prevPreferredRef.current = preferredProvider;
+    if (!preferredProvider || providers.length === 0) return;
+    const next = providers.find((item) => item.id === preferredProvider && item.configured);
+    if (!next || next.id === selectedId) return;
+    resetFlows();
+    setSelectedId(next.id);
+  }, [preferredProvider, providers, selectedId, resetFlows]);
 
   // Device Code 轮询：每次状态变化后按当前间隔调度下一次请求；
   // 所有异步回调先经过 isCurrent 守卫（未卸载 + 会话码未变化），
   // 取消/切换/卸载后迟到的响应不会写回状态。
+  // 注意：翻译函数通过 tRef 读取，避免语言切换重置轮询倒计时。
   useEffect(() => {
     if (!device) return;
     if (device.phase !== "awaiting" && device.phase !== "polling" && device.phase !== "slow_down") {
@@ -221,8 +336,8 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
           setDevice((prev) =>
             prev ? { ...prev, phase: "authorized", detail: result.detail } : prev,
           );
-          void queryClient.invalidateQueries({ queryKey: OAUTH_STATUS_QUERY_KEY });
-          toast.success(t("ai.oauthAuthorized"));
+          invalidateAuthQueries();
+          toast.success(tRef.current("ai.oauthAuthorized"));
           return;
         }
         if (result.status === "expired") {
@@ -262,18 +377,9 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
       disposed = true;
       window.clearTimeout(timer);
     };
-  }, [device, queryClient, t]);
+  }, [device, queryClient, invalidateAuthQueries]);
 
   const selected = providers.find((item) => item.id === selectedId) ?? null;
-
-  const resetFlows = () => {
-    clearDevice();
-    setPkce(null);
-    setAuthCode("");
-    startDevice.reset();
-    startPkce.reset();
-    exchangePkce.reset();
-  };
 
   const selectProvider = (provider: OAuthProviderView) => {
     if (provider.id === selectedId) return;
@@ -313,7 +419,9 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
             size="sm"
             variant="primary"
             loading={startDevice.isPending}
-            onClick={() => startDevice.mutate(provider.id)}
+            onClick={() =>
+              startDevice.mutate({ providerId: provider.id, epoch: epochRef.current })
+            }
           >
             <Smartphone className="h-3.5 w-3.5" />
             {startDevice.isPending ? t("ai.oauthDeviceStarting") : t("ai.oauthDeviceStart")}
@@ -336,6 +444,11 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
       device.phase === "denied" ||
       device.phase === "timeout" ||
       device.phase === "error";
+    // 远端返回的验证地址必须先通过 http/https 白名单；非法时不渲染链接。
+    // complete 地址非法时回退到基础验证地址，两者都非法才展示错误。
+    const verificationUrl =
+      safeExternalUrl(device.start.verification_uri_complete) ??
+      safeExternalUrl(device.start.verification_uri);
 
     return (
       <div data-testid="oauth-device-panel" className="space-y-2.5">
@@ -371,16 +484,22 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
               <Copy className="h-2.5 w-2.5" />
               {t("common.copy")}
             </button>
-            <a
-              data-testid="oauth-open-link"
-              href={device.start.verification_uri_complete || device.start.verification_uri}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-accent transition hover:text-accent-soft"
-            >
-              {t("ai.oauthVerificationLink")}
-              <ExternalLink className="h-3 w-3" />
-            </a>
+            {verificationUrl ? (
+              <a
+                data-testid="oauth-open-link"
+                href={verificationUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[11.5px] font-medium text-accent transition hover:text-accent-soft"
+              >
+                {t("ai.oauthVerificationLink")}
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            ) : (
+              <span data-testid="oauth-device-invalid-link" className="text-[11.5px] text-rose">
+                {t("ai.oauthInvalidLink")}
+              </span>
+            )}
             <span className="text-[10.5px] text-slate-500">
               {t("ai.oauthDeviceExpiresIn", {
                 minutes: Math.max(1, Math.round(normalizeInterval(device.start.expires_in, 900) / 60)),
@@ -453,7 +572,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
               loading={startDevice.isPending}
               onClick={() => {
                 startDevice.reset();
-                startDevice.mutate(provider.id);
+                startDevice.mutate({ providerId: provider.id, epoch: epochRef.current });
               }}
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -489,7 +608,9 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
             size="sm"
             variant="primary"
             loading={startPkce.isPending}
-            onClick={() => startPkce.mutate(provider.id)}
+            onClick={() =>
+              startPkce.mutate({ providerId: provider.id, epoch: epochRef.current })
+            }
           >
             <ShieldCheck className="h-3.5 w-3.5" />
             {startPkce.isPending ? t("ai.oauthPkceStarting") : t("ai.oauthPkceStart")}
@@ -503,26 +624,36 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
       );
     }
 
+    // 授权地址同样只允许 http/https；非法时不渲染链接，展示错误。
+    const authorizeUrl = safeExternalUrl(pkce.start.authorize_url);
+
     return (
       <div data-testid="oauth-pkce-panel" className="space-y-2.5">
-        <p className="text-[11.5px] leading-relaxed text-slate-500">{t("ai.oauthPkceHint")}</p>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <a
-            data-testid="oauth-pkce-authorize-link"
-            href={pkce.start.authorize_url}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 text-[11.5px] font-medium text-accent transition hover:text-accent-soft"
-          >
-            {t("ai.oauthPkceOpenAuthorize")}
-            <ExternalLink className="h-3 w-3" />
-          </a>
+          {authorizeUrl ? (
+            <a
+              data-testid="oauth-pkce-authorize-link"
+              href={authorizeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-accent transition hover:text-accent-soft"
+            >
+              {t("ai.oauthPkceOpenAuthorize")}
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          ) : (
+            <span data-testid="oauth-pkce-invalid-link" className="text-[11.5px] text-rose">
+              {t("ai.oauthInvalidLink")}
+            </span>
+          )}
           <span className="text-[10.5px] text-slate-500">
             {t("ai.oauthPkceExpiresIn", {
               minutes: Math.max(1, Math.round(normalizeInterval(pkce.start.expires_in, 600) / 60)),
             })}
           </span>
         </div>
+        {/* 提示中的“上方链接”指向正上方的授权链接，故链接先于提示渲染。 */}
+        <p className="text-[11.5px] leading-relaxed text-slate-500">{t("ai.oauthPkceHint")}</p>
 
         {pkce.authorized ? (
           <div className="flex flex-wrap items-center gap-2">
@@ -544,6 +675,43 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
             >
               {t("common.close")}
             </Button>
+          </div>
+        ) : pkce.invalidated ? (
+          <div className="space-y-2">
+            <p data-testid="oauth-pkce-invalidated" className="text-[11.5px] text-rose">
+              {t("ai.oauthPkceExchangeFailed")}
+              {exchangePkce.error ? ` · ${errorText(exchangePkce.error)}` : ""}
+            </p>
+            <p className="text-[11.5px] leading-relaxed text-slate-500">
+              {t("ai.oauthPkceStateConsumed")}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                data-testid="oauth-pkce-retry-btn"
+                size="sm"
+                variant="primary"
+                loading={startPkce.isPending}
+                onClick={() => {
+                  exchangePkce.reset();
+                  startPkce.mutate({ providerId: provider.id, epoch: epochRef.current });
+                }}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                {t("ai.oauthRetry")}
+              </Button>
+              <Button
+                data-testid="oauth-pkce-close-btn"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setPkce(null);
+                  setAuthCode("");
+                  exchangePkce.reset();
+                }}
+              >
+                {t("common.close")}
+              </Button>
+            </div>
           </div>
         ) : (
           <>
@@ -567,7 +735,16 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
                 variant="primary"
                 disabled={!authCode.trim()}
                 loading={exchangePkce.isPending}
-                onClick={() => exchangePkce.mutate()}
+                onClick={() =>
+                  exchangePkce.mutate({
+                    providerId: pkce.providerId,
+                    epoch: epochRef.current,
+                    code: authCode.trim(),
+                    codeVerifier: pkce.start.code_verifier,
+                    redirectUri: pkce.start.redirect_uri,
+                    state: pkce.start.state,
+                  })
+                }
               >
                 <Check className="h-3.5 w-3.5" />
                 {exchangePkce.isPending ? t("ai.oauthPkceExchanging") : t("ai.oauthPkceExchange")}
@@ -585,11 +762,6 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
                 {t("ai.oauthCancel")}
               </Button>
             </div>
-            {exchangePkce.error ? (
-              <p data-testid="oauth-pkce-exchange-error" className="text-[11.5px] text-rose">
-                {t("ai.oauthPkceExchangeFailed")} · {errorText(exchangePkce.error)}
-              </p>
-            ) : null}
           </>
         )}
       </div>

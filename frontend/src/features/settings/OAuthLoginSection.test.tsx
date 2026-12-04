@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 import type {
   OAuthDeviceStart,
   OAuthExchangeOut,
+  OAuthPkceStart,
   OAuthProviderView,
   OAuthStatus,
 } from "@/lib/api";
@@ -98,18 +99,32 @@ const CONNECTED: OAuthStatus = {
   refresher_available: true,
 };
 
-function renderSection(preferredProvider = "github-copilot") {
-  const client = new QueryClient({
+function createClient() {
+  return new QueryClient({
     defaultOptions: {
       queries: { retry: false, gcTime: 0 },
       mutations: { retry: false },
     },
   });
-  return render(
+}
+
+function renderSection(preferredProvider = "github-copilot", client = createClient()) {
+  const result = render(
     <QueryClientProvider client={client}>
       <OAuthLoginSection preferredProvider={preferredProvider} />
     </QueryClientProvider>,
   );
+  return {
+    ...result,
+    client,
+    /** 以新的 preferredProvider 重新渲染同一个组件实例。 */
+    rerenderProvider: (next?: string) =>
+      result.rerender(
+        <QueryClientProvider client={client}>
+          <OAuthLoginSection preferredProvider={next} />
+        </QueryClientProvider>,
+      ),
+  };
 }
 
 /** 在 act 中推进假定时器并冲掉 React Query 的微任务通知。 */
@@ -230,6 +245,10 @@ describe("OAuthLoginSection · Device Code 轮询状态机", () => {
     expect(screen.getByTestId("oauth-open-link")).toHaveAttribute(
       "href",
       "https://github.com/login/device?user_code=ABCD-1234",
+    );
+    expect(screen.getByTestId("oauth-open-link")).toHaveAttribute(
+      "rel",
+      "noopener noreferrer",
     );
     expect(screen.getByText("等待你在浏览器中完成授权…")).toBeInTheDocument();
 
@@ -430,6 +449,10 @@ describe("OAuthLoginSection · PKCE 授权码流程", () => {
       "href",
       PKCE_START.authorize_url,
     );
+    expect(screen.getByTestId("oauth-pkce-authorize-link")).toHaveAttribute(
+      "rel",
+      "noopener noreferrer",
+    );
 
     fireEvent.change(screen.getByTestId("oauth-pkce-code-input"), {
       target: { value: "auth-code-xyz" },
@@ -450,7 +473,7 @@ describe("OAuthLoginSection · PKCE 授权码流程", () => {
     expect(await screen.findByTestId("oauth-token-hint")).toHaveTextContent("sk-oauth-••••9999");
   });
 
-  it("兑换失败时展示错误并保留授权码输入", async () => {
+  it("兑换失败后标记会话失效，展示重新发起并禁止继续提交旧 state", async () => {
     vi.spyOn(window, "open").mockReturnValue({} as Window);
     mockedPkceStart.mockResolvedValue(PKCE_START);
     mockedPkceExchange.mockRejectedValue(new Error("invalid_grant"));
@@ -462,10 +485,23 @@ describe("OAuthLoginSection · PKCE 授权码流程", () => {
     });
     fireEvent.click(screen.getByTestId("oauth-pkce-exchange-btn"));
 
-    expect(await screen.findByTestId("oauth-pkce-exchange-error")).toHaveTextContent(
+    // 兑换失败：state 已被后端一次性消费，展示错误与失效提示
+    expect(await screen.findByTestId("oauth-pkce-invalidated")).toHaveTextContent(
       "授权码兑换失败 · invalid_grant",
     );
-    expect(screen.getByTestId("oauth-pkce-code-input")).toHaveValue("bad-code");
+    expect(
+      screen.getByText("授权会话已失效（state 已被使用），请重新发起登录。"),
+    ).toBeInTheDocument();
+    // 旧 state 不可重放：输入框与兑换按钮不再出现
+    expect(screen.queryByTestId("oauth-pkce-code-input")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("oauth-pkce-exchange-btn")).not.toBeInTheDocument();
+    expect(mockedPkceExchange).toHaveBeenCalledTimes(1);
+
+    // 重新发起会申请新的 state 并恢复输入流程
+    mockedPkceStart.mockResolvedValue({ ...PKCE_START, state: "state-2" });
+    fireEvent.click(screen.getByTestId("oauth-pkce-retry-btn"));
+    expect(await screen.findByTestId("oauth-pkce-code-input")).toBeInTheDocument();
+    expect(mockedPkceExchange).toHaveBeenCalledTimes(1);
   });
 
   it("PKCE 发起失败时展示错误提示", async () => {
@@ -479,3 +515,198 @@ describe("OAuthLoginSection · PKCE 授权码流程", () => {
     );
   });
 });
+
+describe("OAuthLoginSection · 外链协议白名单", () => {
+  it("Device 验证地址非 http/https 时显示错误且不渲染链接", async () => {
+    vi.useFakeTimers();
+    mockedDeviceStart.mockResolvedValue({
+      ...DEVICE_START,
+      verification_uri: "javascript:alert(1)",
+      verification_uri_complete: "data:text/html,<script>alert(1)</script>",
+    });
+    mockedDevicePoll.mockResolvedValue({ status: "pending", provider: "github-copilot" });
+
+    renderSection();
+    await flush();
+    fireEvent.click(screen.getByTestId("oauth-device-start-btn"));
+    await flush();
+
+    expect(screen.queryByTestId("oauth-open-link")).not.toBeInTheDocument();
+    expect(screen.getByTestId("oauth-device-invalid-link")).toHaveTextContent(
+      "授权链接无效（仅支持 http/https），已阻止打开",
+    );
+  });
+
+  it("Device complete 地址非法时回退到合法的验证地址", async () => {
+    vi.useFakeTimers();
+    mockedDeviceStart.mockResolvedValue({
+      ...DEVICE_START,
+      verification_uri: "https://github.com/login/device",
+      verification_uri_complete: "ftp://evil.example/authorize",
+    });
+    mockedDevicePoll.mockResolvedValue({ status: "pending", provider: "github-copilot" });
+
+    renderSection();
+    await flush();
+    fireEvent.click(screen.getByTestId("oauth-device-start-btn"));
+    await flush();
+
+    expect(screen.getByTestId("oauth-open-link")).toHaveAttribute(
+      "href",
+      "https://github.com/login/device",
+    );
+    expect(screen.queryByTestId("oauth-device-invalid-link")).not.toBeInTheDocument();
+  });
+
+  it("PKCE 授权地址非 http/https 时不弹窗并显示错误", async () => {
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    mockedPkceStart.mockResolvedValue({
+      ...PKCE_START,
+      authorize_url: "javascript:alert(document.cookie)",
+    });
+
+    renderSection("openai");
+    fireEvent.click(await screen.findByTestId("oauth-pkce-start-btn"));
+
+    expect(await screen.findByTestId("oauth-pkce-panel")).toBeInTheDocument();
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("oauth-pkce-authorize-link")).not.toBeInTheDocument();
+    expect(screen.getByTestId("oauth-pkce-invalid-link")).toHaveTextContent(
+      "授权链接无效（仅支持 http/https），已阻止打开",
+    );
+  });
+});
+
+describe("OAuthLoginSection · 竞态与外部状态同步", () => {
+  it("切换供应商后迟到的 Device 发起响应不会写回状态或启动轮询", async () => {
+    vi.useFakeTimers();
+    let resolveStart!: (value: OAuthDeviceStart) => void;
+    mockedDeviceStart.mockReturnValue(
+      new Promise<OAuthDeviceStart>((resolve) => {
+        resolveStart = resolve;
+      }),
+    );
+    mockedDevicePoll.mockResolvedValue({ status: "pending", provider: "github-copilot" });
+
+    renderSection("github-copilot");
+    await flush();
+    fireEvent.click(screen.getByTestId("oauth-device-start-btn"));
+    await flush();
+
+    // 响应尚未返回时切到 PKCE 供应商，使会话纪元推进
+    fireEvent.click(screen.getByTestId("oauth-provider-openai"));
+    await act(async () => {
+      resolveStart(DEVICE_START);
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(screen.queryByTestId("oauth-device-panel")).not.toBeInTheDocument();
+    expect(screen.getByTestId("oauth-pkce-start-btn")).toBeInTheDocument();
+    await flush(30_000);
+    expect(mockedDevicePoll).not.toHaveBeenCalled();
+  });
+
+  it("切换供应商后迟到的 PKCE 发起响应不会弹窗或写回状态", async () => {
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    let resolveStart!: (value: OAuthPkceStart) => void;
+    mockedPkceStart.mockReturnValue(
+      new Promise<OAuthPkceStart>((resolve) => {
+        resolveStart = resolve;
+      }),
+    );
+
+    renderSection("openai");
+    fireEvent.click(await screen.findByTestId("oauth-pkce-start-btn"));
+
+    fireEvent.click(screen.getByTestId("oauth-provider-github-copilot"));
+    await act(async () => {
+      resolveStart(PKCE_START);
+      await Promise.resolve();
+    });
+
+    expect(openSpy).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(screen.getByTestId("oauth-device-start-btn")).toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId("oauth-pkce-panel")).not.toBeInTheDocument();
+  });
+
+  it("外部 preferredProvider 变化时切换到对应已配置供应商", async () => {
+    const view = renderSection("github-copilot");
+    expect(await screen.findByTestId("oauth-device-start-btn")).toBeInTheDocument();
+
+    view.rerenderProvider("openai");
+
+    await waitFor(() =>
+      expect(screen.getByTestId("oauth-pkce-start-btn")).toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId("oauth-device-start-btn")).not.toBeInTheDocument();
+  });
+
+  it("PKCE 提示中的“上方链接”对应实际位于其上方的授权链接", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    mockedPkceStart.mockResolvedValue(PKCE_START);
+
+    renderSection("openai");
+    fireEvent.click(await screen.findByTestId("oauth-pkce-start-btn"));
+
+    const link = await screen.findByTestId("oauth-pkce-authorize-link");
+    const hint = screen.getByText(/请点击上方链接/);
+    // hint 必须出现在链接之后，文案“上方链接”才与实际布局一致
+    expect(
+      link.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("切换语言不会重置 Device 轮询倒计时", async () => {
+    vi.useFakeTimers();
+    mockedDeviceStart.mockResolvedValue(DEVICE_START);
+    mockedDevicePoll.mockResolvedValue({ status: "pending", provider: "github-copilot" });
+
+    renderSection();
+    await flush();
+    fireEvent.click(screen.getByTestId("oauth-device-start-btn"));
+    await flush();
+
+    // 倒计时推进 3 秒后切换语言：t 变化不应重启轮询 effect
+    await flush(3000);
+    await act(async () => {
+      useLocaleStore.setState({ locale: "en" });
+    });
+    await flush(2000);
+
+    expect(mockedDevicePoll).toHaveBeenCalledTimes(1);
+  });
+
+  it("PKCE 登录成功后同时失效令牌状态与注册表、健康、配置查询", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    mockedPkceStart.mockResolvedValue(PKCE_START);
+    mockedPkceExchange.mockResolvedValue({ status: "authorized", provider: "openai" });
+
+    // 这些查询在本测试中没有 observer，gcTime 设为永久以免缓存被立即回收。
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, gcTime: Infinity },
+        mutations: { retry: false },
+      },
+    });
+    client.setQueryData(["ai-registry"], { providers: [] });
+    client.setQueryData(["health"], { status: "ok" });
+    client.setQueryData(["ai-config"], { llm: {} });
+
+    renderSection("openai", client);
+    fireEvent.click(await screen.findByTestId("oauth-pkce-start-btn"));
+    fireEvent.change(await screen.findByTestId("oauth-pkce-code-input"), {
+      target: { value: "good-code" },
+    });
+    fireEvent.click(screen.getByTestId("oauth-pkce-exchange-btn"));
+
+    expect(await screen.findByTestId("oauth-pkce-authorized")).toBeInTheDocument();
+    await waitFor(() => expect(mockedStatus.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect(client.getQueryState(["ai-registry"])?.isInvalidated).toBe(true);
+    expect(client.getQueryState(["health"])?.isInvalidated).toBe(true);
+    expect(client.getQueryState(["ai-config"])?.isInvalidated).toBe(true);
+  });
+});
+

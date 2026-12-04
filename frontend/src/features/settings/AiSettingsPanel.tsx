@@ -1292,7 +1292,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                   <button
                     type="button"
                     onClick={() => setShowWebFetchKey((v) => !v)}
-                    aria-label={showWebFetchKey ? "隐藏密钥" : "显示密钥"}
+                    aria-label={showWebFetchKey ? t("ai.hideSecret") : t("ai.showSecret")}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition hover:text-slate-200"
                   >
                     {showWebFetchKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
@@ -2142,7 +2142,7 @@ function ProviderCard({
                   <button
                     type="button"
                     onClick={() => setShowSecret((v) => !v)}
-                    aria-label={showSecret ? "隐藏令牌" : "显示令牌"}
+                    aria-label={showSecret ? t("ai.hideToken") : t("ai.showToken")}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition hover:text-slate-200"
                   >
                     {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
@@ -2176,7 +2176,7 @@ function ProviderCard({
                 <button
                   type="button"
                   onClick={() => setShowSecret((v) => !v)}
-                  aria-label={showSecret ? "隐藏密钥" : "显示密钥"}
+                  aria-label={showSecret ? t("ai.hideSecret") : t("ai.showSecret")}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition hover:text-slate-200"
                 >
                   {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
@@ -2209,7 +2209,7 @@ function ProviderCard({
               <button
                 type="button"
                 onClick={() => setShowSecret((v) => !v)}
-                aria-label={showSecret ? "隐藏密钥" : "显示密钥"}
+                aria-label={showSecret ? t("ai.hideSecret") : t("ai.showSecret")}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition hover:text-slate-200"
               >
                 {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
