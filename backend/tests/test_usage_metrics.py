@@ -5,15 +5,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from alembic import command
+from sqlalchemy import inspect
 
+from app.core.db import engine
+from app.core.migrations import alembic_config
 from app.models.agent import AgentRun, AgentStep
 from app.models.chat import Conversation, Message
 from app.models.enums import MessageRole, RunStatus
 from app.services import usage_service
+from app.services.chat import persist
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -24,7 +30,18 @@ async def _seed(db_session, workspace):
     db_session.add(conversation)
     await db_session.flush()
     # 两天前两条、今天一条（覆盖多天分桶 + 排序）
-    for days_ago, tokens_in, tokens_out in ((2, 100, 50), (2, 200, 100), (0, 300, 150)):
+    for (
+        days_ago,
+        tokens_in,
+        tokens_out,
+        cache_read,
+        cache_write,
+        cost_usd,
+    ) in (
+        (2, 100, 50, 10, 5, 0.001),
+        (2, 200, 100, 0, 0, 0.0),
+        (0, 300, 150, 30, 7, 0.003),
+    ):
         db_session.add(
             Message(
                 conversation_id=conversation.id,
@@ -32,6 +49,9 @@ async def _seed(db_session, workspace):
                 content="answer",
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
+                cache_read_tokens=cache_read,
+                cache_write_tokens=cache_write,
+                cost_usd=cost_usd,
                 created_at=now - timedelta(days=days_ago),
             )
         )
@@ -43,7 +63,7 @@ async def _seed(db_session, workspace):
     )
     db_session.add(run)
     await db_session.flush()
-    for tokens_in, tokens_out in ((500, 250), (100, 50)):
+    for tokens_in, tokens_out, cost_usd in ((500, 250, 0.002), (100, 50, 0.004)):
         db_session.add(
             AgentStep(
                 run_id=run.id,
@@ -52,6 +72,7 @@ async def _seed(db_session, workspace):
                 status="completed",
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
+                cost_usd=cost_usd,
                 created_at=now - timedelta(days=1),
             )
         )
@@ -65,9 +86,26 @@ async def test_usage_summary_aggregates_chat_and_agent(db_session, workspace) ->
     result = await usage_service.usage_summary(db_session, workspace.id, days=30)
 
     assert result["days"] == 30
-    assert result["chat"] == {"tokens_in": 600, "tokens_out": 300}
-    assert result["agent"] == {"tokens_in": 600, "tokens_out": 300}
-    assert result["totals"] == {"tokens_in": 1200, "tokens_out": 600, "total": 1800}
+    assert result["chat"] == {
+        "tokens_in": 600,
+        "tokens_out": 300,
+        "cache_read_tokens": 40,
+        "cache_write_tokens": 12,
+        "cost_usd": pytest.approx(0.004),
+    }
+    assert result["agent"] == {
+        "tokens_in": 600,
+        "tokens_out": 300,
+        "cost_usd": pytest.approx(0.006),
+    }
+    assert result["totals"] == {
+        "tokens_in": 1200,
+        "tokens_out": 600,
+        "total": 1800,
+        "cache_read_tokens": 40,
+        "cache_write_tokens": 12,
+        "cost_usd": pytest.approx(0.01),
+    }
     # 三天有数据（今天/昨天/前天），按日期升序
     dates = [item["date"] for item in result["series"]]
     assert dates == sorted(dates)
@@ -84,8 +122,14 @@ async def test_usage_summary_respects_window(db_session, workspace) -> None:
 
     # 只统计 1 天：前两天的数据被排除
     result = await usage_service.usage_summary(db_session, workspace.id, days=1)
-    assert result["chat"] == {"tokens_in": 300, "tokens_out": 150}
-    assert result["agent"] == {"tokens_in": 0, "tokens_out": 0}
+    assert result["chat"] == {
+        "tokens_in": 300,
+        "tokens_out": 150,
+        "cache_read_tokens": 30,
+        "cache_write_tokens": 7,
+        "cost_usd": pytest.approx(0.003),
+    }
+    assert result["agent"] == {"tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0}
 
 
 async def test_usage_summary_scoped_by_workspace(db_session, workspace) -> None:
@@ -98,3 +142,83 @@ async def test_usage_summary_scoped_by_workspace(db_session, workspace) -> None:
     # 不传 workspace：全局统计包含刚才的数据
     overall = await usage_service.usage_summary(db_session, None, days=30)
     assert overall["totals"]["total"] >= 1800
+
+
+async def test_save_assistant_persists_message_cache_and_cost(db_session, workspace) -> None:
+    """消息级写入本轮缓存/费用，同时保留会话级累计口径。"""
+    conversation = Conversation(workspace_id=workspace.id, title="cost")
+    db_session.add(conversation)
+    await db_session.flush()
+
+    stats = {
+        # 会话累计（旧字段 + 本轮之前的累计）
+        "tokens_in": 500,
+        "tokens_out": 200,
+        "cache_read_tokens": 300,
+        "cache_write_tokens": 100,
+        "cost_usd": 0.42,
+        # 本轮消息级明细
+        "turn_tokens_in": 120,
+        "turn_tokens_out": 30,
+        "turn_cache_read_tokens": 70,
+        "turn_cache_write_tokens": 15,
+        "turn_cost_usd": 0.21,
+    }
+
+    message = await persist._save_assistant(db_session, conversation.id, "answer", [], stats)
+
+    assert message.tokens_in == 120
+    assert message.tokens_out == 30
+    assert message.cache_read_tokens == 70
+    assert message.cache_write_tokens == 15
+    assert float(message.cost_usd) == pytest.approx(0.21)
+
+    await db_session.refresh(conversation)
+    assert conversation.context_stats["cache_read_tokens"] == 300
+    assert conversation.context_stats["cache_write_tokens"] == 100
+    assert conversation.context_stats["cost_usd"] == pytest.approx(0.42)
+    # 本轮临时字段不写进会话累计，避免重复累加。
+    assert "turn_cache_read_tokens" not in conversation.context_stats
+    assert "turn_cost_usd" not in conversation.context_stats
+
+
+async def test_save_assistant_without_new_fields_defaults_to_zero(db_session, workspace) -> None:
+    """旧调用方不传缓存/费用字段时，消息列保持 0（向后兼容）。"""
+    conversation = Conversation(workspace_id=workspace.id, title="legacy")
+    db_session.add(conversation)
+    await db_session.flush()
+
+    message = await persist._save_assistant(
+        db_session,
+        conversation.id,
+        "answer",
+        [],
+        {"tokens_in": 10, "tokens_out": 5},
+    )
+
+    assert message.tokens_in == 10
+    assert message.tokens_out == 5
+    assert message.cache_read_tokens == 0
+    assert message.cache_write_tokens == 0
+    assert float(message.cost_usd) == 0.0
+
+
+async def test_message_cache_cost_migration_upgrade_and_downgrade(database_ready) -> None:
+    """迁移可正向新增列，也可完整回滚。"""
+    config = alembic_config()
+    added_columns = {"cache_read_tokens", "cache_write_tokens", "cost_usd"}
+
+    async def message_columns() -> set[str]:
+        async with engine.connect() as connection:
+            columns = await connection.run_sync(
+                lambda sync: [item["name"] for item in inspect(sync).get_columns("messages")]
+            )
+        return set(columns)
+
+    assert added_columns <= await message_columns()
+    try:
+        await asyncio.to_thread(command.downgrade, config, "-1")
+        assert not (added_columns & await message_columns())
+    finally:
+        await asyncio.to_thread(command.upgrade, config, "head")
+    assert added_columns <= await message_columns()
