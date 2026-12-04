@@ -717,13 +717,13 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  /** 用授权码 + code_verifier 兑换并持久化令牌。 */
+  /** 用授权码 + code_verifier 兑换并持久化令牌；state 为后端一次性句柄，必填。 */
   oauthPkceExchange: (body: {
     provider: string;
     code: string;
     code_verifier: string;
     redirect_uri?: string;
-    state?: string;
+    state: string;
   }) =>
     request<OAuthExchangeOut>("/ai/oauth/pkce/exchange", {
       method: "POST",
