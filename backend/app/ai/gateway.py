@@ -19,7 +19,13 @@ from app.ai.protocols import (
     parse_response,
     parse_stream_event,
 )
-from app.ai.http import get_http_client, parse_retry_after, resolve_custom_headers
+from app.ai.http import (
+    get_http_client,
+    iter_sse_lines,
+    parse_retry_after,
+    redact_url_credentials,
+    resolve_custom_headers,
+)
 from app.ai.runtime import AIConfig, current
 from app.core.errors import AppError
 
@@ -88,6 +94,8 @@ class ToolLLMResult:
     tool_calls: list[ToolCall] | None = None
     # 推理模型的思考过程（deepseek-reasoner 的 reasoning_content 等）。
     reasoning: str = ""
+    # 上游返回的服务档位（OpenAI Chat 流式尾块 service_tier）。
+    service_tier: str = ""
 
 
 def _json_payload(response: httpx.Response) -> dict[str, Any]:
@@ -141,7 +149,11 @@ async def _post_chat(url: str, headers: dict[str, str], payload: dict[str, Any])
         if last_error is not None or response is None:
             await asyncio.sleep(LLM_RETRY_BACKOFF)
         attempt += 1
-    raise AppError(502, "llm_unreachable", f"LLM request failed: {last_error}")
+    raise AppError(
+        502,
+        "llm_unreachable",
+        f"LLM request failed: {redact_url_credentials(last_error)}",
+    )
 
 
 class LLMGateway:
@@ -231,6 +243,20 @@ class LLMGateway:
                 else (pm.pricing if pm is not None else None)
             ),
             catalog_adaptive_thinking=(pm.adaptive_thinking if pm is not None else None),
+            # 网关路径同样要透传实时目录/预设的缓存 TTL，否则 long 档 1h
+            # 缓存无法按 3600s 排程，预热会退化成短缓存节奏（P1-9）。
+            catalog_prompt_cache_ttl_short_s=(
+                live_meta.get("prompt_cache_ttl_short_s")
+                if isinstance(live_meta.get("prompt_cache_ttl_short_s"), int)
+                and live_meta.get("prompt_cache_ttl_short_s") > 0
+                else (pm.prompt_cache_ttl_short_s if pm is not None else None)
+            ),
+            catalog_prompt_cache_ttl_long_s=(
+                live_meta.get("prompt_cache_ttl_long_s")
+                if isinstance(live_meta.get("prompt_cache_ttl_long_s"), int)
+                and live_meta.get("prompt_cache_ttl_long_s") > 0
+                else (pm.prompt_cache_ttl_long_s if pm is not None else None)
+            ),
         )
 
     @property
@@ -390,6 +416,9 @@ class LLMGateway:
             stream=True,
         )
         protocol = self._protocol
+        idle_timeout_s = max(
+            0.0, float(getattr(self.config, "llm_stream_idle_timeout_s", 0.0) or 0.0)
+        )
 
         try:
             client = get_http_client()
@@ -404,7 +433,7 @@ class LLMGateway:
                         _upstream_error_detail(response.status_code, body, stream_model),
                         {"status": response.status_code, "body": body},
                     )
-                async for line in response.aiter_lines():
+                async for line in iter_sse_lines(response, idle_timeout_s=idle_timeout_s):
                     if not line or not line.startswith("data:"):
                         continue
                     raw = line[5:].strip()
@@ -418,7 +447,11 @@ class LLMGateway:
                         elif kind == "error" and value:
                             raise AppError(502, "llm_stream_error", str(value))
         except httpx.HTTPError as exc:
-            raise AppError(502, "llm_unreachable", f"LLM request failed: {exc}") from exc
+            raise AppError(
+                502,
+                "llm_unreachable",
+                f"LLM request failed: {redact_url_credentials(exc)}",
+            ) from exc
 
     async def complete_with_tools(
         self,
@@ -505,12 +538,16 @@ class LLMGateway:
             extra=extra,
         )
         protocol = self._protocol
+        idle_timeout_s = max(
+            0.0, float(getattr(self.config, "llm_stream_idle_timeout_s", 0.0) or 0.0)
+        )
 
         reasoning_pieces: list[str] = []
         content_pieces: list[str] = []
         tool_calls_map: dict[int, dict[str, str]] = {}
         tokens_in = 0
         tokens_out = 0
+        service_tier = ""
         yielded_any = False
 
         try:
@@ -526,7 +563,7 @@ class LLMGateway:
                         _upstream_error_detail(response.status_code, body, model),
                         {"status": response.status_code, "body": body},
                     )
-                async for line in response.aiter_lines():
+                async for line in iter_sse_lines(response, idle_timeout_s=idle_timeout_s):
                     if not line or not line.startswith("data:"):
                         continue
                     raw = line[5:].strip()
@@ -579,13 +616,17 @@ class LLMGateway:
                                 tokens_in = in_val
                             if out_val > 0:
                                 tokens_out = out_val
+                            tier = str(value.get("service_tier") or "").strip()
+                            if tier:
+                                service_tier = tier
                         elif kind == "error" and value:
                             raise AppError(502, "llm_stream_error", str(value))
         except Exception as exc:
             if not yielded_any:
                 logger.warning(
-                    "stream_with_tools failed before yielding; falling back to complete_with_tools: %s",
-                    exc,
+                    "stream_with_tools failed before yielding; falling back to "
+                    "complete_with_tools: %s",
+                    redact_url_credentials(exc),
                 )
                 fallback_res = await self.complete_with_tools(
                     messages=messages,
@@ -601,6 +642,13 @@ class LLMGateway:
                     yield "content", fallback_res.content
                 yield "result", fallback_res
                 return
+            if isinstance(exc, httpx.HTTPError):
+                # 已产出正文后不再回退重试；统一转为脱敏后的可读错误。
+                raise AppError(
+                    502,
+                    "llm_unreachable",
+                    f"LLM request failed: {redact_url_credentials(exc)}",
+                ) from exc
             raise
 
         calls: list[ToolCall] = []
@@ -623,5 +671,6 @@ class LLMGateway:
             tokens_in=tokens_in,
             tokens_out=tokens_out,
             tool_calls=calls if calls else None,
+            service_tier=service_tier,
         )
         yield "result", res

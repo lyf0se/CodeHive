@@ -13,6 +13,7 @@ import json
 import os
 import re
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
@@ -450,8 +451,8 @@ _MAX_CUSTOM_HEADERS = 64
 
 
 def normalize_custom_headers(raw: object) -> dict[str, str]:
-    """规范化自定义请求头：仅保留合法的字符串键值对。"""
-    if not isinstance(raw, dict):
+    """规范化自定义请求头：仅保留合法的字符串键值对（兼容任意 Mapping）。"""
+    if not isinstance(raw, Mapping):
         return {}
     headers: dict[str, str] = {}
     for raw_key, raw_value in raw.items():

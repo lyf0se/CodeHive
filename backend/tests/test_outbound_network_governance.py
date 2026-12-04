@@ -4,17 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from dataclasses import replace
 
+import httpx
 import pytest
 
+from app.ai.credentials import NoAuthProvider
+from app.ai.gateway import LLMGateway
 from app.ai.http import (
     get_http_client,
     merge_headers,
+    redact_url_credentials,
     resolve_custom_headers,
     sanitize_lone_surrogates,
     sanitize_outbound_text,
 )
+from app.core.errors import AppError
 from app.ai.runtime import (
     AIConfig,
     env_config,
@@ -392,6 +398,215 @@ def test_anthropic_configured_auth_is_not_suppressed_by_custom_headers() -> None
         auth_headers={"x-api-key": "credential-key"},
     )
     assert oauth_headers["x-api-key"] == "credential-key"
+
+
+def test_redact_url_credentials_masks_userinfo() -> None:
+    raw = "proxy error: http://alice:secret@proxy.local:8080 refused"
+    redacted = redact_url_credentials(raw)
+    assert "alice" not in redacted
+    assert "dummy-pw" not in redacted
+    assert "http://***@proxy.local:8080" in redacted
+    # 无账密的 URL 原样保留。
+    assert redact_url_credentials("http://127.0.0.1:7890") == "http://127.0.0.1:7890"
+
+
+def test_invalid_proxy_url_falls_back_without_leaking_credentials(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """非法代理 URL 不得让 get_http_client 崩溃，告警中的账密必须脱敏。"""
+    from app.ai import http as ai_http
+
+    _RecordingClient.instances.clear()
+    caplog.set_level(logging.WARNING, logger="app.ai.http")
+    monkeypatch.setattr(
+        settings,
+        "llm_proxy_url",
+        "http://alice:secret@[::1",
+    )
+    monkeypatch.setattr(ai_http.httpx, "AsyncClient", _RecordingClient)
+
+    client = get_http_client()
+
+    assert client.kwargs["proxy"] is None
+    assert "dummy-pw" not in caplog.text
+    assert "alice" not in caplog.text
+
+
+def test_proxy_client_construction_failure_falls_back_and_masks(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """httpx 构造期抛错（如缺少 socks 依赖）时回退直连，不泄露代理账密。"""
+    from app.ai import http as ai_http
+
+    class _FailingClient:
+        def __init__(self, **kwargs: object) -> None:
+            if kwargs.get("proxy"):
+                raise ValueError(f"cannot init proxy {kwargs['proxy']}")
+            self.kwargs = dict(kwargs)
+            self.is_closed = False
+
+        async def aclose(self) -> None:
+            self.is_closed = True
+
+    caplog.set_level(logging.WARNING, logger="app.ai.http")
+    monkeypatch.setattr(
+        settings,
+        "llm_proxy_url",
+        "http://alice:secret@127.0.0.1:7890",
+    )
+    monkeypatch.setattr(ai_http.httpx, "AsyncClient", _FailingClient)
+
+    client = get_http_client()
+
+    assert "proxy" not in client.kwargs
+    assert "dummy-pw" not in caplog.text
+    assert "***@127.0.0.1:7890" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_gateway_stream_error_redacts_proxy_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.ai import http as ai_http
+
+    class _ProxyFailingClient:
+        is_closed = False
+
+        def stream(self, *args: object, **kwargs: object):
+            raise httpx.ProxyError("proxy http://alice:secret@proxy.local:8080 refused")
+
+    monkeypatch.setattr(ai_http, "_client", _ProxyFailingClient())
+    gateway = LLMGateway(_sample_config(), credential_provider=NoAuthProvider())
+
+    with pytest.raises(AppError) as excinfo:
+        _ = [event async for event in gateway.stream([{"role": "user", "content": "hi"}])]
+
+    message = excinfo.value.message
+    assert "dummy-pw" not in message
+    assert "alice" not in message
+    assert "http://***@proxy.local:8080" in message
+
+
+class _GatewaySlowResponse:
+    """先产出一条内容，随后长时间无数据的假 SSE 响应。"""
+
+    def __init__(self, stall_s: float = 0.3) -> None:
+        self._stall_s = stall_s
+        self.status_code = 200
+        self.headers: dict[str, str] = {}
+
+    async def __aenter__(self) -> _GatewaySlowResponse:
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+    async def aread(self) -> bytes:
+        return b""
+
+    async def aiter_lines(self):
+        yield 'data: {"choices":[{"delta":{"content":"先"}}]}'
+        await asyncio.sleep(self._stall_s)
+        yield "data: [DONE]"
+
+
+class _GatewaySlowClient:
+    def __init__(self, response: _GatewaySlowResponse) -> None:
+        self._response = response
+
+    def stream(self, *args: object, **kwargs: object) -> _GatewaySlowResponse:
+        return self._response
+
+
+@pytest.mark.asyncio
+async def test_gateway_stream_applies_idle_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.ai import http as ai_http
+
+    monkeypatch.setattr(
+        ai_http,
+        "_client",
+        _GatewaySlowClient(_GatewaySlowResponse(stall_s=0.3)),
+    )
+    gateway = LLMGateway(
+        _sample_config(llm_stream_idle_timeout_s=0.05),
+        credential_provider=NoAuthProvider(),
+    )
+
+    with pytest.raises(AppError) as excinfo:
+        _ = [event async for event in gateway.stream([{"role": "user", "content": "hi"}])]
+
+    assert "idle" in excinfo.value.message
+
+
+@pytest.mark.asyncio
+async def test_gateway_stream_with_tools_applies_idle_timeout_after_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.ai import http as ai_http
+
+    monkeypatch.setattr(
+        ai_http,
+        "_client",
+        _GatewaySlowClient(_GatewaySlowResponse(stall_s=0.3)),
+    )
+    gateway = LLMGateway(
+        _sample_config(llm_stream_idle_timeout_s=0.05),
+        credential_provider=NoAuthProvider(),
+    )
+
+    events: list[tuple[str, object]] = []
+    with pytest.raises(AppError) as excinfo:
+        async for event in gateway.stream_with_tools(
+            [{"role": "user", "content": "run"}],
+            tools=[
+                {
+                    "type": "function",
+                    "function": {"name": "list_dir", "parameters": {"type": "object"}},
+                }
+            ],
+        ):
+            events.append(event)
+
+    assert events[0] == ("content", "先")
+    assert "idle" in excinfo.value.message
+
+
+def test_custom_headers_from_direct_config_are_validated() -> None:
+    """非 env 解析路径构造的 AIConfig 也要过滤非法请求头。"""
+    cfg = _sample_config(
+        llm_custom_headers={
+            "Host": "evil",
+            "bad name": "x",
+            "X-Newline": "a\nb",
+            "X-Ok": "1",
+        },
+        llm_provider_headers={
+            "openai": {"Content-Length": "10", "X-Provider": "2"},
+        },
+    )
+    assert resolve_custom_headers(cfg) == {"X-Ok": "1", "X-Provider": "2"}
+
+
+def test_protocols_build_request_validates_direct_custom_headers() -> None:
+    from app.ai.protocols import build_request
+
+    wire = build_request(
+        "openai",
+        base_url="https://api.example.com/v1",
+        api_key="test-key",
+        model="gpt-4o",
+        messages=[{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=64,
+        stream=True,
+        custom_headers={"Host": "evil", "bad name": "x", "X-Ok": "1"},
+    )
+
+    assert wire.headers["X-Ok"] == "1"
+    assert "Host" not in wire.headers
+    assert "bad name" not in wire.headers
 
 
 def test_wire_url_is_sanitized_in_both_request_builders() -> None:

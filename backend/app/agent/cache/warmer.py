@@ -56,6 +56,9 @@ class WarmRequest:
     prompt_tokens: int = 0
     pricing: ModelPricing | None = None
     ttl_s: float | None = None
+    # 真实请求采用的缓存保留档位与上游服务档位，用于 1h 写单价与倍率估算。
+    cache_retention: str = "short"
+    service_tier: str = ""
     model_key: str = ""
     replayable: bool = True
     created_at: float = 0.0
@@ -270,6 +273,8 @@ class SessionCacheManager:
             warm.pricing,
             self._phase,
             self.policy,
+            cache_retention=warm.cache_retention,
+            service_tier=warm.service_tier or None,
         )
         self._last_decision = decision
         if not decision.economics_available:
@@ -281,7 +286,9 @@ class SessionCacheManager:
 
         now = self._clock()
         next_warm_at = now + delay_s
-        if next_warm_at - self._chain_started_at > self.policy.max_age_s(self._phase):
+        # 安全上限按有效 TTL 派生：long 档的 1h 缓存在 TTL 90%（约 54 分钟）
+        # 处刷新，不能被面向 5 分钟短缓存的空闲 30 分钟上限直接终止。
+        if next_warm_at - self._chain_started_at > self.policy.max_age_s(self._phase, ttl_s):
             self._stop("cache warming safety limit reached", decision)
             return
 
@@ -314,7 +321,12 @@ class SessionCacheManager:
 
         warm = self._warm
         decision = evaluate_cache_warming(
-            warm.prompt_tokens, warm.pricing, self._phase, self.policy
+            warm.prompt_tokens,
+            warm.pricing,
+            self._phase,
+            self.policy,
+            cache_retention=warm.cache_retention,
+            service_tier=warm.service_tier or None,
         )
         self._last_decision = decision
         if not self.policy.enabled or decision.action != "warm":

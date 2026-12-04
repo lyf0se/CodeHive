@@ -43,9 +43,14 @@ def _long_cache_active(config: Any, capabilities: ModelCapabilities | None) -> b
     退回 short，保持既有行为。
     """
     retention = str(getattr(config, "llm_cache_retention", "short") or "short").strip().lower()
+    protocol = str(getattr(config, "llm_protocol", "") or "").strip().lower()
+    # 只有 Anthropic Messages 协议会真正发送 ttl="1h" 的缓存断点；OpenAI /
+    # Responses 等协议即使目录声明了 long TTL，也不能按 54 分钟排程。
     return (
         retention == "long"
+        and protocol in {"anthropic", "claude"}
         and capabilities is not None
+        and capabilities.supports_prompt_cache
         and capabilities.prompt_cache_ttl_long_s > 0
     )
 
@@ -279,6 +284,8 @@ class CacheWarmingProvider(ModelProvider):
             prompt_tokens=usage_prompt_tokens(usage),
             pricing=getattr(capabilities, "pricing", None),
             ttl_s=float(ttl_s) if ttl_s is not None else None,
+            cache_retention=retention,
+            service_tier=usage.service_tier,
             model_key=f"{provider}/{model}".strip("/"),
             replayable=replayable,
             created_at=0.0,

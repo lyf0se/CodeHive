@@ -239,3 +239,80 @@ def test_parse_model_pricing_ignores_invalid_tiers() -> None:
     assert pricing is not None
     assert pricing.tiers == ()
     assert pricing.input_per_token == pytest.approx(1e-6)
+
+
+def test_one_hour_cache_write_rate_switches_with_tier() -> None:
+    """>200k 档切换时 1h 写单价随档位 input 派生，不再固定用基础档价格。"""
+    pricing = parse_model_pricing(
+        {
+            "input": "0.000001",
+            "output": "0.000002",
+            "cache_write": "0.000005",
+            "cache_write_1h_per_token": "0.000002",
+            "tiers": [{"input_tokens_above": 200_000, "input": "0.000002", "output": "0.000004"}],
+        }
+    )
+    assert pricing is not None
+
+    below = calculate_usage_cost(
+        pricing,
+        input_tokens=100_000,
+        output_tokens=0,
+        cache_write_tokens=100,
+        cache_write_1h_tokens=40,
+    )
+    above = calculate_usage_cost(
+        pricing,
+        input_tokens=200_001,
+        output_tokens=0,
+        cache_write_tokens=100,
+        cache_write_1h_tokens=40,
+    )
+
+    # 基础档：短写 60 × 5e-6，1h 写 40 × 2e-6（目录显式覆盖）。
+    assert below["cache_write_cost"] == pytest.approx(60 * 5e-6 + 40 * 2e-6)
+    # >200k 档：短写沿用基础档 5e-6，1h 写按本档 input 2e-6 ×2 = 4e-6。
+    assert above["cache_write_cost"] == pytest.approx(60 * 5e-6 + 40 * 4e-6)
+
+
+def test_one_hour_cache_write_rate_can_be_overridden_per_tier() -> None:
+    pricing = parse_model_pricing(
+        {
+            "input": "0.000001",
+            "cache_write": "0.000005",
+            "tiers": [
+                {
+                    "input_tokens_above": 200_000,
+                    "input": "0.000002",
+                    "cache_write_1h_per_token": "0.000003",
+                }
+            ],
+        }
+    )
+    assert pricing is not None
+
+    cost = calculate_usage_cost(
+        pricing,
+        input_tokens=200_001,
+        output_tokens=0,
+        cache_write_tokens=100,
+        cache_write_1h_tokens=40,
+    )
+    assert cost["cache_write_cost"] == pytest.approx(60 * 5e-6 + 40 * 3e-6)
+
+
+def test_pricing_rejects_nan_and_infinity() -> None:
+    """NaN / inf 不得进入计费，否则会污染全部成本汇总。"""
+    assert parse_model_pricing({"input": float("nan"), "output": "inf"}) is None
+    assert parse_model_pricing({"input": "nan", "cache_read": "Infinity"}) is None
+    pricing = parse_model_pricing(
+        {
+            "input": "0.000001",
+            "cache_write_1h_per_token": "nan",
+            "tiers": [{"input_tokens_above": float("inf"), "input": "0.000002"}],
+        }
+    )
+    assert pricing is not None
+    assert pricing.input_per_token == pytest.approx(1e-6)
+    assert pricing.cache_write_1h_per_token is None
+    assert pricing.tiers == ()

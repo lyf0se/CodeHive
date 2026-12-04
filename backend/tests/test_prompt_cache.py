@@ -407,6 +407,7 @@ class FakeProvider(ModelProvider):
         ttl_s: int = 1,
         long_ttl_s: int = 0,
         retention: str = "short",
+        protocol: str = "anthropic",
         capabilities: ModelCapabilities | None = None,
         pricing: ModelPricing | None = PRICING,
     ) -> None:
@@ -414,6 +415,7 @@ class FakeProvider(ModelProvider):
         self.calls: list[int | None] = []
         self.thinking_levels: list[str | None] = []
         self.retention = retention
+        self.protocol = protocol
         self._capabilities = capabilities or ModelCapabilities(
             context_window=200_000,
             max_output_tokens=8_192,
@@ -433,7 +435,7 @@ class FakeProvider(ModelProvider):
 
     @property
     def config(self) -> AIConfig:
-        return _config("anthropic", "fake-model", "openai", retention=self.retention)
+        return _config("anthropic", "fake-model", self.protocol, retention=self.retention)
 
     async def stream(
         self,

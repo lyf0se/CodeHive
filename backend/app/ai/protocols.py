@@ -227,6 +227,11 @@ def build_request(
     协议默认头 < 用户自定义 < 鉴权头。
     """
     extra = dict(extra_body or {})
+    # 自定义请求头无论来自 env 解析还是直接构造，都要经过同一套合规校验。
+    if custom_headers:
+        from app.ai.runtime import normalize_custom_headers
+
+        custom_headers = normalize_custom_headers(custom_headers)
     # 推理模型通常不支持或禁止自由温度参数，按能力画像剥除 temperature。
     effective_temperature = (
         None if (capabilities is not None and capabilities.is_reasoning_model) else temperature
@@ -513,22 +518,23 @@ def parse_stream_event(protocol: Protocol, data: str) -> list[tuple[str, Any]]:
             return []
         return []
 
+    events: list[tuple[str, Any]] = []
+    usage = payload.get("usage")
+    if isinstance(usage, dict) and usage:
+        usage_event: dict[str, Any] = {
+            "tokens_in": int(usage.get("prompt_tokens") or 0),
+            "tokens_out": int(usage.get("completion_tokens") or 0),
+        }
+        # OpenAI Chat 的尾块把 service_tier 放在 chunk 顶层（个别网关放 usage 内），
+        # 只有该尾块带 usage；解析后供网关归因/计价使用。
+        tier = str(payload.get("service_tier") or usage.get("service_tier") or "").strip()
+        if tier:
+            usage_event["service_tier"] = tier
+        events.append(("usage", usage_event))
     choices = payload.get("choices") or []
     if not choices:
-        usage = payload.get("usage") or {}
-        if usage:
-            return [
-                (
-                    "usage",
-                    {
-                        "tokens_in": int(usage.get("prompt_tokens") or 0),
-                        "tokens_out": int(usage.get("completion_tokens") or 0),
-                    },
-                )
-            ]
-        return []
+        return events
     delta = choices[0].get("delta") or {}
-    events = []
     reasoning = delta.get("reasoning_content") or delta.get("reasoning")
     if reasoning:
         events.append(("reasoning", str(reasoning)))
