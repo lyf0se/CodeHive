@@ -31,13 +31,16 @@ from app.ai.runtime import (
     LLMProfile,
     current,
     env_config,
+    normalize_cache_retention,
     normalize_profile_models,
     normalize_role_models,
     normalize_thinking_budgets,
     normalize_web_fetch_url,
+    parse_custom_headers,
     parse_hidden_picker_models,
     parse_llm_profiles,
     parse_model_thinking_levels,
+    parse_provider_headers,
     parse_role_models,
     parse_thinking_budgets,
     serialize_llm_profiles,
@@ -232,6 +235,11 @@ def config_from_row(row: AISettings) -> AIConfig:
         llm_profile_id=active_id,
         llm_profiles=stored_profiles,
         hidden_picker_models=hidden_picker_models,
+        # 出站网络治理与缓存档位来自进程级 Settings（env），数据库行不持久化。
+        llm_stream_idle_timeout_s=max(0.0, float(settings.llm_stream_idle_timeout_s or 0.0)),
+        llm_custom_headers=parse_custom_headers(settings.llm_custom_headers),
+        llm_provider_headers=parse_provider_headers(settings.llm_provider_headers),
+        llm_cache_retention=normalize_cache_retention(settings.llm_cache_retention),
     )
 
 

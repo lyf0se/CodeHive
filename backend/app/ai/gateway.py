@@ -19,7 +19,7 @@ from app.ai.protocols import (
     parse_response,
     parse_stream_event,
 )
-from app.ai.http import get_http_client, parse_retry_after
+from app.ai.http import get_http_client, parse_retry_after, resolve_custom_headers
 from app.ai.runtime import AIConfig, current
 from app.core.errors import AppError
 
@@ -270,6 +270,7 @@ class LLMGateway:
             tool_choice=tool_choice,
             extra_body=extra_body,
             auth_headers=auth_headers,
+            custom_headers=resolve_custom_headers(config),
             capabilities=capabilities,
         )
 

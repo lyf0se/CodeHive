@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Literal, Sequence
 
 from app.ai.capabilities import ModelCapabilities
+from app.ai.http import merge_headers, sanitize_outbound_text
 
 Protocol = Literal["openai", "responses", "anthropic"]
 
@@ -90,6 +91,19 @@ def _apply_auth_headers(
     }
     merged.update(auth_headers)
     return merged
+
+
+def _finalize_wire_request(
+    url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+) -> WireRequest:
+    """统一清洗出站请求（审计 #12：孤立代理对会让上游 UTF-8 解码 400）。"""
+    return WireRequest(
+        url,
+        sanitize_outbound_text(headers),
+        sanitize_outbound_text(payload),
+    )
 
 
 def _to_anthropic_blocks(content: Any) -> list[dict[str, Any]]:
@@ -178,9 +192,14 @@ def build_request(
     tool_choice: str | dict[str, Any] | None = None,
     extra_body: dict[str, Any] | None = None,
     auth_headers: dict[str, str] | None = None,
+    custom_headers: dict[str, str] | None = None,
     capabilities: ModelCapabilities | None = None,
 ) -> WireRequest:
-    """把统一请求翻译成指定协议的 URL / 头 / 请求体。"""
+    """把统一请求翻译成指定协议的 URL / 头 / 请求体。
+
+    ``custom_headers`` 为用户自定义请求头；合并顺序为
+    协议默认头 < 用户自定义 < 鉴权头。
+    """
     extra = dict(extra_body or {})
     # 推理模型通常不支持或禁止自由温度参数，按能力画像剥除 temperature。
     effective_temperature = (
@@ -227,15 +246,18 @@ def build_request(
                 else:
                     payload["tool_choice"] = {"type": "auto"}
         payload.update(extra)
-        headers = _apply_auth_headers(
+        headers = merge_headers(
             {
-                "x-api-key": api_key,
                 "anthropic-version": ANTHROPIC_VERSION,
                 "content-type": "application/json",
             },
-            auth_headers,
+            custom_headers,
         )
-        return WireRequest(_endpoint(base_url, "/v1/messages"), headers, payload)
+        headers = _apply_auth_headers(
+            headers,
+            auth_headers if auth_headers is not None else {"x-api-key": api_key},
+        )
+        return _finalize_wire_request(_endpoint(base_url, "/v1/messages"), headers, payload)
 
     if protocol == "responses":
         payload = {
@@ -261,11 +283,15 @@ def build_request(
             if tool_choice is not None and tool_choice != "auto":
                 payload["tool_choice"] = tool_choice
         payload.update(extra)
-        headers = _apply_auth_headers(
-            {"Authorization": f"Bearer {api_key}", "content-type": "application/json"},
-            auth_headers,
+        headers = merge_headers(
+            {"content-type": "application/json"},
+            custom_headers,
         )
-        return WireRequest(_endpoint(base_url, "/v1/responses"), headers, payload)
+        headers = _apply_auth_headers(
+            headers,
+            auth_headers if auth_headers is not None else {"Authorization": f"Bearer {api_key}"},
+        )
+        return _finalize_wire_request(_endpoint(base_url, "/v1/responses"), headers, payload)
 
     payload = {
         "model": model,
@@ -281,11 +307,15 @@ def build_request(
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
     payload.update(extra)
-    headers = _apply_auth_headers(
-        {"Authorization": f"Bearer {api_key}", "content-type": "application/json"},
-        auth_headers,
+    headers = merge_headers(
+        {"content-type": "application/json"},
+        custom_headers,
     )
-    return WireRequest(_endpoint(base_url, "/v1/chat/completions"), headers, payload)
+    headers = _apply_auth_headers(
+        headers,
+        auth_headers if auth_headers is not None else {"Authorization": f"Bearer {api_key}"},
+    )
+    return _finalize_wire_request(_endpoint(base_url, "/v1/chat/completions"), headers, payload)
 
 
 def _responses_input(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:

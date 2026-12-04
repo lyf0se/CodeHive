@@ -9,10 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import random
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from typing import Any
 
 import httpx
+
+from app.core.config import settings
 
 _client: httpx.AsyncClient | None = None
 _lock = asyncio.Lock()
@@ -21,21 +25,36 @@ _DEFAULT_TIMEOUT = 120.0
 DEFAULT_MAX_RETRY_DELAY_S = 60.0
 
 
+def _client_timeout() -> float:
+    """共享客户端的单次操作超时（可由 ``LLM_HTTP_TIMEOUT_S`` 配置）。"""
+    try:
+        configured = float(getattr(settings, "llm_http_timeout_s", _DEFAULT_TIMEOUT))
+    except (TypeError, ValueError):
+        configured = _DEFAULT_TIMEOUT
+    return max(0.01, configured if configured > 0 else _DEFAULT_TIMEOUT)
+
+
+def _new_http_client() -> httpx.AsyncClient:
+    """构造共享客户端：显式代理优先生效，trust_env 控制是否沿用环境变量代理。"""
+    proxy = str(getattr(settings, "llm_proxy_url", "") or "").strip() or None
+    trust_env = bool(getattr(settings, "llm_trust_env_proxy", True))
+    return httpx.AsyncClient(
+        timeout=_client_timeout(),
+        proxy=proxy,
+        trust_env=trust_env,
+        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+    )
+
+
 def get_http_client() -> httpx.AsyncClient:
     global _client
     if _client is None:
-        _client = httpx.AsyncClient(
-            timeout=_DEFAULT_TIMEOUT,
-            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
-        )
+        _client = _new_http_client()
     elif not isinstance(_client, httpx.AsyncClient):
         # 测试注入的假客户端：按原样返回（由测试负责替换/还原）。
         return _client
     elif _client.is_closed:
-        _client = httpx.AsyncClient(
-            timeout=_DEFAULT_TIMEOUT,
-            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
-        )
+        _client = _new_http_client()
     return _client
 
 
@@ -45,6 +64,105 @@ async def close_http_client() -> None:
         if _client is not None and not _client.is_closed:
             await _client.aclose()
         _client = None
+
+
+def merge_headers(*mappings: Mapping[str, str] | None) -> dict[str, str]:
+    """按参数顺序合并请求头，后者覆盖前者（键名大小写不敏感）。
+
+    HTTP 头名大小写不敏感，直接 ``dict.update`` 会留下
+    ``Authorization`` / ``authorization`` 两份互相冲突的头；这里统一按小写
+    去重，保留最后一次出现的键名与值。
+    """
+    merged: dict[str, str] = {}
+    index: dict[str, str] = {}
+    for mapping in mappings:
+        if not mapping:
+            continue
+        for key, value in mapping.items():
+            if not isinstance(key, str) or not isinstance(value, str):
+                continue
+            lowered = key.lower()
+            previous = index.get(lowered)
+            if previous is not None:
+                merged.pop(previous, None)
+            index[lowered] = key
+            merged[key] = value
+    return merged
+
+
+def resolve_custom_headers(config: Any) -> dict[str, str]:
+    """合并全局与 provider/profile 级用户自定义请求头（后两者优先级更高）。
+
+    provider 级配置以 profile id 或 provider id 为键；同一键两个都配置时
+    profile 级更具体，先合并 provider，再用 profile 覆盖。
+    """
+    merged: dict[str, str] = dict(getattr(config, "llm_custom_headers", None) or {})
+    scoped = getattr(config, "llm_provider_headers", None)
+    if isinstance(scoped, Mapping):
+        for key in (
+            str(getattr(config, "llm_provider", "") or ""),
+            str(getattr(config, "llm_profile_id", "") or ""),
+        ):
+            headers = scoped.get(key) if key else None
+            if isinstance(headers, Mapping):
+                merged = merge_headers(merged, headers)
+    return merged
+
+
+def sanitize_lone_surrogates(text: str) -> str:
+    """清理孤立 UTF-16 代理对（lone surrogate），输出可编码为 UTF-8 的文本。
+
+    JSON 序列化允许孤立代理对，但上游按 UTF-8 解码时会直接 400。这里把
+    未配对的代理项替换为 U+FFFD，并把合法的代理对合并为对应 Unicode 码点。
+    """
+    if not text:
+        return text
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        pass
+    else:
+        return text
+    out: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        code = ord(char)
+        if 0xD800 <= code <= 0xDBFF:
+            following = ord(text[index + 1]) if index + 1 < length else -1
+            if 0xDC00 <= following <= 0xDFFF:
+                out.append(chr(0x10000 + ((code - 0xD800) << 10) + (following - 0xDC00)))
+                index += 2
+                continue
+            out.append("�")
+            index += 1
+            continue
+        if 0xDC00 <= code <= 0xDFFF:
+            out.append("�")
+            index += 1
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
+def sanitize_outbound_text(value: Any) -> Any:
+    """递归清洗出站载荷中的字符串（dict 键与值、list/tuple 元素）。"""
+    if isinstance(value, str):
+        return sanitize_lone_surrogates(value)
+    if isinstance(value, dict):
+        return {
+            sanitize_lone_surrogates(key) if isinstance(key, str) else key: sanitize_outbound_text(
+                item
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [sanitize_outbound_text(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(sanitize_outbound_text(item) for item in value)
+    return value
 
 
 def parse_retry_after_s(

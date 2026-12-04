@@ -27,7 +27,13 @@ from app.ai.capabilities import (
 )
 from app.ai.catalog import get_llm_provider
 from app.ai.credentials import resolve_credential_provider
-from app.ai.http import get_http_client, parse_retry_after_s
+from app.ai.http import (
+    get_http_client,
+    merge_headers,
+    parse_retry_after_s,
+    resolve_custom_headers,
+    sanitize_outbound_text,
+)
 from app.ai.runtime import AIConfig, current as current_ai_config
 from app.core.errors import AppError
 
@@ -328,6 +334,20 @@ def _endpoint(base_url: str, path: str) -> str:
     if base.endswith("/v1") and path.startswith("/v1/"):
         return f"{base}{path[3:]}"
     return f"{base}{path}"
+
+
+def _finalize_wire(
+    base_url: str,
+    path: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+) -> tuple[str, dict[str, str], dict[str, Any]]:
+    """统一收口出站请求：清洗孤立代理对，避免上游按 UTF-8 解码时报 400。"""
+    return (
+        _endpoint(base_url, path),
+        sanitize_outbound_text(headers),
+        sanitize_outbound_text(payload),
+    )
 
 
 _VALID_JSON_ESCAPES = frozenset({'"', "\\", "/", "b", "f", "n", "r", "t"})
@@ -937,6 +957,8 @@ def build_wire_request(
     preset = get_llm_provider(config.llm_provider)
     extra_body = dict(preset.extra_body) if preset is not None else {}
     preset_headers = dict(preset.headers) if preset is not None else {}
+    # 用户自定义请求头（全局 + provider/profile 级）；鉴权头始终最后合并。
+    user_headers = resolve_custom_headers(config)
     compat = preset.compat if preset is not None else None
     effective_temp = (
         None if (capabilities is not None and capabilities.is_reasoning_model) else temperature
@@ -1036,24 +1058,24 @@ def build_wire_request(
                 else:
                     payload["tool_choice"] = {"type": "auto"}
         payload.update(extra_body)
-        headers: dict[str, str] = {
-            **preset_headers,
-            "anthropic-version": _ANTHROPIC_VERSION,
-            "content-type": "application/json",
-        }
+        headers = merge_headers(
+            preset_headers,
+            {"anthropic-version": _ANTHROPIC_VERSION, "content-type": "application/json"},
+            user_headers,
+        )
         has_auth_header = any(
             k.lower() in {"authorization", "x-api-key"}
-            for k in (*preset_headers.keys(), *(auth_headers or {}).keys())
+            for k in (*headers.keys(), *(auth_headers or {}).keys())
         )
         if (
             not has_auth_header
             and (getattr(config, "llm_auth_type", "api_key") or "api_key").lower() == "api_key"
             and (config.llm_api_key or "").strip()
         ):
-            headers["x-api-key"] = config.llm_api_key
+            headers = merge_headers(headers, {"x-api-key": config.llm_api_key})
         if auth_headers:
-            headers.update(auth_headers)
-        return _endpoint(config.llm_base_url, "/v1/messages"), headers, payload
+            headers = merge_headers(headers, auth_headers)
+        return _finalize_wire(config.llm_base_url, "/v1/messages", headers, payload)
 
     if proto == "responses":
         payload = {
@@ -1084,16 +1106,19 @@ def build_wire_request(
             if tool_choice is not None and tool_choice != "auto":
                 payload["tool_choice"] = tool_choice
         payload.update(extra_body)
-        headers = {
-            **preset_headers,
-            "content-type": "application/json",
-        }
+        headers = merge_headers(
+            preset_headers,
+            {"content-type": "application/json"},
+            user_headers,
+        )
         auth_type = (getattr(config, "llm_auth_type", "api_key") or "api_key").strip().lower()
         if auth_headers:
-            headers.update(auth_headers)
+            headers = merge_headers(headers, auth_headers)
         elif auth_type != "none" and (config.llm_api_key or "").strip():
-            headers["Authorization"] = f"Bearer {config.llm_api_key.strip()}"
-        return _endpoint(config.llm_base_url, "/v1/responses"), headers, payload
+            headers = merge_headers(
+                headers, {"Authorization": f"Bearer {config.llm_api_key.strip()}"}
+            )
+        return _finalize_wire(config.llm_base_url, "/v1/responses", headers, payload)
 
     # 默认 OpenAI Chat Completions 协议（结合 compat 声明式差异参数）
     thinking_fmt = compat.thinking_format if compat is not None else "openai"
@@ -1147,16 +1172,17 @@ def build_wire_request(
     payload.update(extra_body)
     if clamped_thinking != "off" and "enable_thinking" in payload:
         payload["enable_thinking"] = True
-    headers = {
-        **preset_headers,
-        "content-type": "application/json",
-    }
+    headers = merge_headers(
+        preset_headers,
+        {"content-type": "application/json"},
+        user_headers,
+    )
     auth_type = (getattr(config, "llm_auth_type", "api_key") or "api_key").strip().lower()
     if auth_headers:
-        headers.update(auth_headers)
+        headers = merge_headers(headers, auth_headers)
     elif auth_type != "none" and (config.llm_api_key or "").strip():
-        headers["Authorization"] = f"Bearer {config.llm_api_key.strip()}"
-    return _endpoint(config.llm_base_url, "/v1/chat/completions"), headers, payload
+        headers = merge_headers(headers, {"Authorization": f"Bearer {config.llm_api_key.strip()}"})
+    return _finalize_wire(config.llm_base_url, "/v1/chat/completions", headers, payload)
 
 
 class ModelProvider(ABC):
@@ -1420,6 +1446,7 @@ class HttpModelProvider(ModelProvider):
                     provider=cfg.llm_provider,
                     model=model,
                     abort_event=abort_event,
+                    idle_timeout_s=float(getattr(cfg, "llm_stream_idle_timeout_s", 0.0) or 0.0),
                 ):
                     yield ev
                 return
@@ -1438,6 +1465,7 @@ class HttpModelProvider(ModelProvider):
         provider: str = "",
         model: str,
         abort_event: asyncio.Event | None,
+        idle_timeout_s: float = 0.0,
     ) -> AsyncIterator[StreamEvent]:
         text_parts: list[str] = []
         thinking_parts: list[str] = []
@@ -1452,7 +1480,20 @@ class HttpModelProvider(ModelProvider):
         stop_reason = "stop"
         resolved_model = model
 
-        async for raw_line in response.aiter_lines():
+        line_iter = response.aiter_lines()
+        while True:
+            try:
+                if idle_timeout_s > 0:
+                    # 流式空闲看门狗：两次 SSE 数据之间超过阈值即中断为可重试错误。
+                    raw_line = await asyncio.wait_for(line_iter.__anext__(), timeout=idle_timeout_s)
+                else:
+                    raw_line = await line_iter.__anext__()
+            except StopAsyncIteration:
+                break
+            except TimeoutError as exc:
+                raise httpx.ReadTimeout(
+                    f"LLM stream idle for more than {idle_timeout_s:g}s without data"
+                ) from exc
             if abort_event is not None and abort_event.is_set():
                 stop_reason = "aborted"
                 break
