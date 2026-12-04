@@ -18,9 +18,11 @@ from typing import Any
 
 from app.agent.tools.base import consume_approved_dangerous_once, get_active_output_sink
 from app.agent.tools.file_editing import (
+    MAX_EDIT_BLOCKS,
     EditMatchError,
     _coerce_bool,
     apply_edits,
+    atomic_write_bytes,
     file_write_lock,
 )
 from app.agent.tools.image import detect_image_mime, process_image
@@ -121,6 +123,8 @@ def _parse_edit_blocks(raw: Any) -> list[dict[str, Any]]:
         raise ValueError("edits must be an array of {old_string, new_string, replace_all?} objects")
     if not raw:
         raise ValueError("edits must contain at least one replacement")
+    if len(raw) > MAX_EDIT_BLOCKS:
+        raise ValueError(f"edits supports at most {MAX_EDIT_BLOCKS} blocks, got {len(raw)}")
 
     blocks: list[dict[str, Any]] = []
     for index, item in enumerate(raw):
@@ -311,7 +315,8 @@ async def _exec_write_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResul
             else:
                 before = ""
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8", newline="")
+            # 同目录临时文件 + os.replace：进程中断不会留下半截文件
+            atomic_write_bytes(target, content.encode("utf-8"))
     except OSError as exc:
         return ToolExecutionResult.error_json(f"failed to write {rel}: {exc}")
     diff = _unified_diff(rel, before, content)
@@ -393,7 +398,16 @@ async def _exec_edit_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResult
                 )
             if is_binary_bytes(raw_bytes):
                 return ToolExecutionResult.error_json(f"binary file cannot be edited: {rel}")
-            before = raw_bytes.decode("utf-8", errors="replace")
+            # 严格 UTF-8 解码：非 UTF-8 文件绝不能用 errors="replace" 解码后回写，
+            # 否则未命中的非法字节会被替换符覆盖，造成静默数据损坏。
+            try:
+                before = raw_bytes.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                return ToolExecutionResult.error_json(
+                    f"file is not valid UTF-8 and cannot be edited safely: {rel} "
+                    f"(invalid byte sequence at offset {exc.start}); "
+                    "convert the file to UTF-8 before editing."
+                )
 
             try:
                 after = apply_edits(before, edit_blocks, path=rel)
@@ -405,7 +419,8 @@ async def _exec_edit_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResult
                     f"edited content exceeds 5 MiB safety limit for edit_file: {rel}"
                 )
 
-            target.write_bytes(after.encode("utf-8"))
+            # 同目录临时文件 + os.replace：任何中断都不会留下半截文件
+            atomic_write_bytes(target, after.encode("utf-8"))
     except OSError as exc:
         return ToolExecutionResult.error_json(f"failed to edit {rel}: {exc}")
 
