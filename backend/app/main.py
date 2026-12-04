@@ -126,14 +126,17 @@ async def _record_unhandled_error(request: Request, exc: Exception):
     """记录未处理异常后保持原有 500 响应行为（#33）。
 
     request.state.request_id 由 request_log 中间件写入；记录函数自身
-    不会抛异常，因此这里总能继续走原有错误响应。
+    不会抛异常，因此这里总能继续走原有错误响应。诊断报告端点在处理期间
+    会置位 suppress_crash_recording：报告生成失败不得再记成新崩溃，
+    否则会形成“失败 → 记录 → 继续失败”的递归恶化。
     """
-    record_unhandled_exception(
-        exc,
-        method=request.method,
-        path=request.url.path,
-        request_id=getattr(request.state, "request_id", None),
-    )
+    if not getattr(request.state, "suppress_crash_recording", False):
+        record_unhandled_exception(
+            exc,
+            method=request.method,
+            path=request.url.path,
+            request_id=getattr(request.state, "request_id", None),
+        )
     return await unhandled_error_handler(request, exc)
 
 

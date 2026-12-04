@@ -12,7 +12,7 @@ import logging
 import zipfile
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from app.api import diagnostics
@@ -127,6 +127,71 @@ def test_crash_report_zip_contract_and_redaction() -> None:
     assert "user:" not in exported_text
 
 
+def test_surrogate_crash_and_log_do_not_break_report_export() -> None:
+    """孤立 UTF-16 代理字符不得让导出 500（复审阻断问题的回归用例）。"""
+    surrogate = "\ud800"
+    diag_logging.install_log_capture()
+    logging.getLogger("app.test_crash.surrogate").warning("坏日志 %s", surrogate)
+    diag_logging.record_unhandled_exception(RuntimeError(f"坏崩溃 {surrogate}"))
+
+    client = TestClient(app, raise_server_exceptions=False)
+    archive = _zip_of(client.get("/api/diagnostics/crash-report"))
+
+    assert set(archive.namelist()) == {
+        "summary.json",
+        "env.json",
+        "crashes.jsonl",
+        "recent_logs.txt",
+    }
+    summary = json.loads(archive.read("summary.json"))
+    assert summary["crash_count"] == 1
+    crash_lines = archive.read("crashes.jsonl").decode("utf-8").strip().splitlines()
+    assert len(crash_lines) == 1
+    assert json.loads(crash_lines[0])["exception_type"] == "RuntimeError"
+    assert "坏日志" in archive.read("recent_logs.txt").decode("utf-8")
+
+
+def test_export_helpers_isolate_unencodable_records() -> None:
+    jsonl = diagnostics._jsonl_bytes([{"message": "\ud800"}, {"message": "ok"}]).decode("utf-8")
+    assert len(jsonl.strip().splitlines()) == 2
+
+    text = diagnostics._text_bytes(["坏日志 \ud800", "正常日志"]).decode("utf-8")
+    assert "正常日志" in text
+
+    payload = json.loads(diagnostics._json_bytes({"message": "\ud800"}))
+    assert "message" in payload
+
+
+def test_report_generation_failure_is_not_recorded_as_crash(monkeypatch) -> None:
+    def broken_zip(files: dict[str, bytes]) -> bytes:
+        raise RuntimeError("zip writer exploded")
+
+    monkeypatch.setattr(diagnostics, "_zip_bytes", broken_zip)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    response = client.get("/api/diagnostics/crash-report")
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "CRASH_REPORT_FAILED"
+    # 失败路径不得再写入崩溃缓冲，避免递归恶化。
+    assert diag_logging.crash_records() == []
+
+
+def test_suppressed_route_failure_is_not_recorded() -> None:
+    probe = FastAPI()
+    probe.add_exception_handler(Exception, _record_unhandled_error)
+
+    @probe.get("/api/flagged-boom")
+    async def flagged_boom(request: Request) -> None:
+        request.state.suppress_crash_recording = True
+        raise RuntimeError("report path exploded")
+
+    client = TestClient(probe, raise_server_exceptions=False)
+    response = client.get("/api/flagged-boom")
+
+    assert response.status_code == 500
+    assert diag_logging.crash_records() == []
+
+
 def test_session_metadata_only_when_requested(monkeypatch) -> None:
     diag_logging.record_unhandled_exception(RuntimeError("boom"))
     client = TestClient(app, raise_server_exceptions=False)
@@ -231,6 +296,26 @@ def test_client_error_endpoint_records_redacted_entry() -> None:
     assert record["client_ts"] == "2026-12-04T00:00:00Z"
     assert "***@" in record["url"]
     assert _SECRET not in json.dumps(record, ensure_ascii=False)
+
+
+def test_package_versions_tolerate_metadata_errors(monkeypatch) -> None:
+    def broken_version(name: str) -> str:
+        raise RuntimeError("metadata corrupted")
+
+    monkeypatch.setattr(diagnostics.metadata, "version", broken_version)
+    versions = diagnostics._package_versions()
+
+    assert set(versions.values()) == {"unknown"}
+
+
+def test_client_error_rejects_overlong_ts() -> None:
+    client = TestClient(app, raise_server_exceptions=False)
+    response = client.post(
+        "/api/diagnostics/client-error",
+        json={"message": "x", "ts": "9" * 100},
+    )
+
+    assert response.status_code == 422
 
 
 def test_crash_report_reuses_api_token_guard(monkeypatch) -> None:
