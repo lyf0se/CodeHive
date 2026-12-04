@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import model_directory, oauth
@@ -13,6 +16,7 @@ from app.schemas.ai import (
     AIConfigUpdate,
     AIConfigView,
     AIRegistryView,
+    AISettingsDiagnostics,
     AITestRequest,
     AITestResult,
     ModelEntryOut,
@@ -34,12 +38,74 @@ from app.schemas.ai import (
 )
 from app.services import ai_settings_service
 
-router = APIRouter(prefix="/ai", tags=["ai"])
+
+def _validation_error_path(loc: tuple[Any, ...]) -> str:
+    """把 pydantic 的 loc 元组转换成点号 + 下标的稳定路径。"""
+    parts: list[str] = []
+    for item in loc:
+        if item == "body" and not parts:
+            continue
+        if isinstance(item, int):
+            if parts:
+                parts[-1] = f"{parts[-1]}[{item}]"
+            else:
+                parts.append(f"[{item}]")
+        else:
+            parts.append(str(item))
+    return ".".join(parts)
+
+
+class _SettingsRoute(APIRoute):
+    """PUT /ai/config 的请求校验错误统一为 {detail: {errors: [{path, message}]}}。
+
+    只拦截设置更新路由，其余 /ai 路由保持既有 FastAPI 校验语义。
+    """
+
+    def get_route_handler(self):
+        original = super().get_route_handler()
+        if not (self.path.endswith("/config") and "PUT" in self.methods):
+            return original
+
+        async def handler(request: Request):
+            try:
+                return await original(request)
+            except RequestValidationError as exc:
+                errors = []
+                for error in exc.errors():
+                    path = (
+                        ""
+                        if error.get("type") == "json_invalid"
+                        else _validation_error_path(tuple(error.get("loc", ())))
+                    )
+                    errors.append(
+                        {
+                            "path": path,
+                            "message": str(error.get("msg", "invalid value")),
+                        }
+                    )
+                raise HTTPException(status_code=422, detail={"errors": errors}) from exc
+
+        return handler
+
+
+router = APIRouter(prefix="/ai", tags=["ai"], route_class=_SettingsRoute)
 
 
 @router.get("/config", response_model=AIConfigView)
 async def read_ai_config() -> AIConfigView:
     return ai_settings_service.view_of(current())
+
+
+@router.get("/settings/schema")
+async def read_ai_settings_schema() -> dict[str, Any]:
+    """返回设置更新请求（AIConfigUpdate）的 JSON Schema。"""
+    return AIConfigUpdate.model_json_schema()
+
+
+@router.get("/settings/diagnostics", response_model=AISettingsDiagnostics)
+async def read_ai_settings_diagnostics() -> AISettingsDiagnostics:
+    """返回配置间接引用的未解析诊断（不含解析后的密钥）。"""
+    return AISettingsDiagnostics.model_validate(ai_settings_service.config_diagnostics())
 
 
 @router.put("/config", response_model=AIConfigView)

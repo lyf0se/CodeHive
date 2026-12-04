@@ -364,6 +364,21 @@ class OAuthStatusOut(BaseModel):
     refresher_available: bool = False
 
 
+class AIUnresolvedSetting(BaseModel):
+    """一条未解析的配置间接引用诊断（只含表达式，不含解析后的密钥）。"""
+
+    field: str
+    expression: str
+    reason: str
+
+
+class AISettingsDiagnostics(BaseModel):
+    """配置间接引用诊断：便于前端提示 secret manager 配置缺失。"""
+
+    unresolved: list[AIUnresolvedSetting] = Field(default_factory=list)
+    commands_enabled: bool = False
+
+
 class RegisteredModelView(BaseModel):
     profile_id: str
     profile_name: str

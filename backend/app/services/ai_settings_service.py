@@ -53,7 +53,13 @@ from app.ai.runtime import (
     serialize_llm_profiles,
     set_config,
 )
-from app.core.config import settings
+from app.core.config import (
+    ConfigIssue,
+    config_commands_enabled,
+    resolve_config_data,
+    resolve_config_value,
+    settings,
+)
 from app.core.errors import AppError
 from app.kb.embeddings import get_embedder, reset_embedder_cache
 from app.models.ai_settings import SINGLETON_ID, AISettings
@@ -427,6 +433,100 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
     row.web_fetch_api_key = config.web_fetch_api_key
 
 
+# ------------------------------------------------------- config indirection
+# 审计 #32：运行时允许用 $VAR / ${VAR} / ${VAR:-default} / !command 间接引用
+# 配置值（便于接 secret manager）。解析只发生在运行期副本上，_write_row 始终
+# 写入用户原始字面量，绝不把解析后的密钥回写数据库或落盘。
+
+_runtime_raw_config: AIConfig | None = None
+_runtime_config_issues: tuple[ConfigIssue, ...] = ()
+
+
+def _indirect(value: str, field: str, issues: list[ConfigIssue]) -> str:
+    resolution = resolve_config_value(value, field=field)
+    issues.extend(resolution.issues)
+    return resolution.value
+
+
+def resolve_runtime_config(config: AIConfig) -> tuple[AIConfig, tuple[ConfigIssue, ...]]:
+    """解析运行时配置中的间接引用，返回解析副本与未解析诊断。"""
+    issues: list[ConfigIssue] = []
+    llm_auth = (config.llm_auth_type or "api_key").strip().lower()
+    llm_api_key = (
+        _indirect(config.llm_api_key, "llm.api_key", issues)
+        if llm_auth == "api_key"
+        else config.llm_api_key
+    )
+    llm_profiles = tuple(
+        replace(
+            profile,
+            base_url=_indirect(profile.base_url, f"llm_profiles[{index}].base_url", issues),
+            model=_indirect(profile.model, f"llm_profiles[{index}].model", issues),
+            models=tuple(
+                _indirect(model, f"llm_profiles[{index}].models[{pos}]", issues)
+                for pos, model in enumerate(profile.models)
+            ),
+            api_key=(
+                _indirect(profile.api_key, f"llm_profiles[{index}].api_key", issues)
+                if (profile.auth_type or "api_key").strip().lower() == "api_key"
+                else profile.api_key
+            ),
+        )
+        for index, profile in enumerate(config.llm_profiles)
+    )
+    role_models = resolve_config_data(config.role_models, field="llm.role_models")
+    custom_headers = resolve_config_data(config.llm_custom_headers, field="llm_custom_headers")
+    provider_headers = resolve_config_data(
+        config.llm_provider_headers, field="llm_provider_headers"
+    )
+    issues.extend(role_models.issues)
+    issues.extend(custom_headers.issues)
+    issues.extend(provider_headers.issues)
+    resolved = replace(
+        config,
+        llm_base_url=_indirect(config.llm_base_url, "llm.base_url", issues),
+        llm_model=_indirect(config.llm_model, "llm.model", issues),
+        llm_api_key=llm_api_key,
+        llm_profiles=llm_profiles,
+        role_models=role_models.value,
+        embedding_base_url=_indirect(config.embedding_base_url, "embedding.base_url", issues),
+        embedding_model=_indirect(config.embedding_model, "embedding.model", issues),
+        embedding_api_key=_indirect(config.embedding_api_key, "embedding.api_key", issues),
+        web_fetch_url=_indirect(config.web_fetch_url, "web_fetch.url", issues),
+        web_fetch_api_key=_indirect(config.web_fetch_api_key, "web_fetch.api_key", issues),
+        llm_custom_headers=custom_headers.value,
+        llm_provider_headers=provider_headers.value,
+    )
+    return resolved, tuple(issues)
+
+
+def _promote_runtime_config(raw: AIConfig) -> AIConfig:
+    """解析 raw 配置并登记诊断，返回可写入进程运行时的解析副本。"""
+    global _runtime_raw_config, _runtime_config_issues
+    resolved, issues = resolve_runtime_config(raw)
+    _runtime_raw_config = raw
+    _runtime_config_issues = issues
+    return resolved
+
+
+def _raw_runtime_config() -> AIConfig:
+    """返回未解析的运行时配置快照，供保存路径作为合并基线（避免回写解析值）。"""
+    if _runtime_raw_config is not None:
+        return _runtime_raw_config
+    return env_config()
+
+
+def config_diagnostics() -> dict[str, Any]:
+    """返回配置间接引用的未解析诊断，不包含任何解析后的密钥。"""
+    return {
+        "unresolved": [
+            {"field": issue.field, "expression": issue.expression, "reason": issue.reason}
+            for issue in _runtime_config_issues
+        ],
+        "commands_enabled": config_commands_enabled(),
+    }
+
+
 # 进程内运行时配置的新鲜度记账（CR-14）：
 # - _runtime_row_updated_at 记录加载时 ai_settings 单例行的 updated_at；
 # - _runtime_refreshed_at 是上次检查的 monotonic 时间戳。
@@ -441,8 +541,9 @@ async def load_into_runtime(session: AsyncSession) -> AIConfig:
     """Called once at startup; falls back to `.env` when nothing is stored."""
     global _runtime_row_updated_at, _runtime_refreshed_at
     row = await session.get(AISettings, SINGLETON_ID)
-    config = config_from_row(row) if row else env_config()
-    config = replace(config, embedding_dim=settings.embedding_dim)
+    raw = config_from_row(row) if row else env_config()
+    raw = replace(raw, embedding_dim=settings.embedding_dim)
+    config = _promote_runtime_config(raw)
     config = await _apply_model_directory(session, config)
     set_config(config)
     reset_embedder_cache()
@@ -985,10 +1086,11 @@ def build_draft(config: AIConfig, payload: AIConfigUpdate) -> AIConfig:
 async def update(session: AsyncSession, payload: AIConfigUpdate) -> AIConfig:
     global _runtime_row_updated_at, _runtime_refreshed_at
     row = await session.get(AISettings, SINGLETON_ID)
-    base = config_from_row(row) if row else current()
+    # base 必须是未解析快照：若使用 current()（已解析），保存会把明文密钥回写数据库。
+    base = config_from_row(row) if row else _raw_runtime_config()
     config = build_draft(base, payload)
     # 模型切换时重置目录回填的运行时元数据：base 可能带着旧模型的
-    # context/output（例如空库路径的 base=current() 快照就含上一模型的
+    # context/output（例如空库路径复用的运行时快照就含上一模型的
     # 回填值），新模型查不到目录时应回到 None 供消费点回退全局默认，
     # 而不是把旧模型的元数据残留给新模型。
     if (config.llm_provider, config.llm_model) != (base.llm_provider, base.llm_model):
@@ -999,6 +1101,8 @@ async def update(session: AsyncSession, payload: AIConfigUpdate) -> AIConfig:
     _write_row(row, config)
     await session.commit()
     # 激活模型变化后，从模型目录回填 context/output 元数据（CR·模型配置）。
+    # 解析只作用于运行时副本，_write_row 已写入未解析的原始字面量。
+    config = _promote_runtime_config(config)
     config = await _apply_model_directory(session, config)
     set_config(config)
     reset_embedder_cache()
@@ -1014,7 +1118,7 @@ async def switch_model(session: AsyncSession, payload: ModelSwitchRequest) -> AI
     """多 Provider 模型快速切换（支持已保存档案与环境变量发现的预设供应商，及单模型思考强度独立保存）。"""
     global _runtime_row_updated_at, _runtime_refreshed_at
     row = await session.get(AISettings, SINGLETON_ID)
-    base = config_from_row(row) if row else current()
+    base = config_from_row(row) if row else _raw_runtime_config()
     registry = ModelRegistry.from_config(base)
     hit = registry.find(
         profile_id=payload.profile_id,
@@ -1059,12 +1163,13 @@ async def switch_model(session: AsyncSession, payload: ModelSwitchRequest) -> AI
             session.add(row)
         _write_row(row, updated)
         await session.commit()
-        set_config(updated)
+        resolved = _promote_runtime_config(updated)
+        set_config(resolved)
         reset_cache_managers_safely()
         await session.refresh(row, ["updated_at"])
         _runtime_row_updated_at = row.updated_at
         _runtime_refreshed_at = time.monotonic()
-        return updated
+        return resolved
 
     if hit is not None:
         effective_thinking = (
@@ -1103,7 +1208,7 @@ async def update_picker_visibility(
     """持久化更新模型或整组供应商在聊天模型选择器中的显示/隐藏状态。"""
     global _runtime_row_updated_at, _runtime_refreshed_at
     row = await session.get(AISettings, SINGLETON_ID)
-    base = config_from_row(row) if row else current()
+    base = config_from_row(row) if row else _raw_runtime_config()
     hidden = set(getattr(base, "hidden_picker_models", ()) or ())
     pid = payload.profile_id.strip()
     group_key = f"{pid}::*"
@@ -1137,12 +1242,13 @@ async def update_picker_visibility(
         session.add(row)
     _write_row(row, updated)
     await session.commit()
-    set_config(updated)
+    resolved = _promote_runtime_config(updated)
+    set_config(resolved)
     reset_cache_managers_safely()
     await session.refresh(row, ["updated_at"])
     _runtime_row_updated_at = row.updated_at
     _runtime_refreshed_at = time.monotonic()
-    return updated
+    return resolved
 
 
 def _oauth_login_base_url(provider: str) -> str:

@@ -1,10 +1,221 @@
 from __future__ import annotations
 
+import os
+import re
+import signal
+import subprocess
+from collections.abc import Mapping
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# 配置值间接引用（审计 #32）：
+# - $VAR / ${VAR} / ${VAR:-default} 从环境变量解析；
+# - !command 仅在 CODEHIVE_ALLOW_CONFIG_COMMANDS=true 时执行（默认关闭）。
+# 解析结果只用于运行时，调用方不得回写数据库或落盘。
+CONFIG_COMMANDS_ENABLE_ENV = "CODEHIVE_ALLOW_CONFIG_COMMANDS"
+CONFIG_COMMAND_TIMEOUT_SECONDS = 2.0
+
+# 匹配 ${VAR} / ${VAR:-default} / $VAR；未定义变量保留原字面量并记录诊断。
+_CONFIG_VAR_PATTERN = re.compile(
+    r"\$\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)(?::-(?P<default>[^}]*))?\}"
+    r"|\$(?P<plain>[A-Za-z_][A-Za-z0-9_]*)"
+)
+
+
+@dataclass(frozen=True)
+class ConfigIssue:
+    """一条未解析的配置间接引用诊断（不含解析后的明文值）。"""
+
+    field: str
+    expression: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class ConfigResolution:
+    """单次解析结果：解析后的值与未解析诊断集合。"""
+
+    value: Any
+    issues: tuple[ConfigIssue, ...] = ()
+
+
+def config_commands_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """命令替换总开关：仅当 CODEHIVE_ALLOW_CONFIG_COMMANDS=true 时启用。"""
+    env = os.environ if environ is None else environ
+    return env.get(CONFIG_COMMANDS_ENABLE_ENV, "").strip().lower() == "true"
+
+
+def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
+    """超时后强制终止命令及其子进程，避免 Shell 子进程继续存活。"""
+    if os.name == "nt":
+        # 进程以 CREATE_NEW_PROCESS_GROUP 启动，Ctrl-Break 能终止整组子进程；
+        # taskkill 在部分受限环境不可用，仅作为兜底。
+        try:
+            os.kill(proc.pid, signal.CTRL_BREAK_EVENT)
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (OSError, ProcessLookupError, PermissionError):
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def _run_config_command(command: str, *, timeout: float) -> tuple[str, str | None]:
+    """执行 !command 并返回 (stdout.strip(), 失败原因)。
+
+    失败原因只含稳定分类（command_failed / command_timeout），绝不包含命令
+    输出，避免把敏感内容写进诊断或日志。
+    """
+    if not command.strip():
+        return "", "command_failed"
+    creationflags = 0
+    start_new_session = False
+    if os.name == "nt":
+        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        start_new_session = True
+    try:
+        proc: subprocess.Popen[str] = subprocess.Popen(
+            command,
+            shell=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=creationflags,
+            start_new_session=start_new_session,
+        )
+    except OSError:
+        return "", "command_failed"
+    try:
+        stdout, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _terminate_process_tree(proc)
+        try:
+            proc.communicate(timeout=1.0)
+        except (subprocess.SubprocessError, OSError):
+            pass
+        return "", "command_timeout"
+    if proc.returncode != 0:
+        return "", "command_failed"
+    return (stdout or "").strip(), None
+
+
+def _resolve_variables(
+    value: str,
+    *,
+    field: str,
+    environ: Mapping[str, str],
+    issues: list[ConfigIssue],
+) -> str:
+    """替换字符串中的 $VAR / ${VAR} / ${VAR:-default}。"""
+
+    def replace(match: re.Match[str]) -> str:
+        braced = match.group("braced")
+        name = braced or match.group("plain")
+        if name in environ:
+            return environ[name]
+        if braced is not None and match.group("default") is not None:
+            return match.group("default") or ""
+        issues.append(ConfigIssue(field=field, expression=match.group(0), reason="unresolved"))
+        return match.group(0)
+
+    return _CONFIG_VAR_PATTERN.sub(replace, value)
+
+
+def resolve_config_value(
+    value: str,
+    *,
+    field: str = "",
+    environ: Mapping[str, str] | None = None,
+    allow_commands: bool | None = None,
+    command_timeout: float = CONFIG_COMMAND_TIMEOUT_SECONDS,
+) -> ConfigResolution:
+    """解析单个字符串配置值（纯函数，便于单测）。
+
+    未定义且无默认值的变量保留原字面量并标记 unresolved；命令替换默认关闭，
+    关闭时按未解析处理且绝不执行，失败时不抛错、不阻断应用启动。
+    """
+    env = os.environ if environ is None else environ
+    enabled = config_commands_enabled(env) if allow_commands is None else allow_commands
+    issues: list[ConfigIssue] = []
+    stripped = value.lstrip()
+    if stripped.startswith("!"):
+        expression = stripped
+        if not enabled:
+            issues.append(
+                ConfigIssue(field=field, expression=expression, reason="commands_disabled")
+            )
+            return ConfigResolution(value, tuple(issues))
+        output, reason = _run_config_command(stripped[1:], timeout=command_timeout)
+        if reason is not None:
+            issues.append(ConfigIssue(field=field, expression=expression, reason=reason))
+            return ConfigResolution(value, tuple(issues))
+        return ConfigResolution(output, ())
+    resolved = _resolve_variables(value, field=field, environ=env, issues=issues)
+    return ConfigResolution(resolved, tuple(issues))
+
+
+def resolve_config_data(
+    data: Any,
+    *,
+    field: str = "",
+    environ: Mapping[str, str] | None = None,
+    allow_commands: bool | None = None,
+    command_timeout: float = CONFIG_COMMAND_TIMEOUT_SECONDS,
+) -> ConfigResolution:
+    """递归解析映射/列表/元组中的字符串值，路径用点号 + 下标表示。"""
+    env = os.environ if environ is None else environ
+    enabled = config_commands_enabled(env) if allow_commands is None else allow_commands
+    issues: list[ConfigIssue] = []
+
+    def walk(node: Any, path: str) -> Any:
+        if isinstance(node, str):
+            result = resolve_config_value(
+                node,
+                field=path,
+                environ=env,
+                allow_commands=enabled,
+                command_timeout=command_timeout,
+            )
+            issues.extend(result.issues)
+            return result.value
+        if isinstance(node, Mapping):
+            return {
+                key: walk(item, f"{path}.{key}" if path else str(key)) for key, item in node.items()
+            }
+        if isinstance(node, tuple):
+            return tuple(walk(item, f"{path}[{index}]") for index, item in enumerate(node))
+        if isinstance(node, list):
+            return [walk(item, f"{path}[{index}]") for index, item in enumerate(node)]
+        return node
+
+    return ConfigResolution(walk(data, field), tuple(issues))
 
 
 class Settings(BaseSettings):
