@@ -46,7 +46,5 @@ export default defineConfig({
     setupFiles: ["./src/test/setup.ts"],
     include: ["src/**/*.test.{ts,tsx}"],
     restoreMocks: true,
-    // Windows 下 jsdom 环境创建与多文件并发较慢，放宽单测超时避免误报。
-    testTimeout: 15_000,
   },
 });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
@@ -52,6 +52,8 @@ interface PkceSession {
 }
 
 const OAUTH_STATUS_QUERY_KEY = ["oauth-status"];
+/** 令牌状态轻量轮询间隔：保持到期时间与自动刷新能力的最新展示。 */
+const STATUS_REFRESH_MS = 30_000;
 
 /** 轮询间隔兜底：后端未给出合法值时使用 5 秒。 */
 function normalizeInterval(value: number | null | undefined, fallback = 5): number {
@@ -88,12 +90,41 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
     queryFn: api.oauthStatus,
     retry: false,
   });
+  const refetchStatus = statusQuery.refetch;
 
   const providers = useMemo(() => providersQuery.data ?? [], [providersQuery.data]);
   const [selectedId, setSelectedId] = useState("");
   const [device, setDevice] = useState<DeviceSession | null>(null);
   const [pkce, setPkce] = useState<PkceSession | null>(null);
   const [authCode, setAuthCode] = useState("");
+  /** 到期展示的轻量时间基准，随状态轮询同步推进。 */
+  const [statusNow, setStatusNow] = useState(() => Date.now());
+
+  // 组件挂载标记与当前 Device 会话码：异步轮询回调统一以此为守卫，
+  // 避免卸载、取消或切换供应商后的迟到响应写回状态。
+  const mountedRef = useRef(true);
+  const activeDeviceRef = useRef<string | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const clearDevice = () => {
+    activeDeviceRef.current = null;
+    setDevice(null);
+  };
+
+  // 轻量刷新令牌状态：每 30 秒重取一次状态并推进到期基准，
+  // 使“已过期”标记与自动刷新能力保持最新。
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setStatusNow(Date.now());
+      void refetchStatus();
+    }, STATUS_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [refetchStatus]);
 
   // 默认选中当前套餐供应商（若支持 OAuth），否则选第一个已配置供应商。
   useEffect(() => {
@@ -107,6 +138,8 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
   const startDevice = useMutation({
     mutationFn: (providerId: string) => api.oauthDeviceStart({ provider: providerId }),
     onSuccess: (start, providerId) => {
+      if (!mountedRef.current) return;
+      activeDeviceRef.current = start.device_code;
       setPkce(null);
       setAuthCode("");
       setDevice({
@@ -122,11 +155,13 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
   const startPkce = useMutation({
     mutationFn: (providerId: string) => api.oauthPkceStart({ provider: providerId }),
     onSuccess: (start, providerId) => {
-      setDevice(null);
+      if (!mountedRef.current) return;
+      clearDevice();
       setAuthCode("");
       setPkce({ providerId, start, authorized: false });
-      const opened = window.open(start.authorize_url, "_blank", "noopener,noreferrer");
-      if (!opened) toast.warning(t("ai.oauthPopupBlocked"));
+      // noopener 下部分浏览器会返回 null，因此不以返回值判断弹窗是否成功；
+      // 授权页未能自动打开时，用户仍可通过面板内的链接手动进入。
+      window.open(start.authorize_url, "_blank", "noopener,noreferrer");
     },
   });
 
@@ -142,6 +177,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
       });
     },
     onSuccess: () => {
+      if (!mountedRef.current) return;
       setPkce((prev) => (prev ? { ...prev, authorized: true } : prev));
       void queryClient.invalidateQueries({ queryKey: OAUTH_STATUS_QUERY_KEY });
       toast.success(t("ai.oauthAuthorized"));
@@ -149,20 +185,28 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
   });
 
   // Device Code 轮询：每次状态变化后按当前间隔调度下一次请求；
-  // 卸载或取消时通过 cleanup 清除定时器并阻止迟到响应写回状态。
+  // 所有异步回调先经过 isCurrent 守卫（未卸载 + 会话码未变化），
+  // 取消/切换/卸载后迟到的响应不会写回状态。
   useEffect(() => {
     if (!device) return;
     if (device.phase !== "awaiting" && device.phase !== "polling" && device.phase !== "slow_down") {
       return;
     }
+
+    let disposed = false;
+    const sessionCode = device.start.device_code;
+    const isCurrent = () =>
+      !disposed && mountedRef.current && activeDeviceRef.current === sessionCode;
+
     if (Date.now() >= device.deadline) {
-      setDevice((prev) => (prev ? { ...prev, phase: "timeout" } : prev));
+      if (isCurrent()) {
+        setDevice((prev) => (prev ? { ...prev, phase: "timeout" } : prev));
+      }
       return;
     }
 
-    let disposed = false;
     const timer = window.setTimeout(async () => {
-      if (disposed) return;
+      if (!isCurrent()) return;
       if (Date.now() >= device.deadline) {
         setDevice((prev) => (prev ? { ...prev, phase: "timeout" } : prev));
         return;
@@ -170,9 +214,9 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
       try {
         const result = await api.oauthDevicePoll({
           provider: device.providerId,
-          device_code: device.start.device_code,
+          device_code: sessionCode,
         });
-        if (disposed) return;
+        if (!isCurrent()) return;
         if (result.status === "authorized") {
           setDevice((prev) =>
             prev ? { ...prev, phase: "authorized", detail: result.detail } : prev,
@@ -207,7 +251,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
         // pending：保持原间隔继续轮询。
         setDevice((prev) => (prev ? { ...prev, phase: "polling", detail: result.detail } : prev));
       } catch (error) {
-        if (disposed) return;
+        if (!isCurrent()) return;
         setDevice((prev) =>
           prev ? { ...prev, phase: "error", detail: errorText(error) } : prev,
         );
@@ -223,7 +267,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
   const selected = providers.find((item) => item.id === selectedId) ?? null;
 
   const resetFlows = () => {
-    setDevice(null);
+    clearDevice();
     setPkce(null);
     setAuthCode("");
     startDevice.reset();
@@ -251,10 +295,11 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
   };
 
   const status = statusQuery.data;
+  // 以本地轻量时间基准判断到期，定时器每 30 秒推进一次。
   const statusExpired =
     status?.expires_at !== null &&
     status?.expires_at !== undefined &&
-    status.expires_at * 1000 <= Date.now();
+    status.expires_at * 1000 <= statusNow;
 
   const statusProviderLabel =
     providers.find((item) => item.id === status?.provider)?.label || status?.provider || "";
@@ -394,7 +439,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
               data-testid="oauth-device-cancel-btn"
               size="sm"
               variant="secondary"
-              onClick={() => setDevice(null)}
+              onClick={() => clearDevice()}
             >
               <X className="h-3.5 w-3.5" />
               {t("ai.oauthCancel")}
@@ -420,12 +465,17 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
               data-testid="oauth-device-close-btn"
               size="sm"
               variant="ghost"
-              onClick={() => setDevice(null)}
+              onClick={() => clearDevice()}
             >
               {t("common.close")}
             </Button>
           ) : null}
         </div>
+        {startDevice.error ? (
+          <p data-testid="oauth-device-start-error" className="text-[11.5px] text-rose">
+            {t("ai.oauthDeviceStartFailed")} · {errorText(startDevice.error)}
+          </p>
+        ) : null}
       </div>
     );
   };
@@ -618,7 +668,10 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
               </span>
             ) : null}
             {formatExpiry(status.expires_at) ? (
-              <span className={cn(statusExpired && "text-amber")}>
+              <span
+                data-testid="oauth-expiry"
+                className={cn(statusExpired && "text-amber")}
+              >
                 {t("ai.oauthExpiresAt")}: {formatExpiry(status.expires_at)}
                 {statusExpired ? ` · ${t("ai.oauthExpired")}` : ""}
               </span>

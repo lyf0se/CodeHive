@@ -304,7 +304,7 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
         }),
       );
     });
-  });
+  }, 15_000);
 
   it("支持切换到网页抓取 (web_fetch) 标签页配置自定义 API 地址与密钥并测试/保存", async () => {
     const user = userEvent.setup();

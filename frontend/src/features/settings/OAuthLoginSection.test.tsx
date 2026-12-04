@@ -4,7 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useLocaleStore } from "@/i18n";
 import { api } from "@/lib/api";
-import type { OAuthDeviceStart, OAuthProviderView, OAuthStatus } from "@/lib/api";
+import type {
+  OAuthDeviceStart,
+  OAuthExchangeOut,
+  OAuthProviderView,
+  OAuthStatus,
+} from "@/lib/api";
 import { OAuthLoginSection } from "./OAuthLoginSection";
 
 vi.mock("@/lib/api", () => ({
@@ -158,6 +163,26 @@ describe("OAuthLoginSection · 供应商与连接状态", () => {
     expect(screen.getByText(/Scope: read:user/)).toBeInTheDocument();
     expect(screen.getByText(/自动刷新: 支持/)).toBeInTheDocument();
     expect(screen.queryByText("gho_plain_secret_token")).not.toBeInTheDocument();
+  });
+
+  it("按轮询间隔刷新令牌状态并自动标记到期", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    mockedStatus.mockResolvedValue({
+      ...CONNECTED,
+      expires_at: Math.floor(Date.now() / 1000) + 10,
+    });
+
+    renderSection();
+    await flush();
+
+    expect(screen.getByTestId("oauth-expiry")).not.toHaveTextContent("已过期");
+
+    // 30 秒后触发状态轻量刷新，到期标记随最近刷新时间自动更新
+    await flush(30_000);
+    await flush();
+    expect(mockedStatus).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("oauth-expiry")).toHaveTextContent("已过期");
   });
 
   it("供应商列表加载失败时展示错误与重试入口", async () => {
@@ -319,6 +344,35 @@ describe("OAuthLoginSection · Device Code 轮询状态机", () => {
     expect(mockedDevicePoll).not.toHaveBeenCalled();
   });
 
+  it("取消后迟到的轮询响应不会写回状态", async () => {
+    vi.useFakeTimers();
+    mockedDeviceStart.mockResolvedValue(DEVICE_START);
+    let resolvePoll!: (value: OAuthExchangeOut) => void;
+    mockedDevicePoll.mockReturnValue(
+      new Promise<OAuthExchangeOut>((resolve) => {
+        resolvePoll = resolve;
+      }),
+    );
+
+    renderSection();
+    await flush();
+    fireEvent.click(screen.getByTestId("oauth-device-start-btn"));
+    await flush();
+    await flush(5000);
+    expect(mockedDevicePoll).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId("oauth-device-cancel-btn"));
+    await act(async () => {
+      resolvePoll({ status: "authorized", provider: "github-copilot" });
+      await Promise.resolve();
+    });
+    await flush();
+
+    // 守卫应丢弃迟到结果：不触发状态刷新，也不出现授权成功 UI
+    expect(mockedStatus).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("oauth-device-authorized")).not.toBeInTheDocument();
+  });
+
   it("发起失败与轮询失败均展示错误提示", async () => {
     mockedDeviceStart.mockRejectedValueOnce(new Error("device start boom"));
     const first = renderSection();
@@ -344,7 +398,8 @@ describe("OAuthLoginSection · Device Code 轮询状态机", () => {
 
 describe("OAuthLoginSection · PKCE 授权码流程", () => {
   it("发起后打开授权页，提交授权码并兑换令牌，随后刷新状态", async () => {
-    const openSpy = vi.spyOn(window, "open").mockReturnValue({} as Window);
+    // noopener 下 window.open 可能返回 null，流程不应依赖返回值
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
     mockedPkceStart.mockResolvedValue(PKCE_START);
     mockedPkceExchange.mockResolvedValue({
       status: "authorized",
