@@ -1064,20 +1064,20 @@ async def update_picker_visibility(
     return updated
 
 
-def _oauth_login_base_url(row: AISettings, provider: str) -> str:
+def _oauth_login_base_url(provider: str) -> str:
     """解析一次 OAuth 登录应归属的 base_url。
 
-    优先沿用当前激活且 provider 相同的配置 base（自定义代理场景）；否则
-    使用该 provider 的官方预设 base。返回空字符串表示无法确定，后续不会
-    允许继承该令牌（宁可要求重新登录，也不能凭空建立凭据归属）。
+    归属 base 只能来自受信任的 provider preset（内置 openai / anthropic /
+    github-copilot 的官方地址），绝不能采用当前行的 ``llm_base_url``：后者
+    可被同一 PUT 流程改写（先保存 evil base + 显式 api_key 绕过守卫，再完成
+    登录），否则令牌归属会被污染并把真实 Bearer 发往攻击者主机。
+
+    自定义 OAuth provider / 自定义代理没有受信任预设时返回空字符串，该
+    令牌不会被继承（必须重新登录），避免用可被配置流程写入的地址凭空建立
+    凭据归属。
     """
-    provider_key = str(provider or "").strip().lower()
-    active_provider = str(getattr(row, "llm_provider", "") or "").strip().lower()
-    active_base = str(getattr(row, "llm_base_url", "") or "").strip().rstrip("/")
-    if provider_key and active_provider == provider_key and active_base:
-        return active_base
-    preset = get_llm_provider(provider_key)
-    return (preset.base_url if preset is not None else "").strip().rstrip("/")
+    preset = get_llm_provider(normalize_oauth_provider_id(provider))
+    return normalize_oauth_base_url(preset.base_url if preset is not None else "")
 
 
 async def store_oauth_token(
@@ -1104,7 +1104,7 @@ async def store_oauth_token(
     row.llm_oauth_scope = token.scope
     row.llm_oauth_provider = provider_key
     # provider + base_url 共同构成凭据归属；继承时两者都必须匹配。
-    row.llm_oauth_base_url = _oauth_login_base_url(row, provider_key)
+    row.llm_oauth_base_url = _oauth_login_base_url(provider_key)
     await session.commit()
     # commit 会过期 ORM 属性；先显式刷新，避免 config_from_row 在同步上下文
     # 触发懒加载（MissingGreenlet）。

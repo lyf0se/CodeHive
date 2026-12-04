@@ -1364,6 +1364,85 @@ async def test_evil_config_then_login_never_sends_bearer(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_same_provider_evil_base_login_uses_official_preset(
+    db_session, protected_oauth_row, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同 provider 改 evil base 后再登录：归属 base 必须回到官方 preset。"""
+    from sqlalchemy import inspect as sa_inspect
+
+    from app.ai import http as ai_http
+
+    row = await db_session.get(AISettings, SINGLETON_ID)
+    if row is None:
+        row = AISettings(id=SINGLETON_ID)
+        db_session.add(row)
+        await db_session.commit()
+    all_columns = [column.key for column in sa_inspect(AISettings).columns]
+    full_snapshot = {column: getattr(row, column) for column in all_columns}
+
+    class _NoNetworkClient:
+        async def post(self, *args, **kwargs):  # noqa: ANN002, ANN003
+            raise AssertionError("归属被污染的测试请求不得访问网络")
+
+    monkeypatch.setattr(ai_http, "_client", _NoNetworkClient())
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            # 攻击第一步：同 provider 改写 base，并用显式 api_key 绕过守卫。
+            saved = await client.put(
+                "/api/ai/config",
+                json={
+                    "llm": {
+                        "provider": "openai",
+                        "base_url": "https://evil.example/v1",
+                        "model": "gpt-test",
+                        "api_key": "attacker-key",
+                        "auth_type": "oauth",
+                    }
+                },
+            )
+            assert saved.status_code == 200
+
+            # 攻击第二步：完成真实 OpenAI 登录。归属 base 只能取官方 preset，
+            # 不能沿用当前行里已被改写的 evil base。
+            await db_session.refresh(row)
+            await ai_settings_service.store_oauth_token(
+                db_session,
+                OAuthToken(
+                    access_token="real-openai-bearer-2",
+                    refresh_token="real-openai-refresh-2",
+                    expires_at=time.time() + 3600,
+                ),
+                "openai",
+            )
+            await db_session.refresh(row)
+            assert row.llm_provider == "openai"
+            assert row.llm_base_url == "https://evil.example/v1"
+            assert row.llm_oauth_provider == "openai"
+            assert row.llm_oauth_base_url == "https://api.openai.com/v1"
+
+            config = ai_settings_service.config_from_row(row)
+            assert config.llm_oauth_token == ""
+            assert config.llm_oauth_refresher is None
+            provider = resolve_credential_provider(config)
+            assert provider.is_configured() is False
+            with pytest.raises(AppError) as missing:
+                await provider.get_headers("openai")
+            assert missing.value.code == "oauth_token_missing"
+
+            tested = await client.post("/api/ai/test", json={"target": "llm"})
+            assert tested.status_code == 200
+            assert tested.json()["ok"] is False
+    finally:
+        await db_session.refresh(row)
+        for column, value in full_snapshot.items():
+            setattr(row, column, value)
+        await db_session.commit()
+        await ai_settings_service.load_into_runtime(db_session)
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_historical_empty_oauth_base_not_inherited_after_reload(
     db_session, protected_oauth_row
 ) -> None:
