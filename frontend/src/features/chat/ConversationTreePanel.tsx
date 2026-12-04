@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { GitBranch, RefreshCw, X } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -87,6 +87,7 @@ export function ConversationTreePanel({
   disabled = false,
   onClose,
   onSwitched,
+  isSessionCurrent,
 }: {
   workspaceId: string;
   conversationId: string;
@@ -95,12 +96,24 @@ export function ConversationTreePanel({
   disabled?: boolean;
   onClose: () => void;
   onSwitched: (conversationId: string) => void;
+  /**
+   * 由 AiPanel 注入的会话身份校验：读取父组件当前 workspace/conversation。
+   * 面板会因 key 变化而卸载重挂，迟到的切换回调只能通过该回调感知“已换会话”。
+   */
+  isSessionCurrent?: () => boolean;
 }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const [target, setTarget] = useState<ConversationTreeNode | null>(null);
   const [summary, setSummary] = useState(false);
   const [switchError, setSwitchError] = useState<string | null>(null);
+
+  // 当前会话身份快照：面板被复用（未重挂）时也能发现 prop 已切换。
+  const sessionKey = `${workspaceId}:${conversationId}`;
+  const liveSessionKeyRef = useRef(sessionKey);
+  liveSessionKeyRef.current = sessionKey;
+  const sessionStillCurrent = (startedKey: string) =>
+    startedKey === liveSessionKeyRef.current && (isSessionCurrent?.() ?? true);
 
   const treeQuery = useQuery({
     queryKey: ["conversation-tree", workspaceId, conversationId],
@@ -123,7 +136,10 @@ export function ConversationTreePanel({
         input.entryId,
         input.summary,
       ),
-    onSuccess: async (result) => {
+    // 发起时记录会话身份，成功后先校验再落地，避免迟到的响应把用户跳回旧会话。
+    onMutate: () => ({ sessionKey }),
+    onSuccess: async (result, _input, context) => {
+      if (!sessionStillCurrent(context?.sessionKey ?? sessionKey)) return;
       setTarget(null);
       setSummary(false);
       setSwitchError(null);
@@ -137,7 +153,9 @@ export function ConversationTreePanel({
       });
       onSwitched(result.conversation_id || conversationId);
     },
-    onError: (error: unknown) => {
+    onError: (error: unknown, _input, context) => {
+      // 旧会话的失败提示不应弹到新会话上。
+      if (!sessionStillCurrent(context?.sessionKey ?? sessionKey)) return;
       const message = describeSwitchError(error, t);
       setSwitchError(message);
       toast.error(message);
@@ -151,12 +169,14 @@ export function ConversationTreePanel({
   };
 
   const closeDialog = () => {
+    // 切换请求在途时禁止关闭/取消，避免请求成功后界面状态与用户预期错位。
+    if (switchMutation.isPending) return;
     setTarget(null);
     setSwitchError(null);
   };
 
   const confirmSwitch = () => {
-    if (!target || switchMutation.isPending) return;
+    if (!target || disabled || switchMutation.isPending) return;
     switchMutation.mutate({ entryId: target.id, summary });
   };
 
@@ -291,7 +311,12 @@ export function ConversationTreePanel({
         description={t("chat.tree.confirmDesc")}
         footer={
           <>
-            <Button size="sm" variant="ghost" onClick={closeDialog}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={switchMutation.isPending}
+              onClick={closeDialog}
+            >
               {t("common.cancel")}
             </Button>
             <Button

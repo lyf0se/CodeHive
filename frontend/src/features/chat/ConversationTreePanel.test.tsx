@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -54,6 +54,7 @@ function renderPanel(
     disabled?: boolean;
     onSwitched?: (id: string) => void;
     onClose?: () => void;
+    isSessionCurrent?: () => boolean;
   } = {},
 ) {
   const client = new QueryClient({
@@ -61,31 +62,55 @@ function renderPanel(
   });
   const onSwitched = overrides.onSwitched ?? vi.fn();
   const onClose = overrides.onClose ?? vi.fn();
-  const tree = (disabled: boolean) => (
+  const tree = (props: {
+    disabled: boolean;
+    workspaceId: string;
+    conversationId: string;
+  }) => (
     <QueryClientProvider client={client}>
       <ConversationTreePanel
-        workspaceId="ws-1"
-        conversationId="conv-1"
+        workspaceId={props.workspaceId}
+        conversationId={props.conversationId}
         open
-        disabled={disabled}
+        disabled={props.disabled}
+        isSessionCurrent={overrides.isSessionCurrent}
         onClose={onClose}
         onSwitched={onSwitched}
       />
     </QueryClientProvider>
   );
-  const view = render(tree(overrides.disabled ?? false));
+  const view = render(
+    tree({
+      disabled: overrides.disabled ?? false,
+      workspaceId: "ws-1",
+      conversationId: "conv-1",
+    }),
+  );
   return {
     ...view,
     onSwitched,
     onClose,
     // 复用同一 QueryClient，模拟会话在确认框打开后进入生成态。
-    rerenderDisabled: (disabled: boolean) => view.rerender(tree(disabled)),
+    rerenderDisabled: (disabled: boolean) =>
+      view.rerender(tree({ disabled, workspaceId: "ws-1", conversationId: "conv-1" })),
+    // 复用同一实例切换会话，模拟迟到回调发生时父组件已换会话。
+    rerenderSession: (workspaceId: string, conversationId: string) =>
+      view.rerender(tree({ disabled: false, workspaceId, conversationId })),
   };
 }
 
 beforeEach(() => {
   useLocaleStore.setState({ locale: "zh" });
 });
+
+/** 手动控制的 Promise，用于制造“切换请求在途”的时间窗。 */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 describe("buildConversationTreeRows", () => {
   it("按 parent_id 还原先序树并计算缩进层级", () => {
@@ -314,5 +339,127 @@ describe("ConversationTreePanel", () => {
     rerenderDisabled(true);
 
     expect(screen.getByRole("button", { name: "切换分支" })).toBeDisabled();
+  });
+
+  it("切换请求在途时切换会话，迟到的成功回调不再跳回旧会话", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, "getConversationTree").mockResolvedValue({
+      active_entry_id: "root",
+      nodes: makeNodes(),
+    });
+    const gate = deferred<{
+      conversation_id: string;
+      entry_id: string;
+      summary_added: boolean;
+    }>();
+    vi.spyOn(api, "switchConversationBranch").mockImplementation(
+      () => gate.promise,
+    );
+    const toastSpy = vi.spyOn(toast, "success").mockImplementation(() => "1");
+    const { onSwitched, rerenderSession } = renderPanel();
+
+    await user.click(await screen.findByText("第二个回答"));
+    await user.click(screen.getByRole("button", { name: "切换分支" }));
+    await waitFor(() => {
+      expect(api.switchConversationBranch).toHaveBeenCalledTimes(1);
+    });
+
+    // 请求未返回时父组件已切到另一个会话。
+    rerenderSession("ws-1", "conv-2");
+    await act(async () => {
+      gate.resolve({
+        conversation_id: "conv-1",
+        entry_id: "a2",
+        summary_added: false,
+      });
+      await gate.promise;
+    });
+
+    // 迟到的成功回调必须被丢弃，不能把用户拉回 conv-1。
+    expect(onSwitched).not.toHaveBeenCalled();
+    expect(toastSpy).not.toHaveBeenCalled();
+  });
+
+  it("父组件判定会话已失效时，成功回调不刷新也不提示", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, "getConversationTree").mockResolvedValue({
+      active_entry_id: "root",
+      nodes: makeNodes(),
+    });
+    const gate = deferred<{
+      conversation_id: string;
+      entry_id: string;
+      summary_added: boolean;
+    }>();
+    vi.spyOn(api, "switchConversationBranch").mockImplementation(
+      () => gate.promise,
+    );
+    const toastSpy = vi.spyOn(toast, "success").mockImplementation(() => "1");
+    let current = true;
+    const { onSwitched } = renderPanel({
+      isSessionCurrent: () => current,
+    });
+
+    await user.click(await screen.findByText("第二个回答"));
+    await user.click(screen.getByRole("button", { name: "切换分支" }));
+    await waitFor(() => {
+      expect(api.switchConversationBranch).toHaveBeenCalledTimes(1);
+    });
+
+    // 模拟 AiPanel 中 key 重挂后的旧实例：父组件身份已指向别的会话。
+    current = false;
+    await act(async () => {
+      gate.resolve({
+        conversation_id: "conv-1",
+        entry_id: "a2",
+        summary_added: false,
+      });
+      await gate.promise;
+    });
+
+    expect(onSwitched).not.toHaveBeenCalled();
+    expect(toastSpy).not.toHaveBeenCalled();
+  });
+
+  it("切换请求在途时禁用取消，并阻止 Esc 关闭确认弹窗", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, "getConversationTree").mockResolvedValue({
+      active_entry_id: "root",
+      nodes: makeNodes(),
+    });
+    const gate = deferred<{
+      conversation_id: string;
+      entry_id: string;
+      summary_added: boolean;
+    }>();
+    vi.spyOn(api, "switchConversationBranch").mockImplementation(
+      () => gate.promise,
+    );
+    vi.spyOn(toast, "success").mockImplementation(() => "1");
+    const { onSwitched } = renderPanel();
+
+    await user.click(await screen.findByText("第二个回答"));
+    await user.click(screen.getByRole("button", { name: "切换分支" }));
+
+    const cancel = await screen.findByRole("button", { name: "取消" });
+    expect(cancel).toBeDisabled();
+    await user.click(cancel);
+    await user.keyboard("{Escape}");
+    // 取消与 Esc 均不得关闭确认框。
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    await act(async () => {
+      gate.resolve({
+        conversation_id: "conv-1",
+        entry_id: "a2",
+        summary_added: false,
+      });
+      await gate.promise;
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(onSwitched).toHaveBeenCalledWith("conv-1");
   });
 });
