@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import stat
 import time
 from pathlib import Path
 
@@ -656,3 +658,391 @@ def test_apply_edits_block_limit_is_enforced_directly() -> None:
 def test_core_tools_reexports_block_limit() -> None:
     """core_tools 与引擎使用同一块数上限，避免两处漂移。"""
     assert core_tools.MAX_EDIT_BLOCKS == MAX_EDIT_BLOCKS
+
+
+# ---------------------------------------------------------------------------
+# R4-P0-3：Level 3 缩进替换必须在物化前完成数学体积预检
+# ---------------------------------------------------------------------------
+
+
+def test_indent_level_precheck_rejects_huge_expansion_without_oom() -> None:
+    # 10,000 个缩进归一命中 × 4 MiB new_string：旧实现会在预检前物化约 40 GB
+    content = "  value = 1\n" * 10_000
+    huge_new = "  x = 1\n" + ("y" * (4 * 1024 * 1024))
+    started = time.perf_counter()
+    with pytest.raises(EditMatchError) as exc_info:
+        apply_edits(
+            content,
+            [{"old_string": "    value = 1", "new_string": huge_new, "replace_all": True}],
+            path="oom.txt",
+        )
+    elapsed = time.perf_counter() - started
+
+    assert exc_info.value.reason == "content_too_large"
+    assert "5 MiB" in str(exc_info.value)
+    # 预检是 O(命中数) 的纯计算，必须在合理时间内完成而不是先分配巨大字符串
+    assert elapsed < 10, f"Level 3 预检耗时过长（{elapsed:.2f}s），可能仍在物化替换结果"
+
+
+def test_indent_level_allows_exactly_10000_small_hits() -> None:
+    # 命中数恰好等于上限（非超过）时仍应正常完成，且按目标真实缩进回写
+    content = "  value = 1\n" * 10_000
+    updated = apply_edits(
+        content,
+        [{"old_string": "    value = 1", "new_string": "    value = 2", "replace_all": True}],
+        path="indent_boundary.txt",
+    )
+    assert updated == "  value = 2\n" * 10_000
+
+
+def test_apply_edits_honors_custom_max_bytes_on_exact_match() -> None:
+    with pytest.raises(EditMatchError) as exc_info:
+        apply_edits(
+            "alpha\n",
+            [{"old_string": "alpha", "new_string": "b" * 100}],
+            path="custom.txt",
+            max_bytes=50,
+        )
+    assert exc_info.value.reason == "content_too_large"
+    # 报错信息必须反映调用方传入的自定义上限，而不是始终写死 5 MiB
+    assert "50 bytes" in str(exc_info.value)
+
+    assert (
+        apply_edits(
+            "alpha\n",
+            [{"old_string": "alpha", "new_string": "b" * 10}],
+            path="custom.txt",
+            max_bytes=50,
+        )
+        == "b" * 10 + "\n"
+    )
+
+
+def test_apply_edits_honors_custom_max_bytes_on_line_window() -> None:
+    # Level 2（忽略行尾空白）路径同样不能忽略自定义上限
+    with pytest.raises(EditMatchError) as exc_info:
+        apply_edits(
+            "value = 1  \n" * 10,
+            [{"old_string": "value = 1\n", "new_string": "z" * 50 + "\n", "replace_all": True}],
+            path="custom_lines.txt",
+            max_bytes=200,
+        )
+    assert exc_info.value.reason == "content_too_large"
+    assert "200 bytes" in str(exc_info.value)
+
+
+# ---------------------------------------------------------------------------
+# R4-P1-9：两阶段定位——四类级联/漂移逃逸必须被消除
+# ---------------------------------------------------------------------------
+
+
+def test_apply_edits_rejects_cross_boundary_cascade() -> None:
+    # 第二块 old_string 在原文另一处命中（通过前置校验），第一块替换后又会
+    # 在边界拼接出第二个命中；串行 replace_all 会把第一块的新文本一并改写。
+    updated = apply_edits(
+        "XYZdef keep\nabcdef tail\n",
+        [
+            {"old_string": "abc", "new_string": "XYZ"},
+            {"old_string": "XYZdef", "new_string": "done", "replace_all": True},
+        ],
+        path="cascade_boundary.txt",
+    )
+    assert updated == "done keep\nXYZdef tail\n"
+
+
+def test_apply_edits_rejects_smart_quote_cascade() -> None:
+    # 第一块经 Unicode 归一写入 ASCII 文本，与后续原文拼接后形成第二块的跨行 old_string
+    updated = apply_edits(
+        '"one"\nnext keep\nvalue = “one”\nnext tail\n',
+        [
+            {"old_string": 'value = "one"', "new_string": 'flag = "one"'},
+            {"old_string": '"one"\nnext', "new_string": "REPLACED", "replace_all": True},
+        ],
+        path="cascade_unicode.txt",
+    )
+    assert updated == 'REPLACED keep\nflag = "one"\nnext tail\n'
+
+
+def test_apply_edits_rejects_bom_cascade_asymmetry() -> None:
+    # 第一块在文件中段插入 BOM，与后续原文拼接出第二块含 BOM 的跨行 old_string
+    updated = apply_edits(
+        "zz\n﻿beta\nnext\nalpha\nnext\n",
+        [
+            {"old_string": "alpha", "new_string": "﻿beta"},
+            {"old_string": "﻿beta\nnext", "new_string": "done", "replace_all": True},
+        ],
+        path="cascade_bom.txt",
+    )
+    assert updated == "zz\ndone\n﻿beta\nnext\n"
+
+
+def test_apply_edits_keeps_single_bom_across_blocks() -> None:
+    updated = apply_edits(
+        "﻿a = 1\nb = 2\n",
+        [
+            {"old_string": "a = 1", "new_string": "﻿A = 1"},
+            {"old_string": "b = 2", "new_string": "B = 2"},
+        ],
+        path="bom_multi.txt",
+    )
+    assert updated == "﻿A = 1\nB = 2\n"
+
+
+def test_apply_edits_uses_original_eol_for_all_blocks() -> None:
+    # 第一块删除 CRLF 后若重新检测换行风格会漂移为 LF；统一按原文 CRLF 归一回写
+    updated = apply_edits(
+        "a\r\nb\r\nc\n",
+        [
+            {"old_string": "a\r\nb\r\n", "new_string": "ab"},
+            {"old_string": "c", "new_string": "x\ny"},
+        ],
+        path="mixed_eol.txt",
+    )
+    assert updated == "abx\r\ny\n"
+
+
+def test_apply_edits_single_block_ambiguity_still_rejected() -> None:
+    with pytest.raises(EditMatchError) as exc_info:
+        apply_edits("a\na\n", [{"old_string": "a", "new_string": "b"}], path="amb.txt")
+    assert exc_info.value.reason == "multiple_exact_matches"
+    assert "replace_all=True" in str(exc_info.value)
+
+
+def test_find_edit_spans_level3_normalized_requires_equal_line_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 构造长度不变但会改变行数的归一映射，验证 Level 3 归一的行数相等守卫
+    real_normalize = file_editing._normalize_for_match
+
+    def fake_normalize(text: str) -> str:
+        # 长度不变（1 对 1）但会把 "X" 变成换行，从而改变归一后的行数
+        return real_normalize(text).replace("X", "\n")
+
+    monkeypatch.setattr(file_editing, "_normalize_for_match", fake_normalize)
+    with pytest.raises(EditMatchError) as exc_info:
+        file_editing._find_edit_spans("aXz\n", "    z", path="lines.txt")
+    assert exc_info.value.reason == "not_found"
+
+
+# ---------------------------------------------------------------------------
+# R4-P1-9：Windows 原子写健壮性（重试 / 只读临时文件 / 长文件名 / umask）
+# ---------------------------------------------------------------------------
+
+
+def test_atomic_write_bytes_retries_transient_replace_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "retry.txt"
+    target.write_bytes(b"old\n")
+    real_replace = file_editing.os.replace
+    attempts = {"count": 0}
+
+    def flaky_replace(src: object, dst: object) -> None:
+        attempts["count"] += 1
+        if attempts["count"] <= 2:
+            error = OSError("sharing violation")
+            error.winerror = 32  # type: ignore[attr-defined]
+            raise error
+        real_replace(src, dst)
+
+    monkeypatch.setattr(file_editing.os, "replace", flaky_replace)
+    atomic_write_bytes(target, b"new\n")
+
+    assert attempts["count"] == 3
+    assert target.read_bytes() == b"new\n"
+
+
+def test_atomic_write_bytes_cleans_readonly_temp_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "readonly.txt"
+    target.write_bytes(b"old\n")
+
+    def fail_and_freeze(src: object, dst: object) -> None:
+        # 模拟 Windows 只读目标：临时文件被同步为只读，直接 unlink 会失败
+        os.chmod(str(src), stat.S_IREAD)
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(file_editing.os, "replace", fail_and_freeze)
+    with pytest.raises(OSError):
+        atomic_write_bytes(target, b"new\n")
+
+    assert target.read_bytes() == b"old\n"
+    assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_temp_prefix_truncates_long_basenames() -> None:
+    prefix = file_editing._temp_prefix("x" * 300 + ".py")
+    assert len(os.fsencode(prefix)) <= file_editing._TEMP_PREFIX_BYTE_BUDGET
+    assert prefix.startswith(".") and prefix.endswith(".")
+    assert file_editing._temp_prefix("a.txt") == ".a.txt."
+
+
+def test_atomic_write_bytes_supports_long_file_names(tmp_path: Path) -> None:
+    target = tmp_path / ("n" * 120 + ".txt")
+    target.write_bytes(b"old\n")
+
+    atomic_write_bytes(target, b"new\n")
+
+    assert target.read_bytes() == b"new\n"
+    assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows 的 os.chmod 只切换只读位，无法验证 umask 权限位"
+)
+def test_atomic_write_bytes_new_file_respects_umask(tmp_path: Path) -> None:
+    target = tmp_path / "umask.txt"
+    previous = os.umask(0o077)
+    try:
+        atomic_write_bytes(target, b"x\n")
+    finally:
+        os.umask(previous)
+
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+# ---------------------------------------------------------------------------
+# R4-P1-9：apply_patch / write_file 边界防护
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_star_patch_rejects_binary_target(tmp_path: Path) -> None:
+    target = tmp_path / "bin.dat"
+    original = b"\x00\x01binary\n"
+    target.write_bytes(original)
+    patch_text = "*** Begin Patch\n*** Update File: bin.dat\n@@\n-binary\n+BINARY\n*** End Patch"
+
+    result = (
+        await _patch_registry()
+        .get("apply_patch")
+        .execute(  # type: ignore[union-attr]
+            {"patch": patch_text}, _ctx_for(tmp_path)
+        )
+    )
+
+    assert result.is_error
+    assert "binary" in result.content
+    assert target.read_bytes() == original
+
+
+@pytest.mark.asyncio
+async def test_star_patch_rejects_oversized_target(tmp_path: Path) -> None:
+    target = tmp_path / "big.txt"
+    limit = 5 * 1024 * 1024
+    target.write_bytes(b"a" * (limit + 1))
+    patch_text = "*** Begin Patch\n*** Update File: big.txt\n@@\n-a\n+b\n*** End Patch"
+
+    result = (
+        await _patch_registry()
+        .get("apply_patch")
+        .execute(  # type: ignore[union-attr]
+            {"patch": patch_text}, _ctx_for(tmp_path)
+        )
+    )
+
+    assert result.is_error
+    assert "5 MiB" in result.content
+    assert target.stat().st_size == limit + 1
+
+
+@pytest.mark.asyncio
+async def test_write_file_rechecks_limit_after_crlf_normalization(tmp_path: Path) -> None:
+    limit = 5 * 1024 * 1024
+    target = tmp_path / "crlf.txt"
+    target.write_bytes(b"x\r\n")
+    content = "a" * (limit - 100) + "\n" * 90
+    # 归一前刚好低于上限，CRLF 归一后每个换行多 1 字节从而越过上限
+    assert len(content.encode("utf-8")) <= limit
+    assert len(content.replace("\n", "\r\n").encode("utf-8")) > limit
+
+    result = (
+        await _registry()
+        .get("write_file")
+        .execute(  # type: ignore[union-attr]
+            {"path": "crlf.txt", "content": content}, _ctx(tmp_path)
+        )
+    )
+
+    assert result.is_error
+    assert "5 MiB" in result.content
+    assert target.read_bytes() == b"x\r\n"
+
+
+# ---------------------------------------------------------------------------
+# 复审补充：删除“无末尾换行的最后一行”不得多留分隔换行
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("content", "old_string", "expected"),
+    [
+        # Level 2：最后一行带行尾空白，且文件无末尾换行
+        ("x = 1\ny = 2   ", "y = 2\n", "x = 1"),
+        # Level 2 + CRLF
+        ("x = 1\r\ny = 2   ", "y = 2\n", "x = 1"),
+        # Level 3：缩进归一命中最后一行（制表符缩进，避免被 Level 1 子串命中）
+        ("x = 1\n\t    y = 2", "        y = 2", "x = 1"),
+    ],
+)
+def test_apply_edits_delete_final_line_without_trailing_newline(
+    content: str, old_string: str, expected: str
+) -> None:
+    updated = apply_edits(
+        content,
+        [{"old_string": old_string, "new_string": ""}],
+        path="delete_final.txt",
+    )
+
+    assert updated == expected
+    # 与单块旧引擎的按行数组重建结果必须完全一致
+    assert file_editing.fuzzy_replace(content, old_string, "", path="delete_final.txt") == expected
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r\n"])
+def test_apply_edits_multi_block_delete_final_line_without_trailing_newline(
+    separator: str,
+) -> None:
+    content = f"a{separator}B   "
+    updated = apply_edits(
+        content,
+        [
+            {"old_string": "a", "new_string": "A"},
+            {"old_string": "B\n", "new_string": ""},
+        ],
+        path="multi_delete_final.txt",
+    )
+
+    assert updated == "A"
+
+
+def test_apply_edits_still_keeps_separator_for_middle_line_deletion() -> None:
+    # 删除中间行时窗口本身包含尾部换行，不应触发前移逻辑
+    assert (
+        apply_edits("a\nb\nc", [{"old_string": "b\n", "new_string": ""}], path="mid.txt") == "a\nc"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 复审补充：fuzzy_replace 未显式传 max_bytes 时也必须关闭 Level 3 OOM 路径
+# ---------------------------------------------------------------------------
+
+
+def test_fuzzy_replace_without_max_bytes_still_guards_level3_oom() -> None:
+    content = "  value = 1\n" * 10_000
+    huge_new = "  x = 1\n" + ("y" * (4 * 1024 * 1024))
+    started = time.perf_counter()
+    with pytest.raises(EditMatchError) as exc_info:
+        file_editing.fuzzy_replace(
+            content,
+            "    value = 1",
+            huge_new,
+            replace_all=True,
+            path="oom_default_limit.txt",
+        )
+    elapsed = time.perf_counter() - started
+
+    assert exc_info.value.reason == "content_too_large"
+    assert "5 MiB" in str(exc_info.value)
+    assert elapsed < 10, f"默认上限下 Level 3 预检耗时过长（{elapsed:.2f}s）"

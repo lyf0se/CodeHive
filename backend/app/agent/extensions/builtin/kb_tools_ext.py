@@ -25,7 +25,11 @@ from sqlalchemy import select
 
 from app.agent.extensions.api import Extension, ExtensionAPI, ExtensionContext
 from app.agent.tools.base import ToolDefinition, ToolExecutionResult
-from app.agent.tools.file_editing import atomic_write_bytes, file_write_locks
+from app.agent.tools.file_editing import (
+    MAX_EDIT_CONTENT_BYTES,
+    atomic_write_bytes,
+    file_write_locks,
+)
 from app.ai.types import ToolCallBlock, ToolResultBlock
 from app.core.db import SessionLocal
 from app.core.security import (
@@ -62,6 +66,13 @@ _GREP_OUTPUT_MODES = ("content", "files_with_matches", "count")
 _RG_TIMEOUT_SECONDS = 15.0
 # rg --json 单行上限：超长压缩行超出 StreamReader 默认 64K 时回退 Python 引擎。
 _RG_STREAM_LIMIT_BYTES = 1024 * 1024
+
+
+def _format_patch_limit() -> str:
+    """格式化补丁目标的体积上限描述，与 edit_file 的 5 MiB 口径保持一致。"""
+    if MAX_EDIT_CONTENT_BYTES % (1024 * 1024) == 0:
+        return f"{MAX_EDIT_CONTENT_BYTES // (1024 * 1024)} MiB"
+    return f"{MAX_EDIT_CONTENT_BYTES} bytes"
 
 
 def _resolve_root(ctx: ExtensionContext) -> Path:
@@ -1018,7 +1029,23 @@ def _apply_star_patch_files(root: Path, patch_text: str) -> list[str]:
         else:
             if not target.is_file():
                 raise PatchError(f"update target does not exist: {rel}")
+            # 与 edit_file 对齐：先按 stat 体积预检，避免把超大文件整体读入内存；
+            # 二进制文件一旦被当作文本解码再写回会损坏原始字节，必须在解码前拒绝。
+            try:
+                target_size = target.stat().st_size
+            except OSError as exc:
+                raise PatchError(f"cannot stat patch target: {rel}: {exc}") from exc
+            if target_size > MAX_EDIT_CONTENT_BYTES:
+                raise PatchError(
+                    f"patch target exceeds {_format_patch_limit()} safety limit: {rel}"
+                )
             raw_bytes = target.read_bytes()
+            if len(raw_bytes) > MAX_EDIT_CONTENT_BYTES:
+                raise PatchError(
+                    f"patch target exceeds {_format_patch_limit()} safety limit: {rel}"
+                )
+            if is_binary_bytes(raw_bytes):
+                raise PatchError(f"binary file cannot be patched as text: {rel}")
             eol = "\r\n" if b"\r\n" in raw_bytes else "\n"
             # 严格 UTF-8 解码：非 UTF-8 文件禁止用 errors="replace" 解码后回写，
             # 否则未命中 hunk 的非法字节会被替换符覆盖，造成静默数据损坏。
