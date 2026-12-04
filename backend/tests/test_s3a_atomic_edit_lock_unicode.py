@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,7 @@ from app.agent.extensions.runner import ExtensionRunner
 from app.agent.tools import core_tools
 from app.agent.tools.base import ToolRegistry
 from app.agent.tools.core_tools import register_core_tools
-from app.agent.tools.file_editing import file_write_lock
+from app.agent.tools.file_editing import _lock_key, apply_edits, file_write_lock
 
 
 def _registry() -> ToolRegistry:
@@ -151,6 +152,31 @@ async def test_multi_edit_supports_replace_all_and_indent_fuzzy(tmp_path: Path) 
         "        flag = True\n"
         "        return not flag\n"
     )
+
+
+@pytest.mark.asyncio
+async def test_multi_edit_rejects_result_exceeding_5mib(tmp_path: Path) -> None:
+    limit = 5 * 1024 * 1024
+    # 文件本身略低于上限，单块也低于上限，但合并替换后会越过上限
+    target = tmp_path / "big.txt"
+    target.write_text("a" + "b" * (limit - 3) + "\n", encoding="utf-8")
+    before_bytes = target.read_bytes()
+
+    result = (
+        await _registry()
+        .get("edit_file")
+        .execute(  # type: ignore[union-attr]
+            {
+                "path": "big.txt",
+                "edits": [{"old_string": "a", "new_string": "a" * 1000}],
+            },
+            _ctx(tmp_path),
+        )
+    )
+
+    assert result.is_error
+    assert "edited content exceeds 5 MiB safety limit" in result.content
+    assert target.read_bytes() == before_bytes
 
 
 @pytest.mark.asyncio
@@ -374,3 +400,120 @@ async def test_apply_patch_and_edit_file_share_the_same_write_lock(
     assert not patch_result.is_error
     assert not edit_result.is_error
     assert target.read_text(encoding="utf-8") == "a = 10\nb = 20\n"
+
+
+def test_apply_edits_coerces_string_replace_all() -> None:
+    updated = apply_edits(
+        "x = 1\nx = 1\n",
+        [{"old_string": "x = 1", "new_string": "x = 2", "replace_all": "true"}],
+        path="coerce.py",
+    )
+    assert updated == "x = 2\nx = 2\n"
+
+    single = apply_edits(
+        "x = 1\n",
+        [{"old_string": "x = 1", "new_string": "x = 2", "replace_all": "false"}],
+        path="coerce.py",
+    )
+    assert single == "x = 2\n"
+
+
+def test_lock_key_resolves_symlink_alias(tmp_path: Path) -> None:
+    target = tmp_path / "real.txt"
+    target.write_text("x\n", encoding="utf-8")
+    alias = tmp_path / "alias.txt"
+    try:
+        os.symlink(target, alias)
+    except (OSError, NotImplementedError):
+        pytest.skip("当前平台不允许创建符号链接")
+
+    assert _lock_key(target) == _lock_key(alias)
+
+
+@pytest.mark.asyncio
+async def test_write_file_and_edit_file_share_the_same_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "calc.py"
+    target.write_text("a = 1\nb = 2\n", encoding="utf-8")
+
+    real_lock = core_tools.file_write_lock
+    events: list[str] = []
+
+    @asynccontextmanager
+    async def spy(path: Any) -> Any:
+        async with real_lock(path):
+            events.append("enter")
+            # 让出事件循环：若两个工具未共用同一把锁，进入区间会交错
+            await asyncio.sleep(0.01)
+            try:
+                yield
+            finally:
+                events.append("exit")
+
+    monkeypatch.setattr(core_tools, "file_write_lock", spy)
+    registry = _registry()
+    ctx = _ctx(tmp_path)
+
+    write_task = asyncio.create_task(
+        registry.get("write_file").execute(  # type: ignore[union-attr]
+            {"path": "calc.py", "content": "a = 1\nb = 2\n"}, ctx
+        )
+    )
+    edit_task = asyncio.create_task(
+        registry.get("edit_file").execute(  # type: ignore[union-attr]
+            {"path": "calc.py", "old_string": "b = 2", "new_string": "b = 20"}, ctx
+        )
+    )
+    write_result, edit_result = await asyncio.gather(write_task, edit_task)
+
+    assert not write_result.is_error
+    assert not edit_result.is_error
+    assert events == ["enter", "exit", "enter", "exit"]
+    # 顺序不同会导致最终内容不同，但两者必须都是完整写入后的合法状态
+    assert target.read_text(encoding="utf-8") in {"a = 1\nb = 2\n", "a = 1\nb = 20\n"}
+
+
+@pytest.mark.asyncio
+async def test_two_apply_patches_with_reversed_path_order_do_not_deadlock(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "a.py").write_text("a1 = 1\na2 = 2\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("b1 = 1\nb2 = 2\n", encoding="utf-8")
+
+    registry = register_core_tools(ToolRegistry())
+    ExtensionRunner(registry, [KBToolsExtension()])
+    ctx = ExtensionContext(workspace_root=tmp_path, approval_mode="auto")
+    ctx.state["human_gate_passed"] = True
+
+    # 两个补丁都以 a.py、b.py 的相反顺序声明路径；内部排序加锁后不应死锁
+    patch_ab = (
+        "*** Begin Patch\n"
+        "*** Update File: a.py\n@@\n-a1 = 1\n+a1 = 10\n"
+        "*** Update File: b.py\n@@\n-b1 = 1\n+b1 = 10\n"
+        "*** End Patch"
+    )
+    patch_ba = (
+        "*** Begin Patch\n"
+        "*** Update File: b.py\n@@\n-b2 = 2\n+b2 = 20\n"
+        "*** Update File: a.py\n@@\n-a2 = 2\n+a2 = 20\n"
+        "*** End Patch"
+    )
+
+    first = asyncio.create_task(
+        registry.get("apply_patch").execute({"patch": patch_ab}, ctx)  # type: ignore[union-attr]
+    )
+    second = asyncio.create_task(
+        registry.get("apply_patch").execute({"patch": patch_ba}, ctx)  # type: ignore[union-attr]
+    )
+    try:
+        first_result, second_result = await asyncio.wait_for(
+            asyncio.gather(first, second), timeout=5
+        )
+    except TimeoutError:
+        pytest.fail("两个 apply_patch 以相反路径顺序并发时发生死锁")
+
+    assert not first_result.is_error
+    assert not second_result.is_error
+    assert (tmp_path / "a.py").read_text(encoding="utf-8") == "a1 = 10\na2 = 20\n"
+    assert (tmp_path / "b.py").read_text(encoding="utf-8") == "b1 = 10\nb2 = 20\n"

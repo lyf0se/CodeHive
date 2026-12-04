@@ -17,7 +17,12 @@ from pathlib import Path
 from typing import Any
 
 from app.agent.tools.base import consume_approved_dangerous_once, get_active_output_sink
-from app.agent.tools.file_editing import EditMatchError, apply_edits, file_write_lock
+from app.agent.tools.file_editing import (
+    EditMatchError,
+    _coerce_bool,
+    apply_edits,
+    file_write_lock,
+)
 from app.agent.tools.image import detect_image_mime, process_image
 from app.core.config import settings
 from app.core.security import (
@@ -98,13 +103,6 @@ def _resolve_safe_file(root: Path, raw_path: str, *, for_write: bool = False) ->
     if for_write and is_write_protected_relative_path(rel):
         raise PermissionError(f"path is protected from write: {rel}")
     return target, rel
-
-
-def _coerce_bool(value: Any) -> bool:
-    """把模型常见的字符串布尔值（"true"/"false"）转换为布尔量。"""
-    if isinstance(value, str):
-        return value.strip().lower() in {"1", "true", "yes", "on"}
-    return bool(value)
 
 
 def _parse_edit_blocks(raw: Any) -> list[dict[str, Any]]:
@@ -401,6 +399,11 @@ async def _exec_edit_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResult
                 after = apply_edits(before, edit_blocks, path=rel)
             except (EditMatchError, ValueError) as exc:
                 return ToolExecutionResult.error_json(str(exc))
+            # 多块合并后整体体积仍需守住 5 MiB 上限，避免逐块校验通过但结果超限
+            if len(after.encode("utf-8")) > 5 * 1024 * 1024:
+                return ToolExecutionResult.error_json(
+                    f"edited content exceeds 5 MiB safety limit for edit_file: {rel}"
+                )
 
             target.write_bytes(after.encode("utf-8"))
     except OSError as exc:

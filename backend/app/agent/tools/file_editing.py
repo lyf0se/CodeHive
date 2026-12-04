@@ -63,8 +63,11 @@ _FILE_WRITE_LOCKS: dict[tuple[int, str], tuple[asyncio.Lock, int]] = {}
 
 
 def _lock_key(path: str | os.PathLike[str]) -> str:
-    """生成写锁键：绝对路径 + 大小写归一，保证同一文件不同写法命中同一把锁。"""
-    return os.path.normcase(os.path.abspath(os.fspath(path)))
+    """生成写锁键：realpath 解析符号链接别名后再做大小写归一。
+
+    同一文件经 symlink / junction / ``..`` 等不同写法访问时必须命中同一把锁。
+    """
+    return os.path.normcase(os.path.realpath(os.fspath(path)))
 
 
 @asynccontextmanager
@@ -123,6 +126,13 @@ def _normalize_for_match(text: str) -> str:
     """
     _, body = _split_bom(text)
     return body.translate(_UNICODE_MATCH_TRANSLATION)
+
+
+def _coerce_bool(value: object) -> bool:
+    """把模型常见的字符串布尔值（"true"/"false"）归一为布尔量。"""
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
 
 
 class EditMatchError(ValueError):
@@ -914,7 +924,7 @@ def apply_edits(
             raise ValueError(f"edits[{index}].old_string is required and cannot be empty")
         if not isinstance(new_string, str):
             raise ValueError(f"edits[{index}].new_string is required")
-        replace_all = bool(edit.get("replace_all", False))
+        replace_all = _coerce_bool(edit.get("replace_all", False))
         try:
             current = fuzzy_replace(
                 current,
