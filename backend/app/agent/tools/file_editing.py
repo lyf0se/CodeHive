@@ -479,8 +479,11 @@ def _enforce_indent_replacements(
     整个文件，整体复杂度为 O(文件行数 + 命中数)，不会随单个大 ``new_string``
     与命中数相乘而放大内存。
     """
-    if max_bytes is None or not matches:
+    if not matches:
         return
+    # fuzzy_replace 未显式传上限（如 PatchOverlay）时也必须使用全局 5 MiB 防线，
+    # 否则 Level 3 仍会先物化全部重缩进结果再检查，重新暴露 OOM 路径。
+    limit = MAX_EDIT_CONTENT_BYTES if max_bytes is None else max_bytes
     _, nonblank_count, suffix_bytes = _reindent_byte_profile(new_lines, old_common)
     eol_bytes = _encoded_len(eol)
     projected = _project_line_replacement_bytes(
@@ -493,8 +496,8 @@ def _enforce_indent_replacements(
         )
         added = suffix_bytes + nonblank_count * _encoded_len(win_common)
         projected += added - removed + line_delta * eol_bytes
-    if projected > max_bytes:
-        _raise_if_content_too_large(projected, path=path, context="edit", max_bytes=max_bytes)
+    if projected > limit:
+        _raise_if_content_too_large(projected, path=path, context="edit", max_bytes=limit)
 
 
 def _detect_eol(content: str) -> tuple[str, bool]:
@@ -1557,6 +1560,15 @@ def _raise_multi_match_for_lines(
     )
 
 
+def _preceding_eol_length(body: str, position: int) -> int:
+    """返回 ``position`` 之前紧邻换行符的长度，兼容 CRLF 与 LF 混合文件。"""
+    if position >= 2 and body[position - 2 : position] == "\r\n":
+        return 2
+    if position >= 1 and body[position - 1 : position] == "\n":
+        return 1
+    return 0
+
+
 def _line_window_operation(
     start: int,
     end: int,
@@ -1567,6 +1579,7 @@ def _line_window_operation(
     body_len: int,
     has_trailing_nl: bool,
     eol: str,
+    body: str,
 ) -> tuple[int, int, str]:
     """把行窗口替换折算为字符区间替换，结果与 ``_apply_line_replacements`` 一致。"""
     char_start, char_end = _line_window_span(line_starts, body_len, start, end)
@@ -1574,6 +1587,12 @@ def _line_window_operation(
     # 窗口末行在原文中带有换行符时才补回换行；文件末尾无换行时保持无换行
     if replacement_lines and (end < content_line_count or has_trailing_nl):
         text += eol
+    elif not replacement_lines and (
+        end == content_line_count and not has_trailing_nl and start > 0
+    ):
+        # 删除“无末尾换行的最后一行”时窗口自身不含尾部换行，必须连带删除前一行
+        # 的分隔换行，否则结果会多留一个空行（与按行数组重建的旧实现不一致）。
+        char_start -= _preceding_eol_length(body, char_start)
     return char_start, char_end, text
 
 
@@ -1657,6 +1676,7 @@ def _resolve_edit_operations(
                 body_len=body_len,
                 has_trailing_nl=has_trailing_nl,
                 eol=eol,
+                body=body,
             )
             for start in starts
         ]
@@ -1700,6 +1720,7 @@ def _resolve_edit_operations(
                 body_len=body_len,
                 has_trailing_nl=has_trailing_nl,
                 eol=eol,
+                body=body,
             )
             for start, win_common in matches
         ]
@@ -1777,6 +1798,7 @@ def _resolve_edit_operations(
                     body_len=body_len,
                     has_trailing_nl=has_trailing_nl,
                     eol=eol,
+                    body=body,
                 )
                 for start in starts
             ]
@@ -1831,6 +1853,7 @@ def _resolve_edit_operations(
                         body_len=body_len,
                         has_trailing_nl=has_trailing_nl,
                         eol=eol,
+                        body=body,
                     )
                     for start, win_common in matches
                 ]

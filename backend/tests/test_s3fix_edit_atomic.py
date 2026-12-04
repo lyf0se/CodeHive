@@ -968,3 +968,81 @@ async def test_write_file_rechecks_limit_after_crlf_normalization(tmp_path: Path
     assert result.is_error
     assert "5 MiB" in result.content
     assert target.read_bytes() == b"x\r\n"
+
+
+# ---------------------------------------------------------------------------
+# 复审补充：删除“无末尾换行的最后一行”不得多留分隔换行
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("content", "old_string", "expected"),
+    [
+        # Level 2：最后一行带行尾空白，且文件无末尾换行
+        ("x = 1\ny = 2   ", "y = 2\n", "x = 1"),
+        # Level 2 + CRLF
+        ("x = 1\r\ny = 2   ", "y = 2\n", "x = 1"),
+        # Level 3：缩进归一命中最后一行（制表符缩进，避免被 Level 1 子串命中）
+        ("x = 1\n\t    y = 2", "        y = 2", "x = 1"),
+    ],
+)
+def test_apply_edits_delete_final_line_without_trailing_newline(
+    content: str, old_string: str, expected: str
+) -> None:
+    updated = apply_edits(
+        content,
+        [{"old_string": old_string, "new_string": ""}],
+        path="delete_final.txt",
+    )
+
+    assert updated == expected
+    # 与单块旧引擎的按行数组重建结果必须完全一致
+    assert file_editing.fuzzy_replace(content, old_string, "", path="delete_final.txt") == expected
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r\n"])
+def test_apply_edits_multi_block_delete_final_line_without_trailing_newline(
+    separator: str,
+) -> None:
+    content = f"a{separator}B   "
+    updated = apply_edits(
+        content,
+        [
+            {"old_string": "a", "new_string": "A"},
+            {"old_string": "B\n", "new_string": ""},
+        ],
+        path="multi_delete_final.txt",
+    )
+
+    assert updated == "A"
+
+
+def test_apply_edits_still_keeps_separator_for_middle_line_deletion() -> None:
+    # 删除中间行时窗口本身包含尾部换行，不应触发前移逻辑
+    assert (
+        apply_edits("a\nb\nc", [{"old_string": "b\n", "new_string": ""}], path="mid.txt") == "a\nc"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 复审补充：fuzzy_replace 未显式传 max_bytes 时也必须关闭 Level 3 OOM 路径
+# ---------------------------------------------------------------------------
+
+
+def test_fuzzy_replace_without_max_bytes_still_guards_level3_oom() -> None:
+    content = "  value = 1\n" * 10_000
+    huge_new = "  x = 1\n" + ("y" * (4 * 1024 * 1024))
+    started = time.perf_counter()
+    with pytest.raises(EditMatchError) as exc_info:
+        file_editing.fuzzy_replace(
+            content,
+            "    value = 1",
+            huge_new,
+            replace_all=True,
+            path="oom_default_limit.txt",
+        )
+    elapsed = time.perf_counter() - started
+
+    assert exc_info.value.reason == "content_too_large"
+    assert "5 MiB" in str(exc_info.value)
+    assert elapsed < 10, f"默认上限下 Level 3 预检耗时过长（{elapsed:.2f}s）"
