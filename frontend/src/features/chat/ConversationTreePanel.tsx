@@ -1,0 +1,338 @@
+import { useMemo, useState } from "react";
+import { GitBranch, RefreshCw, X } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+
+import { Button } from "@/components/ui/Button";
+import { Modal } from "@/components/ui/Modal";
+import { useI18n } from "@/i18n";
+import { api, ApiError, type ConversationTreeNode } from "@/lib/api";
+import { cn } from "@/lib/utils";
+
+/** 扁平节点还原后的树行：depth 决定缩进，供渲染与测试断言。 */
+export interface ConversationTreeRow {
+  node: ConversationTreeNode;
+  depth: number;
+}
+
+type Translate = (key: string, vars?: Record<string, string | number>) => string;
+
+/**
+ * 把后端返回的扁平 nodes 按 parent_id 还原成先序树行。
+ *
+ * - 同级按 created_at 升序，时间相同用 id 兜底，保证渲染稳定；
+ * - 父节点缺失的孤儿节点提升为根，避免数据不全时丢节点；
+ * - 环形数据用 visited 防御，剩余节点兜底追加为根。
+ */
+export function buildConversationTreeRows(
+  nodes: ConversationTreeNode[],
+): ConversationTreeRow[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const children = new Map<string | null, ConversationTreeNode[]>();
+  for (const node of nodes) {
+    const parent =
+      node.parent_id !== null && byId.has(node.parent_id) ? node.parent_id : null;
+    const bucket = children.get(parent) ?? [];
+    bucket.push(node);
+    children.set(parent, bucket);
+  }
+  for (const bucket of children.values()) {
+    bucket.sort(
+      (a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id),
+    );
+  }
+
+  const rows: ConversationTreeRow[] = [];
+  const visited = new Set<string>();
+  const walk = (parent: string | null, depth: number) => {
+    for (const node of children.get(parent) ?? []) {
+      if (visited.has(node.id)) continue;
+      visited.add(node.id);
+      rows.push({ node, depth });
+      walk(node.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+
+  // 兜底：环形或自引用导致未访问的节点仍然展示出来。
+  for (const node of nodes) {
+    if (visited.has(node.id)) continue;
+    visited.add(node.id);
+    rows.push({ node, depth: 0 });
+  }
+  return rows;
+}
+
+/** 切换失败时按状态码给出可理解的提示文案。 */
+function describeSwitchError(error: unknown, t: Translate): string {
+  if (error instanceof ApiError) {
+    if (error.status === 404) return t("chat.tree.switchNotFound");
+    if (error.status === 409) return t("chat.tree.switchConflict");
+    return t("chat.tree.switchFailed", { message: error.message });
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return t("chat.tree.switchFailed", { message });
+}
+
+/**
+ * 会话树导航面板：展示当前会话的分支树，点击节点确认后切换分支。
+ *
+ * 数据与切换请求由本组件负责；切换成功后通过 `onSwitched` 通知 AiPanel
+ * 复用既有 openConversation 机制重新加载消息。
+ */
+export function ConversationTreePanel({
+  conversationId,
+  open,
+  disabled = false,
+  onClose,
+  onSwitched,
+}: {
+  conversationId: string;
+  open: boolean;
+  /** 会话正在生成时禁止切换，避免与进行中的回合冲突。 */
+  disabled?: boolean;
+  onClose: () => void;
+  onSwitched: (conversationId: string) => void;
+}) {
+  const { t } = useI18n();
+  const queryClient = useQueryClient();
+  const [target, setTarget] = useState<ConversationTreeNode | null>(null);
+  const [summary, setSummary] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+
+  const treeQuery = useQuery({
+    queryKey: ["conversation-tree", conversationId],
+    queryFn: () => api.getConversationTree(conversationId),
+    enabled: open && Boolean(conversationId),
+    retry: false,
+  });
+
+  const rows = useMemo(
+    () => buildConversationTreeRows(treeQuery.data?.nodes ?? []),
+    [treeQuery.data],
+  );
+  const activeId = treeQuery.data?.active_entry_id ?? null;
+
+  const switchMutation = useMutation({
+    mutationFn: (input: { entryId: string; summary: boolean }) =>
+      api.switchConversationBranch(
+        conversationId,
+        input.entryId,
+        input.summary,
+      ),
+    onSuccess: async (result) => {
+      setTarget(null);
+      setSummary(false);
+      setSwitchError(null);
+      toast.success(
+        result.summary_added
+          ? t("chat.tree.switchedWithSummary")
+          : t("chat.tree.switched"),
+      );
+      await queryClient.invalidateQueries({
+        queryKey: ["conversation-tree", conversationId],
+      });
+      onSwitched(result.conversation_id || conversationId);
+    },
+    onError: (error: unknown) => {
+      const message = describeSwitchError(error, t);
+      setSwitchError(message);
+      toast.error(message);
+    },
+  });
+
+  const selectNode = (node: ConversationTreeNode) => {
+    setSwitchError(null);
+    setSummary(false);
+    setTarget(node);
+  };
+
+  const closeDialog = () => {
+    setTarget(null);
+    setSwitchError(null);
+  };
+
+  const confirmSwitch = () => {
+    if (!target || switchMutation.isPending) return;
+    switchMutation.mutate({ entryId: target.id, summary });
+  };
+
+  return (
+    <section
+      className="shrink-0 border-b border-line bg-ink-950/35"
+      aria-label={t("chat.tree.title")}
+    >
+      <div className="flex h-8 items-center gap-1.5 px-2.5">
+        <GitBranch className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+        <span className="min-w-0 flex-1 truncate font-mono text-micro font-medium uppercase tracking-[0.12em] text-slate-400">
+          {t("chat.tree.title")}
+        </span>
+        <button
+          type="button"
+          title={t("chat.tree.refresh")}
+          aria-label={t("chat.tree.refresh")}
+          onClick={() => void treeQuery.refetch()}
+          className="rounded-md p-1 text-slate-500 transition hover:bg-white/[0.06] hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45"
+        >
+          <RefreshCw
+            className={cn("h-3 w-3", treeQuery.isFetching && "animate-spin")}
+          />
+        </button>
+        <button
+          type="button"
+          title={t("chat.tree.close")}
+          aria-label={t("chat.tree.close")}
+          onClick={onClose}
+          className="rounded-md p-1 text-slate-500 transition hover:bg-white/[0.06] hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45"
+        >
+          <X className="h-3 w-3" />
+        </button>
+      </div>
+
+      <div className="max-h-64 overflow-y-auto px-1.5 pb-2">
+        {treeQuery.isPending ? (
+          <p className="px-1.5 py-3 text-micro text-slate-600">
+            {t("chat.tree.loading")}
+          </p>
+        ) : treeQuery.isError ? (
+          <div role="alert" className="space-y-1.5 px-1.5 py-2">
+            <p className="text-micro text-rose">
+              {t("chat.tree.loadFailed", {
+                message:
+                  treeQuery.error instanceof Error
+                    ? treeQuery.error.message
+                    : String(treeQuery.error),
+              })}
+            </p>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => void treeQuery.refetch()}
+            >
+              {t("chat.tree.retry")}
+            </Button>
+          </div>
+        ) : rows.length === 0 ? (
+          <p className="px-1.5 py-3 text-micro text-slate-600">
+            {t("chat.tree.empty")}
+          </p>
+        ) : (
+          <ul role="tree" aria-label={t("chat.tree.title")}>
+            {rows.map(({ node, depth }) => {
+              const isActive = node.id === activeId;
+              return (
+                <li
+                  key={node.id}
+                  role="treeitem"
+                  aria-level={depth + 1}
+                  aria-selected={isActive}
+                  data-depth={depth}
+                  data-active={isActive ? "true" : undefined}
+                  className="relative"
+                >
+                  {depth > 0 ? (
+                    <>
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute bottom-0 top-0 w-px bg-line"
+                        style={{ left: (depth - 1) * 16 + 9 }}
+                      />
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute h-px w-2 bg-line"
+                        style={{ left: (depth - 1) * 16 + 9, top: "50%" }}
+                      />
+                    </>
+                  ) : null}
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => selectNode(node)}
+                    title={node.preview}
+                    style={{ paddingLeft: 8 + depth * 16 }}
+                    className={cn(
+                      "group flex w-full min-w-0 items-center gap-1.5 rounded-md py-1 pr-1.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45 disabled:cursor-not-allowed disabled:opacity-50",
+                      isActive
+                        ? "bg-accent/10 text-accent-soft"
+                        : "text-slate-400 hover:bg-white/[0.05] hover:text-slate-200",
+                    )}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "h-1.5 w-1.5 shrink-0 rounded-full bg-current",
+                        isActive ? "opacity-100" : "opacity-40",
+                      )}
+                    />
+                    <span className="min-w-0 flex-1 truncate text-meta">
+                      {node.preview || t("chat.tree.noPreview")}
+                    </span>
+                    <span className="shrink-0 font-mono text-tiny uppercase text-slate-600">
+                      {node.kind}
+                      {node.role ? ` · ${node.role}` : ""}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      <Modal
+        open={Boolean(target)}
+        onOpenChange={(next) => {
+          if (!next) closeDialog();
+        }}
+        title={t("chat.tree.confirmTitle")}
+        description={t("chat.tree.confirmDesc")}
+        footer={
+          <>
+            <Button size="sm" variant="ghost" onClick={closeDialog}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={switchMutation.isPending}
+              onClick={confirmSwitch}
+            >
+              {t("chat.tree.confirm")}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <div className="rounded-lg border border-line bg-ink-950/60 px-3 py-2">
+            <div className="truncate text-xs text-slate-200">
+              {target?.preview || t("chat.tree.noPreview")}
+            </div>
+            <div className="mt-1 font-mono text-tiny uppercase text-slate-500">
+              {target?.kind}
+              {target?.role ? ` · ${target.role}` : ""}
+            </div>
+          </div>
+          <label className="flex cursor-pointer items-start gap-2 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={summary}
+              onChange={(event) => setSummary(event.target.checked)}
+              className="mt-0.5 accent-[var(--color-accent)]"
+            />
+            <span>
+              <span className="block">{t("chat.tree.summaryToggle")}</span>
+              <span className="mt-0.5 block text-tiny text-slate-500">
+                {t("chat.tree.summaryHint")}
+              </span>
+            </span>
+          </label>
+          {switchError ? (
+            <p role="alert" className="text-micro text-rose">
+              {switchError}
+            </p>
+          ) : null}
+        </div>
+      </Modal>
+    </section>
+  );
+}
