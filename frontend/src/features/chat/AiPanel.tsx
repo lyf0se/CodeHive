@@ -394,6 +394,10 @@ export function AiPanel({
     approvePlan,
   } = useChatSession(workspaceId, activePath);
 
+  // 当前会话身份：会话树切换的迟到回调据此判断是否仍然属于同一会话。
+  const sessionKey = `${workspaceId}:${conversationId ?? ""}`;
+  const sessionKeyRef = useRef(sessionKey);
+  sessionKeyRef.current = sessionKey;
 
   // Esc Esc 停止生成（与参考实现一致：两次 Esc 间隔小于 800ms）。
   useEffect(() => {
@@ -453,6 +457,8 @@ export function AiPanel({
     setOpenTabs([]);
     draftsRef.current = {};
     scrollPositionsRef.current = {};
+    // 切工作区后旧会话已失效，会话树入口一并收起。
+    setTreeOpen(false);
   }, [workspaceId]);
 
   const prevDraftKeyRef = useRef(draftKey);
@@ -946,6 +952,8 @@ export function AiPanel({
     draftsRef.current[currentKey] = input;
     scrollPositionsRef.current[currentKey] =
       scrollerRef.current?.scrollTop ?? 0;
+    // 新会话没有可导航的树，收起入口，避免后续会话自动弹出旧面板。
+    setTreeOpen(false);
     startNewSession();
   };
   const handleNewSessionRef = useRef(handleNewSession);
@@ -1171,12 +1179,21 @@ export function AiPanel({
 
       {treeOpen && conversationId ? (
         <ConversationTreePanel
+          // 会话变化时重置面板内部状态（确认框、摘要开关与错误提示）。
+          key={`${workspaceId}:${conversationId}`}
           workspaceId={workspaceId}
           conversationId={conversationId}
           open={open}
           disabled={pending}
+          isSessionCurrent={() =>
+            sessionKeyRef.current === `${workspaceId}:${conversationId}`
+          }
           onClose={() => setTreeOpen(false)}
-          onSwitched={(id) => void openConversation(id)}
+          onSwitched={(id) => {
+            // 双保险：父组件再次确认仍停留在发起切换的会话。
+            if (sessionKeyRef.current !== `${workspaceId}:${conversationId}`) return;
+            void openConversation(id);
+          }}
         />
       ) : null}
 

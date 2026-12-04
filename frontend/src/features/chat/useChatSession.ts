@@ -508,6 +508,10 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
         queryKey: ["context", workspaceId, done.conversation_id],
       });
       queryClient.invalidateQueries({ queryKey: ["tree", workspaceId] });
+      // 新回复可能产生新的树节点（含分支摘要），完成后刷新会话树。
+      queryClient.invalidateQueries({
+        queryKey: ["conversation-tree", workspaceId, done.conversation_id],
+      });
       queryClient.invalidateQueries({ queryKey: ["file", workspaceId] });
       queryClient.invalidateQueries({ queryKey: ["symbols", workspaceId] });
       queryClient.invalidateQueries({ queryKey: ["files", workspaceId] });
@@ -928,7 +932,11 @@ export function useChatSession(workspaceId?: string, activePath?: string) {
 
   const openConversation = async (id: string): Promise<boolean> => {
     if (!workspaceId) return false;
-    if (pending) return false;
+    if (pending) {
+      // 不静默吞掉刷新请求：告知用户本回合结束后再切换/刷新。
+      toast.info(t("chat.switchWhileRunning"));
+      return false;
+    }
     // 只有真正执行会话切换时才清空上一轮的提示条；pending 期间误点历史项
     // 会被上面的守卫拒绝，不能顺带擦除仍在运行回合的压缩/重试提示。
     setCompaction(null);
