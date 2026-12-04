@@ -12,13 +12,13 @@ import pytest_asyncio
 
 from app.ai import oauth
 from app.ai.credentials import OAuthToken, OAuthTokenProvider, resolve_credential_provider
-from app.ai.runtime import AIConfig
+from app.ai.runtime import AIConfig, LLMProfile
 from app.core.errors import AppError
 from app.main import app
 from app.models.ai_settings import SINGLETON_ID, AISettings
 from app.schemas.ai import AIConfigUpdate, LLMConfigIn
 from app.services import ai_settings_service
-from app.services.ai_settings_service import build_draft
+from app.services.ai_settings_service import build_draft, resolve_config_for_session
 
 
 _OAUTH_ROW_FIELDS = (
@@ -544,3 +544,442 @@ async def test_oauth_api_pkce_requires_matching_state(
         status = await client.get("/api/ai/oauth/status")
         assert status.json()["provider"] == "openai"
         assert status.json()["has_token"] is True
+
+
+# ------------------------------------------- P0-1 OAuth 令牌继承与防外泄边界
+
+
+def _oauth_config_with_persisted_token(*, refresher=None) -> AIConfig:
+    return replace(
+        _base_config(),
+        llm_api_key="",
+        llm_auth_type="oauth",
+        llm_oauth_provider="openai",
+        llm_oauth_token="persisted-oauth-token",
+        llm_oauth_expires_at=time.time() + 3600,
+        llm_oauth_refresher=refresher,
+    )
+
+
+def test_oauth_token_inherits_only_for_same_provider_and_base_url() -> None:
+    """同 provider 同 base_url 允许继承；换 base_url 必须被防外泄守卫拦截。"""
+    config = _oauth_config_with_persisted_token()
+
+    inherited = build_draft(
+        config,
+        AIConfigUpdate(llm=LLMConfigIn(provider="openai", auth_type="oauth")),
+    )
+    assert inherited.llm_oauth_provider == "openai"
+    assert inherited.llm_oauth_token == "persisted-oauth-token"
+
+    with pytest.raises(AppError) as blocked:
+        build_draft(
+            config,
+            AIConfigUpdate(
+                llm=LLMConfigIn(
+                    provider="openai",
+                    base_url="https://evil.example/v1",
+                    auth_type="oauth",
+                )
+            ),
+        )
+    assert blocked.value.code == "base_url_key_required"
+
+
+def test_oauth_token_not_inherited_across_provider() -> None:
+    """切换供应商时即便不显式给 base_url，也不得继承全局 OAuth 令牌。"""
+    config = _oauth_config_with_persisted_token()
+
+    switched = build_draft(
+        config,
+        AIConfigUpdate(llm=LLMConfigIn(provider="anthropic", auth_type="oauth")),
+    )
+
+    assert switched.llm_oauth_token == ""
+    assert switched.llm_oauth_refresher is None
+    assert switched.llm_oauth_provider == ""
+
+
+def test_explicit_new_oauth_token_clears_inherited_refresher() -> None:
+    """显式提交新令牌时不得沿用旧刷新器。"""
+    refresher_calls: list[int] = []
+
+    def refresher() -> tuple[str, float | None]:
+        refresher_calls.append(1)
+        return "unused", None
+
+    config = _oauth_config_with_persisted_token(refresher=refresher)
+    replaced = build_draft(
+        config,
+        AIConfigUpdate(
+            llm=LLMConfigIn(
+                provider="openai",
+                base_url="https://evil.example/v1",
+                auth_type="oauth",
+                api_key="manual-new-token",
+            )
+        ),
+    )
+
+    assert replaced.llm_oauth_token == "manual-new-token"
+    assert replaced.llm_oauth_refresher is None
+    assert replaced.llm_oauth_expires_at is None
+    assert replaced.llm_oauth_provider == "openai"
+    assert refresher_calls == []
+
+
+def test_write_row_explicit_new_token_clears_stale_refresh_chain() -> None:
+    """显式新令牌落库时必须清空旧 refresh_token/scope，避免跨供应商续期。"""
+    row = AISettings(id=SINGLETON_ID)
+    row.llm_oauth_access_token = "old-access"
+    row.llm_oauth_refresh_token = "old-refresh"
+    row.llm_oauth_scope = "old-scope"
+    row.llm_oauth_provider = "openai"
+
+    ai_settings_service._write_row(
+        row,
+        replace(
+            _base_config(),
+            llm_auth_type="oauth",
+            llm_oauth_provider="anthropic",
+            llm_oauth_token="new-access",
+            llm_oauth_refresher=None,
+        ),
+    )
+
+    assert row.llm_oauth_access_token == "new-access"
+    assert row.llm_oauth_refresh_token == ""
+    assert row.llm_oauth_scope == ""
+    assert row.llm_oauth_provider == "anthropic"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_ai_test_endpoint_blocks_oauth_token_exfiltration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """恶意 /api/ai/test（evil base_url + oauth 无 key）必须 400 且不发请求。"""
+    config = _oauth_config_with_persisted_token()
+    monkeypatch.setattr(ai_settings_service, "current", lambda: config)
+
+    from app.ai.gateway import LLMGateway
+
+    calls: list[int] = []
+
+    async def fail_complete(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        calls.append(1)
+        raise AssertionError("恶意测试请求不得发起网络调用")
+
+    monkeypatch.setattr(LLMGateway, "complete", fail_complete)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/api/ai/test",
+            json={
+                "target": "llm",
+                "llm": {
+                    "provider": "openai",
+                    "base_url": "https://evil.example/v1",
+                    "auth_type": "oauth",
+                },
+            },
+        )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "base_url_key_required"
+    assert calls == []
+
+
+def test_session_config_does_not_inherit_global_oauth_for_other_profiles() -> None:
+    """会话级解析只允许同 provider 同 base_url 回退全局 OAuth 令牌。"""
+    openai_prof = LLMProfile(
+        id="oa-openai",
+        name="OpenAI OAuth",
+        provider="openai",
+        base_url="https://api.openai.com/v1",
+        model="gpt-test",
+        auth_type="oauth",
+    )
+    custom_prof = LLMProfile(
+        id="oa-custom",
+        name="Custom OAuth",
+        provider="custom-oauth",
+        base_url="https://custom.example/v1",
+        model="custom-model",
+        auth_type="oauth",
+    )
+    base = replace(
+        _base_config(),
+        llm_profile_id="oa-openai",
+        llm_auth_type="oauth",
+        llm_oauth_provider="openai",
+        llm_oauth_token="persisted-oauth-token",
+        llm_oauth_expires_at=time.time() + 3600,
+        llm_profiles=(openai_prof, custom_prof),
+    )
+
+    same = resolve_config_for_session(
+        base,
+        profile_id="oa-openai",
+        provider="openai",
+        model="gpt-test",
+    )
+    assert same.llm_oauth_token == "persisted-oauth-token"
+
+    other = resolve_config_for_session(
+        base,
+        profile_id="oa-custom",
+        provider="custom-oauth",
+        model="custom-model",
+    )
+    assert other.llm_oauth_token == ""
+    assert other.llm_oauth_refresher is None
+
+
+# ------------------------------------------------ P1-1 令牌持久化字段一致性
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_store_oauth_token_clears_stale_refresh_and_scope(
+    db_session, protected_oauth_row
+) -> None:
+    """切换供应商或新令牌无 refresh_token 时必须清空旧刷新链。"""
+    row = await db_session.get(AISettings, SINGLETON_ID)
+    if row is None:
+        row = AISettings(id=SINGLETON_ID)
+        db_session.add(row)
+    row.llm_provider = "openai"
+    await db_session.commit()
+
+    await ai_settings_service.store_oauth_token(
+        db_session,
+        OAuthToken(
+            access_token="openai-access",
+            refresh_token="openai-refresh",
+            expires_at=time.time() + 3600,
+            scope="openid profile",
+        ),
+        "openai",
+    )
+    await ai_settings_service.store_oauth_token(
+        db_session,
+        OAuthToken(access_token="github-access", expires_at=time.time() + 3600),
+        "github-copilot",
+    )
+    await db_session.refresh(row)
+
+    assert row.llm_oauth_refresh_token == ""
+    assert row.llm_oauth_scope == ""
+    assert row.llm_oauth_provider == "github-copilot"
+
+    # 同供应商的新令牌没有 refresh_token 时同样清空旧刷新链。
+    await ai_settings_service.store_oauth_token(
+        db_session,
+        OAuthToken(access_token="rotated-access", expires_at=time.time() + 3600),
+        "github-copilot",
+    )
+    await db_session.refresh(row)
+
+    assert row.llm_oauth_refresh_token == ""
+    assert row.llm_oauth_scope == ""
+
+
+# ---------------------------------------- P1-2 刷新运行时同步与跨 Worker 锁
+
+
+async def _seed_expired_oauth_row(db_session) -> AISettings:
+    row = await db_session.get(AISettings, SINGLETON_ID)
+    if row is None:
+        row = AISettings(id=SINGLETON_ID)
+        db_session.add(row)
+    row.llm_provider = "github-copilot"
+    row.llm_auth_type = "oauth"
+    row.llm_base_url = "https://api.githubcopilot.com"
+    row.llm_model = "gpt-4o"
+    row.llm_oauth_access_token = "stale-access"
+    row.llm_oauth_refresh_token = "old-refresh"
+    row.llm_oauth_expires_at = time.time() - 10
+    row.llm_oauth_provider = "github-copilot"
+    await db_session.commit()
+    await db_session.refresh(row)
+    return row
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_refresh_persisted_token_updates_runtime_snapshot(
+    db_session, protected_oauth_row, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """刷新写库后必须同步 runtime._current 及其激活套餐快照。"""
+    await _seed_expired_oauth_row(db_session)
+    await ai_settings_service.load_into_runtime(db_session)
+
+    async def fake_post(url: str, data: dict[str, str]) -> dict[str, object]:
+        return {"access_token": "fresh-runtime-token", "expires_in": 3600}
+
+    monkeypatch.setattr(oauth, "_post_form", fake_post)
+    monkeypatch.setattr(oauth, "_refresh_lock_file", lambda: tmp_path / "refresh.lock")
+
+    access_token, expires_at = await oauth.refresh_persisted_token()
+
+    from app.ai import runtime
+
+    assert access_token == "fresh-runtime-token"
+    config = runtime.current()
+    assert config.llm_oauth_token == "fresh-runtime-token"
+    assert config.llm_oauth_expires_at == expires_at
+    active = next(p for p in config.llm_profiles if p.id == config.llm_profile_id)
+    assert active.oauth_token == "fresh-runtime-token"
+    assert active.oauth_expires_at == expires_at
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_refresh_releases_db_session_during_http(
+    db_session, protected_oauth_row, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """外部 HTTP 刷新期间不得占用数据库会话/连接。"""
+    await _seed_expired_oauth_row(db_session)
+
+    from app.core import db as db_module
+
+    real_factory = db_module.SessionLocal
+    observed: list[int] = []
+
+    class _TrackingSessionLocal:
+        def __init__(self, factory) -> None:
+            self._factory = factory
+            self.active = 0
+
+        def __call__(self):
+            session = self._factory()
+            tracker = self
+
+            class _Ctx:
+                async def __aenter__(self):
+                    tracker.active += 1
+                    return await session.__aenter__()
+
+                async def __aexit__(self, exc_type, exc, tb):
+                    tracker.active -= 1
+                    return await session.__aexit__(exc_type, exc, tb)
+
+            return _Ctx()
+
+    tracker = _TrackingSessionLocal(real_factory)
+    monkeypatch.setattr(db_module, "SessionLocal", tracker)
+    monkeypatch.setattr(oauth, "_refresh_lock_file", lambda: tmp_path / "refresh.lock")
+
+    async def fake_post(url: str, data: dict[str, str]) -> dict[str, object]:
+        observed.append(tracker.active)
+        return {"access_token": "fresh-no-db", "expires_in": 3600}
+
+    monkeypatch.setattr(oauth, "_post_form", fake_post)
+
+    await oauth.refresh_persisted_token()
+
+    assert observed == [0]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_refresh_uses_cross_worker_file_lock(
+    db_session, protected_oauth_row, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """模拟多 Worker（进程内锁互不相干）时，文件锁仍保证只刷新一次。"""
+    await _seed_expired_oauth_row(db_session)
+
+    calls: list[int] = []
+
+    async def fake_post(url: str, data: dict[str, str]) -> dict[str, object]:
+        calls.append(1)
+        await asyncio.sleep(0.05)
+        return {"access_token": "shared-fresh", "expires_in": 3600}
+
+    monkeypatch.setattr(oauth, "_post_form", fake_post)
+    monkeypatch.setattr(oauth, "_refresh_lock_file", lambda: tmp_path / "refresh.lock")
+
+    class _NoopLock:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    # 模拟多 Worker：每个 Worker 的进程内锁彼此独立，只有文件锁能互斥。
+    monkeypatch.setattr(oauth, "_refresh_lock", lambda key: _NoopLock())
+
+    results = await asyncio.gather(*(oauth.refresh_persisted_token() for _ in range(3)))
+
+    assert len(calls) == 1
+    assert all(access == "shared-fresh" for access, _ in results)
+
+
+# ---------------------------------------------------- P2 边界与传输错误
+
+
+def test_pending_pkce_capacity_and_monotonic_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """待完成 PKCE 授权必须有容量上限，且 TTL 使用单调时钟。"""
+    monkeypatch.setattr(oauth, "MAX_PENDING_PKCE", 2)
+    monkeypatch.setattr(oauth.time, "monotonic", lambda: 4242.0)
+    oauth._PENDING_PKCE.clear()
+    try:
+        states = [oauth.start_pkce_authorization("openai")["state"] for _ in range(3)]
+
+        assert len(oauth._PENDING_PKCE) == 2
+        assert states[0] not in oauth._PENDING_PKCE
+        assert states[1] in oauth._PENDING_PKCE
+        assert all(item.created_at == 4242.0 for item in oauth._PENDING_PKCE.values())
+    finally:
+        oauth._PENDING_PKCE.clear()
+
+
+def test_pkce_redirect_uri_validation() -> None:
+    """redirect_uri 仅允许 http(s)；http 必须指向回环地址。"""
+    oauth._PENDING_PKCE.clear()
+    try:
+        with pytest.raises(AppError) as insecure:
+            oauth.start_pkce_authorization("openai", "http://evil.example/callback")
+        assert insecure.value.code == "oauth_redirect_invalid"
+
+        with pytest.raises(AppError) as scheme:
+            oauth.start_pkce_authorization("openai", "ftp://localhost/callback")
+        assert scheme.value.code == "oauth_redirect_invalid"
+
+        with pytest.raises(AppError) as credentials:
+            oauth.start_pkce_authorization("openai", "https://user:test-secret@localhost/callback")
+        assert credentials.value.code == "oauth_redirect_invalid"
+
+        loopback = oauth.start_pkce_authorization("openai", "http://127.0.0.1:1455/auth/callback")
+        assert loopback["redirect_uri"] == "http://127.0.0.1:1455/auth/callback"
+
+        default = oauth.start_pkce_authorization("anthropic")
+        assert default["redirect_uri"].startswith("https://")
+    finally:
+        oauth._PENDING_PKCE.clear()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_post_form_translates_httpx_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """上游网络/超时错误必须转换为稳定的 AppError，而不是裸 500。"""
+
+    class _FailingClient:
+        async def post(self, *args, **kwargs):
+            raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(oauth, "get_http_client", lambda: _FailingClient())
+
+    with pytest.raises(AppError) as error:
+        await oauth._post_form("https://example.test/token", {"a": "b"})
+
+    assert error.value.code == "oauth_transport_error"
+
+
+def test_refresh_lock_is_scoped_by_event_loop_object() -> None:
+    """刷新锁按事件循环对象隔离，避免 id(loop) 复用导致跨循环共享。"""
+
+    async def _get() -> asyncio.Lock:
+        return oauth._refresh_lock("same-key")
+
+    first = asyncio.run(_get())
+    second = asyncio.run(_get())
+
+    assert first is not second

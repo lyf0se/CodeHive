@@ -250,6 +250,7 @@ def config_from_row(row: AISettings) -> AIConfig:
         llm_profile_id=active_id,
         llm_profiles=stored_profiles,
         hidden_picker_models=hidden_picker_models,
+        llm_oauth_provider=str(getattr(row, "llm_oauth_provider", "") or "").strip(),
         llm_oauth_token=oauth_access_token,
         llm_oauth_expires_at=oauth_expires_at,
         llm_oauth_refresher=oauth_refresher,
@@ -272,10 +273,24 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
         # access token 随配置快照回写；refresh/scope/provider 由登录流程维护，
         # 保存其他设置时不能被空值覆盖，否则自动续期会失效。
         oauth_access = (config.llm_oauth_token or "").strip()
+        previous_access = (row.llm_oauth_access_token or "").strip()
+        # 显式提交了不同的新令牌：旧 refresh_token/scope 属于旧令牌，必须清空。
+        # 否则旧刷新令牌会被用于续期新令牌，甚至跨供应商发往错误端点。
+        explicit_new_token = bool(oauth_access) and oauth_access != previous_access
         row.llm_oauth_access_token = oauth_access
         row.llm_oauth_expires_at = config.llm_oauth_expires_at if oauth_access else None
+        if explicit_new_token:
+            row.llm_oauth_refresh_token = ""
+            row.llm_oauth_scope = ""
+            row.llm_oauth_provider = (config.llm_oauth_provider or "").strip() or (
+                row.llm_provider or ""
+            ).strip()
+        elif oauth_access:
+            row.llm_oauth_provider = (config.llm_oauth_provider or "").strip() or (
+                row.llm_oauth_provider or ""
+            ).strip()
         # 显式清空访问令牌且没有刷新器时，视为登出并清掉整套令牌。
-        if not oauth_access and config.llm_oauth_refresher is None:
+        elif config.llm_oauth_refresher is None:
             row.llm_oauth_refresh_token = ""
             row.llm_oauth_scope = ""
             row.llm_oauth_provider = ""
@@ -518,11 +533,40 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         if data.api_key is None
         else data.api_key.strip()
     )
+    resolved_provider = preset.id if preset is not None else provider_id
+    fallback_auth = existing_prof.auth_type if existing_prof is not None else config.llm_auth_type
+    auth_type = _normalize_auth_type(
+        data.auth_type,
+        fallback=fallback_auth,
+        strict=True,
+    )
+    # OAuth 持久化令牌只属于登录时的 provider + base_url；目标任一变化都不得
+    # 继承，否则 /api/ai/test 这类“演练”请求可把真实令牌发往任意主机。
+    oauth_provider_stored = (config.llm_oauth_provider or "").strip()
+    oauth_base_stored = (config.llm_base_url or "").strip().rstrip("/")
+    oauth_inheritable = (
+        auth_type == "oauth"
+        and bool(oauth_provider_stored)
+        and resolved_provider == oauth_provider_stored
+        and base_url == oauth_base_stored
+    )
+    # 防外泄守卫：OAuth 令牌/刷新器同样是敏感凭据，换 base_url 时必须显式给新 key。
+    stored_oauth_secret = ""
+    if auth_type == "oauth":
+        if existing_prof is not None and existing_prof.oauth_token:
+            stored_oauth_secret = existing_prof.oauth_token
+        elif config.llm_oauth_token:
+            stored_oauth_secret = config.llm_oauth_token
+        elif (
+            existing_prof is not None and existing_prof.oauth_refresher is not None
+        ) or config.llm_oauth_refresher is not None:
+            # 刷新器本身就能换出新令牌，同样视为敏感凭据。
+            stored_oauth_secret = "<oauth-refresher>"
     _require_key_for_base_url_change(
         old_base_url=stored_base_for_check,
         new_base_url=base_url,
         key_provided=data.api_key is not None,
-        stored_key=stored_key_for_check,
+        stored_key=stored_key_for_check or stored_oauth_secret,
         label="LLM",
     )
     temperature = existing_prof.temperature if existing_prof is not None else config.llm_temperature
@@ -531,30 +575,35 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
     max_tokens = existing_prof.max_tokens if existing_prof is not None else config.llm_max_tokens
     if data.max_tokens is not None:
         max_tokens = min(32768, max(64, int(data.max_tokens)))
-    fallback_auth = existing_prof.auth_type if existing_prof is not None else config.llm_auth_type
-    auth_type = _normalize_auth_type(
-        data.auth_type,
-        fallback=fallback_auth,
-        strict=True,
-    )
-    # OAuth 令牌来源优先级：显式提交的密钥 > 该套餐已持久化令牌 > 当前全局令牌。
+    # OAuth 令牌来源：显式提交的新令牌 > 同一 provider/base_url 下的持久化令牌。
     # 显式传空字符串表示清空；不再把 api_key 当作 oauth 模式的隐式回退。
+    # 显式新令牌与旧刷新链无关，因此不继承 oauth_refresher。
     oauth_token = ""
     oauth_expires_at: float | None = None
     oauth_refresher: Any = None
+    oauth_provider = "" if auth_type == "oauth" else (config.llm_oauth_provider or "")
     if auth_type == "oauth":
         if data.api_key is not None:
             oauth_token = data.api_key.strip()
-        else:
-            profile_token = existing_prof.oauth_token if existing_prof is not None else ""
+            oauth_provider = resolved_provider if oauth_token else ""
+        elif oauth_inheritable:
+            # 套餐自己的令牌也只在该套餐的 provider/base_url 与目标一致时可用；
+            # 否则（例如 profile_id 指向别的供应商档案）回退全局令牌。
+            profile_matches_target = (
+                existing_prof is not None
+                and existing_prof.provider == resolved_provider
+                and existing_prof.base_url == base_url
+            )
+            profile_token = existing_prof.oauth_token if profile_matches_target else ""
             if profile_token:
                 oauth_token = profile_token
                 oauth_expires_at = existing_prof.oauth_expires_at if existing_prof else None
                 oauth_refresher = existing_prof.oauth_refresher if existing_prof else None
-            elif existing_prof is None or same_provider_as_active:
+            else:
                 oauth_token = config.llm_oauth_token
                 oauth_expires_at = config.llm_oauth_expires_at
                 oauth_refresher = config.llm_oauth_refresher
+            oauth_provider = oauth_provider_stored
     fallback_proto = existing_prof.protocol if existing_prof is not None else config.llm_protocol
     protocol = normalize_protocol(data.protocol or fallback_proto)
     role_models = (
@@ -563,7 +612,6 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         else normalize_role_models(data.role_models)
     )
 
-    resolved_provider = preset.id if preset is not None else provider_id
     resolved_profile_id = requested_profile_id or (
         existing_prof.id if existing_prof is not None else resolved_provider
     )
@@ -644,6 +692,7 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         role_models=role_models,
         llm_profile_id=resolved_profile_id,
         llm_profiles=updated_profiles,
+        llm_oauth_provider=oauth_provider,
         llm_oauth_token=oauth_token,
         llm_oauth_expires_at=oauth_expires_at,
         llm_oauth_refresher=oauth_refresher,
@@ -731,6 +780,7 @@ def build_draft(config: AIConfig, payload: AIConfigUpdate) -> AIConfig:
                 llm_temperature=first.temperature,
                 llm_max_tokens=first.max_tokens,
                 llm_thinking_level=first.thinking_level,
+                llm_oauth_provider=first.provider if first.auth_type == "oauth" else "",
                 llm_oauth_token=first.oauth_token if first.auth_type == "oauth" else "",
                 llm_oauth_expires_at=(
                     first.oauth_expires_at if first.auth_type == "oauth" else None
@@ -748,6 +798,7 @@ def build_draft(config: AIConfig, payload: AIConfigUpdate) -> AIConfig:
                 llm_model="",
                 llm_api_key="",
                 llm_thinking_level="off",
+                llm_oauth_provider="",
                 llm_oauth_token="",
                 llm_oauth_expires_at=None,
                 llm_oauth_refresher=None,
@@ -935,11 +986,12 @@ async def store_oauth_token(
         row = AISettings(id=SINGLETON_ID)
         session.add(row)
     row.llm_oauth_access_token = token.access_token
-    if token.refresh_token:
-        row.llm_oauth_refresh_token = token.refresh_token
+    # 刷新令牌与 scope 必须与本次登录结果严格一致：新令牌没有 refresh_token
+    # 时必须清空旧值，否则切换供应商（如 OpenAI → GitHub）后会把旧供应商的
+    # 刷新令牌发往新供应商的 token 端点。
+    row.llm_oauth_refresh_token = token.refresh_token
     row.llm_oauth_expires_at = token.expires_at
-    if token.scope:
-        row.llm_oauth_scope = token.scope
+    row.llm_oauth_scope = token.scope
     row.llm_oauth_provider = str(provider or "").strip()
     await session.commit()
     # commit 会过期 ORM 属性；先显式刷新，避免 config_from_row 在同步上下文
@@ -1033,19 +1085,23 @@ def resolve_config_for_session(
     raw_thinking = thinking_level if thinking_level is not None else hit.thinking_level
     clamped = clamp_thinking_level(hit.capabilities, raw_thinking)
     if eff_auth == "oauth":
-        # 会话级 oauth 路由必须把持久化令牌与刷新器一并带过去，否则
-        # credential provider 会因为没有令牌而明确报错。
-        oauth_token = (
-            matched_prof.oauth_token if matched_prof is not None else ""
-        ) or base.llm_oauth_token
-        oauth_expires_at = (
-            matched_prof.oauth_expires_at
-            if matched_prof is not None and matched_prof.oauth_expires_at is not None
-            else base.llm_oauth_expires_at
+        # 套餐自己的令牌（仅当前激活套餐在内存中携带）优先；全局令牌只在
+        # 目标 provider 与 base_url 都与登录时完全一致时才允许回退继承，
+        # 禁止任意 oauth 档案复用已登录令牌（否则可被路由到任意主机）。
+        oauth_token = matched_prof.oauth_token if matched_prof is not None else ""
+        oauth_expires_at = matched_prof.oauth_expires_at if matched_prof is not None else None
+        oauth_refresher = matched_prof.oauth_refresher if matched_prof is not None else None
+        target_base_url = (hit.base_url or base.llm_base_url or "").strip().rstrip("/")
+        oauth_provider_stored = (base.llm_oauth_provider or "").strip()
+        inheritable = (
+            bool(oauth_provider_stored)
+            and hit.provider == oauth_provider_stored
+            and target_base_url == (base.llm_base_url or "").strip().rstrip("/")
         )
-        oauth_refresher = (
-            matched_prof.oauth_refresher if matched_prof is not None else None
-        ) or base.llm_oauth_refresher
+        if not oauth_token and oauth_refresher is None and inheritable:
+            oauth_token = base.llm_oauth_token
+            oauth_expires_at = base.llm_oauth_expires_at
+            oauth_refresher = base.llm_oauth_refresher
     else:
         oauth_token = ""
         oauth_expires_at = None
@@ -1082,6 +1138,12 @@ def resolve_config_for_session(
         llm_thinking_level=clamped,
         llm_context_tokens=hit.capabilities.context_window,
         llm_max_output_tokens=hit.capabilities.max_output_tokens,
+        # 有本次路由实际使用的令牌时记录其 provider，便于诊断与后续继承判断。
+        llm_oauth_provider=(
+            hit.provider
+            if (oauth_token or oauth_refresher is not None)
+            else base.llm_oauth_provider
+        ),
         llm_oauth_token=oauth_token,
         llm_oauth_expires_at=oauth_expires_at,
         llm_oauth_refresher=oauth_refresher,

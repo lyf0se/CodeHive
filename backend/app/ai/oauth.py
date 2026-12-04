@@ -13,22 +13,31 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import ipaddress
 import os
 import secrets
+import tempfile
 import threading
 import time
+import weakref
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
+
+import httpx
 
 from app.ai.credentials import OAUTH_REFRESH_SKEW_S, OAuthToken, TokenRefresher
 from app.ai.http import get_http_client
+from app.core.config import settings
 from app.core.errors import AppError
 
 OAuthFlow = Literal["pkce", "device_code"]
 
 # PKCE state 在进程内的有效期：覆盖用户在浏览器完成授权所需时间。
 PKCE_STATE_TTL_S = 600.0
+# 进程内待完成授权数量上限：防止匿名请求无限调用 pkce/start 撑爆内存。
+MAX_PENDING_PKCE = 256
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,7 +69,11 @@ class DevicePollResult:
 
 @dataclass(frozen=True, slots=True)
 class PendingPkceAuthorization:
-    """一次待完成的 PKCE 授权（以 state 为一次性句柄）。"""
+    """一次待完成的 PKCE 授权（以 state 为一次性句柄）。
+
+    ``created_at`` 使用 ``time.monotonic()``：TTL 判断只关心时长，
+    不受系统时钟回拨/校时影响。
+    """
 
     provider: str
     code_verifier: str
@@ -88,9 +101,16 @@ def _purge_expired_pkce(now: float) -> None:
 def _remember_pkce_state(
     state: str, *, provider: str, code_verifier: str, redirect_uri: str
 ) -> None:
-    now = time.time()
+    now = time.monotonic()
     with _PENDING_PKCE_LOCK:
         _purge_expired_pkce(now)
+        # 达到容量上限时淘汰最早创建的条目（dict 保持插入顺序），
+        # 保证内存占用有界；被淘汰的 state 会在 exchange 时按无效处理。
+        while len(_PENDING_PKCE) >= MAX_PENDING_PKCE:
+            oldest_state = next(iter(_PENDING_PKCE), None)
+            if oldest_state is None:
+                break
+            _PENDING_PKCE.pop(oldest_state, None)
         _PENDING_PKCE[state] = PendingPkceAuthorization(
             provider=provider,
             code_verifier=code_verifier,
@@ -104,7 +124,7 @@ def _consume_pkce_state(state: str, provider: str) -> PendingPkceAuthorization:
     key = str(state or "").strip()
     if not key:
         raise AppError(400, "oauth_state_missing", "PKCE 回调缺少 state 参数")
-    now = time.time()
+    now = time.monotonic()
     with _PENDING_PKCE_LOCK:
         _purge_expired_pkce(now)
         pending = _PENDING_PKCE.pop(key, None)
@@ -218,6 +238,48 @@ def build_pkce_authorize_url(
     return f"{spec.authorize_url}?{urlencode(params)}"
 
 
+def _is_loopback_host(host: str) -> bool:
+    cleaned = (host or "").strip().rstrip(".").lower()
+    if cleaned == "localhost" or cleaned.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(cleaned).is_loopback
+    except ValueError:
+        return False
+
+
+def _validate_redirect_uri(value: str) -> str:
+    """校验 PKCE redirect_uri：仅允许 http(s)，且 http 必须指向回环地址。
+
+    授权码最终会回传到该地址；允许任意明文 http 远端地址会把授权码暴露在
+    网络链路上。HTTPS 远端地址（如 Anthropic 官方回调）与本地回环 http
+    （桌面 CLI 的 localhost 回调）是仅有的两种安全形态。
+    """
+    candidate = str(value or "").strip()
+    if not candidate:
+        raise AppError(400, "oauth_redirect_missing", "PKCE 流程需要 redirect_uri")
+    parsed = urlparse(candidate)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise AppError(
+            400,
+            "oauth_redirect_invalid",
+            "redirect_uri 必须是 http(s) 地址",
+        )
+    if parsed.username or parsed.password:
+        raise AppError(
+            400,
+            "oauth_redirect_invalid",
+            "redirect_uri 不能内嵌用户名或密码",
+        )
+    if parsed.scheme == "http" and not _is_loopback_host(parsed.hostname or ""):
+        raise AppError(
+            400,
+            "oauth_redirect_invalid",
+            "http 协议的 redirect_uri 仅允许回环地址（localhost / 127.0.0.1 / ::1）",
+        )
+    return candidate
+
+
 def start_pkce_authorization(provider_id: str, redirect_uri: str = "") -> dict[str, Any]:
     """发起 PKCE 授权：返回授权 URL、state 与本地保存的 code_verifier。"""
     spec = get_oauth_provider(provider_id)
@@ -227,9 +289,7 @@ def start_pkce_authorization(provider_id: str, redirect_uri: str = "") -> dict[s
             "oauth_flow_unsupported",
             f"供应商 {spec.id} 不支持 PKCE 授权码流程",
         )
-    redirect = (redirect_uri or spec.redirect_uri).strip()
-    if not redirect:
-        raise AppError(400, "oauth_redirect_missing", "PKCE 流程需要 redirect_uri")
+    redirect = _validate_redirect_uri(redirect_uri or spec.redirect_uri)
     verifier, challenge = generate_pkce_pair()
     state = secrets.token_urlsafe(24)
     # 服务端保存 state→(provider, verifier, redirect_uri)，exchange 时一次性校验，
@@ -268,7 +328,15 @@ async def _post_form(url: str, data: dict[str, str]) -> dict[str, Any]:
         "Accept": "application/json",
         "Content-Type": "application/x-www-form-urlencoded",
     }
-    response = await get_http_client().post(url, data=data, headers=headers, timeout=30.0)
+    try:
+        response = await get_http_client().post(url, data=data, headers=headers, timeout=30.0)
+    except httpx.HTTPError as exc:
+        # 网络/代理/超时错误统一转换为稳定的 502，避免泄漏底层堆栈导致 500。
+        raise AppError(
+            502,
+            "oauth_transport_error",
+            "OAuth 端点请求失败，请检查网络或代理配置",
+        ) from exc
     try:
         payload = response.json()
     except ValueError as exc:
@@ -471,60 +539,227 @@ async def exchange_pkce_code(
 # ------------------------------------------------------- 持久化令牌的刷新
 
 
-# 同一 (事件循环, 持久化行/Provider) 只允许一个刷新在飞，避免并发请求
-# 各自构造的 OAuthTokenProvider 同时刷新消耗一次性 refresh_token。
-# 注：键数量等于「事件循环 × Provider」组合数，单进程生产环境规模很小，
-# 暂不主动回收（复审建议留待后续按 loop 关闭钩子清理）。
-_REFRESH_LOCKS: dict[tuple[int, str], asyncio.Lock] = {}
+# 同一 (事件循环, 持久化行) 只允许一个刷新在飞，避免并发请求各自构造的
+# OAuthTokenProvider 同时刷新消耗一次性 refresh_token。键使用事件循环对象
+# 本身（WeakKeyDictionary）而不是 id(loop)：事件循环回收后 id 可能被新循环
+# 复用，会让两代循环误共享同一把 asyncio.Lock。
+_REFRESH_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
+    weakref.WeakKeyDictionary()
+)
 _REFRESH_LOCKS_GUARD = threading.Lock()
+
+# 跨 Worker（同机多进程）刷新锁的超时与陈旧判定；刷新 HTTP 超时为 30s，
+# 120s 未释放视为持锁进程已崩溃，允许后来者接管。
+_REFRESH_FILE_LOCK_TIMEOUT_S = 45.0
+_REFRESH_FILE_LOCK_STALE_S = 120.0
 
 
 def _refresh_lock(key: str) -> asyncio.Lock:
-    loop_key = (id(asyncio.get_running_loop()), key)
+    loop = asyncio.get_running_loop()
     with _REFRESH_LOCKS_GUARD:
-        lock = _REFRESH_LOCKS.get(loop_key)
+        per_loop = _REFRESH_LOCKS.get(loop)
+        if per_loop is None:
+            per_loop = {}
+            _REFRESH_LOCKS[loop] = per_loop
+        lock = per_loop.get(key)
         if lock is None:
             lock = asyncio.Lock()
-            _REFRESH_LOCKS[loop_key] = lock
+            per_loop[key] = lock
         return lock
 
 
-async def refresh_persisted_token() -> tuple[str, float | None]:
-    """从数据库读取持久化令牌并按需刷新（全局单飞 + 持锁后二次检查）。
+def _refresh_lock_file() -> Path:
+    """按数据库地址派生锁文件路径：不同实例互不影响，同实例多 Worker 共享。"""
+    digest = hashlib.sha256(settings.database_url.encode("utf-8")).hexdigest()[:20]
+    return Path(tempfile.gettempdir()) / f"codehive-oauth-refresh-{digest}.lock"
 
-    返回 ``(access_token, expires_at)``，供 OAuthTokenProvider 更新内存快照。
+
+class _RefreshFileLock:
+    """跨进程 OAuth 刷新互斥锁（O_CREAT|O_EXCL 原子创建锁文件）。
+
+    使用文件锁而不是 PostgreSQL advisory lock，是为了在外部 HTTP 刷新期间
+    不占用任何数据库连接；持锁进程崩溃时由 mtime 陈旧判定自动回收。
     """
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        timeout_s: float = _REFRESH_FILE_LOCK_TIMEOUT_S,
+        stale_s: float = _REFRESH_FILE_LOCK_STALE_S,
+    ) -> None:
+        self._path = path
+        self._timeout_s = timeout_s
+        self._stale_s = stale_s
+        self._fd: int | None = None
+
+    def acquire(self) -> None:
+        deadline = time.monotonic() + self._timeout_s
+        while True:
+            try:
+                fd = os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                self._discard_if_stale()
+                if time.monotonic() >= deadline:
+                    raise AppError(
+                        503,
+                        "oauth_refresh_busy",
+                        "OAuth 令牌刷新正在其他进程中执行，请稍后重试",
+                    ) from None
+                time.sleep(0.05)
+            else:
+                try:
+                    os.write(fd, f"{os.getpid()}:{time.time():.3f}".encode("ascii"))
+                finally:
+                    self._fd = fd
+                return
+
+    def _discard_if_stale(self) -> None:
+        try:
+            age = time.time() - self._path.stat().st_mtime
+        except FileNotFoundError:
+            return
+        except OSError:
+            return
+        if age <= self._stale_s:
+            return
+        try:
+            self._path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
+
+    def release(self) -> None:
+        fd, self._fd = self._fd, None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            self._path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
+
+
+def _sync_runtime_refreshed_token(
+    *,
+    provider: str,
+    old_access_token: str,
+    access_token: str,
+    expires_at: float | None,
+) -> None:
+    """刷新写库后同步进程内 ``runtime._current``，避免继续使用旧令牌/旧过期时间。"""
+    from app.ai.runtime import current, set_config
+
+    config = current()
+    updated_profiles = tuple(
+        replace(profile, oauth_token=access_token, oauth_expires_at=expires_at)
+        if (
+            profile.auth_type == "oauth"
+            and profile.provider == provider
+            and (profile.oauth_token == old_access_token or profile.id == config.llm_profile_id)
+        )
+        else profile
+        for profile in config.llm_profiles
+    )
+    set_config(
+        replace(
+            config,
+            llm_oauth_provider=provider or config.llm_oauth_provider,
+            llm_oauth_token=access_token,
+            llm_oauth_expires_at=expires_at,
+            llm_profiles=updated_profiles,
+        )
+    )
+
+
+async def _refresh_persisted_token_locked() -> tuple[str, float | None]:
+    """在进程内/跨进程刷新锁已持有的前提下执行刷新。"""
     from app.core.db import SessionLocal
     from app.models.ai_settings import SINGLETON_ID, AISettings
 
+    # 第一段短会话：只读取刷新所需快照，随后立即关闭，绝不在外部 HTTP 期间
+    # 占用数据库连接（连接池只有 5 条，登录刷新不应挤占业务请求）。
     async with SessionLocal() as session:
         row = await session.get(AISettings, SINGLETON_ID)
         if row is None:
             raise AppError(401, "oauth_token_missing", "尚未完成 OAuth 登录")
         provider = str(getattr(row, "llm_oauth_provider", "") or row.llm_provider or "").strip()
-        async with _refresh_lock(f"{row.id}:{provider}"):
-            await session.refresh(row)
-            now = time.time()
-            access_token = str(getattr(row, "llm_oauth_access_token", "") or "").strip()
-            expires_at = getattr(row, "llm_oauth_expires_at", None)
-            if access_token and (expires_at is None or expires_at - OAUTH_REFRESH_SKEW_S > now):
-                # 其他并发请求已完成刷新：直接复用，绝不再发一次 HTTP。
-                return access_token, expires_at
-            refresh_token = str(getattr(row, "llm_oauth_refresh_token", "") or "").strip()
-            if not refresh_token:
-                raise AppError(
-                    401,
-                    "oauth_token_missing",
-                    "OAuth 访问令牌已过期且没有刷新令牌，请重新登录",
-                )
-            token = await refresh_oauth_token(provider, refresh_token)
-            row.llm_oauth_access_token = token.access_token
-            row.llm_oauth_refresh_token = token.refresh_token or refresh_token
-            row.llm_oauth_expires_at = token.expires_at
-            if token.scope:
-                row.llm_oauth_scope = token.scope
-            await session.commit()
+        old_access_token = str(getattr(row, "llm_oauth_access_token", "") or "").strip()
+        expires_at = getattr(row, "llm_oauth_expires_at", None)
+        refresh_token = str(getattr(row, "llm_oauth_refresh_token", "") or "").strip()
+        if old_access_token and (
+            expires_at is None or expires_at - OAUTH_REFRESH_SKEW_S > time.time()
+        ):
+            # 其他并发请求/Worker 已完成刷新：直接复用，绝不再发一次 HTTP。
+            return old_access_token, expires_at
+        if not refresh_token:
+            raise AppError(
+                401,
+                "oauth_token_missing",
+                "OAuth 访问令牌已过期且没有刷新令牌，请重新登录",
+            )
+
+    token = await refresh_oauth_token(provider, refresh_token)
+
+    # 第二段短会话：写回新令牌；若期间登录流程已切换供应商则不覆盖新令牌。
+    async with SessionLocal() as session:
+        row = await session.get(AISettings, SINGLETON_ID)
+        if row is None:
+            raise AppError(401, "oauth_token_missing", "尚未完成 OAuth 登录")
+        current_provider = str(
+            getattr(row, "llm_oauth_provider", "") or row.llm_provider or ""
+        ).strip()
+        if current_provider and current_provider != provider:
             return token.access_token, token.expires_at
+        # 登录流程可能在刷新期间写入了更新的令牌：以数据库里的新值为准，
+        # 避免用旧刷新令牌的结果覆盖刚完成的登录。
+        latest_access = str(getattr(row, "llm_oauth_access_token", "") or "").strip()
+        latest_expires = getattr(row, "llm_oauth_expires_at", None)
+        if (
+            latest_access
+            and latest_access != old_access_token
+            and (latest_expires is None or latest_expires - OAUTH_REFRESH_SKEW_S > time.time())
+        ):
+            _sync_runtime_refreshed_token(
+                provider=current_provider or provider,
+                old_access_token=old_access_token,
+                access_token=latest_access,
+                expires_at=latest_expires,
+            )
+            return latest_access, latest_expires
+        row.llm_oauth_access_token = token.access_token
+        row.llm_oauth_refresh_token = token.refresh_token or refresh_token
+        row.llm_oauth_expires_at = token.expires_at
+        if token.scope:
+            row.llm_oauth_scope = token.scope
+        await session.commit()
+
+    _sync_runtime_refreshed_token(
+        provider=provider,
+        old_access_token=old_access_token,
+        access_token=token.access_token,
+        expires_at=token.expires_at,
+    )
+    return token.access_token, token.expires_at
+
+
+async def refresh_persisted_token() -> tuple[str, float | None]:
+    """从数据库读取持久化令牌并按需刷新（单飞 + 持锁后二次检查）。
+
+    返回 ``(access_token, expires_at)``，供 OAuthTokenProvider 更新内存快照。
+    """
+    async with _refresh_lock("ai_settings"):
+        file_lock = _RefreshFileLock(_refresh_lock_file())
+        await asyncio.to_thread(file_lock.acquire)
+        try:
+            return await _refresh_persisted_token_locked()
+        finally:
+            await asyncio.to_thread(file_lock.release)
 
 
 def build_oauth_refresher() -> TokenRefresher:
