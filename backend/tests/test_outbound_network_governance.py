@@ -473,9 +473,7 @@ async def test_gateway_stream_error_redacts_proxy_credentials(
         is_closed = False
 
         def stream(self, *args: object, **kwargs: object):
-            raise httpx.ProxyError(
-                "proxy http://alice:secret@proxy.local:8080 refused"
-            )
+            raise httpx.ProxyError("proxy http://alice:secret@proxy.local:8080 refused")
 
     monkeypatch.setattr(ai_http, "_client", _ProxyFailingClient())
     gateway = LLMGateway(_sample_config(), credential_provider=NoAuthProvider())

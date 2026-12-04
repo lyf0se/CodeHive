@@ -288,9 +288,7 @@ class SessionCacheManager:
         next_warm_at = now + delay_s
         # 安全上限按有效 TTL 派生：long 档的 1h 缓存在 TTL 90%（约 54 分钟）
         # 处刷新，不能被面向 5 分钟短缓存的空闲 30 分钟上限直接终止。
-        if next_warm_at - self._chain_started_at > self.policy.max_age_s(
-            self._phase, ttl_s
-        ):
+        if next_warm_at - self._chain_started_at > self.policy.max_age_s(self._phase, ttl_s):
             self._stop("cache warming safety limit reached", decision)
             return
 

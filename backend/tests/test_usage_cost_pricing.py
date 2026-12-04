@@ -249,9 +249,7 @@ def test_one_hour_cache_write_rate_switches_with_tier() -> None:
             "output": "0.000002",
             "cache_write": "0.000005",
             "cache_write_1h_per_token": "0.000002",
-            "tiers": [
-                {"input_tokens_above": 200_000, "input": "0.000002", "output": "0.000004"}
-            ],
+            "tiers": [{"input_tokens_above": 200_000, "input": "0.000002", "output": "0.000004"}],
         }
     )
     assert pricing is not None

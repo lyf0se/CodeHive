@@ -204,9 +204,7 @@ def test_long_cache_active_requires_anthropic_and_cache_support() -> None:
     assert _long_cache_active(_config(protocol="responses", retention="long"), caps) is False
     # 模型不支持 Prompt Cache 时同样回退 short。
     assert (
-        _long_cache_active(
-            _config(retention="long"), replace(caps, supports_prompt_cache=False)
-        )
+        _long_cache_active(_config(retention="long"), replace(caps, supports_prompt_cache=False))
         is False
     )
     assert _long_cache_active(_config(retention="short"), caps) is False
@@ -345,9 +343,7 @@ def test_detect_cache_miss_matches_tier_1h_and_service_tier() -> None:
     assert miss is not None
     # 总输入 210k > 200k，整单切到高档并叠加 flex 0.5 倍。
     paid_tokens = 150_000 + 20_000
-    paid_cost = (
-        150_000 * 1e-6 + 10_000 * 3e-6 + 10_000 * 1.5e-6
-    )  # 短写 10k；1h 写 10k
+    paid_cost = 150_000 * 1e-6 + 10_000 * 3e-6 + 10_000 * 1.5e-6  # 短写 10k；1h 写 10k
     expected = 160_000 * max(0.0, paid_cost / paid_tokens - 1e-7)
     assert miss.missed_tokens == 160_000
     assert miss.missed_cost == pytest.approx(expected)

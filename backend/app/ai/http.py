@@ -180,6 +180,12 @@ async def iter_sse_lines(
         except StopAsyncIteration:
             return
         except TimeoutError as exc:
+            # 超时后显式关闭行迭代器，及时释放底层连接/缓冲；关闭失败不能
+            # 掩盖原始的空闲超时语义。
+            try:
+                await line_iter.aclose()
+            except Exception:  # noqa: BLE001 - 关闭失败不覆盖原始超时
+                pass
             raise httpx.ReadTimeout(
                 f"LLM stream idle for more than {timeout:g}s without data"
             ) from exc

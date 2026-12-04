@@ -364,9 +364,7 @@ def _turn_usage_stats(
     ``tokens_in`` / ``cost_usd`` 等字段；否则 follow_up 或断流部分落库时
     会把前序轮次重复计入单条消息（P1-10）。
     """
-    has_usage = bool(
-        tokens_in or tokens_out or cache_read_tokens or cache_write_tokens or cost_usd
-    )
+    has_usage = bool(tokens_in or tokens_out or cache_read_tokens or cache_write_tokens or cost_usd)
     stats: dict[str, Any] = {
         "turn_tokens_in": max(0, int(tokens_in)),
         "turn_tokens_out": max(0, int(tokens_out)),

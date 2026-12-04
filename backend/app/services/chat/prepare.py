@@ -91,9 +91,7 @@ _CUMULATIVE_FLOAT_STATS = (
 )
 
 
-def _carry_cumulative_stats(
-    prev_stats: dict[str, Any], merged_stats: dict[str, Any]
-) -> None:
+def _carry_cumulative_stats(prev_stats: dict[str, Any], merged_stats: dict[str, Any]) -> None:
     """把会话累计 token/费用字段续传到本轮统计（P2）。
 
     ``context_stats`` 每轮根据当前上下文重新估算分类占用；若只保留新估算，
