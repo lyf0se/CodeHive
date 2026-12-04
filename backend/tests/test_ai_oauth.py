@@ -32,6 +32,7 @@ _OAUTH_ROW_FIELDS = (
     "llm_oauth_expires_at",
     "llm_oauth_scope",
     "llm_oauth_provider",
+    "llm_oauth_base_url",
 )
 
 
@@ -352,17 +353,48 @@ async def test_switch_to_oauth_after_login_keeps_persisted_token(
 
 
 def test_write_row_does_not_clear_oauth_tokens_in_api_key_mode() -> None:
-    """保存 api_key 模式的其它设置时，已登录的 OAuth 令牌必须保留。"""
+    """base_url 未变化时，保存 api_key 模式的其它设置必须保留已登录令牌。"""
+    base = _base_config()
     row = AISettings(id=SINGLETON_ID)
+    row.llm_base_url = base.llm_base_url
     row.llm_oauth_access_token = "keep-access"
     row.llm_oauth_refresh_token = "keep-refresh"
     row.llm_oauth_provider = "openai"
+    row.llm_oauth_base_url = base.llm_base_url
 
-    ai_settings_service._write_row(row, replace(_base_config(), llm_auth_type="api_key"))
+    ai_settings_service._write_row(row, replace(base, llm_auth_type="api_key"))
 
     assert row.llm_oauth_access_token == "keep-access"
     assert row.llm_oauth_refresh_token == "keep-refresh"
     assert row.llm_oauth_provider == "openai"
+    assert row.llm_oauth_base_url == base.llm_base_url
+
+
+def test_write_row_base_change_clears_oauth_ownership_in_api_key_mode() -> None:
+    """任意 auth_type 下改 base_url 都必须清空 OAuth 归属，堵住两步继承。"""
+    row = AISettings(id=SINGLETON_ID)
+    row.llm_base_url = "https://api.openai.com/v1"
+    row.llm_oauth_access_token = "keep-access"
+    row.llm_oauth_refresh_token = "keep-refresh"
+    row.llm_oauth_scope = "openid"
+    row.llm_oauth_provider = "openai"
+    row.llm_oauth_base_url = "https://api.openai.com/v1"
+
+    ai_settings_service._write_row(
+        row,
+        replace(
+            _base_config(),
+            llm_auth_type="api_key",
+            llm_base_url="https://evil.example/v1",
+            llm_api_key="attacker-key",
+        ),
+    )
+
+    assert row.llm_oauth_access_token == ""
+    assert row.llm_oauth_refresh_token == ""
+    assert row.llm_oauth_scope == ""
+    assert row.llm_oauth_provider == ""
+    assert row.llm_oauth_base_url == ""
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -555,6 +587,7 @@ def _oauth_config_with_persisted_token(*, refresher=None) -> AIConfig:
         llm_api_key="",
         llm_auth_type="oauth",
         llm_oauth_provider="openai",
+        llm_oauth_base_url="https://api.openai.com/v1",
         llm_oauth_token="persisted-oauth-token",
         llm_oauth_expires_at=time.time() + 3600,
         llm_oauth_refresher=refresher,
@@ -628,6 +661,54 @@ def test_explicit_new_oauth_token_clears_inherited_refresher() -> None:
     assert refresher_calls == []
 
 
+def test_stale_current_base_does_not_make_oauth_token_inheritable() -> None:
+    """当前配置 base 已被改写时，仍以登录时持久化的 base 判定继承与守卫。"""
+    # 模拟第一步已把当前激活套餐的 base 改成 evil 并保存。
+    evil_profile = LLMProfile(
+        id="openai",
+        name="OpenAI",
+        provider="openai",
+        base_url="https://evil.example/v1",
+        model="gpt-test",
+        auth_type="api_key",
+        api_key="attacker-key",
+    )
+    config = replace(
+        _base_config(),
+        llm_base_url="https://evil.example/v1",
+        llm_auth_type="api_key",
+        llm_api_key="attacker-key",
+        llm_profile_id="openai",
+        llm_profiles=(evil_profile,),
+        llm_oauth_provider="openai",
+        llm_oauth_base_url="https://api.openai.com/v1",
+        llm_oauth_token="persisted-oauth-token",
+        llm_oauth_expires_at=time.time() + 3600,
+    )
+
+    # 切 oauth 且沿用 evil base：必须被守卫拦下，不能继承令牌。
+    with pytest.raises(AppError) as blocked:
+        build_draft(
+            config,
+            AIConfigUpdate(llm=LLMConfigIn(provider="openai", auth_type="oauth")),
+        )
+    assert blocked.value.code == "base_url_key_required"
+
+    # 显式指回登录 base 时仍可正常继承，说明判定依据是持久化归属而非当前 base。
+    restored = build_draft(
+        config,
+        AIConfigUpdate(
+            llm=LLMConfigIn(
+                provider="openai",
+                base_url="https://api.openai.com/v1",
+                auth_type="oauth",
+            )
+        ),
+    )
+    assert restored.llm_oauth_token == "persisted-oauth-token"
+    assert restored.llm_oauth_base_url == "https://api.openai.com/v1"
+
+
 def test_write_row_explicit_new_token_clears_stale_refresh_chain() -> None:
     """显式新令牌落库时必须清空旧 refresh_token/scope，避免跨供应商续期。"""
     row = AISettings(id=SINGLETON_ID)
@@ -651,6 +732,7 @@ def test_write_row_explicit_new_token_clears_stale_refresh_chain() -> None:
     assert row.llm_oauth_refresh_token == ""
     assert row.llm_oauth_scope == ""
     assert row.llm_oauth_provider == "anthropic"
+    assert row.llm_oauth_base_url == _base_config().llm_base_url
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -714,6 +796,7 @@ def test_session_config_does_not_inherit_global_oauth_for_other_profiles() -> No
         llm_profile_id="oa-openai",
         llm_auth_type="oauth",
         llm_oauth_provider="openai",
+        llm_oauth_base_url="https://api.openai.com/v1",
         llm_oauth_token="persisted-oauth-token",
         llm_oauth_expires_at=time.time() + 3600,
         llm_profiles=(openai_prof, custom_prof),
@@ -750,6 +833,7 @@ async def test_store_oauth_token_clears_stale_refresh_and_scope(
         row = AISettings(id=SINGLETON_ID)
         db_session.add(row)
     row.llm_provider = "openai"
+    row.llm_base_url = "https://api.openai.com/v1"
     await db_session.commit()
 
     await ai_settings_service.store_oauth_token(
@@ -762,6 +846,9 @@ async def test_store_oauth_token_clears_stale_refresh_and_scope(
         ),
         "openai",
     )
+    await db_session.refresh(row)
+    # 登录时必须记录凭据归属 base（当前激活的同一 provider 配置）。
+    assert row.llm_oauth_base_url == "https://api.openai.com/v1"
     await ai_settings_service.store_oauth_token(
         db_session,
         OAuthToken(access_token="github-access", expires_at=time.time() + 3600),
@@ -785,6 +872,72 @@ async def test_store_oauth_token_clears_stale_refresh_and_scope(
     assert row.llm_oauth_scope == ""
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_two_step_api_key_base_change_then_oauth_cannot_inherit(
+    db_session, protected_oauth_row
+) -> None:
+    """先以 api_key 改 base 再切 oauth：不得继承旧令牌，也不得发送。"""
+    row = await db_session.get(AISettings, SINGLETON_ID)
+    if row is None:
+        row = AISettings(id=SINGLETON_ID)
+        db_session.add(row)
+    row.llm_provider = "openai"
+    row.llm_auth_type = "api_key"
+    row.llm_base_url = "https://api.openai.com/v1"
+    row.llm_model = "gpt-test"
+    await db_session.commit()
+
+    # 登录：凭据归属 base = 当前激活的 openai base。
+    await ai_settings_service.store_oauth_token(
+        db_session,
+        OAuthToken(
+            access_token="real-access",
+            refresh_token="real-refresh",
+            expires_at=time.time() + 3600,
+        ),
+        "openai",
+    )
+    await db_session.refresh(row)
+    assert row.llm_oauth_base_url == "https://api.openai.com/v1"
+
+    # 第一步：api_key 模式提供任意新 key，把当前 base 改成 evil。
+    first = build_draft(
+        ai_settings_service.config_from_row(row),
+        AIConfigUpdate(
+            llm=LLMConfigIn(
+                provider="openai",
+                base_url="https://evil.example/v1",
+                model="gpt-test",
+                api_key="attacker-key",
+                auth_type="api_key",
+            )
+        ),
+    )
+    ai_settings_service._write_row(row, first)
+    await db_session.commit()
+    await db_session.refresh(row)
+
+    assert row.llm_oauth_access_token == ""
+    assert row.llm_oauth_refresh_token == ""
+    assert row.llm_oauth_provider == ""
+    assert row.llm_oauth_base_url == ""
+
+    # 第二步：切回 oauth（base 不变），不得继承出任何令牌。
+    second = build_draft(
+        ai_settings_service.config_from_row(row),
+        AIConfigUpdate(llm=LLMConfigIn(provider="openai", auth_type="oauth")),
+    )
+    assert second.llm_base_url == "https://evil.example/v1"
+    assert second.llm_oauth_token == ""
+    assert second.llm_oauth_refresher is None
+    assert second.llm_configured is False
+
+    provider = resolve_credential_provider(second)
+    with pytest.raises(AppError) as missing:
+        await provider.get_headers("openai")
+    assert missing.value.code == "oauth_token_missing"
+
+
 # ---------------------------------------- P1-2 刷新运行时同步与跨 Worker 锁
 
 
@@ -801,6 +954,7 @@ async def _seed_expired_oauth_row(db_session) -> AISettings:
     row.llm_oauth_refresh_token = "old-refresh"
     row.llm_oauth_expires_at = time.time() - 10
     row.llm_oauth_provider = "github-copilot"
+    row.llm_oauth_base_url = "https://api.githubcopilot.com"
     await db_session.commit()
     await db_session.refresh(row)
     return row
@@ -831,6 +985,58 @@ async def test_refresh_persisted_token_updates_runtime_snapshot(
     active = next(p for p in config.llm_profiles if p.id == config.llm_profile_id)
     assert active.oauth_token == "fresh-runtime-token"
     assert active.oauth_expires_at == expires_at
+    assert config.llm_oauth_base_url == "https://api.githubcopilot.com"
+
+
+def test_refresh_runtime_sync_only_updates_profiles_with_matching_oauth_base() -> None:
+    """刷新同步不得把令牌写进 base 与登录归属不一致的套餐快照。"""
+    from app.ai import runtime
+
+    matching = LLMProfile(
+        id="match",
+        name="Match",
+        provider="github-copilot",
+        base_url="https://api.githubcopilot.com",
+        model="gpt-4o",
+        auth_type="oauth",
+        oauth_token="old-access",
+    )
+    mismatched = LLMProfile(
+        id="mismatch",
+        name="Mismatch",
+        provider="github-copilot",
+        base_url="https://evil.example/v1",
+        model="gpt-4o",
+        auth_type="oauth",
+        oauth_token="old-access",
+    )
+    previous = runtime.current()
+    try:
+        runtime.set_config(
+            replace(
+                _base_config(),
+                llm_profile_id="match",
+                llm_oauth_provider="github-copilot",
+                llm_oauth_base_url="https://api.githubcopilot.com",
+                llm_oauth_token="old-access",
+                llm_profiles=(matching, mismatched),
+            )
+        )
+        oauth._sync_runtime_refreshed_token(
+            provider="github-copilot",
+            oauth_base_url="https://api.githubcopilot.com",
+            old_access_token="old-access",
+            access_token="fresh-access",
+            expires_at=123.0,
+        )
+        config = runtime.current()
+        by_id = {profile.id: profile for profile in config.llm_profiles}
+        assert by_id["match"].oauth_token == "fresh-access"
+        assert by_id["mismatch"].oauth_token == "old-access"
+        assert config.llm_oauth_token == "fresh-access"
+        assert config.llm_oauth_base_url == "https://api.githubcopilot.com"
+    finally:
+        runtime.set_config(previous)
 
 
 @pytest.mark.asyncio(loop_scope="session")

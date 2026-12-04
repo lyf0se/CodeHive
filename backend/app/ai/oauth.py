@@ -645,22 +645,33 @@ class _RefreshFileLock:
             pass
 
 
+def _normalized_oauth_base(value: str) -> str:
+    return str(value or "").strip().rstrip("/")
+
+
 def _sync_runtime_refreshed_token(
     *,
     provider: str,
+    oauth_base_url: str,
     old_access_token: str,
     access_token: str,
     expires_at: float | None,
 ) -> None:
-    """刷新写库后同步进程内 ``runtime._current``，避免继续使用旧令牌/旧过期时间。"""
+    """刷新写库后同步进程内 ``runtime._current``，避免继续使用旧令牌/旧过期时间。
+
+    套餐快照只在 provider 与持久化的登录 base 都匹配时更新：base 已被改写的
+    档案不能拿到刷新后的令牌，否则刷新路径会重新建立可外泄的继承关系。
+    """
     from app.ai.runtime import current, set_config
 
+    stored_base = _normalized_oauth_base(oauth_base_url)
     config = current()
     updated_profiles = tuple(
         replace(profile, oauth_token=access_token, oauth_expires_at=expires_at)
         if (
             profile.auth_type == "oauth"
             and profile.provider == provider
+            and _normalized_oauth_base(profile.base_url) == stored_base
             and (profile.oauth_token == old_access_token or profile.id == config.llm_profile_id)
         )
         else profile
@@ -670,6 +681,7 @@ def _sync_runtime_refreshed_token(
         replace(
             config,
             llm_oauth_provider=provider or config.llm_oauth_provider,
+            llm_oauth_base_url=stored_base or config.llm_oauth_base_url,
             llm_oauth_token=access_token,
             llm_oauth_expires_at=expires_at,
             llm_profiles=updated_profiles,
@@ -689,6 +701,7 @@ async def _refresh_persisted_token_locked() -> tuple[str, float | None]:
         if row is None:
             raise AppError(401, "oauth_token_missing", "尚未完成 OAuth 登录")
         provider = str(getattr(row, "llm_oauth_provider", "") or row.llm_provider or "").strip()
+        oauth_base_url = _normalized_oauth_base(getattr(row, "llm_oauth_base_url", ""))
         old_access_token = str(getattr(row, "llm_oauth_access_token", "") or "").strip()
         expires_at = getattr(row, "llm_oauth_expires_at", None)
         refresh_token = str(getattr(row, "llm_oauth_refresh_token", "") or "").strip()
@@ -714,6 +727,7 @@ async def _refresh_persisted_token_locked() -> tuple[str, float | None]:
         current_provider = str(
             getattr(row, "llm_oauth_provider", "") or row.llm_provider or ""
         ).strip()
+        current_base_url = _normalized_oauth_base(getattr(row, "llm_oauth_base_url", ""))
         if current_provider and current_provider != provider:
             return token.access_token, token.expires_at
         # 登录流程可能在刷新期间写入了更新的令牌：以数据库里的新值为准，
@@ -727,6 +741,7 @@ async def _refresh_persisted_token_locked() -> tuple[str, float | None]:
         ):
             _sync_runtime_refreshed_token(
                 provider=current_provider or provider,
+                oauth_base_url=current_base_url or oauth_base_url,
                 old_access_token=old_access_token,
                 access_token=latest_access,
                 expires_at=latest_expires,
@@ -741,6 +756,7 @@ async def _refresh_persisted_token_locked() -> tuple[str, float | None]:
 
     _sync_runtime_refreshed_token(
         provider=provider,
+        oauth_base_url=current_base_url or oauth_base_url,
         old_access_token=old_access_token,
         access_token=token.access_token,
         expires_at=token.expires_at,
