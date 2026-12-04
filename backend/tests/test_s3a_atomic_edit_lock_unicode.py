@@ -1,0 +1,376 @@
+"""S3-a #17：edit_file 多块原子编辑、文件级写锁与 Unicode/BOM 归一测试。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from app.agent.extensions.api import ExtensionContext
+from app.agent.extensions.builtin import KBToolsExtension
+from app.agent.extensions.builtin import kb_tools_ext
+from app.agent.extensions.runner import ExtensionRunner
+from app.agent.tools import core_tools
+from app.agent.tools.base import ToolRegistry
+from app.agent.tools.core_tools import register_core_tools
+from app.agent.tools.file_editing import file_write_lock
+
+
+def _registry() -> ToolRegistry:
+    return register_core_tools(ToolRegistry())
+
+
+def _ctx(tmp_path: Path) -> ExtensionContext:
+    return ExtensionContext(workspace_root=tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# 多块原子编辑
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_multi_edit_applies_all_blocks_in_one_write(tmp_path: Path) -> None:
+    target = tmp_path / "calc.py"
+    target.write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+
+    result = (
+        await _registry()
+        .get("edit_file")
+        .execute(  # type: ignore[union-attr]
+            {
+                "path": "calc.py",
+                "edits": [
+                    {"old_string": "a = 1", "new_string": "a = 10"},
+                    {"old_string": "c = 3", "new_string": "c = 30"},
+                ],
+            },
+            _ctx(tmp_path),
+        )
+    )
+
+    assert not result.is_error
+    payload = json.loads(result.content)
+    assert payload["edits_applied"] == 2
+    assert payload["multi_block"] is True
+    assert target.read_text(encoding="utf-8") == "a = 10\nb = 2\nc = 30\n"
+
+
+@pytest.mark.asyncio
+async def test_multi_edit_partial_match_failure_writes_nothing(tmp_path: Path) -> None:
+    target = tmp_path / "calc.py"
+    original = "a = 1\nb = 2\nc = 3\n"
+    target.write_text(original, encoding="utf-8")
+    before_bytes = target.read_bytes()
+
+    result = (
+        await _registry()
+        .get("edit_file")
+        .execute(  # type: ignore[union-attr]
+            {
+                "path": "calc.py",
+                "edits": [
+                    {"old_string": "a = 1", "new_string": "a = 10"},
+                    {"old_string": "missing_symbol = 99", "new_string": "missing_symbol = 0"},
+                    {"old_string": "c = 3", "new_string": "c = 30"},
+                ],
+            },
+            _ctx(tmp_path),
+        )
+    )
+
+    assert result.is_error
+    assert "edits[1] of 3" in result.content
+    assert "no changes were written" in result.content
+    assert target.read_bytes() == before_bytes
+
+
+@pytest.mark.asyncio
+async def test_multi_edit_supports_replace_all_and_indent_fuzzy(tmp_path: Path) -> None:
+    target = tmp_path / "service.py"
+    target.write_text(
+        "class S:\n"
+        "    def run(self):\n"
+        "        flag = False\n"
+        "        flag = False\n"
+        "        return flag\n",
+        encoding="utf-8",
+    )
+
+    result = (
+        await _registry()
+        .get("edit_file")
+        .execute(  # type: ignore[union-attr]
+            {
+                "path": "service.py",
+                "edits": [
+                    {
+                        "old_string": "flag = False",
+                        "new_string": "flag = True",
+                        "replace_all": True,
+                    },
+                    # 第二块缺少 new_string，应给出结构化错误而不是部分写入
+                    {"old_string": "return flag"},
+                ],
+            },
+            _ctx(tmp_path),
+        )
+    )
+
+    # 第二块缺少 new_string，应给出结构化错误而不是部分写入
+    assert result.is_error
+    assert "edits[1].new_string is required" in result.content
+
+    ok = (
+        await _registry()
+        .get("edit_file")
+        .execute(  # type: ignore[union-attr]
+            {
+                "path": "service.py",
+                "edits": [
+                    {
+                        "old_string": "flag = False",
+                        "new_string": "flag = True",
+                        "replace_all": True,
+                    },
+                    {"old_string": "return flag", "new_string": "return not flag"},
+                ],
+            },
+            _ctx(tmp_path),
+        )
+    )
+    assert not ok.is_error
+    assert target.read_text(encoding="utf-8") == (
+        "class S:\n"
+        "    def run(self):\n"
+        "        flag = True\n"
+        "        flag = True\n"
+        "        return not flag\n"
+    )
+
+
+@pytest.mark.asyncio
+async def test_edit_file_rejects_empty_or_malformed_edits(tmp_path: Path) -> None:
+    target = tmp_path / "calc.py"
+    target.write_text("a = 1\n", encoding="utf-8")
+
+    empty = (
+        await _registry()
+        .get("edit_file")
+        .execute(  # type: ignore[union-attr]
+            {"path": "calc.py", "edits": []}, _ctx(tmp_path)
+        )
+    )
+    assert empty.is_error
+    assert "at least one replacement" in empty.content
+
+    malformed = (
+        await _registry()
+        .get("edit_file")
+        .execute(  # type: ignore[union-attr]
+            {"path": "calc.py", "edits": "not-json"}, _ctx(tmp_path)
+        )
+    )
+    assert malformed.is_error
+    assert "JSON array" in malformed.content
+
+
+@pytest.mark.asyncio
+async def test_single_block_edit_remains_compatible(tmp_path: Path) -> None:
+    target = tmp_path / "calc.py"
+    target.write_text("a = 1\nb = 2\n", encoding="utf-8")
+
+    result = (
+        await _registry()
+        .get("edit_file")
+        .execute(  # type: ignore[union-attr]
+            {"path": "calc.py", "old_string": "a = 1", "new_string": "a = 2"},
+            _ctx(tmp_path),
+        )
+    )
+
+    assert not result.is_error
+    payload = json.loads(result.content)
+    assert payload["edits_applied"] == 1
+    assert payload["multi_block"] is False
+    assert target.read_text(encoding="utf-8") == "a = 2\nb = 2\n"
+
+
+# ---------------------------------------------------------------------------
+# BOM / 智能引号 / 破折号归一
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_edit_file_preserves_bom_and_matches_without_it(tmp_path: Path) -> None:
+    target = tmp_path / "bom.txt"
+    target.write_bytes("\ufeffbeta = \u201ctwo\u201d\n".encode("utf-8"))
+
+    result = (
+        await _registry()
+        .get("edit_file")
+        .execute(  # type: ignore[union-attr]
+            {"path": "bom.txt", "old_string": 'beta = "two"', "new_string": 'beta = "TWO"'},
+            _ctx(tmp_path),
+        )
+    )
+
+    assert not result.is_error
+    raw = target.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    assert raw.decode("utf-8") == '\ufeffbeta = "TWO"\n'
+
+
+@pytest.mark.asyncio
+async def test_smart_quotes_and_dashes_match_without_rewriting_untouched_lines(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "notes.txt"
+    target.write_text(
+        "title = \u201ckeep\u201d\nvalue = a \u2014 b\n",
+        encoding="utf-8",
+    )
+
+    result = (
+        await _registry()
+        .get("edit_file")
+        .execute(  # type: ignore[union-attr]
+            {"path": "notes.txt", "old_string": "value = a - b", "new_string": "value = a + b"},
+            _ctx(tmp_path),
+        )
+    )
+
+    assert not result.is_error
+    # 未命中行保留原有智能引号，命中行写入模型提供的 ASCII 内容
+    assert target.read_text(encoding="utf-8") == ("title = \u201ckeep\u201d\nvalue = a + b\n")
+
+
+@pytest.mark.asyncio
+async def test_unicode_normalization_combines_with_trailing_whitespace_level(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "labels.txt"
+    target.write_text("label = \u201cx\u201d   \nnext = 1\n", encoding="utf-8")
+
+    result = (
+        await _registry()
+        .get("edit_file")
+        .execute(  # type: ignore[union-attr]
+            {
+                "path": "labels.txt",
+                "old_string": 'label = "x"\nnext = 1',
+                "new_string": 'label = "y"\nnext = 2',
+            },
+            _ctx(tmp_path),
+        )
+    )
+
+    assert not result.is_error
+    assert target.read_text(encoding="utf-8") == 'label = "y"\nnext = 2\n'
+
+
+# ---------------------------------------------------------------------------
+# 文件级写锁
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_file_write_lock_serializes_same_path(tmp_path: Path) -> None:
+    order: list[str] = []
+
+    async def worker(name: str) -> None:
+        async with file_write_lock(tmp_path / "same.txt"):
+            order.append(f"{name}-enter")
+            await asyncio.sleep(0.01)
+            order.append(f"{name}-exit")
+
+    await asyncio.gather(worker("a"), worker("b"))
+
+    assert order in (
+        ["a-enter", "a-exit", "b-enter", "b-exit"],
+        ["b-enter", "b-exit", "a-enter", "a-exit"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_edit_file_writes_are_serialized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "calc.py"
+    target.write_text("a = 1\nb = 2\n", encoding="utf-8")
+
+    real_lock = core_tools.file_write_lock
+    events: list[str] = []
+
+    @asynccontextmanager
+    async def spy(path: Any) -> Any:
+        async with real_lock(path):
+            events.append("enter")
+            # 人为让出事件循环，未加锁时两个写操作会在此处交错
+            await asyncio.sleep(0.01)
+            try:
+                yield
+            finally:
+                events.append("exit")
+
+    monkeypatch.setattr(core_tools, "file_write_lock", spy)
+    registry = _registry()
+    ctx = _ctx(tmp_path)
+
+    first = asyncio.create_task(
+        registry.get("edit_file").execute(  # type: ignore[union-attr]
+            {"path": "calc.py", "old_string": "a = 1", "new_string": "a = 10"}, ctx
+        )
+    )
+    second = asyncio.create_task(
+        registry.get("edit_file").execute(  # type: ignore[union-attr]
+            {"path": "calc.py", "old_string": "b = 2", "new_string": "b = 20"}, ctx
+        )
+    )
+    results = await asyncio.gather(first, second)
+
+    assert all(not result.is_error for result in results)
+    assert events == ["enter", "exit", "enter", "exit"]
+    assert target.read_text(encoding="utf-8") == "a = 10\nb = 20\n"
+
+
+@pytest.mark.asyncio
+async def test_apply_patch_and_edit_file_share_the_same_write_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "calc.py"
+    target.write_text("a = 1\nb = 2\n", encoding="utf-8")
+
+    registry = register_core_tools(ToolRegistry())
+    ExtensionRunner(registry, [KBToolsExtension()])
+    ctx = ExtensionContext(workspace_root=tmp_path, approval_mode="auto")
+    ctx.state["human_gate_passed"] = True
+
+    real_locks = kb_tools_ext.file_write_locks
+
+    @asynccontextmanager
+    async def spy(paths: Any) -> Any:
+        async with real_locks(paths):
+            await asyncio.sleep(0.01)
+            yield
+
+    monkeypatch.setattr(kb_tools_ext, "file_write_locks", spy)
+
+    patch_text = "--- a/calc.py\n+++ b/calc.py\n@@ -1,2 +1,2 @@\n-a = 1\n+a = 10\n b = 2\n"
+    patch_task = asyncio.create_task(
+        registry.get("apply_patch").execute({"patch": patch_text}, ctx)  # type: ignore[union-attr]
+    )
+    edit_task = asyncio.create_task(
+        registry.get("edit_file").execute(  # type: ignore[union-attr]
+            {"path": "calc.py", "old_string": "b = 2", "new_string": "b = 20"}, ctx
+        )
+    )
+    patch_result, edit_result = await asyncio.gather(patch_task, edit_task)
+
+    assert not patch_result.is_error
+    assert not edit_result.is_error
+    assert target.read_text(encoding="utf-8") == "a = 10\nb = 20\n"
