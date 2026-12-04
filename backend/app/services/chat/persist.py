@@ -156,6 +156,8 @@ async def _save_assistant(
     steps: list[dict[str, Any]] | None = None,
     todos: list[dict[str, Any]] | None = None,
     changed_files: list[dict[str, str]] | None = None,
+    *,
+    context_stats: dict[str, Any] | None = None,
 ) -> Message:
     stats_dict = dict(stats or {})
     msg_tokens_in = int(stats_dict.pop("turn_tokens_in", stats_dict.get("tokens_in", 0)) or 0)
@@ -206,7 +208,15 @@ async def _save_assistant(
     conversation = await db.get(Conversation, conversation_id)
     if conversation is not None:
         conversation.updated_at = datetime.now(timezone.utc)
-        if stats_dict:
+        if context_stats is not None:
+            # 部分答案只落本轮增量到消息行；会话累计统计需另行传入完整口径，
+            # 否则 context_stats 会停留在上一轮（R4-P1-5）。
+            prev = dict(conversation.context_stats or {})
+            merged = dict(context_stats)
+            if isinstance(prev.get("session_model"), dict) and "session_model" not in merged:
+                merged["session_model"] = dict(prev["session_model"])
+            conversation.context_stats = merged
+        elif stats_dict:
             prev = dict(conversation.context_stats or {})
             merged = dict(stats_dict)
             if isinstance(prev.get("session_model"), dict) and "session_model" not in merged:
@@ -680,6 +690,30 @@ def _entry_db_message_id(entry: SessionEntry) -> uuid.UUID | None:
         return None
 
 
+def _db_message_links(store: JsonlSessionStore) -> dict[str, uuid.UUID]:
+    """构建 ``entry_id -> message_id`` 反查表（来自整棵树的 ``db_message_link``）。
+
+    真实助手消息入 JSONL 时，``e_asst.metadata`` 不含 ``message_id``，而是随后
+    追加子节点 ``e_link``（``kind="custom", type="db_message_link"``）。用户在
+    会话树中切换分支到 ``e_asst`` 后分支路径会终止于该消息节点（不含子节点），
+    因此必须先从整棵树反查关联，再按分支顺序投影（R4-P0-2）；follow_up 场景
+    下 ``e_link`` 还可能被追加到后续用户消息之后，整树反查同时修复顺序倒置。
+    """
+    links: dict[str, uuid.UUID] = {}
+    for entry in store.tree.entries:
+        if entry.kind != "custom" or entry.payload.get("type") != "db_message_link":
+            continue
+        entry_id = str(entry.payload.get("entry_id") or "")
+        raw_id = str(entry.payload.get("message_id") or "")
+        if not entry_id or not raw_id:
+            continue
+        try:
+            links[entry_id] = uuid.UUID(raw_id)
+        except ValueError:
+            continue
+    return links
+
+
 def _branch_display_items(
     store: JsonlSessionStore, conversation_id: uuid.UUID
 ) -> list[tuple[str, uuid.UUID | SessionEntry]]:
@@ -687,11 +721,16 @@ def _branch_display_items(
 
     返回 ``("db", message_id)`` 与 ``("summary", SessionEntry)`` 的混排列表；
     同一 DB 消息可能同时出现在消息节点与 db_message_link 中，按首次出现去重。
+    消息节点优先使用直写 ID，缺失时用整树反查的 ``db_message_link`` 关联 ID，
+    保证切换到真实助手节点后该回答仍可见且顺序正确。
     """
+    links = _db_message_links(store)
     items: list[tuple[str, uuid.UUID | SessionEntry]] = []
     seen: set[uuid.UUID] = set()
     for entry in store.tree.get_branch():
         message_id = _entry_db_message_id(entry)
+        if message_id is None and entry.kind == "message":
+            message_id = links.get(entry.id)
         if message_id is not None:
             if message_id not in seen:
                 seen.add(message_id)
@@ -756,7 +795,11 @@ async def _list_branch_messages(
     limit: int,
     before: uuid.UUID | None,
 ) -> list[MessageOut]:
-    """按分支路径分页：游标既可以是 DB 消息 ID，也可以是摘要的伪消息 ID。"""
+    """按分支路径分页：游标既可以是 DB 消息 ID，也可以是摘要的伪消息 ID。
+
+    游标不在当前分支时返回空页而不是回退到最新页；分支上已被删除的 DB 消息
+    不占用 ``limit`` 配额，继续向前补齐可见消息（R4-P1-5）。
+    """
     if before is not None:
         pivot = str(before)
         index = next(
@@ -767,10 +810,28 @@ async def _list_branch_messages(
             ),
             None,
         )
-        candidates = items[:index] if index is not None else items
+        candidates = items[:index] if index is not None else []
     else:
         candidates = items
-    page = candidates[-limit:]
+    # 从最新一侧按块向前扫描，只把真实存在（或摘要）的条目计入配额。
+    page: list[tuple[str, Any]] = []
+    cursor = len(candidates)
+    while cursor > 0 and len(page) < limit:
+        start = max(0, cursor - limit)
+        chunk = candidates[start:cursor]
+        chunk_db_ids = [value for kind, value in chunk if kind == "db"]
+        existing: set[uuid.UUID] = set()
+        if chunk_db_ids:
+            existing = set(
+                (await db.execute(select(Message.id).where(Message.id.in_(chunk_db_ids)))).scalars()
+            )
+        for kind, value in reversed(chunk):
+            if len(page) >= limit:
+                break
+            if kind == "summary" or value in existing:
+                page.append((kind, value))
+        cursor = start
+    page.reverse()
     db_ids = [value for kind, value in page if kind == "db"]
     rows: dict[uuid.UUID, Message] = {}
     runs: dict[uuid.UUID, AgentRun] = {}
@@ -800,28 +861,56 @@ async def _list_branch_messages(
     return result
 
 
+async def latest_branch_message(
+    db: AsyncSession,
+    workspace_root: str | Path | None,
+    conversation_id: uuid.UUID,
+    role: str,
+) -> Message | None:
+    """返回当前分支上最后一条指定角色的 DB 消息；无会话树或未关联时返回 ``None``。"""
+    store = _load_session_store(conversation_id, workspace_root)
+    if store is None:
+        return None
+    links = _db_message_links(store)
+    for entry in reversed(store.tree.get_branch()):
+        message_id = _entry_db_message_id(entry)
+        if message_id is None and entry.kind == "message":
+            message_id = links.get(entry.id)
+        if message_id is None:
+            continue
+        message = await db.get(Message, message_id)
+        if (
+            message is not None
+            and message.conversation_id == conversation_id
+            and message.role == role
+        ):
+            return message
+    return None
+
+
 async def latest_branch_user_message(
     db: AsyncSession,
     workspace_root: str | Path | None,
     conversation_id: uuid.UUID,
 ) -> Message | None:
     """返回当前分支上最后一条用户消息；无会话树或未关联时返回 ``None``。"""
+    return await latest_branch_message(db, workspace_root, conversation_id, MessageRole.USER.value)
+
+
+async def branch_message_ids(
+    db: AsyncSession,
+    workspace_root: str | Path | None,
+    conversation_id: uuid.UUID,
+) -> list[uuid.UUID] | None:
+    """返回当前分支展示的 DB 消息 ID（按分支顺序）；无会话树时返回 ``None``。"""
     store = _load_session_store(conversation_id, workspace_root)
     if store is None:
         return None
-    for entry in reversed(store.tree.get_branch()):
-        if entry.kind != "message":
-            continue
-        raw = entry.payload.get("message")
-        if not isinstance(raw, dict) or raw.get("role") != MessageRole.USER.value:
-            continue
-        message_id = _entry_db_message_id(entry)
-        if message_id is None:
-            continue
-        message = await db.get(Message, message_id)
-        if message is not None and message.conversation_id == conversation_id:
-            return message
-    return None
+    items = _branch_display_items(store, conversation_id)
+    if not items:
+        return None
+    items = await _prepend_legacy_prefix(db, conversation_id, items)
+    return [value for kind, value in items if kind == "db"]
 
 
 async def branch_messages_after(
@@ -830,28 +919,82 @@ async def branch_messages_after(
     conversation_id: uuid.UUID,
     target: Message,
 ) -> list[uuid.UUID] | None:
-    """列出当前分支上位于 ``target`` 之后的 DB 消息 ID。
+    """列出 ``target`` 所在分支上位于其后的 DB 消息 ID。
 
-    返回 ``None`` 表示会话树缺失或目标不在当前分支，调用方可回退为按时间清理。
+    返回 ``None`` 表示会话树缺失，调用方可回退为按时间清理。目标不在当前
+    活跃分支时，沿其所属分支计算后续消息，绝不回退到全表时间戳删除，避免
+    编辑/重生成一个分支时误删其他分支的 DB 记录（R4-P1-5）。
     """
     store = _load_session_store(conversation_id, workspace_root)
     if store is None:
         return None
     target_entry = store.tree.find_entry_for_db_message(str(target.id))
-    if target_entry is None:
-        return None
+    if target_entry is not None:
+        # 目标在当前分支：只清理当前分支路径上的后续消息，兄弟分支必须保留。
+        passed_target = False
+        ids: list[uuid.UUID] = []
+        for entry in store.tree.get_branch():
+            if entry.id == target_entry.id:
+                passed_target = True
+                continue
+            if not passed_target:
+                continue
+            message_id = _entry_db_message_id(entry)
+            if message_id is not None and message_id != target.id:
+                ids.append(message_id)
+        return ids
+    # 目标不在当前分支：在整棵树中定位其节点，清理该节点子树里的 DB 消息
+    # （即目标所在分支及其派生分支），绝不回退到全表时间戳删除。
+    target_entry = next(
+        (entry for entry in store.tree.entries if _entry_db_message_id(entry) == target.id),
+        None,
+    )
+    if target_entry is not None:
+        return _descendant_db_message_ids(store, target_entry.id, exclude=target.id)
+    # 目标未写入会话树：只有树建立之前的旧消息才能确定位于分支之前。
     branch = store.tree.get_branch()
-    passed_target = False
+    first_db_id = next(
+        (
+            _entry_db_message_id(entry)
+            for entry in branch
+            if _entry_db_message_id(entry) is not None
+        ),
+        None,
+    )
+    first_row = await db.get(Message, first_db_id) if first_db_id is not None else None
+    if (
+        first_row is not None
+        and target.created_at is not None
+        and first_row.created_at is not None
+        and target.created_at >= first_row.created_at
+    ):
+        # 无法确定目标在分支中的位置：保守地不清理任何分支消息。
+        return []
+    return [
+        message_id
+        for entry in branch
+        if (message_id := _entry_db_message_id(entry)) is not None and message_id != target.id
+    ]
+
+
+def _descendant_db_message_ids(
+    store: JsonlSessionStore, root_entry_id: str, *, exclude: uuid.UUID
+) -> list[uuid.UUID]:
+    """列出 ``root_entry_id`` 子树（不含自身）关联的 DB 消息 ID，按首次出现去重。"""
+    children: dict[str, list[SessionEntry]] = {}
+    for entry in store.tree.entries:
+        if entry.parent_id:
+            children.setdefault(entry.parent_id, []).append(entry)
     ids: list[uuid.UUID] = []
-    for entry in branch:
-        if entry.id == target_entry.id:
-            passed_target = True
-            continue
-        if not passed_target:
-            continue
+    seen: set[uuid.UUID] = set()
+    stack = list(children.get(root_entry_id, []))
+    while stack:
+        entry = stack.pop()
         message_id = _entry_db_message_id(entry)
-        if message_id is not None:
+        if message_id is not None and message_id != exclude and message_id not in seen:
+            seen.add(message_id)
             ids.append(message_id)
+        stack.extend(children.get(entry.id, []))
     return ids
 
 
@@ -867,12 +1010,21 @@ async def _prepend_legacy_prefix(
     分支首个已关联消息为水位，把时间上更早的 DB 消息按原顺序补回。
     """
     first_db_id = next((value for kind, value in items if kind == "db"), None)
+    linked = {value for kind, value in items if kind == "db"}
     if first_db_id is None:
-        return items
+        # 分支视图只剩摘要节点（旧 JSONL 未记录 message 关联）：摘要生成前的
+        # 全部 DB 历史都必须补回，不能因为生成 branch_summary 而整段隐藏。
+        older_ids = (
+            await db.execute(
+                select(Message.id)
+                .where(Message.conversation_id == conversation_id)
+                .order_by(Message.created_at.asc(), Message.id.asc())
+            )
+        ).scalars()
+        return [("db", message_id) for message_id in older_ids if message_id not in linked] + items
     first_row = await db.get(Message, first_db_id)
     if first_row is None:
         return items
-    linked = {value for kind, value in items if kind == "db"}
     older_ids = (
         await db.execute(
             select(Message.id)

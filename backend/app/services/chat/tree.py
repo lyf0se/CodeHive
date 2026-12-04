@@ -12,15 +12,18 @@ import asyncio
 import logging
 import threading
 import uuid
+import weakref
 from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.compaction import compaction
+from app.agent.compaction.text_utils import sanitize_model_text
 from app.agent.session.store import JsonlSessionStore, default_session_file
 from app.agent.session.tree import SessionEntry, deserialize_message
 from app.ai.gateway import LLMGateway
 from app.core.errors import AppError, ConflictError, NotFoundError
+from app.core.security import redact_secrets
 from app.models.chat import Conversation
 from app.models.workspace import Workspace
 from app.services.chat.persist import _conversation_for_workspace
@@ -43,17 +46,26 @@ BRANCH_SUMMARY_FOCUS = (
 # 会话级分支切换锁：同一进程内把“读取游标 → 生成摘要 → 写游标/摘要节点”
 # 串行化，避免两次切换交错写出互相覆盖的 branch_cursor。
 # 多进程部署仍依赖各自进程锁，跨进程写竞争由 JSONL append-only 语义兜底。
-_BRANCH_LOCKS: dict[tuple[int, str], asyncio.Lock] = {}
+# 外层按事件循环、内层按会话弱引用持有锁：分支切换结束后锁可被回收，避免
+# 长期运行进程按会话数无限累积（S3-P2-2）；使用期间仍有强引用，互斥不受影响。
+_BRANCH_LOCKS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, weakref.WeakValueDictionary[str, asyncio.Lock]
+] = weakref.WeakKeyDictionary()
 _BRANCH_LOCKS_GUARD = threading.Lock()
 
 
 def _conversation_branch_lock(conversation_id: uuid.UUID) -> asyncio.Lock:
-    key = (id(asyncio.get_running_loop()), str(conversation_id))
+    loop = asyncio.get_running_loop()
+    key = str(conversation_id)
     with _BRANCH_LOCKS_GUARD:
-        lock = _BRANCH_LOCKS.get(key)
+        locks = _BRANCH_LOCKS.get(loop)
+        if locks is None:
+            locks = weakref.WeakValueDictionary()
+            _BRANCH_LOCKS[loop] = locks
+        lock = locks.get(key)
         if lock is None:
             lock = asyncio.Lock()
-            _BRANCH_LOCKS[key] = lock
+            locks[key] = lock
         return lock
 
 
@@ -64,6 +76,14 @@ RUNNING_CONFLICT_MESSAGE = "当前会话正在生成回答，请先中断或等�
 def _truncate(text: str, limit: int = PREVIEW_MAX_CHARS) -> str:
     """按字符截断预览文本，超长时保留 ``…`` 标记。"""
     cleaned = " ".join(str(text or "").split())
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: max(0, limit - 1)] + "…"
+
+
+def _truncate_preserving_lines(text: str, limit: int) -> str:
+    """按字符截断但保留换行结构；用于多行摘要正文，不能压平成单行。"""
+    cleaned = str(text or "").strip()
     if len(cleaned) <= limit:
         return cleaned
     return cleaned[: max(0, limit - 1)] + "…"
@@ -179,7 +199,7 @@ def _fallback_branch_summary(segment: list[SessionEntry]) -> str:
         lines.append(f"- {label}: {preview}")
     if len(lines) == 1:
         lines.append(f"- 该分支共有 {len(segment)} 个节点，没有可读的文本内容。")
-    return _truncate("\n".join(lines), BRANCH_SUMMARY_MAX_CHARS)
+    return _truncate_preserving_lines("\n".join(lines), BRANCH_SUMMARY_MAX_CHARS)
 
 
 def _session_gateway(conversation: Conversation | None) -> LLMGateway:
@@ -264,7 +284,11 @@ async def switch_conversation_branch(
     if not target_id:
         raise AppError(400, "invalid_entry_id", "entry_id 不能为空")
     from app.agent.bridge import session_runner
+    from app.services import ai_settings_service
 
+    # 多 worker 下切换/摘要前先对齐 AI 配置（TTL 抽查，命中缓存时零额外开销）；
+    # 否则摘要网关可能继续使用本进程的过期配置（R4-P1-4）。
+    await ai_settings_service.ensure_current(db)
     conv_key = str(conversation_id)
     async with _conversation_branch_lock(conversation_id):
         # 快速失败：活跃运行或处于启动占位窗口时无需排队等锁。
@@ -306,17 +330,35 @@ async def _switch_branch_locked(
     segment = _abandoned_segment(store, target_id, old_leaf_id)
     summary_text = ""
     generated_by = ""
+    summary_generated = False
     if summary and segment:
         conversation = await db.get(Conversation, conversation_id)
         summary_text, generated_by = await _generate_branch_summary(
             segment, gateway=_session_gateway(conversation)
         )
+        summary_generated = True
+        # 摘要写入 JSONL 前统一脱敏并清理工具调用残留文本，避免密钥或内部
+        # 标记随摘要持久化并在后续上下文回放（S3-P2-2）。
+        summary_text = redact_secrets(sanitize_model_text(summary_text)).strip()
 
     # 摘要生成可能耗时较长：写盘前再复检一次运行状态，避免占位泄漏或
     # 绕过占位直接启动的运行器在切换落盘时仍在追加 JSONL。
     run = get_run(str(conversation_id))
     if run is not None and not run.finished:
         raise ConflictError("conversation_running", RUNNING_CONFLICT_MESSAGE)
+
+    if summary_generated:
+        # 摘要生成最长 30s，期间 /compact 等并发操作可能已改写 JSONL 树。
+        # 写盘前重读并校验活跃游标：变化则放弃本次写盘，避免用旧树状态
+        # 覆盖新游标或把摘要挂到已经失效的分支上（R4-P1-4）。
+        current_store = await _load_store(db, workspace_id, conversation_id)
+        if current_store.tree.leaf_id != old_leaf_id:
+            raise ConflictError(
+                "conversation_tree_changed",
+                "会话树在摘要生成期间发生变化，请重新切换分支",
+            )
+        if current_store.tree.has_entry(target_id):
+            store = current_store
 
     store.branch(target_id)
     summary_added = False

@@ -47,6 +47,7 @@ from .attachments import (
 )
 from .persist import (
     _conversation_for,
+    branch_message_ids,
     branch_messages_after,
     latest_branch_user_message,
     trim_history,
@@ -285,43 +286,43 @@ def _merge_citations(base: list[Citation], extra: list[dict[str, Any]]) -> list[
     return merged
 
 
+async def _rows_in_branch_order(db: AsyncSession, message_ids: list[uuid.UUID]) -> list[Message]:
+    """按给定 ID 顺序批量读取消息行（已删除的行直接跳过）。"""
+    if not message_ids:
+        return []
+    fetched = {
+        row.id: row
+        for row in (await db.execute(select(Message).where(Message.id.in_(message_ids)))).scalars()
+    }
+    return [fetched[message_id] for message_id in message_ids if message_id in fetched]
+
+
 async def _load_history(
     db: AsyncSession,
     conversation: Conversation,
     exclude_message_id: uuid.UUID,
     *,
     allow_db_compaction: bool = True,
+    branch_ids: list[uuid.UUID] | None = None,
 ) -> list[dict[str, Any]]:
-    """最近几轮对话历史与已有摘要；窗口外积压较多时触发异步/按需总结。"""
-    rows = list(
-        (
-            await db.execute(
-                select(Message)
-                .where(
-                    Message.conversation_id == conversation.id,
-                    Message.id != exclude_message_id,
-                )
-                .order_by(Message.created_at.desc(), Message.id.desc())
-                .limit(HISTORY_MESSAGES)
-            )
-        ).scalars()
-    )
-    rows.reverse()
+    """最近几轮对话历史与已有摘要；窗口外积压较多时触发异步/按需总结。
 
-    total = (
-        await db.scalar(
-            select(func.count())
-            .select_from(Message)
-            .where(
-                Message.conversation_id == conversation.id,
-                Message.id != exclude_message_id,
-            )
-        )
-    ) or 0
-    compacted = int(conversation.summary_count or 0)
-    pending = total - len(rows) - compacted
-    if allow_db_compaction and pending >= COMPACT_TRIGGER:
-        older = list(
+    会话树存在时 ``branch_ids`` 传入当前分支的 DB 消息 ID（按分支顺序）：
+    编辑/重生成只能读取该分支的历史，其他探索分支的消息不得进入上下文，
+    也不能参与压缩计数（R4-P1-5）。
+    """
+    if branch_ids is not None:
+        ordered_ids = [message_id for message_id in branch_ids if message_id != exclude_message_id]
+        rows = await _rows_in_branch_order(db, ordered_ids[-HISTORY_MESSAGES:])
+        total = len(ordered_ids)
+        compacted = min(int(conversation.summary_count or 0), total)
+        pending = total - len(rows) - compacted
+        if allow_db_compaction and pending >= COMPACT_TRIGGER:
+            older_ids = ordered_ids[compacted : compacted + min(pending, COMPACT_BATCH)]
+            older = await _rows_in_branch_order(db, older_ids)
+            await _maybe_compact_history(db, conversation, older, compacted)
+    else:
+        rows = list(
             (
                 await db.execute(
                     select(Message)
@@ -329,29 +330,70 @@ async def _load_history(
                         Message.conversation_id == conversation.id,
                         Message.id != exclude_message_id,
                     )
-                    .order_by(Message.created_at.asc(), Message.id.asc())
-                    .offset(compacted)
-                    .limit(min(pending, COMPACT_BATCH))
+                    .order_by(Message.created_at.desc(), Message.id.desc())
+                    .limit(HISTORY_MESSAGES)
                 )
             ).scalars()
         )
-        gateway = LLMGateway()
-        if gateway.configured and older:
-            try:
-                result = await compaction.summarize(gateway, conversation.summary or "", older)
-            except Exception:
-                metrics.record("chat.compaction_failed")
-                logger.warning("history compaction failed", exc_info=True)
-                result = None
-            if result is not None and result.text:
-                conversation.summary = result.text
-                conversation.summary_count = compacted + len(older)
-                await db.flush()
+        rows.reverse()
+
+        total = (
+            await db.scalar(
+                select(func.count())
+                .select_from(Message)
+                .where(
+                    Message.conversation_id == conversation.id,
+                    Message.id != exclude_message_id,
+                )
+            )
+        ) or 0
+        compacted = int(conversation.summary_count or 0)
+        pending = total - len(rows) - compacted
+        if allow_db_compaction and pending >= COMPACT_TRIGGER:
+            older = list(
+                (
+                    await db.execute(
+                        select(Message)
+                        .where(
+                            Message.conversation_id == conversation.id,
+                            Message.id != exclude_message_id,
+                        )
+                        .order_by(Message.created_at.asc(), Message.id.asc())
+                        .offset(compacted)
+                        .limit(min(pending, COMPACT_BATCH))
+                    )
+                ).scalars()
+            )
+            await _maybe_compact_history(db, conversation, older, compacted)
 
     history = trim_history(rows)
     if conversation.summary:
         history.insert(0, compaction.summary_message(conversation.summary))
     return history
+
+
+async def _maybe_compact_history(
+    db: AsyncSession,
+    conversation: Conversation,
+    older: list[Message],
+    compacted: int,
+) -> None:
+    """把窗口外积压的旧消息压缩进会话摘要；失败时保持原状。"""
+    if not older:
+        return
+    gateway = LLMGateway()
+    if not gateway.configured:
+        return
+    try:
+        result = await compaction.summarize(gateway, conversation.summary or "", older)
+    except Exception:
+        metrics.record("chat.compaction_failed")
+        logger.warning("history compaction failed", exc_info=True)
+        return
+    if result is not None and result.text:
+        conversation.summary = result.text
+        conversation.summary_count = compacted + len(older)
+        await db.flush()
 
 
 async def prepare_chat(
@@ -484,12 +526,20 @@ async def prepare_chat(
     except OSError:
         has_session_tree_history = False
 
+    # 会话树存在时历史只取当前分支：编辑/重生成不得把其他探索分支的消息
+    # 带进上下文（R4-P1-5）；无树时保持按 DB 时间排序的全量回退。
+    branch_ids = (
+        await branch_message_ids(db, workspace.root_path, conversation.id)
+        if has_session_tree_history
+        else None
+    )
     try:
         history = await _load_history(
             db,
             conversation,
             user_message.id,
             allow_db_compaction=(not has_session_tree_history or is_edit_or_regenerate),
+            branch_ids=branch_ids,
         )
     except TypeError:
         history = await _load_history(db, conversation, user_message.id)
