@@ -442,15 +442,12 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
         row.llm_oauth_scope = ""
         row.llm_oauth_provider = ""
         row.llm_oauth_base_url = ""
-    row.llm_role_models = (
-        serialize_route_config(
-            config.role_models,
-            getattr(config, "model_route_rules", None),
-            getattr(config, "model_route_fallback", None),
-            fallback_threshold=getattr(config, "model_route_fallback_threshold", 1),
-            upgrade_on_success=getattr(config, "upgrade_on_success", False),
-        )
-        or "{}"
+    row.llm_role_models = serialize_route_config(
+        config.role_models,
+        getattr(config, "model_route_rules", None),
+        getattr(config, "model_route_fallback", None),
+        fallback_threshold=getattr(config, "model_route_fallback_threshold", 1),
+        upgrade_on_success=getattr(config, "upgrade_on_success", False),
     )
     row.llm_profiles = serialize_llm_profiles(
         config.llm_profiles,
@@ -1412,6 +1409,7 @@ def build_draft(config: AIConfig, payload: AIConfigUpdate) -> AIConfig:
 async def update(session: AsyncSession, payload: AIConfigUpdate) -> AIConfig:
     global _runtime_row_updated_at, _runtime_refreshed_at
     row = await session.get(AISettings, SINGLETON_ID)
+    prev_raw_roles = (row.llm_role_models or "").strip() if row is not None else ""
     # base 必须是未解析快照：若使用 current()（已解析），保存会把明文密钥回写数据库。
     base = config_from_row(row) if row else _raw_runtime_config()
     config = build_draft(base, payload)
@@ -1425,6 +1423,14 @@ async def update(session: AsyncSession, payload: AIConfigUpdate) -> AIConfig:
         row = AISettings(id=SINGLETON_ID)
         session.add(row)
     _write_row(row, config)
+    explicit_route_clear = payload.llm is not None and (
+        payload.llm.role_models == {}
+        or payload.llm.model_route_rules == {}
+        or payload.llm.model_route_fallback == {}
+    )
+    if not row.llm_role_models and (explicit_route_clear or prev_raw_roles == "{}"):
+        # 显式清空（或此前已显式置空）写回 "{}" 哨兵，防止 config_from_row 回退 .env 复活旧路由。
+        row.llm_role_models = "{}"
     await session.commit()
     # 激活模型变化后，从模型目录回填 context/output 元数据（CR·模型配置）。
     # 解析只作用于运行时副本，_write_row 已写入未解析的原始字面量。
@@ -1567,10 +1573,13 @@ async def update_picker_visibility(
             hidden.add(item_key)
 
     updated = replace(base, hidden_picker_models=tuple(sorted(hidden)))
+    prev_raw_roles = (row.llm_role_models or "").strip() if row is not None else ""
     if row is None:
         row = AISettings(id=SINGLETON_ID)
         session.add(row)
     _write_row(row, updated)
+    if not row.llm_role_models and prev_raw_roles == "{}":
+        row.llm_role_models = "{}"
     await session.commit()
     resolved = await asyncio.to_thread(_promote_runtime_config, updated, trusted_source=False)
     set_config(resolved)
