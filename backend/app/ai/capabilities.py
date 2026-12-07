@@ -216,6 +216,13 @@ def _first_non_none_mapping(*values: Any) -> Mapping[str, Any] | None:
     return None
 
 
+def _string_tuple(raw: Any) -> tuple[str, ...]:
+    """把目录 meta 里的列表规范成去重后的非空字符串元组（#31 画像用）。"""
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
+        return ()
+    return tuple(dict.fromkeys(str(item).strip() for item in raw if str(item or "").strip()))
+
+
 def _parse_pricing_tiers(
     raw: Any,
     *,
@@ -526,6 +533,12 @@ class ModelCapabilities:
     # 0 表示上游未提供 TTL——缓存预热必须据此自动停用，避免对本地网关盲猜。
     prompt_cache_ttl_short_s: int = 0
     prompt_cache_ttl_long_s: int = 0
+    # #31 多类型画像：以下字段仅对 classifier/image 有意义，默认值保证主对话链路零回归。
+    modality: str = "chat"
+    max_labels: int | None = None
+    cost_hint: str | None = None
+    supported_sizes: tuple[str, ...] = ()
+    supported_qualities: tuple[str, ...] = ()
 
     @property
     def supports_vision(self) -> bool:
@@ -728,8 +741,15 @@ def resolve_capabilities(
     catalog_adaptive_thinking: bool | None = None,
     catalog_prompt_cache_ttl_short_s: int | None = None,
     catalog_prompt_cache_ttl_long_s: int | None = None,
+    modality: str = "chat",
+    catalog_meta: Mapping[str, Any] | None = None,
 ) -> ModelCapabilities:
-    """结合模型目录元数据与命名特征推导模型能力画像。"""
+    """结合模型目录元数据与命名特征推导模型能力画像。
+
+    ``modality`` / ``catalog_meta`` 为 #31 新增：classifier 暴露
+    max_labels / cost_hint，image 暴露支持的 size / quality；未知类型
+    保守降级为 chat 能力，确保主对话链路不崩。
+    """
     normalized_model = (model or "").strip()
     effective_map: ThinkingLevelMap | None = (
         dict(catalog_thinking_level_map)
@@ -773,6 +793,30 @@ def resolve_capabilities(
     ttl_short = _non_negative_int(catalog_prompt_cache_ttl_short_s)
     ttl_long = _non_negative_int(catalog_prompt_cache_ttl_long_s)
 
+    # #31：未知类型保守降级为 chat，主对话链路不会出现画像字段缺失。
+    effective_modality = str(modality or "chat").strip().lower()
+    if effective_modality not in {"chat", "vision", "embedding", "classifier", "image"}:
+        effective_modality = "chat"
+    meta = catalog_meta if isinstance(catalog_meta, Mapping) else {}
+
+    max_labels: int | None = None
+    cost_hint: str | None = None
+    supported_sizes: tuple[str, ...] = ()
+    supported_qualities: tuple[str, ...] = ()
+    if effective_modality == "classifier":
+        raw_max = meta.get("max_labels")
+        if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max > 0:
+            max_labels = raw_max
+        cost_hint = str(meta.get("cost_hint") or "").strip() or None
+    elif effective_modality == "image":
+        supported_sizes = _string_tuple(meta.get("supported_sizes"))
+        if not supported_sizes:
+            supported_sizes = ("1024x1024", "1536x1024", "1024x1536")
+        supported_qualities = _string_tuple(meta.get("supported_qualities"))
+        if not supported_qualities:
+            supported_qualities = ("standard", "hd")
+        cost_hint = str(meta.get("cost_hint") or "").strip() or None
+
     return ModelCapabilities(
         context_window=context_window,
         max_output_tokens=max_output,
@@ -786,4 +830,9 @@ def resolve_capabilities(
         supports_adaptive_thinking=supports_adaptive,
         prompt_cache_ttl_short_s=ttl_short,
         prompt_cache_ttl_long_s=ttl_long,
+        modality=effective_modality,
+        max_labels=max_labels,
+        cost_hint=cost_hint,
+        supported_sizes=supported_sizes,
+        supported_qualities=supported_qualities,
     )

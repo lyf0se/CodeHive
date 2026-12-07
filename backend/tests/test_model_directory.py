@@ -355,6 +355,40 @@ async def test_models_endpoints_serialize_uuid_ids(db_session) -> None:
     assert await list_model_entries(provider=provider, modality=None, db=db_session) == []
 
 
+async def test_models_endpoint_accepts_new_modalities_and_meta(db_session) -> None:
+    """#31：POST /ai/models 登记 classifier/image 并按 modality 筛选，meta 原样往返。"""
+    from app.api.ai_settings import (
+        delete_model_entry,
+        list_model_entries,
+        upsert_model_entries,
+    )
+    from app.schemas.ai import ModelEntryIn, ModelUpsertRequest
+
+    provider = f"api-multi-{uuid.uuid4().hex[:6]}"
+    created = await upsert_model_entries(
+        ModelUpsertRequest(
+            provider_id=provider,
+            items=[
+                ModelEntryIn(
+                    model_id="intent-classifier",
+                    modality="classifier",
+                    meta={"model_type": "classifier", "protocol": "openai"},
+                ),
+                ModelEntryIn(model_id="dall-e-3", modality="image"),
+            ],
+        ),
+        db_session,
+    )
+    assert [row.modality for row in created] == ["classifier", "image"]
+    assert created[0].meta["model_type"] == "classifier"
+
+    filtered = await list_model_entries(provider=provider, modality="image", db=db_session)
+    assert [row.model_id for row in filtered] == ["dall-e-3"]
+
+    for row in created:
+        await delete_model_entry(row.id, db_session)
+
+
 async def test_fetch_without_key_returns_builtin_catalog(monkeypatch) -> None:
     """没有密钥时直接返回供应商内置目录，不发网络请求。"""
     from app.ai import runtime
