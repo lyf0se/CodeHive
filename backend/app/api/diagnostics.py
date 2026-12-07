@@ -15,29 +15,81 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import math
 import platform
+import threading
+import time
 import zipfile
+from collections import deque
 from datetime import datetime, timezone
 from importlib import metadata
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, StrictFloat, StrictInt, StringConstraints
 from sqlalchemy import func, select
 
 from app.core.config import settings
 from app.core.db import SessionLocal
-from app.core.logging import crash_records, recent_log_lines, record_client_error
-from app.core.security import redact_secrets
+from app.core.errors import AppError
+from app.core.logging import (
+    crash_counts,
+    crash_records,
+    recent_log_lines,
+    record_client_error,
+)
+from app.core.security import redact_secrets, sanitize_host_paths
 from app.models.chat import Conversation, Message
 
-router = APIRouter(prefix="/diagnostics", tags=["diagnostics"])
+
+def _safe_validation_value(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _safe_validation_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_safe_validation_value(v) for v in value]
+    return value
+
+
+class _SafeDiagnosticsRoute(APIRoute):
+    """确保包含 NaN/Inf 等非法 JSON 常量的校验错误返回 422 而非 500。"""
+
+    def get_route_handler(self):
+        original = super().get_route_handler()
+
+        async def handler(request: Request):
+            try:
+                return await original(request)
+            except RequestValidationError as exc:
+                safe_errors = [_safe_validation_value(err) for err in exc.errors()]
+                return JSONResponse(status_code=422, content={"detail": safe_errors})
+
+        return handler
+
+
+router = APIRouter(prefix="/diagnostics", tags=["diagnostics"], route_class=_SafeDiagnosticsRoute)
 
 RECENT_CRASH_SUMMARY_LIMIT = 5
 SESSION_MESSAGE_LIMIT = 20
+MAX_REPORT_TOTAL_BYTES = 4 * 1024 * 1024
+CLIENT_ERROR_RATE_LIMIT_MAX = 30
+CLIENT_ERROR_RATE_LIMIT_WINDOW_S = 60.0
+_client_error_hits: dict[str, deque[float]] = {}
+_client_error_rate_lock = threading.Lock()
+
+
+def reset_client_error_rate_limit() -> None:
+    """清空 /client-error 限流窗口（供测试隔离使用）。"""
+    with _client_error_rate_lock:
+        _client_error_hits.clear()
+
 
 _DEPENDENCY_NAMES = (
     "fastapi",
@@ -59,7 +111,12 @@ class ClientErrorPayload(BaseModel):
     url: str = Field(default="", max_length=2_000)
     # 字符串时间戳限制长度；数字分支用 Strict 类型，避免超长数字字符串
     # 被强制转成 int 而绕过字符串长度校验。
-    ts: Annotated[str, StringConstraints(max_length=64)] | StrictInt | StrictFloat | None = None
+    ts: (
+        Annotated[str, StringConstraints(max_length=64)]
+        | Annotated[StrictInt, Field(ge=0, le=9_999_999_999_999)]
+        | Annotated[StrictFloat, Field(ge=0, le=9_999_999_999_999, allow_inf_nan=False)]
+        | None
+    ) = None
 
 
 def _safe_text(value: str) -> str:
@@ -76,9 +133,9 @@ def _safe_text(value: str) -> str:
 
 
 def _redacted(value: Any) -> Any:
-    """递归脱敏 JSON 结构中的所有字符串，并清洗孤立代理字符。"""
+    """递归脱敏 JSON 结构中的所有字符串、替换宿主机路径并清洗孤立代理字符。"""
     if isinstance(value, str):
-        return _safe_text(redact_secrets(value))
+        return _safe_text(sanitize_host_paths(redact_secrets(value)))
     if isinstance(value, dict):
         return {_safe_text(str(key)): _redacted(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -115,7 +172,7 @@ def _text_bytes(lines: list[str]) -> bytes:
     safe_lines: list[str] = []
     for line in lines:
         try:
-            safe_lines.append(_safe_text(redact_secrets(str(line))))
+            safe_lines.append(_safe_text(sanitize_host_paths(redact_secrets(str(line)))))
         except Exception:
             # 单条坏日志只影响自己，不毁掉整个 recent_logs.txt。
             safe_lines.append("[log line unavailable]")
@@ -207,6 +264,9 @@ async def collect_session_metadata(limit: int = SESSION_MESSAGE_LIMIT) -> dict[s
 
 
 def _zip_bytes(files: dict[str, bytes]) -> bytes:
+    total_bytes = sum(len(content) for content in files.values())
+    if total_bytes > MAX_REPORT_TOTAL_BYTES:
+        raise ValueError(f"report payload exceeds {MAX_REPORT_TOTAL_BYTES} bytes")
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, content in files.items():
@@ -221,6 +281,7 @@ def _zip_bytes(files: dict[str, bytes]) -> bytes:
 async def _build_report_files(include_session: bool, generated_at: datetime) -> dict[str, bytes]:
     """组装报告包内的全部文件；任何单文件生成失败都已在其内部降级。"""
     crashes = crash_records()
+    counts = crash_counts()
     log_lines = recent_log_lines()
 
     session_metadata: dict[str, Any] | None = None
@@ -238,6 +299,8 @@ async def _build_report_files(include_session: bool, generated_at: datetime) -> 
         "python_version": platform.python_version(),
         "platform": platform.platform(),
         "crash_count": len(crashes),
+        "server_crash_count": counts["server"],
+        "client_crash_count": counts["client"],
         "recent_log_lines": len(log_lines),
         "session_requested": include_session,
         "session_included": session_metadata is not None,
@@ -266,6 +329,22 @@ async def _build_report_files(include_session: bool, generated_at: datetime) -> 
     }
     if session_metadata is not None:
         files["session_metadata.json"] = _json_bytes(session_metadata)
+    # 超过总体积上限时优先裁剪体积较大的日志与历史崩溃末尾，避免整包不可导出。
+    if sum(len(content) for content in files.values()) > MAX_REPORT_TOTAL_BYTES:
+        budget = max(
+            0, MAX_REPORT_TOTAL_BYTES - len(files["summary.json"]) - len(files["env.json"])
+        )
+        crashes_bytes = files["crashes.jsonl"]
+        if len(crashes_bytes) > budget // 2:
+            files["crashes.jsonl"] = crashes_bytes[-(budget // 2) :]
+        remain = max(0, budget - len(files["crashes.jsonl"]))
+        if len(files["recent_logs.txt"]) > remain:
+            files["recent_logs.txt"] = files["recent_logs.txt"][-remain:]
+        if (
+            "session_metadata.json" in files
+            and sum(len(content) for content in files.values()) > MAX_REPORT_TOTAL_BYTES
+        ):
+            files.pop("session_metadata.json", None)
     return files
 
 
@@ -301,12 +380,13 @@ async def crash_report(
 
     content: bytes | None = None
     try:
-        content = _zip_bytes(await _build_report_files(include_session, generated_at))
+        files = await _build_report_files(include_session, generated_at)
+        content = await asyncio.to_thread(_zip_bytes, files)
     except Exception:
         content = None
     if content is None:
         try:
-            content = _zip_bytes(_minimal_report_files(generated_at))
+            content = await asyncio.to_thread(_zip_bytes, _minimal_report_files(generated_at))
         except Exception:
             # 连降级包都写不出来时返回显式 500（不抛异常，因此不会被
             # 全局异常处理器记成新崩溃）。
@@ -334,8 +414,23 @@ async def crash_report(
 
 
 @router.post("/client-error")
-async def client_error(payload: ClientErrorPayload) -> dict[str, bool]:
-    """接收前端上报的错误并记入同一崩溃缓冲（已脱敏）。"""
+async def client_error(request: Request, payload: ClientErrorPayload) -> dict[str, bool]:
+    """接收前端上报的错误并记入同一崩溃缓冲（已脱敏，带按来源限流）。"""
+    client_key = (
+        request.client.host if request.client and request.client.host else "unknown"
+    ).strip()[:64] or "unknown"
+    now = time.monotonic()
+    with _client_error_rate_lock:
+        if len(_client_error_hits) > 1024 and client_key not in _client_error_hits:
+            _client_error_hits.clear()
+        hits = _client_error_hits.setdefault(client_key, deque())
+        cutoff = now - CLIENT_ERROR_RATE_LIMIT_WINDOW_S
+        while hits and hits[0] <= cutoff:
+            hits.popleft()
+        if len(hits) >= CLIENT_ERROR_RATE_LIMIT_MAX:
+            raise AppError(429, "client_error_rate_limited", "前端错误上报过于频繁，请稍后再试")
+        hits.append(now)
+
     record_client_error(
         message=payload.message,
         stack=payload.stack,
