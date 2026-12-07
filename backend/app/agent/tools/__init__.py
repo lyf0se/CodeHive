@@ -2,6 +2,7 @@
 
 from .base import (
     DEFAULT_MAX_OUTPUT_CHARS,
+    DEFAULT_PROMPT_SNIPPETS,
     ToolDefinition,
     ToolExecutionResult,
     ToolRegistry,
@@ -11,6 +12,7 @@ from .core_tools import create_core_tools, register_core_tools
 
 __all__ = [
     "DEFAULT_MAX_OUTPUT_CHARS",
+    "DEFAULT_PROMPT_SNIPPETS",
     "ToolDefinition",
     "ToolExecutionResult",
     "ToolRegistry",

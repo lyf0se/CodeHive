@@ -47,8 +47,16 @@ from app.agent.events import (
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
     ToolExecutionUpdateEvent,
+    ToolsAddedEvent,
+    ToolsRemovedEvent,
     TurnStartEvent,
 )
+from app.agent.pipeline import (
+    ToolDeclarationDelta,
+    ToolDeclarationTracker,
+    collect_tool_declarations,
+)
+from app.skills.prompts import compose_system_prompt, strip_tool_prompt_section
 from app.agent.extensions.api import Extension
 from app.agent.extensions.builtin import create_default_extensions
 from app.agent.extensions.builtin.mcp_skills_ext import load_mcp_tools_into_registry
@@ -74,6 +82,46 @@ def _bounded_tool_update_text(text: str) -> str:
         return redacted
     budget = max(0, TOOL_UPDATE_PARTIAL_MAX_CHARS - len(TOOL_UPDATE_PARTIAL_OMITTED_MARKER))
     return TOOL_UPDATE_PARTIAL_OMITTED_MARKER + redacted[-budget:] if budget else ""
+
+
+def _tool_declaration_meta(tracker: ToolDeclarationTracker) -> dict[str, Any]:
+    """会话元数据：本轮工具声明版本与工具名集合，供重连后对齐。"""
+    return {
+        "version": tracker.version,
+        "tools": [item.name for item in tracker.snapshot()],
+    }
+
+
+def _tool_event_payload(event: ToolsAddedEvent | ToolsRemovedEvent) -> dict[str, Any]:
+    """工具声明事件的 SSE 载荷：只含 name/snippet，不重复完整工具 Schema。"""
+    return {
+        "tools": [dict(item) for item in event.tools],
+        "reason": event.reason,
+        "version": event.version,
+    }
+
+
+def _tool_declaration_sse(
+    delta: ToolDeclarationDelta,
+    version: int,
+) -> list[tuple[str, dict[str, Any]]]:
+    """把工具声明增量转成既有 SSE 事件通道；无变化时返回空列表。"""
+    output: list[tuple[str, dict[str, Any]]] = []
+    if delta.added:
+        added_event = ToolsAddedEvent(
+            tools=tuple(item.event_payload() for item in delta.added),
+            reason=delta.reason,
+            version=version,
+        )
+        output.append((added_event.kind, _tool_event_payload(added_event)))
+    if delta.removed:
+        removed_event = ToolsRemovedEvent(
+            tools=tuple(item.event_payload() for item in delta.removed),
+            reason=delta.reason,
+            version=version,
+        )
+        output.append((removed_event.kind, _tool_event_payload(removed_event)))
+    return output
 
 
 async def _save_assistant_db(*args: Any, **kwargs: Any) -> Any:
@@ -326,6 +374,12 @@ def build_chat_runtime(
     system_prompt = apply_system_prompt_layers(
         root, system_prompt, trust_root=Path(trust_root or ".").resolve()
     )
+    # 工具自描述（审计 #30）：系统提示只列出当前生效工具（受 allowed_tools / 技能
+    # 白名单约束），MCP 等运行期动态注册的工具稍后在加载完成后原位重建本段。
+    base_system_prompt = system_prompt
+    system_prompt = compose_system_prompt(
+        system_prompt, registry, getattr(prepared, "allowed_tools", None)
+    )
     active_extensions = list(extensions) if extensions is not None else create_default_extensions()
     active_provider = _resolve_session_provider(prepared, provider)
     # Prompt Cache 生命周期管理（审计 #26）：包装会话 Provider，记录缓存失配归因
@@ -336,7 +390,7 @@ def build_chat_runtime(
         else CacheWarmingProvider(active_provider, conversation_id=conv_id)
     )
 
-    return AgentRuntime(
+    runtime = AgentRuntime(
         workspace_root=root,
         provider=cache_provider,
         session_store=session_store,
@@ -348,6 +402,9 @@ def build_chat_runtime(
         ui_bridge=ui_bridge or get_ui_bridge(),
         max_rounds=max(1, int(settings.agent_max_tool_rounds)),
     )
+    # 记录不含工具段落的基础提示：MCP 工具加载后据此原位重建，避免重复拼接。
+    runtime._system_prompt_base = base_system_prompt
+    return runtime
 
 
 def _turn_usage_stats(
@@ -665,6 +722,17 @@ async def stream_chat_events(
         active_provider = _resolve_session_provider(prepared, provider)
         active_runtime = build_chat_runtime(prepared, provider=active_provider)
 
+    allowed_tools = list(getattr(prepared, "allowed_tools", None) or [])
+    declaration_tracker = ToolDeclarationTracker()
+    declaration_tracker.update(
+        collect_tool_declarations(active_runtime.registry, allowed_tools),
+        reason="run_start",
+    )
+    declaration_meta = _tool_declaration_meta(declaration_tracker)
+    if isinstance(getattr(prepared, "context_stats", None), dict):
+        # 会话元数据：持久化本轮工具声明版本/工具名集合，重连后可直接对齐。
+        prepared.context_stats["tool_declaration"] = declaration_meta
+
     yield (
         "meta",
         {
@@ -673,6 +741,7 @@ async def stream_chat_events(
             "injection_warnings": prepared.injection_warnings,
             "skill": prepared.skill,
             "compacted": prepared.compacted,
+            "tool_declaration": declaration_meta,
         },
     )
 
@@ -717,10 +786,21 @@ async def stream_chat_events(
 
         async def _producer() -> None:
             try:
+                # MCP 工具在 run 前完成注册；随后原位重建系统提示的工具段落，
+                # 确保提示与实际下发的工具 Schema 一致（技能白名单过滤同样生效）。
                 mcp_root = Path(
                     getattr(prepared, "workspace_root", "") or prepared.root or "."
                 ).resolve()
                 mcp_mapping = await load_mcp_tools_into_registry(mcp_root, active_runtime.registry)
+                base_prompt = getattr(active_runtime, "_system_prompt_base", None)
+                if base_prompt is None:
+                    base_prompt = strip_tool_prompt_section(
+                        getattr(active_runtime, "system_prompt", "") or ""
+                    )
+                active_runtime._system_prompt_base = base_prompt
+                active_runtime.system_prompt = compose_system_prompt(
+                    base_prompt, active_runtime.registry, allowed_tools
+                )
                 async for ev in active_runtime.prompt(
                     initial_messages=initial_msgs,
                     approval_mode=prepared.approval_mode,
@@ -771,6 +851,19 @@ async def stream_chat_events(
 
                 ev = payload_obj
                 if isinstance(ev, TurnStartEvent):
+                    # 工具集增量声明：同一 run 内相对上一轮发生变化才发事件；
+                    # 版本与工具名集合同步写入会话元数据，便于重连后对齐。
+                    declaration_delta = declaration_tracker.update(
+                        collect_tool_declarations(active_runtime.registry, allowed_tools),
+                        reason=f"turn_start:{ev.turn_index}",
+                    )
+                    declaration_meta = _tool_declaration_meta(declaration_tracker)
+                    if isinstance(getattr(prepared, "context_stats", None), dict):
+                        prepared.context_stats["tool_declaration"] = declaration_meta
+                    for tool_event_name, tool_event_payload in _tool_declaration_sse(
+                        declaration_delta, declaration_tracker.version
+                    ):
+                        yield tool_event_name, tool_event_payload
                     # 仅当新一轮由用户真实 follow_up 触发时才切分持久化与前端气泡；
                     # loop_guard 等内部 reminder（如 soft_verify_gate）归属同一助手回合，保留现有步骤与 checkpoint。
                     user_follow_ups = [
@@ -1037,6 +1130,9 @@ async def stream_chat_events(
                                     existing[key] = ev.result.details[key]
                             break
                     yield "step", step_payload
+                elif isinstance(ev, (ToolsAddedEvent, ToolsRemovedEvent)):
+                    # 也支持由核心循环直接产出的工具声明事件，载荷与桥接层自产事件一致。
+                    yield ev.kind, _tool_event_payload(ev)
                 elif isinstance(ev, CompactionEvent):
                     if ev.status == "end" and ev.applied:
                         # 压缩改写了上下文前缀，下一轮不是“重复计费”，重置归因基线。

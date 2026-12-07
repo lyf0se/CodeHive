@@ -15,6 +15,72 @@ from app.core.security import redact_secrets
 
 DEFAULT_MAX_OUTPUT_CHARS = 8000
 
+# 常用工具的默认系统提示摘要与使用要点：``ToolDefinition`` 未显式提供时按名称回退。
+# 内容提炼自各工具现有 ``description``，仅用于系统提示装配，不进入工具 Schema。
+DEFAULT_PROMPT_SNIPPETS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "read_file": (
+        "读取工作区文件内容；文本按行返回，图片以多模态块返回。",
+        ("修改文件前先读取真实内容，避免基于猜测编辑。", "大文件按 start_line/end_line 分段读取。"),
+    ),
+    "write_file": (
+        "新建文件或整文件覆写，自动创建缺失的父目录。",
+        ("仅用于新建或整体覆盖；已有文件的局部修改优先使用 edit_file。",),
+    ),
+    "edit_file": (
+        "对已有文件做局部精准替换，可一次提交多个互不重叠的编辑块。",
+        (
+            "编辑前先读取文件，old_string 必须与现有内容完全匹配。",
+            "多块编辑任一块失败时整次调用不会写入。",
+        ),
+    ),
+    "bash": (
+        "在工作区受控执行环境中运行命令（如 pytest、git、ruff）。",
+        (
+            "长命令显式设置 timeout_s，避免默认 30 秒超时。",
+            "优先用只读命令查看状态，破坏性操作需谨慎。",
+        ),
+    ),
+    "grep": (
+        "按正则搜索文件内容，支持 glob 过滤与上下文行。",
+        ("先用 grep 定位，再用 read_file 精读命中位置。",),
+    ),
+    "glob": (
+        "按文件名模式查找工作区文件路径。",
+        ("用于快速定位文件，避免无目标的全量遍历。",),
+    ),
+    "list_dir": ("列出目录下的文件与子目录。", ()),
+    "apply_patch": (
+        "以补丁形式批量修改一个或多个文件。",
+        ("补丁上下文必须与现有内容匹配；匹配失败时回退 edit_file。",),
+    ),
+    "run_tests": (
+        "运行相关测试并返回结果摘要。",
+        ("修改代码后优先运行受影响的测试。",),
+    ),
+    "find_affected_tests": ("根据改动文件定位受影响的测试用例。", ()),
+    "explore_code": ("以结构化方式探索代码库。", ()),
+    "search_code": ("语义检索代码片段。", ()),
+    "web_fetch": (
+        "抓取并提取网页正文。",
+        ("仅在需要外部资料时调用，优先使用本地代码证据。",),
+    ),
+    "todo_write": (
+        "维护任务清单与进度。",
+        ("多步骤任务开始前先建立清单，并在阶段完成后更新。",),
+    ),
+    "ask_user": (
+        "向用户提出澄清问题。",
+        ("需求或约束不明确时先提问，避免臆测。",),
+    ),
+    "run_subagent": ("派生子代理执行独立子任务。", ()),
+    "list_skills": ("列出可用技能及其允许工具。", ()),
+    "lsp_definition": ("跳转到符号定义位置。", ()),
+    "lsp_references": ("查找符号的全部引用。", ()),
+    "remember": ("写入长期记忆。", ()),
+    "search_memory": ("检索长期记忆。", ()),
+    "get_memory": ("读取指定长期记忆。", ()),
+}
+
 _ACTIVE_TOOL_CALL_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "active_tool_call_id", default=None
 )
@@ -177,6 +243,20 @@ class ToolDefinition:
     execute: ToolExecutor
     read_only: bool = False
     label: str = ""
+    # 工具自描述：单行系统提示摘要 + 可选用法要点；未显式提供时按名称回退默认目录。
+    prompt_snippet: str = ""
+    prompt_guidelines: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        """补齐默认自描述元数据；显式传入的值优先，未知工具保持为空。"""
+        defaults = DEFAULT_PROMPT_SNIPPETS.get(self.name)
+        if defaults is None:
+            return
+        snippet, guidelines = defaults
+        if not self.prompt_snippet:
+            object.__setattr__(self, "prompt_snippet", snippet)
+        if not self.prompt_guidelines:
+            object.__setattr__(self, "prompt_guidelines", tuple(guidelines))
 
     def to_openai_schema(self) -> dict[str, Any]:
         return {
@@ -214,6 +294,16 @@ class ToolRegistry:
 
     def names(self) -> list[str]:
         return list(self._tools.keys())
+
+    def effective_names(self, allowed_names: Sequence[str] | None = None) -> list[str]:
+        """返回当前生效工具名（按名称升序）；``None``/空序列表示不限制。
+
+        排序保证同一工具集每次生成完全一致的提示与事件顺序，利于前缀缓存。
+        """
+        if not allowed_names:
+            return sorted(self._tools)
+        allowed = set(allowed_names)
+        return sorted(name for name in self._tools if name in allowed)
 
     def is_read_only(self, name: str) -> bool:
         tool = self._tools.get(name)

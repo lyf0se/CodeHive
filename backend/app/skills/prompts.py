@@ -14,6 +14,8 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.agent.pipeline import ToolDeclaration, collect_tool_declarations
+from app.agent.tools.base import ToolRegistry
 from app.core import security
 from app.core.security import (
     IGNORED_SUFFIXES,
@@ -138,3 +140,70 @@ def render_prompt(workspace_root: Path, name: str, arguments: str = "") -> str |
     if template is None:
         return None
     return substitute_arguments(template.body, arguments)
+
+
+TOOL_PROMPT_HEADER = "## 可用工具"
+
+
+def _render_tool_line(declaration: ToolDeclaration, *, include_guidelines: bool) -> list[str]:
+    snippet = declaration.snippet.strip() or declaration.name
+    lines = [f"- `{declaration.name}`：{snippet}"]
+    if include_guidelines:
+        for guideline in declaration.guidelines:
+            text = str(guideline or "").strip()
+            if text:
+                lines.append(f"  - {text}")
+    return lines
+
+
+def build_tool_prompt_section(
+    registry: ToolRegistry,
+    allowed_tools: list[str] | tuple[str, ...] | None = None,
+    *,
+    include_guidelines: bool = True,
+) -> str:
+    """按当前生效工具集组装工具段落；未启用的工具不会出现在提示中。
+
+    工具按名称升序输出，保证同一工具集生成完全一致的前缀文本，利于 Prompt Cache。
+    """
+    declarations = collect_tool_declarations(registry, allowed_tools)
+    if not declarations:
+        return ""
+    lines = [
+        TOOL_PROMPT_HEADER,
+        "以下仅列出当前会话已启用的工具；参数与返回值以实际工具 schema 为准。",
+        "",
+    ]
+    for declaration in declarations:
+        lines.extend(_render_tool_line(declaration, include_guidelines=include_guidelines))
+    return "\n".join(lines)
+
+
+def strip_tool_prompt_section(prompt: str, *, header: str = TOOL_PROMPT_HEADER) -> str:
+    """移除提示末尾已追加的工具段落，便于工具集变化时原地重建而非重复拼接。"""
+    text = str(prompt or "")
+    idx = text.find(header)
+    if idx < 0:
+        return text
+    if idx == 0:
+        return ""
+    return text[:idx].rstrip()
+
+
+def compose_system_prompt(
+    base_prompt: str,
+    registry: ToolRegistry,
+    allowed_tools: list[str] | tuple[str, ...] | None = None,
+    *,
+    include_guidelines: bool = True,
+) -> str:
+    """在基础系统提示末尾追加生效工具段落，不改变前缀内容。"""
+    base = strip_tool_prompt_section(base_prompt)
+    section = build_tool_prompt_section(
+        registry, allowed_tools, include_guidelines=include_guidelines
+    )
+    if not section:
+        return base.rstrip()
+    if not base.strip():
+        return section
+    return f"{base.rstrip()}\n\n{section}"
