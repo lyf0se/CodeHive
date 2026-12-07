@@ -26,6 +26,8 @@ import type {
   ChatMessage,
   Citation,
   Conversation,
+  ExtensionUiSlot,
+  ExtensionUiSlotArea,
 } from "@/lib/types";
 import { useApprovalMode } from "@/store/approvalMode";
 import { useChatInteractions } from "@/store/chatInteractions";
@@ -284,6 +286,10 @@ export function useChatSession(
   const [compaction, setCompaction] = useState<ChatStreamCompaction | null>(null);
   /** 当前回合的自动重试提示；流结束后清空，不阻塞输入。 */
   const [autoRetry, setAutoRetry] = useState<AutoRetryUiState | null>(null);
+  /** 扩展声明式 UI 槽位（status / widget / footer）。 */
+  const [uiSlots, setUiSlots] = useState<
+    Record<ExtensionUiSlotArea, Record<string, ExtensionUiSlot>>
+  >({ status: {}, widget: {}, footer: {} });
   const planMode = usePlanModeStore((state) => state.enabled);
   const setPlanMode = usePlanModeStore((state) => state.setEnabled);
   const [queuedByKey, setQueuedByKey] = useState<QueueMap>(() => readQueues());
@@ -378,6 +384,7 @@ export function useChatSession(
     setInteraction(null);
     setCompaction(null);
     setAutoRetry(null);
+    setUiSlots({ status: {}, widget: {}, footer: {} });
     setMessages((prev) =>
       prev.map((item) => (item.toolStreams ? { ...item, toolStreams: undefined } : item)),
     );
@@ -750,6 +757,18 @@ export function useChatSession(
         if (!isLiveStream()) return;
         setAutoRetry({ kind: "end", ...payload });
       },
+      onUiSlot: (payload) => {
+        if (!isLiveStream()) return;
+        setUiSlots((prev) => {
+          const areaMap = { ...(prev[payload.area] ?? {}) };
+          if (payload.action === "clear") {
+            delete areaMap[payload.slot_id];
+          } else if (payload.slot) {
+            areaMap[payload.slot_id] = payload.slot;
+          }
+          return { ...prev, [payload.area]: areaMap };
+        });
+      },
       onReasoning: (piece) => {
         const targetId = currentAssistantId;
         setMessages((prev) =>
@@ -938,6 +957,7 @@ export function useChatSession(
     setInteraction(null);
     setCompaction(null);
     setAutoRetry(null);
+    setUiSlots({ status: {}, widget: {}, footer: {} });
     setMessages((prev) =>
       prev.map((item) => (item.toolStreams ? { ...item, toolStreams: undefined } : item)),
     );
@@ -954,6 +974,7 @@ export function useChatSession(
     // 会被上面的守卫拒绝，不能顺带擦除仍在运行回合的压缩/重试提示。
     setCompaction(null);
     setAutoRetry(null);
+    setUiSlots({ status: {}, widget: {}, footer: {} });
     setMessages((prev) =>
       prev.map((item) => (item.toolStreams ? { ...item, toolStreams: undefined } : item)),
     );
@@ -1561,6 +1582,7 @@ export function useChatSession(
     pending,
     compaction,
     autoRetry,
+    uiSlots,
     planMode,
     setPlanMode,
     approvePlan,

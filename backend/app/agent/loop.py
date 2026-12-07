@@ -16,6 +16,7 @@ import json
 import threading
 import time
 import logging
+import uuid
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
@@ -786,6 +787,46 @@ async def run_agent_loop(
             ctx.queue_steer = steering_queue.append
         if ctx.queue_follow_up is None and follow_up_queue is not None:
             ctx.queue_follow_up = follow_up_queue.append
+        ctx.state["_codemode_registry"] = registry
+        if "_codemode_invoker" not in ctx.state:
+            allowed_set = set(allowed_tools) if allowed_tools is not None else None
+
+            async def _codemode_invoker(tool_name: str, tool_args: dict[str, Any]) -> ToolResultBlock:
+                if tool_name == "run_codemode":
+                    return ToolResultBlock(
+                        tool_call_id=f"cm_{uuid.uuid4().hex[:8]}",
+                        tool_name=tool_name,
+                        content=json.dumps(
+                            {"ok": False, "error": "nested run_codemode is forbidden"},
+                            ensure_ascii=False,
+                        ),
+                        is_error=True,
+                    )
+                if allowed_set is not None and tool_name not in allowed_set:
+                    return ToolResultBlock(
+                        tool_call_id=f"cm_{uuid.uuid4().hex[:8]}",
+                        tool_name=tool_name,
+                        content=json.dumps(
+                            {"ok": False, "error": f"tool not allowed in current scope: {tool_name}"},
+                            ensure_ascii=False,
+                        ),
+                        is_error=True,
+                    )
+                nested_call = ToolCallBlock(
+                    id=f"cm_{uuid.uuid4().hex[:8]}",
+                    name=tool_name,
+                    arguments=dict(tool_args or {}),
+                )
+                nested_res, _dur = await _execute_single_tool(
+                    nested_call,
+                    registry=registry,
+                    extensions=extensions,
+                    ctx=ctx,
+                    output_sink=None,
+                )
+                return nested_res
+
+            ctx.state["_codemode_invoker"] = _codemode_invoker
 
     yield AgentStartEvent(session_id=session_id)
 
@@ -1643,3 +1684,7 @@ async def run_agent_loop(
             yield event
         yield AgentEndEvent(total_usage=total_usage, aborted=True)
         raise
+    finally:
+        if ctx is not None:
+            ctx.state.pop("_codemode_invoker", None)
+            ctx.state.pop("_codemode_registry", None)

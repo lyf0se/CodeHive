@@ -1493,6 +1493,10 @@ function ProviderCard({
           <option value="openai" className="bg-ink-850">OpenAI Chat Completions</option>
           <option value="responses" className="bg-ink-850">OpenAI Responses</option>
           <option value="anthropic" className="bg-ink-850">Anthropic Messages</option>
+          <option value="gemini" className="bg-ink-850">Google Gemini (Native)</option>
+          <option value="vertex" className="bg-ink-850">Google Vertex AI</option>
+          <option value="bedrock" className="bg-ink-850">AWS Bedrock (Converse)</option>
+          <option value="azure" className="bg-ink-850">Azure OpenAI</option>
         </select>
         <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
       </div>

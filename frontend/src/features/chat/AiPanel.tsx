@@ -36,6 +36,7 @@ import { AutoRetryHint } from "./AutoRetryHint";
 import { CompactionHint } from "./CompactionHint";
 import { ContextBreakdown } from "./ContextBreakdown";
 import { ConversationTreePanel } from "./ConversationTreePanel";
+import { ExtensionSlots } from "./ExtensionSlots";
 import { PlanStrip, latestSteps, latestTodos } from "./TurnContext";
 import { WorktreeBar } from "./WorktreeBar";
 import { useChatSession, type UiMessage } from "./useChatSession";
@@ -207,7 +208,7 @@ export function AiPanel({
     // 2. 如果激活了技能胶囊
     if (composerMode?.type === "skill") {
       const skillName = composerMode.name;
-      if (!trimmed && skillName !== "reload" && skillName !== "memory") return;
+      if (!trimmed && skillName !== "reload" && skillName !== "memory" && skillName !== "pkg") return;
       setInput("");
       setComposerMode(null);
       void send(trimmed ? `/${skillName} ${trimmed}` : `/${skillName}`, {
@@ -377,6 +378,7 @@ export function AiPanel({
     pending,
     compaction,
     autoRetry,
+    uiSlots,
     hasEarlier,
     loadingEarlier,
     loadEarlier,
@@ -1101,6 +1103,7 @@ export function AiPanel({
     { name: "remember", description: t("chat.commandRemember") },
     { name: "memory", description: t("chat.commandMemory") },
     { name: "reload", description: t("chat.commandReload") },
+    { name: "pkg", description: t("chat.commandPkg") },
     ...(skills.data ?? []),
   ].filter((skill) => skill.name.toLowerCase().includes(menu?.query.toLowerCase() ?? ""));
 
@@ -1294,6 +1297,7 @@ export function AiPanel({
         open={planOpen}
         onToggle={() => setPlanOpen((value) => !value)}
       />
+      <ExtensionSlots area="status" slots={uiSlots?.status} />
       <CompactionHint compaction={compaction} />
       <AutoRetryHint autoRetry={autoRetry} />
       <MessageListSeat
@@ -1350,6 +1354,8 @@ export function AiPanel({
           },
         }}
       />
+
+      <ExtensionSlots area="widget" slots={uiSlots?.widget} />
 
       <ComposerSeat
         input={input}
@@ -1480,6 +1486,7 @@ export function AiPanel({
         onOpenContext={() => setContextOpen(true)}
         onOpenModelSettings={() => openSettings("ai")}
       />
+      <ExtensionSlots area="footer" slots={uiSlots?.footer} />
 
       <Modal
         open={contextOpen}

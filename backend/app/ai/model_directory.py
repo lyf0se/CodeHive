@@ -899,9 +899,11 @@ def _entry_protocol(entry: AIModelEntry) -> str:
     #31 契约：classifier/image 运行时只实现了 OpenAI 兼容端点构建，
     非 openai 值在入口处明确抛 501，绝不悄悄按 openai 发包造成协议错配。
     """
+    from app.ai.protocols import PROTOCOLS
+
     meta = entry.meta if isinstance(entry.meta, Mapping) else {}
     protocol = str(meta.get("protocol") or "openai").strip().lower()
-    if protocol not in {"openai", "responses", "anthropic"}:
+    if protocol not in PROTOCOLS:
         raise AppError(
             400,
             "invalid_modality_protocol",

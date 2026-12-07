@@ -564,7 +564,7 @@ export interface AIProvider {
   default_model: string;
   supports_dimensions: boolean;
   custom: boolean;
-  /** 默认线协议（openai | responses | anthropic）。 */
+  /** 默认线协议（openai | responses | anthropic | gemini | vertex | bedrock | azure）。 */
   protocol?: string;
   /** 分组类别（primary | gateway | global | domestic | local）。 */
   category?: string;
@@ -625,7 +625,7 @@ export interface LLMConfigView {
   supports_vision?: boolean;
   pricing?: ModelPricing | null;
   configured: boolean;
-  /** wire 协议：openai | responses | anthropic */
+  /** wire 协议：openai | responses | anthropic | gemini | vertex | bedrock | azure */
   protocol: string;
   /** 鉴权方式：api_key | oauth | none */
   auth_type?: LLMAuthType;
@@ -925,4 +925,40 @@ export interface RepoMap {
   entry_points: RepoMapEntry[];
   cycles: RepoMapCycle[];
   stats: Record<string, number>;
+}
+
+export type ExtensionUiSlotArea = "status" | "widget" | "footer";
+export type ExtensionUiSlotTone = "neutral" | "info" | "success" | "warning" | "danger";
+
+export interface ExtensionUiSlot {
+  id: string;
+  area: ExtensionUiSlotArea;
+  title?: string;
+  text?: string;
+  tone?: ExtensionUiSlotTone;
+  badge?: string;
+  progress?: number;
+  items?: Array<{ label: string; value: string }>;
+}
+
+export interface ExtensionUiSlotEvent {
+  action: "upsert" | "clear";
+  area: ExtensionUiSlotArea;
+  slot_id: string;
+  slot?: ExtensionUiSlot;
+}
+
+export interface InstalledPackageView {
+  name: string;
+  dir_name: string;
+  scope: "user" | "project";
+  source_type: "local" | "git" | "npm";
+  source: string;
+  path: string;
+  version: string;
+  description: string;
+  installed_at: string;
+  has_extensions: boolean;
+  has_skills: boolean;
+  trusted: boolean;
 }

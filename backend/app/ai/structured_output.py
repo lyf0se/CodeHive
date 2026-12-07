@@ -146,6 +146,10 @@ def build_constraint_payload(
     if constraint.mode == "json_object":
         if proto == "responses":
             return {"text": {"format": {"type": "json_object"}}}, ""
+        if proto in {"gemini", "vertex"}:
+            return {"generationConfig": {"responseMimeType": "application/json"}}, ""
+        if proto == "bedrock":
+            return {}, "请严格仅输出一个合法的 JSON 对象，禁止输出 Markdown 代码围栏或额外说明。"
         if proto == "anthropic":
             return {}, "请严格仅输出一个合法的 JSON 对象，禁止输出 Markdown 代码围栏或额外说明。"
         return {"response_format": {"type": "json_object"}}, ""
@@ -168,6 +172,21 @@ def build_constraint_payload(
             if constraint.description.strip():
                 fmt["description"] = constraint.description.strip()
             return {"text": {"format": fmt}}, ""
+        if proto in {"gemini", "vertex"}:
+            from app.ai.native_protocols import clean_schema_for_gemini
+
+            return {
+                "generationConfig": {
+                    "responseMimeType": "application/json",
+                    "responseSchema": clean_schema_for_gemini(schema_body),
+                }
+            }, ""
+        if proto == "bedrock":
+            schema_preview = json.dumps(schema_body, ensure_ascii=False)
+            return {}, (
+                "请严格仅输出满足以下 JSON Schema 的单个 JSON 对象，禁止输出代码围栏或额外文本：\n"
+                f"{schema_preview}"
+            )
         if proto == "anthropic":
             return {
                 "output_config": {
@@ -206,7 +225,12 @@ def build_constraint_payload(
                 }
             }
         }, ""
-    if proto == "anthropic":
+    if proto in {"anthropic", "bedrock"}:
+        return (
+            {},
+            f"请严格按以下 {syntax} 语法规则输出，不要输出任何额外说明或前后缀：\n{grammar_text}",
+        )
+    if proto in {"gemini", "vertex"}:
         return (
             {},
             f"请严格按以下 {syntax} 语法规则输出，不要输出任何额外说明或前后缀：\n{grammar_text}",

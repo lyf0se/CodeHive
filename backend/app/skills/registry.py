@@ -51,6 +51,7 @@ def _skill_roots(workspace_root: Path) -> list[tuple[Path, str]]:
     仓库级技能受信任门控制（审计发现 9）：deny 时只加载用户 home 下的技能；
     工作区被用户标记信任（.codehive/TRUSTED）后恢复加载。
     """
+    from app.agent.extensions.packages import discover_package_skill_dirs
     from app.core.security import is_repo_exec_config_trusted
 
     home = Path.home()
@@ -60,6 +61,9 @@ def _skill_roots(workspace_root: Path) -> list[tuple[Path, str]]:
         roots.append((workspace_root / ".agents" / "skills", "project"))
     roots.append((home / ".codehive" / "skills", "user"))
     roots.append((home / ".agents" / "skills", "user"))
+    # 已安装且受信任包内的技能作为补充来源放在末尾（同名不覆盖显式项目/用户技能）。
+    for pkg_skill_dir, pkg_src in discover_package_skill_dirs(workspace_root):
+        roots.append((pkg_skill_dir, pkg_src))
     return roots
 
 

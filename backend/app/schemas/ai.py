@@ -140,7 +140,7 @@ class LLMConfigIn(BaseModel):
     max_tokens: int | None = None
     protocol: str | None = Field(
         default=None,
-        description="Wire protocol: openai | responses | anthropic.",
+        description="Wire protocol: openai | responses | anthropic | gemini | vertex | bedrock | azure.",
     )
     auth_type: Literal["api_key", "oauth", "none"] | None = Field(
         default=None,

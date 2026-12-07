@@ -15,6 +15,7 @@ import type {
   CodeSymbol,
   ContextStats,
   ExecTrustState,
+  ExtensionUiSlotEvent,
   Conversation,
   ConsoleDone,
   ConsoleInfo,
@@ -304,6 +305,8 @@ export interface ChatStreamHandlers {
   onAutoRetryStart?: (payload: ChatStreamAutoRetryStart) => void;
   /** 自动重试结束（成功 / 失败 / 取消），用于轻量状态提示。 */
   onAutoRetryEnd?: (payload: ChatStreamAutoRetryEnd) => void;
+  /** 扩展声明式 UI 槽位增量更新（status / widget / footer）。 */
+  onUiSlot?: (payload: ExtensionUiSlotEvent) => void;
   onDone?: (payload: ChatStreamDone) => void;
   onEventId?: (id: string) => void;
   lastEventId?: string | number;
@@ -549,6 +552,23 @@ export async function _consumeChatStreamResponse(
             : "succeeded",
         error: typeof data.error === "string" ? data.error : "",
       });
+    } else if (event === "ui_slot") {
+      const area =
+        data.area === "status" || data.area === "widget" || data.area === "footer"
+          ? data.area
+          : null;
+      const slotId = typeof data.slot_id === "string" ? data.slot_id : "";
+      if (area && slotId) {
+        handlers.onUiSlot?.({
+          action: data.action === "clear" ? "clear" : "upsert",
+          area,
+          slot_id: slotId,
+          slot:
+            data.slot && typeof data.slot === "object"
+              ? (data.slot as ExtensionUiSlotEvent["slot"])
+              : undefined,
+        });
+      }
     } else if (event === "done") handlers.onDone?.(data as unknown as ChatStreamDone);
     else if (event === "error") {
       failure = new Error(String(data.message ?? "stream failed"));

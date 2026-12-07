@@ -27,6 +27,15 @@ from app.ai.capabilities import (
 )
 from app.ai.catalog import get_llm_provider
 from app.ai.credentials import resolve_credential_provider
+from app.ai.native_protocols import (
+    DEFAULT_AZURE_API_VERSION,
+    build_azure_auth_headers,
+    build_azure_url,
+    build_bedrock_wire,
+    build_gemini_wire,
+    consume_native_stream,
+    resolve_native_protocol_alias,
+)
 from app.ai.structured_output import OutputConstraint, build_constraint_payload
 from app.ai.http import (
     ANTHROPIC_EXTENDED_CACHE_TTL_BETA,
@@ -339,11 +348,13 @@ def is_recoverable_length(
 
 
 def _normalize_protocol(raw: str | None) -> str:
-    value = (raw or "openai").strip().lower()
+    value = resolve_native_protocol_alias((raw or "openai").strip().lower())
     if value in {"anthropic", "claude"}:
         return "anthropic"
     if value in {"responses", "openai_responses"}:
         return "responses"
+    if value in {"gemini", "vertex", "bedrock", "azure"}:
+        return value
     return "openai"
 
 
@@ -1150,6 +1161,61 @@ def build_wire_request(
     elif clamped_thinking != "off":
         reasoning_effort = clamped_thinking
 
+    if proto in {"gemini", "vertex"}:
+        effective_budget = (
+            _resolve_thinking_budget(config, clamped_thinking)
+            if clamped_thinking != "off"
+            else None
+        )
+        raw_headers = merge_headers(preset_headers, user_headers)
+        static_key = (config.llm_api_key or "").strip()
+        auth_type = (getattr(config, "llm_auth_type", "api_key") or "api_key").strip().lower()
+        resolved_auth = auth_headers
+        if resolved_auth is None and auth_type != "api_key":
+            resolved_auth = {}
+        return build_gemini_wire(
+            is_vertex=(proto == "vertex"),
+            base_url=config.llm_base_url,
+            api_key=static_key if auth_type == "api_key" else "",
+            model=model,
+            messages=messages,
+            system_prompt=system_prompt,
+            temperature=effective_temp,
+            max_tokens=max_tokens,
+            stream=stream,
+            tools=tools,
+            tool_choice=tool_choice,
+            extra_body=extra_body,
+            auth_headers=resolved_auth,
+            custom_headers=raw_headers,
+            thinking_level=clamped_thinking,
+            thinking_budget=effective_budget,
+            constraint_extra=constraint_extra,
+        )
+
+    if proto == "bedrock":
+        raw_headers = merge_headers(preset_headers, user_headers)
+        static_key = (config.llm_api_key or "").strip()
+        auth_type = (getattr(config, "llm_auth_type", "api_key") or "api_key").strip().lower()
+        resolved_auth = auth_headers
+        if resolved_auth is None and auth_type != "api_key":
+            resolved_auth = {}
+        return build_bedrock_wire(
+            base_url=config.llm_base_url,
+            api_key=static_key if auth_type == "api_key" else "",
+            model=model,
+            messages=messages,
+            system_prompt=system_prompt,
+            temperature=effective_temp,
+            max_tokens=max_tokens,
+            stream=stream,
+            tools=tools,
+            tool_choice=tool_choice,
+            extra_body=extra_body,
+            auth_headers=resolved_auth,
+            custom_headers=raw_headers,
+        )
+
     if proto == "anthropic":
         effective_max_tokens = max_tokens or 8192
         use_adaptive = bool(
@@ -1385,6 +1451,23 @@ def build_wire_request(
     )
     auth_type = (getattr(config, "llm_auth_type", "api_key") or "api_key").strip().lower()
     static_key = (config.llm_api_key or "").strip()
+    if proto == "azure":
+        api_version = str(
+            payload.pop("api_version", DEFAULT_AZURE_API_VERSION) or DEFAULT_AZURE_API_VERSION
+        )
+        headers = _merge_auth_headers(
+            headers,
+            auth_headers=auth_headers,
+            auth_type=auth_type,
+            static_auth=build_azure_auth_headers(static_key) or None,
+        )
+        return (
+            sanitize_outbound_text(
+                build_azure_url(config.llm_base_url, model, api_version=api_version)
+            ),
+            ascii_safe_headers(sanitize_outbound_text(headers)),
+            sanitize_outbound_text(payload),
+        )
     headers = _merge_auth_headers(
         headers,
         auth_headers=auth_headers,
@@ -1754,6 +1837,19 @@ class HttpModelProvider(ModelProvider):
         idle_timeout_s: float = 0.0,
         route_metadata: dict[str, Any] | None = None,
     ) -> AsyncIterator[StreamEvent]:
+        if proto in {"gemini", "vertex", "bedrock"}:
+            async for ev in consume_native_stream(
+                response,
+                proto=proto,
+                provider=provider,
+                model=model,
+                abort_event=abort_event,
+                idle_timeout_s=idle_timeout_s,
+                route_metadata=route_metadata,
+            ):
+                yield ev
+            return
+
         text_parts: list[str] = []
         thinking_parts: list[str] = []
         thinking_sigs: list[str] = []

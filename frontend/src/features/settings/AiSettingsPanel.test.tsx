@@ -704,4 +704,16 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
       );
     });
   });
+
+  it("协议选择器包含 Gemini / Vertex / Bedrock / Azure 原生协议", async () => {
+    const user = userEvent.setup();
+    mockedAiConfig.mockResolvedValue({ ...makeConfig(), llm_profiles: [] });
+    renderPanel();
+    await user.click(await screen.findByRole("button", { name: "自定义模型 API" }));
+    const select = (await screen.findByTestId("llm-protocol-select")) as HTMLSelectElement;
+    const values = Array.from(select.options).map((opt) => opt.value);
+    expect(values).toEqual(
+      expect.arrayContaining(["openai", "responses", "anthropic", "gemini", "vertex", "bedrock", "azure"]),
+    );
+  });
 });

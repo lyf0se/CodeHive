@@ -5,6 +5,7 @@ from __future__ import annotations
 from app.agent.extensions.api import Extension
 
 from .compaction_ext import CompactionExtension
+from .codemode_ext import CodemodeExtension
 from .diagnostics_ext import DiagnosticsExtension
 from .guard_ext import GuardExtension
 from .kb_tools_ext import KBToolsExtension
@@ -28,11 +29,13 @@ def create_default_extensions() -> list[Extension]:
         SubagentExtension(),
         DiagnosticsExtension(),
         LoopGuardExtension(),
+        CodemodeExtension(),
         CompactionExtension(),
     ]
 
 
 __all__ = [
+    "CodemodeExtension",
     "CompactionExtension",
     "DiagnosticsExtension",
     "GuardExtension",

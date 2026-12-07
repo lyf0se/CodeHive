@@ -125,7 +125,7 @@ def apply_auth_headers(
     stripped = {
         key: value
         for key, value in headers.items()
-        if key.lower() not in {"authorization", "x-api-key"}
+        if key.lower() not in {"authorization", "x-api-key", "x-goog-api-key", "api-key"}
     }
     return merge_headers(stripped, auth_headers)
 

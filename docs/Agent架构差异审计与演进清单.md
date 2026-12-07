@@ -168,9 +168,9 @@
 - [ ] 补齐 `edit_file` 多块原子编辑（`edits[]`）+ 文件级写锁 + BOM / 智能引号归一
 - [ ] 按需补齐 OpenAI Responses 加密推理回放、Anthropic `redacted_thinking` / 1h TTL、动态外部扩展与 OAuth PKCE 登录
 - [ ] 按需补齐会话 Header v3 版本迁移、节点书签（`label`）、命名节点（`session_info`）与交互式 HTML 导出
-- [ ] 按需补齐无头运行模式（`-p` / JSON 事件流 / JSON-RPC）、独立守护进程与嵌入式 Python SDK
-- [ ] 按需补齐约束采样（Strict JSON Schema / Grammar）与延迟工具定义加载（Deferred Tools）
-- [ ] 按需补齐扩展/技能包管理器（npm/git 安装）与声明式 UI 状态槽位（Footer / Status / Widget）
+- [x] 按需补齐无头运行模式（`-p` / JSON 事件流 / JSON-RPC）、独立守护进程与嵌入式 Python SDK
+- [x] 按需补齐约束采样（Strict JSON Schema / Grammar）与延迟工具定义加载（Deferred Tools）
+- [x] 按需补齐扩展/技能包管理器（npm/git 安装）与声明式 UI 状态槽位（Footer / Status / Widget）
 
 ---
 
@@ -254,3 +254,32 @@
   - **上下文与缓存稳定**：Anthropic `thinking` 块合并顺序保护与 `cache_control` 非 thinking 块落点、压缩冷却期持续执行工具观察折叠、单交接单不重复套娃；
   - **会话树与并发运行时**：`JsonlSessionStore.branch(None)` 根节点游标精确回放、多轮 `turn_start(user_message_ids)` 跟踪、并发只读工具批次通过 `ContextVar` 与 `set[str]` 隔离授权上下文；
   - **Worktree 与安全隔离**：Worktree 记忆与子代理信任根统一对齐主仓 `trust_root`、`apply_patch` Star Patch 与壳包装器/Windows 引号注入加固、副套餐密钥严格隔离。
+
+### 6.6 Wave 3（#24 / #19）与三项非阻断小收口落地（2026-12-07）
+
+- **#24 约束采样与 Deferred Tools（已实现）**：
+  - [structured_output.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/ai/structured_output.py)：实现 `OutputConstraint`（`json_object` / `json_schema` / `grammar`）、递归 Strict JSON Schema 归一化（补全 `additionalProperties: false`、`required` 与可选字段 `null` 联合类型）、三协议载荷翻译与 `validate_constrained_output`；[gateway.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/ai/gateway.py) 与 [stream.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/ai/stream.py) 已全面接入，`ToolDefinition.strict=True` 自动输出严格 Schema。
+  - [deferred.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/tools/deferred.py) 与 [base.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/tools/base.py)：实现工具 `deferred` 标记、`ToolRegistry.activate_tools/auto_defer_if_needed` 与零外部依赖 BM25 `tool_search` 元工具（支持关键词与 `select:` 精确直选）；[mcp_skills_ext.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/extensions/builtin/mcp_skills_ext.py) 超阈值自动延迟加载 MCP 工具；[loop.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/loop.py) 轮内检测工具集合变化并原位刷新 Schema/系统提示及产出 `ToolsAddedEvent`/`ToolsRemovedEvent`。
+- **#19 用户自定义动态扩展加载与热重载（已实现）**：
+  - [loader.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/extensions/loader.py)：扫描用户级 `~/.codehive/extensions` 与项目级 `<trust_root>/.codehive/extensions`（严格受 `is_repo_exec_config_trusted` 信任门控制，未信任记录为 `blocked_untrusted` 绝不导入执行）；支持符号链接逃逸拦截、512 KiB 文件限制与错误隔离。
+  - [api.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/extensions/api.py) 与 [runner.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/extensions/runner.py)：补充 `ctx.append_custom_entry(...)`（JSONL 持久化）、`api.register_command(...)`、核心内置工具防篡改校验及 `unload_dynamic` / `reload_dynamic` 热卸载重载。
+  - [extensions.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/api/extensions.py)、[prepare.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/services/chat/prepare.py) 与 [AiPanel.tsx](file:///d:/Develop/Code%20project/agent_develop/CodeHive/frontend/src/features/chat/AiPanel.tsx)：接入 `/reload` 聊天命令、动态斜杠命令执行及 `GET/POST /api/workspaces/{id}/extensions(/reload)` 端点。
+- **三项小收口（已完成）**：
+  - **#28 `upgrade_on_success` 运行时恢复**：[runtime.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/ai/runtime.py) `record_route_outcome` 与 [gateway.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/ai/gateway.py) / [stream.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/ai/stream.py) 在开启 `upgrade_on_success` 且降级重试完整成功后立即清零降级态并标记 `upgraded_on_success`；
+  - **#30 工具提示边界保护**：[prompts.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/skills/prompts.py) 增加 `<!-- codehive:tool-prompt:start/end -->` 唯一边界标记并保持 `## 可用工具` 首行兼容，无标记文本从末尾严格匹配列表结构，防止误删正文内容；
+  - **#33 崩溃缓冲分桶**：[logging.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/core/logging.py) 将服务端与客户端 `client-error` 分桶隔离存储，[diagnostics.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/api/diagnostics.py) 输出 `server_crash_count` / `client_crash_count`。
+- **实测验证**：后端 `ruff check` 0 错、`alembic check` 零 DDL 变更、58 项定向新测与全量 `pytest` 0 失败（仅 7 个 Windows 平台权限/符号链接受限跳过）；前端 `typecheck` 0 错、`vitest` **47 文件 291 用例全部通过**、`vite build` 打包成功（27.49s）。
+
+### 6.7 Wave 4（#21 / #27 / #23 / #25）生态与平台化能力落地（2026-12-07）
+
+- **#21 更多原生协议（Gemini / Vertex AI / AWS Bedrock / Azure OpenAI · 已实现）**：
+  - [native_protocols.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/ai/native_protocols.py)、[protocols.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/ai/protocols.py) 与 [stream.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/ai/stream.py)：零新增第三方 SDK 依赖，基于纯标准库与 `httpx` 实现 Google Gemini（AI Studio `generateContent`/`streamGenerateContent?alt=sse`、`x-goog-api-key` 头鉴权防 URL 泄漏与 Schema 清洗）、Google Vertex AI（Bearer ADC 鉴权）、AWS Bedrock Converse/ConverseStream（纯标准库 AWS SigV4 签名与 CRC32 二进制 EventStream 帧编解码）及 Azure OpenAI（`deployments/{model}/chat/completions` 与 `api-version` 查询参数 / `api-key` 头）；
+  - [structured_output.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/ai/structured_output.py)、[catalog.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/ai/catalog.py)、[credentials.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/ai/credentials.py)、[model_directory.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/ai/model_directory.py) 与 [AiSettingsPanel.tsx](file:///d:/Develop/Code%20project/agent_develop/CodeHive/frontend/src/features/settings/AiSettingsPanel.tsx)：补齐新协议结构化输出约束、预设目录、多模态 501 守卫与前端协议选择器。
+- **#27 Codemode 脚本化工具编排（已实现）**：
+  - [codemode.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/tools/codemode.py)、[codemode_ext.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/extensions/builtin/codemode_ext.py) 与 [loop.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/loop.py)：注册 `run_codemode` 工具，内置 AST 静态安全沙箱（仅放行 9 个白名单纯标准库，禁用双下划线属性与 `eval/exec/open`）、`tools.call` / `tools.<name>` / `tools.batch` 异步并发编排、调用步数/超时/递归阻断与输出密钥脱敏；嵌套工具调用通过 `_execute_single_tool` 完整复用权限守卫、Schema 校验与 `allowed_tools` 范围约束。
+- **#23 无头模式 / JSON-RPC / 嵌入式 SDK（已实现）**：
+  - [sdk.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/sdk.py) 与 [cli.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/cli.py)：提供脱离 Web/DB 依赖的嵌入式 `CodeHiveSDK`（支持自定义 `ModelProvider`、`stream_prompt`、`run_prompt`、`reload_extensions`）、`python -m app.cli -p --output text|json` 无头 Print 模式（NDJSON 事件流），以及 `--mode jsonrpc` JSON-RPC 2.0 进程服务端（`JsonRpcServer`，支持 `initialize`、`prompt` + `codehive/event` 流式通知、`abort`、`tools/list`、`extensions/reload`、`session/reset`、`shutdown` 及标准错误码）。
+- **#25 包管理器与 UI 声明式槽位（已实现）**：
+  - [packages.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/extensions/packages.py)、[packages.py (API)](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/api/packages.py)、[loader.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/extensions/loader.py)、[registry.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/skills/registry.py) 与 [prepare.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/services/chat/prepare.py)：支持 `local` 目录/归档、`git` 仓库与 `npm` registry tarball 安装/列表/卸载到用户级或受信任项目级 `.codehive/packages/`，严防 Tar/Zip Slip、符号链接逃逸与 Git 参数注入，联动自动加载包内扩展与技能并接入 `GET/POST/DELETE /api/workspaces/{id}/packages` 与 `/pkg` 命令。
+  - [api.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/extensions/api.py)、[useChatSession.ts](file:///d:/Develop/Code%20project/agent_develop/CodeHive/frontend/src/features/chat/useChatSession.ts)、[ExtensionSlots.tsx](file:///d:/Develop/Code%20project/agent_develop/CodeHive/frontend/src/features/chat/ExtensionSlots.tsx) 与 [AiPanel.tsx](file:///d:/Develop/Code%20project/agent_develop/CodeHive/frontend/src/features/chat/AiPanel.tsx)：打通 `ctx.set_ui_slot` / `clear_ui_slot` → `ui_slot` SSE 事件 → 前端 `status` / `widget` / `footer` 声明式渲染槽位。
+- **实测验证**：后端 `ruff check` 0 错、`alembic check` 零 DDL 变更、Wave 4 四组定向测试（26/26）与全量 `pytest` 退出码 0（0 失败，仅 7 个 Windows 平台权限/符号链接受限跳过）；前端 `typecheck` 0 错、`vitest` **48 文件 294 用例全部通过**、`vite build` 打包成功（30.46s）。

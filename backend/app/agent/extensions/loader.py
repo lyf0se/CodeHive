@@ -216,10 +216,20 @@ def load_dynamic_extensions(
     loaded: list[LoadedDynamicExtension] = []
     records: list[ExtensionRecord] = []
 
+    from app.agent.extensions.packages import discover_package_extension_dirs
+
+    resolved_user_ext = (user_dir or user_extensions_dir()).resolve()
+    # 当测试显式传入隔离 user_dir 时，同步探测其同级 packages/ 目录（不回落到真实 HOME）。
+    pkg_user_dir = (resolved_user_ext.parent / "packages").resolve() if user_dir is not None else None
     dirs_to_scan: list[tuple[ExtensionSource, Path, bool]] = [
-        ("user", (user_dir or user_extensions_dir()).resolve(), True),
+        ("user", resolved_user_ext, True),
         ("project", project_extensions_dir(resolved_root), is_repo_exec_config_trusted(resolved_root)),
     ]
+    for pkg_scope, pkg_ext_dir, pkg_trusted in discover_package_extension_dirs(
+        resolved_root,
+        user_dir=pkg_user_dir,
+    ):
+        dirs_to_scan.append((pkg_scope, pkg_ext_dir, pkg_trusted))
 
     for source, base_dir, trusted in dirs_to_scan:
         for ext_name, entry_path in _iter_extension_candidates(base_dir):

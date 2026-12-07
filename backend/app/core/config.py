@@ -331,6 +331,10 @@ class Settings(BaseSettings):
     deferred_tools_threshold: int = 8
     # 用户自定义动态扩展加载与 /reload 热重载开关（项目级扩展仍受 TRUSTED 信任门控制）。
     dynamic_extensions_enabled: bool = True
+    # Codemode 脚本化工具编排开关、单次调用步数与超时上限。
+    codemode_enabled: bool = True
+    codemode_max_calls: int = 25
+    codemode_timeout_s: float = 30.0
     # Hooks：总开关；单个 hook 还要在 .codehive/hooks.json 里显式 enabled=true
     hooks_enabled: bool = True
     # LSP：常驻语言服务器跨文件语义诊断开关与空闲自动回收超时（秒）

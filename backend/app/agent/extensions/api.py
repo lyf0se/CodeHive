@@ -89,6 +89,108 @@ class ExtensionContext:
             return self.session.append("custom", payload)
         return None
 
+    def set_ui_slot(
+        self,
+        area: Literal["status", "widget", "footer"],
+        slot_id: str,
+        *,
+        title: str = "",
+        text: str = "",
+        tone: Literal["neutral", "info", "success", "warning", "danger"] = "neutral",
+        badge: str = "",
+        progress: float | None = None,
+        items: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """更新声明式 UI 槽位并通过 ``ui_slot`` 自定义事件推送到前端。"""
+        norm_area = str(area or "").strip().lower()
+        if norm_area not in {"status", "widget", "footer"}:
+            raise ValueError(f"unsupported UI slot area: {area}")
+        norm_id = str(slot_id or "").strip()[:64]
+        if not norm_id:
+            raise ValueError("slot_id must not be empty")
+        norm_tone = str(tone or "neutral").strip().lower()
+        if norm_tone not in {"neutral", "info", "success", "warning", "danger"}:
+            norm_tone = "neutral"
+
+        slot_obj: dict[str, Any] = {
+            "id": norm_id,
+            "area": norm_area,
+            "title": str(title or "")[:120],
+            "text": str(text or "")[:1000],
+            "tone": norm_tone,
+            "badge": str(badge or "")[:40],
+        }
+        if progress is not None:
+            try:
+                slot_obj["progress"] = max(0.0, min(1.0, float(progress)))
+            except (TypeError, ValueError):
+                pass
+        if items:
+            cleaned_items: list[dict[str, str]] = []
+            for item in items[:20]:
+                if not isinstance(item, dict):
+                    continue
+                cleaned_items.append(
+                    {
+                        "label": str(item.get("label") or "")[:80],
+                        "value": str(item.get("value") or "")[:200],
+                    }
+                )
+            if cleaned_items:
+                slot_obj["items"] = cleaned_items
+
+        slots_by_area = self.state.setdefault("ui_slots", {})
+        area_map = slots_by_area.setdefault(norm_area, {})
+        area_map[norm_id] = slot_obj
+        if self.emit_event is not None:
+            self.emit_event(
+                "ui_slot",
+                {
+                    "action": "upsert",
+                    "area": norm_area,
+                    "slot_id": norm_id,
+                    "slot": slot_obj,
+                },
+            )
+        return dict(slot_obj)
+
+    def clear_ui_slot(
+        self,
+        area: Literal["status", "widget", "footer"],
+        slot_id: str,
+    ) -> None:
+        """移除指定区域下的声明式 UI 槽位并通知前端清理。"""
+        norm_area = str(area or "").strip().lower()
+        if norm_area not in {"status", "widget", "footer"}:
+            raise ValueError(f"unsupported UI slot area: {area}")
+        norm_id = str(slot_id or "").strip()[:64]
+        if not norm_id:
+            return
+        slots_by_area = self.state.get("ui_slots")
+        if isinstance(slots_by_area, dict):
+            area_map = slots_by_area.get(norm_area)
+            if isinstance(area_map, dict):
+                area_map.pop(norm_id, None)
+        if self.emit_event is not None:
+            self.emit_event(
+                "ui_slot",
+                {
+                    "action": "clear",
+                    "area": norm_area,
+                    "slot_id": norm_id,
+                },
+            )
+
+    def get_ui_slots(self) -> dict[str, dict[str, dict[str, Any]]]:
+        raw = self.state.get("ui_slots")
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            area: {k: dict(v) for k, v in slots.items()}
+            for area, slots in raw.items()
+            if isinstance(slots, dict)
+        }
+
 
 HookHandler = Callable[..., Awaitable[Any] | Any]
 CommandHandler = Callable[[str, "ExtensionContext"], Awaitable[Any] | Any]
@@ -107,7 +209,7 @@ _PROTECTED_CORE_TOOLS = frozenset(
         "todo_write",
     }
 )
-_RESERVED_COMMANDS = frozenset({"plan", "计划", "remember", "memory", "reload", "skill"})
+_RESERVED_COMMANDS = frozenset({"plan", "计划", "remember", "memory", "reload", "pkg", "skill"})
 
 
 @dataclass(frozen=True, slots=True)

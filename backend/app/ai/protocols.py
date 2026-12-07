@@ -31,10 +31,30 @@ from app.ai.http import (
     resolve_anthropic_cache_ttl,
     sanitize_outbound_text,
 )
+from app.ai.native_protocols import (
+    DEFAULT_AZURE_API_VERSION,
+    build_azure_auth_headers,
+    build_azure_url,
+    build_bedrock_wire,
+    build_gemini_wire,
+    parse_bedrock_response,
+    parse_bedrock_stream_chunk,
+    parse_gemini_response,
+    parse_gemini_stream_chunk,
+    resolve_native_protocol_alias,
+)
 
-Protocol = Literal["openai", "responses", "anthropic"]
+Protocol = Literal["openai", "responses", "anthropic", "gemini", "vertex", "bedrock", "azure"]
 
-PROTOCOLS: tuple[Protocol, ...] = ("openai", "responses", "anthropic")
+PROTOCOLS: tuple[Protocol, ...] = (
+    "openai",
+    "responses",
+    "anthropic",
+    "gemini",
+    "vertex",
+    "bedrock",
+    "azure",
+)
 
 DEFAULT_PROTOCOL: Protocol = "openai"
 
@@ -42,7 +62,7 @@ ANTHROPIC_VERSION = "2023-06-01"
 
 
 def normalize_protocol(value: str | None) -> Protocol:
-    candidate = (value or "").strip().lower()
+    candidate = resolve_native_protocol_alias((value or "").strip().lower())
     if candidate in PROTOCOLS:
         return candidate  # type: ignore[return-value]
     return DEFAULT_PROTOCOL
@@ -246,6 +266,70 @@ def build_request(
         None if (capabilities is not None and capabilities.is_reasoning_model) else temperature
     )
 
+    if protocol in {"gemini", "vertex"}:
+        url, headers, payload = build_gemini_wire(
+            is_vertex=(protocol == "vertex"),
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+            messages=messages,
+            temperature=effective_temperature,
+            max_tokens=max_tokens,
+            stream=stream,
+            tools=tools,
+            tool_choice=tool_choice,
+            extra_body=extra,
+            auth_headers=auth_headers,
+            custom_headers=custom_headers,
+        )
+        return WireRequest(url, headers, payload)
+
+    if protocol == "bedrock":
+        url, headers, payload = build_bedrock_wire(
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+            messages=messages,
+            temperature=effective_temperature,
+            max_tokens=max_tokens,
+            stream=stream,
+            tools=tools,
+            tool_choice=tool_choice,
+            extra_body=extra,
+            auth_headers=auth_headers,
+            custom_headers=custom_headers,
+        )
+        return WireRequest(url, headers, payload)
+
+    if protocol == "azure":
+        api_version = str(
+            extra.pop("api_version", DEFAULT_AZURE_API_VERSION) or DEFAULT_AZURE_API_VERSION
+        )
+        payload = {
+            "model": model,
+            "messages": list(messages),
+            "stream": stream,
+        }
+        if effective_temperature is not None:
+            payload["temperature"] = effective_temperature
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        if tools:
+            payload["tools"] = list(tools)
+            if tool_choice is not None:
+                payload["tool_choice"] = tool_choice
+        payload.update(extra)
+        headers = merge_headers({"content-type": "application/json"}, custom_headers)
+        headers = apply_auth_headers(
+            headers,
+            auth_headers if auth_headers is not None else build_azure_auth_headers(api_key),
+        )
+        return _finalize_wire_request(
+            build_azure_url(base_url, model, api_version=api_version),
+            headers,
+            payload,
+        )
+
     if protocol == "anthropic":
         system, rest = _split_system(messages)
         payload: dict[str, Any] = {
@@ -417,6 +501,12 @@ def parse_stream_event(protocol: Protocol, data: str) -> list[tuple[str, Any]]:
         payload = json.loads(data)
     except json.JSONDecodeError:
         return []
+
+    if protocol in {"gemini", "vertex"}:
+        return parse_gemini_stream_chunk(payload)
+
+    if protocol == "bedrock":
+        return parse_bedrock_stream_chunk(payload)
 
     if protocol == "anthropic":
         kind = payload.get("type")
@@ -672,6 +762,26 @@ def parse_response(protocol: Protocol, payload: dict[str, Any]) -> ParsedRespons
     ``ParsedResponse`` 中结构化表达，也没有回放载体；本函数只提取可读文本。
     需要跨轮回放加密推理的调用必须走流式 Agent 路径（``ThinkingBlock``）。
     """
+    if protocol in {"gemini", "vertex"}:
+        parsed_gemini = parse_gemini_response(payload)
+        return ParsedResponse(
+            content=parsed_gemini["content"],
+            reasoning=parsed_gemini["reasoning"],
+            tool_calls=parsed_gemini["tool_calls"],
+            tokens_in=parsed_gemini["tokens_in"],
+            tokens_out=parsed_gemini["tokens_out"],
+        )
+
+    if protocol == "bedrock":
+        parsed_bedrock = parse_bedrock_response(payload)
+        return ParsedResponse(
+            content=parsed_bedrock["content"],
+            reasoning=parsed_bedrock["reasoning"],
+            tool_calls=parsed_bedrock["tool_calls"],
+            tokens_in=parsed_bedrock["tokens_in"],
+            tokens_out=parsed_bedrock["tokens_out"],
+        )
+
     if protocol == "anthropic":
         content = ""
         reasoning = ""

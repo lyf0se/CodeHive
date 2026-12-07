@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.compaction import compaction, context_stats
 from app.agent.extensions.loader import execute_dynamic_command, reload_workspace_extensions
+from app.agent.extensions.packages import install_package, list_installed_packages, remove_package
 from app.memory import memory as memory_store
 from app.memory import memory_store as archival_memory
 from app.ai.gateway import LLMGateway
@@ -614,6 +615,51 @@ async def prepare_chat(
                 "- 加载失败：" + "；".join(f"{r.name}: {r.error}" for r in error_list)
             )
         direct_answer = "\n".join(summary_lines)
+        question, skill = stripped, None
+    elif stripped.lower() == "/pkg" or stripped.lower().startswith("/pkg "):
+        pkg_args = stripped[4:].strip()
+        tokens = pkg_args.split() if pkg_args else ["list"]
+        subcmd = tokens[0].lower()
+        scope_val: str = "user"
+        filtered_tokens: list[str] = []
+        idx = 1
+        while idx < len(tokens):
+            if tokens[idx] == "--scope" and idx + 1 < len(tokens):
+                scope_val = tokens[idx + 1].strip().lower()
+                idx += 2
+                continue
+            filtered_tokens.append(tokens[idx])
+            idx += 1
+        eff_scope = "project" if scope_val == "project" else "user"
+        if subcmd == "list":
+            pkgs = list_installed_packages(trust_root)
+            if not pkgs:
+                direct_answer = "当前未安装任何扩展/技能包。可用 `/pkg install <来源> [--scope user|project]` 安装。"
+            else:
+                lines = ["已安装的扩展/技能包："]
+                for p in pkgs:
+                    caps = [c for c, flag in (("ext", p.has_extensions), ("skill", p.has_skills)) if flag]
+                    cap_str = "/".join(caps) or "empty"
+                    trust_str = "" if p.trusted else " [未信任]"
+                    lines.append(f"- `{p.name}` ({p.scope}, {p.source_type}, {cap_str}){trust_str}")
+                direct_answer = "\n".join(lines)
+        elif subcmd == "install" and filtered_tokens:
+            installed = await install_package(
+                trust_root,
+                source=filtered_tokens[0],
+                scope=eff_scope,  # type: ignore[arg-type]
+            )
+            reload_workspace_extensions(trust_root)
+            direct_answer = f"已安装包 `{installed.name}` 到 `{installed.scope}` 作用域并刷新扩展。"
+        elif subcmd in {"remove", "uninstall", "rm"} and filtered_tokens:
+            ok = remove_package(trust_root, filtered_tokens[0], scope=eff_scope)  # type: ignore[arg-type]
+            if ok:
+                reload_workspace_extensions(trust_root)
+                direct_answer = f"已卸载 `{eff_scope}` 作用域下的包 `{filtered_tokens[0]}`。"
+            else:
+                direct_answer = f"未在 `{eff_scope}` 作用域下找到包 `{filtered_tokens[0]}`。"
+        else:
+            direct_answer = "用法：`/pkg list` | `/pkg install <来源> [--scope user|project]` | `/pkg remove <包名> [--scope user|project]`"
         question, skill = stripped, None
     elif stripped.startswith(("/plan ", "/计划 ")) or stripped in {"/plan", "/计划"}:
         payload.plan_mode = True

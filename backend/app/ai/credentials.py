@@ -130,8 +130,16 @@ class StaticApiKeyProvider(CredentialProvider):
                 return {self._header_name: f"{self._prefix}{self._api_key}"}
             return {self._header_name: self._api_key}
 
-        if (protocol or "").strip().lower() == "anthropic":
+        proto = (protocol or "").strip().lower()
+        if proto == "anthropic":
             return {"x-api-key": self._api_key}
+        if proto == "gemini":
+            return {"x-goog-api-key": self._api_key}
+        if proto == "azure":
+            return {"api-key": self._api_key}
+        if proto == "bedrock" and ":" in self._api_key and not self._api_key.startswith("ABSK"):
+            # AK:SK[:SESSION_TOKEN] 静态 IAM 凭证交由 Bedrock SigV4 签名器签名
+            return {}
         return {"Authorization": f"{self._prefix}{self._api_key}"}
 
 

@@ -1,0 +1,282 @@
+"""Wave 4 #25 包管理器（local/git/npm 与安全防护）及声明式 UI 槽位测试。"""
+
+from __future__ import annotations
+
+import io
+import json
+import tarfile
+import uuid
+from pathlib import Path
+
+import httpx
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from app.agent.extensions.api import ExtensionContext
+from app.agent.extensions.loader import load_dynamic_extensions
+from app.agent.extensions.packages import (
+    install_package,
+    list_installed_packages,
+    remove_package,
+)
+from app.core.config import settings
+from app.core.errors import AppError
+from app.core.security import trust_marker_content
+from app.main import app
+from app.models.workspace import Workspace
+from app.schemas.chat import ChatRequest
+from app.services.chat.prepare import prepare_chat
+from app.skills.registry import discover_skills
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+def _mark_trusted(root: Path) -> None:
+    trust_dir = root / ".codehive"
+    trust_dir.mkdir(parents=True, exist_ok=True)
+    (trust_dir / "TRUSTED").write_text(trust_marker_content(root), encoding="utf-8")
+
+
+def _build_tar_gz(entries: dict[str, bytes], *, symlink_name: str | None = None) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for rel_path, content in entries.items():
+            info = tarfile.TarInfo(name=rel_path)
+            info.size = len(content)
+            tf.addfile(info, io.BytesIO(content))
+        if symlink_name:
+            sinfo = tarfile.TarInfo(name=symlink_name)
+            sinfo.type = tarfile.SYMTYPE
+            sinfo.linkname = "/etc/passwd"
+            tf.addfile(sinfo)
+    return buf.getvalue()
+
+
+async def test_local_package_install_loads_extensions_and_skills(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "workspace_exec_config", "deny")
+    monkeypatch.setattr(settings, "dynamic_extensions_enabled", True)
+
+    ws_root = tmp_path / "ws"
+    ws_root.mkdir()
+    _mark_trusted(ws_root)
+
+    # 构造一个含 extension 与 skill 的本地包
+    pkg_src = tmp_path / "my-pkg"
+    (pkg_src / "extensions").mkdir(parents=True)
+    (pkg_src / "skills" / "pkg-skill").mkdir(parents=True)
+    (pkg_src / "codehive-package.json").write_text(
+        json.dumps({"name": "my-pkg", "version": "1.2.3", "description": "演示包"}),
+        encoding="utf-8",
+    )
+    (pkg_src / "extensions" / "hello_pkg_ext.py").write_text(
+        (
+            "def setup(api):\n"
+            "    api.register_command('pkgping', lambda args, ctx: f'pong:{args}', description='ping')\n"
+        ),
+        encoding="utf-8",
+    )
+    (pkg_src / "skills" / "pkg-skill" / "SKILL.md").write_text(
+        "---\nname: pkg-skill\ndescription: 包内技能\n---\n执行包内技能流程\n",
+        encoding="utf-8",
+    )
+
+    user_pkg_dir = tmp_path / "user_home" / ".codehive" / "packages"
+    user_ext_dir = tmp_path / "user_home" / ".codehive" / "extensions"
+    user_ext_dir.mkdir(parents=True)
+
+    # 安装到 project 作用域
+    installed = await install_package(ws_root, source=str(pkg_src), scope="project", user_dir=user_pkg_dir)
+    assert installed.name == "my-pkg"
+    assert installed.version == "1.2.3"
+    assert installed.has_extensions is True
+    assert installed.has_skills is True
+
+    # 验证列表可见
+    listed = list_installed_packages(ws_root, user_dir=user_pkg_dir)
+    assert len(listed) == 1 and listed[0].name == "my-pkg"
+
+    # 验证动态扩展加载器与技能发现均能找到该包提供的内容
+    loaded, records = load_dynamic_extensions(ws_root, user_dir=user_ext_dir)
+    assert any(r.name == "hello_pkg_ext" and r.status == "loaded" for r in records)
+    skills = discover_skills(ws_root)
+    assert any(s.name == "pkg-skill" and s.source == "package:project" for s in skills)
+
+    # 卸载后消失
+    assert remove_package(ws_root, "my-pkg", scope="project", user_dir=user_pkg_dir) is True
+    assert list_installed_packages(ws_root, user_dir=user_pkg_dir) == []
+
+
+async def test_package_security_guards_block_tarslip_symlinks_injection_and_untrusted(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "workspace_exec_config", "deny")
+    ws_root = tmp_path / "untrusted_ws"
+    ws_root.mkdir()
+    user_pkg_dir = tmp_path / "user_pkgs"
+
+    # 1. 未信任工作区拒绝 project 作用域安装
+    src_dir = tmp_path / "good-dir"
+    src_dir.mkdir()
+    with pytest.raises(AppError) as untrusted_exc:
+        await install_package(ws_root, source=str(src_dir), scope="project", user_dir=user_pkg_dir)
+    assert untrusted_exc.value.status_code == 403
+
+    # 2. Tar Slip（../../evil.py）被拒
+    evil_tar = tmp_path / "tarslip.tar.gz"
+    evil_tar.write_bytes(_build_tar_gz({"../../evil.py": b"print(1)"}))
+    with pytest.raises(AppError) as slip_exc:
+        await install_package(ws_root, source=str(evil_tar), scope="user", user_dir=user_pkg_dir)
+    assert slip_exc.value.code == "unsafe_archive_path"
+
+    # 3. Tar 符号链接成员被拒
+    sym_tar = tmp_path / "sym.tar.gz"
+    sym_tar.write_bytes(_build_tar_gz({"README.md": b"hi"}, symlink_name="leak_link"))
+    with pytest.raises(AppError) as sym_exc:
+        await install_package(ws_root, source=str(sym_tar), scope="user", user_dir=user_pkg_dir)
+    assert sym_exc.value.code == "unsafe_archive_entry"
+
+    # 4. Git URL 参数注入（以 - 开头）被拒
+    with pytest.raises(AppError) as git_exc:
+        await install_package(
+            ws_root,
+            source="-u/tmp/evil",
+            source_type="git",
+            scope="user",
+            name="badgit",
+            user_dir=user_pkg_dir,
+        )
+    assert git_exc.value.code == "invalid_git_url"
+
+
+async def test_npm_tarball_install_with_mock_http(tmp_path: Path) -> None:
+    ws_root = tmp_path / "ws"
+    ws_root.mkdir()
+    user_pkg_dir = tmp_path / "user_pkgs"
+
+    tb_bytes = _build_tar_gz(
+        {
+            "package/package.json": json.dumps({"name": "@demo/helper", "version": "0.2.0"}).encode("utf-8"),
+            "package/extensions/helper_ext.py": b"def setup(api):\n    pass\n",
+        }
+    )
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(".tgz"):
+            return httpx.Response(200, content=tb_bytes)
+        return httpx.Response(
+            200,
+            json={
+                "name": "@demo/helper",
+                "dist-tags": {"latest": "0.2.0"},
+                "versions": {
+                    "0.2.0": {
+                        "name": "@demo/helper",
+                        "version": "0.2.0",
+                        "description": "npm 扩展包",
+                        "dist": {"tarball": "https://registry.npmjs.org/@demo/helper/-/helper-0.2.0.tgz"},
+                    }
+                },
+            },
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    try:
+        pkg = await install_package(
+            ws_root,
+            source="npm:@demo/helper@0.2.0",
+            scope="user",
+            user_dir=user_pkg_dir,
+            http_client=client,
+        )
+        assert pkg.name == "@demo/helper"
+        assert pkg.dir_name == "demo__helper"
+        assert pkg.source_type == "npm"
+        assert pkg.has_extensions is True
+    finally:
+        await client.aclose()
+
+
+async def test_extension_context_ui_slots_emit_and_clear(tmp_path: Path) -> None:
+    emitted: list[tuple[str, dict]] = []
+    ctx = ExtensionContext(
+        workspace_root=tmp_path,
+        emit_event=lambda name, payload: emitted.append((name, dict(payload))),
+    )
+    slot = ctx.set_ui_slot(
+        "widget",
+        "build-progress",
+        title="增量索引",
+        text="正在处理文件",
+        tone="info",
+        badge="2/5",
+        progress=0.4,
+        items=[{"label": "阶段", "value": "parsing"}],
+    )
+    assert slot["area"] == "widget"
+    assert slot["progress"] == 0.4
+    assert ctx.get_ui_slots()["widget"]["build-progress"]["title"] == "增量索引"
+    assert emitted[-1][0] == "ui_slot"
+    assert emitted[-1][1]["action"] == "upsert"
+
+    ctx.clear_ui_slot("widget", "build-progress")
+    assert ctx.get_ui_slots()["widget"] == {}
+    assert emitted[-1][1] == {"action": "clear", "area": "widget", "slot_id": "build-progress"}
+
+
+async def test_packages_rest_api_and_slash_pkg_command(
+    db_session,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws_root = tmp_path / "api_ws"
+    ws_root.mkdir()
+    _mark_trusted(ws_root)
+    monkeypatch.setattr(settings, "workspace_exec_config", "deny")
+
+    src_pkg = tmp_path / "api-pkg"
+    (src_pkg / "extensions").mkdir(parents=True)
+    (src_pkg / "extensions" / "api_ext.py").write_text("def setup(api):\n    pass\n", encoding="utf-8")
+
+    ws = Workspace(
+        id=uuid.uuid4(),
+        name="pkg-api-ws",
+        root_path=str(ws_root),
+        primary_language="python",
+    )
+    db_session.add(ws)
+    await db_session.commit()
+
+    # 让 REST API 与 /pkg 隔离到临时目录，不污染宿主机真实 ~/.codehive
+    fake_home = tmp_path / "fake_home"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp_install = await client.post(
+            f"/api/workspaces/{ws.id}/packages/install",
+            json={"source": str(src_pkg), "scope": "project", "source_type": "local"},
+        )
+        assert resp_install.status_code == 200
+        data = resp_install.json()
+        assert data["installed"]["name"] == "api-pkg"
+        assert any(e["name"] == "api_ext" and e["status"] == "loaded" for e in data["loaded_extensions"])
+
+        resp_list = await client.get(f"/api/workspaces/{ws.id}/packages")
+        assert resp_list.status_code == 200
+        assert any(p["name"] == "api-pkg" for p in resp_list.json()["packages"])
+
+        # /pkg list 斜杠命令直接返回可读列表
+        prepared = await prepare_chat(
+            db_session,
+            ws,
+            ChatRequest(message="/pkg list", mode="coding"),
+        )
+        assert prepared.direct_answer is not None
+        assert "api-pkg" in prepared.direct_answer
+
+        resp_del = await client.delete(f"/api/workspaces/{ws.id}/packages/api-pkg?scope=project")
+        assert resp_del.status_code == 200
+        assert resp_del.json()["removed"] is True
