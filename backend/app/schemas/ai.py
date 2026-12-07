@@ -3,7 +3,14 @@ from __future__ import annotations
 import uuid
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from app.ai.capabilities import ThinkingLevel
 
@@ -136,9 +143,19 @@ class LLMConfigIn(BaseModel):
         default=None,
         description="Omit to keep the stored key, send an empty string to clear it.",
     )
-    temperature: float | None = None
-    max_tokens: int | None = None
-    protocol: str | None = Field(
+    temperature: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=2.0,
+        description="采样温度（0.0 ~ 2.0）。",
+    )
+    max_tokens: int | None = Field(
+        default=None,
+        ge=64,
+        le=32768,
+        description="单次响应最大输出 Token 数（64 ~ 32768）。",
+    )
+    protocol: Literal["openai", "responses", "anthropic"] | None = Field(
         default=None,
         description="Wire protocol: openai | responses | anthropic.",
     )
@@ -176,6 +193,46 @@ class LLMConfigIn(BaseModel):
         default=None,
         description="按思考档位自定义的预算 Token 上限（minimal/low/medium/high/xhigh/max）。",
     )
+
+    @field_validator("model_route_rules")
+    @classmethod
+    def _validate_route_rules_keys(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        if value is None:
+            return None
+        valid = {"user", "tool_continuation", "retry", "compaction"}
+        for raw_key in value:
+            key = str(raw_key or "").strip().lower()
+            if key not in valid:
+                raise ValueError(f"不支持的路由原因键：{raw_key}")
+        return value
+
+    @field_validator("model_route_fallback")
+    @classmethod
+    def _validate_route_fallback_keys(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        if value is None:
+            return None
+        for raw_key in value:
+            key = str(raw_key or "").strip().lower()
+            if key != "retry":
+                raise ValueError(f"不支持的降级原因键：{raw_key}（仅支持 retry）")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_no_route_self_loop(self) -> "LLMConfigIn":
+        if not self.model_route_fallback:
+            return self
+        fallback_retry = str(self.model_route_fallback.get("retry") or "").strip()
+        if not fallback_retry:
+            return self
+        primary_model = str(self.model or "").strip()
+        retry_rule = (
+            str(self.model_route_rules.get("retry") or "").strip() if self.model_route_rules else ""
+        )
+        if primary_model and fallback_retry == primary_model:
+            raise ValueError("retry 降级模型不得与主模型相同（存在路由自环）")
+        if retry_rule and fallback_retry == retry_rule:
+            raise ValueError("retry 降级模型不得与 retry 主路由模型相同（存在路由自环）")
+        return self
 
 
 class EmbeddingConfigIn(BaseModel):
@@ -223,8 +280,8 @@ class ModelEntryIn(BaseModel):
     max_output_tokens: int | None = Field(default=None, ge=64, le=1_000_000)
     enabled: bool = True
     source: Literal["preset", "fetched", "manual"] = "manual"
-    # 模型类型/线协议画像（model_type / protocol / base_url 等），无需新迁移。
-    meta: dict[str, Any] = Field(default_factory=dict)
+    # 模型类型/线协议画像（model_type / protocol / base_url 等），无需新迁移；None 表示局部更新不覆盖既有值。
+    meta: dict[str, Any] | None = None
 
 
 class ModelEntryOut(BaseModel):

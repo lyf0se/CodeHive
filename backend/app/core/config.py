@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import re
+import shlex
 import signal
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -14,17 +16,50 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # 配置值间接引用（审计 #32）：
-# - $VAR / ${VAR} / ${VAR:-default} 从环境变量解析；
-# - !command 仅在 CODEHIVE_ALLOW_CONFIG_COMMANDS=true 时执行（默认关闭）。
+# - $VAR / ${VAR} / ${VAR:-default} 从环境变量解析（支持 $$ 转义字面量 $）；
+# - !command 仅允许本机只读 env/.env 来源在 CODEHIVE_ALLOW_CONFIG_COMMANDS=true 时执行。
 # 解析结果只用于运行时，调用方不得回写数据库或落盘。
 CONFIG_COMMANDS_ENABLE_ENV = "CODEHIVE_ALLOW_CONFIG_COMMANDS"
+CONFIG_COMMAND_ALLOWLIST_ENV = "CODEHIVE_CONFIG_COMMAND_ALLOWLIST"
 CONFIG_COMMAND_TIMEOUT_SECONDS = 2.0
+CONFIG_COMMAND_MAX_STDOUT_BYTES = 8 * 1024
 # 诊断中命令表达式只保留类别标记，绝不回显命令原文或 stdout。
 CONFIG_COMMAND_EXPRESSION_MASK = "!command"
 
-# 匹配 ${VAR} / ${VAR:-default} / $VAR；未定义变量保留原字面量并记录诊断。
+DEFAULT_CONFIG_COMMAND_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "op",
+        "vault",
+        "bw",
+        "pass",
+        "gopass",
+        "aws",
+        "gcloud",
+        "az",
+        "secret-tool",
+        "security",
+    }
+)
+_MINIMAL_COMMAND_ENV_KEYS: tuple[str, ...] = (
+    "PATH",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "USERPROFILE",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+)
+
+# 匹配 $$ 转义、${VAR} / ${VAR:-default} / $VAR；未定义变量保留原字面量并记录诊断。
 _CONFIG_VAR_PATTERN = re.compile(
-    r"\$\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)(?::-(?P<default>[^}]*))?\}"
+    r"(?P<escaped>\$\$)"
+    r"|\$\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)(?::-(?P<default>[^}]*))?\}"
     r"|\$(?P<plain>[A-Za-z_][A-Za-z0-9_]*)"
 )
 
@@ -86,14 +121,62 @@ def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
         pass
 
 
-def _run_config_command(command: str, *, timeout: float) -> tuple[str, str | None]:
-    """执行 !command 并返回 (stdout.strip(), 失败原因)。
+def _split_command_args(command: str) -> list[str]:
+    """安全拆分命令行参数，严禁依赖 shell=True。"""
+    tokens = shlex.split(command, posix=(os.name != "nt"))
+    if os.name != "nt":
+        return tokens
+    cleaned: list[str] = []
+    for token in tokens:
+        if len(token) >= 2 and token[0] == token[-1] and token[0] in {'"', "'"}:
+            cleaned.append(token[1:-1])
+        else:
+            cleaned.append(token)
+    return cleaned
 
-    失败原因只含稳定分类（command_failed / command_timeout），绝不包含命令
-    输出，避免把敏感内容写进诊断或日志。
+
+def _allowed_command_names(env: Mapping[str, str]) -> frozenset[str]:
+    extra_raw = env.get(CONFIG_COMMAND_ALLOWLIST_ENV, "")
+    extra = {item.strip().lower() for item in extra_raw.split(",") if item.strip()}
+    return DEFAULT_CONFIG_COMMAND_ALLOWLIST | extra
+
+
+def _is_executable_allowed(exe: str, allowlist: frozenset[str]) -> bool:
+    name = Path(exe).name.strip().lower()
+    if not name:
+        return False
+    stem = Path(name).stem.lower() if os.name == "nt" else name
+    return name in allowlist or stem in allowlist
+
+
+def _minimal_command_env(env: Mapping[str, str]) -> dict[str, str]:
+    """构造最小子进程环境，绝不透传 DATABASE_URL/API_TOKEN 等服务端敏感变量。"""
+    return {key: str(env[key]) for key in _MINIMAL_COMMAND_ENV_KEYS if key in env and env[key]}
+
+
+def _run_config_command(
+    command: str,
+    *,
+    timeout: float,
+    environ: Mapping[str, str] | None = None,
+    max_stdout_bytes: int = CONFIG_COMMAND_MAX_STDOUT_BYTES,
+) -> tuple[str, str | None]:
+    """以无 shell 白名单子进程执行 !command，返回 (stdout.strip(), 失败原因)。
+
+    失败原因只含稳定分类，绝不包含命令输出，防止把敏感内容写进诊断或日志。
     """
+    env = os.environ if environ is None else environ
     if not command.strip():
         return "", "command_failed"
+    try:
+        argv = _split_command_args(command)
+    except ValueError:
+        return "", "command_failed"
+    if not argv:
+        return "", "command_failed"
+    if not _is_executable_allowed(argv[0], _allowed_command_names(env)):
+        return "", "command_not_allowed"
+
     creationflags = 0
     start_new_session = False
     if os.name == "nt":
@@ -101,31 +184,42 @@ def _run_config_command(command: str, *, timeout: float) -> tuple[str, str | Non
     else:
         start_new_session = True
     try:
-        proc: subprocess.Popen[str] = subprocess.Popen(
-            command,
-            shell=True,
+        proc: subprocess.Popen[bytes] = subprocess.Popen(
+            argv,
+            shell=False,
+            env=_minimal_command_env(env),
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             creationflags=creationflags,
             start_new_session=start_new_session,
         )
     except OSError:
         return "", "command_failed"
     try:
-        stdout, _ = proc.communicate(timeout=timeout)
+        raw_stdout, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        _terminate_process_tree(proc)
+        _terminate_process_tree(proc)  # type: ignore[arg-type]
         try:
             proc.communicate(timeout=1.0)
         except (subprocess.SubprocessError, OSError):
             pass
         return "", "command_timeout"
+    if len(raw_stdout or b"") > max_stdout_bytes:
+        return "", "command_output_too_large"
     if proc.returncode != 0:
         return "", "command_failed"
-    return (stdout or "").strip(), None
+    return (raw_stdout or b"").decode("utf-8", errors="replace").strip(), None
+
+
+def _env_var_allowed(
+    name: str,
+    allowed_env: Callable[[str], bool] | Collection[str] | None,
+) -> bool:
+    if allowed_env is None:
+        return True
+    if callable(allowed_env):
+        return bool(allowed_env(name))
+    return name in allowed_env
 
 
 def _resolve_variables(
@@ -134,12 +228,20 @@ def _resolve_variables(
     field: str,
     environ: Mapping[str, str],
     issues: list[ConfigIssue],
+    allowed_env: Callable[[str], bool] | Collection[str] | None = None,
 ) -> str:
-    """替换字符串中的 $VAR / ${VAR} / ${VAR:-default}。"""
+    """替换字符串中的 $$ / $VAR / ${VAR} / ${VAR:-default}。"""
 
     def replace(match: re.Match[str]) -> str:
+        if match.group("escaped") is not None:
+            return "$"
         braced = match.group("braced")
         name = braced or match.group("plain")
+        if not _env_var_allowed(name, allowed_env):
+            issues.append(
+                ConfigIssue(field=field, expression=match.group(0), reason="disallowed_env")
+            )
+            return match.group(0)
         env_value = environ.get(name)
         # 已定义且非空：直接取环境值；空串视为未提供，优先走 :- 默认值。
         if env_value:
@@ -162,16 +264,19 @@ def resolve_config_value(
     environ: Mapping[str, str] | None = None,
     allow_commands: bool | None = None,
     command_timeout: float = CONFIG_COMMAND_TIMEOUT_SECONDS,
+    allowed_env: Callable[[str], bool] | Collection[str] | None = None,
 ) -> ConfigResolution:
-    """解析单个字符串配置值（纯函数，便于单测）。
+    """解析单个字符串配置值（支持 $$ / \\! 转义与受控环境变量白名单）。
 
     未定义且无默认值的变量保留原字面量并标记 unresolved；命令替换默认关闭，
-    关闭时按未解析处理且绝不执行，失败时不抛错、不阻断应用启动。
+    关闭或不允许时绝不执行，失败时不抛错、不阻断应用启动。
     """
     env = os.environ if environ is None else environ
     enabled = config_commands_enabled(env) if allow_commands is None else allow_commands
     issues: list[ConfigIssue] = []
     stripped = value.lstrip()
+    if stripped.startswith("\\!"):
+        return ConfigResolution(value.replace("\\!", "!", 1), ())
     if stripped.startswith("!"):
         # 命令原文可能内嵌密钥，诊断只记录类别标记；返回值语义保持不变。
         expression = CONFIG_COMMAND_EXPRESSION_MASK
@@ -180,12 +285,14 @@ def resolve_config_value(
                 ConfigIssue(field=field, expression=expression, reason="commands_disabled")
             )
             return ConfigResolution(value, tuple(issues))
-        output, reason = _run_config_command(stripped[1:], timeout=command_timeout)
+        output, reason = _run_config_command(stripped[1:], timeout=command_timeout, environ=env)
         if reason is not None:
             issues.append(ConfigIssue(field=field, expression=expression, reason=reason))
             return ConfigResolution(value, tuple(issues))
         return ConfigResolution(output, ())
-    resolved = _resolve_variables(value, field=field, environ=env, issues=issues)
+    resolved = _resolve_variables(
+        value, field=field, environ=env, issues=issues, allowed_env=allowed_env
+    )
     return ConfigResolution(resolved, tuple(issues))
 
 
@@ -196,6 +303,7 @@ def resolve_config_data(
     environ: Mapping[str, str] | None = None,
     allow_commands: bool | None = None,
     command_timeout: float = CONFIG_COMMAND_TIMEOUT_SECONDS,
+    allowed_env: Callable[[str], bool] | Collection[str] | None = None,
 ) -> ConfigResolution:
     """递归解析映射/列表/元组中的字符串值，路径用点号 + 下标表示。"""
     env = os.environ if environ is None else environ
@@ -210,6 +318,7 @@ def resolve_config_data(
                 environ=env,
                 allow_commands=enabled,
                 command_timeout=command_timeout,
+                allowed_env=allowed_env,
             )
             issues.extend(result.issues)
             return result.value
@@ -224,6 +333,48 @@ def resolve_config_data(
         return node
 
     return ConfigResolution(walk(data, field), tuple(issues))
+
+
+async def aresolve_config_value(
+    value: str,
+    *,
+    field: str = "",
+    environ: Mapping[str, str] | None = None,
+    allow_commands: bool | None = None,
+    command_timeout: float = CONFIG_COMMAND_TIMEOUT_SECONDS,
+    allowed_env: Callable[[str], bool] | Collection[str] | None = None,
+) -> ConfigResolution:
+    """异步路径专用包装：把潜在阻塞的子进程命令卸载到工作线程。"""
+    return await asyncio.to_thread(
+        resolve_config_value,
+        value,
+        field=field,
+        environ=environ,
+        allow_commands=allow_commands,
+        command_timeout=command_timeout,
+        allowed_env=allowed_env,
+    )
+
+
+async def aresolve_config_data(
+    data: Any,
+    *,
+    field: str = "",
+    environ: Mapping[str, str] | None = None,
+    allow_commands: bool | None = None,
+    command_timeout: float = CONFIG_COMMAND_TIMEOUT_SECONDS,
+    allowed_env: Callable[[str], bool] | Collection[str] | None = None,
+) -> ConfigResolution:
+    """异步递归解析包装，避免阻塞 FastAPI 事件循环。"""
+    return await asyncio.to_thread(
+        resolve_config_data,
+        data,
+        field=field,
+        environ=environ,
+        allow_commands=allow_commands,
+        command_timeout=command_timeout,
+        allowed_env=allowed_env,
+    )
 
 
 class Settings(BaseSettings):
