@@ -29,6 +29,7 @@ from app.ai.catalog import LLM_PROVIDERS, get_llm_provider
 from app.ai.http import get_http_client, redact_url_credentials
 from app.core.config import settings
 from app.core.errors import AppError
+from app.core.security import redact_secrets
 from app.models.ai_models import AIModelEntry
 
 LIVE_MODELS_TTL_SECONDS = 600.0
@@ -789,7 +790,20 @@ async def upsert_entries(
         # 本次登记未携带 meta 时保留原值，避免覆盖已录入的能力声明。
         raw_meta = item.get("meta")
         if isinstance(raw_meta, Mapping):
-            entry.meta = {str(k): v for k, v in raw_meta.items()}
+            cleaned = {str(k): v for k, v in raw_meta.items() if k != "api_key"}
+            # #31 安全：目录条目不得落库明文密钥；调用方只能传 secret_ref
+            # （形如 "env:MY_KEY"），运行时由此解析环境变量注入鉴权头。
+            secret_ref = cleaned.get("secret_ref") or raw_meta.get("api_key")
+            if isinstance(secret_ref, str) and secret_ref.strip().startswith("env:"):
+                cleaned["secret_ref"] = secret_ref.strip()
+            else:
+                # 拒绝明文密钥入库（含历史调用方传 api_key="sk-..." 的情况）。
+                cleaned.pop("secret_ref", None)
+                if isinstance(raw_meta.get("api_key"), str) and raw_meta["api_key"].strip():
+                    _logger.warning(
+                        "模型目录条目含明文 api_key，已丢弃；请改用 secret_ref=env:NAME"
+                    )
+            entry.meta = cleaned
         elif getattr(entry, "meta", None) is None:
             entry.meta = {}
         entry.context_tokens = item.get("context_tokens")
@@ -880,10 +894,33 @@ async def _resolve_modality_entry(
 
 
 def _entry_protocol(entry: AIModelEntry) -> str:
-    """从目录 meta 读取线协议，默认 openai；仅接受已知协议避免注入。"""
+    """从目录 meta 读取协议画像，默认 openai。
+
+    #31 契约：classifier/image 运行时只实现了 OpenAI 兼容端点构建，
+    非 openai 值在入口处明确抛 501，绝不悄悄按 openai 发包造成协议错配。
+    """
     meta = entry.meta if isinstance(entry.meta, Mapping) else {}
     protocol = str(meta.get("protocol") or "openai").strip().lower()
-    return protocol if protocol in {"openai", "responses", "anthropic"} else "openai"
+    if protocol not in {"openai", "responses", "anthropic"}:
+        raise AppError(
+            400,
+            "invalid_modality_protocol",
+            f"不支持的协议画像：{protocol}（仅接受 openai）",
+            {"protocol": protocol},
+        )
+    if protocol != "openai":
+        raise AppError(
+            501,
+            f"protocol_{protocol}_not_implemented",
+            f"classifier/image 运行时尚未实现 {protocol} 协议构建，请使用 openai 兼容端点",
+            {"protocol": protocol},
+        )
+    return protocol
+
+
+def _check_runtime_protocol(entry: AIModelEntry) -> None:
+    """在发请求前显式校验协议，确保 501 契约稳定生效。"""
+    _entry_protocol(entry)
 
 
 async def _entry_headers(entry: AIModelEntry) -> dict[str, str]:
@@ -896,9 +933,14 @@ async def _entry_headers(entry: AIModelEntry) -> dict[str, str]:
     provider = resolve_credential_provider(config)
     headers = dict(getattr(config, "llm_custom_headers", None) or {})
     headers.update(await provider.get_headers(_entry_protocol(entry)))
-    # classifier/image 的端点和 key 与条目绑定：显式 meta 覆盖优先于全局配置。
-    if meta.get("api_key"):
-        headers["Authorization"] = f"Bearer {meta['api_key']}"
+    # classifier/image 的密钥与条目绑定：仅从 secret_ref 指向的环境变量读取，
+    # 目录本身永不存明文（写入侧已剥离 api_key）。
+    secret_ref = str(meta.get("secret_ref") or "").strip()
+    if secret_ref.startswith("env:"):
+        env_name = secret_ref[4:].strip()
+        env_key = os.environ.get(env_name, "").strip() if env_name else ""
+        if env_key:
+            headers["Authorization"] = f"Bearer {env_key}"
     return headers
 
 
@@ -923,8 +965,8 @@ def _entry_base_url(entry: AIModelEntry) -> str:
 
 
 def _upstream_error(status_code: int, body: str, *, label: str) -> AppError:
-    """统一上游错误文案：截断并脱敏 URL 账密，不把原始响应全文抛给调用方。"""
-    detail = redact_url_credentials(body)[:300]
+    """统一上游错误文案：截断并脱敏裸 token 与 URL 账密，不回显原始响应全文。"""
+    detail = redact_secrets(body)[:300]
     return AppError(
         502,
         f"{label}_upstream_error",
@@ -943,8 +985,8 @@ async def classify(
 ) -> dict[str, Any]:
     """按目录中的 classifier 模型对文本分类，返回 ``{label, confidence, meta}``。
 
-    走 OpenAI 兼容 chat completions + JSON 模式；upstream 返回非法结构时用
-    502 AppError 明确拒绝，不把脏数据透传给主对话链路。
+    仅支持 OpenAI 兼容 chat completions + JSON 模式（其他协议画像明确 501）；
+    upstream 返回非法结构时用 502 AppError 明确拒绝，不把脏数据透传给主对话链路。
     """
     if not isinstance(text, str) or not text.strip():
         raise AppError(400, "classify_text_required", "classify 需要非空文本")
@@ -955,6 +997,7 @@ async def classify(
     entry = await _resolve_modality_entry(
         db, "classifier", provider_id=provider_id, model_id=model_id
     )
+    _check_runtime_protocol(entry)
     meta = entry.meta if isinstance(entry.meta, Mapping) else {}
     instructions = (
         "你是文本分类器。只输出一个 JSON 对象，形如 "
@@ -977,10 +1020,8 @@ async def classify(
             headers=await _entry_headers(entry),
             json=payload,
         )
-    except Exception as exc:  # 网络错误统一脱敏，不泄露代理账密
-        raise AppError(
-            502, "classify_upstream_error", redact_url_credentials(str(exc))[:300]
-        ) from exc
+    except Exception as exc:  # 网络错误统一脱敏：裸 token 与代理账密均不得外泄
+        raise AppError(502, "classify_upstream_error", redact_secrets(str(exc))[:300]) from exc
     if response.status_code >= 400:
         raise _upstream_error(response.status_code, response.text, label="classify")
 
@@ -1020,13 +1061,14 @@ async def generate_image(
 ) -> dict[str, Any]:
     """按目录中的 image 模型生成图片，返回 ``{url|b64, meta}``。
 
-    走 OpenAI 兼容 ``POST /images/generations``；``size`` / ``quality`` /
-    ``n`` 等参数由调用方经 ``opts`` 传入，未配置 image 模型时抛 503。
+    仅支持 OpenAI 兼容 ``POST /images/generations``（其他协议画像明确 501）；
+    ``size`` / ``quality`` / ``n`` 等参数由调用方经 ``opts`` 传入，未配置 image 模型时抛 503。
     """
     if not isinstance(prompt, str) or not prompt.strip():
         raise AppError(400, "image_prompt_required", "generate_image 需要非空 prompt")
 
     entry = await _resolve_modality_entry(db, "image")
+    _check_runtime_protocol(entry)
     meta = entry.meta if isinstance(entry.meta, Mapping) else {}
     payload: dict[str, Any] = {"model": entry.model_id, "prompt": prompt}
     for key in ("size", "quality", "n", "style", "response_format"):
@@ -1041,7 +1083,7 @@ async def generate_image(
             json=payload,
         )
     except Exception as exc:
-        raise AppError(502, "image_upstream_error", redact_url_credentials(str(exc))[:300]) from exc
+        raise AppError(502, "image_upstream_error", redact_secrets(str(exc))[:300]) from exc
     if response.status_code >= 400:
         raise _upstream_error(response.status_code, response.text, label="image")
 

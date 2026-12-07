@@ -185,10 +185,10 @@ async def test_classify_rejects_invalid_arguments(db_session) -> None:
 
 
 class _FakeResponse:
-    def __init__(self, status_code: int, payload: object) -> None:
+    def __init__(self, status_code: int, payload: object, text: str = "upstream error") -> None:
         self.status_code = status_code
         self._payload = payload
-        self.text = "upstream error"
+        self.text = text
 
     def json(self) -> object:
         return self._payload
@@ -227,11 +227,12 @@ async def test_classify_stub_end_to_end(db_session, monkeypatch) -> None:
                     "model_type": "classifier",
                     "protocol": "openai",
                     "base_url": "http://127.0.0.1:9999/v1",
-                    "api_key": "sk-classifier",
+                    "secret_ref": "env:S5B_CLASSIFIER_KEY",
                 },
             }
         ],
     )
+    monkeypatch.setenv("S5B_CLASSIFIER_KEY", "sk-classifier-1234567890abcdef")
 
     class StubConfig:
         llm_provider = provider
@@ -257,7 +258,7 @@ async def test_classify_stub_end_to_end(db_session, monkeypatch) -> None:
     assert result["confidence"] == pytest.approx(0.87)
     assert result["meta"]["model_type"] == "classifier"
     assert stub.calls[0]["url"] == "http://127.0.0.1:9999/v1/chat/completions"
-    assert stub.calls[0]["headers"]["Authorization"] == "Bearer sk-classifier"
+    assert stub.calls[0]["headers"]["Authorization"] == "Bearer sk-classifier-1234567890abcdef"
     assert stub.calls[0]["json"]["response_format"] == {"type": "json_object"}
     assert "billing" in stub.calls[0]["json"]["messages"][0]["content"]
 
@@ -277,10 +278,14 @@ async def test_classify_rejects_label_outside_candidates(db_session, monkeypatch
             {
                 "model_id": "intent-classifier",
                 "modality": "classifier",
-                "meta": {"base_url": "http://127.0.0.1:9999/v1", "api_key": "k"},
+                "meta": {
+                    "base_url": "http://127.0.0.1:9999/v1",
+                    "secret_ref": "env:S5B_CLASSIFIER_KEY",
+                },
             }
         ],
     )
+    monkeypatch.setenv("S5B_CLASSIFIER_KEY", "sk-classifier-1234567890abcdef")
 
     class StubConfig:
         llm_provider = provider
@@ -327,11 +332,12 @@ async def test_generate_image_stub_end_to_end(db_session, monkeypatch) -> None:
                     "model_type": "image",
                     "protocol": "openai",
                     "base_url": "http://127.0.0.1:9999/v1",
-                    "api_key": "sk-image",
+                    "secret_ref": "env:S5B_IMAGE_KEY",
                 },
             }
         ],
     )
+    monkeypatch.setenv("S5B_IMAGE_KEY", "{{API_KEY_1j8nxcx5}}")
 
     class StubConfig:
         llm_provider = provider
@@ -353,7 +359,7 @@ async def test_generate_image_stub_end_to_end(db_session, monkeypatch) -> None:
     assert result["meta"]["model_type"] == "image"
     assert result["meta"]["created"] == 123
     assert stub.calls[0]["url"] == "http://127.0.0.1:9999/v1/images/generations"
-    assert stub.calls[0]["headers"]["Authorization"] == "Bearer sk-image"
+    assert stub.calls[0]["headers"]["Authorization"] == "Bearer {{API_KEY_1j8nxcx5}}"
     assert stub.calls[0]["json"]["size"] == "1024x1024"
     assert stub.calls[0]["json"]["quality"] == "hd"
 
@@ -373,10 +379,14 @@ async def test_generate_image_b64_contract(db_session, monkeypatch) -> None:
             {
                 "model_id": "flux-pro",
                 "modality": "image",
-                "meta": {"base_url": "http://127.0.0.1:9999/v1", "api_key": "k"},
+                "meta": {
+                    "base_url": "http://127.0.0.1:9999/v1",
+                    "secret_ref": "env:S5B_IMAGE_KEY",
+                },
             }
         ],
     )
+    monkeypatch.setenv("S5B_IMAGE_KEY", "{{API_KEY_1j8nxcx5}}")
 
     class StubConfig:
         llm_provider = provider
@@ -394,6 +404,154 @@ async def test_generate_image_b64_contract(db_session, monkeypatch) -> None:
     result = await model_directory.generate_image(db_session, "a dog")
     assert result["b64"] == "QUJD"
     assert "url" not in result
+
+    rows = await model_directory.list_entries(db_session, provider_id=provider)
+    for row in rows:
+        await model_directory.delete_entry(db_session, row.id)
+
+
+# --------------------------------------------------- 复审三项修复的回归断言
+
+
+async def test_api_key_never_persisted_or_echoed(db_session) -> None:
+    """修复 1：明文 api_key 不落库，目录 API 回显不含任何密钥。"""
+    from app.api.ai_settings import list_model_entries, upsert_model_entries
+    from app.schemas.ai import ModelEntryIn, ModelUpsertRequest
+
+    provider = f"secret-{uuid.uuid4().hex[:6]}"
+    secret = "{{API_KEY_gp918bpr}}"
+    created = await upsert_model_entries(
+        ModelUpsertRequest(
+            provider_id=provider,
+            items=[
+                ModelEntryIn(
+                    model_id="intent-classifier",
+                    modality="classifier",
+                    meta={"api_key": secret, "secret_ref": "env:S5B_CLASSIFIER_KEY"},
+                )
+            ],
+        ),
+        db_session,
+    )
+    assert created
+    # 回显的 meta 不含明文密钥。
+    dumped = created[0].model_dump(mode="json")["meta"]
+    assert secret not in str(dumped)
+    assert "api_key" not in dumped or dumped["api_key"] == "[REDACTED]"
+    assert dumped["secret_ref"] == "env:S5B_CLASSIFIER_KEY"
+
+    # 数据库里也不含明文。
+    row = await model_directory.lookup_entry(db_session, provider, "intent-classifier")
+    assert row is not None and secret not in str(row.meta)
+    assert "api_key" not in row.meta
+    assert row.meta["secret_ref"] == "env:S5B_CLASSIFIER_KEY"
+
+    listed = await list_model_entries(provider=provider, modality=None, db=db_session)
+    assert secret not in str(listed[0].model_dump(mode="json"))
+
+    for entry in created:
+        await model_directory.delete_entry(db_session, entry.id)
+
+
+async def test_plain_api_key_is_rejected_at_write(db_session) -> None:
+    """修复 1：历史调用方传明文 api_key 时直接剥离，不写 secret_ref。"""
+    provider = f"secret-{uuid.uuid4().hex[:6]}"
+    secret = "{{API_KEY_6e3c9hjn}}"
+    rows = await model_directory.upsert_entries(
+        db_session,
+        provider,
+        [
+            {
+                "model_id": "dall-e-3",
+                "modality": "image",
+                "meta": {"api_key": secret},
+            }
+        ],
+    )
+    assert rows[0].meta.get("secret_ref") is None
+    assert secret not in str(rows[0].meta)
+    await model_directory.delete_entry(db_session, rows[0].id)
+
+
+async def test_non_openai_protocol_returns_501(db_session, monkeypatch) -> None:
+    """修复 2：responses/anthropic 画像明确 501，不按 OpenAI 端点发包。"""
+    from app.ai import runtime
+
+    provider = f"proto-{uuid.uuid4().hex[:6]}"
+    for protocol in ("responses", "anthropic"):
+        await model_directory.upsert_entries(
+            db_session,
+            provider,
+            [
+                {
+                    "model_id": f"m-{protocol}",
+                    "modality": "classifier",
+                    "meta": {"protocol": protocol, "base_url": "http://127.0.0.1:9999/v1"},
+                }
+            ],
+        )
+
+    class StubConfig:
+        llm_provider = provider
+        llm_api_key = ""
+        llm_requires_key = True
+        llm_custom_headers = {}
+        llm_profiles = ()
+
+    monkeypatch.setattr(runtime, "current", lambda: StubConfig())
+    stub = _StubClient(_FakeResponse(200, {}))
+    monkeypatch.setattr(model_directory, "get_http_client", lambda: stub)
+
+    for protocol in ("responses", "anthropic"):
+        with pytest.raises(AppError) as exc:
+            await model_directory.classify(
+                db_session, "hi", ["a"], provider_id=provider, model_id=f"m-{protocol}"
+            )
+        assert exc.value.status_code == 501
+        assert protocol in exc.value.code
+    assert stub.calls == [], "非 openai 协议不得发出任何 HTTP 请求"
+
+    rows = await model_directory.list_entries(db_session, provider_id=provider)
+    for row in rows:
+        await model_directory.delete_entry(db_session, row.id)
+
+
+async def test_upstream_bare_token_is_redacted(db_session, monkeypatch) -> None:
+    """修复 3：上游错误文案中的裸 sk-... token 统一变成 [REDACTED]。"""
+    from app.ai import runtime
+
+    provider = f"redact-{uuid.uuid4().hex[:6]}"
+    await model_directory.upsert_entries(
+        db_session,
+        provider,
+        [
+            {
+                "model_id": "intent-classifier",
+                "modality": "classifier",
+                "meta": {"base_url": "http://127.0.0.1:9999/v1"},
+            }
+        ],
+    )
+
+    class StubConfig:
+        llm_provider = provider
+        llm_api_key = ""
+        llm_requires_key = True
+        llm_custom_headers = {}
+        llm_profiles = ()
+
+    monkeypatch.setattr(runtime, "current", lambda: StubConfig())
+    bare_token = "sk-" + "A" * 24
+    monkeypatch.setattr(
+        model_directory,
+        "get_http_client",
+        lambda: _StubClient(_FakeResponse(401, {}, text=f"invalid api key {bare_token}")),
+    )
+    with pytest.raises(AppError) as exc:
+        await model_directory.classify(db_session, "hi", ["a"], provider_id=provider)
+    assert exc.value.status_code == 502
+    assert "[REDACTED]" in exc.value.message
+    assert bare_token not in exc.value.message
 
     rows = await model_directory.list_entries(db_session, provider_id=provider)
     for row in rows:
