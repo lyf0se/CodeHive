@@ -363,9 +363,7 @@ class LLMGateway:
     ) -> tuple[str, WireRequest]:
         """异步获取鉴权头与模型能力画像，构造完整的 wire 请求。"""
         route_metadata = route_metadata if route_metadata is not None else {}
-        if route_metadata:
-            model = pin_route(route_metadata, session_id=session_id, round_index=round_index)
-        else:
+        if not route_metadata:
             model, resolved = self.route_for(
                 role,
                 reason=reason,
@@ -373,7 +371,8 @@ class LLMGateway:
                 round_index=round_index,
             )
             route_metadata.update(resolved)
-            model = pin_route(route_metadata, session_id=session_id, round_index=round_index)
+        # 单次调用内模型固定：直接采用本次解析结果，不写进程内状态。
+        model = pin_route(route_metadata, session_id=session_id, round_index=round_index)
         capabilities = self.capabilities_for(role, model=model)
         auth_headers = await self.credential_provider().get_headers(self._protocol)
         resolved_max_tokens = (
@@ -442,11 +441,10 @@ class LLMGateway:
         response = await _post_chat(wire.url, wire.headers, wire.payload)
 
         if response.status_code >= 400:
-            if reason == "retry":
-                record_route_failure(
-                    route_state_session_key(session_id),
-                    threshold=getattr(self.config, "model_route_fallback_threshold", 1),
-                )
+            record_route_failure(
+                route_state_session_key(session_id),
+                threshold=getattr(self.config, "model_route_fallback_threshold", 1),
+            )
             raise AppError(
                 502,
                 "llm_error",
@@ -515,11 +513,10 @@ class LLMGateway:
             ) as response:
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", "replace")[:1000]
-                    if reason == "retry":
-                        record_route_failure(
-                            route_state_session_key(session_id),
-                            threshold=getattr(self.config, "model_route_fallback_threshold", 1),
-                        )
+                    record_route_failure(
+                        route_state_session_key(session_id),
+                        threshold=getattr(self.config, "model_route_fallback_threshold", 1),
+                    )
                     raise AppError(
                         502,
                         "llm_error",
@@ -583,11 +580,10 @@ class LLMGateway:
         response = await _post_chat(wire.url, wire.headers, wire.payload)
 
         if response.status_code >= 400:
-            if reason == "retry":
-                record_route_failure(
-                    route_state_session_key(session_id),
-                    threshold=getattr(self.config, "model_route_fallback_threshold", 1),
-                )
+            record_route_failure(
+                route_state_session_key(session_id),
+                threshold=getattr(self.config, "model_route_fallback_threshold", 1),
+            )
             raise AppError(
                 502,
                 "llm_error",
@@ -676,11 +672,10 @@ class LLMGateway:
             ) as response:
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", "replace")[:1000]
-                    if reason == "retry":
-                        record_route_failure(
-                            route_state_session_key(session_id),
-                            threshold=getattr(self.config, "model_route_fallback_threshold", 1),
-                        )
+                    record_route_failure(
+                        route_state_session_key(session_id),
+                        threshold=getattr(self.config, "model_route_fallback_threshold", 1),
+                    )
                     raise AppError(
                         502,
                         "llm_error",

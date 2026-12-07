@@ -49,7 +49,9 @@ from app.ai.runtime import (
     parse_llm_profiles,
     parse_model_route_fallback,
     parse_model_route_rules,
+    parse_model_route_threshold,
     parse_model_thinking_levels,
+    parse_upgrade_on_success,
     parse_provider_headers,
     parse_role_models,
     parse_thinking_budgets,
@@ -320,6 +322,16 @@ def config_from_row(row: AISettings) -> AIConfig:
             if raw_roles
             else parse_model_route_fallback(settings.llm_role_models)
         ),
+        model_route_fallback_threshold=(
+            parse_model_route_threshold(raw_roles)
+            if raw_roles
+            else parse_model_route_threshold(settings.llm_role_models)
+        ),
+        upgrade_on_success=(
+            parse_upgrade_on_success(raw_roles)
+            if raw_roles
+            else parse_upgrade_on_success(settings.llm_role_models)
+        ),
         web_fetch_url=normalize_web_fetch_url(
             getattr(row, "web_fetch_url", "") or settings.web_fetch_url
         ),
@@ -431,6 +443,8 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
         config.role_models,
         getattr(config, "model_route_rules", None),
         getattr(config, "model_route_fallback", None),
+        fallback_threshold=getattr(config, "model_route_fallback_threshold", 1),
+        upgrade_on_success=getattr(config, "upgrade_on_success", False),
     )
     row.llm_profiles = serialize_llm_profiles(
         config.llm_profiles,
@@ -900,6 +914,16 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         if getattr(data, "model_route_fallback", None) is None
         else normalize_model_route_fallback(data.model_route_fallback)
     )
+    fallback_threshold = (
+        int(getattr(config, "model_route_fallback_threshold", 1) or 1)
+        if getattr(data, "model_route_fallback_threshold", None) is None
+        else max(1, min(100, int(data.model_route_fallback_threshold)))
+    )
+    upgrade_on_success = (
+        bool(getattr(config, "upgrade_on_success", False))
+        if getattr(data, "upgrade_on_success", None) is None
+        else bool(data.upgrade_on_success)
+    )
 
     resolved_profile_id = requested_profile_id or (
         existing_prof.id if existing_prof is not None else resolved_provider
@@ -981,6 +1005,8 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         role_models=role_models,
         model_route_rules=model_route_rules,
         model_route_fallback=model_route_fallback,
+        model_route_fallback_threshold=fallback_threshold,
+        upgrade_on_success=upgrade_on_success,
         llm_profile_id=resolved_profile_id,
         llm_profiles=updated_profiles,
         llm_oauth_provider=oauth_provider,
@@ -1832,6 +1858,10 @@ def view_of(config: AIConfig) -> AIConfigView:
             role_models=dict(config.role_models),
             model_route_rules=dict(getattr(config, "model_route_rules", None) or {}),
             model_route_fallback=dict(getattr(config, "model_route_fallback", None) or {}),
+            model_route_fallback_threshold=int(
+                getattr(config, "model_route_fallback_threshold", 1) or 1
+            ),
+            upgrade_on_success=bool(getattr(config, "upgrade_on_success", False)),
         ),
         llm_profiles=profile_views,
         hidden_picker_models=list(getattr(config, "hidden_picker_models", ()) or ()),

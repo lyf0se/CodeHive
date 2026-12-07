@@ -28,7 +28,9 @@ from app.ai.runtime import (
     serialize_route_config,
 )
 from app.ai.stream import HttpModelProvider
-from app.ai.types import LLMMessage, StreamEnd
+from app.ai.types import AgentMessage, LLMMessage, StreamEnd
+from app.agent.loop import run_agent_loop
+from app.agent.tools.base import ToolRegistry
 
 
 def _config(**overrides: Any) -> AIConfig:
@@ -220,7 +222,8 @@ def test_concurrent_sessions_do_not_share_route_state() -> None:
     assert key_a != key_b
 
 
-def test_same_round_route_is_pinned_across_calls() -> None:
+def test_each_call_resolves_independently_without_global_pin() -> None:
+    """每次调用独立解析：pin 是纯函数，不再跨调用串模型。"""
     cfg = _config(
         model_route_rules={"user": "user-model", "retry": "retry-model"},
         model_route_fallback={"retry": "fallback-model"},
@@ -231,14 +234,14 @@ def test_same_round_route_is_pinned_across_calls() -> None:
     pinned = pin_route(meta, session_id="pin-s", round_index=1)
     assert pinned == first == "user-model"
 
-    # 同一轮内改变 reason 不会改变已固定的模型。
+    # 同 session/round 的后续调用按自身 reason 重新解析，不被前一次调用固定。
     second, meta2 = resolve_route(
         cfg, role="chat", reason="retry", session_id="pin-s", round_index=1
     )
-    assert pin_route(meta2, session_id="pin-s", round_index=1) == "user-model"
-    assert meta2["routed_model"] == "user-model"
+    assert pin_route(meta2, session_id="pin-s", round_index=1) == "retry-model"
+    assert meta2["routed_model"] == "retry-model"
 
-    # 新一轮解除固定后重新按 reason 解析。
+    # unpin 保持兼容但不再需要：解析结果不受影响。
     unpin_route(session_id="pin-s", round_index=1)
     third, meta3 = resolve_route(
         cfg, role="chat", reason="retry", session_id="pin-s", round_index=2
@@ -323,17 +326,39 @@ async def test_gateway_retry_records_failure_and_uses_fallback(
             reason="retry",
             session_id="retry-s",
         )
-    # 同轮模型固定：下一次请求使用新的 round_index，才会消费已激活的降级标记。
+    # 同一 session/round 的下一次 retry 也能降级：不再依赖 round_index 变化。
     result = await gateway.complete(
         [{"role": "user", "content": "hi"}],
         role="chat",
         reason="retry",
         session_id="retry-s",
-        round_index=2,
+        round_index=1,
     )
     assert attempts == ["chat-model", "fallback-model"]
     assert result.route_metadata["fallback_used"] is True
     assert result.route_metadata["routed_model"] == "fallback-model"
+
+
+def test_threshold_and_upgrade_roundtrip_in_route_config() -> None:
+    """复审 P1：阈值与升级开关必须能写入并从同一 JSON 列读回。"""
+    from app.ai.runtime import parse_model_route_threshold, parse_upgrade_on_success
+
+    raw = serialize_route_config(
+        {"chat": "chat-model"},
+        {},
+        {"retry": "fallback-model"},
+        fallback_threshold=3,
+        upgrade_on_success=True,
+    )
+    payload = json.loads(raw)
+    assert payload["model_route_fallback_threshold"] == 3
+    assert payload["upgrade_on_success"] is True
+    assert parse_model_route_threshold(raw) == 3
+    assert parse_upgrade_on_success(raw) is True
+    # 旧格式无这两个键时回退默认。
+    old_raw = serialize_route_config({"chat": "chat-model"}, {}, {})
+    assert parse_model_route_threshold(old_raw) == 1
+    assert parse_upgrade_on_success(old_raw) is False
 
 
 def test_replace_preserves_new_route_fields_on_config_clone() -> None:
@@ -402,3 +427,95 @@ async def test_stream_provider_puts_route_metadata_in_stream_end(
     assert end.message.metadata["routed_model"] == "tool-model"
     assert end.message.metadata["fallback_used"] is False
     assert "stream-secret" not in json.dumps(end.message.metadata)
+
+
+@pytest.mark.asyncio
+async def test_cross_gateway_without_session_does_not_share_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """复审 P0-1：无 session_id 的两个网关连续 complete 必须各用自己的模型。"""
+    captured: list[str] = []
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                "model": "ignored",
+            }
+
+    async def fake_post(url: str, headers: dict[str, str], payload: dict[str, Any]):
+        captured.append(payload["model"])
+        return FakeResponse()
+
+    monkeypatch.setattr("app.ai.gateway._post_chat", fake_post)
+    for model in ("model-A", "model-B"):
+        cfg = _config(llm_model=model, role_models={"chat": model})
+        result = await LLMGateway(cfg).complete([{"role": "user", "content": "hi"}], role="chat")
+        assert result.model == "ignored"  # 上游回传优先，不影响路由断言
+    assert captured == ["model-A", "model-B"]
+
+
+@pytest.mark.asyncio
+async def test_real_loop_retry_uses_fallback_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """复审 P0-2：真实 agent loop 的同 Turn retry 必须发出降级模型，且元数据一致。"""
+    monkeypatch.setattr("app.agent.loop.retry_delay_seconds", lambda *a, **k: 0.0)
+    cfg = _config(
+        model_route_fallback={"retry": "fallback-model"}, role_models={"chat": "chat-model"}
+    )
+    payload_models: list[str] = []
+
+    class FakeResponse:
+        headers: dict[str, str] = {}
+
+        def __init__(self, status_code: int, lines: list[str]) -> None:
+            self.status_code = status_code
+            self._lines = lines
+
+        async def aread(self) -> bytes:
+            return b'{"error":{"message":"rate limited"}}'
+
+        def aiter_lines(self):
+            async def _iter():
+                for line in self._lines:
+                    yield line
+
+            return _iter()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    class FakeContext:
+        def __init__(self, response: FakeResponse) -> None:
+            self._response = response
+
+        async def __aenter__(self):
+            return self._response
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    class FakeClient:
+        def stream(self, method: str, url: str, headers: dict, json: dict):
+            payload_models.append(json["model"])
+            if len(payload_models) == 1:
+                return FakeContext(FakeResponse(429, []))
+            return FakeContext(FakeResponse(200, ["data: [DONE]"]))
+
+    monkeypatch.setattr("app.ai.stream.get_http_client", lambda: FakeClient())
+    async for _ in run_agent_loop(
+        messages=[AgentMessage.user("hi")],
+        provider=HttpModelProvider(cfg),
+        registry=ToolRegistry(),
+        session_id="loop-retry-s",
+    ):
+        pass
+    # 第一次请求主模型失败 429，loop 自动重试后第二次请求走降级模型。
+    assert payload_models == ["chat-model", "fallback-model"]

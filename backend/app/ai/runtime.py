@@ -36,7 +36,6 @@ _MAX_ROUTE_STATE_KEYS = 512
 _route_state_lock = threading.Lock()
 _route_failures: OrderedDict[str, int] = OrderedDict()
 _route_fallbacks: dict[str, str] = {}
-_pinned_routes: OrderedDict[str, str] = OrderedDict()
 
 
 def normalize_web_fetch_url(raw_url: str | None) -> str:
@@ -518,22 +517,60 @@ def parse_model_route_fallback(raw: str) -> dict[str, str]:
     return normalize_model_route_fallback(payload.get("model_route_fallback"))
 
 
+def parse_model_route_threshold(raw: str) -> int:
+    """解析 llm_role_models JSON 中的降级阈值；非法值回退默认 1。"""
+    if not raw or not raw.strip():
+        return 1
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return 1
+    if not isinstance(payload, dict):
+        return 1
+    value = payload.get("model_route_fallback_threshold", 1)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 1
+    return max(1, min(100, value))
+
+
+def parse_upgrade_on_success(raw: str) -> bool:
+    """解析 llm_role_models JSON 中的升级开关；缺省为 False。"""
+    if not raw or not raw.strip():
+        return False
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    return bool(payload.get("upgrade_on_success", False))
+
+
 def serialize_route_config(
     role_models: dict[str, str],
     route_rules: dict[str, str],
     route_fallback: dict[str, str],
+    *,
+    fallback_threshold: int = 1,
+    upgrade_on_success: bool = False,
 ) -> str:
-    """把角色模型与路由规则序列化为同一 JSON 列，兼容旧的纯 role_models 格式。"""
+    """把角色模型与路由配置序列化为同一 JSON 列，兼容旧的纯 role_models 格式。"""
     roles = normalize_role_models(role_models)
     rules = normalize_model_route_rules(route_rules)
     fallback = normalize_model_route_fallback(route_fallback)
-    if not rules and not fallback:
+    threshold = max(1, min(100, int(fallback_threshold or 1)))
+    upgrade = bool(upgrade_on_success)
+    if not rules and not fallback and threshold == 1 and not upgrade:
         return json.dumps(roles, ensure_ascii=False) if roles else ""
     payload: dict[str, Any] = {"role_models": roles}
     if rules:
         payload["model_route_rules"] = rules
     if fallback:
         payload["model_route_fallback"] = fallback
+    if threshold != 1:
+        payload["model_route_fallback_threshold"] = threshold
+    if upgrade:
+        payload["upgrade_on_success"] = True
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -594,19 +631,12 @@ def reset_route_state() -> None:
     with _route_state_lock:
         _route_failures.clear()
         _route_fallbacks.clear()
-        _pinned_routes.clear()
 
 
 def route_state_session_key(session_id: str) -> str:
     """会话级路由状态键：失败计数与降级标记按会话隔离，可跨轮次持续。"""
     session = (session_id or "default").strip()[:120] or "default"
     return f"session:{session}"
-
-
-def route_state_key(session_id: str, round_index: int = 0) -> str:
-    """轮次级路由状态键：仅用于同轮模型固定，按会话+轮次隔离。"""
-    session = (session_id or "default").strip()[:120] or "default"
-    return f"round:{session}:{max(0, int(round_index))}"
 
 
 def resolve_route(
@@ -620,8 +650,9 @@ def resolve_route(
     """按请求原因解析实际物理模型，并返回可解释的路由元数据。
 
     优先级：显式 route_rules > 已激活降级 > 旧 role_models / 默认模型。
-    降级仅在 ``retry`` 原因、连续失败达到阈值后的下一次请求生效；同一轮次
-    内一旦固定模型，后续调用会复用该决定（见 ``_pinned_routes``）。
+    降级仅在 ``retry`` 原因、连续失败达到阈值后的下一次请求生效。
+    每次调用独立解析并持有自己的模型；进程内不保存跨请求的 pin 状态，
+    因此不同网关/会话/请求不会互相串模型。
     """
     normalized_reason = (reason or "user").strip().lower() if reason else "user"
     if normalized_reason not in MODEL_ROUTE_REASONS:
@@ -659,25 +690,20 @@ def resolve_route(
 
 
 def pin_route(metadata: dict[str, Any], *, session_id: str, round_index: int) -> str:
-    """在当前轮次内固定模型：首次调用登记，后续调用返回同一个模型。"""
-    key = route_state_key(session_id, round_index)
-    with _route_state_lock:
-        pinned = _pinned_routes.get(key)
-        if pinned is None:
-            pinned = str(metadata.get("routed_model") or "")
-            _pinned_routes[key] = pinned
-            _pinned_routes.move_to_end(key)
-            while len(_pinned_routes) > _MAX_ROUTE_STATE_KEYS:
-                _pinned_routes.popitem(last=False)
-        metadata["routed_model"] = pinned
-        return pinned
+    """把已解析模型写入本次调用的元数据并返回（纯函数，不跨调用共享）。
+
+    ``session_id`` / ``round_index`` 仅为兼容旧调用签名保留；模型固定由
+    调用方在单次请求内持有 ``resolve_route`` 的返回值实现，进程内不缓存，
+    因此不存在跨网关/跨请求串模型，也不会阻断 retry 降级。
+    """
+    selected = str(metadata.get("routed_model") or "")
+    metadata["routed_model"] = selected
+    return selected
 
 
 def unpin_route(*, session_id: str, round_index: int) -> None:
-    """轮次结束时解除模型固定，允许下一轮按新原因重新解析。"""
-    key = route_state_key(session_id, round_index)
-    with _route_state_lock:
-        _pinned_routes.pop(key, None)
+    """兼容旧调用的空操作：模型固定不再使用进程内状态，无需释放。"""
+    return None
 
 
 # 出站请求头名称的保守白名单：RFC 7230 token 字符；含冒号/空白的键直接丢弃，
@@ -806,6 +832,8 @@ def env_config() -> AIConfig:
         role_models=parse_role_models(settings.llm_role_models),
         model_route_rules=parse_model_route_rules(settings.llm_role_models),
         model_route_fallback=parse_model_route_fallback(settings.llm_role_models),
+        model_route_fallback_threshold=parse_model_route_threshold(settings.llm_role_models),
+        upgrade_on_success=parse_upgrade_on_success(settings.llm_role_models),
         web_fetch_url=normalize_web_fetch_url(settings.web_fetch_url),
         web_fetch_api_key=settings.web_fetch_api_key,
         llm_stream_idle_timeout_s=max(0.0, float(settings.llm_stream_idle_timeout_s or 0.0)),

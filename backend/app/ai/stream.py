@@ -1659,11 +1659,10 @@ class HttpModelProvider(ModelProvider):
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", "replace")[:800]
                     error_text = f"LLM HTTP {response.status_code}: {body}"
-                    if reason == "retry":
-                        record_route_failure(
-                            route_state_session_key(session_id),
-                            threshold=getattr(cfg, "model_route_fallback_threshold", 1),
-                        )
+                    record_route_failure(
+                        route_state_session_key(session_id),
+                        threshold=getattr(cfg, "model_route_fallback_threshold", 1),
+                    )
                     yield StreamError(
                         error=error_text,
                         retryable=is_retryable_provider_error(error_text, response.status_code),
