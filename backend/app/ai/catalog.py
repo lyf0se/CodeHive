@@ -20,7 +20,10 @@ class ModelPreset:
     # 0 表示未知，交由 model_directory 的 suggest_* 按命名推断。
     context_tokens: int = 0
     max_output_tokens: int = 0
+    # chat / vision / embedding / classifier / image（#31 多类型模型运行时）
     modality: str = "chat"
+    # 模型类型与线协议画像，例如 {"model_type": "classifier", "protocol": "openai"}。
+    meta: dict[str, Any] = field(default_factory=dict)
     reasoning: bool | None = None
     thinking_level_map: dict[str, str | None] | None = None
     input_modalities: tuple[str, ...] | None = None

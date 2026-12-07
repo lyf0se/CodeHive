@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -194,11 +194,14 @@ class AITestRequest(AIConfigUpdate):
 class ModelEntryIn(BaseModel):
     model_id: str = Field(min_length=1, max_length=160)
     display_name: str = Field(default="", max_length=160)
-    modality: Literal["chat", "vision", "embedding"] = "chat"
+    # #31 多类型运行时：新增 classifier / image，保留既有类型语义不变。
+    modality: Literal["chat", "vision", "embedding", "classifier", "image"] = "chat"
     context_tokens: int | None = Field(default=None, ge=256, le=10_000_000)
     max_output_tokens: int | None = Field(default=None, ge=64, le=1_000_000)
     enabled: bool = True
     source: Literal["preset", "fetched", "manual"] = "manual"
+    # 模型类型/线协议画像（model_type / protocol / base_url 等），无需新迁移。
+    meta: dict[str, Any] = Field(default_factory=dict)
 
 
 class ModelEntryOut(BaseModel):
@@ -214,6 +217,7 @@ class ModelEntryOut(BaseModel):
     max_output_tokens: int | None
     enabled: bool
     source: str
+    meta: dict[str, Any] = Field(default_factory=dict)
 
 
 class ModelUpsertRequest(BaseModel):

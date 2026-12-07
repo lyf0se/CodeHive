@@ -5,6 +5,8 @@
 - ``upsert_entries`` / ``list_entries`` / ``delete_entry``：目录维护。
 - ``lookup_entry`` / ``effective_context_window`` / ``effective_max_output``：
   消费点——用量统计与输出上限按激活模型的真实元数据计算。
+- ``classify`` / ``generate_image``：#31 多类型运行时入口，按 modality 选择
+  目录条目并通过共享 HTTP 客户端调用；未配置对应类型时抛 AppError。
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import urlparse
 
@@ -26,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai.catalog import LLM_PROVIDERS, get_llm_provider
 from app.ai.http import get_http_client, redact_url_credentials
 from app.core.config import settings
+from app.core.errors import AppError
 from app.models.ai_models import AIModelEntry
 
 LIVE_MODELS_TTL_SECONDS = 600.0
@@ -234,7 +237,8 @@ def _parse_live_model_items(payload: Any) -> list[dict[str, Any]]:
     return parsed
 
 
-MODALITIES = ("chat", "vision", "embedding")
+# #31 多类型模型运行时：在原有 chat/vision/embedding 之上接纳 classifier/image。
+MODALITIES = ("chat", "vision", "embedding", "classifier", "image")
 DEFAULT_CONTEXT_TOKENS = 32_768
 DEFAULT_MAX_OUTPUT_TOKENS = 4_096
 
@@ -300,10 +304,21 @@ def extract_authoritative_live_limits(
 _REASONER_RE = re.compile(r"reasoner|r1|thinking|deepseek-r", re.IGNORECASE)
 _VISION_RE = re.compile(r"-vl|vision|4o|omni|gemini|gpt-4-turbo|qvq", re.IGNORECASE)
 _EMBED_RE = re.compile(r"embed|bge|text-embedding", re.IGNORECASE)
+_CLASSIFIER_RE = re.compile(r"classif|intent|moderat|nli|rerank", re.IGNORECASE)
+_IMAGE_RE = re.compile(
+    r"image|dall[-_]?e|imagen|stable[-_]?diffusion|flux|midjourney", re.IGNORECASE
+)
 
 
 def suggest_modality(model_id: str, provider_id: str = "") -> str:
     lowered = f"{provider_id} {model_id}".lower()
+    # classifier/image 优先于既有类型判定：reranker 名字含 bge 但语义是排序而非向量化，
+    # 图像生成模型名常含 image/vision 字样但语义是产出图像而非消费图像。
+    # 归错类型会让运行时选错端点，故必须在 embedding/vision 之前判定。
+    if _IMAGE_RE.search(lowered):
+        return "image"
+    if _CLASSIFIER_RE.search(lowered):
+        return "classifier"
     if _EMBED_RE.search(lowered) or provider_id in {"hash"}:
         return "embedding"
     if _VISION_RE.search(lowered):
@@ -770,6 +785,13 @@ async def upsert_entries(
             db.add(entry)
         entry.display_name = str(item.get("display_name") or model_id)
         entry.modality = modality
+        # #31 meta 画像（model_type / protocol 等）走既有 JSON 列，无需新迁移；
+        # 本次登记未携带 meta 时保留原值，避免覆盖已录入的能力声明。
+        raw_meta = item.get("meta")
+        if isinstance(raw_meta, Mapping):
+            entry.meta = {str(k): v for k, v in raw_meta.items()}
+        elif getattr(entry, "meta", None) is None:
+            entry.meta = {}
         entry.context_tokens = item.get("context_tokens")
         entry.max_output_tokens = item.get("max_output_tokens")
         entry.enabled = bool(item.get("enabled", True))
@@ -811,3 +833,240 @@ async def effective_max_output_tokens(db: AsyncSession) -> int | None:
     if entry is not None and entry.max_output_tokens:
         return int(entry.max_output_tokens)
     return None
+
+
+# ------------------------------------------------------------------ #31 多类型运行时
+
+
+async def _resolve_modality_entry(
+    db: AsyncSession,
+    modality: str,
+    *,
+    provider_id: str | None = None,
+    model_id: str | None = None,
+) -> AIModelEntry:
+    """为 classifier/image 运行时选定目录条目。
+
+    优先使用调用方显式给出的 provider/model；否则取目录中第一条启用且类型匹配的
+    条目。未配置时抛 503（服务端未登记对应类型），非法 modality 抛 400。
+    """
+    if modality not in MODALITIES:
+        raise AppError(
+            400,
+            "invalid_modality",
+            f"不支持的模型类型：{modality}",
+            {"modality": modality, "supported": list(MODALITIES)},
+        )
+    if provider_id and model_id:
+        entry = await lookup_entry(db, provider_id, model_id)
+        if entry is not None and entry.enabled and entry.modality == modality:
+            return entry
+        raise AppError(
+            503,
+            f"{modality}_model_not_configured",
+            f"指定的 {modality} 模型未在目录中登记或类型不匹配：{provider_id}/{model_id}",
+            {"provider_id": provider_id, "model_id": model_id, "modality": modality},
+        )
+    rows = await list_entries(db, modality=modality)
+    entry = next((row for row in rows if row.enabled), None)
+    if entry is None:
+        raise AppError(
+            503,
+            f"{modality}_model_not_configured",
+            f"未配置可用的 {modality} 模型，请先在 AI 模型目录中登记",
+            {"modality": modality},
+        )
+    return entry
+
+
+def _entry_protocol(entry: AIModelEntry) -> str:
+    """从目录 meta 读取线协议，默认 openai；仅接受已知协议避免注入。"""
+    meta = entry.meta if isinstance(entry.meta, Mapping) else {}
+    protocol = str(meta.get("protocol") or "openai").strip().lower()
+    return protocol if protocol in {"openai", "responses", "anthropic"} else "openai"
+
+
+async def _entry_headers(entry: AIModelEntry) -> dict[str, str]:
+    """按目录条目所属 provider 的运行时凭证生成鉴权头，失败则拒绝调用。"""
+    from app.ai.credentials import resolve_credential_provider
+    from app.ai.runtime import current
+
+    config = current()
+    meta = entry.meta if isinstance(entry.meta, Mapping) else {}
+    provider = resolve_credential_provider(config)
+    headers = dict(getattr(config, "llm_custom_headers", None) or {})
+    headers.update(await provider.get_headers(_entry_protocol(entry)))
+    # classifier/image 的端点和 key 与条目绑定：显式 meta 覆盖优先于全局配置。
+    if meta.get("api_key"):
+        headers["Authorization"] = f"Bearer {meta['api_key']}"
+    return headers
+
+
+def _entry_base_url(entry: AIModelEntry) -> str:
+    """解析条目调用端点：meta.base_url → profile.base_url → provider 预设 → 全局配置。"""
+    from app.ai.runtime import current
+
+    meta = entry.meta if isinstance(entry.meta, Mapping) else {}
+    base = str(meta.get("base_url") or "").strip()
+    if base:
+        return base.rstrip("/")
+    config = current()
+    profile_id = str(meta.get("profile_id") or "").strip()
+    if profile_id:
+        for profile in getattr(config, "llm_profiles", ()) or ():
+            if getattr(profile, "id", "") == profile_id and getattr(profile, "base_url", ""):
+                return str(profile.base_url).rstrip("/")
+    preset = get_llm_provider(entry.provider_id)
+    if preset is not None and preset.base_url:
+        return preset.base_url.rstrip("/")
+    return str(getattr(config, "llm_base_url", "") or "").rstrip("/")
+
+
+def _upstream_error(status_code: int, body: str, *, label: str) -> AppError:
+    """统一上游错误文案：截断并脱敏 URL 账密，不把原始响应全文抛给调用方。"""
+    detail = redact_url_credentials(body)[:300]
+    return AppError(
+        502,
+        f"{label}_upstream_error",
+        f"{label} 上游调用失败（HTTP {status_code}）：{detail}",
+        {"status": status_code, "body": detail},
+    )
+
+
+async def classify(
+    db: AsyncSession,
+    text: str,
+    labels: Sequence[str],
+    *,
+    provider_id: str | None = None,
+    model_id: str | None = None,
+) -> dict[str, Any]:
+    """按目录中的 classifier 模型对文本分类，返回 ``{label, confidence, meta}``。
+
+    走 OpenAI 兼容 chat completions + JSON 模式；upstream 返回非法结构时用
+    502 AppError 明确拒绝，不把脏数据透传给主对话链路。
+    """
+    if not isinstance(text, str) or not text.strip():
+        raise AppError(400, "classify_text_required", "classify 需要非空文本")
+    cleaned_labels = [str(label).strip() for label in labels if str(label or "").strip()]
+    if not cleaned_labels:
+        raise AppError(400, "classify_labels_required", "classify 需要至少一个候选标签")
+
+    entry = await _resolve_modality_entry(
+        db, "classifier", provider_id=provider_id, model_id=model_id
+    )
+    meta = entry.meta if isinstance(entry.meta, Mapping) else {}
+    instructions = (
+        "你是文本分类器。只输出一个 JSON 对象，形如 "
+        '{"label": "<标签>", "confidence": 0到1之间的数值}。'
+        f"label 必须属于候选列表：{json.dumps(cleaned_labels, ensure_ascii=False)}。"
+    )
+    payload = {
+        "model": entry.model_id,
+        "messages": [
+            {"role": "system", "content": instructions},
+            {"role": "user", "content": text},
+        ],
+        "response_format": {"type": "json_object"},
+        "temperature": 0,
+    }
+    client = get_http_client()
+    try:
+        response = await client.post(
+            f"{_entry_base_url(entry)}/chat/completions",
+            headers=await _entry_headers(entry),
+            json=payload,
+        )
+    except Exception as exc:  # 网络错误统一脱敏，不泄露代理账密
+        raise AppError(
+            502, "classify_upstream_error", redact_url_credentials(str(exc))[:300]
+        ) from exc
+    if response.status_code >= 400:
+        raise _upstream_error(response.status_code, response.text, label="classify")
+
+    try:
+        data = response.json()
+        content = data["choices"][0]["message"]["content"]
+        result = json.loads(content) if isinstance(content, str) else content
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise AppError(502, "classify_bad_response", "classify 上游返回了非 JSON 分类结果") from exc
+    if not isinstance(result, Mapping):
+        raise AppError(502, "classify_bad_response", "classify 上游返回了非对象 JSON")
+
+    label = str(result.get("label") or "").strip()
+    if label not in cleaned_labels:
+        raise AppError(502, "classify_bad_response", "classify 上游返回了候选列表外的标签")
+    try:
+        confidence = float(result.get("confidence", 0.0))
+    except (TypeError, ValueError):
+        confidence = 0.0
+    confidence = max(0.0, min(1.0, confidence))
+    return {
+        "label": label,
+        "confidence": confidence,
+        "meta": {
+            "provider_id": entry.provider_id,
+            "model_id": entry.model_id,
+            "protocol": _entry_protocol(entry),
+            "model_type": str(meta.get("model_type") or "classifier"),
+        },
+    }
+
+
+async def generate_image(
+    db: AsyncSession,
+    prompt: str,
+    **opts: Any,
+) -> dict[str, Any]:
+    """按目录中的 image 模型生成图片，返回 ``{url|b64, meta}``。
+
+    走 OpenAI 兼容 ``POST /images/generations``；``size`` / ``quality`` /
+    ``n`` 等参数由调用方经 ``opts`` 传入，未配置 image 模型时抛 503。
+    """
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise AppError(400, "image_prompt_required", "generate_image 需要非空 prompt")
+
+    entry = await _resolve_modality_entry(db, "image")
+    meta = entry.meta if isinstance(entry.meta, Mapping) else {}
+    payload: dict[str, Any] = {"model": entry.model_id, "prompt": prompt}
+    for key in ("size", "quality", "n", "style", "response_format"):
+        if key in opts and opts[key] is not None:
+            payload[key] = opts[key]
+
+    client = get_http_client()
+    try:
+        response = await client.post(
+            f"{_entry_base_url(entry)}/images/generations",
+            headers=await _entry_headers(entry),
+            json=payload,
+        )
+    except Exception as exc:
+        raise AppError(502, "image_upstream_error", redact_url_credentials(str(exc))[:300]) from exc
+    if response.status_code >= 400:
+        raise _upstream_error(response.status_code, response.text, label="image")
+
+    try:
+        data = response.json()
+        item = data["data"][0]
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise AppError(502, "image_bad_response", "image 上游返回了非预期结构") from exc
+    if not isinstance(item, Mapping):
+        raise AppError(502, "image_bad_response", "image 上游返回了非对象数据")
+
+    result: dict[str, Any] = {
+        "meta": {
+            "provider_id": entry.provider_id,
+            "model_id": entry.model_id,
+            "protocol": _entry_protocol(entry),
+            "model_type": str(meta.get("model_type") or "image"),
+        }
+    }
+    if item.get("url"):
+        result["url"] = str(item["url"])
+    elif item.get("b64_json"):
+        result["b64"] = str(item["b64_json"])
+    else:
+        raise AppError(502, "image_bad_response", "image 上游未返回 url 或 b64_json")
+    if isinstance(data, Mapping) and data.get("created") is not None:
+        result["meta"]["created"] = data["created"]
+    return result

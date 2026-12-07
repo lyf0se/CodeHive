@@ -185,10 +185,12 @@ async def fetch_provider_model_list(payload: ModelFetchRequest) -> ModelFetchOut
 
 
 @router.put("/models", response_model=list[ModelEntryOut])
+@router.post("/models", response_model=list[ModelEntryOut])
 async def upsert_model_entries(
     payload: ModelUpsertRequest,
     db: AsyncSession = Depends(get_db),
 ) -> list[ModelEntryOut]:
+    """手工登记/更新模型目录条目（PUT 为既有入口，POST 为 #31 契约别名）。"""
     rows = await model_directory.upsert_entries(
         db, payload.provider_id, [item.model_dump() for item in payload.items]
     )
