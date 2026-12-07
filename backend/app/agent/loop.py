@@ -221,6 +221,15 @@ async def _abortable_sleep(delay_s: float, abort_event: asyncio.Event | None) ->
     return abort_task in done and abort_event.is_set()
 
 
+def _has_custom_capabilities_for(provider: Any) -> bool:
+    """判断 Provider 是否实现了定制 capabilities_for，避免基类占位实现覆盖调用方能力设定。"""
+    inst_dict = getattr(provider, "__dict__", None)
+    if isinstance(inst_dict, dict) and callable(inst_dict.get("capabilities_for")):
+        return True
+    impl = getattr(type(provider), "capabilities_for", None)
+    return callable(impl) and impl is not ModelProvider.capabilities_for
+
+
 def _desired_max_output_tokens(
     provider: ModelProvider,
     *,
@@ -616,7 +625,9 @@ async def run_agent_loop(
     )
 
     def _provider_capabilities(model: str = "") -> Any | None:
-        """读取 Provider 指定模型或默认角色的能力画像；不支持或异常时返回 None。"""
+        """读取 Provider 指定模型或默认角色的能力画像；未实现定制画像或异常时返回 None。"""
+        if not _has_custom_capabilities_for(provider):
+            return None
         try:
             return resolve_provider_capabilities(provider, role="chat", model=model)
         except Exception:
