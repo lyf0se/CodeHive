@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import urlparse
 
-from app.ai.catalog import get_embedding_provider, get_llm_provider
+from app.ai.catalog import LLM_PROVIDERS, get_embedding_provider, get_llm_provider
 from app.core.config import settings
 
 DEFAULT_WEB_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch"
@@ -777,16 +777,36 @@ def _validate_route_target(config: "AIConfig", target: str) -> tuple[str, bool, 
     if candidate in active_models:
         return candidate, True, ""
 
-    has_closed_catalog = (
-        bool(active_profile is not None and active_profile.models)
-        or bool(preset_model_ids)
-        or bool(live_models)
-    )
-    if has_closed_catalog:
-        return "", False, "cross_profile" if active_profile is not None else "cross_provider"
-
+    # 当前套餐显式配置了可选模型列表，或已拉取到实机 /models 目录时，仅允许目录内模型。
+    if active_profile is not None and active_profile.models:
+        return "", False, "cross_profile"
     if candidate in other_profile_models:
         return "", False, "cross_profile"
+    if live_models:
+        return "", False, "cross_profile" if active_profile is not None else "cross_provider"
+
+    # 未配置套餐封闭目录且无 live 目录时，放行同厂商目录外模型（如目录新模型 claude-sonnet-4-6），
+    # 但明确属于其他直连预设供应商独有的模型（如 anthropic 下配 gpt-4o）仍予以拦截。
+    aggregator_providers = {
+        "",
+        "custom",
+        "openrouter",
+        "vercel-ai-gateway",
+        "github-copilot",
+        "opencode",
+        "opencode-go",
+    }
+    if effective_provider not in aggregator_providers:
+        other_preset_models: set[str] = set()
+        for item in LLM_PROVIDERS:
+            if item.id == effective_provider or item.id in aggregator_providers:
+                continue
+            for pm in getattr(item, "models", ()) or ():
+                mid = str(getattr(pm, "id", "") or "").strip()
+                if mid and mid not in active_models:
+                    other_preset_models.add(mid)
+        if candidate in other_preset_models:
+            return "", False, "cross_provider"
 
     return candidate, True, ""
 
