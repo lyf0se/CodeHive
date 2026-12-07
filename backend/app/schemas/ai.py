@@ -79,6 +79,9 @@ class LLMConfigView(BaseModel):
     supports_vision: bool = False
     pricing: dict[str, float] | None = None
     role_models: dict[str, str] = Field(default_factory=dict)
+    # 审计 #28：按请求原因的模型路由与降级配置（可解释性只读字段）。
+    model_route_rules: dict[str, str] = Field(default_factory=dict)
+    model_route_fallback: dict[str, str] = Field(default_factory=dict)
 
 
 class EmbeddingConfigView(BaseModel):
@@ -144,6 +147,14 @@ class LLMConfigIn(BaseModel):
     role_models: dict[str, str] | None = Field(
         default=None,
         description="按角色覆写的模型路由映射（传空字典可清空数据库覆盖）。",
+    )
+    model_route_rules: dict[str, str] | None = Field(
+        default=None,
+        description="按请求原因覆写的模型路由映射（user/tool_continuation/retry/compaction）。",
+    )
+    model_route_fallback: dict[str, str] | None = Field(
+        default=None,
+        description="按请求原因配置的降级模型映射（当前仅 retry 生效）。",
     )
     thinking_level: ThinkingLevel | None = Field(
         default=None,

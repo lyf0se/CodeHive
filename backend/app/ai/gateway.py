@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Sequence
 
 import httpx
@@ -26,7 +26,15 @@ from app.ai.http import (
     redact_url_credentials,
     resolve_custom_headers,
 )
-from app.ai.runtime import AIConfig, current
+from app.ai.runtime import (
+    AIConfig,
+    current,
+    pin_route,
+    record_route_failure,
+    record_route_success,
+    resolve_route,
+    route_state_session_key,
+)
 from app.core.errors import AppError
 
 # 网关偶发断连（Server disconnected）会直接让一次 coder 调用失败，
@@ -76,6 +84,8 @@ class LLMResult:
     model: str
     tokens_in: int = 0
     tokens_out: int = 0
+    # 审计 #28：路由可解释性；不含密钥。
+    route_metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -96,6 +106,8 @@ class ToolLLMResult:
     reasoning: str = ""
     # 上游返回的服务档位（OpenAI Chat 流式尾块 service_tier）。
     service_tier: str = ""
+    # 审计 #28：路由可解释性；不含密钥。
+    route_metadata: dict[str, Any] = field(default_factory=dict)
 
 
 def _json_payload(response: httpx.Response) -> dict[str, Any]:
@@ -177,20 +189,52 @@ class LLMGateway:
     def configured(self) -> bool:
         return self.credential_provider().is_configured()
 
-    def model_for(self, role: str | None = None) -> str:
-        """Resolve a role-specific model, falling back to the global default."""
-        if role:
-            return self.config.role_models.get(role) or self.config.llm_model
-        return self.config.llm_model
+    def model_for(
+        self,
+        role: str | None = None,
+        *,
+        reason: str | None = None,
+        session_id: str = "",
+        round_index: int = 0,
+    ) -> str:
+        """解析角色/请求原因对应的物理模型（旧签名保持不变）。"""
+        model, _metadata = resolve_route(
+            self.config,
+            role=role,
+            reason=reason,
+            session_id=session_id,
+            round_index=round_index,
+        )
+        return model
 
-    def capabilities_for(self, role: str | None = None) -> ModelCapabilities:
-        """推导指定角色（或默认模型）的通用能力画像，对齐实时目录缓存与预设。"""
+    def route_for(
+        self,
+        role: str | None = None,
+        *,
+        reason: str | None = None,
+        session_id: str = "",
+        round_index: int = 0,
+    ) -> tuple[str, dict[str, Any]]:
+        """解析模型并返回路由元数据 ``(model, metadata)``。"""
+        model, metadata = resolve_route(
+            self.config,
+            role=role,
+            reason=reason,
+            session_id=session_id,
+            round_index=round_index,
+        )
+        return model, metadata
+
+    def capabilities_for(
+        self, role: str | None = None, *, model: str | None = None
+    ) -> ModelCapabilities:
+        """推导指定角色（或显式模型）的通用能力画像，对齐实时目录缓存与预设。"""
         from app.ai.model_directory import (
             extract_authoritative_live_limits,
             get_cached_live_models,
         )
 
-        model = self.model_for(role)
+        model = model or self.model_for(role)
         is_primary_model = model == self.config.llm_model
         preset = get_llm_provider(self.config.llm_provider)
         pm = next((item for item in (preset.models if preset else ()) if item.id == model), None)
@@ -312,13 +356,28 @@ class LLMGateway:
         tools=None,
         tool_choice=None,
         extra: dict | None = None,
+        reason: str | None = None,
+        session_id: str = "",
+        round_index: int = 0,
+        route_metadata: dict | None = None,
     ) -> tuple[str, WireRequest]:
         """异步获取鉴权头与模型能力画像，构造完整的 wire 请求。"""
-        model = self.model_for(role)
-        capabilities = self.capabilities_for(role)
+        route_metadata = route_metadata if route_metadata is not None else {}
+        if route_metadata:
+            model = pin_route(route_metadata, session_id=session_id, round_index=round_index)
+        else:
+            model, resolved = self.route_for(
+                role,
+                reason=reason,
+                session_id=session_id,
+                round_index=round_index,
+            )
+            route_metadata.update(resolved)
+            model = pin_route(route_metadata, session_id=session_id, round_index=round_index)
+        capabilities = self.capabilities_for(role, model=model)
         auth_headers = await self.credential_provider().get_headers(self._protocol)
         resolved_max_tokens = (
-            max_tokens if max_tokens is not None else self._default_max_tokens(role)
+            max_tokens if max_tokens is not None else self._default_max_tokens(role, model=model)
         )
         wire = self._wire(
             messages=messages,
@@ -334,11 +393,14 @@ class LLMGateway:
         )
         return model, wire
 
-    def _default_max_tokens(self, role: str | None = None) -> int:
+    def _default_max_tokens(self, role: str | None = None, *, model: str | None = None) -> int:
         """默认输出上限：综合全局配置与模型能力画像，并受目录显式上限约束。"""
-        capabilities = self.capabilities_for(role)
+        capabilities = self.capabilities_for(role, model=model)
         limit = max(self.config.llm_max_tokens, capabilities.max_output_tokens)
-        if self.config.llm_max_output_tokens and self.model_for(role) == self.config.llm_model:
+        if (
+            self.config.llm_max_output_tokens
+            and (model or self.model_for(role)) == self.config.llm_model
+        ):
             limit = min(limit, self.config.llm_max_output_tokens)
         return max(64, limit)
 
@@ -349,6 +411,10 @@ class LLMGateway:
         max_tokens: int | None = None,
         json_mode: bool = False,
         role: str | None = None,
+        *,
+        reason: str | None = None,
+        session_id: str = "",
+        round_index: int = 0,
     ) -> LLMResult:
         if not self.configured:
             raise AppError(503, "llm_not_configured", "No LLM API key is configured")
@@ -360,6 +426,7 @@ class LLMGateway:
             elif self._protocol == "responses":
                 json_extra = {"text": {"format": {"type": "json_object"}}}
 
+        route_metadata: dict[str, Any] = {}
         model, wire = await self._prepare_wire(
             messages=messages,
             role=role,
@@ -367,10 +434,19 @@ class LLMGateway:
             max_tokens=max_tokens,
             stream=False,
             extra=json_extra,
+            reason=reason,
+            session_id=session_id,
+            round_index=round_index,
+            route_metadata=route_metadata,
         )
         response = await _post_chat(wire.url, wire.headers, wire.payload)
 
         if response.status_code >= 400:
+            if reason == "retry":
+                record_route_failure(
+                    route_state_session_key(session_id),
+                    threshold=getattr(self.config, "model_route_fallback_threshold", 1),
+                )
             raise AppError(
                 502,
                 "llm_error",
@@ -382,11 +458,14 @@ class LLMGateway:
         parsed = parse_response(self._protocol, data)
         if not parsed.content and not parsed.tool_calls:
             raise AppError(502, "llm_bad_response", "unexpected LLM response shape")
+        if reason in {"user", "tool_continuation"}:
+            record_route_success(route_state_session_key(session_id))
         return LLMResult(
             content=parsed.content,
             model=str(data.get("model") or model),
             tokens_in=parsed.tokens_in,
             tokens_out=parsed.tokens_out,
+            route_metadata=route_metadata,
         )
 
     async def stream(
@@ -395,6 +474,10 @@ class LLMGateway:
         temperature: float | None = None,
         max_tokens: int | None = None,
         role: str | None = None,
+        *,
+        reason: str | None = None,
+        session_id: str = "",
+        round_index: int = 0,
     ) -> AsyncIterator[str]:
         """OpenAI-compatible ``stream: true`` call.
 
@@ -408,12 +491,17 @@ class LLMGateway:
         if not self.configured:
             raise AppError(503, "llm_not_configured", "No LLM API key is configured")
 
+        route_metadata: dict[str, Any] = {}
         stream_model, wire = await self._prepare_wire(
             messages=messages,
             role=role,
             temperature=temperature,
             max_tokens=max_tokens,
             stream=True,
+            reason=reason,
+            session_id=session_id,
+            round_index=round_index,
+            route_metadata=route_metadata,
         )
         protocol = self._protocol
         idle_timeout_s = max(
@@ -427,6 +515,11 @@ class LLMGateway:
             ) as response:
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", "replace")[:1000]
+                    if reason == "retry":
+                        record_route_failure(
+                            route_state_session_key(session_id),
+                            threshold=getattr(self.config, "model_route_fallback_threshold", 1),
+                        )
                     raise AppError(
                         502,
                         "llm_error",
@@ -461,6 +554,10 @@ class LLMGateway:
         temperature: float | None = None,
         max_tokens: int | None = None,
         role: str | None = None,
+        *,
+        reason: str | None = None,
+        session_id: str = "",
+        round_index: int = 0,
     ) -> ToolLLMResult:
         """OpenAI 兼容的 tool calling；``complete()`` 的行为保持不变。"""
         if not self.configured:
@@ -468,6 +565,7 @@ class LLMGateway:
 
         preset = get_llm_provider(self.config.llm_provider)
         extra = dict(preset.tool_extra_body) if preset is not None else {}
+        route_metadata: dict[str, Any] = {}
         model, wire = await self._prepare_wire(
             messages=messages,
             role=role,
@@ -477,10 +575,19 @@ class LLMGateway:
             tools=tools,
             tool_choice=tool_choice,
             extra=extra,
+            reason=reason,
+            session_id=session_id,
+            round_index=round_index,
+            route_metadata=route_metadata,
         )
         response = await _post_chat(wire.url, wire.headers, wire.payload)
 
         if response.status_code >= 400:
+            if reason == "retry":
+                record_route_failure(
+                    route_state_session_key(session_id),
+                    threshold=getattr(self.config, "model_route_fallback_threshold", 1),
+                )
             raise AppError(
                 502,
                 "llm_error",
@@ -500,6 +607,8 @@ class LLMGateway:
             )
             for item in parsed.tool_calls
         ]
+        if reason in {"user", "tool_continuation"}:
+            record_route_success(route_state_session_key(session_id))
         return ToolLLMResult(
             content=parsed.content,
             reasoning=parsed.reasoning,
@@ -507,6 +616,7 @@ class LLMGateway:
             tokens_in=parsed.tokens_in,
             tokens_out=parsed.tokens_out,
             tool_calls=calls,
+            route_metadata=route_metadata,
         )
 
     async def stream_with_tools(
@@ -517,6 +627,10 @@ class LLMGateway:
         temperature: float | None = None,
         max_tokens: int | None = None,
         role: str | None = None,
+        *,
+        reason: str | None = None,
+        session_id: str = "",
+        round_index: int = 0,
     ) -> AsyncIterator[tuple[str, Any]]:
         """流式调用带工具的大模型，实时 yield ("reasoning", text) 或 ("content", text)，
         结束时 yield ("result", ToolLLMResult)。
@@ -527,6 +641,7 @@ class LLMGateway:
 
         preset = get_llm_provider(self.config.llm_provider)
         extra = dict(preset.tool_extra_body) if preset is not None else {}
+        route_metadata: dict[str, Any] = {}
         model, wire = await self._prepare_wire(
             messages=messages,
             role=role,
@@ -536,6 +651,10 @@ class LLMGateway:
             tools=tools,
             tool_choice=tool_choice,
             extra=extra,
+            reason=reason,
+            session_id=session_id,
+            round_index=round_index,
+            route_metadata=route_metadata,
         )
         protocol = self._protocol
         idle_timeout_s = max(
@@ -557,6 +676,11 @@ class LLMGateway:
             ) as response:
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", "replace")[:1000]
+                    if reason == "retry":
+                        record_route_failure(
+                            route_state_session_key(session_id),
+                            threshold=getattr(self.config, "model_route_fallback_threshold", 1),
+                        )
                     raise AppError(
                         502,
                         "llm_error",
@@ -635,6 +759,9 @@ class LLMGateway:
                     temperature=temperature,
                     max_tokens=max_tokens,
                     role=role,
+                    reason=reason,
+                    session_id=session_id,
+                    round_index=round_index,
                 )
                 if fallback_res.reasoning:
                     yield "reasoning", fallback_res.reasoning
@@ -664,6 +791,8 @@ class LLMGateway:
 
         full_content = "".join(content_pieces)
         full_reasoning = "".join(reasoning_pieces)
+        if reason in {"user", "tool_continuation"}:
+            record_route_success(route_state_session_key(session_id))
         res = ToolLLMResult(
             content=full_content,
             reasoning=full_reasoning,
@@ -672,5 +801,6 @@ class LLMGateway:
             tokens_out=tokens_out,
             tool_calls=calls if calls else None,
             service_tier=service_tier,
+            route_metadata=route_metadata,
         )
         yield "result", res

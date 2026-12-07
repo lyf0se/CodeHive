@@ -487,14 +487,31 @@ def _call_provider_stream(
     tool_choice: str | None,
     abort_event: asyncio.Event | None,
     thinking_level: str | None,
+    reason: str | None = None,
+    session_id: str = "",
+    round_index: int = 0,
 ):
-    """兼容仅实现旧签名的测试提供方，按签名支持透传 thinking_level。"""
+    """兼容仅实现旧签名的测试提供方，按签名透传路由原因与轮次上下文。"""
     kwargs: dict[str, Any] = {
         "system_prompt": system_prompt,
         "tools": tools,
         "tool_choice": tool_choice,
         "abort_event": abort_event,
     }
+    try:
+        params = inspect.signature(provider.stream).parameters
+        accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        params = {}
+        accepts_kwargs = False
+    # 审计 #28：仅向支持新契约（显式参数或 **kwargs）的 provider 透传路由上下文。
+    for name, value in (
+        ("reason", reason),
+        ("session_id", session_id),
+        ("round_index", round_index),
+    ):
+        if name in params or accepts_kwargs:
+            kwargs[name] = value
     if thinking_level is not None:
         try:
             params = inspect.signature(provider.stream).parameters
@@ -541,6 +558,8 @@ async def run_agent_loop(
     """
     total_usage = Usage()
     turn_index = 0
+    # 审计 #28：当前轮次默认按“用户新消息”路由；工具续跑/自动重试/压缩恢复会覆写。
+    route_reason = "user"
     pending_trigger_messages: list[AgentMessage] = []
     read_sem = asyncio.Semaphore(_DEFAULT_READ_CONCURRENCY)
     tool_schemas = registry.schemas(allowed_tools)
@@ -771,6 +790,8 @@ async def run_agent_loop(
             turn_index += 1
             turn_usage = Usage()
             turn_messages: list[AgentMessage] = []
+            # 新 Turn 由用户消息（或 follow-up）触发，恢复主模型路由。
+            route_reason = "user"
             # 溢出 / length 恢复预算按 Turn 重置：follow_up 新 Turn 不应继承上一轮已用尽的恢复机会。
             _overflow_recovery_attempted = False
             # prepareNextTurn：每个 Turn 开始前解析热切配置（模型 / 思考级别 / 上下文）。
@@ -853,6 +874,9 @@ async def run_agent_loop(
                     tool_choice="auto" if tool_schemas else None,
                     abort_event=abort_event,
                     thinking_level=thinking_level,
+                    reason=route_reason,
+                    session_id=session_id,
+                    round_index=turn_index,
                 ):
                     if isinstance(ev, (ThinkingDelta, TextDelta)):
                         yield MessageUpdateEvent(stream_event=ev)
@@ -928,6 +952,7 @@ async def run_agent_loop(
                             detail=str(info.get("reason") or ""),
                         )
                         yield RetryEvent(reason="overflow", attempt=1)
+                        route_reason = "compaction"
                         continue
                     # 溢出恢复优先；其余限流/断流错误走会话级自动重试，
                     # 避免与压缩恢复重复触发。
@@ -975,6 +1000,7 @@ async def run_agent_loop(
                             yield AgentEndEvent(total_usage=total_usage, aborted=True)
                             return
                         if last_auto_retry_outcome == "retrying":
+                            route_reason = "retry"
                             continue
                     terminal_status = "aborted" if stream_err.error == "aborted" else "failed"
                     for event in _resolve_pending_auto_retry(terminal_status, stream_err.error):
@@ -1040,6 +1066,7 @@ async def run_agent_loop(
                         yield AgentEndEvent(total_usage=total_usage, aborted=True)
                         return
                     if last_auto_retry_outcome == "retrying":
+                        route_reason = "retry"
                         continue
                     for event in _resolve_pending_auto_retry("failed", stream_drop_reason):
                         yield event
@@ -1104,6 +1131,7 @@ async def run_agent_loop(
                         yield AgentEndEvent(total_usage=total_usage, aborted=True)
                         return
                     if last_auto_retry_outcome == "retrying":
+                        route_reason = "retry"
                         continue
                     for event in _resolve_pending_auto_retry("failed", provider_error_reason):
                         yield event
@@ -1188,6 +1216,7 @@ async def run_agent_loop(
                                 )
                                 yield AgentEndEvent(total_usage=total_usage, aborted=False)
                                 return
+                            route_reason = "tool_continuation"
                             continue
                         # 非 length（静默超窗）二次失败：省略失败尝试并报错结束。
                         _omit_failed_attempt(assistant_msg)
@@ -1266,6 +1295,7 @@ async def run_agent_loop(
                         detail=str(info.get("reason") or ""),
                     )
                     yield RetryEvent(reason=recovery_reason, attempt=1)
+                    route_reason = "compaction"
                     continue
 
                 _record_msg(assistant_msg)
@@ -1314,6 +1344,7 @@ async def run_agent_loop(
                         )
                         yield AgentEndEvent(total_usage=total_usage, aborted=False)
                         return
+                    route_reason = "tool_continuation"
                     continue
 
                 if not calls:
@@ -1324,6 +1355,7 @@ async def run_agent_loop(
                             _record_msg(steer_msg)
                             turn_messages.append(steer_msg)
                         if round_idx < rounds_limit:
+                            route_reason = "user"
                             continue
                         # 末轮收到 steering 时落入末轮无工具响应分支继续作答，避免吞掉插话。
                     else:
@@ -1428,6 +1460,7 @@ async def run_agent_loop(
 
                 if interrupted_by_steer:
                     if round_idx < rounds_limit:
+                        route_reason = "user"
                         continue
                     # W2-P2-3：末轮无法再开新一轮消费 steering，必须一次性排空队列，
                     # 否则 one-at-a-time 下第 2 条及之后的插话会永久滞留、被静默丢弃。
@@ -1474,6 +1507,9 @@ async def run_agent_loop(
                         tool_choice="none",
                         abort_event=abort_event,
                         thinking_level=thinking_level,
+                        reason=route_reason,
+                        session_id=session_id,
+                        round_index=turn_index,
                     ):
                         if isinstance(ev, (ThinkingDelta, TextDelta)):
                             yield MessageUpdateEvent(stream_event=ev)

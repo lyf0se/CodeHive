@@ -376,9 +376,14 @@ class AgentRuntime:
                 cfg = getattr(self.provider, "config", None) or current_ai_config()
                 target_provider = cfg.llm_provider
                 model_for_fn = getattr(self.provider, "model_for", None)
-                target_model = (
-                    str(model_for_fn("chat")) if callable(model_for_fn) else cfg.llm_model
-                ) or cfg.llm_model
+                if callable(model_for_fn):
+                    try:
+                        # 审计 #28：会话启动按“用户新消息”解析模型；旧签名 provider 自动降级。
+                        target_model = str(model_for_fn("chat", reason="user")) or cfg.llm_model
+                    except TypeError:
+                        target_model = str(model_for_fn("chat")) or cfg.llm_model
+                else:
+                    target_model = cfg.llm_model
                 target_protocol = cfg.llm_protocol
                 if resolved_thinking is None:
                     resolved_thinking = cfg.llm_thinking_level

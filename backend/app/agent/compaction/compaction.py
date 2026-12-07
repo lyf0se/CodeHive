@@ -452,6 +452,7 @@ async def summarize(
         temperature=0,
         max_tokens=1600,
         role="compaction",
+        reason="compaction",
     )
     text = (result.content or "").strip()
     return SummaryResult(text=text[:MAX_SUMMARY_CHARS], covered=len(rows) if text else 0)
