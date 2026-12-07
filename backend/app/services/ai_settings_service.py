@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import logging
+import threading
 import time
 from dataclasses import replace
 from datetime import datetime
@@ -55,6 +57,7 @@ from app.ai.runtime import (
     parse_provider_headers,
     parse_role_models,
     parse_thinking_budgets,
+    reset_route_state,
     serialize_llm_profiles,
     serialize_route_config,
     set_config,
@@ -439,12 +442,15 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
         row.llm_oauth_scope = ""
         row.llm_oauth_provider = ""
         row.llm_oauth_base_url = ""
-    row.llm_role_models = serialize_route_config(
-        config.role_models,
-        getattr(config, "model_route_rules", None),
-        getattr(config, "model_route_fallback", None),
-        fallback_threshold=getattr(config, "model_route_fallback_threshold", 1),
-        upgrade_on_success=getattr(config, "upgrade_on_success", False),
+    row.llm_role_models = (
+        serialize_route_config(
+            config.role_models,
+            getattr(config, "model_route_rules", None),
+            getattr(config, "model_route_fallback", None),
+            fallback_threshold=getattr(config, "model_route_fallback_threshold", 1),
+            upgrade_on_success=getattr(config, "upgrade_on_success", False),
+        )
+        or "{}"
     )
     row.llm_profiles = serialize_llm_profiles(
         config.llm_profiles,
@@ -468,90 +474,294 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
 # 配置值（便于接 secret manager）。解析只发生在运行期副本上，_write_row 始终
 # 写入用户原始字面量，绝不把解析后的密钥回写数据库或落盘。
 
+_runtime_state_lock = threading.RLock()
 _runtime_raw_config: AIConfig | None = None
 _runtime_config_issues: tuple[ConfigIssue, ...] = ()
 
+_PRESET_SECRET_ENV_KEYS: frozenset[str] = frozenset(
+    key
+    for preset in (*LLM_PROVIDERS, *EMBEDDING_PROVIDERS)
+    for key in (getattr(preset, "env_keys", ()) or ())
+    if isinstance(key, str) and key
+)
 
-def _indirect(value: str, field: str, issues: list[ConfigIssue]) -> str:
-    resolution = resolve_config_value(value, field=field)
+
+def _is_allowed_http_db_secret_env(name: str) -> bool:
+    """HTTP/DB 配置仅允许 CODEHIVE_SECRET_* 或预设供应商凭据环境变量，禁止 DATABASE_URL 等。"""
+    return name.startswith("CODEHIVE_SECRET_") or name in _PRESET_SECRET_ENV_KEYS
+
+
+def _is_allowed_http_db_endpoint_env(name: str) -> bool:
+    """回显的 URL 字段仅允许显式端点环境变量 CODEHIVE_ENDPOINT_*，严禁展开密钥变量。"""
+    return name.startswith("CODEHIVE_ENDPOINT_")
+
+
+def _indirect(
+    value: str,
+    field: str,
+    issues: list[ConfigIssue],
+    *,
+    trusted_source: bool = False,
+    endpoint_only: bool = False,
+    cache: dict[tuple[str, bool, str], str] | None = None,
+) -> str:
+    if not value:
+        return value
+    cache_key = ("endpoint" if endpoint_only else "secret", trusted_source, value)
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]
+    allowed_env = (
+        None
+        if trusted_source
+        else (_is_allowed_http_db_endpoint_env if endpoint_only else _is_allowed_http_db_secret_env)
+    )
+    resolution = resolve_config_value(
+        value,
+        field=field,
+        allow_commands=None if trusted_source else False,
+        allowed_env=allowed_env,
+    )
     issues.extend(resolution.issues)
+    if cache is not None:
+        cache[cache_key] = resolution.value
     return resolution.value
 
 
-def resolve_runtime_config(config: AIConfig) -> tuple[AIConfig, tuple[ConfigIssue, ...]]:
-    """解析运行时配置中的间接引用，返回解析副本与未解析诊断。"""
+def _validate_resolved_url(
+    raw_value: str,
+    resolved_value: str,
+    *,
+    field: str,
+    allow_empty: bool,
+    issues: list[ConfigIssue],
+) -> str:
+    """对展开后的 URL 再次执行 SSRF/scheme/账密校验；失败时拒绝使用不安全地址。"""
+    if not resolved_value and allow_empty:
+        return ""
+    try:
+        return _validate_base_url(resolved_value, allow_empty=allow_empty)
+    except AppError:
+        issues.append(ConfigIssue(field=field, expression=raw_value, reason="invalid_base_url"))
+        return ""
+
+
+def resolve_runtime_config(
+    config: AIConfig,
+    *,
+    trusted_source: bool = False,
+) -> tuple[AIConfig, tuple[ConfigIssue, ...]]:
+    """解析运行时配置中的间接引用，返回解析副本与未解析诊断。
+
+    - DB / HTTP 来源（``trusted_source=False``）禁止执行 ``!command``，仅允许受控凭据命名空间，
+      且严禁在 ``model`` / ``role_models`` 等明文回显字段展开敏感变量；
+    - URL 字段若发生间接展开，必须在展开后重新执行 ``_validate_base_url``；
+    - 跳过已由 ``_env_api_key`` 直接读入的环境变量明文，避免真实密钥含 ``$`` / ``!`` 被二次解析；
+    - 单次解析内对激活配置与 ``llm_profiles`` 复用结果，避免重复执行或重复诊断。
+    """
     issues: list[ConfigIssue] = []
+    cache: dict[tuple[str, bool, str], str] = {}
     llm_auth = (config.llm_auth_type or "api_key").strip().lower()
-    llm_api_key = (
-        _indirect(config.llm_api_key, "llm.api_key", issues)
-        if llm_auth == "api_key"
-        else config.llm_api_key
-    )
-    llm_profiles = tuple(
-        replace(
-            profile,
-            base_url=_indirect(profile.base_url, f"llm_profiles[{index}].base_url", issues),
-            model=_indirect(profile.model, f"llm_profiles[{index}].model", issues),
-            models=tuple(
-                _indirect(model, f"llm_profiles[{index}].models[{pos}]", issues)
-                for pos, model in enumerate(profile.models)
-            ),
-            api_key=(
-                _indirect(profile.api_key, f"llm_profiles[{index}].api_key", issues)
-                if (profile.auth_type or "api_key").strip().lower() == "api_key"
-                else profile.api_key
-            ),
+    env_llm_key = _env_api_key(config.llm_provider, "llm")
+    if llm_auth != "api_key" or (env_llm_key and config.llm_api_key == env_llm_key):
+        llm_api_key = config.llm_api_key
+    else:
+        llm_api_key = _indirect(
+            config.llm_api_key,
+            "llm.api_key",
+            issues,
+            trusted_source=trusted_source,
+            cache=cache,
         )
-        for index, profile in enumerate(config.llm_profiles)
+
+    raw_llm_base = config.llm_base_url
+    expanded_llm_base = _indirect(
+        raw_llm_base,
+        "llm.base_url",
+        issues,
+        trusted_source=trusted_source,
+        endpoint_only=True,
+        cache=cache,
     )
-    role_models = resolve_config_data(config.role_models, field="llm.role_models")
-    custom_headers = resolve_config_data(config.llm_custom_headers, field="llm_custom_headers")
+    resolved_llm_base = (
+        _validate_resolved_url(
+            raw_llm_base,
+            expanded_llm_base,
+            field="llm.base_url",
+            allow_empty=True,
+            issues=issues,
+        )
+        if expanded_llm_base != raw_llm_base
+        else raw_llm_base
+    )
+
+    llm_profiles = []
+    for index, profile in enumerate(config.llm_profiles):
+        raw_prof_base = profile.base_url
+        exp_prof_base = _indirect(
+            raw_prof_base,
+            f"llm_profiles[{index}].base_url",
+            issues,
+            trusted_source=trusted_source,
+            endpoint_only=True,
+            cache=cache,
+        )
+        valid_prof_base = (
+            _validate_resolved_url(
+                raw_prof_base,
+                exp_prof_base,
+                field=f"llm_profiles[{index}].base_url",
+                allow_empty=True,
+                issues=issues,
+            )
+            if exp_prof_base != raw_prof_base
+            else raw_prof_base
+        )
+        prof_env_key = _env_api_key(profile.provider, "llm")
+        if (profile.auth_type or "api_key").strip().lower() != "api_key" or (
+            prof_env_key and profile.api_key == prof_env_key
+        ):
+            prof_key = profile.api_key
+        else:
+            prof_key = _indirect(
+                profile.api_key,
+                f"llm_profiles[{index}].api_key",
+                issues,
+                trusted_source=trusted_source,
+                cache=cache,
+            )
+        llm_profiles.append(
+            replace(
+                profile,
+                base_url=valid_prof_base,
+                api_key=prof_key,
+            )
+        )
+
+    allowed_secret_env = None if trusted_source else _is_allowed_http_db_secret_env
+    custom_headers = resolve_config_data(
+        config.llm_custom_headers,
+        field="llm_custom_headers",
+        allow_commands=None if trusted_source else False,
+        allowed_env=allowed_secret_env,
+    )
     provider_headers = resolve_config_data(
-        config.llm_provider_headers, field="llm_provider_headers"
+        config.llm_provider_headers,
+        field="llm_provider_headers",
+        allow_commands=None if trusted_source else False,
+        allowed_env=allowed_secret_env,
     )
-    issues.extend(role_models.issues)
     issues.extend(custom_headers.issues)
     issues.extend(provider_headers.issues)
+
+    env_emb_key = _env_api_key(config.embedding_provider, "embedding")
+    if env_emb_key and config.embedding_api_key == env_emb_key:
+        emb_api_key = config.embedding_api_key
+    else:
+        emb_api_key = _indirect(
+            config.embedding_api_key,
+            "embedding.api_key",
+            issues,
+            trusted_source=trusted_source,
+            cache=cache,
+        )
+
+    raw_emb_base = config.embedding_base_url
+    exp_emb_base = _indirect(
+        raw_emb_base,
+        "embedding.base_url",
+        issues,
+        trusted_source=trusted_source,
+        endpoint_only=True,
+        cache=cache,
+    )
+    valid_emb_base = (
+        _validate_resolved_url(
+            raw_emb_base,
+            exp_emb_base,
+            field="embedding.base_url",
+            allow_empty=True,
+            issues=issues,
+        )
+        if exp_emb_base != raw_emb_base
+        else raw_emb_base
+    )
+
+    raw_wf_url = config.web_fetch_url
+    exp_wf_url = _indirect(
+        raw_wf_url,
+        "web_fetch.url",
+        issues,
+        trusted_source=trusted_source,
+        endpoint_only=True,
+        cache=cache,
+    )
+    valid_wf_url = (
+        _validate_resolved_url(
+            raw_wf_url,
+            exp_wf_url,
+            field="web_fetch.url",
+            allow_empty=False,
+            issues=issues,
+        )
+        or DEFAULT_WEB_FETCH_URL
+        if exp_wf_url != raw_wf_url
+        else raw_wf_url
+    )
+
     resolved = replace(
         config,
-        llm_base_url=_indirect(config.llm_base_url, "llm.base_url", issues),
-        llm_model=_indirect(config.llm_model, "llm.model", issues),
+        llm_base_url=resolved_llm_base,
         llm_api_key=llm_api_key,
-        llm_profiles=llm_profiles,
-        role_models=role_models.value,
-        embedding_base_url=_indirect(config.embedding_base_url, "embedding.base_url", issues),
-        embedding_model=_indirect(config.embedding_model, "embedding.model", issues),
-        embedding_api_key=_indirect(config.embedding_api_key, "embedding.api_key", issues),
-        web_fetch_url=_indirect(config.web_fetch_url, "web_fetch.url", issues),
-        web_fetch_api_key=_indirect(config.web_fetch_api_key, "web_fetch.api_key", issues),
+        llm_profiles=tuple(llm_profiles),
+        role_models=normalize_role_models(config.role_models),
+        model_route_rules=normalize_model_route_rules(
+            getattr(config, "model_route_rules", None) or {}
+        ),
+        model_route_fallback=normalize_model_route_fallback(
+            getattr(config, "model_route_fallback", None) or {}
+        ),
+        embedding_base_url=valid_emb_base,
+        embedding_api_key=emb_api_key,
+        web_fetch_url=valid_wf_url,
+        web_fetch_api_key=_indirect(
+            config.web_fetch_api_key,
+            "web_fetch.api_key",
+            issues,
+            trusted_source=trusted_source,
+            cache=cache,
+        ),
         llm_custom_headers=custom_headers.value,
         llm_provider_headers=provider_headers.value,
     )
     return resolved, tuple(issues)
 
 
-def _promote_runtime_config(raw: AIConfig) -> AIConfig:
+def _promote_runtime_config(raw: AIConfig, *, trusted_source: bool = False) -> AIConfig:
     """解析 raw 配置并登记诊断，返回可写入进程运行时的解析副本。"""
     global _runtime_raw_config, _runtime_config_issues
-    resolved, issues = resolve_runtime_config(raw)
-    _runtime_raw_config = raw
-    _runtime_config_issues = issues
+    resolved, issues = resolve_runtime_config(raw, trusted_source=trusted_source)
+    with _runtime_state_lock:
+        _runtime_raw_config = raw
+        _runtime_config_issues = issues
     return resolved
 
 
 def _raw_runtime_config() -> AIConfig:
     """返回未解析的运行时配置快照，供保存路径作为合并基线（避免回写解析值）。"""
-    if _runtime_raw_config is not None:
-        return _runtime_raw_config
+    with _runtime_state_lock:
+        if _runtime_raw_config is not None:
+            return _runtime_raw_config
     return env_config()
 
 
 def config_diagnostics() -> dict[str, Any]:
     """返回配置间接引用的未解析诊断，不包含任何解析后的密钥。"""
+    with _runtime_state_lock:
+        issues_snapshot = tuple(_runtime_config_issues)
     return {
         "unresolved": [
             {"field": issue.field, "expression": issue.expression, "reason": issue.reason}
-            for issue in _runtime_config_issues
+            for issue in issues_snapshot
         ],
         "commands_enabled": config_commands_enabled(),
     }
@@ -573,15 +783,16 @@ async def load_into_runtime(session: AsyncSession) -> AIConfig:
     row = await session.get(AISettings, SINGLETON_ID)
     raw = config_from_row(row) if row else env_config()
     raw = replace(raw, embedding_dim=settings.embedding_dim)
-    config = _promote_runtime_config(raw)
+    config = await asyncio.to_thread(_promote_runtime_config, raw, trusted_source=(row is None))
     config = await _apply_model_directory(session, config)
     set_config(config)
     reset_embedder_cache()
     # 多 worker 场景下重载配置后必须清理本进程旧预热：旧 WarmRequest 闭包仍持有
     # 旧模型/旧凭据，否则会继续后台重放计费（S2-P1-3）。
     reset_cache_managers_safely()
-    _runtime_row_updated_at = row.updated_at if row is not None else None
-    _runtime_refreshed_at = time.monotonic()
+    with _runtime_state_lock:
+        _runtime_row_updated_at = row.updated_at if row is not None else None
+        _runtime_refreshed_at = time.monotonic()
     return config
 
 
@@ -598,16 +809,18 @@ async def ensure_current(
     """
     global _runtime_refreshed_at
     now = time.monotonic()
-    if now - _runtime_refreshed_at < max_age_seconds:
-        return current()
-    _runtime_refreshed_at = now
+    with _runtime_state_lock:
+        if now - _runtime_refreshed_at < max_age_seconds:
+            return current()
+        _runtime_refreshed_at = now
+        known_updated_at = _runtime_row_updated_at
     row = await session.get(AISettings, SINGLETON_ID)
     if row is None:
         return current()
     if (
-        _runtime_row_updated_at is not None
+        known_updated_at is not None
         and row.updated_at is not None
-        and row.updated_at <= _runtime_row_updated_at
+        and row.updated_at <= known_updated_at
     ):
         return current()
     logger.info("ai settings changed by another worker; reloading runtime config")
@@ -675,6 +888,49 @@ def _validate_base_url(value: str, *, allow_empty: bool) -> str:
     return value
 
 
+def _validate_http_base_url_candidate(raw_value: str, *, allow_empty: bool) -> str:
+    """校验 HTTP API 提交的 base_url：禁止命令与受限变量，展开端点变量后再做 SSRF 校验。"""
+    stripped = raw_value.strip()
+    if stripped.lstrip().startswith("!"):
+        raise AppError(400, "invalid_base_url", "Base URL must not use command substitution")
+    if "$" in stripped:
+        resolution = resolve_config_value(
+            stripped,
+            field="base_url",
+            allow_commands=False,
+            allowed_env=_is_allowed_http_db_endpoint_env,
+        )
+        if resolution.issues:
+            raise AppError(
+                400,
+                "invalid_base_url",
+                "Base URL contains disallowed or unresolved variable references",
+            )
+        _validate_base_url(resolution.value, allow_empty=allow_empty)
+        return stripped.rstrip("/")
+    return _validate_base_url(stripped, allow_empty=allow_empty)
+
+
+def _is_usable_http_api_key_change(raw_key: str | None) -> bool:
+    """判断请求显式提交的 api_key 是否真实有效（防 $DATABASE_URL / !cmd 绕过换址守卫）。"""
+    if raw_key is None:
+        return False
+    stripped = raw_key.strip()
+    if not stripped:
+        return False
+    if stripped.lstrip().startswith("!"):
+        return False
+    if "$" in stripped:
+        resolution = resolve_config_value(
+            stripped,
+            field="api_key",
+            allow_commands=False,
+            allowed_env=_is_allowed_http_db_secret_env,
+        )
+        return not resolution.issues and bool(resolution.value.strip())
+    return True
+
+
 def _require_key_for_base_url_change(
     *,
     old_base_url: str,
@@ -734,7 +990,7 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
             "unknown_provider",
             f"Unknown provider: {data.provider}（自定义供应商需要填写 API 地址）",
         )
-    base_url = _validate_base_url(
+    base_url = _validate_http_base_url_candidate(
         data.base_url if data.base_url is not None else fallback_base_url,
         allow_empty=False,
     )
@@ -855,7 +1111,14 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
     _require_key_for_base_url_change(
         old_base_url=guard_old_base,
         new_base_url=base_url,
-        key_provided=data.api_key is not None,
+        key_provided=(
+            data.api_key is not None
+            and (
+                not data.api_key.strip()
+                or _is_usable_http_api_key_change(data.api_key)
+                or base_url == guard_old_base
+            )
+        ),
         stored_key=stored_key_for_check or stored_oauth_secret,
         label="LLM",
     )
@@ -1022,7 +1285,7 @@ def _apply_embedding(config: AIConfig, data: EmbeddingConfigIn) -> AIConfig:
     allow_empty = preset.id in {"hash", "local"}
     same_provider = preset.id == config.embedding_provider
     fallback_base = config.embedding_base_url if same_provider else (preset.base_url or "")
-    base_url = _validate_base_url(
+    base_url = _validate_http_base_url_candidate(
         data.base_url if data.base_url is not None else fallback_base,
         allow_empty=allow_empty,
     )
@@ -1040,7 +1303,14 @@ def _apply_embedding(config: AIConfig, data: EmbeddingConfigIn) -> AIConfig:
         _require_key_for_base_url_change(
             old_base_url=config.embedding_base_url,
             new_base_url=base_url,
-            key_provided=data.api_key is not None,
+            key_provided=(
+                data.api_key is not None
+                and (
+                    not data.api_key.strip()
+                    or _is_usable_http_api_key_change(data.api_key)
+                    or base_url == config.embedding_base_url
+                )
+            ),
             stored_key=config.embedding_api_key,
             label="embedding",
         )
@@ -1062,13 +1332,15 @@ def _apply_web_fetch(config: AIConfig, data: WebFetchConfigIn) -> AIConfig:
         if data.url is not None
         else (config.web_fetch_url or DEFAULT_WEB_FETCH_URL)
     )
-    validated = _validate_base_url(raw_url or DEFAULT_WEB_FETCH_URL, allow_empty=False)
+    validated = _validate_http_base_url_candidate(
+        raw_url or DEFAULT_WEB_FETCH_URL, allow_empty=False
+    )
     url = normalize_web_fetch_url(validated)
     key = config.web_fetch_api_key if data.api_key is None else data.api_key.strip()
     _require_key_for_base_url_change(
         old_base_url=normalize_web_fetch_url(config.web_fetch_url),
         new_base_url=url,
-        key_provided=bool(data.api_key is not None and data.api_key.strip()),
+        key_provided=_is_usable_http_api_key_change(data.api_key),
         stored_key=config.web_fetch_api_key or config.effective_web_fetch_api_key,
         label="web_fetch",
     )
@@ -1156,15 +1428,17 @@ async def update(session: AsyncSession, payload: AIConfigUpdate) -> AIConfig:
     await session.commit()
     # 激活模型变化后，从模型目录回填 context/output 元数据（CR·模型配置）。
     # 解析只作用于运行时副本，_write_row 已写入未解析的原始字面量。
-    config = _promote_runtime_config(config)
+    config = await asyncio.to_thread(_promote_runtime_config, config, trusted_source=False)
     config = await _apply_model_directory(session, config)
     set_config(config)
+    reset_route_state()
     reset_embedder_cache()
     reset_cache_managers_safely()
     # 取回服务器端 onupdate 写入的 updated_at，供 ensure_current 做版本比对。
     await session.refresh(row, ["updated_at"])
-    _runtime_row_updated_at = row.updated_at
-    _runtime_refreshed_at = time.monotonic()
+    with _runtime_state_lock:
+        _runtime_row_updated_at = row.updated_at
+        _runtime_refreshed_at = time.monotonic()
     return config
 
 
@@ -1217,12 +1491,14 @@ async def switch_model(session: AsyncSession, payload: ModelSwitchRequest) -> AI
             session.add(row)
         _write_row(row, updated)
         await session.commit()
-        resolved = _promote_runtime_config(updated)
+        resolved = await asyncio.to_thread(_promote_runtime_config, updated, trusted_source=False)
         set_config(resolved)
+        reset_route_state()
         reset_cache_managers_safely()
         await session.refresh(row, ["updated_at"])
-        _runtime_row_updated_at = row.updated_at
-        _runtime_refreshed_at = time.monotonic()
+        with _runtime_state_lock:
+            _runtime_row_updated_at = row.updated_at
+            _runtime_refreshed_at = time.monotonic()
         return resolved
 
     if hit is not None:
@@ -1296,12 +1572,13 @@ async def update_picker_visibility(
         session.add(row)
     _write_row(row, updated)
     await session.commit()
-    resolved = _promote_runtime_config(updated)
+    resolved = await asyncio.to_thread(_promote_runtime_config, updated, trusted_source=False)
     set_config(resolved)
     reset_cache_managers_safely()
     await session.refresh(row, ["updated_at"])
-    _runtime_row_updated_at = row.updated_at
-    _runtime_refreshed_at = time.monotonic()
+    with _runtime_state_lock:
+        _runtime_row_updated_at = row.updated_at
+        _runtime_refreshed_at = time.monotonic()
     return resolved
 
 
@@ -1420,11 +1697,19 @@ def resolve_config_for_session(
                 protocol=base.llm_protocol,
             )
             eff_thinking = clamp_thinking_level(caps, eff_thinking)
+            switched_scope = bool(target_prov and target_prov != base.llm_provider)
             return replace(
                 base,
                 llm_model=target_model,
                 llm_provider=target_prov or base.llm_provider,
                 llm_thinking_level=eff_thinking,
+                role_models={} if switched_scope else base.role_models,
+                model_route_rules=(
+                    {} if switched_scope else getattr(base, "model_route_rules", {})
+                ),
+                model_route_fallback=(
+                    {} if switched_scope else getattr(base, "model_route_fallback", {})
+                ),
             )
         return replace(base, llm_thinking_level=eff_thinking)
 
@@ -1496,6 +1781,26 @@ def resolve_config_for_session(
             and (not eff_base_for_env or _same_host_as_preset(eff_base_for_env, preset))
         ):
             eff_key = _env_api_key(hit.provider, "llm")
+    switched_scope = hit.profile_id != (base.llm_profile_id or "") or hit.provider != (
+        base.llm_provider or ""
+    )
+    scoped_role_models = dict(base.role_models)
+    scoped_route_rules = dict(getattr(base, "model_route_rules", None) or {})
+    scoped_route_fallback = dict(getattr(base, "model_route_fallback", None) or {})
+    if switched_scope:
+        allowed_models = {hit.model_id}
+        if matched_prof is not None:
+            if matched_prof.model:
+                allowed_models.add(matched_prof.model)
+            allowed_models.update(m for m in matched_prof.models if m)
+        if preset is not None:
+            allowed_models.update(pm.id for pm in preset.models if pm.id)
+        scoped_role_models = {r: m for r, m in scoped_role_models.items() if m in allowed_models}
+        scoped_route_rules = {r: m for r, m in scoped_route_rules.items() if m in allowed_models}
+        scoped_route_fallback = {
+            r: m for r, m in scoped_route_fallback.items() if m in allowed_models
+        }
+
     return replace(
         base,
         llm_profile_id=hit.profile_id,
@@ -1510,6 +1815,9 @@ def resolve_config_for_session(
         llm_thinking_level=clamped,
         llm_context_tokens=hit.capabilities.context_window,
         llm_max_output_tokens=hit.capabilities.max_output_tokens,
+        role_models=scoped_role_models,
+        model_route_rules=scoped_route_rules,
+        model_route_fallback=scoped_route_fallback,
         # 有本次路由实际使用的令牌时记录其 provider，便于诊断与后续继承判断。
         llm_oauth_provider=(
             hit.provider
@@ -1891,16 +2199,27 @@ def view_of(config: AIConfig) -> AIConfigView:
 
 
 async def test_connection(payload: AITestRequest) -> AITestResult:
-    config = build_draft(current(), payload)
+    with _runtime_state_lock:
+        raw_snapshot = _runtime_raw_config
+    draft = build_draft(raw_snapshot if raw_snapshot is not None else current(), payload)
+    config, _ = await asyncio.to_thread(resolve_runtime_config, draft, trusted_source=False)
     started = time.perf_counter()
     try:
         if payload.target == "llm":
             from app.ai.gateway import LLMGateway
 
-            result = await LLMGateway(config).complete(
+            # 测试连接必须直测表单指定的 config.llm_model，严禁受全局动态路由或降级规则劫持。
+            direct_cfg = replace(
+                config,
+                role_models={},
+                model_route_rules={},
+                model_route_fallback={},
+            )
+            result = await LLMGateway(direct_cfg).complete(
                 [{"role": "user", "content": "Reply with the single word: ok"}],
                 temperature=0,
                 max_tokens=512,
+                reason=None,
             )
             elapsed = int((time.perf_counter() - started) * 1000)
             return AITestResult(
