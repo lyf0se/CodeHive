@@ -60,10 +60,12 @@ from app.skills.prompts import compose_system_prompt, strip_tool_prompt_section
 from app.agent.extensions.api import Extension
 from app.agent.extensions.builtin import create_default_extensions
 from app.agent.extensions.builtin.mcp_skills_ext import load_mcp_tools_into_registry
+from app.agent.extensions.loader import mount_dynamic_extensions
 from app.agent.extensions.ui_bridge import PendingRequest, UIBridge, get_ui_bridge
 from app.agent.session.store import JsonlSessionStore, default_session_file
 from app.agent.tools.base import ToolRegistry
 from app.agent.tools.core_tools import register_core_tools
+from app.agent.tools.deferred import create_tool_search_tool
 from app.kb.citations import normalize_citations, verify_references
 from app.kb.hot_graph import get_index_scheduler
 from app.services import git_service
@@ -402,6 +404,24 @@ def build_chat_runtime(
         ui_bridge=ui_bridge or get_ui_bridge(),
         max_rounds=max(1, int(settings.agent_max_tool_rounds)),
     )
+    if extensions is None:
+        # 挂载用户级 ~/.codehive/extensions 与受信任项目级 .codehive/extensions 动态扩展。
+        mount_dynamic_extensions(runtime.extensions, Path(trust_root or ".").resolve())
+        if (
+            runtime.registry.deferred_names(getattr(prepared, "allowed_tools", None))
+            and runtime.registry.get("tool_search") is None
+        ):
+            runtime.registry.register(
+                create_tool_search_tool(
+                    runtime.registry,
+                    allowed_names=getattr(prepared, "allowed_tools", None) or None,
+                )
+            )
+        runtime.system_prompt = compose_system_prompt(
+            base_system_prompt,
+            runtime.registry,
+            getattr(prepared, "allowed_tools", None),
+        )
     # 记录不含工具段落的基础提示：MCP 工具加载后据此原位重建，避免重复拼接。
     runtime._system_prompt_base = base_system_prompt
     return runtime
@@ -792,6 +812,16 @@ async def stream_chat_events(
                     getattr(prepared, "workspace_root", "") or prepared.root or "."
                 ).resolve()
                 mcp_mapping = await load_mcp_tools_into_registry(mcp_root, active_runtime.registry)
+                if (
+                    active_runtime.registry.deferred_names(allowed_tools)
+                    and active_runtime.registry.get("tool_search") is None
+                ):
+                    active_runtime.registry.register(
+                        create_tool_search_tool(
+                            active_runtime.registry,
+                            allowed_names=allowed_tools or None,
+                        )
+                    )
                 base_prompt = getattr(active_runtime, "_system_prompt_base", None)
                 if base_prompt is None:
                     base_prompt = strip_tool_prompt_section(
@@ -1131,8 +1161,20 @@ async def stream_chat_events(
                             break
                     yield "step", step_payload
                 elif isinstance(ev, (ToolsAddedEvent, ToolsRemovedEvent)):
-                    # 也支持由核心循环直接产出的工具声明事件，载荷与桥接层自产事件一致。
-                    yield ev.kind, _tool_event_payload(ev)
+                    # 核心循环内动态激活（如 tool_search）产出的声明事件：同步声明追踪器版本号并透传 SSE。
+                    declaration_tracker.update(
+                        collect_tool_declarations(active_runtime.registry, allowed_tools),
+                        reason=ev.reason,
+                    )
+                    if isinstance(getattr(prepared, "context_stats", None), dict):
+                        prepared.context_stats["tool_declaration"] = _tool_declaration_meta(
+                            declaration_tracker
+                        )
+                    yield ev.kind, {
+                        "tools": [dict(item) for item in ev.tools],
+                        "reason": ev.reason,
+                        "version": declaration_tracker.version,
+                    }
                 elif isinstance(ev, CompactionEvent):
                     if ev.status == "end" and ev.applied:
                         # 压缩改写了上下文前缀，下一轮不是“重复计费”，重置归因基线。

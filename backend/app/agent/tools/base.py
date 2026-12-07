@@ -79,6 +79,10 @@ DEFAULT_PROMPT_SNIPPETS: dict[str, tuple[str, tuple[str, ...]]] = {
     "remember": ("写入长期记忆。", ()),
     "search_memory": ("检索长期记忆。", ()),
     "get_memory": ("读取指定长期记忆。", ()),
+    "tool_search": (
+        "按关键词（BM25）或 `select:工具名` 检索并激活尚未展开的延迟工具。",
+        ("遇到当前工具列表未直接提供的扩展/MCP 能力时，先调用 `tool_search` 搜索激活。",),
+    ),
 }
 
 _ACTIVE_TOOL_CALL_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -246,6 +250,10 @@ class ToolDefinition:
     # 工具自描述：单行系统提示摘要 + 可选用法要点；未显式提供时按名称回退默认目录。
     prompt_snippet: str = ""
     prompt_guidelines: tuple[str, ...] = ()
+    # #24 约束采样与 Deferred Tools 元数据
+    strict: bool = False
+    deferred: bool = False
+    tags: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """补齐默认自描述元数据；显式传入的值优先，未知工具保持为空。"""
@@ -259,13 +267,21 @@ class ToolDefinition:
             object.__setattr__(self, "prompt_guidelines", tuple(guidelines))
 
     def to_openai_schema(self) -> dict[str, Any]:
+        params = self.parameters
+        if self.strict:
+            from app.ai.structured_output import normalize_strict_json_schema
+
+            params = normalize_strict_json_schema(params)
+        fn_payload: dict[str, Any] = {
+            "name": self.name,
+            "description": self.description,
+            "parameters": params,
+        }
+        if self.strict:
+            fn_payload["strict"] = True
         return {
             "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": self.parameters,
-            },
+            "function": fn_payload,
         }
 
     def validate_arguments(self, arguments: dict[str, Any]) -> Any:
@@ -280,37 +296,127 @@ class ToolRegistry:
 
     def __init__(self, tools: Sequence[ToolDefinition] = ()) -> None:
         self._tools: dict[str, ToolDefinition] = {}
+        self._activated: set[str] = set()
         for tool in tools:
             self.register(tool)
 
     def register(self, tool: ToolDefinition) -> None:
         self._tools[tool.name] = tool
+        if not tool.deferred:
+            self._activated.discard(tool.name)
 
     def unregister(self, name: str) -> None:
         self._tools.pop(name, None)
+        self._activated.discard(name)
 
     def get(self, name: str) -> ToolDefinition | None:
         return self._tools.get(name)
 
+    def all_definitions(self) -> list[ToolDefinition]:
+        """返回按名称排序的全部已注册工具定义（含未激活的延迟工具）。"""
+        return [self._tools[name] for name in sorted(self._tools)]
+
     def names(self) -> list[str]:
         return list(self._tools.keys())
 
-    def effective_names(self, allowed_names: Sequence[str] | None = None) -> list[str]:
-        """返回当前生效工具名（按名称升序）；``None``/空序列表示不限制。
+    def is_deferred(self, name: str) -> bool:
+        """工具声明为 deferred 且当前尚未激活时返回 True。"""
+        tool = self._tools.get(name)
+        return bool(tool is not None and tool.deferred and name not in self._activated)
+
+    def deferred_names(self, allowed_names: Sequence[str] | None = None) -> list[str]:
+        """返回当前仍处于未激活状态的延迟工具名称（按升序）。"""
+        allowed = set(allowed_names) if allowed_names else None
+        return sorted(
+            name
+            for name, tool in self._tools.items()
+            if tool.deferred
+            and name not in self._activated
+            and (allowed is None or name in allowed)
+        )
+
+    def activate_tools(self, names: Sequence[str]) -> list[str]:
+        """按名称激活延迟工具，返回本次实际新激活的工具名（升序）。"""
+        activated: list[str] = []
+        for raw_name in names:
+            name = str(raw_name or "").strip()
+            tool = self._tools.get(name)
+            if tool is not None and tool.deferred and name not in self._activated:
+                self._activated.add(name)
+                activated.append(name)
+        return sorted(activated)
+
+    def deactivate_tools(self, names: Sequence[str]) -> list[str]:
+        """取消指定延迟工具的激活状态，返回实际退回延迟态的工具名。"""
+        deactivated: list[str] = []
+        for raw_name in names:
+            name = str(raw_name or "").strip()
+            if name in self._activated:
+                self._activated.discard(name)
+                deactivated.append(name)
+        return sorted(deactivated)
+
+    def auto_defer_if_needed(
+        self,
+        threshold: int,
+        *,
+        pinned_names: Sequence[str] = (),
+    ) -> list[str]:
+        """当已注册工具数超过阈值时，将未锁定的非核心工具标记为延迟加载。"""
+        if len(self._tools) <= max(1, int(threshold)):
+            return []
+        pinned = set(pinned_names) | {"tool_search"}
+        deferred_now: list[str] = []
+        for name in sorted(self._tools):
+            tool = self._tools[name]
+            if name in pinned or tool.deferred:
+                continue
+            self._tools[name] = ToolDefinition(
+                name=tool.name,
+                description=tool.description,
+                parameters=tool.parameters,
+                execute=tool.execute,
+                read_only=tool.read_only,
+                label=tool.label,
+                prompt_snippet=tool.prompt_snippet,
+                prompt_guidelines=tool.prompt_guidelines,
+                strict=tool.strict,
+                deferred=True,
+                tags=tool.tags,
+            )
+            self._activated.discard(name)
+            deferred_now.append(name)
+        return deferred_now
+
+    def effective_names(
+        self,
+        allowed_names: Sequence[str] | None = None,
+        *,
+        include_deferred: bool = False,
+    ) -> list[str]:
+        """返回当前生效工具名（按名称升序）；默认排除尚未激活的延迟加载工具。
 
         排序保证同一工具集每次生成完全一致的提示与事件顺序，利于前缀缓存。
         """
-        if not allowed_names:
-            return sorted(self._tools)
-        allowed = set(allowed_names)
-        return sorted(name for name in self._tools if name in allowed)
+        allowed = set(allowed_names) if allowed_names else None
+        return sorted(
+            name
+            for name in self._tools
+            if (allowed is None or name in allowed)
+            and (include_deferred or not self.is_deferred(name))
+        )
 
     def is_read_only(self, name: str) -> bool:
         tool = self._tools.get(name)
         return bool(tool and tool.read_only)
 
-    def schemas(self, allowed_names: Sequence[str] | None = None) -> list[dict[str, Any]]:
-        if allowed_names is None:
-            return [t.to_openai_schema() for t in self._tools.values()]
-        allowed = set(allowed_names)
-        return [t.to_openai_schema() for t in self._tools.values() if t.name in allowed]
+    def schemas(
+        self,
+        allowed_names: Sequence[str] | None = None,
+        *,
+        include_deferred: bool = False,
+    ) -> list[dict[str, Any]]:
+        return [
+            self._tools[name].to_openai_schema()
+            for name in self.effective_names(allowed_names, include_deferred=include_deferred)
+        ]

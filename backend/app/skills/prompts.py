@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -143,6 +144,9 @@ def render_prompt(workspace_root: Path, name: str, arguments: str = "") -> str |
 
 
 TOOL_PROMPT_HEADER = "## 可用工具"
+TOOL_PROMPT_START_MARKER = "<!-- codehive:tool-prompt:start -->"
+TOOL_PROMPT_END_MARKER = "<!-- codehive:tool-prompt:end -->"
+_TOOL_PROMPT_LEAD = "以下仅列出当前会话已启用的工具；参数与返回值以实际工具 schema 为准。"
 
 
 def _render_tool_line(declaration: ToolDeclaration, *, include_guidelines: bool) -> list[str]:
@@ -167,27 +171,58 @@ def build_tool_prompt_section(
     工具按名称升序输出，保证同一工具集生成完全一致的前缀文本，利于 Prompt Cache。
     """
     declarations = collect_tool_declarations(registry, allowed_tools)
-    if not declarations:
+    deferred_fn = getattr(registry, "deferred_names", None)
+    deferred = deferred_fn(allowed_tools) if callable(deferred_fn) else []
+    if not declarations and not deferred:
         return ""
     lines = [
         TOOL_PROMPT_HEADER,
-        "以下仅列出当前会话已启用的工具；参数与返回值以实际工具 schema 为准。",
+        TOOL_PROMPT_START_MARKER,
+        _TOOL_PROMPT_LEAD,
         "",
     ]
     for declaration in declarations:
         lines.extend(_render_tool_line(declaration, include_guidelines=include_guidelines))
+    if deferred:
+        lines.append(
+            f"- 另有 {len(deferred)} 个延迟加载工具尚未展开定义；"
+            "如确需对应扩展能力，请先调用 `tool_search` 按关键词或 `select:名称` 检索激活。"
+        )
+    lines.append(TOOL_PROMPT_END_MARKER)
     return "\n".join(lines)
 
 
 def strip_tool_prompt_section(prompt: str, *, header: str = TOOL_PROMPT_HEADER) -> str:
-    """移除提示末尾已追加的工具段落，便于工具集变化时原地重建而非重复拼接。"""
+    """移除提示末尾已追加的工具段落，便于工具集变化时原地重建而非重复拼接。
+
+    优先匹配唯一边界注释标记；无标记的旧文本从末尾查找且仅匹配带标准工具列表结构的段落，
+    避免误删基础系统提示正文内同名标题之后的内容。
+    """
     text = str(prompt or "")
-    idx = text.find(header)
-    if idx < 0:
-        return text
-    if idx == 0:
-        return ""
-    return text[:idx].rstrip()
+    start_idx = text.rfind(TOOL_PROMPT_START_MARKER)
+    if start_idx >= 0:
+        remove_from = start_idx
+        before_stripped = text[:start_idx].rstrip("\r\n")
+        if before_stripped.endswith(header):
+            header_pos = len(before_stripped) - len(header)
+            if header_pos == 0 or before_stripped[header_pos - 1] in ("\n", "\r"):
+                remove_from = header_pos
+        after_start = start_idx + len(TOOL_PROMPT_START_MARKER)
+        end_idx = text.find(TOOL_PROMPT_END_MARKER, after_start)
+        prefix = text[:remove_from].rstrip()
+        if end_idx >= 0:
+            suffix = text[end_idx + len(TOOL_PROMPT_END_MARKER) :].lstrip()
+            if prefix and suffix:
+                return f"{prefix}\n\n{suffix}"
+            return prefix or suffix
+        return prefix
+
+    matches = list(re.finditer(rf"(?m)^{re.escape(header)}\s*$", text))
+    for match in reversed(matches):
+        tail = text[match.end() :].lstrip("\r\n")
+        if tail.startswith(_TOOL_PROMPT_LEAD) or re.match(r"^- `[^`]+`：", tail):
+            return text[: match.start()].rstrip()
+    return text
 
 
 def compose_system_prompt(

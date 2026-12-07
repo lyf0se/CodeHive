@@ -13,6 +13,7 @@ from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.compaction import compaction, context_stats
+from app.agent.extensions.loader import execute_dynamic_command, reload_workspace_extensions
 from app.memory import memory as memory_store
 from app.memory import memory_store as archival_memory
 from app.ai.gateway import LLMGateway
@@ -588,11 +589,48 @@ async def prepare_chat(
             [describe("项目", results["project"]), describe("全局", results["global"])]
         )
         question, skill = stripped, None
+    elif stripped.lower() in {"/reload", "/reload extensions"}:
+        _, ext_records = reload_workspace_extensions(trust_root)
+        loaded_list = [r for r in ext_records if r.status == "loaded"]
+        blocked_list = [r for r in ext_records if r.status == "blocked_untrusted"]
+        error_list = [r for r in ext_records if r.status == "error"]
+        summary_lines = [
+            "已热重载扩展与 Hooks 缓存：",
+            f"- 已加载：{len(loaded_list)} 个"
+            + (
+                "（" + "、".join(r.name for r in loaded_list) + "）"
+                if loaded_list
+                else ""
+            ),
+        ]
+        if blocked_list:
+            summary_lines.append(
+                f"- 未信任已拦截：{len(blocked_list)} 个（"
+                + "、".join(r.name for r in blocked_list)
+                + "）"
+            )
+        if error_list:
+            summary_lines.append(
+                "- 加载失败：" + "；".join(f"{r.name}: {r.error}" for r in error_list)
+            )
+        direct_answer = "\n".join(summary_lines)
+        question, skill = stripped, None
     elif stripped.startswith(("/plan ", "/计划 ")) or stripped in {"/plan", "/计划"}:
         payload.plan_mode = True
         plan_query = re.sub(r"^/(?:plan|计划)\s*", "", stripped).strip()
         question, skill = plan_query or "请针对当前工作区给出详细的可执行计划与方案文档。", None
     else:
+        if stripped.startswith("/"):
+            cmd_token, _, cmd_args = stripped[1:].partition(" ")
+            matched_dyn, dyn_output = await execute_dynamic_command(
+                trust_root,
+                cmd_token,
+                cmd_args.strip(),
+                workspace_id=str(workspace.id),
+                conversation_id=str(conversation.id),
+            )
+            if matched_dyn:
+                direct_answer = dyn_output
         question, skill = parse_skill_command(message_text, Path(workspace.root_path))
 
     mentions = [] if direct_answer else load_mentions(root, extract_mentions(question))

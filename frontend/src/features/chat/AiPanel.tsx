@@ -206,11 +206,13 @@ export function AiPanel({
 
     // 2. 如果激活了技能胶囊
     if (composerMode?.type === "skill") {
-      if (!trimmed) return;
       const skillName = composerMode.name;
+      if (!trimmed && skillName !== "reload" && skillName !== "memory") return;
       setInput("");
       setComposerMode(null);
-      void send(`/${skillName} ${trimmed}`, { includeAttachments: true });
+      void send(trimmed ? `/${skillName} ${trimmed}` : `/${skillName}`, {
+        includeAttachments: true,
+      });
       return;
     }
 
@@ -1098,6 +1100,7 @@ export function AiPanel({
   const skillChoices = [
     { name: "remember", description: t("chat.commandRemember") },
     { name: "memory", description: t("chat.commandMemory") },
+    { name: "reload", description: t("chat.commandReload") },
     ...(skills.data ?? []),
   ].filter((skill) => skill.name.toLowerCase().includes(menu?.query.toLowerCase() ?? ""));
 

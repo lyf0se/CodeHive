@@ -359,6 +359,7 @@ class AgentRuntime:
                 queue_steer=self._steering_queue.append,
                 queue_follow_up=self._follow_up_queue.append,
                 emit_event=emit_event,
+                append_entry=self._append_entry,
                 append_compaction=self._append_compaction,
                 db=db,
                 index_job_id=index_job_id,

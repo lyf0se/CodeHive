@@ -332,3 +332,25 @@ def test_crash_report_reuses_api_token_guard(monkeypatch) -> None:
     assert authorized.headers["content-type"] == "application/zip"
 
     assert client.post("/api/diagnostics/client-error", json={"message": "x"}).status_code == 401
+
+
+def test_crash_buckets_prevent_client_flood_from_evicting_server_crashes() -> None:
+    """#33 缓冲分桶：持续写入超量 client_error 绝不能挤掉服务端崩溃，且归并顺序保持旧→新。"""
+    diag_logging.record_unhandled_exception(RuntimeError("server-crash-1"))
+    diag_logging.record_unhandled_exception(RuntimeError("server-crash-2"))
+
+    for i in range(diag_logging.MAX_CLIENT_CRASH_RECORDS + 15):
+        diag_logging.record_client_error(message=f"client-spam-{i}")
+
+    records = diag_logging.crash_records()
+    server_msgs = [r["message"] for r in records if r["source"] == "server"]
+    client_msgs = [r["message"] for r in records if r["source"] == "client"]
+    assert server_msgs == ["server-crash-1", "server-crash-2"]
+    assert len(client_msgs) == diag_logging.MAX_CLIENT_CRASH_RECORDS
+    assert client_msgs[-1] == f"client-spam-{diag_logging.MAX_CLIENT_CRASH_RECORDS + 14}"
+
+    archive = _zip_of(TestClient(app, raise_server_exceptions=False).get("/api/diagnostics/crash-report"))
+    summary = json.loads(archive.read("summary.json"))
+    assert summary["server_crash_count"] == 2
+    assert summary["client_crash_count"] == diag_logging.MAX_CLIENT_CRASH_RECORDS
+    assert summary["crash_count"] == 2 + diag_logging.MAX_CLIENT_CRASH_RECORDS

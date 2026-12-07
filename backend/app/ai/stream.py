@@ -27,6 +27,7 @@ from app.ai.capabilities import (
 )
 from app.ai.catalog import get_llm_provider
 from app.ai.credentials import resolve_credential_provider
+from app.ai.structured_output import OutputConstraint, build_constraint_payload
 from app.ai.http import (
     ANTHROPIC_EXTENDED_CACHE_TTL_BETA,
     append_anthropic_beta,
@@ -48,7 +49,7 @@ from app.ai.runtime import (
     current as current_ai_config,
     pin_route,
     record_route_failure,
-    record_route_success,
+    record_route_outcome,
     resolve_route,
     route_state_session_key,
 )
@@ -1100,9 +1101,20 @@ def build_wire_request(
     capabilities: ModelCapabilities | None = None,
     stream: bool = True,
     thinking_level: str | None = None,
+    output_constraint: OutputConstraint | None = None,
 ) -> tuple[str, dict[str, str], dict[str, Any]]:
     """构造完整的 HTTP 请求三元组 ``(url, headers, payload)``。"""
     proto = _normalize_protocol(protocol)
+    constraint_extra: dict[str, Any] = {}
+    fallback_hint = ""
+    if output_constraint is not None:
+        constraint_extra, fallback_hint = build_constraint_payload(proto, output_constraint)
+    if fallback_hint:
+        system_prompt = (
+            f"{system_prompt.rstrip()}\n\n{fallback_hint}"
+            if system_prompt.strip()
+            else fallback_hint
+        )
     preset = get_llm_provider(config.llm_provider)
     extra_body = dict(preset.extra_body) if preset is not None else {}
     preset_headers = dict(preset.headers) if preset is not None else {}
@@ -1218,6 +1230,15 @@ def build_wire_request(
                     payload["tool_choice"] = {"type": "any"}
                 else:
                     payload["tool_choice"] = {"type": "auto"}
+        if isinstance(constraint_extra.get("output_config"), dict) and isinstance(
+            payload.get("output_config"), dict
+        ):
+            payload["output_config"] = {
+                **payload["output_config"],
+                **constraint_extra["output_config"],
+            }
+        elif "output_config" in constraint_extra:
+            payload["output_config"] = constraint_extra["output_config"]
         payload.update(extra_body)
         headers = merge_headers(
             preset_headers,
@@ -1284,6 +1305,8 @@ def build_wire_request(
             ]
             if tool_choice is not None and tool_choice != "auto":
                 payload["tool_choice"] = tool_choice
+        if "text" in constraint_extra:
+            payload["text"] = constraint_extra["text"]
         payload.update(extra_body)
         headers = merge_headers(
             preset_headers,
@@ -1349,6 +1372,9 @@ def build_wire_request(
         payload["tools"] = list(tools)
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
+    for key in ("response_format", "grammar", "guided_regex"):
+        if key in constraint_extra:
+            payload[key] = constraint_extra[key]
     payload.update(extra_body)
     if clamped_thinking != "off" and "enable_thinking" in payload:
         payload["enable_thinking"] = True
@@ -1579,6 +1605,7 @@ class HttpModelProvider(ModelProvider):
         reason: str | None = None,
         session_id: str = "",
         round_index: int = 0,
+        output_constraint: OutputConstraint | None = None,
     ) -> AsyncIterator[StreamEvent]:
         cfg = self.config
         if not cfg.llm_configured:
@@ -1619,6 +1646,7 @@ class HttpModelProvider(ModelProvider):
                 capabilities=caps,
                 stream=True,
                 thinking_level=thinking_level,
+                output_constraint=output_constraint,
             )
         except AppError as exc:
             yield StreamError(
@@ -1672,7 +1700,12 @@ class HttpModelProvider(ModelProvider):
                     return
 
                 if reason in {"user", "tool_continuation"}:
-                    record_route_success(route_state_session_key(session_id))
+                    record_route_outcome(
+                        cfg,
+                        reason=reason,
+                        session_id=session_id,
+                        fallback_used=bool(route_metadata.get("fallback_used")),
+                    )
                 yield StreamStart(model=model)
                 async for ev in self._consume_sse_stream(
                     response,
@@ -1683,6 +1716,21 @@ class HttpModelProvider(ModelProvider):
                     idle_timeout_s=float(getattr(cfg, "llm_stream_idle_timeout_s", 0.0) or 0.0),
                     route_metadata=route_metadata,
                 ):
+                    if (
+                        isinstance(ev, StreamEnd)
+                        and ev.stop_reason != "aborted"
+                        and (reason or "").strip().lower() == "retry"
+                        and getattr(cfg, "upgrade_on_success", False)
+                    ):
+                        upgraded = record_route_outcome(
+                            cfg,
+                            reason=reason,
+                            session_id=session_id,
+                            fallback_used=bool(route_metadata.get("fallback_used")),
+                        )
+                        if upgraded and route_metadata.get("fallback_used"):
+                            route_metadata["upgraded_on_success"] = True
+                            ev.message.metadata["upgraded_on_success"] = True
                     yield ev
                 return
         except (httpx.TimeoutException, httpx.TransportError) as exc:

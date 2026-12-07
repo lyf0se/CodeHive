@@ -79,10 +79,18 @@ from .events import (
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
     ToolExecutionUpdateEvent,
+    ToolsAddedEvent,
+    ToolsRemovedEvent,
     TurnEndEvent,
     TurnStartEvent,
 )
-from .pipeline import convert_to_llm, transform_context
+from .pipeline import (
+    ToolDeclarationTracker,
+    collect_tool_declarations,
+    convert_to_llm,
+    transform_context,
+)
+from app.skills.prompts import compose_system_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -563,6 +571,8 @@ async def run_agent_loop(
     pending_trigger_messages: list[AgentMessage] = []
     read_sem = asyncio.Semaphore(_DEFAULT_READ_CONCURRENCY)
     tool_schemas = registry.schemas(allowed_tools)
+    tool_tracker = ToolDeclarationTracker()
+    tool_tracker.update(collect_tool_declarations(registry, allowed_tools), reason="loop_start")
     _overflow_recovery_attempted = False
     auto_retry_attempt = 0
     pending_auto_retry: int | None = None
@@ -829,6 +839,36 @@ async def run_agent_loop(
             rounds_limit = max(1, int(max_rounds))
 
             for round_idx in range(1, rounds_limit + 1):
+                if round_idx > 1:
+                    # 当上一轮工具（如 tool_search）激活或修改了可用工具集时，原地刷新 Schema 与提示词段落。
+                    dyn_reason = (
+                        str(ctx.state.pop("tools_changed_reason", "") or "")
+                        if (ctx is not None and isinstance(getattr(ctx, "state", None), dict))
+                        else ""
+                    ) or "tool_refresh"
+                    delta = tool_tracker.update(
+                        collect_tool_declarations(registry, allowed_tools),
+                        reason=dyn_reason,
+                    )
+                    if delta.changed:
+                        tool_schemas = registry.schemas(allowed_tools)
+                        active_system_prompt = compose_system_prompt(
+                            active_system_prompt, registry, allowed_tools
+                        )
+                        if ctx is not None:
+                            ctx.system_prompt = active_system_prompt
+                        if delta.added:
+                            yield ToolsAddedEvent(
+                                tools=tuple(item.event_payload() for item in delta.added),
+                                reason=delta.reason,
+                                version=tool_tracker.version,
+                            )
+                        if delta.removed:
+                            yield ToolsRemovedEvent(
+                                tools=tuple(item.event_payload() for item in delta.removed),
+                                reason=delta.reason,
+                                version=tool_tracker.version,
+                            )
                 if abort_event is not None and abort_event.is_set():
                     for event in _resolve_pending_auto_retry("aborted"):
                         yield event

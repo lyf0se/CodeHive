@@ -30,7 +30,7 @@ from sqlalchemy import func, select
 
 from app.core.config import settings
 from app.core.db import SessionLocal
-from app.core.logging import crash_records, recent_log_lines, record_client_error
+from app.core.logging import crash_counts, crash_records, recent_log_lines, record_client_error
 from app.core.security import redact_secrets
 from app.models.chat import Conversation, Message
 
@@ -221,6 +221,7 @@ def _zip_bytes(files: dict[str, bytes]) -> bytes:
 async def _build_report_files(include_session: bool, generated_at: datetime) -> dict[str, bytes]:
     """组装报告包内的全部文件；任何单文件生成失败都已在其内部降级。"""
     crashes = crash_records()
+    counts = crash_counts()
     log_lines = recent_log_lines()
 
     session_metadata: dict[str, Any] | None = None
@@ -238,6 +239,8 @@ async def _build_report_files(include_session: bool, generated_at: datetime) -> 
         "python_version": platform.python_version(),
         "platform": platform.platform(),
         "crash_count": len(crashes),
+        "server_crash_count": counts["server"],
+        "client_crash_count": counts["client"],
         "recent_log_lines": len(log_lines),
         "session_requested": include_session,
         "session_included": session_metadata is not None,

@@ -5,7 +5,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any, Sequence
+from typing import Any, Literal, Sequence
 
 import httpx
 
@@ -31,9 +31,14 @@ from app.ai.runtime import (
     current,
     pin_route,
     record_route_failure,
-    record_route_success,
+    record_route_outcome,
     resolve_route,
     route_state_session_key,
+)
+from app.ai.structured_output import (
+    OutputConstraint,
+    build_constraint_payload,
+    validate_constrained_output,
 )
 from app.core.errors import AppError
 
@@ -414,20 +419,52 @@ class LLMGateway:
         reason: str | None = None,
         session_id: str = "",
         round_index: int = 0,
+        response_schema: dict[str, Any] | None = None,
+        schema_name: str = "response",
+        strict_schema: bool = True,
+        grammar: str | None = None,
+        grammar_syntax: Literal["lark", "regex"] = "lark",
+        validate_output: bool = False,
+        output_constraint: OutputConstraint | None = None,
     ) -> LLMResult:
         if not self.configured:
             raise AppError(503, "llm_not_configured", "No LLM API key is configured")
 
+        constraint = output_constraint
+        if constraint is None:
+            if response_schema is not None:
+                constraint = OutputConstraint(
+                    mode="json_schema",
+                    schema=response_schema,
+                    name=schema_name,
+                    strict=strict_schema,
+                )
+            elif grammar and grammar.strip():
+                constraint = OutputConstraint(
+                    mode="grammar",
+                    grammar=grammar,
+                    grammar_syntax=grammar_syntax,
+                )
+            elif json_mode:
+                constraint = OutputConstraint(mode="json_object")
+
         json_extra: dict[str, Any] | None = None
-        if json_mode:
-            if self._protocol == "openai":
-                json_extra = {"response_format": {"type": "json_object"}}
-            elif self._protocol == "responses":
-                json_extra = {"text": {"format": {"type": "json_object"}}}
+        eff_messages = list(messages)
+        if constraint is not None:
+            constraint_extra, fallback_hint = build_constraint_payload(self._protocol, constraint)
+            json_extra = constraint_extra or None
+            if fallback_hint:
+                if eff_messages and eff_messages[0].get("role") == "system":
+                    first = dict(eff_messages[0])
+                    prev_sys = str(first.get("content") or "").rstrip()
+                    first["content"] = f"{prev_sys}\n\n{fallback_hint}" if prev_sys else fallback_hint
+                    eff_messages[0] = first
+                else:
+                    eff_messages.insert(0, {"role": "system", "content": fallback_hint})
 
         route_metadata: dict[str, Any] = {}
         model, wire = await self._prepare_wire(
-            messages=messages,
+            messages=eff_messages,
             role=role,
             temperature=temperature,
             max_tokens=max_tokens,
@@ -456,8 +493,22 @@ class LLMGateway:
         parsed = parse_response(self._protocol, data)
         if not parsed.content and not parsed.tool_calls:
             raise AppError(502, "llm_bad_response", "unexpected LLM response shape")
-        if reason in {"user", "tool_continuation"}:
-            record_route_success(route_state_session_key(session_id))
+        if validate_output and constraint is not None:
+            ok, _validated_val, err_msg = validate_constrained_output(parsed.content, constraint)
+            if not ok:
+                raise AppError(
+                    502,
+                    "structured_output_invalid",
+                    err_msg,
+                    {"raw": parsed.content[:500]},
+                )
+        if record_route_outcome(
+            self.config,
+            reason=reason,
+            session_id=session_id,
+            fallback_used=bool(route_metadata.get("fallback_used")),
+        ) and route_metadata.get("fallback_used"):
+            route_metadata["upgraded_on_success"] = True
         return LLMResult(
             content=parsed.content,
             model=str(data.get("model") or model),
@@ -603,8 +654,13 @@ class LLMGateway:
             )
             for item in parsed.tool_calls
         ]
-        if reason in {"user", "tool_continuation"}:
-            record_route_success(route_state_session_key(session_id))
+        if record_route_outcome(
+            self.config,
+            reason=reason,
+            session_id=session_id,
+            fallback_used=bool(route_metadata.get("fallback_used")),
+        ) and route_metadata.get("fallback_used"):
+            route_metadata["upgraded_on_success"] = True
         return ToolLLMResult(
             content=parsed.content,
             reasoning=parsed.reasoning,
@@ -786,8 +842,13 @@ class LLMGateway:
 
         full_content = "".join(content_pieces)
         full_reasoning = "".join(reasoning_pieces)
-        if reason in {"user", "tool_continuation"}:
-            record_route_success(route_state_session_key(session_id))
+        if record_route_outcome(
+            self.config,
+            reason=reason,
+            session_id=session_id,
+            fallback_used=bool(route_metadata.get("fallback_used")),
+        ) and route_metadata.get("fallback_used"):
+            route_metadata["upgraded_on_success"] = True
         res = ToolLLMResult(
             content=full_content,
             reasoning=full_reasoning,

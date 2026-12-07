@@ -326,6 +326,11 @@ class Settings(BaseSettings):
     workspace_exec_config: str = "deny"  # deny | allow
     # MCP：总开关；单个服务器还要在 .mcp.json 里显式 enabled=true 才会被启动
     mcp_enabled: bool = True
+    # Deferred Tools：当动态/MCP 工具较多时默认按需检索激活，避免前缀膨胀。
+    deferred_tools_enabled: bool = True
+    deferred_tools_threshold: int = 8
+    # 用户自定义动态扩展加载与 /reload 热重载开关（项目级扩展仍受 TRUSTED 信任门控制）。
+    dynamic_extensions_enabled: bool = True
     # Hooks：总开关；单个 hook 还要在 .codehive/hooks.json 里显式 enabled=true
     hooks_enabled: bool = True
     # LSP：常驻语言服务器跨文件语义诊断开关与空闲自动回收超时（秒）

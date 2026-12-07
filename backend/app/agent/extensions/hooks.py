@@ -83,6 +83,11 @@ class _CachedHooks:
 _CACHE: dict[str, _CachedHooks] = {}
 
 
+def clear_cache() -> None:
+    """清空已解析的 Hooks 缓存，供 ``/reload`` 热重载时调用。"""
+    _CACHE.clear()
+
+
 def hook_paths(root: Path) -> list[Path]:
     """hooks.json 搜索路径；仓库级文件受信任门控制（审计发现 7）。
 

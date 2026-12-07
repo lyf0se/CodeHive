@@ -519,3 +519,94 @@ async def test_real_loop_retry_uses_fallback_model(
         pass
     # 第一次请求主模型失败 429，loop 自动重试后第二次请求走降级模型。
     assert payload_models == ["chat-model", "fallback-model"]
+
+
+@pytest.mark.asyncio
+async def test_upgrade_on_success_restores_primary_after_retry_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """开启 upgrade_on_success 后，retry 降级请求成功须立即清除降级状态恢复主模型；关闭时则维持降级。"""
+    from app.ai.runtime import route_state_snapshot
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 2, "completion_tokens": 1},
+                "model": "fallback-model",
+            }
+
+    async def fake_post(_url: str, _headers: dict[str, str], _payload: dict[str, Any]):
+        return FakeResponse()
+
+    monkeypatch.setattr("app.ai.gateway._post_chat", fake_post)
+
+    # 1. upgrade_on_success=False 时：retry 降级成功后仍保留已激活降级，下次 retry 继续走 fallback。
+    cfg_keep = _config(model_route_fallback={"retry": "fallback-model"}, upgrade_on_success=False)
+    key_keep = route_state_session_key("s-keep")
+    record_route_failure(key_keep)
+    res_keep = await LLMGateway(cfg_keep).complete(
+        [{"role": "user", "content": "hi"}], role="chat", reason="retry", session_id="s-keep"
+    )
+    assert res_keep.route_metadata["fallback_used"] is True
+    assert res_keep.route_metadata.get("upgraded_on_success") is None
+    assert resolve_route(cfg_keep, role="chat", reason="retry", session_id="s-keep")[0] == "fallback-model"
+
+    # 2. upgrade_on_success=True 时：retry 降级请求一旦成功立即恢复主模型。
+    cfg_up = _config(model_route_fallback={"retry": "fallback-model"}, upgrade_on_success=True)
+    key_up = route_state_session_key("s-upgrade")
+    record_route_failure(key_up)
+    res_up = await LLMGateway(cfg_up).complete(
+        [{"role": "user", "content": "hi"}], role="chat", reason="retry", session_id="s-upgrade"
+    )
+    assert res_up.route_metadata["fallback_used"] is True
+    assert res_up.route_metadata["upgraded_on_success"] is True
+    assert route_state_snapshot(key_up) == (0, "")
+    assert resolve_route(cfg_up, role="chat", reason="retry", session_id="s-upgrade")[0] == "chat-model"
+
+
+@pytest.mark.asyncio
+async def test_stream_upgrade_on_success_only_on_clean_stream_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """流式模式下仅当 retry 降级完整产出 StreamEnd（未中断）且开启 upgrade_on_success 时升级回主模型。"""
+
+    class FakeStreamResponse:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        def aiter_lines(self):
+            async def _iter():
+                yield 'data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}'
+                yield "data: [DONE]"
+
+            return _iter()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    class FakeClient:
+        def stream(self, *_args: Any, **_kwargs: Any):
+            return FakeStreamResponse()
+
+    monkeypatch.setattr("app.ai.stream.get_http_client", lambda: FakeClient())
+    cfg = _config(model_route_fallback={"retry": "fallback-model"}, upgrade_on_success=True)
+    key = route_state_session_key("s-stream-up")
+    record_route_failure(key)
+
+    events = [
+        ev
+        async for ev in HttpModelProvider(cfg).stream(
+            [LLMMessage(role="user", content="hi")],
+            reason="retry",
+            session_id="s-stream-up",
+        )
+    ]
+    end_ev = next(ev for ev in events if ev.kind == "stream_end")
+    assert end_ev.message.metadata.get("upgraded_on_success") is True
+    assert resolve_route(cfg, role="chat", reason="retry", session_id="s-stream-up")[0] == "chat-model"

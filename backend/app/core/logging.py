@@ -24,6 +24,8 @@ from app.core.config import settings
 from app.core.security import redact_secrets
 
 MAX_CRASH_RECORDS = 20
+MAX_SERVER_CRASH_RECORDS = MAX_CRASH_RECORDS
+MAX_CLIENT_CRASH_RECORDS = MAX_CRASH_RECORDS
 MAX_RECENT_LOG_LINES = 500
 MAX_TRACEBACK_CHARS = 12_000
 MAX_MESSAGE_CHARS = 2_000
@@ -34,8 +36,10 @@ MAX_LOG_LINE_CHARS = 4_000
 _CAPTURE_HANDLER_NAME = "codehive-diagnostics-ring"
 _LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s :: %(message)s"
 
-# 进程级环形缓冲；锁保证 FastAPI 线程池与事件循环并发写入时的安全性。
-_crashes: deque[dict[str, Any]] = deque(maxlen=MAX_CRASH_RECORDS)
+# 进程级分桶环形缓冲：服务端崩溃与前端 client-error 隔离计数，防止高频前端上报挤掉服务端崩溃。
+_server_crashes: deque[tuple[int, dict[str, Any]]] = deque(maxlen=MAX_SERVER_CRASH_RECORDS)
+_client_crashes: deque[tuple[int, dict[str, Any]]] = deque(maxlen=MAX_CLIENT_CRASH_RECORDS)
+_crash_seq = 0
 _crashes_lock = threading.Lock()
 
 _recent_logs: deque[str] = deque(maxlen=MAX_RECENT_LOG_LINES)
@@ -61,9 +65,15 @@ def _redact(value: Any, limit: int) -> str:
 
 
 def _append_crash(record: dict[str, Any]) -> None:
+    global _crash_seq
     try:
         with _crashes_lock:
-            _crashes.append(record)
+            _crash_seq += 1
+            item = (_crash_seq, record)
+            if record.get("source") == "client":
+                _client_crashes.append(item)
+            else:
+                _server_crashes.append(item)
     except Exception:
         pass
 
@@ -120,12 +130,24 @@ def record_client_error(
 
 
 def crash_records() -> list[dict[str, Any]]:
-    """返回崩溃记录快照（旧 → 新）。"""
+    """按时间顺序归并服务端与客户端分桶的崩溃记录快照（旧 → 新）。"""
     try:
         with _crashes_lock:
-            return [dict(item) for item in _crashes]
+            merged = sorted((*_server_crashes, *_client_crashes), key=lambda pair: pair[0])
+            return [dict(item) for _, item in merged]
     except Exception:
         return []
+
+
+def crash_counts() -> dict[str, int]:
+    """返回分桶后的崩溃条数统计（server / client / total）。"""
+    try:
+        with _crashes_lock:
+            srv = len(_server_crashes)
+            cli = len(_client_crashes)
+            return {"server": srv, "client": cli, "total": srv + cli}
+    except Exception:
+        return {"server": 0, "client": 0, "total": 0}
 
 
 def recent_log_lines() -> list[str]:
@@ -138,9 +160,12 @@ def recent_log_lines() -> list[str]:
 
 
 def reset_diagnostics() -> None:
-    """清空两个缓冲（测试与人工排障用）。"""
+    """清空分桶崩溃缓冲与日志缓冲（测试与人工排障用）。"""
+    global _crash_seq
     with _crashes_lock:
-        _crashes.clear()
+        _server_crashes.clear()
+        _client_crashes.clear()
+        _crash_seq = 0
     with _recent_logs_lock:
         _recent_logs.clear()
 

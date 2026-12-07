@@ -608,6 +608,27 @@ def record_route_success(key: str) -> None:
         _route_fallbacks.pop(key, None)
 
 
+def record_route_outcome(
+    config: "AIConfig",
+    *,
+    reason: str | None,
+    session_id: str,
+    fallback_used: bool = False,
+) -> bool:
+    """按路由配置与请求原因决定是否恢复主模型；开启 ``upgrade_on_success`` 时降级重试成功也立即升级。"""
+    normalized_reason = (reason or "user").strip().lower() if reason else "user"
+    key = route_state_session_key(session_id)
+    with _route_state_lock:
+        had_state = key in _route_failures or key in _route_fallbacks
+    if normalized_reason in {"user", "tool_continuation"}:
+        record_route_success(key)
+        return had_state
+    if normalized_reason == "retry" and bool(getattr(config, "upgrade_on_success", False)):
+        record_route_success(key)
+        return bool(had_state or fallback_used)
+    return False
+
+
 def consume_route_fallback(key: str) -> str:
     """取出并消费一次降级标记；同一会话的后续请求可继续使用已激活降级。"""
     with _route_state_lock:

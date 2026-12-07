@@ -17,6 +17,7 @@ from app.agent.extensions.api import (
     ToolResultPatch,
 )
 from app.agent.tools.base import ToolDefinition, ToolExecutionResult, ToolRegistry
+from app.agent.tools.deferred import create_tool_search_tool
 from app.ai.types import ToolCallBlock, ToolResultBlock
 from app.core.config import settings
 from app.mcp import registry as mcp_registry
@@ -82,11 +83,19 @@ async def load_mcp_tools_into_registry(
         logger.debug("load_mcp_tools_into_registry failed", exc_info=True)
         return {}
 
+    valid_items: list[tuple[str, dict[str, Any]]] = []
     for schema in schemas:
         fn = schema.get("function") or {}
         tool_name = str(fn.get("name") or "").strip()
         if not tool_name or tool_name not in mapping:
             continue
+        valid_items.append((tool_name, fn))
+
+    defer_mcp = bool(
+        settings.deferred_tools_enabled
+        and len(valid_items) > max(1, int(settings.deferred_tools_threshold))
+    )
+    for tool_name, fn in valid_items:
 
         async def _exec_mcp(
             args: dict[str, Any], _ctx: ExtensionContext, *, _name: str = tool_name
@@ -98,16 +107,22 @@ async def load_mcp_tools_into_registry(
                 return ToolExecutionResult.error_json(str(res.get("error") or "mcp error"))
             return ToolExecutionResult.ok_json(res)
 
+        server_obj = mapping.get(tool_name)
+        server_name = str(getattr(server_obj[0], "name", "") if isinstance(server_obj, tuple) and server_obj else "")
         registry.register(
             ToolDefinition(
                 name=tool_name,
                 label=tool_name,
                 read_only=tool_is_read_only(tool_name),
+                deferred=defer_mcp,
+                tags=("mcp", server_name) if server_name else ("mcp",),
                 description=str(fn.get("description") or "")[:500],
                 parameters=fn.get("parameters") or {"type": "object", "properties": {}},
                 execute=_exec_mcp,
             )
         )
+    if defer_mcp and registry.get("tool_search") is None:
+        registry.register(create_tool_search_tool(registry))
     return mapping
 
 
