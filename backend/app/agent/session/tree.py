@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -29,7 +30,45 @@ EntryKind = Literal[
     "model_change",
     "thinking_level_change",
     "custom",
+    "session_info",
 ]
+
+# 节点书签（label）与命名节点（session_info）的展示上限。
+# label 是用户可读短标签，必须单行并剔除控制字符；session_info 用于会话/里程碑命名。
+LABEL_MAX_CHARS = 100
+SESSION_INFO_TITLE_MAX_CHARS = 200
+SESSION_INFO_DESCRIPTION_MAX_CHARS = 2000
+
+
+def _strip_control_chars(raw: Any, *, keep_newlines: bool = False) -> str:
+    """把 Unicode 控制字符替换为空格，避免标签/标题写入 JSONL 后破坏展示。
+
+    ``keep_newlines=True`` 时保留 ``\\n``，供多行描述使用。
+    """
+    text = str(raw or "")
+    if not keep_newlines:
+        return "".join(" " if unicodedata.category(char).startswith("C") else char for char in text)
+    return "".join(
+        char if char == "\n" or not unicodedata.category(char).startswith("C") else " "
+        for char in text
+    )
+
+
+def sanitize_label(raw: Any) -> str:
+    """规范化节点书签：去控制字符、压平空白、截断到 ``LABEL_MAX_CHARS``。"""
+    return " ".join(_strip_control_chars(raw).split())[:LABEL_MAX_CHARS]
+
+
+def sanitize_session_title(raw: Any) -> str:
+    """规范化命名节点标题，规则与 label 一致但上限更宽松。"""
+    return " ".join(_strip_control_chars(raw).split())[:SESSION_INFO_TITLE_MAX_CHARS]
+
+
+def sanitize_session_description(raw: Any) -> str:
+    """规范化命名节点描述：保留换行语义但剔除控制字符。"""
+    text = str(raw or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = _strip_control_chars(text, keep_newlines=True)
+    return text.strip()[:SESSION_INFO_DESCRIPTION_MAX_CHARS]
 
 
 def serialize_block(block: ContentBlock) -> dict[str, Any]:
@@ -231,6 +270,7 @@ class SessionEntry:
             "model_change",
             "thinking_level_change",
             "custom",
+            "session_info",
         }:
             kind = "custom"
         payload = raw.get("payload")
@@ -252,6 +292,8 @@ class SessionTree:
         self._entries: list[SessionEntry] = []
         self._by_id: dict[str, SessionEntry] = {}
         self._leaf_id: str | None = None
+        # 节点书签：entry_id -> 最新 label。用户可反复设置/清除，后者覆盖前者。
+        self._labels: dict[str, str] = {}
 
     @property
     def leaf_id(self) -> str | None:
@@ -268,13 +310,116 @@ class SessionTree:
         """判断指定节点 ID 是否存在于当前会话树中。"""
         return str(entry_id or "") in self._by_id
 
-    def load_entry(self, entry: SessionEntry) -> None:
-        """从存储加载已有节点（保持原 id/seq/parent_id，并将游标推到最新节点）。"""
+    def get_entry(self, entry_id: str) -> SessionEntry | None:
+        """按 ID 读取节点；不存在时返回 ``None``。"""
+        return self._by_id.get(str(entry_id or ""))
+
+    def load_entry(self, entry: SessionEntry, *, advance_leaf: bool = True) -> None:
+        """从存储加载已有节点（保持原 id/seq/parent_id，并将游标推到最新节点）。
+
+        ``advance_leaf=False`` 用于会话注释类节点（如 ``session_info``）：它们
+        需要出现在树列表中，但不参与当前分支，也不应移动活跃游标。
+        """
         if entry.id in self._by_id:
             return
         self._entries.append(entry)
         self._by_id[entry.id] = entry
-        self._leaf_id = entry.id
+        if advance_leaf:
+            self._leaf_id = entry.id
+
+    # ------------------------------------------------------------------
+    # 节点书签（label）
+    # ------------------------------------------------------------------
+    def apply_label(self, target_entry_id: str, label: Any) -> str:
+        """记录节点的最新书签；空标签表示清除。返回规范化后的标签。"""
+        target = str(target_entry_id or "")
+        normalized = sanitize_label(label)
+        if target:
+            if normalized:
+                self._labels[target] = normalized
+            else:
+                self._labels.pop(target, None)
+        return normalized
+
+    def label_for(self, entry: SessionEntry | str) -> str:
+        """读取节点书签。
+
+        优先使用显式的 ``node_label`` 记录；同时兼容直接写在节点 metadata
+        （消息节点的 ``message.metadata.label`` 或其他节点的 ``payload.metadata.label``）
+        的旧格式，保证既有 JSONL 无需迁移即可展示。
+        """
+        entry_obj = entry if isinstance(entry, SessionEntry) else self.get_entry(entry)
+        entry_id = entry_obj.id if entry_obj is not None else str(entry or "")
+        if entry_id in self._labels:
+            return self._labels[entry_id]
+        if entry_obj is None:
+            return ""
+        raw: Any = None
+        if entry_obj.kind == "message":
+            message = entry_obj.payload.get("message")
+            metadata = message.get("metadata") if isinstance(message, dict) else None
+            if isinstance(metadata, dict):
+                raw = metadata.get("label")
+        if raw is None:
+            metadata = entry_obj.payload.get("metadata")
+            if isinstance(metadata, dict):
+                raw = metadata.get("label")
+        return sanitize_label(raw) if raw else ""
+
+    def append_label_record(self, target_entry_id: str, label: Any) -> SessionEntry:
+        """追加一条 ``node_label`` 记录并立即生效。
+
+        该记录挂到目标节点下，但不移动活跃游标：书签是元数据，不是对话路径。
+        回放时由 ``JsonlSessionStore`` 识别并只注册标签、不加载为树节点。
+        """
+        target = str(target_entry_id or "")
+        if target not in self._by_id:
+            raise KeyError(f"target entry not found: {target}")
+        # 只生成待写盘的记录，不加入内存树：书签不是节点，不能出现在导航/分支里。
+        seq = (self._entries[-1].seq + 1) if self._entries else 1
+        record = SessionEntry(
+            id=f"lbl-{uuid.uuid4().hex[:10]}",
+            parent_id=target,
+            seq=seq,
+            kind="custom",
+            payload={
+                "type": "node_label",
+                "target_entry_id": target,
+                "label": sanitize_label(label),
+            },
+        )
+        self.apply_label(target, label)
+        return record
+
+    # ------------------------------------------------------------------
+    # 命名节点（session_info）
+    # ------------------------------------------------------------------
+    def append_session_info(
+        self,
+        *,
+        title: Any,
+        description: Any = "",
+        parent_id: str | None = None,
+    ) -> SessionEntry:
+        """追加一个命名节点/里程碑，记录 ``{title, description}``。
+
+        命名节点同样不移动活跃游标：它用于标注会话或里程碑，不参与模型上下文。
+        """
+        normalized_title = sanitize_session_title(title)
+        if not normalized_title:
+            raise ValueError("session_info title must not be empty")
+        previous_leaf = self._leaf_id
+        try:
+            return self.append(
+                "session_info",
+                {
+                    "title": normalized_title,
+                    "description": sanitize_session_description(description),
+                },
+                parent_id=parent_id,
+            )
+        finally:
+            self._leaf_id = previous_leaf
 
     def append(
         self,

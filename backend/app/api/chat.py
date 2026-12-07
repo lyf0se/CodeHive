@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -12,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.compaction.plan_transition import build_execute_plan_prompt, extract_plan_todos
+from app.agent.session.store import JsonlSessionStore, default_session_file
 from app.core.db import get_db
 from app.core.errors import AppError
 from app.agent.extensions.builtin.approval import get_session_approvals
@@ -30,10 +33,10 @@ from app.schemas.chat import (
     ContextStatsOut,
     ConversationModelUpdate,
     ConversationOut,
-    ConversationTreeOut,
     ConversationUpdate,
     InterjectRequest,
     MessageOut,
+    TreeEntryOut,
     WorktreeEnableRequest,
     WorktreeMergeRequest,
 )
@@ -67,6 +70,76 @@ _SSE_HEADERS = {
     "Connection": "keep-alive",
     "X-Accel-Buffering": "no",
 }
+
+
+class NodeLabelRequest(BaseModel):
+    """设置节点书签；空字符串表示清除。"""
+
+    label: str = Field(default="", max_length=100)
+
+
+class SessionInfoRequest(BaseModel):
+    """写入命名节点（会话/里程碑）。"""
+
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=2000)
+    parent_entry_id: str | None = Field(default=None, max_length=64)
+
+
+class TreeEntryV3Out(TreeEntryOut):
+    """在既有树节点契约上补充 label 与 session_info（向后兼容新增字段）。"""
+
+    label: str = ""
+    session_info: dict[str, str] | None = None
+
+
+class ConversationTreeV3Out(BaseModel):
+    """带节点书签/命名节点的会话树输出。"""
+
+    active_entry_id: str | None = None
+    nodes: list[TreeEntryV3Out] = Field(default_factory=list)
+
+
+def _open_session_store(
+    conversation_id: uuid.UUID,
+    workspace: Any,
+    *,
+    create: bool = False,
+) -> JsonlSessionStore | None:
+    """加载（或按需创建）会话 JSONL 存储；路径与树服务保持一致。"""
+    root = Path(workspace.root_path).resolve() if workspace.root_path else None
+    path = default_session_file(str(conversation_id), workspace_root=root)
+    if not create and (not path.is_file() or path.stat().st_size <= 0):
+        return None
+    return JsonlSessionStore(
+        path,
+        session_id=str(conversation_id),
+        conversation_id=str(conversation_id),
+        workspace_id=str(workspace.id),
+    )
+
+
+async def _node_session_store(
+    db: AsyncSession,
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    *,
+    create: bool = False,
+) -> JsonlSessionStore:
+    """校验工作区/会话归属后返回会话树存储。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    await chat_service._conversation_for_workspace(db, workspace.id, conversation_id)
+    store = _open_session_store(conversation_id, workspace, create=create)
+    if store is None:
+        raise AppError(404, "session_not_found", "会话树尚未创建")
+    return store
+
+
+def _safe_export_filename(conversation_id: uuid.UUID, fmt: str) -> str:
+    """生成 Content-Disposition 文件名：仅保留安全 ASCII 字符，防止头注入。"""
+    base = re.sub(r"[^A-Za-z0-9._-]+", "-", f"conversation-{conversation_id}").strip("-._")
+    suffix = re.sub(r"[^a-z0-9]+", "", fmt.lower()) or "txt"
+    return f"{base or 'conversation'}.{suffix}"
 
 
 def format_sse(event: str, payload: dict[str, Any], seq: int | str | None = None) -> str:
@@ -231,16 +304,38 @@ async def stream_conversation(
     return _sse_streaming_response(run, last_event_id=last_event_id)
 
 
-@router.get("/conversations/{conversation_id}/tree", response_model=ConversationTreeOut)
+@router.get("/conversations/{conversation_id}/tree", response_model=ConversationTreeV3Out)
 async def conversation_tree_route(
     workspace_id: uuid.UUID,
     conversation_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-) -> ConversationTreeOut:
-    """返回会话树的扁平节点列表与当前活跃节点（预览已截断）。"""
-    await workspace_service.get_workspace(db, workspace_id)
-    return ConversationTreeOut(
-        **await chat_service.conversation_tree(db, workspace_id, conversation_id)
+) -> ConversationTreeV3Out:
+    """返回会话树的扁平节点列表与当前活跃节点（含 label 与 session_info）。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    payload = await chat_service.conversation_tree(db, workspace_id, conversation_id)
+    store = _open_session_store(conversation_id, workspace)
+    nodes: list[TreeEntryV3Out] = []
+    for raw_node in payload.get("nodes", []):
+        entry = store.tree.get_entry(raw_node["id"]) if store is not None else None
+        session_info: dict[str, str] | None = None
+        label = ""
+        if entry is not None:
+            label = store.tree.label_for(entry) if store is not None else ""
+            if entry.kind == "session_info":
+                session_info = {
+                    "title": str(entry.payload.get("title") or ""),
+                    "description": str(entry.payload.get("description") or ""),
+                }
+        nodes.append(
+            TreeEntryV3Out(
+                **raw_node,
+                label=label,
+                session_info=session_info,
+            )
+        )
+    return ConversationTreeV3Out(
+        active_entry_id=payload.get("active_entry_id"),
+        nodes=nodes,
     )
 
 
@@ -262,6 +357,74 @@ async def switch_conversation_branch_route(
             summary=payload.summary,
         )
     )
+
+
+@router.put("/conversations/{conversation_id}/entries/{entry_id}/label")
+async def set_node_label_route(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    entry_id: str,
+    payload: NodeLabelRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    """设置节点书签；``label`` 为空字符串时等同于清除。"""
+    store = await _node_session_store(db, workspace_id, conversation_id)
+    try:
+        label = store.set_entry_label(entry_id, payload.label)
+    except KeyError as exc:
+        raise AppError(404, "entry_not_found", f"entry {entry_id} not found") from exc
+    return {"entry_id": entry_id, "label": label}
+
+
+@router.delete("/conversations/{conversation_id}/entries/{entry_id}/label")
+async def clear_node_label_route(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    entry_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    """清除节点书签。"""
+    store = await _node_session_store(db, workspace_id, conversation_id)
+    try:
+        store.set_entry_label(entry_id, "")
+    except KeyError as exc:
+        raise AppError(404, "entry_not_found", f"entry {entry_id} not found") from exc
+    return {"entry_id": entry_id, "label": ""}
+
+
+@router.post("/conversations/{conversation_id}/session-info", status_code=201)
+async def create_session_info_route(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    payload: SessionInfoRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """写入命名节点（会话/里程碑）。
+
+    节点挂到 ``parent_entry_id`` 下；未指定时挂到当前活跃节点（空树则作为根节点）。
+    该节点只用于命名与导航，不移动活跃游标，也不进入模型上下文。
+    """
+    store = await _node_session_store(db, workspace_id, conversation_id, create=True)
+    try:
+        entry = store.append_session_info(
+            title=payload.title,
+            description=payload.description,
+            parent_id=payload.parent_entry_id,
+        )
+    except KeyError as exc:
+        raise AppError(404, "entry_not_found", str(exc)) from exc
+    except ValueError as exc:
+        raise AppError(400, "invalid_session_info", str(exc)) from exc
+    return {
+        "id": entry.id,
+        "parent_id": entry.parent_id,
+        "kind": entry.kind,
+        "title": str(entry.payload.get("title") or ""),
+        "description": str(entry.payload.get("description") or ""),
+        "label": store.entry_label(entry.id),
+        "created_at": entry.created_at,
+        "active_entry_id": store.tree.leaf_id,
+    }
 
 
 @router.post("/conversations/{conversation_id}/approve-plan")
@@ -440,20 +603,19 @@ async def compact_conversation_route(
 async def export_conversation_route(
     workspace_id: uuid.UUID,
     conversation_id: uuid.UUID,
-    fmt: Literal["md", "json"] = Query(default="md"),
+    fmt: Literal["md", "json", "html"] = Query(default="md"),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """导出整段对话（md 或 json）。"""
+    """导出整段对话（md / json / 自包含 html）。"""
     await workspace_service.get_workspace(db, workspace_id)
     content, media_type = await chat_service.export_conversation(
         db, workspace_id, conversation_id, fmt=fmt
     )
+    filename = _safe_export_filename(conversation_id, fmt)
     return Response(
         content=content,
         media_type=f"{media_type}; charset=utf-8",
-        headers={
-            "Content-Disposition": f'attachment; filename="conversation-{conversation_id}.{fmt}"'
-        },
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 
