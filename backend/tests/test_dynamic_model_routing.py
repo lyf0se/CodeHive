@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -16,6 +17,7 @@ import pytest
 from app.ai.gateway import LLMGateway
 from app.ai.runtime import (
     AIConfig,
+    LLMProfile,
     normalize_model_route_fallback,
     normalize_model_route_rules,
     parse_model_route_fallback,
@@ -25,10 +27,22 @@ from app.ai.runtime import (
     reset_route_state,
     resolve_route,
     route_state_session_key,
+    route_state_snapshot,
     serialize_route_config,
 )
-from app.ai.stream import HttpModelProvider
-from app.ai.types import AgentMessage, LLMMessage, StreamEnd
+from app.ai.stream import HttpModelProvider, ModelProvider
+from app.ai.types import (
+    AgentMessage,
+    LLMMessage,
+    StreamEnd,
+    StreamError,
+    StreamStart,
+    TextDelta,
+    Usage,
+)
+from app.agent.cache.provider import CacheWarmingProvider
+from app.agent.cache.warmer import SessionCacheManager
+from app.agent.compaction.compaction import summarize
 from app.agent.loop import run_agent_loop
 from app.agent.tools.base import ToolRegistry
 
@@ -519,3 +533,574 @@ async def test_real_loop_retry_uses_fallback_model(
         pass
     # 第一次请求主模型失败 429，loop 自动重试后第二次请求走降级模型。
     assert payload_models == ["chat-model", "fallback-model"]
+
+
+def test_reason_none_does_not_override_role_models() -> None:
+    """S4-P1-12：reason=None 时不得套用 model_route_rules/fallback，保持 role_models 向后兼容。"""
+    cfg = _config(
+        role_models={
+            "chat": "chat-model",
+            "compaction": "compact-model",
+            "memory_extract": "mem-model",
+            "test_generation": "test-model",
+        },
+        model_route_rules={
+            "user": "user-override",
+            "retry": "retry-override",
+        },
+        model_route_fallback={"retry": "fallback-model"},
+    )
+    key = route_state_session_key("legacy-s")
+    record_route_failure(key)
+
+    for role, expected in (
+        ("memory_extract", "mem-model"),
+        ("compaction", "compact-model"),
+        ("test_generation", "test-model"),
+    ):
+        model, meta = resolve_route(cfg, role=role, reason=None, session_id="legacy-s")
+        assert model == expected
+        assert meta == {
+            "route_reason": "",
+            "routed_model": expected,
+            "fallback_used": False,
+        }
+        assert LLMGateway(cfg).model_for(role) == expected
+        assert HttpModelProvider(cfg).model_for(role) == expected
+
+
+def test_cross_provider_and_cross_profile_targets_are_rejected() -> None:
+    """S4-P0-9：跨 Provider/Profile 路由目标必须回退并标记元数据，防止错用凭据与协议。"""
+    p_deepseek = LLMProfile(
+        id="p-ds",
+        name="DeepSeek",
+        provider="deepseek",
+        base_url="https://api.deepseek.com",
+        model="deepseek-chat",
+        models=("deepseek-chat", "deepseek-reasoner"),
+    )
+    p_anthropic = LLMProfile(
+        id="p-ant",
+        name="Anthropic",
+        provider="anthropic",
+        base_url="https://api.anthropic.com",
+        model="claude-sonnet-4-20250514",
+        models=("claude-sonnet-4-20250514", "claude-3-5-haiku-20241022"),
+        protocol="anthropic",
+    )
+    cfg = _config(
+        llm_provider="deepseek",
+        llm_base_url="https://api.deepseek.com",
+        llm_model="deepseek-chat",
+        llm_profile_id="p-ds",
+        llm_profiles=(p_deepseek, p_anthropic),
+        role_models={"chat": "deepseek-chat"},
+        model_route_rules={
+            "user": "claude-sonnet-4-20250514",
+            "tool_continuation": "p-ant::claude-3-5-haiku-20241022",
+            "compaction": "p-ds::deepseek-reasoner",
+        },
+        model_route_fallback={"retry": "claude-sonnet-4-20250514"},
+    )
+
+    # 跨 provider 模型与跨 profile 前缀均被拒绝并回退到当前活跃模型。
+    m_user, meta_user = resolve_route(cfg, role="chat", reason="user", session_id="s-own")
+    assert m_user == "deepseek-chat"
+    assert meta_user["route_rejected"] is True
+    assert meta_user["rejected_model"] == "claude-sonnet-4-20250514"
+
+    m_tool, meta_tool = resolve_route(
+        cfg, role="chat", reason="tool_continuation", session_id="s-own"
+    )
+    assert m_tool == "deepseek-chat"
+    assert meta_tool["route_rejected"] is True
+    assert meta_tool["rejected_model"] == "p-ant::claude-3-5-haiku-20241022"
+
+    # 同 profile 前缀剥离后允许使用归属模型，且不产生拒绝标记。
+    m_compact, meta_compact = resolve_route(
+        cfg, role="chat", reason="compaction", session_id="s-own"
+    )
+    assert m_compact == "deepseek-reasoner"
+    assert "route_rejected" not in meta_compact
+
+    # 跨 provider 的 retry 降级目标同样被拒绝。
+    record_route_failure(route_state_session_key("s-own"))
+    m_retry, meta_retry = resolve_route(cfg, role="chat", reason="retry", session_id="s-own")
+    assert m_retry == "deepseek-chat"
+    assert meta_retry["fallback_used"] is False
+    assert meta_retry["route_rejected"] is True
+
+    # 无多套餐时，已知预设 provider（如 anthropic）也不允许路由到跨预设模型。
+    ant_only = _config(
+        llm_provider="anthropic",
+        llm_base_url="https://api.anthropic.com",
+        llm_model="claude-sonnet-4-20250514",
+        llm_protocol="anthropic",
+        role_models={},
+        model_route_rules={"user": "gpt-4o"},
+    )
+    m_ant, meta_ant = resolve_route(ant_only, role="chat", reason="user")
+    assert m_ant == "claude-sonnet-4-20250514"
+    assert meta_ant["route_rejected"] is True
+
+
+def test_boolean_fallback_flag_does_not_shadow_updated_config() -> None:
+    """S4-P1-13：_route_fallbacks 仅存布尔激活位，配置更换新降级模型后立即生效。"""
+    key = route_state_session_key("cfg-refresh")
+    record_route_failure(key)
+
+    cfg_v1 = _config(model_route_fallback={"retry": "fallback-v1"})
+    m1, meta1 = resolve_route(cfg_v1, role="chat", reason="retry", session_id="cfg-refresh")
+    assert m1 == "fallback-v1"
+    assert meta1["fallback_used"] is True
+
+    cfg_v2 = _config(model_route_fallback={"retry": "fallback-v2"})
+    m2, meta2 = resolve_route(cfg_v2, role="chat", reason="retry", session_id="cfg-refresh")
+    assert m2 == "fallback-v2"
+    assert meta2["fallback_used"] is True
+
+
+@pytest.mark.asyncio
+async def test_empty_session_id_does_not_share_or_persist_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S4-P1-13：空 session_id 不得共享 session:default，也不累积跨请求状态。"""
+    assert route_state_session_key("") == ""
+    assert route_state_session_key("   ") == ""
+    record_route_failure(route_state_session_key(""))
+    assert route_state_snapshot("") == (0, False)
+
+    class Fail429:
+        status_code = 429
+        text = '{"error":{"message":"rate limited"}}'
+
+    class Ok200:
+        status_code = 200
+        text = ""
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            }
+
+    seen_models: list[str] = []
+
+    async def fake_post(url: str, headers: dict[str, str], payload: dict[str, Any]):
+        seen_models.append(payload["model"])
+        return Fail429() if len(seen_models) == 1 else Ok200()
+
+    monkeypatch.setattr("app.ai.gateway._post_chat", fake_post)
+    cfg = _config(model_route_fallback={"retry": "fallback-model"})
+    gw = LLMGateway(cfg)
+
+    with pytest.raises(Exception):
+        await gw.complete([{"role": "user", "content": "hi"}], role="chat", reason="retry")
+    res = await gw.complete([{"role": "user", "content": "hi"}], role="chat", reason="retry")
+    # 空 session_id 的两次独立请求互不影响，第二次仍使用主模型。
+    assert seen_models == ["chat-model", "chat-model"]
+    assert res.route_metadata["fallback_used"] is False
+
+
+@pytest.mark.asyncio
+async def test_upgrade_on_success_restores_primary_after_retry_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S4-P1-13：开启 upgrade_on_success 且 retry 降级成功后，下次请求升回主模型。"""
+    sent_models: list[str] = []
+
+    class _FakeResp:
+        headers: dict[str, str] = {}
+
+        def __init__(self, status_code: int, lines: list[str]) -> None:
+            self.status_code = status_code
+            self._lines = lines
+
+        async def aread(self) -> bytes:
+            return b'{"error":{"message":"rate limit"}}'
+
+        def aiter_lines(self):
+            async def _it():
+                for line in self._lines:
+                    yield line
+
+            return _it()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    class _FakeClient:
+        def stream(self, _m: str, _u: str, headers: dict, json: dict):
+            sent_models.append(json["model"])
+            if len(sent_models) == 1:
+                return _FakeResp(429, [])
+            return _FakeResp(
+                200,
+                [
+                    "data: " + json_dumps_chunk("ok"),
+                    "data: [DONE]",
+                ],
+            )
+
+    def json_dumps_chunk(text: str) -> str:
+        return json.dumps({"choices": [{"delta": {"content": text}}]})
+
+    monkeypatch.setattr("app.ai.stream.get_http_client", lambda: _FakeClient())
+    cfg = _config(
+        model_route_fallback={"retry": "fallback-model"},
+        upgrade_on_success=True,
+    )
+    provider = HttpModelProvider(cfg)
+
+    # 第 1 次 retry 429 失败 -> 激活降级。
+    evs1 = [
+        e
+        async for e in provider.stream(
+            [LLMMessage(role="user", content="1")],
+            role="chat",
+            reason="retry",
+            session_id="up-s",
+        )
+    ]
+    assert any(isinstance(e, StreamError) and e.retryable for e in evs1)
+
+    # 第 2 次 retry 走降级并完整结束 -> upgrade_on_success 清理降级状态。
+    evs2 = [
+        e
+        async for e in provider.stream(
+            [LLMMessage(role="user", content="2")],
+            role="chat",
+            reason="retry",
+            session_id="up-s",
+        )
+    ]
+    assert [e for e in evs2 if isinstance(e, StreamEnd)][0].message.metadata[
+        "fallback_used"
+    ] is True
+
+    # 第 3 次 retry 升级回主模型。
+    evs3 = [
+        e
+        async for e in provider.stream(
+            [LLMMessage(role="user", content="3")],
+            role="chat",
+            reason="retry",
+            session_id="up-s",
+        )
+    ]
+    assert [e for e in evs3 if isinstance(e, StreamEnd)][0].message.metadata[
+        "fallback_used"
+    ] is False
+    assert sent_models == ["chat-model", "fallback-model", "chat-model"]
+
+
+@pytest.mark.asyncio
+async def test_only_retryable_failures_and_complete_streams_update_route_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S4-P1-13：非可重试错误不触发降级；流内可重试错误触发降级；中断/错误流不记成功。"""
+    import httpx
+
+    scenario = {"mode": "http_400"}
+
+    class _StreamResp:
+        headers: dict[str, str] = {}
+
+        def __init__(self, status_code: int, body: bytes, lines: list[str]) -> None:
+            self.status_code = status_code
+            self._body = body
+            self._lines = lines
+
+        async def aread(self) -> bytes:
+            return self._body
+
+        def aiter_lines(self):
+            async def _it():
+                for line in self._lines:
+                    yield line
+
+            return _it()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    class _Client:
+        def stream(self, *_args: object, **_kwargs: object):
+            mode = scenario["mode"]
+            if mode == "http_400":
+                return _StreamResp(400, b'{"error":{"message":"bad request"}}', [])
+            if mode == "quota_429":
+                return _StreamResp(429, b'{"error":{"message":"insufficient_quota"}}', [])
+            if mode == "sse_overload":
+                return _StreamResp(
+                    200,
+                    b"",
+                    [
+                        "data: "
+                        + json.dumps(
+                            {
+                                "type": "error",
+                                "error": {
+                                    "type": "overloaded_error",
+                                    "message": "Overloaded",
+                                },
+                            }
+                        )
+                    ],
+                )
+            if mode == "timeout":
+                raise httpx.ReadTimeout("read timed out")
+            return _StreamResp(
+                200,
+                b"",
+                [
+                    "data: " + json.dumps({"choices": [{"delta": {"content": "hi"}}]}),
+                    "data: [DONE]",
+                ],
+            )
+
+    monkeypatch.setattr("app.ai.stream.get_http_client", lambda: _Client())
+
+    # 1) 不可重试 400 与账单配额 429 不得记为路由失败。
+    cfg = _config(model_route_fallback={"retry": "fallback-model"})
+    provider = HttpModelProvider(cfg)
+    for mode in ("http_400", "quota_429"):
+        scenario["mode"] = mode
+        evs = [
+            e
+            async for e in provider.stream(
+                [LLMMessage(role="user", content="x")],
+                role="chat",
+                reason="retry",
+                session_id="non-retryable-s",
+            )
+        ]
+        assert any(isinstance(e, StreamError) and not e.retryable for e in evs)
+        assert route_state_snapshot(route_state_session_key("non-retryable-s")) == (0, False)
+
+    # 2) 流内可重试错误（Anthropic overloaded_error）必须记录失败并激活降级。
+    ant_cfg = _config(
+        llm_provider="anthropic",
+        llm_base_url="https://api.anthropic.com",
+        llm_model="claude-sonnet-4-5",
+        llm_protocol="anthropic",
+        role_models={"chat": "claude-sonnet-4-5"},
+        model_route_fallback={"retry": "claude-haiku-4-5"},
+    )
+    scenario["mode"] = "sse_overload"
+    evs_sse = [
+        e
+        async for e in HttpModelProvider(ant_cfg).stream(
+            [LLMMessage(role="user", content="x")],
+            role="chat",
+            reason="retry",
+            session_id="sse-err-s",
+        )
+    ]
+    assert any(isinstance(e, StreamError) and e.retryable for e in evs_sse)
+    assert route_state_snapshot(route_state_session_key("sse-err-s")) == (1, True)
+
+    # 3) 中断流（aborted）不得清除已有降级状态；完整正常结束才清除。
+    abort_ev = asyncio.Event()
+    abort_ev.set()
+    scenario["mode"] = "ok"
+    evs_abort = [
+        e
+        async for e in HttpModelProvider(ant_cfg).stream(
+            [LLMMessage(role="user", content="x")],
+            role="chat",
+            reason="user",
+            session_id="sse-err-s",
+            abort_event=abort_ev,
+        )
+    ]
+    assert [e for e in evs_abort if isinstance(e, StreamEnd)][0].stop_reason == "aborted"
+    assert route_state_snapshot(route_state_session_key("sse-err-s")) == (1, True)
+
+    # 4) 传输超时必须记为可重试失败。
+    scenario["mode"] = "timeout"
+    evs_to = [
+        e
+        async for e in provider.stream(
+            [LLMMessage(role="user", content="x")],
+            role="chat",
+            reason="retry",
+            session_id="timeout-s",
+        )
+    ]
+    assert any(isinstance(e, StreamError) and e.retryable for e in evs_to)
+    assert route_state_snapshot(route_state_session_key("timeout-s")) == (1, True)
+
+    # 5) 完整正常 user 流结束才清理状态。
+    scenario["mode"] = "ok"
+    evs_ok = [
+        e
+        async for e in provider.stream(
+            [LLMMessage(role="user", content="x")],
+            role="chat",
+            reason="user",
+            session_id="timeout-s",
+        )
+    ]
+    assert [e for e in evs_ok if isinstance(e, StreamEnd)][0].stop_reason == "stop"
+    assert route_state_snapshot(route_state_session_key("timeout-s")) == (0, False)
+
+
+@pytest.mark.asyncio
+async def test_cache_warming_provider_end_to_end_dynamic_routing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S4-P0-7：CacheWarmingProvider 包装 HttpModelProvider 端到端透传动态路由与预热模型对齐。"""
+    sent_payloads: list[dict[str, Any]] = []
+
+    class _FakeResp:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        async def aread(self) -> bytes:
+            return b""
+
+        def aiter_lines(self):
+            lines = [
+                "data: "
+                + json.dumps(
+                    {
+                        "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 2000, "completion_tokens": 5},
+                    }
+                ),
+                "data: [DONE]",
+            ]
+
+            async def _it():
+                for line in lines:
+                    yield line
+
+            return _it()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    class _FakeClient:
+        def stream(self, _m: str, _u: str, headers: dict, json: dict):
+            sent_payloads.append(json)
+            return _FakeResp()
+
+    monkeypatch.setattr("app.ai.stream.get_http_client", lambda: _FakeClient())
+    cfg = _config(
+        model_route_rules={
+            "user": "user-model",
+            "tool_continuation": "tool-model",
+        }
+    )
+    inner = HttpModelProvider(cfg)
+    manager = SessionCacheManager("cache-route-s")
+    recorded: list[Any] = []
+    orig_record = manager.record_request
+
+    def capture_record(req: Any, usage: Any) -> None:
+        recorded.append(req)
+        orig_record(req, usage)
+
+    monkeypatch.setattr(manager, "record_request", capture_record)
+    wrapped = CacheWarmingProvider(inner, conversation_id="cache-route-s", manager=manager)
+
+    assert wrapped.model_for("chat", reason="tool_continuation") == "tool-model"
+    assert wrapped.route_for("chat", reason="tool_continuation")[0] == "tool-model"
+    assert wrapped.capabilities_for("chat", model="tool-model").context_window > 0
+
+    events = [
+        ev
+        async for ev in wrapped.stream(
+            [LLMMessage(role="user", content="hi")],
+            role="chat",
+            reason="tool_continuation",
+            session_id="cache-route-s",
+            round_index=2,
+        )
+    ]
+    end = [e for e in events if isinstance(e, StreamEnd)][0]
+    assert end.message.metadata["routed_model"] == "tool-model"
+    assert sent_payloads[0]["model"] == "tool-model"
+    assert len(recorded) == 1
+    assert recorded[0].model_key == "custom/tool-model"
+
+    # 预热重放同样必须按实际路由模型请求，而非写死主模型。
+    replay_events = [ev async for ev in recorded[0].replay(recorded[0], asyncio.Event())]
+    assert any(isinstance(e, StreamEnd) for e in replay_events)
+    assert sent_payloads[1]["model"] == "tool-model"
+    assert sent_payloads[1]["max_tokens"] == 1
+
+
+@pytest.mark.asyncio
+async def test_cache_warming_provider_fallback_for_legacy_inner_and_compaction_reason() -> None:
+    """S4-P0-7 & S4-P0-9：无 route_for 的旧 Provider 回退及 compaction 显式传 reason。"""
+
+    class LegacyProvider(ModelProvider):
+        def model_for(self, role: str | None = None) -> str:
+            return "legacy-role-model" if role == "chat" else "legacy-default"
+
+        async def stream(
+            self,
+            messages: Sequence[LLMMessage],
+            *,
+            system_prompt: str = "",
+            tools: Sequence[dict[str, Any]] | None = None,
+            tool_choice: str | None = "auto",
+            temperature: float | None = 0.0,
+            max_tokens: int | None = None,
+            role: str | None = "chat",
+            abort_event: asyncio.Event | None = None,
+            thinking_level: str | None = None,
+        ):
+            yield StreamStart(model="legacy-role-model")
+            yield TextDelta(delta="ok")
+            yield StreamEnd(
+                message=AgentMessage.assistant(text="ok"),
+                usage=Usage(input_tokens=10, output_tokens=2),
+                stop_reason="stop",
+                model="legacy-role-model",
+            )
+
+    wrapped = CacheWarmingProvider(
+        LegacyProvider(),
+        conversation_id="legacy-wrap",
+        manager=SessionCacheManager("legacy-wrap"),
+    )
+    model, meta = wrapped.route_for("chat", reason="user", session_id="legacy-wrap")
+    assert model == "legacy-role-model"
+    assert meta == {}
+    evs = [
+        e
+        async for e in wrapped.stream(
+            [LLMMessage(role="user", content="hi")],
+            role="chat",
+            reason="user",
+            session_id="legacy-wrap",
+        )
+    ]
+    assert any(isinstance(e, StreamEnd) for e in evs)
+
+    # compaction.summarize 显式传入 reason="compaction"
+    captured_complete: dict[str, Any] = {}
+
+    class FakeGateway:
+        async def complete(self, messages, **kwargs):
+            captured_complete.update(kwargs)
+            return type("Res", (), {"content": "summary"})()
+
+    msg = AgentMessage.user("hello world")
+    res = await summarize(FakeGateway(), "", [msg], session_id="comp-s")
+    assert res.text == "summary"
+    assert captured_complete["role"] == "compaction"
+    assert captured_complete["reason"] == "compaction"
+    assert captured_complete["session_id"] == "comp-s"
