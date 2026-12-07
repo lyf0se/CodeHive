@@ -13,12 +13,14 @@ v3 必需字段，不立即改写磁盘；下一次追加节点时再把 header 
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import threading
 import time
 import uuid
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +34,26 @@ logger = logging.getLogger(__name__)
 # 补齐，并在下一次追加时写回为 v3。
 HEADER_TYPE = "session_header"
 HEADER_VERSION = 3
-HEADER_REQUIRED_FIELDS = ("version", "created_at", "conversation_id", "workspace_id")
+HEADER_REQUIRED_FIELDS = ("type", "version", "created_at", "conversation_id", "workspace_id")
+
+# 进程级按规范路径索引的路径锁：同一会话文件被多个 store 实例并发读写/迁移时串行化。
+_PATH_LOCKS: weakref.WeakValueDictionary[Path, threading.RLock] = weakref.WeakValueDictionary()
+_PATH_LOCKS_GUARD = threading.Lock()
+
+
+def _store_path_lock(path: Path) -> threading.RLock:
+    resolved = Path(path).resolve()
+    with _PATH_LOCKS_GUARD:
+        lock = _PATH_LOCKS.get(resolved)
+        if lock is None:
+            lock = threading.RLock()
+            _PATH_LOCKS[resolved] = lock
+        return lock
+
+
+def _sanitize_utf8_text(text: str) -> str:
+    """清洗孤立 UTF-16 代理字符，避免写盘或后续读取编码失败。"""
+    return text.encode("utf-8", errors="replace").decode("utf-8")
 
 
 def _is_header_record(data: Any) -> bool:
@@ -68,7 +89,7 @@ class JsonlSessionStore:
     ) -> None:
         self.path = Path(path)
         self.session_id = session_id or self.path.stem
-        self._lock = threading.RLock()
+        self._lock = _store_path_lock(self.path)
         self.tree = SessionTree(session_id=self.session_id)
         # Header 在内存中的权威副本；对外返回真实版本 3 视图。
         self._header: dict[str, Any] = {}
@@ -119,21 +140,31 @@ class JsonlSessionStore:
             created_at_value = 0.0
         if created_at_value <= 0:
             created_at_value = first_entry_created_at or self._default_created_at()
-        return {
-            "type": HEADER_TYPE,
-            # 已知版本最高到 3；未来版本保留原版本号，避免只读端降级。
-            "version": max(raw_version, HEADER_VERSION),
-            "session_id": str(source.get("session_id") or self.session_id),
-            "conversation_id": str(
-                source.get("conversation_id") or self._provided_conversation_id or self.session_id
-            ),
-            "workspace_id": str(source.get("workspace_id") or self._provided_workspace_id or ""),
-            "created_at": created_at_value,
-        }
+        built: dict[str, Any] = dict(source) if raw_version > HEADER_VERSION else {}
+        built.update(
+            {
+                "type": HEADER_TYPE,
+                # 已知版本最高到 3；未来版本保留原版本号与未知字段，避免只读端降级丢字段。
+                "version": max(raw_version, HEADER_VERSION),
+                "session_id": str(source.get("session_id") or self.session_id),
+                "conversation_id": str(
+                    source.get("conversation_id")
+                    or self._provided_conversation_id
+                    or self.session_id
+                ),
+                "workspace_id": str(
+                    source.get("workspace_id") or self._provided_workspace_id or ""
+                ),
+                "created_at": created_at_value,
+            }
+        )
+        return built
 
     def _header_requires_rewrite(self, raw: dict[str, Any] | None) -> bool:
-        """判断磁盘 header 是否需要写回 v3（旧版本或必需字段缺失）。"""
+        """判断磁盘 header 是否需要写回 v3（类型、版本、必需字段或空 workspace_id 补写）。"""
         if not isinstance(raw, dict):
+            return True
+        if raw.get("type") != HEADER_TYPE:
             return True
         try:
             version = int(raw.get("version") or 0)
@@ -141,7 +172,20 @@ class JsonlSessionStore:
             version = 0
         if version < HEADER_VERSION:
             return True
-        return any(field not in raw for field in HEADER_REQUIRED_FIELDS)
+        if any(field not in raw for field in HEADER_REQUIRED_FIELDS):
+            return True
+        if not str(raw.get("session_id") or "").strip():
+            return True
+        if not str(raw.get("conversation_id") or "").strip():
+            return True
+        try:
+            if float(raw.get("created_at") or 0) <= 0:
+                return True
+        except (TypeError, ValueError):
+            return True
+        if not str(raw.get("workspace_id") or "").strip() and bool(self._provided_workspace_id):
+            return True
+        return False
 
     def _load_existing(self) -> None:
         with self._lock:
@@ -221,35 +265,52 @@ class JsonlSessionStore:
                 self._header_persisted = True
                 self._header_needs_rewrite = self._header_requires_rewrite(raw_header)
 
-    def _rewrite_with_header_v3(self) -> None:
-        """在不丢节点的前提下把磁盘文件重写为首行 v3 header。
-
-        采用“同目录临时文件 + ``os.replace``”原子替换，避免迁移过程中崩溃
-        留下半截文件；迁移只在追加路径发生，且受实例锁保护。
-        """
-        kept_lines: list[str] = []
-        if self.path.is_file():
-            for raw_line in self.path.read_text(encoding="utf-8", errors="replace").splitlines():
+    def _disk_header_state(self) -> tuple[dict[str, Any] | None, bool]:
+        """持锁探测磁盘首条有效记录，防止并发场景下覆盖已迁好的 v3 文件。"""
+        if not self.path.is_file() or self.path.stat().st_size <= 0:
+            return None, False
+        with self.path.open("r", encoding="utf-8", errors="replace") as fp:
+            for raw_line in fp:
                 line = raw_line.strip()
                 if not line:
                     continue
                 try:
                     data = json.loads(line)
                 except json.JSONDecodeError:
-                    kept_lines.append(raw_line)
-                    continue
+                    return None, True
                 if _is_header_record(data):
-                    continue
-                kept_lines.append(raw_line)
-        header_line = json.dumps(self._header, ensure_ascii=False)
+                    return data, True
+                return None, True
+        return None, False
+
+    def _rewrite_with_header_v3(self) -> None:
+        """流式逐行迁移：在不丢节点的前提下把磁盘文件重写为首行 v3 header。
+
+        采用“逐行流式拷贝到同目录临时文件 + ``os.replace``”原子替换，
+        避免整文件加载入内存，并在迁移前先确保句柄关闭（兼容 Windows）。
+        """
+        header_line = _sanitize_utf8_text(json.dumps(self._header, ensure_ascii=False))
         temp_path = self.path.with_name(f"{self.path.name}.{uuid.uuid4().hex}.tmp")
         try:
-            with temp_path.open("w", encoding="utf-8", newline="\n") as fp:
-                fp.write(header_line + "\n")
-                for line in kept_lines:
-                    fp.write(line + "\n")
-                fp.flush()
-                os.fsync(fp.fileno())
+            with temp_path.open("w", encoding="utf-8", newline="\n") as out_fp:
+                out_fp.write(header_line + "\n")
+                if self.path.is_file():
+                    with self.path.open("r", encoding="utf-8", errors="replace") as in_fp:
+                        for raw_line in in_fp:
+                            clean_line = raw_line.rstrip("\r\n")
+                            stripped = clean_line.strip()
+                            if not stripped:
+                                continue
+                            try:
+                                data = json.loads(stripped)
+                            except json.JSONDecodeError:
+                                out_fp.write(_sanitize_utf8_text(clean_line) + "\n")
+                                continue
+                            if _is_header_record(data):
+                                continue
+                            out_fp.write(_sanitize_utf8_text(clean_line) + "\n")
+                out_fp.flush()
+                os.fsync(out_fp.fileno())
             os.replace(temp_path, self.path)
         finally:
             if temp_path.exists():
@@ -261,23 +322,46 @@ class JsonlSessionStore:
         self._header_needs_rewrite = False
 
     def _ensure_header_on_disk(self) -> None:
-        """保证磁盘首行为 v3 header（新文件首写或旧文件迁移）。"""
+        """保证磁盘首行为 v3 header（重写前持锁复检磁盘首行，避免覆盖并发新节点）。"""
         if self._header_persisted and not self._header_needs_rewrite:
             return
-        if not self.path.is_file() or self.path.stat().st_size <= 0:
+        disk_header, has_content = self._disk_header_state()
+        if not has_content:
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            header_line = _sanitize_utf8_text(json.dumps(self._header, ensure_ascii=False))
             with self.path.open("w", encoding="utf-8", newline="\n") as fp:
-                fp.write(json.dumps(self._header, ensure_ascii=False) + "\n")
+                fp.write(header_line + "\n")
                 fp.flush()
                 os.fsync(fp.fileno())
             self._header_persisted = True
             self._header_needs_rewrite = False
             return
+        if disk_header is not None and not self._header_requires_rewrite(disk_header):
+            self._header = self._build_header(disk_header, first_entry_created_at=None)
+            self._header_persisted = True
+            self._header_needs_rewrite = False
+            return
+        if disk_header is not None:
+            self._header = self._build_header(disk_header, first_entry_created_at=None)
         self._rewrite_with_header_v3()
 
     # ------------------------------------------------------------------
-    # 节点写入
+    # 节点写入（先落盘再提交内存树，写入异常时回滚内存变更）
     # ------------------------------------------------------------------
+    def _persist_tree_append(self, fn: Any) -> SessionEntry:
+        with self._lock:
+            prev_len = len(self.tree._entries)
+            prev_leaf = self.tree._leaf_id
+            entry = fn()
+            try:
+                self._write_line(entry)
+            except BaseException:
+                del self.tree._entries[prev_len:]
+                self.tree._by_id.pop(entry.id, None)
+                self.tree._leaf_id = prev_leaf
+                raise
+            return entry
+
     def append(
         self,
         kind: EntryKind,
@@ -286,16 +370,14 @@ class JsonlSessionStore:
         parent_id: str | None = None,
         entry_id: str | None = None,
     ) -> SessionEntry:
-        with self._lock:
-            entry = self.tree.append(kind, payload, parent_id=parent_id, entry_id=entry_id)
-            self._write_line(entry)
-            return entry
+        return self._persist_tree_append(
+            lambda: self.tree.append(kind, payload, parent_id=parent_id, entry_id=entry_id)
+        )
 
     def append_message(self, message: Any, *, parent_id: str | None = None) -> SessionEntry:
-        with self._lock:
-            entry = self.tree.append_message(message, parent_id=parent_id)
-            self._write_line(entry)
-            return entry
+        return self._persist_tree_append(
+            lambda: self.tree.append_message(message, parent_id=parent_id)
+        )
 
     def append_compaction(
         self,
@@ -306,16 +388,15 @@ class JsonlSessionStore:
         file_ops: dict[str, Any] | None = None,
         parent_id: str | None = None,
     ) -> SessionEntry:
-        with self._lock:
-            entry = self.tree.append_compaction(
+        return self._persist_tree_append(
+            lambda: self.tree.append_compaction(
                 summary=summary,
                 first_kept_entry_id=first_kept_entry_id,
                 tokens_before=tokens_before,
                 file_ops=file_ops,
                 parent_id=parent_id,
             )
-            self._write_line(entry)
-            return entry
+        )
 
     def append_context_edit(
         self,
@@ -325,14 +406,13 @@ class JsonlSessionStore:
         parent_id: str | None = None,
     ) -> SessionEntry:
         """持久化一条 append-only 上下文编辑（``replacement=None`` 表示省略）。"""
-        with self._lock:
-            entry = self.tree.append_context_edit(
+        return self._persist_tree_append(
+            lambda: self.tree.append_context_edit(
                 target_message_id=target_message_id,
                 replacement=replacement,
                 parent_id=parent_id,
             )
-            self._write_line(entry)
-            return entry
+        )
 
     def append_session_info(
         self,
@@ -342,25 +422,52 @@ class JsonlSessionStore:
         parent_id: str | None = None,
     ) -> SessionEntry:
         """追加命名节点（会话/里程碑），返回新节点。"""
-        with self._lock:
-            entry = self.tree.append_session_info(
+        return self._persist_tree_append(
+            lambda: self.tree.append_session_info(
                 title=title, description=description, parent_id=parent_id
             )
-            self._write_line(entry)
-            return entry
+        )
+
+    async def aappend_session_info(
+        self,
+        *,
+        title: Any,
+        description: Any = "",
+        parent_id: str | None = None,
+    ) -> SessionEntry:
+        """异步写入命名节点：将可能触发 fsync 的磁盘迁移卸载到工作线程。"""
+        return await asyncio.to_thread(
+            self.append_session_info,
+            title=title,
+            description=description,
+            parent_id=parent_id,
+        )
 
     # ------------------------------------------------------------------
     # 节点书签
     # ------------------------------------------------------------------
     def set_entry_label(self, entry_id: str, label: Any) -> str:
-        """设置或清除节点书签；``label`` 为空表示清除。返回规范化后的标签。"""
+        """设置或清除节点书签；``label`` 为空表示清除。先落盘再提交内存状态。"""
         with self._lock:
             target = str(entry_id or "")
             if not self.tree.has_entry(target):
                 raise KeyError(f"entry not found: {target}")
+            had_prev = target in self.tree._labels
+            prev_val = self.tree._labels.get(target)
             record = self.tree.append_label_record(target, label)
-            self._write_line(record)
+            try:
+                self._write_line(record)
+            except BaseException:
+                if had_prev:
+                    self.tree._labels[target] = prev_val  # type: ignore[assignment]
+                else:
+                    self.tree._labels.pop(target, None)
+                raise
             return self.tree.label_for(target)
+
+    async def aset_entry_label(self, entry_id: str, label: Any) -> str:
+        """异步写入节点书签，避免同步 fsync 阻塞事件循环。"""
+        return await asyncio.to_thread(self.set_entry_label, entry_id, label)
 
     def entry_label(self, entry_id: str) -> str:
         """读取节点当前书签（无书签返回空串）。"""
@@ -369,6 +476,7 @@ class JsonlSessionStore:
 
     def branch(self, target_entry_id: str | None) -> str | None:
         with self._lock:
+            prev_leaf = self.tree._leaf_id
             leaf = self.tree.branch(target_entry_id)
             cursor_entry = SessionEntry(
                 id=f"br-{uuid.uuid4().hex[:10]}",
@@ -377,12 +485,16 @@ class JsonlSessionStore:
                 kind="custom",
                 payload={"type": "branch_cursor", "target_entry_id": leaf},
             )
-            self._write_line(cursor_entry)
+            try:
+                self._write_line(cursor_entry)
+            except BaseException:
+                self.tree._leaf_id = prev_leaf
+                raise
             return leaf
 
     def _write_line(self, entry: SessionEntry) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        line = json.dumps(entry.to_dict(), ensure_ascii=False) + "\n"
+        line = _sanitize_utf8_text(json.dumps(entry.to_dict(), ensure_ascii=False)) + "\n"
         with self._lock:
             # 首次写入或旧版本迁移：先保证文件以 v3 header 开头，再追加节点。
             self._ensure_header_on_disk()
