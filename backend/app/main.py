@@ -11,7 +11,7 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 
@@ -21,7 +21,7 @@ from app.core.auth import require_api_token
 from app.core.config import settings
 from app.core.db import dispose_db, init_db
 from app.core.errors import AppError, app_error_handler, unhandled_error_handler
-from app.core.logging import configure_logging
+from app.core.logging import configure_logging, record_unhandled_exception
 from app.core.request_log import log_requests
 
 logger = logging.getLogger(__name__)
@@ -122,6 +122,24 @@ async def lifespan(_: FastAPI):
     await dispose_db()
 
 
+async def _record_unhandled_error(request: Request, exc: Exception):
+    """记录未处理异常后保持原有 500 响应行为（#33）。
+
+    request.state.request_id 由 request_log 中间件写入；记录函数自身
+    不会抛异常，因此这里总能继续走原有错误响应。诊断报告端点在处理期间
+    会置位 suppress_crash_recording：报告生成失败不得再记成新崩溃，
+    否则会形成“失败 → 记录 → 继续失败”的递归恶化。
+    """
+    if not getattr(request.state, "suppress_crash_recording", False):
+        record_unhandled_exception(
+            exc,
+            method=request.method,
+            path=request.url.path,
+            request_id=getattr(request.state, "request_id", None),
+        )
+    return await unhandled_error_handler(request, exc)
+
+
 app = FastAPI(
     title=f"{settings.app_name} API",
     version=settings.app_version,
@@ -144,7 +162,7 @@ app.middleware("http")(log_requests)
 app.middleware("http")(require_api_token)
 
 app.add_exception_handler(AppError, app_error_handler)
-app.add_exception_handler(Exception, unhandled_error_handler)
+app.add_exception_handler(Exception, _record_unhandled_error)
 
 app.include_router(api_router, prefix=settings.api_prefix)
 app.include_router(harness_events.router)
