@@ -12,16 +12,30 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from app.ai.catalog import get_embedding_provider, get_llm_provider
 from app.core.config import settings
 
 DEFAULT_WEB_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch"
+
+# 审计 #28：按请求原因选择物理模型的合法原因集合。
+ModelRouteReason = Literal["user", "tool_continuation", "retry", "compaction", "classify"]
+MODEL_ROUTE_REASONS: frozenset[str] = frozenset(
+    {"user", "tool_continuation", "retry", "compaction", "classify"}
+)
+
+# 路由状态常驻进程内存（不写 DB）：有界 LRU，按 conversation/run key 隔离。
+_MAX_ROUTE_STATE_KEYS = 512
+_route_state_lock = threading.Lock()
+_route_failures: OrderedDict[str, int] = OrderedDict()
+_route_fallbacks: dict[str, str] = {}
 
 
 def normalize_web_fetch_url(raw_url: str | None) -> str:
@@ -312,6 +326,14 @@ class AIConfig:
     embedding_api_key: str
     embedding_dim: int
     role_models: dict[str, str] = field(default_factory=dict)
+    # 审计 #28：按请求原因覆写物理模型；空表示沿用 role_models / 默认模型。
+    model_route_rules: dict[str, str] = field(default_factory=dict)
+    # 审计 #28：仅 retry 支持降级；主模型连续失败达到阈值后于下一次请求生效。
+    model_route_fallback: dict[str, str] = field(default_factory=dict)
+    # 审计 #28：降级触发阈值（连续失败次数，默认 1）。
+    model_route_fallback_threshold: int = 1
+    # 审计 #28：失败后曾降级时，后续 user 消息在显式开启升级时才恢复主模型。
+    upgrade_on_success: bool = False
     # wire 协议：openai（/chat/completions）/ responses（/responses）/ anthropic（/messages）
     llm_protocol: str = "openai"
     # 模型目录元数据（CR·模型配置）：激活模型的上下文长度与输出上限；
@@ -433,7 +455,7 @@ def normalize_role_models(raw_map: dict[str, str] | None) -> dict[str, str]:
 
 
 def parse_role_models(raw: str) -> dict[str, str]:
-    """Parse the ``LLM_ROLE_MODELS`` JSON map; malformed input is ignored."""
+    """解析 ``LLM_ROLE_MODELS`` JSON；兼容包装了路由规则的复合格式。"""
     if not raw or not raw.strip():
         return {}
     try:
@@ -442,7 +464,246 @@ def parse_role_models(raw: str) -> dict[str, str]:
         return {}
     if not isinstance(payload, dict):
         return {}
+    # 审计 #28：复合格式用 ``role_models`` 承载角色映射，其余键为路由规则。
+    if "role_models" in payload and isinstance(payload["role_models"], dict):
+        return normalize_role_models(payload["role_models"])
     return normalize_role_models(payload)
+
+
+def normalize_model_route_rules(raw_map: dict[str, str] | None) -> dict[str, str]:
+    """规范化按原因的模型路由映射：仅接受合法原因与非空模型名。"""
+    if not isinstance(raw_map, dict):
+        return {}
+    cleaned: dict[str, str] = {}
+    for raw_reason, raw_model in raw_map.items():
+        if not isinstance(raw_reason, str) or not isinstance(raw_model, str):
+            continue
+        reason = raw_reason.strip().lower()[:64]
+        model = raw_model.strip()[:160]
+        if reason in MODEL_ROUTE_REASONS and model:
+            cleaned[reason] = model
+    return cleaned
+
+
+def normalize_model_route_fallback(raw_map: dict[str, str] | None) -> dict[str, str]:
+    """规范化降级模型映射：当前仅 ``retry`` 原因有效。"""
+    cleaned = normalize_model_route_rules(raw_map)
+    return {"retry": cleaned["retry"]} if "retry" in cleaned else {}
+
+
+def parse_model_route_rules(raw: str) -> dict[str, str]:
+    """解析 llm_role_models JSON 中可选的 ``model_route_rules`` 包装字段。"""
+    if not raw or not raw.strip():
+        return {}
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    return normalize_model_route_rules(payload.get("model_route_rules"))
+
+
+def parse_model_route_fallback(raw: str) -> dict[str, str]:
+    """解析 llm_role_models JSON 中可选的 ``model_route_fallback`` 包装字段。"""
+    if not raw or not raw.strip():
+        return {}
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    return normalize_model_route_fallback(payload.get("model_route_fallback"))
+
+
+def parse_model_route_threshold(raw: str) -> int:
+    """解析 llm_role_models JSON 中的降级阈值；非法值回退默认 1。"""
+    if not raw or not raw.strip():
+        return 1
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return 1
+    if not isinstance(payload, dict):
+        return 1
+    value = payload.get("model_route_fallback_threshold", 1)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 1
+    return max(1, min(100, value))
+
+
+def parse_upgrade_on_success(raw: str) -> bool:
+    """解析 llm_role_models JSON 中的升级开关；缺省为 False。"""
+    if not raw or not raw.strip():
+        return False
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    return bool(payload.get("upgrade_on_success", False))
+
+
+def serialize_route_config(
+    role_models: dict[str, str],
+    route_rules: dict[str, str],
+    route_fallback: dict[str, str],
+    *,
+    fallback_threshold: int = 1,
+    upgrade_on_success: bool = False,
+) -> str:
+    """把角色模型与路由配置序列化为同一 JSON 列，兼容旧的纯 role_models 格式。"""
+    roles = normalize_role_models(role_models)
+    rules = normalize_model_route_rules(route_rules)
+    fallback = normalize_model_route_fallback(route_fallback)
+    threshold = max(1, min(100, int(fallback_threshold or 1)))
+    upgrade = bool(upgrade_on_success)
+    if not rules and not fallback and threshold == 1 and not upgrade:
+        return json.dumps(roles, ensure_ascii=False) if roles else ""
+    payload: dict[str, Any] = {"role_models": roles}
+    if rules:
+        payload["model_route_rules"] = rules
+    if fallback:
+        payload["model_route_fallback"] = fallback
+    if threshold != 1:
+        payload["model_route_fallback_threshold"] = threshold
+    if upgrade:
+        payload["upgrade_on_success"] = True
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def _route_state_touch(key: str) -> None:
+    """把 key 移到 LRU 末端并在超限时淘汰最久未用项。"""
+    _route_failures.move_to_end(key)
+    while len(_route_failures) > _MAX_ROUTE_STATE_KEYS:
+        oldest, _ = _route_failures.popitem(last=False)
+        _route_fallbacks.pop(oldest, None)
+
+
+def route_state_snapshot(key: str) -> tuple[int, str]:
+    """读取会话/运行键的路由状态 ``(连续失败次数, 已激活降级模型)``。"""
+    with _route_state_lock:
+        if key not in _route_failures:
+            return 0, ""
+        _route_state_touch(key)
+        return _route_failures[key], _route_fallbacks.get(key, "")
+
+
+def record_route_failure(key: str, threshold: int = 1) -> None:
+    """记录主模型失败；达到阈值后标记下一次请求走降级模型。"""
+    with _route_state_lock:
+        count = _route_failures.get(key, 0) + 1
+        _route_failures[key] = count
+        _route_state_touch(key)
+        if count >= max(1, threshold):
+            _route_fallbacks[key] = _route_fallbacks.get(key, "") or "__pending__"
+
+
+def record_route_success(key: str) -> None:
+    """成功后清除失败计数与降级标记（用户新消息会恢复主模型）。"""
+    with _route_state_lock:
+        _route_failures.pop(key, None)
+        _route_fallbacks.pop(key, None)
+
+
+def consume_route_fallback(key: str) -> str:
+    """取出并消费一次降级标记；同一会话的后续请求可继续使用已激活降级。"""
+    with _route_state_lock:
+        fallback = _route_fallbacks.get(key, "")
+        if fallback == "__pending__":
+            return "__pending__"
+        _route_state_touch(key)
+        return fallback
+
+
+def activate_route_fallback(key: str, model: str) -> None:
+    """把挂起的降级标记落实为具体模型，供同一会话后续 retry 继续使用。"""
+    with _route_state_lock:
+        if _route_fallbacks.get(key) == "__pending__":
+            _route_fallbacks[key] = model
+        _route_state_touch(key)
+
+
+def reset_route_state() -> None:
+    """清空全部进程内路由状态（供测试与配置刷新使用）。"""
+    with _route_state_lock:
+        _route_failures.clear()
+        _route_fallbacks.clear()
+
+
+def route_state_session_key(session_id: str) -> str:
+    """会话级路由状态键：失败计数与降级标记按会话隔离，可跨轮次持续。"""
+    session = (session_id or "default").strip()[:120] or "default"
+    return f"session:{session}"
+
+
+def resolve_route(
+    config: "AIConfig",
+    *,
+    role: str | None,
+    reason: str | None,
+    session_id: str = "",
+    round_index: int = 0,
+) -> tuple[str, dict[str, Any]]:
+    """按请求原因解析实际物理模型，并返回可解释的路由元数据。
+
+    优先级：显式 route_rules > 已激活降级 > 旧 role_models / 默认模型。
+    降级仅在 ``retry`` 原因、连续失败达到阈值后的下一次请求生效。
+    每次调用独立解析并持有自己的模型；进程内不保存跨请求的 pin 状态，
+    因此不同网关/会话/请求不会互相串模型。
+    """
+    normalized_reason = (reason or "user").strip().lower() if reason else "user"
+    if normalized_reason not in MODEL_ROUTE_REASONS:
+        normalized_reason = "user"
+    key = route_state_session_key(session_id)
+    rules = getattr(config, "model_route_rules", {}) or {}
+    fallback_rules = getattr(config, "model_route_fallback", {}) or {}
+    threshold = max(1, int(getattr(config, "model_route_fallback_threshold", 1) or 1))
+
+    base_model = config.llm_model
+    if role:
+        base_model = (getattr(config, "role_models", {}) or {}).get(role) or base_model
+
+    explicit = rules.get(normalized_reason) if normalized_reason in rules else ""
+    fallback_used = False
+    selected = explicit or base_model
+
+    if not explicit and normalized_reason == "retry" and fallback_rules.get("retry"):
+        failures, active = route_state_snapshot(key)
+        if active == "__pending__" and failures >= threshold:
+            selected = fallback_rules["retry"]
+            activate_route_fallback(key, selected)
+            fallback_used = True
+        elif active and active != "__pending__":
+            selected = active
+            fallback_used = True
+
+    # 显式 route_rules 也记录为已选中模型，但不视为降级。
+    metadata: dict[str, Any] = {
+        "route_reason": normalized_reason,
+        "routed_model": selected,
+        "fallback_used": fallback_used,
+    }
+    return selected, metadata
+
+
+def pin_route(metadata: dict[str, Any], *, session_id: str, round_index: int) -> str:
+    """把已解析模型写入本次调用的元数据并返回（纯函数，不跨调用共享）。
+
+    ``session_id`` / ``round_index`` 仅为兼容旧调用签名保留；模型固定由
+    调用方在单次请求内持有 ``resolve_route`` 的返回值实现，进程内不缓存，
+    因此不存在跨网关/跨请求串模型，也不会阻断 retry 降级。
+    """
+    selected = str(metadata.get("routed_model") or "")
+    metadata["routed_model"] = selected
+    return selected
+
+
+def unpin_route(*, session_id: str, round_index: int) -> None:
+    """兼容旧调用的空操作：模型固定不再使用进程内状态，无需释放。"""
+    return None
 
 
 # 出站请求头名称的保守白名单：RFC 7230 token 字符；含冒号/空白的键直接丢弃，
@@ -569,6 +830,10 @@ def env_config() -> AIConfig:
         embedding_api_key=settings.openai_api_key,
         embedding_dim=settings.embedding_dim,
         role_models=parse_role_models(settings.llm_role_models),
+        model_route_rules=parse_model_route_rules(settings.llm_role_models),
+        model_route_fallback=parse_model_route_fallback(settings.llm_role_models),
+        model_route_fallback_threshold=parse_model_route_threshold(settings.llm_role_models),
+        upgrade_on_success=parse_upgrade_on_success(settings.llm_role_models),
         web_fetch_url=normalize_web_fetch_url(settings.web_fetch_url),
         web_fetch_api_key=settings.web_fetch_api_key,
         llm_stream_idle_timeout_s=max(0.0, float(settings.llm_stream_idle_timeout_s or 0.0)),

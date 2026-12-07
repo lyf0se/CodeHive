@@ -43,7 +43,15 @@ from app.ai.http import (
     resolve_custom_headers,
     sanitize_outbound_text,
 )
-from app.ai.runtime import AIConfig, current as current_ai_config
+from app.ai.runtime import (
+    AIConfig,
+    current as current_ai_config,
+    pin_route,
+    record_route_failure,
+    record_route_success,
+    resolve_route,
+    route_state_session_key,
+)
 from app.core.errors import AppError
 
 from .types import (
@@ -1407,14 +1415,40 @@ class HttpModelProvider(ModelProvider):
     def configured(self) -> bool:
         return self.config.llm_configured
 
-    def model_for(self, role: str | None = None) -> str:
-        cfg = self.config
-        norm_role = (role or "").strip().lower()
-        if norm_role and cfg.role_models:
-            override = cfg.role_models.get(norm_role)
-            if override:
-                return override
-        return cfg.llm_model
+    def model_for(
+        self,
+        role: str | None = None,
+        *,
+        reason: str | None = None,
+        session_id: str = "",
+        round_index: int = 0,
+    ) -> str:
+        """解析角色/请求原因对应的物理模型（旧签名保持不变）。"""
+        model, _metadata = resolve_route(
+            self.config,
+            role=role,
+            reason=reason,
+            session_id=session_id,
+            round_index=round_index,
+        )
+        return model
+
+    def route_for(
+        self,
+        role: str | None = None,
+        *,
+        reason: str | None = None,
+        session_id: str = "",
+        round_index: int = 0,
+    ) -> tuple[str, dict[str, Any]]:
+        """解析模型并返回路由元数据 ``(model, metadata)``。"""
+        return resolve_route(
+            self.config,
+            role=role,
+            reason=reason,
+            session_id=session_id,
+            round_index=round_index,
+        )
 
     @staticmethod
     def _resolved_max_output_tokens(
@@ -1450,14 +1484,16 @@ class HttpModelProvider(ModelProvider):
             self.capabilities_for(role),
         )
 
-    def capabilities_for(self, role: str | None = None) -> ModelCapabilities:
+    def capabilities_for(
+        self, role: str | None = None, *, model: str | None = None
+    ) -> ModelCapabilities:
         from app.ai.model_directory import (
             extract_authoritative_live_limits,
             get_cached_live_models,
         )
 
         cfg = self.config
-        target_model = self.model_for(role)
+        target_model = model or self.model_for(role)
         is_primary_model = target_model == cfg.llm_model
         cached = get_cached_live_models()
         profile_key = getattr(cfg, "llm_profile_id", "") or cfg.llm_provider
@@ -1540,14 +1576,23 @@ class HttpModelProvider(ModelProvider):
         role: str | None = "chat",
         abort_event: asyncio.Event | None = None,
         thinking_level: str | None = None,
+        reason: str | None = None,
+        session_id: str = "",
+        round_index: int = 0,
     ) -> AsyncIterator[StreamEvent]:
         cfg = self.config
         if not cfg.llm_configured:
             yield StreamError(error="No LLM API key is configured", retryable=False)
             return
 
-        model = self.model_for(role)
-        caps = self.capabilities_for(role)
+        model, route_metadata = self.route_for(
+            role,
+            reason=reason,
+            session_id=session_id,
+            round_index=round_index,
+        )
+        model = pin_route(route_metadata, session_id=session_id, round_index=round_index)
+        caps = self.capabilities_for(role, model=model)
         proto = _normalize_protocol(cfg.llm_protocol)
         resolved_max_tokens = self._resolved_max_output_tokens(cfg, model, caps, max_tokens)
         # 按剩余上下文窗口动态裁剪输出上限，避免长对话请求超窗。
@@ -1585,15 +1630,22 @@ class HttpModelProvider(ModelProvider):
 
         if abort_event is not None and abort_event.is_set():
             # 请求发起前已中断：直接返回 aborted 的 StreamEnd，不产生网络请求。
-            yield StreamEnd(
-                message=AgentMessage.assistant(
-                    metadata={
-                        "provider": cfg.llm_provider,
-                        "model": model,
-                        "protocol": proto,
-                        "stop_reason": "aborted",
+            aborted_metadata: dict[str, Any] = {
+                "provider": cfg.llm_provider,
+                "model": model,
+                "protocol": proto,
+                "stop_reason": "aborted",
+            }
+            if route_metadata:
+                aborted_metadata.update(
+                    {
+                        "route_reason": route_metadata.get("route_reason", ""),
+                        "routed_model": route_metadata.get("routed_model", ""),
+                        "fallback_used": bool(route_metadata.get("fallback_used", False)),
                     }
-                ),
+                )
+            yield StreamEnd(
+                message=AgentMessage.assistant(metadata=aborted_metadata),
                 usage=Usage(),
                 stop_reason="aborted",
                 model=model,
@@ -1607,6 +1659,10 @@ class HttpModelProvider(ModelProvider):
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", "replace")[:800]
                     error_text = f"LLM HTTP {response.status_code}: {body}"
+                    record_route_failure(
+                        route_state_session_key(session_id),
+                        threshold=getattr(cfg, "model_route_fallback_threshold", 1),
+                    )
                     yield StreamError(
                         error=error_text,
                         retryable=is_retryable_provider_error(error_text, response.status_code),
@@ -1615,6 +1671,8 @@ class HttpModelProvider(ModelProvider):
                     )
                     return
 
+                if reason in {"user", "tool_continuation"}:
+                    record_route_success(route_state_session_key(session_id))
                 yield StreamStart(model=model)
                 async for ev in self._consume_sse_stream(
                     response,
@@ -1623,6 +1681,7 @@ class HttpModelProvider(ModelProvider):
                     model=model,
                     abort_event=abort_event,
                     idle_timeout_s=float(getattr(cfg, "llm_stream_idle_timeout_s", 0.0) or 0.0),
+                    route_metadata=route_metadata,
                 ):
                     yield ev
                 return
@@ -1645,6 +1704,7 @@ class HttpModelProvider(ModelProvider):
         model: str,
         abort_event: asyncio.Event | None,
         idle_timeout_s: float = 0.0,
+        route_metadata: dict[str, Any] | None = None,
     ) -> AsyncIterator[StreamEvent]:
         text_parts: list[str] = []
         thinking_parts: list[str] = []
@@ -2122,15 +2182,25 @@ class HttpModelProvider(ModelProvider):
             blocks.append(TextBlock(text=full_text))
         blocks.extend(tool_calls)
 
+        message_metadata: dict[str, Any] = {
+            "provider": provider,
+            "model": resolved_model,
+            "protocol": proto,
+            "stop_reason": stop_reason,
+        }
+        # 审计 #28：路由决策可解释性；只写原因/模型/降级标记，不含密钥。
+        if route_metadata:
+            message_metadata.update(
+                {
+                    "route_reason": route_metadata.get("route_reason", ""),
+                    "routed_model": route_metadata.get("routed_model", ""),
+                    "fallback_used": bool(route_metadata.get("fallback_used", False)),
+                }
+            )
         message = AgentMessage(
             role="assistant",
             blocks=blocks,
-            metadata={
-                "provider": provider,
-                "model": resolved_model,
-                "protocol": proto,
-                "stop_reason": stop_reason,
-            },
+            metadata=message_metadata,
         )
         yield StreamEnd(
             message=message,

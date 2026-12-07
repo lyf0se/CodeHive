@@ -79,6 +79,11 @@ class LLMConfigView(BaseModel):
     supports_vision: bool = False
     pricing: dict[str, float] | None = None
     role_models: dict[str, str] = Field(default_factory=dict)
+    # 审计 #28：按请求原因的模型路由与降级配置（可解释性只读字段）。
+    model_route_rules: dict[str, str] = Field(default_factory=dict)
+    model_route_fallback: dict[str, str] = Field(default_factory=dict)
+    model_route_fallback_threshold: int = 1
+    upgrade_on_success: bool = False
 
 
 class EmbeddingConfigView(BaseModel):
@@ -144,6 +149,24 @@ class LLMConfigIn(BaseModel):
     role_models: dict[str, str] | None = Field(
         default=None,
         description="按角色覆写的模型路由映射（传空字典可清空数据库覆盖）。",
+    )
+    model_route_rules: dict[str, str] | None = Field(
+        default=None,
+        description="按请求原因覆写的模型路由映射（user/tool_continuation/retry/compaction）。",
+    )
+    model_route_fallback: dict[str, str] | None = Field(
+        default=None,
+        description="按请求原因配置的降级模型映射（当前仅 retry 生效）。",
+    )
+    model_route_fallback_threshold: int | None = Field(
+        default=None,
+        ge=1,
+        le=100,
+        description="降级触发所需的连续失败次数（默认 1）。",
+    )
+    upgrade_on_success: bool | None = Field(
+        default=None,
+        description="失败降级后是否允许后续 user 消息恢复主模型（预留开关）。",
     )
     thinking_level: ThinkingLevel | None = Field(
         default=None,

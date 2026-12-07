@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import ipaddress
-import json
 import logging
 import time
 from dataclasses import replace
@@ -40,17 +39,24 @@ from app.ai.runtime import (
     env_config,
     normalize_cache_retention,
     normalize_profile_models,
+    normalize_model_route_fallback,
+    normalize_model_route_rules,
     normalize_role_models,
     normalize_thinking_budgets,
     normalize_web_fetch_url,
     parse_custom_headers,
     parse_hidden_picker_models,
     parse_llm_profiles,
+    parse_model_route_fallback,
+    parse_model_route_rules,
+    parse_model_route_threshold,
     parse_model_thinking_levels,
+    parse_upgrade_on_success,
     parse_provider_headers,
     parse_role_models,
     parse_thinking_budgets,
     serialize_llm_profiles,
+    serialize_route_config,
     set_config,
 )
 from app.core.config import (
@@ -306,6 +312,26 @@ def config_from_row(row: AISettings) -> AIConfig:
         or _env_api_key(row.embedding_provider, "embedding"),
         embedding_dim=row.embedding_dim,
         role_models=role_models,
+        model_route_rules=(
+            parse_model_route_rules(raw_roles)
+            if raw_roles
+            else parse_model_route_rules(settings.llm_role_models)
+        ),
+        model_route_fallback=(
+            parse_model_route_fallback(raw_roles)
+            if raw_roles
+            else parse_model_route_fallback(settings.llm_role_models)
+        ),
+        model_route_fallback_threshold=(
+            parse_model_route_threshold(raw_roles)
+            if raw_roles
+            else parse_model_route_threshold(settings.llm_role_models)
+        ),
+        upgrade_on_success=(
+            parse_upgrade_on_success(raw_roles)
+            if raw_roles
+            else parse_upgrade_on_success(settings.llm_role_models)
+        ),
         web_fetch_url=normalize_web_fetch_url(
             getattr(row, "web_fetch_url", "") or settings.web_fetch_url
         ),
@@ -413,8 +439,12 @@ def _write_row(row: AISettings, config: AIConfig) -> None:
         row.llm_oauth_scope = ""
         row.llm_oauth_provider = ""
         row.llm_oauth_base_url = ""
-    row.llm_role_models = (
-        json.dumps(config.role_models, ensure_ascii=False) if config.role_models else ""
+    row.llm_role_models = serialize_route_config(
+        config.role_models,
+        getattr(config, "model_route_rules", None),
+        getattr(config, "model_route_fallback", None),
+        fallback_threshold=getattr(config, "model_route_fallback_threshold", 1),
+        upgrade_on_success=getattr(config, "upgrade_on_success", False),
     )
     row.llm_profiles = serialize_llm_profiles(
         config.llm_profiles,
@@ -874,6 +904,26 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         if data.role_models is None
         else normalize_role_models(data.role_models)
     )
+    model_route_rules = (
+        dict(getattr(config, "model_route_rules", None) or {})
+        if getattr(data, "model_route_rules", None) is None
+        else normalize_model_route_rules(data.model_route_rules)
+    )
+    model_route_fallback = (
+        dict(getattr(config, "model_route_fallback", None) or {})
+        if getattr(data, "model_route_fallback", None) is None
+        else normalize_model_route_fallback(data.model_route_fallback)
+    )
+    fallback_threshold = (
+        int(getattr(config, "model_route_fallback_threshold", 1) or 1)
+        if getattr(data, "model_route_fallback_threshold", None) is None
+        else max(1, min(100, int(data.model_route_fallback_threshold)))
+    )
+    upgrade_on_success = (
+        bool(getattr(config, "upgrade_on_success", False))
+        if getattr(data, "upgrade_on_success", None) is None
+        else bool(data.upgrade_on_success)
+    )
 
     resolved_profile_id = requested_profile_id or (
         existing_prof.id if existing_prof is not None else resolved_provider
@@ -953,6 +1003,10 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         model_thinking_levels=updated_model_thinking,
         thinking_budgets=updated_budgets,
         role_models=role_models,
+        model_route_rules=model_route_rules,
+        model_route_fallback=model_route_fallback,
+        model_route_fallback_threshold=fallback_threshold,
+        upgrade_on_success=upgrade_on_success,
         llm_profile_id=resolved_profile_id,
         llm_profiles=updated_profiles,
         llm_oauth_provider=oauth_provider,
@@ -1802,6 +1856,12 @@ def view_of(config: AIConfig) -> AIConfigView:
             supports_vision=active_caps.supports_vision,
             pricing=active_caps.pricing.to_dict() if active_caps.pricing is not None else None,
             role_models=dict(config.role_models),
+            model_route_rules=dict(getattr(config, "model_route_rules", None) or {}),
+            model_route_fallback=dict(getattr(config, "model_route_fallback", None) or {}),
+            model_route_fallback_threshold=int(
+                getattr(config, "model_route_fallback_threshold", 1) or 1
+            ),
+            upgrade_on_success=bool(getattr(config, "upgrade_on_success", False)),
         ),
         llm_profiles=profile_views,
         hidden_picker_models=list(getattr(config, "hidden_picker_models", ()) or ()),
