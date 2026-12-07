@@ -55,16 +55,11 @@ def _validation_error_path(loc: tuple[Any, ...]) -> str:
     return ".".join(parts)
 
 
-class _SettingsRoute(APIRoute):
-    """PUT /ai/config 的请求校验错误统一为 {detail: {errors: [{path, message}]}}。
-
-    只拦截设置更新路由，其余 /ai 路由保持既有 FastAPI 校验语义。
-    """
+class _StructuredValidationRoute(APIRoute):
+    """所有 /ai 设置类端点的请求校验错误统一为 {detail: {errors: [{path, message}]}}。"""
 
     def get_route_handler(self):
         original = super().get_route_handler()
-        if not (self.path.endswith("/config") and "PUT" in self.methods):
-            return original
 
         async def handler(request: Request):
             try:
@@ -88,7 +83,7 @@ class _SettingsRoute(APIRoute):
         return handler
 
 
-router = APIRouter(prefix="/ai", tags=["ai"], route_class=_SettingsRoute)
+router = APIRouter(prefix="/ai", tags=["ai"], route_class=_StructuredValidationRoute)
 
 
 @router.get("/config", response_model=AIConfigView)

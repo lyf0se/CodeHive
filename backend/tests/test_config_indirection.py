@@ -45,6 +45,10 @@ def _client() -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
 
+def _error_paths(response: httpx.Response) -> set[str]:
+    return {item["path"] for item in response.json()["detail"]["errors"]}
+
+
 def _python_command(code: str) -> str:
     return f'"{sys.executable}" -c "{code}"'
 
@@ -104,6 +108,29 @@ def test_resolve_plain_braced_and_default() -> None:
     assert defaulted.issues == ()
 
 
+def test_default_used_for_undefined_and_empty_but_not_non_empty() -> None:
+    # 未定义 → 默认值。
+    undefined = resolve_config_value("${S4B_VAR:-fallback}", environ={}, allow_commands=False)
+    assert undefined.value == "fallback"
+    assert undefined.issues == ()
+    # 已定义但为空串 → 默认值（复审修复点）。
+    empty = resolve_config_value(
+        "${S4B_VAR:-fallback}", environ={"S4B_VAR": ""}, allow_commands=False
+    )
+    assert empty.value == "fallback"
+    assert empty.issues == ()
+    # 已定义且非空 → 环境值。
+    filled = resolve_config_value(
+        "${S4B_VAR:-fallback}", environ={"S4B_VAR": "real"}, allow_commands=False
+    )
+    assert filled.value == "real"
+    assert filled.issues == ()
+    # 已定义为空串且无默认值 → 空串（已定义，不算未解析）。
+    no_default = resolve_config_value("${S4B_VAR}", environ={"S4B_VAR": ""}, allow_commands=False)
+    assert no_default.value == ""
+    assert no_default.issues == ()
+
+
 def test_unresolved_variable_keeps_literal_and_reports() -> None:
     result = resolve_config_value(
         "https://$S4B_UNDEFINED/v1", field="llm.base_url", environ={}, allow_commands=False
@@ -153,6 +180,17 @@ def test_command_enabled_executes_and_trims(tmp_path: Path) -> None:
     result = resolve_config_value(command, environ={CONFIG_COMMANDS_ENABLE_ENV: "true"})
     assert result.value == "resolved-by-command"
     assert result.issues == ()
+
+
+def test_command_expression_masked_in_diagnostics() -> None:
+    literal_secret = "s4b-" + "command-" + "literal-secret"
+    command = "!echo " + literal_secret
+    result = resolve_config_value(command, field="llm.api_key", environ={})
+    assert result.value == command
+    assert result.issues[0].reason == "commands_disabled"
+    # 诊断只保留类别标记，不回显命令原文。
+    assert result.issues[0].expression == "!command"
+    assert literal_secret not in repr(result.issues)
 
 
 def test_command_failure_does_not_leak_output(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -271,6 +309,33 @@ async def test_invalid_settings_return_structured_422(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_all_settings_endpoints_return_structured_422(
+    isolated_ai_row,
+) -> None:
+    async with _client() as client:
+        responses = {
+            "switch": await client.post("/api/ai/switch", json={}),
+            "picker": await client.post("/api/ai/picker-visibility", json={}),
+            "test": await client.post("/api/ai/test", json={"target": "bogus"}),
+            "models_put": await client.put("/api/ai/models", json={}),
+            "models_fetch": await client.post("/api/ai/models/fetch", json={}),
+        }
+    expected = {
+        "switch": {"provider", "model"},
+        "picker": {"profile_id"},
+        "test": {"target"},
+        "models_put": {"provider_id", "items"},
+        "models_fetch": {"provider_id"},
+    }
+    for name, response in responses.items():
+        assert response.status_code == 422, name
+        detail = response.json()["detail"]
+        assert isinstance(detail, dict) and "errors" in detail, name
+        assert expected[name] <= _error_paths(response), name
+        assert all(item["message"] for item in detail["errors"]), name
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_diagnostics_reports_unresolved_without_secrets(
     db_session, isolated_ai_row, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -305,6 +370,7 @@ async def test_diagnostics_marks_disabled_command(
     db_session, isolated_ai_row, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(CONFIG_COMMANDS_ENABLE_ENV, "false")
+    literal_secret = "s4b-" + "diagnostics-" + "command-secret"
     await ai_settings_service.update(
         db_session,
         AIConfigUpdate(
@@ -312,7 +378,7 @@ async def test_diagnostics_marks_disabled_command(
                 provider="qwen",
                 base_url="https://example.test/v1",
                 model="s4b-model",
-                api_key="!echo should-not-run",
+                api_key=f"!echo {literal_secret}",
             )
         ),
     )
@@ -322,6 +388,9 @@ async def test_diagnostics_marks_disabled_command(
     assert body["commands_enabled"] is False
     assert {
         "field": "llm.api_key",
-        "expression": "!echo should-not-run",
+        "expression": "!command",
         "reason": "commands_disabled",
     } in body["unresolved"]
+    # 诊断不得回显命令原文，也不得出现任何密钥字面量。
+    assert literal_secret not in response.text
+    assert "echo" not in response.text

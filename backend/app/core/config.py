@@ -19,6 +19,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # 解析结果只用于运行时，调用方不得回写数据库或落盘。
 CONFIG_COMMANDS_ENABLE_ENV = "CODEHIVE_ALLOW_CONFIG_COMMANDS"
 CONFIG_COMMAND_TIMEOUT_SECONDS = 2.0
+# 诊断中命令表达式只保留类别标记，绝不回显命令原文或 stdout。
+CONFIG_COMMAND_EXPRESSION_MASK = "!command"
 
 # 匹配 ${VAR} / ${VAR:-default} / $VAR；未定义变量保留原字面量并记录诊断。
 _CONFIG_VAR_PATTERN = re.compile(
@@ -138,10 +140,15 @@ def _resolve_variables(
     def replace(match: re.Match[str]) -> str:
         braced = match.group("braced")
         name = braced or match.group("plain")
-        if name in environ:
-            return environ[name]
+        env_value = environ.get(name)
+        # 已定义且非空：直接取环境值；空串视为未提供，优先走 :- 默认值。
+        if env_value:
+            return env_value
         if braced is not None and match.group("default") is not None:
             return match.group("default") or ""
+        if env_value is not None:
+            # 已定义为空串且没有默认值：按“已定义”返回空串，不标记未解析。
+            return env_value
         issues.append(ConfigIssue(field=field, expression=match.group(0), reason="unresolved"))
         return match.group(0)
 
@@ -166,7 +173,8 @@ def resolve_config_value(
     issues: list[ConfigIssue] = []
     stripped = value.lstrip()
     if stripped.startswith("!"):
-        expression = stripped
+        # 命令原文可能内嵌密钥，诊断只记录类别标记；返回值语义保持不变。
+        expression = CONFIG_COMMAND_EXPRESSION_MASK
         if not enabled:
             issues.append(
                 ConfigIssue(field=field, expression=expression, reason="commands_disabled")
