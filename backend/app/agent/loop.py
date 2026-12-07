@@ -82,7 +82,14 @@ from .events import (
     TurnEndEvent,
     TurnStartEvent,
 )
-from .pipeline import convert_to_llm, transform_context
+from .pipeline import (
+    collect_tool_declarations,
+    convert_to_llm,
+    resolve_provider_capabilities,
+    resolve_provider_route,
+    transform_context,
+)
+from app.skills.prompts import compose_system_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -214,36 +221,62 @@ async def _abortable_sleep(delay_s: float, abort_event: asyncio.Event | None) ->
     return abort_task in done and abort_event.is_set()
 
 
-def _desired_max_output_tokens(provider: ModelProvider) -> int:
-    """估计本次请求的期望输出上限，与 provider 实际发送的 max_tokens 对齐。
+def _desired_max_output_tokens(
+    provider: ModelProvider,
+    *,
+    model: str = "",
+    caps: Any | None = None,
+) -> int:
+    """估计本次请求的期望输出上限，与 provider 按本轮路由模型实际发送的 max_tokens 对齐。
 
-    优先使用 provider 自己解析的结果（HttpModelProvider 会包含运行时 cfg 的
-    ``llm_max_output_tokens`` min 钳制）；未提供能力画像的 provider 退回运行时
-    配置 + 模型能力上限，并同样应用 min 钳制。
+    优先使用支持 ``model`` 参数的 provider 解析结果；否则基于本轮路由模型的能力画像
+    （``capabilities_for(..., model=routed_model)``）与运行时配置计算，避免动态路由切到
+    异构模型时沿用主模型的输出上限导致长度截断判定失准。
     """
     getter = getattr(provider, "max_output_tokens", None)
     if callable(getter):
         try:
-            value = int(getter("chat"))
-        except Exception:
-            value = 0
-        if value > 0:
-            return value
+            params = inspect.signature(getter).parameters
+            accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        except (TypeError, ValueError):
+            params = {}
+            accepts_kwargs = False
+        if model and ("model" in params or accepts_kwargs):
+            try:
+                value = int(getter("chat", model=model) or 0)
+            except Exception:
+                value = 0
+            if value > 0:
+                return value
+        elif caps is None:
+            try:
+                value = int(getter("chat") or 0)
+            except Exception:
+                value = 0
+            if value > 0:
+                return value
 
     try:
-        cfg = current_ai_config()
-        configured = int(cfg.llm_max_tokens or 0)
-        output_cap = int(cfg.llm_max_output_tokens or 0)
+        cfg = getattr(provider, "config", None) or current_ai_config()
+        configured = int(getattr(cfg, "llm_max_tokens", 0) or 0)
+        output_cap = int(getattr(cfg, "llm_max_output_tokens", 0) or 0)
     except Exception:
         configured = int(getattr(settings, "llm_max_tokens", 0) or 0)
         output_cap = 0
-    capability = 0
-    capabilities_for = getattr(provider, "capabilities_for", None)
-    if callable(capabilities_for):
+
+    resolved_caps = caps
+    if resolved_caps is None:
+        resolved_caps = resolve_provider_capabilities(provider, role="chat", model=model)
+    capability = (
+        int(getattr(resolved_caps, "max_output_tokens", 0) or 0) if resolved_caps is not None else 0
+    )
+    if capability <= 0 and callable(getter):
         try:
-            capability = int(getattr(capabilities_for("chat"), "max_output_tokens", 0) or 0)
+            fallback_val = int(getter("chat") or 0)
+            if fallback_val > 0:
+                return fallback_val
         except Exception:
-            capability = 0
+            pass
     resolved = max(configured, capability)
     if output_cap > 0:
         resolved = min(resolved, output_cap)
@@ -563,6 +596,11 @@ async def run_agent_loop(
     pending_trigger_messages: list[AgentMessage] = []
     read_sem = asyncio.Semaphore(_DEFAULT_READ_CONCURRENCY)
     tool_schemas = registry.schemas(allowed_tools)
+    _last_tool_decls = collect_tool_declarations(registry, allowed_tools)
+    _last_routed_model = target_model
+    active_system_prompt = (
+        ctx.system_prompt if (ctx is not None and ctx.system_prompt) else system_prompt
+    )
     _overflow_recovery_attempted = False
     auto_retry_attempt = 0
     pending_auto_retry: int | None = None
@@ -577,25 +615,38 @@ async def run_agent_loop(
         context_window_tokens=None,
     )
 
-    def _provider_capabilities() -> Any | None:
-        """读取 Provider 当前模型能力画像；不支持或异常时返回 None。"""
-        caps_fn = getattr(provider, "capabilities_for", None)
-        if not callable(caps_fn):
-            return None
+    def _provider_capabilities(model: str = "") -> Any | None:
+        """读取 Provider 指定模型或默认角色的能力画像；不支持或异常时返回 None。"""
         try:
-            try:
-                return caps_fn("chat")
-            except TypeError:
-                return caps_fn()
+            return resolve_provider_capabilities(provider, role="chat", model=model)
         except Exception:
             logger.warning("provider capabilities_for failed during turn switch", exc_info=True)
             return None
 
-    def _provider_context_window() -> int | None:
-        """读取 Provider 当前模型上下文窗口；无法解析时返回 None。"""
+    def _provider_context_window(model: str = "", caps: Any | None = None) -> int | None:
+        """读取 Provider 当前/路由模型的上下文窗口；无法解析时返回 None。"""
+        resolved_caps = (
+            caps if caps is not None else (_provider_capabilities(model) if model else None)
+        )
+        cap_window = int(getattr(resolved_caps, "context_window", 0) or 0) if resolved_caps else 0
+        if cap_window > 0:
+            return cap_window
         cw_fn = getattr(provider, "context_window", None)
         if not callable(cw_fn):
             return None
+        try:
+            params = inspect.signature(cw_fn).parameters
+            accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        except (TypeError, ValueError):
+            params = {}
+            accepts_kwargs = False
+        if model and ("model" in params or accepts_kwargs):
+            try:
+                value = int(cw_fn("chat", model=model) or 0)
+                if value > 0:
+                    return value
+            except Exception:
+                pass
         for call in (lambda: cw_fn("chat"), lambda: cw_fn()):
             try:
                 value = int(call() or 0)
@@ -606,6 +657,99 @@ async def run_agent_loop(
             if value > 0:
                 return value
         return None
+
+    def _sync_dynamic_tools() -> None:
+        """每轮重算生效工具 Schema；工具集变化时同步原位更新提示并重置缓存基线。"""
+        nonlocal tool_schemas, active_system_prompt, _last_tool_decls
+        tool_schemas = registry.schemas(allowed_tools)
+        current_decls = collect_tool_declarations(registry, allowed_tools)
+        if current_decls == _last_tool_decls:
+            return
+        _last_tool_decls = current_decls
+        base_for_prompt = active_system_prompt or (
+            ctx.system_prompt if (ctx is not None and ctx.system_prompt) else system_prompt
+        )
+        updated_prompt = compose_system_prompt(base_for_prompt, registry, allowed_tools)
+        active_system_prompt = updated_prompt
+        if ctx is not None:
+            ctx.system_prompt = updated_prompt
+        if session_id:
+            try:
+                from app.agent.cache import get_cache_manager
+
+                cache_manager = get_cache_manager(session_id, create=False)
+                if cache_manager is not None:
+                    cache_manager.note_context_reset()
+            except Exception:
+                logger.debug("note_context_reset on dynamic tool change failed", exc_info=True)
+
+    def _prepare_round_model_context(
+        reason: str,
+        round_idx_val: int,
+    ) -> tuple[str, str, str, bool, int]:
+        """在 convert_to_llm 前预解析本轮路由模型，刷新模型身份、视觉能力、窗口与输出上限。"""
+        nonlocal _last_routed_model
+        routed_model, route_meta = resolve_provider_route(
+            provider,
+            role="chat",
+            reason=reason,
+            session_id=session_id,
+            round_index=round_idx_val,
+            fallback_model=target_model,
+        )
+        round_model = routed_model or target_model
+        caps = _provider_capabilities(model=round_model)
+        round_provider = (
+            str(
+                route_meta.get("provider")
+                or route_meta.get("target_provider")
+                or getattr(caps, "provider", "")
+                or target_provider
+            ).strip()
+            or target_provider
+        )
+        round_protocol = (
+            str(
+                route_meta.get("protocol")
+                or route_meta.get("target_protocol")
+                or getattr(caps, "protocol", "")
+                or target_protocol
+            ).strip()
+            or "openai"
+        )
+        round_supports_vision = (
+            bool(getattr(caps, "supports_vision", supports_vision))
+            if caps is not None
+            else supports_vision
+        )
+        if ctx is not None:
+            if caps is not None or "supports_vision" not in ctx.state:
+                ctx.state["supports_vision"] = round_supports_vision
+            if round_model:
+                ctx.state["routed_model"] = round_model
+
+        route_changed = bool(round_model and round_model != _last_routed_model)
+        if route_changed:
+            _last_routed_model = round_model
+
+        # 仅在路由模型发生实际切换、或上下文窗口尚未初始化时刷新 ctx.context_window_tokens，
+        # 避免未实现动态路由的简单测试替身（继承 ModelProvider 默认 128k）覆盖调用方显式窗口。
+        if ctx is not None and (route_changed or not int(ctx.context_window_tokens or 0)):
+            if _turn_config.context_window_tokens is not None and round_model == target_model:
+                round_window = _turn_config.context_window_tokens
+            else:
+                round_window = _provider_context_window(model=round_model, caps=caps)
+            if round_window is not None and int(round_window) > 0:
+                ctx.context_window_tokens = max(1000, int(round_window))
+
+        round_max_output = _desired_max_output_tokens(provider, model=round_model, caps=caps)
+        return (
+            round_model,
+            round_provider,
+            round_protocol,
+            round_supports_vision,
+            round_max_output,
+        )
 
     def _refresh_turn_runtime() -> None:
         """轮间热切后同步刷新当前轮循环局部变量与扩展上下文（W2-P1-3）。
@@ -826,6 +970,7 @@ async def run_agent_loop(
             active_system_prompt = (
                 ctx.system_prompt if (ctx is not None and ctx.system_prompt) else system_prompt
             )
+            _sync_dynamic_tools()
             rounds_limit = max(1, int(max_rounds))
 
             for round_idx in range(1, rounds_limit + 1):
@@ -845,6 +990,16 @@ async def run_agent_loop(
                     _record_msg(steer_msg)
                     turn_messages.append(steer_msg)
 
+                # 每轮重算动态工具 Schema 与提示，并在转换消息前预解析本轮动态路由模型。
+                _sync_dynamic_tools()
+                (
+                    round_model,
+                    round_provider,
+                    round_protocol,
+                    round_supports_vision,
+                    desired_max_output,
+                ) = _prepare_round_model_context(route_reason, turn_index)
+
                 ctx_messages = await transform_context(messages, extensions, ctx)
                 # 75% 压缩触发后必须把压缩后的序列写回主消息列表，防止后续每轮循环反复重触发。
                 if ctx is not None and ctx.state.pop("compacted_this_round", False):
@@ -854,10 +1009,10 @@ async def run_agent_loop(
                     yield _compaction_end_event(ctx, reason="high_watermark")
                 llm_messages = convert_to_llm(
                     ctx_messages,
-                    target_provider=target_provider,
-                    target_model=target_model,
-                    target_protocol=target_protocol,
-                    supports_vision=supports_vision,
+                    target_provider=round_provider,
+                    target_model=round_model,
+                    target_protocol=round_protocol,
+                    supports_vision=round_supports_vision,
                 )
 
                 placeholder = AgentMessage.assistant()
@@ -932,8 +1087,8 @@ async def run_agent_loop(
                         _overflow_recovery_attempted = True
                         failed = AgentMessage.assistant(
                             metadata={
-                                "provider": target_provider,
-                                "model": target_model,
+                                "provider": round_provider,
+                                "model": round_model,
                                 "stop_reason": "error",
                                 "error": stream_err.error,
                             }
@@ -1171,7 +1326,7 @@ async def run_agent_loop(
                     and is_silent_context_overflow(
                         stream_end.usage,
                         int(ctx.context_window_tokens or 0),
-                        target_protocol,
+                        round_protocol,
                     )
                 ):
                     # S1-R5：中断态必须先排除，否则中断瞬间伴随超窗 usage 会
@@ -1467,6 +1622,14 @@ async def run_agent_loop(
                     for steer_msg in drain_queue(steering_queue, "all"):
                         _record_msg(steer_msg)
                         turn_messages.append(steer_msg)
+                    route_reason = "user"
+                else:
+                    # 正常工具批次完成后，无论进入下一轮还是末轮强汇总，显式设为 tool_continuation，
+                    # 防止前序 retry / compaction / user 路由原因泄漏到后续工具续跑。
+                    if calls:
+                        route_reason = "tool_continuation"
+                    elif round_idx == rounds_limit:
+                        route_reason = "user"
 
                 # 到达最大轮次且仍以工具调用结束（或末轮刚收到 steering）：用 tool_choice="none" 强制汇总最终答复
                 if round_idx == rounds_limit:
@@ -1484,6 +1647,14 @@ async def run_agent_loop(
                         )
                         _record_msg(nudge_msg)
                         turn_messages.append(nudge_msg)
+                    _sync_dynamic_tools()
+                    (
+                        round_model,
+                        round_provider,
+                        round_protocol,
+                        round_supports_vision,
+                        desired_max_output,
+                    ) = _prepare_round_model_context(route_reason, turn_index)
                     ctx_messages = await transform_context(messages, extensions, ctx)
                     if ctx is not None and ctx.state.pop("compacted_this_round", False):
                         messages[:] = ctx_messages
@@ -1491,10 +1662,10 @@ async def run_agent_loop(
                         yield _compaction_end_event(ctx, reason="high_watermark")
                     llm_messages = convert_to_llm(
                         ctx_messages,
-                        target_provider=target_provider,
-                        target_model=target_model,
-                        target_protocol=target_protocol,
-                        supports_vision=supports_vision,
+                        target_provider=round_provider,
+                        target_model=round_model,
+                        target_protocol=round_protocol,
+                        supports_vision=round_supports_vision,
                     )
                     yield MessageStartEvent(message=AgentMessage.assistant())
                     force_end: StreamEnd | None = None
