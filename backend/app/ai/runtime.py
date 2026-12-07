@@ -35,7 +35,8 @@ MODEL_ROUTE_REASONS: frozenset[str] = frozenset(
 _MAX_ROUTE_STATE_KEYS = 512
 _route_state_lock = threading.Lock()
 _route_failures: OrderedDict[str, int] = OrderedDict()
-_route_fallbacks: dict[str, str] = {}
+# 仅保存“是否已激活降级”布尔标记，避免缓存旧模型名并在配置刷新后覆盖新模型。
+_route_fallbacks: dict[str, bool] = {}
 
 
 def normalize_web_fetch_url(raw_url: str | None) -> str:
@@ -576,54 +577,64 @@ def serialize_route_config(
 
 def _route_state_touch(key: str) -> None:
     """把 key 移到 LRU 末端并在超限时淘汰最久未用项。"""
-    _route_failures.move_to_end(key)
+    if key in _route_failures:
+        _route_failures.move_to_end(key)
     while len(_route_failures) > _MAX_ROUTE_STATE_KEYS:
         oldest, _ = _route_failures.popitem(last=False)
         _route_fallbacks.pop(oldest, None)
 
 
-def route_state_snapshot(key: str) -> tuple[int, str]:
-    """读取会话/运行键的路由状态 ``(连续失败次数, 已激活降级模型)``。"""
+def route_state_snapshot(key: str) -> tuple[int, bool]:
+    """读取会话/运行键的路由状态 ``(连续失败次数, 是否已激活降级)``。"""
+    if not key:
+        return 0, False
     with _route_state_lock:
-        if key not in _route_failures:
-            return 0, ""
+        if key not in _route_failures and key not in _route_fallbacks:
+            return 0, False
         _route_state_touch(key)
-        return _route_failures[key], _route_fallbacks.get(key, "")
+        return _route_failures.get(key, 0), bool(_route_fallbacks.get(key, False))
 
 
 def record_route_failure(key: str, threshold: int = 1) -> None:
-    """记录主模型失败；达到阈值后标记下一次请求走降级模型。"""
+    """记录主模型可重试失败；达到阈值后激活降级布尔位。"""
+    if not key:
+        return
     with _route_state_lock:
         count = _route_failures.get(key, 0) + 1
         _route_failures[key] = count
         _route_state_touch(key)
         if count >= max(1, threshold):
-            _route_fallbacks[key] = _route_fallbacks.get(key, "") or "__pending__"
+            _route_fallbacks[key] = True
 
 
 def record_route_success(key: str) -> None:
-    """成功后清除失败计数与降级标记（用户新消息会恢复主模型）。"""
+    """成功后清除失败计数与降级标记（用户新消息或开启 upgrade_on_success 时恢复主模型）。"""
+    if not key:
+        return
     with _route_state_lock:
         _route_failures.pop(key, None)
         _route_fallbacks.pop(key, None)
 
 
-def consume_route_fallback(key: str) -> str:
-    """取出并消费一次降级标记；同一会话的后续请求可继续使用已激活降级。"""
+def consume_route_fallback(key: str) -> bool:
+    """读取当前会话是否已激活降级标记；空键始终返回 False。"""
+    if not key:
+        return False
     with _route_state_lock:
-        fallback = _route_fallbacks.get(key, "")
-        if fallback == "__pending__":
-            return "__pending__"
+        active = bool(_route_fallbacks.get(key, False))
         _route_state_touch(key)
-        return fallback
+        return active
 
 
-def activate_route_fallback(key: str, model: str) -> None:
-    """把挂起的降级标记落实为具体模型，供同一会话后续 retry 继续使用。"""
+def activate_route_fallback(key: str, model: str = "") -> None:
+    """标记当前会话已处于降级状态（仅记布尔位，不缓存模型名以免覆盖新配置）。"""
+    del model  # 兼容旧位置/关键字参数；模型始终按当前配置动态解析。
+    if not key:
+        return
     with _route_state_lock:
-        if _route_fallbacks.get(key) == "__pending__":
-            _route_fallbacks[key] = model
-        _route_state_touch(key)
+        _route_fallbacks[key] = True
+        if key in _route_failures:
+            _route_state_touch(key)
 
 
 def reset_route_state() -> None:
@@ -634,9 +645,150 @@ def reset_route_state() -> None:
 
 
 def route_state_session_key(session_id: str) -> str:
-    """会话级路由状态键：失败计数与降级标记按会话隔离，可跨轮次持续。"""
-    session = (session_id or "default").strip()[:120] or "default"
+    """会话级路由状态键：空 session_id 返回空串以隔离请求，非空按会话隔离。"""
+    session = (session_id or "").strip()[:120]
+    if not session:
+        return ""
     return f"session:{session}"
+
+
+def record_route_outcome(
+    config: "AIConfig",
+    *,
+    reason: str | None,
+    session_id: str,
+    success: bool,
+    retryable: bool = False,
+    fallback_used: bool = False,
+) -> None:
+    """按本次请求的最终结果更新会话级路由状态。
+
+    - 失败时仅可重试故障（429/5xx/传输超时等）计入连续失败；
+    - 成功时 ``user`` / ``tool_continuation`` 清理会话降级状态；
+    - ``retry`` 在开启 ``upgrade_on_success`` 且成功完成时清理失败/降级状态，
+      使后续请求升级回主模型（支持从降级模型或局部失败中恢复）。
+    """
+    key = route_state_session_key(session_id)
+    if not key:
+        return
+    if not success:
+        if retryable:
+            threshold = max(1, int(getattr(config, "model_route_fallback_threshold", 1) or 1))
+            record_route_failure(key, threshold=threshold)
+        return
+    normalized = (reason or "").strip().lower()
+    if normalized in {"user", "tool_continuation"}:
+        record_route_success(key)
+    elif normalized == "retry" and getattr(config, "upgrade_on_success", False):
+        if fallback_used or route_state_snapshot(key)[0] > 0:
+            record_route_success(key)
+
+
+def _cached_live_model_ids(*, profile_id: str, provider: str) -> set[str]:
+    """安全读取进程内实时模型目录缓存的模型 ID，避免循环导入。"""
+    try:
+        from app.ai.model_directory import get_cached_live_models
+
+        cached = get_cached_live_models()
+    except Exception:  # noqa: BLE001 - 目录不可用时跳过实时目录校验
+        return set()
+    if not isinstance(cached, Mapping):
+        return set()
+    ids: set[str] = set()
+    for bucket in (profile_id, provider):
+        if not bucket:
+            continue
+        entries = cached.get(bucket)
+        if not isinstance(entries, (list, tuple)):
+            continue
+        for entry in entries:
+            if isinstance(entry, dict):
+                mid = str(entry.get("model_id") or "").strip()
+                if mid:
+                    ids.add(mid)
+    return ids
+
+
+def _validate_route_target(config: "AIConfig", target: str) -> tuple[str, bool, str]:
+    """校验路由目标模型是否归属于当前活跃 provider/profile，防止跨 Provider 错用凭据与协议。"""
+    candidate = (target or "").strip()
+    if not candidate:
+        return "", False, "empty"
+
+    active_profile_id = (getattr(config, "llm_profile_id", "") or "").strip()
+    active_provider = (getattr(config, "llm_provider", "") or "").strip()
+
+    if "::" in candidate:
+        target_profile_id, target_model = (part.strip() for part in candidate.split("::", 1))
+        if active_profile_id:
+            if target_profile_id != active_profile_id:
+                return "", False, "cross_profile"
+        elif target_profile_id != active_provider:
+            return "", False, "cross_provider"
+        candidate = target_model
+        if not candidate:
+            return "", False, "empty"
+
+    if candidate == config.llm_model:
+        return candidate, True, ""
+
+    profiles = getattr(config, "llm_profiles", ()) or ()
+    active_profile = (
+        next((p for p in profiles if p.id == active_profile_id), None)
+        if active_profile_id
+        else None
+    )
+
+    other_profile_models: set[str] = set()
+    for profile in profiles:
+        if active_profile is not None and profile.id == active_profile.id:
+            continue
+        if profile.model:
+            other_profile_models.add(profile.model)
+        other_profile_models.update(m for m in profile.models if m)
+
+    active_models: set[str] = set()
+    if config.llm_model:
+        active_models.add(config.llm_model)
+    if active_profile is not None:
+        if active_profile.model:
+            active_models.add(active_profile.model)
+        active_models.update(m for m in active_profile.models if m)
+
+    effective_provider = (
+        active_profile.provider if active_profile is not None else active_provider
+    ) or ""
+    preset = get_llm_provider(effective_provider) if effective_provider else None
+    preset_models = tuple(getattr(preset, "models", ()) or ()) if preset else ()
+    # custom 等通用预设可能仅含空字符串占位项，需过滤后再判断是否构成封闭预设目录。
+    preset_model_ids = {
+        str(getattr(pm, "id", "") or "").strip()
+        for pm in preset_models
+        if str(getattr(pm, "id", "") or "").strip()
+    }
+    active_models.update(preset_model_ids)
+
+    live_models = _cached_live_model_ids(
+        profile_id=active_profile_id,
+        provider=effective_provider,
+    )
+    active_models.update(live_models)
+
+    if candidate in active_models:
+        return candidate, True, ""
+
+    has_closed_catalog = (
+        bool(active_profile is not None and active_profile.models)
+        or bool(preset_model_ids)
+        or bool(live_models)
+    )
+    if has_closed_catalog:
+        return "", False, "cross_profile" if active_profile is not None else "cross_provider"
+
+    if candidate in other_profile_models:
+        return "", False, "cross_profile"
+
+    return candidate, True, ""
 
 
 def resolve_route(
@@ -650,35 +802,59 @@ def resolve_route(
     """按请求原因解析实际物理模型，并返回可解释的路由元数据。
 
     优先级：显式 route_rules > 已激活降级 > 旧 role_models / 默认模型。
-    降级仅在 ``retry`` 原因、连续失败达到阈值后的下一次请求生效。
-    每次调用独立解析并持有自己的模型；进程内不保存跨请求的 pin 状态，
-    因此不同网关/会话/请求不会互相串模型。
+    当 ``reason is None``（或为空/非路由原因）时，保持向后兼容，不套用
+    ``model_route_rules`` / ``model_route_fallback``，直接沿用 ``role_models`` 或默认模型。
+    对 ``role_models``、``model_route_rules`` 与 ``model_route_fallback`` 均执行当前
+    provider/profile 归属校验，避免跨 Provider 错用凭据与协议。
     """
-    normalized_reason = (reason or "user").strip().lower() if reason else "user"
-    if normalized_reason not in MODEL_ROUTE_REASONS:
-        normalized_reason = "user"
+    del round_index  # 保留参数签名兼容；不再使用跨调用 pin 状态。
+    raw_reason = (reason or "").strip().lower() if reason else ""
+    normalized_reason = raw_reason if raw_reason in MODEL_ROUTE_REASONS else ""
     key = route_state_session_key(session_id)
     rules = getattr(config, "model_route_rules", {}) or {}
     fallback_rules = getattr(config, "model_route_fallback", {}) or {}
     threshold = max(1, int(getattr(config, "model_route_fallback_threshold", 1) or 1))
 
+    rejected_models: list[str] = []
+    rejection_reasons: list[str] = []
+
     base_model = config.llm_model
     if role:
-        base_model = (getattr(config, "role_models", {}) or {}).get(role) or base_model
+        role_candidate = (getattr(config, "role_models", {}) or {}).get(role) or ""
+        if role_candidate:
+            resolved_role, ok, rej_reason = _validate_route_target(config, role_candidate)
+            if ok:
+                base_model = resolved_role
+            else:
+                rejected_models.append(role_candidate)
+                rejection_reasons.append(rej_reason)
 
-    explicit = rules.get(normalized_reason) if normalized_reason in rules else ""
+    explicit = ""
+    if normalized_reason and normalized_reason in rules:
+        explicit_candidate = rules.get(normalized_reason) or ""
+        if explicit_candidate:
+            resolved_explicit, ok, rej_reason = _validate_route_target(config, explicit_candidate)
+            if ok:
+                explicit = resolved_explicit
+            else:
+                rejected_models.append(explicit_candidate)
+                rejection_reasons.append(rej_reason)
+
     fallback_used = False
     selected = explicit or base_model
 
     if not explicit and normalized_reason == "retry" and fallback_rules.get("retry"):
-        failures, active = route_state_snapshot(key)
-        if active == "__pending__" and failures >= threshold:
-            selected = fallback_rules["retry"]
-            activate_route_fallback(key, selected)
-            fallback_used = True
-        elif active and active != "__pending__":
-            selected = active
-            fallback_used = True
+        failures, fallback_active = route_state_snapshot(key) if key else (0, False)
+        if (key and failures >= threshold) or (fallback_active and failures == 0):
+            fb_candidate = fallback_rules["retry"]
+            resolved_fb, ok, rej_reason = _validate_route_target(config, fb_candidate)
+            if ok:
+                selected = resolved_fb
+                activate_route_fallback(key)
+                fallback_used = True
+            else:
+                rejected_models.append(fb_candidate)
+                rejection_reasons.append(rej_reason)
 
     # 显式 route_rules 也记录为已选中模型，但不视为降级。
     metadata: dict[str, Any] = {
@@ -686,6 +862,10 @@ def resolve_route(
         "routed_model": selected,
         "fallback_used": fallback_used,
     }
+    if rejected_models:
+        metadata["route_rejected"] = True
+        metadata["rejected_model"] = rejected_models[-1]
+        metadata["route_rejection_reason"] = rejection_reasons[-1]
     return selected, metadata
 
 

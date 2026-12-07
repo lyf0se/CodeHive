@@ -30,11 +30,10 @@ from app.ai.runtime import (
     AIConfig,
     current,
     pin_route,
-    record_route_failure,
-    record_route_success,
+    record_route_outcome,
     resolve_route,
-    route_state_session_key,
 )
+from app.ai.stream import is_retryable_provider_error
 from app.core.errors import AppError
 
 # 网关偶发断连（Server disconnected）会直接让一次 coder 调用失败，
@@ -438,26 +437,50 @@ class LLMGateway:
             round_index=round_index,
             route_metadata=route_metadata,
         )
-        response = await _post_chat(wire.url, wire.headers, wire.payload)
+        try:
+            response = await _post_chat(wire.url, wire.headers, wire.payload)
+        except AppError as exc:
+            if exc.code == "llm_unreachable":
+                record_route_outcome(
+                    self.config,
+                    reason=reason,
+                    session_id=session_id,
+                    success=False,
+                    retryable=True,
+                )
+            raise
 
         if response.status_code >= 400:
-            record_route_failure(
-                route_state_session_key(session_id),
-                threshold=getattr(self.config, "model_route_fallback_threshold", 1),
+            body_snippet = response.text[:1000]
+            error_text = _upstream_error_detail(response.status_code, body_snippet, model)
+            record_route_outcome(
+                self.config,
+                reason=reason,
+                session_id=session_id,
+                success=False,
+                retryable=is_retryable_provider_error(
+                    f"LLM HTTP {response.status_code}: {body_snippet}",
+                    response.status_code,
+                ),
             )
             raise AppError(
                 502,
                 "llm_error",
-                _upstream_error_detail(response.status_code, response.text[:1000], model),
-                {"status": response.status_code, "body": response.text[:1000]},
+                error_text,
+                {"status": response.status_code, "body": body_snippet},
             )
 
         data = _json_payload(response)
         parsed = parse_response(self._protocol, data)
         if not parsed.content and not parsed.tool_calls:
             raise AppError(502, "llm_bad_response", "unexpected LLM response shape")
-        if reason in {"user", "tool_continuation"}:
-            record_route_success(route_state_session_key(session_id))
+        record_route_outcome(
+            self.config,
+            reason=reason,
+            session_id=session_id,
+            success=True,
+            fallback_used=bool(route_metadata.get("fallback_used", False)),
+        )
         return LLMResult(
             content=parsed.content,
             model=str(data.get("model") or model),
@@ -513,9 +536,15 @@ class LLMGateway:
             ) as response:
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", "replace")[:1000]
-                    record_route_failure(
-                        route_state_session_key(session_id),
-                        threshold=getattr(self.config, "model_route_fallback_threshold", 1),
+                    record_route_outcome(
+                        self.config,
+                        reason=reason,
+                        session_id=session_id,
+                        success=False,
+                        retryable=is_retryable_provider_error(
+                            f"LLM HTTP {response.status_code}: {body}",
+                            response.status_code,
+                        ),
                     )
                     raise AppError(
                         502,
@@ -535,8 +564,30 @@ class LLMGateway:
                         elif kind == "reasoning" and value:
                             yield "reasoning", value
                         elif kind == "error" and value:
-                            raise AppError(502, "llm_stream_error", str(value))
+                            err_text = str(value)
+                            record_route_outcome(
+                                self.config,
+                                reason=reason,
+                                session_id=session_id,
+                                success=False,
+                                retryable=is_retryable_provider_error(err_text),
+                            )
+                            raise AppError(502, "llm_stream_error", err_text)
+                record_route_outcome(
+                    self.config,
+                    reason=reason,
+                    session_id=session_id,
+                    success=True,
+                    fallback_used=bool(route_metadata.get("fallback_used", False)),
+                )
         except httpx.HTTPError as exc:
+            record_route_outcome(
+                self.config,
+                reason=reason,
+                session_id=session_id,
+                success=False,
+                retryable=True,
+            )
             raise AppError(
                 502,
                 "llm_unreachable",
@@ -577,18 +628,36 @@ class LLMGateway:
             round_index=round_index,
             route_metadata=route_metadata,
         )
-        response = await _post_chat(wire.url, wire.headers, wire.payload)
+        try:
+            response = await _post_chat(wire.url, wire.headers, wire.payload)
+        except AppError as exc:
+            if exc.code == "llm_unreachable":
+                record_route_outcome(
+                    self.config,
+                    reason=reason,
+                    session_id=session_id,
+                    success=False,
+                    retryable=True,
+                )
+            raise
 
         if response.status_code >= 400:
-            record_route_failure(
-                route_state_session_key(session_id),
-                threshold=getattr(self.config, "model_route_fallback_threshold", 1),
+            body_snippet = response.text[:1000]
+            record_route_outcome(
+                self.config,
+                reason=reason,
+                session_id=session_id,
+                success=False,
+                retryable=is_retryable_provider_error(
+                    f"LLM HTTP {response.status_code}: {body_snippet}",
+                    response.status_code,
+                ),
             )
             raise AppError(
                 502,
                 "llm_error",
-                _upstream_error_detail(response.status_code, response.text[:1000], model),
-                {"status": response.status_code, "body": response.text[:1000]},
+                _upstream_error_detail(response.status_code, body_snippet, model),
+                {"status": response.status_code, "body": body_snippet},
             )
 
         data = _json_payload(response)
@@ -603,8 +672,13 @@ class LLMGateway:
             )
             for item in parsed.tool_calls
         ]
-        if reason in {"user", "tool_continuation"}:
-            record_route_success(route_state_session_key(session_id))
+        record_route_outcome(
+            self.config,
+            reason=reason,
+            session_id=session_id,
+            success=True,
+            fallback_used=bool(route_metadata.get("fallback_used", False)),
+        )
         return ToolLLMResult(
             content=parsed.content,
             reasoning=parsed.reasoning,
@@ -672,9 +746,15 @@ class LLMGateway:
             ) as response:
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", "replace")[:1000]
-                    record_route_failure(
-                        route_state_session_key(session_id),
-                        threshold=getattr(self.config, "model_route_fallback_threshold", 1),
+                    record_route_outcome(
+                        self.config,
+                        reason=reason,
+                        session_id=session_id,
+                        success=False,
+                        retryable=is_retryable_provider_error(
+                            f"LLM HTTP {response.status_code}: {body}",
+                            response.status_code,
+                        ),
                     )
                     raise AppError(
                         502,
@@ -739,8 +819,24 @@ class LLMGateway:
                             if tier:
                                 service_tier = tier
                         elif kind == "error" and value:
-                            raise AppError(502, "llm_stream_error", str(value))
+                            err_text = str(value)
+                            record_route_outcome(
+                                self.config,
+                                reason=reason,
+                                session_id=session_id,
+                                success=False,
+                                retryable=is_retryable_provider_error(err_text),
+                            )
+                            raise AppError(502, "llm_stream_error", err_text)
         except Exception as exc:
+            if isinstance(exc, httpx.HTTPError):
+                record_route_outcome(
+                    self.config,
+                    reason=reason,
+                    session_id=session_id,
+                    success=False,
+                    retryable=True,
+                )
             if not yielded_any:
                 logger.warning(
                     "stream_with_tools failed before yielding; falling back to "
@@ -786,8 +882,13 @@ class LLMGateway:
 
         full_content = "".join(content_pieces)
         full_reasoning = "".join(reasoning_pieces)
-        if reason in {"user", "tool_continuation"}:
-            record_route_success(route_state_session_key(session_id))
+        record_route_outcome(
+            self.config,
+            reason=reason,
+            session_id=session_id,
+            success=True,
+            fallback_used=bool(route_metadata.get("fallback_used", False)),
+        )
         res = ToolLLMResult(
             content=full_content,
             reasoning=full_reasoning,

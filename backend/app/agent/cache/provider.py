@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
@@ -95,6 +96,8 @@ class CacheWarmingProvider(ModelProvider):
         self._inner = inner
         self.conversation_id = str(conversation_id or "")
         self._manager = manager or get_cache_manager(self.conversation_id)
+        # 记录每个 WarmRequest 对应的实际路由上下文，供缓存预热重放时对齐模型。
+        self._warm_routes: OrderedDict[int, tuple[str, str | None, str, int]] = OrderedDict()
 
     # ------------------------------------------------------------------
     # 透明代理
@@ -122,10 +125,13 @@ class CacheWarmingProvider(ModelProvider):
             return int(getter(role))
         return super().max_output_tokens(role)
 
-    def capabilities_for(self, role: str | None = None) -> ModelCapabilities:
+    def capabilities_for(
+        self, role: str | None = None, *, model: str | None = None
+    ) -> ModelCapabilities:
         getter = getattr(self._inner, "capabilities_for", None)
         if callable(getter):
-            return getter(role)
+            kwargs = self._accepted_call_kwargs(getter, {"model": model})
+            return getter(role, **kwargs)
         return ModelCapabilities(
             context_window=self.context_window(role),
             max_output_tokens=self.max_output_tokens(role),
@@ -134,12 +140,48 @@ class CacheWarmingProvider(ModelProvider):
             supports_parallel_tool_calls=True,
         )
 
-    def model_for(self, role: str | None = None) -> str:
+    def model_for(
+        self,
+        role: str | None = None,
+        *,
+        reason: str | None = None,
+        session_id: str = "",
+        round_index: int = 0,
+    ) -> str:
         getter = getattr(self._inner, "model_for", None)
         if callable(getter):
-            return str(getter(role))
+            kwargs = self._accepted_call_kwargs(
+                getter,
+                {"reason": reason, "session_id": session_id, "round_index": round_index},
+            )
+            return str(getter(role, **kwargs))
         cfg = self.config
         return str(getattr(cfg, "llm_model", "") or "")
+
+    def route_for(
+        self,
+        role: str | None = None,
+        *,
+        reason: str | None = None,
+        session_id: str = "",
+        round_index: int = 0,
+    ) -> tuple[str, dict[str, Any]]:
+        getter = getattr(self._inner, "route_for", None)
+        if callable(getter):
+            kwargs = self._accepted_call_kwargs(
+                getter,
+                {"reason": reason, "session_id": session_id, "round_index": round_index},
+            )
+            return getter(role, **kwargs)
+        return (
+            self.model_for(
+                role,
+                reason=reason,
+                session_id=session_id,
+                round_index=round_index,
+            ),
+            {},
+        )
 
     # ------------------------------------------------------------------
     # 运行生命周期
@@ -167,6 +209,9 @@ class CacheWarmingProvider(ModelProvider):
         role: str | None = "chat",
         abort_event: Any | None = None,
         thinking_level: str | None = None,
+        reason: str | None = None,
+        session_id: str = "",
+        round_index: int = 0,
     ) -> AsyncIterator[StreamEvent]:
         manager = self._manager
         if manager is None:
@@ -180,6 +225,9 @@ class CacheWarmingProvider(ModelProvider):
                 role=role,
                 abort_event=abort_event,
                 thinking_level=thinking_level,
+                reason=reason,
+                session_id=session_id,
+                round_index=round_index,
             ):
                 yield event
             return
@@ -187,6 +235,9 @@ class CacheWarmingProvider(ModelProvider):
         manager.begin_real_request()
         captured_usage: Usage | None = None
         captured_stop = "stop"
+        captured_routed_model = ""
+        captured_stream_model = ""
+        captured_route_reason = reason
         try:
             async with manager.request_lock:
                 async for event in self._call_inner(
@@ -199,10 +250,19 @@ class CacheWarmingProvider(ModelProvider):
                     role=role,
                     abort_event=abort_event,
                     thinking_level=thinking_level,
+                    reason=reason,
+                    session_id=session_id,
+                    round_index=round_index,
                 ):
                     if isinstance(event, StreamEnd):
                         captured_usage = event.usage
                         captured_stop = event.stop_reason or "stop"
+                        meta = getattr(event.message, "metadata", None) or {}
+                        captured_routed_model = str(meta.get("routed_model") or "").strip()
+                        captured_stream_model = str(event.model or "").strip()
+                        meta_reason = str(meta.get("route_reason") or "").strip()
+                        if meta_reason:
+                            captured_route_reason = meta_reason
                     elif isinstance(event, StreamError):
                         captured_stop = "error"
                     yield event
@@ -219,6 +279,11 @@ class CacheWarmingProvider(ModelProvider):
                         role=role,
                         thinking_level=thinking_level,
                         usage=captured_usage,
+                        reason=captured_route_reason,
+                        session_id=session_id,
+                        round_index=round_index,
+                        routed_model=captured_routed_model,
+                        stream_model=captured_stream_model,
                     )
                 except Exception:  # noqa: BLE001 - 旁路能力尽力而为
                     LOGGER.debug("Prompt Cache 记录请求失败", exc_info=True)
@@ -231,13 +296,47 @@ class CacheWarmingProvider(ModelProvider):
 
     def _accepted_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         """兼容仅实现旧签名/精简签名的测试 Provider。"""
+        return self._accepted_call_kwargs(self._inner.stream, kwargs)
+
+    @staticmethod
+    def _accepted_call_kwargs(fn: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """按目标函数签名过滤可选关键字参数，兼容旧版测试替身。"""
         try:
-            params = inspect.signature(self._inner.stream).parameters
+            params = inspect.signature(fn).parameters
         except (TypeError, ValueError):
             return kwargs
         if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
             return kwargs
         return {key: value for key, value in kwargs.items() if key in params}
+
+    def _remember_warm_route(
+        self,
+        warm: WarmRequest,
+        *,
+        model: str,
+        reason: str | None,
+        session_id: str,
+        round_index: int,
+    ) -> None:
+        key = id(warm)
+        self._warm_routes[key] = (model, reason, session_id, round_index)
+        self._warm_routes.move_to_end(key)
+        while len(self._warm_routes) > 64:
+            self._warm_routes.popitem(last=False)
+
+    def _warm_route_for(self, warm: WarmRequest) -> tuple[str, str | None, str, int]:
+        ctx = self._warm_routes.get(id(warm))
+        if ctx is not None:
+            return ctx
+        model_key = str(getattr(warm, "model_key", "") or "")
+        provider = str(getattr(self.config, "llm_provider", "") or "")
+        if provider and model_key.startswith(f"{provider}/"):
+            inferred = model_key[len(provider) + 1 :]
+        elif "/" in model_key:
+            inferred = model_key.split("/", 1)[1]
+        else:
+            inferred = model_key
+        return (inferred, None, "", 0)
 
     def _record_request(
         self,
@@ -250,12 +349,30 @@ class CacheWarmingProvider(ModelProvider):
         role: str | None,
         thinking_level: str | None,
         usage: Usage,
+        reason: str | None = None,
+        session_id: str = "",
+        round_index: int = 0,
+        routed_model: str = "",
+        stream_model: str = "",
     ) -> None:
         manager = self._manager
         if manager is None:
             return
+        model = (routed_model or "").strip()
+        if not model:
+            try:
+                model, _ = self.route_for(
+                    role,
+                    reason=reason,
+                    session_id=session_id,
+                    round_index=round_index,
+                )
+            except Exception:  # noqa: BLE001 - 模型名缺失不影响归因
+                model = ""
+        if not model:
+            model = (stream_model or "").strip()
         try:
-            capabilities = self.capabilities_for(role)
+            capabilities = self.capabilities_for(role, model=model or None)
         except Exception:  # noqa: BLE001 - 能力画像缺失时按“不可预热”处理
             capabilities = None
         config = self.config
@@ -274,11 +391,6 @@ class CacheWarmingProvider(ModelProvider):
             and _warm_thinking_alignable(capabilities, effective_thinking)
         )
         provider = str(getattr(config, "llm_provider", "") or "")
-        model = ""
-        try:
-            model = self.model_for(role)
-        except Exception:  # noqa: BLE001 - 模型名缺失不影响归因
-            model = ""
         request = WarmRequest(
             messages=tuple(messages),
             system_prompt=system_prompt,
@@ -297,9 +409,16 @@ class CacheWarmingProvider(ModelProvider):
             created_at=0.0,
             replay=self._replay,
         )
+        self._remember_warm_route(
+            request,
+            model=model,
+            reason=reason,
+            session_id=session_id,
+            round_index=round_index,
+        )
         manager.record_request(request, usage)
 
-    def _warm_thinking_level(self, warm: WarmRequest) -> str:
+    def _warm_thinking_level(self, warm: WarmRequest, *, model: str | None = None) -> str:
         """选择与真实请求缓存键一致、且不会被抬档的预热思考档位。
 
         真实请求关闭思考（或非推理模型）时继续用 ``off`` 省推理额度；
@@ -312,7 +431,7 @@ class CacheWarmingProvider(ModelProvider):
             raw = getattr(self.config, "llm_thinking_level", "") or None
         level = normalize_thinking_level(raw)
         try:
-            capabilities = self.capabilities_for(warm.role)
+            capabilities = self.capabilities_for(warm.role, model=model)
         except Exception:  # noqa: BLE001 - 能力画像缺失时按无推理处理
             capabilities = None
         if level == "off" or capabilities is None or not capabilities.is_reasoning_model:
@@ -330,6 +449,7 @@ class CacheWarmingProvider(ModelProvider):
         发送 ``off`` 避免浪费推理额度；自适应思考透传真实档位；强制推理模型
         若无法关闭思考，则在记录阶段已被判定为不可重放而不会走到这里。
         """
+        routed_model, route_reason, route_session_id, route_round_index = self._warm_route_for(warm)
         async for event in self._call_inner(
             warm.messages,
             system_prompt=warm.system_prompt,
@@ -339,6 +459,9 @@ class CacheWarmingProvider(ModelProvider):
             max_tokens=1,
             role=warm.role,
             abort_event=abort_event,
-            thinking_level=self._warm_thinking_level(warm),
+            thinking_level=self._warm_thinking_level(warm, model=routed_model or None),
+            reason=route_reason,
+            session_id=route_session_id,
+            round_index=route_round_index,
         ):
             yield event
