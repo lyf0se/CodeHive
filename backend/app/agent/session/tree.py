@@ -331,14 +331,11 @@ class SessionTree:
     # 节点书签（label）
     # ------------------------------------------------------------------
     def apply_label(self, target_entry_id: str, label: Any) -> str:
-        """记录节点的最新书签；空标签表示清除。返回规范化后的标签。"""
+        """记录节点的最新书签；空标签以空串墓碑占位以屏蔽旧 metadata 回退。"""
         target = str(target_entry_id or "")
         normalized = sanitize_label(label)
         if target:
-            if normalized:
-                self._labels[target] = normalized
-            else:
-                self._labels.pop(target, None)
+            self._labels[target] = normalized
         return normalized
 
     def label_for(self, entry: SessionEntry | str) -> str:

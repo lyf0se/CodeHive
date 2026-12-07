@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import html as html_lib
 import json
 import uuid
@@ -107,7 +109,12 @@ async def compact_conversation(
                 str(conversation_id), workspace_root=Path(workspace.root_path)
             )
             if sess_path.is_file():
-                store = JsonlSessionStore(sess_path, session_id=str(conversation_id))
+                store = JsonlSessionStore(
+                    sess_path,
+                    session_id=str(conversation_id),
+                    conversation_id=str(conversation_id),
+                    workspace_id=str(workspace_id),
+                )
                 kept_messages = messages[len(messages) - keep_recent :]
                 first_kept_id = ""
                 branch = store.tree.get_branch()
@@ -225,11 +232,18 @@ _HTML_ROLE_LABELS = {
     "tool_result": "工具",
 }
 _HTML_ROLE_CLASSES = {"user", "assistant", "system", "tool_result"}
+_MAX_EXPORT_ITEMS = 5_000
+_MAX_HTML_EXPORT_BYTES = 8 * 1024 * 1024
+
+
+def _sanitize_surrogates(text: str) -> str:
+    return text.encode("utf-8", errors="replace").decode("utf-8")
 
 
 def _html_escape(value: Any) -> str:
-    """导出 HTML 的唯一出口：先脱敏密钥，再做 HTML 转义（防 XSS）。"""
-    return html_lib.escape(redact_secrets(str(value if value is not None else "")), quote=True)
+    """导出 HTML 的唯一出口：先脱敏密钥与清洗代理字符，再做 HTML 转义（防 XSS）。"""
+    safe = _sanitize_surrogates(redact_secrets(str(value if value is not None else "")))
+    return html_lib.escape(safe, quote=True)
 
 
 def _collapse_text(value: Any, limit: int = 120) -> str:
@@ -313,14 +327,32 @@ def _load_export_store(conversation_id: uuid.UUID, workspace: Workspace | None) 
 
 
 def _build_export_nodes(store: Any) -> list[dict[str, Any]]:
-    """把会话树投影成导出导航节点（含 label、session_info 与活跃分支标记）。"""
+    """把会话树投影成导出导航节点（压缩 db_message_link 等内部父链，准确高亮游标）。"""
     if store is None:
         return []
-    active_ids = {entry.id for entry in store.tree.get_branch()}
+    entries = list(store.tree.entries)
+    by_id = {entry.id: entry for entry in entries}
+
+    def nearest_visible_id(start_id: str | None) -> str | None:
+        cursor = start_id
+        visited: set[str] = set()
+        while cursor:
+            if cursor in visited:
+                return None
+            visited.add(cursor)
+            candidate = by_id.get(cursor)
+            if candidate is None:
+                return None
+            if candidate.kind in _HTML_TREE_KINDS:
+                return candidate.id
+            cursor = candidate.parent_id
+        return None
+
+    active_ids = {entry.id for entry in store.tree.get_branch() if entry.kind in _HTML_TREE_KINDS}
     links = _db_message_links(store)
-    leaf_id = store.tree.leaf_id
+    effective_leaf_id = nearest_visible_id(store.tree.leaf_id)
     nodes: list[dict[str, Any]] = []
-    for entry in store.tree.entries:
+    for entry in entries:
         if entry.kind not in _HTML_TREE_KINDS:
             continue
         label = store.tree.label_for(entry)
@@ -334,23 +366,25 @@ def _build_export_nodes(store: Any) -> list[dict[str, Any]]:
         nodes.append(
             {
                 "id": entry.id,
-                "parent_id": entry.parent_id,
+                "parent_id": nearest_visible_id(entry.parent_id),
                 "kind": entry.kind,
                 "kind_label": _HTML_KIND_LABELS.get(entry.kind, entry.kind),
                 "label": label,
                 "preview": _export_entry_preview(entry),
                 "session_info": session_info,
                 "active": entry.id in active_ids,
-                "cursor": entry.id == leaf_id,
-                # 有对应 DB 消息时锚到正文；否则锚到树节点自身（正文中不存在则忽略）。
+                "cursor": entry.id == effective_leaf_id,
+                # 有对应 DB 消息时锚到正文；否则锚到正文摘要或侧栏占位。
                 "anchor": f"msg-{message_id}" if message_id else f"entry-{entry.id}",
             }
         )
+        if len(nodes) >= _MAX_EXPORT_ITEMS:
+            break
     return nodes
 
 
 def _render_nav_item(node: dict[str, Any]) -> str:
-    """渲染单个导航节点（所有用户内容均经过转义）。"""
+    """渲染单个导航节点（所有用户内容均经过转义，侧栏 ID 使用 nav-entry-* 避免与正文冲突）。"""
     node_id = _html_escape(node["id"])
     anchor = _html_escape(node["anchor"])
     classes = ["tree-item"]
@@ -367,7 +401,7 @@ def _render_nav_item(node: dict[str, Any]) -> str:
     )
     parts = [
         f'<li class="{" ".join(classes)}">',
-        f'<a href="#{anchor}" data-target="{anchor}" id="entry-{node_id}">',
+        f'<a href="#{anchor}" data-target="{anchor}" id="nav-entry-{node_id}">',
         f'<span class="kind">{_html_escape(node["kind_label"])}</span>',
         f'<span class="title">{_html_escape(title)}</span>',
         "</a>",
@@ -385,7 +419,7 @@ def _render_nav_item(node: dict[str, Any]) -> str:
 
 
 def _render_nav_tree(nodes: list[dict[str, Any]]) -> str:
-    """按 parent_id 递归渲染树状导航；缺失父节点的节点提升为根节点。"""
+    """用显式栈迭代渲染树状导航（避免深会话递归栈溢出）；缺失父节点的节点提升为根节点。"""
     if not nodes:
         return '<p class="empty">该会话暂无结构化树数据。</p>'
     included = {node["id"] for node in nodes}
@@ -398,27 +432,51 @@ def _render_nav_tree(nodes: list[dict[str, Any]]) -> str:
         else:
             roots.append(node)
 
+    out: list[str] = ['<ul class="tree-root">']
+    stack: list[tuple[str, Any]] = [("open", node) for node in reversed(roots)]
     seen: set[str] = set()
+    while stack:
+        op, payload = stack.pop()
+        if op == "close_ul_li":
+            out.append("</ul></li>")
+            continue
+        if op == "close_li":
+            out.append("</li>")
+            continue
+        node = payload
+        node_id = node["id"]
+        if node_id in seen:
+            # 损坏文件可能形成环：跳过已访问节点，保证导出不会死循环。
+            continue
+        seen.add(node_id)
+        out.append(_render_nav_item(node))
+        child_items = children.get(node_id, [])
+        if child_items:
+            out.append('<ul class="tree-children">')
+            stack.append(("close_ul_li", None))
+            for child in reversed(child_items):
+                stack.append(("open", child))
+        else:
+            stack.append(("close_li", None))
+    out.append("</ul>")
+    return "".join(out)
 
-    def render(items: list[dict[str, Any]]) -> str:
-        rendered: list[str] = []
-        for node in items:
-            if node["id"] in seen:
-                # 损坏文件可能形成环：跳过已访问节点，保证导出不会死循环。
-                continue
-            seen.add(node["id"])
-            item_html = _render_nav_item(node)
-            child_items = children.get(node["id"], [])
-            if child_items:
-                item_html += f'<ul class="tree-children">{render(child_items)}</ul>'
-            rendered.append(item_html + "</li>")
-        return "".join(rendered)
 
-    return f'<ul class="tree-root">{"".join(render(roots))}</ul>'
-
-
-def _render_message_article(item: Message) -> str:
-    """渲染右侧单条消息；正文先脱敏再严格转义。"""
+def _render_message_article(item: Any) -> str:
+    """渲染右侧单条消息或 branch_summary；正文先脱敏再严格转义。"""
+    if isinstance(item, dict) and item.get("kind") == "summary":
+        entry_id = _html_escape(item["entry_id"])
+        created_at = _html_escape(item.get("created_at") or "")
+        summary_text = _html_escape(item.get("content") or "")
+        return (
+            f'<article class="message role-assistant" id="entry-{entry_id}">'
+            "<header>"
+            '<span class="role">分支摘要</span>'
+            f"<time>{created_at}</time>"
+            "</header>"
+            f'<pre class="body">{summary_text}</pre>'
+            "</article>"
+        )
     role = str(item.role or "assistant")
     role_class = role if role in _HTML_ROLE_CLASSES else "other"
     role_label = _HTML_ROLE_LABELS.get(role, role)
@@ -499,34 +557,59 @@ _HTML_SCRIPT = """
 """
 
 
+_HTML_SCRIPT_HASH = base64.b64encode(hashlib.sha256(_HTML_SCRIPT.encode("utf-8")).digest()).decode(
+    "ascii"
+)
+
+
 def _render_conversation_html(
     conversation: Conversation,
-    messages: list[Message],
-    workspace: Workspace | None,
+    items: list[Any],
+    store: Any,
 ) -> str:
-    """把会话渲染成自包含 HTML：左侧树导航，右侧消息正文。
+    """把会话渲染成自包含 HTML：左侧树导航，右侧活跃分支正文。
 
     - 所有消息正文、标题、label、session_info 均经 :func:`_html_escape` 转义；
-    - 不引用任何外部脚本/样式/字体/图片，离线可直接打开；
+    - 脚本策略采用固定 SHA-256 哈希，不使用 unsafe-inline；
     - 会话树（含 label 与活跃分支/游标）来自现有 JSONL，缺失时给出占位提示。
     """
-    store = _load_export_store(conversation.id, workspace)
     nav_nodes = _build_export_nodes(store)
     nav_html = _render_nav_tree(nav_nodes)
-    body_html = "".join(_render_message_article(item) for item in messages)
+    truncated_notice = ""
+    if len(items) > _MAX_EXPORT_ITEMS:
+        items = items[-_MAX_EXPORT_ITEMS:]
+        truncated_notice = '<p class="empty">消息过多，仅导出最近部分活跃分支记录。</p>'
+    body_parts: list[str] = []
+    total_bytes = 0
+    for item in items:
+        rendered = _render_message_article(item)
+        total_bytes += len(rendered.encode("utf-8"))
+        if total_bytes > _MAX_HTML_EXPORT_BYTES:
+            truncated_notice = '<p class="empty">导出体积达到上限，后续消息已截断。</p>'
+            break
+        body_parts.append(rendered)
+    body_html = "".join(body_parts)
     if not body_html:
         body_html = '<p class="empty">该会话暂无消息。</p>'
+    if truncated_notice:
+        body_html = truncated_notice + body_html
     exported_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     goal_html = (
         f'<p class="goal">{_html_escape(conversation.goal)}</p>' if conversation.goal else ""
     )
     active_count = sum(1 for node in nav_nodes if node["active"])
+    csp = (
+        "default-src 'none'; "
+        "style-src 'unsafe-inline'; "
+        f"script-src 'sha256-{_HTML_SCRIPT_HASH}'; "
+        "img-src data:; base-uri 'none'; form-action 'none'"
+    )
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="{csp}">
 <meta name="referrer" content="no-referrer">
 <title>{_html_escape(conversation.title)}</title>
 <style>{_HTML_STYLE}</style>
@@ -535,7 +618,7 @@ def _render_conversation_html(
 <div class="layout">
 <aside class="sidebar">
 <h1>{_html_escape(conversation.title)}</h1>
-<div class="meta">{len(messages)} 条消息 · {len(nav_nodes)} 个树节点 · 活跃分支 {active_count} 个 · 导出于 {_html_escape(exported_at)}</div>
+<div class="meta">{len(body_parts)} 条消息 · {len(nav_nodes)} 个树节点 · 活跃分支 {active_count} 个 · 导出于 {_html_escape(exported_at)}</div>
 <nav class="tree">{nav_html}</nav>
 </aside>
 <main class="content">
@@ -550,6 +633,43 @@ def _render_conversation_html(
 """
 
 
+async def _projected_export_items(
+    db: AsyncSession,
+    conversation_id: uuid.UUID,
+    store: Any,
+) -> list[Any]:
+    """按当前活跃分支投影导出条目（含历史前缀与 branch_summary）；无树文件时回退全表。"""
+    db_messages = await _messages(db, conversation_id)
+    if store is None:
+        return db_messages
+    from app.services.chat.persist import _branch_display_items, _prepend_legacy_prefix
+
+    raw_items = _branch_display_items(store, conversation_id)
+    raw_items = await _prepend_legacy_prefix(db, conversation_id, raw_items)
+    if not raw_items:
+        return db_messages
+    by_id = {msg.id: msg for msg in db_messages}
+    projected: list[Any] = []
+    for kind, value in raw_items:
+        if kind == "db":
+            msg = by_id.get(value)
+            if msg is not None:
+                projected.append(msg)
+        elif kind == "summary":
+            projected.append(
+                {
+                    "kind": "summary",
+                    "entry_id": value.id,
+                    "role": "assistant",
+                    "content": str(value.payload.get("summary") or "").strip(),
+                    "created_at": datetime.fromtimestamp(
+                        value.created_at, tz=timezone.utc
+                    ).isoformat(),
+                }
+            )
+    return projected
+
+
 async def export_conversation(
     db: AsyncSession,
     workspace_id: uuid.UUID,
@@ -557,13 +677,14 @@ async def export_conversation(
     *,
     fmt: str = "md",
 ) -> tuple[str, str]:
-    """导出整段对话，返回 (内容, 媒体类型)。"""
+    """导出当前活跃分支对话（含 branch_summary），返回 (内容, 媒体类型)。"""
     conversation = await _conversation(db, workspace_id, conversation_id)
-    messages = await _messages(db, conversation_id)
+    workspace = await db.get(Workspace, workspace_id)
+    store = _load_export_store(conversation.id, workspace)
+    items = await _projected_export_items(db, conversation_id, store)
 
     if fmt == "html":
-        workspace = await db.get(Workspace, workspace_id)
-        return _render_conversation_html(conversation, messages, workspace), "text/html"
+        return _render_conversation_html(conversation, items, store), "text/html"
 
     if fmt == "json":
         payload = {
@@ -574,13 +695,22 @@ async def export_conversation(
             "summary_count": conversation.summary_count,
             "created_at": conversation.created_at.isoformat(),
             "messages": [
-                {
-                    "role": item.role,
-                    "content": item.content,
-                    "created_at": item.created_at.isoformat(),
-                    "citations": item.citations,
-                }
-                for item in messages
+                (
+                    {
+                        "role": item["role"],
+                        "content": item["content"],
+                        "created_at": item["created_at"],
+                        "citations": None,
+                    }
+                    if isinstance(item, dict)
+                    else {
+                        "role": item.role,
+                        "content": item.content,
+                        "created_at": item.created_at.isoformat(),
+                        "citations": item.citations,
+                    }
+                )
+                for item in items
             ],
         }
         return json.dumps(payload, ensure_ascii=False, indent=2), "application/json"
@@ -588,9 +718,14 @@ async def export_conversation(
     lines = [f"# {conversation.title}", ""]
     if conversation.goal:
         lines += [f"> 目标：{conversation.goal}", ""]
-    for item in messages:
-        who = {"user": "你", "assistant": "CodeHive", "system": "系统"}.get(item.role, item.role)
-        lines += [f"## {who}", "", item.content, ""]
+    for item in items:
+        if isinstance(item, dict):
+            lines += ["## 分支摘要", "", item["content"], ""]
+        else:
+            who = {"user": "你", "assistant": "CodeHive", "system": "系统"}.get(
+                item.role, item.role
+            )
+            lines += [f"## {who}", "", item.content, ""]
     return "\n".join(lines), "text/markdown"
 
 

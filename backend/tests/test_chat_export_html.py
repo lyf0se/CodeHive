@@ -198,3 +198,133 @@ async def test_node_label_and_session_info_api(db_session, workspace, tmp_path) 
 
         missing_resp = await client.put(f"{prefix}/entries/ent-missing/label", json={"label": "x"})
         assert missing_resp.status_code == 404
+
+
+async def test_html_export_active_branch_db_message_link_compression_and_deep_tree(
+    db_session, workspace, tmp_path
+) -> None:
+    """S4-P0-11 & S4-P1-7 & S4-P2-3：真实 db_message_link 链路压缩、游标高亮、活跃分支投影、深树非递归与 SHA-256 CSP。"""
+    conversation = await _conversation(db_session, workspace.id, "真实链路导出")
+    u1 = await _message(db_session, conversation.id, "user", "第一轮问题")
+    a1_old = await _message(db_session, conversation.id, "assistant", "被放弃分支回答")
+    a1_new = await _message(db_session, conversation.id, "assistant", "活跃分支回答")
+
+    store = _store(tmp_path, conversation.id)
+    e_u1 = store.append_message(AgentMessage.user("第一轮问题"))
+    e_u1_link = store.append(
+        "custom",
+        {"type": "db_message_link", "entry_id": e_u1.id, "message_id": str(u1.id)},
+    )
+    e_old = store.append_message(
+        AgentMessage.assistant(text="被放弃分支回答"), parent_id=e_u1_link.id
+    )
+    store.append(
+        "custom",
+        {"type": "db_message_link", "entry_id": e_old.id, "message_id": str(a1_old.id)},
+    )
+    # 切回 e_u1_link 开新分支并写入 branch_summary + 新助手消息 + db_message_link
+    store.branch(e_u1_link.id)
+    e_sum = store.append(
+        "branch_summary",
+        {"summary": "旧分支摘要内容 \ud800"},
+        parent_id=e_u1_link.id,
+    )
+    e_new = store.append_message(
+        AgentMessage.assistant(text="活跃分支回答 \ud800"), parent_id=e_sum.id
+    )
+    store.append(
+        "custom",
+        {"type": "db_message_link", "entry_id": e_new.id, "message_id": str(a1_new.id)},
+    )
+
+    from app.services.chat.extras import _build_export_nodes, _render_nav_tree
+
+    nodes = _build_export_nodes(store)
+    by_id = {n["id"]: n for n in nodes}
+    # 压缩内部 db_message_link 后，e_sum 父链指向 e_u1，而非断裂成根节点
+    assert by_id[e_sum.id]["parent_id"] == e_u1.id
+    assert by_id[e_new.id]["parent_id"] == e_sum.id
+    # leaf_id 停在 db_message_link 时回溯到 e_new 命中 cursor
+    assert by_id[e_new.id]["cursor"] is True
+
+    content, _ = await export_conversation(db_session, workspace.id, conversation.id, fmt="html")
+    main_body = content.split("<main", 1)[1]
+    assert "活跃分支回答" in main_body
+    assert "旧分支摘要内容" in main_body
+    assert "被放弃分支回答" not in main_body
+    md_content, _ = await export_conversation(db_session, workspace.id, conversation.id, fmt="md")
+    assert "被放弃分支回答" not in md_content
+    assert "旧分支摘要内容" in md_content
+    assert f'id="nav-entry-{e_sum.id}"' in content
+    assert f'<article class="message role-assistant" id="entry-{e_sum.id}">' in content
+    assert "script-src 'sha256-" in content
+    assert "script-src 'unsafe-inline'" not in content
+
+    # HTTP 响应头包含 nosniff 与 no-store
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.get(
+            f"/api/workspaces/{workspace.id}/conversations/{conversation.id}/export",
+            params={"fmt": "html"},
+        )
+        assert resp.headers.get("x-content-type-options") == "nosniff"
+        assert resp.headers.get("cache-control") == "no-store"
+
+    # 深树（1600 层）非递归渲染不触发 RecursionError
+    deep_nodes = [
+        {
+            "id": f"n-{i}",
+            "parent_id": f"n-{i - 1}" if i > 0 else None,
+            "kind": "message",
+            "kind_label": "消息",
+            "label": "",
+            "preview": f"msg-{i}",
+            "session_info": None,
+            "active": True,
+            "cursor": i == 1599,
+            "anchor": f"entry-n-{i}",
+        }
+        for i in range(1600)
+    ]
+    deep_html = _render_nav_tree(deep_nodes)
+    assert "msg-1599" in deep_html
+
+
+async def test_label_session_info_conflict_while_running_and_forbid_branch_to_session_info(
+    db_session, workspace, tmp_path, monkeypatch
+) -> None:
+    """S4-P0-10 & S4-P2-3：运行中会话禁止写入 label/session-info (409)；禁止切分支到 session_info (400)。"""
+    from app.agent.bridge import session_runner
+
+    conversation = await _conversation(db_session, workspace.id, "互斥校验")
+    store = _store(tmp_path, conversation.id)
+    e1 = store.append_message(AgentMessage.user("hello"))
+    info = store.append_session_info(title="里程碑节点", parent_id=e1.id)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        prefix = f"/api/workspaces/{workspace.id}/conversations/{conversation.id}"
+
+        # session_info 节点在 /tree 中有预览，且禁止切换到该节点
+        tree_resp = await client.get(f"{prefix}/tree")
+        assert tree_resp.status_code == 200
+        info_node = next(n for n in tree_resp.json()["nodes"] if n["id"] == info.id)
+        assert info_node["preview"] == "里程碑节点"
+
+        branch_resp = await client.post(f"{prefix}/branch", json={"entry_id": info.id})
+        assert branch_resp.status_code == 400
+
+        monkeypatch.setattr(
+            session_runner,
+            "conversation_in_flight",
+            lambda cid: cid == str(conversation.id),
+        )
+        assert (
+            await client.put(f"{prefix}/entries/{e1.id}/label", json={"label": "tag"})
+        ).status_code == 409
+        assert (await client.delete(f"{prefix}/entries/{e1.id}/label")).status_code == 409
+        assert (
+            await client.post(f"{prefix}/session-info", json={"title": "blocked"})
+        ).status_code == 409
