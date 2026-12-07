@@ -11,6 +11,7 @@ retry / auto_retry_start / auto_retry_end / persisted / done / error``）；
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import time
@@ -52,9 +53,11 @@ from app.agent.events import (
     TurnStartEvent,
 )
 from app.agent.pipeline import (
+    ToolDeclaration,
     ToolDeclarationDelta,
     ToolDeclarationTracker,
     collect_tool_declarations,
+    resolve_provider_capabilities,
 )
 from app.skills.prompts import compose_system_prompt, strip_tool_prompt_section
 from app.agent.extensions.api import Extension
@@ -62,7 +65,11 @@ from app.agent.extensions.builtin import create_default_extensions
 from app.agent.extensions.builtin.mcp_skills_ext import load_mcp_tools_into_registry
 from app.agent.extensions.ui_bridge import PendingRequest, UIBridge, get_ui_bridge
 from app.agent.session.store import JsonlSessionStore, default_session_file
-from app.agent.tools.base import ToolRegistry
+from app.agent.tools.base import (
+    MAX_PROMPT_SNIPPET_CHARS,
+    ToolRegistry,
+    sanitize_tool_prompt_text,
+)
 from app.agent.tools.core_tools import register_core_tools
 from app.kb.citations import normalize_citations, verify_references
 from app.kb.hot_graph import get_index_scheduler
@@ -349,6 +356,28 @@ def _resolve_session_provider(
         return HttpModelProvider()
 
 
+def _open_session_store(
+    session_path: Path,
+    *,
+    session_id: str,
+    conversation_id: str,
+    workspace_id: str,
+) -> JsonlSessionStore:
+    """构造 JsonlSessionStore，并在其支持时传入 conversation_id 与 workspace_id（S4-P1-9）。"""
+    kwargs: dict[str, Any] = {"session_id": session_id}
+    try:
+        params = inspect.signature(JsonlSessionStore).parameters
+        accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        params = {}
+        accepts_kwargs = False
+    if "conversation_id" in params or accepts_kwargs:
+        kwargs["conversation_id"] = conversation_id
+    if "workspace_id" in params or accepts_kwargs:
+        kwargs["workspace_id"] = workspace_id
+    return JsonlSessionStore(session_path, **kwargs)
+
+
 def build_chat_runtime(
     prepared: PreparedChat,
     *,
@@ -361,8 +390,14 @@ def build_chat_runtime(
     # Worktree 会话的 JSONL 树统一存储在主工作区目录下，确保历史与恢复视图一致。
     session_root = Path(getattr(prepared, "workspace_root", "") or prepared.root or ".").resolve()
     conv_id = str(prepared.conversation_id)
+    ws_id = str(getattr(prepared, "workspace_id", "") or "")
     session_path = default_session_file(conv_id, workspace_root=session_root)
-    session_store = JsonlSessionStore(session_path, session_id=conv_id)
+    session_store = _open_session_store(
+        session_path,
+        session_id=conv_id,
+        conversation_id=conv_id,
+        workspace_id=ws_id,
+    )
     registry = register_core_tools(ToolRegistry())
     system_prompt, _ = _split_prepared_messages(
         prepared.messages, workspace_id=prepared.workspace_id
@@ -371,14 +406,8 @@ def build_chat_runtime(
     # 项目层受信任门约束，未信任时回退全局层。指令文件仍由扩展链在运行期注入。
     # Worktree 会话的信任标记登记在主工作区，必须用 workspace_root_origin 判定。
     trust_root = getattr(prepared, "workspace_root", None) or prepared.root
-    system_prompt = apply_system_prompt_layers(
+    base_system_prompt = apply_system_prompt_layers(
         root, system_prompt, trust_root=Path(trust_root or ".").resolve()
-    )
-    # 工具自描述（审计 #30）：系统提示只列出当前生效工具（受 allowed_tools / 技能
-    # 白名单约束），MCP 等运行期动态注册的工具稍后在加载完成后原位重建本段。
-    base_system_prompt = system_prompt
-    system_prompt = compose_system_prompt(
-        system_prompt, registry, getattr(prepared, "allowed_tools", None)
     )
     active_extensions = list(extensions) if extensions is not None else create_default_extensions()
     active_provider = _resolve_session_provider(prepared, provider)
@@ -396,14 +425,20 @@ def build_chat_runtime(
         session_store=session_store,
         registry=registry,
         extensions=active_extensions,
-        system_prompt=system_prompt,
+        system_prompt=base_system_prompt,
         conversation_id=conv_id,
-        workspace_id=str(prepared.workspace_id or ""),
+        workspace_id=ws_id,
         ui_bridge=ui_bridge or get_ui_bridge(),
         max_rounds=max(1, int(settings.agent_max_tool_rounds)),
     )
-    # 记录不含工具段落的基础提示：MCP 工具加载后据此原位重建，避免重复拼接。
+    # 必须在 AgentRuntime 初始化（ExtensionRunner.setup 注册扩展工具）之后组装工具段落，
+    # 否则 remember/search_memory/list_skills 等扩展工具会被遗漏（S4-P1-15）。
     runtime._system_prompt_base = base_system_prompt
+    runtime.system_prompt = compose_system_prompt(
+        base_system_prompt,
+        runtime.registry,
+        getattr(prepared, "allowed_tools", None),
+    )
     return runtime
 
 
@@ -520,7 +555,12 @@ def _attach_persisted_answer(
         path = default_session_file(conv_id, workspace_root=root)
         if not path.is_file() or path.stat().st_size <= 0:
             return
-        store = JsonlSessionStore(path, session_id=conv_id)
+        store = _open_session_store(
+            path,
+            session_id=conv_id,
+            conversation_id=conv_id,
+            workspace_id=str(getattr(prepared, "workspace_id", "") or ""),
+        )
         _append_turn_messages_to_session(
             prepared,
             store,
@@ -723,6 +763,22 @@ async def stream_chat_events(
         active_runtime = build_chat_runtime(prepared, provider=active_provider)
 
     allowed_tools = list(getattr(prepared, "allowed_tools", None) or [])
+    content = prepared.direct_answer or ""
+    mcp_mapping: dict[str, Any] = {}
+    if not content and active_provider.configured:
+        # 先于 meta(v1) 加载 MCP 工具并原位重建提示段落，消除 meta(v1) 与 Turn1 tools_added(v2) 的撕裂。
+        mcp_root = Path(getattr(prepared, "workspace_root", "") or prepared.root or ".").resolve()
+        mcp_mapping = await load_mcp_tools_into_registry(mcp_root, active_runtime.registry)
+        base_prompt = getattr(active_runtime, "_system_prompt_base", None)
+        if base_prompt is None:
+            base_prompt = strip_tool_prompt_section(
+                getattr(active_runtime, "system_prompt", "") or ""
+            )
+        active_runtime._system_prompt_base = base_prompt
+        active_runtime.system_prompt = compose_system_prompt(
+            base_prompt, active_runtime.registry, allowed_tools
+        )
+
     declaration_tracker = ToolDeclarationTracker()
     declaration_tracker.update(
         collect_tool_declarations(active_runtime.registry, allowed_tools),
@@ -745,7 +801,6 @@ async def stream_chat_events(
         },
     )
 
-    content = prepared.direct_answer or ""
     steps: list[dict[str, Any]] = []
     tool_citations: list[dict[str, Any]] = []
     todos: list[dict[str, Any]] = [dict(t) for t in (prepared.initial_todos or [])]
@@ -786,21 +841,6 @@ async def stream_chat_events(
 
         async def _producer() -> None:
             try:
-                # MCP 工具在 run 前完成注册；随后原位重建系统提示的工具段落，
-                # 确保提示与实际下发的工具 Schema 一致（技能白名单过滤同样生效）。
-                mcp_root = Path(
-                    getattr(prepared, "workspace_root", "") or prepared.root or "."
-                ).resolve()
-                mcp_mapping = await load_mcp_tools_into_registry(mcp_root, active_runtime.registry)
-                base_prompt = getattr(active_runtime, "_system_prompt_base", None)
-                if base_prompt is None:
-                    base_prompt = strip_tool_prompt_section(
-                        getattr(active_runtime, "system_prompt", "") or ""
-                    )
-                active_runtime._system_prompt_base = base_prompt
-                active_runtime.system_prompt = compose_system_prompt(
-                    base_prompt, active_runtime.registry, allowed_tools
-                )
                 async for ev in active_runtime.prompt(
                     initial_messages=initial_msgs,
                     approval_mode=prepared.approval_mode,
@@ -1032,8 +1072,12 @@ async def stream_chat_events(
                     turn_cache_read_tokens += ev.usage.cache_read_tokens
                     turn_cache_write_tokens += ev.usage.cache_write_tokens
                     if hasattr(active_provider, "capabilities_for"):
+                        actual_model = str((ev.message.metadata or {}).get("model") or "").strip()
                         try:
-                            cap_pricing = active_provider.capabilities_for("chat").pricing
+                            caps_obj = resolve_provider_capabilities(
+                                active_provider, role="chat", model=actual_model
+                            )
+                            cap_pricing = getattr(caps_obj, "pricing", None)
                         except Exception:
                             cap_pricing = None
                         if cap_pricing is not None:
@@ -1131,8 +1175,49 @@ async def stream_chat_events(
                             break
                     yield "step", step_payload
                 elif isinstance(ev, (ToolsAddedEvent, ToolsRemovedEvent)):
-                    # 也支持由核心循环直接产出的工具声明事件，载荷与桥接层自产事件一致。
-                    yield ev.kind, _tool_event_payload(ev)
+                    # 将直通工具增删事件纳入 tracker，保持声明版本与元数据单调一致，避免后续重复推送。
+                    merged_by_name = {item.name: item for item in declaration_tracker.snapshot()}
+                    registry_by_name = {
+                        item.name: item
+                        for item in collect_tool_declarations(
+                            active_runtime.registry, allowed_tools
+                        )
+                    }
+                    if isinstance(ev, ToolsAddedEvent):
+                        for tool_item in ev.tools:
+                            tname = str(tool_item.get("name") or "").strip()
+                            if not tname:
+                                continue
+                            if allowed_tools and tname not in allowed_tools:
+                                continue
+                            merged_by_name[tname] = registry_by_name.get(
+                                tname,
+                                ToolDeclaration(
+                                    name=tname,
+                                    snippet=sanitize_tool_prompt_text(
+                                        tool_item.get("snippet") or "",
+                                        max_chars=MAX_PROMPT_SNIPPET_CHARS,
+                                    ),
+                                    source="external",
+                                    is_builtin=False,
+                                ),
+                            )
+                    else:
+                        for tool_item in ev.tools:
+                            tname = str(tool_item.get("name") or "").strip()
+                            if tname:
+                                merged_by_name.pop(tname, None)
+                    declaration_delta = declaration_tracker.update(
+                        list(merged_by_name.values()),
+                        reason=ev.reason or ev.kind,
+                    )
+                    declaration_meta = _tool_declaration_meta(declaration_tracker)
+                    if isinstance(getattr(prepared, "context_stats", None), dict):
+                        prepared.context_stats["tool_declaration"] = declaration_meta
+                    for tool_event_name, tool_event_payload in _tool_declaration_sse(
+                        declaration_delta, declaration_tracker.version
+                    ):
+                        yield tool_event_name, tool_event_payload
                 elif isinstance(ev, CompactionEvent):
                     if ev.status == "end" and ev.applied:
                         # 压缩改写了上下文前缀，下一轮不是“重复计费”，重置归因基线。

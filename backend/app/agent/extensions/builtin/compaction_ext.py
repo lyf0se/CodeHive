@@ -838,6 +838,12 @@ async def async_compact_messages_if_needed(
             llm_summary = raw_prev
     else:
         provider = ctx.state.get("provider")
+        # 穿透 CacheWarmingProvider 等缓存包装层，保证正常聊天链路也能调用 LLM 压缩摘要。
+        for _ in range(4):
+            inner = getattr(provider, "_inner", None)
+            if inner is None or inner is provider:
+                break
+            provider = inner
         try:
             from app.ai.gateway import LLMGateway
             from app.ai.stream import HttpModelProvider

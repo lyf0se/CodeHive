@@ -32,6 +32,7 @@ from app.core.security import is_repo_exec_config_trusted
 
 from .events import AgentEvent
 from .loop import run_agent_loop
+from .pipeline import resolve_provider_capabilities, resolve_provider_route
 
 logger = logging.getLogger(__name__)
 
@@ -81,18 +82,10 @@ def _resolve_context_window_tokens(provider: ModelProvider) -> int:
                 continue
             except Exception:
                 break
-    caps_fn = getattr(provider, "capabilities_for", None)
-    if callable(caps_fn):
-        for call in (lambda: caps_fn("chat"), lambda: caps_fn()):
-            try:
-                caps = call()
-                val = int(getattr(caps, "context_window", 0) or 0)
-                if val > 0:
-                    return max(1000, val)
-            except TypeError:
-                continue
-            except Exception:
-                break
+    caps = resolve_provider_capabilities(provider, role="chat")
+    val = int(getattr(caps, "context_window", 0) or 0)
+    if val > 0:
+        return max(1000, val)
     return _current_context_window_tokens()
 
 
@@ -375,28 +368,42 @@ class AgentRuntime:
 
                 cfg = getattr(self.provider, "config", None) or current_ai_config()
                 target_provider = cfg.llm_provider
-                model_for_fn = getattr(self.provider, "model_for", None)
-                if callable(model_for_fn):
-                    try:
-                        # 审计 #28：会话启动按“用户新消息”解析模型；旧签名 provider 自动降级。
-                        target_model = str(model_for_fn("chat", reason="user")) or cfg.llm_model
-                    except TypeError:
-                        target_model = str(model_for_fn("chat")) or cfg.llm_model
-                else:
-                    target_model = cfg.llm_model
-                target_protocol = cfg.llm_protocol
+                routed_model, route_meta = resolve_provider_route(
+                    self.provider,
+                    role="chat",
+                    reason="user",
+                    session_id=self.conversation_id,
+                    round_index=1,
+                    fallback_model=cfg.llm_model,
+                )
+                target_model = routed_model or cfg.llm_model
+                target_provider = (
+                    str(
+                        route_meta.get("provider")
+                        or route_meta.get("target_provider")
+                        or target_provider
+                    ).strip()
+                    or target_provider
+                )
+                target_protocol = (
+                    str(
+                        route_meta.get("protocol")
+                        or route_meta.get("target_protocol")
+                        or cfg.llm_protocol
+                    ).strip()
+                    or cfg.llm_protocol
+                )
                 if resolved_thinking is None:
                     resolved_thinking = cfg.llm_thinking_level
             except Exception:
                 pass
             try:
-                caps_fn = getattr(self.provider, "capabilities_for", None)
-                if callable(caps_fn):
-                    try:
-                        caps = caps_fn("chat")
-                    except TypeError:
-                        caps = caps_fn()
+                caps = resolve_provider_capabilities(self.provider, role="chat", model=target_model)
+                if caps is not None:
                     supports_vision = bool(getattr(caps, "supports_vision", True))
+                    cap_window = int(getattr(caps, "context_window", 0) or 0)
+                    if cap_window > 0:
+                        ctx.context_window_tokens = max(1000, cap_window)
             except Exception:
                 supports_vision = True
             # 工具执行期读取视觉能力：read_file 读图时据此返回明确的“不支持图片”提示。

@@ -10,12 +10,20 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from app.agent.tools.base import ToolDefinition, ToolRegistry
+from app.agent.tools.base import (
+    MAX_PROMPT_GUIDELINE_CHARS,
+    MAX_PROMPT_GUIDELINES_COUNT,
+    MAX_PROMPT_SNIPPET_CHARS,
+    ToolDefinition,
+    ToolRegistry,
+    sanitize_tool_prompt_text,
+)
 from app.ai.types import AgentMessage, ImageBlock, LLMMessage, ThinkingBlock, ToolCallBlock
 
 _SAFE_CALL_ID_RE = re.compile(r"[^A-Za-z0-9_-]")
@@ -95,7 +103,8 @@ def normalize_tool_call_id(raw_id: str, *, protocol: str = "openai") -> str:
     base = raw.split("|", 1)[0]
     cleaned = _SAFE_CALL_ID_RE.sub("_", base).strip("_")
     digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:8]
-    max_len = 64 if protocol == "responses" else 40
+    norm_proto = _wire_protocol(protocol) or str(protocol or "").strip().lower()
+    max_len = 64 if norm_proto == "responses" else 40
     prefix_budget = max(8, max_len - len(digest) - 1)
     prefix = (cleaned or "call")[:prefix_budget]
     return f"{prefix}_{digest}"
@@ -112,6 +121,8 @@ class ToolDeclaration:
     name: str
     snippet: str = ""
     guidelines: tuple[str, ...] = ()
+    source: str = ""
+    is_builtin: bool = True
 
     def event_payload(self) -> dict[str, str]:
         """增量事件中的单条工具声明（字段名固定为 name/snippet）。"""
@@ -133,12 +144,16 @@ class ToolDeclarationDelta:
 
 
 def _declaration_snippet(tool: ToolDefinition) -> str:
-    """取工具自描述摘要；缺失时退回首行 description，保证提示不出现空条目。"""
-    snippet = str(tool.prompt_snippet or "").strip()
+    """取工具自描述摘要；缺失时退回首行 description 并统一清洗控制字符与长度。"""
+    snippet = sanitize_tool_prompt_text(tool.prompt_snippet, max_chars=MAX_PROMPT_SNIPPET_CHARS)
     if snippet:
         return snippet
     first_line = str(tool.description or "").strip().splitlines()
-    return first_line[0].strip()[:160] if first_line else ""
+    return (
+        sanitize_tool_prompt_text(first_line[0], max_chars=MAX_PROMPT_SNIPPET_CHARS)
+        if first_line
+        else ""
+    )
 
 
 def collect_tool_declarations(
@@ -151,14 +166,140 @@ def collect_tool_declarations(
         tool = registry.get(name)
         if tool is None:
             continue
+        guidelines = tuple(
+            text
+            for item in tool.prompt_guidelines
+            if (text := sanitize_tool_prompt_text(item, max_chars=MAX_PROMPT_GUIDELINE_CHARS))
+        )[:MAX_PROMPT_GUIDELINES_COUNT]
         declarations.append(
             ToolDeclaration(
                 name=tool.name,
                 snippet=_declaration_snippet(tool),
-                guidelines=tuple(tool.prompt_guidelines),
+                guidelines=guidelines,
+                source=str(getattr(tool, "source", "") or ""),
+                is_builtin=bool(getattr(tool, "is_builtin", True)),
             )
         )
     return tuple(declarations)
+
+
+def resolve_provider_route(
+    provider: Any,
+    *,
+    role: str = "chat",
+    reason: str = "user",
+    session_id: str = "",
+    round_index: int = 0,
+    fallback_model: str = "",
+) -> tuple[str, dict[str, Any]]:
+    """预解析本轮动态路由目标模型与元数据，兼容旧签名 ``model_for`` 测试替身。"""
+    route_fn = getattr(provider, "route_for", None)
+    if callable(route_fn):
+        try:
+            params = inspect.signature(route_fn).parameters
+            accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            kwargs: dict[str, Any] = {}
+            for name, value in (
+                ("role", role),
+                ("reason", reason),
+                ("session_id", session_id),
+                ("round_index", round_index),
+            ):
+                if name in params or accepts_kwargs:
+                    kwargs[name] = value
+            res = route_fn(**kwargs) if kwargs else route_fn()
+            if isinstance(res, tuple) and len(res) >= 2:
+                routed = str(res[0] or "").strip()
+                meta = dict(res[1]) if isinstance(res[1], dict) else {}
+                if routed:
+                    return routed, meta
+            elif isinstance(res, str) and res.strip():
+                return res.strip(), {}
+        except Exception:
+            pass
+
+    model_for_fn = getattr(provider, "model_for", None)
+    if callable(model_for_fn):
+        try:
+            params = inspect.signature(model_for_fn).parameters
+            accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            kwargs = {}
+            for name, value in (
+                ("reason", reason),
+                ("session_id", session_id),
+                ("round_index", round_index),
+            ):
+                if name in params or accepts_kwargs:
+                    kwargs[name] = value
+            has_positional = any(
+                p.kind
+                in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                for p in params.values()
+            )
+            if "role" in params or accepts_kwargs or has_positional:
+                try:
+                    routed = str(model_for_fn(role, **kwargs) or "").strip()
+                except TypeError:
+                    routed = str(model_for_fn(**kwargs) or "").strip()
+            else:
+                routed = str(model_for_fn(**kwargs) or "").strip()
+            if routed:
+                return routed, {}
+        except Exception:
+            pass
+    return str(fallback_model or "").strip(), {}
+
+
+def resolve_provider_capabilities(
+    provider: Any,
+    *,
+    role: str = "chat",
+    model: str = "",
+) -> Any | None:
+    """读取指定模型或默认角色的能力画像，兼容无 ``model`` 参数的旧测试替身。"""
+    caps_fn = getattr(provider, "capabilities_for", None)
+    if not callable(caps_fn):
+        return None
+    try:
+        sig = inspect.signature(caps_fn)
+        params = sig.parameters
+        sig_known = True
+        accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        params = {}
+        sig_known = False
+        accepts_kwargs = False
+
+    has_positional_role = any(
+        p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        and p.name != "model"
+        for p in params.values()
+    )
+    if model and ("model" in params or accepts_kwargs):
+        try:
+            if has_positional_role:
+                return caps_fn(role, model=model)
+            if "role" in params or accepts_kwargs:
+                return caps_fn(role=role, model=model)
+            return caps_fn(model=model)
+        except TypeError:
+            if sig_known:
+                raise
+    try:
+        if has_positional_role or accepts_kwargs:
+            return caps_fn(role)
+        if "role" in params:
+            return caps_fn(role=role)
+        return caps_fn()
+    except TypeError:
+        if sig_known:
+            raise
+        try:
+            return caps_fn()
+        except Exception:
+            return None
+    except Exception:
+        return None
 
 
 class ToolDeclarationTracker:
