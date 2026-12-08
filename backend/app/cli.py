@@ -10,15 +10,19 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import json
 import logging
 import os
 import sys
 import threading
-from collections.abc import Mapping, Sequence
+import time
+from collections import deque
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, TextIO
 
 from app.agent.extensions.ui_bridge import PendingRequest
+from app.core.config import settings
 from app.core.security import redact_secrets
 from app.sdk import CodeHiveSDK, SDKConfig, serialize_ndjson_event
 
@@ -27,6 +31,7 @@ JSONRPC_INVALID_REQUEST = -32600
 JSONRPC_METHOD_NOT_FOUND = -32601
 JSONRPC_INVALID_PARAMS = -32602
 JSONRPC_INTERNAL_ERROR = -32603
+JSONRPC_CONFLICT = -32001
 
 MAX_RPC_LINE_BYTES = 2 * 1024 * 1024
 
@@ -57,20 +62,24 @@ class _ThreadedStdinReader:
     def _put_item(self, item: bytes | BaseException | None) -> None:
         if self._loop.is_closed():
             return
+        fut = None
         try:
             fut = asyncio.run_coroutine_threadsafe(self._queue.put(item), self._loop)
             fut.result(timeout=5.0)
         except Exception:
-            pass
+            if fut is not None:
+                fut.cancel()
 
     def _read_loop(self) -> None:
         buf = bytearray()
         oversized = False
+        # 按 64 KiB 分块读取，避免无换行超长输入一次性撑爆内存
+        chunk_size = min(65536, self._max_line_bytes + 1)
         try:
             while not self._stop_event.is_set():
-                line_raw = self._stream.readline()
+                line_raw = self._stream.readline(chunk_size)
                 if not line_raw:
-                    if buf:
+                    if oversized or buf:
                         self._put_item(_OversizedFrameError() if oversized else bytes(buf))
                     break
                 chunk = (
@@ -112,12 +121,144 @@ class _ThreadedStdinReader:
         self._stop_event.set()
 
 
-def _isolate_logging_to_stderr() -> None:
-    """将绑定到 ``sys.stdout`` 的日志处理器改道至 ``sys.stderr``，确保 JSON/RPC 协议流零污染。"""
-    seen_loggers = [logging.getLogger(), logging.getLogger("app")]
+class _ThreadedStdoutWriter:
+    """有界队列 + 后台写线程的标准输出写入器，防止管道背压阻塞事件循环。"""
+
+    def __init__(self, stream: Any, *, max_queue: int = 256) -> None:
+        self._stream = stream
+        self._max_queue = max(8, int(max_queue))
+        self._high_water = max(4, self._max_queue // 2)
+        self._is_binary = isinstance(stream, (io.RawIOBase, io.BufferedIOBase))
+        self._cond = threading.Condition()
+        self._buf: deque[str] = deque()
+        self._enqueued_seq = 0
+        self._written_seq = 0
+        self._closing = False
+        self._closed = False
+        self._error: BaseException | None = None
+        self._thread = threading.Thread(target=self._write_loop, daemon=True)
+        self._thread.start()
+
+    def _write_loop(self) -> None:
+        while True:
+            with self._cond:
+                while not self._buf and not self._closing:
+                    self._cond.wait()
+                if not self._buf and self._closing:
+                    self._closed = True
+                    self._cond.notify_all()
+                    return
+                batch = list(self._buf)
+                self._buf.clear()
+                batch_count = len(batch)
+                self._cond.notify_all()
+
+            payload = "".join(batch)
+            try:
+                self._stream.write(payload.encode("utf-8") if self._is_binary else payload)
+                flush_fn = getattr(self._stream, "flush", None)
+                if callable(flush_fn):
+                    flush_fn()
+            except (BrokenPipeError, ConnectionResetError, OSError) as exc:
+                with self._cond:
+                    self._error = exc
+                    self._closed = True
+                    self._cond.notify_all()
+                return
+            except ValueError as exc:
+                with self._cond:
+                    self._error = BrokenPipeError(str(exc))
+                    self._closed = True
+                    self._cond.notify_all()
+                return
+
+            with self._cond:
+                self._written_seq += batch_count
+                self._cond.notify_all()
+
+    def write(self, data: str | bytes) -> int:
+        text = (
+            data.decode("utf-8", "replace") if isinstance(data, (bytes, bytearray)) else str(data)
+        )
+        with self._cond:
+            if self._error is not None:
+                raise self._error
+            if self._closed or self._closing:
+                raise BrokenPipeError("stdout writer is closed")
+            if len(self._buf) >= self._max_queue:
+                deadline = time.monotonic() + 5.0
+                while (
+                    len(self._buf) >= self._max_queue
+                    and not self._closed
+                    and not self._closing
+                    and self._error is None
+                ):
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        raise BrokenPipeError("stdout writer queue full")
+                    self._cond.wait(timeout=rem)
+                if self._error is not None:
+                    raise self._error
+                if self._closed or self._closing:
+                    raise BrokenPipeError("stdout writer is closed")
+            self._buf.append(text)
+            self._enqueued_seq += 1
+            self._cond.notify_all()
+        return len(text)
+
+    def _wait_below_high_water(self) -> None:
+        with self._cond:
+            while len(self._buf) >= self._high_water and not self._closed and self._error is None:
+                self._cond.wait(timeout=0.5)
+
+    async def drain(self) -> None:
+        with self._cond:
+            if self._error is not None:
+                raise self._error
+            need_wait = (
+                len(self._buf) >= self._high_water and not self._closed and self._error is None
+            )
+        if need_wait:
+            await asyncio.to_thread(self._wait_below_high_water)
+        with self._cond:
+            if self._error is not None:
+                raise self._error
+
+    def flush(self, timeout: float = 5.0) -> None:
+        with self._cond:
+            if self._error is not None:
+                raise self._error
+            target_seq = self._enqueued_seq
+            deadline = time.monotonic() + max(0.1, float(timeout))
+            while self._written_seq < target_seq and not self._closed and self._error is None:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise TimeoutError("stdout writer flush timed out")
+                self._cond.wait(timeout=rem)
+            if self._error is not None:
+                raise self._error
+
+    def close(self, timeout: float = 2.0) -> None:
+        with self._cond:
+            if self._closed:
+                return
+            self._closing = True
+            self._cond.notify_all()
+        self._thread.join(timeout=max(0.1, float(timeout)))
+
+
+def _isolate_logging_to_stderr(original_stdout: TextIO | None = None) -> None:
+    """将绑定到原标准输出的日志处理器改道至 ``sys.stderr``，确保 JSON/RPC 协议流零污染。"""
+    targets = {sys.stdout}
+    if original_stdout is not None:
+        targets.add(original_stdout)
+    seen_loggers: list[logging.Logger] = [logging.getLogger(), logging.getLogger("app")]
+    for logger_obj in list(logging.Logger.manager.loggerDict.values()):
+        if isinstance(logger_obj, logging.Logger) and logger_obj not in seen_loggers:
+            seen_loggers.append(logger_obj)
     for log_obj in seen_loggers:
         for handler in log_obj.handlers:
-            if isinstance(handler, logging.StreamHandler) and handler.stream is sys.stdout:
+            if isinstance(handler, logging.StreamHandler) and handler.stream in targets:
                 handler.setStream(sys.stderr)
 
 
@@ -145,10 +286,16 @@ class JsonRpcServer:
         self._write_lock = asyncio.Lock()
         self._shutdown_requested = False
         self._active_prompt_task: asyncio.Task[None] | None = None
+        self._bound_ui_emitter: tuple[str, Callable[[PendingRequest], Awaitable[None]]] | None = (
+            None
+        )
         if self.writer is not None:
             self._bind_ui_emitter(self.sdk.session.session_id)
 
     def _bind_ui_emitter(self, conversation_id: str) -> None:
+        self._unbind_ui_emitter()
+        cid = str(conversation_id or "").strip()
+
         async def _emit_ui_request(req: PendingRequest) -> None:
             await self.send_notification(
                 "codehive/ui_request",
@@ -160,7 +307,34 @@ class JsonRpcServer:
                 },
             )
 
-        self.sdk.runtime.ui.register_emitter(conversation_id, _emit_ui_request)
+        self._bound_ui_emitter = (cid, _emit_ui_request)
+        self.sdk.runtime.ui.register_emitter(cid, _emit_ui_request)
+
+    def _unbind_ui_emitter(self) -> None:
+        if self._bound_ui_emitter is None:
+            return
+        cid, fn = self._bound_ui_emitter
+        self._bound_ui_emitter = None
+        self.sdk.runtime.ui.unregister_emitter(cid, fn)
+
+    async def _abort_and_wait_active_prompt(self, *, timeout_s: float = 5.0) -> None:
+        task = self._active_prompt_task
+        if task is None:
+            return
+        if not task.done():
+            self.sdk.abort()
+            try:
+                await asyncio.wait_for(task, timeout=timeout_s)
+            except (TimeoutError, asyncio.CancelledError):
+                if not task.done():
+                    task.cancel()
+                    try:
+                        await asyncio.wait_for(task, timeout=1.0)
+                    except BaseException:
+                        pass
+            except Exception:
+                pass
+        self._active_prompt_task = None
 
     async def _send_line(self, payload: dict[str, Any]) -> None:
         if self.writer is None:
@@ -175,25 +349,30 @@ class JsonRpcServer:
                     res = drain_fn()
                     if asyncio.iscoroutine(res):
                         await res
-                flush_fn = getattr(self.writer, "flush", None)
-                if callable(flush_fn):
+                elif callable(flush_fn := getattr(self.writer, "flush", None)):
                     flush_fn()
             except (BrokenPipeError, ConnectionResetError, OSError):
                 # 下游管道关闭时立即收敛，中止活跃提示并优雅退出服务端循环。
                 self._shutdown_requested = True
                 self.sdk.abort()
 
-    async def send_response(self, req_id: Any, result: Any) -> None:
-        await self._send_line({"jsonrpc": "2.0", "id": req_id, "result": result})
+    async def send_response(self, req_id: Any, result: Any) -> dict[str, Any]:
+        resp: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "result": result}
+        await self._send_line(resp)
+        return resp
 
-    async def send_error(self, req_id: Any, code: int, message: str, data: Any = None) -> None:
+    async def send_error(
+        self, req_id: Any, code: int, message: str, data: Any = None
+    ) -> dict[str, Any]:
         err: dict[str, Any] = {
             "code": int(code),
             "message": redact_secrets(str(message)),
         }
         if data is not None:
             err["data"] = redact_secrets(data) if isinstance(data, str) else data
-        await self._send_line({"jsonrpc": "2.0", "id": req_id, "error": err})
+        err_resp: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "error": err}
+        await self._send_line(err_resp)
+        return err_resp
 
     async def send_notification(self, method: str, params: dict[str, Any]) -> None:
         await self._send_line({"jsonrpc": "2.0", "method": method, "params": params})
@@ -244,12 +423,22 @@ class JsonRpcServer:
         if params is None:
             params = {}
         if not isinstance(params, Mapping):
-            if not is_notification:
-                await self.send_error(req_id, JSONRPC_INVALID_PARAMS, "params must be an object")
-            return None
+            if is_notification:
+                return None
+            return await self.send_error(req_id, JSONRPC_INVALID_PARAMS, "params must be an object")
+
+        async def _reply_error(code: int, message: str) -> dict[str, Any] | None:
+            if is_notification:
+                return None
+            return await self.send_error(req_id, code, message)
 
         try:
             if method == "initialize":
+                if self._active_prompt_task and not self._active_prompt_task.done():
+                    return await _reply_error(
+                        JSONRPC_CONFLICT,
+                        "Cannot initialize while a prompt task is running",
+                    )
                 info = await self.sdk.initialize()
                 result = {
                     "server": "codehive",
@@ -259,78 +448,76 @@ class JsonRpcServer:
                         "tools": True,
                         "ui": True,
                         "extensions": bool(self.sdk.config.enable_extensions),
-                        "codemode": bool(self.sdk.config.enable_codemode),
+                        "codemode": bool(
+                            self.sdk.config.enable_extensions
+                            and self.sdk.config.enable_codemode
+                            and getattr(settings, "codemode_enabled", False)
+                        ),
                     },
                     **info,
                 }
                 if not is_notification:
-                    await self.send_response(req_id, result)
-                return (
-                    None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
-                )
+                    return await self.send_response(req_id, result)
+                return None
 
             if method == "tools/list":
                 result = {"tools": self.sdk.list_tools()}
                 if not is_notification:
-                    await self.send_response(req_id, result)
-                return (
-                    None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
-                )
+                    return await self.send_response(req_id, result)
+                return None
 
             if method == "extensions/reload":
+                if self._active_prompt_task and not self._active_prompt_task.done():
+                    return await _reply_error(
+                        JSONRPC_CONFLICT,
+                        "Cannot reload extensions while a prompt task is running",
+                    )
                 result = await self.sdk.reload_extensions()
                 if not is_notification:
-                    await self.send_response(req_id, result)
-                return (
-                    None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
-                )
+                    return await self.send_response(req_id, result)
+                return None
 
             if method == "session/reset":
-                old_id = self.sdk.session.session_id
-                self.sdk.runtime.ui.unregister_emitter(old_id)
-                self.sdk.reset_session()
+                await self._abort_and_wait_active_prompt(timeout_s=5.0)
+                self._unbind_ui_emitter()
+                await self.sdk.reset_session_async()
                 if self.writer is not None:
                     self._bind_ui_emitter(self.sdk.session.session_id)
                 result = {"ok": True, "session_id": self.sdk.session.session_id}
                 if not is_notification:
-                    await self.send_response(req_id, result)
-                return (
-                    None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
-                )
+                    return await self.send_response(req_id, result)
+                return None
 
             if method == "ui/respond":
                 request_id = params.get("request_id")
                 if not isinstance(request_id, str) or not request_id.strip():
-                    if not is_notification:
-                        await self.send_error(
-                            req_id,
-                            JSONRPC_INVALID_PARAMS,
-                            "params.request_id must be a non-empty string",
-                        )
-                    return None
+                    return await _reply_error(
+                        JSONRPC_INVALID_PARAMS,
+                        "params.request_id must be a non-empty string",
+                    )
+                raw_approved = params.get("approved")
+                if raw_approved is not None and not isinstance(raw_approved, bool):
+                    return await _reply_error(
+                        JSONRPC_INVALID_PARAMS,
+                        "params.approved must be a boolean or null",
+                    )
                 resolved = self.sdk.runtime.ui.resolve(
                     request_id.strip(),
-                    approved=params.get("approved")
-                    if isinstance(params.get("approved"), bool)
-                    else None,
+                    approved=raw_approved,
                     answer=str(params.get("answer")) if params.get("answer") is not None else None,
                     scope=str(params.get("scope")) if params.get("scope") is not None else None,
                 )
                 result = {"ok": resolved}
                 if not is_notification:
-                    await self.send_response(req_id, result)
-                return (
-                    None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
-                )
+                    return await self.send_response(req_id, result)
+                return None
 
             if method == "abort":
                 self.sdk.abort()
                 result = {"ok": True}
                 if not is_notification:
-                    await self.send_response(req_id, result)
-                return (
-                    None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
-                )
+                    return await self.send_response(req_id, result)
+                return None
 
             if method == "shutdown":
                 self._shutdown_requested = True
@@ -338,49 +525,35 @@ class JsonRpcServer:
                     self.sdk.abort()
                 result = {"ok": True}
                 if not is_notification:
-                    await self.send_response(req_id, result)
-                return (
-                    None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
-                )
+                    return await self.send_response(req_id, result)
+                return None
 
             if method == "prompt":
                 prompt_text = params.get("prompt")
                 if not isinstance(prompt_text, str) or not prompt_text.strip():
-                    if not is_notification:
-                        await self.send_error(
-                            req_id,
-                            JSONRPC_INVALID_PARAMS,
-                            "params.prompt must be a non-empty string",
-                        )
-                    return None
+                    return await _reply_error(
+                        JSONRPC_INVALID_PARAMS,
+                        "params.prompt must be a non-empty string",
+                    )
                 sys_override = params.get("system_prompt")
                 if sys_override is not None:
                     if not isinstance(sys_override, str):
-                        if not is_notification:
-                            await self.send_error(
-                                req_id,
-                                JSONRPC_INVALID_PARAMS,
-                                "params.system_prompt must be a string",
-                            )
-                        return None
+                        return await _reply_error(
+                            JSONRPC_INVALID_PARAMS,
+                            "params.system_prompt must be a string",
+                        )
                     if not self.sdk.config.allow_system_prompt_override:
-                        if not is_notification:
-                            await self.send_error(
-                                req_id,
-                                JSONRPC_INVALID_PARAMS,
-                                "params.system_prompt override is disabled by server policy",
-                            )
-                        return None
+                        return await _reply_error(
+                            JSONRPC_INVALID_PARAMS,
+                            "params.system_prompt override is disabled by server policy",
+                        )
                 sys_str = sys_override
 
                 if self._active_prompt_task and not self._active_prompt_task.done():
-                    if not is_notification:
-                        await self.send_error(
-                            req_id,
-                            JSONRPC_INTERNAL_ERROR,
-                            "A prompt task is already running",
-                        )
-                    return None
+                    return await _reply_error(
+                        JSONRPC_INTERNAL_ERROR,
+                        "A prompt task is already running",
+                    )
 
                 async def _run_prompt_job() -> dict[str, Any]:
                     text_parts: list[str] = []
@@ -450,28 +623,26 @@ class JsonRpcServer:
                     self._active_prompt_task = asyncio.create_task(_task_wrapper())
                     return None
 
-                res_dict = await _run_prompt_job()
+                # reader=None 为同步直调路径，执行期间无法并发接收 ui/respond，暂时解绑 emitter 确保快速失败
+                had_emitter = self._bound_ui_emitter is not None
+                if had_emitter:
+                    self._unbind_ui_emitter()
+                try:
+                    res_dict = await _run_prompt_job()
+                finally:
+                    if had_emitter and self.writer is not None and not self._shutdown_requested:
+                        self._bind_ui_emitter(self.sdk.session.session_id)
                 return (
                     None
                     if is_notification
                     else {"jsonrpc": "2.0", "id": req_id, "result": res_dict}
                 )
 
-            if not is_notification:
-                await self.send_error(
-                    req_id, JSONRPC_METHOD_NOT_FOUND, f"Method not found: {method}"
-                )
-            return None
+            return await _reply_error(JSONRPC_METHOD_NOT_FOUND, f"Method not found: {method}")
         except PermissionError as exc:
-            if not is_notification:
-                await self.send_error(req_id, JSONRPC_INVALID_PARAMS, str(exc))
-            return None
+            return await _reply_error(JSONRPC_INVALID_PARAMS, str(exc))
         except Exception as exc:  # noqa: BLE001
-            if not is_notification:
-                await self.send_error(
-                    req_id, JSONRPC_INTERNAL_ERROR, f"{type(exc).__name__}: {exc}"
-                )
-            return None
+            return await _reply_error(JSONRPC_INTERNAL_ERROR, f"{type(exc).__name__}: {exc}")
 
     async def serve(self) -> int:
         """循环读取输入流直到 EOF、管道断开或收到 ``shutdown`` 请求。"""
@@ -489,6 +660,9 @@ class JsonRpcServer:
                     )
                     continue
                 if not raw:
+                    # 输入流到达 EOF 时立即触发中止并唤醒所有挂起交互请求
+                    self._shutdown_requested = True
+                    self.sdk.abort()
                     break
                 line = (
                     raw.decode("utf-8", "replace")
@@ -497,13 +671,8 @@ class JsonRpcServer:
                 )
                 await self.handle_line(line)
         finally:
-            if self._active_prompt_task and not self._active_prompt_task.done():
-                if self._shutdown_requested:
-                    self.sdk.abort()
-                try:
-                    await self._active_prompt_task
-                except Exception:
-                    pass
+            await self._abort_and_wait_active_prompt(timeout_s=5.0)
+            self._unbind_ui_emitter()
             close_fn = getattr(self.reader, "close", None)
             if callable(close_fn):
                 close_fn()
@@ -610,8 +779,15 @@ async def _async_main(argv: Sequence[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 
+    proto_out: TextIO = sys.stdout
+    stdout_redirected = False
+    rpc_writer: _ThreadedStdoutWriter | None = None
     if args.mode == "jsonrpc" or args.output == "json":
-        _isolate_logging_to_stderr()
+        # 最早阶段保存协议输出流并将 sys.stdout 改道至 sys.stderr，防止 print()/configure_logging() 污染协议流
+        proto_out = sys.stdout
+        sys.stdout = sys.stderr
+        stdout_redirected = True
+        _isolate_logging_to_stderr(proto_out)
 
     resolved_api_key: str | None = args.api_key
     if args.api_key is not None:
@@ -623,40 +799,51 @@ async def _async_main(argv: Sequence[str] | None = None) -> int:
         env_val = str(os.environ.get(str(args.api_key_env)) or "").strip()
         if not env_val:
             _write_safe(sys.stderr, f"错误：环境变量 {args.api_key_env} 未设置或为空。\n")
+            if stdout_redirected:
+                sys.stdout = proto_out
             return 2
         resolved_api_key = env_val
 
     enable_codemode = bool(args.enable_codemode and not args.no_codemode)
 
-    sdk = CodeHiveSDK(
-        SDKConfig(
-            workspace_path=args.workspace,
-            provider=args.provider,
-            protocol=args.protocol,
-            model=args.model,
-            base_url=args.base_url,
-            api_key=resolved_api_key,
-            approval_mode=args.approval_mode,
-            max_turns=args.max_turns,
-            enable_extensions=not args.no_extensions,
-            enable_codemode=enable_codemode,
-        )
-    )
-
+    sdk: CodeHiveSDK | None = None
     try:
+        sdk = CodeHiveSDK(
+            SDKConfig(
+                workspace_path=args.workspace,
+                provider=args.provider,
+                protocol=args.protocol,
+                model=args.model,
+                base_url=args.base_url,
+                api_key=resolved_api_key,
+                approval_mode=args.approval_mode,
+                max_turns=args.max_turns,
+                enable_extensions=not args.no_extensions,
+                enable_codemode=enable_codemode,
+            )
+        )
+
         if args.mode == "jsonrpc":
             loop = asyncio.get_running_loop()
             reader = _ThreadedStdinReader(sys.stdin, loop=loop, max_line_bytes=MAX_RPC_LINE_BYTES)
-            server = JsonRpcServer(sdk, reader=reader, writer=sys.stdout)
+            rpc_writer = _ThreadedStdoutWriter(proto_out)
+            server = JsonRpcServer(sdk, reader=reader, writer=rpc_writer)
             return await server.serve()
 
         if args.prompt is None:
             parser.error("print 模式必须传入 -p/--print 或切换 --mode jsonrpc")
 
         prompt_text = sys.stdin.read() if args.prompt == "-" else str(args.prompt)
-        return await run_print_mode(sdk, prompt_text, output_format=args.output)
+        return await run_print_mode(sdk, prompt_text, output_format=args.output, stdout=proto_out)
     finally:
-        await sdk.aclose()
+        try:
+            if sdk is not None:
+                await sdk.aclose()
+        finally:
+            if rpc_writer is not None:
+                rpc_writer.close()
+            if stdout_redirected:
+                sys.stdout = proto_out
 
 
 def main(argv: Sequence[str] | None = None) -> int:
