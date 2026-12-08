@@ -947,18 +947,3 @@ export interface ExtensionUiSlotEvent {
   slot_id: string;
   slot?: ExtensionUiSlot;
 }
-
-export interface InstalledPackageView {
-  name: string;
-  dir_name: string;
-  scope: "user" | "project";
-  source_type: "local" | "git" | "npm";
-  source: string;
-  path: string;
-  version: string;
-  description: string;
-  installed_at: string;
-  has_extensions: boolean;
-  has_skills: boolean;
-  trusted: boolean;
-}

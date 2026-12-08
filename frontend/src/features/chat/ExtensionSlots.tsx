@@ -12,13 +12,19 @@ const TONE_CLASSES: Record<ExtensionUiSlotTone, string> = {
   danger: "border-rose-500/40 bg-rose-500/10 text-rose-200",
 };
 
+const MAX_SLOTS_PER_AREA = 8;
+
 interface ExtensionSlotsProps {
   area: ExtensionUiSlotArea;
   slots: Record<string, ExtensionUiSlot> | undefined;
 }
 
 export function ExtensionSlots({ area, slots }: ExtensionSlotsProps) {
-  const list = slots ? Object.values(slots) : [];
+  const list = slots
+    ? Object.values(slots)
+        .filter((s): s is ExtensionUiSlot => Boolean(s) && typeof s === "object" && typeof s.id === "string")
+        .slice(0, MAX_SLOTS_PER_AREA)
+    : [];
   if (!list.length) return null;
 
   if (area === "status") {
@@ -76,9 +82,17 @@ export function ExtensionSlots({ area, slots }: ExtensionSlotsProps) {
       {list.map((slot) => {
         const toneClass = TONE_CLASSES[slot.tone ?? "neutral"] ?? TONE_CLASSES.neutral;
         const pct =
-          typeof slot.progress === "number"
+          typeof slot.progress === "number" && Number.isFinite(slot.progress)
             ? Math.round(Math.max(0, Math.min(1, slot.progress)) * 100)
             : null;
+        const safeItems = Array.isArray(slot.items)
+          ? slot.items
+              .slice(0, 16)
+              .filter(
+                (item): item is { label: string; value: string } =>
+                  Boolean(item) && typeof item === "object" && "label" in item && "value" in item,
+              )
+          : [];
         return (
           <div
             key={slot.id}
@@ -105,12 +119,12 @@ export function ExtensionSlots({ area, slots }: ExtensionSlotsProps) {
                 />
               </div>
             ) : null}
-            {slot.items?.length ? (
+            {safeItems.length ? (
               <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
-                {slot.items.map((item, idx) => (
+                {safeItems.map((item, idx) => (
                   <div key={`${slot.id}-item-${idx}`} className="flex items-center justify-between gap-2">
-                    <dt className="opacity-75">{item.label}</dt>
-                    <dd className="font-mono">{item.value}</dd>
+                    <dt className="opacity-75">{String(item.label ?? "")}</dt>
+                    <dd className="font-mono">{String(item.value ?? "")}</dd>
                   </div>
                 ))}
               </dl>

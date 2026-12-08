@@ -568,16 +568,49 @@ export async function _consumeChatStreamResponse(
         data.area === "status" || data.area === "widget" || data.area === "footer"
           ? data.area
           : null;
-      const slotId = typeof data.slot_id === "string" ? data.slot_id : "";
+      const slotId = typeof data.slot_id === "string" ? data.slot_id.trim().slice(0, 120) : "";
       if (area && slotId) {
+        const action = data.action === "clear" ? "clear" : "upsert";
+        let sanitizedSlot: ExtensionUiSlotEvent["slot"];
+        if (action === "upsert" && data.slot && typeof data.slot === "object" && !Array.isArray(data.slot)) {
+          const raw = data.slot as Record<string, unknown>;
+          const rawTone = raw.tone;
+          const tone =
+            rawTone === "info" || rawTone === "success" || rawTone === "warning" || rawTone === "danger"
+              ? rawTone
+              : "neutral";
+          const progress =
+            typeof raw.progress === "number" && Number.isFinite(raw.progress)
+              ? Math.max(0, Math.min(1, raw.progress))
+              : undefined;
+          const items = Array.isArray(raw.items)
+            ? raw.items
+                .slice(0, 16)
+                .filter(
+                  (entry): entry is Record<string, unknown> =>
+                    Boolean(entry) && typeof entry === "object" && !Array.isArray(entry),
+                )
+                .map((entry) => ({
+                  label: typeof entry.label === "string" ? entry.label.slice(0, 80) : String(entry.label ?? "").slice(0, 80),
+                  value: typeof entry.value === "string" ? entry.value.slice(0, 160) : String(entry.value ?? "").slice(0, 160),
+                }))
+            : undefined;
+          sanitizedSlot = {
+            id: typeof raw.id === "string" && raw.id.trim() ? raw.id.trim().slice(0, 120) : slotId,
+            area,
+            title: typeof raw.title === "string" ? raw.title.slice(0, 160) : undefined,
+            text: typeof raw.text === "string" ? raw.text.slice(0, 1000) : undefined,
+            badge: typeof raw.badge === "string" ? raw.badge.slice(0, 60) : undefined,
+            tone,
+            ...(progress !== undefined ? { progress } : {}),
+            ...(items && items.length > 0 ? { items } : {}),
+          };
+        }
         handlers.onUiSlot?.({
-          action: data.action === "clear" ? "clear" : "upsert",
+          action,
           area,
           slot_id: slotId,
-          slot:
-            data.slot && typeof data.slot === "object"
-              ? (data.slot as ExtensionUiSlotEvent["slot"])
-              : undefined,
+          slot: sanitizedSlot,
         });
       }
     } else if (event === "done") handlers.onDone?.(data as unknown as ChatStreamDone);

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import re
+import shlex
 import uuid
 from pathlib import Path
 from typing import Any
@@ -40,7 +42,7 @@ from app.skills.commands import (
     skill_arguments,
     substitute_arguments,
 )
-from app.skills.registry import Skill, discover_skills
+from app.skills.registry import RESERVED_BUILTIN_COMMANDS, Skill, discover_skills
 
 from .attachments import (
     encode_attachment_steps,
@@ -123,9 +125,9 @@ def _xml_attribute(value: str) -> str:
 
 
 def _skill_display_path(skill: Skill, workspace_root: Path) -> str:
-    """项目级技能用工作区相对路径；用户级技能避免暴露宿主机绝对路径。"""
+    """项目级技能用工作区相对路径；用户级与用户包技能避免暴露宿主机绝对路径。"""
     path = Path(skill.path)
-    if skill.source == "user":
+    if skill.source in {"user", "package:user"}:
         try:
             relative = path.resolve().relative_to(Path.home().resolve())
         except (ValueError, OSError):
@@ -591,7 +593,7 @@ async def prepare_chat(
         )
         question, skill = stripped, None
     elif stripped.lower() in {"/reload", "/reload extensions"}:
-        _, ext_records = reload_workspace_extensions(trust_root)
+        _, ext_records = await asyncio.to_thread(reload_workspace_extensions, trust_root)
         loaded_list = [r for r in ext_records if r.status == "loaded"]
         blocked_list = [r for r in ext_records if r.status == "blocked_untrusted"]
         error_list = [r for r in ext_records if r.status == "error"]
@@ -618,48 +620,88 @@ async def prepare_chat(
         question, skill = stripped, None
     elif stripped.lower() == "/pkg" or stripped.lower().startswith("/pkg "):
         pkg_args = stripped[4:].strip()
-        tokens = pkg_args.split() if pkg_args else ["list"]
-        subcmd = tokens[0].lower()
-        scope_val: str = "user"
-        filtered_tokens: list[str] = []
-        idx = 1
-        while idx < len(tokens):
-            if tokens[idx] == "--scope" and idx + 1 < len(tokens):
-                scope_val = tokens[idx + 1].strip().lower()
-                idx += 2
-                continue
-            filtered_tokens.append(tokens[idx])
-            idx += 1
-        eff_scope = "project" if scope_val == "project" else "user"
-        if subcmd == "list":
-            pkgs = list_installed_packages(trust_root)
-            if not pkgs:
-                direct_answer = "当前未安装任何扩展/技能包。可用 `/pkg install <来源> [--scope user|project]` 安装。"
-            else:
-                lines = ["已安装的扩展/技能包："]
-                for p in pkgs:
-                    caps = [c for c, flag in (("ext", p.has_extensions), ("skill", p.has_skills)) if flag]
-                    cap_str = "/".join(caps) or "empty"
-                    trust_str = "" if p.trusted else " [未信任]"
-                    lines.append(f"- `{p.name}` ({p.scope}, {p.source_type}, {cap_str}){trust_str}")
-                direct_answer = "\n".join(lines)
-        elif subcmd == "install" and filtered_tokens:
-            installed = await install_package(
-                trust_root,
-                source=filtered_tokens[0],
-                scope=eff_scope,  # type: ignore[arg-type]
-            )
-            reload_workspace_extensions(trust_root)
-            direct_answer = f"已安装包 `{installed.name}` 到 `{installed.scope}` 作用域并刷新扩展。"
-        elif subcmd in {"remove", "uninstall", "rm"} and filtered_tokens:
-            ok = remove_package(trust_root, filtered_tokens[0], scope=eff_scope)  # type: ignore[arg-type]
-            if ok:
-                reload_workspace_extensions(trust_root)
-                direct_answer = f"已卸载 `{eff_scope}` 作用域下的包 `{filtered_tokens[0]}`。"
-            else:
-                direct_answer = f"未在 `{eff_scope}` 作用域下找到包 `{filtered_tokens[0]}`。"
+        parse_err = ""
+        tokens: list[str] = ["list"]
+        if pkg_args:
+            try:
+                tokens = shlex.split(pkg_args) or ["list"]
+            except ValueError as exc:
+                parse_err = f"包命令参数引号不匹配：{exc}"
+        if parse_err:
+            direct_answer = parse_err
         else:
-            direct_answer = "用法：`/pkg list` | `/pkg install <来源> [--scope user|project]` | `/pkg remove <包名> [--scope user|project]`"
+            subcmd = tokens[0].lower()
+            scope_val: str = "user"
+            confirm_trusted = False
+            scope_err = ""
+            filtered_tokens: list[str] = []
+            idx = 1
+            while idx < len(tokens):
+                tok = tokens[idx]
+                if tok == "--scope":
+                    if idx + 1 >= len(tokens):
+                        scope_err = "参数 `--scope` 缺少取值（必须为 `user` 或 `project`）。"
+                        break
+                    candidate_scope = tokens[idx + 1].strip().lower()
+                    if candidate_scope not in {"user", "project"}:
+                        scope_err = f"非法的 `--scope` 取值：`{tokens[idx + 1]}`（仅支持 `user` 或 `project`）。"
+                        break
+                    scope_val = candidate_scope
+                    idx += 2
+                    continue
+                if tok in {"--confirm", "--trust"}:
+                    confirm_trusted = True
+                    idx += 1
+                    continue
+                filtered_tokens.append(tok)
+                idx += 1
+
+            if scope_err:
+                direct_answer = scope_err
+            elif subcmd == "list":
+                pkgs = await asyncio.to_thread(list_installed_packages, trust_root)
+                if not pkgs:
+                    direct_answer = "当前未安装任何扩展/技能包。可用 `/pkg install <来源> [--scope user|project] [--confirm]` 安装。"
+                else:
+                    lines = ["已安装的扩展/技能包："]
+                    for p in pkgs:
+                        caps = [c for c, flag in (("ext", p.has_extensions), ("skill", p.has_skills)) if flag]
+                        cap_str = "/".join(caps) or "empty"
+                        trust_str = "" if p.trusted else " [未信任]"
+                        lines.append(f"- `{p.name}` ({p.scope}, {p.source_type}, {cap_str}){trust_str}")
+                    direct_answer = "\n".join(lines)
+            elif subcmd == "install" and filtered_tokens:
+                try:
+                    installed = await install_package(
+                        trust_root,
+                        source=filtered_tokens[0],
+                        scope=scope_val,  # type: ignore[arg-type]
+                        confirm_trusted=confirm_trusted,
+                    )
+                    if installed.trusted:
+                        await asyncio.to_thread(reload_workspace_extensions, trust_root)
+                        direct_answer = f"已安装包 `{installed.name}` 到 `{installed.scope}` 作用域并刷新扩展。"
+                    else:
+                        direct_answer = f"已安装包 `{installed.name}` 到 `{installed.scope}` 作用域（未授予信任，未加载扩展代码）。"
+                except AppError as exc:
+                    direct_answer = f"安装包失败：{exc.message}"
+            elif subcmd in {"remove", "uninstall", "rm"} and filtered_tokens:
+                try:
+                    ok = await asyncio.to_thread(
+                        remove_package,
+                        trust_root,
+                        filtered_tokens[0],
+                        scope=scope_val,  # type: ignore[arg-type]
+                    )
+                    if ok:
+                        await asyncio.to_thread(reload_workspace_extensions, trust_root)
+                        direct_answer = f"已卸载 `{scope_val}` 作用域下的包 `{filtered_tokens[0]}`。"
+                    else:
+                        direct_answer = f"未在 `{scope_val}` 作用域下找到包 `{filtered_tokens[0]}`。"
+                except AppError as exc:
+                    direct_answer = f"卸载包失败：{exc.message}"
+            else:
+                direct_answer = "用法：`/pkg list` | `/pkg install <来源> [--scope user|project] [--confirm]` | `/pkg remove <包名> [--scope user|project]`"
         question, skill = stripped, None
     elif stripped.startswith(("/plan ", "/计划 ")) or stripped in {"/plan", "/计划"}:
         payload.plan_mode = True
@@ -668,15 +710,21 @@ async def prepare_chat(
     else:
         if stripped.startswith("/"):
             cmd_token, _, cmd_args = stripped[1:].partition(" ")
-            matched_dyn, dyn_output = await execute_dynamic_command(
-                trust_root,
-                cmd_token,
-                cmd_args.strip(),
-                workspace_id=str(workspace.id),
-                conversation_id=str(conversation.id),
-            )
-            if matched_dyn:
-                direct_answer = dyn_output
+            cmd_lower = cmd_token.strip().lower()
+            if (
+                cmd_lower
+                and cmd_lower not in RESERVED_BUILTIN_COMMANDS
+                and not cmd_lower.startswith("skill:")
+            ):
+                matched_dyn, dyn_output = await execute_dynamic_command(
+                    trust_root,
+                    cmd_token,
+                    cmd_args.strip(),
+                    workspace_id=str(workspace.id),
+                    conversation_id=str(conversation.id),
+                )
+                if matched_dyn:
+                    direct_answer = dyn_output
         question, skill = parse_skill_command(message_text, Path(workspace.root_path))
 
     mentions = [] if direct_answer else load_mentions(root, extract_mentions(question))

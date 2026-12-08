@@ -482,8 +482,11 @@ class Settings(BaseSettings):
     deferred_tools_threshold: int = 8
     # 用户自定义动态扩展加载与 /reload 热重载开关（项目级扩展仍受 TRUSTED 信任门控制）。
     dynamic_extensions_enabled: bool = True
-    # Codemode 脚本化工具编排开关、单次调用步数与超时上限。
-    codemode_enabled: bool = True
+    # 扩展/技能包安装开关与允许的本地包根目录（分号或 os.pathsep 分隔；默认仅允许工作区自身）。
+    packages_install_enabled: bool = False
+    packages_local_allow_roots: str = ""
+    # Codemode 脚本化工具编排开关、单次调用步数与超时上限（默认关闭，需显式开启）。
+    codemode_enabled: bool = False
     codemode_max_calls: int = 25
     codemode_timeout_s: float = 30.0
     # Hooks：总开关；单个 hook 还要在 .codehive/hooks.json 里显式 enabled=true

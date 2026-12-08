@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import io
 import json
 import tarfile
 import uuid
+import zipfile
 from pathlib import Path
 
 import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+import app.agent.extensions.packages as pkg_mod
 from app.agent.extensions.api import ExtensionContext
 from app.agent.extensions.loader import load_dynamic_extensions
 from app.agent.extensions.packages import (
+    detect_source_type,
     install_package,
     list_installed_packages,
     remove_package,
@@ -25,8 +30,8 @@ from app.core.security import trust_marker_content
 from app.main import app
 from app.models.workspace import Workspace
 from app.schemas.chat import ChatRequest
-from app.services.chat.prepare import prepare_chat
-from app.skills.registry import discover_skills
+from app.services.chat.prepare import _skill_display_path, prepare_chat
+from app.skills.registry import RESERVED_BUILTIN_COMMANDS, Skill, discover_skills
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -58,6 +63,8 @@ async def test_local_package_install_loads_extensions_and_skills(
 ) -> None:
     monkeypatch.setattr(settings, "workspace_exec_config", "deny")
     monkeypatch.setattr(settings, "dynamic_extensions_enabled", True)
+    monkeypatch.setattr(settings, "packages_install_enabled", True)
+    monkeypatch.setattr(settings, "packages_local_allow_roots", str(tmp_path))
 
     ws_root = tmp_path / "ws"
     ws_root.mkdir()
@@ -118,41 +125,108 @@ async def test_package_security_guards_block_tarslip_symlinks_injection_and_untr
     ws_root.mkdir()
     user_pkg_dir = tmp_path / "user_pkgs"
 
-    # 1. 未信任工作区拒绝 project 作用域安装
+    # 0. 默认配置下（packages_install_enabled=False）必须拒绝安装
     src_dir = tmp_path / "good-dir"
     src_dir.mkdir()
+    with pytest.raises(AppError) as disabled_exc:
+        await install_package(ws_root, source=str(src_dir), scope="user", user_dir=user_pkg_dir)
+    assert disabled_exc.value.status_code == 403
+    assert disabled_exc.value.code == "packages_install_disabled"
+
+    monkeypatch.setattr(settings, "packages_install_enabled", True)
+    monkeypatch.setattr(settings, "packages_local_allow_roots", str(tmp_path))
+
+    # 0b. user 作用域与远程来源未显式确认 confirm_trusted=True 时必须拒绝
+    with pytest.raises(AppError) as confirm_exc:
+        await install_package(ws_root, source=str(src_dir), scope="user", user_dir=user_pkg_dir)
+    assert confirm_exc.value.status_code == 403
+    assert confirm_exc.value.code == "trust_confirmation_required"
+
+    # 1. 未信任工作区拒绝 project 作用域安装
     with pytest.raises(AppError) as untrusted_exc:
-        await install_package(ws_root, source=str(src_dir), scope="project", user_dir=user_pkg_dir)
+        await install_package(
+            ws_root,
+            source=str(src_dir),
+            scope="project",
+            confirm_trusted=True,
+            user_dir=user_pkg_dir,
+        )
     assert untrusted_exc.value.status_code == 403
 
     # 2. Tar Slip（../../evil.py）被拒
     evil_tar = tmp_path / "tarslip.tar.gz"
     evil_tar.write_bytes(_build_tar_gz({"../../evil.py": b"print(1)"}))
     with pytest.raises(AppError) as slip_exc:
-        await install_package(ws_root, source=str(evil_tar), scope="user", user_dir=user_pkg_dir)
+        await install_package(
+            ws_root,
+            source=str(evil_tar),
+            scope="user",
+            confirm_trusted=True,
+            user_dir=user_pkg_dir,
+        )
     assert slip_exc.value.code == "unsafe_archive_path"
 
     # 3. Tar 符号链接成员被拒
     sym_tar = tmp_path / "sym.tar.gz"
     sym_tar.write_bytes(_build_tar_gz({"README.md": b"hi"}, symlink_name="leak_link"))
     with pytest.raises(AppError) as sym_exc:
-        await install_package(ws_root, source=str(sym_tar), scope="user", user_dir=user_pkg_dir)
-    assert sym_exc.value.code == "unsafe_archive_entry"
-
-    # 4. Git URL 参数注入（以 - 开头）被拒
-    with pytest.raises(AppError) as git_exc:
         await install_package(
             ws_root,
-            source="-u/tmp/evil",
-            source_type="git",
+            source=str(sym_tar),
             scope="user",
-            name="badgit",
+            confirm_trusted=True,
             user_dir=user_pkg_dir,
         )
-    assert git_exc.value.code == "invalid_git_url"
+    assert sym_exc.value.code == "unsafe_archive_entry"
+
+    # 4. Git URL 参数注入与 SSRF（以 - 开头、http://、169.254.169.254）被拒
+    for bad_git in ("-u/tmp/evil", "http://169.254.169.254/repo.git", "ssh://git@localhost/evil.git"):
+        with pytest.raises(AppError) as git_exc:
+            await install_package(
+                ws_root,
+                source=bad_git,
+                source_type="git",
+                scope="user",
+                confirm_trusted=True,
+                name="badgit",
+                user_dir=user_pkg_dir,
+            )
+        assert git_exc.value.code == "invalid_git_url"
+
+    # 5. Zip 炸弹实际流式字节熔断与本地 ~/.codehive 隔离
+    fake_zip = tmp_path / "bomb.zip"
+    with zipfile.ZipFile(fake_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("big.txt", b"A" * 4096)
+    monkeypatch.setattr(pkg_mod, "MAX_ARCHIVE_FILE_BYTES", 1024)
+    with pytest.raises(AppError) as bomb_exc:
+        await install_package(
+            ws_root,
+            source=str(fake_zip),
+            scope="user",
+            confirm_trusted=True,
+            user_dir=user_pkg_dir,
+        )
+    assert bomb_exc.value.code == "archive_file_too_large"
+    monkeypatch.setattr(pkg_mod, "MAX_ARCHIVE_FILE_BYTES", 10 * 1024 * 1024)
+
+    monkeypatch.setattr(settings, "packages_local_allow_roots", "")
+    _mark_trusted(ws_root)
+    with pytest.raises(AppError) as scope_esc_exc:
+        await install_package(
+            ws_root,
+            source=str(src_dir),
+            scope="project",
+            confirm_trusted=True,
+            user_dir=user_pkg_dir,
+        )
+    assert scope_esc_exc.value.code == "unsafe_local_package_source"
 
 
-async def test_npm_tarball_install_with_mock_http(tmp_path: Path) -> None:
+async def test_npm_tarball_install_with_mock_http(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "packages_install_enabled", True)
     ws_root = tmp_path / "ws"
     ws_root.mkdir()
     user_pkg_dir = tmp_path / "user_pkgs"
@@ -163,6 +237,7 @@ async def test_npm_tarball_install_with_mock_http(tmp_path: Path) -> None:
             "package/extensions/helper_ext.py": b"def setup(api):\n    pass\n",
         }
     )
+    tb_sri = "sha512-" + base64.b64encode(hashlib.sha512(tb_bytes).digest()).decode("ascii")
 
     def _handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith(".tgz"):
@@ -177,7 +252,10 @@ async def test_npm_tarball_install_with_mock_http(tmp_path: Path) -> None:
                         "name": "@demo/helper",
                         "version": "0.2.0",
                         "description": "npm 扩展包",
-                        "dist": {"tarball": "https://registry.npmjs.org/@demo/helper/-/helper-0.2.0.tgz"},
+                        "dist": {
+                            "tarball": "https://registry.npmjs.org/@demo/helper/-/helper-0.2.0.tgz",
+                            "integrity": tb_sri,
+                        },
                     }
                 },
             },
@@ -189,6 +267,7 @@ async def test_npm_tarball_install_with_mock_http(tmp_path: Path) -> None:
             ws_root,
             source="npm:@demo/helper@0.2.0",
             scope="user",
+            confirm_trusted=True,
             user_dir=user_pkg_dir,
             http_client=client,
         )
@@ -198,6 +277,40 @@ async def test_npm_tarball_install_with_mock_http(tmp_path: Path) -> None:
         assert pkg.has_extensions is True
     finally:
         await client.aclose()
+
+    # SRI 完整性不匹配必须被拦截
+    def _bad_sri_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(".tgz"):
+            return httpx.Response(200, content=tb_bytes)
+        return httpx.Response(
+            200,
+            json={
+                "name": "@demo/tampered",
+                "versions": {
+                    "1.0.0": {
+                        "dist": {
+                            "tarball": "https://registry.npmjs.org/@demo/tampered/-/t-1.0.0.tgz",
+                            "integrity": "sha512-AAAA",
+                        }
+                    }
+                },
+            },
+        )
+
+    bad_client = httpx.AsyncClient(transport=httpx.MockTransport(_bad_sri_handler))
+    try:
+        with pytest.raises(AppError) as sri_exc:
+            await install_package(
+                ws_root,
+                source="npm:@demo/tampered@1.0.0",
+                scope="user",
+                confirm_trusted=True,
+                user_dir=user_pkg_dir,
+                http_client=bad_client,
+            )
+        assert sri_exc.value.code == "npm_integrity_mismatch"
+    finally:
+        await bad_client.aclose()
 
 
 async def test_extension_context_ui_slots_emit_and_clear(tmp_path: Path) -> None:
@@ -236,6 +349,8 @@ async def test_packages_rest_api_and_slash_pkg_command(
     ws_root.mkdir()
     _mark_trusted(ws_root)
     monkeypatch.setattr(settings, "workspace_exec_config", "deny")
+    monkeypatch.setattr(settings, "packages_install_enabled", True)
+    monkeypatch.setattr(settings, "packages_local_allow_roots", str(tmp_path))
 
     src_pkg = tmp_path / "api-pkg"
     (src_pkg / "extensions").mkdir(parents=True)
@@ -255,6 +370,13 @@ async def test_packages_rest_api_and_slash_pkg_command(
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # scope=user 未显式传 confirm_trusted=True 必须拒绝
+        resp_unconfirmed = await client.post(
+            f"/api/workspaces/{ws.id}/packages/install",
+            json={"source": str(src_pkg), "scope": "user", "source_type": "local"},
+        )
+        assert resp_unconfirmed.status_code == 403
+
         resp_install = await client.post(
             f"/api/workspaces/{ws.id}/packages/install",
             json={"source": str(src_pkg), "scope": "project", "source_type": "local"},
@@ -268,7 +390,7 @@ async def test_packages_rest_api_and_slash_pkg_command(
         assert resp_list.status_code == 200
         assert any(p["name"] == "api-pkg" for p in resp_list.json()["packages"])
 
-        # /pkg list 斜杠命令直接返回可读列表
+        # /pkg list 与拼写错误的 --scope 校对
         prepared = await prepare_chat(
             db_session,
             ws,
@@ -277,6 +399,28 @@ async def test_packages_rest_api_and_slash_pkg_command(
         assert prepared.direct_answer is not None
         assert "api-pkg" in prepared.direct_answer
 
+        bad_scope = await prepare_chat(
+            db_session,
+            ws,
+            ChatRequest(message="/pkg install ./x --scope prject", mode="coding"),
+        )
+        assert bad_scope.direct_answer is not None
+        assert "非法" in bad_scope.direct_answer
+
         resp_del = await client.delete(f"/api/workspaces/{ws.id}/packages/api-pkg?scope=project")
         assert resp_del.status_code == 200
         assert resp_del.json()["removed"] is True
+
+    # 验证技能显示路径脱敏（package:user -> ~/...）与内置命令保留集合、来源歧义拦截
+    assert {"pkg", "reload", "skill"}.issubset(RESERVED_BUILTIN_COMMANDS)
+    user_pkg_skill = fake_home / ".codehive" / "packages" / "demo" / "skills" / "s1" / "SKILL.md"
+    user_pkg_skill.parent.mkdir(parents=True)
+    user_pkg_skill.write_text("# s1", encoding="utf-8")
+    display = _skill_display_path(
+        Skill(name="s1", description="d", body="b", source="package:user", path=str(user_pkg_skill)),
+        ws_root,
+    )
+    assert display.startswith("~/")
+    with pytest.raises(AppError) as ambig_exc:
+        detect_source_type("plain-typo-without-prefix")
+    assert ambig_exc.value.code == "ambiguous_package_source"

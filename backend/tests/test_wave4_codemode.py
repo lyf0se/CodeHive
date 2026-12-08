@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +12,7 @@ import pytest
 
 from app.agent.extensions.api import Extension, ExtensionAPI, ExtensionContext, ToolCallDecision
 from app.agent.extensions.builtin import create_default_extensions
-from app.agent.extensions.builtin.codemode_ext import CodemodeExtension
+from app.agent.extensions.builtin.codemode_ext import CodemodeExtension, _fallback_list_tools
 from app.agent.extensions.runner import ExtensionRunner
 from app.agent.loop import run_agent_loop
 from app.agent.tools.base import ToolDefinition, ToolExecutionResult, ToolRegistry
@@ -25,6 +27,7 @@ from app.ai.types import (
     ToolResultBlock,
     Usage,
 )
+from app.core.config import settings
 
 
 @pytest.mark.parametrize(
@@ -37,7 +40,12 @@ from app.ai.types import (
         "return ().__class__.__bases__",
         "try:\n    return 1\nexcept:\n    return 0",
         "try:\n    return 1\nexcept BaseException:\n    return 0",
+        "try:\n    await tools.ping()\nexcept asyncio.CancelledError:\n    return 0",
         "global x\nx = 1",
+        "import statistics\nreturn statistics.sys.modules",
+        "g = (i for i in range(1))\nreturn g.gi_frame",
+        "return '{0.__class__}'.format(tools)",
+        "tools._max_calls = 999\nreturn 1",
     ],
 )
 def test_ast_sandbox_rejects_unsafe_constructs(bad_script: str) -> None:
@@ -164,7 +172,16 @@ class _ScriptedCodemodeProvider(ModelProvider):
 @pytest.mark.asyncio
 async def test_codemode_in_agent_loop_reuses_guard_hooks_and_respects_allowed_tools(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # 默认配置下 Codemode 必须处于关闭状态（紧急止血，需显式开启）
+    assert settings.codemode_enabled is False
+    default_disabled_reg = ToolRegistry()
+    ExtensionRunner(default_disabled_reg, extensions=create_default_extensions())
+    assert default_disabled_reg.get("run_codemode") is None
+
+    monkeypatch.setattr(settings, "codemode_enabled", True)
+
     class _GuardExt(Extension):
         name = "test_guard"
 
@@ -228,6 +245,148 @@ async def test_codemode_in_agent_loop_reuses_guard_hooks_and_respects_allowed_to
     assert payload["result"]["b"]["ok"] is False
     assert "blocked by test guard" in payload["result"]["b"]["error"]
 
-    # Plan/子代理模式下未授权的工具也必须被 allowed_tools 拒绝
-    default_exts = create_default_extensions()
-    assert any(isinstance(e, CodemodeExtension) for e in default_exts)
+    # 开启后 default extensions 注册 run_codemode
+    enabled_reg = ToolRegistry()
+    ExtensionRunner(enabled_reg, extensions=create_default_extensions())
+    assert enabled_reg.get("run_codemode") is not None
+
+
+@pytest.mark.asyncio
+async def test_codemode_subprocess_kills_infinite_loop_without_blocking_event_loop() -> None:
+    ticks = 0
+    stop = False
+
+    async def _ticker() -> None:
+        nonlocal ticks
+        while not stop:
+            ticks += 1
+            await asyncio.sleep(0.05)
+
+    async def _noop(name: str, args: dict[str, Any]) -> ToolResultBlock:
+        return ToolResultBlock(tool_call_id="x", tool_name=name, content="{}")
+
+    ticker_task = asyncio.create_task(_ticker())
+    t0 = time.monotonic()
+    try:
+        res = await execute_codemode(
+            "while True:\n    pass",
+            invoker=_noop,
+            timeout_s=0.6,
+        )
+    finally:
+        stop = True
+        await ticker_task
+
+    elapsed = time.monotonic() - t0
+    assert res["ok"] is False
+    assert "超时" in res["error"]
+    assert elapsed < 3.0
+    assert ticks >= 3  # 证明宿主机事件循环在死循环期间保持畅通
+
+
+@pytest.mark.asyncio
+async def test_codemode_abort_pre_sandbox_redaction_and_fail_closed_ext(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. 中断信号立即中止沙箱子进程
+    abort_evt = asyncio.Event()
+
+    async def _slow_tool(name: str, args: dict[str, Any]) -> ToolResultBlock:
+        await asyncio.sleep(5)
+        return ToolResultBlock(tool_call_id="s1", tool_name=name, content="{}")
+
+    async def _trigger_abort() -> None:
+        await asyncio.sleep(0.15)
+        abort_evt.set()
+
+    trigger = asyncio.create_task(_trigger_abort())
+    res_abort = await execute_codemode(
+        "await tools.slow()\nreturn 'done'",
+        invoker=_slow_tool,
+        abort_event=abort_evt,
+        timeout_s=10.0,
+    )
+    await trigger
+    assert res_abort["ok"] is False
+    assert "中断" in res_abort["error"]
+
+    # 2. 秘密在入沙箱之前已完成脱敏，无法通过字符串反转重构绕过
+    secret = "sk-abc1234567890SECRETTOKEN9999"
+
+    async def _secret_tool(name: str, args: dict[str, Any]) -> ToolResultBlock:
+        return ToolResultBlock(tool_call_id="sec", tool_name=name, content=json.dumps({"key": secret}))
+
+    res_secret = await execute_codemode(
+        "r = await tools.leak()\nreturn {'rev': r['key'][::-1]}",
+        invoker=_secret_tool,
+    )
+    assert res_secret["ok"] is True
+    assert secret[::-1] not in json.dumps(res_secret)
+
+    # 3. 非只读工具在 batch 内强制串行执行；隐藏 deferred 工具；无 _codemode_invoker 时 fail-closed
+    active_mutating = 0
+    max_parallel_mutating = 0
+
+    async def _mutating_invoker(name: str, args: dict[str, Any]) -> ToolResultBlock:
+        nonlocal active_mutating, max_parallel_mutating
+        active_mutating += 1
+        max_parallel_mutating = max(max_parallel_mutating, active_mutating)
+        await asyncio.sleep(0.05)
+        active_mutating -= 1
+        return ToolResultBlock(tool_call_id="m", tool_name=name, content='{"ok": true}')
+
+    res_serial = await execute_codemode(
+        (
+            "return await tools.batch([\n"
+            "  {'name': 'write_a', 'arguments': {}},\n"
+            "  {'name': 'write_b', 'arguments': {}},\n"
+            "  {'name': 'write_c', 'arguments': {}},\n"
+            "], max_concurrency=4)"
+        ),
+        invoker=_mutating_invoker,
+        is_read_only=lambda _: False,
+    )
+    assert res_serial["ok"] is True
+    assert max_parallel_mutating == 1
+
+    monkeypatch.setattr(settings, "codemode_enabled", True)
+    reg = ToolRegistry()
+
+    async def _noop_exec(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
+        return ToolExecutionResult.ok_json({})
+
+    reg.register(
+        ToolDefinition(
+            name="visible_ro",
+            label="visible_ro",
+            description="visible",
+            parameters={"type": "object", "properties": {}},
+            read_only=True,
+            execute=_noop_exec,
+        )
+    )
+    reg.register(
+        ToolDefinition(
+            name="hidden_def",
+            label="hidden_def",
+            description="deferred",
+            parameters={"type": "object", "properties": {}},
+            read_only=True,
+            deferred=True,
+            execute=_noop_exec,
+        )
+    )
+    ExtensionRunner(reg, extensions=[CodemodeExtension()])
+    ctx = ExtensionContext(workspace_root=tmp_path)
+    ctx.state["_codemode_registry"] = reg
+    listed = _fallback_list_tools(ctx)
+    assert [item["name"] for item in listed] == ["visible_ro"]
+
+    tool = reg.get("run_codemode")
+    assert tool is not None
+
+    # 缺少 _codemode_invoker 直接 fail-closed
+    direct_res = await tool.execute({"code": "return 1"}, ctx)
+    assert direct_res.is_error is True
+    assert "_codemode_invoker" in direct_res.content
