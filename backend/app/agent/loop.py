@@ -304,7 +304,7 @@ def _desired_max_output_tokens(
             pass
     resolved = max(configured, capability)
     primary_model = str(getattr(cfg, "llm_model", "") or "").strip() if "cfg" in locals() else ""
-    if output_cap > 0 and (not model or not primary_model or model == primary_model):
+    if output_cap > 0 and (not model or model == primary_model):
         resolved = min(resolved, output_cap)
     return max(0, resolved)
 
@@ -742,6 +742,7 @@ async def run_agent_loop(
         active_system_prompt = updated_prompt
         if ctx is not None:
             ctx.system_prompt = updated_prompt
+            ctx.state["_allowed_tools"] = list(eff_now) if eff_now is not None else None
         if session_id:
             try:
                 from app.agent.cache import get_cache_manager
@@ -1008,6 +1009,7 @@ async def run_agent_loop(
                 "_tool_registry",
                 "_codemode_registry",
                 "_codemode_invoker",
+                "_allowed_tools",
                 "routed_model",
                 "supports_vision",
             )
@@ -1016,6 +1018,7 @@ async def run_agent_loop(
                 "_tool_registry",
                 "_codemode_registry",
                 "_codemode_invoker",
+                "_allowed_tools",
             )
         )
         for _state_key in _state_keys:
@@ -1028,6 +1031,7 @@ async def run_agent_loop(
             ctx.queue_follow_up = follow_up_queue.append
         ctx.state["_tool_registry"] = registry
         ctx.state["_codemode_registry"] = registry
+        ctx.state["_allowed_tools"] = list(eff_allowed) if eff_allowed is not None else None
 
         async def _codemode_invoker(tool_name: str, tool_args: dict[str, Any]) -> ToolResultBlock:
             if tool_name == "run_codemode":

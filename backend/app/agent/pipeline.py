@@ -257,27 +257,30 @@ def resolve_provider_route(
 
 
 def has_custom_capabilities_for(provider: Any, *, max_depth: int = 4) -> bool:
-    """沿包装链穿透 _inner（最多 4 层），判断真实 Provider 是否覆写了 capabilities_for。"""
+    """沿包装链穿透 _inner（最多 4 层），判断链上是否存在自定义覆写的 capabilities_for。"""
+    from app.agent.cache.provider import CacheWarmingProvider
     from app.ai.stream import ModelProvider
 
     cur = provider
     seen_ids: set[int] = set()
-    for _ in range(max_depth):
+    base_impl = getattr(ModelProvider, "capabilities_for", None)
+    cache_impl = getattr(CacheWarmingProvider, "capabilities_for", None)
+    for _ in range(max_depth + 1):
         if cur is None or id(cur) in seen_ids:
             break
         seen_ids.add(id(cur))
+        inst_dict = getattr(cur, "__dict__", None)
+        if isinstance(inst_dict, dict) and callable(inst_dict.get("capabilities_for")):
+            return True
+        impl = getattr(type(cur), "capabilities_for", None)
+        # CacheWarmingProvider.capabilities_for 是原样透传包装，不应视为自定义覆盖。
+        if callable(impl) and impl is not base_impl and impl is not cache_impl:
+            return True
         inner = getattr(cur, "_inner", None)
         if inner is None or inner is cur:
             break
         cur = inner
-    if cur is None:
-        return False
-    inst_dict = getattr(cur, "__dict__", None)
-    if isinstance(inst_dict, dict) and callable(inst_dict.get("capabilities_for")):
-        return True
-    impl = getattr(type(cur), "capabilities_for", None)
-    base_impl = getattr(ModelProvider, "capabilities_for", None)
-    return callable(impl) and impl is not base_impl
+    return False
 
 
 def resolve_provider_capabilities(

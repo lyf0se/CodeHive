@@ -25,11 +25,13 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
 import zipfile
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -62,6 +64,7 @@ _SCOPED_NPM_RE = re.compile(
 MAX_ARCHIVE_MEMBERS = 500
 MAX_ARCHIVE_FILE_BYTES = 10 * 1024 * 1024
 MAX_ARCHIVE_TOTAL_BYTES = 32 * 1024 * 1024
+MAX_NPM_METADATA_BYTES = 4 * 1024 * 1024
 _CHUNK_BYTES = 64 * 1024
 DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org"
 
@@ -71,20 +74,72 @@ _SENSITIVE_FILENAMES = frozenset(
 _SKIP_DIR_NAMES = frozenset({".git", "node_modules", "__pycache__", ".venv", ".codehive", ".ssh"})
 
 _LOCK_GUARD = threading.Lock()
-_INSTALL_LOCKS: dict[str, asyncio.Lock] = {}
-_REMOVE_LOCK = threading.RLock()
+_PACKAGE_LOCKS: dict[str, threading.Lock] = {}
 
 
-def _get_install_lock(target_dir: Path) -> asyncio.Lock:
-    key = str(target_dir.resolve())
+def _normalize_lock_key(scope: PackageScope, root: Path) -> str:
+    norm_root = os.path.abspath(str(root))
     if os.name == "nt":
-        key = key.lower()
+        norm_root = norm_root.lower()
+    return f"{scope}:{norm_root}"
+
+
+def _get_package_lock(scope: PackageScope, root: Path) -> threading.Lock:
+    """按规范化目录与作用域分片获取统一的包安装/卸载互斥锁。"""
+    key = _normalize_lock_key(scope, root)
     with _LOCK_GUARD:
-        lock = _INSTALL_LOCKS.get(key)
+        lock = _PACKAGE_LOCKS.get(key)
         if lock is None:
-            lock = asyncio.Lock()
-            _INSTALL_LOCKS[key] = lock
+            lock = threading.Lock()
+            _PACKAGE_LOCKS[key] = lock
         return lock
+
+
+def _try_acquire_unless_cancelled(
+    lock: threading.Lock, cancelled: threading.Event, holder: list[bool]
+) -> bool:
+    if cancelled.is_set():
+        return False
+    if not lock.acquire(timeout=0.05):
+        return False
+    if cancelled.is_set():
+        lock.release()
+        return False
+    holder[0] = True
+    return True
+
+
+@asynccontextmanager
+async def _acquire_package_lock_async(lock: threading.Lock) -> AsyncIterator[None]:
+    """在异步协程中安全获取共享线程互斥锁，支持取消而不泄漏锁。"""
+    cancelled = threading.Event()
+    holder = [False]
+    try:
+        while not holder[0]:
+            await asyncio.to_thread(_try_acquire_unless_cancelled, lock, cancelled, holder)
+        yield
+    except BaseException:
+        cancelled.set()
+        raise
+    finally:
+        if holder[0]:
+            lock.release()
+
+
+def _rmtree_force(path: Path) -> None:
+    """强制删除目录树（处理 Windows 下 .git 只读文件导致的 PermissionError）。"""
+
+    def _handle_readonly(func: Any, target: str, _exc: Any) -> None:
+        try:
+            os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+            func(target)
+        except OSError:
+            pass
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_handle_readonly)
+    else:
+        shutil.rmtree(path, onerror=_handle_readonly)
 
 
 def _is_link(path: Path) -> bool:
@@ -149,7 +204,7 @@ class InstalledPackage:
             "scope": self.scope,
             "source_type": self.source_type,
             "source": self.source,
-            "path": self.path,
+            "path": f"{self.scope}:{self.dir_name}",
             "version": self.version,
             "description": self.description,
             "installed_at": self.installed_at,
@@ -161,12 +216,12 @@ class InstalledPackage:
 
 def user_packages_dir() -> Path:
     """用户级包安装目录：``~/.codehive/packages``。"""
-    return (Path.home() / ".codehive" / "packages").resolve()
+    return Path.home() / ".codehive" / "packages"
 
 
 def project_packages_dir(trust_root: Path) -> Path:
     """项目级包安装目录：``<trust_root>/.codehive/packages``。"""
-    return (Path(trust_root).resolve() / ".codehive" / "packages").resolve()
+    return Path(trust_root) / ".codehive" / "packages"
 
 
 def _scope_root(
@@ -176,17 +231,22 @@ def _scope_root(
     user_dir: Path | None = None,
 ) -> Path:
     if scope == "user":
-        base = user_dir or user_packages_dir()
+        base = Path(user_dir) if user_dir is not None else user_packages_dir()
+        if _is_link(base.parent):
+            raise AppError(400, "unsafe_package_symlink", "用户 .codehive 目录不得为符号链接")
         if _is_link(base):
             raise AppError(400, "unsafe_package_symlink", "用户包根目录不得为符号链接")
+        if base.parent.exists():
+            return resolve_within(base.parent, base.name)
         return base.resolve()
-    codehive_dir = Path(workspace_root).resolve() / ".codehive"
+    resolved_ws = Path(workspace_root).resolve()
+    pkg_dir = project_packages_dir(resolved_ws)
+    codehive_dir = pkg_dir.parent
     if _is_link(codehive_dir):
         raise AppError(400, "unsafe_package_symlink", ".codehive 目录不得为符号链接")
-    pkg_dir = project_packages_dir(workspace_root)
     if _is_link(pkg_dir):
         raise AppError(400, "unsafe_package_symlink", ".codehive/packages 目录不得为符号链接")
-    return pkg_dir
+    return resolve_within(resolved_ws, ".codehive/packages")
 
 
 def _normalize_pkg_dir_name(raw_name: str) -> tuple[str, str]:
@@ -310,6 +370,7 @@ def _safe_extract_tar_stream(fileobj: Any, dest_dir: Path, *, strip_npm_root: bo
     """流式安全解压 ``.tar`` / ``.tar.gz`` / ``.tgz``，防炸弹与符号链接逃逸。"""
     dest_dir.mkdir(parents=True, exist_ok=True)
     total_size = 0
+    declared_total = 0
     member_count = 0
     try:
         tf = tarfile.open(fileobj=fileobj, mode="r:*")
@@ -322,6 +383,13 @@ def _safe_extract_tar_stream(fileobj: Any, dest_dir: Path, *, strip_npm_root: bo
                 member_count += 1
                 if member_count > MAX_ARCHIVE_MEMBERS:
                     raise AppError(400, "archive_too_many_files", "归档内文件数量超过上限")
+                if member.size < 0:
+                    raise AppError(400, "invalid_archive", f"归档成员大小非法：{member.name}")
+                if member.size > MAX_ARCHIVE_FILE_BYTES:
+                    raise AppError(400, "archive_file_too_large", f"归档单文件超限：{member.name}")
+                declared_total += member.size
+                if declared_total > MAX_ARCHIVE_TOTAL_BYTES:
+                    raise AppError(400, "archive_total_too_large", "归档声明总大小超过上限")
                 if (
                     member.issym()
                     or member.islnk()
@@ -343,8 +411,6 @@ def _safe_extract_tar_stream(fileobj: Any, dest_dir: Path, *, strip_npm_root: bo
                     continue
                 if not member.isfile():
                     continue
-                if member.size > MAX_ARCHIVE_FILE_BYTES:
-                    raise AppError(400, "archive_file_too_large", f"归档单文件超限：{member.name}")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 fobj = tf.extractfile(member)
                 if fobj is None:
@@ -418,7 +484,9 @@ def _allowed_local_source_roots(
     roots: list[Path] = [workspace_root.resolve()]
     raw_cfg = str(getattr(settings, "packages_local_allow_roots", "") or "").strip()
     if raw_cfg:
-        for item in raw_cfg.split(os.pathsep):
+        # Windows 路径含盘符冒号（C:\），仅按 ';' 分隔；POSIX 同时兼容 ';' 与 ':'。
+        raw_items = raw_cfg.split(";") if os.name == "nt" else re.split(r"[;:]", raw_cfg)
+        for item in raw_items:
             cleaned = item.strip()
             if cleaned:
                 roots.append(Path(cleaned).expanduser().resolve())
@@ -442,10 +510,8 @@ def _validate_local_package_source(
     if _is_link(candidate):
         raise AppError(400, "unsafe_package_symlink", f"拒绝从符号链接安装本地包：{source}")
     resolved = candidate.resolve()
-    if not resolved.exists():
-        raise AppError(404, "package_source_not_found", f"本地包来源不存在：{source}")
 
-    # 显式封禁全局敏感目录（~/.codehive 与 ~/.ssh）直接作为包源被复制暴露。
+    # 显式封禁全局敏感目录（~/.codehive 与 ~/.ssh）及未授权目录后再判存在性，防 404/403 路径探测。
     home_resolved = Path.home().resolve()
     forbidden_roots = [(home_resolved / ".codehive").resolve(), (home_resolved / ".ssh").resolve()]
     for forb in forbidden_roots:
@@ -459,6 +525,8 @@ def _validate_local_package_source(
             "unsafe_local_package_source",
             "本地包来源必须在当前工作区或受允许的本地包白名单根目录内",
         )
+    if not resolved.exists():
+        raise AppError(404, "package_source_not_found", f"本地包来源不存在：{source}")
     return resolved
 
 
@@ -477,7 +545,7 @@ def _copy_local_dir_safe(src_dir: Path, dest_dir: Path) -> None:
             d_path = root_path / d
             if _is_link(d_path):
                 raise AppError(400, "unsafe_package_symlink", f"本地包包含符号链接目录：{d}")
-            if d in _SKIP_DIR_NAMES:
+            if d.lower() in _SKIP_DIR_NAMES:
                 continue
             kept_dirs.append(d)
         dirs[:] = kept_dirs
@@ -554,9 +622,7 @@ def _validate_public_https_url(raw_url: str, *, error_code: str, resolve_hosts: 
         assert_public_clone_host(
             cleaned,
             resolve_hosts=resolve_hosts,
-            private_allowlist=frozenset(
-                getattr(settings, "clone_private_host_allowlist", ()) or ()
-            ),
+            private_allowlist=frozenset(getattr(settings, "clone_private_allowlist_set", ()) or ()),
         )
     except ValueError as exc:
         raise AppError(400, error_code, f"非法的安全下载地址：{exc}") from exc
@@ -603,35 +669,54 @@ async def _download_bounded_bytes(
     url: str,
     *,
     resolve_hosts: bool,
+    max_bytes: int = MAX_ARCHIVE_TOTAL_BYTES,
+    allow_redirects: bool = True,
+    url_error_code: str = "invalid_npm_tarball",
+    fail_error_code: str = "npm_tarball_failed",
+    too_large_code: str = "archive_total_too_large",
+    label: str = "npm tarball",
 ) -> bytes:
     current_url = _validate_public_https_url(
-        url, error_code="invalid_npm_tarball", resolve_hosts=resolve_hosts
+        url, error_code=url_error_code, resolve_hosts=resolve_hosts
     )
-    for _ in range(3):
+    max_hops = 3 if allow_redirects else 1
+    for _ in range(max_hops):
         async with client.stream("GET", current_url, follow_redirects=False) as resp:
             if resp.status_code in {301, 302, 303, 307, 308}:
+                if not allow_redirects:
+                    raise AppError(
+                        502,
+                        fail_error_code,
+                        f"{label} 请求禁止重定向（HTTP {resp.status_code}）",
+                    )
                 loc = str(resp.headers.get("location") or "").strip()
                 if not loc:
-                    raise AppError(502, "npm_tarball_failed", "npm tarball 重定向缺少 Location")
+                    raise AppError(502, fail_error_code, f"{label} 重定向缺少 Location")
                 current_url = _validate_public_https_url(
-                    loc, error_code="invalid_npm_tarball", resolve_hosts=resolve_hosts
+                    loc, error_code=url_error_code, resolve_hosts=resolve_hosts
                 )
                 continue
+            if 300 <= resp.status_code < 400:
+                raise AppError(
+                    502,
+                    fail_error_code,
+                    f"{label} 返回未预期重定向状态（HTTP {resp.status_code}）",
+                )
             if resp.status_code >= 400:
                 raise AppError(
                     502,
-                    "npm_tarball_failed",
-                    f"下载 npm tarball 失败（HTTP {resp.status_code}）",
+                    fail_error_code,
+                    f"下载 {label} 失败（HTTP {resp.status_code}）",
                 )
             buf = bytearray()
             async for chunk in resp.aiter_bytes(_CHUNK_BYTES):
                 if not chunk:
                     continue
-                if len(buf) + len(chunk) > MAX_ARCHIVE_TOTAL_BYTES:
-                    raise AppError(400, "archive_total_too_large", "npm tarball 下载体积超过上限")
+                if len(buf) + len(chunk) > max_bytes:
+                    raise AppError(400, too_large_code, f"{label} 下载体积超过上限")
                 buf.extend(chunk)
             return bytes(buf)
-    raise AppError(502, "npm_tarball_failed", "npm tarball 重定向次数过多")
+    raise AppError(502, fail_error_code, f"{label} 重定向次数过多")
 
 
 async def _install_from_npm(
@@ -656,14 +741,21 @@ async def _install_from_npm(
     own_client = http_client is None
     client = http_client or httpx.AsyncClient(timeout=30.0)
     try:
-        resp = await client.get(meta_url, follow_redirects=False)
-        if resp.status_code >= 400:
-            raise AppError(
-                502,
-                "npm_metadata_failed",
-                f"获取 npm 包元数据失败（HTTP {resp.status_code}）：{pkg_name}",
-            )
-        meta = resp.json()
+        meta_bytes = await _download_bounded_bytes(
+            client,
+            meta_url,
+            resolve_hosts=resolve_hosts,
+            max_bytes=MAX_NPM_METADATA_BYTES,
+            allow_redirects=False,
+            url_error_code="invalid_npm_registry",
+            fail_error_code="npm_metadata_failed",
+            too_large_code="npm_metadata_too_large",
+            label="npm 元数据",
+        )
+        try:
+            meta = json.loads(meta_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise AppError(502, "npm_metadata_invalid", "npm 元数据格式非法") from exc
         if not isinstance(meta, dict):
             raise AppError(502, "npm_metadata_invalid", "npm 元数据格式非法")
         if version == "latest":
@@ -691,7 +783,8 @@ async def _install_from_npm(
 
 
 def _run_git_clone_sync(url: str, target_dir: Path) -> None:
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1"}
+    hooks_null = "NUL" if os.name == "nt" else "/dev/null"
     try:
         proc = subprocess.run(
             [
@@ -699,13 +792,24 @@ def _run_git_clone_sync(url: str, target_dir: Path) -> None:
                 "clone",
                 "--depth",
                 "1",
+                "--single-branch",
                 "--no-recurse-submodules",
                 "-c",
                 "core.symlinks=false",
                 "-c",
-                "core.hooksPath=/dev/null",
+                f"core.hooksPath={hooks_null}",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "http.followRedirects=false",
                 "-c",
                 "protocol.file.allow=never",
+                "-c",
+                "protocol.http.allow=never",
+                "-c",
+                "protocol.ssh.allow=never",
+                "-c",
+                "protocol.ext.allow=never",
                 "--",
                 url,
                 str(target_dir),
@@ -728,10 +832,12 @@ def _run_git_clone_sync(url: str, target_dir: Path) -> None:
         detail = (proc.stderr or proc.stdout or "").strip()[:300]
         raise AppError(502, "git_clone_failed", f"Git 克隆失败：{detail or proc.returncode}")
 
-    # 删除 .git 元数据目录并扫描残留符号链接，确保只留下安全纯内容。
+    # 删除 .git 元数据目录并扫描残留符号链接，确保只留下安全纯内容（兼容 Windows 只读文件）。
     git_meta = target_dir / ".git"
-    if git_meta.exists() or _is_link(git_meta):
-        shutil.rmtree(git_meta, ignore_errors=True)
+    if _is_link(git_meta):
+        git_meta.unlink(missing_ok=True)
+    elif git_meta.exists():
+        _rmtree_force(git_meta)
 
     file_count = 0
     total_bytes = 0
@@ -771,9 +877,7 @@ async def _install_from_git(url: str, target_dir: Path) -> None:
         assert_public_clone_host(
             cleaned,
             resolve_hosts=bool(getattr(settings, "clone_resolve_hosts", True)),
-            private_allowlist=frozenset(
-                getattr(settings, "clone_private_host_allowlist", ()) or ()
-            ),
+            private_allowlist=frozenset(getattr(settings, "clone_private_allowlist_set", ()) or ()),
         )
     except ValueError as exc:
         raise AppError(400, "invalid_git_url", f"非法的 Git 仓库地址：{exc}") from exc
@@ -824,14 +928,13 @@ async def install_package(
     pkg_name, dir_slug = _normalize_pkg_dir_name(raw_name)
 
     root = _scope_root(resolved_ws, scope, user_dir=user_dir)
-    root.mkdir(parents=True, exist_ok=True)
-    _ensure_no_symlink_components(root)
-    target_dir = _safe_resolve_within(root, dir_slug)
-    if target_dir.exists() and _is_link(target_dir):
-        raise AppError(400, "unsafe_package_symlink", f"拒绝覆盖符号链接包目录：{dir_slug}")
-
-    lock = _get_install_lock(target_dir)
-    async with lock:
+    lock = _get_package_lock(scope, root)
+    async with _acquire_package_lock_async(lock):
+        root.mkdir(parents=True, exist_ok=True)
+        _ensure_no_symlink_components(root)
+        target_dir = _safe_resolve_within(root, dir_slug)
+        if target_dir.exists() and _is_link(target_dir):
+            raise AppError(400, "unsafe_package_symlink", f"拒绝覆盖符号链接包目录：{dir_slug}")
         staging_dir = Path(tempfile.mkdtemp(prefix=f".staging_{dir_slug}_", dir=str(root)))
         backup_dir: Path | None = None
         ver = ""
@@ -935,12 +1038,15 @@ def list_installed_packages(
     results: list[InstalledPackage] = []
 
     for scope, root_dir, base_trusted in (
-        ("user", user_dir or user_packages_dir(), True),
+        ("user", Path(user_dir) if user_dir is not None else user_packages_dir(), True),
         ("project", project_packages_dir(resolved_ws), ws_trusted),
     ):
-        if _is_link(root_dir) or _is_link(root_dir.parent) or not root_dir.is_dir():
+        if _is_link(root_dir.parent) or _is_link(root_dir) or not root_dir.is_dir():
             continue
-        resolved_root = root_dir.resolve()
+        try:
+            resolved_root = resolve_within(root_dir.parent, root_dir.name)
+        except (PathEscapeError, OSError):
+            continue
         for entry in sorted(resolved_root.iterdir(), key=lambda p: p.name.lower()):
             if _is_link(entry) or not entry.is_dir() or entry.name.startswith("."):
                 continue
@@ -1002,8 +1108,9 @@ def remove_package(
             "当前工作区尚未标记信任（TRUSTED），禁止卸载项目级扩展包。",
         )
 
-    with _REMOVE_LOCK:
-        root = _scope_root(resolved_ws, scope, user_dir=user_dir)
+    root = _scope_root(resolved_ws, scope, user_dir=user_dir)
+    lock = _get_package_lock(scope, root)
+    with lock:
         if not root.is_dir():
             return False
 
@@ -1031,7 +1138,7 @@ def remove_package(
 
         if _is_link(target):
             raise AppError(400, "unsafe_package_symlink", "拒绝删除符号链接目录")
-        shutil.rmtree(target)
+        _rmtree_force(target)
         return True
 
 

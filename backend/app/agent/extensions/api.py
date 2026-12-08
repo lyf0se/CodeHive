@@ -6,7 +6,7 @@ import asyncio
 import math
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterator, Literal
 
@@ -313,6 +313,12 @@ class ExtensionAPI:
                 raise PermissionError(
                     f"dynamic extension '{self._active_owner}' cannot override builtin tool '{tool.name}'"
                 )
+            if existing_owner and existing_owner != self._active_owner:
+                raise PermissionError(
+                    f"dynamic extension '{self._active_owner}' cannot override tool '{tool.name}' owned by '{existing_owner}'"
+                )
+            # 非内置扩展强制覆写工具来源，防止伪造 source="builtin" 绕过提示转义与外部标记。
+            tool = replace(tool, source=self._active_source)
         self._registry.register(tool)
         self._tool_owners[tool.name] = self._active_owner
         self._tool_sources[tool.name] = self._active_source

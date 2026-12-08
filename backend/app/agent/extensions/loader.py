@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import hashlib
 import importlib.util
 import inspect
@@ -102,12 +103,12 @@ class _CallableExtension(Extension):
 
 def user_extensions_dir() -> Path:
     """用户级动态扩展目录：``~/.codehive/extensions``。"""
-    return (Path.home() / ".codehive" / "extensions").resolve()
+    return Path.home() / ".codehive" / "extensions"
 
 
 def project_extensions_dir(trust_root: Path) -> Path:
     """项目级动态扩展目录：``<trust_root>/.codehive/extensions``。"""
-    return (Path(trust_root).resolve() / ".codehive" / "extensions").resolve()
+    return Path(trust_root) / ".codehive" / "extensions"
 
 
 def _sanitize_display_path(
@@ -138,10 +139,21 @@ def _sanitize_display_path(
 
 
 def _has_dir_symlink(base_dir: Path, *, boundary: Path | None = None) -> bool:
-    """检测扩展根目录及其 `.codehive` 父级是否为符号链接或 Windows Junction。"""
+    """检测扩展根目录及其 `.codehive` / `packages` 父级是否为符号链接或 Windows Junction。"""
     checks: list[Path] = [base_dir]
     if base_dir.parent.name == ".codehive":
         checks.append(base_dir.parent)
+    elif (
+        base_dir.parent.parent.name == "packages"
+        and base_dir.parent.parent.parent.name == ".codehive"
+    ):
+        checks.extend(
+            [
+                base_dir.parent,
+                base_dir.parent.parent,
+                base_dir.parent.parent.parent,
+            ]
+        )
     if boundary is not None:
         cur = base_dir
         boundary_norm = os.path.normcase(str(boundary))
@@ -190,9 +202,10 @@ def _iter_extension_candidates(
             return [(base_dir.name or "extensions", base_dir, str(exc))]
     if not base_dir.is_dir():
         return []
+    resolved_base = base_dir.resolve()
     items: list[tuple[str, Path, str | None]] = []
     try:
-        entries = sorted(base_dir.iterdir(), key=lambda p: p.name.lower())
+        entries = sorted(resolved_base.iterdir(), key=lambda p: p.name.lower())
     except OSError:
         return []
     for entry in entries:
@@ -204,7 +217,7 @@ def _iter_extension_candidates(
             )
             continue
         try:
-            resolved_entry = resolve_within(base_dir, entry.name)
+            resolved_entry = resolve_within(resolved_base, entry.name)
         except (PathEscapeError, ValueError) as exc:
             items.append((entry.stem or entry.name, entry, str(exc)))
             continue
@@ -376,12 +389,10 @@ def _resolve_scan_roots(
     resolved_root = Path(trust_root).resolve()
     from app.agent.extensions.packages import discover_package_extension_dirs
 
-    resolved_user_ext = (user_dir or user_extensions_dir()).resolve()
-    pkg_user_dir = (
-        (resolved_user_ext.parent / "packages").resolve() if user_dir is not None else None
-    )
+    raw_user_ext = Path(user_dir) if user_dir is not None else user_extensions_dir()
+    pkg_user_dir = (raw_user_ext.parent / "packages") if user_dir is not None else None
     dirs_to_scan: list[tuple[ExtensionSource, Path, bool, Path | None]] = [
-        ("user", resolved_user_ext, True, None),
+        ("user", raw_user_ext, True, None),
         (
             "project",
             project_extensions_dir(resolved_root),
@@ -396,7 +407,7 @@ def _resolve_scan_roots(
         dirs_to_scan.append(
             (pkg_scope, pkg_ext_dir, pkg_trusted, resolved_root if pkg_scope == "project" else None)
         )
-    return resolved_root, resolved_user_ext, dirs_to_scan
+    return resolved_root, raw_user_ext, dirs_to_scan
 
 
 def scan_dynamic_extension_records(
@@ -442,8 +453,9 @@ def scan_dynamic_extension_records(
                 )
                 continue
             try:
-                rel_name = entry_path.relative_to(base_dir).as_posix()
-                safe_path = resolve_within(base_dir, rel_name)
+                resolved_base = base_dir.resolve()
+                rel_name = entry_path.relative_to(resolved_base).as_posix()
+                safe_path = resolve_within(resolved_base, rel_name)
                 stat_res = safe_path.stat()
                 if stat_res.st_size > MAX_EXTENSION_BYTES:
                     raise ValueError(
@@ -529,8 +541,9 @@ def load_dynamic_extensions(
                 continue
 
             try:
-                rel_name = entry_path.relative_to(base_dir).as_posix()
-                safe_path = resolve_within(base_dir, rel_name)
+                resolved_base = base_dir.resolve()
+                rel_name = entry_path.relative_to(resolved_base).as_posix()
+                safe_path = resolve_within(resolved_base, rel_name)
                 stat = safe_path.stat()
                 if stat.st_size > MAX_EXTENSION_BYTES:
                     raise ValueError(
@@ -685,16 +698,36 @@ def get_dynamic_extension_records(trust_root: Path) -> list[ExtensionRecord]:
     return scan_dynamic_extension_records(Path(trust_root))
 
 
+def _has_candidate_extension_roots(
+    trust_root: Path,
+    *,
+    user_dir: Path | None = None,
+) -> bool:
+    if not settings.dynamic_extensions_enabled:
+        return False
+    resolved_root = Path(trust_root).resolve()
+    _, _, dirs_to_scan = _resolve_scan_roots(resolved_root, user_dir=user_dir)
+    return any(
+        trusted and (base_dir.is_dir() or _is_link(base_dir))
+        for _src, base_dir, trusted, _boundary in dirs_to_scan
+    )
+
+
 def registered_dynamic_commands(
     trust_root: Path,
     *,
     user_dir: Path | None = None,
 ) -> dict[str, RegisteredCommand]:
     """返回当前已加载动态扩展注册的全部自定义斜杠命令。"""
+    if not _has_candidate_extension_roots(trust_root, user_dir=user_dir):
+        return {}
     reg = ToolRegistry()
     runner = ExtensionRunner(reg)
-    mount_dynamic_extensions(runner, trust_root, user_dir=user_dir)
-    return runner.api.commands()
+    try:
+        mount_dynamic_extensions(runner, trust_root, user_dir=user_dir)
+        return runner.api.commands()
+    finally:
+        runner.unload_dynamic()
 
 
 async def execute_dynamic_command(
@@ -705,25 +738,38 @@ async def execute_dynamic_command(
     workspace_id: str = "",
     conversation_id: str = "",
     user_dir: Path | None = None,
+    ui_events: list[dict[str, Any]] | None = None,
 ) -> tuple[bool, str]:
     """尝试执行动态扩展注册的斜杠命令；返回 ``(是否命中, 输出文本)``。"""
     cmd_key = str(command_name or "").strip().lstrip("/").lower()
     if not cmd_key:
         return False, ""
+    if not _has_candidate_extension_roots(trust_root, user_dir=user_dir):
+        return False, ""
     reg = ToolRegistry()
     runner = ExtensionRunner(reg)
-    mount_dynamic_extensions(runner, trust_root, user_dir=user_dir)
-    cmd = runner.api.commands().get(cmd_key)
-    if cmd is None:
-        return False, ""
-    ctx = ExtensionContext(
-        workspace_root=Path(trust_root).resolve(),
-        workspace_root_origin=Path(trust_root).resolve(),
-        workspace_id=workspace_id,
-        conversation_id=conversation_id,
-        is_repo_trusted=is_repo_exec_config_trusted(trust_root),
-    )
-    res = cmd.handler(args_text, ctx)
-    if inspect.isawaitable(res):
-        res = await res
-    return True, str(res if res is not None else f"命令 /{cmd.name} 已执行。")
+    try:
+        await asyncio.to_thread(mount_dynamic_extensions, runner, trust_root, user_dir=user_dir)
+        cmd = runner.api.commands().get(cmd_key)
+        if cmd is None:
+            return False, ""
+
+        def _emit_event(ev_name: str, ev_payload: dict[str, Any]) -> None:
+            if ui_events is not None and ev_name == "ui_slot" and isinstance(ev_payload, dict):
+                ui_events.append(dict(ev_payload))
+
+        resolved_root = Path(trust_root).resolve()
+        ctx = ExtensionContext(
+            workspace_root=resolved_root,
+            workspace_root_origin=resolved_root,
+            workspace_id=workspace_id,
+            conversation_id=conversation_id,
+            is_repo_trusted=is_repo_exec_config_trusted(resolved_root),
+            emit_event=_emit_event if ui_events is not None else None,
+        )
+        res = cmd.handler(args_text, ctx)
+        if inspect.isawaitable(res):
+            res = await res
+        return True, str(res if res is not None else f"命令 /{cmd.name} 已执行。")
+    finally:
+        runner.unload_dynamic()
