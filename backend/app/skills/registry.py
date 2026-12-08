@@ -8,17 +8,34 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shutil
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from app.core.security import PathEscapeError, resolve_within
 
 logger = logging.getLogger(__name__)
 
 MAX_SKILL_CHARS = 20_000
+MAX_SKILL_FILE_BYTES = 256 * 1024
 _SPLIT_RE = re.compile(r"[,\s]+")
 SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-RESERVED_BUILTIN_COMMANDS = frozenset({"plan", "计划", "memory", "remember"})
+RESERVED_BUILTIN_COMMANDS = frozenset({"plan", "计划", "memory", "remember", "pkg", "reload", "skill"})
+
+
+def _is_link(path: Path) -> bool:
+    """识别 symlink 与 Windows junction（reparse point）。"""
+    if path.is_symlink():
+        return True
+    if os.name == "nt":
+        try:
+            return bool(path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        except (OSError, AttributeError):
+            return False
+    return False
 
 
 @dataclass(slots=True)
@@ -110,8 +127,17 @@ def _split_list(value: str) -> list[str]:
     return [item for item in _SPLIT_RE.split(cleaned) if item]
 
 
-def _load_skill(skill_md: Path, source: str) -> Skill | None:
+def _load_skill(skill_md: Path, source: str, *, root: Path | None = None) -> Skill | None:
+    if _is_link(skill_md.parent) or _is_link(skill_md):
+        return None
+    if root is not None:
+        try:
+            skill_md = resolve_within(root, skill_md)
+        except (PathEscapeError, OSError, ValueError):
+            return None
     try:
+        if skill_md.stat().st_size > MAX_SKILL_FILE_BYTES:
+            return None
         text = skill_md.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
@@ -137,17 +163,20 @@ def discover_skills(workspace_root: Path) -> list[Skill]:
     """按名称去重，项目级覆盖用户级；对与内置命令同名的技能记录告警诊断。"""
     found: dict[str, Skill] = {}
     for root, source in _skill_roots(workspace_root):
-        if not root.is_dir():
+        if _is_link(root) or not root.is_dir():
             continue
         try:
-            entries = sorted(root.iterdir())
+            resolved_root = root.resolve()
+            entries = sorted(resolved_root.iterdir())
         except OSError:
             continue
         for entry in entries:
-            skill_md = entry / "SKILL.md"
-            if not skill_md.is_file():
+            if _is_link(entry) or not entry.is_dir():
                 continue
-            skill = _load_skill(skill_md, source)
+            skill_md = entry / "SKILL.md"
+            if _is_link(skill_md) or not skill_md.is_file():
+                continue
+            skill = _load_skill(skill_md, source, root=resolved_root)
             if skill is None:
                 continue
             if skill.shadowed_by_builtin:

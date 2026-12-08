@@ -363,6 +363,7 @@ export function useChatSession(
     }
     abortRef.current?.abort();
     abortRef.current = null;
+    setUiSlots({ status: {}, widget: {}, footer: {} });
   };
 
   const stopAll = () => {
@@ -764,6 +765,13 @@ export function useChatSession(
           if (payload.action === "clear") {
             delete areaMap[payload.slot_id];
           } else if (payload.slot) {
+            if (!(payload.slot_id in areaMap)) {
+              const keys = Object.keys(areaMap);
+              while (keys.length >= 8) {
+                const oldest = keys.shift();
+                if (oldest !== undefined) delete areaMap[oldest];
+              }
+            }
             areaMap[payload.slot_id] = payload.slot;
           }
           return { ...prev, [payload.area]: areaMap };
@@ -840,6 +848,7 @@ export function useChatSession(
       }
       if (controller.signal.aborted) {
         setInteraction(null);
+        setUiSlots({ status: {}, widget: {}, footer: {} });
         clearToolStreams();
         settle();
         return;
@@ -847,6 +856,7 @@ export function useChatSession(
       const message = error instanceof Error ? error.message : t("chat.requestFailed");
       toast.error(t("chat.failedTitle"), { description: message });
       setInteraction(null);
+      setUiSlots({ status: {}, widget: {}, footer: {} });
       const errorTargetId = finalizedAssistantId ?? currentAssistantId;
       setMessages((prev) =>
         prev.map((item) =>
@@ -1229,6 +1239,9 @@ export function useChatSession(
     if (conversationId === null) migrateQueueRef.current = true;
     // 新一轮对话流序号从 1 重新开始，必须清空上一轮残留的 lastEventId。
     lastEventIdRef.current = null;
+    if (options.regenerate || options.editMessageId) {
+      setUiSlots({ status: {}, widget: {}, footer: {} });
+    }
 
     const startedAt = performance.now();
     const assistantId = crypto.randomUUID();
