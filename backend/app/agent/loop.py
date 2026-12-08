@@ -89,6 +89,7 @@ from .pipeline import (
     ToolDeclarationTracker,
     collect_tool_declarations,
     convert_to_llm,
+    has_custom_capabilities_for,
     resolve_provider_capabilities,
     resolve_provider_route,
     transform_context,
@@ -245,15 +246,6 @@ async def _abortable_sleep(delay_s: float, abort_event: asyncio.Event | None) ->
     return abort_task in done and abort_event.is_set()
 
 
-def _has_custom_capabilities_for(provider: Any) -> bool:
-    """判断 Provider 是否实现了定制 capabilities_for，避免基类占位实现覆盖调用方能力设定。"""
-    inst_dict = getattr(provider, "__dict__", None)
-    if isinstance(inst_dict, dict) and callable(inst_dict.get("capabilities_for")):
-        return True
-    impl = getattr(type(provider), "capabilities_for", None)
-    return callable(impl) and impl is not ModelProvider.capabilities_for
-
-
 def _desired_max_output_tokens(
     provider: ModelProvider,
     *,
@@ -311,7 +303,8 @@ def _desired_max_output_tokens(
         except Exception:
             pass
     resolved = max(configured, capability)
-    if output_cap > 0:
+    primary_model = str(getattr(cfg, "llm_model", "") or "").strip() if "cfg" in locals() else ""
+    if output_cap > 0 and (not model or not primary_model or model == primary_model):
         resolved = min(resolved, output_cap)
     return max(0, resolved)
 
@@ -655,7 +648,6 @@ async def run_agent_loop(
     route_reason = "user"
     pending_trigger_messages: list[AgentMessage] = []
     read_sem = asyncio.Semaphore(_DEFAULT_READ_CONCURRENCY)
-
     def _current_allowed() -> tuple[str, ...] | None:
         return _effective_allowed_tools(registry, allowed_tools)
 
@@ -684,7 +676,7 @@ async def run_agent_loop(
 
     def _provider_capabilities(model: str = "") -> Any | None:
         """读取 Provider 指定模型或默认角色的能力画像；未实现定制画像或异常时返回 None。"""
-        if not _has_custom_capabilities_for(provider):
+        if not has_custom_capabilities_for(provider):
             return None
         try:
             return resolve_provider_capabilities(provider, role="chat", model=model)
@@ -727,14 +719,20 @@ async def run_agent_loop(
                 return value
         return None
 
-    def _sync_dynamic_tools() -> None:
-        """每轮重算生效工具 Schema；工具集变化时同步原位更新提示并重置缓存基线。"""
+    def _sync_dynamic_tools() -> list[AgentEvent]:
+        """每轮重算生效工具 Schema；工具集变化时刷新提示、重置缓存并产出 SSE 增量事件。"""
         nonlocal tool_schemas, active_system_prompt, _last_tool_decls
         eff_now = _current_allowed()
         tool_schemas = registry.schemas(eff_now)
         current_decls = collect_tool_declarations(registry, eff_now)
-        if current_decls == _last_tool_decls:
-            return
+        dyn_reason = (
+            str(ctx.state.pop("tools_changed_reason", "") or "")
+            if (ctx is not None and isinstance(getattr(ctx, "state", None), dict))
+            else ""
+        ) or "dynamic_tool_change"
+        delta = tool_tracker.update(current_decls, reason=dyn_reason)
+        if not delta.changed:
+            return []
         _last_tool_decls = current_decls
         base_for_prompt = active_system_prompt or (
             ctx.system_prompt if (ctx is not None and ctx.system_prompt) else system_prompt
@@ -752,6 +750,24 @@ async def run_agent_loop(
                     cache_manager.note_context_reset()
             except Exception:
                 logger.debug("note_context_reset on dynamic tool change failed", exc_info=True)
+        delta_events: list[AgentEvent] = []
+        if delta.removed:
+            delta_events.append(
+                ToolsRemovedEvent(
+                    tools=tuple(item.event_payload() for item in delta.removed),
+                    reason=delta.reason,
+                    version=tool_tracker.version,
+                )
+            )
+        if delta.added:
+            delta_events.append(
+                ToolsAddedEvent(
+                    tools=tuple(item.event_payload() for item in delta.added),
+                    reason=delta.reason,
+                    version=tool_tracker.version,
+                )
+            )
+        return delta_events
 
     def _prepare_round_model_context(
         reason: str,
@@ -1090,35 +1106,11 @@ async def run_agent_loop(
             active_system_prompt = (
                 ctx.system_prompt if (ctx is not None and ctx.system_prompt) else system_prompt
             )
-            _sync_dynamic_tools()
+            for tool_ev in _sync_dynamic_tools():
+                yield tool_ev
             rounds_limit = max(1, int(max_rounds))
 
             for round_idx in range(1, rounds_limit + 1):
-                if round_idx >= 1:
-                    # 每轮（含第 1 轮 hook 修改与后续轮次 tool_search 激活）原地刷新 Schema、提示词与事件。
-                    dyn_reason = (
-                        str(ctx.state.pop("tools_changed_reason", "") or "")
-                        if (ctx is not None and isinstance(getattr(ctx, "state", None), dict))
-                        else ""
-                    ) or "tool_refresh"
-                    delta = tool_tracker.update(
-                        collect_tool_declarations(registry, _current_allowed()),
-                        reason=dyn_reason,
-                    )
-                    if delta.changed:
-                        _sync_dynamic_tools()
-                        if delta.added:
-                            yield ToolsAddedEvent(
-                                tools=tuple(item.event_payload() for item in delta.added),
-                                reason=delta.reason,
-                                version=tool_tracker.version,
-                            )
-                        if delta.removed:
-                            yield ToolsRemovedEvent(
-                                tools=tuple(item.event_payload() for item in delta.removed),
-                                reason=delta.reason,
-                                version=tool_tracker.version,
-                            )
                 if abort_event is not None and abort_event.is_set():
                     for event in _resolve_pending_auto_retry("aborted"):
                         yield event
@@ -1131,12 +1123,16 @@ async def run_agent_loop(
                     return
 
                 # 每轮开始前先吸纳暂存的 steering 插话
-                for steer_msg in _drain_steer():
+                steered = _drain_steer()
+                for steer_msg in steered:
                     _record_msg(steer_msg)
                     turn_messages.append(steer_msg)
+                if steered:
+                    route_reason = "user"
 
                 # 每轮重算动态工具 Schema 与提示，并在转换消息前预解析本轮动态路由模型。
-                _sync_dynamic_tools()
+                for tool_ev in _sync_dynamic_tools():
+                    yield tool_ev
                 (
                     round_model,
                     round_provider,
@@ -1793,7 +1789,8 @@ async def run_agent_loop(
                         )
                         _record_msg(nudge_msg)
                         turn_messages.append(nudge_msg)
-                    _sync_dynamic_tools()
+                    for tool_ev in _sync_dynamic_tools():
+                        yield tool_ev
                     (
                         round_model,
                         round_provider,

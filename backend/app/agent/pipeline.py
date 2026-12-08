@@ -256,13 +256,39 @@ def resolve_provider_route(
     return str(fallback_model or "").strip(), {}
 
 
+def has_custom_capabilities_for(provider: Any, *, max_depth: int = 4) -> bool:
+    """沿包装链穿透 _inner（最多 4 层），判断真实 Provider 是否覆写了 capabilities_for。"""
+    from app.ai.stream import ModelProvider
+
+    cur = provider
+    seen_ids: set[int] = set()
+    for _ in range(max_depth):
+        if cur is None or id(cur) in seen_ids:
+            break
+        seen_ids.add(id(cur))
+        inner = getattr(cur, "_inner", None)
+        if inner is None or inner is cur:
+            break
+        cur = inner
+    if cur is None:
+        return False
+    inst_dict = getattr(cur, "__dict__", None)
+    if isinstance(inst_dict, dict) and callable(inst_dict.get("capabilities_for")):
+        return True
+    impl = getattr(type(cur), "capabilities_for", None)
+    base_impl = getattr(ModelProvider, "capabilities_for", None)
+    return callable(impl) and impl is not base_impl
+
+
 def resolve_provider_capabilities(
     provider: Any,
     *,
     role: str = "chat",
     model: str = "",
 ) -> Any | None:
-    """读取指定模型或默认角色的能力画像，兼容无 ``model`` 参数的旧测试替身。"""
+    """读取指定模型或默认角色的能力画像，兼容无 ``model`` 参数的旧测试替身与包装层穿透。"""
+    if not has_custom_capabilities_for(provider):
+        return None
     caps_fn = getattr(provider, "capabilities_for", None)
     if not callable(caps_fn):
         return None

@@ -168,15 +168,23 @@ def _render_tool_line(declaration: ToolDeclaration, *, include_guidelines: bool)
     if is_builtin:
         lines = [f"- `{declaration.name}`：{snippet}"]
     else:
+        safe_name = (
+            _escape_untrusted_boundary(
+                sanitize_tool_prompt_text(declaration.name, max_chars=80).replace("`", "'")
+            )
+            or "external_tool"
+        )
         source_label = (
-            sanitize_tool_prompt_text(
-                getattr(declaration, "source", "") or "external", max_chars=32
+            _escape_untrusted_boundary(
+                sanitize_tool_prompt_text(
+                    getattr(declaration, "source", "") or "external", max_chars=32
+                )
             )
             or "external"
         )
         escaped_snippet = _escape_untrusted_boundary(snippet)
         lines = [
-            f"- `{declaration.name}` [外部工具/不可信来源:{source_label}]："
+            f"- `{safe_name}` [外部工具/不可信来源:{source_label}]："
             f"<untrusted_tool_desc>{escaped_snippet}</untrusted_tool_desc>"
         ]
     if include_guidelines:
