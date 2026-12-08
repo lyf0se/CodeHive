@@ -7,7 +7,7 @@ import json
 import re
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -417,19 +417,7 @@ class ToolRegistry:
             tool = self._tools[name]
             if name in pinned or tool.deferred:
                 continue
-            self._tools[name] = ToolDefinition(
-                name=tool.name,
-                description=tool.description,
-                parameters=tool.parameters,
-                execute=tool.execute,
-                read_only=tool.read_only,
-                label=tool.label,
-                prompt_snippet=tool.prompt_snippet,
-                prompt_guidelines=tool.prompt_guidelines,
-                strict=tool.strict,
-                deferred=True,
-                tags=tool.tags,
-            )
+            self._tools[name] = replace(tool, deferred=True)
             self._activated.discard(name)
             deferred_now.append(name)
         return deferred_now

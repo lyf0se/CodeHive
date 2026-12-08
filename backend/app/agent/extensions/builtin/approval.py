@@ -28,6 +28,7 @@ ApprovalScope = Literal["command_prefix", "write_dir", "tool"]
 
 _COMMAND_TOOLS = frozenset({"bash", "run_command", "pwsh", "run_tests"})
 _WRITE_TOOLS = frozenset({"write_file", "edit_file", "apply_patch"})
+_ALWAYS_PER_CALL_TOOLS = frozenset({"run_codemode"})
 _READ_ONLY_BUILTIN_TOOLS = frozenset(
     {
         "read_file",
@@ -335,6 +336,9 @@ def derive_session_rule(
     if args is None:
         return None
 
+    if tool_name in _ALWAYS_PER_CALL_TOOLS:
+        return None
+
     if tool_name in _COMMAND_TOOLS:
         prefix = _derive_command_prefix(args.get("command"), shell=args.get("shell"))
         if prefix is None:
@@ -449,6 +453,11 @@ def get_session_approvals() -> SessionApprovalRegistry:
     return _SESSION_APPROVALS
 
 
+def clear_session_approvals(conversation_id: str | None = None) -> None:
+    """清理指定会话（或全部）的同类放行审批缓存。"""
+    _SESSION_APPROVALS.clear(conversation_id)
+
+
 def tool_is_read_only(name: str) -> bool:
     """启发式判断外部/MCP 工具名是否属于只读操作。"""
     short = name.split("__")[-1].lower()
@@ -484,11 +493,17 @@ def builtin_approval_required(
     tool_name: str,
     raw_args: str | dict[str, Any] | None,
     approval_mode: str,
+    *,
+    tool_read_only: bool | None = None,
+    tool_is_builtin: bool | None = None,
 ) -> bool:
-    """根据 ``ask / auto / full`` 权限模式判定内置工具是否需要弹窗确认。"""
+    """根据 ``ask / auto / full`` 权限模式判定内置及动态工具是否需要弹窗确认。"""
     mode = str(approval_mode or "ask").strip().lower()
     if mode == "full":
         return False
+
+    if tool_name in _ALWAYS_PER_CALL_TOOLS:
+        return mode in {"ask", "auto"}
 
     if tool_name in _READ_ONLY_BUILTIN_TOOLS:
         return False
@@ -511,6 +526,9 @@ def builtin_approval_required(
         if risk == CommandRiskLevel.DANGEROUS:
             return True
         return mode == "ask"
+
+    if tool_read_only is False and tool_is_builtin is False:
+        return mode in {"ask", "auto"}
 
     return False
 

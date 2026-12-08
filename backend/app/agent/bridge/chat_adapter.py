@@ -338,6 +338,23 @@ def _summarize_tool_result(content: str, is_error: bool) -> str:
     return ("error" if is_error else "ok")[:160]
 
 
+def _effective_allowed_tools(
+    registry: ToolRegistry,
+    allowed_tools: Sequence[str] | None,
+) -> list[str]:
+    """当技能白名单包含未激活延迟工具时，自动纳入 ``tool_search`` 防死锁。"""
+    base = [str(item).strip() for item in (allowed_tools or []) if str(item).strip()]
+    if not base:
+        return []
+    if (
+        registry.deferred_names(base)
+        and registry.get("tool_search") is not None
+        and "tool_search" not in base
+    ):
+        base.append("tool_search")
+    return base
+
+
 def _resolve_session_provider(
     prepared: PreparedChat,
     provider: ModelProvider | None = None,
@@ -450,10 +467,13 @@ def build_chat_runtime(
     # 否则 remember/search_memory/list_skills 等扩展工具会被遗漏（S4-P1-15）。
     # 记录不含工具段落的基础提示：MCP 工具加载后据此原位重建，避免重复拼接。
     runtime._system_prompt_base = base_system_prompt
+    effective_allowed = _effective_allowed_tools(
+        runtime.registry, getattr(prepared, "allowed_tools", None)
+    )
     runtime.system_prompt = compose_system_prompt(
         base_system_prompt,
         runtime.registry,
-        getattr(prepared, "allowed_tools", None),
+        effective_allowed or None,
     )
     return runtime
 
@@ -778,23 +798,30 @@ async def stream_chat_events(
         active_provider = _resolve_session_provider(prepared, provider)
         active_runtime = build_chat_runtime(prepared, provider=active_provider)
 
-    allowed_tools = list(getattr(prepared, "allowed_tools", None) or [])
+    allowed_tools = _effective_allowed_tools(
+        active_runtime.registry, getattr(prepared, "allowed_tools", None)
+    )
     content = prepared.direct_answer or ""
     mcp_mapping: dict[str, Any] = {}
     if not content and active_provider.configured:
         # 先于 meta(v1) 加载 MCP 工具并原位重建提示段落，消除 meta(v1) 与 Turn1 tools_added(v2) 的撕裂。
         mcp_root = Path(getattr(prepared, "workspace_root", "") or prepared.root or ".").resolve()
-        mcp_mapping = await load_mcp_tools_into_registry(mcp_root, active_runtime.registry)
+        raw_allowed = list(getattr(prepared, "allowed_tools", None) or [])
+        mcp_mapping = await load_mcp_tools_into_registry(
+            mcp_root,
+            active_runtime.registry,
+        )
         if (
-            active_runtime.registry.deferred_names(allowed_tools)
+            active_runtime.registry.deferred_names(raw_allowed or None)
             and active_runtime.registry.get("tool_search") is None
         ):
             active_runtime.registry.register(
                 create_tool_search_tool(
                     active_runtime.registry,
-                    allowed_names=allowed_tools or None,
+                    allowed_names=raw_allowed or None,
                 )
             )
+        allowed_tools = _effective_allowed_tools(active_runtime.registry, raw_allowed)
         base_prompt = getattr(active_runtime, "_system_prompt_base", None)
         if base_prompt is None:
             base_prompt = strip_tool_prompt_section(
@@ -802,7 +829,7 @@ async def stream_chat_events(
             )
         active_runtime._system_prompt_base = base_prompt
         active_runtime.system_prompt = compose_system_prompt(
-            base_prompt, active_runtime.registry, allowed_tools
+            base_prompt, active_runtime.registry, allowed_tools or None
         )
 
     declaration_tracker = ToolDeclarationTracker()

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import inspect
 import logging
+import sys
+import threading
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -47,6 +49,8 @@ class ExtensionRunner:
         self.api = ExtensionAPI(registry)
         self.loaded_names: list[str] = []
         self._mounted: list[tuple[str, str, ExtensionSourceKind]] = []
+        self._dynamic_modules: set[str] = set()
+        self._lock = threading.RLock()
         for ext in extensions:
             self.mount(ext)
 
@@ -56,39 +60,47 @@ class ExtensionRunner:
         *,
         owner: str | None = None,
         source: ExtensionSourceKind = "builtin",
+        module_name: str = "",
     ) -> None:
         ext_name = str(getattr(ext, "name", type(ext).__name__))
         eff_owner = owner or f"{source}:{ext_name}"
-        try:
-            with self.api.scoped(eff_owner, source=source):
-                ext.setup(self.api)
-        except Exception:
-            self.api.unregister_owner(eff_owner)
-            raise
-        self.loaded_names.append(ext_name)
-        self._mounted.append((ext_name, eff_owner, source))
+        with self._lock:
+            try:
+                with self.api.scoped(eff_owner, source=source):
+                    ext.setup(self.api)
+            except Exception:
+                self.api.unregister_owner(eff_owner)
+                raise
+            self.loaded_names.append(ext_name)
+            self._mounted.append((ext_name, eff_owner, source))
+            if module_name and source != "builtin":
+                self._dynamic_modules.add(module_name)
 
     def commands(self) -> dict[str, RegisteredCommand]:
         return self.api.commands()
 
     def unload_dynamic(self) -> dict[str, list[str]]:
         """卸载全部用户/项目动态扩展注册的工具、钩子与命令，保留内置扩展不变。"""
-        removed_tools: list[str] = []
-        removed_commands: list[str] = []
-        kept_mounted: list[tuple[str, str, ExtensionSourceKind]] = []
-        for ext_name, owner, source in self._mounted:
-            if source == "builtin":
-                kept_mounted.append((ext_name, owner, source))
-                continue
-            tools, cmds = self.api.unregister_owner(owner)
-            removed_tools.extend(tools)
-            removed_commands.extend(cmds)
-        self._mounted = kept_mounted
-        self.loaded_names = [item[0] for item in kept_mounted]
-        return {
-            "removed_tools": sorted(set(removed_tools)),
-            "removed_commands": sorted(set(removed_commands)),
-        }
+        with self._lock:
+            removed_tools: list[str] = []
+            removed_commands: list[str] = []
+            kept_mounted: list[tuple[str, str, ExtensionSourceKind]] = []
+            for ext_name, owner, source in self._mounted:
+                if source == "builtin":
+                    kept_mounted.append((ext_name, owner, source))
+                    continue
+                tools, cmds = self.api.unregister_owner(owner)
+                removed_tools.extend(tools)
+                removed_commands.extend(cmds)
+            self._mounted = kept_mounted
+            self.loaded_names = [item[0] for item in kept_mounted]
+            for mod_name in list(self._dynamic_modules):
+                sys.modules.pop(mod_name, None)
+            self._dynamic_modules.clear()
+            return {
+                "removed_tools": sorted(set(removed_tools)),
+                "removed_commands": sorted(set(removed_commands)),
+            }
 
     def reload_dynamic(
         self,
@@ -96,12 +108,16 @@ class ExtensionRunner:
         *,
         user_dir: Path | None = None,
     ) -> list[Any]:
-        """卸载既有动态扩展并在同一运行时实例上重新加载最新扩展。"""
-        from app.agent.extensions.loader import mount_dynamic_extensions, reload_workspace_extensions
+        """原子卸载既有动态扩展、清理目标工作区缓存并在同一实例单次挂载最新扩展。"""
+        with self._lock:
+            from app.agent.extensions.loader import (
+                mount_dynamic_extensions,
+                reset_workspace_before_reload,
+            )
 
-        self.unload_dynamic()
-        reload_workspace_extensions(trust_root, user_dir=user_dir)
-        return mount_dynamic_extensions(self, trust_root, user_dir=user_dir)
+            self.unload_dynamic()
+            reset_workspace_before_reload(trust_root)
+            return mount_dynamic_extensions(self, trust_root, user_dir=user_dir)
 
     async def emit_before_agent_start(
         self, messages: list[AgentMessage], ctx: ExtensionContext

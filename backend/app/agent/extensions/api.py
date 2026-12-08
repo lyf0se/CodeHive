@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -39,6 +40,9 @@ class ToolResultPatch:
     content: str | None = None
     is_error: bool | None = None
     details: dict[str, Any] | None = None
+
+
+MAX_UI_SLOTS_PER_AREA = 8
 
 
 @dataclass(slots=True)
@@ -108,6 +112,12 @@ class ExtensionContext:
         norm_id = str(slot_id or "").strip()[:64]
         if not norm_id:
             raise ValueError("slot_id must not be empty")
+        slots_by_area = self.state.setdefault("ui_slots", {})
+        area_map = slots_by_area.setdefault(norm_area, {})
+        if norm_id not in area_map and len(area_map) >= MAX_UI_SLOTS_PER_AREA:
+            raise ValueError(
+                f"too many UI slots in area '{norm_area}' (max {MAX_UI_SLOTS_PER_AREA})"
+            )
         norm_tone = str(tone or "neutral").strip().lower()
         if norm_tone not in {"neutral", "info", "success", "warning", "danger"}:
             norm_tone = "neutral"
@@ -122,10 +132,14 @@ class ExtensionContext:
         }
         if progress is not None:
             try:
-                slot_obj["progress"] = max(0.0, min(1.0, float(progress)))
+                p_val = float(progress)
+                if math.isfinite(p_val):
+                    slot_obj["progress"] = max(0.0, min(1.0, p_val))
             except (TypeError, ValueError):
                 pass
-        if items:
+        if items is not None:
+            if not isinstance(items, list):
+                raise ValueError("ui_slot items must be a list")
             cleaned_items: list[dict[str, str]] = []
             for item in items[:20]:
                 if not isinstance(item, dict):
@@ -139,8 +153,6 @@ class ExtensionContext:
             if cleaned_items:
                 slot_obj["items"] = cleaned_items
 
-        slots_by_area = self.state.setdefault("ui_slots", {})
-        area_map = slots_by_area.setdefault(norm_area, {})
         area_map[norm_id] = slot_obj
         if self.emit_event is not None:
             self.emit_event(
@@ -207,6 +219,22 @@ _PROTECTED_CORE_TOOLS = frozenset(
         "tool_search",
         "ask_user",
         "todo_write",
+        "run_tests",
+        "web_fetch",
+        "run_subagent",
+        "run_codemode",
+        "remember",
+        "search_memory",
+        "get_memory",
+        "search_code",
+        "explore_code",
+        "list_skills",
+        "find_affected_tests",
+        "lsp_definition",
+        "lsp_references",
+        "grep",
+        "glob",
+        "list_dir",
     }
 )
 _RESERVED_COMMANDS = frozenset({"plan", "计划", "remember", "memory", "reload", "pkg", "skill"})
@@ -242,6 +270,7 @@ class ExtensionAPI:
             "turn_end": [],
         }
         self._tool_owners: dict[str, str] = {}
+        self._tool_sources: dict[str, ExtensionSourceKind] = {}
         self._commands: dict[str, RegisteredCommand] = {}
         self._active_owner: str = "builtin"
         self._active_source: ExtensionSourceKind = "builtin"
@@ -273,9 +302,12 @@ class ExtensionAPI:
             is_existing_unowned = (
                 tool.name not in self._tool_owners and self._registry.get(tool.name) is not None
             )
+            existing_owner = str(self._tool_owners.get(tool.name) or "")
+            existing_source = self._tool_sources.get(tool.name)
             if (
                 tool.name in _PROTECTED_CORE_TOOLS
-                or self._tool_owners.get(tool.name) == "builtin"
+                or existing_source == "builtin"
+                or existing_owner.startswith("builtin")
                 or is_existing_unowned
             ):
                 raise PermissionError(
@@ -283,6 +315,7 @@ class ExtensionAPI:
                 )
         self._registry.register(tool)
         self._tool_owners[tool.name] = self._active_owner
+        self._tool_sources[tool.name] = self._active_source
 
     def register_command(
         self,
@@ -329,6 +362,7 @@ class ExtensionAPI:
         for tool_name, item_owner in list(self._tool_owners.items()):
             if item_owner == owner:
                 self._tool_owners.pop(tool_name, None)
+                self._tool_sources.pop(tool_name, None)
                 self._registry.unregister(tool_name)
                 removed_tools.append(tool_name)
 

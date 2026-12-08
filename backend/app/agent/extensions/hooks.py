@@ -36,6 +36,8 @@ from __future__ import annotations
 import fnmatch
 import json
 import logging
+import os
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -81,11 +83,21 @@ class _CachedHooks:
 
 
 _CACHE: dict[str, _CachedHooks] = {}
+_CACHE_LOCK = threading.RLock()
 
 
-def clear_cache() -> None:
-    """清空已解析的 Hooks 缓存，供 ``/reload`` 热重载时调用。"""
-    _CACHE.clear()
+def clear_cache(root: Path | None = None) -> None:
+    """清空已解析的 Hooks 缓存；传入 ``root`` 时仅清理该工作区条目，避免串扰其他工作区。"""
+    with _CACHE_LOCK:
+        if root is None:
+            _CACHE.clear()
+            return
+        proj_prefix = str(Path(root).resolve() / ".codehive" / "hooks.json")
+        norm_prefix = os.path.normcase(proj_prefix)
+        for key in list(_CACHE.keys()):
+            path_part = key.rsplit("::", 1)[0]
+            if os.path.normcase(path_part) == norm_prefix:
+                _CACHE.pop(key, None)
 
 
 def hook_paths(root: Path) -> list[Path]:
@@ -150,13 +162,16 @@ def load_hooks(root: Path, event: str) -> list[HookSpec]:
         try:
             mtime = path.stat().st_mtime
         except OSError:
-            _CACHE.pop(key, None)
+            with _CACHE_LOCK:
+                _CACHE.pop(key, None)
             continue
-        cached = _CACHE.get(key)
+        with _CACHE_LOCK:
+            cached = _CACHE.get(key)
         if cached is None or cached.mtime != mtime:
             _, specs = _load_file(path, event)
             cached = _CachedHooks(mtime=mtime, hooks=specs)
-            _CACHE[key] = cached
+            with _CACHE_LOCK:
+                _CACHE[key] = cached
         hooks.extend(cached.hooks)
     return [spec for spec in hooks if spec.enabled]
 

@@ -77,7 +77,11 @@ def allowed_tool_names(
 
 
 async def load_mcp_tools_into_registry(
-    root: Path, registry: ToolRegistry
+    root: Path,
+    registry: ToolRegistry,
+    *,
+    allowed_names: Sequence[str] | None = None,
+    register_tool_search: bool = False,
 ) -> dict[str, tuple[Any, str]]:
     """探测已启用且受信任的 MCP 工具并注册进当前运行 ``ToolRegistry``，返回工具映射表。"""
     if not settings.mcp_enabled:
@@ -127,8 +131,8 @@ async def load_mcp_tools_into_registry(
                 source="mcp",
             )
         )
-    if defer_mcp and registry.get("tool_search") is None:
-        registry.register(create_tool_search_tool(registry))
+    if register_tool_search and registry.deferred_names(allowed_names) and registry.get("tool_search") is None:
+        registry.register(create_tool_search_tool(registry, allowed_names=allowed_names or None))
     return mapping
 
 

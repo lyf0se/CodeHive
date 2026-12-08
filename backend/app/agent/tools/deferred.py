@@ -21,6 +21,41 @@ _CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
 _ALNUM_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 _CJK_SPAN_RE = re.compile(r"[\u4e00-\u9fff]+")
 
+MAX_TOOL_SEARCH_QUERY_CHARS = 300
+MAX_TOOL_SEARCH_SELECT_ITEMS = 25
+MAX_TOOL_SEARCH_TOKENS = 40
+_MAX_MATCH_PROPS = 20
+
+
+def _summarize_parameters(parameters: dict[str, Any] | None) -> dict[str, Any]:
+    """提炼紧凑参数摘要，避免 tool_search 返回完整大 Schema 触发 8KB 截断破坏结构。"""
+    params = parameters if isinstance(parameters, dict) else {}
+    raw_props = params.get("properties")
+    required_raw = params.get("required")
+    required = (
+        [str(item) for item in required_raw[:_MAX_MATCH_PROPS] if item]
+        if isinstance(required_raw, list)
+        else []
+    )
+    prop_summary: dict[str, Any] = {}
+    if isinstance(raw_props, dict):
+        for idx, (k, spec) in enumerate(raw_props.items()):
+            if idx >= _MAX_MATCH_PROPS:
+                break
+            entry: dict[str, Any] = {}
+            if isinstance(spec, dict):
+                if spec.get("type") is not None:
+                    entry["type"] = spec.get("type")
+                desc = str(spec.get("description") or "").strip()
+                if desc:
+                    entry["description"] = desc[:120]
+            prop_summary[str(k)] = entry
+    return {
+        "required": required,
+        "properties": prop_summary,
+        "total_properties": len(raw_props) if isinstance(raw_props, dict) else 0,
+    }
+
 
 def tokenize_tool_query(text: str) -> list[str]:
     """统一分词器：拆分 snake_case / camelCase 英文词干与中文双字切分。"""
@@ -78,7 +113,7 @@ class DeferredToolIndex:
     def search(self, query: str, *, top_k: int = 5) -> list[tuple[ToolDefinition, float]]:
         """按 BM25 + 精确名称匹配检索最相关的工具，返回 ``(ToolDefinition, 分数)`` 列表。"""
         limit = max(1, min(int(top_k or 5), 25))
-        cleaned = str(query or "").strip()
+        cleaned = str(query or "").strip()[:MAX_TOOL_SEARCH_QUERY_CHARS]
         if not cleaned or not self._tools:
             return []
 
@@ -89,7 +124,7 @@ class DeferredToolIndex:
                 part.strip()
                 for part in re.split(r"[\s,]+", raw_names)
                 if part.strip()
-            ]
+            ][:MAX_TOOL_SEARCH_SELECT_ITEMS]
             selected: list[tuple[ToolDefinition, float]] = []
             seen: set[str] = set()
             for name in wanted:
@@ -103,7 +138,7 @@ class DeferredToolIndex:
                     selected.append((tool, 100.0))
             return selected[:limit]
 
-        q_tokens = tokenize_tool_query(cleaned)
+        q_tokens = tokenize_tool_query(cleaned)[:MAX_TOOL_SEARCH_TOKENS]
         if not q_tokens:
             return []
 
@@ -146,9 +181,10 @@ def create_tool_search_tool(
     """构造用于按需检索并激活延迟加载工具的 ``tool_search`` 元工具。"""
 
     async def _exec_tool_search(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
-        query = str(args.get("query") or "").strip()
-        if not query:
+        raw_query = str(args.get("query") or "").strip()
+        if not raw_query:
             return ToolExecutionResult.error_json("query is required")
+        query = raw_query[:MAX_TOOL_SEARCH_QUERY_CHARS]
         try:
             top_k = max(1, min(int(args.get("top_k") or 5), 15))
         except (TypeError, ValueError):
@@ -191,8 +227,10 @@ def create_tool_search_tool(
                         "name": tool.name,
                         "score": score,
                         "active": not registry.is_deferred(tool.name),
-                        "description": tool.description,
-                        "parameters": tool.parameters,
+                        "read_only": tool.read_only,
+                        "tags": list(tool.tags[:6]),
+                        "description": str(tool.description or "")[:240],
+                        "parameters_summary": _summarize_parameters(tool.parameters),
                     }
                     for tool, score in hits
                 ],
@@ -204,6 +242,7 @@ def create_tool_search_tool(
         label="检索并激活工具",
         read_only=True,
         deferred=False,
+        source="builtin",
         description=(
             "按关键词（BM25）或 `select:tool_a,tool_b` 检索尚未激活的延迟加载工具并立即激活，"
             "使其可用于后续步骤。"
