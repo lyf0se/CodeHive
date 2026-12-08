@@ -310,29 +310,10 @@ async def conversation_tree_route(
     conversation_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
 ) -> ConversationTreeV3Out:
-    """返回会话树的扁平节点列表与当前活跃节点（含 label 与 session_info）。"""
-    workspace = await workspace_service.get_workspace(db, workspace_id)
+    """返回会话树的扁平节点列表与当前活跃节点（单次读盘含 label 与 session_info）。"""
+    await workspace_service.get_workspace(db, workspace_id)
     payload = await chat_service.conversation_tree(db, workspace_id, conversation_id)
-    store = _open_session_store(conversation_id, workspace)
-    nodes: list[TreeEntryV3Out] = []
-    for raw_node in payload.get("nodes", []):
-        entry = store.tree.get_entry(raw_node["id"]) if store is not None else None
-        session_info: dict[str, str] | None = None
-        label = ""
-        if entry is not None:
-            label = store.tree.label_for(entry) if store is not None else ""
-            if entry.kind == "session_info":
-                session_info = {
-                    "title": str(entry.payload.get("title") or ""),
-                    "description": str(entry.payload.get("description") or ""),
-                }
-        nodes.append(
-            TreeEntryV3Out(
-                **raw_node,
-                label=label,
-                session_info=session_info,
-            )
-        )
+    nodes = [TreeEntryV3Out(**raw_node) for raw_node in payload.get("nodes", [])]
     return ConversationTreeV3Out(
         active_entry_id=payload.get("active_entry_id"),
         nodes=nodes,
@@ -367,13 +348,27 @@ async def set_node_label_route(
     payload: NodeLabelRequest,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
-    """设置节点书签；``label`` 为空字符串时等同于清除。"""
-    store = await _node_session_store(db, workspace_id, conversation_id)
-    try:
-        label = store.set_entry_label(entry_id, payload.label)
-    except KeyError as exc:
-        raise AppError(404, "entry_not_found", f"entry {entry_id} not found") from exc
-    return {"entry_id": entry_id, "label": label}
+    """设置节点书签；``label`` 为空字符串时等同于清除（运行中会话返回 409）。"""
+    from app.agent.bridge import session_runner as bridge_session_runner
+    from app.core.errors import ConflictError
+    from app.services.chat.tree import RUNNING_CONFLICT_MESSAGE, _conversation_branch_lock
+
+    conv_key = str(conversation_id)
+    async with _conversation_branch_lock(conversation_id):
+        if bridge_session_runner.conversation_in_flight(conv_key):
+            raise ConflictError("conversation_running", RUNNING_CONFLICT_MESSAGE)
+        try:
+            async with bridge_session_runner.reserve_conversation_run(conv_key):
+                store = await _node_session_store(db, workspace_id, conversation_id)
+                try:
+                    label = await store.aset_entry_label(entry_id, payload.label)
+                except KeyError as exc:
+                    raise AppError(404, "entry_not_found", f"entry {entry_id} not found") from exc
+                return {"entry_id": entry_id, "label": label}
+        except ConflictError as exc:
+            if exc.code == "stream_already_running":
+                raise ConflictError("conversation_running", RUNNING_CONFLICT_MESSAGE) from exc
+            raise
 
 
 @router.delete("/conversations/{conversation_id}/entries/{entry_id}/label")
@@ -383,13 +378,27 @@ async def clear_node_label_route(
     entry_id: str,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
-    """清除节点书签。"""
-    store = await _node_session_store(db, workspace_id, conversation_id)
-    try:
-        store.set_entry_label(entry_id, "")
-    except KeyError as exc:
-        raise AppError(404, "entry_not_found", f"entry {entry_id} not found") from exc
-    return {"entry_id": entry_id, "label": ""}
+    """清除节点书签（运行中会话返回 409）。"""
+    from app.agent.bridge import session_runner as bridge_session_runner
+    from app.core.errors import ConflictError
+    from app.services.chat.tree import RUNNING_CONFLICT_MESSAGE, _conversation_branch_lock
+
+    conv_key = str(conversation_id)
+    async with _conversation_branch_lock(conversation_id):
+        if bridge_session_runner.conversation_in_flight(conv_key):
+            raise ConflictError("conversation_running", RUNNING_CONFLICT_MESSAGE)
+        try:
+            async with bridge_session_runner.reserve_conversation_run(conv_key):
+                store = await _node_session_store(db, workspace_id, conversation_id)
+                try:
+                    await store.aset_entry_label(entry_id, "")
+                except KeyError as exc:
+                    raise AppError(404, "entry_not_found", f"entry {entry_id} not found") from exc
+                return {"entry_id": entry_id, "label": ""}
+        except ConflictError as exc:
+            if exc.code == "stream_already_running":
+                raise ConflictError("conversation_running", RUNNING_CONFLICT_MESSAGE) from exc
+            raise
 
 
 @router.post("/conversations/{conversation_id}/session-info", status_code=201)
@@ -399,32 +408,46 @@ async def create_session_info_route(
     payload: SessionInfoRequest,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """写入命名节点（会话/里程碑）。
+    """写入命名节点（会话/里程碑，运行中会话返回 409）。
 
     节点挂到 ``parent_entry_id`` 下；未指定时挂到当前活跃节点（空树则作为根节点）。
     该节点只用于命名与导航，不移动活跃游标，也不进入模型上下文。
     """
-    store = await _node_session_store(db, workspace_id, conversation_id, create=True)
-    try:
-        entry = store.append_session_info(
-            title=payload.title,
-            description=payload.description,
-            parent_id=payload.parent_entry_id,
-        )
-    except KeyError as exc:
-        raise AppError(404, "entry_not_found", str(exc)) from exc
-    except ValueError as exc:
-        raise AppError(400, "invalid_session_info", str(exc)) from exc
-    return {
-        "id": entry.id,
-        "parent_id": entry.parent_id,
-        "kind": entry.kind,
-        "title": str(entry.payload.get("title") or ""),
-        "description": str(entry.payload.get("description") or ""),
-        "label": store.entry_label(entry.id),
-        "created_at": entry.created_at,
-        "active_entry_id": store.tree.leaf_id,
-    }
+    from app.agent.bridge import session_runner as bridge_session_runner
+    from app.core.errors import ConflictError
+    from app.services.chat.tree import RUNNING_CONFLICT_MESSAGE, _conversation_branch_lock
+
+    conv_key = str(conversation_id)
+    async with _conversation_branch_lock(conversation_id):
+        if bridge_session_runner.conversation_in_flight(conv_key):
+            raise ConflictError("conversation_running", RUNNING_CONFLICT_MESSAGE)
+        try:
+            async with bridge_session_runner.reserve_conversation_run(conv_key):
+                store = await _node_session_store(db, workspace_id, conversation_id, create=True)
+                try:
+                    entry = await store.aappend_session_info(
+                        title=payload.title,
+                        description=payload.description,
+                        parent_id=payload.parent_entry_id,
+                    )
+                except KeyError as exc:
+                    raise AppError(404, "entry_not_found", str(exc)) from exc
+                except ValueError as exc:
+                    raise AppError(400, "invalid_session_info", str(exc)) from exc
+                return {
+                    "id": entry.id,
+                    "parent_id": entry.parent_id,
+                    "kind": entry.kind,
+                    "title": str(entry.payload.get("title") or ""),
+                    "description": str(entry.payload.get("description") or ""),
+                    "label": store.entry_label(entry.id),
+                    "created_at": entry.created_at,
+                    "active_entry_id": store.tree.leaf_id,
+                }
+        except ConflictError as exc:
+            if exc.code == "stream_already_running":
+                raise ConflictError("conversation_running", RUNNING_CONFLICT_MESSAGE) from exc
+            raise
 
 
 @router.post("/conversations/{conversation_id}/approve-plan")
@@ -612,10 +635,14 @@ async def export_conversation_route(
         db, workspace_id, conversation_id, fmt=fmt
     )
     filename = _safe_export_filename(conversation_id, fmt)
+    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    if fmt == "html":
+        headers["X-Content-Type-Options"] = "nosniff"
+        headers["Cache-Control"] = "no-store"
     return Response(
         content=content,
         media_type=f"{media_type}; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers=headers,
     )
 
 

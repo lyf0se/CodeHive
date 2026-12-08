@@ -24,13 +24,14 @@ async def log_requests(
         response = await call_next(request)
     except Exception:
         duration_ms = int((time.perf_counter() - started) * 1000)
-        logger.exception(
-            "%s %s -> 500 %dms rid=%s",
-            request.method,
-            request.url.path,
-            duration_ms,
-            request_id,
-        )
+        if not getattr(request.state, "suppress_crash_recording", False):
+            logger.exception(
+                "%s %s -> 500 %dms rid=%s",
+                request.method,
+                request.url.path,
+                duration_ms,
+                request_id,
+            )
         raise
 
     duration_ms = int((time.perf_counter() - started) * 1000)

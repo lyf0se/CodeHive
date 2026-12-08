@@ -378,7 +378,8 @@ async def test_loop_activates_deferred_tool_via_tool_search_end_to_end() -> None
     assert "另有 1 个延迟加载工具" in seen_prompts[0]
     # 第 2 轮已动态激活并出现在 tool_schemas 与系统提示中
     assert "github_create_pull_request" in seen_tool_names[1]
-    assert "- `github_create_pull_request`：" in seen_prompts[1]
+    assert "- `github_create_pull_request`" in seen_prompts[1]
+    assert "创建 GitHub Pull Request。" in seen_prompts[1]
 
     added_events = [ev for ev in events if isinstance(ev, ToolsAddedEvent)]
     assert len(added_events) == 1

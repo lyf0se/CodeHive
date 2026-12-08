@@ -125,6 +125,8 @@ def _entry_preview(entry: SessionEntry) -> str:
         return _truncate(str(entry.payload.get("model") or ""))
     if entry.kind == "thinking_level_change":
         return _truncate(str(entry.payload.get("thinking_level") or ""))
+    if entry.kind == "session_info":
+        return _truncate(str(entry.payload.get("title") or ""))
     if entry.kind == "custom":
         payload_type = str(entry.payload.get("type") or "").strip()
         # db_message_link 是内部关联记录，不对前端展示文本。
@@ -144,7 +146,12 @@ async def _load_store(
         str(conversation.id),
         workspace_root=Path(workspace.root_path).resolve(),
     )
-    return JsonlSessionStore(session_path, session_id=str(conversation.id))
+    return JsonlSessionStore(
+        session_path,
+        session_id=str(conversation.id),
+        conversation_id=str(conversation.id),
+        workspace_id=str(workspace_id),
+    )
 
 
 async def conversation_tree(
@@ -152,19 +159,28 @@ async def conversation_tree(
     workspace_id: uuid.UUID,
     conversation_id: uuid.UUID,
 ) -> dict[str, object]:
-    """返回整棵会话树的扁平节点列表与当前活跃节点。"""
+    """返回整棵会话树的扁平节点列表与当前活跃节点（单次读盘含 label 与 session_info）。"""
     store = await _load_store(db, workspace_id, conversation_id)
-    nodes = [
-        {
-            "id": entry.id,
-            "parent_id": entry.parent_id,
-            "kind": entry.kind,
-            "role": _entry_role(entry),
-            "preview": _entry_preview(entry),
-            "created_at": entry.created_at,
-        }
-        for entry in store.tree.entries
-    ]
+    nodes = []
+    for entry in store.tree.entries:
+        session_info: dict[str, str] | None = None
+        if entry.kind == "session_info":
+            session_info = {
+                "title": str(entry.payload.get("title") or ""),
+                "description": str(entry.payload.get("description") or ""),
+            }
+        nodes.append(
+            {
+                "id": entry.id,
+                "parent_id": entry.parent_id,
+                "kind": entry.kind,
+                "role": _entry_role(entry),
+                "preview": _entry_preview(entry),
+                "created_at": entry.created_at,
+                "label": store.tree.label_for(entry),
+                "session_info": session_info,
+            }
+        )
     return {"active_entry_id": store.tree.leaf_id, "nodes": nodes}
 
 
@@ -325,6 +341,13 @@ async def _switch_branch_locked(
         raise ConflictError("conversation_running", RUNNING_CONFLICT_MESSAGE)
     if not store.tree.has_entry(target_id):
         raise NotFoundError("entry_not_found", f"entry {target_id} not found in session tree")
+    target_entry = store.tree.get_entry(target_id)
+    if target_entry is not None and target_entry.kind == "session_info":
+        raise AppError(
+            400,
+            "invalid_branch_target",
+            "不能将活跃分支游标切换到 session_info 注释节点",
+        )
 
     old_leaf_id = store.tree.leaf_id
     segment = _abandoned_segment(store, target_id, old_leaf_id)

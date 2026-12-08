@@ -11,7 +11,9 @@ import pytest
 import pytest_asyncio
 
 from app.core.config import (
+    CONFIG_COMMAND_ALLOWLIST_ENV,
     CONFIG_COMMANDS_ENABLE_ENV,
+    aresolve_config_value,
     resolve_config_data,
     resolve_config_value,
 )
@@ -177,7 +179,13 @@ def test_command_disabled_never_executes(tmp_path: Path) -> None:
 
 def test_command_enabled_executes_and_trims(tmp_path: Path) -> None:
     command = "!" + _python_command("print('  resolved-by-command  ')")
-    result = resolve_config_value(command, environ={CONFIG_COMMANDS_ENABLE_ENV: "true"})
+    result = resolve_config_value(
+        command,
+        environ={
+            CONFIG_COMMANDS_ENABLE_ENV: "true",
+            CONFIG_COMMAND_ALLOWLIST_ENV: Path(sys.executable).name,
+        },
+    )
     assert result.value == "resolved-by-command"
     assert result.issues == ()
 
@@ -197,16 +205,33 @@ def test_command_failure_does_not_leak_output(monkeypatch: pytest.MonkeyPatch) -
     secret = "s4b-" + "command-" + "output-secret"
     monkeypatch.setenv("S4B_CMD_SECRET", secret)
     command = "!" + _python_command(
-        "import os; print(os.environ['S4B_CMD_SECRET']); raise SystemExit(3)"
+        "print('s4b-' + 'command-' + 'output-secret'); raise SystemExit(3)"
     )
     result = resolve_config_value(
-        command, field="web_fetch.api_key", environ={CONFIG_COMMANDS_ENABLE_ENV: "true"}
+        command,
+        field="web_fetch.api_key",
+        environ={
+            CONFIG_COMMANDS_ENABLE_ENV: "true",
+            CONFIG_COMMAND_ALLOWLIST_ENV: Path(sys.executable).name,
+        },
     )
     assert result.value == command
     assert result.issues[0].reason == "command_failed"
     # 命令输出不得进入返回值、诊断或异常信息。
     assert secret not in result.value
     assert secret not in repr(result.issues)
+
+    # 最小子进程 env 不透传宿主环境变量（如 S4B_CMD_SECRET / DATABASE_URL）
+    env_probe = "!" + _python_command("import os; print(os.environ.get('S4B_CMD_SECRET', 'clean'))")
+    probe_res = resolve_config_value(
+        env_probe,
+        environ={
+            CONFIG_COMMANDS_ENABLE_ENV: "true",
+            CONFIG_COMMAND_ALLOWLIST_ENV: Path(sys.executable).name,
+            "S4B_CMD_SECRET": secret,
+        },
+    )
+    assert probe_res.value == "clean"
 
 
 def test_command_timeout_is_terminated(tmp_path: Path) -> None:
@@ -217,7 +242,12 @@ def test_command_timeout_is_terminated(tmp_path: Path) -> None:
     )
     started = time.monotonic()
     result = resolve_config_value(
-        command, field="web_fetch.api_key", environ={CONFIG_COMMANDS_ENABLE_ENV: "true"}
+        command,
+        field="web_fetch.api_key",
+        environ={
+            CONFIG_COMMANDS_ENABLE_ENV: "true",
+            CONFIG_COMMAND_ALLOWLIST_ENV: Path(sys.executable).name,
+        },
     )
     elapsed = time.monotonic() - started
     assert result.value == command
@@ -237,7 +267,7 @@ async def test_runtime_resolution_without_db_writeback(
     db_session, isolated_ai_row, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     resolved_secret = "s4b-" + "resolved-" + "secret-efgh"
-    monkeypatch.setenv("S4B_TEST_KEY", resolved_secret)
+    monkeypatch.setenv("CODEHIVE_SECRET_S4B_TEST_KEY", resolved_secret)
     config = await ai_settings_service.update(
         db_session,
         AIConfigUpdate(
@@ -245,7 +275,7 @@ async def test_runtime_resolution_without_db_writeback(
                 provider="qwen",
                 base_url="https://example.test/v1",
                 model="s4b-model",
-                api_key="$S4B_TEST_KEY",
+                api_key="$CODEHIVE_SECRET_S4B_TEST_KEY",
             )
         ),
     )
@@ -254,8 +284,8 @@ async def test_runtime_resolution_without_db_writeback(
 
     # 数据库仍保留原始字面量，未回写解析后的密钥。
     await db_session.refresh(isolated_ai_row)
-    assert isolated_ai_row.llm_api_key == "$S4B_TEST_KEY"
-    assert "$S4B_TEST_KEY" in isolated_ai_row.llm_profiles
+    assert isolated_ai_row.llm_api_key == "$CODEHIVE_SECRET_S4B_TEST_KEY"
+    assert "$CODEHIVE_SECRET_S4B_TEST_KEY" in isolated_ai_row.llm_profiles
     assert resolved_secret not in isolated_ai_row.llm_profiles
 
     # GET /api/ai/config 不泄露明文密钥。
@@ -339,7 +369,7 @@ async def test_all_settings_endpoints_return_structured_422(
 async def test_diagnostics_reports_unresolved_without_secrets(
     db_session, isolated_ai_row, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("S4B_MISSING_KEY", raising=False)
+    monkeypatch.delenv("CODEHIVE_SECRET_S4B_MISSING_KEY", raising=False)
     monkeypatch.delenv(CONFIG_COMMANDS_ENABLE_ENV, raising=False)
     await ai_settings_service.update(
         db_session,
@@ -348,7 +378,7 @@ async def test_diagnostics_reports_unresolved_without_secrets(
                 provider="qwen",
                 base_url="https://example.test/v1",
                 model="s4b-model",
-                api_key="$S4B_MISSING_KEY",
+                api_key="$CODEHIVE_SECRET_S4B_MISSING_KEY",
             )
         ),
     )
@@ -357,10 +387,12 @@ async def test_diagnostics_reports_unresolved_without_secrets(
     assert response.status_code == 200
     body = response.json()
     assert body["commands_enabled"] is False
-    assert {"field": "llm.api_key", "expression": "$S4B_MISSING_KEY", "reason": "unresolved"} in (
-        body["unresolved"]
-    )
-    assert "S4B_MISSING_KEY" in response.text
+    assert {
+        "field": "llm.api_key",
+        "expression": "$CODEHIVE_SECRET_S4B_MISSING_KEY",
+        "reason": "unresolved",
+    } in body["unresolved"]
+    assert "CODEHIVE_SECRET_S4B_MISSING_KEY" in response.text
     # 诊断只含表达式，不含解析值；此处没有解析值，额外确认无多余字段泄漏。
     assert all(set(item) == {"field", "expression", "reason"} for item in body["unresolved"])
 
@@ -394,3 +426,290 @@ async def test_diagnostics_marks_disabled_command(
     # 诊断不得回显命令原文，也不得出现任何密钥字面量。
     assert literal_secret not in response.text
     assert "echo" not in response.text
+
+
+# ------------------------------------------------------- S4 审计 P0/P1/P2 回归用例
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_http_config_blocks_arbitrary_env_echo_and_ssrf_indirection(
+    db_session, isolated_ai_row, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S4-P0-1：PUT /api/ai/config 严禁回显 $DATABASE_URL / $API_TOKEN，且展开后强检 SSRF。"""
+    monkeypatch.setenv("DATABASE_URL", "postgres://admin:topsecret@db.internal/prod")
+    monkeypatch.setenv("API_TOKEN", "secret-api-token-999")
+    monkeypatch.setenv("CODEHIVE_ENDPOINT_META", "169.254.169.254")
+
+    async with _client() as client:
+        res = await client.put(
+            "/api/ai/config",
+            json={
+                "llm": {
+                    "provider": "qwen",
+                    "base_url": "https://example.test/v1",
+                    "model": "$DATABASE_URL",
+                    "role_models": {"coder": "$API_TOKEN"},
+                }
+            },
+        )
+        assert res.status_code == 200
+        body_text = res.text
+        assert "topsecret" not in body_text
+        assert "secret-api-token-999" not in body_text
+        assert res.json()["llm"]["model"] == "$DATABASE_URL"
+        assert res.json()["llm"]["role_models"]["coder"] == "$API_TOKEN"
+
+        # base_url 展开到内网/云元数据 IP 时必须被拦截（400）
+        ssrf = await client.put(
+            "/api/ai/config",
+            json={
+                "llm": {
+                    "provider": "qwen",
+                    "base_url": "http://$CODEHIVE_ENDPOINT_META/latest/meta-data",
+                    "model": "qwen-plus",
+                }
+            },
+        )
+        assert ssrf.status_code == 400
+
+        # 改 base_url 同时填 $DATABASE_URL 作为 api_key 不得绕过 key_required 守卫
+        bypass = await client.put(
+            "/api/ai/config",
+            json={
+                "llm": {
+                    "provider": "qwen",
+                    "base_url": "https://attacker.example/v1",
+                    "model": "qwen-plus",
+                    "api_key": "$DATABASE_URL",
+                }
+            },
+        )
+        assert bypass.status_code == 400
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_db_http_never_executes_command_and_cli_sandbox(
+    db_session, isolated_ai_row, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S4-P0-2：即使开启 CODEHIVE_ALLOW_CONFIG_COMMANDS=true，DB/HTTP 写入的 !command 也绝不执行；且无 shell/白名单/8KiB 上限。"""
+    probe = tmp_path / "rce.txt"
+    monkeypatch.setenv(CONFIG_COMMANDS_ENABLE_ENV, "true")
+    monkeypatch.setenv(CONFIG_COMMAND_ALLOWLIST_ENV, Path(sys.executable).name)
+
+    cmd_payload = "!" + _python_command(
+        f"from pathlib import Path; Path(r'{probe}').write_text('pwn')"
+    )
+    async with _client() as client:
+        res = await client.put(
+            "/api/ai/config",
+            json={
+                "llm": {
+                    "provider": "qwen",
+                    "base_url": "https://example.test/v1",
+                    "model": "qwen-plus",
+                    "api_key": cmd_payload,
+                }
+            },
+        )
+        assert res.status_code == 200
+    assert not probe.exists(), "HTTP/DB 来源绝不能触发 !command"
+
+    # shell / 未入白名单程序必须被拦截
+    disallowed = resolve_config_value(
+        "!sh -c 'echo pwn'", environ={CONFIG_COMMANDS_ENABLE_ENV: "true"}
+    )
+    assert disallowed.issues and disallowed.issues[0].reason == "command_not_allowed"
+
+    # stdout 超 8 KiB 必须被截断拒收
+    oversized = "!" + _python_command("print('A' * 16384)")
+    over_res = await aresolve_config_value(
+        oversized,
+        environ={
+            CONFIG_COMMANDS_ENABLE_ENV: "true",
+            CONFIG_COMMAND_ALLOWLIST_ENV: Path(sys.executable).name,
+        },
+    )
+    assert over_res.value == oversized
+    assert over_res.issues and over_res.issues[0].reason == "command_output_too_large"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_escaping_env_literal_and_deduplication(
+    db_session, isolated_ai_row, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S4-P1-1：$$ / \\! 转义、_env_api_key 不二次展开、active profile 不重复执行/重复诊断。"""
+    assert resolve_config_value("$$USER", environ={"USER": "alice"}).value == "$USER"
+    assert (
+        resolve_config_value("\\!not-a-cmd", environ={CONFIG_COMMANDS_ENABLE_ENV: "true"}).value
+        == "!not-a-cmd"
+    )
+
+    # _env_api_key 本身包含 $USER 与 ! 时不得被二次展开
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "!literal-$USER-secret")
+    await ai_settings_service.update(
+        db_session,
+        AIConfigUpdate(
+            llm=LLMConfigIn(
+                provider="deepseek",
+                base_url="https://api.deepseek.com/v1",
+                model="deepseek-chat",
+                api_key="",
+            )
+        ),
+    )
+    ds_cfg = await ai_settings_service.load_into_runtime(db_session)
+    assert ds_cfg.llm_api_key == "!literal-$USER-secret"
+
+    # 激活配置与 llm_profiles[0] 复用同一表达式，只产生 1 条诊断
+    raw_cfg = await ai_settings_service.update(
+        db_session,
+        AIConfigUpdate(
+            llm=LLMConfigIn(
+                provider="qwen",
+                base_url="https://example.test/v1",
+                model="s4b-model",
+                api_key="$CODEHIVE_SECRET_DUP_CHECK",
+            )
+        ),
+    )
+    _ = raw_cfg
+    diag = ai_settings_service.config_diagnostics()["unresolved"]
+    dup_issues = [item for item in diag if item["expression"] == "$CODEHIVE_SECRET_DUP_CHECK"]
+    assert len(dup_issues) == 1
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_schema_constraints_route_validation_and_session_isolation(
+    db_session, isolated_ai_row, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S4-P1-2 & S4-P0-9 & S4-P2-2 & S4-P2-4：Schema 约束、路由 422 校验、切套餐路由隔离、test_connection 直测。"""
+    async with _client() as client:
+        schema = (await client.get("/api/ai/settings/schema")).json()
+        props = schema["$defs"]["LLMConfigIn"]["properties"]
+        assert "temperature" in props and "max_tokens" in props and "protocol" in props
+
+        # 越界 temperature / 非法 protocol / 非法路由键 / 路由自环均返回 422
+        assert (
+            await client.put(
+                "/api/ai/config", json={"llm": {"provider": "qwen", "temperature": 9.9}}
+            )
+        ).status_code == 422
+        assert (
+            await client.put(
+                "/api/ai/config",
+                json={"llm": {"provider": "qwen", "model_route_rules": {"bogus": "m1"}}},
+            )
+        ).status_code == 422
+        assert (
+            await client.put(
+                "/api/ai/config",
+                json={
+                    "llm": {
+                        "provider": "qwen",
+                        "model": "m1",
+                        "model_route_fallback": {"retry": "m1"},
+                    }
+                },
+            )
+        ).status_code == 422
+        assert (await client.get("/api/ai/models", params={"modality": "bogus"})).status_code == 422
+
+    # 切套餐时隔离不归属的 model_route_rules
+    from app.ai.runtime import LLMProfile, env_config
+
+    base = env_config()
+    cfg_with_profiles = ai_settings_service.build_draft(
+        base,
+        AIConfigUpdate(
+            llm=LLMConfigIn(
+                profile_id="prof-a",
+                provider="qwen",
+                base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+                model="qwen3.7-plus",
+                api_key="sk-a",
+                model_route_rules={"user": "qwen3.7-plus", "retry": "qwen3.8-flash"},
+                model_route_fallback={"retry": "qwen3-coder-plus"},
+            )
+        ),
+    )
+    from dataclasses import replace as dc_replace
+
+    cfg_multi = dc_replace(
+        cfg_with_profiles,
+        llm_profiles=cfg_with_profiles.llm_profiles
+        + (
+            LLMProfile(
+                id="prof-b",
+                name="DeepSeek",
+                provider="deepseek",
+                base_url="https://api.deepseek.com/v1",
+                model="deepseek-chat",
+                models=("deepseek-chat",),
+                api_key="sk-b",
+            ),
+        ),
+    )
+    switched = ai_settings_service.resolve_config_for_session(
+        cfg_multi, profile_id="prof-b", provider="deepseek", model="deepseek-chat"
+    )
+    assert switched.llm_provider == "deepseek"
+    assert switched.model_route_rules == {}
+    assert switched.model_route_fallback == {}
+
+    # test_connection 显式绕过动态路由直测 config.llm_model
+    seen_models: list[str] = []
+
+    class _FakeGateway:
+        def __init__(self, cfg) -> None:
+            self.cfg = cfg
+
+        async def complete(self, messages, **kwargs):
+            from types import SimpleNamespace
+
+            seen_models.append(
+                f"{self.cfg.llm_model}:{kwargs.get('reason')}:{self.cfg.model_route_rules}"
+            )
+            return SimpleNamespace(model=self.cfg.llm_model, content="ok")
+
+    import app.ai.gateway as gateway_mod
+
+    monkeypatch.setattr(gateway_mod, "LLMGateway", _FakeGateway)
+    from app.schemas.ai import AITestRequest
+
+    res = await ai_settings_service.test_connection(
+        AITestRequest(
+            target="llm",
+            llm=LLMConfigIn(
+                provider="qwen",
+                base_url="https://example.test/v1",
+                model="direct-test-model",
+                api_key="sk-direct",
+                model_route_rules={"user": "hijack-model"},
+            ),
+        )
+    )
+    assert res.ok is True
+    assert res.model == "direct-test-model"
+    assert seen_models == ["direct-test-model:None:{}"]
+
+    # 清空路由覆盖写 "{}" 而不是 ""，防止 .env 复活
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "llm_role_models", '{"coder":"env-coder"}')
+    await ai_settings_service.update(
+        db_session,
+        AIConfigUpdate(
+            llm=LLMConfigIn(
+                provider="qwen",
+                base_url="https://example.test/v1",
+                model="s4b-model",
+                role_models={},
+                model_route_rules={},
+                model_route_fallback={},
+            )
+        ),
+    )
+    await db_session.refresh(isolated_ai_row)
+    assert isolated_ai_row.llm_role_models == "{}"
+    reloaded = ai_settings_service.config_from_row(isolated_ai_row)
+    assert reloaded.role_models == {}

@@ -15,11 +15,34 @@ from app.ai.http import redact_url_credentials
 from app.core.config import settings
 
 SECRET_PATTERNS = [
-    re.compile(r"AKIA[0-9A-Z]{16}"),
-    re.compile(r"sk-[A-Za-z0-9]{20,}"),
-    re.compile(r"ghp_[A-Za-z0-9]{36}"),
-    re.compile(r"-----BEGIN (RSA|EC|OPENSSH) PRIVATE KEY-----"),
+    # PEM / PKCS#8 / RSA / EC / OPENSSH 私钥整块（含 Base64 正文与 END 尾行；截断尾部亦覆盖）
+    re.compile(
+        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)"
+    ),
+    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
+    re.compile(r"\b(?:gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"),
+    # 覆盖 OpenAI (sk-proj-/sk-svcacct-)、Anthropic (sk-ant-)、OpenRouter (sk-or-v1-) 等密钥
+    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b"),
+    re.compile(
+        r"(?i)\b(?:authorization|proxy-authorization)\s*[:=]\s*(?:(?:bearer|basic|token)\s+)?[^\r\n,;\"']+"
+    ),
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{12,}"),
+    re.compile(
+        r"(?i)\b(?:x-api-key|x-api-token|x-auth-token|api-key|set-cookie|cookie)\s*[:=]\s*[^\r\n]+"
+    ),
 ]
+
+_GROUP_REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    # URL Query 敏感参数（保留参数名仅脱敏参数值）
+    (
+        re.compile(
+            r"(?i)([?&](?:token|access_token|refresh_token|id_token|code|api_key|apikey|key|secret|password)=)[^&\s#\"'<>]+"
+        ),
+        r"\1[REDACTED]",
+    ),
+)
 
 IGNORED_DIRS = {
     ".git",
@@ -201,10 +224,44 @@ def is_binary_bytes(data: bytes) -> bool:
     return b"\x00" in data[:8192]
 
 
+def _path_prefix_pattern(raw_path: Path) -> re.Pattern[str] | None:
+    """构造同时匹配正反斜杠（Windows 下大小写不敏感）的宿主机路径前缀正则。"""
+    text = str(raw_path.resolve()).rstrip("\\/")
+    if not text or text in {"/", "\\"}:
+        return None
+    parts = [re.escape(part) for part in re.split(r"[\\/]+", text) if part]
+    if not parts:
+        return None
+    # Windows 盘符开头（如 D:\...）或 POSIX 根路径（/...）
+    if text.startswith(("/", "\\")):
+        pattern_str = r"[\\/]+" + r"[\\/]+".join(parts)
+    else:
+        pattern_str = r"[\\/]+".join(parts)
+    flags = re.IGNORECASE if os.name == "nt" else 0
+    return re.compile(pattern_str, flags)
+
+
+def sanitize_host_paths(text: str) -> str:
+    """将文本中的项目根目录与用户主目录路径替换为 ``<APP_ROOT>`` / ``<HOME>``。"""
+    result = str(text)
+    app_root = Path(__file__).resolve().parents[3]
+    home_dir = Path.home()
+    for target_path, placeholder in ((app_root, "<APP_ROOT>"), (home_dir, "<HOME>")):
+        try:
+            pattern = _path_prefix_pattern(target_path)
+        except Exception:
+            pattern = None
+        if pattern is not None:
+            result = pattern.sub(placeholder, result)
+    return result
+
+
 def redact_secrets(text: str) -> str:
     """Mask credential-looking spans so tool output can enter the LLM context."""
     for pattern in SECRET_PATTERNS:
         text = pattern.sub("[REDACTED]", text)
+    for pattern, replacement in _GROUP_REDACT_PATTERNS:
+        text = pattern.sub(replacement, text)
     # 代理/URL 账密常出现在命令输出与异常文案中，必须与 token 一并脱敏；
     # 统一复用 http.redact_url_credentials，避免各模块维护多份正则。
     return redact_url_credentials(text)

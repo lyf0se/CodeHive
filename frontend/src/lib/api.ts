@@ -389,7 +389,18 @@ async function request<T>(
     const error = (payload as Record<string, any> | null)?.error;
     const message =
       error?.message ??
-      (typeof detail === "string" ? detail : Array.isArray(detail) ? detail[0]?.msg : null) ??
+      (typeof detail === "string"
+        ? detail
+        : Array.isArray(detail)
+          ? detail[0]?.msg
+          : Array.isArray(detail?.errors)
+            ? detail.errors
+                .map((item: { path?: string; message?: string }) =>
+                  item?.path ? `${item.path}: ${item.message ?? ""}` : (item?.message ?? "")
+                )
+                .filter(Boolean)
+                .join("; ") || null
+            : null) ??
       `Request failed with ${response.status}`;
     throw new ApiError(response.status, error?.code ?? "request_failed", message);
   }

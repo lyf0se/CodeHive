@@ -189,3 +189,124 @@ def test_session_info_node_persists_without_moving_cursor(tmp_path: Path) -> Non
     assert loaded.payload["description"] == "完成第一阶段\n进入第二阶段"
     # 命名节点是注释，不进入当前分支上下文。
     assert info.id not in {item.id for item in reloaded.tree.get_branch()}
+
+
+def test_concurrent_header_v3_migration_and_rollback_on_write_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """S4-P0-10 & S4-P2-3：进程级路径锁保护并发 v1→v3 迁移不丢节点；写盘失败回滚内存树；代理字符清洗。"""
+    import concurrent.futures
+
+    path = tmp_path / "concurrent-v1.jsonl"
+    path.write_text(_message_line("ent-0", None, 1, "初始消息") + "\n", encoding="utf-8")
+
+    def worker(idx: int) -> str:
+        store = JsonlSessionStore(
+            path,
+            session_id="conv-conc",
+            conversation_id="conv-conc",
+            workspace_id="ws-conc",
+        )
+        entry = store.append_message(AgentMessage.user(f"并发消息-{idx}-\ud800"))
+        return entry.id
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        created_ids = list(pool.map(worker, range(12)))
+
+    lines = _read_lines(path)
+    headers = [line for line in lines if line.get("type") == HEADER_TYPE]
+    assert len(headers) == 1
+    assert headers[0]["version"] == HEADER_VERSION
+    assert headers[0]["workspace_id"] == "ws-conc"
+    saved_ids = {line["id"] for line in lines if line.get("kind") == "message"}
+    assert "ent-0" in saved_ids
+    assert set(created_ids) <= saved_ids
+
+    # 写盘失败时必须回滚内存树，绝不产生脏状态
+    store = JsonlSessionStore(path, session_id="conv-conc")
+    prev_len = len(store.tree.entries)
+    prev_leaf = store.tree.leaf_id
+
+    def boom_write(_entry) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "_write_line", boom_write)
+    try:
+        store.append_message(AgentMessage.user("应当回滚"))
+    except OSError:
+        pass
+    assert len(store.tree.entries) == prev_len
+    assert store.tree.leaf_id == prev_leaf
+
+
+def test_clear_label_tombstone_overrides_legacy_metadata_and_v4_header_preserved(
+    tmp_path: Path,
+) -> None:
+    """S4-P1-8 & S4-P1-9：空串书签墓碑屏蔽旧 metadata.label；空 workspace_id 补写；version>3 未知字段保留。"""
+    path = tmp_path / "legacy-label.jsonl"
+    legacy_entry = {
+        "id": "ent-legacy",
+        "parent_id": None,
+        "seq": 1,
+        "kind": "message",
+        "payload": {
+            "message": {
+                "id": "m-1",
+                "role": "user",
+                "blocks": [{"type": "text", "text": "旧消息"}],
+                "metadata": {"label": "旧标签"},
+            }
+        },
+        "created_at": 1700000000.0,
+    }
+    bad_header = {
+        "type": "wrong_type",
+        "version": 3,
+        "session_id": "conv-x",
+        "conversation_id": "conv-x",
+        "workspace_id": "",
+        "created_at": 1700000000.0,
+    }
+    path.write_text(
+        json.dumps(bad_header, ensure_ascii=False)
+        + "\n"
+        + json.dumps(legacy_entry, ensure_ascii=False)
+        + "\n",
+        encoding="utf-8",
+    )
+
+    store = JsonlSessionStore(
+        path,
+        session_id="conv-x",
+        conversation_id="conv-x",
+        workspace_id="ws-backfill",
+    )
+    assert store.entry_label("ent-legacy") == "旧标签"
+    assert store.set_entry_label("ent-legacy", "") == ""
+
+    reloaded = JsonlSessionStore(
+        path,
+        session_id="conv-x",
+        conversation_id="conv-x",
+        workspace_id="ws-backfill",
+    )
+    assert reloaded.entry_label("ent-legacy") == ""
+    lines = _read_lines(path)
+    assert lines[0]["type"] == HEADER_TYPE
+    assert lines[0]["workspace_id"] == "ws-backfill"
+
+    # version > 3 未知字段保留
+    v4_path = tmp_path / "v4.jsonl"
+    v4_header = {
+        "type": HEADER_TYPE,
+        "version": 4,
+        "session_id": "conv-v4",
+        "conversation_id": "conv-v4",
+        "workspace_id": "ws-v4",
+        "created_at": 1700000000.0,
+        "future_flag": "keep-me",
+    }
+    v4_path.write_text(json.dumps(v4_header) + "\n", encoding="utf-8")
+    v4_store = JsonlSessionStore(v4_path, session_id="conv-v4")
+    assert v4_store.current_header()["version"] == 4
+    assert v4_store.current_header()["future_flag"] == "keep-me"

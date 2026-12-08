@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextvars
 import json
+import re
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -14,6 +15,25 @@ from app.ai.types import ImageBlock
 from app.core.security import redact_secrets
 
 DEFAULT_MAX_OUTPUT_CHARS = 8000
+MAX_PROMPT_SNIPPET_CHARS = 160
+MAX_PROMPT_GUIDELINE_CHARS = 240
+MAX_PROMPT_GUIDELINES_COUNT = 6
+
+# 折叠换行与常见行分隔符，防止第三方工具自描述多行注入伪造提示段落。
+_PROMPT_LINE_BREAK_RE = re.compile(r"[\r\n\t\u2028\u2029]+")
+# 移除 C0（\x00-\x1f）、DEL（\x7f）、C1（\x80-\x9f）及 Unicode 双向控制字符（Bidi controls）。
+_PROMPT_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def sanitize_tool_prompt_text(text: Any, *, max_chars: int = MAX_PROMPT_SNIPPET_CHARS) -> str:
+    """清洗工具提示文本：折叠换行为空格、移除 C0/C1 与 Bidi 控制字符并裁剪长度。"""
+    raw = _PROMPT_LINE_BREAK_RE.sub(" ", str(text or ""))
+    cleaned = _PROMPT_CONTROL_RE.sub("", raw)
+    cleaned = " ".join(cleaned.split())
+    if max_chars > 0 and len(cleaned) > max_chars:
+        return cleaned[:max_chars].rstrip()
+    return cleaned
+
 
 # 常用工具的默认系统提示摘要与使用要点：``ToolDefinition`` 未显式提供时按名称回退。
 # 内容提炼自各工具现有 ``description``，仅用于系统提示装配，不进入工具 Schema。
@@ -254,17 +274,43 @@ class ToolDefinition:
     strict: bool = False
     deferred: bool = False
     tags: tuple[str, ...] = ()
+    # 工具来源标识：内置工具为 "builtin"（或未指定且位于默认内置目录），其余视为非内置外部来源。
+    source: str = ""
+
+    @property
+    def is_builtin(self) -> bool:
+        """是否为受信任的内置工具；外部/MCP 工具返回 False。"""
+        norm = str(self.source or "").strip().lower()
+        if norm == "builtin":
+            return True
+        if norm:
+            return False
+        return self.name in DEFAULT_PROMPT_SNIPPETS
 
     def __post_init__(self) -> None:
-        """补齐默认自描述元数据；显式传入的值优先，未知工具保持为空。"""
-        defaults = DEFAULT_PROMPT_SNIPPETS.get(self.name)
-        if defaults is None:
-            return
-        snippet, guidelines = defaults
-        if not self.prompt_snippet:
-            object.__setattr__(self, "prompt_snippet", snippet)
-        if not self.prompt_guidelines:
-            object.__setattr__(self, "prompt_guidelines", tuple(guidelines))
+        """补齐默认自描述元数据并对所有工具的自描述文本执行安全清洗与限长。"""
+        defaults = DEFAULT_PROMPT_SNIPPETS.get(self.name) if self.is_builtin else None
+        snippet_val = self.prompt_snippet
+        guidelines_val = self.prompt_guidelines
+        if defaults is not None:
+            default_snippet, default_guidelines = defaults
+            if not snippet_val:
+                snippet_val = default_snippet
+            if not guidelines_val:
+                guidelines_val = tuple(default_guidelines)
+        if snippet_val:
+            object.__setattr__(
+                self,
+                "prompt_snippet",
+                sanitize_tool_prompt_text(snippet_val, max_chars=MAX_PROMPT_SNIPPET_CHARS),
+            )
+        if guidelines_val:
+            cleaned_guidelines = tuple(
+                text
+                for item in guidelines_val
+                if (text := sanitize_tool_prompt_text(item, max_chars=MAX_PROMPT_GUIDELINE_CHARS))
+            )[:MAX_PROMPT_GUIDELINES_COUNT]
+            object.__setattr__(self, "prompt_guidelines", cleaned_guidelines)
 
     def to_openai_schema(self) -> dict[str, Any]:
         params = self.parameters
@@ -416,6 +462,7 @@ class ToolRegistry:
         *,
         include_deferred: bool = False,
     ) -> list[dict[str, Any]]:
+        """按生效工具名升序导出 OpenAI 工具 Schema，并与 ``effective_names`` 的空序列语义一致。"""
         return [
             self._tools[name].to_openai_schema()
             for name in self.effective_names(allowed_names, include_deferred=include_deferred)

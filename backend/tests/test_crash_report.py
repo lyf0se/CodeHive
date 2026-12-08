@@ -29,8 +29,10 @@ _SECRET_MESSAGE = f"boom {_SECRET} http://user:{_SECRET}@internal.example/path"
 @pytest.fixture(autouse=True)
 def _clean_diagnostics():
     diag_logging.reset_diagnostics()
+    diagnostics.reset_client_error_rate_limit()
     yield
     diag_logging.reset_diagnostics()
+    diagnostics.reset_client_error_rate_limit()
 
 
 def _crash_client() -> TestClient:
@@ -354,3 +356,109 @@ def test_crash_buckets_prevent_client_flood_from_evicting_server_crashes() -> No
     assert summary["server_crash_count"] == 2
     assert summary["client_crash_count"] == diag_logging.MAX_CLIENT_CRASH_RECORDS
     assert summary["crash_count"] == 2 + diag_logging.MAX_CLIENT_CRASH_RECORDS
+
+
+def test_security_redacts_extended_secrets_query_userinfo_and_host_paths(tmp_path) -> None:
+    """S4-P0-6：覆盖 sk-ant/sk-proj/Bearer/Header/JWT/GitHub/AWS/Google/私钥/Query/?/@密码与宿主机路径。"""
+    from pathlib import Path
+    from app.core.security import redact_secrets, sanitize_host_paths
+
+    samples = [
+        "sk-ant-api03-ABCDEF1234567890_xyz-99",
+        "sk-proj-ABCDEF1234567890_xyz-99",
+        "sk-svcacct-ABCDEF1234567890_xyz-99",
+        "sk-or-v1-0123456789abcdef0123456789abcdef",
+        "Authorization: Bearer tok_super_secret_123456",
+        "x-api-key: header-secret-value-999",
+        "Cookie: session=abc123secret; theme=dark",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMSJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+        "github_pat_11AAAAAA0123456789abcdef_XYZ",
+        "ASIAIOSFODNN7EXAMPLE",
+        "AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe",
+        "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----",
+    ]
+    for sample in samples:
+        out = redact_secrets(sample)
+        assert "[REDACTED]" in out, sample
+        assert "ABCDEF1234567890" not in out
+        assert "MIIEvQIBADAN" not in out
+        assert "session=abc123secret" not in out
+
+    # Query token 与含 @ 密码的 URL userinfo
+    q_out = redact_secrets("ws://host/ws?token=super-jwt-token&room=1")
+    assert "super-jwt-token" not in q_out
+    assert "?token=[REDACTED]&room=1" in q_out
+
+    at_out = redact_secrets("https://alice:p@ss@word@proxy.example:8080/v1")
+    assert "p@ss@word" not in at_out
+    assert at_out == "https://***@proxy.example:8080/v1"
+
+    # 崩溃报告中宿主机路径替换为 <HOME> / <APP_ROOT>
+    home_sample = str(Path.home() / "secret_dir" / "file.py")
+    app_sample = str(Path(__file__).resolve())
+    sanitized_home = sanitize_host_paths(home_sample)
+    sanitized_app = sanitize_host_paths(app_sample)
+    assert "<HOME>" in sanitized_home
+    assert "<APP_ROOT>" in sanitized_app
+    assert str(Path.home()) not in sanitized_home
+
+    diag_logging.record_unhandled_exception(
+        RuntimeError(f"boom at {home_sample} sk-ant-api03-1234567890abcdefghij")
+    )
+    archive = _zip_of(
+        TestClient(app, raise_server_exceptions=False).get("/api/diagnostics/crash-report")
+    )
+    crashes_text = archive.read("crashes.jsonl").decode("utf-8")
+    assert "<HOME>" in crashes_text
+    assert "1234567890abcdefghij" not in crashes_text
+
+
+def test_crash_buckets_rate_limit_and_payload_bounds() -> None:
+    """S4-P2-1：分桶不互挤、/client-error 限流 429、ts 禁止超大整数与 NaN、request_log 感知 suppress。"""
+    diag_logging.record_unhandled_exception(RuntimeError("srv-1"))
+    for i in range(diag_logging.MAX_CLIENT_CRASH_RECORDS + 5):
+        diag_logging.record_client_error(message=f"cli-{i}")
+    recs = diag_logging.crash_records()
+    assert [r["message"] for r in recs if r["source"] == "server"] == ["srv-1"]
+    assert (
+        len([r for r in recs if r["source"] == "client"]) == diag_logging.MAX_CLIENT_CRASH_RECORDS
+    )
+
+    client = TestClient(app, raise_server_exceptions=False)
+    assert (
+        client.post(
+            "/api/diagnostics/client-error", json={"message": "x", "ts": 10**30}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/diagnostics/client-error",
+            content=b'{"message":"x","ts":NaN}',
+            headers={"Content-Type": "application/json"},
+        ).status_code
+        == 422
+    )
+
+    for _ in range(diagnostics.CLIENT_ERROR_RATE_LIMIT_MAX):
+        r = client.post("/api/diagnostics/client-error", json={"message": "ok"})
+        assert r.status_code == 200
+    limited = client.post("/api/diagnostics/client-error", json={"message": "too-many"})
+    assert limited.status_code == 429
+
+
+def test_request_log_skips_exception_capture_when_suppressed() -> None:
+    diag_logging.install_log_capture()
+    probe = FastAPI()
+    probe.middleware("http")(log_requests)
+    probe.add_exception_handler(Exception, _record_unhandled_error)
+
+    @probe.get("/api/suppressed")
+    async def suppressed(request: Request) -> None:
+        request.state.suppress_crash_recording = True
+        raise RuntimeError("suppressed-secret-boom")
+
+    client = TestClient(probe, raise_server_exceptions=False)
+    assert client.get("/api/suppressed").status_code == 500
+    assert diag_logging.crash_records() == []
+    assert not any("suppressed-secret-boom" in line for line in diag_logging.recent_log_lines())

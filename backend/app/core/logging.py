@@ -21,11 +21,11 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.core.config import settings
-from app.core.security import redact_secrets
+from app.core.security import redact_secrets, sanitize_host_paths
 
-MAX_CRASH_RECORDS = 20
-MAX_SERVER_CRASH_RECORDS = MAX_CRASH_RECORDS
-MAX_CLIENT_CRASH_RECORDS = MAX_CRASH_RECORDS
+MAX_SERVER_CRASH_RECORDS = 20
+MAX_CLIENT_CRASH_RECORDS = 20
+MAX_CRASH_RECORDS = MAX_SERVER_CRASH_RECORDS
 MAX_RECENT_LOG_LINES = 500
 MAX_TRACEBACK_CHARS = 12_000
 MAX_MESSAGE_CHARS = 2_000
@@ -54,9 +54,10 @@ def _utc_now() -> str:
 
 
 def _redact(value: Any, limit: int) -> str:
-    """脱敏后截断；脱敏失败时返回占位符，绝不回退到原文。"""
+    """脱敏、路径清洗、清洗孤立代理字符并截断；失败时返回占位符，绝不回退到原文。"""
     try:
-        text = redact_secrets(str(value))
+        text = sanitize_host_paths(redact_secrets(str(value)))
+        text = text.encode("utf-8", errors="replace").decode("utf-8")
     except Exception:  # 诊断路径必须自保，不能把记录失败抛给调用方
         return "[REDACTED:redaction-failed]"
     if len(text) > limit:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -98,8 +98,11 @@ async def read_ai_settings_schema() -> dict[str, Any]:
 
 
 @router.get("/settings/diagnostics", response_model=AISettingsDiagnostics)
-async def read_ai_settings_diagnostics() -> AISettingsDiagnostics:
+async def read_ai_settings_diagnostics(
+    db: AsyncSession = Depends(get_db),
+) -> AISettingsDiagnostics:
     """返回配置间接引用的未解析诊断（不含解析后的密钥）。"""
+    await ai_settings_service.ensure_current(db)
     return AISettingsDiagnostics.model_validate(ai_settings_service.config_diagnostics())
 
 
@@ -159,7 +162,7 @@ async def update_ai_picker_visibility(
 @router.get("/models", response_model=list[ModelEntryOut])
 async def list_model_entries(
     provider: str | None = None,
-    modality: str | None = None,
+    modality: Literal["chat", "vision", "embedding", "classifier", "image"] | None = None,
     db: AsyncSession = Depends(get_db),
 ) -> list[ModelEntryOut]:
     rows = await model_directory.list_entries(db, provider_id=provider, modality=modality)

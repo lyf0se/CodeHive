@@ -218,6 +218,7 @@ class MemoryExtension(Extension):
                     "required": ["text"],
                 },
                 execute=_exec_remember,
+                source="builtin",
             )
         )
         api.register_tool(
@@ -236,6 +237,7 @@ class MemoryExtension(Extension):
                     "required": ["query"],
                 },
                 execute=_exec_search_memory,
+                source="builtin",
             )
         )
         api.register_tool(
@@ -256,6 +258,7 @@ class MemoryExtension(Extension):
                     "required": ["ids"],
                 },
                 execute=_exec_get_memory,
+                source="builtin",
             )
         )
 

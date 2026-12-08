@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import re
@@ -57,10 +58,8 @@ from app.ai.runtime import (
     AIConfig,
     current as current_ai_config,
     pin_route,
-    record_route_failure,
     record_route_outcome,
     resolve_route,
-    route_state_session_key,
 )
 from app.core.errors import AppError
 
@@ -1491,6 +1490,54 @@ class ModelProvider(ABC):
         """本次请求实际可用的输出 Token 上限；0 表示 provider 未提供能力画像。"""
         return 0
 
+    def model_for(
+        self,
+        role: str | None = None,
+        *,
+        reason: str | None = None,
+        session_id: str = "",
+        round_index: int = 0,
+    ) -> str:
+        """返回指定角色/请求原因对应的物理模型标识。"""
+        del reason, session_id, round_index
+        cfg = getattr(self, "config", None)
+        return str(getattr(cfg, "llm_model", "") or "")
+
+    def route_for(
+        self,
+        role: str | None = None,
+        *,
+        reason: str | None = None,
+        session_id: str = "",
+        round_index: int = 0,
+    ) -> tuple[str, dict[str, Any]]:
+        """解析模型并返回路由元数据 ``(model, metadata)``。"""
+        kwargs: dict[str, Any] = {
+            "reason": reason,
+            "session_id": session_id,
+            "round_index": round_index,
+        }
+        try:
+            params = inspect.signature(self.model_for).parameters
+            if not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                kwargs = {k: v for k, v in kwargs.items() if k in params}
+        except (TypeError, ValueError):
+            pass
+        return self.model_for(role, **kwargs), {}
+
+    def capabilities_for(
+        self, role: str | None = None, *, model: str | None = None
+    ) -> ModelCapabilities:
+        """返回指定角色（或显式模型）的通用能力画像。"""
+        del model
+        return ModelCapabilities(
+            context_window=self.context_window(role),
+            max_output_tokens=self.max_output_tokens(role),
+            supports_prompt_cache=False,
+            is_reasoning_model=False,
+            supports_parallel_tool_calls=True,
+        )
+
     @abstractmethod
     async def stream(
         self,
@@ -1504,6 +1551,9 @@ class ModelProvider(ABC):
         role: str | None = "chat",
         abort_event: asyncio.Event | None = None,
         thinking_level: str | None = None,
+        reason: str | None = None,
+        session_id: str = "",
+        round_index: int = 0,
     ) -> AsyncIterator[StreamEvent]:
         """流式产出 ``StreamEvent``，并在结束时产出一个 ``StreamEnd`` 或 ``StreamError``。"""
         if False:  # pragma: no cover
@@ -1755,6 +1805,12 @@ class HttpModelProvider(ModelProvider):
                         "fallback_used": bool(route_metadata.get("fallback_used", False)),
                     }
                 )
+                if route_metadata.get("route_rejected"):
+                    aborted_metadata["route_rejected"] = True
+                    aborted_metadata["rejected_model"] = route_metadata.get("rejected_model", "")
+                    aborted_metadata["route_rejection_reason"] = route_metadata.get(
+                        "route_rejection_reason", ""
+                    )
             yield StreamEnd(
                 message=AgentMessage.assistant(metadata=aborted_metadata),
                 usage=Usage(),
@@ -1770,26 +1826,25 @@ class HttpModelProvider(ModelProvider):
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", "replace")[:800]
                     error_text = f"LLM HTTP {response.status_code}: {body}"
-                    record_route_failure(
-                        route_state_session_key(session_id),
-                        threshold=getattr(cfg, "model_route_fallback_threshold", 1),
+                    retryable = is_retryable_provider_error(error_text, response.status_code)
+                    record_route_outcome(
+                        cfg,
+                        reason=reason,
+                        session_id=session_id,
+                        success=False,
+                        retryable=retryable,
                     )
                     yield StreamError(
                         error=error_text,
-                        retryable=is_retryable_provider_error(error_text, response.status_code),
+                        retryable=retryable,
                         status_code=response.status_code,
                         retry_after_s=parse_retry_after_s(response),
                     )
                     return
 
-                if reason in {"user", "tool_continuation"}:
-                    record_route_outcome(
-                        cfg,
-                        reason=reason,
-                        session_id=session_id,
-                        fallback_used=bool(route_metadata.get("fallback_used")),
-                    )
                 yield StreamStart(model=model)
+                saw_stream_error = False
+                saw_retryable_error = False
                 async for ev in self._consume_sse_stream(
                     response,
                     proto=proto,
@@ -1799,27 +1854,51 @@ class HttpModelProvider(ModelProvider):
                     idle_timeout_s=float(getattr(cfg, "llm_stream_idle_timeout_s", 0.0) or 0.0),
                     route_metadata=route_metadata,
                 ):
-                    if (
+                    if isinstance(ev, StreamError):
+                        saw_stream_error = True
+                        if ev.retryable:
+                            saw_retryable_error = True
+                    elif (
                         isinstance(ev, StreamEnd)
-                        and ev.stop_reason != "aborted"
-                        and (reason or "").strip().lower() == "retry"
-                        and getattr(cfg, "upgrade_on_success", False)
+                        and not saw_stream_error
+                        and (ev.stop_reason or "stop") not in {"error", "aborted"}
                     ):
-                        upgraded = record_route_outcome(
+                        # 仅当流完整正常结束（未出错且未中断）才清理/升级路由状态。
+                        record_route_outcome(
                             cfg,
                             reason=reason,
                             session_id=session_id,
-                            fallback_used=bool(route_metadata.get("fallback_used")),
+                            success=True,
+                            fallback_used=bool(route_metadata.get("fallback_used", False)),
                         )
-                        if upgraded and route_metadata.get("fallback_used"):
+                        if (
+                            (reason or "").strip().lower() == "retry"
+                            and getattr(cfg, "upgrade_on_success", False)
+                            and route_metadata.get("fallback_used")
+                        ):
                             route_metadata["upgraded_on_success"] = True
                             ev.message.metadata["upgraded_on_success"] = True
                     yield ev
+                if saw_stream_error and saw_retryable_error:
+                    record_route_outcome(
+                        cfg,
+                        reason=reason,
+                        session_id=session_id,
+                        success=False,
+                        retryable=True,
+                    )
                 return
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             # httpx 异常文案可能内嵌代理 URL（含账号密码），日志与用户提示都必须先脱敏。
             detail = redact_url_credentials(str(exc))
             logger.warning("LLM transport error: %s", detail)
+            record_route_outcome(
+                cfg,
+                reason=reason,
+                session_id=session_id,
+                success=False,
+                retryable=True,
+            )
             yield StreamError(error=f"LLM transport error: {detail}", retryable=True)
             return
         except AppError as exc:
@@ -2341,6 +2420,12 @@ class HttpModelProvider(ModelProvider):
                     "fallback_used": bool(route_metadata.get("fallback_used", False)),
                 }
             )
+            if route_metadata.get("route_rejected"):
+                message_metadata["route_rejected"] = True
+                message_metadata["rejected_model"] = route_metadata.get("rejected_model", "")
+                message_metadata["route_rejection_reason"] = route_metadata.get(
+                    "route_rejection_reason", ""
+                )
         message = AgentMessage(
             role="assistant",
             blocks=blocks,

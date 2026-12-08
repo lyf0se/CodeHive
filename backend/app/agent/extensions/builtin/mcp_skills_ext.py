@@ -16,7 +16,12 @@ from app.agent.extensions.api import (
     ToolCallDecision,
     ToolResultPatch,
 )
-from app.agent.tools.base import ToolDefinition, ToolExecutionResult, ToolRegistry
+from app.agent.tools.base import (
+    ToolDefinition,
+    ToolExecutionResult,
+    ToolRegistry,
+    sanitize_tool_prompt_text,
+)
 from app.agent.tools.deferred import create_tool_search_tool
 from app.ai.types import ToolCallBlock, ToolResultBlock
 from app.core.config import settings
@@ -116,9 +121,10 @@ async def load_mcp_tools_into_registry(
                 read_only=tool_is_read_only(tool_name),
                 deferred=defer_mcp,
                 tags=("mcp", server_name) if server_name else ("mcp",),
-                description=str(fn.get("description") or "")[:500],
+                description=sanitize_tool_prompt_text(fn.get("description") or "", max_chars=500),
                 parameters=fn.get("parameters") or {"type": "object", "properties": {}},
                 execute=_exec_mcp,
+                source="mcp",
             )
         )
     if defer_mcp and registry.get("tool_search") is None:
@@ -159,6 +165,7 @@ class MCPSkillsExtension(Extension):
                 description="发现当前工作区与全局可用的 Skills 技能命令及权限说明。",
                 parameters={"type": "object", "properties": {}},
                 execute=_exec_list_skills,
+                source="builtin",
             )
         )
 

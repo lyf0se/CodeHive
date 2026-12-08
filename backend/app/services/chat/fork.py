@@ -138,7 +138,12 @@ async def fork_conversation(
             root = Path(workspace_root).resolve()
             src_path = default_session_file(str(conversation_id), workspace_root=root)
             if src_path.is_file() and src_path.stat().st_size > 0:
-                src_store = JsonlSessionStore(src_path, session_id=str(conversation_id))
+                src_store = JsonlSessionStore(
+                    src_path,
+                    session_id=str(conversation_id),
+                    conversation_id=str(conversation_id),
+                    workspace_id=str(workspace_id),
+                )
                 links = _db_message_links(src_store)
                 branch_entries = src_store.tree.get_branch()
                 if message_id is not None and summary_cutoff_entry_id:
@@ -220,7 +225,12 @@ async def fork_conversation(
                     )
                 if branch_entries:
                     dst_path = default_session_file(str(forked.id), workspace_root=root)
-                    dst_store = JsonlSessionStore(dst_path, session_id=str(forked.id))
+                    dst_store = JsonlSessionStore(
+                        dst_path,
+                        session_id=str(forked.id),
+                        conversation_id=str(forked.id),
+                        workspace_id=str(workspace_id),
+                    )
                     old_entry_to_new: dict[str, str] = {}
                     for entry in branch_entries:
                         payload_copy = copy.deepcopy(entry.payload)

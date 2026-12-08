@@ -428,6 +428,7 @@ async def summarize(
     rows: list[Any],
     *,
     custom_instructions: str = "",
+    session_id: str = "",
 ) -> SummaryResult:
     """把 `previous` 摘要与更早的消息合并成新摘要；失败时抛异常由调用方兜底。
 
@@ -453,6 +454,7 @@ async def summarize(
         max_tokens=1600,
         role="compaction",
         reason="compaction",
+        session_id=session_id,
     )
     text = (result.content or "").strip()
     return SummaryResult(text=text[:MAX_SUMMARY_CHARS], covered=len(rows) if text else 0)

@@ -12,6 +12,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import inspect
+import ipaddress
 import json
 import logging
 import os
@@ -26,7 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.catalog import LLM_PROVIDERS, get_llm_provider
-from app.ai.http import get_http_client, redact_url_credentials
+from app.ai.http import apply_auth_headers, get_http_client, redact_url_credentials
 from app.core.config import settings
 from app.core.errors import AppError
 from app.core.security import redact_secrets
@@ -37,6 +41,51 @@ _LIVE_MODELS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _LIVE_CACHE_LOADED = False
 _LIVE_CACHE_PATH = settings.clone_root.parent / "live_models_cache.json"
 _logger = logging.getLogger(__name__)
+
+# #31 安全约束：secret_ref 环境变量名格式与受控白名单（严禁任意读取 DATABASE_URL 等系统变量）
+_ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
+_SECRET_ENV_PREFIX = "CODEHIVE_SECRET_"
+_PRESET_SECRET_ENV_KEYS = frozenset(
+    key
+    for preset in LLM_PROVIDERS
+    for key in (getattr(preset, "env_keys", ()) or ())
+    if isinstance(key, str) and _ENV_NAME_RE.match(key)
+)
+_ALLOWED_META_KEYS = frozenset(
+    {
+        "model_type",
+        "protocol",
+        "base_url",
+        "profile_id",
+        "secret_ref",
+        "max_labels",
+        "supported_sizes",
+        "supported_qualities",
+        "cost_hint",
+        "labels",
+        "description",
+    }
+)
+_SENSITIVE_META_KEY_RE = re.compile(
+    r"^(?:api[-_]?key|apikey|secret|token|password|passwd|authorization|"
+    r"auth[-_]?header|bearer|credential|credentials|private[-_]?key)$",
+    re.IGNORECASE,
+)
+_MAX_META_JSON_BYTES = 16 * 1024
+_MAX_CLASSIFY_TEXT_CHARS = 32_000
+_MAX_CLASSIFY_LABELS = 64
+_MAX_CLASSIFY_LABEL_CHARS = 128
+_CLASSIFY_TIMEOUT_S = 30.0
+_CLASSIFY_MAX_RESPONSE_BYTES = 256 * 1024
+_MAX_IMAGE_PROMPT_CHARS = 4_000
+_IMAGE_TIMEOUT_S = 60.0
+_IMAGE_MAX_RESPONSE_BYTES = 20 * 1024 * 1024
+_IMAGE_ALLOWED_SIZES = frozenset(
+    {"256x256", "512x512", "1024x1024", "1024x1792", "1792x1024", "1536x1024", "1024x1536"}
+)
+_IMAGE_ALLOWED_QUALITIES = frozenset({"standard", "hd", "low", "medium", "high", "auto"})
+_IMAGE_ALLOWED_STYLES = frozenset({"vivid", "natural"})
+_IMAGE_ALLOWED_RESPONSE_FORMATS = frozenset({"url", "b64_json"})
 
 
 def load_persisted_live_models(*, force: bool = False) -> dict[str, list[dict[str, Any]]]:
@@ -787,23 +836,10 @@ async def upsert_entries(
         entry.display_name = str(item.get("display_name") or model_id)
         entry.modality = modality
         # #31 meta 画像（model_type / protocol 等）走既有 JSON 列，无需新迁移；
-        # 本次登记未携带 meta 时保留原值，避免覆盖已录入的能力声明。
+        # 本次登记未携带 meta（或显式为 None）时保留原值，避免覆盖已录入的能力声明。
         raw_meta = item.get("meta")
         if isinstance(raw_meta, Mapping):
-            cleaned = {str(k): v for k, v in raw_meta.items() if k != "api_key"}
-            # #31 安全：目录条目不得落库明文密钥；调用方只能传 secret_ref
-            # （形如 "env:MY_KEY"），运行时由此解析环境变量注入鉴权头。
-            secret_ref = cleaned.get("secret_ref") or raw_meta.get("api_key")
-            if isinstance(secret_ref, str) and secret_ref.strip().startswith("env:"):
-                cleaned["secret_ref"] = secret_ref.strip()
-            else:
-                # 拒绝明文密钥入库（含历史调用方传 api_key="sk-..." 的情况）。
-                cleaned.pop("secret_ref", None)
-                if isinstance(raw_meta.get("api_key"), str) and raw_meta["api_key"].strip():
-                    _logger.warning(
-                        "模型目录条目含明文 api_key，已丢弃；请改用 secret_ref=env:NAME"
-                    )
-            entry.meta = cleaned
+            entry.meta = _sanitize_model_meta(raw_meta)
         elif getattr(entry, "meta", None) is None:
             entry.meta = {}
         entry.context_tokens = item.get("context_tokens")
@@ -852,6 +888,105 @@ async def effective_max_output_tokens(db: AsyncSession) -> int | None:
 # ------------------------------------------------------------------ #31 多类型运行时
 
 
+def _is_allowed_secret_env(env_name: str) -> bool:
+    """仅允许符合命名规范且位于受控凭据白名单内的环境变量名。"""
+    if not _ENV_NAME_RE.match(env_name):
+        return False
+    return env_name.startswith(_SECRET_ENV_PREFIX) or env_name in _PRESET_SECRET_ENV_KEYS
+
+
+def _validate_secret_ref(raw_ref: Any) -> str | None:
+    """校验并返回合法的 ``env:NAME``；非法或不在白名单内则抛出 400 AppError。"""
+    if raw_ref is None:
+        return None
+    text = str(raw_ref).strip()
+    if not text:
+        return None
+    if not text.startswith("env:"):
+        raise AppError(400, "invalid_secret_ref", "secret_ref 必须以 env: 开头")
+    env_name = text[4:].strip()
+    if not _is_allowed_secret_env(env_name):
+        raise AppError(
+            400,
+            "invalid_secret_ref",
+            f"secret_ref 环境变量不在安全白名单中：{env_name or '<empty>'}",
+            {"env_name": env_name},
+        )
+    return f"env:{env_name}"
+
+
+def _contains_sensitive_meta_key(value: Any) -> str | None:
+    """递归检测嵌套结构中是否包含疑似密钥/令牌字段名。"""
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            key_str = str(key).strip()
+            if _SENSITIVE_META_KEY_RE.match(key_str):
+                return key_str
+            nested = _contains_sensitive_meta_key(item)
+            if nested is not None:
+                return nested
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            nested = _contains_sensitive_meta_key(item)
+            if nested is not None:
+                return nested
+    return None
+
+
+def _sanitize_model_meta(raw_meta: Mapping[str, Any]) -> dict[str, Any]:
+    """对目录条目的 meta 实行键白名单、密钥拦截、URL 校验与体积上限。"""
+    from app.services.ai_settings_service import _validate_base_url
+
+    cleaned: dict[str, Any] = {}
+    for raw_key, value in raw_meta.items():
+        key = str(raw_key)
+        # 兼容旧调用方传小写 api_key：直接剥离并记录告警，严禁隐式提升为 secret_ref。
+        if key == "api_key":
+            if isinstance(value, str) and value.strip():
+                _logger.warning(
+                    "模型目录条目含明文 api_key，已丢弃；请改用 secret_ref=env:CODEHIVE_SECRET_*"
+                )
+            continue
+        if key not in _ALLOWED_META_KEYS:
+            raise AppError(
+                400,
+                "invalid_model_meta",
+                f"模型 meta 包含未允许的字段：{key}",
+                {"field": key},
+            )
+        if key == "secret_ref":
+            validated_ref = _validate_secret_ref(value)
+            if validated_ref is not None:
+                cleaned["secret_ref"] = validated_ref
+            continue
+        if key == "base_url":
+            raw_url = str(value or "").strip()
+            if raw_url:
+                cleaned["base_url"] = _validate_base_url(raw_url, allow_empty=False)
+            continue
+        nested_secret = _contains_sensitive_meta_key(value)
+        if nested_secret is not None:
+            raise AppError(
+                400,
+                "invalid_model_meta",
+                f"模型 meta 嵌套结构禁止包含敏感字段：{nested_secret}",
+                {"field": nested_secret},
+            )
+        cleaned[key] = value
+
+    try:
+        encoded = json.dumps(cleaned, ensure_ascii=False).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise AppError(400, "invalid_model_meta", "模型 meta 必须可 JSON 序列化") from exc
+    if len(encoded) > _MAX_META_JSON_BYTES:
+        raise AppError(
+            400,
+            "invalid_model_meta",
+            f"模型 meta 体积超过上限（最大 {_MAX_META_JSON_BYTES} 字节）",
+        )
+    return cleaned
+
+
 async def _resolve_modality_entry(
     db: AsyncSession,
     modality: str,
@@ -861,8 +996,7 @@ async def _resolve_modality_entry(
 ) -> AIModelEntry:
     """为 classifier/image 运行时选定目录条目。
 
-    优先使用调用方显式给出的 provider/model；否则取目录中第一条启用且类型匹配的
-    条目。未配置时抛 503（服务端未登记对应类型），非法 modality 抛 400。
+    优先按调用方指定的 provider_id / model_id 筛选；未配置时抛 503，非法 modality 抛 400。
     """
     if modality not in MODALITIES:
         raise AppError(
@@ -881,28 +1015,52 @@ async def _resolve_modality_entry(
             f"指定的 {modality} 模型未在目录中登记或类型不匹配：{provider_id}/{model_id}",
             {"provider_id": provider_id, "model_id": model_id, "modality": modality},
         )
-    rows = await list_entries(db, modality=modality)
-    entry = next((row for row in rows if row.enabled), None)
+    rows = await list_entries(db, provider_id=provider_id, modality=modality)
+    entry = next(
+        (row for row in rows if row.enabled and (not model_id or row.model_id == model_id)),
+        None,
+    )
     if entry is None:
         raise AppError(
             503,
             f"{modality}_model_not_configured",
             f"未配置可用的 {modality} 模型，请先在 AI 模型目录中登记",
-            {"modality": modality},
+            {"modality": modality, "provider_id": provider_id, "model_id": model_id},
         )
     return entry
 
 
 def _entry_protocol(entry: AIModelEntry) -> str:
-    """从目录 meta 读取协议画像，默认 openai。
+    """按 meta → profile → preset → openai 回退解析协议画像；非 openai 明确 501。
 
     #31 契约：classifier/image 运行时只实现了 OpenAI 兼容端点构建，
     非 openai 值在入口处明确抛 501，绝不悄悄按 openai 发包造成协议错配。
     """
     from app.ai.protocols import PROTOCOLS
+    from app.ai.runtime import current
 
     meta = entry.meta if isinstance(entry.meta, Mapping) else {}
-    protocol = str(meta.get("protocol") or "openai").strip().lower()
+    protocol = str(meta.get("protocol") or "").strip().lower()
+    if not protocol:
+        config = current()
+        profile_id = str(meta.get("profile_id") or "").strip()
+        profiles = getattr(config, "llm_profiles", ()) or ()
+        matched_profile = (
+            next((p for p in profiles if getattr(p, "id", "") == profile_id), None)
+            if profile_id
+            else next(
+                (p for p in profiles if getattr(p, "provider", "") == entry.provider_id),
+                None,
+            )
+        )
+        if matched_profile is not None:
+            protocol = str(getattr(matched_profile, "protocol", "") or "").strip().lower()
+    if not protocol:
+        preset = get_llm_provider(entry.provider_id)
+        if preset is not None and getattr(preset, "protocol", ""):
+            protocol = str(preset.protocol).strip().lower()
+    if not protocol:
+        protocol = "openai"
     if protocol not in PROTOCOLS:
         raise AppError(
             400,
@@ -925,45 +1083,117 @@ def _check_runtime_protocol(entry: AIModelEntry) -> None:
     _entry_protocol(entry)
 
 
+def _origin_and_path(url: str) -> tuple[str, str, int, str] | None:
+    parsed = urlparse(str(url or "").strip())
+    if not parsed.scheme or not parsed.hostname:
+        return None
+    scheme = parsed.scheme.lower()
+    port = parsed.port or (443 if scheme == "https" else 80 if scheme == "http" else 0)
+    return (scheme, parsed.hostname.lower().rstrip("."), port, parsed.path.rstrip("/"))
+
+
+def _same_origin_and_prefix(target_url: str, source_url: str) -> bool:
+    """仅当 scheme/host/port 同源且路径匹配时允许继承主 LLM 凭据。"""
+    target = _origin_and_path(target_url)
+    source = _origin_and_path(source_url)
+    if target is None or source is None:
+        return False
+    if target[:3] != source[:3]:
+        return False
+    src_path = source[3]
+    tgt_path = target[3]
+    if not src_path:
+        return True
+    return tgt_path == src_path or tgt_path.startswith(src_path + "/")
+
+
+def _primary_base_url_for_config(config: Any) -> str:
+    explicit = str(getattr(config, "llm_base_url", "") or "").strip()
+    if explicit:
+        return explicit
+    preset = get_llm_provider(str(getattr(config, "llm_provider", "") or ""))
+    return str(preset.base_url or "") if preset is not None else ""
+
+
 async def _entry_headers(entry: AIModelEntry) -> dict[str, str]:
-    """按目录条目所属 provider 的运行时凭证生成鉴权头，失败则拒绝调用。"""
+    """按目录条目所属 provider 与同源边界生成鉴权头；严禁将主凭据发往非同源外部地址。"""
     from app.ai.credentials import resolve_credential_provider
     from app.ai.runtime import current
 
     config = current()
+    proto = _entry_protocol(entry)
+    target_base = _entry_base_url(entry)
     meta = entry.meta if isinstance(entry.meta, Mapping) else {}
-    provider = resolve_credential_provider(config)
-    headers = dict(getattr(config, "llm_custom_headers", None) or {})
-    headers.update(await provider.get_headers(_entry_protocol(entry)))
-    # classifier/image 的密钥与条目绑定：仅从 secret_ref 指向的环境变量读取，
-    # 目录本身永不存明文（写入侧已剥离 api_key）。
-    secret_ref = str(meta.get("secret_ref") or "").strip()
-    if secret_ref.startswith("env:"):
-        env_name = secret_ref[4:].strip()
+    headers: dict[str, str] = {}
+
+    profile_id = str(meta.get("profile_id") or "").strip()
+    matched_profile = None
+    if profile_id:
+        matched_profile = next(
+            (
+                p
+                for p in (getattr(config, "llm_profiles", ()) or ())
+                if getattr(p, "id", "") == profile_id
+            ),
+            None,
+        )
+
+    inherit_primary = False
+    if entry.provider_id == getattr(config, "llm_provider", ""):
+        primary_base = _primary_base_url_for_config(config)
+        if primary_base and _same_origin_and_prefix(target_base, primary_base):
+            inherit_primary = True
+    if not inherit_primary and matched_profile is not None:
+        prof_provider = getattr(matched_profile, "provider", "")
+        prof_base = str(getattr(matched_profile, "base_url", "") or "").strip()
+        if not prof_base:
+            prof_preset = get_llm_provider(prof_provider)
+            prof_base = str(prof_preset.base_url or "") if prof_preset is not None else ""
+        if (
+            prof_provider == entry.provider_id
+            and prof_base
+            and _same_origin_and_prefix(target_base, prof_base)
+        ):
+            inherit_primary = True
+
+    if inherit_primary:
+        headers = dict(getattr(config, "llm_custom_headers", None) or {})
+        provider = resolve_credential_provider(config)
+        headers = apply_auth_headers(headers, await provider.get_headers(proto))
+
+    # secret_ref 显式覆盖/注入鉴权头：必须通过格式与环境变量白名单双重校验
+    raw_secret_ref = meta.get("secret_ref")
+    if raw_secret_ref is not None and str(raw_secret_ref).strip():
+        validated_ref = _validate_secret_ref(raw_secret_ref)
+        env_name = validated_ref[4:] if validated_ref else ""
         env_key = os.environ.get(env_name, "").strip() if env_name else ""
         if env_key:
-            headers["Authorization"] = f"Bearer {env_key}"
+            headers = apply_auth_headers(headers, {"Authorization": f"Bearer {env_key}"})
     return headers
 
 
 def _entry_base_url(entry: AIModelEntry) -> str:
-    """解析条目调用端点：meta.base_url → profile.base_url → provider 预设 → 全局配置。"""
+    """解析并强制校验条目端点（禁止空地址、内嵌账密、私网/元数据 IP 等 SSRF 地址）。"""
     from app.ai.runtime import current
+    from app.services.ai_settings_service import _validate_base_url
 
     meta = entry.meta if isinstance(entry.meta, Mapping) else {}
-    base = str(meta.get("base_url") or "").strip()
-    if base:
-        return base.rstrip("/")
     config = current()
-    profile_id = str(meta.get("profile_id") or "").strip()
-    if profile_id:
-        for profile in getattr(config, "llm_profiles", ()) or ():
-            if getattr(profile, "id", "") == profile_id and getattr(profile, "base_url", ""):
-                return str(profile.base_url).rstrip("/")
-    preset = get_llm_provider(entry.provider_id)
-    if preset is not None and preset.base_url:
-        return preset.base_url.rstrip("/")
-    return str(getattr(config, "llm_base_url", "") or "").rstrip("/")
+    candidate = str(meta.get("base_url") or "").strip()
+    if not candidate:
+        profile_id = str(meta.get("profile_id") or "").strip()
+        if profile_id:
+            for profile in getattr(config, "llm_profiles", ()) or ():
+                if getattr(profile, "id", "") == profile_id and getattr(profile, "base_url", ""):
+                    candidate = str(profile.base_url).strip()
+                    break
+    if not candidate:
+        preset = get_llm_provider(entry.provider_id)
+        if preset is not None and preset.base_url:
+            candidate = preset.base_url.strip()
+    if not candidate and entry.provider_id == getattr(config, "llm_provider", ""):
+        candidate = str(getattr(config, "llm_base_url", "") or "").strip()
+    return _validate_base_url(candidate, allow_empty=False)
 
 
 def _upstream_error(status_code: int, body: str, *, label: str) -> AppError:
@@ -975,6 +1205,128 @@ def _upstream_error(status_code: int, body: str, *, label: str) -> AppError:
         f"{label} 上游调用失败（HTTP {status_code}）：{detail}",
         {"status": status_code, "body": detail},
     )
+
+
+async def _post_json_bounded(
+    client: Any,
+    url: str,
+    *,
+    headers: dict[str, str],
+    json_payload: dict[str, Any],
+    timeout_s: float,
+    max_bytes: int,
+    label: str,
+) -> tuple[int, dict[str, Any]]:
+    """发起 POST 请求并强制限制响应体积与超时，兼容生产 httpx 与测试桩客户端。"""
+    stream_fn = getattr(client, "stream", None)
+    if callable(stream_fn):
+        async with client.stream(
+            "POST", url, headers=headers, json=json_payload, timeout=timeout_s
+        ) as resp:
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in resp.aiter_bytes():
+                total += len(chunk)
+                if total > max_bytes:
+                    raise AppError(
+                        502,
+                        f"{label}_response_too_large",
+                        f"{label} 上游响应超过体积上限（{max_bytes} 字节）",
+                    )
+                chunks.append(chunk)
+            raw_bytes = b"".join(chunks)
+            raw_text = raw_bytes.decode("utf-8", errors="replace")
+            if resp.status_code >= 400:
+                raise _upstream_error(resp.status_code, raw_text, label=label)
+            try:
+                parsed = json.loads(raw_text)
+            except ValueError as exc:
+                raise AppError(
+                    502, f"{label}_bad_response", f"{label} 上游返回了非法 JSON"
+                ) from exc
+            if not isinstance(parsed, Mapping):
+                raise AppError(502, f"{label}_bad_response", f"{label} 上游返回了非对象 JSON")
+            return resp.status_code, dict(parsed)
+
+    post_kwargs: dict[str, Any] = {"headers": headers, "json": json_payload}
+    try:
+        if "timeout" in inspect.signature(client.post).parameters:
+            post_kwargs["timeout"] = timeout_s
+    except (TypeError, ValueError):
+        pass
+    response = await client.post(url, **post_kwargs)
+    raw_content = getattr(response, "content", None)
+    if isinstance(raw_content, (bytes, bytearray)) and len(raw_content) > max_bytes:
+        raise AppError(
+            502,
+            f"{label}_response_too_large",
+            f"{label} 上游响应超过体积上限（{max_bytes} 字节）",
+        )
+    raw_text = str(getattr(response, "text", "") or "")
+    if len(raw_text.encode("utf-8", errors="ignore")) > max_bytes:
+        raise AppError(
+            502,
+            f"{label}_response_too_large",
+            f"{label} 上游响应超过体积上限（{max_bytes} 字节）",
+        )
+    if response.status_code >= 400:
+        raise _upstream_error(response.status_code, raw_text, label=label)
+    try:
+        parsed = response.json()
+    except ValueError as exc:
+        raise AppError(502, f"{label}_bad_response", f"{label} 上游返回了非法 JSON") from exc
+    if not isinstance(parsed, Mapping):
+        raise AppError(502, f"{label}_bad_response", f"{label} 上游返回了非对象 JSON")
+    if len(json.dumps(parsed, ensure_ascii=False).encode("utf-8")) > max_bytes:
+        raise AppError(
+            502,
+            f"{label}_response_too_large",
+            f"{label} 上游响应超过体积上限（{max_bytes} 字节）",
+        )
+    return response.status_code, dict(parsed)
+
+
+def _validate_returned_image_url(raw_url: Any) -> str:
+    """仅允许返回公网 https 图片地址，阻断 javascript:/data:/私网与元数据 SSRF。"""
+    url = str(raw_url or "").strip()
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if parsed.scheme.lower() != "https" or not host or parsed.username or parsed.password:
+        raise AppError(502, "image_bad_response", "image 上游返回了不安全的图片 URL")
+    if (
+        host == "localhost"
+        or host.endswith(".localhost")
+        or host.endswith(".local")
+        or host.endswith(".internal")
+    ):
+        raise AppError(502, "image_bad_response", "image 上游返回了内网图片 URL")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and not ip.is_global:
+        raise AppError(502, "image_bad_response", "image 上游返回了非公网 IP 图片 URL")
+    return url
+
+
+def _validate_image_b64(raw_b64: Any) -> str:
+    """校验返回 Base64 字符串合法性及 PNG/JPEG/GIF/WEBP 文件魔数。"""
+    text = str(raw_b64 or "").strip()
+    if not text or len(text) > 28 * 1024 * 1024:
+        raise AppError(502, "image_bad_response", "image 上游返回了空或超长的图片数据")
+    try:
+        decoded = base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise AppError(502, "image_bad_response", "image 上游返回了非法的 Base64 图片数据") from exc
+    if len(decoded) > _IMAGE_MAX_RESPONSE_BYTES:
+        raise AppError(502, "image_bad_response", "image 解码体积超过上限")
+    is_png = decoded.startswith(b"\x89PNG\r\n\x1a\n")
+    is_jpeg = decoded.startswith(b"\xff\xd8\xff")
+    is_gif = decoded.startswith((b"GIF87a", b"GIF89a"))
+    is_webp = len(decoded) >= 12 and decoded[:4] == b"RIFF" and decoded[8:12] == b"WEBP"
+    if not (is_png or is_jpeg or is_gif or is_webp):
+        raise AppError(502, "image_bad_response", "image 上游返回了非支持图片格式的字节流")
+    return text
 
 
 async def classify(
@@ -992,15 +1344,46 @@ async def classify(
     """
     if not isinstance(text, str) or not text.strip():
         raise AppError(400, "classify_text_required", "classify 需要非空文本")
+    if len(text) > _MAX_CLASSIFY_TEXT_CHARS:
+        raise AppError(
+            400,
+            "classify_text_too_long",
+            f"classify 文本长度超出上限（最大 {_MAX_CLASSIFY_TEXT_CHARS} 字符）",
+        )
     cleaned_labels = [str(label).strip() for label in labels if str(label or "").strip()]
     if not cleaned_labels:
         raise AppError(400, "classify_labels_required", "classify 需要至少一个候选标签")
+    if len(cleaned_labels) > _MAX_CLASSIFY_LABELS:
+        raise AppError(
+            400,
+            "classify_too_many_labels",
+            f"classify 候选标签数量超出上限（最大 {_MAX_CLASSIFY_LABELS} 个）",
+        )
+    if any(len(lbl) > _MAX_CLASSIFY_LABEL_CHARS for lbl in cleaned_labels):
+        raise AppError(
+            400,
+            "classify_label_too_long",
+            f"classify 单个标签长度超出上限（最大 {_MAX_CLASSIFY_LABEL_CHARS} 字符）",
+        )
 
     entry = await _resolve_modality_entry(
         db, "classifier", provider_id=provider_id, model_id=model_id
     )
     _check_runtime_protocol(entry)
     meta = entry.meta if isinstance(entry.meta, Mapping) else {}
+    raw_max_labels = meta.get("max_labels")
+    if (
+        isinstance(raw_max_labels, int)
+        and not isinstance(raw_max_labels, bool)
+        and raw_max_labels > 0
+    ):
+        if len(cleaned_labels) > raw_max_labels:
+            raise AppError(
+                400,
+                "classify_too_many_labels",
+                f"候选标签数超过该模型上限（最大 {raw_max_labels} 个）",
+            )
+
     instructions = (
         "你是文本分类器。只输出一个 JSON 对象，形如 "
         '{"label": "<标签>", "confidence": 0到1之间的数值}。'
@@ -1014,21 +1397,27 @@ async def classify(
         ],
         "response_format": {"type": "json_object"},
         "temperature": 0,
+        "max_tokens": 256,
     }
+    target_url = f"{_entry_base_url(entry)}/chat/completions"
+    headers = await _entry_headers(entry)
     client = get_http_client()
     try:
-        response = await client.post(
-            f"{_entry_base_url(entry)}/chat/completions",
-            headers=await _entry_headers(entry),
-            json=payload,
+        _, data = await _post_json_bounded(
+            client,
+            target_url,
+            headers=headers,
+            json_payload=payload,
+            timeout_s=_CLASSIFY_TIMEOUT_S,
+            max_bytes=_CLASSIFY_MAX_RESPONSE_BYTES,
+            label="classify",
         )
+    except AppError:
+        raise
     except Exception as exc:  # 网络错误统一脱敏：裸 token 与代理账密均不得外泄
         raise AppError(502, "classify_upstream_error", redact_secrets(str(exc))[:300]) from exc
-    if response.status_code >= 400:
-        raise _upstream_error(response.status_code, response.text, label="classify")
 
     try:
-        data = response.json()
         content = data["choices"][0]["message"]["content"]
         result = json.loads(content) if isinstance(content, str) else content
     except (ValueError, KeyError, IndexError, TypeError) as exc:
@@ -1059,38 +1448,81 @@ async def classify(
 async def generate_image(
     db: AsyncSession,
     prompt: str,
+    *,
+    provider_id: str | None = None,
+    model_id: str | None = None,
     **opts: Any,
 ) -> dict[str, Any]:
     """按目录中的 image 模型生成图片，返回 ``{url|b64, meta}``。
 
     仅支持 OpenAI 兼容 ``POST /images/generations``（其他协议画像明确 501）；
-    ``size`` / ``quality`` / ``n`` 等参数由调用方经 ``opts`` 传入，未配置 image 模型时抛 503。
+    ``size`` / ``quality`` / ``n`` 等参数受白名单约束，未配置 image 模型时抛 503。
     """
     if not isinstance(prompt, str) or not prompt.strip():
         raise AppError(400, "image_prompt_required", "generate_image 需要非空 prompt")
+    if len(prompt) > _MAX_IMAGE_PROMPT_CHARS:
+        raise AppError(
+            400,
+            "image_prompt_too_long",
+            f"generate_image prompt 超过上限（最大 {_MAX_IMAGE_PROMPT_CHARS} 字符）",
+        )
 
-    entry = await _resolve_modality_entry(db, "image")
+    entry = await _resolve_modality_entry(db, "image", provider_id=provider_id, model_id=model_id)
     _check_runtime_protocol(entry)
     meta = entry.meta if isinstance(entry.meta, Mapping) else {}
     payload: dict[str, Any] = {"model": entry.model_id, "prompt": prompt}
-    for key in ("size", "quality", "n", "style", "response_format"):
-        if key in opts and opts[key] is not None:
-            payload[key] = opts[key]
 
+    if "n" in opts and opts["n"] is not None:
+        raw_n = opts["n"]
+        if isinstance(raw_n, bool) or not isinstance(raw_n, int) or not (1 <= raw_n <= 4):
+            raise AppError(400, "invalid_image_option", "参数 n 必须为 1 到 4 的整数")
+        payload["n"] = raw_n
+    if "size" in opts and opts["size"] is not None:
+        size = str(opts["size"]).strip()
+        extra_sizes = {
+            str(s).strip() for s in (meta.get("supported_sizes") or ()) if str(s or "").strip()
+        }
+        if size not in (_IMAGE_ALLOWED_SIZES | extra_sizes):
+            raise AppError(400, "invalid_image_option", f"不支持的图片尺寸：{size}")
+        payload["size"] = size
+    if "quality" in opts and opts["quality"] is not None:
+        quality = str(opts["quality"]).strip()
+        extra_qualities = {
+            str(q).strip() for q in (meta.get("supported_qualities") or ()) if str(q or "").strip()
+        }
+        if quality not in (_IMAGE_ALLOWED_QUALITIES | extra_qualities):
+            raise AppError(400, "invalid_image_option", f"不支持的图片质量：{quality}")
+        payload["quality"] = quality
+    if "style" in opts and opts["style"] is not None:
+        style = str(opts["style"]).strip()
+        if style not in _IMAGE_ALLOWED_STYLES:
+            raise AppError(400, "invalid_image_option", f"不支持的图片风格：{style}")
+        payload["style"] = style
+    if "response_format" in opts and opts["response_format"] is not None:
+        fmt = str(opts["response_format"]).strip()
+        if fmt not in _IMAGE_ALLOWED_RESPONSE_FORMATS:
+            raise AppError(400, "invalid_image_option", f"不支持的返回格式：{fmt}")
+        payload["response_format"] = fmt
+
+    target_url = f"{_entry_base_url(entry)}/images/generations"
+    headers = await _entry_headers(entry)
     client = get_http_client()
     try:
-        response = await client.post(
-            f"{_entry_base_url(entry)}/images/generations",
-            headers=await _entry_headers(entry),
-            json=payload,
+        _, data = await _post_json_bounded(
+            client,
+            target_url,
+            headers=headers,
+            json_payload=payload,
+            timeout_s=_IMAGE_TIMEOUT_S,
+            max_bytes=_IMAGE_MAX_RESPONSE_BYTES,
+            label="image",
         )
+    except AppError:
+        raise
     except Exception as exc:
         raise AppError(502, "image_upstream_error", redact_secrets(str(exc))[:300]) from exc
-    if response.status_code >= 400:
-        raise _upstream_error(response.status_code, response.text, label="image")
 
     try:
-        data = response.json()
         item = data["data"][0]
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise AppError(502, "image_bad_response", "image 上游返回了非预期结构") from exc
@@ -1106,9 +1538,9 @@ async def generate_image(
         }
     }
     if item.get("url"):
-        result["url"] = str(item["url"])
+        result["url"] = _validate_returned_image_url(item["url"])
     elif item.get("b64_json"):
-        result["b64"] = str(item["b64_json"])
+        result["b64"] = _validate_image_b64(item["b64_json"])
     else:
         raise AppError(502, "image_bad_response", "image 上游未返回 url 或 b64_json")
     if isinstance(data, Mapping) and data.get("created") is not None:

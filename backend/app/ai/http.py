@@ -31,10 +31,9 @@ DEFAULT_MAX_RETRY_DELAY_S = 60.0
 
 # 匹配 URL userinfo 段（scheme:// 与 @ 之间的账密）；用户名允许为空
 # （如 ``http://:pass@host``），统一替换为 ``***@`` 保留主机可读性。
-# 使用固定宽度 lookbehind 锚定 ``://``：旧写法把 scheme 前缀放进正则，对不含
-# ``://`` 的长字母串会在每个起始位置回溯扫描整段，退化为 O(n²)
-# （128 KB 需十余秒）；lookbehind 版本对 2 MiB 文本约 15ms。
-URL_USERINFO_RE = re.compile(r"(?i)(?<=://)(?:[^/\s:@]*:[^/\s@]*|[^/\s:@]+)@")
+# 仅在同 authority 字符集内贪婪匹配至最后一个 ``@``，防止密码含未编码 ``@``
+# （如 ``user:p@ss@host``）时部分外泄，且不跨 ``/ ? # " ' < >`` 误吞后续内容。
+URL_USERINFO_RE = re.compile(r"(?<=://)[^/\s?#\"'<>]+@")
 _VALID_PROXY_SCHEMES = frozenset({"http", "https", "socks5", "socks5h"})
 
 # Anthropic 1h 缓存断点对应的官方 beta 标记；第三方兼容代理可能因未知 beta 报错，

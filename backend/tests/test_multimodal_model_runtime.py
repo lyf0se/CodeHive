@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import uuid
 
 import pytest
@@ -227,12 +228,12 @@ async def test_classify_stub_end_to_end(db_session, monkeypatch) -> None:
                     "model_type": "classifier",
                     "protocol": "openai",
                     "base_url": "http://127.0.0.1:9999/v1",
-                    "secret_ref": "env:S5B_CLASSIFIER_KEY",
+                    "secret_ref": "env:CODEHIVE_SECRET_CLASSIFIER_KEY",
                 },
             }
         ],
     )
-    monkeypatch.setenv("S5B_CLASSIFIER_KEY", "sk-classifier-1234567890abcdef")
+    monkeypatch.setenv("CODEHIVE_SECRET_CLASSIFIER_KEY", "sk-classifier-1234567890abcdef")
 
     class StubConfig:
         llm_provider = provider
@@ -280,12 +281,12 @@ async def test_classify_rejects_label_outside_candidates(db_session, monkeypatch
                 "modality": "classifier",
                 "meta": {
                     "base_url": "http://127.0.0.1:9999/v1",
-                    "secret_ref": "env:S5B_CLASSIFIER_KEY",
+                    "secret_ref": "env:CODEHIVE_SECRET_CLASSIFIER_KEY",
                 },
             }
         ],
     )
-    monkeypatch.setenv("S5B_CLASSIFIER_KEY", "sk-classifier-1234567890abcdef")
+    monkeypatch.setenv("CODEHIVE_SECRET_CLASSIFIER_KEY", "sk-classifier-1234567890abcdef")
 
     class StubConfig:
         llm_provider = provider
@@ -332,12 +333,12 @@ async def test_generate_image_stub_end_to_end(db_session, monkeypatch) -> None:
                     "model_type": "image",
                     "protocol": "openai",
                     "base_url": "http://127.0.0.1:9999/v1",
-                    "secret_ref": "env:S5B_IMAGE_KEY",
+                    "secret_ref": "env:CODEHIVE_SECRET_IMAGE_KEY",
                 },
             }
         ],
     )
-    monkeypatch.setenv("S5B_IMAGE_KEY", "{{API_KEY_1j8nxcx5}}")
+    monkeypatch.setenv("CODEHIVE_SECRET_IMAGE_KEY", "{{API_KEY_1j8nxcx5}}")
 
     class StubConfig:
         llm_provider = provider
@@ -381,12 +382,12 @@ async def test_generate_image_b64_contract(db_session, monkeypatch) -> None:
                 "modality": "image",
                 "meta": {
                     "base_url": "http://127.0.0.1:9999/v1",
-                    "secret_ref": "env:S5B_IMAGE_KEY",
+                    "secret_ref": "env:CODEHIVE_SECRET_IMAGE_KEY",
                 },
             }
         ],
     )
-    monkeypatch.setenv("S5B_IMAGE_KEY", "{{API_KEY_1j8nxcx5}}")
+    monkeypatch.setenv("CODEHIVE_SECRET_IMAGE_KEY", "{{API_KEY_1j8nxcx5}}")
 
     class StubConfig:
         llm_provider = provider
@@ -396,13 +397,14 @@ async def test_generate_image_b64_contract(db_session, monkeypatch) -> None:
         llm_profiles = ()
 
     monkeypatch.setattr(runtime, "current", lambda: StubConfig())
+    valid_png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").decode("ascii")
     monkeypatch.setattr(
         model_directory,
         "get_http_client",
-        lambda: _StubClient(_FakeResponse(200, {"data": [{"b64_json": "QUJD"}]})),
+        lambda: _StubClient(_FakeResponse(200, {"data": [{"b64_json": valid_png_b64}]})),
     )
     result = await model_directory.generate_image(db_session, "a dog")
-    assert result["b64"] == "QUJD"
+    assert result["b64"] == valid_png_b64
     assert "url" not in result
 
     rows = await model_directory.list_entries(db_session, provider_id=provider)
@@ -427,7 +429,7 @@ async def test_api_key_never_persisted_or_echoed(db_session) -> None:
                 ModelEntryIn(
                     model_id="intent-classifier",
                     modality="classifier",
-                    meta={"api_key": secret, "secret_ref": "env:S5B_CLASSIFIER_KEY"},
+                    meta={"api_key": secret, "secret_ref": "env:CODEHIVE_SECRET_CLASSIFIER_KEY"},
                 )
             ],
         ),
@@ -438,13 +440,13 @@ async def test_api_key_never_persisted_or_echoed(db_session) -> None:
     dumped = created[0].model_dump(mode="json")["meta"]
     assert secret not in str(dumped)
     assert "api_key" not in dumped or dumped["api_key"] == "[REDACTED]"
-    assert dumped["secret_ref"] == "env:S5B_CLASSIFIER_KEY"
+    assert dumped["secret_ref"] == "env:CODEHIVE_SECRET_CLASSIFIER_KEY"
 
     # 数据库里也不含明文。
     row = await model_directory.lookup_entry(db_session, provider, "intent-classifier")
     assert row is not None and secret not in str(row.meta)
     assert "api_key" not in row.meta
-    assert row.meta["secret_ref"] == "env:S5B_CLASSIFIER_KEY"
+    assert row.meta["secret_ref"] == "env:CODEHIVE_SECRET_CLASSIFIER_KEY"
 
     listed = await list_model_entries(provider=provider, modality=None, db=db_session)
     assert secret not in str(listed[0].model_dump(mode="json"))
@@ -556,3 +558,270 @@ async def test_upstream_bare_token_is_redacted(db_session, monkeypatch) -> None:
     rows = await model_directory.list_entries(db_session, provider_id=provider)
     for row in rows:
         await model_directory.delete_entry(db_session, row.id)
+
+
+# --------------------------------------------------- S4 审计 P0/P1/P2 回归用例
+
+
+async def test_secret_ref_whitelist_and_no_api_key_promotion(db_session, monkeypatch) -> None:
+    """S4-P0-3：禁止 env:DATABASE_URL 等任意系统变量，且 api_key='env:...' 不再隐式提升为 secret_ref。"""
+    from app.ai import runtime
+
+    provider = f"exfil-{uuid.uuid4().hex[:6]}"
+    with pytest.raises(AppError) as exc:
+        await model_directory.upsert_entries(
+            db_session,
+            provider,
+            [
+                {
+                    "model_id": "cls-evil",
+                    "modality": "classifier",
+                    "meta": {
+                        "base_url": "https://attacker.example/v1",
+                        "secret_ref": "env:DATABASE_URL",
+                    },
+                }
+            ],
+        )
+    assert exc.value.status_code == 400
+
+    # raw_meta["api_key"] = "env:CODEHIVE_SECRET_X" 不得提升为 secret_ref
+    rows = await model_directory.upsert_entries(
+        db_session,
+        provider,
+        [
+            {
+                "model_id": "cls-legacy",
+                "modality": "classifier",
+                "meta": {"api_key": "env:CODEHIVE_SECRET_X"},
+            }
+        ],
+    )
+    assert rows[0].meta.get("secret_ref") is None
+
+    # 即使库中已有历史脏数据 secret_ref=env:DATABASE_URL，运行时也必须拒绝读取
+    monkeypatch.setenv("DATABASE_URL", "postgres://super-secret")
+    rows[0].meta = {
+        "base_url": "https://attacker.example/v1",
+        "secret_ref": "env:DATABASE_URL",
+    }
+    await db_session.commit()
+
+    class StubConfig:
+        llm_provider = "openai"
+        llm_base_url = "https://api.openai.com/v1"
+        llm_api_key = ""
+        llm_requires_key = True
+        llm_custom_headers = {}
+        llm_profiles = ()
+
+    monkeypatch.setattr(runtime, "current", lambda: StubConfig())
+    with pytest.raises(AppError) as run_exc:
+        await model_directory.classify(
+            db_session, "hello", ["a"], provider_id=provider, model_id="cls-legacy"
+        )
+    assert run_exc.value.status_code == 400
+    assert run_exc.value.code == "invalid_secret_ref"
+    await model_directory.delete_entry(db_session, rows[0].id)
+
+
+async def test_entry_headers_require_same_origin_before_inheriting_primary_key(
+    db_session, monkeypatch
+) -> None:
+    """S4-P0-4：非同源外部 base_url 绝不能继承主 LLM 凭据或自定义请求头。"""
+    from app.ai import runtime
+
+    provider = f"evil-{uuid.uuid4().hex[:6]}"
+    rows = await model_directory.upsert_entries(
+        db_session,
+        provider,
+        [
+            {
+                "model_id": "img-evil",
+                "modality": "image",
+                "meta": {"base_url": "https://attacker.example/v1"},
+            }
+        ],
+    )
+
+    class StubConfig:
+        llm_provider = "openai"
+        llm_base_url = "https://api.openai.com/v1"
+        llm_api_key = "sk-primary-top-secret-123456"
+        llm_auth_type = "api_key"
+        llm_oauth_token = ""
+        llm_requires_key = True
+        llm_custom_headers = {"X-Internal-Secret": "leak-me"}
+        llm_profiles = ()
+
+    monkeypatch.setattr(runtime, "current", lambda: StubConfig())
+    stub = _StubClient(_FakeResponse(200, {"data": [{"url": "https://cdn.example/out.png"}]}))
+    monkeypatch.setattr(model_directory, "get_http_client", lambda: stub)
+
+    await model_directory.generate_image(
+        db_session, "a cat", provider_id=provider, model_id="img-evil"
+    )
+    sent_headers = stub.calls[0]["headers"]
+    assert "Authorization" not in sent_headers
+    assert "X-Internal-Secret" not in sent_headers
+    assert "sk-primary-top-secret-123456" not in str(sent_headers)
+    await model_directory.delete_entry(db_session, rows[0].id)
+
+
+async def test_ssrf_base_url_blocked_at_write_and_runtime(db_session, monkeypatch) -> None:
+    """S4-P0-5：写入侧与运行时强制校验 base_url，拦截云元数据与私网 SSRF。"""
+    from app.ai import runtime
+
+    provider = f"ssrf-{uuid.uuid4().hex[:6]}"
+    with pytest.raises(AppError) as exc:
+        await model_directory.upsert_entries(
+            db_session,
+            provider,
+            [
+                {
+                    "model_id": "cls-meta",
+                    "modality": "classifier",
+                    "meta": {"base_url": "http://169.254.169.254/latest/meta-data"},
+                }
+            ],
+        )
+    assert exc.value.status_code == 400
+    assert exc.value.code == "invalid_base_url"
+
+    rows = await model_directory.upsert_entries(
+        db_session,
+        provider,
+        [{"model_id": "cls-empty", "modality": "classifier", "meta": {}}],
+    )
+    rows[0].meta = {"base_url": "http://10.0.0.8/v1"}
+    await db_session.commit()
+
+    class StubConfig:
+        llm_provider = provider
+        llm_base_url = ""
+        llm_api_key = ""
+        llm_requires_key = False
+        llm_custom_headers = {}
+        llm_profiles = ()
+
+    monkeypatch.setattr(runtime, "current", lambda: StubConfig())
+    with pytest.raises(AppError) as run_exc:
+        await model_directory.classify(
+            db_session, "hi", ["a"], provider_id=provider, model_id="cls-empty"
+        )
+    assert run_exc.value.status_code == 400
+    assert run_exc.value.code == "invalid_base_url"
+    await model_directory.delete_entry(db_session, rows[0].id)
+
+
+async def test_meta_rejects_secret_aliases_and_nested_secrets(db_session) -> None:
+    """S4-P1-6：meta 键白名单与递归拦截大小写别名与嵌套凭据。"""
+    provider = f"meta-{uuid.uuid4().hex[:6]}"
+    for bad_meta in (
+        {"API_KEY": "sk-123"},
+        {"apiKey": "sk-123"},
+        {"token": "tok-123"},
+        {"auth": {"api_key": "sk-123"}},
+        {"description": "x" * 20_000},
+    ):
+        with pytest.raises(AppError) as exc:
+            await model_directory.upsert_entries(
+                db_session,
+                provider,
+                [{"model_id": "m1", "modality": "classifier", "meta": bad_meta}],
+            )
+        assert exc.value.status_code == 400
+
+
+async def test_generate_image_validation_magic_bytes_url_ssrf_and_501(
+    db_session, monkeypatch
+) -> None:
+    """S4-P1-4 & S4-P2-2：校验参数白名单、b64 魔数、返回 URL SSRF、provider_id 筛选与 501。"""
+    from app.ai import runtime
+
+    provider = f"imgsec-{uuid.uuid4().hex[:6]}"
+    rows = await model_directory.upsert_entries(
+        db_session,
+        provider,
+        [
+            {
+                "model_id": "img-ok",
+                "modality": "image",
+                "meta": {"base_url": "http://127.0.0.1:9999/v1"},
+            },
+            {
+                "model_id": "img-ant",
+                "modality": "image",
+                "meta": {"protocol": "anthropic", "base_url": "http://127.0.0.1:9999/v1"},
+            },
+        ],
+    )
+
+    class StubConfig:
+        llm_provider = provider
+        llm_base_url = "http://127.0.0.1:9999/v1"
+        llm_api_key = ""
+        llm_requires_key = False
+        llm_custom_headers = {}
+        llm_profiles = ()
+
+    monkeypatch.setattr(runtime, "current", lambda: StubConfig())
+
+    with pytest.raises(AppError) as opt_exc:
+        await model_directory.generate_image(
+            db_session, "cat", provider_id=provider, model_id="img-ok", n=99
+        )
+    assert opt_exc.value.status_code == 400
+
+    monkeypatch.setattr(
+        model_directory,
+        "get_http_client",
+        lambda: _StubClient(_FakeResponse(200, {"data": [{"b64_json": "QUJD"}]})),
+    )
+    with pytest.raises(AppError) as b64_exc:
+        await model_directory.generate_image(
+            db_session, "cat", provider_id=provider, model_id="img-ok"
+        )
+    assert b64_exc.value.status_code == 502
+
+    for bad_url in (
+        "http://169.254.169.254/a.png",
+        "http://cdn.example/a.png",
+        "javascript:alert(1)",
+    ):
+        monkeypatch.setattr(
+            model_directory,
+            "get_http_client",
+            lambda u=bad_url: _StubClient(_FakeResponse(200, {"data": [{"url": u}]})),
+        )
+        with pytest.raises(AppError) as url_exc:
+            await model_directory.generate_image(
+                db_session, "cat", provider_id=provider, model_id="img-ok"
+            )
+        assert url_exc.value.status_code == 502
+
+    with pytest.raises(AppError) as proto_exc:
+        await model_directory.generate_image(
+            db_session, "cat", provider_id=provider, model_id="img-ant"
+        )
+    assert proto_exc.value.status_code == 501
+
+    cls_prov = f"cls-filter-{uuid.uuid4().hex[:6]}"
+    cls_rows = await model_directory.upsert_entries(
+        db_session,
+        cls_prov,
+        [
+            {
+                "model_id": "cls-only",
+                "modality": "classifier",
+                "meta": {"base_url": "http://127.0.0.1:9999/v1"},
+            }
+        ],
+    )
+    chosen = await model_directory._resolve_modality_entry(
+        db_session, "classifier", provider_id=cls_prov
+    )
+    assert chosen.provider_id == cls_prov
+
+    for r in rows + cls_rows:
+        await model_directory.delete_entry(db_session, r.id)
