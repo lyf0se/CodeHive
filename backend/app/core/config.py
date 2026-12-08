@@ -4,8 +4,11 @@ import asyncio
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
+import threading
+import time
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
@@ -142,9 +145,12 @@ def _allowed_command_names(env: Mapping[str, str]) -> frozenset[str]:
 
 
 def _is_executable_allowed(exe: str, allowlist: frozenset[str]) -> bool:
-    name = Path(exe).name.strip().lower()
-    if not name:
+    raw = exe.strip()
+    if not raw or "/" in raw or "\\" in raw or ":" in raw:
         return False
+    if Path(raw).name != raw:
+        return False
+    name = raw.lower()
     stem = Path(name).stem.lower() if os.name == "nt" else name
     return name in allowlist or stem in allowlist
 
@@ -177,6 +183,12 @@ def _run_config_command(
     if not _is_executable_allowed(argv[0], _allowed_command_names(env)):
         return "", "command_not_allowed"
 
+    minimal_env = _minimal_command_env(env)
+    resolved_exe = shutil.which(argv[0], path=minimal_env.get("PATH"))
+    if not resolved_exe:
+        return "", "command_failed"
+    argv[0] = resolved_exe
+
     creationflags = 0
     start_new_session = False
     if os.name == "nt":
@@ -187,7 +199,7 @@ def _run_config_command(
         proc: subprocess.Popen[bytes] = subprocess.Popen(
             argv,
             shell=False,
-            env=_minimal_command_env(env),
+            env=minimal_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             creationflags=creationflags,
@@ -195,20 +207,68 @@ def _run_config_command(
         )
     except OSError:
         return "", "command_failed"
+
+    buf = bytearray()
+    too_large = False
+    read_done = threading.Event()
+
+    def _drain_stdout() -> None:
+        nonlocal too_large
+        pipe = proc.stdout
+        if pipe is None:
+            read_done.set()
+            return
+        try:
+            while len(buf) <= max_stdout_bytes:
+                chunk = pipe.read(min(4096, max_stdout_bytes + 1 - len(buf)))
+                if not chunk:
+                    break
+                buf.extend(chunk)
+            if len(buf) > max_stdout_bytes:
+                too_large = True
+        except OSError:
+            pass
+        finally:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+            read_done.set()
+
+    reader = threading.Thread(target=_drain_stdout, daemon=True)
+    reader.start()
+    deadline = time.monotonic() + timeout
+    while not read_done.is_set():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or too_large:
+            break
+        read_done.wait(timeout=min(0.05, remaining))
+
+    if too_large or len(buf) > max_stdout_bytes:
+        _terminate_process_tree(proc)  # type: ignore[arg-type]
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+        reader.join(timeout=1.0)
+        return "", "command_output_too_large"
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 and proc.poll() is None:
+        _terminate_process_tree(proc)  # type: ignore[arg-type]
+        reader.join(timeout=1.0)
+        return "", "command_timeout"
     try:
-        raw_stdout, _ = proc.communicate(timeout=timeout)
+        proc.wait(timeout=max(0.01, remaining))
     except subprocess.TimeoutExpired:
         _terminate_process_tree(proc)  # type: ignore[arg-type]
-        try:
-            proc.communicate(timeout=1.0)
-        except (subprocess.SubprocessError, OSError):
-            pass
+        reader.join(timeout=1.0)
         return "", "command_timeout"
-    if len(raw_stdout or b"") > max_stdout_bytes:
-        return "", "command_output_too_large"
+    reader.join(timeout=0.5)
     if proc.returncode != 0:
         return "", "command_failed"
-    return (raw_stdout or b"").decode("utf-8", errors="replace").strip(), None
+    return bytes(buf).decode("utf-8", errors="replace").strip(), None
 
 
 def _env_var_allowed(
@@ -276,7 +336,11 @@ def resolve_config_value(
     issues: list[ConfigIssue] = []
     stripped = value.lstrip()
     if stripped.startswith("\\!"):
-        return ConfigResolution(value.replace("\\!", "!", 1), ())
+        unescaped = value.replace("\\!", "!", 1)
+        resolved_escaped = _resolve_variables(
+            unescaped, field=field, environ=env, issues=issues, allowed_env=allowed_env
+        )
+        return ConfigResolution(resolved_escaped, tuple(issues))
     if stripped.startswith("!"):
         # 命令原文可能内嵌密钥，诊断只记录类别标记；返回值语义保持不变。
         expression = CONFIG_COMMAND_EXPRESSION_MASK

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Any, Literal
 
@@ -13,6 +14,48 @@ from pydantic import (
 )
 
 from app.ai.capabilities import ThinkingLevel
+from app.ai.runtime import MODEL_ROUTE_REASONS
+
+_VALID_ROUTE_RULE_REASONS: frozenset[str] = frozenset(MODEL_ROUTE_REASONS) - {"classify"}
+_SENSITIVE_META_KEY_RE = re.compile(
+    r"(?:^|[-_])(?:api[-_]?key|apikey|secret|token|password|passwd|authorization|"
+    r"auth[-_]?header|bearer|credential|credentials|private[-_]?key)(?:$|[-_])",
+    re.IGNORECASE,
+)
+
+
+def _bare_route_model_id(raw: str) -> str:
+    text = str(raw or "").strip()
+    if "::" in text:
+        return text.split("::", 1)[1].strip()
+    return text
+
+
+def _mask_meta_value(value: Any, *, _depth: int = 0) -> Any:
+    """递归掩码目录 meta 中的敏感键值，防止历史脏数据从 API 读端回显。"""
+    if _depth > 16:
+        return value
+    if isinstance(value, dict):
+        masked: dict[str, Any] = {}
+        for k, v in value.items():
+            key_str = str(k)
+            lower_key = key_str.strip().lower()
+            if lower_key == "secret_ref":
+                if v:
+                    ref = str(v)
+                    masked[k] = ref if ref.startswith("env:") else "[REDACTED]"
+                else:
+                    masked[k] = v
+            elif _SENSITIVE_META_KEY_RE.search(lower_key):
+                masked[k] = "[REDACTED]"
+            else:
+                masked[k] = _mask_meta_value(v, _depth=_depth + 1)
+        return masked
+    if isinstance(value, list):
+        return [_mask_meta_value(item, _depth=_depth + 1) for item in value]
+    if isinstance(value, tuple):
+        return [_mask_meta_value(item, _depth=_depth + 1) for item in value]
+    return value
 
 
 class AIProviderModel(BaseModel):
@@ -132,7 +175,7 @@ class LLMConfigIn(BaseModel):
         max_length=120,
         description="套餐自定义显示名称（如 '星火免费10亿套餐'、'DeepSeek 主力'）。",
     )
-    provider: str
+    provider: str = Field(min_length=1, max_length=48)
     base_url: str | None = None
     model: str | None = None
     models: list[str] | None = Field(
@@ -199,10 +242,9 @@ class LLMConfigIn(BaseModel):
     def _validate_route_rules_keys(cls, value: dict[str, str] | None) -> dict[str, str] | None:
         if value is None:
             return None
-        valid = {"user", "tool_continuation", "retry", "compaction"}
         for raw_key in value:
             key = str(raw_key or "").strip().lower()
-            if key not in valid:
+            if key not in _VALID_ROUTE_RULE_REASONS:
                 raise ValueError(f"不支持的路由原因键：{raw_key}")
         return value
 
@@ -221,22 +263,45 @@ class LLMConfigIn(BaseModel):
     def _validate_no_route_self_loop(self) -> "LLMConfigIn":
         if not self.model_route_fallback:
             return self
-        fallback_retry = str(self.model_route_fallback.get("retry") or "").strip()
+        fallback_retry = next(
+            (
+                str(v or "").strip()
+                for k, v in self.model_route_fallback.items()
+                if str(k or "").strip().lower() == "retry"
+            ),
+            "",
+        )
         if not fallback_retry:
             return self
+        bare_fallback = _bare_route_model_id(fallback_retry)
         primary_model = str(self.model or "").strip()
+        bare_primary = _bare_route_model_id(primary_model)
         retry_rule = (
-            str(self.model_route_rules.get("retry") or "").strip() if self.model_route_rules else ""
+            next(
+                (
+                    str(v or "").strip()
+                    for k, v in self.model_route_rules.items()
+                    if str(k or "").strip().lower() == "retry"
+                ),
+                "",
+            )
+            if self.model_route_rules
+            else ""
         )
-        if primary_model and fallback_retry == primary_model:
+        bare_retry_rule = _bare_route_model_id(retry_rule)
+        if primary_model and (
+            fallback_retry == primary_model or (bare_fallback and bare_fallback == bare_primary)
+        ):
             raise ValueError("retry 降级模型不得与主模型相同（存在路由自环）")
-        if retry_rule and fallback_retry == retry_rule:
+        if retry_rule and (
+            fallback_retry == retry_rule or (bare_fallback and bare_fallback == bare_retry_rule)
+        ):
             raise ValueError("retry 降级模型不得与 retry 主路由模型相同（存在路由自环）")
         return self
 
 
 class EmbeddingConfigIn(BaseModel):
-    provider: str
+    provider: str = Field(min_length=1, max_length=48)
     base_url: str | None = None
     model: str | None = None
     api_key: str | None = None
@@ -301,18 +366,9 @@ class ModelEntryOut(BaseModel):
 
     @field_serializer("meta")
     def _mask_meta_secrets(self, value: dict[str, Any]) -> dict[str, Any]:
-        """目录 API 回显绝不携带密钥：历史 api_key 与 secret_ref 值一律掩码。
-
-        写入侧已拒绝明文 api_key 入库；这里作为第二道防线，防止旧数据或
-        直接构造的对象经 GET/POST 目录端点把凭证泄露给前端。
-        """
-        masked = dict(value)
-        if "api_key" in masked:
-            masked["api_key"] = "[REDACTED]"
-        if "secret_ref" in masked and masked["secret_ref"]:
-            ref = str(masked["secret_ref"])
-            masked["secret_ref"] = ref if ref.startswith("env:") else "[REDACTED]"
-        return masked
+        """目录 API 回显绝不携带密钥：递归掩码复合敏感键与非法 secret_ref。"""
+        masked = _mask_meta_value(value)
+        return masked if isinstance(masked, dict) else {}
 
 
 class ModelUpsertRequest(BaseModel):
