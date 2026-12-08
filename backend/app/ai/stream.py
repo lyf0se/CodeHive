@@ -1418,16 +1418,10 @@ class ModelProvider(ABC):
 
     def capabilities_for(
         self, role: str | None = None, *, model: str | None = None
-    ) -> ModelCapabilities:
-        """返回指定角色（或显式模型）的通用能力画像。"""
-        del model
-        return ModelCapabilities(
-            context_window=self.context_window(role),
-            max_output_tokens=self.max_output_tokens(role),
-            supports_prompt_cache=False,
-            is_reasoning_model=False,
-            supports_parallel_tool_calls=True,
-        )
+    ) -> ModelCapabilities | None:
+        """返回指定角色（或显式模型）的能力画像；基类默认返回 ``None`` 避免覆盖调用方视觉能力。"""
+        del role, model
+        return None
 
     @abstractmethod
     async def stream(
@@ -1629,19 +1623,29 @@ class HttpModelProvider(ModelProvider):
         reason: str | None = None,
         session_id: str = "",
         round_index: int = 0,
+        model_override: str | None = None,
     ) -> AsyncIterator[StreamEvent]:
         cfg = self.config
         if not cfg.llm_configured:
             yield StreamError(error="No LLM API key is configured", retryable=False)
             return
 
-        model, route_metadata = self.route_for(
-            role,
-            reason=reason,
-            session_id=session_id,
-            round_index=round_index,
-        )
-        model = pin_route(route_metadata, session_id=session_id, round_index=round_index)
+        explicit_model = str(model_override or "").strip()
+        if explicit_model:
+            model = explicit_model
+            route_metadata = {
+                "route_reason": (reason or "").strip().lower() if reason else "",
+                "routed_model": model,
+                "fallback_used": False,
+            }
+        else:
+            model, route_metadata = self.route_for(
+                role,
+                reason=reason,
+                session_id=session_id,
+                round_index=round_index,
+            )
+            model = pin_route(route_metadata, session_id=session_id, round_index=round_index)
         caps = self.capabilities_for(role, model=model)
         proto = _normalize_protocol(cfg.llm_protocol)
         resolved_max_tokens = self._resolved_max_output_tokens(cfg, model, caps, max_tokens)
@@ -1733,7 +1737,7 @@ class HttpModelProvider(ModelProvider):
 
                 yield StreamStart(model=model)
                 saw_stream_error = False
-                saw_retryable_error = False
+                failure_recorded = False
                 async for ev in self._consume_sse_stream(
                     response,
                     proto=proto,
@@ -1745,8 +1749,15 @@ class HttpModelProvider(ModelProvider):
                 ):
                     if isinstance(ev, StreamError):
                         saw_stream_error = True
-                        if ev.retryable:
-                            saw_retryable_error = True
+                        if ev.retryable and not failure_recorded:
+                            failure_recorded = True
+                            record_route_outcome(
+                                cfg,
+                                reason=reason,
+                                session_id=session_id,
+                                success=False,
+                                retryable=True,
+                            )
                     elif (
                         isinstance(ev, StreamEnd)
                         and not saw_stream_error
@@ -1761,14 +1772,6 @@ class HttpModelProvider(ModelProvider):
                             fallback_used=bool(route_metadata.get("fallback_used", False)),
                         )
                     yield ev
-                if saw_stream_error and saw_retryable_error:
-                    record_route_outcome(
-                        cfg,
-                        reason=reason,
-                        session_id=session_id,
-                        success=False,
-                        retryable=True,
-                    )
                 return
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             # httpx 异常文案可能内嵌代理 URL（含账号密码），日志与用户提示都必须先脱敏。

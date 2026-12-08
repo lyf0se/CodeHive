@@ -46,6 +46,33 @@ LLM_MAX_RATE_LIMIT_RETRIES = 2
 logger = logging.getLogger(__name__)
 
 
+def _is_terminal_sse_payload(protocol: str, raw: str) -> bool:
+    """判断单帧 SSE data 是否携带协议级正常终止信号，过滤空流/静默截断。"""
+    if raw == "[DONE]":
+        return True
+    try:
+        payload = json.loads(raw)
+    except Exception:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    if protocol == "anthropic":
+        kind = payload.get("type")
+        if kind == "message_stop":
+            return True
+        if kind == "message_delta":
+            delta = payload.get("delta")
+            return isinstance(delta, dict) and bool(delta.get("stop_reason"))
+        return False
+    if protocol == "responses":
+        return payload.get("type") in {"response.completed", "response.incomplete"}
+    choices = payload.get("choices")
+    if isinstance(choices, list) and choices:
+        first = choices[0]
+        return isinstance(first, dict) and bool(first.get("finish_reason"))
+    return False
+
+
 def _upstream_error_detail(status: int, body: str, model: str) -> str:
     """把上游错误体压成一行人话，便于在 UI/日志里直接定位。
 
@@ -552,12 +579,16 @@ class LLMGateway:
                         _upstream_error_detail(response.status_code, body, stream_model),
                         {"status": response.status_code, "body": body},
                     )
+                saw_terminal = False
                 async for line in iter_sse_lines(response, idle_timeout_s=idle_timeout_s):
                     if not line or not line.startswith("data:"):
                         continue
                     raw = line[5:].strip()
                     if raw == "[DONE]":
+                        saw_terminal = True
                         break
+                    if _is_terminal_sse_payload(protocol, raw):
+                        saw_terminal = True
                     for kind, value in parse_stream_event(protocol, raw):
                         if kind == "content" and value:
                             yield "content", value
@@ -573,13 +604,14 @@ class LLMGateway:
                                 retryable=is_retryable_provider_error(err_text),
                             )
                             raise AppError(502, "llm_stream_error", err_text)
-                record_route_outcome(
-                    self.config,
-                    reason=reason,
-                    session_id=session_id,
-                    success=True,
-                    fallback_used=bool(route_metadata.get("fallback_used", False)),
-                )
+                if saw_terminal:
+                    record_route_outcome(
+                        self.config,
+                        reason=reason,
+                        session_id=session_id,
+                        success=True,
+                        fallback_used=bool(route_metadata.get("fallback_used", False)),
+                    )
         except httpx.HTTPError as exc:
             record_route_outcome(
                 self.config,
@@ -606,6 +638,7 @@ class LLMGateway:
         reason: str | None = None,
         session_id: str = "",
         round_index: int = 0,
+        _record_failure: bool = True,
     ) -> ToolLLMResult:
         """OpenAI 兼容的 tool calling；``complete()`` 的行为保持不变。"""
         if not self.configured:
@@ -631,7 +664,7 @@ class LLMGateway:
         try:
             response = await _post_chat(wire.url, wire.headers, wire.payload)
         except AppError as exc:
-            if exc.code == "llm_unreachable":
+            if _record_failure and exc.code == "llm_unreachable":
                 record_route_outcome(
                     self.config,
                     reason=reason,
@@ -643,16 +676,17 @@ class LLMGateway:
 
         if response.status_code >= 400:
             body_snippet = response.text[:1000]
-            record_route_outcome(
-                self.config,
-                reason=reason,
-                session_id=session_id,
-                success=False,
-                retryable=is_retryable_provider_error(
-                    f"LLM HTTP {response.status_code}: {body_snippet}",
-                    response.status_code,
-                ),
-            )
+            if _record_failure:
+                record_route_outcome(
+                    self.config,
+                    reason=reason,
+                    session_id=session_id,
+                    success=False,
+                    retryable=is_retryable_provider_error(
+                        f"LLM HTTP {response.status_code}: {body_snippet}",
+                        response.status_code,
+                    ),
+                )
             raise AppError(
                 502,
                 "llm_error",
@@ -739,6 +773,8 @@ class LLMGateway:
         service_tier = ""
         yielded_any = False
 
+        saw_terminal = False
+        failure_recorded = False
         try:
             client = get_http_client()
             async with client.stream(
@@ -746,6 +782,7 @@ class LLMGateway:
             ) as response:
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", "replace")[:1000]
+                    failure_recorded = True
                     record_route_outcome(
                         self.config,
                         reason=reason,
@@ -767,7 +804,10 @@ class LLMGateway:
                         continue
                     raw = line[5:].strip()
                     if raw == "[DONE]":
+                        saw_terminal = True
                         break
+                    if _is_terminal_sse_payload(protocol, raw):
+                        saw_terminal = True
                     for kind, value in parse_stream_event(protocol, raw):
                         if kind == "reasoning" and value:
                             reasoning_pieces.append(value)
@@ -820,6 +860,7 @@ class LLMGateway:
                                 service_tier = tier
                         elif kind == "error" and value:
                             err_text = str(value)
+                            failure_recorded = True
                             record_route_outcome(
                                 self.config,
                                 reason=reason,
@@ -829,7 +870,8 @@ class LLMGateway:
                             )
                             raise AppError(502, "llm_stream_error", err_text)
         except Exception as exc:
-            if isinstance(exc, httpx.HTTPError):
+            if isinstance(exc, httpx.HTTPError) and not failure_recorded:
+                failure_recorded = True
                 record_route_outcome(
                     self.config,
                     reason=reason,
@@ -850,9 +892,10 @@ class LLMGateway:
                     temperature=temperature,
                     max_tokens=max_tokens,
                     role=role,
-                    reason=reason,
+                    reason="retry",
                     session_id=session_id,
                     round_index=round_index,
+                    _record_failure=not failure_recorded,
                 )
                 if fallback_res.reasoning:
                     yield "reasoning", fallback_res.reasoning
@@ -882,13 +925,14 @@ class LLMGateway:
 
         full_content = "".join(content_pieces)
         full_reasoning = "".join(reasoning_pieces)
-        record_route_outcome(
-            self.config,
-            reason=reason,
-            session_id=session_id,
-            success=True,
-            fallback_used=bool(route_metadata.get("fallback_used", False)),
-        )
+        if saw_terminal:
+            record_route_outcome(
+                self.config,
+                reason=reason,
+                session_id=session_id,
+                success=True,
+                fallback_used=bool(route_metadata.get("fallback_used", False)),
+            )
         res = ToolLLMResult(
             content=full_content,
             reasoning=full_reasoning,

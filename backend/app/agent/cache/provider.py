@@ -127,18 +127,12 @@ class CacheWarmingProvider(ModelProvider):
 
     def capabilities_for(
         self, role: str | None = None, *, model: str | None = None
-    ) -> ModelCapabilities:
+    ) -> ModelCapabilities | None:
         getter = getattr(self._inner, "capabilities_for", None)
         if callable(getter):
             kwargs = self._accepted_call_kwargs(getter, {"model": model})
             return getter(role, **kwargs)
-        return ModelCapabilities(
-            context_window=self.context_window(role),
-            max_output_tokens=self.max_output_tokens(role),
-            supports_prompt_cache=False,
-            is_reasoning_model=False,
-            supports_parallel_tool_calls=True,
-        )
+        return None
 
     def model_for(
         self,
@@ -449,7 +443,9 @@ class CacheWarmingProvider(ModelProvider):
         发送 ``off`` 避免浪费推理额度；自适应思考透传真实档位；强制推理模型
         若无法关闭思考，则在记录阶段已被判定为不可重放而不会走到这里。
         """
-        routed_model, route_reason, route_session_id, route_round_index = self._warm_route_for(warm)
+        routed_model, route_reason, _route_session_id, route_round_index = self._warm_route_for(
+            warm
+        )
         async for event in self._call_inner(
             warm.messages,
             system_prompt=warm.system_prompt,
@@ -461,7 +457,8 @@ class CacheWarmingProvider(ModelProvider):
             abort_event=abort_event,
             thinking_level=self._warm_thinking_level(warm, model=routed_model or None),
             reason=route_reason,
-            session_id=route_session_id,
+            session_id="",
             round_index=route_round_index,
+            model_override=routed_model or None,
         ):
             yield event
