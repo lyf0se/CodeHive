@@ -105,6 +105,8 @@ class GuardExtension(Extension):
     name = "guard"
 
     def setup(self, api: ExtensionAPI) -> None:
+        bound_registry = getattr(api, "_registry", None)
+
         async def _on_tool_call(call: ToolCallBlock, ctx: ExtensionContext) -> ToolCallDecision:
             session_key = ctx.conversation_id or "default"
 
@@ -128,7 +130,17 @@ class GuardExtension(Extension):
                             if not ok:
                                 return ToolCallDecision(block=True, reason=err)
 
-            # 2. 审批门控（先检查外部 MCP 强制审批，再检查内置三档审批）
+            tool_registry = bound_registry or (
+                ctx.state.get("_tool_registry")
+                if isinstance(getattr(ctx, "state", None), dict)
+                else None
+            )
+            tool_def = tool_registry.get(call.name) if tool_registry is not None else None
+            is_dynamic_mutating = bool(
+                tool_def is not None and not tool_def.is_builtin and not tool_def.read_only
+            )
+
+            # 2. 审批门控（先检查外部 MCP 强制审批，再检查内置及动态工具三档审批）
             is_mcp = call.name in ctx.mcp_tools
             force_mcp_approval = False
             if is_mcp:
@@ -138,13 +150,19 @@ class GuardExtension(Extension):
                 needs_approval = mcp_approval_required(call.name, ctx.mcp_tools, ctx.approval_mode)
             else:
                 needs_approval = builtin_approval_required(
-                    call.name, call.arguments, ctx.approval_mode
+                    call.name,
+                    call.arguments,
+                    ctx.approval_mode,
+                    tool_read_only=getattr(tool_def, "read_only", None),
+                    tool_is_builtin=getattr(tool_def, "is_builtin", None),
                 )
 
             if needs_approval:
                 registry = get_session_approvals()
-                can_session = (not force_mcp_approval) and registry.can_allow_session(
-                    call.name, call.arguments
+                can_session = (
+                    (not force_mcp_approval)
+                    and (not is_dynamic_mutating)
+                    and registry.can_allow_session(call.name, call.arguments)
                 )
                 if not (
                     can_session

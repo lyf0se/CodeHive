@@ -388,3 +388,217 @@ async def test_loop_activates_deferred_tool_via_tool_search_end_to_end() -> None
     end_events = [ev for ev in events if ev.kind == "agent_end"]
     assert len(end_events) == 1
     assert validate_constrained_output("YES", OutputConstraint(mode="grammar", grammar="YES|NO", grammar_syntax="regex"))[0] is True
+
+
+@pytest.mark.asyncio
+async def test_loop_blocks_disallowed_and_unactivated_deferred_tools() -> None:
+    """W34-P0-20：主循环执行阶段强制拒绝白名单外工具与未激活的 deferred 工具。"""
+    executed: list[str] = []
+
+    async def _exec(name: str):
+        async def _fn(_args: dict[str, Any], _ctx: Any) -> ToolExecutionResult:
+            executed.append(name)
+            return ToolExecutionResult.ok_json({"ok": True})
+
+        return _fn
+
+    reg = ToolRegistry(
+        [
+            ToolDefinition(
+                name="read_file",
+                description="读文件",
+                parameters={"type": "object", "properties": {}},
+                execute=await _exec("read_file"),
+                read_only=True,
+            ),
+            ToolDefinition(
+                name="write_file",
+                description="写文件",
+                parameters={"type": "object", "properties": {}},
+                execute=await _exec("write_file"),
+                read_only=False,
+            ),
+            ToolDefinition(
+                name="mcp__secret_op",
+                description="未激活的延迟工具",
+                parameters={"type": "object", "properties": {}},
+                execute=await _exec("mcp__secret_op"),
+                deferred=True,
+            ),
+        ]
+    )
+
+    class FakeProvider:
+        configured = True
+
+        def __init__(self) -> None:
+            self.round = 0
+
+        async def stream(self, _messages, **_kwargs):
+            self.round += 1
+            if self.round == 1:
+                calls = [
+                    ToolCallBlock(id="bad1", name="write_file", arguments={}),
+                    ToolCallBlock(id="bad2", name="mcp__secret_op", arguments={}),
+                ]
+                yield StreamEnd(
+                    message=AgentMessage(role="assistant", blocks=calls),
+                    usage=Usage(),
+                    stop_reason="tool_use",
+                )
+                return
+            yield StreamEnd(
+                message=AgentMessage(role="assistant", blocks=[TextBlock(text="done")]),
+                usage=Usage(),
+                stop_reason="stop",
+            )
+
+    events = [
+        ev
+        async for ev in run_agent_loop(
+            messages=[AgentMessage.user("bypass")],
+            provider=FakeProvider(),  # type: ignore[arg-type]
+            registry=reg,
+            allowed_tools=["read_file", "mcp__secret_op"],
+        )
+    ]
+    assert executed == []
+    end_evs = [ev for ev in events if ev.kind == "tool_execution_end"]
+    assert len(end_evs) == 2
+    assert all(ev.result.is_error for ev in end_evs)
+
+
+@pytest.mark.asyncio
+async def test_restricted_tool_search_with_skill_whitelist_and_bounds() -> None:
+    """W34-P0-21 & W34-P1-3：受限白名单含延迟工具时自动带入 tool_search 防死锁，且限制查询与输出体积。"""
+
+    async def _noop(_args: dict[str, Any], _ctx: Any) -> ToolExecutionResult:
+        return ToolExecutionResult.ok_json({"ok": True})
+
+    huge_props = {f"p{i}": {"type": "string", "description": "x" * 200} for i in range(40)}
+    reg = ToolRegistry(
+        [
+            ToolDefinition(
+                name="read_file",
+                description="读文件",
+                parameters={"type": "object", "properties": {}},
+                execute=_noop,
+                read_only=True,
+            ),
+            ToolDefinition(
+                name="mcp__github__pr",
+                description="创建 PR",
+                parameters={"type": "object", "properties": huge_props, "required": ["p0"]},
+                execute=_noop,
+                deferred=True,
+                tags=("mcp", "github"),
+            ),
+            ToolDefinition(
+                name="mcp__secret__nuke",
+                description="越权未授权工具",
+                parameters={"type": "object", "properties": {}},
+                execute=_noop,
+                deferred=True,
+            ),
+        ]
+    )
+    allowed = ["read_file", "mcp__github__pr"]
+    search_tool = create_tool_search_tool(reg, allowed_names=allowed)
+    reg.register(search_tool)
+
+    # 允许列表仅传 read_file + mcp__github__pr，loop 必须自动纳入 tool_search
+    seen_tools: list[list[str]] = []
+
+    class FakeProvider:
+        configured = True
+
+        def __init__(self) -> None:
+            self.round = 0
+
+        async def stream(self, _messages, *, tools=None, **_kwargs):
+            self.round += 1
+            seen_tools.append([t["function"]["name"] for t in (tools or [])])
+            yield StreamEnd(
+                message=AgentMessage(role="assistant", blocks=[TextBlock(text="ok")]),
+                usage=Usage(),
+                stop_reason="stop",
+            )
+
+    _ = [
+        ev
+        async for ev in run_agent_loop(
+            messages=[AgentMessage.user("check tools")],
+            provider=FakeProvider(),  # type: ignore[arg-type]
+            registry=reg,
+            allowed_tools=allowed,
+        )
+    ]
+    assert set(seen_tools[0]) == {"read_file", "tool_search"}
+
+    # select: 超长列表与大 Schema 输出被紧凑控制且不得匹配越权工具
+    res = await search_tool.execute({"query": "select:mcp__github__pr,mcp__secret__nuke"}, None)
+    data = json.loads(res.content)
+    assert [m["name"] for m in data["matches"]] == ["mcp__github__pr"]
+    assert "parameters_summary" in data["matches"][0]
+    assert "parameters" not in data["matches"][0]
+    assert len(res.content) < 6000
+
+
+def test_structured_output_security_and_edge_cases() -> None:
+    """W34-P1-2：防环/防 ReDoS/Lark 真校验/非 object 顶层/$ref 展开与 OpenAI grammar 兜底。"""
+    # 1. 循环 schema 拒止
+    cyclic: dict[str, Any] = {"type": "object", "properties": {}}
+    cyclic["properties"]["self"] = cyclic
+    with pytest.raises(ValueError, match="cyclic"):
+        normalize_strict_json_schema(cyclic)
+
+    # 2. 自由 dict 约束不被误覆盖成死代码
+    map_schema = {"type": "object", "additionalProperties": {"type": "string"}}
+    norm_map = normalize_strict_json_schema(map_schema)
+    assert norm_map["additionalProperties"] == {"type": "string"}
+
+    # 3. 可空 enum 自动追加 None
+    enum_schema = {
+        "type": "object",
+        "properties": {"choice": {"type": "string", "enum": ["a", "b"]}},
+        "required": [],
+    }
+    norm_enum = normalize_strict_json_schema(enum_schema)
+    assert norm_enum["properties"]["choice"]["type"] == ["string", "null"]
+    assert None in norm_enum["properties"]["choice"]["enum"]
+
+    # 4. openai / azure grammar 不下发非标准顶层字段（转提示兜底）
+    g = OutputConstraint(mode="grammar", grammar=r"YES|NO", grammar_syntax="regex")
+    for p in ("openai", "azure", "azure_openai"):
+        payload, hint = build_constraint_payload(p, g)
+        assert payload == {}
+        assert "YES|NO" in hint
+
+    # 5. ReDoS 防护
+    ok_redos, _, err_redos = validate_constrained_output(
+        "aaaaaaaaaaaaaaaaaaaa!",
+        OutputConstraint(mode="grammar", grammar=r"(a+)+$", grammar_syntax="regex"),
+    )
+    assert ok_redos is False and "回溯风险" in err_redos
+
+    # 6. Lark 实际校验，不得静默 True
+    lark_c = OutputConstraint(mode="grammar", grammar='start: "YES" | "NO"', grammar_syntax="lark")
+    assert validate_constrained_output("YES", lark_c)[0] is True
+    assert validate_constrained_output("MAYBE", lark_c)[0] is False
+
+    # 7. 本地 $ref 与顶层 array 校验
+    ref_schema = {
+        "$defs": {"Item": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
+        "type": "object",
+        "properties": {"item": {"$ref": "#/$defs/Item"}},
+        "required": ["item"],
+    }
+    ok_ref, val_ref, _ = validate_constrained_output(
+        '{"item": {"id": 42}}',
+        OutputConstraint(mode="json_schema", schema=ref_schema),
+    )
+    assert ok_ref is True and val_ref["item"]["id"] == 42
+
+    arr_schema = {"type": "array", "items": {"type": "integer"}}
+    assert validate_constrained_output("[1, 2, 3]", OutputConstraint(mode="json_schema", schema=arr_schema))[0] is True
+    assert validate_constrained_output("[1, \"bad\"]", OutputConstraint(mode="json_schema", schema=arr_schema))[0] is False

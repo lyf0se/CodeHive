@@ -101,6 +101,26 @@ logger = logging.getLogger(__name__)
 _ACTIVE_OUTPUT_SINK: contextvars.ContextVar[Callable[[str, str], None] | None] = (
     contextvars.ContextVar("active_output_sink", default=None)
 )
+_CTX_STATE_MISSING = object()
+
+
+def _effective_allowed_tools(
+    registry: ToolRegistry,
+    allowed_tools: Sequence[str] | None,
+) -> tuple[str, ...] | None:
+    """规范化生效工具白名单；当允许集合含未激活延迟工具时自动纳入 ``tool_search`` 防死锁。"""
+    if not allowed_tools:
+        return None
+    items = list(dict.fromkeys(str(name).strip() for name in allowed_tools if str(name).strip()))
+    if not items:
+        return None
+    if (
+        registry.get("tool_search") is not None
+        and registry.deferred_names(items)
+        and "tool_search" not in items
+    ):
+        items.append("tool_search")
+    return tuple(items)
 
 
 @dataclass(frozen=True, slots=True)
@@ -378,6 +398,7 @@ async def _execute_single_tool(
     registry: ToolRegistry,
     extensions: ExtensionRunner | None,
     ctx: ExtensionContext | None,
+    allowed_tools: Sequence[str] | None = None,
     output_sink: Callable[[str, str], None] | None = None,
 ) -> tuple[ToolResultBlock, float]:
     started = time.perf_counter()
@@ -388,12 +409,36 @@ async def _execute_single_tool(
     try:
         result: ToolResultBlock
         tool_def = registry.get(call.name)
+        allowed_set = set(allowed_tools) if allowed_tools else None
         if tool_def is None:
             result = ToolResultBlock(
                 tool_call_id=call.id,
                 tool_name=call.name,
                 content=json.dumps(
                     {"ok": False, "error": f"unknown tool: {call.name}"},
+                    ensure_ascii=False,
+                ),
+                is_error=True,
+            )
+        elif allowed_set is not None and call.name not in allowed_set:
+            result = ToolResultBlock(
+                tool_call_id=call.id,
+                tool_name=call.name,
+                content=json.dumps(
+                    {"ok": False, "error": f"tool not allowed in current scope: {call.name}"},
+                    ensure_ascii=False,
+                ),
+                is_error=True,
+            )
+        elif registry.is_deferred(call.name):
+            result = ToolResultBlock(
+                tool_call_id=call.id,
+                tool_name=call.name,
+                content=json.dumps(
+                    {
+                        "ok": False,
+                        "error": f"deferred tool not activated: {call.name}; call tool_search first",
+                    },
                     ensure_ascii=False,
                 ),
                 is_error=True,
@@ -492,6 +537,7 @@ async def _execute_tool_batch(
     registry: ToolRegistry,
     extensions: ExtensionRunner | None,
     ctx: ExtensionContext | None,
+    allowed_tools: Sequence[str] | None = None,
     relay: _ToolOutputRelay,
     read_sem: asyncio.Semaphore,
 ) -> list[tuple[ToolResultBlock, float]]:
@@ -504,6 +550,7 @@ async def _execute_tool_batch(
                 registry=registry,
                 extensions=extensions,
                 ctx=ctx,
+                allowed_tools=allowed_tools,
                 output_sink=relay.sink(item.id, item.name),
             )
 
@@ -608,8 +655,13 @@ async def run_agent_loop(
     route_reason = "user"
     pending_trigger_messages: list[AgentMessage] = []
     read_sem = asyncio.Semaphore(_DEFAULT_READ_CONCURRENCY)
-    tool_schemas = registry.schemas(allowed_tools)
-    _last_tool_decls = collect_tool_declarations(registry, allowed_tools)
+
+    def _current_allowed() -> tuple[str, ...] | None:
+        return _effective_allowed_tools(registry, allowed_tools)
+
+    eff_allowed = _current_allowed()
+    tool_schemas = registry.schemas(eff_allowed)
+    _last_tool_decls = collect_tool_declarations(registry, eff_allowed)
     tool_tracker = ToolDeclarationTracker()
     tool_tracker.update(_last_tool_decls, reason="loop_start")
     _last_routed_model = target_model
@@ -678,15 +730,16 @@ async def run_agent_loop(
     def _sync_dynamic_tools() -> None:
         """每轮重算生效工具 Schema；工具集变化时同步原位更新提示并重置缓存基线。"""
         nonlocal tool_schemas, active_system_prompt, _last_tool_decls
-        tool_schemas = registry.schemas(allowed_tools)
-        current_decls = collect_tool_declarations(registry, allowed_tools)
+        eff_now = _current_allowed()
+        tool_schemas = registry.schemas(eff_now)
+        current_decls = collect_tool_declarations(registry, eff_now)
         if current_decls == _last_tool_decls:
             return
         _last_tool_decls = current_decls
         base_for_prompt = active_system_prompt or (
             ctx.system_prompt if (ctx is not None and ctx.system_prompt) else system_prompt
         )
-        updated_prompt = compose_system_prompt(base_for_prompt, registry, allowed_tools)
+        updated_prompt = compose_system_prompt(base_for_prompt, registry, eff_now)
         active_system_prompt = updated_prompt
         if ctx is not None:
             ctx.system_prompt = updated_prompt
@@ -930,53 +983,53 @@ async def run_agent_loop(
 
     desired_max_output = _desired_max_output_tokens(provider)
 
+    saved_ctx_state: dict[str, Any] = {}
     if ctx is not None:
+        for _state_key in (
+            "_tool_registry",
+            "_codemode_registry",
+            "_codemode_invoker",
+            "routed_model",
+            "supports_vision",
+        ):
+            saved_ctx_state[_state_key] = ctx.state.get(_state_key, _CTX_STATE_MISSING)
         if not ctx.system_prompt:
             ctx.system_prompt = system_prompt
         if ctx.queue_steer is None and steering_queue is not None:
             ctx.queue_steer = steering_queue.append
         if ctx.queue_follow_up is None and follow_up_queue is not None:
             ctx.queue_follow_up = follow_up_queue.append
+        ctx.state["_tool_registry"] = registry
         ctx.state["_codemode_registry"] = registry
-        if "_codemode_invoker" not in ctx.state:
-            allowed_set = set(allowed_tools) if allowed_tools is not None else None
 
-            async def _codemode_invoker(tool_name: str, tool_args: dict[str, Any]) -> ToolResultBlock:
-                if tool_name == "run_codemode":
-                    return ToolResultBlock(
-                        tool_call_id=f"cm_{uuid.uuid4().hex[:8]}",
-                        tool_name=tool_name,
-                        content=json.dumps(
-                            {"ok": False, "error": "nested run_codemode is forbidden"},
-                            ensure_ascii=False,
-                        ),
-                        is_error=True,
-                    )
-                if allowed_set is not None and tool_name not in allowed_set:
-                    return ToolResultBlock(
-                        tool_call_id=f"cm_{uuid.uuid4().hex[:8]}",
-                        tool_name=tool_name,
-                        content=json.dumps(
-                            {"ok": False, "error": f"tool not allowed in current scope: {tool_name}"},
-                            ensure_ascii=False,
-                        ),
-                        is_error=True,
-                    )
-                nested_call = ToolCallBlock(
-                    id=f"cm_{uuid.uuid4().hex[:8]}",
-                    name=tool_name,
-                    arguments=dict(tool_args or {}),
+        async def _codemode_invoker(tool_name: str, tool_args: dict[str, Any]) -> ToolResultBlock:
+            if tool_name == "run_codemode":
+                return ToolResultBlock(
+                    tool_call_id=f"cm_{uuid.uuid4().hex[:8]}",
+                    tool_name=tool_name,
+                    content=json.dumps(
+                        {"ok": False, "error": "nested run_codemode is forbidden"},
+                        ensure_ascii=False,
+                    ),
+                    is_error=True,
                 )
-                nested_res, _dur = await _execute_single_tool(
-                    nested_call,
-                    registry=registry,
-                    extensions=extensions,
-                    ctx=ctx,
-                    output_sink=None,
-                )
-                return nested_res
+            eff_scope = _current_allowed()
+            nested_call = ToolCallBlock(
+                id=f"cm_{uuid.uuid4().hex[:8]}",
+                name=tool_name,
+                arguments=dict(tool_args or {}),
+            )
+            nested_res, _dur = await _execute_single_tool(
+                nested_call,
+                registry=registry,
+                extensions=extensions,
+                ctx=ctx,
+                allowed_tools=eff_scope,
+                output_sink=None,
+            )
+            return nested_res
 
-            ctx.state["_codemode_invoker"] = _codemode_invoker
+        ctx.state["_codemode_invoker"] = _codemode_invoker
 
     yield AgentStartEvent(session_id=session_id)
 
@@ -1031,15 +1084,15 @@ async def run_agent_loop(
             rounds_limit = max(1, int(max_rounds))
 
             for round_idx in range(1, rounds_limit + 1):
-                if round_idx > 1:
-                    # 当上一轮工具（如 tool_search）激活或修改了可用工具集时，原地刷新 Schema 与提示词段落。
+                if round_idx >= 1:
+                    # 每轮（含第 1 轮 hook 修改与后续轮次 tool_search 激活）原地刷新 Schema、提示词与事件。
                     dyn_reason = (
                         str(ctx.state.pop("tools_changed_reason", "") or "")
                         if (ctx is not None and isinstance(getattr(ctx, "state", None), dict))
                         else ""
                     ) or "tool_refresh"
                     delta = tool_tracker.update(
-                        collect_tool_declarations(registry, allowed_tools),
+                        collect_tool_declarations(registry, _current_allowed()),
                         reason=dyn_reason,
                     )
                     if delta.changed:
@@ -1625,6 +1678,7 @@ async def run_agent_loop(
                             registry=registry,
                             extensions=extensions,
                             ctx=ctx,
+                            allowed_tools=_current_allowed(),
                             relay=relay,
                             read_sem=read_sem,
                         )
@@ -1858,5 +1912,8 @@ async def run_agent_loop(
         raise
     finally:
         if ctx is not None:
-            ctx.state.pop("_codemode_invoker", None)
-            ctx.state.pop("_codemode_registry", None)
+            for _state_key, _prev_val in saved_ctx_state.items():
+                if _prev_val is _CTX_STATE_MISSING:
+                    ctx.state.pop(_state_key, None)
+                else:
+                    ctx.state[_state_key] = _prev_val

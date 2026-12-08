@@ -23,6 +23,7 @@ PLAN_MODE_BLOCKED = frozenset(
         "pwsh",
         "run_tests",
         "remember",
+        "run_codemode",
     }
 )
 _VALID_TODO_STATUS = frozenset({"pending", "in_progress", "completed"})
@@ -85,6 +86,7 @@ class PlanTodoExtension(Extension):
     name = "plan_todo"
 
     def setup(self, api: ExtensionAPI) -> None:
+        bound_registry = getattr(api, "_registry", None)
         api.register_tool(
             ToolDefinition(
                 name="todo_write",
@@ -137,11 +139,23 @@ class PlanTodoExtension(Extension):
         )
 
         async def _on_tool_call(call: ToolCallBlock, ctx: ExtensionContext) -> ToolCallDecision:
-            if ctx.plan_mode and call.name in PLAN_MODE_BLOCKED:
-                return ToolCallDecision(
-                    block=True,
-                    reason=f"plan mode forbids mutating or execution tool '{call.name}'",
+            if ctx.plan_mode:
+                if call.name in PLAN_MODE_BLOCKED:
+                    return ToolCallDecision(
+                        block=True,
+                        reason=f"plan mode forbids mutating or execution tool '{call.name}'",
+                    )
+                registry = bound_registry or (
+                    ctx.state.get("_tool_registry")
+                    if isinstance(getattr(ctx, "state", None), dict)
+                    else None
                 )
+                tool_def = registry.get(call.name) if registry is not None else None
+                if tool_def is not None and not tool_def.read_only:
+                    return ToolCallDecision(
+                        block=True,
+                        reason=f"plan mode forbids non-read-only tool '{call.name}'",
+                    )
             return ToolCallDecision(block=False)
 
         api.on("tool_call", _on_tool_call, name="plan_mode_guard")
