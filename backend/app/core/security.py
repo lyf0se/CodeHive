@@ -25,12 +25,19 @@ SECRET_PATTERNS = [
     # 覆盖 OpenAI (sk-proj-/sk-svcacct-)、Anthropic (sk-ant-)、OpenRouter (sk-or-v1-) 等密钥
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b"),
+    # JSON / Python dict 引号形态与普通请求头形态（顺序在先避免吞掉同对象后续字段）
     re.compile(
-        r"(?i)\b(?:authorization|proxy-authorization)\s*[:=]\s*(?:(?:bearer|basic|token)\s+)?[^\r\n,;\"']+"
+        r"""(?i)["'](?:authorization|proxy-authorization)["']\s*[:=]\s*["'][^"'\r\n]*["']"""
     ),
-    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{12,}"),
     re.compile(
-        r"(?i)\b(?:x-api-key|x-api-token|x-auth-token|api-key|set-cookie|cookie)\s*[:=]\s*[^\r\n]+"
+        r"""(?i)\b(?:authorization|proxy-authorization)\s*[:=]\s*(?:(?:bearer|basic|token)\s+)?[^\r\n,;\"']+"""
+    ),
+    re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{12,}", re.IGNORECASE),
+    re.compile(
+        r"""(?i)["'](?:x-api-key|x-api-token|x-auth-token|api-key|set-cookie|cookie)["']\s*[:=]\s*["'][^"'\r\n]*["']"""
+    ),
+    re.compile(
+        r"""(?i)\b(?:x-api-key|x-api-token|x-auth-token|api-key|set-cookie|cookie)\s*[:=]\s*[^\r\n]+"""
     ),
 ]
 

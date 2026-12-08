@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import json
 import uuid
+from typing import Any
 
 import pytest
 
@@ -824,4 +826,190 @@ async def test_generate_image_validation_magic_bytes_url_ssrf_and_501(
     assert chosen.provider_id == cls_prov
 
     for r in rows + cls_rows:
+        await model_directory.delete_entry(db_session, r.id)
+
+
+async def test_non_active_matched_profile_never_leaks_primary_credentials_or_headers(
+    db_session, monkeypatch
+) -> None:
+    """S4R2-P0-1：命中非激活 matched_profile 时绝不外泄主激活配置凭据与自定义头，并拦截 .. 穿越。"""
+    from app.ai import runtime
+
+    assert (
+        model_directory._same_origin_and_prefix(
+            "https://api.openai.com/v1/../other",
+            "https://api.openai.com/v1",
+        )
+        is False
+    )
+    assert (
+        model_directory._same_origin_and_prefix(
+            "https://api.openai.com/v1/chat/../images",
+            "https://api.openai.com/v1",
+        )
+        is False
+    )
+
+    prov_b = f"custom-{uuid.uuid4().hex[:6]}"
+    rows = await model_directory.upsert_entries(
+        db_session,
+        prov_b,
+        [
+            {
+                "model_id": "cls-prof-b",
+                "modality": "classifier",
+                "meta": {
+                    "base_url": "https://thirdparty.example/v1",
+                    "profile_id": "prof-b",
+                },
+            }
+        ],
+    )
+    prof_active = runtime.LLMProfile(
+        id="prof-a",
+        name="Primary OpenAI",
+        provider="openai",
+        base_url="https://api.openai.com/v1",
+        model="gpt-4o",
+        api_key="sk-primary-openai-secret",
+    )
+    prof_b = runtime.LLMProfile(
+        id="prof-b",
+        name="Thirdparty Classifier",
+        provider=prov_b,
+        base_url="https://thirdparty.example/v1",
+        model="cls-prof-b",
+        api_key="sk-profile-b-secret",
+    )
+
+    class StubConfig:
+        llm_profile_id = "prof-a"
+        llm_provider = "openai"
+        llm_base_url = "https://api.openai.com/v1"
+        llm_api_key = "sk-primary-openai-secret"
+        llm_auth_type = "api_key"
+        llm_requires_key = True
+        llm_custom_headers = {"X-Primary-Secret": "primary-hdr-secret"}
+        llm_provider_headers = {prov_b: {"X-ProfileB-Header": "ok-b"}}
+        llm_profiles = (prof_active, prof_b)
+
+    monkeypatch.setattr(runtime, "current", lambda: StubConfig())
+    headers = await model_directory._entry_headers(rows[0])
+    assert headers.get("Authorization") == "Bearer sk-profile-b-secret"
+    assert headers.get("X-ProfileB-Header") == "ok-b"
+    assert "X-Primary-Secret" not in headers
+    assert "sk-primary-openai-secret" not in json.dumps(headers)
+
+    await model_directory.delete_entry(db_session, rows[0].id)
+
+
+async def test_meta_security_depth_bounds_and_runtime_input_validation(
+    db_session, monkeypatch
+) -> None:
+    """S4R2 P1：meta 复合敏感键/深层嵌套 400、图片尺寸类型校验、classify 数值/标签边界与数值 IP 拦截。"""
+    from app.ai import runtime
+
+    provider = f"meta-val-{uuid.uuid4().hex[:6]}"
+    # 1) 嵌套复合敏感键与自定义类型/非列表尺寸拒绝
+    for bad_meta in (
+        {"description": {"nested": {"access_token": "tok-123"}}},
+        {"description": {"client_secret": "sec-123"}},
+        {"description": {"x-api-key": "k-123"}},
+        {"supported_sizes": "1024x1024"},
+        {"supported_qualities": [123]},
+    ):
+        with pytest.raises(AppError) as meta_exc:
+            await model_directory.upsert_entries(
+                db_session,
+                provider,
+                [{"model_id": "m-bad", "modality": "image", "meta": bad_meta}],
+            )
+        assert meta_exc.value.status_code == 400
+
+    # 2) 超深嵌套 meta 触发深度上限 400（而非 500 RecursionError）
+    deep: dict[str, Any] = {"ok": "v"}
+    for _ in range(12):
+        deep = {"inner": deep}
+    with pytest.raises(AppError) as depth_exc:
+        await model_directory.upsert_entries(
+            db_session,
+            provider,
+            [{"model_id": "m-deep", "modality": "classifier", "meta": {"description": deep}}],
+        )
+    assert depth_exc.value.status_code == 400
+    assert depth_exc.value.code == "invalid_model_meta"
+
+    rows = await model_directory.upsert_entries(
+        db_session,
+        provider,
+        [
+            {
+                "model_id": "cls-nan",
+                "modality": "classifier",
+                "meta": {"base_url": "http://127.0.0.1:9999/v1"},
+            },
+            {
+                "model_id": "img-ip",
+                "modality": "image",
+                "meta": {"base_url": "http://127.0.0.1:9999/v1"},
+            },
+        ],
+    )
+
+    class StubConfig:
+        llm_provider = provider
+        llm_base_url = "http://127.0.0.1:9999/v1"
+        llm_api_key = ""
+        llm_requires_key = False
+        llm_custom_headers = {}
+        llm_profiles = ()
+
+    monkeypatch.setattr(runtime, "current", lambda: StubConfig())
+
+    # 3) classify 拒绝裸字符串 labels，并将 NaN/Inf confidence 归零
+    with pytest.raises(AppError) as lbl_exc:
+        await model_directory.classify(
+            db_session,
+            "text",
+            "pos",
+            provider_id=provider,
+            model_id="cls-nan",  # type: ignore[arg-type]
+        )
+    assert lbl_exc.value.status_code == 400
+
+    monkeypatch.setattr(
+        model_directory,
+        "get_http_client",
+        lambda: _StubClient(
+            _FakeResponse(
+                200,
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps({"label": "pos", "confidence": float("nan")})
+                            }
+                        }
+                    ]
+                },
+            )
+        ),
+    )
+    res = await model_directory.classify(
+        db_session, "hello", ["pos", "neg"], provider_id=provider, model_id="cls-nan"
+    )
+    assert res["confidence"] == 0.0
+
+    # 4) 拒绝十进制/十六进制/八进制数字主机名（SSRF 混淆）
+    for bad_url in (
+        "https://2130706433/a.png",
+        "https://0x7f000001/a.png",
+        "https://0177.0.0.1/a.png",
+        "https://127.1/a.png",
+    ):
+        with pytest.raises(AppError) as bad_exc:
+            model_directory._validate_returned_image_url(bad_url)
+        assert bad_exc.value.status_code == 502
+
+    for r in rows:
         await model_directory.delete_entry(db_session, r.id)

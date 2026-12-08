@@ -78,6 +78,12 @@ async def lifespan(_: FastAPI):
     except Exception:
         live_refresh_task = None
         logger.exception("could not load the stored AI settings; falling back to .env")
+        try:
+            from app.ai.runtime import env_config, set_config
+
+            set_config(env_config())
+        except Exception:
+            logger.exception("failed to refresh runtime AI config from .env during degraded boot")
 
     try:
         from app.memory import memory_extract

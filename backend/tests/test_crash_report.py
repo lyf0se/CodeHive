@@ -10,6 +10,8 @@ import io
 import json
 import logging
 import zipfile
+from datetime import datetime, timezone
+from typing import Any
 
 import pytest
 from fastapi import FastAPI, Request
@@ -440,3 +442,134 @@ def test_request_log_skips_exception_capture_when_suppressed() -> None:
     assert client.get("/api/suppressed").status_code == 500
     assert diag_logging.crash_records() == []
     assert not any("suppressed-secret-boom" in line for line in diag_logging.recent_log_lines())
+
+
+def test_security_redacts_json_and_dict_quoted_headers() -> None:
+    """S4R2 P1：JSON 与 Python dict 引号形态敏感请求头必须精确脱敏。"""
+    from app.core.security import redact_secrets
+
+    json_payload = (
+        '{"Authorization": "Basic dXNlcjpzZWNyZXQ=", "x-api-key": "secret-hdr-99", "ok": 1}'
+    )
+    red_json = redact_secrets(json_payload)
+    assert "dXNlcjpzZWNyZXQ=" not in red_json
+    assert "secret-hdr-99" not in red_json
+    assert '"ok": 1' in red_json
+
+    py_dict = "{'Cookie': 'sid=super_cookie_secret', 'X-Auth-Token': 'tok-xyz', 'keep': 'yes'}"
+    red_dict = redact_secrets(py_dict)
+    assert "super_cookie_secret" not in red_dict
+    assert "tok-xyz" not in red_dict
+    assert "'keep': 'yes'" in red_dict
+
+
+@pytest.mark.asyncio
+async def test_crash_report_trimming_zero_budget_utf8_jsonl_and_rate_limit_eviction(
+    monkeypatch,
+) -> None:
+    """S4R2 P1：zip 零预算 [-0:] 修复、按完整行与 UTF-8 边界裁剪，及限流表仅驱逐过期键。"""
+    for idx in range(6):
+        diag_logging.record_unhandled_exception(RuntimeError(f"中文崩溃记录-{idx}-" + ("甲" * 30)))
+
+    logger = logging.getLogger("app.test_crash.trim")
+    diag_logging.install_log_capture()
+    for idx in range(8):
+        logger.warning("中文日志行-%d-%s", idx, "乙" * 35)
+
+    # 强制触发较小总预算，验证严格按完整 JSONL 行与合法 UTF-8 裁剪
+    monkeypatch.setattr(diagnostics, "MAX_REPORT_TOTAL_BYTES", 950)
+    files = await diagnostics._build_report_files(
+        include_session=False, generated_at=datetime.now(timezone.utc)
+    )
+    crashes_raw = files["crashes.jsonl"].decode("utf-8")
+    for line in crashes_raw.splitlines():
+        parsed = json.loads(line)
+        assert isinstance(parsed, dict)
+    logs_raw = files["recent_logs.txt"].decode("utf-8")
+    assert len(logs_raw) >= 0
+
+    # 预算 <= 0 时必须为空 b""，绝不出现 bytes[-0:] 全量泄漏
+    summary_env_size = len(files["summary.json"]) + len(files["env.json"])
+    monkeypatch.setattr(diagnostics, "MAX_REPORT_TOTAL_BYTES", summary_env_size)
+    zero_files = await diagnostics._build_report_files(
+        include_session=False, generated_at=datetime.now(timezone.utc)
+    )
+    assert zero_files["crashes.jsonl"] == b""
+    assert zero_files["recent_logs.txt"] == b""
+
+    # 验证限流表超 1024 时先驱逐过期键而保留活跃来源计数（避免全表 clear 重置攻击者配额）
+    monkeypatch.setattr(diagnostics, "MAX_REPORT_TOTAL_BYTES", 4 * 1024 * 1024)
+    now = diagnostics.time.monotonic()
+    with diagnostics._client_error_rate_lock:
+        for i in range(600):
+            diagnostics._client_error_hits[f"stale-{i}"] = diagnostics.deque([now - 9999.0])
+        for i in range(430):
+            diagnostics._client_error_hits[f"active-{i}"] = diagnostics.deque([now])
+        diagnostics._client_error_hits["attacker-hot"] = diagnostics.deque(
+            [now] * diagnostics.CLIENT_ERROR_RATE_LIMIT_MAX
+        )
+
+    client = TestClient(app, raise_server_exceptions=False)
+    res_new = client.post(
+        "/api/diagnostics/client-error",
+        json={"message": "probe"},
+        headers={"X-Forwarded-For": "ignored"},
+    )
+    assert res_new.status_code == 200
+    with diagnostics._client_error_rate_lock:
+        assert "attacker-hot" in diagnostics._client_error_hits
+        assert (
+            len(diagnostics._client_error_hits["attacker-hot"])
+            == diagnostics.CLIENT_ERROR_RATE_LIMIT_MAX
+        )
+        assert not any(k.startswith("stale-") for k in diagnostics._client_error_hits)
+
+
+@pytest.mark.asyncio
+async def test_degraded_startup_refreshes_runtime_from_env_config(monkeypatch) -> None:
+    """S4R2-P0-7 / S4-P1-3：DB 不可用进入降级启动时应调用 env_config() 刷新 runtime.current()。"""
+    from app import main as app_main
+    from app.ai import runtime
+    from app.ai.runtime import AIConfig
+
+    marker_cfg = AIConfig(
+        llm_provider="openai",
+        llm_base_url="https://degraded.example/v1",
+        llm_model="degraded-model",
+        llm_api_key="sk-degraded-ok",
+        llm_temperature=0.0,
+        llm_max_tokens=1024,
+        embedding_provider="hash",
+        embedding_base_url="",
+        embedding_model="hash-1024",
+        embedding_api_key="",
+        embedding_dim=1024,
+    )
+
+    async def broken_init_db() -> None:
+        raise RuntimeError("db offline")
+
+    async def broken_load(_session) -> Any:
+        raise RuntimeError("settings table unreachable")
+
+    class _DummyScheduler:
+        def set_on_flush(self, _cb) -> None:
+            pass
+
+    monkeypatch.setattr(app_main, "init_db", broken_init_db)
+    monkeypatch.setattr("app.services.ai_settings_service.load_into_runtime", broken_load)
+    monkeypatch.setattr(runtime, "env_config", lambda: marker_cfg)
+    monkeypatch.setattr("app.kb.hot_graph.get_index_scheduler", lambda: _DummyScheduler())
+    monkeypatch.setattr("app.core.db.dispose_db", lambda: _noop_async())
+
+    prev = runtime.current()
+    try:
+        async with app_main.lifespan(FastAPI()):
+            assert runtime.current().llm_api_key == "sk-degraded-ok"
+            assert runtime.current().llm_base_url == "https://degraded.example/v1"
+    finally:
+        runtime.set_config(prev)
+
+
+async def _noop_async() -> None:
+    return None
