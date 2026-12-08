@@ -19,6 +19,8 @@ SECRET_PATTERNS = [
     re.compile(
         r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)"
     ),
+    # 先匹配带 Secret / SessionToken 的完整 AWS 凭据串，再兜底裸 Access Key ID
+    re.compile(r"""\b(?:AKIA|ASIA)[0-9A-Z]{16}:[^\s"';,]+"""),
     re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
     re.compile(r"\bABSK[A-Za-z0-9+/=_-]{16,}"),
     re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
@@ -36,10 +38,10 @@ SECRET_PATTERNS = [
     ),
     re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{12,}", re.IGNORECASE),
     re.compile(
-        r"""(?i)["'](?:x-api-key|x-api-token|x-auth-token|api-key|set-cookie|cookie)["']\s*[:=]\s*["'][^"'\r\n]*["']"""
+        r"""(?i)["'](?:x-api-key|x-api-token|x-auth-token|x-amz-security-token|api-key|set-cookie|cookie)["']\s*[:=]\s*["'][^"'\r\n]*["']"""
     ),
     re.compile(
-        r"""(?i)\b(?:x-api-key|x-api-token|x-auth-token|api-key|set-cookie|cookie)\s*[:=]\s*[^\r\n]+"""
+        r"""(?i)\b(?:x-api-key|x-api-token|x-auth-token|x-amz-security-token|api-key|set-cookie|cookie)\s*[:=]\s*[^\r\n]+"""
     ),
 ]
 
