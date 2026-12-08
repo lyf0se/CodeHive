@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from collections.abc import Sequence
@@ -861,7 +862,17 @@ async def async_compact_messages_if_needed(
                     if not prev_summary:
                         # 消息内没有交接单时继承会话树上一压缩锚点的摘要，避免丢失前序目标。
                         prev_summary = _previous_compaction_summary(ctx)
-                    res = await compaction_mod.summarize(gw, prev_summary, older)
+                    summarize_kwargs: dict[str, Any] = {}
+                    try:
+                        if "session_id" in inspect.signature(compaction_mod.summarize).parameters:
+                            summarize_kwargs["session_id"] = str(
+                                getattr(ctx, "conversation_id", "") or ""
+                            )
+                    except (TypeError, ValueError):
+                        pass
+                    res = await compaction_mod.summarize(
+                        gw, prev_summary, older, **summarize_kwargs
+                    )
                     if res.text:
                         llm_summary = res.text
         except Exception:
