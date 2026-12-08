@@ -887,3 +887,102 @@ async def test_s4r2_env_key_exfiltration_command_sandbox_and_routing_contracts(
             preset=None,
             label="LLM",
         )
+
+
+def test_llm_config_in_accepts_all_seven_protocols() -> None:
+    """LLMConfigIn 必须接受全部 7 种线协议并拒绝未知协议。"""
+    from pydantic import ValidationError
+
+    protocols = ("openai", "responses", "anthropic", "gemini", "vertex", "bedrock", "azure")
+    for proto in protocols:
+        cfg = LLMConfigIn(provider="custom", model="m1", protocol=proto)
+        assert cfg.protocol == proto
+
+    assert LLMConfigIn(provider="custom", model="m1", protocol=None).protocol is None
+    with pytest.raises(ValidationError):
+        LLMConfigIn(provider="custom", model="m1", protocol="unknown_proto")  # type: ignore[arg-type]
+
+
+def test_apply_llm_cross_provider_profile_reuse_does_not_inherit_old_protocol() -> None:
+    """复用既有 profile_id 切换供应商且未传 protocol 时，不得沿用旧供应商协议。"""
+    from app.ai import runtime
+
+    old_profile = runtime.LLMProfile(
+        id="prof-shared",
+        name="OpenAI Profile",
+        provider="openai",
+        base_url="https://api.openai.com/v1",
+        model="gpt-4o",
+        models=("gpt-4o",),
+        api_key="sk-old-openai-key",
+        protocol="openai",
+    )
+    cfg = runtime.AIConfig(
+        llm_provider="openai",
+        llm_base_url="https://api.openai.com/v1",
+        llm_model="gpt-4o",
+        llm_api_key="sk-old-openai-key",
+        llm_temperature=0.1,
+        llm_max_tokens=4096,
+        llm_protocol="openai",
+        embedding_provider="hash",
+        embedding_base_url="",
+        embedding_model="hash-1024",
+        embedding_api_key="",
+        embedding_dim=1024,
+        llm_profile_id="prof-shared",
+        llm_profiles=(old_profile,),
+    )
+
+    switched = ai_settings_service._apply_llm(
+        cfg,
+        LLMConfigIn(
+            profile_id="prof-shared",
+            provider="google_gemini",
+            base_url="https://generativelanguage.googleapis.com",
+            model="gemini-2.5-pro",
+            api_key="AIza-new-gemini-key",
+        ),
+    )
+    assert switched.llm_provider == "google_gemini"
+    assert switched.llm_protocol == "gemini"
+    assert switched.llm_profiles[0].protocol == "gemini"
+
+    # 自定义供应商（无 preset）且非激活供应商时应回退 "openai"，同样不得沿用旧套餐协议
+    anthropic_profile = runtime.LLMProfile(
+        id="prof-anthropic",
+        name="Anthropic Profile",
+        provider="anthropic",
+        base_url="https://api.anthropic.com/v1",
+        model="claude-sonnet-4-5",
+        models=("claude-sonnet-4-5",),
+        api_key="sk-ant-old",
+        protocol="anthropic",
+    )
+    cfg_with_ant = runtime.AIConfig(
+        llm_provider="anthropic",
+        llm_base_url="https://api.anthropic.com/v1",
+        llm_model="claude-sonnet-4-5",
+        llm_api_key="sk-ant-old",
+        llm_temperature=0.1,
+        llm_max_tokens=4096,
+        llm_protocol="anthropic",
+        embedding_provider="hash",
+        embedding_base_url="",
+        embedding_model="hash-1024",
+        embedding_api_key="",
+        embedding_dim=1024,
+        llm_profile_id="prof-anthropic",
+        llm_profiles=(anthropic_profile,),
+    )
+    switched_custom = ai_settings_service._apply_llm(
+        cfg_with_ant,
+        LLMConfigIn(
+            profile_id="prof-anthropic",
+            provider="my_custom_vllm",
+            base_url="https://vllm.example.test/v1",
+            model="qwen-custom",
+            api_key="sk-custom-key",
+        ),
+    )
+    assert switched_custom.llm_protocol == "openai"

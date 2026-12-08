@@ -198,7 +198,9 @@ class LLMConfigIn(BaseModel):
         le=32768,
         description="单次响应最大输出 Token 数（64 ~ 32768）。",
     )
-    protocol: Literal["openai", "responses", "anthropic"] | None = Field(
+    protocol: (
+        Literal["openai", "responses", "anthropic", "gemini", "vertex", "bedrock", "azure"] | None
+    ) = Field(
         default=None,
         description="Wire protocol: openai | responses | anthropic | gemini | vertex | bedrock | azure.",
     )

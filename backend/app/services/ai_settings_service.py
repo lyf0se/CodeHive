@@ -1217,15 +1217,16 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
                 oauth_refresher = persisted_refresher_stored
             oauth_provider = oauth_provider_stored
             oauth_base = oauth_base_stored
-    fallback_proto = (
-        existing_prof.protocol
-        if existing_prof is not None
-        else (
-            preset.protocol
-            if (preset is not None and not same_provider_as_active)
-            else config.llm_protocol
-        )
-    )
+    # 仅当既有套餐与当前目标供应商一致时才沿用其协议；跨供应商复用 profile_id
+    # 时不得继承旧供应商协议（如从 openai 切到 google_gemini 时误沿用 "openai"）。
+    if existing_prof is not None and existing_prof.provider == provider_id:
+        fallback_proto = existing_prof.protocol
+    elif preset is not None:
+        fallback_proto = preset.protocol
+    elif same_provider_as_active:
+        fallback_proto = config.llm_protocol
+    else:
+        fallback_proto = "openai"
     protocol = normalize_protocol(data.protocol or fallback_proto)
     role_models = (
         dict(config.role_models)

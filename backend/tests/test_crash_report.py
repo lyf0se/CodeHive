@@ -597,3 +597,39 @@ async def test_degraded_startup_refreshes_runtime_from_env_config(monkeypatch) -
 
 async def _noop_async() -> None:
     return None
+
+
+def test_security_redacts_aws_credentials_and_amz_security_token_headers() -> None:
+    """验证 AWS AK:SK(:SESSION_TOKEN) 整段脱敏与 x-amz-security-token 请求头（引号/非引号）脱敏。"""
+    from app.core.security import redact_secrets
+
+    ak = "AKIA" + "1234567890ABCDEF"
+    asia_ak = "ASIA" + "FEDCBA0987654321"
+    sk = "secretPartOne/Two+Three="
+    sess = "FwoGZXIvYXdzSessionToken999"
+
+    # 1) AKIA...:SK:SESSION_TOKEN 与 ASIA...:SK 整段脱敏
+    combo_payload = f'{{"cred": "{ak}:{sk}:{sess}", "pair": "{asia_ak}:{sk}", "bare": "{ak}"}}'
+    red_combo = redact_secrets(combo_payload)
+    assert ak not in red_combo
+    assert asia_ak not in red_combo
+    assert sk not in red_combo
+    assert sess not in red_combo
+    assert red_combo == '{"cred": "[REDACTED]", "pair": "[REDACTED]", "bare": "[REDACTED]"}'
+
+    # 2) 引号形态（JSON / Python dict）x-amz-security-token 脱敏且不影响后续字段
+    json_hdr = '{"x-amz-security-token": "amz-json-token-secret", "ok": 1}'
+    red_json_hdr = redact_secrets(json_hdr)
+    assert "amz-json-token-secret" not in red_json_hdr
+    assert '"ok": 1' in red_json_hdr
+
+    dict_hdr = "{'X-Amz-Security-Token': 'amz-dict-token-secret', 'keep': 'yes'}"
+    red_dict_hdr = redact_secrets(dict_hdr)
+    assert "amz-dict-token-secret" not in red_dict_hdr
+    assert "'keep': 'yes'" in red_dict_hdr
+
+    # 3) 非引号形态 x-amz-security-token 头脱敏
+    plain_hdr = "x-amz-security-token: amz-plain-token-secret\nx-request-id: req-123"
+    red_plain_hdr = redact_secrets(plain_hdr)
+    assert "amz-plain-token-secret" not in red_plain_hdr
+    assert "x-request-id: req-123" in red_plain_hdr
