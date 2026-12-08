@@ -154,7 +154,7 @@ def _json_bytes(payload: Any) -> bytes:
         return b'{"error": "serialization-failed"}'
 
 
-def _jsonl_bytes(records: list[dict[str, Any]]) -> bytes:
+def _jsonl_lines(records: list[dict[str, Any]]) -> list[str]:
     lines: list[str] = []
     for record in records:
         try:
@@ -162,13 +162,38 @@ def _jsonl_bytes(records: list[dict[str, Any]]) -> bytes:
         except Exception:
             # 单条坏记录只影响自己，不毁掉整个 crashes.jsonl。
             lines.append(json.dumps({"error": "record-serialization-failed"}))
+    return lines
+
+
+def _trim_lines_tail_bytes(lines: list[str], max_bytes: int) -> bytes:
+    """按完整行与 UTF-8 边界从尾部保留，预算 <=0 返回空串，避免 [-0:] 切片陷阱。"""
+    if max_bytes <= 0 or not lines:
+        return b""
+    kept_rev: list[bytes] = []
+    used = 0
+    for line in reversed(lines):
+        encoded = (line + "\n").encode("utf-8")
+        if used + len(encoded) > max_bytes:
+            if not kept_rev:
+                continue
+            break
+        kept_rev.append(encoded)
+        used += len(encoded)
+    kept_rev.reverse()
+    return b"".join(kept_rev)
+
+
+def _jsonl_bytes(records: list[dict[str, Any]], *, max_bytes: int | None = None) -> bytes:
+    lines = _jsonl_lines(records)
+    if max_bytes is not None:
+        return _trim_lines_tail_bytes(lines, max_bytes)
     text = "\n".join(lines)
     if lines:
         text += "\n"
     return text.encode("utf-8")
 
 
-def _text_bytes(lines: list[str]) -> bytes:
+def _safe_log_lines(lines: list[str]) -> list[str]:
     safe_lines: list[str] = []
     for line in lines:
         try:
@@ -176,8 +201,15 @@ def _text_bytes(lines: list[str]) -> bytes:
         except Exception:
             # 单条坏日志只影响自己，不毁掉整个 recent_logs.txt。
             safe_lines.append("[log line unavailable]")
+    return safe_lines
+
+
+def _text_bytes(lines: list[str], *, max_bytes: int | None = None) -> bytes:
+    safe_lines = _safe_log_lines(lines)
+    if max_bytes is not None:
+        return _trim_lines_tail_bytes(safe_lines, max_bytes)
     text = "\n".join(safe_lines)
-    if lines:
+    if safe_lines:
         text += "\n"
     return text.encode("utf-8")
 
@@ -329,17 +361,16 @@ async def _build_report_files(include_session: bool, generated_at: datetime) -> 
     }
     if session_metadata is not None:
         files["session_metadata.json"] = _json_bytes(session_metadata)
-    # 超过总体积上限时优先裁剪体积较大的日志与历史崩溃末尾，避免整包不可导出。
+    # 超过总体积上限时优先从尾部按完整 JSONL 行与 UTF-8 行边界裁剪，避免 [-0:] 与断行乱码。
     if sum(len(content) for content in files.values()) > MAX_REPORT_TOTAL_BYTES:
         budget = max(
             0, MAX_REPORT_TOTAL_BYTES - len(files["summary.json"]) - len(files["env.json"])
         )
-        crashes_bytes = files["crashes.jsonl"]
-        if len(crashes_bytes) > budget // 2:
-            files["crashes.jsonl"] = crashes_bytes[-(budget // 2) :]
+        if len(files["crashes.jsonl"]) > budget // 2:
+            files["crashes.jsonl"] = _jsonl_bytes(crashes, max_bytes=budget // 2)
         remain = max(0, budget - len(files["crashes.jsonl"]))
         if len(files["recent_logs.txt"]) > remain:
-            files["recent_logs.txt"] = files["recent_logs.txt"][-remain:]
+            files["recent_logs.txt"] = _text_bytes(log_lines, max_bytes=remain)
         if (
             "session_metadata.json" in files
             and sum(len(content) for content in files.values()) > MAX_REPORT_TOTAL_BYTES
@@ -421,10 +452,18 @@ async def client_error(request: Request, payload: ClientErrorPayload) -> dict[st
     ).strip()[:64] or "unknown"
     now = time.monotonic()
     with _client_error_rate_lock:
-        if len(_client_error_hits) > 1024 and client_key not in _client_error_hits:
-            _client_error_hits.clear()
-        hits = _client_error_hits.setdefault(client_key, deque())
         cutoff = now - CLIENT_ERROR_RATE_LIMIT_WINDOW_S
+        if len(_client_error_hits) > 1024 and client_key not in _client_error_hits:
+            stale_keys = [k for k, q in _client_error_hits.items() if not q or q[-1] <= cutoff]
+            for stale_key in stale_keys:
+                _client_error_hits.pop(stale_key, None)
+            while len(_client_error_hits) >= 1024:
+                oldest_key = min(
+                    _client_error_hits,
+                    key=lambda k: _client_error_hits[k][-1] if _client_error_hits[k] else 0.0,
+                )
+                _client_error_hits.pop(oldest_key, None)
+        hits = _client_error_hits.setdefault(client_key, deque())
         while hits and hits[0] <= cutoff:
             hits.popleft()
         if len(hits) >= CLIENT_ERROR_RATE_LIMIT_MAX:

@@ -18,10 +18,13 @@ import inspect
 import ipaddress
 import json
 import logging
+import math
 import os
+import posixpath
 import re
 import time
 from collections.abc import Mapping, Sequence
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlparse
 
@@ -68,10 +71,12 @@ _ALLOWED_META_KEYS = frozenset(
     }
 )
 _SENSITIVE_META_KEY_RE = re.compile(
-    r"^(?:api[-_]?key|apikey|secret|token|password|passwd|authorization|"
-    r"auth[-_]?header|bearer|credential|credentials|private[-_]?key)$",
+    r"(?:^|[-_])(?:api[-_]?key|apikey|secret|token|password|passwd|authorization|"
+    r"auth[-_]?header|bearer|credential|credentials|private[-_]?key)(?:$|[-_])",
     re.IGNORECASE,
 )
+_MAX_META_NESTING_DEPTH = 8
+_NUMERIC_OR_HEX_HOST_RE = re.compile(r"^(?:0x[0-9a-f]+|\d+)$", re.IGNORECASE)
 _MAX_META_JSON_BYTES = 16 * 1024
 _MAX_CLASSIFY_TEXT_CHARS = 32_000
 _MAX_CLASSIFY_LABELS = 64
@@ -869,6 +874,8 @@ async def upsert_entries(
         source = str(item.get("source") or "manual")
         if source not in {"preset", "fetched", "manual"}:
             source = "manual"
+        raw_meta = item.get("meta")
+        sanitized_meta = _sanitize_model_meta(raw_meta) if isinstance(raw_meta, Mapping) else None
         entry = existing.get(model_id)
         if entry is None:
             entry = AIModelEntry(provider_id=provider_id, model_id=model_id)
@@ -877,9 +884,8 @@ async def upsert_entries(
         entry.modality = modality
         # #31 meta 画像（model_type / protocol 等）走既有 JSON 列，无需新迁移；
         # 本次登记未携带 meta（或显式为 None）时保留原值，避免覆盖已录入的能力声明。
-        raw_meta = item.get("meta")
-        if isinstance(raw_meta, Mapping):
-            entry.meta = _sanitize_model_meta(raw_meta)
+        if sanitized_meta is not None:
+            entry.meta = sanitized_meta
         elif getattr(entry, "meta", None) is None:
             entry.meta = {}
         entry.context_tokens = item.get("context_tokens")
@@ -955,19 +961,25 @@ def _validate_secret_ref(raw_ref: Any) -> str | None:
     return f"env:{env_name}"
 
 
-def _contains_sensitive_meta_key(value: Any) -> str | None:
-    """递归检测嵌套结构中是否包含疑似密钥/令牌字段名。"""
+def _contains_sensitive_meta_key(value: Any, *, _depth: int = 0) -> str | None:
+    """递归检测嵌套结构中是否包含疑似密钥/令牌字段名，超过深度上限直接拒之门外。"""
+    if _depth > _MAX_META_NESTING_DEPTH:
+        raise AppError(
+            400,
+            "invalid_model_meta",
+            f"模型 meta 嵌套层级超过上限（最大 {_MAX_META_NESTING_DEPTH} 层）",
+        )
     if isinstance(value, Mapping):
         for key, item in value.items():
             key_str = str(key).strip()
-            if _SENSITIVE_META_KEY_RE.match(key_str):
+            if _SENSITIVE_META_KEY_RE.search(key_str):
                 return key_str
-            nested = _contains_sensitive_meta_key(item)
+            nested = _contains_sensitive_meta_key(item, _depth=_depth + 1)
             if nested is not None:
                 return nested
     elif isinstance(value, (list, tuple)):
         for item in value:
-            nested = _contains_sensitive_meta_key(item)
+            nested = _contains_sensitive_meta_key(item, _depth=_depth + 1)
             if nested is not None:
                 return nested
     return None
@@ -1003,6 +1015,26 @@ def _sanitize_model_meta(raw_meta: Mapping[str, Any]) -> dict[str, Any]:
             raw_url = str(value or "").strip()
             if raw_url:
                 cleaned["base_url"] = _validate_base_url(raw_url, allow_empty=False)
+            continue
+        if key in {"supported_sizes", "supported_qualities"}:
+            if not isinstance(value, (list, tuple)) or not value:
+                raise AppError(
+                    400,
+                    "invalid_model_meta",
+                    f"模型 meta 字段 {key} 必须为非空字符串列表",
+                    {"field": key},
+                )
+            normalized_items: list[str] = []
+            for item in value:
+                if not isinstance(item, str) or not item.strip():
+                    raise AppError(
+                        400,
+                        "invalid_model_meta",
+                        f"模型 meta 字段 {key} 仅允许包含非空字符串",
+                        {"field": key},
+                    )
+                normalized_items.append(item.strip())
+            cleaned[key] = normalized_items
             continue
         nested_secret = _contains_sensitive_meta_key(value)
         if nested_secret is not None:
@@ -1128,9 +1160,17 @@ def _origin_and_path(url: str) -> tuple[str, str, int, str] | None:
     parsed = urlparse(str(url or "").strip())
     if not parsed.scheme or not parsed.hostname:
         return None
+    raw_path = parsed.path or ""
+    if "\\" in raw_path or any(part == ".." for part in raw_path.split("/")):
+        return None
+    norm_path = ""
+    if raw_path:
+        norm_path = posixpath.normpath(raw_path).rstrip("/")
+        if norm_path == ".":
+            norm_path = ""
     scheme = parsed.scheme.lower()
     port = parsed.port or (443 if scheme == "https" else 80 if scheme == "http" else 0)
-    return (scheme, parsed.hostname.lower().rstrip("."), port, parsed.path.rstrip("/"))
+    return (scheme, parsed.hostname.lower().rstrip("."), port, norm_path)
 
 
 def _same_origin_and_prefix(target_url: str, source_url: str) -> bool:
@@ -1180,21 +1220,54 @@ async def _entry_headers(entry: AIModelEntry) -> dict[str, str]:
         )
 
     inherit_primary = False
-    if entry.provider_id == getattr(config, "llm_provider", ""):
+    if profile_id:
+        # 显式绑定套餐时，只有命中同源激活套餐本身才继承主配置凭据；
+        # 命中非激活套餐时严格隔离，绝不读取主配置的 llm_api_key/oauth/custom_headers。
+        if matched_profile is not None:
+            prof_provider = getattr(matched_profile, "provider", "")
+            prof_base = str(getattr(matched_profile, "base_url", "") or "").strip()
+            if not prof_base:
+                prof_preset = get_llm_provider(prof_provider)
+                prof_base = str(prof_preset.base_url or "") if prof_preset is not None else ""
+            if (
+                prof_provider == entry.provider_id
+                and prof_base
+                and _same_origin_and_prefix(target_base, prof_base)
+            ):
+                active_profile_id = str(getattr(config, "llm_profile_id", "") or "").strip()
+                if active_profile_id and getattr(matched_profile, "id", "") == active_profile_id:
+                    inherit_primary = True
+                else:
+                    provider_headers = (getattr(config, "llm_provider_headers", None) or {}).get(
+                        prof_provider
+                    )
+                    if isinstance(provider_headers, Mapping):
+                        headers = dict(provider_headers)
+                    prof_preset = get_llm_provider(prof_provider)
+                    prof_auth_type = (
+                        str(getattr(matched_profile, "auth_type", "api_key") or "api_key")
+                        .strip()
+                        .lower()
+                    )
+                    isolated_cfg = SimpleNamespace(
+                        llm_provider=prof_provider,
+                        llm_base_url=prof_base,
+                        llm_model=getattr(matched_profile, "model", ""),
+                        llm_api_key=getattr(matched_profile, "api_key", ""),
+                        llm_protocol=getattr(matched_profile, "protocol", "openai"),
+                        llm_auth_type=prof_auth_type,
+                        llm_oauth_token=getattr(matched_profile, "oauth_token", ""),
+                        llm_oauth_expires_at=getattr(matched_profile, "oauth_expires_at", None),
+                        llm_oauth_refresher=getattr(matched_profile, "oauth_refresher", None),
+                        llm_oauth_provider=prof_provider if prof_auth_type == "oauth" else "",
+                        llm_oauth_base_url=prof_base if prof_auth_type == "oauth" else "",
+                        llm_requires_key=prof_preset.requires_key if prof_preset else True,
+                    )
+                    cred_provider = resolve_credential_provider(isolated_cfg)  # type: ignore[arg-type]
+                    headers = apply_auth_headers(headers, await cred_provider.get_headers(proto))
+    elif entry.provider_id == getattr(config, "llm_provider", ""):
         primary_base = _primary_base_url_for_config(config)
         if primary_base and _same_origin_and_prefix(target_base, primary_base):
-            inherit_primary = True
-    if not inherit_primary and matched_profile is not None:
-        prof_provider = getattr(matched_profile, "provider", "")
-        prof_base = str(getattr(matched_profile, "base_url", "") or "").strip()
-        if not prof_base:
-            prof_preset = get_llm_provider(prof_provider)
-            prof_base = str(prof_preset.base_url or "") if prof_preset is not None else ""
-        if (
-            prof_provider == entry.provider_id
-            and prof_base
-            and _same_origin_and_prefix(target_base, prof_base)
-        ):
             inherit_primary = True
 
     if inherit_primary:
@@ -1341,6 +1414,15 @@ def _validate_returned_image_url(raw_url: Any) -> str:
         or host.endswith(".internal")
     ):
         raise AppError(502, "image_bad_response", "image 上游返回了内网图片 URL")
+    if _NUMERIC_OR_HEX_HOST_RE.match(host):
+        raise AppError(502, "image_bad_response", "image 上游返回了非法的数字主机图片 URL")
+    host_parts = [p for p in host.split(".") if p]
+    if host_parts and all(_NUMERIC_OR_HEX_HOST_RE.match(p) for p in host_parts):
+        if len(host_parts) != 4 or any(
+            p.lower().startswith("0x") or (len(p) > 1 and p.startswith("0") and p.isdigit())
+            for p in host_parts
+        ):
+            raise AppError(502, "image_bad_response", "image 上游返回了非法的进制主机图片 URL")
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
@@ -1391,6 +1473,8 @@ async def classify(
             "classify_text_too_long",
             f"classify 文本长度超出上限（最大 {_MAX_CLASSIFY_TEXT_CHARS} 字符）",
         )
+    if isinstance(labels, (str, bytes)) or not isinstance(labels, Sequence):
+        raise AppError(400, "classify_labels_required", "classify 的 labels 必须为非字符串序列")
     cleaned_labels = [str(label).strip() for label in labels if str(label or "").strip()]
     if not cleaned_labels:
         raise AppError(400, "classify_labels_required", "classify 需要至少一个候选标签")
@@ -1473,6 +1557,8 @@ async def classify(
         confidence = float(result.get("confidence", 0.0))
     except (TypeError, ValueError):
         confidence = 0.0
+    if not math.isfinite(confidence):
+        confidence = 0.0
     confidence = max(0.0, min(1.0, confidence))
     return {
         "label": label,
@@ -1520,17 +1606,23 @@ async def generate_image(
         payload["n"] = raw_n
     if "size" in opts and opts["size"] is not None:
         size = str(opts["size"]).strip()
-        extra_sizes = {
-            str(s).strip() for s in (meta.get("supported_sizes") or ()) if str(s or "").strip()
-        }
+        raw_sizes = meta.get("supported_sizes")
+        extra_sizes = (
+            {str(s).strip() for s in raw_sizes if isinstance(s, str) and s.strip()}
+            if isinstance(raw_sizes, (list, tuple))
+            else set()
+        )
         if size not in (_IMAGE_ALLOWED_SIZES | extra_sizes):
             raise AppError(400, "invalid_image_option", f"不支持的图片尺寸：{size}")
         payload["size"] = size
     if "quality" in opts and opts["quality"] is not None:
         quality = str(opts["quality"]).strip()
-        extra_qualities = {
-            str(q).strip() for q in (meta.get("supported_qualities") or ()) if str(q or "").strip()
-        }
+        raw_qualities = meta.get("supported_qualities")
+        extra_qualities = (
+            {str(q).strip() for q in raw_qualities if isinstance(q, str) and q.strip()}
+            if isinstance(raw_qualities, (list, tuple))
+            else set()
+        )
         if quality not in (_IMAGE_ALLOWED_QUALITIES | extra_qualities):
             raise AppError(400, "invalid_image_option", f"不支持的图片质量：{quality}")
         payload["quality"] = quality
