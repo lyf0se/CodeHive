@@ -744,6 +744,8 @@ async def test_ai_test_endpoint_blocks_oauth_token_exfiltration(
 ) -> None:
     """恶意 /api/ai/test（evil base_url + oauth 无 key）必须 400 且不发请求。"""
     config = _oauth_config_with_persisted_token()
+    # 清理前序测试 load_into_runtime() 写入的 _runtime_raw_config 残留快照，确保走 current()
+    monkeypatch.setattr(ai_settings_service, "_runtime_raw_config", None)
     monkeypatch.setattr(ai_settings_service, "current", lambda: config)
 
     from app.ai.gateway import LLMGateway
