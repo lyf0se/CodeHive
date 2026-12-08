@@ -328,3 +328,76 @@ async def test_label_session_info_conflict_while_running_and_forbid_branch_to_se
         assert (
             await client.post(f"{prefix}/session-info", json={"title": "blocked"})
         ).status_code == 409
+
+        # S4R2 P2：跨 workspace 访问运行中会话应先验归属返回 404 而非 409
+        other_ws_id = uuid.uuid4()
+        other_prefix = f"/api/workspaces/{other_ws_id}/conversations/{conversation.id}"
+        assert (
+            await client.put(f"{other_prefix}/entries/{e1.id}/label", json={"label": "probe"})
+        ).status_code == 404
+        assert (await client.delete(f"{other_prefix}/entries/{e1.id}/label")).status_code == 404
+        assert (
+            await client.post(f"{other_prefix}/session-info", json={"title": "probe"})
+        ).status_code == 404
+
+        # S4R2 P2：HTML 导出响应头与 <meta> CSP 完全一致
+        exp_resp = await client.get(f"{prefix}/export", params={"fmt": "html"})
+        assert exp_resp.status_code == 200
+        from app.services.chat.extras import HTML_EXPORT_CSP
+
+        assert exp_resp.headers.get("content-security-policy") == HTML_EXPORT_CSP
+        assert f'content="{HTML_EXPORT_CSP}"' in exp_resp.text
+
+
+async def test_html_export_truncation_keeps_recent_window_and_caps_nav_budget(
+    db_session, workspace, tmp_path, monkeypatch
+) -> None:
+    """S4R2 P1：超限截断侧栏与正文对齐保留最近窗口、保留 cursor 并确保 nav+正文受总字节上限约束。"""
+    from app.services.chat import extras as extras_mod
+
+    conversation = await _conversation(db_session, workspace.id, "大树截断导出")
+    store = _store(tmp_path, conversation.id)
+    prev_id = None
+    last_msg_id = None
+    for idx in range(15):
+        msg = await _message(db_session, conversation.id, "user", f"turn-msg-{idx}")
+        ent = store.append_message(AgentMessage.user(f"turn-msg-{idx}"), parent_id=prev_id)
+        link = store.append(
+            "custom",
+            {"type": "db_message_link", "entry_id": ent.id, "message_id": str(msg.id)},
+            parent_id=ent.id,
+        )
+        prev_id = link.id
+        last_msg_id = str(msg.id)
+
+    monkeypatch.setattr(extras_mod, "_MAX_EXPORT_ITEMS", 5)
+    html_text, _ = await export_conversation(db_session, workspace.id, conversation.id, fmt="html")
+    # 侧栏与正文必须同时保留最近窗口（最后一条在，最旧一条已被截去）
+    assert "turn-msg-14" in html_text
+    assert f'data-target="msg-{last_msg_id}"' in html_text
+    assert 'class="tree-item active cursor"' in html_text
+    assert "turn-msg-0" not in html_text
+
+    # 验证 nav_html 与 body_html 总字节预算受控（大幅缩紧预算模拟 5000 条大 session_info）
+    info_store = _store(tmp_path, (await _conversation(db_session, workspace.id, "大侧栏预算")).id)
+    parent = None
+    for idx in range(12):
+        ent = info_store.append_session_info(
+            title=f"milestone-{idx}",
+            description="D" * 400,
+            parent_id=parent,
+        )
+        parent = ent.id
+    monkeypatch.setattr(extras_mod, "_MAX_EXPORT_ITEMS", 5000)
+    monkeypatch.setattr(extras_mod, "_MAX_HTML_NAV_BYTES", 1500)
+    monkeypatch.setattr(extras_mod, "_MAX_HTML_EXPORT_BYTES", 2000)
+    nodes = extras_mod._build_export_nodes(info_store)
+    assert len(nodes[0]["session_info"]["description"]) == 400
+    long_conv = await _conversation(db_session, workspace.id, "预算上限测试")
+    for idx in range(10):
+        await _message(db_session, long_conv.id, "assistant", f"body-line-{idx}-" + ("B" * 300))
+    rendered = extras_mod._render_conversation_html(
+        long_conv, await extras_mod._messages(db_session, long_conv.id), info_store
+    )
+    assert "milestone-11" in rendered
+    assert "milestone-0" not in rendered

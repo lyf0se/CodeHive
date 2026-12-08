@@ -234,6 +234,8 @@ _HTML_ROLE_LABELS = {
 _HTML_ROLE_CLASSES = {"user", "assistant", "system", "tool_result"}
 _MAX_EXPORT_ITEMS = 5_000
 _MAX_HTML_EXPORT_BYTES = 8 * 1024 * 1024
+_MAX_HTML_NAV_BYTES = 2 * 1024 * 1024
+_MAX_SESSION_INFO_DESC_CHARS = 500
 
 
 def _sanitize_surrogates(text: str) -> str:
@@ -351,22 +353,43 @@ def _build_export_nodes(store: Any) -> list[dict[str, Any]]:
     active_ids = {entry.id for entry in store.tree.get_branch() if entry.kind in _HTML_TREE_KINDS}
     links = _db_message_links(store)
     effective_leaf_id = nearest_visible_id(store.tree.leaf_id)
+    visible_entries = [entry for entry in entries if entry.kind in _HTML_TREE_KINDS]
+    if len(visible_entries) > _MAX_EXPORT_ITEMS:
+        visible_entries = visible_entries[-_MAX_EXPORT_ITEMS:]
+    kept_ids = {entry.id for entry in visible_entries}
+
+    def nearest_kept_visible_id(start_id: str | None) -> str | None:
+        cursor = start_id
+        visited: set[str] = set()
+        while cursor:
+            if cursor in visited:
+                return None
+            visited.add(cursor)
+            candidate = by_id.get(cursor)
+            if candidate is None:
+                return None
+            if candidate.id in kept_ids:
+                return candidate.id
+            cursor = candidate.parent_id
+        return None
+
     nodes: list[dict[str, Any]] = []
-    for entry in entries:
-        if entry.kind not in _HTML_TREE_KINDS:
-            continue
+    for entry in visible_entries:
         label = store.tree.label_for(entry)
         message_id = _entry_db_message_id(entry) or links.get(entry.id, "")
         session_info: dict[str, str] | None = None
         if entry.kind == "session_info":
+            raw_desc = str(entry.payload.get("description") or "")
+            if len(raw_desc) > _MAX_SESSION_INFO_DESC_CHARS:
+                raw_desc = raw_desc[:_MAX_SESSION_INFO_DESC_CHARS].rstrip() + "..."
             session_info = {
                 "title": str(entry.payload.get("title") or ""),
-                "description": str(entry.payload.get("description") or ""),
+                "description": raw_desc,
             }
         nodes.append(
             {
                 "id": entry.id,
-                "parent_id": nearest_visible_id(entry.parent_id),
+                "parent_id": nearest_kept_visible_id(entry.parent_id),
                 "kind": entry.kind,
                 "kind_label": _HTML_KIND_LABELS.get(entry.kind, entry.kind),
                 "label": label,
@@ -378,8 +401,6 @@ def _build_export_nodes(store: Any) -> list[dict[str, Any]]:
                 "anchor": f"msg-{message_id}" if message_id else f"entry-{entry.id}",
             }
         )
-        if len(nodes) >= _MAX_EXPORT_ITEMS:
-            break
     return nodes
 
 
@@ -560,6 +581,12 @@ _HTML_SCRIPT = """
 _HTML_SCRIPT_HASH = base64.b64encode(hashlib.sha256(_HTML_SCRIPT.encode("utf-8")).digest()).decode(
     "ascii"
 )
+HTML_EXPORT_CSP = (
+    "default-src 'none'; "
+    "style-src 'unsafe-inline'; "
+    f"script-src 'sha256-{_HTML_SCRIPT_HASH}'; "
+    "img-src data:; base-uri 'none'; form-action 'none'"
+)
 
 
 def _render_conversation_html(
@@ -574,13 +601,27 @@ def _render_conversation_html(
     - 会话树（含 label 与活跃分支/游标）来自现有 JSONL，缺失时给出占位提示。
     """
     nav_nodes = _build_export_nodes(store)
+    parent_map = {node["id"]: node["parent_id"] for node in nav_nodes}
     nav_html = _render_nav_tree(nav_nodes)
+    while len(nav_html.encode("utf-8")) > _MAX_HTML_NAV_BYTES and len(nav_nodes) > 1:
+        keep = max(1, (len(nav_nodes) * 3) // 4)
+        nav_nodes = nav_nodes[-keep:]
+        kept_nav_ids = {node["id"] for node in nav_nodes}
+        for node in nav_nodes:
+            cursor_pid = node["parent_id"]
+            seen_pids: set[str] = set()
+            while cursor_pid and cursor_pid not in kept_nav_ids and cursor_pid not in seen_pids:
+                seen_pids.add(cursor_pid)
+                cursor_pid = parent_map.get(cursor_pid)
+            node["parent_id"] = cursor_pid if cursor_pid in kept_nav_ids else None
+        nav_html = _render_nav_tree(nav_nodes)
+    nav_bytes = len(nav_html.encode("utf-8"))
     truncated_notice = ""
     if len(items) > _MAX_EXPORT_ITEMS:
         items = items[-_MAX_EXPORT_ITEMS:]
         truncated_notice = '<p class="empty">消息过多，仅导出最近部分活跃分支记录。</p>'
     body_parts: list[str] = []
-    total_bytes = 0
+    total_bytes = nav_bytes
     for item in items:
         rendered = _render_message_article(item)
         total_bytes += len(rendered.encode("utf-8"))
@@ -598,12 +639,7 @@ def _render_conversation_html(
         f'<p class="goal">{_html_escape(conversation.goal)}</p>' if conversation.goal else ""
     )
     active_count = sum(1 for node in nav_nodes if node["active"])
-    csp = (
-        "default-src 'none'; "
-        "style-src 'unsafe-inline'; "
-        f"script-src 'sha256-{_HTML_SCRIPT_HASH}'; "
-        "img-src data:; base-uri 'none'; form-action 'none'"
-    )
+    csp = HTML_EXPORT_CSP
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
