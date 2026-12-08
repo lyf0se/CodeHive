@@ -23,7 +23,9 @@ MAX_SKILL_CHARS = 20_000
 MAX_SKILL_FILE_BYTES = 256 * 1024
 _SPLIT_RE = re.compile(r"[,\s]+")
 SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-RESERVED_BUILTIN_COMMANDS = frozenset({"plan", "计划", "memory", "remember", "pkg", "reload", "skill"})
+RESERVED_BUILTIN_COMMANDS = frozenset(
+    {"plan", "计划", "memory", "remember", "pkg", "reload", "skill"}
+)
 
 
 def _is_link(path: Path) -> bool:

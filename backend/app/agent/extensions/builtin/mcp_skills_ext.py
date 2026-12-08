@@ -117,7 +117,11 @@ async def load_mcp_tools_into_registry(
             return ToolExecutionResult.ok_json(res)
 
         server_obj = mapping.get(tool_name)
-        server_name = str(getattr(server_obj[0], "name", "") if isinstance(server_obj, tuple) and server_obj else "")
+        server_name = str(
+            getattr(server_obj[0], "name", "")
+            if isinstance(server_obj, tuple) and server_obj
+            else ""
+        )
         registry.register(
             ToolDefinition(
                 name=tool_name,
@@ -131,7 +135,11 @@ async def load_mcp_tools_into_registry(
                 source="mcp",
             )
         )
-    if register_tool_search and registry.deferred_names(allowed_names) and registry.get("tool_search") is None:
+    if (
+        register_tool_search
+        and registry.deferred_names(allowed_names)
+        and registry.get("tool_search") is None
+    ):
         registry.register(create_tool_search_tool(registry, allowed_names=allowed_names or None))
     return mapping
 

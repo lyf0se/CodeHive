@@ -28,7 +28,12 @@ from app.agent.extensions.api import Extension, ExtensionAPI, ExtensionContext, 
 from app.agent.extensions.runner import ExtensionRunner
 from app.agent.tools.base import ToolRegistry
 from app.core.config import settings
-from app.core.security import PathEscapeError, is_repo_exec_config_trusted, redact_secrets, resolve_within
+from app.core.security import (
+    PathEscapeError,
+    is_repo_exec_config_trusted,
+    redact_secrets,
+    resolve_within,
+)
 from app.skills.prompts import _is_link
 
 logger = logging.getLogger(__name__)
@@ -170,7 +175,13 @@ def _iter_extension_candidates(
 ) -> list[tuple[str, Path, str | None]]:
     """枚举合法候选入口（单层 ``*.py`` 或含 ``__init__.py`` 的包目录），拦截链接与逃逸。"""
     if _has_dir_symlink(base_dir, boundary=boundary):
-        return [(base_dir.name or "extensions", base_dir, "extension directory symlink or junction is forbidden")]
+        return [
+            (
+                base_dir.name or "extensions",
+                base_dir,
+                "extension directory symlink or junction is forbidden",
+            )
+        ]
     if boundary is not None and base_dir.exists():
         try:
             rel = base_dir.relative_to(boundary)
@@ -188,7 +199,9 @@ def _iter_extension_candidates(
         if entry.name.startswith(("_", ".")):
             continue
         if _is_link(entry):
-            items.append((entry.stem or entry.name, entry, "symlink or junction extension is forbidden"))
+            items.append(
+                (entry.stem or entry.name, entry, "symlink or junction extension is forbidden")
+            )
             continue
         try:
             resolved_entry = resolve_within(base_dir, entry.name)
@@ -217,7 +230,9 @@ def _iter_extension_candidates(
     return items
 
 
-def _import_extension_module(name: str, file_path: Path, mtime_ns: int, content_bytes: bytes) -> ModuleType:
+def _import_extension_module(
+    name: str, file_path: Path, mtime_ns: int, content_bytes: bytes
+) -> ModuleType:
     digest = hashlib.sha256(content_bytes).hexdigest()[:10]
     path_tag = hashlib.sha256(str(file_path).encode("utf-8")).hexdigest()[:6]
     mod_name = f"codehive_dyn_ext_{re_safe(name)}_{path_tag}_{mtime_ns}_{digest}"
@@ -253,7 +268,11 @@ def _extract_ast_metadata(source_text: str, fallback_name: str) -> tuple[str, st
     version = ""
     description = ""
     for node in tree.body:
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+        if (
+            isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
             val = node.value.value.strip()
             for target in node.targets:
                 if isinstance(target, ast.Name):
@@ -300,7 +319,9 @@ def _resolve_extension_instance(module: ModuleType, fallback_name: str) -> Exten
         ext_name = str(getattr(module, "EXTENSION_NAME", "") or fallback_name).strip()
         return _CallableExtension(name=ext_name, setup_fn=setup_fn)
 
-    raise ValueError("extension module must define Extension subclass, create_extension(), or setup(api)")
+    raise ValueError(
+        "extension module must define Extension subclass, create_extension(), or setup(api)"
+    )
 
 
 def _probe_loaded_capabilities(
@@ -328,7 +349,9 @@ def _collect_mounted_capabilities(
     owner: str,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     """从已完成真实挂载的 ``ExtensionAPI`` 中采集指定 ``owner`` 暴露的清单，避免二次 setup。"""
-    tools = tuple(sorted(name for name, item_owner in api._tool_owners.items() if item_owner == owner))
+    tools = tuple(
+        sorted(name for name, item_owner in api._tool_owners.items() if item_owner == owner)
+    )
     hook_names = tuple(
         sorted(
             f"{hook}:{h_name}"
@@ -354,7 +377,9 @@ def _resolve_scan_roots(
     from app.agent.extensions.packages import discover_package_extension_dirs
 
     resolved_user_ext = (user_dir or user_extensions_dir()).resolve()
-    pkg_user_dir = (resolved_user_ext.parent / "packages").resolve() if user_dir is not None else None
+    pkg_user_dir = (
+        (resolved_user_ext.parent / "packages").resolve() if user_dir is not None else None
+    )
     dirs_to_scan: list[tuple[ExtensionSource, Path, bool, Path | None]] = [
         ("user", resolved_user_ext, True, None),
         (
@@ -388,7 +413,9 @@ def scan_dynamic_extension_records(
     )
     records: list[ExtensionRecord] = []
     for source, base_dir, trusted, boundary in dirs_to_scan:
-        for ext_name, entry_path, reject_reason in _iter_extension_candidates(base_dir, boundary=boundary):
+        for ext_name, entry_path, reject_reason in _iter_extension_candidates(
+            base_dir, boundary=boundary
+        ):
             disp_path = _sanitize_display_path(
                 entry_path, trust_root=resolved_root, user_dir=resolved_user_ext
             )
@@ -419,7 +446,9 @@ def scan_dynamic_extension_records(
                 safe_path = resolve_within(base_dir, rel_name)
                 stat_res = safe_path.stat()
                 if stat_res.st_size > MAX_EXTENSION_BYTES:
-                    raise ValueError(f"extension file exceeds {MAX_EXTENSION_BYTES // 1024} KiB limit")
+                    raise ValueError(
+                        f"extension file exceeds {MAX_EXTENSION_BYTES // 1024} KiB limit"
+                    )
                 raw_text = safe_path.read_text(encoding="utf-8")
                 parsed_name, version, desc = _extract_ast_metadata(raw_text, ext_name)
                 records.append(
@@ -470,7 +499,9 @@ def load_dynamic_extensions(
     )
 
     for source, base_dir, trusted, boundary in dirs_to_scan:
-        for ext_name, entry_path, reject_reason in _iter_extension_candidates(base_dir, boundary=boundary):
+        for ext_name, entry_path, reject_reason in _iter_extension_candidates(
+            base_dir, boundary=boundary
+        ):
             disp_path = _sanitize_display_path(
                 entry_path, trust_root=resolved_root, user_dir=resolved_user_ext
             )
@@ -502,14 +533,18 @@ def load_dynamic_extensions(
                 safe_path = resolve_within(base_dir, rel_name)
                 stat = safe_path.stat()
                 if stat.st_size > MAX_EXTENSION_BYTES:
-                    raise ValueError(f"extension file exceeds {MAX_EXTENSION_BYTES // 1024} KiB limit")
+                    raise ValueError(
+                        f"extension file exceeds {MAX_EXTENSION_BYTES // 1024} KiB limit"
+                    )
                 raw_bytes = safe_path.read_bytes()
                 path_hash = hashlib.sha256(str(safe_path).encode("utf-8")).hexdigest()[:8]
                 owner = f"{source}:{ext_name}:{path_hash}"
                 module = _import_extension_module(ext_name, safe_path, stat.st_mtime_ns, raw_bytes)
                 loaded_mod_names.add(module.__name__)
                 ext = _resolve_extension_instance(module, ext_name)
-                version = str(getattr(module, "__version__", "") or getattr(ext, "version", "") or "")
+                version = str(
+                    getattr(module, "__version__", "") or getattr(ext, "version", "") or ""
+                )
                 desc = _extract_module_description(module, ext)
                 if probe:
                     tools, hook_names, commands = _probe_loaded_capabilities(

@@ -129,7 +129,11 @@ def test_output_constraint_across_all_three_protocols() -> None:
     # Grammar 约束：Responses 下发 grammar，Anthropic 追加系统提示保底约束
     g_constraint = OutputConstraint(mode="grammar", grammar=r"YES|NO", grammar_syntax="regex")
     g_resp, g_hint_resp = build_constraint_payload("responses", g_constraint)
-    assert g_resp["text"]["format"] == {"type": "grammar", "syntax": "regex", "definition": "YES|NO"}
+    assert g_resp["text"]["format"] == {
+        "type": "grammar",
+        "syntax": "regex",
+        "definition": "YES|NO",
+    }
     assert g_hint_resp == ""
 
     g_ant, g_hint_ant = build_constraint_payload("anthropic", g_constraint)
@@ -387,7 +391,12 @@ async def test_loop_activates_deferred_tool_via_tool_search_end_to_end() -> None
 
     end_events = [ev for ev in events if ev.kind == "agent_end"]
     assert len(end_events) == 1
-    assert validate_constrained_output("YES", OutputConstraint(mode="grammar", grammar="YES|NO", grammar_syntax="regex"))[0] is True
+    assert (
+        validate_constrained_output(
+            "YES", OutputConstraint(mode="grammar", grammar="YES|NO", grammar_syntax="regex")
+        )[0]
+        is True
+    )
 
 
 @pytest.mark.asyncio
@@ -588,7 +597,13 @@ def test_structured_output_security_and_edge_cases() -> None:
 
     # 7. 本地 $ref 与顶层 array 校验
     ref_schema = {
-        "$defs": {"Item": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
+        "$defs": {
+            "Item": {
+                "type": "object",
+                "properties": {"id": {"type": "integer"}},
+                "required": ["id"],
+            }
+        },
         "type": "object",
         "properties": {"item": {"$ref": "#/$defs/Item"}},
         "required": ["item"],
@@ -600,5 +615,15 @@ def test_structured_output_security_and_edge_cases() -> None:
     assert ok_ref is True and val_ref["item"]["id"] == 42
 
     arr_schema = {"type": "array", "items": {"type": "integer"}}
-    assert validate_constrained_output("[1, 2, 3]", OutputConstraint(mode="json_schema", schema=arr_schema))[0] is True
-    assert validate_constrained_output("[1, \"bad\"]", OutputConstraint(mode="json_schema", schema=arr_schema))[0] is False
+    assert (
+        validate_constrained_output(
+            "[1, 2, 3]", OutputConstraint(mode="json_schema", schema=arr_schema)
+        )[0]
+        is True
+    )
+    assert (
+        validate_constrained_output(
+            '[1, "bad"]', OutputConstraint(mode="json_schema", schema=arr_schema)
+        )[0]
+        is False
+    )

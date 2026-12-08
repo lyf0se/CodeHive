@@ -95,7 +95,9 @@ async def test_local_package_install_loads_extensions_and_skills(
     user_ext_dir.mkdir(parents=True)
 
     # 安装到 project 作用域
-    installed = await install_package(ws_root, source=str(pkg_src), scope="project", user_dir=user_pkg_dir)
+    installed = await install_package(
+        ws_root, source=str(pkg_src), scope="project", user_dir=user_pkg_dir
+    )
     assert installed.name == "my-pkg"
     assert installed.version == "1.2.3"
     assert installed.has_extensions is True
@@ -180,7 +182,11 @@ async def test_package_security_guards_block_tarslip_symlinks_injection_and_untr
     assert sym_exc.value.code == "unsafe_archive_entry"
 
     # 4. Git URL 参数注入与 SSRF（以 - 开头、http://、169.254.169.254）被拒
-    for bad_git in ("-u/tmp/evil", "http://169.254.169.254/repo.git", "ssh://git@localhost/evil.git"):
+    for bad_git in (
+        "-u/tmp/evil",
+        "http://169.254.169.254/repo.git",
+        "ssh://git@localhost/evil.git",
+    ):
         with pytest.raises(AppError) as git_exc:
             await install_package(
                 ws_root,
@@ -233,7 +239,9 @@ async def test_npm_tarball_install_with_mock_http(
 
     tb_bytes = _build_tar_gz(
         {
-            "package/package.json": json.dumps({"name": "@demo/helper", "version": "0.2.0"}).encode("utf-8"),
+            "package/package.json": json.dumps({"name": "@demo/helper", "version": "0.2.0"}).encode(
+                "utf-8"
+            ),
             "package/extensions/helper_ext.py": b"def setup(api):\n    pass\n",
         }
     )
@@ -354,7 +362,9 @@ async def test_packages_rest_api_and_slash_pkg_command(
 
     src_pkg = tmp_path / "api-pkg"
     (src_pkg / "extensions").mkdir(parents=True)
-    (src_pkg / "extensions" / "api_ext.py").write_text("def setup(api):\n    pass\n", encoding="utf-8")
+    (src_pkg / "extensions" / "api_ext.py").write_text(
+        "def setup(api):\n    pass\n", encoding="utf-8"
+    )
 
     ws = Workspace(
         id=uuid.uuid4(),
@@ -384,7 +394,9 @@ async def test_packages_rest_api_and_slash_pkg_command(
         assert resp_install.status_code == 200
         data = resp_install.json()
         assert data["installed"]["name"] == "api-pkg"
-        assert any(e["name"] == "api_ext" and e["status"] == "loaded" for e in data["loaded_extensions"])
+        assert any(
+            e["name"] == "api_ext" and e["status"] == "loaded" for e in data["loaded_extensions"]
+        )
 
         resp_list = await client.get(f"/api/workspaces/{ws.id}/packages")
         assert resp_list.status_code == 200
@@ -417,7 +429,9 @@ async def test_packages_rest_api_and_slash_pkg_command(
     user_pkg_skill.parent.mkdir(parents=True)
     user_pkg_skill.write_text("# s1", encoding="utf-8")
     display = _skill_display_path(
-        Skill(name="s1", description="d", body="b", source="package:user", path=str(user_pkg_skill)),
+        Skill(
+            name="s1", description="d", body="b", source="package:user", path=str(user_pkg_skill)
+        ),
         ws_root,
     )
     assert display.startswith("~/")

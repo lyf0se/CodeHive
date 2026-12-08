@@ -236,7 +236,9 @@ def _image_to_inline_data(img: Any) -> tuple[str, str] | None:
             return mime or "image/png", data
         return None
     data = str(getattr(img, "data", "") or "").strip()
-    mime = str(getattr(img, "mime_type", "") or getattr(img, "media_type", "") or "image/png").strip()
+    mime = str(
+        getattr(img, "mime_type", "") or getattr(img, "media_type", "") or "image/png"
+    ).strip()
     if data:
         return mime or "image/png", data
     return None
@@ -405,7 +407,14 @@ def _gemini_parts_from_content(content: Any) -> list[dict[str, Any]]:
                 if text_val:
                     parts.append({"text": text_val})
             elif itype == "image_url":
-                url_val = str(((item.get("image_url") or {}) if isinstance(item.get("image_url"), Mapping) else {}).get("url") or "")
+                url_val = str(
+                    (
+                        (item.get("image_url") or {})
+                        if isinstance(item.get("image_url"), Mapping)
+                        else {}
+                    ).get("url")
+                    or ""
+                )
                 if url_val.startswith("data:") and ";base64," in url_val:
                     header, b64 = url_val.split(";base64,", 1)
                     mime = header[5:] or "image/png"
@@ -679,7 +688,9 @@ def parse_gemini_stream_chunk(chunk: dict[str, Any]) -> list[tuple[str, Any]]:
 
 def parse_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
     """解析非流式 Gemini / Vertex 响应字典。"""
-    if isinstance(payload.get("promptFeedback"), Mapping) and payload["promptFeedback"].get("blockReason"):
+    if isinstance(payload.get("promptFeedback"), Mapping) and payload["promptFeedback"].get(
+        "blockReason"
+    ):
         raise ValueError(f"Gemini prompt blocked: {payload['promptFeedback']['blockReason']}")
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
@@ -876,7 +887,9 @@ def parse_bedrock_credentials(
     env_sk = os.environ.get("AWS_SECRET_ACCESS_KEY", "").strip()
     is_bare_ak = bool(re.fullmatch(r"(?:AKIA|ASIA)[0-9A-Z]{16}", key))
     if (not key or is_bare_ak) and allow_env_fallback and official:
-        matched_ak = key if (is_bare_ak and (not env_ak or key == env_ak)) else ("" if key else env_ak)
+        matched_ak = (
+            key if (is_bare_ak and (not env_ak or key == env_ak)) else ("" if key else env_ak)
+        )
         if matched_ak and env_sk:
             return (
                 "sigv4",
@@ -979,7 +992,10 @@ def _build_bedrock_messages(
             is_err = bool(
                 msg.get("is_error") if isinstance(msg, Mapping) else getattr(msg, "is_error", False)
             )
-            tr_content: list[dict[str, Any]] = [{"text": raw_out or " "}, *_bedrock_image_blocks(msg)]
+            tr_content: list[dict[str, Any]] = [
+                {"text": raw_out or " "},
+                *_bedrock_image_blocks(msg),
+            ]
             tool_res: dict[str, Any] = {
                 "toolUseId": tc_id or "tool_call",
                 "content": tr_content,
@@ -1004,9 +1020,9 @@ def _build_bedrock_messages(
 
 def serialize_wire_json(payload: dict[str, Any]) -> bytes:
     """与 ``httpx`` ``json=payload`` 完全等价的紧凑 UTF-8 JSON 序列化，确保 SigV4 哈希一致。"""
-    return json.dumps(
-        payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False
-    ).encode("utf-8")
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(
+        "utf-8"
+    )
 
 
 def build_bedrock_wire(
@@ -1050,9 +1066,7 @@ def build_bedrock_wire(
                 "toolSpec": {
                     "name": str(t["function"]["name"]),
                     "description": str(t["function"].get("description") or ""),
-                    "inputSchema": {
-                        "json": t["function"].get("parameters") or {"type": "object"}
-                    },
+                    "inputSchema": {"json": t["function"].get("parameters") or {"type": "object"}},
                 }
             }
             for t in tools
@@ -1065,8 +1079,14 @@ def build_bedrock_wire(
             elif tool_choice == "auto":
                 tool_cfg["toolChoice"] = {"auto": {}}
             elif isinstance(tool_choice, Mapping):
-                fn_obj = tool_choice.get("function") if isinstance(tool_choice.get("function"), Mapping) else {}
-                chosen_name = str((fn_obj or {}).get("name") or tool_choice.get("name") or "").strip()
+                fn_obj = (
+                    tool_choice.get("function")
+                    if isinstance(tool_choice.get("function"), Mapping)
+                    else {}
+                )
+                chosen_name = str(
+                    (fn_obj or {}).get("name") or tool_choice.get("name") or ""
+                ).strip()
                 if chosen_name:
                     tool_cfg["toolChoice"] = {"tool": {"name": chosen_name}}
             payload["toolConfig"] = tool_cfg
@@ -1088,7 +1108,8 @@ def build_bedrock_wire(
             api_key,
             base_url,
             headers,
-            allow_env_fallback=allow_env or (bool(api_key) and is_official_aws_bedrock_endpoint(base_url)),
+            allow_env_fallback=allow_env
+            or (bool(api_key) and is_official_aws_bedrock_endpoint(base_url)),
         )
         if mode == "bearer":
             headers = apply_auth_headers(
@@ -1117,7 +1138,9 @@ def build_bedrock_wire(
     return _finalize_pair(url, headers, payload)
 
 
-def decode_aws_eventstream_frames(raw_bytes: bytes | bytearray) -> list[tuple[dict[str, str], bytes]]:
+def decode_aws_eventstream_frames(
+    raw_bytes: bytes | bytearray,
+) -> list[tuple[dict[str, str], bytes]]:
     """从完整或累积字节缓冲区解码 AWS EventStream 二进制帧，返回 ``[(headers, payload), ...]``。"""
     frames, _ = _consume_aws_eventstream_buffer(raw_bytes)
     return frames

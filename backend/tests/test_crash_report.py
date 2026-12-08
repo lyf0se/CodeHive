@@ -351,7 +351,9 @@ def test_crash_buckets_prevent_client_flood_from_evicting_server_crashes() -> No
     assert len(client_msgs) == diag_logging.MAX_CLIENT_CRASH_RECORDS
     assert client_msgs[-1] == f"client-spam-{diag_logging.MAX_CLIENT_CRASH_RECORDS + 14}"
 
-    archive = _zip_of(TestClient(app, raise_server_exceptions=False).get("/api/diagnostics/crash-report"))
+    archive = _zip_of(
+        TestClient(app, raise_server_exceptions=False).get("/api/diagnostics/crash-report")
+    )
     summary = json.loads(archive.read("summary.json"))
     assert summary["server_crash_count"] == 2
     assert summary["client_crash_count"] == diag_logging.MAX_CLIENT_CRASH_RECORDS

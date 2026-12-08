@@ -167,7 +167,12 @@ def validate_codemode_script(code: str) -> list[str]:
                     issues.append(f"禁止导入非白名单模块: {alias.name}")
         elif isinstance(node, ast.ImportFrom):
             mod = (node.module or "").split(".", 1)[0]
-            if node.level > 0 or not node.module or "." in node.module or mod not in ALLOWED_IMPORTS:
+            if (
+                node.level > 0
+                or not node.module
+                or "." in node.module
+                or mod not in ALLOWED_IMPORTS
+            ):
                 issues.append(f"禁止导入非白名单模块: {node.module or '.'}")
         elif isinstance(node, ast.Attribute):
             if node.attr.startswith("_") or node.attr.endswith("__"):
@@ -177,9 +182,8 @@ def validate_codemode_script(code: str) -> list[str]:
         elif isinstance(node, ast.Name):
             if node.id in FORBIDDEN_NAMES:
                 issues.append(f"禁止使用受限内建标识符: {node.id}")
-            elif (
-                node.id != "__codemode_main__"
-                and (node.id.startswith("__") or node.id.endswith("__"))
+            elif node.id != "__codemode_main__" and (
+                node.id.startswith("__") or node.id.endswith("__")
             ):
                 issues.append(f"禁止使用双下划线标识符: {node.id}")
         elif isinstance(node, ast.ExceptHandler):
@@ -746,7 +750,14 @@ async def execute_codemode(
     async def _handle_tool_call(req_id: Any, tool_name: str, args: dict[str, Any]) -> None:
         nonlocal calls_count, errors_count
         if not tool_name:
-            await _send_rpc({"type": "tool_result", "id": req_id, "exc_type": "security", "error": "tool name must not be empty"})
+            await _send_rpc(
+                {
+                    "type": "tool_result",
+                    "id": req_id,
+                    "exc_type": "security",
+                    "error": "tool name must not be empty",
+                }
+            )
             return
         if tool_name == "run_codemode":
             await _send_rpc(
@@ -824,7 +835,9 @@ async def execute_codemode(
             if abort_task is not None and not abort_task.done():
                 wait_set.add(abort_task)
 
-            done, _ = await asyncio.wait(wait_set, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait(
+                wait_set, timeout=remaining, return_when=asyncio.FIRST_COMPLETED
+            )
             if not done:
                 read_task.cancel()
                 raise TimeoutError()
@@ -914,7 +927,9 @@ async def execute_codemode(
         else:
             serialized_result = json.loads(redacted_dumped)
     except Exception:
-        clipped, result_truncated = _truncate_text(redact_secrets(str(raw_result)), max_output_chars)
+        clipped, result_truncated = _truncate_text(
+            redact_secrets(str(raw_result)), max_output_chars
+        )
         serialized_result = clipped
 
     return {

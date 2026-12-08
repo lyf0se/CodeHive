@@ -120,11 +120,9 @@ class DeferredToolIndex:
         lowered = cleaned.lower()
         if lowered.startswith("select:"):
             raw_names = cleaned[len("select:") :]
-            wanted = [
-                part.strip()
-                for part in re.split(r"[\s,]+", raw_names)
-                if part.strip()
-            ][:MAX_TOOL_SEARCH_SELECT_ITEMS]
+            wanted = [part.strip() for part in re.split(r"[\s,]+", raw_names) if part.strip()][
+                :MAX_TOOL_SEARCH_SELECT_ITEMS
+            ]
             selected: list[tuple[ToolDefinition, float]] = []
             seen: set[str] = set()
             for name in wanted:
@@ -214,7 +212,11 @@ def create_tool_search_tool(
         newly_activated: list[str] = []
         if activate and hit_names:
             newly_activated = registry.activate_tools(hit_names)
-            if newly_activated and ctx is not None and isinstance(getattr(ctx, "state", None), dict):
+            if (
+                newly_activated
+                and ctx is not None
+                and isinstance(getattr(ctx, "state", None), dict)
+            ):
                 ctx.state["tools_changed_reason"] = "tool_search"
 
         return ToolExecutionResult.ok_json(

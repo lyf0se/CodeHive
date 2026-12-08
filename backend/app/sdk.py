@@ -503,9 +503,7 @@ class CodeHiveSDK:
             custom_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
 
             def _emit_custom(event_name: str, payload: dict[str, Any]) -> None:
-                custom_queue.put_nowait(
-                    {"type": str(event_name), "payload": dict(payload or {})}
-                )
+                custom_queue.put_nowait({"type": str(event_name), "payload": dict(payload or {})})
 
             try:
                 async for ev in self.runtime.prompt(

@@ -117,7 +117,9 @@ async def test_sdk_run_prompt_and_cli_print_modes(tmp_path: Path) -> None:
 
         out_text = io.StringIO()
         err_text = io.StringIO()
-        exit_code = await run_print_mode(sdk, "读取 hello.txt", output_format="text", stdout=out_text, stderr=err_text)
+        exit_code = await run_print_mode(
+            sdk, "读取 hello.txt", output_format="text", stdout=out_text, stderr=err_text
+        )
         assert exit_code == 0
         assert "完成读取" in out_text.getvalue()
         assert err_text.getvalue() == ""
@@ -130,7 +132,9 @@ async def test_sdk_run_prompt_and_cli_print_modes(tmp_path: Path) -> None:
     )
     try:
         out_json = io.StringIO()
-        exit_json = await run_print_mode(sdk_json, "读取 hello.txt", output_format="json", stdout=out_json)
+        exit_json = await run_print_mode(
+            sdk_json, "读取 hello.txt", output_format="json", stdout=out_json
+        )
         assert exit_json == 0
         lines = [json.loads(line) for line in out_json.getvalue().splitlines() if line.strip()]
         event_types = [item["type"] for item in lines]
@@ -189,7 +193,14 @@ async def test_jsonrpc_server_lifecycle_stream_and_error_codes(tmp_path: Path) -
 
         writer.lines.clear()
         prompt_resp = await server.handle_line(
-            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "prompt", "params": {"prompt": "读取 hello.txt"}})
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "prompt",
+                    "params": {"prompt": "读取 hello.txt"},
+                }
+            )
         )
         assert prompt_resp is not None
         assert prompt_resp["result"]["ok"] is True
@@ -205,7 +216,14 @@ async def test_jsonrpc_server_lifecycle_stream_and_error_codes(tmp_path: Path) -
 
         # 非法 system_prompt 覆写与非 str 参数必须被拦截
         bad_sys = await server.handle_line(
-            json.dumps({"jsonrpc": "2.0", "id": 11, "method": "prompt", "params": {"prompt": "hi", "system_prompt": "pwn"}})
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "prompt",
+                    "params": {"prompt": "hi", "system_prompt": "pwn"},
+                }
+            )
         )
         assert bad_sys is None
         assert writer.lines[-1]["error"]["code"] == JSONRPC_INVALID_PARAMS
@@ -222,7 +240,9 @@ async def test_jsonrpc_server_lifecycle_stream_and_error_codes(tmp_path: Path) -
         assert writer.lines[-1]["error"]["code"] == JSONRPC_METHOD_NOT_FOUND
 
         # --no-extensions 禁用重载时 extensions/reload 拒绝绕过
-        reload_denied = await server.handle_line('{"jsonrpc":"2.0","id":12,"method":"extensions/reload"}')
+        reload_denied = await server.handle_line(
+            '{"jsonrpc":"2.0","id":12,"method":"extensions/reload"}'
+        )
         assert reload_denied is None
         assert writer.lines[-1]["error"]["code"] == JSONRPC_INVALID_PARAMS
 
@@ -235,9 +255,15 @@ async def test_jsonrpc_server_lifecycle_stream_and_error_codes(tmp_path: Path) -
 
         reset_resp = await server.handle_line('{"jsonrpc":"2.0","id":5,"method":"session/reset"}')
         assert reset_resp is not None and reset_resp["result"]["ok"] is True
-        assert get_session_approvals().is_allowed_in_session(old_sid, "write_file", {"path": "x.txt"}) is False
+        assert (
+            get_session_approvals().is_allowed_in_session(old_sid, "write_file", {"path": "x.txt"})
+            is False
+        )
         assert old_sid not in _RECALLED_IDS_BY_SESSION
-        assert check_file_read(old_sid, str(tmp_path / "hello.txt"), current_mtime_ns=12345)[0] is False
+        assert (
+            check_file_read(old_sid, str(tmp_path / "hello.txt"), current_mtime_ns=12345)[0]
+            is False
+        )
 
         # 测试真实 StreamReader.serve() 循环收到 shutdown 后优雅退出
         stream_reader = asyncio.StreamReader()
@@ -294,7 +320,9 @@ async def test_sdk_config_validation_inheritance_http_provider_and_error_redacti
     def _mock_http(request: httpx.Request) -> httpx.Response:
         return httpx.Response(500, json={"error": f"bad key {secret}"})
 
-    monkeypatch.setattr(ai_http, "_client", httpx.AsyncClient(transport=httpx.MockTransport(_mock_http)))
+    monkeypatch.setattr(
+        ai_http, "_client", httpx.AsyncClient(transport=httpx.MockTransport(_mock_http))
+    )
     sdk = CodeHiveSDK(
         SDKConfig(
             workspace_path=tmp_path,
@@ -351,7 +379,9 @@ async def test_headless_uibridge_fail_fast_and_jsonrpc_ui_roundtrip(tmp_path: Pa
                 yield StreamEnd(
                     message=AgentMessage(
                         role="assistant",
-                        blocks=[ToolCallBlock(id="d1", name="write_file", arguments={"path": "x.txt"})],
+                        blocks=[
+                            ToolCallBlock(id="d1", name="write_file", arguments={"path": "x.txt"})
+                        ],
                     ),
                     usage=Usage(1, 1),
                     stop_reason="tool_use",
@@ -360,7 +390,9 @@ async def test_headless_uibridge_fail_fast_and_jsonrpc_ui_roundtrip(tmp_path: Pa
             else:
                 yield TextDelta(delta="blocked cleanly")
                 yield StreamEnd(
-                    message=AgentMessage(role="assistant", blocks=[TextBlock(text="blocked cleanly")]),
+                    message=AgentMessage(
+                        role="assistant", blocks=[TextBlock(text="blocked cleanly")]
+                    ),
                     usage=Usage(1, 1),
                     stop_reason="stop",
                     model="mock",
@@ -400,7 +432,14 @@ async def test_headless_uibridge_fail_fast_and_jsonrpc_ui_roundtrip(tmp_path: Pa
     assert len(ui_notifs) == 1
     req_id = ui_notifs[0]["params"]["request_id"]
     resp = await srv.handle_line(
-        json.dumps({"jsonrpc": "2.0", "id": 99, "method": "ui/respond", "params": {"request_id": req_id, "approved": True}})
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 99,
+                "method": "ui/respond",
+                "params": {"request_id": req_id, "approved": True},
+            }
+        )
     )
     assert resp is not None and resp["result"]["ok"] is True
     decision = await req_task
@@ -443,21 +482,35 @@ def test_real_subprocess_windows_jsonrpc_pipe_and_large_frame(tmp_path: Path) ->
     assert proc.stdin is not None and proc.stdout is not None
     try:
         big_padding = "x" * 72_000  # > 64 KiB asyncio 默认 StreamReader 上限
-        payload = "\n".join(
-            [
-                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"padding": big_padding}}),
-                json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
-                json.dumps({"jsonrpc": "2.0", "id": 3, "method": "shutdown"}),
-            ]
-        ) + "\n"
+        payload = (
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "initialize",
+                            "params": {"padding": big_padding},
+                        }
+                    ),
+                    json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+                    json.dumps({"jsonrpc": "2.0", "id": 3, "method": "shutdown"}),
+                ]
+            )
+            + "\n"
+        )
         out_bytes, err_bytes = proc.communicate(input=payload.encode("utf-8"), timeout=15)
         assert proc.returncode == 0, f"stderr={err_bytes.decode('utf-8', 'replace')}"
-        lines = [json.loads(line) for line in out_bytes.decode("utf-8").splitlines() if line.strip()]
+        lines = [
+            json.loads(line) for line in out_bytes.decode("utf-8").splitlines() if line.strip()
+        ]
         by_id = {m.get("id"): m for m in lines}
         assert by_id[1]["result"]["server"] == "codehive"
         assert by_id[1]["result"]["capabilities"]["extensions"] is False
         assert by_id[1]["result"]["capabilities"]["codemode"] is False
-        assert {"plan_todo", "guard", "loop_guard"}.issubset(set(by_id[1]["result"]["extensions_loaded"]))
+        assert {"plan_todo", "guard", "loop_guard"}.issubset(
+            set(by_id[1]["result"]["extensions_loaded"])
+        )
         assert any(t["name"] == "read_file" for t in by_id[2]["result"]["tools"])
         assert by_id[3]["result"]["ok"] is True
     finally:

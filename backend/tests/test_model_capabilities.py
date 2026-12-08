@@ -416,10 +416,12 @@ def test_gateway_capabilities_for_and_default_max_tokens() -> None:
     )
     assert capped_gw._default_max_tokens() == 4_096
 
-    # 角色模型路由能力推导与无参调用兼容。
+    # 角色模型路由能力推导与无参调用兼容（同厂商 OpenAI 套餐内路由，符合 s4fix 跨厂商防线）。
     routed_gw = LLMGateway(
         _base_config(
-            llm_model="deepseek-chat",
+            llm_provider="openai",
+            llm_base_url="https://api.openai.com/v1",
+            llm_model="gpt-4o",
             role_models={"planner": "o3-mini"},
             llm_max_output_tokens=8_192,
         )

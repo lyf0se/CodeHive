@@ -600,11 +600,7 @@ async def prepare_chat(
         summary_lines = [
             "已热重载扩展与 Hooks 缓存：",
             f"- 已加载：{len(loaded_list)} 个"
-            + (
-                "（" + "、".join(r.name for r in loaded_list) + "）"
-                if loaded_list
-                else ""
-            ),
+            + ("（" + "、".join(r.name for r in loaded_list) + "）" if loaded_list else ""),
         ]
         if blocked_list:
             summary_lines.append(
@@ -665,10 +661,16 @@ async def prepare_chat(
                 else:
                     lines = ["已安装的扩展/技能包："]
                     for p in pkgs:
-                        caps = [c for c, flag in (("ext", p.has_extensions), ("skill", p.has_skills)) if flag]
+                        caps = [
+                            c
+                            for c, flag in (("ext", p.has_extensions), ("skill", p.has_skills))
+                            if flag
+                        ]
                         cap_str = "/".join(caps) or "empty"
                         trust_str = "" if p.trusted else " [未信任]"
-                        lines.append(f"- `{p.name}` ({p.scope}, {p.source_type}, {cap_str}){trust_str}")
+                        lines.append(
+                            f"- `{p.name}` ({p.scope}, {p.source_type}, {cap_str}){trust_str}"
+                        )
                     direct_answer = "\n".join(lines)
             elif subcmd == "install" and filtered_tokens:
                 try:
@@ -680,7 +682,9 @@ async def prepare_chat(
                     )
                     if installed.trusted:
                         await asyncio.to_thread(reload_workspace_extensions, trust_root)
-                        direct_answer = f"已安装包 `{installed.name}` 到 `{installed.scope}` 作用域并刷新扩展。"
+                        direct_answer = (
+                            f"已安装包 `{installed.name}` 到 `{installed.scope}` 作用域并刷新扩展。"
+                        )
                     else:
                         direct_answer = f"已安装包 `{installed.name}` 到 `{installed.scope}` 作用域（未授予信任，未加载扩展代码）。"
                 except AppError as exc:
@@ -695,9 +699,13 @@ async def prepare_chat(
                     )
                     if ok:
                         await asyncio.to_thread(reload_workspace_extensions, trust_root)
-                        direct_answer = f"已卸载 `{scope_val}` 作用域下的包 `{filtered_tokens[0]}`。"
+                        direct_answer = (
+                            f"已卸载 `{scope_val}` 作用域下的包 `{filtered_tokens[0]}`。"
+                        )
                     else:
-                        direct_answer = f"未在 `{scope_val}` 作用域下找到包 `{filtered_tokens[0]}`。"
+                        direct_answer = (
+                            f"未在 `{scope_val}` 作用域下找到包 `{filtered_tokens[0]}`。"
+                        )
                 except AppError as exc:
                     direct_answer = f"卸载包失败：{exc.message}"
             else:

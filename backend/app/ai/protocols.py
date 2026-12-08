@@ -379,7 +379,10 @@ def build_request(
         if isinstance(extra.get("output_config"), dict) and isinstance(
             payload.get("output_config"), dict
         ):
-            extra = {**extra, "output_config": {**payload["output_config"], **extra["output_config"]}}
+            extra = {
+                **extra,
+                "output_config": {**payload["output_config"], **extra["output_config"]},
+            }
         payload.update(extra)
         headers = merge_headers(
             {

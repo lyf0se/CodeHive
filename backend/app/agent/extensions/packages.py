@@ -50,10 +50,14 @@ from app.core.security import (
 PackageScope = Literal["user", "project"]
 PackageSourceType = Literal["local", "git", "npm"]
 
-_SAFE_PKG_NAME_RE = re.compile(r"^(?:@[a-zA-Z0-9][a-zA-Z0-9._-]*/)?[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+_SAFE_PKG_NAME_RE = re.compile(
+    r"^(?:@[a-zA-Z0-9][a-zA-Z0-9._-]*/)?[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$"
+)
 _SAFE_DIR_SLUG_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,96}$")
 _NPM_VERSION_RE = re.compile(r"^[a-zA-Z0-9._+-]{1,40}$")
-_SCOPED_NPM_RE = re.compile(r"^@[a-zA-Z0-9][a-zA-Z0-9._-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*(?:@[a-zA-Z0-9._+-]+)?$")
+_SCOPED_NPM_RE = re.compile(
+    r"^@[a-zA-Z0-9][a-zA-Z0-9._-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*(?:@[a-zA-Z0-9._+-]+)?$"
+)
 
 MAX_ARCHIVE_MEMBERS = 500
 MAX_ARCHIVE_FILE_BYTES = 10 * 1024 * 1024
@@ -61,7 +65,9 @@ MAX_ARCHIVE_TOTAL_BYTES = 32 * 1024 * 1024
 _CHUNK_BYTES = 64 * 1024
 DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org"
 
-_SENSITIVE_FILENAMES = frozenset({"trust.key", ".env", ".env.local", ".env.production", "id_rsa", "id_ed25519"})
+_SENSITIVE_FILENAMES = frozenset(
+    {"trust.key", ".env", ".env.local", ".env.production", "id_rsa", "id_ed25519"}
+)
 _SKIP_DIR_NAMES = frozenset({".git", "node_modules", "__pycache__", ".venv", ".codehive", ".ssh"})
 
 _LOCK_GUARD = threading.Lock()
@@ -288,7 +294,9 @@ def _stream_copy_bounded(
                     break
                 file_bytes += len(chunk)
                 if file_bytes > MAX_ARCHIVE_FILE_BYTES:
-                    raise AppError(400, "archive_file_too_large", f"归档单文件实际解压超限：{entry_name}")
+                    raise AppError(
+                        400, "archive_file_too_large", f"归档单文件实际解压超限：{entry_name}"
+                    )
                 if total_so_far + file_bytes > MAX_ARCHIVE_TOTAL_BYTES:
                     raise AppError(400, "archive_total_too_large", "归档实际解压总体积超限")
                 out.write(chunk)
@@ -314,8 +322,18 @@ def _safe_extract_tar_stream(fileobj: Any, dest_dir: Path, *, strip_npm_root: bo
                 member_count += 1
                 if member_count > MAX_ARCHIVE_MEMBERS:
                     raise AppError(400, "archive_too_many_files", "归档内文件数量超过上限")
-                if member.issym() or member.islnk() or member.ischr() or member.isblk() or member.isfifo():
-                    raise AppError(400, "unsafe_archive_entry", f"拒绝解压归档中的链接或设备文件：{member.name}")
+                if (
+                    member.issym()
+                    or member.islnk()
+                    or member.ischr()
+                    or member.isblk()
+                    or member.isfifo()
+                ):
+                    raise AppError(
+                        400,
+                        "unsafe_archive_entry",
+                        f"拒绝解压归档中的链接或设备文件：{member.name}",
+                    )
                 rel = _validate_archive_rel_path(member.name, strip_npm_root=strip_npm_root)
                 if rel is None:
                     continue
@@ -344,7 +362,9 @@ def _safe_extract_tar_stream(fileobj: Any, dest_dir: Path, *, strip_npm_root: bo
         raise AppError(400, "invalid_archive", f"解析 tar 流失败：{exc}") from exc
 
 
-def _safe_extract_tar_bytes(raw_bytes: bytes, dest_dir: Path, *, strip_npm_root: bool = False) -> None:
+def _safe_extract_tar_bytes(
+    raw_bytes: bytes, dest_dir: Path, *, strip_npm_root: bool = False
+) -> None:
     """兼容包装：安全流式解压字节缓冲内的 tar 归档。"""
     _safe_extract_tar_stream(io.BytesIO(raw_bytes), dest_dir, strip_npm_root=strip_npm_root)
 
@@ -369,7 +389,9 @@ def _safe_extract_zip_file(zip_path: Path, dest_dir: Path) -> None:
         for info in infos:
             unix_mode = (info.external_attr >> 16) & 0o170000
             if unix_mode == 0o120000:
-                raise AppError(400, "unsafe_archive_entry", f"拒绝解压 zip 符号链接：{info.filename}")
+                raise AppError(
+                    400, "unsafe_archive_entry", f"拒绝解压 zip 符号链接：{info.filename}"
+                )
             rel = _validate_archive_rel_path(info.filename, strip_npm_root=False)
             if rel is None:
                 continue
@@ -416,7 +438,7 @@ def _validate_local_package_source(
         raise AppError(400, "unsafe_local_package_source", "非法的本地包路径")
     candidate = Path(raw).expanduser()
     if not candidate.is_absolute():
-        candidate = (workspace_root / candidate)
+        candidate = workspace_root / candidate
     if _is_link(candidate):
         raise AppError(400, "unsafe_package_symlink", f"拒绝从符号链接安装本地包：{source}")
     resolved = candidate.resolve()
@@ -545,7 +567,9 @@ def _verify_sri_or_shasum(raw_bytes: bytes, dist: dict[str, Any]) -> None:
     integrity = str(dist.get("integrity") or "").strip()
     shasum = str(dist.get("shasum") or "").strip().lower()
     if not integrity and not shasum:
-        raise AppError(400, "npm_integrity_missing", "npm 元数据缺少 dist.integrity / shasum 校验摘要")
+        raise AppError(
+            400, "npm_integrity_missing", "npm 元数据缺少 dist.integrity / shasum 校验摘要"
+        )
 
     if integrity:
         tokens = integrity.split()
@@ -580,7 +604,9 @@ async def _download_bounded_bytes(
     *,
     resolve_hosts: bool,
 ) -> bytes:
-    current_url = _validate_public_https_url(url, error_code="invalid_npm_tarball", resolve_hosts=resolve_hosts)
+    current_url = _validate_public_https_url(
+        url, error_code="invalid_npm_tarball", resolve_hosts=resolve_hosts
+    )
     for _ in range(3):
         async with client.stream("GET", current_url, follow_redirects=False) as resp:
             if resp.status_code in {301, 302, 303, 307, 308}:
@@ -618,7 +644,9 @@ async def _install_from_npm(
     pkg_name, version = _parse_npm_spec(spec)
     encoded_pkg = quote(pkg_name, safe="@")
     reg = registry_url.rstrip("/")
-    resolve_hosts = bool(getattr(settings, "clone_resolve_hosts", True)) if http_client is None else False
+    resolve_hosts = (
+        bool(getattr(settings, "clone_resolve_hosts", True)) if http_client is None else False
+    )
     meta_url = _validate_public_https_url(
         f"{reg}/{encoded_pkg}",
         error_code="invalid_npm_registry",
@@ -692,7 +720,9 @@ def _run_git_clone_sync(url: str, target_dir: Path) -> None:
     except subprocess.TimeoutExpired as exc:
         raise AppError(504, "git_clone_timeout", "Git 克隆包超时（>60s）") from exc
     except FileNotFoundError as exc:
-        raise AppError(503, "git_not_installed", "宿主机未安装 git 命令，无法从 Git 源安装包") from exc
+        raise AppError(
+            503, "git_not_installed", "宿主机未安装 git 命令，无法从 Git 源安装包"
+        ) from exc
 
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip()[:300]
@@ -709,11 +739,15 @@ def _run_git_clone_sync(url: str, target_dir: Path) -> None:
         root_path = Path(root)
         for d in dirs:
             if _is_link(root_path / d):
-                raise AppError(400, "unsafe_package_symlink", f"Git 仓库包含非法的符号链接目录：{d}")
+                raise AppError(
+                    400, "unsafe_package_symlink", f"Git 仓库包含非法的符号链接目录：{d}"
+                )
         for fname in files:
             fpath = root_path / fname
             if _is_link(fpath):
-                raise AppError(400, "unsafe_package_symlink", f"Git 仓库包含非法的符号链接文件：{fname}")
+                raise AppError(
+                    400, "unsafe_package_symlink", f"Git 仓库包含非法的符号链接文件：{fname}"
+                )
             file_count += 1
             if file_count > MAX_ARCHIVE_MEMBERS:
                 raise AppError(400, "package_too_many_files", "Git 仓库文件数量超过上限")
@@ -815,7 +849,9 @@ async def install_package(
                 elif src_path.name.lower().endswith(".zip"):
                     _safe_extract_zip_file(src_path, staging_dir)
                 else:
-                    raise AppError(400, "unsupported_local_package", f"不支持的本地包格式：{src_path.name}")
+                    raise AppError(
+                        400, "unsupported_local_package", f"不支持的本地包格式：{src_path.name}"
+                    )
                 manifest_name, ver, desc = _read_manifest_info(staging_dir, pkg_name)
                 pkg_name = manifest_name or pkg_name
             elif detected_type == "git":
@@ -978,7 +1014,10 @@ def remove_package(
                 pkg
                 for pkg in list_installed_packages(resolved_ws, user_dir=user_dir)
                 if pkg.scope == scope
-                and (pkg.name.strip().lower() == cleaned_query or pkg.dir_name.lower() == cleaned_query)
+                and (
+                    pkg.name.strip().lower() == cleaned_query
+                    or pkg.dir_name.lower() == cleaned_query
+                )
             ),
             None,
         )

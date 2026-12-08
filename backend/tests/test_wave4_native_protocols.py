@@ -175,7 +175,9 @@ def test_vertex_and_azure_wire_and_constraints() -> None:
 
     extra_gem, hint_gem = build_constraint_payload(
         "gemini",
-        OutputConstraint(mode="json_schema", schema={"type": "object", "properties": {"a": {"type": "string"}}}),
+        OutputConstraint(
+            mode="json_schema", schema={"type": "object", "properties": {"a": {"type": "string"}}}
+        ),
     )
     assert hint_gem == ""
     assert extra_gem["generationConfig"]["responseMimeType"] == "application/json"
@@ -185,7 +187,9 @@ def test_vertex_and_azure_wire_and_constraints() -> None:
 def test_aws_sigv4_determinism_and_httpx_body_match() -> None:
     payload = {"messages": [{"role": "user", "content": [{"text": "你好，Bedrock"}]}]}
     wire_bytes = serialize_wire_json(payload)
-    httpx_req = httpx.Request("POST", "https://bedrock-runtime.us-west-2.amazonaws.com/model/m/converse", json=payload)
+    httpx_req = httpx.Request(
+        "POST", "https://bedrock-runtime.us-west-2.amazonaws.com/model/m/converse", json=payload
+    )
     assert wire_bytes == httpx_req.content
 
     signed1 = sign_aws_sigv4(
@@ -211,7 +215,9 @@ def test_aws_sigv4_determinism_and_httpx_body_match() -> None:
         amz_date="20261207T120000Z",
     )
     assert signed1["Authorization"] == signed2["Authorization"]
-    assert signed1["Authorization"].startswith("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261207/us-west-2/bedrock/aws4_request,")
+    assert signed1["Authorization"].startswith(
+        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261207/us-west-2/bedrock/aws4_request,"
+    )
     assert signed1["x-amz-date"] == "20261207T120000Z"
     assert signed1["x-amz-security-token"] == "TOKEN123"
     assert len(signed1["x-amz-content-sha256"]) == 64
@@ -233,7 +239,10 @@ def test_bedrock_wire_response_and_binary_eventstream_codec() -> None:
         system_prompt="be concise",
         stream=True,
     )
-    assert url == "https://bedrock-runtime.eu-west-1.amazonaws.com/model/amazon.nova-pro-v1%3A0/converse-stream"
+    assert (
+        url
+        == "https://bedrock-runtime.eu-west-1.amazonaws.com/model/amazon.nova-pro-v1%3A0/converse-stream"
+    )
     assert "AWS4-HMAC-SHA256" in headers["Authorization"]
     assert "eu-west-1" in headers["Authorization"]
     assert payload["system"] == [{"text": "be concise"}]
@@ -242,7 +251,9 @@ def test_bedrock_wire_response_and_binary_eventstream_codec() -> None:
         [
             encode_aws_eventstream_frame(
                 {":message-type": "event", ":event-type": "contentBlockDelta"},
-                json.dumps({"contentBlockIndex": 0, "delta": {"reasoningContent": {"text": "思考中"}}}).encode("utf-8"),
+                json.dumps(
+                    {"contentBlockIndex": 0, "delta": {"reasoningContent": {"text": "思考中"}}}
+                ).encode("utf-8"),
             ),
             encode_aws_eventstream_frame(
                 {":message-type": "event", ":event-type": "contentBlockDelta"},
@@ -273,7 +284,13 @@ def test_bedrock_wire_response_and_binary_eventstream_codec() -> None:
                     "content": [
                         {"reasoningContent": {"reasoningText": {"text": "推理"}}},
                         {"text": "结论"},
-                        {"toolUse": {"toolUseId": "tu_1", "name": "bash", "input": {"command": "ls"}}},
+                        {
+                            "toolUse": {
+                                "toolUseId": "tu_1",
+                                "name": "bash",
+                                "input": {"command": "ls"},
+                            }
+                        },
                     ],
                 }
             },
@@ -286,7 +303,9 @@ def test_bedrock_wire_response_and_binary_eventstream_codec() -> None:
 
 
 @pytest.mark.asyncio
-async def test_http_model_provider_streams_gemini_and_bedrock_binary(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_http_model_provider_streams_gemini_and_bedrock_binary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     gemini_sse = (
         'data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"先想一想"}]}}]}\n\n'
         'data: {"candidates":[{"content":{"parts":[{"text":"答案在此"},{"functionCall":{"name":"echo","args":{"msg":"ok"}}}]}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}\n\n'
@@ -296,15 +315,24 @@ async def test_http_model_provider_streams_gemini_and_bedrock_binary(monkeypatch
         [
             encode_aws_eventstream_frame(
                 {":message-type": "event", ":event-type": "contentBlockDelta"},
-                json.dumps({"contentBlockIndex": 0, "delta": {"text": "Bedrock OK"}}).encode("utf-8"),
+                json.dumps({"contentBlockIndex": 0, "delta": {"text": "Bedrock OK"}}).encode(
+                    "utf-8"
+                ),
             ),
             encode_aws_eventstream_frame(
                 {":message-type": "event", ":event-type": "contentBlockStart"},
-                json.dumps({"contentBlockIndex": 1, "start": {"toolUse": {"toolUseId": "tu_b1", "name": "read_file"}}}).encode("utf-8"),
+                json.dumps(
+                    {
+                        "contentBlockIndex": 1,
+                        "start": {"toolUse": {"toolUseId": "tu_b1", "name": "read_file"}},
+                    }
+                ).encode("utf-8"),
             ),
             encode_aws_eventstream_frame(
                 {":message-type": "event", ":event-type": "contentBlockDelta"},
-                json.dumps({"contentBlockIndex": 1, "delta": {"toolUse": {"input": '{"path":"a.py"}'}}}).encode("utf-8"),
+                json.dumps(
+                    {"contentBlockIndex": 1, "delta": {"toolUse": {"input": '{"path":"a.py"}'}}}
+                ).encode("utf-8"),
             ),
             encode_aws_eventstream_frame(
                 {":message-type": "event", ":event-type": "metadata"},
@@ -316,7 +344,9 @@ async def test_http_model_provider_streams_gemini_and_bedrock_binary(monkeypatch
     def _handler(request: httpx.Request) -> httpx.Response:
         if "generativelanguage.googleapis.com" in str(request.url):
             assert request.headers.get("x-goog-api-key") == "gem-k"
-            return httpx.Response(200, content=gemini_sse, headers={"content-type": "text/event-stream"})
+            return httpx.Response(
+                200, content=gemini_sse, headers={"content-type": "text/event-stream"}
+            )
         assert "bedrock-runtime" in str(request.url)
         return httpx.Response(
             200,
@@ -337,7 +367,9 @@ async def test_http_model_provider_streams_gemini_and_bedrock_binary(monkeypatch
                 llm_protocol="gemini",
             )
         )
-        gem_events = [ev async for ev in gem_provider.stream([LLMMessage(role="user", content="hi")])]
+        gem_events = [
+            ev async for ev in gem_provider.stream([LLMMessage(role="user", content="hi")])
+        ]
         assert any(isinstance(e, ThinkingDelta) and e.delta == "先想一想" for e in gem_events)
         assert any(isinstance(e, TextDelta) and e.delta == "答案在此" for e in gem_events)
         assert any(isinstance(e, ToolCallEnd) and e.call.name == "echo" for e in gem_events)
@@ -354,7 +386,9 @@ async def test_http_model_provider_streams_gemini_and_bedrock_binary(monkeypatch
         br_events = [ev async for ev in br_provider.stream([LLMMessage(role="user", content="hi")])]
         assert any(isinstance(e, TextDelta) and e.delta == "Bedrock OK" for e in br_events)
         assert any(
-            isinstance(e, ToolCallEnd) and e.call.name == "read_file" and e.call.arguments == {"path": "a.py"}
+            isinstance(e, ToolCallEnd)
+            and e.call.name == "read_file"
+            and e.call.arguments == {"path": "a.py"}
             for e in br_events
         )
     finally:
@@ -487,7 +521,9 @@ async def test_url_traversal_query_redaction_and_test_connection_masking(
 
     for fn in (
         lambda m: build_gemini_url("https://generativelanguage.googleapis.com", m, stream=False),
-        lambda m: build_bedrock_url("https://bedrock-runtime.us-east-1.amazonaws.com", m, stream=False),
+        lambda m: build_bedrock_url(
+            "https://bedrock-runtime.us-east-1.amazonaws.com", m, stream=False
+        ),
         lambda m: build_azure_url("https://res.openai.azure.com", m),
     ):
         for bad_model in ("../../v1/files?x=1#", "..", "a\x00b"):
@@ -527,24 +563,36 @@ async def test_eventstream_hard_bounds_truncated_eof_and_gateway_stream(
         {":message-type": "event", ":event-type": "contentBlockDelta"},
         json.dumps({"contentBlockIndex": 0, "delta": {"text": "partial"}}).encode("utf-8"),
     )[:-5]
-    good_then_trunc = encode_aws_eventstream_frame(
-        {":message-type": "event", ":event-type": "contentBlockDelta"},
-        json.dumps({"contentBlockIndex": 0, "delta": {"text": "Hello"}}).encode("utf-8"),
-    ) + half_frame
+    good_then_trunc = (
+        encode_aws_eventstream_frame(
+            {":message-type": "event", ":event-type": "contentBlockDelta"},
+            json.dumps({"contentBlockIndex": 0, "delta": {"text": "Hello"}}).encode("utf-8"),
+        )
+        + half_frame
+    )
 
     br_frames = b"".join(
         [
             encode_aws_eventstream_frame(
                 {":message-type": "event", ":event-type": "contentBlockDelta"},
-                json.dumps({"contentBlockIndex": 0, "delta": {"text": "GW-Bedrock"}}).encode("utf-8"),
+                json.dumps({"contentBlockIndex": 0, "delta": {"text": "GW-Bedrock"}}).encode(
+                    "utf-8"
+                ),
             ),
             encode_aws_eventstream_frame(
                 {":message-type": "event", ":event-type": "contentBlockStart"},
-                json.dumps({"contentBlockIndex": 1, "start": {"toolUse": {"toolUseId": "t1", "name": "ping"}}}).encode("utf-8"),
+                json.dumps(
+                    {
+                        "contentBlockIndex": 1,
+                        "start": {"toolUse": {"toolUseId": "t1", "name": "ping"}},
+                    }
+                ).encode("utf-8"),
             ),
             encode_aws_eventstream_frame(
                 {":message-type": "event", ":event-type": "contentBlockDelta"},
-                json.dumps({"contentBlockIndex": 1, "delta": {"toolUse": {"input": "{}"}}}).encode("utf-8"),
+                json.dumps({"contentBlockIndex": 1, "delta": {"toolUse": {"input": "{}"}}}).encode(
+                    "utf-8"
+                ),
             ),
         ]
     )
@@ -553,7 +601,9 @@ async def test_eventstream_hard_bounds_truncated_eof_and_gateway_stream(
 
     def _handler(_request: httpx.Request) -> httpx.Response:
         content = good_then_trunc if mode["trunc"] else br_frames
-        return httpx.Response(200, content=content, headers={"content-type": "application/vnd.amazon.eventstream"})
+        return httpx.Response(
+            200, content=content, headers={"content-type": "application/vnd.amazon.eventstream"}
+        )
 
     async_client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
     monkeypatch.setattr("app.ai.stream.get_http_client", lambda: async_client)
@@ -566,7 +616,9 @@ async def test_eventstream_hard_bounds_truncated_eof_and_gateway_stream(
         llm_protocol="bedrock",
     )
     try:
-        evs = [e async for e in HttpModelProvider(cfg).stream([LLMMessage(role="user", content="hi")])]
+        evs = [
+            e async for e in HttpModelProvider(cfg).stream([LLMMessage(role="user", content="hi")])
+        ]
         assert any(isinstance(e, StreamError) and e.retryable for e in evs)
 
         mode["trunc"] = False
@@ -578,7 +630,12 @@ async def test_eventstream_hard_bounds_truncated_eof_and_gateway_stream(
             item
             async for item in gw.stream_with_tools(
                 [{"role": "user", "content": "hi"}],
-                tools=[{"type": "function", "function": {"name": "ping", "parameters": {"type": "object"}}}],
+                tools=[
+                    {
+                        "type": "function",
+                        "function": {"name": "ping", "parameters": {"type": "object"}},
+                    }
+                ],
             )
         ]
         res_ev = next(val for k, val in gw_tool_chunks if k == "result")
@@ -602,7 +659,9 @@ def test_multimodal_tool_name_pipeline_azure_o3_and_sigv4_port_normalization() -
     from app.ai.types import AgentMessage, ImageBlock, ThinkingBlock
 
     msgs = [
-        LLMMessage(role="user", content="look", images=(ImageBlock(mime_type="image/png", data="QUJD"),)),
+        LLMMessage(
+            role="user", content="look", images=(ImageBlock(mime_type="image/png", data="QUJD"),)
+        ),
         LLMMessage(
             role="tool",
             content="err out",
@@ -694,7 +753,11 @@ def test_multimodal_tool_name_pipeline_azure_o3_and_sigv4_port_normalization() -
             AgentMessage(
                 role="assistant",
                 blocks=[ThinkingBlock(thinking="thought")],
-                metadata={"provider": "google_gemini", "model": "gemini-2.5-pro", "protocol": "gemini"},
+                metadata={
+                    "provider": "google_gemini",
+                    "model": "gemini-2.5-pro",
+                    "protocol": "gemini",
+                },
             )
         ],
         target_provider="google_gemini",

@@ -471,7 +471,9 @@ class LLMGateway:
                 if eff_messages and eff_messages[0].get("role") == "system":
                     first = dict(eff_messages[0])
                     prev_sys = str(first.get("content") or "").rstrip()
-                    first["content"] = f"{prev_sys}\n\n{fallback_hint}" if prev_sys else fallback_hint
+                    first["content"] = (
+                        f"{prev_sys}\n\n{fallback_hint}" if prev_sys else fallback_hint
+                    )
                     eff_messages[0] = first
                 else:
                     eff_messages.insert(0, {"role": "system", "content": fallback_hint})
@@ -619,7 +621,10 @@ class LLMGateway:
                         _upstream_error_detail(response.status_code, body, stream_model),
                         {"status": response.status_code, "body": body},
                     )
-                content_type = (response.headers.get("content-type") or "").lower()
+                headers_obj = getattr(response, "headers", None)
+                content_type = (
+                    (headers_obj.get("content-type") if headers_obj else "") or ""
+                ).lower()
                 if protocol == "bedrock" and "eventstream" in content_type:
                     try:
                         async for chunk in iter_aws_eventstream_chunks(
@@ -648,7 +653,9 @@ class LLMGateway:
                             success=False,
                             retryable=True,
                         )
-                        raise AppError(502, "llm_stream_error", f"Bedrock 流解码失败: {exc}") from exc
+                        raise AppError(
+                            502, "llm_stream_error", f"Bedrock 流解码失败: {exc}"
+                        ) from exc
                 else:
                     async for line in iter_sse_lines(response, idle_timeout_s=idle_timeout_s):
                         if not line or not line.startswith("data:"):
@@ -866,8 +873,12 @@ class LLMGateway:
                         _upstream_error_detail(response.status_code, body, model),
                         {"status": response.status_code, "body": body},
                     )
+
                 async def _event_pairs() -> AsyncIterator[tuple[str, Any]]:
-                    content_type = (response.headers.get("content-type") or "").lower()
+                    headers_obj = getattr(response, "headers", None)
+                    content_type = (
+                        (headers_obj.get("content-type") if headers_obj else "") or ""
+                    ).lower()
                     if protocol == "bedrock" and "eventstream" in content_type:
                         try:
                             async for chunk in iter_aws_eventstream_chunks(
@@ -883,7 +894,9 @@ class LLMGateway:
                                 success=False,
                                 retryable=True,
                             )
-                            raise AppError(502, "llm_stream_error", f"Bedrock 流解码失败: {exc}") from exc
+                            raise AppError(
+                                502, "llm_stream_error", f"Bedrock 流解码失败: {exc}"
+                            ) from exc
                         return
                     async for line in iter_sse_lines(response, idle_timeout_s=idle_timeout_s):
                         if not line or not line.startswith("data:"):
@@ -895,65 +908,65 @@ class LLMGateway:
                             yield pair
 
                 async for kind, value in _event_pairs():
-                        if kind == "reasoning" and value:
-                            reasoning_pieces.append(value)
-                            yielded_any = True
-                            yield "reasoning", value
-                        elif kind == "content" and value:
-                            content_pieces.append(value)
-                            yielded_any = True
-                            yield "content", value
-                        elif kind == "tool" and isinstance(value, dict):
-                            if "index" in value and value["index"] is not None:
-                                idx = int(value["index"])
-                            else:
-                                call_id_hint = str(value.get("id") or "")
-                                matched_idx = (
-                                    next(
-                                        (
-                                            k
-                                            for k, v in tool_calls_map.items()
-                                            if v.get("id") == call_id_hint
-                                        ),
-                                        None,
-                                    )
-                                    if call_id_hint
-                                    else None
+                    if kind == "reasoning" and value:
+                        reasoning_pieces.append(value)
+                        yielded_any = True
+                        yield "reasoning", value
+                    elif kind == "content" and value:
+                        content_pieces.append(value)
+                        yielded_any = True
+                        yield "content", value
+                    elif kind == "tool" and isinstance(value, dict):
+                        if "index" in value and value["index"] is not None:
+                            idx = int(value["index"])
+                        else:
+                            call_id_hint = str(value.get("id") or "")
+                            matched_idx = (
+                                next(
+                                    (
+                                        k
+                                        for k, v in tool_calls_map.items()
+                                        if v.get("id") == call_id_hint
+                                    ),
+                                    None,
                                 )
-                                idx = (
-                                    matched_idx
-                                    if matched_idx is not None
-                                    else (max(tool_calls_map) + 1 if tool_calls_map else 0)
-                                )
-                            entry = tool_calls_map.setdefault(
-                                idx, {"id": "", "name": "", "arguments": ""}
+                                if call_id_hint
+                                else None
                             )
-                            if value.get("id"):
-                                entry["id"] = value["id"]
-                            if value.get("name"):
-                                entry["name"] = value["name"]
-                            if value.get("arguments"):
-                                entry["arguments"] += value["arguments"]
-                        elif kind == "usage" and isinstance(value, dict):
-                            in_val = int(value.get("tokens_in") or 0)
-                            out_val = int(value.get("tokens_out") or 0)
-                            if in_val > 0:
-                                tokens_in = in_val
-                            if out_val > 0:
-                                tokens_out = out_val
-                            tier = str(value.get("service_tier") or "").strip()
-                            if tier:
-                                service_tier = tier
-                        elif kind == "error" and value:
-                            err_text = str(value)
-                            record_route_outcome(
-                                self.config,
-                                reason=reason,
-                                session_id=session_id,
-                                success=False,
-                                retryable=is_retryable_provider_error(err_text),
+                            idx = (
+                                matched_idx
+                                if matched_idx is not None
+                                else (max(tool_calls_map) + 1 if tool_calls_map else 0)
                             )
-                            raise AppError(502, "llm_stream_error", err_text)
+                        entry = tool_calls_map.setdefault(
+                            idx, {"id": "", "name": "", "arguments": ""}
+                        )
+                        if value.get("id"):
+                            entry["id"] = value["id"]
+                        if value.get("name"):
+                            entry["name"] = value["name"]
+                        if value.get("arguments"):
+                            entry["arguments"] += value["arguments"]
+                    elif kind == "usage" and isinstance(value, dict):
+                        in_val = int(value.get("tokens_in") or 0)
+                        out_val = int(value.get("tokens_out") or 0)
+                        if in_val > 0:
+                            tokens_in = in_val
+                        if out_val > 0:
+                            tokens_out = out_val
+                        tier = str(value.get("service_tier") or "").strip()
+                        if tier:
+                            service_tier = tier
+                    elif kind == "error" and value:
+                        err_text = str(value)
+                        record_route_outcome(
+                            self.config,
+                            reason=reason,
+                            session_id=session_id,
+                            success=False,
+                            retryable=is_retryable_provider_error(err_text),
+                        )
+                        raise AppError(502, "llm_stream_error", err_text)
         except Exception as exc:
             if isinstance(exc, httpx.HTTPError):
                 record_route_outcome(

@@ -177,7 +177,9 @@ def _canonical_protocol(protocol: str | None) -> str:
     """统一归一化供应商/协议别名（若 protocols 尚未导出别名映射则回退标准归一化）。"""
     import app.ai.protocols as _protocols_mod
 
-    resolver = getattr(_protocols_mod, "resolve_native_protocol_alias", _protocols_mod.normalize_protocol)
+    resolver = getattr(
+        _protocols_mod, "resolve_native_protocol_alias", _protocols_mod.normalize_protocol
+    )
     return resolver(protocol or "openai")
 
 
@@ -468,9 +470,13 @@ def _lark_expr_to_regex(
         raise ValueError("Lark 嵌套过深")
     branches = _lark_split_top(expr, "|")
     if len(branches) > 1:
-        return "(?:" + "|".join(
-            _lark_expr_to_regex(b, rules, depth=depth + 1, visiting=visiting) for b in branches
-        ) + ")"
+        return (
+            "(?:"
+            + "|".join(
+                _lark_expr_to_regex(b, rules, depth=depth + 1, visiting=visiting) for b in branches
+            )
+            + ")"
+        )
 
     atoms = _lark_tokenize_seq(expr)
     if not atoms:
@@ -490,22 +496,37 @@ def _lark_expr_to_regex(
     for atom in atoms:
         quant = ""
         core = atom
-        if len(core) >= 2 and core[-1] in "*+?" and not core.startswith("/") and not core.startswith('"'):
+        if (
+            len(core) >= 2
+            and core[-1] in "*+?"
+            and not core.startswith("/")
+            and not core.startswith('"')
+        ):
             quant = core[-1]
             core = core[:-1]
-        elif len(core) >= 3 and core[-1] in "*+?" and (core.startswith('"') or core.startswith("'") or core.startswith("/")):
+        elif (
+            len(core) >= 3
+            and core[-1] in "*+?"
+            and (core.startswith('"') or core.startswith("'") or core.startswith("/"))
+        ):
             quant = core[-1]
             core = core[:-1]
 
-        if (core.startswith('"') and core.endswith('"')) or (core.startswith("'") and core.endswith("'")):
-            inner = core[1:-1].encode("utf-8").decode("unicode_escape") if "\\" in core else core[1:-1]
+        if (core.startswith('"') and core.endswith('"')) or (
+            core.startswith("'") and core.endswith("'")
+        ):
+            inner = (
+                core[1:-1].encode("utf-8").decode("unicode_escape") if "\\" in core else core[1:-1]
+            )
             sub = re.escape(inner)
         elif core.startswith("/") and core.endswith("/") and len(core) >= 2:
             sub = f"(?:{core[1:-1]})"
         elif core.startswith("(") and core.endswith(")"):
             sub = _lark_expr_to_regex(core[1:-1], rules, depth=depth + 1, visiting=visiting)
         elif core.startswith("[") and core.endswith("]"):
-            sub = f"(?:{_lark_expr_to_regex(core[1:-1], rules, depth=depth + 1, visiting=visiting)})?"
+            sub = (
+                f"(?:{_lark_expr_to_regex(core[1:-1], rules, depth=depth + 1, visiting=visiting)})?"
+            )
         elif core in builtin_terminals:
             sub = f"(?:{builtin_terminals[core]})"
         elif core in rules:
@@ -534,7 +555,9 @@ def _resolve_local_schema_refs(
         return node
     if isinstance(node, list):
         return [
-            _resolve_local_schema_refs(item, root_schema=root_schema, depth=depth + 1, visiting=visiting)
+            _resolve_local_schema_refs(
+                item, root_schema=root_schema, depth=depth + 1, visiting=visiting
+            )
             for item in node
         ]
     if not isinstance(node, dict):
@@ -567,7 +590,9 @@ def _resolve_local_schema_refs(
                 active_visiting.discard(ref)
 
     return {
-        k: _resolve_local_schema_refs(v, root_schema=root_schema, depth=depth + 1, visiting=active_visiting)
+        k: _resolve_local_schema_refs(
+            v, root_schema=root_schema, depth=depth + 1, visiting=active_visiting
+        )
         for k, v in node.items()
     }
 
@@ -641,7 +666,9 @@ def validate_constrained_output(
         if len(grammar_text) > _MAX_GRAMMAR_TEXT_CHARS:
             return False, None, "Grammar 定义超出长度上限"
         if constraint.grammar_syntax == "regex" and grammar_text:
-            if len(grammar_text) > _MAX_REGEX_GRAMMAR_CHARS or _NESTED_QUANTIFIER_RE.search(grammar_text):
+            if len(grammar_text) > _MAX_REGEX_GRAMMAR_CHARS or _NESTED_QUANTIFIER_RE.search(
+                grammar_text
+            ):
                 return False, None, "正则 Grammar 存在潜在回溯风险或超出长度限制"
             candidate_text = text.strip()
             if len(candidate_text) > _MAX_REGEX_INPUT_CHARS:

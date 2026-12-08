@@ -232,7 +232,9 @@ async def test_reload_slash_command_and_api_endpoints(
         assert res_list.status_code == 200
         body = res_list.json()
         assert body["trusted"] is True
-        assert any(item["name"] == "api_ext" and item["status"] == "loaded" for item in body["dynamic"])
+        assert any(
+            item["name"] == "api_ext" and item["status"] == "loaded" for item in body["dynamic"]
+        )
 
         res_reload = await client.post(f"/api/workspaces/{ws.id}/extensions/reload")
         assert res_reload.status_code == 200

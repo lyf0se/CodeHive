@@ -110,7 +110,9 @@ async def test_execute_codemode_enforces_call_limit_recursion_and_timeout() -> N
     async def _invoker(name: str, args: dict[str, Any]) -> ToolResultBlock:
         return ToolResultBlock(tool_call_id="x", tool_name=name, content='{"ok": true}')
 
-    nested = await execute_codemode('return await tools.run_codemode(code="return 1")', invoker=_invoker)
+    nested = await execute_codemode(
+        'return await tools.run_codemode(code="return 1")', invoker=_invoker
+    )
     assert nested["ok"] is False
     assert "run_codemode" in nested["error"]
 
@@ -206,7 +208,11 @@ async def test_codemode_in_agent_loop_reuses_guard_hooks_and_respects_allowed_to
             name="safe_read",
             label="safe_read",
             description="read",
-            parameters={"type": "object", "properties": {"k": {"type": "string"}}, "required": ["k"]},
+            parameters={
+                "type": "object",
+                "properties": {"k": {"type": "string"}},
+                "required": ["k"],
+            },
             read_only=True,
             execute=_safe_read,
         )
@@ -216,7 +222,11 @@ async def test_codemode_in_agent_loop_reuses_guard_hooks_and_respects_allowed_to
             name="blocked_tool",
             label="blocked_tool",
             description="blocked",
-            parameters={"type": "object", "properties": {"k": {"type": "string"}}, "required": ["k"]},
+            parameters={
+                "type": "object",
+                "properties": {"k": {"type": "string"}},
+                "required": ["k"],
+            },
             read_only=False,
             execute=_blocked_tool,
         )
@@ -315,7 +325,9 @@ async def test_codemode_abort_pre_sandbox_redaction_and_fail_closed_ext(
     secret = "sk-abc1234567890SECRETTOKEN9999"
 
     async def _secret_tool(name: str, args: dict[str, Any]) -> ToolResultBlock:
-        return ToolResultBlock(tool_call_id="sec", tool_name=name, content=json.dumps({"key": secret}))
+        return ToolResultBlock(
+            tool_call_id="sec", tool_name=name, content=json.dumps({"key": secret})
+        )
 
     res_secret = await execute_codemode(
         "r = await tools.leak()\nreturn {'rev': r['key'][::-1]}",

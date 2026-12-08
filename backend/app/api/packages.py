@@ -26,11 +26,17 @@ router = APIRouter(prefix="/workspaces/{workspace_id}/packages", tags=["packages
 
 
 class PackageInstallIn(BaseModel):
-    source: str = Field(..., min_length=1, max_length=500, description="包来源（本地路径、git URL 或 npm 包名）")
+    source: str = Field(
+        ..., min_length=1, max_length=500, description="包来源（本地路径、git URL 或 npm 包名）"
+    )
     scope: PackageScope = Field(default="user", description="安装作用域：user | project")
-    source_type: Literal["local", "git", "npm"] | None = Field(default=None, description="可选显式来源类型")
+    source_type: Literal["local", "git", "npm"] | None = Field(
+        default=None, description="可选显式来源类型"
+    )
     name: str | None = Field(default=None, max_length=100, description="可选包显示名称")
-    confirm_trusted: bool = Field(default=False, description="显式确认信任并允许加载可执行扩展（用户级/远程包必填）")
+    confirm_trusted: bool = Field(
+        default=False, description="显式确认信任并允许加载可执行扩展（用户级/远程包必填）"
+    )
 
 
 @router.get("")

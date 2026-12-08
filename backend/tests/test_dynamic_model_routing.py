@@ -733,7 +733,10 @@ async def test_gateway_upgrade_on_success_restores_primary_after_retry_fallback(
     )
     assert res_keep.route_metadata["fallback_used"] is True
     assert res_keep.route_metadata.get("upgraded_on_success") is None
-    assert resolve_route(cfg_keep, role="chat", reason="retry", session_id="s-keep")[0] == "fallback-model"
+    assert (
+        resolve_route(cfg_keep, role="chat", reason="retry", session_id="s-keep")[0]
+        == "fallback-model"
+    )
 
     # 2. upgrade_on_success=True 时：retry 降级请求一旦成功立即恢复主模型。
     cfg_up = _config(model_route_fallback={"retry": "fallback-model"}, upgrade_on_success=True)
@@ -745,7 +748,10 @@ async def test_gateway_upgrade_on_success_restores_primary_after_retry_fallback(
     assert res_up.route_metadata["fallback_used"] is True
     assert res_up.route_metadata["upgraded_on_success"] is True
     assert route_state_snapshot(key_up) == (0, False)
-    assert resolve_route(cfg_up, role="chat", reason="retry", session_id="s-upgrade")[0] == "chat-model"
+    assert (
+        resolve_route(cfg_up, role="chat", reason="retry", session_id="s-upgrade")[0]
+        == "chat-model"
+    )
 
 
 @pytest.mark.asyncio
@@ -790,7 +796,9 @@ async def test_stream_upgrade_on_success_only_on_clean_stream_end(
     ]
     end_ev = next(ev for ev in events if ev.kind == "stream_end")
     assert end_ev.message.metadata.get("upgraded_on_success") is True
-    assert resolve_route(cfg, role="chat", reason="retry", session_id="s-stream-up")[0] == "chat-model"
+    assert (
+        resolve_route(cfg, role="chat", reason="retry", session_id="s-stream-up")[0] == "chat-model"
+    )
 
 
 @pytest.mark.asyncio
@@ -822,6 +830,7 @@ async def test_upgrade_on_success_restores_primary_after_retry_fallback(
 
         async def __aexit__(self, *_args: object) -> None:
             return None
+
     class _FakeClient:
         def stream(self, _m: str, _u: str, headers: dict, json: dict):
             sent_models.append(json["model"])

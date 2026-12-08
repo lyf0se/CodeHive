@@ -73,7 +73,11 @@ class _ThreadedStdinReader:
                     if buf:
                         self._put_item(_OversizedFrameError() if oversized else bytes(buf))
                     break
-                chunk = line_raw if isinstance(line_raw, (bytes, bytearray)) else str(line_raw).encode("utf-8", "replace")
+                chunk = (
+                    line_raw
+                    if isinstance(line_raw, (bytes, bytearray))
+                    else str(line_raw).encode("utf-8", "replace")
+                )
                 if oversized:
                     if chunk.endswith(b"\n"):
                         self._put_item(_OversizedFrameError())
@@ -205,7 +209,10 @@ class JsonRpcServer:
             err_resp = {
                 "jsonrpc": "2.0",
                 "id": None,
-                "error": {"code": JSONRPC_PARSE_ERROR, "message": redact_secrets(f"Parse error: {exc.msg}")},
+                "error": {
+                    "code": JSONRPC_PARSE_ERROR,
+                    "message": redact_secrets(f"Parse error: {exc.msg}"),
+                },
             }
             await self._send_line(err_resp)
             return err_resp
@@ -222,7 +229,10 @@ class JsonRpcServer:
             err_resp = {
                 "jsonrpc": "2.0",
                 "id": err_id,
-                "error": {"code": JSONRPC_INVALID_REQUEST, "message": "Invalid JSON-RPC 2.0 Request"},
+                "error": {
+                    "code": JSONRPC_INVALID_REQUEST,
+                    "message": "Invalid JSON-RPC 2.0 Request",
+                },
             }
             await self._send_line(err_resp)
             return err_resp
@@ -255,19 +265,25 @@ class JsonRpcServer:
                 }
                 if not is_notification:
                     await self.send_response(req_id, result)
-                return None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
+                return (
+                    None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
+                )
 
             if method == "tools/list":
                 result = {"tools": self.sdk.list_tools()}
                 if not is_notification:
                     await self.send_response(req_id, result)
-                return None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
+                return (
+                    None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
+                )
 
             if method == "extensions/reload":
                 result = await self.sdk.reload_extensions()
                 if not is_notification:
                     await self.send_response(req_id, result)
-                return None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
+                return (
+                    None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
+                )
 
             if method == "session/reset":
                 old_id = self.sdk.session.session_id
@@ -278,7 +294,9 @@ class JsonRpcServer:
                 result = {"ok": True, "session_id": self.sdk.session.session_id}
                 if not is_notification:
                     await self.send_response(req_id, result)
-                return None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
+                return (
+                    None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
+                )
 
             if method == "ui/respond":
                 request_id = params.get("request_id")
@@ -292,21 +310,27 @@ class JsonRpcServer:
                     return None
                 resolved = self.sdk.runtime.ui.resolve(
                     request_id.strip(),
-                    approved=params.get("approved") if isinstance(params.get("approved"), bool) else None,
+                    approved=params.get("approved")
+                    if isinstance(params.get("approved"), bool)
+                    else None,
                     answer=str(params.get("answer")) if params.get("answer") is not None else None,
                     scope=str(params.get("scope")) if params.get("scope") is not None else None,
                 )
                 result = {"ok": resolved}
                 if not is_notification:
                     await self.send_response(req_id, result)
-                return None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
+                return (
+                    None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
+                )
 
             if method == "abort":
                 self.sdk.abort()
                 result = {"ok": True}
                 if not is_notification:
                     await self.send_response(req_id, result)
-                return None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
+                return (
+                    None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
+                )
 
             if method == "shutdown":
                 self._shutdown_requested = True
@@ -315,7 +339,9 @@ class JsonRpcServer:
                 result = {"ok": True}
                 if not is_notification:
                     await self.send_response(req_id, result)
-                return None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
+                return (
+                    None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": result}
+                )
 
             if method == "prompt":
                 prompt_text = params.get("prompt")
@@ -409,6 +435,7 @@ class JsonRpcServer:
                     return res_dict
 
                 if self.reader is not None:
+
                     async def _task_wrapper() -> None:
                         try:
                             await _run_prompt_job()
@@ -424,10 +451,16 @@ class JsonRpcServer:
                     return None
 
                 res_dict = await _run_prompt_job()
-                return None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": res_dict}
+                return (
+                    None
+                    if is_notification
+                    else {"jsonrpc": "2.0", "id": req_id, "result": res_dict}
+                )
 
             if not is_notification:
-                await self.send_error(req_id, JSONRPC_METHOD_NOT_FOUND, f"Method not found: {method}")
+                await self.send_error(
+                    req_id, JSONRPC_METHOD_NOT_FOUND, f"Method not found: {method}"
+                )
             return None
         except PermissionError as exc:
             if not is_notification:
@@ -435,7 +468,9 @@ class JsonRpcServer:
             return None
         except Exception as exc:  # noqa: BLE001
             if not is_notification:
-                await self.send_error(req_id, JSONRPC_INTERNAL_ERROR, f"{type(exc).__name__}: {exc}")
+                await self.send_error(
+                    req_id, JSONRPC_INTERNAL_ERROR, f"{type(exc).__name__}: {exc}"
+                )
             return None
 
     async def serve(self) -> int:
@@ -455,7 +490,11 @@ class JsonRpcServer:
                     continue
                 if not raw:
                     break
-                line = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+                line = (
+                    raw.decode("utf-8", "replace")
+                    if isinstance(raw, (bytes, bytearray))
+                    else str(raw)
+                )
                 await self.handle_line(line)
         finally:
             if self._active_prompt_task and not self._active_prompt_task.done():
@@ -476,21 +515,48 @@ def build_arg_parser() -> argparse.ArgumentParser:
         prog="python -m app.cli",
         description="CodeHive 无头命令行与 JSON-RPC 2.0 代理运行时",
     )
-    parser.add_argument("-p", "--print", dest="prompt", default=None, help="无头单次执行提示词（传 '-' 从标准输入读取）")
-    parser.add_argument("--mode", choices=("print", "jsonrpc"), default="print", help="运行模式：print | jsonrpc")
-    parser.add_argument("--output", choices=("text", "json"), default="text", help="print 模式输出格式：text | json（NDJSON）")
+    parser.add_argument(
+        "-p",
+        "--print",
+        dest="prompt",
+        default=None,
+        help="无头单次执行提示词（传 '-' 从标准输入读取）",
+    )
+    parser.add_argument(
+        "--mode", choices=("print", "jsonrpc"), default="print", help="运行模式：print | jsonrpc"
+    )
+    parser.add_argument(
+        "--output",
+        choices=("text", "json"),
+        default="text",
+        help="print 模式输出格式：text | json（NDJSON）",
+    )
     parser.add_argument("--workspace", default=".", help="目标工作区根目录")
     parser.add_argument("--provider", default=None, help="模型供应商 ID（默认继承当前环境配置）")
-    parser.add_argument("--protocol", default=None, help="线协议（openai|responses|anthropic|gemini|vertex|bedrock|azure）")
+    parser.add_argument(
+        "--protocol",
+        default=None,
+        help="线协议（openai|responses|anthropic|gemini|vertex|bedrock|azure）",
+    )
     parser.add_argument("--model", default=None, help="模型 ID（默认继承当前环境配置）")
     parser.add_argument("--base-url", default=None, help="上游接口基础 URL")
-    parser.add_argument("--api-key", default=None, help="API Key（建议优先使用 --api-key-env 避免暴露于进程表）")
+    parser.add_argument(
+        "--api-key", default=None, help="API Key（建议优先使用 --api-key-env 避免暴露于进程表）"
+    )
     parser.add_argument("--api-key-env", default=None, help="从指定环境变量名读取 API Key")
-    parser.add_argument("--approval-mode", choices=("ask", "auto", "full"), default="auto", help="工具审批策略")
+    parser.add_argument(
+        "--approval-mode", choices=("ask", "auto", "full"), default="auto", help="工具审批策略"
+    )
     parser.add_argument("--max-turns", type=int, default=16, help="最大工具轮次上限")
-    parser.add_argument("--no-extensions", action="store_true", help="禁用动态及非核心扩展加载（安全内核保留）")
-    parser.add_argument("--enable-codemode", action="store_true", help="显式启用 Codemode 脚本编排工具")
-    parser.add_argument("--no-codemode", action="store_true", help="显式关闭 Codemode 工具（默认关闭）")
+    parser.add_argument(
+        "--no-extensions", action="store_true", help="禁用动态及非核心扩展加载（安全内核保留）"
+    )
+    parser.add_argument(
+        "--enable-codemode", action="store_true", help="显式启用 Codemode 脚本编排工具"
+    )
+    parser.add_argument(
+        "--no-codemode", action="store_true", help="显式关闭 Codemode 工具（默认关闭）"
+    )
     return parser
 
 

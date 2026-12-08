@@ -985,13 +985,23 @@ async def run_agent_loop(
 
     saved_ctx_state: dict[str, Any] = {}
     if ctx is not None:
-        for _state_key in (
-            "_tool_registry",
-            "_codemode_registry",
-            "_codemode_invoker",
-            "routed_model",
-            "supports_vision",
-        ):
+        nested_loop = "_tool_registry" in ctx.state
+        _state_keys = (
+            (
+                "_tool_registry",
+                "_codemode_registry",
+                "_codemode_invoker",
+                "routed_model",
+                "supports_vision",
+            )
+            if nested_loop
+            else (
+                "_tool_registry",
+                "_codemode_registry",
+                "_codemode_invoker",
+            )
+        )
+        for _state_key in _state_keys:
             saved_ctx_state[_state_key] = ctx.state.get(_state_key, _CTX_STATE_MISSING)
         if not ctx.system_prompt:
             ctx.system_prompt = system_prompt
