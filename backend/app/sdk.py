@@ -137,8 +137,13 @@ class _HeadlessUIBridge(UIBridge):
                 or self._emit_hook is not None
             )
         if not has_emitter:
-            # 无交互前端/RPC 客户端挂接时立刻快速失败，严禁静默阻塞 300s。
-            return {"approved": False, "answer": None, "reason": "headless_no_ui"}
+            # 无交互前端/RPC 客户端挂接时立刻快速失败，且标记 cancelled=True 让 ask_user 同步失败。
+            return {
+                "cancelled": True,
+                "approved": False,
+                "answer": None,
+                "reason": "headless_no_ui",
+            }
         return await super().request(
             kind,
             payload,
@@ -172,13 +177,35 @@ def _resolve_field(value: str | None, *, field: str) -> str:
     return resolve_config_value(text, field=field).value.strip()
 
 
+def _origin_tuple(url: str) -> tuple[str, str, int] | None:
+    """提取 http(s) URL 的规范化同源三元组 (scheme, hostname, port)。"""
+    text = str(url or "").strip()
+    if not text:
+        return None
+    parts = urlsplit(text)
+    scheme = (parts.scheme or "").strip().lower()
+    host = (parts.hostname or "").strip().lower().rstrip(".")
+    if scheme not in {"http", "https"} or not host:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return (scheme, host, port)
+
+
 def _is_official_preset_host(base_url: str, preset_base_url: str) -> bool:
-    if not base_url.strip():
-        return True
-    if not preset_base_url.strip():
+    """仅当目标为 HTTPS 且 hostname 与官方预设严格一致时返回 True；空 URL 一律返回 False。"""
+    if not base_url.strip() or not preset_base_url.strip():
         return False
-    host = (urlsplit(base_url).hostname or "").strip().lower().rstrip(".")
-    official = (urlsplit(preset_base_url).hostname or "").strip().lower().rstrip(".")
+    parts = urlsplit(base_url.strip())
+    official_parts = urlsplit(preset_base_url.strip())
+    if parts.scheme.lower() != "https":
+        return False
+    host = (parts.hostname or "").strip().lower().rstrip(".")
+    official = (official_parts.hostname or "").strip().lower().rstrip(".")
     return bool(host and official and host == official)
 
 
@@ -219,15 +246,40 @@ def _build_ai_config(cfg: SDKConfig) -> AIConfig:
     else:
         eff_base_url = _resolve_field(base_cfg.llm_base_url, field="base_url")
 
-    if eff_base_url:
-        parts = urlsplit(eff_base_url)
-        if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
-            raise ValueError(f"非法的上游 base_url：{eff_base_url!r}（仅支持 http:// 或 https://）")
+    if not eff_base_url and preset is not None and preset.base_url:
+        eff_base_url = _resolve_field(preset.base_url, field="base_url")
+    if not eff_base_url:
+        raise ValueError(f"未配置有效的上游 base_url（provider={eff_provider!r}）")
+
+    parts = urlsplit(eff_base_url)
+    if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
+        raise ValueError(f"非法的上游 base_url：{eff_base_url!r}（仅支持 http:// 或 https://）")
+
+    eff_origin = _origin_tuple(eff_base_url)
+    base_origin = _origin_tuple(_resolve_field(base_cfg.llm_base_url, field="base_url"))
+    preset_origin = (
+        _origin_tuple(preset.base_url) if preset is not None and preset.base_url else None
+    )
+    same_as_base = eff_origin is not None and base_origin is not None and eff_origin == base_origin
+    same_as_official_preset = bool(
+        preset is not None
+        and _is_official_preset_host(eff_base_url, preset.base_url)
+        and eff_origin is not None
+        and preset_origin is not None
+        and eff_origin == preset_origin
+    )
+    base_url_overridden = cfg.base_url is not None and bool(str(cfg.base_url).strip())
+    # 覆写 base_url 至非同源主机（scheme/hostname/port 与原配置不同且非官方 HTTPS 预设）时禁止继承旧凭据
+    cross_origin_override = base_url_overridden and not same_as_base and not same_as_official_preset
 
     if cfg.api_key is not None:
         eff_api_key = _resolve_field(cfg.api_key, field="api_key")
     else:
-        eff_api_key = "" if switched else _resolve_field(base_cfg.llm_api_key, field="api_key")
+        eff_api_key = (
+            ""
+            if (switched or cross_origin_override)
+            else _resolve_field(base_cfg.llm_api_key, field="api_key")
+        )
         if (
             not eff_api_key
             and preset is not None
@@ -244,7 +296,7 @@ def _build_ai_config(cfg: SDKConfig) -> AIConfig:
         eff_auth_type = "api_key"
     elif preset is not None and not preset.requires_key:
         eff_auth_type = "none"
-    elif not switched and base_cfg.llm_auth_type in {"none", "oauth"}:
+    elif not switched and not cross_origin_override and base_cfg.llm_auth_type in {"none", "oauth"}:
         eff_auth_type = base_cfg.llm_auth_type
     else:
         eff_auth_type = "api_key"
@@ -255,6 +307,8 @@ def _build_ai_config(cfg: SDKConfig) -> AIConfig:
         else base_cfg.llm_thinking_level
     )
 
+    strip_inherited_creds = switched or (cfg.api_key is not None) or cross_origin_override
+
     return replace(
         base_cfg,
         llm_provider=eff_provider,
@@ -264,8 +318,14 @@ def _build_ai_config(cfg: SDKConfig) -> AIConfig:
         llm_protocol=eff_protocol,
         llm_thinking_level=eff_thinking,
         llm_auth_type=eff_auth_type,
-        llm_profile_id="" if switched or cfg.api_key is not None else base_cfg.llm_profile_id,
-        llm_profiles=() if switched or cfg.api_key is not None else base_cfg.llm_profiles,
+        llm_profile_id="" if strip_inherited_creds else base_cfg.llm_profile_id,
+        llm_profiles=() if strip_inherited_creds else base_cfg.llm_profiles,
+        llm_oauth_provider="" if strip_inherited_creds else base_cfg.llm_oauth_provider,
+        llm_oauth_base_url="" if strip_inherited_creds else base_cfg.llm_oauth_base_url,
+        llm_oauth_token="" if strip_inherited_creds else base_cfg.llm_oauth_token,
+        llm_oauth_expires_at=None if strip_inherited_creds else base_cfg.llm_oauth_expires_at,
+        llm_oauth_refresher=None if strip_inherited_creds else base_cfg.llm_oauth_refresher,
+        persisted_oauth=None if strip_inherited_creds else base_cfg.persisted_oauth,
     )
 
 
@@ -401,11 +461,13 @@ class CodeHiveSDK:
         )
         self._initialized = False
         self._dynamic_records: list[Any] = []
-        self._op_lock = asyncio.Lock()
+        # 拆分初始化/扩展重载锁与提示运行锁，防止主循环运行期间初始化或重载阻塞死锁
+        self._init_lock = asyncio.Lock()
+        self._run_lock = asyncio.Lock()
 
     async def initialize(self) -> dict[str, Any]:
         """初始化运行时（含按配置加载用户及受信任项目动态扩展）。"""
-        async with self._op_lock:
+        async with self._init_lock:
             if not self._initialized and self.config.enable_extensions:
                 from app.agent.extensions.loader import mount_dynamic_extensions
 
@@ -439,7 +501,7 @@ class CodeHiveSDK:
         """卸载并热重载动态扩展，返回最新加载状态（禁用扩展时拒绝）。"""
         if not self.config.enable_extensions:
             raise PermissionError("当前会话已禁用扩展（enable_extensions=False），禁止重载动态扩展")
-        async with self._op_lock:
+        async with self._init_lock:
             self._dynamic_records = await asyncio.to_thread(
                 self.runtime.extensions.reload_dynamic,
                 self.workspace_root,
@@ -456,14 +518,23 @@ class CodeHiveSDK:
         get_session_approvals().clear(session_id)
         clear_path_recall_cache(session_id)
 
-    def reset_session(self) -> None:
-        """中止活跃任务、清理全局会话状态并开启全新上下文。"""
-        self.abort()
+    def _reset_session_state(self) -> None:
         old_id = self.session.session_id
         self._clear_session_caches(old_id)
         self.session = SessionTree(session_id=f"sdk_{uuid.uuid4().hex[:10]}")
         self.runtime.session = self.session
         self.runtime.conversation_id = self.session.session_id
+
+    def reset_session(self) -> None:
+        """中止活跃任务、清理全局会话状态并开启全新上下文。"""
+        self.abort()
+        self._reset_session_state()
+
+    async def reset_session_async(self) -> None:
+        """异步安全重置会话：先中止活跃任务，获取运行锁后再重设会话状态。"""
+        self.abort()
+        async with self._run_lock:
+            self._reset_session_state()
 
     def abort(self) -> None:
         """中止当前运行中的生成与工具循环。"""
@@ -495,7 +566,7 @@ class CodeHiveSDK:
         if system_prompt is not None and not self.config.allow_system_prompt_override:
             raise PermissionError("服务端配置禁止外部覆写 system_prompt")
 
-        async with self._op_lock:
+        async with self._run_lock:
             prev_sys = self.runtime.system_prompt
             if system_prompt is not None:
                 self.runtime.system_prompt = system_prompt
