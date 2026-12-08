@@ -245,14 +245,14 @@ export function AddMenu({
     <div
       ref={panelRef}
       data-command-menu
-      className="absolute bottom-full left-0 z-40 mb-2 w-[26rem] max-w-[calc(100vw-2rem)] max-h-[min(60vh,28rem)] overflow-y-auto rounded-xl border border-line-strong bg-ink-850/98 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)] backdrop-blur"
+      className="absolute bottom-full left-0 z-40 mb-2 w-[26rem] max-w-[calc(100vw-2rem)] max-h-[min(60vh,28rem)] overflow-y-auto rounded-lg border border-line-strong bg-[var(--surface-raised)] shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)] backdrop-blur"
     >
       {visibleGroups.map((group, groupIndex) => (
         <div
           key={group.labelKey}
           className={cn("py-1.5", groupIndex > 0 && "border-t border-line/60")}
         >
-          <div className="px-3 pb-1 pt-1 font-mono text-tiny uppercase tracking-[0.1em] text-slate-500">
+          <div className="px-3 pb-1 pt-1 font-mono text-micro text-slate-500">
             {t(group.labelKey)}
           </div>
           {group.items.map((item) => {
@@ -275,18 +275,18 @@ export function AddMenu({
                 className={cn(
                   "flex w-full items-center gap-2.5 px-3 py-1.5 text-left transition",
                   isSelected
-                    ? "bg-accent/15 text-accent dark:text-white"
-                    : "hover:bg-black/[0.05] dark:hover:bg-white/[0.06]",
+                    ? "bg-accent/12"
+                    : "hover:bg-[var(--surface-active)]",
                 )}
               >
                 <Icon className={cn("h-3.5 w-3.5 shrink-0", isSelected ? "text-accent" : "text-slate-400")} />
-                <span className={cn("shrink-0 text-[13px]", isSelected ? "text-slate-900 dark:text-slate-100 font-medium" : "text-slate-700 dark:text-slate-200")}>
+                <span className={cn("shrink-0 text-ui", isSelected ? "font-medium text-slate-100" : "text-slate-300")}>
                   {t(item.labelKey)}
                 </span>
-                <span className="shrink-0 font-mono text-tiny text-slate-400 dark:text-slate-500">
+                <span className="shrink-0 font-mono text-micro text-slate-500">
                   /{COMMAND_NAMES[item.id]}
                 </span>
-                <span className="ml-auto truncate pl-3 text-right text-micro text-slate-400 dark:text-slate-500">
+                <span className="ml-auto min-w-0 pl-3 text-right text-micro leading-snug text-slate-500">
                   {t(item.hintKey)}
                 </span>
               </button>
@@ -297,7 +297,7 @@ export function AddMenu({
 
       {scope === "slash" && matchedSkills.length && onSkill ? (
         <div className={cn("py-1.5", visibleGroups.length > 0 && "border-t border-line/60")}>
-          <div className="px-3 pb-1 pt-1 font-mono text-tiny uppercase tracking-[0.1em] text-slate-500">
+          <div className="px-3 pb-1 pt-1 font-mono text-micro text-slate-500">
             {t("chat.skillMenu")}
           </div>
           {matchedSkills.map((skill) => {
@@ -317,15 +317,15 @@ export function AddMenu({
                 className={cn(
                   "flex w-full items-center gap-2.5 px-3 py-1.5 text-left transition",
                   isSelected
-                    ? "bg-accent/15 text-accent dark:text-white"
-                    : "hover:bg-black/[0.05] dark:hover:bg-white/[0.06]",
+                    ? "bg-accent/12"
+                    : "hover:bg-[var(--surface-active)]",
                 )}
               >
                 <Sparkles className={cn("h-3.5 w-3.5 shrink-0", isSelected ? "text-accent" : "text-slate-400")} />
-                <span className={cn("shrink-0 text-[13px]", isSelected ? "text-slate-900 dark:text-slate-100 font-medium" : "text-slate-700 dark:text-slate-200")}>
+                <span className={cn("shrink-0 text-ui", isSelected ? "font-medium text-slate-100" : "text-slate-300")}>
                   /{skill.name}
                 </span>
-                <span className="ml-auto truncate pl-3 text-right text-micro text-slate-400 dark:text-slate-500">
+                <span className="ml-auto min-w-0 pl-3 text-right text-micro leading-snug text-slate-500">
                   {skill.description ?? ""}
                 </span>
               </button>

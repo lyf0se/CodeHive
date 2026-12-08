@@ -1248,7 +1248,9 @@ describe("AutoRetryHint 状态条", () => {
       />,
     );
     iconClass = container.querySelector("svg")!.getAttribute("class")!;
-    expect(iconClass).toContain("text-red-400");
+    // 失败态用主题语义红（text-rose），不再是 Tailwind 默认的 text-red-400：
+    // 默认色不跟随主题，浅色下对比度不足。
+    expect(iconClass).toContain("text-rose");
     expect(iconClass).not.toContain("text-mint");
 
     rerender(

@@ -67,19 +67,19 @@ export function DocsView({ workspaceId }: { workspaceId: string }) {
             key={item.path}
             type="button"
             onClick={() => open(item.path)}
-            className="group mb-0.5 flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left transition hover:bg-white/[0.04]"
+            className="group mb-0.5 flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left transition hover:bg-[var(--surface-hover)]"
           >
             <FileText className="h-3.5 w-3.5 shrink-0 text-slate-500" />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-micro text-slate-300">
                 {item.name}
               </span>
-              <span className="block truncate font-mono text-tiny text-slate-600">
+              <span className="block truncate font-mono text-micro text-slate-600">
                 {item.path}
               </span>
             </span>
             {context ? (
-              <span className="shrink-0 rounded border border-accent/25 bg-accent/10 px-1 py-0.5 font-mono text-tiny text-accent-soft">
+              <span className="shrink-0 rounded border border-accent/25 bg-accent/10 px-1 py-0.5 font-mono text-micro text-accent-soft">
                 {t("docs.inContext")}
               </span>
             ) : null}

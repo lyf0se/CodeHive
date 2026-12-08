@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, Plus, Trash2, X } from "lucide-react";
+import { Plus, Trash2, X } from "lucide-react";
 
-import { PaneHeaderButton } from "@/components/ui/PaneHeader";
+import { PaneHeader, PaneHeaderButton } from "@/components/ui/PaneHeader";
 import {
   EMPTY_CONSOLE,
   useConsoleStore,
@@ -16,8 +16,8 @@ import { cn } from "@/lib/utils";
 const LINE_CLASS: Record<ConsoleLineKind, string> = {
   command: "text-slate-200",
   stdout: "text-slate-300",
-  stderr: "text-rose-300",
-  error: "text-rose-400",
+  stderr: "text-rose",
+  error: "text-rose",
   info: "text-slate-500",
 };
 
@@ -39,7 +39,6 @@ export function BottomPanel({
   const { t } = useI18n();
   const [input, setInput] = useState("");
   const [historyIndex, setHistoryIndex] = useState(-1);
-  const [menuOpen, setMenuOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const aborts = useRef(new Map<string, AbortController>());
@@ -87,13 +86,6 @@ export function BottomPanel({
   useEffect(() => {
     if (activeId) inputRef.current?.focus();
   }, [activeId]);
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    const close = () => setMenuOpen(false);
-    window.addEventListener("click", close);
-    return () => window.removeEventListener("click", close);
-  }, [menuOpen]);
 
   useEffect(() => {
     const controllers = aborts.current;
@@ -202,136 +194,80 @@ export function BottomPanel({
 
   return (
     <section
-      className="flex min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-line bg-ink-950 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
+      className="flex min-h-0 shrink-0 flex-col overflow-hidden bg-[var(--surface-raised)]"
       style={{ height }}
     >
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line bg-ink-900/60 px-2.5">
-        <span className="h-1.5 w-1.5 rounded-full bg-mint/80" />
-        <span className="text-meta font-semibold tracking-wide text-slate-200">
-          {t("panel.terminal")}
-        </span>
-        <div className="flex-1" />
-        {active ? (
-          <PaneHeaderButton
-            label={t("panel.terminalClear")}
-            onClick={() => clearSession(workspaceId, active.id)}
-          >
-            <Trash2 className="h-3 w-3" />
-          </PaneHeaderButton>
-        ) : null}
-        <PaneHeaderButton label={t("common.close")} onClick={onClose}>
-          <X className="h-3 w-3" />
-        </PaneHeaderButton>
-      </div>
-
-      <div className="relative flex h-8 shrink-0 items-center gap-1 border-b border-line px-2">
-        {sessions.map((session) => {
-          const isActive = session.id === activeId;
-          return (
-            <div
-              key={session.id}
-              className={cn(
-                "flex h-6 items-center gap-1 rounded border px-1.5 text-micro transition",
-                isActive
-                  ? "border-line bg-white/[0.04] text-slate-200"
-                  : "border-transparent text-slate-500 hover:text-slate-300",
-              )}
-            >
-              <button
-                type="button"
-                onClick={() => setActive(workspaceId, session.id)}
-                className="max-w-[120px] truncate"
-              >
-                {t("panel.terminalLocal")}
-              </button>
-              <button
-                type="button"
-                aria-label={t("panel.terminalClose")}
-                title={t("panel.terminalClose")}
-                onClick={() => close(session.id)}
-                className="rounded p-0.5 text-slate-600 transition hover:text-slate-300"
-              >
-                <X className="h-2.5 w-2.5" />
-              </button>
-            </div>
-          );
-        })}
-        <button
-          type="button"
-          aria-label={t("panel.terminalNew")}
-          title={t("panel.terminalNew")}
-          onClick={() => addSession(workspaceId)}
-          className="rounded p-1 text-slate-600 transition hover:text-slate-300"
-        >
-          <Plus className="h-3 w-3" />
-        </button>
-        <div className="relative">
-          <button
-            type="button"
-            aria-label={t("panel.terminalActions")}
-            title={t("panel.terminalActions")}
-            onClick={(event) => {
-              event.stopPropagation();
-              setMenuOpen((value) => !value);
-            }}
-            className="rounded p-1 text-slate-600 transition hover:text-slate-300"
-          >
-            <ChevronDown className="h-3 w-3" />
-          </button>
-          {menuOpen ? (
-            <div
-              className="absolute left-0 top-6 z-20 w-40 rounded-lg border border-line bg-ink-900 p-1 shadow-xl"
-              onClick={(event) => event.stopPropagation()}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  addSession(workspaceId);
-                  setMenuOpen(false);
-                }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-micro text-slate-300 hover:bg-white/[0.05]"
-              >
-                <Plus className="h-3 w-3" />
-                {t("panel.terminalNew")}
-              </button>
-              {active ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    clearSession(workspaceId, active.id);
-                    setMenuOpen(false);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-micro text-slate-300 hover:bg-white/[0.05]"
+      {/* 标题栏与会话标签合并为一行：终端名 + 会话切换 + 操作，省掉一层 32px 高的工具条。 */}
+      <PaneHeader
+        title={t("panel.terminal")}
+        meta={
+          <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto">
+            {sessions.map((session) => {
+              const isActive = session.id === activeId;
+              return (
+                <div
+                  key={session.id}
+                  className={cn(
+                    "group flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-micro transition-colors duration-150",
+                    isActive
+                      ? "bg-[var(--surface-active)] text-slate-200"
+                      : "text-slate-500 hover:text-slate-300",
+                  )}
                 >
-                  <Trash2 className="h-3 w-3" />
-                  {t("panel.terminalClear")}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onClose();
-                }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-micro text-slate-300 hover:bg-white/[0.05]"
+                  <button
+                    type="button"
+                    onClick={() => setActive(workspaceId, session.id)}
+                    className="max-w-[120px] cursor-pointer truncate"
+                  >
+                    {t("panel.terminalLocal")}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t("panel.terminalClose")}
+                    title={t("panel.terminalClose")}
+                    onClick={() => close(session.id)}
+                    className="cursor-pointer rounded p-0.5 text-slate-500 transition-colors duration-150 hover:text-slate-200"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </div>
+              );
+            })}
+            <PaneHeaderButton
+              label={t("panel.terminalNew")}
+              ariaLabel={t("panel.terminalNew")}
+              onClick={() => addSession(workspaceId)}
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </PaneHeaderButton>
+          </div>
+        }
+        actions={
+          <>
+            {active ? (
+              <PaneHeaderButton
+                label={t("panel.terminalClear")}
+                onClick={() => clearSession(workspaceId, active.id)}
               >
-                <X className="h-3 w-3" />
-                {t("common.close")}
-              </button>
-            </div>
-          ) : null}
-        </div>
-      </div>
+                <Trash2 className="h-3.5 w-3.5" />
+              </PaneHeaderButton>
+            ) : null}
+            <PaneHeaderButton label={t("common.close")} onClick={onClose}>
+              <X className="h-3.5 w-3.5" />
+            </PaneHeaderButton>
+          </>
+        }
+      />
 
       {active ? (
         <div
           ref={scrollRef}
           data-testid="console-output"
           onClick={() => inputRef.current?.focus()}
-          className="min-h-0 flex-1 cursor-text overflow-auto bg-terminal px-3 py-2 font-mono text-micro leading-[1.7]"
+          className="min-h-0 flex-1 cursor-text overflow-auto bg-terminal px-3 py-2 font-mono text-code leading-[1.7]"
         >
           {active.shell ? (
-            <div className="whitespace-pre-wrap text-slate-400">
+            <div className="whitespace-pre-wrap text-slate-500">
               {active.shell}
               {active.version ? ` ${active.version}` : ""}
             </div>
@@ -343,7 +279,7 @@ export function BottomPanel({
             >
               {line.kind === "command" ? (
                 <>
-                  <span className="text-slate-400">
+                  <span className="text-slate-500">
                     {line.prompt ?? promptFor(active)}
                   </span>
                   <span className="text-slate-200"> {line.text}</span>
@@ -361,7 +297,7 @@ export function BottomPanel({
             }}
           >
             <span
-              className="max-w-full shrink-0 whitespace-pre-wrap break-all text-slate-300"
+              className="max-w-full shrink-0 whitespace-pre-wrap break-all text-slate-400"
               title={active.cwd ?? undefined}
             >
               {prompt}
@@ -392,13 +328,13 @@ export function BottomPanel({
               }
               autoComplete="off"
               spellCheck={false}
-              className="ml-1 min-w-[8rem] flex-1 bg-transparent font-mono text-micro text-slate-200 placeholder:text-slate-600 focus:outline-none disabled:opacity-60"
+              className="ml-1 min-w-[8rem] flex-1 bg-transparent font-mono text-code text-slate-200 placeholder:text-slate-500 focus:outline-none disabled:opacity-60"
             />
             {active.running ? (
               <button
                 type="button"
                 onClick={() => stopSession(active.id)}
-                className="shrink-0 rounded border border-line px-1.5 py-0.5 font-mono text-tiny text-rose-300 transition hover:bg-white/[0.04]"
+                className="shrink-0 cursor-pointer rounded border border-line px-1.5 py-0.5 font-mono text-micro text-rose transition-colors duration-150 hover:bg-[var(--surface-hover)]"
               >
                 {t("panel.terminalStop")}
               </button>
@@ -407,11 +343,11 @@ export function BottomPanel({
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 bg-terminal">
-          <span className="text-meta text-slate-600">{t("panel.terminalEmpty")}</span>
+          <span className="text-meta text-slate-500">{t("panel.terminalEmpty")}</span>
           <button
             type="button"
             onClick={() => addSession(workspaceId)}
-            className="flex items-center gap-1 rounded border border-line px-2 py-1 text-micro text-slate-300 transition hover:bg-white/[0.04]"
+            className="flex cursor-pointer items-center gap-1 rounded-md border border-line px-2 py-1 text-micro text-slate-300 transition-colors duration-150 hover:bg-[var(--surface-hover)]"
           >
             <Plus className="h-3 w-3" />
             {t("panel.terminalNew")}

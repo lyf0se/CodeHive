@@ -140,14 +140,14 @@ export function ShortcutsDialog({
                 key={command.id}
                 className={cn(
                   "group flex items-center gap-2.5 border-b border-line/60 px-4 py-2.5 transition last:border-b-0",
-                  isEditing ? "bg-accent/[0.08]" : "hover:bg-white/[0.025]",
+                  isEditing ? "bg-accent/[0.08]" : "hover:bg-[var(--surface-hover)]",
                 )}
               >
-                <span className="min-w-0 flex-1 truncate text-[13px] text-slate-200">
+                <span className="min-w-0 flex-1 truncate text-ui text-slate-200">
                   {t(command.labelKey)}
                 </span>
                 {isEditing ? (
-                  <span className="animate-pulse rounded-md border border-accent/45 bg-accent/15 px-2 py-0.5 font-mono text-tiny font-medium text-accent-soft">
+                  <span className="animate-pulse rounded-md border border-accent/45 bg-accent/15 px-2 py-0.5 font-mono text-micro font-medium text-accent-soft">
                     {t("set.shortcutPressKey")}
                   </span>
                 ) : (
@@ -160,7 +160,7 @@ export function ShortcutsDialog({
                       }}
                       title={t("set.shortcutEdit")}
                       aria-label={`${t("set.shortcutEdit")} ${t(command.labelKey)}`}
-                      className="cursor-pointer rounded-md p-1 text-slate-500 opacity-0 transition hover:bg-white/[0.08] hover:text-slate-100 group-hover:opacity-100"
+                      className="cursor-pointer rounded-md p-1 text-slate-500 opacity-0 transition hover:bg-[var(--surface-active)] hover:text-slate-100 group-hover:opacity-100"
                     >
                       <Pencil className="h-3 w-3" />
                     </button>
@@ -168,7 +168,7 @@ export function ShortcutsDialog({
                       {parts.map((keyPart, idx) => (
                         <kbd
                           key={`${command.id}-${idx}`}
-                          className="min-w-[1.5rem] rounded-md border border-line-strong bg-ink-950/75 px-1.5 py-0.5 text-center font-mono text-tiny text-slate-300 shadow-[inset_0_-1px_0_0_rgba(0,0,0,0.35)]"
+                          className="min-w-[1.5rem] rounded-md border border-line-strong bg-[var(--surface-sunken)] px-1.5 py-0.5 text-center font-mono text-micro text-slate-300 shadow-[inset_0_-1px_0_0_rgba(0,0,0,0.35)]"
                         >
                           {keyPart}
                         </kbd>

@@ -3,7 +3,10 @@ import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
-/** 统一空态视图：微光图标底座、居中层次与可选主动作按钮。 */
+/**
+ * 统一空态视图：图标 + 标题 + 一句说明 + 可选主动作。
+ * 不套面板边框：空态本身就是「这里还没有内容」，再画一个框只会增加噪音。
+ */
 export function EmptyState({
   icon: Icon,
   title,
@@ -20,16 +23,16 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        "panel flex flex-col items-center justify-center px-6 py-12 text-center",
+        "flex flex-col items-center justify-center px-6 py-12 text-center",
         className,
       )}
     >
-      <div className="mb-3.5 flex h-11 w-11 items-center justify-center rounded-xl border border-accent/20 bg-accent/[0.07] text-accent-soft">
+      <div className="mb-3.5 flex h-10 w-10 items-center justify-center rounded-lg border border-line bg-[var(--surface-sunken)] text-slate-400">
         <Icon className="h-5 w-5" />
       </div>
-      <div className="text-sm font-semibold tracking-tight text-slate-100">{title}</div>
+      <div className="text-ui font-semibold text-slate-100">{title}</div>
       {description ? (
-        <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-slate-400">{description}</p>
+        <p className="mt-1.5 max-w-sm text-meta leading-relaxed text-slate-400">{description}</p>
       ) : null}
       {action ? <div className="mt-5">{action}</div> : null}
     </div>

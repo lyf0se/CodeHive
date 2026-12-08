@@ -113,7 +113,7 @@ function providerAvatarTone(id: string): string {
   if (key.includes("ollama") || key.includes("local") || key.includes("vllm")) {
     return "border-mint/30 bg-mint/12 text-mint";
   }
-  return "border-line-strong bg-white/[0.05] text-slate-300";
+  return "border-line-strong bg-[var(--surface-hover)] text-slate-300";
 }
 
 interface WebFetchDraft {
@@ -557,11 +557,11 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
       <section className="panel space-y-3 p-5">
         <div className="skeleton h-5 w-40 rounded-md" />
         <div className="grid gap-3 md:grid-cols-3">
-          <div className="skeleton h-20 rounded-xl" />
-          <div className="skeleton h-20 rounded-xl" />
-          <div className="skeleton h-20 rounded-xl" />
+          <div className="skeleton h-20 rounded-lg" />
+          <div className="skeleton h-20 rounded-lg" />
+          <div className="skeleton h-20 rounded-lg" />
         </div>
-        <div className="skeleton h-64 rounded-xl" />
+        <div className="skeleton h-64 rounded-lg" />
       </section>
     );
   }
@@ -715,13 +715,13 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
   // 保存 / 取消操作组，统一放入底部操作条右侧。
   const formActions = (
     <>
-      <Button variant="secondary" size="sm" className="text-[12.5px]" onClick={() => closeSettings()}>
+      <Button variant="secondary" size="sm" className="text-ui" onClick={() => closeSettings()}>
         {t("common.cancel")}
       </Button>
       <Button
         variant="primary"
         size="sm"
-        className="text-[12.5px]"
+        className="text-ui"
         onClick={() => save.mutate()}
         loading={save.isPending}
       >
@@ -787,24 +787,10 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
   };
 
   return (
-    <div className="space-y-4">
-      {/* 顶部标题区 + 3 张一体化能力角色卡 */}
-      <section className="panel relative overflow-hidden p-4 sm:p-5">
-        <div className="pointer-events-none absolute -right-10 -top-12 h-32 w-32 rounded-full bg-accent/10 blur-3xl" />
-        <div className="relative flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="flex h-6 w-6 items-center justify-center rounded-lg border border-accent/25 bg-accent/12 text-accent">
-                <Sparkles className="h-3.5 w-3.5" />
-              </span>
-              <span className="text-[14px] font-semibold tracking-tight text-slate-100">
-                {t("ai.title")}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <div className="relative mt-4 grid gap-2.5 md:grid-cols-3">
+    <div className="flex h-full min-h-0 flex-col gap-4">
+      {/* 3 张能力角色卡：切换「对话模型 / 向量模型 / 网页抓取」。固定在顶部，不随内容滚动 */}
+      <section className="shrink-0">
+        <div className="grid gap-2.5 md:grid-cols-3">
           {roleCards.map((item) => {
             const active = role === item.kind;
             const Icon = item.icon;
@@ -816,10 +802,10 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                   aria-label={item.label}
                   aria-pressed={active}
                   className={cn(
-                    "group relative flex h-full w-full cursor-pointer flex-col items-start rounded-xl border p-3.5 text-left transition-all duration-150",
+                    "group relative flex h-full w-full cursor-pointer flex-col items-start rounded-lg border p-3.5 text-left transition-[color,background-color,border-color,transform,opacity] duration-150",
                     active
                       ? "border-accent/55 bg-accent/[0.08] shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
-                      : "border-line bg-ink-950/45 hover:border-line-strong hover:bg-white/[0.03]",
+                      : "border-line bg-[var(--surface-sunken)] hover:border-line-strong hover:bg-[var(--surface-hover)]",
                   )}
                 >
                   {active ? (
@@ -834,35 +820,34 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                         "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition",
                         active
                           ? "border-accent/35 bg-accent/15 text-accent"
-                          : "border-line bg-white/[0.03] text-slate-400 group-hover:text-slate-200",
+                          : "border-line bg-[var(--surface-sunken)] text-slate-400 group-hover:text-slate-200",
                       )}
                     >
                       <Icon className="h-3.5 w-3.5" />
                     </span>
-                    <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-slate-100">
+                    <span className="min-w-0 flex-1 truncate text-ui font-semibold text-slate-100">
                       {item.label}
                     </span>
                     <span
                       className={cn(
                         "h-2 w-2 shrink-0 rounded-full",
-                        item.ok
-                          ? "bg-mint shadow-[0_0_8px_rgba(52,211,153,0.6)]"
-                          : "bg-amber",
+                        item.ok ? "bg-mint" : "bg-amber",
+                        item.custom && "mr-6",
                       )}
                       title={item.ok ? t("common.configured") : t("common.notConfigured")}
                     />
                   </div>
                   <div className="mt-2.5 flex w-full items-center gap-1.5">
-                    <span className="truncate text-[12px] font-medium text-slate-300">
+                    <span className="truncate text-meta font-medium text-slate-300">
                       {item.subtitle}
                     </span>
                     {item.custom ? (
-                      <span className="shrink-0 rounded border border-line bg-white/[0.04] px-1 py-0.5 font-mono text-[9px] text-slate-400">
+                      <span className="shrink-0 rounded border border-line bg-[var(--surface-hover)] px-1 py-0.5 font-mono text-micro text-slate-400">
                         {t("ai.customTag")}
                       </span>
                     ) : null}
                   </div>
-                  <div className="mt-0.5 w-full truncate font-mono text-[10.5px] text-slate-500">
+                  <div className="mt-0.5 w-full truncate font-mono text-micro text-slate-500">
                     {item.detail}
                   </div>
                 </button>
@@ -872,7 +857,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                     onClick={() => onDeleteCustom(item.kind)}
                     title={t("common.delete")}
                     aria-label={`${t("common.delete")} ${item.label}`}
-                    className="absolute right-2.5 bottom-2.5 cursor-pointer rounded-md p-1 text-slate-500 transition hover:bg-rose/10 hover:text-rose"
+                    className="absolute right-2.5 top-2.5 cursor-pointer rounded-md p-1 text-slate-500 transition-colors duration-150 hover:bg-rose/10 hover:text-rose"
                   >
                     <RotateCcw className="h-3 w-3" />
                   </button>
@@ -883,22 +868,26 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
         </div>
       </section>
 
-      {/* 角色工作区 */}
-      <div>
+      {/* 角色工作区：占满剩余高度，自身不滚动 */}
+      <div className="min-h-0 flex-1">
         {role === "llm" ? (
-          <div className="grid items-start gap-4 lg:grid-cols-[276px_minmax(0,1fr)]">
-            {/* 左栏：套餐组合栈 + 环境变量发现 */}
+          <div className="grid h-full min-h-0 gap-6 lg:grid-cols-[240px_minmax(0,1fr)]">
+            {/*
+              左栏：套餐组合栈 + 环境变量发现。
+              独立滚动：滚动右侧表单时左侧套餐列表始终可见，随时切换套餐。
+              不套卡片，视觉权重低于右栏。
+            */}
             <aside
               data-testid="llm-workbench-sidebar"
-              className="panel space-y-3 p-3.5 lg:sticky lg:top-0"
+              className="min-h-0 space-y-3 overflow-y-auto overscroll-contain pb-4 lg:pr-1"
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[13px] font-semibold text-slate-100">
+                    <span className="text-ui font-semibold text-slate-100">
                       {t("ai.plansTitle")}
                     </span>
-                    <span className="shrink-0 rounded-md border border-line bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                    <span className="shrink-0 rounded-md border border-line bg-[var(--surface-hover)] px-1.5 py-0.5 font-mono text-micro text-slate-400">
                       {t("ai.planCount", { count: catalog.llm_profiles?.length ?? 0 })}
                     </span>
                   </div>
@@ -906,7 +895,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                 <Button
                   variant="primary"
                   size="sm"
-                  className="h-7 shrink-0 px-2.5 text-[11.5px]"
+                  className="h-7 shrink-0 px-2.5 text-meta"
                   data-testid="add-llm-plan-btn"
                   onClick={handleStartAddPlan}
                 >
@@ -927,12 +916,12 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                         key={prof.id}
                         data-testid={`llm-plan-row-${prof.id}`}
                         className={cn(
-                          "relative overflow-hidden rounded-xl border px-3 py-2.5 transition",
+                          "relative overflow-hidden rounded-lg border px-3 py-2.5 transition",
                           isEditing
                             ? "border-accent/55 bg-accent/[0.07]"
                             : prof.active
                               ? "border-mint/35 bg-mint/[0.03]"
-                              : "border-line bg-ink-950/40 hover:border-line-strong",
+                              : "border-line bg-[var(--surface-sunken)] hover:border-line-strong",
                         )}
                       >
                         {isEditing ? (
@@ -949,25 +938,25 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                             )}
                             title={prof.configured ? t("common.configured") : t("common.notConfigured")}
                           />
-                          <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-slate-100">
+                          <span className="min-w-0 flex-1 truncate text-ui font-semibold text-slate-100">
                             {prof.name}
                           </span>
                           {prof.active ? (
-                            <span className="shrink-0 rounded-md border border-accent/35 bg-accent/15 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-accent-soft">
+                            <span className="shrink-0 rounded-md border border-accent/35 bg-accent/15 px-1.5 py-0.5 font-mono text-micro font-medium text-accent-soft">
                               {t("ai.planActive")}
                             </span>
                           ) : null}
                         </div>
 
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1 font-mono text-[10px] text-slate-400">
-                          <span className="rounded border border-line bg-white/[0.03] px-1.5 py-0.5 uppercase">
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1 font-mono text-micro text-slate-400">
+                          <span className="rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5">
                             {prof.protocol || "openai"}
                           </span>
-                          <span className="rounded border border-line bg-white/[0.02] px-1.5 py-0.5">
+                          <span className="rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5">
                             {t("ai.modelsCount", { count: profModels.length })}
                           </span>
                           {profThinking !== "off" ? (
-                            <span className="inline-flex items-center gap-0.5 rounded border border-line bg-white/[0.02] px-1.5 py-0.5 text-slate-400">
+                            <span className="inline-flex items-center gap-0.5 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 text-slate-400">
                               <Brain className="h-2.5 w-2.5" />
                               {t(thinkingLabelKey(profThinking))}
                             </span>
@@ -995,11 +984,11 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                               <span
                                 key={mId}
                                 className={cn(
-                                  "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10.5px]",
+                                  "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-micro",
                                   isHidden && "opacity-50",
                                   prof.active && mId === catalog.llm.model
                                     ? "border-accent/40 bg-accent/12 text-accent-soft"
-                                    : "border-line/80 bg-white/[0.025] text-slate-400",
+                                    : "border-line/80 bg-[var(--surface-sunken)] text-slate-400",
                                 )}
                               >
                                 <span className={cn("max-w-[132px] truncate", isHidden && "line-through")}>
@@ -1047,7 +1036,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                               data-testid={`use-plan-${prof.id}`}
                               onClick={() => switchPlan.mutate(prof)}
                               disabled={switchPlan.isPending}
-                              className="cursor-pointer rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11.5px] font-medium text-accent transition hover:bg-accent/20"
+                              className="cursor-pointer rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 text-meta font-medium text-accent transition hover:bg-accent/20"
                             >
                               {t("ai.planUse")}
                             </button>
@@ -1060,10 +1049,10 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                               setResults((prev) => ({ ...prev, llm: undefined }));
                             }}
                             className={cn(
-                              "cursor-pointer rounded-md border px-2 py-0.5 text-[11.5px] transition",
+                              "cursor-pointer rounded-md border px-2 py-0.5 text-meta transition",
                               isEditing
                                 ? "border-accent/50 bg-accent/15 text-accent-soft"
-                                : "border-line bg-white/[0.04] text-slate-300 hover:border-line-strong hover:text-slate-100",
+                                : "border-line bg-[var(--surface-hover)] text-slate-300 hover:border-line-strong hover:text-slate-100",
                             )}
                           >
                             {t("common.edit")}
@@ -1074,7 +1063,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                               data-testid={`delete-plan-${prof.id}`}
                               onClick={() => deletePlan.mutate(prof.id)}
                               disabled={deletePlan.isPending}
-                              className="ml-auto cursor-pointer rounded-md px-1.5 py-0.5 text-[11.5px] text-rose/80 transition hover:bg-rose/10 hover:text-rose"
+                              className="ml-auto cursor-pointer rounded-md px-1.5 py-0.5 text-meta text-rose/80 transition hover:bg-rose/10 hover:text-rose"
                             >
                               {t("common.delete")}
                             </button>
@@ -1096,7 +1085,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                     data-testid="env-discovered-providers"
                     className="space-y-2 border-t border-line/70 pt-3"
                   >
-                    <div className="mono-label text-[10px]">
+                    <div className="mono-label text-micro">
                       {t("ai.envDiscoveredTitle")}
                     </div>
                     {envGroups.map((group) => {
@@ -1107,21 +1096,21 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                         <div
                           key={group.profile_id}
                           className={cn(
-                            "flex items-center justify-between gap-2 rounded-xl border border-dashed border-mint/30 bg-mint/[0.03] px-2.5 py-2",
+                            "flex items-center justify-between gap-2 rounded-lg border border-dashed border-mint/30 bg-mint/[0.03] px-2.5 py-2",
                             groupHidden && "opacity-60",
                           )}
                         >
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
                               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-mint" />
-                              <span className="truncate text-[12px] font-medium text-slate-200">
+                              <span className="truncate text-meta font-medium text-slate-200">
                                 {group.name}
                               </span>
-                              <span className="rounded border border-mint/30 bg-mint/10 px-1 py-0.5 font-mono text-[9px] text-mint">
+                              <span className="rounded border border-mint/30 bg-mint/10 px-1 py-0.5 font-mono text-micro text-mint">
                                 {t("ai.envSourceBadge")}
                               </span>
                             </div>
-                            <div className="mt-0.5 truncate font-mono text-[10px] text-slate-500">
+                            <div className="mt-0.5 truncate font-mono text-micro text-slate-500">
                               {group.models.map((m) => m.model_id).slice(0, 2).join(", ")}
                             </div>
                           </div>
@@ -1142,7 +1131,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                                 "cursor-pointer rounded-md border p-1 transition disabled:opacity-50",
                                 groupHidden
                                   ? "border-amber/30 bg-amber/10 text-amber hover:border-accent/40 hover:text-accent"
-                                  : "border-line bg-white/[0.04] text-slate-300 hover:border-accent/40 hover:text-accent",
+                                  : "border-line bg-[var(--surface-hover)] text-slate-300 hover:border-accent/40 hover:text-accent",
                               )}
                             >
                               {groupHidden ? (
@@ -1154,7 +1143,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                             <button
                               type="button"
                               onClick={() => handleStartImportEnvGroup(group)}
-                              className="shrink-0 cursor-pointer rounded-md border border-line bg-white/[0.05] px-2 py-1 text-[11px] font-medium text-slate-200 transition hover:border-accent/40 hover:text-accent"
+                              className="shrink-0 cursor-pointer rounded-md border border-line bg-[var(--surface-hover)] px-2 py-1 text-micro font-medium text-slate-200 transition hover:border-accent/40 hover:text-accent"
                             >
                               {t("ai.envImportPlan")}
                             </button>
@@ -1167,8 +1156,8 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
               })()}
             </aside>
 
-            {/* 右栏：4 分区 Provider 配置工作室 */}
-            <div className="min-w-0">
+            {/* 右栏：4 分区 Provider 配置工作室。独立滚动，与左栏互不影响 */}
+            <div className="min-h-0 min-w-0 overflow-y-auto overscroll-contain pb-6 lg:pr-1">
               <ProviderCard
                 kind="llm"
                 title={t("ai.llm")}
@@ -1239,7 +1228,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
             keySet={catalog.embedding.api_key_set}
             keyHint={catalog.embedding.api_key_hint}
             extra={
-              <div className="flex items-center gap-2 rounded-lg border border-line bg-ink-950/40 px-3 py-2 text-[12px] text-slate-400">
+              <div className="flex items-center gap-2 rounded-lg border border-line bg-[var(--surface-sunken)] px-3 py-2 text-meta text-slate-400">
                 <Database className="h-3.5 w-3.5 shrink-0 text-accent" />
                 <span className="font-mono text-slate-200">{t("ai.dims", { dim: catalog.embedding.dim })}</span>
               </div>
@@ -1250,13 +1239,13 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
         {role === "web_fetch" ? (
           <section className="panel space-y-4 p-5">
             <div className="flex items-center gap-3">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent/10 text-accent">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/10 text-accent">
                 <Globe className="h-4 w-4" />
               </span>
               <div className="text-[14px] font-semibold text-slate-100">{t("ai.webFetch")}</div>
             </div>
 
-            <div className="grid gap-4 rounded-xl border border-line bg-ink-950/40 p-4 md:grid-cols-2">
+            <div className="grid gap-4 rounded-lg border border-line bg-[var(--surface-sunken)] p-4 md:grid-cols-2">
               <div>
                 <Label>{t("ai.webFetchUrl")}</Label>
                 <Input
@@ -1316,7 +1305,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                 {results.web_fetch ? (
                   <span
                     className={cn(
-                      "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11.5px]",
+                      "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-meta",
                       results.web_fetch.ok
                         ? "border-mint/30 bg-mint/10 text-mint"
                         : "border-rose/30 bg-rose/10 text-rose",
@@ -1340,7 +1329,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
 
       {embeddingDirty && workspaceId ? (
         <div className="panel flex items-center justify-between gap-3 px-4 py-3">
-          <span className="text-[12px] text-slate-300">向量引擎已更改，建议重建代码索引以保持检索一致</span>
+          <span className="text-meta text-slate-300">向量引擎已更改，建议重建代码索引以保持检索一致</span>
           <Button variant="secondary" size="sm" onClick={() => reindex.mutate()} loading={reindex.isPending}>
             <RefreshCw className="h-3.5 w-3.5" />
             {t("ai.reindex")}
@@ -1488,7 +1477,7 @@ function ProviderCard({
           data-testid="llm-protocol-select"
           value={draft.protocol}
           onChange={(event) => onChange({ ...draft, protocol: event.target.value })}
-          className="h-9 w-full appearance-none rounded-lg border border-line bg-ink-950/75 pl-3 pr-8 text-[13px] text-slate-200 outline-none transition hover:border-line-strong focus:border-accent/55"
+          className="h-9 w-full appearance-none rounded-lg border border-[var(--line-input)] bg-[var(--surface-input)] pl-3 pr-8 text-ui text-slate-200 outline-none transition hover:border-[var(--line-input)]-strong focus:border-accent/55"
         >
           <option value="openai" className="bg-ink-850">OpenAI Chat Completions</option>
           <option value="responses" className="bg-ink-850">OpenAI Responses</option>
@@ -1501,7 +1490,7 @@ function ProviderCard({
         <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
       </div>
       {draft.protocol === "vertex" || draft.protocol === "azure" || draft.protocol === "bedrock" || draft.protocol === "gemini" ? (
-        <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+        <p className="mt-1 text-micro leading-relaxed text-slate-400">
           {draft.protocol === "gemini" && "端点填写 Gemini Base URL（自动走 x-goog-api-key，不写入 URL）。"}
           {draft.protocol === "vertex" && "Vertex 必须填写区域端点 URL（Bearer OAuth/ADC 令牌）。"}
           {draft.protocol === "bedrock" && "Bedrock 支持 ABSK Bearer 令牌或 AK:SK[:SESSION_TOKEN]（SigV4）。"}
@@ -1518,7 +1507,7 @@ function ProviderCard({
         <span className="sr-only">{title}</span>
         {kind === "llm" ? (
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-lg border border-accent/35 bg-accent/10 px-2.5 py-1 font-mono text-[11.5px] font-medium text-accent-soft">
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-accent/35 bg-accent/10 px-2.5 py-1 font-mono text-meta font-medium text-accent-soft">
               <Sparkles className="h-3 w-3" />
               {draft.isNewProfile
                 ? t("ai.planNewBadge")
@@ -1530,12 +1519,12 @@ function ProviderCard({
             </span>
           </div>
         ) : (
-          <span className="text-[13.5px] font-semibold text-slate-100">{title}</span>
+          <span className="text-ui font-semibold text-slate-100">{title}</span>
         )}
 
         <div className="ml-auto flex items-center gap-2.5">
           {kind === "llm" ? (
-            <div className="inline-flex rounded-lg border border-line bg-ink-950/60 p-0.5">
+            <div className="inline-flex rounded-lg border border-line bg-[var(--surface-sunken)] p-0.5">
               {[
                 { custom: false, label: t("ai.tabPreset") },
                 { custom: true, label: t("ai.tabCustom") },
@@ -1564,9 +1553,9 @@ function ProviderCard({
                     }}
                     aria-pressed={active}
                     className={cn(
-                      "cursor-pointer rounded-md px-3 py-1 text-[12px] font-medium transition",
+                      "cursor-pointer rounded-md px-3 py-1 text-meta font-medium transition",
                       active
-                        ? "bg-white/[0.1] text-slate-100 shadow-xs"
+                        ? "bg-[var(--surface-active)] text-slate-100 shadow-xs"
                         : "text-slate-500 hover:text-slate-300",
                     )}
                   >
@@ -1582,7 +1571,7 @@ function ProviderCard({
               href={preset.docs_url}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-lg border border-line bg-white/[0.03] px-2.5 py-1 font-mono text-[11px] text-slate-400 transition hover:border-accent/40 hover:text-accent-soft"
+              className="inline-flex items-center gap-1 rounded-lg border border-line bg-[var(--surface-sunken)] px-2.5 py-1 font-mono text-micro text-slate-400 transition hover:border-accent/40 hover:text-accent-soft"
             >
               {t("ai.docs")}
               <ExternalLink className="h-3 w-3" />
@@ -1593,7 +1582,7 @@ function ProviderCard({
 
       {/* 分区 1：自定义接入或供应商画廊 */}
       {isCustom ? (
-        <div className="space-y-3 rounded-xl border border-line bg-ink-950/45 p-4">
+        <div className="space-y-3 rounded-lg border border-line bg-[var(--surface-sunken)] p-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <Label>{t("ai.providerId")}</Label>
@@ -1601,7 +1590,7 @@ function ProviderCard({
                 value={draft.provider}
                 onChange={(event) => onChange({ ...draft, provider: event.target.value, customMode: true })}
                 placeholder="acme-gateway"
-                className="h-9 font-mono text-[13px]"
+                className="h-9 font-mono text-ui"
                 spellCheck={false}
               />
             </div>
@@ -1611,7 +1600,7 @@ function ProviderCard({
                 value={draft.profileName ?? ""}
                 onChange={(event) => onChange({ ...draft, profileName: event.target.value })}
                 placeholder={t("ai.displayName")}
-                className="h-9 text-[13px]"
+                className="h-9 text-ui"
               />
             </div>
           </div>
@@ -1621,7 +1610,7 @@ function ProviderCard({
               value={draft.baseUrl}
               onChange={(event) => onChange({ ...draft, baseUrl: event.target.value })}
               placeholder="https://gateway.example/v1"
-              className="h-9 font-mono text-[13px]"
+              className="h-9 font-mono text-ui"
               spellCheck={false}
             />
           </div>
@@ -1645,7 +1634,7 @@ function ProviderCard({
                   });
                 }}
                 placeholder={t("ai.modelPlaceholder")}
-                className="h-9 font-mono text-[13px]"
+                className="h-9 font-mono text-ui"
                 spellCheck={false}
               />
             </div>
@@ -1654,7 +1643,7 @@ function ProviderCard({
         </div>
       ) : null}
 
-      <div className={cn("rounded-xl border border-line bg-ink-950/40 p-4", isCustom && "hidden")}>
+      <div className={cn("rounded-lg border border-line bg-[var(--surface-sunken)] p-4", isCustom && "hidden")}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Label className="mb-0">{t("ai.provider")}</Label>
         </div>
@@ -1664,7 +1653,7 @@ function ProviderCard({
               <div
                 role="group"
                 aria-label={t("ai.providerGridLabel")}
-                className="inline-flex flex-wrap rounded-lg border border-line bg-ink-900/70 p-0.5"
+                className="inline-flex flex-wrap rounded-lg border border-line bg-[var(--surface-hover)] p-0.5"
               >
                 {(
                   [
@@ -1680,9 +1669,9 @@ function ProviderCard({
                     data-testid={`provider-cat-${cat.id}`}
                     onClick={() => setProviderCategory(cat.id)}
                     className={cn(
-                      "cursor-pointer rounded-md px-2.5 py-1 text-[11.5px] font-medium transition",
+                      "cursor-pointer rounded-md px-2.5 py-1 text-meta font-medium transition",
                       providerCategory === cat.id
-                        ? "bg-white/[0.1] text-slate-100"
+                        ? "bg-[var(--surface-active)] text-slate-100"
                         : "text-slate-500 hover:text-slate-300",
                     )}
                   >
@@ -1698,7 +1687,7 @@ function ProviderCard({
                   value={providerQuery}
                   onChange={(event) => setProviderQuery(event.target.value)}
                   placeholder={t("ai.providerSearchPlaceholder")}
-                  className="h-8 w-full rounded-lg border border-line bg-ink-950/75 pl-8 pr-7 text-[12px] text-slate-200 placeholder:text-slate-500 outline-none transition focus:border-accent/50"
+                  className="h-8 w-full rounded-lg border border-[var(--line-input)] bg-[var(--surface-input)] pl-8 pr-7 text-meta text-slate-200 placeholder:text-slate-500 outline-none transition focus:border-accent/50"
                   spellCheck={false}
                 />
                 {providerQuery ? (
@@ -1752,10 +1741,10 @@ function ProviderCard({
                       aria-pressed={selected}
                       onClick={() => onProvider(provider.id)}
                       className={cn(
-                        "flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition",
+                        "flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2.5 text-left transition",
                         selected
                           ? "border-accent/55 bg-accent/12 text-slate-100 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
-                          : "border-line bg-ink-900/45 text-slate-300 hover:border-line-strong hover:bg-white/[0.04]",
+                          : "border-line bg-[var(--surface-sunken)] text-slate-300 hover:border-line-strong hover:bg-[var(--surface-hover)]",
                       )}
                     >
                       <span
@@ -1768,16 +1757,16 @@ function ProviderCard({
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-1.5">
-                          <span className="truncate text-[12.5px] font-semibold">{label}</span>
+                          <span className="truncate text-ui font-semibold">{label}</span>
                           {selected ? <Check className="h-3.5 w-3.5 shrink-0 text-accent" /> : null}
                         </div>
-                        <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] text-slate-500">
+                        <div className="mt-0.5 flex items-center gap-1.5 font-mono text-micro text-slate-500">
                           <span className="truncate">{provider.id}</span>
                           {provider.models.length > 0 ? (
                             <span className="shrink-0">· {provider.models.length}</span>
                           ) : null}
                           {proto !== "openai" ? (
-                            <span className="ml-auto shrink-0 rounded border border-line bg-white/[0.04] px-1 py-0.5 text-[9px] uppercase text-slate-400">
+                            <span className="ml-auto shrink-0 rounded border border-line bg-[var(--surface-hover)] px-1 py-0.5 text-micro text-slate-400">
                               {proto}
                             </span>
                           ) : null}
@@ -1806,7 +1795,7 @@ function ProviderCard({
               aria-label={t("ai.provider")}
               value={draft.provider}
               onChange={(event) => onProvider(event.target.value)}
-              className="h-9 w-full appearance-none rounded-lg border border-line bg-ink-950/75 pl-3 pr-8 text-[13px] text-slate-200 outline-none transition hover:border-line-strong focus:border-accent/55"
+              className="h-9 w-full appearance-none rounded-lg border border-[var(--line-input)] bg-[var(--surface-input)] pl-3 pr-8 text-ui text-slate-200 outline-none transition hover:border-[var(--line-input)]-strong focus:border-accent/55"
             >
               {providers.map((provider) => (
                 <option key={provider.id} value={provider.id} className="bg-ink-850">
@@ -1821,7 +1810,7 @@ function ProviderCard({
 
       {/* 分区 2：套餐命名、模型矩阵与思考深度 */}
       {kind === "llm" ? (
-        <div className="space-y-4 rounded-xl border border-line bg-ink-950/40 p-4">
+        <div className="space-y-4 rounded-lg border border-line bg-[var(--surface-sunken)] p-4">
           <div>
             <Label>{t("ai.planName")}</Label>
             <Input
@@ -1831,7 +1820,7 @@ function ProviderCard({
                 onChange({ ...draft, profileName: event.target.value })
               }
               placeholder={t("ai.planNamePlaceholder")}
-              className="h-9 text-[13px]"
+              className="h-9 text-ui"
             />
           </div>
 
@@ -1843,7 +1832,7 @@ function ProviderCard({
                 data-testid="llm-plan-fetch-models-btn"
                 disabled={liveFetching}
                 onClick={() => void fetchLivePlanModels()}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-white/[0.04] px-2.5 py-1 font-mono text-[11px] font-medium text-slate-200 transition hover:border-accent/45 hover:text-accent disabled:opacity-50"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-[var(--surface-hover)] px-2.5 py-1 font-mono text-micro font-medium text-slate-200 transition hover:border-accent/45 hover:text-accent disabled:opacity-50"
               >
                 <RefreshCw className={cn("h-3 w-3", liveFetching && "animate-spin text-accent")} />
                 <span>{liveFetching ? t("ai.liveFetchingBtn") : t("ai.liveFetchBtn")}</span>
@@ -1858,10 +1847,10 @@ function ProviderCard({
                   <span
                     key={mId}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[12px] transition",
+                      "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-meta transition",
                       isPrimary
                         ? "border-accent/55 bg-accent/15 font-medium text-accent-soft shadow-[var(--shadow-accent)]"
-                        : "border-line bg-ink-900/60 text-slate-300 hover:border-line-strong",
+                        : "border-line bg-[var(--surface-hover)] text-slate-300 hover:border-line-strong",
                     )}
                   >
                     <button
@@ -1884,7 +1873,7 @@ function ProviderCard({
                     >
                       <span>{mId}</span>
                       {reasoning ? (
-                        <span className="inline-flex items-center gap-0.5 rounded bg-accent/15 px-1 py-0.5 text-[9.5px] text-accent">
+                        <span className="inline-flex items-center gap-0.5 rounded bg-accent/15 px-1 py-0.5 text-micro text-accent">
                           <Brain className="h-2.5 w-2.5" />
                           {t("ai.capReasoning")}
                         </span>
@@ -1895,7 +1884,7 @@ function ProviderCard({
                       <button
                         type="button"
                         onClick={() => removeModelFromPlan(mId)}
-                        className="ml-0.5 cursor-pointer rounded p-0.5 text-slate-500 transition hover:bg-white/[0.08] hover:text-rose"
+                        className="ml-0.5 cursor-pointer rounded p-0.5 text-slate-500 transition hover:bg-[var(--surface-active)] hover:text-rose"
                         aria-label={t("common.remove")}
                       >
                         <X className="h-3 w-3" />
@@ -1908,7 +1897,7 @@ function ProviderCard({
 
             {preset && preset.models.length > 0 ? (
               <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                <span className="text-[11.5px] text-slate-500">{t("ai.planPresetModels")}</span>
+                <span className="text-meta text-slate-500">{t("ai.planPresetModels")}</span>
                 {preset.models.map((pm) => {
                   const included = dedupeModels(draft.model, draft.models).includes(pm.id);
                   const reasoning = isReasoningModelId(pm.id);
@@ -1921,10 +1910,10 @@ function ProviderCard({
                         else addModelToPlan(pm.id);
                       }}
                       className={cn(
-                        "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11.5px] transition",
+                        "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-meta transition",
                         included
                           ? "border-accent/40 bg-accent/10 text-accent-soft"
-                          : "border-line bg-white/[0.02] text-slate-400 hover:border-line-strong hover:text-slate-200",
+                          : "border-line bg-[var(--surface-sunken)] text-slate-400 hover:border-line-strong hover:text-slate-200",
                       )}
                     >
                       <span>
@@ -1941,7 +1930,7 @@ function ProviderCard({
             {liveFetchError ? (
               <p
                 data-testid="llm-plan-live-error"
-                className="mt-2 rounded-lg border border-rose/30 bg-rose/10 px-2.5 py-1.5 font-mono text-[11px] text-rose"
+                className="mt-2 rounded-lg border border-rose/30 bg-rose/10 px-2.5 py-1.5 font-mono text-micro text-rose"
               >
                 {t("ai.liveFetchFailed")}: {liveFetchError}
               </p>
@@ -1950,9 +1939,9 @@ function ProviderCard({
             {liveModels.length > 0 ? (
               <div
                 data-testid="llm-plan-live-models"
-                className="mt-2.5 space-y-2 rounded-xl border border-accent/25 bg-accent/[0.04] p-3"
+                className="mt-2.5 space-y-2 rounded-lg border border-accent/25 bg-accent/[0.04] p-3"
               >
-                <div className="text-[11.5px] font-medium text-slate-300">
+                <div className="text-meta font-medium text-slate-300">
                   {t("ai.liveFetchedList", { count: liveModels.length })}
                 </div>
                 <div className="flex max-h-36 flex-wrap items-center gap-1.5 overflow-y-auto">
@@ -1968,10 +1957,10 @@ function ProviderCard({
                           else addModelToPlan(lm.model_id);
                         }}
                         className={cn(
-                          "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] transition",
+                          "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-micro transition",
                           included
                             ? "border-accent/45 bg-accent/15 text-accent-soft"
-                            : "border-line bg-white/[0.03] text-slate-300 hover:border-line-strong",
+                            : "border-line bg-[var(--surface-sunken)] text-slate-300 hover:border-line-strong",
                         )}
                       >
                         <span>
@@ -1979,12 +1968,12 @@ function ProviderCard({
                           {lm.model_id}
                         </span>
                         {lm.suggested_context_tokens ? (
-                          <span className="text-[9px] text-slate-500">
+                          <span className="text-micro text-slate-500">
                             {Math.round(lm.suggested_context_tokens / 1000)}K
                           </span>
                         ) : null}
                         {lm.supports_vision ? (
-                          <span className="rounded border border-sky-400/25 bg-sky-400/10 px-1 py-0.2 text-[9px] text-sky-300">
+                          <span className="rounded border border-accent/25 bg-accent/10 px-1 py-0.2 text-micro text-accent-soft">
                             {t("ai.capVision")}
                           </span>
                         ) : null}
@@ -2008,14 +1997,14 @@ function ProviderCard({
                   }
                 }}
                 placeholder={t("ai.planAddModelPlaceholder")}
-                className="h-8 font-mono text-[12px]"
+                className="h-8 font-mono text-meta"
                 spellCheck={false}
               />
               <Button
                 type="button"
                 variant="secondary"
                 size="sm"
-                className="h-8 shrink-0 text-[12px]"
+                className="h-8 shrink-0 text-meta"
                 data-testid="llm-plan-add-model-btn"
                 disabled={!newModelInput.trim()}
                 onClick={() => addModelToPlan(newModelInput)}
@@ -2054,7 +2043,7 @@ function ProviderCard({
                 <div
                   role="group"
                   aria-label={t("ai.thinkingLevel")}
-                  className="mt-1 inline-flex flex-wrap gap-1 rounded-xl border border-line bg-ink-900/70 p-1"
+                  className="mt-1 inline-flex flex-wrap gap-1 rounded-lg border border-line bg-[var(--surface-hover)] p-1"
                 >
                   {availableLevels.map((lvl) => {
                     const active = effectiveSelected === lvl;
@@ -2073,7 +2062,7 @@ function ProviderCard({
                           })
                         }
                         className={cn(
-                          "rounded-lg px-3 py-1.5 text-[12px] font-medium transition",
+                          "rounded-lg px-3 py-1.5 text-meta font-medium transition",
                           availableLevels.length > 1 ? "cursor-pointer" : "cursor-default",
                           active
                             ? "bg-accent/18 text-accent-soft shadow-xs"
@@ -2092,8 +2081,8 @@ function ProviderCard({
       ) : null}
 
       {/* 分区 3：身份鉴权与安全凭据 */}
-      <div className="space-y-3 rounded-xl border border-line bg-ink-950/40 p-4">
-        <div className="flex items-center gap-2 text-[12px] font-semibold text-slate-200">
+      <div className="space-y-3 rounded-lg border border-line bg-[var(--surface-sunken)] p-4">
+        <div className="flex items-center gap-2 text-meta font-semibold text-slate-200">
           <KeyRound className="h-3.5 w-3.5 text-accent" />
           <span>{t("ai.authType")}</span>
         </div>
@@ -2102,7 +2091,7 @@ function ProviderCard({
           <div
             role="group"
             aria-label={t("ai.authType")}
-            className="inline-flex flex-wrap rounded-lg border border-line bg-ink-900/70 p-0.5"
+            className="inline-flex flex-wrap rounded-lg border border-line bg-[var(--surface-hover)] p-0.5"
           >
             {(
               [
@@ -2120,9 +2109,9 @@ function ProviderCard({
                   aria-pressed={active}
                   data-testid={`auth-type-${item.value}`}
                   className={cn(
-                    "cursor-pointer rounded-md px-3 py-1 text-[12.5px] font-medium transition",
+                    "cursor-pointer rounded-md px-3 py-1 text-ui font-medium transition",
                     active
-                      ? "bg-white/[0.1] text-slate-100"
+                      ? "bg-[var(--surface-active)] text-slate-100"
                       : "text-slate-500 hover:text-slate-300",
                   )}
                 >
@@ -2147,7 +2136,7 @@ function ProviderCard({
                     value={draft.apiKey}
                     onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
                     placeholder={keySet ? "••••••••" : t("ai.oauthTokenPlaceholder")}
-                    className="h-9 pr-9 font-mono text-[13px]"
+                    className="h-9 pr-9 font-mono text-ui"
                     autoComplete="off"
                     spellCheck={false}
                   />
@@ -2181,7 +2170,7 @@ function ProviderCard({
                         ? t("ai.keyEnvPlaceholderNamed", { env: envHint })
                         : t("ai.keyEnvPlaceholder")
                   }
-                  className="h-9 pr-9 font-mono text-[13px]"
+                  className="h-9 pr-9 font-mono text-ui"
                   autoComplete="off"
                   spellCheck={false}
                 />
@@ -2214,7 +2203,7 @@ function ProviderCard({
                       ? t("ai.keyEnvPlaceholderNamed", { env: envHint })
                       : t("ai.keyEnvPlaceholder")
                 }
-                className="h-9 pr-9 font-mono text-[13px]"
+                className="h-9 pr-9 font-mono text-ui"
                 autoComplete="off"
                 spellCheck={false}
               />
@@ -2235,7 +2224,7 @@ function ProviderCard({
       <div className="space-y-2.5">
         <div
           className={cn(
-            "overflow-hidden rounded-xl border border-line bg-ink-950/35",
+            "overflow-hidden rounded-lg border border-line bg-[var(--surface-sunken)]",
             isCustom && kind !== "llm" && "hidden",
           )}
         >
@@ -2243,7 +2232,7 @@ function ProviderCard({
             type="button"
             onClick={() => setCustomOpen((value) => !value)}
             aria-expanded={customOpen}
-            className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2.5 text-left text-[12.5px] font-medium text-slate-300 transition hover:bg-white/[0.025] hover:text-slate-100"
+            className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2.5 text-left text-ui font-medium text-slate-300 transition hover:bg-[var(--surface-hover)] hover:text-slate-100"
           >
             <SlidersHorizontal className="h-3.5 w-3.5 text-accent/80" />
             <span className="flex-1">{t("ai.customSettings")}</span>
@@ -2255,7 +2244,7 @@ function ProviderCard({
             />
           </button>
           {customOpen ? (
-            <div className="space-y-3 border-t border-line/70 bg-ink-900/35 px-4 py-3">
+            <div className="space-y-3 border-t border-line/70 bg-[var(--surface-sunken)] px-4 py-3">
               {!isCustom ? (
                 <>
                   {kind === "llm" ? protocolSelect : null}
@@ -2266,7 +2255,7 @@ function ProviderCard({
                       value={draft.baseUrl}
                       onChange={(event) => onChange({ ...draft, baseUrl: event.target.value })}
                       placeholder={preset?.base_url || t("ai.basePlaceholder")}
-                      className="h-9 font-mono text-[13px]"
+                      className="h-9 font-mono text-ui"
                       spellCheck={false}
                     />
                   </div>
@@ -2280,7 +2269,7 @@ function ProviderCard({
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                     {THINKING_BUDGET_LEVELS.map((lvl) => (
                       <div key={lvl}>
-                        <span className="mb-1 block font-mono text-[10.5px] text-slate-400">
+                        <span className="mb-1 block font-mono text-micro text-slate-400">
                           {t(thinkingLabelKey(lvl))}
                         </span>
                         <Input
@@ -2301,7 +2290,7 @@ function ProviderCard({
                             })
                           }
                           placeholder="auto"
-                          className="h-8 font-mono text-[12px]"
+                          className="h-8 font-mono text-meta"
                         />
                       </div>
                     ))}
@@ -2314,12 +2303,12 @@ function ProviderCard({
         </div>
 
         {kind === "llm" ? (
-          <div className="overflow-hidden rounded-xl border border-line bg-ink-950/35">
+          <div className="overflow-hidden rounded-lg border border-line bg-[var(--surface-sunken)]">
             <button
               type="button"
               onClick={() => setRoleModelsOpen((value) => !value)}
               aria-expanded={roleModelsOpen}
-              className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2.5 text-left text-[12.5px] font-medium text-slate-300 transition hover:bg-white/[0.025] hover:text-slate-100"
+              className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2.5 text-left text-ui font-medium text-slate-300 transition hover:bg-[var(--surface-hover)] hover:text-slate-100"
             >
               <Layers className="h-3.5 w-3.5 text-accent/80" />
               <span className="flex-1">{t("ai.roleModelsTitle")}</span>
@@ -2331,7 +2320,7 @@ function ProviderCard({
               />
             </button>
             {roleModelsOpen ? (
-              <div className="space-y-3 border-t border-line/70 bg-ink-900/35 px-4 py-3">
+              <div className="space-y-3 border-t border-line/70 bg-[var(--surface-sunken)] px-4 py-3">
                 <div className="grid gap-3 sm:grid-cols-3">
                   {ROLE_MODEL_FIELDS.map((field) => (
                     <div key={field.key}>
@@ -2350,7 +2339,7 @@ function ProviderCard({
                           })
                         }
                         placeholder={t("ai.roleModelPlaceholder")}
-                        className="h-9 font-mono text-[12.5px]"
+                        className="h-9 font-mono text-ui"
                         spellCheck={false}
                       />
                     </div>
@@ -2369,7 +2358,7 @@ function ProviderCard({
         <Button
           size="sm"
           variant="secondary"
-          className="text-[12.5px]"
+          className="text-ui"
           onClick={onTest}
           loading={testing}
         >
@@ -2379,7 +2368,7 @@ function ProviderCard({
         {result ? (
           <span
             className={cn(
-              "inline-flex min-w-0 items-center gap-1.5 truncate rounded-md border px-2.5 py-1 font-mono text-[11.5px]",
+              "inline-flex min-w-0 items-center gap-1.5 truncate rounded-md border px-2.5 py-1 font-mono text-meta",
               result.ok
                 ? "border-mint/30 bg-mint/10 text-mint"
                 : "border-rose/30 bg-rose/10 text-rose",

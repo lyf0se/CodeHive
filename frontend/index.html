@@ -31,11 +31,24 @@
       name="description"
       content="CodeHive — 基于多智能体与代码知识库的软件研发协同智能平台"
     />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <!--
+      字体自托管（@fontsource-variable 的 latin 子集，文件在 public/fonts），
+      不再依赖 Google Fonts：国内访问 fonts.googleapis.com 常超时，
+      会让首屏先以回退字体渲染再跳变。@font-face 声明见 src/styles/index.css。
+    -->
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
-      rel="stylesheet"
+      rel="preload"
+      href="/fonts/inter-latin-wght-normal.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href="/fonts/jetbrains-mono-latin-wght-normal.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
     />
     <title>CodeHive Studio · 智能研发工作台</title>
   </head>

@@ -85,7 +85,7 @@ export function SearchDialog({
                 );
                 onOpenChange(false);
               }}
-              className="group w-full rounded-lg border border-transparent px-3 py-2.5 text-left transition hover:border-line hover:bg-white/[0.035]"
+              className="group w-full rounded-lg border border-transparent px-3 py-2.5 text-left transition hover:border-line hover:bg-[var(--surface-hover)]"
             >
               <div className="flex items-center gap-2">
                 <span className="truncate font-mono text-meta text-accent-soft">
@@ -106,7 +106,7 @@ export function SearchDialog({
               </p>
               <div className="mt-1.5 flex items-center gap-1">
                 {hit.sources.map((source) => (
-                  <Badge key={source} className="px-1.5 py-0 text-tiny">
+                  <Badge key={source} className="px-1.5 py-0 text-micro">
                     {source}
                   </Badge>
                 ))}

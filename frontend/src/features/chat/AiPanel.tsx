@@ -1138,7 +1138,7 @@ export function AiPanel({
   return (
     <aside
       className={cn(
-        "ai-panel relative min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-line bg-ink-900/55 shadow-[inset_0_1px_0_0_var(--surface-highlight)]",
+        "ai-panel relative min-h-0 shrink-0 flex-col overflow-hidden bg-[var(--surface-raised)]",
         open ? "flex" : "hidden",
       )}
       style={{ width }}
@@ -1521,7 +1521,7 @@ export function AiPanel({
             <div className="break-all font-mono text-micro text-slate-600">
               {skillInfo.data.path}
             </div>
-            <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-ink-950/60 p-3 font-mono text-micro leading-relaxed text-slate-300">
+            <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-[var(--surface-sunken)] p-3 font-mono text-micro leading-relaxed text-slate-300">
               {skillInfo.data.body}
             </pre>
           </div>

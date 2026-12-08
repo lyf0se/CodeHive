@@ -39,10 +39,10 @@ function Group({
     <section className="border-b border-line last:border-b-0">
       <div className="flex items-center gap-1.5 px-2.5 pb-1 pt-2">
         <Icon className={cn("h-3 w-3 shrink-0", tone)} />
-        <span className="font-mono text-tiny uppercase tracking-[0.12em] text-slate-500">
+        <span className="font-mono text-micro text-slate-500">
           {label}
         </span>
-        <span className="ml-auto font-mono text-tiny text-slate-600">{count}</span>
+        <span className="ml-auto font-mono text-micro text-slate-600">{count}</span>
       </div>
       <div className="pb-1">{children}</div>
     </section>
@@ -64,14 +64,14 @@ function Row({
     <button
       type="button"
       onClick={onClick}
-      className="group flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-white/[0.045]"
+      className="group flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-[var(--surface-hover)]"
     >
       <span className={cn("mt-1 h-1.5 w-1.5 shrink-0 rounded-full", tone)} />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-meta leading-snug text-slate-300 group-hover:text-slate-100">
           {title}
         </span>
-        <span className="mt-0.5 block truncate font-mono text-tiny text-slate-600">
+        <span className="mt-0.5 block truncate font-mono text-micro text-slate-600">
           {meta}
         </span>
       </span>
@@ -151,13 +151,13 @@ export function AttentionInbox({ workspaceId }: { workspaceId?: string }) {
         aria-expanded={open}
         aria-haspopup="dialog"
         className={cn(
-          "relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition hover:bg-white/[0.06] hover:text-slate-100",
+          "relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition hover:bg-[var(--surface-active)] hover:text-slate-100",
           open && "bg-accent/12 text-accent-soft",
         )}
       >
         <Inbox className="h-[17px] w-[17px]" />
         {total ? (
-          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose px-1 font-mono text-tiny leading-none text-white shadow-sm">
+          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose px-1 font-mono text-micro leading-none text-white shadow-sm">
             {total > 9 ? "9+" : total}
           </span>
         ) : null}
@@ -167,12 +167,12 @@ export function AttentionInbox({ workspaceId }: { workspaceId?: string }) {
         <div
           role="dialog"
           aria-label={t("attention.title")}
-          className="float-surface popover-enter absolute bottom-0 left-full z-50 ml-2 flex max-h-[min(440px,70vh)] w-[340px] max-w-[calc(100vw-4rem)] flex-col overflow-hidden rounded-xl border border-line-strong"
+          className="float-surface popover-enter absolute bottom-0 left-full z-50 ml-2 flex max-h-[min(440px,70vh)] w-[340px] max-w-[calc(100vw-4rem)] flex-col overflow-hidden rounded-lg border border-line-strong"
         >
           <div className="flex shrink-0 items-center gap-2 border-b border-line px-2.5 py-2">
             <Inbox className="h-3.5 w-3.5 text-accent" />
             <span className="mono-label">{t("attention.title")}</span>
-            <span className="font-mono text-tiny text-slate-500">
+            <span className="font-mono text-micro text-slate-500">
               {t("attention.count", { count: total })}
             </span>
             <button

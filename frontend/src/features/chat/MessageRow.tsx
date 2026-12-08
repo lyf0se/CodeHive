@@ -104,10 +104,10 @@ function getToolIcon(tool: string) {
     return <ListTodo className="h-3 w-3 shrink-0 text-accent/80" />;
   }
   if (tool.includes("memory") || tool === "remember") {
-    return <Database className="h-3 w-3 shrink-0 text-violet-400/80" />;
+    return <Database className="h-3 w-3 shrink-0 text-violet/80" />;
   }
   if (tool.startsWith("lsp_")) {
-    return <Crosshair className="h-3 w-3 shrink-0 text-sky-400/80" />;
+    return <Crosshair className="h-3 w-3 shrink-0 text-accent/80" />;
   }
   if (tool === "web_fetch") {
     return <Globe className="h-3 w-3 shrink-0 text-cyan-400/80" />;
@@ -116,7 +116,7 @@ function getToolIcon(tool: string) {
     return <Files className="h-3 w-3 shrink-0 text-amber/80" />;
   }
   if (tool.includes("test")) {
-    return <FlaskConical className="h-3 w-3 shrink-0 text-emerald-400/80" />;
+    return <FlaskConical className="h-3 w-3 shrink-0 text-mint/80" />;
   }
   if (tool.includes("dir") || tool.includes("tree")) {
     return <Folder className="h-3 w-3 shrink-0 text-amber/80" />;
@@ -125,13 +125,13 @@ function getToolIcon(tool: string) {
     return <FileCode2 className="h-3 w-3 shrink-0 text-accent/80" />;
   }
   if (tool.includes("search") || tool.includes("grep") || tool.includes("explore")) {
-    return <Search className="h-3 w-3 shrink-0 text-sky-400/80" />;
+    return <Search className="h-3 w-3 shrink-0 text-accent/80" />;
   }
   if (tool.includes("subagent")) {
-    return <Bot className="h-3 w-3 shrink-0 text-purple-400" />;
+    return <Bot className="h-3 w-3 shrink-0 text-violet" />;
   }
   if (tool === "bash" || tool.includes("command") || tool.includes("shell")) {
-    return <Terminal className="h-3 w-3 shrink-0 text-emerald-400/80" />;
+    return <Terminal className="h-3 w-3 shrink-0 text-mint/80" />;
   }
   return <Wrench className="h-3 w-3 shrink-0 text-slate-400" />;
 }
@@ -140,7 +140,7 @@ function getToolRoleTag(tool: string, isDocker = false): { label: string; classN
   if (tool === "run_tests") {
     return {
       label: isDocker ? "沙箱测试" : "本地测试",
-      className: "border-emerald-500/20 bg-emerald-500/10 text-emerald-400",
+      className: "border-mint/20 bg-mint/10 text-mint",
     };
   }
   if (tool === "apply_patch") {
@@ -152,19 +152,19 @@ function getToolRoleTag(tool: string, isDocker = false): { label: string; classN
   if (tool === "edit_file") {
     return {
       label: "精确编辑",
-      className: "border-indigo-500/20 bg-indigo-500/10 text-indigo-400",
+      className: "border-violet/20 bg-violet/10 text-violet",
     };
   }
   if (tool === "write_file") {
     return {
       label: "全量写入",
-      className: "border-blue-500/20 bg-blue-500/10 text-blue-400",
+      className: "border-accent/20 bg-accent/10 text-accent",
     };
   }
   if (tool === "bash" || tool === "run_command" || tool === "pwsh") {
     return {
       label: "终端指令",
-      className: "border-emerald-500/20 bg-emerald-500/10 text-emerald-400",
+      className: "border-mint/20 bg-mint/10 text-mint",
     };
   }
   if (tool === "web_fetch") {
@@ -176,7 +176,7 @@ function getToolRoleTag(tool: string, isDocker = false): { label: string; classN
   if (tool === "lsp_definition" || tool === "lsp_references") {
     return {
       label: "符号跳转",
-      className: "border-sky-500/20 bg-sky-500/10 text-sky-400",
+      className: "border-accent/20 bg-accent/10 text-accent",
     };
   }
   return null;
@@ -270,12 +270,12 @@ const ThinkingStepRow = memo(function ThinkingStepRow({
         type="button"
         onClick={onToggle}
         aria-expanded={expanded}
-        className="group/think inline-flex max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-meta text-slate-500 transition hover:bg-white/[0.04] hover:text-slate-300"
+        className="group/think inline-flex max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-meta text-slate-500 transition hover:bg-[var(--surface-hover)] hover:text-slate-300"
       >
         <Brain
           className={cn(
             "h-3.5 w-3.5 shrink-0",
-            streaming ? "animate-pulse text-violet-400" : "text-slate-500 group-hover/think:text-violet-400",
+            streaming ? "animate-pulse text-violet" : "text-slate-500 group-hover/think:text-violet",
           )}
         />
         <span className="font-normal">
@@ -296,11 +296,11 @@ const ThinkingStepRow = memo(function ThinkingStepRow({
       {expanded && smoothText ? (
         <div
           ref={scrollRef}
-          className="mt-1 ml-1.5 max-h-56 overflow-y-auto border-l border-violet-500/25 pl-2.5 whitespace-pre-wrap font-mono text-micro leading-relaxed text-slate-400 selection:bg-violet-900/40"
+          className="mt-1 ml-1.5 max-h-56 overflow-y-auto border-l border-violet/25 pl-2.5 whitespace-pre-wrap font-mono text-micro leading-relaxed text-slate-400 selection:bg-violet/25"
         >
           {smoothText}
           {streaming ? (
-            <span className="ml-0.5 inline-block h-3 w-0.5 animate-pulse rounded-full bg-violet-400 align-middle" />
+            <span className="ml-0.5 inline-block h-3 w-0.5 animate-pulse rounded-full bg-violet align-middle" />
           ) : null}
         </div>
       ) : null}
@@ -426,7 +426,7 @@ export const MessageRow = memo(function MessageRow({
       type="button"
       disabled={restoringCheckpointId === resolvedTurnCheckpointId}
       onClick={() => void handleRestore(resolvedTurnCheckpointId!)}
-      className="inline-flex items-center gap-1 rounded border border-rose/35 bg-rose/10 px-2 py-0.5 font-mono text-tiny text-rose transition hover:bg-rose/20 disabled:opacity-50"
+      className="inline-flex items-center gap-1 rounded border border-rose/35 bg-rose/10 px-2 py-0.5 font-mono text-micro text-rose transition hover:bg-rose/20 disabled:opacity-50"
       title={t("chat.undoTurnChanges")}
     >
       <Undo2 className="h-2.5 w-2.5" />
@@ -617,7 +617,7 @@ export const MessageRow = memo(function MessageRow({
 
           data-testid="user-message"
 
-          className="rounded-xl border border-accent/20 border-l-2 border-l-accent bg-accent/[0.07] px-3 py-2.5 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
+          className="rounded-lg border border-accent/20 border-l-2 border-l-accent bg-accent/[0.07] px-3 py-2.5 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
 
         >
 
@@ -625,7 +625,7 @@ export const MessageRow = memo(function MessageRow({
 
             <User className="h-3 w-3 shrink-0 text-accent-soft" />
 
-            <span className="font-mono text-tiny font-medium uppercase tracking-[0.12em] text-accent-soft">
+            <span className="font-mono text-micro font-medium text-accent-soft">
 
               {t("chat.you")}
 
@@ -643,7 +643,7 @@ export const MessageRow = memo(function MessageRow({
 
                 aria-label={t("chat.editMessage")}
 
-                className="ml-auto cursor-pointer rounded-md p-0.5 text-slate-500 opacity-0 transition hover:bg-white/[0.08] hover:text-slate-100 group-hover:opacity-100"
+                className="ml-auto cursor-pointer rounded-md p-0.5 text-slate-500 opacity-0 transition hover:bg-[var(--surface-active)] hover:text-slate-100 group-hover:opacity-100"
 
               >
 
@@ -665,7 +665,7 @@ export const MessageRow = memo(function MessageRow({
                     type="button"
                     data-testid="message-attachment-img-btn"
                     onClick={() => setPreviewImg({ src: imgSrc, name: att.name })}
-                    className="group/img relative overflow-hidden rounded-lg border border-line/80 bg-ink-900/70 transition hover:border-accent/60"
+                    className="group/img relative overflow-hidden rounded-lg border border-line/80 bg-[var(--surface-hover)] transition hover:border-accent/60"
                     title={att.name}
                   >
                     <img
@@ -692,7 +692,7 @@ export const MessageRow = memo(function MessageRow({
           <div
             data-testid="image-lightbox-overlay"
             onClick={() => setPreviewImg(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6 backdrop-blur-xs"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6"
           >
             <button
               type="button"
@@ -707,7 +707,7 @@ export const MessageRow = memo(function MessageRow({
               src={previewImg.src}
               alt={previewImg.name}
               onClick={(event) => event.stopPropagation()}
-              className="max-h-[85vh] max-w-[90vw] rounded-xl border border-white/15 object-contain shadow-2xl"
+              className="max-h-[85vh] max-w-[90vw] rounded-lg border border-white/15 object-contain shadow-2xl"
             />
           </div>
         ) : null}
@@ -738,7 +738,7 @@ export const MessageRow = memo(function MessageRow({
 
             <Workflow className="h-3 w-3 shrink-0 text-accent" />
 
-            <span className="font-mono text-tiny uppercase tracking-[0.1em] text-accent-soft">
+            <span className="font-mono text-micro text-accent-soft">
 
               {t("chat.runMessage")}
 
@@ -754,7 +754,7 @@ export const MessageRow = memo(function MessageRow({
 
                 onClick={() => onOpenRun(message.agentRunId!)}
 
-                className="ml-auto inline-flex items-center gap-0.5 text-tiny text-slate-500 transition hover:text-accent-soft"
+                className="ml-auto inline-flex items-center gap-0.5 text-micro text-slate-500 transition hover:text-accent-soft"
 
               >
 
@@ -785,7 +785,7 @@ export const MessageRow = memo(function MessageRow({
               {processData.isRunning ? (
                 <Loader2 className="h-3 w-3 shrink-0 animate-spin text-accent" />
               ) : processData.isInterrupted || processData.errorCount > 0 ? (
-                <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" />
+                <AlertTriangle className="h-3 w-3 shrink-0 text-amber" />
               ) : null}
               <span className="truncate font-normal">
                 {processData.isRunning ? (
@@ -861,7 +861,7 @@ export const MessageRow = memo(function MessageRow({
                       <div key={stepKey} className="py-0.5">
                         <Markdown
                           content={noteText}
-                          className="chat-body text-[13px] leading-relaxed text-slate-300"
+                          className="chat-body text-ui leading-relaxed text-slate-300"
                         />
                       </div>
                     );
@@ -894,25 +894,25 @@ export const MessageRow = memo(function MessageRow({
                         className={cn(
                           "group/tool flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition",
                           isError
-                            ? "bg-rose-500/[0.06] hover:bg-rose-500/[0.1]"
+                            ? "bg-rose/[0.06] hover:bg-rose/[0.1]"
                             : isRunning
                               ? "bg-accent/[0.05] hover:bg-accent/[0.08]"
-                              : "hover:bg-white/[0.035]",
+                              : "hover:bg-[var(--surface-hover)]",
                         )}
                       >
                         <span className="shrink-0">{getToolIcon(step.tool)}</span>
 
                         <span
                           className={cn(
-                            "shrink-0 font-mono text-tiny font-medium",
-                            isError ? "text-rose-400" : "text-slate-300",
+                            "shrink-0 font-mono text-micro font-medium",
+                            isError ? "text-rose" : "text-slate-300",
                           )}
                         >
                           {step.tool}
                         </span>
 
                         {compactTarget ? (
-                          <span className="min-w-0 flex-1 truncate font-mono text-tiny text-slate-500 group-hover/tool:text-slate-400">
+                          <span className="min-w-0 flex-1 truncate font-mono text-micro text-slate-500 group-hover/tool:text-slate-400">
                             {compactTarget}
                           </span>
                         ) : (
@@ -920,25 +920,26 @@ export const MessageRow = memo(function MessageRow({
                         )}
 
                         {step.agent_type ? (
-                          <span className="shrink-0 rounded border border-purple-500/25 bg-purple-500/10 px-1 py-0.5 font-mono text-micro text-purple-300">
+                          <span className="shrink-0 rounded border border-violet/25 bg-violet/10 px-1 py-0.5 font-mono text-micro text-violet">
                             {step.agent_type}
                           </span>
                         ) : null}
 
-                        <span className="ml-1 inline-flex shrink-0 items-center gap-1 font-mono text-micro text-slate-500">
+                        {/* 状态簇：图标 → 耗时 → 展开箭头，三者是一个整体，间距收紧 */}
+                        <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-micro text-slate-500">
                           {isRunning ? (
                             <Loader2 className="h-3 w-3 animate-spin text-accent" />
                           ) : isError ? (
-                            <AlertTriangle className="h-3 w-3 text-rose-400" />
+                            <AlertTriangle className="h-3 w-3 text-rose" />
                           ) : (
-                            <Check className="h-3 w-3 text-emerald-500/90" />
+                            <Check className="h-3 w-3 text-mint" />
                           )}
                           {typeof step.duration_s === "number" ? (
-                            <span>{formatCompactDuration(step.duration_s)}</span>
+                            <span className="tabular-nums">{formatCompactDuration(step.duration_s)}</span>
                           ) : null}
                           <ChevronRight
                             className={cn(
-                              "h-3 w-3 text-slate-600 transition-transform duration-150 group-hover/tool:text-slate-400",
+                              "h-3 w-3 text-slate-500 transition-transform duration-150 group-hover/tool:text-slate-300",
                               detailExpanded && "rotate-90",
                             )}
                           />
@@ -947,7 +948,7 @@ export const MessageRow = memo(function MessageRow({
 
                       {detailExpanded ? (
                         <div className="mt-1 ml-2.5 space-y-1.5 border-l border-line pl-3 pb-1 text-micro">
-                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-tiny">
+                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-micro">
                             {roleTag ? (
                               <span className={cn("rounded border px-1.5 py-0.5", roleTag.className)}>
                                 {roleTag.label}
@@ -976,14 +977,14 @@ export const MessageRow = memo(function MessageRow({
                           </div>
 
                           {typeof step.args === "string" && step.args ? (
-                            <div className="break-all font-mono text-tiny text-slate-400">
+                            <div className="break-all font-mono text-micro text-slate-400">
                               <span className="text-slate-500">参数：</span>
                               {step.args}
                             </div>
                           ) : null}
 
                           {previewOutput ? (
-                            <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line bg-terminal p-2 font-mono text-tiny leading-relaxed text-slate-300">
+                            <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line bg-terminal p-2 font-mono text-micro leading-relaxed text-slate-300">
                               {previewOutput}
                             </pre>
                           ) : null}
@@ -1025,7 +1026,7 @@ export const MessageRow = memo(function MessageRow({
                           ) : null}
 
                           {step.diff && diffOpenSteps.has(step.id) ? (
-                            <div className="max-h-60 overflow-auto rounded-md border border-line bg-ink-950/95 p-2 font-mono text-tiny">
+                            <div className="max-h-60 overflow-auto rounded-md border border-line bg-[var(--surface-sunken)] p-2 font-mono text-micro">
                               {step.diff.split("\n").map((line, lineIdx) => {
                                 const isAdd = line.startsWith("+") && !line.startsWith("+++");
                                 const isDel = line.startsWith("-") && !line.startsWith("---");
@@ -1073,7 +1074,7 @@ export const MessageRow = memo(function MessageRow({
               return (
                 <div
                   key={callId}
-                  className="rounded-md border border-accent/20 bg-terminal p-2 font-mono text-tiny"
+                  className="rounded-md border border-accent/20 bg-terminal p-2 font-mono text-micro"
                   data-testid="tool-live-output"
                 >
                   <div className="mb-1 flex items-center gap-1.5 text-accent-soft">
@@ -1089,8 +1090,8 @@ export const MessageRow = memo(function MessageRow({
                   ) : null}
                   {stderr ? (
                     <div data-testid="tool-live-stderr">
-                      <span className="text-amber-400">{t("chat.toolStderr")}: </span>
-                      <pre className="whitespace-pre-wrap break-words text-amber-300">{stderr}</pre>
+                      <span className="text-amber">{t("chat.toolStderr")}: </span>
+                      <pre className="whitespace-pre-wrap break-words text-amber">{stderr}</pre>
                     </div>
                   ) : null}
                 </div>
@@ -1101,7 +1102,7 @@ export const MessageRow = memo(function MessageRow({
 
         {message.todos?.length && !hideTodos ? (
 
-          <div className="mb-2 space-y-1 rounded-lg border border-line bg-white/[0.02] p-2">
+          <div className="mb-2 space-y-1 rounded-lg border border-line bg-[var(--surface-sunken)] p-2">
 
             {message.todos.map((item, index) => (
 
@@ -1157,7 +1158,7 @@ export const MessageRow = memo(function MessageRow({
 
         {message.skill ? (
 
-          <div className="mb-1 inline-flex items-center gap-1 rounded border border-accent/25 bg-accent/10 px-1.5 py-0.5 font-mono text-tiny text-accent-soft">
+          <div className="mb-1 inline-flex items-center gap-1 rounded border border-accent/25 bg-accent/10 px-1.5 py-0.5 font-mono text-micro text-accent-soft">
 
             <Sparkles className="h-2.5 w-2.5" />
 
@@ -1209,11 +1210,11 @@ export const MessageRow = memo(function MessageRow({
 
             {isPlanMessage && onProceedPlan ? (
 
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/30 bg-accent/[0.08] p-3 shadow-sm">
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/30 bg-accent/[0.08] p-3 shadow-sm">
 
                 <div className="min-w-0 flex-1">
 
-                  <div className="font-medium text-slate-100 text-[13px] flex items-center gap-1.5">
+                  <div className="font-medium text-slate-100 text-ui flex items-center gap-1.5">
 
                     <Sparkles className="h-4 w-4 text-accent shrink-0" />
 
@@ -1229,7 +1230,7 @@ export const MessageRow = memo(function MessageRow({
 
                   onClick={() => onProceedPlan(message.content)}
 
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-ink-950 transition hover:bg-accent-soft active:scale-[0.98]"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-meta font-semibold text-white transition hover:bg-accent-soft active:scale-[0.98]"
 
                 >
 
@@ -1265,7 +1266,7 @@ export const MessageRow = memo(function MessageRow({
 
                 title={t("chat.sources")}
 
-                className="inline-flex max-w-full items-center gap-1 rounded border border-line bg-white/[0.02] px-1.5 py-0.5 font-mono text-tiny text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
+                className="inline-flex max-w-full items-center gap-1 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-micro text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
 
               >
 
@@ -1291,13 +1292,13 @@ export const MessageRow = memo(function MessageRow({
 
             data-testid="turn-changes"
 
-            className="mt-2.5 rounded-xl border border-line bg-ink-950/45 px-2.5 py-2 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
+            className="mt-2.5 rounded-lg border border-line bg-[var(--surface-sunken)] px-2.5 py-2 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
 
           >
 
             <div className="flex flex-wrap items-center justify-between gap-2">
 
-              <div className="flex items-center gap-1 font-mono text-tiny text-slate-500">
+              <div className="flex items-center gap-1 font-mono text-micro text-slate-500">
 
                 <FileDiff className="h-2.5 w-2.5" />
 
@@ -1345,7 +1346,7 @@ export const MessageRow = memo(function MessageRow({
 
                   }
 
-                  className="inline-flex max-w-full items-center gap-1 rounded border border-line bg-ink-950/40 px-1.5 py-0.5 font-mono text-tiny transition hover:border-accent/30 disabled:cursor-default"
+                  className="inline-flex max-w-full items-center gap-1 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-micro transition hover:border-accent/30 disabled:cursor-default"
 
                 >
 
@@ -1425,7 +1426,7 @@ export const MessageRow = memo(function MessageRow({
 
           message.elapsedMs) ? (
 
-          <div className="mt-2 flex flex-wrap items-center gap-3 font-mono text-tiny text-slate-600">
+          <div className="mt-2 flex flex-wrap items-center gap-3 font-mono text-micro text-slate-600">
 
             {message.citations?.length ? (
 
@@ -1477,7 +1478,7 @@ export const MessageRow = memo(function MessageRow({
 
             onClick={onRegenerate}
 
-            className="mt-2 inline-flex items-center gap-1 rounded border border-line bg-white/[0.02] px-1.5 py-0.5 text-micro text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
+            className="mt-2 inline-flex items-center gap-1 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 text-micro text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
 
           >
 

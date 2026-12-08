@@ -54,7 +54,7 @@ export function HistorySeat({
               "group flex items-center gap-1 rounded-md transition",
               conversationId === item.id
                 ? "bg-accent/10 text-accent-soft"
-                : "text-slate-400 hover:bg-white/[0.05] hover:text-slate-200",
+                : "text-slate-400 hover:bg-[var(--surface-hover)] hover:text-slate-200",
             )}
           >
             <button
@@ -63,7 +63,7 @@ export function HistorySeat({
               className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-meta"
             >
               <span className="min-w-0 flex-1 truncate">{item.title}</span>
-              <span className="shrink-0 font-mono text-tiny text-slate-600">
+              <span className="shrink-0 font-mono text-micro text-slate-600">
                 {timeAgo(item.updated_at)}
               </span>
             </button>
@@ -97,7 +97,7 @@ export function HistorySeat({
         <button
           type="button"
           onClick={onLoadMore}
-          className="w-full rounded-md px-2 py-1.5 text-center text-micro text-slate-500 transition hover:bg-white/[0.05]"
+          className="w-full rounded-md px-2 py-1.5 text-center text-micro text-slate-500 transition hover:bg-[var(--surface-hover)]"
         >
           {t("chat.loadMore")}
         </button>

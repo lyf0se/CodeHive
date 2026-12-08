@@ -9,7 +9,8 @@ export interface PaneHeaderTab {
 
 /**
  * 统一面板标题栏：标题、计数、可选分段切换、右侧图标操作。
- * 保持一致的 36px 高度、细腻内底色与精致分段控件。
+ * 标题用「字重 + 弱化色」区分层级，不用大写加宽字距；
+ * 分段控件是唯一带底槽的选择器，图标操作保持无边框。
  */
 export function PaneHeader({
   icon,
@@ -38,7 +39,7 @@ export function PaneHeader({
   return (
     <div
       className={cn(
-        "flex h-9 shrink-0 items-center gap-2 border-b border-line bg-ink-900/50 px-2.5",
+        "flex h-9 shrink-0 items-center gap-2 border-b border-line px-2.5",
         className,
       )}
     >
@@ -46,7 +47,7 @@ export function PaneHeader({
         <div
           role="group"
           aria-label={tabs.ariaLabel}
-          className="flex h-6 items-center gap-0.5 rounded-lg border border-line bg-ink-950/60 p-0.5"
+          className="flex h-6 items-center gap-0.5 rounded-md bg-[var(--surface-sunken)] p-0.5"
         >
           {tabs.options.map((option) => {
             const active = option.value === tabs.value;
@@ -57,9 +58,9 @@ export function PaneHeader({
                 aria-pressed={active}
                 onClick={() => tabs.onChange(option.value)}
                 className={cn(
-                  "h-5 cursor-pointer rounded-md px-2 text-micro font-medium transition",
+                  "h-5 cursor-pointer rounded px-2 text-micro font-medium transition-colors duration-150",
                   active
-                    ? "bg-white/[0.09] text-slate-100 shadow-xs"
+                    ? "bg-[var(--surface-active)] text-slate-100"
                     : "text-slate-500 hover:text-slate-300",
                 )}
               >
@@ -74,7 +75,7 @@ export function PaneHeader({
           {title ? (
             <span
               className={cn(
-                "min-w-0 truncate font-mono text-micro font-medium uppercase tracking-[0.12em] text-slate-400",
+                "min-w-0 truncate text-ui font-semibold text-slate-300",
                 titleClassName,
               )}
             >
@@ -82,7 +83,7 @@ export function PaneHeader({
             </span>
           ) : null}
           {count !== undefined ? (
-            <span className="shrink-0 rounded-md border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-tiny text-slate-400">
+            <span className="shrink-0 tabular-nums text-micro text-slate-500">
               {count}
             </span>
           ) : null}
@@ -100,7 +101,7 @@ export function PaneHeader({
   );
 }
 
-/** 面板标题栏专用轻量图标按钮。 */
+/** 面板标题栏专用轻量图标按钮：28px 命中区，激活态用强调色文字 + 淡底。 */
 export function PaneHeaderButton({
   label,
   ariaLabel,
@@ -124,10 +125,10 @@ export function PaneHeaderButton({
       aria-label={ariaLabel ?? label}
       aria-pressed={pressed}
       className={cn(
-        "inline-flex cursor-pointer items-center gap-1 rounded-md p-1.5 transition active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45",
+        "inline-flex h-7 w-7 cursor-pointer items-center justify-center gap-1 rounded-md transition-colors duration-150 active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45",
         pressed
           ? "bg-accent/15 text-accent-soft"
-          : "text-slate-500 hover:bg-white/[0.06] hover:text-slate-200",
+          : "text-slate-500 hover:bg-[var(--surface-hover)] hover:text-slate-200",
         className,
       )}
     >

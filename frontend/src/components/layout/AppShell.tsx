@@ -20,6 +20,7 @@ import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { useChatDraftStore } from "@/store/chatDraft";
 import { loadBindings, matchShortcut } from "@/lib/shortcuts";
+import { cn } from "@/lib/utils";
 import { TYPE_SCALES, useTypeScaleStore } from "@/store/typeScale";
 import { useSettingsStore } from "@/store/settings";
 import { useShortcutsDialog } from "@/store/shortcutsDialog";
@@ -79,6 +80,7 @@ function readLayout(): LayoutState {
 
 function Splitter({ onDrag }: { onDrag: (client: number) => void }) {
   const [dragging, setDragging] = useState(false);
+  // 分隔条是 1px 描边本身：静止时不可见，悬浮/拖拽时才显形，避免多出一列留白。
   return (
     <div
       role="separator"
@@ -94,8 +96,8 @@ function Splitter({ onDrag }: { onDrag: (client: number) => void }) {
       }}
       className={
         dragging
-          ? "w-1 shrink-0 cursor-col-resize rounded-full bg-accent/60 transition"
-          : "w-1 shrink-0 cursor-col-resize rounded-full bg-transparent transition hover:bg-accent/35"
+          ? "w-px shrink-0 cursor-col-resize bg-accent transition-colors duration-150"
+          : "w-px shrink-0 cursor-col-resize bg-line transition-colors duration-150 hover:bg-accent"
       }
     />
   );
@@ -118,8 +120,8 @@ function HorizontalSplitter({ onDrag }: { onDrag: (clientY: number) => void }) {
       }}
       className={
         dragging
-          ? "h-1 shrink-0 cursor-row-resize rounded-full bg-accent/60 transition"
-          : "h-1 shrink-0 cursor-row-resize rounded-full bg-transparent transition hover:bg-accent/35"
+          ? "h-px shrink-0 cursor-row-resize bg-accent transition-colors duration-150"
+          : "h-px shrink-0 cursor-row-resize bg-line transition-colors duration-150 hover:bg-accent"
       }
     />
   );
@@ -136,6 +138,18 @@ export function AppShell() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [layout, setLayout] = useState<LayoutState>(readLayout);
   const [reviewMode, setReviewMode] = useState(false);
+  // 窄屏（< lg）没有并排空间放侧栏：常驻侧栏会把主区压成一条窄缝。
+  // 这里只影响渲染，不改写 layout.sideOpen，桌面端记住的偏好保持不变。
+  const [narrow, setNarrow] = useState(
+    () => typeof window !== "undefined" && window.innerWidth < 1024,
+  );
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 1023px)");
+    const sync = () => setNarrow(query.matches);
+    sync();
+    query.addEventListener("change", sync);
+    return () => query.removeEventListener("change", sync);
+  }, []);
   const focusRestoreRef = useRef<LayoutState | null>(null);
   const focusReturnRef = useRef<string | null>(null);
   const navigate = useNavigate();
@@ -338,15 +352,18 @@ export function AppShell() {
         onToggleAi={() => setLayout((value) => ({ ...value, aiOpen: !value.aiOpen }))}
         onTogglePanel={() => setLayout((value) => ({ ...value, panelOpen: !value.panelOpen }))}
       />
-      <div className="flex min-h-0 flex-1 gap-1.5 p-1.5">
-        <ActivityBar
-          workspaceId={current?.id}
-          activeView={layout.view}
-          sideOpen={layout.sideOpen}
-          onSelectView={selectView}
-        />
+      {/* 通栏分栏：各区之间只靠 1px 描边分隔，没有卡片间距与圆角，工作台读起来是一个整体。 */}
+      <div className="flex min-h-0 flex-1">
+        {narrow ? null : (
+          <ActivityBar
+            workspaceId={current?.id}
+            activeView={layout.view}
+            sideOpen={layout.sideOpen}
+            onSelectView={selectView}
+          />
+        )}
 
-        {layout.sideOpen && current ? (
+        {layout.sideOpen && current && !narrow ? (
           <>
             <SidePanel
               workspace={current}
@@ -357,20 +374,20 @@ export function AppShell() {
               onDrag={(clientX) =>
                 setLayout((value) => ({
                   ...value,
-                  sideWidth: Math.min(Math.max(clientX - 60, 200), 520),
+                  sideWidth: Math.min(Math.max(clientX - 56, 200), 520),
                 }))
               }
             />
           </>
         ) : null}
 
-        <div className="flex min-w-0 flex-1 gap-1.5">
-            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-              <main className="relative min-h-0 flex-1 overflow-hidden rounded-xl border border-line bg-ink-950 shadow-[inset_0_1px_0_0_var(--surface-highlight)]">
+        <div className="flex min-w-0 flex-1">
+            <div className="flex min-w-0 flex-1 flex-col">
+              <main className="relative min-h-0 flex-1 overflow-hidden bg-[var(--surface-raised)]">
                 {missing ? (
                   <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
                     <AlertTriangle className="h-8 w-8 text-amber" />
-                    <div className="text-sm text-slate-300">{t("shell.workspaceMissing")}</div>
+                    <div className="text-ui text-slate-300">{t("shell.workspaceMissing")}</div>
                     <Button variant="secondary" onClick={() => window.location.assign("/workspaces")}>
                       {t("shell.backToWorkspaces")}
                     </Button>
@@ -402,7 +419,7 @@ export function AppShell() {
                     onDrag={(clientY) =>
                       setLayout((value) => ({
                         ...value,
-                        panelHeight: Math.min(Math.max(window.innerHeight - clientY - 40, 120), 520),
+                        panelHeight: Math.min(Math.max(window.innerHeight - clientY - 24, 120), 520),
                       }))
                     }
                   />
@@ -417,29 +434,31 @@ export function AppShell() {
 
             {current ? (
               <>
-                {layout.aiOpen ? (
+                {layout.aiOpen && !narrow ? (
                   <Splitter
                     onDrag={(clientX) =>
                       setLayout((value) => ({
                         ...value,
                         aiWidth: Math.min(
-                          Math.max(window.innerWidth - clientX - 10, MIN_AI_WIDTH),
+                          Math.max(window.innerWidth - clientX, MIN_AI_WIDTH),
                           MAX_AI_WIDTH,
                         ),
                       }))
                     }
                   />
                 ) : null}
+                <div className={cn(narrow && layout.aiOpen ? "fixed inset-0 z-40 flex" : "contents")}>
                 <AiPanel
                   workspaceId={current.id}
                   workspaceName={current.name}
                   hasIndex={Boolean(current.active_index_job_id)}
-                  width={layout.aiWidth}
+                  width={narrow ? Math.min(window.innerWidth, 420) : layout.aiWidth}
                   open={layout.aiOpen}
                   reviewMode={reviewMode}
                   onToggleReview={reviewMode ? exitReview : enterReview}
                   onClose={() => setLayout((value) => ({ ...value, aiOpen: false }))}
                 />
+                </div>
               </>
             ) : null}
         </div>
@@ -494,7 +513,15 @@ export function AppShell() {
       {mobileOpen ? (
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <div className="absolute inset-0 bg-black/50" onClick={() => setMobileOpen(false)} />
-          <div className="relative z-10 flex h-full">
+          <div className="relative z-10 flex h-full bg-ink-900">
+            <ActivityBar
+              workspaceId={current?.id}
+              activeView={layout.view}
+              sideOpen
+              onSelectView={(view) => {
+                setLayout((value) => ({ ...value, view, sideOpen: true }));
+              }}
+            />
             <SidePanel
               workspace={current}
               view={layout.view}

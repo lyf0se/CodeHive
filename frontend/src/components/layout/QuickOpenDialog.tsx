@@ -96,13 +96,13 @@ export function QuickOpenDialog({
               onClick={() => choose(item.path)}
               className={cn(
                 "flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition",
-                index === active ? "bg-accent/[0.08] text-accent-soft" : "text-slate-300 hover:bg-white/[0.04]",
+                index === active ? "bg-accent/[0.08] text-accent-soft" : "text-slate-300 hover:bg-[var(--surface-hover)]",
               )}
             >
               <FileCode2 className="h-3 w-3 shrink-0 opacity-60" />
               <span className="min-w-0 flex-1 truncate font-mono text-meta">{item.path}</span>
               {item.language ? (
-                <span className="shrink-0 font-mono text-tiny uppercase text-slate-600">
+                <span className="shrink-0 font-mono text-micro text-slate-600">
                   {item.language}
                 </span>
               ) : null}

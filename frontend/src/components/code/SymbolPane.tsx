@@ -15,7 +15,7 @@ const KIND_TONE: Record<string, string> = {
   function: "text-accent border-accent/25 bg-accent/10",
   method: "text-cyan-300 border-cyan-400/25 bg-cyan-400/10",
   constructor: "text-cyan-300 border-cyan-400/25 bg-cyan-400/10",
-  module: "text-slate-400 border-line bg-white/5",
+  module: "text-slate-400 border-line bg-[var(--surface-hover)]",
 };
 
 export function SymbolPane({
@@ -102,19 +102,19 @@ function SymbolOutline({
         <button
           key={symbol.id}
           onClick={() => onSelect(symbol)}
-          className="group w-full rounded-lg px-2.5 py-2 text-left transition hover:bg-white/[0.045]"
+          className="group w-full rounded-lg px-2.5 py-2 text-left transition hover:bg-[var(--surface-hover)]"
         >
           <div className="flex items-center gap-2">
             <span
               className={cn(
-                "rounded border px-1 py-0 font-mono text-tiny uppercase tracking-wide",
+                "rounded border px-1 py-0 font-mono text-micro",
                 KIND_TONE[symbol.kind] ?? KIND_TONE.module,
               )}
             >
               {symbol.kind}
             </span>
             <span className="truncate text-ui text-slate-200">{symbol.name}</span>
-            <span className="ml-auto font-mono text-tiny text-slate-600">L{symbol.start_line}</span>
+            <span className="ml-auto font-mono text-micro text-slate-600">L{symbol.start_line}</span>
           </div>
           {symbol.signature ? (
             <div className="mt-1 truncate font-mono text-micro text-slate-500">{symbol.signature}</div>
@@ -154,7 +154,7 @@ function ImpactPanel({
               type="button"
               onClick={() => setDepth(value)}
               className={cn(
-                "rounded border px-1.5 py-0.5 font-mono text-tiny transition",
+                "rounded border px-1.5 py-0.5 font-mono text-micro transition",
                 depth === value
                   ? "border-accent/40 bg-accent/[0.08] text-accent-soft"
                   : "border-line text-slate-500 hover:text-slate-300",
@@ -165,7 +165,7 @@ function ImpactPanel({
           ))}
         </div>
       </div>
-      <div className="mt-1 truncate font-mono text-tiny text-slate-600">{symbol.qualified_name}</div>
+      <div className="mt-1 truncate font-mono text-micro text-slate-600">{symbol.qualified_name}</div>
 
       {impact.isLoading ? (
         <div className="flex items-center gap-2 py-3 text-micro text-slate-500">
@@ -178,7 +178,7 @@ function ImpactPanel({
               key={node.symbol_id}
               type="button"
               onClick={() => onOpen(node.path, node.start_line)}
-              className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white/[0.04]"
+              className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-[var(--surface-hover)]"
             >
               <span
                 className={cn(
@@ -189,11 +189,11 @@ function ImpactPanel({
               <span className="min-w-0 flex-1 truncate font-mono text-micro text-slate-300">
                 {node.name}
               </span>
-              <span className="shrink-0 font-mono text-tiny text-slate-600">d{node.depth}</span>
+              <span className="shrink-0 font-mono text-micro text-slate-600">d{node.depth}</span>
             </button>
           ))}
           {nodes.length > 15 ? (
-            <div className="px-1.5 pt-1 font-mono text-tiny text-slate-600">+{nodes.length - 15}</div>
+            <div className="px-1.5 pt-1 font-mono text-micro text-slate-600">+{nodes.length - 15}</div>
           ) : null}
         </div>
       ) : (
@@ -201,7 +201,7 @@ function ImpactPanel({
       )}
 
       {impact.data?.unresolved.length ? (
-        <p className="mt-2 font-mono text-tiny text-amber/80">
+        <p className="mt-2 font-mono text-micro text-amber/80">
           {t("ex.unresolved", { count: impact.data.unresolved.length })}
         </p>
       ) : null}

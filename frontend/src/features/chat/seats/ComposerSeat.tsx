@@ -11,8 +11,6 @@ import {
 import {
   AlertTriangle,
   ArrowUp,
-  Brain,
-  Check,
   ChevronDown,
   ChevronRight,
   Clock3,
@@ -60,6 +58,43 @@ function formatContextWindowBadge(tokens?: number): string {
     return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
   }
   return `${Math.round(tokens / 1000)}K`;
+}
+
+/** 思考强度的档位顺序：从弱到强，用于绘制递进式强度条。 */
+const THINKING_ORDER: ThinkingLevel[] = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+
+/**
+ * 思考强度条：四段递进的竖条，当前档位及以下点亮。
+ * 一眼能看出强弱，不必读文字；比「Off / Low / High / Max」四个文字按钮
+ * 更省空间，也更容易扫读。
+ */
+function ThinkingMeter({ level }: { level: ThinkingLevel }) {
+  const rank = THINKING_ORDER.indexOf(level);
+  const total = 4;
+  // 把 7 个档位映射到 4 段：off 不点亮，其余按顺序递增
+  const lit = rank <= 0 ? 0 : Math.min(total, Math.ceil((rank / (THINKING_ORDER.length - 1)) * total));
+  return (
+    <span className="flex h-3 items-end gap-0.5" aria-hidden="true">
+      {Array.from({ length: total }).map((_, i) => (
+        <span
+          key={i}
+          className={cn(
+            "w-1 rounded-full",
+            i < lit ? "bg-accent" : "bg-[var(--surface-active)]",
+          )}
+          style={{ height: `${5 + i * 2.5}px` }}
+        />
+      ))}
+    </span>
+  );
 }
 
 function thinkingLevelLabelKey(level: ThinkingLevel): string {
@@ -562,7 +597,7 @@ export function ComposerSeat({
   };
 
   return (
-    <div className="shrink-0 border-t border-line bg-ink-900/40 p-2.5">
+    <div className="shrink-0 border-t border-line p-2.5">
       {attachments.length > 0 || uploadingAttachments ? (
         <div
           data-testid="composer-attachments-bar"
@@ -580,7 +615,7 @@ export function ComposerSeat({
                   type="button"
                   data-testid={`composer-attachment-preview-${att.id}`}
                   onClick={() => setPreviewAtt({ src: imgSrc, name: att.name })}
-                  className="h-full w-full cursor-pointer overflow-hidden rounded-lg border border-line bg-ink-900/80 transition hover:border-accent/60"
+                  className="h-full w-full cursor-pointer overflow-hidden rounded-lg border border-line bg-[var(--surface-hover)] transition hover:border-accent/60"
                 >
                   <img
                     src={imgSrc}
@@ -595,7 +630,7 @@ export function ComposerSeat({
                     onClick={() => onRemoveAttachment(att.id)}
                     aria-label={t("chat.removeImage")}
                     title={t("chat.removeImage")}
-                    className="absolute -right-1 -top-1 flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border border-ink-950 bg-black/80 text-white opacity-95 transition hover:bg-rose-600"
+                    className="absolute -right-1 -top-1 flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border border-ink-950 bg-black/80 text-white opacity-95 transition hover:bg-rose"
                   >
                     <X className="h-2.5 w-2.5" />
                   </button>
@@ -614,7 +649,7 @@ export function ComposerSeat({
       {blockedByVision ? (
         <div
           data-testid="composer-vision-warning"
-          className="mb-2 flex items-center gap-1.5 rounded-lg border border-amber/35 bg-amber/10 px-2.5 py-1 text-[11px] text-amber"
+          className="mb-2 flex items-center gap-1.5 rounded-lg border border-amber/35 bg-amber/10 px-2.5 py-1 text-micro text-amber"
         >
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
           <span>{t("chat.visionNotSupportedWarning")}</span>
@@ -645,8 +680,8 @@ export function ComposerSeat({
           }
         }}
         className={cn(
-          "relative rounded-2xl border bg-ink-950/85 p-2 shadow-[var(--shadow-composer),inset_0_1px_0_0_var(--surface-highlight)] transition-all focus-within:border-accent/45 focus-within:ring-2 focus-within:ring-accent/12",
-          dragOver ? "border-accent ring-2 ring-accent/25 bg-accent/[0.06]" : "border-line",
+          "relative rounded-lg border bg-[var(--surface-input)] p-2 transition-[border-color,box-shadow] duration-150 focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/15",
+          dragOver ? "border-accent ring-2 ring-accent/25" : "border-[var(--line-input)]",
         )}
       >
         {menu?.kind === "command" ? (
@@ -670,9 +705,9 @@ export function ComposerSeat({
         {menu && menu.kind !== "command" ? (
           <div
             ref={menuListRef}
-            className="absolute bottom-full left-0 right-0 z-20 mb-1.5 max-h-64 overflow-y-auto rounded-lg border border-line bg-ink-900 p-1 shadow-2xl"
+            className="float-surface absolute bottom-full left-0 right-0 z-20 mb-1.5 max-h-64 overflow-y-auto rounded-lg border border-line-strong p-1"
           >
-            <div className="px-1.5 pb-1 font-mono text-tiny uppercase tracking-[0.12em] text-slate-600">
+            <div className="px-1.5 pb-1 text-micro font-medium text-slate-500">
               {t(menu.kind === "skill" ? "chat.skillMenu" : "chat.fileMenu")}
             </div>
             {menuOptions.length ? (
@@ -683,8 +718,8 @@ export function ComposerSeat({
                     <div
                       key={skill.name}
                       className={cn(
-                        "flex items-center rounded-md transition hover:bg-black/[0.05] dark:hover:bg-white/[0.05]",
-                        index === menuIndex && "bg-black/[0.08] dark:bg-white/[0.08]",
+                        "flex items-center rounded-md transition hover:bg-[var(--surface-hover)]",
+                        index === menuIndex && "bg-[var(--surface-active)]",
                       )}
                     >
                       <button
@@ -726,8 +761,8 @@ export function ComposerSeat({
                     data-menu-index={index}
                     onClick={() => onPickFile(file.path)}
                     className={cn(
-                      "flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-black/[0.05] dark:hover:bg-white/[0.05]",
-                      index === menuIndex && "bg-black/[0.08] dark:bg-white/[0.08]",
+                      "flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-[var(--surface-hover)]",
+                      index === menuIndex && "bg-[var(--surface-active)]",
                     )}
                   >
                     <FileCode2 className="h-3 w-3 shrink-0 text-slate-600" />
@@ -745,7 +780,7 @@ export function ComposerSeat({
               </p>
             )}
             {menuTotal > menuOptions.length ? (
-              <p className="px-1.5 pb-0.5 pt-1 text-tiny text-slate-600">
+              <p className="px-1.5 pb-0.5 pt-1 text-micro text-slate-600">
                 {t("chat.menuMore", { count: menuTotal - menuOptions.length })}
               </p>
             ) : null}
@@ -757,7 +792,7 @@ export function ComposerSeat({
               <div
                 key={item.id}
                 data-testid="queued-message"
-                className="flex items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-1.5 py-1 text-micro text-slate-400"
+                className="flex items-center gap-1.5 rounded-md border border-line bg-[var(--surface-sunken)] px-1.5 py-1 text-micro text-slate-400"
               >
                 <Clock3 className="h-2.5 w-2.5 shrink-0 text-slate-600" />
                 <span className="min-w-0 flex-1 truncate" title={item.text}>
@@ -777,7 +812,7 @@ export function ComposerSeat({
           </div>
         ) : null}
         {dragOver ? (
-          <div className="mb-1 flex items-center justify-center rounded-lg border border-dashed border-accent/60 bg-accent/10 py-1 text-[11px] font-medium text-accent">
+          <div className="mb-1 flex items-center justify-center rounded-lg border border-dashed border-accent/60 bg-accent/10 py-1 text-micro font-medium text-accent">
             {t("chat.imageDropHint")}
           </div>
         ) : null}
@@ -793,14 +828,14 @@ export function ComposerSeat({
             <span
               data-testid="composer-mode-chip"
               className={cn(
-                "inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-0.5 font-mono text-tiny select-none transition mt-0.5",
+                "inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-0.5 font-mono text-micro select-none transition mt-0.5",
                 deleteArmed
-                  ? "border border-rose-500/60 bg-rose-500/20 text-rose-500 dark:text-rose-300 ring-1 ring-rose-500/30 scale-95"
+                  ? "border border-rose/60 bg-rose/20 text-rose dark:text-rose ring-1 ring-rose/30 scale-95"
                   : activeMode.type === "plan"
                     ? "border border-accent/40 bg-accent/15 text-accent font-medium"
                     : activeMode.type === "goal"
-                      ? "border border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-300 font-medium"
-                      : "border border-violet-500/40 bg-violet-500/15 text-violet-600 dark:text-violet-300 font-medium",
+                      ? "border border-amber/40 bg-amber/15 text-amber font-medium"
+                      : "border border-violet/40 bg-violet/15 text-violet font-medium",
               )}
             >
               {activeMode.type === "plan" ? (
@@ -960,7 +995,7 @@ export function ComposerSeat({
             }
             className={cn(
               "flex-1 min-w-[120px] resize-none border-0 bg-transparent px-1 py-0.5 text-ui leading-relaxed outline-none shadow-none",
-              "text-slate-800 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-600",
+              "text-slate-200 placeholder:text-slate-500",
               "focus:outline-none focus:ring-0 focus:border-transparent",
               activeMode ? "min-h-[28px]" : "min-h-[56px]",
             )}
@@ -981,7 +1016,7 @@ export function ComposerSeat({
               }}
               title={t("chat.addMenu")}
               aria-label={t("chat.addMenu")}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-slate-200"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-[var(--surface-active)] hover:text-slate-200"
             >
               <Plus className="h-4 w-4" />
             </button>
@@ -1028,10 +1063,10 @@ export function ComposerSeat({
               aria-label={t("chat.modelSelect")}
               aria-expanded={modelPickerOpen}
               className={cn(
-                "flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-lg border px-2 font-mono text-micro transition",
+                "flex h-7 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md px-2 font-mono text-micro transition-colors duration-150",
                 modelPickerOpen
-                  ? "border-accent/45 bg-accent/[0.08] text-accent"
-                  : "border-line/80 bg-black/[0.025] text-slate-300 hover:bg-black/[0.05] hover:text-slate-100 dark:bg-white/[0.03] dark:hover:bg-white/[0.06]",
+                  ? "bg-accent/12 text-accent"
+                  : "text-slate-400 hover:bg-[var(--surface-hover)] hover:text-slate-200",
               )}
             >
               <Sparkles className="h-2.5 w-2.5 shrink-0 text-accent" />
@@ -1056,14 +1091,14 @@ export function ComposerSeat({
           {modelPickerOpen ? (
             <div
               data-testid="composer-model-picker-popover"
-              className="float-surface popover-enter absolute inset-x-0 bottom-full z-30 mb-2 w-full max-w-sm overflow-hidden rounded-xl border border-line-strong"
+              className="float-surface popover-enter absolute inset-x-0 bottom-full z-30 mb-2 overflow-hidden rounded-xl border border-line-strong"
             >
-                  <div className="border-b border-line/70 px-2.5 py-2 space-y-1.5">
+                  <div className="space-y-2 border-b border-line px-3 py-2.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="min-w-0 truncate font-mono text-tiny uppercase tracking-[0.08em] text-slate-400">
+                      <span className="min-w-0 truncate text-ui font-semibold text-slate-200">
                         {t("chat.modelSelectTitle")}
                       </span>
-                      <div className="flex shrink-0 items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-1">
                         {onToggleModelVisibility ? (
                           <button
                             type="button"
@@ -1071,10 +1106,10 @@ export function ComposerSeat({
                             onClick={() => setManagingVisibility((prev) => !prev)}
                             title={t("chat.modelToggleVisible")}
                             className={cn(
-                              "inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-0.5 font-mono text-[10px] transition",
+                              "inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1 text-micro transition-colors duration-150",
                               managingVisibility
-                                ? "border-accent/45 bg-accent/15 text-accent"
-                                : "border-line bg-white/[0.03] text-slate-300 hover:border-accent/40 hover:text-accent",
+                                ? "bg-accent/12 text-accent"
+                                : "text-slate-400 hover:bg-[var(--surface-hover)] hover:text-slate-200",
                             )}
                           >
                             <Eye className="h-2.5 w-2.5 shrink-0" />
@@ -1092,7 +1127,7 @@ export function ComposerSeat({
                             onClick={onRefreshModels}
                             disabled={refreshingModels}
                             title={t("chat.modelRefresh")}
-                            className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-slate-300 transition hover:border-accent/40 hover:text-accent disabled:opacity-50"
+                            className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1 text-micro text-slate-400 transition-colors duration-150 hover:bg-[var(--surface-hover)] hover:text-slate-200 disabled:opacity-50"
                           >
                             <RefreshCw
                               className={cn(
@@ -1108,7 +1143,7 @@ export function ComposerSeat({
                       </div>
                     </div>
                     <div className="relative flex items-center">
-                      <Search className="pointer-events-none absolute left-2 h-3 w-3 text-slate-500" />
+                      <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-500" />
                       <input
                         ref={modelSearchInputRef}
                         type="text"
@@ -1116,7 +1151,7 @@ export function ComposerSeat({
                         value={modelSearch}
                         onChange={(event) => setModelSearch(event.target.value)}
                         placeholder={t("chat.modelSearchPlaceholder")}
-                        className="h-7 w-full rounded-lg border border-line bg-ink-950/70 pl-7 pr-6 text-micro text-slate-200 placeholder:text-slate-500 outline-none focus:border-accent/45"
+                        className="h-8 w-full rounded-md border border-[var(--line-input)] bg-[var(--surface-input)] pl-7 pr-7 text-ui text-slate-200 placeholder:text-slate-500 outline-none transition-[border-color] duration-150 focus:border-accent/60"
                         spellCheck={false}
                       />
                       {modelSearch ? (
@@ -1132,7 +1167,7 @@ export function ComposerSeat({
                     </div>
                   </div>
 
-                  <div className="max-h-72 overflow-y-auto p-1.5 space-y-1.5">
+                  <div className="max-h-80 overflow-y-auto px-1.5 py-2">
                     {filteredGroups.length > 0 ? (
                       filteredGroups.map((group) => {
                         const isProfileActive = activeProfileId
@@ -1142,11 +1177,9 @@ export function ComposerSeat({
                           !group.hidden_in_picker &&
                           group.models.some((m) => m.visible_in_picker !== false);
                         return (
-                          <div
-                            key={group.profile_id}
-                            className="rounded-lg border border-line/50 bg-white/[0.02] p-1"
-                          >
-                            <div className="flex items-center gap-1.5 px-2 py-1">
+                          <div key={group.profile_id} className="mb-2 last:mb-0">
+                            {/* 分组标题：供应商名 + 协议，协议用弱化色文字而非描边徽章 */}
+                            <div className="flex items-center gap-2 px-2 pb-1">
                               <span
                                 className={cn(
                                   "h-1.5 w-1.5 shrink-0 rounded-full",
@@ -1156,22 +1189,23 @@ export function ComposerSeat({
                               <span className="truncate text-micro font-medium text-slate-300">
                                 {group.name}
                               </span>
-                              <span className="rounded border border-line/80 bg-white/[0.03] px-1 py-0.5 font-mono text-[9px] uppercase text-slate-400">
+                              {/* 协议与来源：无边框，只用颜色区分，与模型行的标记风格统一 */}
+                              <span className="font-mono text-micro text-slate-500">
                                 {group.protocol || "openai"}
                               </span>
                               {group.source === "env" ? (
-                                <span className="rounded border border-mint/30 bg-mint/10 px-1 py-0.5 font-mono text-[9px] text-mint">
+                                <span className="font-mono text-micro text-mint">
                                   {t("ai.envSourceBadge")}
                                 </span>
                               ) : null}
                               {group.live_synced ? (
-                                <span className="rounded border border-accent/35 bg-accent/10 px-1 py-0.5 font-mono text-[9px] text-accent">
+                                <span className="font-mono text-micro text-accent">
                                   {t("chat.modelLiveBadge")}
                                 </span>
                               ) : null}
                               <div className="ml-auto flex shrink-0 items-center gap-1.5">
                                 {group.api_key_hint ? (
-                                  <span className="font-mono text-[10px] text-slate-500">
+                                  <span className="font-mono text-micro text-slate-500">
                                     {group.api_key_hint}
                                   </span>
                                 ) : null}
@@ -1195,7 +1229,7 @@ export function ComposerSeat({
                                     className={cn(
                                       "inline-flex items-center rounded border px-1 py-0.5 transition disabled:opacity-50",
                                       groupVisible
-                                        ? "border-line/80 bg-white/[0.04] text-slate-300 hover:border-accent/40 hover:text-accent"
+                                        ? "border-line/80 bg-[var(--surface-hover)] text-slate-300 hover:border-accent/40 hover:text-accent"
                                         : "border-amber/30 bg-amber/10 text-amber hover:border-accent/40 hover:text-accent",
                                     )}
                                   >
@@ -1254,15 +1288,15 @@ export function ComposerSeat({
                                       "rounded-md transition",
                                       isModelHidden && "opacity-50",
                                       isCurrent
-                                        ? "bg-accent/12 ring-1 ring-accent/25"
+                                        ? "bg-accent/[0.08]"
                                         : isThinkingExpanded
-                                          ? "bg-white/[0.05] ring-1 ring-line"
+                                          ? "bg-[var(--surface-hover)]"
                                           : isFocused
-                                            ? "bg-white/[0.08]"
-                                            : "hover:bg-black/[0.05] dark:hover:bg-white/[0.05]",
+                                            ? "bg-[var(--surface-active)]"
+                                            : "hover:bg-[var(--surface-hover)]",
                                     )}
                                   >
-                                    <div className="flex items-center gap-1 px-1 py-0.5">
+                                    <div className="flex items-center gap-1 px-1.5 py-1">
                                       <button
                                         type="button"
                                         data-testid={`picker-model-${group.profile_id}-${model.model_id}`}
@@ -1270,35 +1304,39 @@ export function ComposerSeat({
                                           if (flatIdx >= 0) setModelCursor(flatIdx);
                                         }}
                                         onClick={() => pickModelOption(group, model)}
-                                        className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded px-1.5 py-1 text-left font-mono text-micro transition"
+                                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded px-1 py-1 text-left transition-colors duration-150"
                                       >
+                                        {/* 当前模型用强调色圆点标记，不用整行描边 */}
                                         <span
                                           className={cn(
-                                            "min-w-0 flex-1 truncate",
-                                            isCurrent ? "text-accent font-medium" : "text-slate-300",
+                                            "h-1.5 w-1.5 shrink-0 rounded-full",
+                                            isCurrent ? "bg-accent" : "bg-transparent",
+                                          )}
+                                          aria-hidden="true"
+                                        />
+                                        <span
+                                          className={cn(
+                                            "min-w-0 flex-1 font-mono text-meta leading-snug break-words",
+                                            isCurrent ? "font-medium text-accent" : "text-slate-200",
                                           )}
                                         >
                                           {model.model_id}
                                         </span>
-                                        <span className="flex shrink-0 items-center gap-1">
-                                          {model.supports_vision ? (
-                                            <span
-                                              data-testid={`picker-vision-${group.profile_id}-${model.model_id}`}
-                                              title={t("ai.capVision")}
-                                              className="rounded border border-sky-400/25 bg-sky-400/10 px-1 py-0.5 text-[9px] text-sky-300"
-                                            >
-                                              {t("ai.capVision")}
-                                            </span>
-                                          ) : null}
-                                          {ctxBadge ? (
-                                            <span className="rounded border border-line/70 bg-white/[0.02] px-1 py-0.5 text-[9px] text-slate-400">
-                                              {ctxBadge}
-                                            </span>
-                                          ) : null}
-                                          {isCurrent ? (
-                                            <Check className="h-3 w-3 text-accent" />
-                                          ) : null}
-                                        </span>
+                                        {/* 能力标记：无边框，只用颜色区分，视觉噪音降到最低 */}
+                                        {model.supports_vision ? (
+                                          <span
+                                            data-testid={`picker-vision-${group.profile_id}-${model.model_id}`}
+                                            title={t("ai.capVision")}
+                                            className="shrink-0 text-micro text-accent-soft"
+                                          >
+                                            {t("ai.capVision")}
+                                          </span>
+                                        ) : null}
+                                        {ctxBadge ? (
+                                          <span className="shrink-0 tabular-nums text-micro text-slate-500">
+                                            {ctxBadge}
+                                          </span>
+                                        ) : null}
                                       </button>
 
                                       {managingVisibility && onToggleModelVisibility ? (
@@ -1322,7 +1360,7 @@ export function ComposerSeat({
                                             "shrink-0 rounded-md border p-1 transition disabled:opacity-50",
                                             isModelHidden
                                               ? "border-amber/30 bg-amber/10 text-amber hover:border-accent/40 hover:text-accent"
-                                              : "border-line/70 bg-white/[0.03] text-slate-300 hover:border-accent/40 hover:text-accent",
+                                              : "border-line/70 bg-[var(--surface-sunken)] text-slate-300 hover:border-accent/40 hover:text-accent",
                                           )}
                                         >
                                           {isModelHidden ? (
@@ -1346,14 +1384,16 @@ export function ComposerSeat({
                                             level: t(thinkingLevelLabelKey(effectiveModelThinking)),
                                           })}
                                           className={cn(
-                                            "inline-flex shrink-0 items-center gap-0.5 rounded border border-line/70 bg-white/[0.02] px-1.5 py-0.5 font-mono text-[10px] transition",
+                                            "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 transition-colors duration-150",
                                             effectiveModelThinking !== "off"
-                                              ? "text-slate-300 hover:border-line-strong hover:text-slate-100"
-                                              : "text-slate-500 hover:border-line-strong hover:text-slate-300",
+                                              ? "text-slate-200 hover:bg-[var(--surface-hover)]"
+                                              : "text-slate-500 hover:bg-[var(--surface-hover)] hover:text-slate-300",
                                           )}
                                         >
-                                          <Brain className="h-2.5 w-2.5 shrink-0" />
-                                          <span>{t(thinkingLevelLabelKey(effectiveModelThinking))}</span>
+                                          <ThinkingMeter level={effectiveModelThinking} />
+                                          <span className="w-9 text-right text-micro">
+                                            {t(thinkingLevelLabelKey(effectiveModelThinking))}
+                                          </span>
                                         </button>
                                       ) : isFixedReasoning ? (
                                         <span
@@ -1361,60 +1401,94 @@ export function ComposerSeat({
                                           title={t("chat.thinkingFixedTooltip", {
                                             level: t(thinkingLevelLabelKey(effectiveModelThinking)),
                                           })}
-                                          className="inline-flex shrink-0 items-center gap-0.5 rounded border border-line/70 bg-white/[0.02] px-1.5 py-0.5 font-mono text-[10px] text-slate-300"
+                                          className="inline-flex shrink-0 items-center gap-1.5 px-1.5 py-1 text-micro text-slate-400"
                                         >
-                                          <Brain className="h-2.5 w-2.5 shrink-0" />
-                                          <span>{t(thinkingLevelLabelKey(effectiveModelThinking))}</span>
-                                          <Lock className="h-2 w-2 shrink-0 opacity-70" />
+                                          <ThinkingMeter level={effectiveModelThinking} />
+                                          <span className="w-9 text-right">
+                                            {t(thinkingLevelLabelKey(effectiveModelThinking))}
+                                          </span>
+                                          <Lock className="h-2.5 w-2.5 shrink-0" />
                                         </span>
                                       ) : null}
                                     </div>
 
                                     {isThinkingExpanded ? (
-                                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/50 px-2 py-1.5">
-                                        <span className="flex items-center gap-1 text-[10.5px] text-slate-400">
-                                          <Brain className="h-2.5 w-2.5 shrink-0 text-accent" />
+                                      <div className="border-t border-line/60 px-2.5 py-2">
+                                        <div className="mb-1.5 flex items-center gap-1.5 text-micro text-slate-400">
                                           <span>思考强度</span>
                                           {model.is_reasoning ? (
-                                            <span className="rounded bg-accent/10 px-1 py-0.5 font-mono text-[9px] text-accent">
-                                              {t("ai.capReasoning")}
-                                            </span>
+                                            <span className="text-accent">{t("ai.capReasoning")}</span>
                                           ) : null}
-                                        </span>
-                                        <div className="inline-flex flex-wrap items-center gap-0.5 rounded-md border border-line bg-ink-950/70 p-0.5">
-                                          {modelLevels.map((lvl) => (
-                                            <button
-                                              key={lvl}
-                                              type="button"
-                                              data-testid={`picker-thinking-${group.profile_id}-${model.model_id}-${lvl}`}
-                                              onClick={(event) => {
-                                                event.stopPropagation();
-                                                setThinkingOverrides((prev) => ({
-                                                  ...prev,
-                                                  [modelKey]: lvl,
-                                                }));
-                                                if (onSelectModelThinkingLevel) {
-                                                  onSelectModelThinkingLevel(
-                                                    group.profile_id,
-                                                    group.provider,
-                                                    model.model_id,
-                                                    lvl,
-                                                    isCurrent,
-                                                  );
-                                                } else if (isCurrent && onSelectThinkingLevel) {
-                                                  onSelectThinkingLevel(lvl);
-                                                }
-                                              }}
-                                              className={cn(
-                                                "cursor-pointer rounded px-1.5 py-0.5 font-mono text-[10px] transition",
-                                                effectiveModelThinking === lvl
-                                                  ? "bg-black/[0.07] font-medium text-slate-100 dark:bg-white/[0.1]"
-                                                  : "text-slate-500 hover:text-slate-200",
-                                              )}
-                                            >
-                                              {t(thinkingLevelLabelKey(lvl))}
-                                            </button>
-                                          ))}
+                                        </div>
+                                        {/*
+                                          强度选择：每档一段刻度，刻度高度随档位递增，
+                                          选中档高亮。不必读文字就能看出强弱顺序。
+                                        */}
+                                        <div className="flex items-stretch gap-1">
+                                          {modelLevels.map((lvl, lvlIdx) => {
+                                            const selected = effectiveModelThinking === lvl;
+                                            return (
+                                              <button
+                                                key={lvl}
+                                                type="button"
+                                                data-testid={`picker-thinking-${group.profile_id}-${model.model_id}-${lvl}`}
+                                                onClick={(event) => {
+                                                  event.stopPropagation();
+                                                  setThinkingOverrides((prev) => ({
+                                                    ...prev,
+                                                    [modelKey]: lvl,
+                                                  }));
+                                                  if (onSelectModelThinkingLevel) {
+                                                    onSelectModelThinkingLevel(
+                                                      group.profile_id,
+                                                      group.provider,
+                                                      model.model_id,
+                                                      lvl,
+                                                      isCurrent,
+                                                    );
+                                                  } else if (isCurrent && onSelectThinkingLevel) {
+                                                    onSelectThinkingLevel(lvl);
+                                                  }
+                                                }}
+                                                aria-pressed={selected}
+                                                className={cn(
+                                                  "group/lvl flex flex-1 cursor-pointer flex-col items-center gap-1.5 rounded-md px-1 py-1.5 transition-colors duration-150",
+                                                  selected
+                                                    ? "bg-accent/12"
+                                                    : "hover:bg-[var(--surface-hover)]",
+                                                )}
+                                              >
+                                                <span className="flex h-3 w-full items-end justify-center gap-0.5">
+                                                  {Array.from({ length: modelLevels.length }).map((_, i) => (
+                                                    <span
+                                                      key={i}
+                                                      className={cn(
+                                                        "w-1 rounded-full transition-colors duration-150",
+                                                        i <= lvlIdx
+                                                          ? selected
+                                                            ? "bg-accent"
+                                                            : "bg-slate-500 group-hover/lvl:bg-slate-400"
+                                                          : "bg-[var(--surface-active)]",
+                                                      )}
+                                                      style={{
+                                                        height: `${4 + (i * 8) / Math.max(1, modelLevels.length - 1)}px`,
+                                                      }}
+                                                    />
+                                                  ))}
+                                                </span>
+                                                <span
+                                                  className={cn(
+                                                    "text-micro",
+                                                    selected
+                                                      ? "font-medium text-accent"
+                                                      : "text-slate-500 group-hover/lvl:text-slate-300",
+                                                  )}
+                                                >
+                                                  {t(thinkingLevelLabelKey(lvl))}
+                                                </span>
+                                              </button>
+                                            );
+                                          })}
                                         </div>
                                       </div>
                                     ) : null}
@@ -1438,7 +1512,7 @@ export function ComposerSeat({
                           <button
                             type="button"
                             onClick={() => setManagingVisibility(true)}
-                            className="inline-flex items-center gap-1 rounded-md border border-accent/35 bg-accent/10 px-2 py-0.5 text-[11px] text-accent transition hover:bg-accent/20"
+                            className="inline-flex items-center gap-1 rounded-md border border-accent/35 bg-accent/10 px-2 py-0.5 text-micro text-accent transition hover:bg-accent/20"
                           >
                             <Eye className="h-3 w-3" />
                             <span>{t("chat.modelManageVisibility")}</span>
@@ -1448,7 +1522,7 @@ export function ComposerSeat({
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 border-t border-line/70 bg-white/[0.01] p-1.5">
+                  <div className="flex items-center justify-between gap-2 border-t border-line/70 bg-[var(--surface-sunken)] p-1.5">
                     <button
                       type="button"
                       data-testid="composer-open-model-settings"
@@ -1456,7 +1530,7 @@ export function ComposerSeat({
                         setModelPickerOpen(false);
                         onOpenModelSettings();
                       }}
-                      className="flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-left text-micro text-slate-300 transition hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-slate-100"
+                      className="flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-left text-micro text-slate-300 transition hover:bg-[var(--surface-active)] hover:text-slate-100"
                     >
                       <Settings2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                       <span>{t("chat.modelManagePlans")}</span>
@@ -1473,7 +1547,7 @@ export function ComposerSeat({
                 hasConversation ? `${usedPct.toFixed(1)}%` : "—"
               }`}
               aria-label={t("chat.contextTitle")}
-              className="hidden shrink-0 items-center rounded p-0.5 transition hover:bg-white/[0.06] sm:inline-flex"
+              className="hidden shrink-0 items-center rounded p-0.5 transition hover:bg-[var(--surface-active)] sm:inline-flex"
             >
               <ContextRing pct={hasConversation ? usedPct : 0} size={12} />
             </button>
@@ -1484,7 +1558,7 @@ export function ComposerSeat({
                   onClick={onStop}
                   title={t("chat.stop")}
                   aria-label={t("chat.stop")}
-                  className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-accent text-ink-950 shadow-[var(--shadow-accent)] transition hover:bg-accent-soft active:scale-95"
+                  className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-solid)] text-white transition-[background-color,transform] duration-150 hover:bg-[var(--accent-solid-hover)] active:scale-95"
                 >
                   <Square className="h-3 w-3 fill-current" />
                 </button>
@@ -1496,7 +1570,7 @@ export function ComposerSeat({
                       onClick={() => void onInterject()}
                       title={t("chat.interjectHint")}
                       aria-label={t("chat.interjectAction")}
-                      className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-line text-slate-400 transition hover:border-line-strong hover:bg-white/[0.05] hover:text-slate-100 active:scale-95"
+                      className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-line text-slate-400 transition hover:border-line-strong hover:bg-[var(--surface-hover)] hover:text-slate-100 active:scale-95"
                     >
                       <MessageSquarePlus className="h-3.5 w-3.5" />
                     </button>
@@ -1506,7 +1580,7 @@ export function ComposerSeat({
                     onClick={onSend}
                     title={t("chat.queueAction")}
                     aria-label={t("chat.queueAction")}
-                    className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-accent text-ink-950 shadow-[var(--shadow-accent)] transition hover:bg-accent-soft active:scale-95"
+                    className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-solid)] text-white transition-[background-color,transform] duration-150 hover:bg-[var(--accent-solid-hover)] active:scale-95"
                   >
                     <ArrowUp className="h-3.5 w-3.5" />
                   </button>
@@ -1524,7 +1598,7 @@ export function ComposerSeat({
                 }
                 title={t("chat.send")}
                 aria-label={t("chat.send")}
-                className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-accent text-ink-950 shadow-[var(--shadow-accent)] transition hover:bg-accent-soft active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
+                className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-solid)] text-white transition-[background-color,transform,opacity] duration-150 hover:bg-[var(--accent-solid-hover)] active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <ArrowUp className="h-3.5 w-3.5" />
               </button>
@@ -1543,10 +1617,10 @@ export function ComposerSeat({
             title={requireIsolation ? t("chat.isolationOn") : t("chat.isolationOff")}
             data-testid="isolation-toggle"
             className={cn(
-              "flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-micro transition",
+              "flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-micro transition-colors duration-150",
               requireIsolation
-                ? "border border-accent/40 bg-accent/12 text-accent"
-                : "text-slate-500 hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-slate-200",
+                ? "bg-accent/12 text-accent"
+                : "text-slate-500 hover:bg-[var(--surface-active)] hover:text-slate-200",
             )}
           >
             <Container className="h-3 w-3 shrink-0" />
@@ -1558,14 +1632,14 @@ export function ComposerSeat({
         <div
           data-testid="composer-image-lightbox"
           onClick={() => setPreviewAtt(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6"
         >
           <button
             type="button"
             data-testid="composer-image-lightbox-close"
             aria-label={t("chat.imagePreviewClose")}
             onClick={() => setPreviewAtt(null)}
-            className="absolute right-5 top-5 flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white transition hover:bg-white/20"
+            className="absolute right-5 top-5 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-white/10 text-white transition-colors duration-150 hover:bg-white/20"
           >
             <X className="h-5 w-5" />
           </button>
@@ -1573,7 +1647,7 @@ export function ComposerSeat({
             src={previewAtt.src}
             alt={previewAtt.name}
             onClick={(event) => event.stopPropagation()}
-            className="max-h-[85vh] max-w-[90vw] rounded-xl border border-white/15 object-contain shadow-2xl"
+            className="max-h-[85vh] max-w-[90vw] rounded-lg border border-white/15 object-contain shadow-2xl"
           />
         </div>
       ) : null}

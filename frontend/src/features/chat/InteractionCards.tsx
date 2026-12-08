@@ -77,7 +77,7 @@ export function InlineInteraction({
     return (
       <div
         className={cn(
-          "rounded-xl border p-3.5 shadow-[inset_0_1px_0_0_var(--surface-highlight)]",
+          "rounded-lg border p-3.5 shadow-[inset_0_1px_0_0_var(--surface-highlight)]",
           isDangerous
             ? "border-rose/40 bg-rose/[0.07]"
             : "border-amber/35 bg-amber/[0.07]",
@@ -98,12 +98,12 @@ export function InlineInteraction({
             {t("chat.approvalTitle")}
           </span>
           {targetFile ? (
-            <span className="ml-2 truncate max-w-[220px] rounded border border-line bg-ink-900 px-1.5 py-0.5 font-mono text-tiny text-slate-300">
+            <span className="ml-2 truncate max-w-[220px] rounded border border-line bg-ink-900 px-1.5 py-0.5 font-mono text-micro text-slate-300">
               {targetFile}
             </span>
           ) : null}
           {addedCount > 0 || deletedCount > 0 ? (
-            <span className="inline-flex items-center gap-1 font-mono text-tiny ml-1">
+            <span className="inline-flex items-center gap-1 font-mono text-micro ml-1">
               {addedCount > 0 && <span className="text-mint">+{addedCount}</span>}
               {deletedCount > 0 && <span className="text-rose">-{deletedCount}</span>}
             </span>
@@ -121,14 +121,14 @@ export function InlineInteraction({
         {isDangerous ? (
           <div
             role="alert"
-            className="mt-2 flex items-center gap-1.5 rounded-md border border-rose/40 bg-rose/10 px-2.5 py-1.5 text-tiny font-medium text-rose"
+            className="mt-2 flex items-center gap-1.5 rounded-md border border-rose/40 bg-rose/10 px-2.5 py-1.5 text-micro font-medium text-rose"
           >
             <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-rose" />
             <span>{t("chat.dangerousLineNotice")}</span>
           </div>
         ) : null}
         {rawArgs ? (
-          <div className="mt-2 max-h-56 overflow-auto rounded-md border border-line bg-ink-950/90 p-2 font-mono text-tiny">
+          <div className="mt-2 max-h-56 overflow-auto rounded-md border border-line bg-[var(--surface-sunken)] p-2 font-mono text-micro">
             {rawArgs.includes("--- ") || rawArgs.includes("***") ? (
               diffLines.map((line, idx) => {
                 const isAdd = line.startsWith("+") && !line.startsWith("+++");
@@ -161,7 +161,7 @@ export function InlineInteraction({
             value={answer}
             onChange={(e) => setAnswer(e.target.value)}
             placeholder={t("chat.rejectReasonPlaceholder")}
-            className="h-8 w-full text-tiny"
+            className="h-8 w-full text-micro"
           />
           <div className="flex flex-wrap items-center justify-end gap-2">
             <Button
@@ -197,7 +197,7 @@ export function InlineInteraction({
   }
 
   return (
-    <div className="rounded-xl border border-accent/30 bg-accent/[0.06] p-3.5 shadow-[inset_0_1px_0_0_var(--surface-highlight)]">
+    <div className="rounded-lg border border-accent/30 bg-accent/[0.06] p-3.5 shadow-[inset_0_1px_0_0_var(--surface-highlight)]">
       <div className="flex items-center gap-1.5">
         <MessageSquare className="h-3.5 w-3.5 text-accent" />
         <span className="mono-label">{t("chat.questionTitle")}</span>
@@ -212,7 +212,7 @@ export function InlineInteraction({
             key={option}
             type="button"
             onClick={() => void onResolve({ answer: option })}
-            className="w-full rounded-md border border-line bg-white/[0.02] px-2 py-1.5 text-left text-meta text-slate-300 transition hover:border-accent/30 hover:text-slate-100"
+            className="w-full rounded-md border border-line bg-[var(--surface-sunken)] px-2 py-1.5 text-left text-meta text-slate-300 transition hover:border-accent/30 hover:text-slate-100"
           >
             {option}
           </button>
@@ -256,13 +256,13 @@ export function ResolvedInteraction({
   const Icon = approval ? ShieldCheck : MessageSquare;
 
   return (
-    <div className="rounded-xl border border-line bg-white/[0.02] p-3">
+    <div className="rounded-lg border border-line bg-[var(--surface-sunken)] p-3">
       <div className="flex items-center gap-1.5">
         <Icon className="h-3.5 w-3.5 text-slate-500" />
         <span className="mono-label">
           {t(approval ? "chat.approvalTitle" : "chat.questionTitle")}
         </span>
-        <span className="ml-auto font-mono text-tiny text-slate-600">
+        <span className="ml-auto font-mono text-micro text-slate-600">
           {t("chat.interactionResolved")}
         </span>
       </div>
@@ -272,7 +272,7 @@ export function ResolvedInteraction({
             {t("chat.approvalBody", { tool: interaction.tool ?? "—" })}
           </p>
           {interaction.args ? (
-            <pre className="mt-1.5 max-h-24 overflow-auto rounded-md border border-line bg-ink-950/70 p-2 font-mono text-tiny text-slate-400">
+            <pre className="mt-1.5 max-h-24 overflow-auto rounded-md border border-line bg-[var(--surface-sunken)] p-2 font-mono text-micro text-slate-400">
               {interaction.args}
             </pre>
           ) : null}

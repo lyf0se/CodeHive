@@ -55,7 +55,7 @@ export function SecuritySection({ workspaceId }: { workspaceId: string }) {
           <span className="mono-label">{t("set.trustSection")}</span>
           <span
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px]",
+              "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-micro",
               trusted
                 ? "border-mint/30 bg-mint/10 text-mint"
                 : "border-amber/30 bg-amber/10 text-amber",
@@ -66,20 +66,20 @@ export function SecuritySection({ workspaceId }: { workspaceId: string }) {
           </span>
         </div>
 
-        <div className="mt-3.5 flex items-start gap-3.5 rounded-xl border border-line bg-ink-950/45 p-4">
+        <div className="mt-3.5 flex items-start gap-3.5 rounded-lg border border-line bg-[var(--surface-sunken)] p-4">
           <span
             className={cn(
-              "mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border",
+              "mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border",
               trusted
                 ? "border-accent/30 bg-accent/[0.12] text-accent-soft"
-                : "border-line bg-white/[0.04] text-slate-400",
+                : "border-line bg-[var(--surface-hover)] text-slate-400",
             )}
           >
             {trusted ? <ShieldCheck className="h-5 w-5" /> : <ShieldOff className="h-5 w-5" />}
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-3">
-              <span className="text-[13.5px] font-semibold text-slate-100">{t("set.trustExec")}</span>
+              <span className="text-ui font-semibold text-slate-100">{t("set.trustExec")}</span>
               <button
                 type="button"
                 role="switch"
@@ -95,7 +95,7 @@ export function SecuritySection({ workspaceId }: { workspaceId: string }) {
               >
                 <span
                   className={cn(
-                    "absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all",
+                    "absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-[color,background-color,border-color,transform,opacity]",
                     localTrusted ? "left-[1.15rem]" : "left-0.5",
                   )}
                 />
@@ -117,7 +117,7 @@ export function SecuritySection({ workspaceId }: { workspaceId: string }) {
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/10 text-accent">
               <item.icon className="h-4 w-4" />
             </div>
-            <div className="text-[13px] font-semibold text-slate-100">{item.title}</div>
+            <div className="text-ui font-semibold text-slate-100">{item.title}</div>
           </div>
         ))}
       </section>

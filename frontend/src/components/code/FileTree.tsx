@@ -81,8 +81,8 @@ function iconFor(node: FileNode, open: boolean) {
     return <FileCode2 className="h-3.5 w-3.5 text-accent/85" />;
   if (["js", "jsx", "mjs"].includes(extension ?? ""))
     return <FileCode2 className="h-3.5 w-3.5 text-amber/85" />;
-  if (extension === "java") return <Coffee className="h-3.5 w-3.5 text-amber-400/85" />;
-  if (extension === "json") return <Braces className="h-3.5 w-3.5 text-violet-400/80" />;
+  if (extension === "java") return <Coffee className="h-3.5 w-3.5 text-amber/85" />;
+  if (extension === "json") return <Braces className="h-3.5 w-3.5 text-violet/80" />;
   if (["md", "mdx", "txt"].includes(extension ?? ""))
     return <FileText className="h-3.5 w-3.5 text-slate-400" />;
   if (["xml", "yml", "yaml", "toml", "css"].includes(extension ?? ""))
@@ -182,7 +182,7 @@ function TreeEntry({
           "group relative flex w-full cursor-pointer items-center gap-1.5 py-[5px] pr-2 text-left text-ui transition-colors",
           active
             ? "bg-accent/[0.11] font-medium text-accent-soft"
-            : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200",
+            : "text-slate-400 hover:bg-[var(--surface-hover)] hover:text-slate-200",
         )}
         style={{ paddingLeft: `${8 + level * 13}px` }}
         title={node.path}
@@ -196,7 +196,7 @@ function TreeEntry({
         {isDir ? (
           <ChevronRight
             className={cn(
-              "h-3 w-3 shrink-0 text-slate-600 transition-transform",
+              "h-3 w-3 shrink-0 text-slate-500 transition-transform",
               open && "rotate-90",
             )}
           />
@@ -215,7 +215,7 @@ function TreeEntry({
                 />
               ) : (
                 <span
-                  className={cn("font-mono text-tiny", changeTextTone(status))}
+                  className={cn("font-mono text-micro", changeTextTone(status))}
                   title={`${status} · ${node.path}`}
                 >
                   {status}
@@ -223,7 +223,7 @@ function TreeEntry({
               )
             ) : null}
             {isDir && children.isFetching ? (
-              <Loader2 className="h-3 w-3 animate-spin text-slate-600" />
+              <Loader2 className="h-3 w-3 animate-spin text-slate-500" />
             ) : null}
           </span>
         ) : null}

@@ -5,11 +5,11 @@
 import type { ExtensionUiSlot, ExtensionUiSlotArea, ExtensionUiSlotTone } from "@/lib/types";
 
 const TONE_CLASSES: Record<ExtensionUiSlotTone, string> = {
-  neutral: "border-line bg-ink-900/75 text-slate-300",
-  info: "border-sky-500/35 bg-sky-500/10 text-sky-200",
-  success: "border-emerald-500/35 bg-emerald-500/10 text-emerald-200",
-  warning: "border-amber-500/40 bg-amber-500/10 text-amber-200",
-  danger: "border-rose-500/40 bg-rose-500/10 text-rose-200",
+  neutral: "border-line bg-[var(--surface-hover)] text-slate-300",
+  info: "border-accent/35 bg-accent/10 text-accent-soft",
+  success: "border-mint/35 bg-mint/10 text-mint",
+  warning: "border-amber/40 bg-amber/10 text-amber",
+  danger: "border-rose/40 bg-rose/10 text-rose",
 };
 
 const MAX_SLOTS_PER_AREA = 8;
@@ -39,10 +39,10 @@ export function ExtensionSlots({ area, slots }: ExtensionSlotsProps) {
             <span
               key={slot.id}
               data-slot-id={slot.id}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${toneClass}`}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-micro font-medium ${toneClass}`}
             >
               {slot.badge ? (
-                <span className="font-mono text-[10px] opacity-80">{slot.badge}</span>
+                <span className="font-mono text-micro opacity-80">{slot.badge}</span>
               ) : null}
               {slot.title ? <span className="font-semibold">{slot.title}</span> : null}
               {slot.text ? <span className="opacity-90">{slot.text}</span> : null}
@@ -57,7 +57,7 @@ export function ExtensionSlots({ area, slots }: ExtensionSlotsProps) {
     return (
       <div
         data-testid="extension-slots-footer"
-        className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2 pt-1 text-[11px] text-slate-400"
+        className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2 pt-1 text-micro text-slate-400"
       >
         {list.map((slot) => {
           const toneClass = TONE_CLASSES[slot.tone ?? "neutral"] ?? TONE_CLASSES.neutral;
@@ -67,7 +67,7 @@ export function ExtensionSlots({ area, slots }: ExtensionSlotsProps) {
               data-slot-id={slot.id}
               className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 ${toneClass}`}
             >
-              {slot.badge ? <span className="font-mono text-[10px]">{slot.badge}</span> : null}
+              {slot.badge ? <span className="font-mono text-micro">{slot.badge}</span> : null}
               {slot.title ? <span className="font-medium">{slot.title}</span> : null}
               {slot.text ? <span className="opacity-85">{slot.text}</span> : null}
             </div>
@@ -97,30 +97,30 @@ export function ExtensionSlots({ area, slots }: ExtensionSlotsProps) {
           <div
             key={slot.id}
             data-slot-id={slot.id}
-            className={`rounded-lg border px-3 py-2 text-[12px] ${toneClass}`}
+            className={`rounded-lg border px-3 py-2 text-meta ${toneClass}`}
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-medium">
                 {slot.title ? <span>{slot.title}</span> : null}
                 {slot.badge ? (
-                  <span className="rounded bg-black/25 px-1.5 py-0.5 font-mono text-[10px]">
+                  <span className="rounded bg-black/25 px-1.5 py-0.5 font-mono text-micro">
                     {slot.badge}
                   </span>
                 ) : null}
               </div>
-              {pct !== null ? <span className="font-mono text-[11px]">{pct}%</span> : null}
+              {pct !== null ? <span className="font-mono text-micro">{pct}%</span> : null}
             </div>
             {slot.text ? <p className="mt-1 whitespace-pre-wrap opacity-90">{slot.text}</p> : null}
             {pct !== null ? (
               <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-black/25">
                 <div
-                  className="h-full rounded-full bg-current transition-all"
+                  className="h-full rounded-full bg-current transition-[color,background-color,border-color,transform,opacity]"
                   style={{ width: `${pct}%` }}
                 />
               </div>
             ) : null}
             {safeItems.length ? (
-              <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+              <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-micro">
                 {safeItems.map((item, idx) => (
                   <div key={`${slot.id}-item-${idx}`} className="flex items-center justify-between gap-2">
                     <dt className="opacity-75">{String(item.label ?? "")}</dt>

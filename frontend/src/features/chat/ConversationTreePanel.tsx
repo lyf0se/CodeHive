@@ -204,12 +204,12 @@ export function ConversationTreePanel({
 
   return (
     <section
-      className="shrink-0 border-b border-line bg-ink-950/35"
+      className="shrink-0 border-b border-line bg-[var(--surface-sunken)]"
       aria-label={t("chat.tree.title")}
     >
       <div className="flex h-8 items-center gap-1.5 px-2.5">
         <GitBranch className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-        <span className="min-w-0 flex-1 truncate font-mono text-micro font-medium uppercase tracking-[0.12em] text-slate-400">
+        <span className="min-w-0 flex-1 truncate font-mono text-micro font-medium text-slate-400">
           {t("chat.tree.title")}
         </span>
         <button
@@ -217,7 +217,7 @@ export function ConversationTreePanel({
           title={t("chat.tree.refresh")}
           aria-label={t("chat.tree.refresh")}
           onClick={() => void treeQuery.refetch()}
-          className="rounded-md p-1 text-slate-500 transition hover:bg-white/[0.06] hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45"
+          className="rounded-md p-1 text-slate-500 transition hover:bg-[var(--surface-active)] hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45"
         >
           <RefreshCw
             className={cn("h-3 w-3", treeQuery.isFetching && "animate-spin")}
@@ -228,7 +228,7 @@ export function ConversationTreePanel({
           title={t("chat.tree.close")}
           aria-label={t("chat.tree.close")}
           onClick={onClose}
-          className="rounded-md p-1 text-slate-500 transition hover:bg-white/[0.06] hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45"
+          className="rounded-md p-1 text-slate-500 transition hover:bg-[var(--surface-active)] hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45"
         >
           <X className="h-3 w-3" />
         </button>
@@ -299,7 +299,7 @@ export function ConversationTreePanel({
                       "group flex w-full min-w-0 items-center gap-1.5 rounded-md py-1 pr-1.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45 disabled:cursor-not-allowed disabled:opacity-50",
                       isActive
                         ? "bg-accent/10 text-accent-soft"
-                        : "text-slate-400 hover:bg-white/[0.05] hover:text-slate-200",
+                        : "text-slate-400 hover:bg-[var(--surface-hover)] hover:text-slate-200",
                     )}
                   >
                     <span
@@ -312,7 +312,7 @@ export function ConversationTreePanel({
                     <span className="min-w-0 flex-1 truncate text-meta">
                       {node.preview || t("chat.tree.noPreview")}
                     </span>
-                    <span className="shrink-0 font-mono text-tiny uppercase text-slate-600">
+                    <span className="shrink-0 font-mono text-micro text-slate-600">
                       {node.kind}
                       {node.role ? ` · ${node.role}` : ""}
                     </span>
@@ -354,11 +354,11 @@ export function ConversationTreePanel({
         }
       >
         <div className="space-y-3">
-          <div className="rounded-lg border border-line bg-ink-950/60 px-3 py-2">
+          <div className="rounded-lg border border-line bg-[var(--surface-sunken)] px-3 py-2">
             <div className="truncate text-xs text-slate-200">
               {target?.preview || t("chat.tree.noPreview")}
             </div>
-            <div className="mt-1 font-mono text-tiny uppercase text-slate-500">
+            <div className="mt-1 font-mono text-micro text-slate-500">
               {target?.kind}
               {target?.role ? ` · ${target.role}` : ""}
             </div>
@@ -372,7 +372,7 @@ export function ConversationTreePanel({
             />
             <span>
               <span className="block">{t("chat.tree.summaryToggle")}</span>
-              <span className="mt-0.5 block text-tiny text-slate-500">
+              <span className="mt-0.5 block text-micro text-slate-500">
                 {t("chat.tree.summaryHint")}
               </span>
             </span>

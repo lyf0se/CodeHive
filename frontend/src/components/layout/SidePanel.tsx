@@ -60,7 +60,7 @@ export function SidePanel({
 
   return (
     <aside
-      className="flex min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-line bg-ink-900/50 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
+      className="flex min-h-0 shrink-0 flex-col overflow-hidden bg-ink-900"
       style={{ width }}
     >
       <PaneHeader
@@ -93,7 +93,7 @@ export function SidePanel({
 
       <div className="min-h-0 flex-1 overflow-hidden">
         {!workspaceId ? (
-          <p className="px-3 py-4 text-meta text-slate-600">{t("panel.noWorkspace")}</p>
+          <p className="px-3 py-4 text-meta text-slate-500">{t("panel.noWorkspace")}</p>
         ) : view === "explorer" ? (
           explorerTab === "outline" ? (
             <SymbolPane
@@ -145,7 +145,7 @@ function SearchView({
     <div className="flex h-full flex-col">
       <div className="border-b border-line p-2">
         <div className="relative">
-          <SearchIcon className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-600" />
+          <SearchIcon className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
           <Input
             value={term}
             onChange={(event) => setTerm(event.target.value)}
@@ -160,24 +160,24 @@ function SearchView({
             <Spinner className="h-3 w-3" /> {t("ex.retrieving")}
           </div>
         ) : debounced.length > 1 && !results.data?.length ? (
-          <p className="px-2 py-3 text-micro text-slate-600">{t("ex.noHits")}</p>
+          <p className="px-2 py-3 text-micro text-slate-500">{t("ex.noHits")}</p>
         ) : null}
         {(results.data ?? []).map((hit) => (
           <button
             key={hit.chunk_id}
             type="button"
             onClick={() => onOpen(hit.path, hit.start_line)}
-            className="group mb-0.5 w-full rounded-md px-2 py-1.5 text-left transition hover:bg-white/[0.04]"
+            className="group mb-0.5 w-full rounded-md px-2 py-1.5 text-left transition hover:bg-[var(--surface-hover)]"
           >
             <div className="flex items-center gap-1.5">
               <FileCode2 className="h-3 w-3 shrink-0 text-accent/60" />
               <span className="min-w-0 flex-1 truncate font-mono text-micro text-slate-300">
                 {hit.path}:{hit.start_line}
               </span>
-              <ChevronRight className="h-3 w-3 shrink-0 text-slate-600 opacity-0 transition group-hover:opacity-100" />
+              <ChevronRight className="h-3 w-3 shrink-0 text-slate-500 opacity-0 transition group-hover:opacity-100" />
             </div>
             {hit.symbol_name ? (
-              <div className="truncate font-mono text-tiny text-slate-600">{hit.symbol_name}</div>
+              <div className="truncate font-mono text-micro text-slate-500">{hit.symbol_name}</div>
             ) : null}
           </button>
         ))}
@@ -245,13 +245,13 @@ function ScmChangeRow({
         }
       }}
       title={t("scm.viewDiff")}
-      className="group mb-0.5 flex w-full cursor-pointer items-center gap-2 rounded-md py-1 pr-1.5 text-left transition hover:bg-white/[0.04]"
+      className="group mb-0.5 flex w-full cursor-pointer items-center gap-2 rounded-md py-1 pr-1.5 text-left transition hover:bg-[var(--surface-hover)]"
       style={{ paddingLeft: `${6 + level * 12}px` }}
     >
       <span
         title={`${change.status} · ${statusText(change.status)}`}
         className={cn(
-          "w-4 shrink-0 text-center font-mono text-tiny",
+          "w-4 shrink-0 text-center font-mono text-micro",
           change.status.includes("D")
             ? "text-rose"
             : change.status.includes("A")
@@ -268,7 +268,7 @@ function ScmChangeRow({
         {label}
       </span>
       {additions || deletions ? (
-        <span className="flex shrink-0 items-center gap-1 font-mono text-tiny">
+        <span className="flex shrink-0 items-center gap-1 font-mono text-micro">
           <span className="text-mint">+{additions}</span>
           <span className="text-rose">-{deletions}</span>
         </span>
@@ -283,7 +283,7 @@ function ScmChangeRow({
           onOpen(change.path);
         }}
         className={cn(
-          "shrink-0 rounded p-0.5 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-0",
+          "shrink-0 rounded p-0.5 text-slate-500 opacity-0 transition hover:text-slate-200 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-0",
           !additions && !deletions && "ml-auto",
         )}
       >
@@ -330,7 +330,7 @@ function ScmChangeTree({
         ) : (
           <div key={child.path}>
             <div
-              className="flex items-center gap-1.5 py-0.5 font-mono text-tiny text-slate-500"
+              className="flex items-center gap-1.5 py-0.5 font-mono text-micro text-slate-500"
               style={{ paddingLeft: `${6 + level * 12}px` }}
             >
               <Folder className="h-3 w-3 shrink-0 text-accent/60" />
@@ -439,7 +439,7 @@ export function ScmView({
   if (git.isLoading) return <PageLoading label={t("common.loading")} />;
   const data = git.data;
   if (!data?.available) {
-    return <p className="px-3 py-4 text-meta text-slate-600">{t("scm.unavailable")}</p>;
+    return <p className="px-3 py-4 text-meta text-slate-500">{t("scm.unavailable")}</p>;
   }
   const tree = buildChangeTree(data.changes);
 
@@ -448,7 +448,7 @@ export function ScmView({
       <div className="flex items-center gap-1.5 px-1 pb-2 font-mono text-micro text-slate-400">
         <GitBranch className="h-3 w-3" />
         <span className="truncate">{data.branch || "—"}</span>
-        <span className="ml-auto shrink-0 text-slate-600">
+        <span className="ml-auto shrink-0 tabular-nums text-slate-500">
           {t("scm.changes", { count: data.changes.length })}
         </span>
       </div>
@@ -458,21 +458,21 @@ export function ScmView({
           value={base}
           onChange={(event) => setBase(event.target.value)}
           aria-label={t("scm.base")}
-          className="h-6 max-w-[112px] rounded border border-line bg-ink-950/40 px-1 font-mono text-tiny text-slate-400 outline-none"
+          className="h-6 max-w-[112px] rounded border border-[var(--line-input)] bg-[var(--surface-input)] px-1 font-mono text-micro text-slate-400 outline-none transition-colors duration-150 hover:border-[var(--line-input)]-strong focus:border-accent/55"
         >
           <option value="">{t("scm.baseWorking")}</option>
           <option value="HEAD">HEAD</option>
           <option value="origin/HEAD">{t("scm.baseRemote")}</option>
         </select>
-        <div className="ml-auto flex items-center rounded border border-line bg-ink-950/40 p-0.5 font-mono text-tiny">
+        <div className="ml-auto flex items-center rounded bg-[var(--surface-sunken)] p-0.5 text-micro">
           <button
             type="button"
             aria-pressed={layout === "list"}
             onClick={() => setLayout("list")}
             className={cn(
-              "rounded px-1.5 py-0.5 transition",
+              "cursor-pointer rounded px-1.5 py-0.5 transition-colors duration-150",
               layout === "list"
-                ? "bg-white/[0.08] text-slate-200"
+                ? "bg-[var(--surface-active)] text-slate-200"
                 : "text-slate-500 hover:text-slate-300",
             )}
           >
@@ -483,9 +483,9 @@ export function ScmView({
             aria-pressed={layout === "tree"}
             onClick={() => setLayout("tree")}
             className={cn(
-              "rounded px-1.5 py-0.5 transition",
+              "cursor-pointer rounded px-1.5 py-0.5 transition-colors duration-150",
               layout === "tree"
-                ? "bg-white/[0.08] text-slate-200"
+                ? "bg-[var(--surface-active)] text-slate-200"
                 : "text-slate-500 hover:text-slate-300",
             )}
           >
@@ -495,11 +495,11 @@ export function ScmView({
       </div>
 
       {data.error ? (
-        <p className="px-1 pb-2 font-mono text-tiny text-rose">{data.error}</p>
+        <p className="px-1 pb-2 text-micro text-rose">{data.error}</p>
       ) : null}
 
       {data.changes.length ? (
-        <p className="px-1 pb-1.5 font-mono text-tiny text-slate-600">{t("scm.legend")}</p>
+        <p className="px-1 pb-1.5 text-micro text-slate-500">{t("scm.legend")}</p>
       ) : null}
 
       {layout === "list"
@@ -526,7 +526,7 @@ export function ScmView({
           )}
 
       {!data.changes.length ? (
-        <p className="px-1.5 py-2 text-micro text-slate-600">
+        <p className="px-1.5 py-2 text-micro text-slate-500">
           {base ? t("scm.cleanVs", { base }) : t("scm.clean")}
         </p>
       ) : null}
@@ -535,7 +535,7 @@ export function ScmView({
         <div className="flex items-center gap-1.5 px-1">
           <GitBranch className="h-3 w-3 text-accent/60" />
           <span className="mono-label">{t("scm.worktrees")}</span>
-          <span className="font-mono text-tiny text-slate-600">
+          <span className="font-mono text-micro text-slate-500">
             {worktrees.data?.length ?? 0}
           </span>
           <button
@@ -543,7 +543,7 @@ export function ScmView({
             onClick={() => setCreatingWorktree((value) => !value)}
             title={t("scm.worktreeNew")}
             aria-label={t("scm.worktreeNew")}
-            className="ml-auto rounded p-0.5 text-slate-600 transition hover:text-slate-200"
+            className="ml-auto rounded p-0.5 text-slate-500 transition hover:text-slate-200"
           >
             <Plus className="h-3 w-3" />
           </button>
@@ -562,7 +562,7 @@ export function ScmView({
               value={worktreeName}
               onChange={(event) => setWorktreeName(event.target.value)}
               placeholder={t("scm.worktreeName")}
-              className="h-6 min-w-0 flex-1 text-tiny"
+              className="h-6 min-w-0 flex-1 text-micro"
             />
             <Button
               type="submit"
@@ -570,7 +570,7 @@ export function ScmView({
               variant="primary"
               loading={createWorktree.isPending}
               disabled={!worktreeName.trim()}
-              className="h-6 px-2 text-tiny"
+              className="h-6 px-2 text-micro"
             >
               {t("scm.worktreeCreate")}
             </Button>
@@ -585,22 +585,22 @@ export function ScmView({
           worktrees.data.map((worktree: Worktree) => (
             <div
               key={worktree.path}
-              className="group flex items-start gap-1.5 rounded px-1 py-1 transition hover:bg-white/[0.03]"
+              className="group flex items-start gap-1.5 rounded px-1 py-1 transition hover:bg-[var(--surface-hover)]"
             >
               <GitBranch className="mt-0.5 h-3 w-3 shrink-0 text-accent/60" />
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1 font-mono text-tiny text-slate-300">
+                <div className="flex items-center gap-1 font-mono text-micro text-slate-300">
                   <span className="truncate">
                     {worktree.branch || t("scm.worktreeDetached")}
                   </span>
                   {worktree.primary ? (
-                    <span className="shrink-0 rounded border border-line px-1 text-tiny text-slate-600">
+                    <span className="shrink-0 rounded border border-line px-1 text-micro text-slate-500">
                       {t("scm.worktreePrimary")}
                     </span>
                   ) : null}
                 </div>
                 <div
-                  className="truncate font-mono text-tiny text-slate-600"
+                  className="truncate font-mono text-micro text-slate-500"
                   title={worktree.path}
                 >
                   {worktree.path}
@@ -612,7 +612,7 @@ export function ScmView({
                   onClick={() => openWorktree.mutate(worktree)}
                   title={t("scm.worktreeOpen")}
                   aria-label={t("scm.worktreeOpen")}
-                  className="rounded p-0.5 text-slate-600 opacity-0 transition hover:text-accent-soft focus-visible:opacity-100 group-hover:opacity-100"
+                  className="rounded p-0.5 text-slate-500 opacity-0 transition hover:text-accent-soft focus-visible:opacity-100 group-hover:opacity-100"
                 >
                   <FolderOpen className="h-3 w-3" />
                 </button>
@@ -622,7 +622,7 @@ export function ScmView({
                 onClick={() => void copyWorktreePath(worktree.path)}
                 title={t("scm.worktreeCopy")}
                 aria-label={t("scm.worktreeCopy")}
-                className="rounded p-0.5 text-slate-600 opacity-0 transition hover:text-slate-200 focus-visible:opacity-100 group-hover:opacity-100"
+                className="rounded p-0.5 text-slate-500 opacity-0 transition hover:text-slate-200 focus-visible:opacity-100 group-hover:opacity-100"
               >
                 <Copy className="h-3 w-3" />
               </button>
@@ -641,7 +641,7 @@ export function ScmView({
                   }}
                   title={t("scm.worktreeRemove")}
                   aria-label={t("scm.worktreeRemove")}
-                  className="rounded p-0.5 text-slate-600 opacity-0 transition hover:text-rose focus-visible:opacity-100 group-hover:opacity-100"
+                  className="rounded p-0.5 text-slate-500 opacity-0 transition hover:text-rose focus-visible:opacity-100 group-hover:opacity-100"
                 >
                   <Trash2 className="h-3 w-3" />
                 </button>
@@ -649,7 +649,7 @@ export function ScmView({
             </div>
           ))
         ) : (
-          <p className="px-1.5 py-2 text-micro text-slate-600">
+          <p className="px-1.5 py-2 text-micro text-slate-500">
             {t("scm.worktreeEmpty")}
           </p>
         )}
@@ -658,7 +658,7 @@ export function ScmView({
       <div className="mono-label mt-3 px-1 pb-1">{t("scm.commits")}</div>
       {data.commits.map((commit) => (
         <div key={commit.sha} className="flex items-start gap-2 px-1.5 py-1">
-          <span className="shrink-0 font-mono text-tiny text-accent/70">{commit.sha}</span>
+          <span className="shrink-0 font-mono text-micro text-accent/70">{commit.sha}</span>
           <span className="min-w-0 flex-1 truncate text-micro text-slate-400">
             {commit.subject}
           </span>

@@ -34,7 +34,7 @@ export function SessionTabsSeat({
 }) {
   const { t } = useI18n();
   return (
-    <div className="flex h-8 shrink-0 items-stretch overflow-x-auto border-b border-line bg-ink-950/50">
+    <div className="flex h-8 shrink-0 items-stretch overflow-x-auto border-b border-line bg-[var(--surface-sunken)]">
       {tabs.map((tab) => {
         const active = tab.id === conversationId;
         const item = conversationById.get(tab.id);
@@ -47,7 +47,7 @@ export function SessionTabsSeat({
               "group relative flex max-w-[175px] shrink-0 items-center border-r border-line px-2.5 text-meta transition",
               active
                 ? "bg-accent/[0.08] font-medium text-accent-soft"
-                : "text-slate-500 hover:bg-white/[0.03] hover:text-slate-300",
+                : "text-slate-500 hover:bg-[var(--surface-hover)] hover:text-slate-300",
             )}
           >
             {active ? (

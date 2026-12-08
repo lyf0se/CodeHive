@@ -45,7 +45,7 @@ export function CompactionHint({
       role="status"
       aria-live="polite"
       title={title}
-      className="flex shrink-0 items-center gap-1.5 border-b border-line bg-ink-900/60 px-3 py-1 text-micro text-slate-400"
+      className="flex shrink-0 items-center gap-1.5 border-b border-line bg-[var(--surface-hover)] px-3 py-1 text-micro text-slate-400"
     >
       {running ? (
         <Loader2 className="h-3 w-3 animate-spin text-mint" />

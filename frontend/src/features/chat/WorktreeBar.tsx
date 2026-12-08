@@ -136,7 +136,7 @@ export function WorktreeBar({
   return (
     <div
       data-testid="worktree-bar"
-      className="shrink-0 border-b border-line bg-ink-900/60"
+      className="shrink-0 border-b border-line bg-[var(--surface-hover)]"
     >
       {!active ? (
         <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5">
@@ -151,7 +151,7 @@ export function WorktreeBar({
             loading={busyAction === "enable"}
             disabled={actionsDisabled}
             onClick={() => void handleEnable()}
-            className="h-6 px-2 text-tiny"
+            className="h-6 px-2 text-micro"
           >
             {busyAction === "enable" ? null : <GitBranch className="h-3 w-3" />}
             <span>
@@ -174,7 +174,7 @@ export function WorktreeBar({
               </Badge>
               <span
                 title={status?.root_path ?? ""}
-                className="inline-flex min-w-0 max-w-[180px] items-center gap-1 rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-tiny text-slate-200"
+                className="inline-flex min-w-0 max-w-[180px] items-center gap-1 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-micro text-slate-200"
               >
                 <GitBranch className="h-2.5 w-2.5 shrink-0 text-mint" />
                 <span className="truncate">{status?.branch ?? ""}</span>
@@ -183,7 +183,7 @@ export function WorktreeBar({
                 tone={
                   changedFiles.length > 0
                     ? "border-amber/25 bg-amber/10 text-amber"
-                    : "border-line bg-white/[0.03] text-slate-400"
+                    : "border-line bg-[var(--surface-sunken)] text-slate-400"
                 }
                 className="shrink-0"
               >
@@ -199,7 +199,7 @@ export function WorktreeBar({
                 aria-expanded={diffOpen}
                 disabled={!hasDiffContent}
                 onClick={() => setDiffOpen((prev) => !prev)}
-                className="h-6 px-2 text-tiny text-slate-300"
+                className="h-6 px-2 text-micro text-slate-300"
               >
                 <FileDiff className="h-3 w-3" />
                 <span>
@@ -218,7 +218,7 @@ export function WorktreeBar({
                 loading={busyAction === "merge"}
                 disabled={actionsDisabled}
                 onClick={() => void handleMerge()}
-                className="h-6 border-mint/30 bg-mint/10 px-2 text-tiny text-mint hover:border-mint/50 hover:bg-mint/15 hover:text-mint"
+                className="h-6 border-mint/30 bg-mint/10 px-2 text-micro text-mint hover:border-mint/50 hover:bg-mint/15 hover:text-mint"
               >
                 {busyAction === "merge" ? null : <GitMerge className="h-3 w-3" />}
                 <span>
@@ -234,7 +234,7 @@ export function WorktreeBar({
                 loading={busyAction === "discard"}
                 disabled={actionsDisabled}
                 onClick={() => void handleDiscard()}
-                className="h-6 px-2 text-tiny"
+                className="h-6 px-2 text-micro"
               >
                 {busyAction === "discard" ? null : <Trash2 className="h-3 w-3" />}
                 <span>
@@ -249,7 +249,7 @@ export function WorktreeBar({
           {diffOpen ? (
             <div
               data-testid="worktree-diff-panel"
-              className="space-y-1.5 rounded-lg border border-line bg-ink-950/70 p-2"
+              className="space-y-1.5 rounded-lg border border-line bg-[var(--surface-sunken)] p-2"
             >
               {changedFiles.length > 0 ? (
                 <div className="space-y-1">
@@ -260,17 +260,17 @@ export function WorktreeBar({
                     {changedFiles.map((file) => (
                       <div
                         key={`${file.status}-${file.path}`}
-                        className="inline-flex max-w-full items-center gap-1 rounded border border-line bg-white/[0.02] px-1.5 py-0.5 font-mono text-tiny text-slate-300"
+                        className="inline-flex max-w-full items-center gap-1 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-micro text-slate-300"
                       >
                         <Badge
                           tone={fileStatusTone(file.status)}
-                          className="px-1 py-0 text-[10px]"
+                          className="px-1 py-0 text-micro"
                         >
                           {file.status}
                         </Badge>
                         <span className="truncate">{file.path}</span>
                         {file.committed ? (
-                          <span className="shrink-0 text-[10px] text-slate-500">
+                          <span className="shrink-0 text-micro text-slate-500">
                             · {t("chat.worktreeCommittedTag")}
                           </span>
                         ) : null}
@@ -281,7 +281,7 @@ export function WorktreeBar({
               ) : null}
 
               {diffText.trim().length > 0 ? (
-                <pre className="max-h-56 overflow-auto rounded-md border border-line bg-ink-950 p-2 font-mono text-tiny leading-relaxed text-slate-300 whitespace-pre">
+                <pre className="max-h-56 overflow-auto rounded-md border border-line bg-ink-950 p-2 font-mono text-micro leading-relaxed text-slate-300 whitespace-pre">
                   {diffText}
                 </pre>
               ) : (
@@ -291,7 +291,7 @@ export function WorktreeBar({
               )}
 
               {status?.diff_truncated ? (
-                <div className="flex items-center gap-1.5 rounded border border-amber/30 bg-amber/10 px-2 py-1 text-tiny text-amber">
+                <div className="flex items-center gap-1.5 rounded border border-amber/30 bg-amber/10 px-2 py-1 text-micro text-amber">
                   <AlertTriangle className="h-3 w-3 shrink-0" />
                   <span>{t("chat.worktreeDiffTruncated")}</span>
                 </div>
@@ -305,7 +305,7 @@ export function WorktreeBar({
         <div
           role="alert"
           className={cn(
-            "mx-2.5 mb-2 flex items-start gap-2 rounded-lg border border-rose/35 bg-rose/10 px-2.5 py-2 text-tiny text-rose",
+            "mx-2.5 mb-2 flex items-start gap-2 rounded-lg border border-rose/35 bg-rose/10 px-2.5 py-2 text-micro text-rose",
             !active && "mt-0.5",
           )}
         >

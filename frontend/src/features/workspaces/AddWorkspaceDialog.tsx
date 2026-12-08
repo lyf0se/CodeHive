@@ -157,7 +157,7 @@ export function AddWorkspaceDialog({
       }
     >
       <div className="space-y-4">
-        <div className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-ink-950/60 p-1">
+        <div className="grid grid-cols-2 gap-1 rounded-lg border border-line bg-[var(--surface-sunken)] p-1">
           {[
             { key: "local" as Tab, label: t("dialog.local"), icon: HardDrive },
             { key: "git" as Tab, label: t("dialog.git"), icon: GitBranch },
@@ -199,7 +199,7 @@ export function AddWorkspaceDialog({
                       "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-micro transition",
                       currentPath.startsWith(root.path)
                         ? "border-accent/45 bg-accent/[0.1] text-accent-soft"
-                        : "border-line bg-ink-950/40 text-slate-300 hover:border-line-strong",
+                        : "border-line bg-[var(--surface-sunken)] text-slate-300 hover:border-line-strong",
                     )}
                   >
                     <Folder className="h-3 w-3" />
@@ -212,17 +212,17 @@ export function AddWorkspaceDialog({
               </div>
             </div>
 
-            <div className="overflow-hidden rounded-xl border border-line">
-              <div className="flex items-center gap-2 border-b border-line bg-white/[0.02] px-2.5 py-2">
+            <div className="overflow-hidden rounded-lg border border-line">
+              <div className="flex items-center gap-2 border-b border-line bg-[var(--surface-sunken)] px-2.5 py-2">
                 <button
                   type="button"
                   disabled={!parent}
                   onClick={() => setBrowsePath(parent ?? "")}
-                  className="cursor-pointer rounded-md p-1 text-slate-400 transition hover:bg-white/[0.06] hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-30"
+                  className="cursor-pointer rounded-md p-1 text-slate-400 transition hover:bg-[var(--surface-active)] hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-30"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                 </button>
-                <div className="min-w-0 flex-1 truncate rounded-md bg-ink-950/50 px-2 py-1 font-mono text-micro text-slate-400">
+                <div className="min-w-0 flex-1 truncate rounded-md bg-[var(--surface-sunken)] px-2 py-1 font-mono text-micro text-slate-400">
                   {listing.isLoading
                     ? t("dialog.reading")
                     : currentPath || t("dialog.choose")}
@@ -232,7 +232,7 @@ export function AddWorkspaceDialog({
                 ) : null}
               </div>
 
-              <div className="h-56 overflow-y-auto bg-ink-950/25">
+              <div className="h-56 overflow-y-auto bg-[var(--surface-sunken)]">
                 {listing.isLoading ? (
                   <div className="flex h-full items-center justify-center gap-2 text-meta text-slate-500">
                     <Spinner className="h-3.5 w-3.5" />
@@ -249,7 +249,7 @@ export function AddWorkspaceDialog({
                         key={entry.path}
                         type="button"
                         onClick={() => setBrowsePath(entry.path)}
-                        className="group flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left transition hover:bg-white/[0.04]"
+                        className="group flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left transition hover:bg-[var(--surface-hover)]"
                       >
                         {browsePath === "" ? (
                           <HardDrive className="h-3.5 w-3.5 text-slate-500" />
@@ -276,7 +276,7 @@ export function AddWorkspaceDialog({
                 )}
               </div>
 
-              <div className="flex items-center gap-2 border-t border-line bg-white/[0.02] px-2.5 py-2">
+              <div className="flex items-center gap-2 border-t border-line bg-[var(--surface-sunken)] px-2.5 py-2">
                 <span className="min-w-0 flex-1 truncate font-mono text-micro text-slate-500">
                   {currentPath || t("dialog.noSelection")}
                 </span>
@@ -314,13 +314,13 @@ export function AddWorkspaceDialog({
                   key={example.url}
                   type="button"
                   onClick={() => setGitUrl(example.url)}
-                  className="cursor-pointer rounded-lg border border-line bg-ink-950/50 px-2.5 py-1 font-mono text-micro text-slate-400 transition hover:border-accent/40 hover:text-accent-soft"
+                  className="cursor-pointer rounded-lg border border-line bg-[var(--surface-sunken)] px-2.5 py-1 font-mono text-micro text-slate-400 transition hover:border-accent/40 hover:text-accent-soft"
                 >
                   {example.label}
                 </button>
               ))}
             </div>
-            <div className="flex items-center gap-2 rounded-lg border border-line bg-ink-950/40 px-2.5 py-2">
+            <div className="flex items-center gap-2 rounded-lg border border-line bg-[var(--surface-sunken)] px-2.5 py-2">
               <GitBranch className="h-3.5 w-3.5 text-slate-600" />
               <span className="font-mono text-micro text-slate-600">
                 git clone --depth 1 {branch.trim() ? `--branch ${branch.trim()}` : ""}

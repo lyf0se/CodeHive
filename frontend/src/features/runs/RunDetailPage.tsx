@@ -55,7 +55,7 @@ export default function RunDetailPage() {
       <div className="mx-auto max-w-[1080px] space-y-4 p-4 sm:p-6">
         <Link
           to={backTarget}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-ink-900/60 px-2.5 py-1 text-meta text-slate-400 transition hover:border-line-strong hover:text-accent"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-[var(--surface-hover)] px-2.5 py-1 text-meta text-slate-400 transition hover:border-line-strong hover:text-accent"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
           {t("nav.explorer")}

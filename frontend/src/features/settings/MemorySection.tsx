@@ -46,7 +46,7 @@ const SCOPE_OPTIONS: MemoryScope[] = ["project", "global"];
 const IMPORTANCE_OPTIONS = [1, 2, 3, 4, 5];
 const PAGE_SIZE = 20;
 const selectClass =
-  "h-8 w-full cursor-pointer rounded-lg border border-line bg-ink-950/75 px-2.5 text-meta text-slate-200 outline-none transition hover:border-line-strong focus:border-accent/55";
+  "h-8 w-full cursor-pointer rounded-lg border border-line bg-[var(--surface-sunken)] px-2.5 text-meta text-slate-200 outline-none transition hover:border-line-strong focus:border-accent/55";
 
 const KIND_TONES: Record<MemoryKind, string> = {
   preference: "border-violet/30 bg-violet/10 text-violet",
@@ -54,8 +54,8 @@ const KIND_TONES: Record<MemoryKind, string> = {
   decision: "border-accent/30 bg-accent/10 text-accent-soft",
   fact: "border-mint/30 bg-mint/10 text-mint",
   bugfix: "border-amber/30 bg-amber/10 text-amber",
-  todo: "border-line-strong bg-white/[0.05] text-slate-300",
-  episode: "border-line bg-white/[0.03] text-slate-400",
+  todo: "border-line-strong bg-[var(--surface-hover)] text-slate-300",
+  episode: "border-line bg-[var(--surface-sunken)] text-slate-400",
 };
 
 interface Draft {
@@ -357,10 +357,10 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                   type="button"
                   onClick={() => setSelectedId(entry.id)}
                   className={cn(
-                    "relative flex w-full cursor-pointer flex-col gap-1 rounded-xl border px-3 py-2.5 text-left transition",
+                    "relative flex w-full cursor-pointer flex-col gap-1 rounded-lg border px-3 py-2.5 text-left transition",
                     active
                       ? "border-accent/45 bg-accent/[0.08]"
-                      : "border-transparent bg-ink-950/35 hover:border-line hover:bg-white/[0.03]",
+                      : "border-transparent bg-[var(--surface-sunken)] hover:border-line hover:bg-[var(--surface-hover)]",
                   )}
                 >
                   {active ? (
@@ -378,7 +378,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                     </span>
                     <span
                       className={cn(
-                        "ml-auto shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9.5px]",
+                        "ml-auto shrink-0 rounded border px-1.5 py-0.5 font-mono text-micro",
                         KIND_TONES[entry.kind],
                       )}
                     >
@@ -388,7 +388,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                   <span className="line-clamp-2 text-micro leading-relaxed text-slate-400">
                     {entry.content}
                   </span>
-                  <span className="font-mono text-tiny text-slate-600">
+                  <span className="font-mono text-micro text-slate-600">
                     {timeAgo(entry.created_at)}
                   </span>
                 </button>
@@ -402,7 +402,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
         </div>
 
         <div className="mt-2 flex items-center justify-between border-t border-line pt-2.5">
-          <span className="font-mono text-tiny text-slate-500">
+          <span className="font-mono text-micro text-slate-500">
             {t("mem.pageInfo", {
               start: items.length ? offset + 1 : 0,
               end: offset + items.length,
@@ -453,7 +453,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                 <h3 className="mt-2.5 text-[15px] font-semibold tracking-tight text-slate-100">
                   {selected.title}
                 </h3>
-                <p className="mt-1 font-mono text-tiny text-slate-500">
+                <p className="mt-1 font-mono text-micro text-slate-500">
                   {t("mem.createdAt", { date: formatDateTime(selected.created_at) })} ·{" "}
                   {t("mem.used", { count: selected.use_count })}
                 </p>
@@ -503,8 +503,8 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
               </div>
             </div>
 
-            <div className="rounded-xl border border-line bg-ink-950/50 p-4">
-              <p className="whitespace-pre-wrap text-[13px] leading-[1.7] text-slate-200">
+            <div className="rounded-lg border border-line bg-[var(--surface-sunken)] p-4">
+              <p className="whitespace-pre-wrap text-ui leading-[1.7] text-slate-200">
                 {selected.content}
               </p>
             </div>
@@ -512,7 +512,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
             {selected.files.length || selected.tags.length ? (
               <div className="flex flex-wrap gap-1.5">
                 {selected.files.map((file) => (
-                  <Badge key={`file-${file}`} tone="border-line bg-ink-950/60 text-slate-300">
+                  <Badge key={`file-${file}`} tone="border-line bg-[var(--surface-sunken)] text-slate-300">
                     <FileCode2 className="h-2.5 w-2.5 text-accent/80" />
                     {file}
                   </Badge>
@@ -528,8 +528,8 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
 
             {/* 底部元数据仪表条 */}
             <div className="grid gap-3 border-t border-line pt-3.5 sm:grid-cols-3">
-              <div className="rounded-lg border border-line bg-ink-950/40 px-3 py-2">
-                <div className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
+              <div className="rounded-lg border border-line bg-[var(--surface-sunken)] px-3 py-2">
+                <div className="font-mono text-micro text-slate-500">
                   {t("mem.importance")}
                 </div>
                 <div className="mt-1.5 flex items-center gap-1">
@@ -538,38 +538,38 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                       key={lv}
                       className={cn(
                         "h-1.5 flex-1 rounded-full",
-                        lv <= selected.importance ? "bg-accent" : "bg-white/[0.08]",
+                        lv <= selected.importance ? "bg-accent" : "bg-[var(--surface-active)]",
                       )}
                     />
                   ))}
-                  <span className="ml-1.5 font-mono text-tiny text-slate-300">
+                  <span className="ml-1.5 font-mono text-micro text-slate-300">
                     {selected.importance}/5
                   </span>
                 </div>
               </div>
 
-              <div className="rounded-lg border border-line bg-ink-950/40 px-3 py-2">
-                <div className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
+              <div className="rounded-lg border border-line bg-[var(--surface-sunken)] px-3 py-2">
+                <div className="font-mono text-micro text-slate-500">
                   {t("mem.confidence")}
                 </div>
                 <div className="mt-1.5 flex items-center gap-2">
-                  <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/[0.08]">
+                  <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--surface-active)]">
                     <div
                       className="h-full rounded-full bg-mint"
                       style={{ width: `${Math.min(100, Math.round(selected.confidence * 100))}%` }}
                     />
                   </div>
-                  <span className="font-mono text-tiny text-slate-300">
+                  <span className="font-mono text-micro text-slate-300">
                     {selected.confidence.toFixed(2)}
                   </span>
                 </div>
               </div>
 
-              <div className="rounded-lg border border-line bg-ink-950/40 px-3 py-2">
-                <div className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
+              <div className="rounded-lg border border-line bg-[var(--surface-sunken)] px-3 py-2">
+                <div className="font-mono text-micro text-slate-500">
                   {t("mem.source")}
                 </div>
-                <div className="mt-1 flex items-center gap-2 font-mono text-tiny text-slate-300">
+                <div className="mt-1 flex items-center gap-2 font-mono text-micro text-slate-300">
                   <span>{selected.source}</span>
                   {selected.conversation_id ? (
                     <button
@@ -640,7 +640,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                     kind: event.target.value as MemoryKind,
                   }))
                 }
-                className="h-9 w-full rounded-lg border border-line bg-ink-950/75 px-2.5 text-ui text-slate-200 outline-none focus:border-accent/55"
+                className="h-9 w-full rounded-lg border border-[var(--line-input)] bg-[var(--surface-input)] px-2.5 text-ui text-slate-200 outline-none focus:border-accent/55"
               >
                 {KIND_OPTIONS.map((option) => (
                   <option key={option} value={option} className="bg-ink-850">
@@ -692,7 +692,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                     importance: Number(event.target.value),
                   }))
                 }
-                className="h-9 w-full rounded-lg border border-line bg-ink-950/75 px-2.5 text-ui text-slate-200 outline-none focus:border-accent/55"
+                className="h-9 w-full rounded-lg border border-[var(--line-input)] bg-[var(--surface-input)] px-2.5 text-ui text-slate-200 outline-none focus:border-accent/55"
               >
                 {IMPORTANCE_OPTIONS.map((option) => (
                   <option key={option} value={option} className="bg-ink-850">
@@ -712,7 +712,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                     scope: event.target.value as MemoryScope,
                   }))
                 }
-                className="h-9 w-full rounded-lg border border-line bg-ink-950/75 px-2.5 text-ui text-slate-200 outline-none focus:border-accent/55 disabled:opacity-50"
+                className="h-9 w-full rounded-lg border border-[var(--line-input)] bg-[var(--surface-input)] px-2.5 text-ui text-slate-200 outline-none focus:border-accent/55 disabled:opacity-50"
               >
                 {SCOPE_OPTIONS.map((option) => (
                   <option key={option} value={option} className="bg-ink-850">

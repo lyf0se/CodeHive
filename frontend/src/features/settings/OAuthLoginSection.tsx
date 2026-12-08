@@ -562,7 +562,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
             {startDevice.isPending ? t("ai.oauthDeviceStarting") : t("ai.oauthDeviceStart")}
           </Button>
           {deviceStartError ? (
-            <p data-testid="oauth-device-start-error" className="text-[11.5px] text-rose">
+            <p data-testid="oauth-device-start-error" className="text-meta text-rose">
               {t("ai.oauthDeviceStartFailed")} · {deviceStartError}
             </p>
           ) : null}
@@ -587,8 +587,8 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
 
     return (
       <div data-testid="oauth-device-panel" className="space-y-2.5">
-        <div className="rounded-xl border border-line bg-ink-900/55 p-3">
-          <div className="mono-label text-[10px]">{t("ai.oauthDeviceCodeLabel")}</div>
+        <div className="rounded-lg border border-line bg-[var(--surface-hover)] p-3">
+          <div className="mono-label text-micro">{t("ai.oauthDeviceCodeLabel")}</div>
           <div className="mt-1 flex flex-wrap items-center gap-2">
             <span
               data-testid="oauth-user-code"
@@ -600,21 +600,21 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
               type="button"
               data-testid="oauth-copy-code-btn"
               onClick={() => void copyToClipboard(device.start.user_code)}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-line bg-white/[0.04] px-2 py-1 text-[11px] text-slate-300 transition hover:border-accent/40 hover:text-accent"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-line bg-[var(--surface-hover)] px-2 py-1 text-micro text-slate-300 transition hover:border-accent/40 hover:text-accent"
             >
               <Copy className="h-3 w-3" />
               {t("common.copy")}
             </button>
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-            <span className="max-w-full truncate font-mono text-[10.5px] text-slate-400">
+            <span className="max-w-full truncate font-mono text-micro text-slate-400">
               {device.start.verification_uri}
             </span>
             <button
               type="button"
               data-testid="oauth-copy-uri-btn"
               onClick={() => void copyToClipboard(device.start.verification_uri)}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-line bg-white/[0.04] px-2 py-0.5 text-[10.5px] text-slate-300 transition hover:border-accent/40 hover:text-accent"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-line bg-[var(--surface-hover)] px-2 py-0.5 text-micro text-slate-300 transition hover:border-accent/40 hover:text-accent"
             >
               <Copy className="h-2.5 w-2.5" />
               {t("common.copy")}
@@ -625,17 +625,17 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
                 href={verificationUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-[11.5px] font-medium text-accent transition hover:text-accent-soft"
+                className="inline-flex items-center gap-1 text-meta font-medium text-accent transition hover:text-accent-soft"
               >
                 {t("ai.oauthVerificationLink")}
                 <ExternalLink className="h-3 w-3" />
               </a>
             ) : (
-              <span data-testid="oauth-device-invalid-link" className="text-[11.5px] text-rose">
+              <span data-testid="oauth-device-invalid-link" className="text-meta text-rose">
                 {t("ai.oauthInvalidLink")}
               </span>
             )}
-            <span className="text-[10.5px] text-slate-500">
+            <span className="text-micro text-slate-500">
               {t("ai.oauthDeviceExpiresIn", {
                 minutes: Math.max(1, Math.round(normalizeInterval(device.start.expires_in, 900) / 60)),
               })}
@@ -644,7 +644,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
         </div>
 
         {active ? (
-          <div className="flex items-center gap-2 text-[12px] text-slate-400">
+          <div className="flex items-center gap-2 text-meta text-slate-400">
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
             <span>
               {device.phase === "slow_down"
@@ -657,31 +657,31 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
         {device.phase === "authorized" ? (
           <p
             data-testid="oauth-device-authorized"
-            className="inline-flex items-center gap-1.5 text-[12px] font-medium text-mint"
+            className="inline-flex items-center gap-1.5 text-meta font-medium text-mint"
           >
             <Check className="h-3.5 w-3.5" />
             {t("ai.oauthAuthorized")}
           </p>
         ) : null}
         {device.phase === "expired" ? (
-          <p data-testid="oauth-device-expired" className="text-[11.5px] text-rose">
+          <p data-testid="oauth-device-expired" className="text-meta text-rose">
             {t("ai.oauthDeviceExpired")}
             {device.detail ? ` · ${device.detail}` : ""}
           </p>
         ) : null}
         {device.phase === "denied" ? (
-          <p data-testid="oauth-device-denied" className="text-[11.5px] text-rose">
+          <p data-testid="oauth-device-denied" className="text-meta text-rose">
             {t("ai.oauthDeviceDenied")}
             {device.detail ? ` · ${device.detail}` : ""}
           </p>
         ) : null}
         {device.phase === "timeout" ? (
-          <p data-testid="oauth-device-timeout" className="text-[11.5px] text-amber">
+          <p data-testid="oauth-device-timeout" className="text-meta text-amber">
             {t("ai.oauthDeviceTimeout")}
           </p>
         ) : null}
         {device.phase === "error" ? (
-          <p data-testid="oauth-device-poll-error" className="text-[11.5px] text-rose">
+          <p data-testid="oauth-device-poll-error" className="text-meta text-rose">
             {t("ai.oauthPollFailed")}
             {device.detail ? ` · ${device.detail}` : ""}
           </p>
@@ -728,7 +728,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
           ) : null}
         </div>
         {deviceStartError ? (
-          <p data-testid="oauth-device-start-error" className="text-[11.5px] text-rose">
+          <p data-testid="oauth-device-start-error" className="text-meta text-rose">
             {t("ai.oauthDeviceStartFailed")} · {deviceStartError}
           </p>
         ) : null}
@@ -753,7 +753,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
             {startPkce.isPending ? t("ai.oauthPkceStarting") : t("ai.oauthPkceStart")}
           </Button>
           {pkceStartError ? (
-            <p data-testid="oauth-pkce-start-error" className="text-[11.5px] text-rose">
+            <p data-testid="oauth-pkce-start-error" className="text-meta text-rose">
               {t("ai.oauthPkceStartFailed")} · {pkceStartError}
             </p>
           ) : null}
@@ -773,30 +773,30 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
               href={authorizeUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-accent transition hover:text-accent-soft"
+              className="inline-flex items-center gap-1 text-meta font-medium text-accent transition hover:text-accent-soft"
             >
               {t("ai.oauthPkceOpenAuthorize")}
               <ExternalLink className="h-3 w-3" />
             </a>
           ) : (
-            <span data-testid="oauth-pkce-invalid-link" className="text-[11.5px] text-rose">
+            <span data-testid="oauth-pkce-invalid-link" className="text-meta text-rose">
               {t("ai.oauthInvalidLink")}
             </span>
           )}
-          <span className="text-[10.5px] text-slate-500">
+          <span className="text-micro text-slate-500">
             {t("ai.oauthPkceExpiresIn", {
               minutes: Math.max(1, Math.round(normalizeInterval(pkce.start.expires_in, 600) / 60)),
             })}
           </span>
         </div>
         {/* 提示中的“上方链接”指向正上方的授权链接，故链接先于提示渲染。 */}
-        <p className="text-[11.5px] leading-relaxed text-slate-500">{t("ai.oauthPkceHint")}</p>
+        <p className="text-meta leading-relaxed text-slate-500">{t("ai.oauthPkceHint")}</p>
 
         {pkce.authorized ? (
           <div className="flex flex-wrap items-center gap-2">
             <p
               data-testid="oauth-pkce-authorized"
-              className="inline-flex items-center gap-1.5 text-[12px] font-medium text-mint"
+              className="inline-flex items-center gap-1.5 text-meta font-medium text-mint"
             >
               <Check className="h-3.5 w-3.5" />
               {t("ai.oauthAuthorized")}
@@ -812,11 +812,11 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
           </div>
         ) : pkce.invalidated ? (
           <div className="space-y-2">
-            <p data-testid="oauth-pkce-invalidated" className="text-[11.5px] text-rose">
+            <p data-testid="oauth-pkce-invalidated" className="text-meta text-rose">
               {t("ai.oauthPkceExchangeFailed")}
               {exchangePkce.error ? ` · ${errorText(exchangePkce.error)}` : ""}
             </p>
-            <p className="text-[11.5px] leading-relaxed text-slate-500">
+            <p className="text-meta leading-relaxed text-slate-500">
               {t("ai.oauthPkceStateConsumed")}
             </p>
             <div className="flex flex-wrap items-center gap-2">
@@ -859,7 +859,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
                   if (codeError) setCodeError(null);
                 }}
                 placeholder={t("ai.oauthPkceCodePlaceholder")}
-                className="font-mono text-[13px]"
+                className="font-mono text-ui"
                 autoComplete="off"
                 spellCheck={false}
               />
@@ -867,7 +867,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
                 <p
                   data-testid="oauth-pkce-code-error"
                   role="alert"
-                  className="mt-1 text-[11.5px] text-rose"
+                  className="mt-1 text-meta text-rose"
                 >
                   {PKCE_CODE_ERROR_TEXT[locale][codeError]}
                 </p>
@@ -903,17 +903,17 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
   return (
     <section
       data-testid="oauth-login-section"
-      className="space-y-3 rounded-xl border border-accent/20 bg-accent/[0.035] p-3.5"
+      className="space-y-3 rounded-lg border border-accent/20 bg-accent/[0.035] p-3.5"
     >
       <div className="flex items-start gap-2">
         <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/12 text-accent">
           <ShieldCheck className="h-3.5 w-3.5" />
         </span>
         <div className="min-w-0">
-          <div className="text-[13px] font-semibold text-slate-100">
+          <div className="text-ui font-semibold text-slate-100">
             {t("ai.oauthLoginTitle")}
           </div>
-          <p className="mt-0.5 text-[11.5px] leading-relaxed text-slate-500">
+          <p className="mt-0.5 text-meta leading-relaxed text-slate-500">
             {t("ai.oauthLoginHint")}
           </p>
         </div>
@@ -922,10 +922,10 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
       {/* 当前连接状态：只展示 token_hint，不展示明文令牌 */}
       <div
         data-testid="oauth-status"
-        className="rounded-xl border border-line bg-ink-950/45 px-3 py-2.5"
+        className="rounded-lg border border-line bg-[var(--surface-sunken)] px-3 py-2.5"
       >
         <div className="mb-1.5 flex items-center justify-between gap-2">
-          <span className="mono-label text-[10px]">{t("ai.oauthStatusTitle")}</span>
+          <span className="mono-label text-micro">{t("ai.oauthStatusTitle")}</span>
           <button
             type="button"
             data-testid="oauth-status-refresh-btn"
@@ -938,13 +938,13 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
           </button>
         </div>
         {statusQuery.isLoading ? (
-          <span className="text-[11.5px] text-slate-500">{t("ai.oauthStatusLoading")}</span>
+          <span className="text-meta text-slate-500">{t("ai.oauthStatusLoading")}</span>
         ) : statusQuery.isError ? (
-          <span className="text-[11.5px] text-rose">
+          <span className="text-meta text-rose">
             {t("ai.oauthStatusFailed")} · {errorText(statusQuery.error)}
           </span>
         ) : status ? (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11.5px] text-slate-400">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-meta text-slate-400">
             <span
               data-testid="oauth-status-state"
               className={cn(
@@ -999,7 +999,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
       {providersQuery.isLoading ? (
         <div className="skeleton h-10 rounded-lg" />
       ) : providersQuery.isError ? (
-        <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-rose">
+        <div className="flex flex-wrap items-center gap-2 text-meta text-rose">
           <span>
             {t("ai.oauthProvidersFailed")} · {errorText(providersQuery.error)}
           </span>
@@ -1008,7 +1008,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
           </Button>
         </div>
       ) : providers.length === 0 ? (
-        <p className="text-[11.5px] text-slate-500">{t("ai.oauthNoProviders")}</p>
+        <p className="text-meta text-slate-500">{t("ai.oauthNoProviders")}</p>
       ) : (
         <div
           role="group"
@@ -1029,33 +1029,33 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
                 }
                 onClick={() => selectProvider(provider)}
                 className={cn(
-                  "flex cursor-pointer flex-col items-start gap-1 rounded-xl border px-3 py-2 text-left transition",
+                  "flex cursor-pointer flex-col items-start gap-1 rounded-lg border px-3 py-2 text-left transition",
                   active
                     ? "border-accent/55 bg-accent/12 text-slate-100"
-                    : "border-line bg-ink-900/45 text-slate-300 hover:border-line-strong hover:bg-white/[0.04]",
+                    : "border-line bg-[var(--surface-sunken)] text-slate-300 hover:border-line-strong hover:bg-[var(--surface-hover)]",
                   !provider.configured &&
-                    "cursor-not-allowed opacity-45 hover:border-line hover:bg-ink-900/45",
+                    "cursor-not-allowed opacity-45 hover:border-line hover:bg-[var(--surface-sunken)]",
                 )}
               >
                 <span className="flex w-full items-center justify-between gap-1.5">
-                  <span className="truncate text-[12.5px] font-semibold">{provider.label}</span>
+                  <span className="truncate text-ui font-semibold">{provider.label}</span>
                   {provider.configured ? (
                     active ? (
                       <Check className="h-3.5 w-3.5 shrink-0 text-accent" />
                     ) : null
                   ) : (
-                    <span className="shrink-0 rounded border border-amber/30 bg-amber/10 px-1 py-0.5 text-[9.5px] text-amber">
+                    <span className="shrink-0 rounded border border-amber/30 bg-amber/10 px-1 py-0.5 text-micro text-amber">
                       {t("common.notConfigured")}
                     </span>
                   )}
                 </span>
-                <span className="font-mono text-[10px] text-slate-500">
+                <span className="font-mono text-micro text-slate-500">
                   {provider.flow === "device_code"
                     ? t("ai.oauthFlowDevice")
                     : t("ai.oauthFlowPkce")}
                 </span>
                 {!provider.configured ? (
-                  <span className="text-[10px] text-amber">
+                  <span className="text-micro text-amber">
                     {t("ai.oauthProviderUnconfigured")}
                   </span>
                 ) : null}
@@ -1066,15 +1066,15 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
       )}
 
       {selected ? (
-        <div className="space-y-3 rounded-xl border border-line bg-ink-950/45 p-3.5">
+        <div className="space-y-3 rounded-lg border border-line bg-[var(--surface-sunken)] p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[12.5px] font-medium text-slate-200">{selected.label}</span>
-            <span className="rounded border border-line bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+            <span className="text-ui font-medium text-slate-200">{selected.label}</span>
+            <span className="rounded border border-line bg-[var(--surface-hover)] px-1.5 py-0.5 font-mono text-micro text-slate-400">
               {selected.flow === "device_code" ? t("ai.oauthFlowDevice") : t("ai.oauthFlowPkce")}
             </span>
           </div>
           {selected.scopes.length > 0 ? (
-            <p className="font-mono text-[10.5px] text-slate-500">
+            <p className="font-mono text-micro text-slate-500">
               {t("ai.oauthScopes", { scopes: selected.scopes.join(", ") })}
             </p>
           ) : null}

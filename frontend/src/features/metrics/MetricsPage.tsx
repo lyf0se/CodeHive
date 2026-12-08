@@ -89,7 +89,7 @@ export default function MetricsPage() {
 
   const pieColors = [palette.accent, palette.amber, palette.violet, palette.mint, palette.muted];
   const languageData = Object.entries(data?.languages ?? {}).map(([name, value], index) => ({
-    name: languageLabel(name),
+    name: name === "unknown" ? "其他" : languageLabel(name),
     value,
     fill: pieColors[index % pieColors.length],
   }));
@@ -97,18 +97,11 @@ export default function MetricsPage() {
   const successRate = data?.runs.total ? data.runs.completed / data.runs.total : 0;
 
   return (
-    <div className="workbench-dot-grid h-full overflow-y-auto">
-      <div className="mx-auto max-w-[1280px] space-y-4 p-4 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-xl font-semibold tracking-tight text-slate-100">
-              {t("nav.metrics")}
-            </h1>
-            <span className="rounded-md border border-line bg-white/[0.03] px-2 py-0.5 font-mono text-micro text-slate-400">
-              {workspace.name}
-            </span>
-          </div>
-        </div>
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-[1280px] space-y-5 px-6 py-7 sm:px-10 sm:py-9">
+        <h1 className="text-2xl font-semibold tracking-[-0.025em] text-slate-100">
+          {t("nav.metrics")}
+        </h1>
 
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <StatCard
@@ -147,13 +140,13 @@ export default function MetricsPage() {
           <div className="panel p-4 lg:col-span-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="mono-label">{t("me.usageTitle")}</div>
-              <span className="font-mono text-tiny uppercase tracking-wide text-slate-600">
+              <span className="font-mono text-micro text-slate-600">
                 {t("me.usageWindow", { days: usage.data?.days ?? 30 })}
               </span>
             </div>
             <div className="mt-3 grid gap-3 sm:grid-cols-3">
-              <div className="rounded-xl border border-line bg-ink-950/50 p-3">
-                <div className="text-micro uppercase tracking-wide text-slate-500">
+              <div className="rounded-lg border border-line bg-[var(--surface-sunken)] p-3">
+                <div className="text-micro text-slate-500">
                   {t("me.usageIn")}
                 </div>
                 <div className="mt-1 font-mono text-lg font-semibold text-slate-100">
@@ -166,8 +159,8 @@ export default function MetricsPage() {
                   })}
                 </div>
               </div>
-              <div className="rounded-xl border border-line bg-ink-950/50 p-3">
-                <div className="text-micro uppercase tracking-wide text-slate-500">
+              <div className="rounded-lg border border-line bg-[var(--surface-sunken)] p-3">
+                <div className="text-micro text-slate-500">
                   {t("me.usageOut")}
                 </div>
                 <div className="mt-1 font-mono text-lg font-semibold text-slate-100">
@@ -180,8 +173,8 @@ export default function MetricsPage() {
                   })}
                 </div>
               </div>
-              <div className="rounded-xl border border-accent/25 bg-accent/[0.06] p-3">
-                <div className="text-micro uppercase tracking-wide text-accent-soft">
+              <div className="rounded-lg border border-accent/25 bg-accent/[0.06] p-3">
+                <div className="text-micro text-accent-soft">
                   {t("me.usageTotal")}
                 </div>
                 <div className="mt-1 font-mono text-lg font-semibold text-accent">
@@ -201,8 +194,8 @@ export default function MetricsPage() {
                     margin={{ top: 4, right: 8, bottom: 0, left: -18 }}
                   >
                     <CartesianGrid strokeDasharray="3 3" stroke={palette.grid} vertical={false} />
-                    <XAxis dataKey="name" tick={{ fontSize: 10 }} stroke={palette.muted} />
-                    <YAxis tick={{ fontSize: 10 }} stroke={palette.muted} />
+                    <XAxis dataKey="name" tick={{ fontSize: 11 }} stroke={palette.muted} />
+                    <YAxis tick={{ fontSize: 11 }} stroke={palette.muted} />
                     <Tooltip
                       cursor={{ fill: palette.cursor }}
                       contentStyle={{
@@ -231,13 +224,13 @@ export default function MetricsPage() {
                   <CartesianGrid stroke={palette.grid} vertical={false} />
                   <XAxis
                     dataKey="name"
-                    tick={{ fill: palette.tick, fontSize: 10, fontFamily: "JetBrains Mono" }}
+                    tick={{ fill: palette.tick, fontSize: 11 }}
                     axisLine={{ stroke: palette.grid }}
                     tickLine={false}
                   />
                   <YAxis
                     allowDecimals={false}
-                    tick={{ fill: palette.tick, fontSize: 10 }}
+                    tick={{ fill: palette.tick, fontSize: 11 }}
                     axisLine={false}
                     tickLine={false}
                   />
@@ -328,13 +321,13 @@ export default function MetricsPage() {
                 <Link
                   key={run.id}
                   to={`/w/${workspace.id}/runs/${run.id}`}
-                  className="flex items-center gap-3 px-4 py-3 transition hover:bg-white/[0.025]"
+                  className="flex items-center gap-3 px-4 py-3 transition hover:bg-[var(--surface-hover)]"
                 >
                   <StatusBadge status={run.status} />
                   <span className="min-w-0 flex-1 truncate text-ui text-slate-300">
                     {run.goal}
                   </span>
-                  <span className="font-mono text-tiny text-slate-600">
+                  <span className="font-mono text-micro text-slate-600">
                     {timeAgo(run.created_at)}
                   </span>
                 </Link>
@@ -356,26 +349,26 @@ export default function MetricsPage() {
                 return (
                   <div
                     key={benchmark.key}
-                    className="flex items-center gap-2 rounded-lg border border-line bg-white/[0.02] px-2.5 py-2"
+                    className="flex items-center gap-2 rounded-lg border border-line bg-[var(--surface-sunken)] px-2.5 py-2"
                   >
-                    <span className="flex h-5 w-5 items-center justify-center rounded border border-line font-mono text-tiny text-accent/80">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-line font-mono text-micro text-accent">
                       {benchmark.key}
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-meta text-slate-300">{t(benchmark.nameKey)}</div>
-                      <div className="truncate font-mono text-tiny text-slate-600">
+                      <div className="truncate font-mono text-micro text-slate-600">
                         {benchmark.metric}
                       </div>
                     </div>
                     {latest ? (
                       <span className="flex shrink-0 flex-col items-end">
-                        <span className="font-mono text-tiny text-mint">{benchmarkSummary(latest)}</span>
-                        <span className="font-mono text-tiny text-slate-600">
+                        <span className="font-mono text-micro text-mint">{benchmarkSummary(latest)}</span>
+                        <span className="font-mono text-micro text-slate-600">
                           {timeAgo(latest.created_at)}
                         </span>
                       </span>
                     ) : (
-                      <span className="shrink-0 font-mono text-tiny uppercase tracking-wide text-slate-600">
+                      <span className="shrink-0 font-mono text-micro text-slate-600">
                         planned
                       </span>
                     )}
@@ -392,7 +385,7 @@ export default function MetricsPage() {
             {ABLATION_KEYS.map((item) => (
               <span
                 key={item}
-                className="rounded-md border border-line bg-white/[0.025] px-2 py-1 font-mono text-micro text-slate-500"
+                className="rounded-md border border-line bg-[var(--surface-sunken)] px-2 py-1 font-mono text-micro text-slate-500"
               >
                 {t(item)}
               </span>

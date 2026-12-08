@@ -2,131 +2,232 @@
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
+/*
+ * 自托管可变字体（@fontsource-variable 的 latin 子集，OFL-1.1 许可）。
+ * 只声明 latin：界面以中文为主，中文回退到系统字体（PingFang SC / 微软雅黑），
+ * 不为用不到的西里尔、希腊等子集付出下载体积。
+ * 可变字重范围覆盖 100–900，页面里不再需要为字重加载多份字重文件。
+ */
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("/fonts/inter-latin-wght-normal.woff2") format("woff2-variations");
+}
+
+@font-face {
+  font-family: "JetBrains Mono Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url("/fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2-variations");
+}
+
+/*
+ * CodeHive Studio 设计系统 —— 「精密仪器」视觉方向。
+ *
+ * 原则：
+ *  1. 层级只靠「明度台阶 + 1px 发丝线」建立，不用装饰性辉光、渐变与毛玻璃。
+ *  2. 浅色是「冷瓷」（冷调灰白四级台阶），深色是「曜石」（蓝黑四级台阶）。
+ *  3. 正文严格三档字号（ui / meta / micro），下限 11px；代码与路径用等宽族。
+ *  4. 动效只驱动 transform / opacity / color / background / border，时长 120–220ms。
+ *
+ * 颜色槽位语义（深浅两套主题共用同一套类名）：
+ *  --color-ink-950  画布 / 最底层（代码与终端底面）
+ *  --color-ink-900  面板
+ *  --color-ink-850  抬升面（弹层、卡片、悬浮态）
+ *  --color-ink-800  激活 / 选中底
+ *  --color-ink-750  悬浮底
+ *  --color-ink-700  强分隔与禁用态
+ */
 @theme {
-  --color-ink-950: #090c12;
-  --color-ink-900: #0e121a;
-  --color-ink-850: #131823;
-  --color-ink-800: #19202e;
-  --color-ink-750: #202838;
-  --color-ink-700: #2a3447;
-  --color-ink-600: #475569;
+  --color-ink-950: #0a0d13;
+  --color-ink-900: #10141c;
+  --color-ink-850: #161b25;
+  --color-ink-800: #1d2330;
+  --color-ink-750: #252c3b;
+  --color-ink-700: #313a4c;
+  --color-ink-600: #4a556a;
   /* 终端与代码输出底面：暗色深邃，浅色保持柔和中性灰底。 */
-  --color-terminal: #070a0f;
-  --color-line: rgba(148, 163, 184, 0.13);
-  --color-line-strong: rgba(148, 163, 184, 0.25);
-  --color-accent: #38bdf8;
-  --color-accent-soft: #7dd3fc;
-  --color-mint: #34d399;
-  --color-amber: #fbbf24;
-  --color-rose: #fb7185;
-  --color-violet: #a78bfa;
-  --font-sans: "Plus Jakarta Sans", "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
-  /* 语义化字号阶梯：正文 / 辅助 / 标签 / 键帽 / 代码。 */
-  --text-ui: 12px;
-  --text-meta: 11px;
-  --text-micro: 10px;
-  --text-tiny: 9px;
+  --color-terminal: #07090e;
+  --color-line: rgba(148, 163, 184, 0.16);
+  --color-line-strong: rgba(148, 163, 184, 0.3);
+  --color-accent: #3ba7f0;
+  --color-accent-soft: #7cc4f8;
+  --color-mint: #2fbf8f;
+  --color-amber: #f0a92c;
+  --color-rose: #f2647c;
+  --color-violet: #9d86f5;
+  --font-sans: "Inter Variable", "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+  /* 语义化字号阶梯：界面正文 / 辅助信息 / 紧凑标签；代码单独一档。 */
+  --text-ui: 12.5px;
+  --text-meta: 11.5px;
+  --text-micro: 11px;
+  --text-tiny: 11px;
   --text-code: 12.5px;
 }
 
 /*
- * CodeHive Studio 曜石智舱色板（Obsidian Studio / Porcelain Studio）。
- * 默认深色；index.html 内联脚本在首屏绘制前写入 data-theme。
+ * 默认深色（曜石）。index.html 内联脚本在首屏绘制前写入 data-theme，
+ * 因此这里只需要给出深色基准，浅色在下方覆盖。
  */
 :root {
   color-scheme: dark;
   --sidebar-width: 244px;
-  --workbench-bg: #06080d;
-  --surface-highlight: rgba(255, 255, 255, 0.045);
-  --shadow-float: 0 24px 64px -16px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(148, 163, 184, 0.16);
-  --shadow-composer: 0 12px 36px -14px rgba(0, 0, 0, 0.75);
-  --text: #e2e8f0;
-  --muted: #94a3b8;
-  --panel-from: rgba(19, 24, 35, 0.92);
-  --panel-to: rgba(12, 16, 24, 0.96);
-  --grid-line: rgba(148, 163, 184, 0.04);
-  --dot-grid: rgba(148, 163, 184, 0.12);
-  --chart-grid: rgba(148, 163, 184, 0.09);
-  --chart-cursor: rgba(148, 163, 184, 0.05);
-  --chart-tick: #94a3b8;
-  --chart-tooltip: #131823;
-  --chart-border: #2a3447;
-  --scrollbar: rgba(148, 163, 184, 0.22);
-  --scrollbar-hover: rgba(148, 163, 184, 0.42);
-  --shadow-accent: 0 0 24px -6px rgba(56, 189, 248, 0.55);
-  --shadow-panel: 0 36px 100px -28px rgba(0, 0, 0, 0.88);
+
+  /* 画布与表面 */
+  --workbench-bg: #06080c;
+  --surface-highlight: rgba(255, 255, 255, 0.04);
+  --surface-raised: #161b25;
+  --surface-sunken: #0a0d13;
+  /* 输入控件专用底色：深色下与 sunken 相同（比面板深一档，凹陷感清楚） */
+  --surface-input: #0a0d13;
+  --surface-hover: rgba(255, 255, 255, 0.055);
+  --surface-active: rgba(255, 255, 255, 0.09);
+
+  /* 文字四级：主文 / 次要 / 弱化 / 极弱（极弱仅用于分隔符与占位） */
+  --text: #e6ebf2;
+  --text-2: #aab4c3;
+  --text-3: #8d99ac;
+  --text-4: #7d899c;
+  --muted: #8d99ac;
+
+  /* 描边 */
+  --line: rgba(148, 163, 184, 0.16);
+  --line-strong: rgba(148, 163, 184, 0.3);
+  --line-input: rgba(148, 163, 184, 0.22);
+
+  /* 主按钮底色：深色下强调色本身偏亮，白字对比度不足（实测 2.63:1），
+     所以主按钮用独立的深一档蓝，白字可读；浅色下与强调色一致。 */
+  --accent-solid: #1d6fb8;
+  --accent-solid-hover: #2379c6;
+
+  /* 阴影：只给浮层用，面板不投影 */
+  --shadow-float: 0 18px 48px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(148, 163, 184, 0.14);
+  --shadow-composer: 0 10px 28px -14px rgba(0, 0, 0, 0.7);
+  --shadow-panel: 0 28px 80px -24px rgba(0, 0, 0, 0.85);
+  --shadow-accent: 0 0 0 1px color-mix(in srgb, var(--color-accent) 30%, transparent);
+
+  /* 图表 */
+  --grid-line: rgba(148, 163, 184, 0.045);
+  --dot-grid: rgba(148, 163, 184, 0.1);
+  --chart-grid: rgba(148, 163, 184, 0.1);
+  --chart-cursor: rgba(148, 163, 184, 0.06);
+  --chart-tick: #7d899c;
+  --chart-tooltip: #161b25;
+  --chart-border: #313a4c;
+  --scrollbar: rgba(148, 163, 184, 0.2);
+  --scrollbar-hover: rgba(148, 163, 184, 0.4);
+
+  /* Tailwind 灰阶重映射：深色下 500 及以上全部是可读文字色，避免「灰字看不清」 */
   --color-slate-50: #ffffff;
-  --color-slate-100: #f1f5f9;
-  --color-slate-200: #e2e8f0;
-  --color-slate-300: #cbd5e1;
-  --color-slate-400: #94a3b8;
-  --color-slate-500: #7c8b9e;
-  --color-slate-600: #64748b;
-  --color-slate-700: #475569;
-  --color-cyan-300: #7dd3fc;
-  --color-cyan-400: #38bdf8;
+  --color-slate-100: #e6ebf2;
+  --color-slate-200: #c6cfdc;
+  --color-slate-300: #aab4c3;
+  --color-slate-400: #8d99ac;
+  --color-slate-500: #7d899c;
+  --color-slate-600: #7d899c;
+  --color-slate-700: #68748a;
+  --color-slate-800: #313a4c;
+  --color-slate-900: #1d2330;
+  --color-cyan-300: #7cc4f8;
+  --color-cyan-400: #3ba7f0;
+
+  /* 动效 */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 120ms;
+  --dur-base: 160ms;
+  --dur-slow: 220ms;
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --workbench-bg: #eef2f7;
-  --surface-highlight: rgba(255, 255, 255, 0.8);
-  --shadow-float: 0 24px 60px -16px rgba(15, 23, 42, 0.2), 0 0 0 1px rgba(15, 23, 42, 0.08);
-  --shadow-composer: 0 10px 28px -12px rgba(15, 23, 42, 0.12);
-  --color-ink-950: #ffffff;
-  --color-ink-900: #f6f8fb;
+  --workbench-bg: #e9edf2;
+  --surface-highlight: rgba(255, 255, 255, 0.9);
+  --surface-raised: #ffffff;
+  --surface-sunken: #e3e8ee;
+  /* 输入控件专用底色：浅色下用纯白——灰蓝底（#e3e8ee）放在白色面板上会显脏，
+     改为白底 + 稍深的描边来区分「可输入」，不再靠压暗底色。 */
+  --surface-input: #ffffff;
+  --surface-hover: rgba(15, 23, 42, 0.045);
+  --surface-active: rgba(15, 23, 42, 0.075);
+
+  --text: #121a26;
+  --text-2: #3d4a5c;
+  --text-3: #56626f;
+  --text-4: #6b7888;
+  --muted: #56626f;
+
+  --line: #d3dae3;
+  --line-strong: #b8c2cf;
+  /* 输入控件描边：比普通分隔线深一档，白底输入框靠它立住边界 */
+  --line-input: #c2cbd7;
+
+  --accent-solid: #0b74c4;
+  --accent-solid-hover: #0a69b3;
+
+  --shadow-float: 0 18px 44px -14px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(15, 23, 42, 0.07);
+  --shadow-composer: 0 8px 24px -14px rgba(15, 23, 42, 0.16);
+  --shadow-panel: 0 24px 64px -24px rgba(15, 23, 42, 0.26);
+  --shadow-accent: 0 0 0 1px color-mix(in srgb, var(--color-accent) 30%, transparent);
+
+  /* 浅色「冷瓷」四级台阶：画布最暗，抬升面最亮，输入槽比画布再深一档 */
+  --color-ink-950: #e3e8ee;
+  --color-ink-900: #f6f8fa;
   --color-ink-850: #ffffff;
   --color-ink-800: #eef2f6;
-  --color-ink-750: #e5eaf0;
-  --color-ink-700: #cbd5e1;
-  --color-ink-600: #94a3b8;
+  --color-ink-750: #e3e8ee;
+  --color-ink-700: #cbd4de;
+  --color-ink-600: #9aa7b6;
   --color-terminal: #f8fafc;
-  --color-line: #e2e8f0;
-  --color-line-strong: #cbd5e1;
-  --color-accent: #0284c7;
-  --color-accent-soft: #0369a1;
-  --color-mint: #059669;
-  --color-amber: #b45309;
-  --color-rose: #e11d48;
-  --color-violet: #7c3aed;
-  /* 浅色模式下反转白底透明度语义，使 bg-white/5 保持清晰的微灰层次。 */
-  --color-white: #0f172a;
+  --color-line: #d3dae3;
+  --color-line-strong: #b8c2cf;
+  --color-accent: #0b74c4;
+  --color-accent-soft: #0a5f9f;
+  --color-mint: #07704f;
+  --color-amber: #a15c00;
+  --color-rose: #c8254a;
+  --color-violet: #6a3fd6;
+  /*
+   * 浅色下不反转 --color-white：Tailwind v4 的 text-white 同样引用这个变量，
+   * 反转后「强调色底 + 白字」会变成蓝底深字（实测对比度 3.6:1，不合格）。
+   * 浅色的微灰层次改由语义槽 --surface-hover / --surface-active 承担，
+   * 组件里的 bg-white/[0.0x] 已逐步替换为这些语义类。
+   */
   --color-slate-50: #0f172a;
-  --color-slate-100: #0f172a;
-  --color-slate-200: #1e293b;
-  --color-slate-300: #334155;
-  --color-slate-400: #475569;
-  --color-slate-500: #64748b;
-  --color-slate-600: #64748b;
-  --color-slate-700: #94a3b8;
-  --color-cyan-300: #0369a1;
-  --color-cyan-400: #0284c7;
-  --text: #0f172a;
-  --muted: #64748b;
-  --panel-from: rgba(255, 255, 255, 0.96);
-  --panel-to: rgba(248, 250, 252, 0.98);
-  --grid-line: rgba(15, 23, 42, 0.045);
-  --dot-grid: rgba(15, 23, 42, 0.08);
-  --chart-grid: rgba(15, 23, 42, 0.08);
-  --chart-cursor: rgba(15, 23, 42, 0.04);
-  --chart-tick: #64748b;
+  --color-slate-100: #121a26;
+  --color-slate-200: #263245;
+  --color-slate-300: #3d4a5c;
+  --color-slate-400: #5b6879;
+  --color-slate-500: #5b6879;
+  --color-slate-600: #56626f;
+  --color-slate-700: #6b7888;
+  --color-slate-800: #b8c2cf;
+  --color-slate-900: #d3dae3;
+  --color-cyan-300: #0a5f9f;
+  --color-cyan-400: #0b74c4;
+
+  --grid-line: rgba(15, 23, 42, 0.05);
+  --dot-grid: rgba(15, 23, 42, 0.085);
+  --chart-grid: rgba(15, 23, 42, 0.09);
+  --chart-cursor: rgba(15, 23, 42, 0.045);
+  --chart-tick: #5b6879;
   --chart-tooltip: #ffffff;
-  --chart-border: #cbd5e1;
+  --chart-border: #d3dae3;
   --scrollbar: rgba(15, 23, 42, 0.2);
-  --scrollbar-hover: rgba(15, 23, 42, 0.38);
-  --shadow-accent: 0 0 22px -6px rgba(2, 132, 199, 0.38);
-  --shadow-panel: 0 24px 70px -28px rgba(15, 23, 42, 0.24);
+  --scrollbar-hover: rgba(15, 23, 42, 0.36);
 }
 
 /* Type scale presets. The default tokens are "standard"; compact is smaller
    and comfortable matches the earlier readability experiment. */
 :root[data-type-scale="compact"] {
   --root-font-size: 13px;
-  --text-ui: 11px;
-  --text-meta: 10px;
-  --text-micro: 9px;
-  --text-tiny: 8.5px;
+  --text-ui: 12px;
+  --text-meta: 11.5px;
+  --text-micro: 11px;
+  --text-tiny: 11px;
   --text-code: 12px;
 }
 
@@ -136,29 +237,21 @@
 
 :root[data-type-scale="comfortable"] {
   --root-font-size: 17px;
-  --text-ui: 13px;
-  --text-meta: 11.5px;
-  --text-micro: 10.5px;
-  --text-tiny: 9.5px;
+  --text-ui: 13.5px;
+  --text-meta: 12px;
+  --text-micro: 11.5px;
+  --text-tiny: 11.5px;
   --text-code: 13px;
 }
 
 /* The conversation panel stays at standard size even when the workbench uses
    compact density; chat is the main reading surface here. */
 :root[data-type-scale="compact"] .ai-panel {
-  --text-ui: 12px;
-  --text-meta: 11px;
-  --text-micro: 10px;
-  --text-tiny: 9px;
+  --text-ui: 12.5px;
+  --text-meta: 11.5px;
+  --text-micro: 11px;
+  --text-tiny: 11px;
   --text-code: 12.5px;
-}
-
-:root[data-type-scale="compact"] .ai-panel .text-xs {
-  font-size: 11px;
-}
-
-:root[data-type-scale="compact"] .ai-panel .text-sm {
-  font-size: 12.5px;
 }
 
 /*
@@ -183,17 +276,21 @@
 
 /* Lift secondary text one step so muted labels survive a projector. */
 :root[data-presentation="true"] {
-  --muted: #a3adb8;
-  --color-slate-400: #b1bac4;
-  --color-slate-500: #a3adb8;
-  --color-slate-600: #8b949e;
+  --text-2: #c6cfdc;
+  --text-3: #aab4c3;
+  --muted: #aab4c3;
+  --color-slate-400: #aab4c3;
+  --color-slate-500: #aab4c3;
+  --color-slate-600: #8d99ac;
 }
 
 :root[data-presentation="true"][data-theme="light"] {
-  --muted: #4b5563;
-  --color-slate-400: #4b5563;
-  --color-slate-500: #57606a;
-  --color-slate-600: #6e7781;
+  --text-2: #263245;
+  --text-3: #3d4a5c;
+  --muted: #3d4a5c;
+  --color-slate-400: #3d4a5c;
+  --color-slate-500: #4b586a;
+  --color-slate-600: #5b6879;
 }
 
 :root[data-presentation="true"] [data-presentation-hide] {
@@ -208,8 +305,7 @@
   padding: 3px;
   border: 1px solid color-mix(in srgb, var(--color-accent) 42%, transparent);
   border-radius: 9px;
-  background: color-mix(in srgb, var(--color-ink-850) 94%, transparent);
-  backdrop-filter: blur(12px);
+  background: var(--color-ink-850);
   box-shadow: var(--shadow-float);
   pointer-events: auto;
   z-index: 10;
@@ -219,7 +315,7 @@
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--color-slate-300);
+  color: var(--text-2);
   font-family: var(--font-sans);
   font-size: var(--text-micro);
   font-weight: 500;
@@ -227,7 +323,7 @@
   padding: 3px 8px;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
 .codehive-diff-action:hover {
@@ -265,7 +361,7 @@ body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   overflow: hidden;
-  transition: background-color 180ms ease, color 180ms ease;
+  transition: background-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out);
 }
 
 ::selection {
@@ -291,23 +387,24 @@ body {
   background: var(--scrollbar-hover);
 }
 
+/* 面板：纯色底 + 1px 描边 + 顶部 1px 高光。不用渐变与毛玻璃。 */
 @utility panel {
   border-radius: 12px;
   border: 1px solid var(--color-line);
-  background: linear-gradient(180deg, var(--panel-from), var(--panel-to));
+  background: var(--color-ink-900);
   box-shadow: inset 0 1px 0 0 var(--surface-highlight);
-  backdrop-filter: blur(14px);
 }
 
+/* 工作区空态底纹：极淡点阵，只在主区空白处出现 */
 @utility workbench-dot-grid {
   background-image: radial-gradient(var(--dot-grid) 1px, transparent 1px);
-  background-size: 20px 20px;
+  background-size: 22px 22px;
 }
 
+/* 浮层：弹层、命令面板、下拉菜单专用 */
 @utility float-surface {
-  background: color-mix(in srgb, var(--color-ink-850) 94%, transparent);
-  backdrop-filter: blur(18px);
-  box-shadow: var(--shadow-float), inset 0 1px 0 0 var(--surface-highlight);
+  background: var(--color-ink-850);
+  box-shadow: var(--shadow-float);
 }
 
 @keyframes popover-in {
@@ -322,7 +419,7 @@ body {
 }
 
 .popover-enter {
-  animation: popover-in 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: popover-in 150ms var(--ease-out);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -332,24 +429,22 @@ body {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
-@utility panel-hover {
-  transition: border-color 160ms ease, transform 160ms ease, background 160ms ease;
-}
-
+/* 分组标签：句首大写、不加宽字距，用字重与弱化色区分层级 */
 @utility mono-label {
-  font-family: var(--font-mono);
   font-size: var(--text-micro);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--muted);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--text-3);
 }
 
 /* 等宽数字：统计、行号、耗时和计数在刷新时不会左右跳动。 */
 .font-mono,
-.mono-label {
+.mono-label,
+.tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
@@ -390,7 +485,6 @@ body {
   vertical-align: -0.16em;
   border-radius: 999px;
   background: var(--color-accent);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--color-accent) 60%, transparent);
   animation: caret-breath 1.1s ease-in-out infinite;
 }
 
@@ -475,7 +569,7 @@ body {
   margin: 0.9em 0 0.35em;
   font-weight: 600;
   line-height: 1.4;
-  color: var(--color-slate-100);
+  color: var(--text);
 }
 
 .md h1 {
@@ -518,7 +612,7 @@ body {
 
 .md strong {
   font-weight: 600;
-  color: var(--color-slate-100);
+  color: var(--text);
 }
 
 .md em {
@@ -553,13 +647,12 @@ body {
   border-bottom: 1px solid var(--color-line);
   background: color-mix(in srgb, var(--color-white) 3%, transparent);
   font-family: var(--font-mono);
-  font-size: var(--text-tiny);
-  color: var(--color-slate-400);
+  font-size: var(--text-micro);
+  color: var(--text-3);
 }
 
 .md-code-lang {
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0.04em;
   font-weight: 500;
 }
 
@@ -570,15 +663,15 @@ body {
   padding: 0.1em 0.45em;
   font-family: inherit;
   font-size: inherit;
-  color: var(--color-slate-400);
+  color: var(--text-3);
   cursor: pointer;
-  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+  transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
 .md-code-copy:hover {
   border-color: var(--color-line-strong);
   background: color-mix(in srgb, var(--color-white) 5%, transparent);
-  color: var(--color-slate-100);
+  color: var(--text);
 }
 
 .md-code-copy[data-copied="true"] {
@@ -595,13 +688,68 @@ body {
   overflow-x: auto;
 }
 
-.md pre {
+/* 裸 pre（无语言标记的缩进代码块）：自带边框与底色 */
+.md > pre,
+.md .md-chunk > pre {
   margin: 0.5em 0;
   padding: 0.55em 0.7em;
   border: 1px solid var(--color-line);
   border-radius: 8px;
   background: var(--color-terminal);
   overflow-x: auto;
+}
+
+/*
+ * 代码横向溢出提示：AI 面板只有 300–700px 宽，长行代码必然超出容器。
+ * 滚动条在代码块底部，常被输入区挡住，用户会以为内容被截断。
+ * 所以在右缘加一条固定渐隐边，明确传达「右边还有内容」；
+ * 滚动条本身也加粗，滚到头时渐隐边由脚本撤掉。
+ */
+.md-code-block {
+  position: relative;
+}
+
+.md-code-block::after {
+  content: "";
+  position: absolute;
+  top: 2.2em;
+  right: 0;
+  bottom: 0;
+  width: 28px;
+  pointer-events: none;
+  background: linear-gradient(to right, transparent, var(--color-terminal) 85%);
+  opacity: 0;
+  transition: opacity var(--dur-base) var(--ease-out);
+}
+
+.md-code-block[data-overflow="true"]::after {
+  opacity: 1;
+}
+
+.md-code-block[data-overflow="false"]::after {
+  opacity: 0;
+}
+
+.md-code-block pre,
+.md > pre,
+.md .md-chunk > pre {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-hover) transparent;
+}
+
+.md-code-block pre::-webkit-scrollbar,
+.md > pre::-webkit-scrollbar,
+.md .md-chunk > pre::-webkit-scrollbar {
+  height: 10px;
+}
+
+.md-code-block pre::-webkit-scrollbar-thumb,
+.md > pre::-webkit-scrollbar-thumb,
+.md .md-chunk > pre::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-hover);
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: 999px;
 }
 
 .md pre code {
@@ -628,9 +776,9 @@ body {
   border: 1px solid var(--color-line);
   border-radius: 6px;
   background: var(--color-ink-900);
-  color: var(--color-slate-500);
+  color: var(--text-3);
   opacity: 0;
-  transition: opacity 140ms ease, color 140ms ease, border-color 140ms ease;
+  transition: opacity var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
 .md .mermaid-wrap:hover .mermaid-expand,
@@ -639,7 +787,7 @@ body {
 }
 
 .md .mermaid-expand:hover {
-  color: var(--color-slate-200);
+  color: var(--text);
   border-color: var(--color-line-strong);
 }
 
@@ -669,7 +817,7 @@ body {
   overflow-wrap: anywhere;
   font-family: var(--font-mono);
   font-size: 0.9em;
-  color: var(--color-slate-400);
+  color: var(--text-3);
   text-align: left;
 }
 
@@ -677,7 +825,7 @@ body {
   margin: 0.5em 0;
   padding-left: 0.7em;
   border-left: 2px solid var(--color-line-strong);
-  color: var(--color-slate-400);
+  color: var(--text-3);
 }
 
 .md a {
@@ -716,12 +864,6 @@ body {
     linear-gradient(var(--grid-line) 1px, transparent 1px),
     linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
   background-size: 32px 32px;
-}
-
-@utility glow-accent {
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--color-accent) 24%, transparent),
-    0 0 32px -8px color-mix(in srgb, var(--color-accent) 42%, transparent);
 }
 
 @utility text-balance {

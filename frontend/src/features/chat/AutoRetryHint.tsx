@@ -29,9 +29,9 @@ export function AutoRetryHint({
       <div
         role="status"
         aria-live="polite"
-        className="flex shrink-0 items-center gap-1.5 border-b border-line bg-ink-900/60 px-3 py-1 text-micro text-slate-400"
+        className="flex shrink-0 items-center gap-1.5 border-b border-line bg-[var(--surface-hover)] px-3 py-1 text-micro text-slate-400"
       >
-        <Loader2 className="h-3 w-3 animate-spin text-amber-400" />
+        <Loader2 className="h-3 w-3 animate-spin text-amber" />
         <span>
           {t("chat.autoRetryRunning", { attempt: autoRetry.attempt, max })}
           {delay ? ` ${t("chat.autoRetryDelay", { seconds: delay })}` : ""}
@@ -50,13 +50,13 @@ export function AutoRetryHint({
   const iconColor = succeeded
     ? "text-mint"
     : autoRetry.status === "failed"
-      ? "text-red-400"
+      ? "text-rose"
       : "text-slate-400";
   return (
     <div
       role="status"
       aria-live="polite"
-      className="flex shrink-0 items-center gap-1.5 border-b border-line bg-ink-900/60 px-3 py-1 text-micro text-slate-400"
+      className="flex shrink-0 items-center gap-1.5 border-b border-line bg-[var(--surface-hover)] px-3 py-1 text-micro text-slate-400"
     >
       <RotateCcw className={`h-3 w-3 ${iconColor}`} />
       <span>{label}</span>

@@ -29,7 +29,10 @@ const PAGES: {
   { key: "metrics", path: "metrics", icon: BarChart3, labelKey: "nav.metrics" },
 ];
 
-/** 左侧主活动轨：高亮项带 2px 左侧垂直强调指示条与柔和底色。 */
+/**
+ * 左侧主活动轨：当前视图用「左侧 2px 指示条 + 主文字色」标识，
+ * 其余项保持弱化色，不加底色与描边，避免整轨出现多个竞争焦点。
+ */
 export function ActivityBar({
   workspaceId,
   activeView,
@@ -58,12 +61,15 @@ export function ActivityBar({
 
   const itemClass = (active: boolean) =>
     cn(
-      "relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition hover:bg-white/[0.06] hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45",
-      active && "bg-accent/12 text-accent-soft shadow-[inset_0_1px_0_0_var(--surface-highlight)]",
+      "relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-md transition-colors duration-150 hover:bg-[var(--surface-hover)] hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45",
+      active ? "text-slate-100" : "text-slate-500",
     );
 
   return (
-    <nav className="flex w-12 shrink-0 flex-col items-center gap-1 rounded-xl border border-line bg-ink-900/55 py-2 shadow-[inset_0_1px_0_0_var(--surface-highlight)]">
+    <nav
+      aria-label={t("nav.explorer")}
+      className="flex w-11 shrink-0 flex-col items-center gap-1 border-r border-line py-2"
+    >
       {VIEWS.map((item) => {
         const active = activeView === item.view && sideOpen;
         return (
@@ -82,12 +88,12 @@ export function ActivityBar({
                 className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r-full bg-accent"
               />
             ) : null}
-            <item.icon className="h-[17px] w-[17px]" />
+            <item.icon className="h-[18px] w-[18px]" />
           </button>
         );
       })}
 
-      <div className="my-1.5 h-px w-6 bg-line" />
+      <div className="my-1.5 h-px w-5 bg-line" />
 
       {PAGES.map((item) => {
         const active = segment === item.path;
@@ -110,7 +116,7 @@ export function ActivityBar({
                 className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r-full bg-accent"
               />
             ) : null}
-            <item.icon className="h-[17px] w-[17px]" />
+            <item.icon className="h-[18px] w-[18px]" />
           </button>
         );
       })}
@@ -125,7 +131,7 @@ export function ActivityBar({
           onClick={() => openSettings("general")}
           className={cn(itemClass(false), !workspaceId && "cursor-not-allowed opacity-40")}
         >
-          <Settings className="h-[17px] w-[17px]" />
+          <Settings className="h-[18px] w-[18px]" />
         </button>
       </div>
     </nav>

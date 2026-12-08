@@ -122,12 +122,12 @@ function ToggleSwitch({
       }}
       className={cn(
         "relative h-5 w-9 shrink-0 cursor-pointer rounded-full border transition disabled:cursor-not-allowed disabled:opacity-50",
-        checked ? "border-accent/60 bg-accent/85" : "border-line bg-white/[0.08]",
+        checked ? "border-accent/60 bg-accent/85" : "border-line bg-[var(--surface-active)]",
       )}
     >
       <span
         className={cn(
-          "absolute top-[2px] h-3.5 w-3.5 rounded-full bg-white shadow transition-all",
+          "absolute top-[2px] h-3.5 w-3.5 rounded-full bg-white shadow transition-[color,background-color,border-color,transform,opacity]",
           checked ? "left-[17px]" : "left-[2px]",
         )}
       />
@@ -387,7 +387,7 @@ export function McpSection({
                   key={preset.id}
                   type="button"
                   onClick={() => applyPresetInEditor(preset)}
-                  className="cursor-pointer rounded-md border border-line bg-white/[0.03] px-2 py-1 font-mono text-[11px] text-slate-300 transition hover:border-accent/40 hover:bg-accent/[0.08] hover:text-accent-soft"
+                  className="cursor-pointer rounded-md border border-line bg-[var(--surface-sunken)] px-2 py-1 font-mono text-micro text-slate-300 transition hover:border-accent/40 hover:bg-accent/[0.08] hover:text-accent-soft"
                 >
                   {preset.label}
                 </button>
@@ -417,13 +417,13 @@ export function McpSection({
               <div
                 role="group"
                 aria-label={t("set.mcpTransport")}
-                className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-ink-950/60 p-1"
+                className="grid grid-cols-2 gap-1 rounded-lg border border-line bg-[var(--surface-sunken)] p-1"
               >
                 <button
                   type="button"
                   onClick={() => setTransport("stdio")}
                   className={cn(
-                    "flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-[12px] font-medium transition",
+                    "flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-meta font-medium transition",
                     transport === "stdio"
                       ? "bg-accent/18 text-accent-soft shadow-xs"
                       : "text-slate-400 hover:text-slate-200",
@@ -436,7 +436,7 @@ export function McpSection({
                   type="button"
                   onClick={() => setTransport("http")}
                   className={cn(
-                    "flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-[12px] font-medium transition",
+                    "flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-meta font-medium transition",
                     transport === "http"
                       ? "bg-accent/18 text-accent-soft shadow-xs"
                       : "text-slate-400 hover:text-slate-200",
@@ -450,7 +450,7 @@ export function McpSection({
           </div>
 
           {/* 按传输协议自适应输入字段 */}
-          <div className="space-y-3 rounded-xl border border-line bg-ink-950/40 p-4">
+          <div className="space-y-3 rounded-lg border border-line bg-[var(--surface-sunken)] p-4">
             {transport === "stdio" ? (
               <div className="grid gap-3 sm:grid-cols-[180px_minmax(0,1fr)]">
                 <div>
@@ -496,11 +496,11 @@ export function McpSection({
           </div>
 
           {/* 结构化环境变量键值对 */}
-          <div className="space-y-2.5 rounded-xl border border-line bg-ink-950/40 p-4">
+          <div className="space-y-2.5 rounded-lg border border-line bg-[var(--surface-sunken)] p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <KeyRound className="h-3.5 w-3.5 text-accent" />
-                <span className="text-[12.5px] font-medium text-slate-200">
+                <span className="text-ui font-medium text-slate-200">
                   {t("set.mcpEnvKeys")}
                 </span>
               </div>
@@ -521,7 +521,7 @@ export function McpSection({
                 {editingServer.env_keys.map((keyName) => (
                   <Badge key={keyName}>{keyName}</Badge>
                 ))}
-                <span className="text-tiny text-slate-500">{t("set.mcpEnvKeep")}</span>
+                <span className="text-micro text-slate-500">{t("set.mcpEnvKeep")}</span>
               </div>
             ) : null}
 
@@ -639,15 +639,15 @@ export function McpSection({
         <div className="flex items-center gap-2">
           <Plug className="h-4 w-4 text-accent" />
           <span className="mono-label">{t("set.nav.mcp")}</span>
-          <span className="rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+          <span className="rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-micro text-slate-400">
             {servers.length}
           </span>
           {servers.length > 0 ? (
             <>
-              <span className="rounded border border-mint/25 bg-mint/10 px-1.5 py-0.5 font-mono text-[10px] text-mint">
+              <span className="rounded border border-mint/25 bg-mint/10 px-1.5 py-0.5 font-mono text-micro text-mint">
                 {enabledCount} 启用
               </span>
-              <span className="rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+              <span className="rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-micro text-slate-400">
                 {totalTools} {t("set.mcpTools")}
               </span>
             </>
@@ -656,7 +656,7 @@ export function McpSection({
 
         {servers.length > 0 ? (
           <>
-            <div className="flex items-center rounded-lg border border-line bg-ink-950/60 p-0.5">
+            <div className="flex items-center rounded-lg border border-line bg-[var(--surface-sunken)] p-0.5">
               {(
                 [
                   { key: "all", label: "全部" },
@@ -687,7 +687,7 @@ export function McpSection({
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder="搜索名称或工具…"
-                className="h-8 w-full rounded-lg border border-line bg-ink-950/60 pl-8 pr-7 text-meta text-slate-200 placeholder:text-slate-500 focus:border-accent/50 focus:outline-none"
+                className="h-8 w-full rounded-lg border border-[var(--line-input)] bg-[var(--surface-input)] pl-8 pr-7 text-meta text-slate-200 placeholder:text-slate-500 focus:border-accent/50 focus:outline-none"
               />
               {query ? (
                 <button
@@ -732,18 +732,18 @@ export function McpSection({
                 key={preset.id}
                 type="button"
                 onClick={() => openCreate(preset)}
-                className="group flex cursor-pointer flex-col gap-2 rounded-xl border border-line bg-ink-900/55 p-4 text-left transition hover:border-accent/40 hover:bg-ink-900"
+                className="group flex cursor-pointer flex-col gap-2 rounded-lg border border-line bg-[var(--surface-hover)] p-4 text-left transition hover:border-accent/40 hover:bg-ink-900"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-line bg-ink-950/60 text-accent">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-line bg-[var(--surface-sunken)] text-accent">
                       {preset.transport === "stdio" ? (
                         <Terminal className="h-3.5 w-3.5" />
                       ) : (
                         <Globe className="h-3.5 w-3.5" />
                       )}
                     </span>
-                    <span className="text-[13px] font-semibold text-slate-100 group-hover:text-accent-soft">
+                    <span className="text-ui font-semibold text-slate-100 group-hover:text-accent-soft">
                       {preset.label}
                     </span>
                   </div>
@@ -787,7 +787,7 @@ export function McpSection({
             return (
               <div
                 key={server.name}
-                className="flex flex-col rounded-xl border border-line bg-ink-900/65 p-4 transition hover:border-line-strong"
+                className="flex flex-col rounded-lg border border-line bg-[var(--surface-hover)] p-4 transition hover:border-line-strong"
               >
                 {/* 头部：状态点 + 名称 + 协议 + 即时启停 + 编辑/删除 */}
                 <div className="flex items-center gap-2">
@@ -839,7 +839,7 @@ export function McpSection({
                     type="button"
                     onClick={() => void copyEndpoint(server.name, endpoint)}
                     title={isCopied ? t("common.copied") : t("common.copy")}
-                    className="shrink-0 cursor-pointer rounded p-0.5 text-slate-400 transition hover:bg-white/[0.06] hover:text-slate-100"
+                    className="shrink-0 cursor-pointer rounded p-0.5 text-slate-400 transition hover:bg-[var(--surface-active)] hover:text-slate-100"
                   >
                     {isCopied ? (
                       <Check className="h-3 w-3 text-mint" />
@@ -870,7 +870,7 @@ export function McpSection({
                 {/* 工具发现区 */}
                 <div className="mt-2.5 border-t border-line/60 pt-2.5">
                   <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-wider text-slate-500">
+                    <span className="inline-flex items-center gap-1 font-mono text-micro text-slate-500">
                       <Wrench className="h-2.5 w-2.5" />
                       {t("set.mcpTools")}
                       {server.tools.length > 0 ? ` · ${server.tools.length}` : ""}
@@ -884,7 +884,7 @@ export function McpSection({
                             [server.name]: !prev[server.name],
                           }))
                         }
-                        className="cursor-pointer font-mono text-[10px] text-accent hover:underline"
+                        className="cursor-pointer font-mono text-micro text-accent hover:underline"
                       >
                         {expanded ? "收起" : `+${hiddenToolCount}`}
                       </button>
@@ -896,19 +896,19 @@ export function McpSection({
                         <span
                           key={tool.name}
                           title={tool.description || tool.name}
-                          className="inline-flex items-center rounded-md border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[11px] text-slate-300"
+                          className="inline-flex items-center rounded-md border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-micro text-slate-300"
                         >
                           {tool.name}
                         </span>
                       ))
                     ) : (
-                      <span className="text-tiny text-slate-500">{t("set.mcpNoTools")}</span>
+                      <span className="text-micro text-slate-500">{t("set.mcpNoTools")}</span>
                     )}
                   </div>
                 </div>
 
                 {server.error ? (
-                  <p className="mt-2 rounded-md border border-rose/25 bg-rose/10 px-2.5 py-1.5 text-tiny text-rose">
+                  <p className="mt-2 rounded-md border border-rose/25 bg-rose/10 px-2.5 py-1.5 text-micro text-rose">
                     {server.error}
                   </p>
                 ) : null}

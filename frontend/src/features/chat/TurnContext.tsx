@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   Activity,
+  Boxes,
   ChevronDown,
   ChevronRight,
   FileDiff,
@@ -78,13 +79,13 @@ export function PlanStrip({
         onClick={onToggle}
         aria-expanded={open}
         aria-label={t("chat.planToggle")}
-        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left transition hover:bg-white/[0.03]"
+        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left transition hover:bg-[var(--surface-hover)]"
       >
         <ListChecks className="h-3 w-3 shrink-0 text-accent" />
-        <span className="font-mono text-tiny uppercase tracking-[0.12em] text-slate-500">
+        <span className="font-mono text-micro text-slate-500">
           {t("chat.plan")}
         </span>
-        <span className="font-mono text-tiny text-slate-300">
+        <span className="font-mono text-micro text-slate-300">
           {completed}/{todos.length}
         </span>
         <span className="min-w-0 flex-1 truncate text-micro text-slate-500">
@@ -97,9 +98,9 @@ export function PlanStrip({
           )}
         />
       </button>
-      <div className="h-0.5 w-full bg-white/[0.04]">
+      <div className="h-0.5 w-full bg-[var(--surface-hover)]">
         <div
-          className={cn("h-full transition-all", done ? "bg-mint" : "bg-accent")}
+          className={cn("h-full transition-[color,background-color,border-color,transform,opacity]", done ? "bg-mint" : "bg-accent")}
           style={{ width: `${percent}%` }}
         />
       </div>
@@ -118,9 +119,7 @@ export function PlanStrip({
               />
               <span
                 className={cn(
-                  item.status === "completed"
-                    ? "text-slate-600 line-through"
-                    : "text-slate-300",
+                  item.status === "completed" ? "text-slate-500" : "text-slate-300",
                 )}
               >
                 {item.content}
@@ -145,7 +144,7 @@ function RuntimeChip({
   return (
     <span
       title={label}
-      className="inline-flex items-center gap-0.5 rounded border border-line bg-white/[0.02] px-1 py-0.5 font-mono text-tiny text-slate-500"
+      className="inline-flex items-center gap-0.5 rounded border border-line bg-[var(--surface-sunken)] px-1 py-0.5 font-mono text-micro text-slate-500"
     >
       <Icon className="h-2.5 w-2.5" />
       {count}
@@ -226,7 +225,7 @@ function ChangeChips({
             type="button"
             title={`${status} · ${change.path}`}
             onClick={() => onOpen(change)}
-            className="inline-flex max-w-full items-center gap-1 rounded border border-line bg-white/[0.02] px-1.5 py-0.5 font-mono text-tiny text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
+            className="inline-flex max-w-full items-center gap-1 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-micro text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
           >
             <span className={cn("shrink-0", tone)}>{status}</span>
             <span className="truncate">{change.path}</span>
@@ -234,7 +233,7 @@ function ChangeChips({
         );
       })}
       {changes.length > limit ? (
-        <span className="shrink-0 px-1 py-0.5 font-mono text-tiny text-slate-600">
+        <span className="shrink-0 px-1 py-0.5 font-mono text-micro text-slate-600">
           +{changes.length - limit}
         </span>
       ) : null}
@@ -264,20 +263,23 @@ export function StatusPopover({
   onOpenTests: () => void;
 }) {
   const { t } = useI18n();
-  const [changesOpen, setChangesOpen] = useState(true);
-  const [runtimeOpen, setRuntimeOpen] = useState(true);
   const runtime = summarizeRuntime(steps, tests, servers);
   const hasRuntime =
     runtime.subagents.length > 0 ||
     runtime.activityCount > 0 ||
-    runtime.mcpServers.length > 0;
+    runtime.mcpServers.length > 0 ||
+    runtime.toolNames.length > 0;
+  // 有数据才默认展开：空态区块展开只会占掉面板上方三分之一的高度，
+  // 把对话内容挤下去，而它此时只说了一句「没有」。
+  const [changesOpen, setChangesOpen] = useState(changes.length > 0);
+  const [runtimeOpen, setRuntimeOpen] = useState(hasRuntime);
 
   return (
     <div
       data-testid="status-popover"
-      className="float-surface popover-enter absolute inset-x-2 top-9 z-20 max-h-[min(70vh,520px)] overflow-y-auto rounded-xl border border-line-strong p-1.5"
+      className="float-surface popover-enter absolute inset-x-2 top-9 z-20 max-h-[min(60vh,400px)] overflow-y-auto rounded-lg border border-line-strong p-1.5"
     >
-      <section className="rounded-lg border border-line bg-white/[0.02]">
+      <section className="rounded-lg border border-line bg-[var(--surface-sunken)]">
         <button
           type="button"
           aria-expanded={changesOpen}
@@ -290,13 +292,13 @@ export function StatusPopover({
             {t("chat.workspaceChanges", { count: changes.length })}
           </span>
           {branch ? (
-            <span className="ml-auto min-w-0 truncate font-mono text-tiny text-slate-600">
+            <span className="ml-auto min-w-0 truncate font-mono text-micro text-slate-500">
               {branch}
             </span>
           ) : null}
           <ChevronDown
             className={cn(
-              "h-3 w-3 shrink-0 text-slate-600 transition-transform",
+              "h-3 w-3 shrink-0 text-slate-500 transition-transform",
               !changesOpen && "-rotate-90",
             )}
           />
@@ -306,7 +308,7 @@ export function StatusPopover({
             {changes.length ? (
               <ChangeChips changes={changes} onOpen={onOpenChange} />
             ) : (
-              <p className="px-1 py-1 text-micro text-slate-600">
+              <p className="px-1 py-1 text-micro text-slate-500">
                 {t("chat.noChanges")}
               </p>
             )}
@@ -314,7 +316,7 @@ export function StatusPopover({
         ) : null}
       </section>
 
-      <section className="mt-1.5 rounded-lg border border-line bg-white/[0.02]">
+      <section className="mt-1.5 rounded-lg border border-line bg-[var(--surface-sunken)]">
         <button
           type="button"
           aria-expanded={runtimeOpen}
@@ -350,7 +352,7 @@ export function StatusPopover({
             ) : null}
             {runtime.toolNames.length ? (
               <RuntimeChip
-                icon={Wrench}
+                icon={Boxes}
                 count={runtime.toolNames.length}
                 label={t("runtime.tools")}
               />
@@ -358,7 +360,7 @@ export function StatusPopover({
           </span>
           <ChevronDown
             className={cn(
-              "ml-auto h-3 w-3 shrink-0 text-slate-600 transition-transform",
+              "ml-auto h-3 w-3 shrink-0 text-slate-500 transition-transform",
               !runtimeOpen && "-rotate-90",
             )}
           />
@@ -382,7 +384,7 @@ export function StatusPopover({
                     <span className="min-w-0 flex-1 truncate">
                       {stepText(step)}
                     </span>
-                    <span className="shrink-0 font-mono text-tiny text-slate-600">
+                    <span className="shrink-0 font-mono text-micro text-slate-500">
                       {step.status}
                     </span>
                   </div>
@@ -407,7 +409,7 @@ export function StatusPopover({
                     <span className="min-w-0 flex-1 truncate">
                       {stepText(step)}
                     </span>
-                    <span className="shrink-0 font-mono text-tiny text-slate-600">
+                    <span className="shrink-0 font-mono text-micro text-slate-500">
                       {step.status}
                     </span>
                   </div>
@@ -427,7 +429,7 @@ export function StatusPopover({
                     <span className="min-w-0 flex-1 truncate">
                       {test.command || t("nav.tests")}
                     </span>
-                    <span className="shrink-0 font-mono text-tiny text-slate-600">
+                    <span className="shrink-0 font-mono text-micro text-slate-500">
                       {test.status}
                     </span>
                   </button>
@@ -445,7 +447,7 @@ export function StatusPopover({
                   >
                     <Wrench className="h-2.5 w-2.5 shrink-0 text-slate-500" />
                     <span className="min-w-0 flex-1 truncate">{server.name}</span>
-                    <span className="shrink-0 font-mono text-tiny text-slate-600">
+                    <span className="shrink-0 font-mono text-micro tabular-nums text-slate-500">
                       {server.tools.length}
                     </span>
                   </div>
@@ -460,7 +462,7 @@ export function StatusPopover({
                   {runtime.toolNames.map((tool) => (
                     <span
                       key={tool}
-                      className="rounded border border-line bg-white/[0.02] px-1 py-0.5 font-mono text-tiny text-slate-500"
+                      className="rounded border border-line bg-[var(--surface-sunken)] px-1 py-0.5 font-mono text-micro text-slate-500"
                     >
                       {tool}
                     </span>
@@ -470,7 +472,7 @@ export function StatusPopover({
             ) : null}
 
             {!hasRuntime ? (
-              <p className="px-1 py-1 text-micro text-slate-600">
+              <p className="px-1 py-1 text-micro text-slate-500">
                 {t("runtime.empty")}
               </p>
             ) : null}

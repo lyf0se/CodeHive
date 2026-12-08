@@ -103,7 +103,10 @@ class LLMProfileView(BaseModel):
     supported_thinking_levels: list[str] = Field(default_factory=lambda: ["off"])
     input_modalities: list[str] = Field(default_factory=lambda: ["text"])
     supports_vision: bool = False
-    pricing: dict[str, float] | None = None
+    # 定价是结构化对象：单价为数字，但还含 tiers(数组)、
+    # service_tier_multipliers(对象)、cache_write_1h_per_token(null)。
+    # 声明成 dict[str, float] 会让含这些键的模型整条校验失败（/api/ai/registry 500）。
+    pricing: dict[str, Any] | None = None
 
 
 class LLMConfigView(BaseModel):
@@ -127,7 +130,10 @@ class LLMConfigView(BaseModel):
     supported_thinking_levels: list[str] = Field(default_factory=lambda: ["off"])
     input_modalities: list[str] = Field(default_factory=lambda: ["text"])
     supports_vision: bool = False
-    pricing: dict[str, float] | None = None
+    # 定价是结构化对象：单价为数字，但还含 tiers(数组)、
+    # service_tier_multipliers(对象)、cache_write_1h_per_token(null)。
+    # 声明成 dict[str, float] 会让含这些键的模型整条校验失败（/api/ai/registry 500）。
+    pricing: dict[str, Any] | None = None
     role_models: dict[str, str] = Field(default_factory=dict)
     # 审计 #28：按请求原因的模型路由与降级配置（可解释性只读字段）。
     model_route_rules: dict[str, str] = Field(default_factory=dict)
@@ -408,7 +414,10 @@ class ModelFetchItem(BaseModel):
     is_reasoning: bool | None = None
     reasoning_levels: list[str] | None = None
     input_modalities: list[str] | None = None
-    pricing: dict[str, float] | None = None
+    # 定价是结构化对象：单价为数字，但还含 tiers(数组)、
+    # service_tier_multipliers(对象)、cache_write_1h_per_token(null)。
+    # 声明成 dict[str, float] 会让含这些键的模型整条校验失败（/api/ai/registry 500）。
+    pricing: dict[str, Any] | None = None
     # Prompt Cache 生命周期（秒）：上游/预设未提供时为 None。
     prompt_cache_ttl_short_s: int | None = None
     prompt_cache_ttl_long_s: int | None = None
@@ -560,7 +569,10 @@ class RegisteredModelView(BaseModel):
     supported_thinking_levels: list[str] = Field(default_factory=lambda: ["off"])
     input_modalities: list[str] = Field(default_factory=lambda: ["text"])
     supports_vision: bool = False
-    pricing: dict[str, float] | None = None
+    # 定价是结构化对象：单价为数字，但还含 tiers(数组)、
+    # service_tier_multipliers(对象)、cache_write_1h_per_token(null)。
+    # 声明成 dict[str, float] 会让含这些键的模型整条校验失败（/api/ai/registry 500）。
+    pricing: dict[str, Any] | None = None
     visible_in_picker: bool = True
 
 

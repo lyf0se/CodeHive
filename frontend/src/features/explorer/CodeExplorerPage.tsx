@@ -7,9 +7,6 @@ import {
   ChevronRight,
   Command,
   Copy,
-  Database,
-  FileCode2,
-  FileDiff,
   FolderOpen,
   MessageSquare,
   Save,
@@ -23,8 +20,6 @@ import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { useWorkspaceContext } from "@/app/context";
-import { Logo } from "@/components/layout/Logo";
-import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Markdown } from "@/components/ui/Markdown";
@@ -245,7 +240,7 @@ export default function CodeExplorerPage() {
   return (
     <div className="relative flex h-full min-h-0 flex-col">
       {tabs.length > 0 ? (
-        <div className="flex h-9 shrink-0 items-stretch overflow-x-auto border-b border-line bg-ink-900/55">
+        <div className="flex h-9 shrink-0 items-stretch overflow-x-auto border-b border-line">
           {tabs.map((tabPath) => {
             const active = tabPath === path && !diffMode;
             const tabDirty = tabPath === path && dirty;
@@ -253,10 +248,10 @@ export default function CodeExplorerPage() {
               <div
                 key={tabPath}
                 className={cn(
-                  "group relative flex max-w-[220px] shrink-0 items-center gap-1.5 border-r border-line px-3 text-micro transition",
+                  "group relative flex max-w-[220px] shrink-0 items-center gap-1.5 border-r border-line px-3 text-micro transition-colors duration-150",
                   active
-                    ? "bg-ink-950 font-medium text-slate-100"
-                    : "text-slate-500 hover:bg-white/[0.03] hover:text-slate-300",
+                    ? "bg-[var(--surface-raised)] font-medium text-slate-100"
+                    : "text-slate-500 hover:bg-[var(--surface-hover)] hover:text-slate-300",
                 )}
               >
                 {active ? (
@@ -271,16 +266,9 @@ export default function CodeExplorerPage() {
                   className="flex min-w-0 cursor-pointer items-center gap-1.5 truncate font-mono"
                   title={tabPath}
                 >
-                  <span
-                    className={cn(
-                      "h-1.5 w-1.5 shrink-0 rounded-full",
-                      tabDirty
-                        ? "bg-amber"
-                        : active
-                          ? "bg-accent"
-                          : "bg-slate-600",
-                    )}
-                  />
+                  {tabDirty ? (
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber" />
+                  ) : null}
                   <span className="truncate">{tabPath.split("/").pop()}</span>
                 </button>
                 <button
@@ -288,7 +276,7 @@ export default function CodeExplorerPage() {
                   aria-label={t("common.close")}
                   onClick={() => handleCloseTab(tabPath)}
                   className={cn(
-                    "cursor-pointer rounded p-0.5 text-slate-500 transition hover:bg-white/[0.08] hover:text-slate-100",
+                    "cursor-pointer rounded p-0.5 text-slate-500 transition-colors duration-150 hover:bg-[var(--surface-hover)] hover:text-slate-100",
                     active ? "opacity-80 hover:opacity-100" : "opacity-0 group-hover:opacity-100",
                   )}
                 >
@@ -301,13 +289,6 @@ export default function CodeExplorerPage() {
       ) : null}
 
       <PaneHeader
-        icon={
-          diffMode ? (
-            <ArrowLeftRight className="hidden h-3.5 w-3.5 shrink-0 text-amber/80 sm:block" />
-          ) : (
-            <FileCode2 className="hidden h-3.5 w-3.5 shrink-0 text-accent/70 sm:block" />
-          )
-        }
         meta={
           <div className="flex min-w-0 items-center gap-0.5 overflow-hidden font-mono text-meta">
             {path ? (
@@ -322,12 +303,12 @@ export default function CodeExplorerPage() {
                     {part}
                   </span>
                   {index < parts.length - 1 ? (
-                    <ChevronRight className="h-3 w-3 shrink-0 text-slate-700" />
+                    <ChevronRight className="h-3 w-3 shrink-0 text-slate-600" />
                   ) : null}
                 </span>
               ))
             ) : (
-              <span className="text-slate-600">{t("ex.selectFile")}</span>
+              <span className="text-slate-500">{t("ex.selectFile")}</span>
             )}
           </div>
         }
@@ -335,12 +316,13 @@ export default function CodeExplorerPage() {
           <div className="flex items-center gap-1.5">
           {diffMode ? (
             <>
-              <Badge>
+              <span className="text-micro text-slate-500">
                 {baseParam
                   ? t("scm.diffBase", { base: baseParam })
                   : t("scm.diffHead")}
-              </Badge>
-              <div className="flex items-center rounded-md border border-line bg-ink-950/40 p-0.5 font-mono text-tiny">
+              </span>
+              {/* 模式选择统一用连接式分段控件，不堆独立描边按钮 */}
+              <div className="flex items-center rounded-md bg-[var(--surface-sunken)] p-0.5 text-micro">
                 {DIFF_LAYOUTS.map((item) => (
                   <button
                     key={item.value}
@@ -348,9 +330,9 @@ export default function CodeExplorerPage() {
                     aria-pressed={diffLayout === item.value}
                     onClick={() => setDiffLayout(item.value)}
                     className={cn(
-                      "rounded px-1.5 py-0.5 transition",
+                      "cursor-pointer rounded px-2 py-0.5 transition-colors duration-150",
                       diffLayout === item.value
-                        ? "bg-white/[0.08] text-slate-200"
+                        ? "bg-[var(--surface-active)] text-slate-100"
                         : "text-slate-500 hover:text-slate-300",
                     )}
                   >
@@ -364,10 +346,10 @@ export default function CodeExplorerPage() {
                 onClick={toggleHideUnchanged}
                 title={t(hideUnchanged ? "scm.showUnchanged" : "scm.hideUnchanged")}
                 className={cn(
-                  "rounded-md border border-line px-1.5 py-0.5 font-mono text-tiny transition",
+                  "cursor-pointer rounded-md px-2 py-1 text-micro transition-colors duration-150",
                   hideUnchanged
-                    ? "bg-accent/10 text-accent-soft"
-                    : "bg-white/[0.02] text-slate-500 hover:text-slate-300",
+                    ? "bg-accent/12 text-accent-soft"
+                    : "text-slate-500 hover:bg-[var(--surface-hover)] hover:text-slate-300",
                 )}
               >
                 {t(hideUnchanged ? "scm.hideUnchanged" : "scm.showUnchanged")}
@@ -379,17 +361,19 @@ export default function CodeExplorerPage() {
                 title={t("diff.commentsTitle")}
                 onClick={() => setCommentsOpen((value) => !value)}
                 className={cn(
-                  "flex items-center gap-1 rounded-md border border-line px-1.5 py-0.5 font-mono text-tiny transition",
+                  "flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-micro transition-colors duration-150",
                   commentsOpen
-                    ? "bg-accent/10 text-accent-soft"
-                    : "bg-white/[0.02] text-slate-500 hover:text-slate-300",
+                    ? "bg-accent/12 text-accent-soft"
+                    : "text-slate-500 hover:bg-[var(--surface-hover)] hover:text-slate-300",
                 )}
               >
                 <MessageSquare className="h-3 w-3" />
-                {pathComments.length ? <span>{pathComments.length}</span> : null}
+                {pathComments.length ? (
+                  <span className="tabular-nums">{pathComments.length}</span>
+                ) : null}
               </button>
               {diff.data?.truncated ? (
-                <span className="hidden font-mono text-micro text-amber sm:inline">
+                <span className="hidden text-micro text-amber sm:inline">
                   {t("scm.truncated")}
                 </span>
               ) : null}
@@ -399,50 +383,42 @@ export default function CodeExplorerPage() {
             </>
           ) : file.data ? (
             <>
-              <Badge>{languageLabel(file.data.language)}</Badge>
+              <span className="text-micro text-slate-500">
+                {languageLabel(file.data.language)}
+                {isDoc ? ` · ${t(isContextDoc ? "docs.inContext" : "docs.project")}` : ""}
+              </span>
               {isDoc ? (
-                <>
-                  <Badge
-                    tone={
-                      isContextDoc
-                        ? "border-accent/25 bg-accent/10 text-accent-soft"
-                        : undefined
-                    }
+                <div className="flex items-center rounded-md bg-[var(--surface-sunken)] p-0.5 text-micro">
+                  <button
+                    type="button"
+                    aria-pressed={docMode}
+                    onClick={() => setDocMode("doc")}
+                    className={cn(
+                      "cursor-pointer rounded px-2 py-0.5 transition-colors duration-150",
+                      docMode
+                        ? "bg-[var(--surface-active)] text-slate-100"
+                        : "text-slate-500 hover:text-slate-300",
+                    )}
                   >
-                    {t(isContextDoc ? "docs.inContext" : "docs.project")}
-                  </Badge>
-                  <div className="flex items-center rounded-md border border-line bg-ink-950/40 p-0.5 font-mono text-tiny">
-                    <button
-                      type="button"
-                      aria-pressed={docMode}
-                      onClick={() => setDocMode("doc")}
-                      className={cn(
-                        "rounded px-1.5 py-0.5 transition",
-                        docMode
-                          ? "bg-white/[0.08] text-slate-200"
-                          : "text-slate-500 hover:text-slate-300",
-                      )}
-                    >
-                      {t("docs.preview")}
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={!docMode}
-                      onClick={() => setDocMode("source")}
-                      className={cn(
-                        "rounded px-1.5 py-0.5 transition",
-                        !docMode
-                          ? "bg-white/[0.08] text-slate-200"
-                          : "text-slate-500 hover:text-slate-300",
-                      )}
-                    >
-                      {t("docs.source")}
-                    </button>
-                  </div>
-                </>
+                    {t("docs.preview")}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={!docMode}
+                    onClick={() => setDocMode("source")}
+                    className={cn(
+                      "cursor-pointer rounded px-2 py-0.5 transition-colors duration-150",
+                      !docMode
+                        ? "bg-[var(--surface-active)] text-slate-100"
+                        : "text-slate-500 hover:text-slate-300",
+                    )}
+                  >
+                    {t("docs.source")}
+                  </button>
+                </div>
               ) : null}
               <span
-                className="hidden font-mono text-micro text-slate-600 sm:inline"
+                className="hidden text-micro tabular-nums text-slate-500 sm:inline"
                 data-presentation-hide
               >
                 {t("common.lines", { count: file.data.line_count })} ·{" "}
@@ -463,12 +439,11 @@ export default function CodeExplorerPage() {
               {currentHasChange ? (
                 <Button
                   size="sm"
-                  variant="outline"
+                  variant="ghost"
                   onClick={() => setParams({ path, diff: "1" })}
                   title={t("scm.viewDiff")}
-                  className="h-6 px-2 text-tiny"
                 >
-                  <ArrowLeftRight className="h-3 w-3" />
+                  <ArrowLeftRight className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">Diff</span>
                 </Button>
               ) : null}
@@ -483,171 +458,199 @@ export default function CodeExplorerPage() {
 
       <div className="relative min-h-0 flex-1">
         {!path ? (
-          <div className="workbench-dot-grid relative flex h-full items-center justify-center overflow-y-auto p-6">
-            <div className="pointer-events-none absolute inset-x-0 top-0 h-44 bg-gradient-to-b from-accent/[0.05] to-transparent" />
-            <div className="relative w-full max-w-[680px] space-y-6">
-              {/* 启动台品牌头部 */}
-              <div className="panel relative overflow-hidden p-6">
-                <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-accent/10 blur-3xl" />
-                <div className="relative flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex items-start gap-3.5">
-                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent/[0.08]">
-                      <Logo size={24} />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h1 className="text-base font-semibold tracking-tight text-slate-100">
-                          {t("ex.openFile")}
-                        </h1>
-                        {workspace ? (
-                          <Badge tone="border-accent/25 bg-accent/10 text-accent-soft">
-                            {workspace.name}
-                          </Badge>
-                        ) : null}
-                      </div>
-                    </div>
-                  </div>
-                  {workspace ? (
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <Badge>{languageLabel(workspace.primary_language)}</Badge>
-                      <Badge
-                        dot
-                        tone={
-                          workspace.active_index_job_id
-                            ? "border-mint/25 bg-mint/10 text-mint"
-                            : "border-amber/25 bg-amber/10 text-amber"
-                        }
-                      >
-                        <Database className="h-2.5 w-2.5" />
-                        {workspace.active_index_job_id ? t("ws.indexReady") : t("ws.noIndex")}
-                      </Badge>
-                    </div>
-                  ) : null}
-                </div>
-
-                {/* 4 宫格快速进入工程流水线 */}
-                <div className="relative mt-5 grid gap-2.5 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    onClick={() => openAi?.()}
-                    className="group flex cursor-pointer items-start gap-3 rounded-xl border border-accent/25 bg-accent/[0.06] p-3.5 text-left transition hover:border-accent/50 hover:bg-accent/[0.11]"
-                  >
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-accent/30 bg-accent/15 text-accent">
-                      <Sparkles className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-100">
-                          唤醒 AI 研发助手
-                        </span>
-                        <ArrowUpRight className="h-3.5 w-3.5 text-accent/70 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => openQuickOpen?.()}
-                    className="group flex cursor-pointer items-center gap-3 rounded-xl border border-line bg-white/[0.025] p-3.5 text-left transition hover:border-line-strong hover:bg-white/[0.05]"
-                  >
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line bg-white/[0.04] text-slate-300">
-                      <FolderOpen className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-100">
-                          快速跳转文件
-                        </span>
-                        <span className="rounded border border-line bg-ink-950/70 px-1.5 py-0.5 font-mono text-tiny text-slate-400">
-                          {shortcut("P")}
-                        </span>
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => openCommandPalette?.()}
-                    className="group flex cursor-pointer items-center gap-3 rounded-xl border border-line bg-white/[0.025] p-3.5 text-left transition hover:border-line-strong hover:bg-white/[0.05]"
-                  >
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line bg-white/[0.04] text-slate-300">
-                      <Command className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-100">
-                          全局命令面板
-                        </span>
-                        <span className="rounded border border-line bg-ink-950/70 px-1.5 py-0.5 font-mono text-tiny text-slate-400">
-                          {shiftShortcut("P")}
-                        </span>
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => togglePanel?.()}
-                    className="group flex cursor-pointer items-center gap-3 rounded-xl border border-line bg-white/[0.025] p-3.5 text-left transition hover:border-line-strong hover:bg-white/[0.05]"
-                  >
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line bg-white/[0.04] text-slate-300">
-                      <Terminal className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-100">
-                          集成终端与构建
-                        </span>
-                        <span className="rounded border border-line bg-ink-950/70 px-1.5 py-0.5 font-mono text-tiny text-slate-400">
-                          {shortcut("J")}
-                        </span>
-                      </div>
-                    </div>
-                  </button>
-                </div>
-              </div>
-
-              {/* 工作区未提交改动速览 */}
-              {gitChanges.length > 0 ? (
-                <div className="panel p-4">
-                  <div className="flex items-center justify-between pb-2.5">
-                    <div className="flex items-center gap-2">
-                      <FileDiff className="h-3.5 w-3.5 text-amber" />
-                      <span className="mono-label">
-                        {t("scm.changes", { count: gitChanges.length })}
-                      </span>
-                    </div>
-                    <span className="font-mono text-tiny text-slate-500">
-                      点击直接进入 Diff 审查
+          <div className="@container h-full overflow-y-auto px-6 py-7 sm:px-10 sm:py-9">
+            <div className="mx-auto w-full max-w-[1080px]">
+              {/* 工作区标题区：名称 + 一行状态事实，不套卡片 */}
+              <header className="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5">
+                <div className="min-w-0">
+                  <h1 className="text-2xl font-semibold tracking-[-0.025em] text-slate-100">
+                    {workspace?.name ?? t("ex.openFile")}
+                  </h1>
+                  <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-slate-500">
+                    <span>{languageLabel(workspace?.primary_language)}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 rounded-full",
+                          workspace?.active_index_job_id ? "bg-mint" : "bg-amber",
+                        )}
+                      />
+                      {workspace?.active_index_job_id ? t("ws.indexReady") : t("ws.noIndex")}
                     </span>
-                  </div>
-                  <div className="grid gap-1.5 sm:grid-cols-2">
-                    {gitChanges.slice(0, 6).map((change) => (
-                      <button
-                        key={`${change.status}-${change.path}`}
-                        type="button"
-                        onClick={() => setParams({ path: change.path, diff: "1" })}
-                        className="flex cursor-pointer items-center gap-2 rounded-lg border border-line bg-white/[0.02] px-2.5 py-1.5 text-left font-mono text-micro transition hover:border-accent/35 hover:bg-accent/[0.05]"
-                      >
-                        <span
-                          className={cn(
-                            "w-4 shrink-0 text-center font-semibold",
-                            change.status.includes("D")
-                              ? "text-rose"
-                              : change.status.includes("A") || change.status === "??"
-                                ? "text-mint"
-                                : "text-amber",
-                          )}
-                        >
-                          {change.status}
-                        </span>
-                        <span className="min-w-0 flex-1 truncate text-slate-300">
-                          {change.path}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
+                    {git.data?.available && git.data.branch ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono">{git.data.branch}</span>
+                      </>
+                    ) : null}
+                  </p>
                 </div>
+                <p className="text-meta text-slate-500">{t("ex.selectFile")}</p>
+              </header>
+
+              {/* 动作区：一个主行动 + 三条键盘快捷入口 */}
+              <section className="mt-6">
+                <button
+                  type="button"
+                  onClick={() => openAi?.()}
+                  className="group flex w-full cursor-pointer items-center gap-3.5 rounded-lg border border-accent/30 bg-accent/[0.07] px-4 py-3.5 text-left transition-colors duration-150 hover:border-accent/50 hover:bg-accent/[0.11]"
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-accent/15 text-accent">
+                    <Sparkles className="h-4 w-4" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-ui font-semibold text-slate-100">
+                      唤醒 AI 研发助手
+                    </span>
+                    <span className="mt-0.5 block text-meta text-slate-400">
+                      描述目标，智能体在当前代码库内检索、修改并验证
+                    </span>
+                  </span>
+                  <ArrowUpRight className="h-4 w-4 shrink-0 text-accent transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+                </button>
+
+                {/* 快捷入口：容器查询按主区实际宽度换行，不受窗口宽度影响（AI 面板打开后主区会变窄） */}
+                <div className="mt-2 grid gap-2 @[560px]:grid-cols-2 @[820px]:grid-cols-3">
+                  {[
+                    {
+                      icon: FolderOpen,
+                      label: "快速跳转文件",
+                      keys: shortcut("P"),
+                      onClick: () => openQuickOpen?.(),
+                    },
+                    {
+                      icon: Command,
+                      label: "全局命令面板",
+                      keys: shiftShortcut("P"),
+                      onClick: () => openCommandPalette?.(),
+                    },
+                    {
+                      icon: Terminal,
+                      label: "集成终端与构建",
+                      keys: shortcut("J"),
+                      onClick: () => togglePanel?.(),
+                    },
+                  ].map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={item.onClick}
+                      className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-line px-3 py-2.5 text-left transition-colors duration-150 hover:border-line-strong hover:bg-[var(--surface-hover)]"
+                    >
+                      <item.icon className="h-4 w-4 shrink-0 text-slate-500" />
+                      <span className="min-w-0 flex-1 truncate text-ui text-slate-300">
+                        {item.label}
+                      </span>
+                      <span className="shrink-0 font-mono text-micro text-slate-500">
+                        {item.keys}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              {/* 未提交改动：工作区里最需要立刻处理的事，排在最前 */}
+              {gitChanges.length > 0 ? (
+                <section className="mt-8">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <h2 className="text-ui font-semibold text-slate-200">
+                      {t("scm.changes", { count: gitChanges.length })}
+                    </h2>
+                    <span className="text-micro text-slate-500">点击进入 Diff 审查</span>
+                  </div>
+                  <ul className="mt-2 divide-y divide-line border-y border-line">
+                    {gitChanges.slice(0, 8).map((change) => (
+                      <li key={`${change.status}-${change.path}`}>
+                        <button
+                          type="button"
+                          onClick={() => setParams({ path: change.path, diff: "1" })}
+                          className="flex w-full cursor-pointer items-center gap-3 px-1 py-2 text-left transition-colors duration-150 hover:bg-[var(--surface-hover)]"
+                        >
+                          <span
+                            className={cn(
+                              "w-4 shrink-0 text-center font-mono text-micro font-semibold",
+                              change.status.includes("D")
+                                ? "text-rose"
+                                : change.status.includes("A") || change.status === "??"
+                                  ? "text-mint"
+                                  : "text-amber",
+                            )}
+                          >
+                            {change.status}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate font-mono text-micro text-slate-300">
+                            {change.path}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+
+              {/* 最近提交：没有未提交改动时的主要上下文 */}
+              {git.data?.available && git.data.commits.length > 0 ? (
+                <section className="mt-8">
+                  <h2 className="text-ui font-semibold text-slate-200">最近提交</h2>
+                  <ul className="mt-2 divide-y divide-line border-y border-line">
+                    {git.data.commits.slice(0, 6).map((commit) => (
+                      <li
+                        key={commit.sha}
+                        className="flex items-center gap-3 px-1 py-2 text-micro"
+                      >
+                        <span className="shrink-0 font-mono text-slate-500">{commit.sha}</span>
+                        <span className="min-w-0 flex-1 truncate text-slate-300">
+                          {commit.subject}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+
+              {/* 空态：既没有未提交改动也没有提交记录时，给出可立即执行的三件事 */}
+              {!gitChanges.length && !(git.data?.available && git.data.commits.length > 0) ? (
+                <section className="mt-8">
+                  <h2 className="text-ui font-semibold text-slate-200">从这里开始</h2>
+                  <ul className="mt-2 divide-y divide-line border-y border-line">
+                    {[
+                      {
+                        title: "在左侧文件树打开一个源文件",
+                        detail: "编辑器支持选区直接发给 AI 助手解释或追问",
+                        action: () => openQuickOpen?.(),
+                      },
+                      {
+                        title: "让 AI 助手梳理这个代码库",
+                        detail: "先建立索引，助手才能检索到符号与调用关系",
+                        action: () => openAi?.(),
+                      },
+                      {
+                        title: "在终端里跑构建或测试",
+                        detail: "输出会留在底部面板，可随时折叠",
+                        action: () => togglePanel?.(),
+                      },
+                    ].map((item) => (
+                      <li key={item.title}>
+                        <button
+                          type="button"
+                          onClick={item.action}
+                          className="flex w-full cursor-pointer items-center gap-3 px-1 py-2.5 text-left transition-colors duration-150 hover:bg-[var(--surface-hover)]"
+                        >
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-ui text-slate-200">
+                              {item.title}
+                            </span>
+                            <span className="mt-0.5 block truncate text-micro text-slate-500">
+                              {item.detail}
+                            </span>
+                          </span>
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
               ) : null}
             </div>
           </div>
@@ -703,8 +706,8 @@ export default function CodeExplorerPage() {
             <EmptyState icon={Braces} title={t("ex.binary")} description={t("ex.binaryDesc")} />
           </div>
         ) : isDoc && docMode ? (
-          <div className="h-full overflow-y-auto bg-ink-950 px-6 py-5">
-            <div className="mx-auto max-w-[880px]">
+          <div className="h-full overflow-y-auto px-6 py-7 sm:px-10">
+            <div className="mx-auto max-w-[820px]">
               <Markdown
                 content={file.data?.content ?? ""}
                 className="text-ui leading-[1.8] text-slate-300"
@@ -745,10 +748,10 @@ export default function CodeExplorerPage() {
               pathComments.map((comment) => (
                 <div
                   key={comment.id}
-                  className="mb-2 rounded-lg border border-line bg-white/[0.02] p-2"
+                  className="mb-2 rounded-md border border-line p-2"
                 >
                   <div className="flex items-center gap-1.5">
-                    <span className="min-w-0 flex-1 truncate font-mono text-tiny text-accent-soft">
+                    <span className="min-w-0 flex-1 truncate font-mono text-micro text-accent-soft">
                       {commentRef(comment)}
                     </span>
                     <button
@@ -756,7 +759,7 @@ export default function CodeExplorerPage() {
                       title={t("diff.deleteComment")}
                       aria-label={t("diff.deleteComment")}
                       onClick={() => removeComment(comment.id)}
-                      className="rounded p-0.5 text-slate-600 transition hover:text-rose"
+                      className="cursor-pointer rounded p-0.5 text-slate-500 transition-colors duration-150 hover:text-rose"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -764,7 +767,7 @@ export default function CodeExplorerPage() {
                   <p className="mt-1 whitespace-pre-wrap text-meta leading-relaxed text-slate-300">
                     {comment.note}
                   </p>
-                  <pre className="mt-1.5 max-h-24 overflow-auto whitespace-pre-wrap rounded border border-line bg-ink-950/60 p-1.5 font-mono text-tiny text-slate-500">
+                  <pre className="mt-1.5 max-h-24 overflow-auto whitespace-pre-wrap rounded border border-line bg-[var(--surface-sunken)] p-1.5 font-mono text-micro text-slate-500">
                     {comment.code}
                   </pre>
                   <div className="mt-1.5 flex justify-end">

@@ -192,23 +192,23 @@ export function SettingsDialog({
     <div
       className={cn(
         "flex flex-col gap-0 md:flex-row",
-        standalone ? "h-full min-h-0" : "h-[min(82vh,800px)]",
+        standalone ? "h-full min-h-0" : "h-[min(76vh,680px)]",
       )}
     >
       {/* 左侧分组导航（独立滚动容器） */}
       <nav
         data-testid="settings-nav"
-        className="flex shrink-0 gap-1 overflow-x-auto overscroll-contain border-b border-line bg-ink-900/55 p-2.5 md:h-full md:w-56 md:min-h-0 md:flex-col md:overflow-x-visible md:overflow-y-auto md:border-b-0 md:border-r md:p-3"
+        className="flex shrink-0 gap-1 overflow-x-auto overscroll-contain border-b border-line bg-[var(--surface-hover)] p-2.5 md:h-full md:w-[188px] md:min-h-0 md:flex-col md:overflow-x-visible md:overflow-y-auto md:border-b-0 md:border-r md:p-3"
       >
-        <div className="mb-2 hidden items-center gap-2 rounded-xl border border-line bg-ink-950/50 px-2.5 py-2 md:flex">
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/10 text-accent">
+        <div className="mb-3 hidden items-center gap-2 px-2.5 py-1 md:flex">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-accent/12 text-accent">
             <FolderGit2 className="h-3.5 w-3.5" />
           </span>
           <div className="min-w-0 flex-1">
-            <div className="truncate text-[12px] font-semibold text-slate-100">
+            <div className="truncate text-meta font-semibold text-slate-100">
               {workspace.name}
             </div>
-            <div className="truncate font-mono text-[10px] text-slate-500">
+            <div className="truncate font-mono text-micro text-slate-500">
               {workspace.primary_language || "workspace"}
             </div>
           </div>
@@ -217,7 +217,7 @@ export function SettingsDialog({
         <div className="flex gap-1 md:flex-col md:gap-3">
           {NAV_GROUPS.map((group) => (
             <div key={group.groupLabel} className="flex gap-1 md:flex-col md:gap-0.5">
-              <div className="hidden px-2.5 pb-1 pt-1 font-mono text-[10px] uppercase tracking-[0.12em] text-slate-500 md:block">
+              <div className="hidden px-2.5 pb-1 pt-1 font-mono text-micro text-slate-500 md:block">
                 {group.groupLabel}
               </div>
               {group.items.map((item) => {
@@ -229,10 +229,10 @@ export function SettingsDialog({
                     onClick={() => setSection(item.key)}
                     aria-current={activeItem ? "page" : undefined}
                     className={cn(
-                      "relative flex shrink-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition",
+                      "relative flex shrink-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-ui transition",
                       activeItem
                         ? "bg-accent/12 font-medium text-accent-soft"
-                        : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200",
+                        : "text-slate-400 hover:bg-[var(--surface-hover)] hover:text-slate-200",
                     )}
                   >
                     {activeItem ? (
@@ -254,7 +254,7 @@ export function SettingsDialog({
           <button
             type="button"
             onClick={closeSettings}
-            className="mt-auto hidden cursor-pointer rounded-lg px-2.5 py-1.5 text-left text-meta text-slate-500 transition hover:bg-white/[0.04] hover:text-slate-200 md:block"
+            className="mt-auto hidden cursor-pointer rounded-lg px-2.5 py-1.5 text-left text-meta text-slate-500 transition hover:bg-[var(--surface-hover)] hover:text-slate-200 md:block"
           >
             {t("common.close")}
           </button>
@@ -264,7 +264,14 @@ export function SettingsDialog({
       {/* 右侧内容画布（独立滚动容器） */}
       <div
         data-testid="settings-content"
-        className="workbench-dot-grid min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6"
+        className={cn(
+          "min-h-0 flex-1 overscroll-contain",
+          // 「模型与服务」页自己管理滚动（左右两栏各自独立），内容区不整体滚动；
+          // 其余分区仍由内容区整体滚动。
+          section === "ai"
+            ? "overflow-hidden p-4 sm:p-6"
+            : "overflow-y-auto p-4 pb-8 sm:p-6 sm:pb-10",
+        )}
       >
         {section === "general" ? (
           <div className="space-y-4">
@@ -315,7 +322,7 @@ export function SettingsDialog({
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="mono-label">{t("set.kb")}</span>
-                    <span className="rounded border border-line bg-ink-950/60 px-2 py-0.5 font-mono text-[10.5px] text-slate-400">
+                    <span className="rounded border border-line bg-[var(--surface-sunken)] px-2 py-0.5 font-mono text-micro text-slate-400">
                       snapshot {stats.data?.index_job_id?.slice(0, 8) ?? "—"}
                     </span>
                   </div>
@@ -329,7 +336,7 @@ export function SettingsDialog({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 divide-x divide-y divide-line bg-ink-950/35 sm:grid-cols-4 sm:divide-y-0">
+              <div className="grid grid-cols-2 divide-x divide-y divide-line bg-[var(--surface-sunken)] sm:grid-cols-4 sm:divide-y-0">
                 {[
                   { label: t("set.files"), value: stats.data?.files ?? 0, icon: FileCode2 },
                   { label: t("set.symbols"), value: stats.data?.symbols ?? 0, icon: Braces },
@@ -358,9 +365,6 @@ export function SettingsDialog({
                       <Activity className="h-3.5 w-3.5 text-accent" />
                       <span className="mono-label">{t("set.runtime")}</span>
                     </div>
-                    <span className="rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-                      {health.data?.status === "ok" ? "ONLINE" : health.isLoading ? "SYNC" : "OFFLINE"}
-                    </span>
                   </div>
                   <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
                     <HealthTile
@@ -395,9 +399,7 @@ export function SettingsDialog({
                   <div className="flex items-center justify-between gap-2">
                     <span className="mono-label">{t("set.recentJobs")}</span>
                     {jobs.data?.length ? (
-                      <span className="rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-                        {jobs.data.length}
-                      </span>
+                      <span className="tabular-nums text-micro text-slate-500">{jobs.data.length}</span>
                     ) : null}
                   </div>
                   <div className="mt-3 space-y-2">
@@ -410,21 +412,21 @@ export function SettingsDialog({
                       return (
                         <div
                           key={job.id}
-                          className="rounded-xl border border-line/80 bg-ink-950/40 px-3 py-2.5"
+                          className="rounded-lg border border-line/80 bg-[var(--surface-sunken)] px-3 py-2.5"
                         >
                           <div className="flex flex-wrap items-center gap-2">
                             <StatusBadge status={job.status} />
                             <span className="font-mono text-micro text-slate-300">
                               {job.indexed_file_count}/{job.file_count} files · {job.symbol_count} symbols
                             </span>
-                            <span className="ml-auto font-mono text-tiny text-slate-500">
+                            <span className="ml-auto font-mono text-micro text-slate-500">
                               {timeAgo(job.created_at)}
                             </span>
                           </div>
-                          <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/[0.06]">
+                          <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-active)]">
                             <div
                               className={cn(
-                                "h-full rounded-full transition-all",
+                                "h-full rounded-full transition-[color,background-color,border-color,transform,opacity]",
                                 isDone ? "bg-mint" : "bg-accent",
                               )}
                               style={{ width: `${pct}%` }}
@@ -434,7 +436,7 @@ export function SettingsDialog({
                       );
                     })}
                     {!jobs.data?.length ? (
-                      <div className="rounded-xl border border-dashed border-line px-3 py-4 text-center text-meta text-slate-500">
+                      <div className="rounded-lg border border-dashed border-line px-3 py-4 text-center text-meta text-slate-500">
                         {t("set.noJobs")}
                       </div>
                     ) : null}
@@ -446,22 +448,18 @@ export function SettingsDialog({
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="h-3.5 w-3.5 text-mint" />
                   <span className="mono-label">{t("set.security")}</span>
-                  <span className="ml-auto rounded border border-mint/25 bg-mint/10 px-1.5 py-0.5 font-mono text-[10px] tracking-wider text-mint">
-                    LOCAL-FIRST
-                  </span>
                 </div>
-                <ol className="mt-3 divide-y divide-line/60">
+                {/* 这六条是并列的安全约束，不是有先后依赖的步骤，所以不编号 */}
+                <ul className="mt-3 divide-y divide-line">
                   {[t("set.sec1"), t("set.sec2"), t("set.sec3"), t("set.sec4"), t("set.sec5"), t("set.sec6")].map(
-                    (item, index) => (
+                    (item) => (
                       <li key={item} className="flex items-start gap-2.5 py-2.5 first:pt-0 last:pb-0">
-                        <span className="mt-0.5 shrink-0 font-mono text-[10px] font-semibold text-mint/80">
-                          {String(index + 1).padStart(2, "0")}
-                        </span>
+                        <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-mint" aria-hidden="true" />
                         <span className="text-meta leading-relaxed text-slate-300">{item}</span>
                       </li>
                     ),
                   )}
-                </ol>
+                </ul>
               </section>
             </div>
           </div>
@@ -544,7 +542,7 @@ export function SettingsDialog({
         onOpenChange={(value) => !value && closeSettings()}
         title={t("set.title")}
         bodyClassName="p-0 overflow-hidden"
-        className="max-w-[1160px]"
+        className="max-w-[980px]"
       >
         {body}
       </Modal>
@@ -761,7 +759,7 @@ function SkillsSection({
             /{selected}
           </span>
           <div className="ml-auto flex flex-wrap items-center gap-2">
-            <div className="flex items-center rounded-lg border border-line bg-ink-950/60 p-0.5">
+            <div className="flex items-center rounded-lg border border-line bg-[var(--surface-sunken)] p-0.5">
               {(["preview", "source"] as const).map((tab) => (
                 <button
                   key={tab}
@@ -795,7 +793,7 @@ function SkillsSection({
                 </Button>
               </>
             ) : (
-              <span className="rounded-md border border-line bg-white/[0.03] px-2 py-1 text-micro text-slate-400">
+              <span className="rounded-md border border-line bg-[var(--surface-sunken)] px-2 py-1 text-micro text-slate-400">
                 {t("set.skillReadonly")}
               </span>
             )}
@@ -808,7 +806,7 @@ function SkillsSection({
           ) : detail.data ? (
             <div className="space-y-4">
               {detailDesc ? (
-                <p className="text-[13.5px] leading-relaxed text-slate-200">{detailDesc}</p>
+                <p className="text-ui leading-relaxed text-slate-200">{detailDesc}</p>
               ) : null}
 
               <div className="flex flex-wrap items-center gap-1.5">
@@ -821,7 +819,7 @@ function SkillsSection({
                 {detail.data.context ? <Badge>{detail.data.context}</Badge> : null}
               </div>
 
-              <div className="flex items-center gap-2 rounded-lg border border-line bg-ink-950/50 px-3 py-1.5 font-mono text-micro text-slate-400">
+              <div className="flex items-center gap-2 rounded-lg border border-line bg-[var(--surface-sunken)] px-3 py-1.5 font-mono text-micro text-slate-400">
                 <span className="shrink-0 text-slate-500">{t("set.skillPath")}:</span>
                 <span className="min-w-0 flex-1 truncate" title={detail.data.path}>
                   {detail.data.path}
@@ -829,7 +827,7 @@ function SkillsSection({
                 <button
                   type="button"
                   onClick={() => copyPath(detail.data.path)}
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-slate-300 transition hover:bg-white/[0.06] hover:text-slate-100"
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-micro text-slate-300 transition hover:bg-[var(--surface-active)] hover:text-slate-100"
                 >
                   {copiedPath ? <Check className="h-3 w-3 text-mint" /> : <Copy className="h-3 w-3" />}
                   {copiedPath ? t("common.copied") : t("common.copy")}
@@ -837,14 +835,14 @@ function SkillsSection({
               </div>
 
               {detailTab === "preview" ? (
-                <div className="max-h-[420px] overflow-y-auto rounded-xl border border-line bg-ink-950/40 p-5">
+                <div className="max-h-[420px] overflow-y-auto rounded-lg border border-line bg-[var(--surface-sunken)] p-5">
                   <Markdown
                     content={detail.data.body}
                     className="text-ui leading-[1.75] text-slate-200"
                   />
                 </div>
               ) : (
-                <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap rounded-xl border border-line bg-terminal p-4 font-mono text-micro leading-relaxed text-slate-300">
+                <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-terminal p-4 font-mono text-micro leading-relaxed text-slate-300">
                   {detail.data.body}
                 </pre>
               )}
@@ -905,7 +903,7 @@ function SkillsSection({
           <div>
             <div className="mb-1.5 flex items-center justify-between gap-2">
               <Label className="mb-0">{t("set.skillBody")}</Label>
-              <span className="font-mono text-[11px] text-slate-400">
+              <span className="font-mono text-micro text-slate-400">
                 {content ? `已导入 ${content.length} 字符` : `${body.length} 字符`}
               </span>
             </div>
@@ -963,12 +961,12 @@ function SkillsSection({
         <div className="flex items-center gap-2">
           <Wand2 className="h-4 w-4 text-accent" />
           <span className="mono-label">{t("set.nav.skills")}</span>
-          <span className="rounded border border-line bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+          <span className="rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-micro text-slate-400">
             {skills.length}
           </span>
         </div>
 
-        <div className="flex items-center rounded-lg border border-line bg-ink-950/60 p-0.5">
+        <div className="flex items-center rounded-lg border border-line bg-[var(--surface-sunken)] p-0.5">
           {[
             { key: "all" as const, label: `全部 (${skills.length})` },
             { key: "project" as const, label: `项目 (${projectCount})` },
@@ -997,7 +995,7 @@ function SkillsSection({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="搜索技能名称或描述…"
-            className="h-8 w-full rounded-lg border border-line bg-ink-950/60 pl-8 pr-7 text-meta text-slate-200 placeholder:text-slate-500 focus:border-accent/50 focus:outline-none"
+            className="h-8 w-full rounded-lg border border-[var(--line-input)] bg-[var(--surface-input)] pl-8 pr-7 text-meta text-slate-200 placeholder:text-slate-500 focus:border-accent/50 focus:outline-none"
           />
           {query ? (
             <button
@@ -1057,19 +1055,19 @@ function SkillsSection({
                 key={skill.name}
                 type="button"
                 onClick={() => openDetail(skill.name)}
-                className="group flex flex-col justify-between rounded-xl border border-line bg-ink-900/60 p-4 text-left transition hover:border-accent/40 hover:bg-ink-900"
+                className="group flex flex-col justify-between rounded-lg border border-line bg-[var(--surface-hover)] p-4 text-left transition hover:border-accent/40 hover:bg-ink-900"
               >
                 <div>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-mono text-[13px] font-semibold text-slate-100 group-hover:text-accent-soft">
+                    <span className="truncate font-mono text-ui font-semibold text-slate-100 group-hover:text-accent-soft">
                       /{skill.name}
                     </span>
                     <span
                       className={cn(
-                        "shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px]",
+                        "shrink-0 rounded border px-1.5 py-0.5 font-mono text-micro",
                         isProject
                           ? "border-accent/30 bg-accent/10 text-accent-soft"
-                          : "border-line bg-white/[0.03] text-slate-400",
+                          : "border-line bg-[var(--surface-sunken)] text-slate-400",
                       )}
                     >
                       {skill.source}
@@ -1085,7 +1083,7 @@ function SkillsSection({
                   </p>
                 </div>
 
-                <div className="mt-3 flex items-center justify-between border-t border-line/60 pt-2.5 text-tiny text-slate-500">
+                <div className="mt-3 flex items-center justify-between border-t border-line/60 pt-2.5 text-micro text-slate-500">
                   <span>{isProject ? "项目可编辑" : "只读"}</span>
                   <span className="inline-flex items-center gap-1 font-mono text-slate-400 transition group-hover:text-accent-soft">
                     查看详情
@@ -1135,14 +1133,14 @@ function SessionsSection({
           {sessions.map((session) => (
             <div
               key={session.id}
-              className="flex items-center gap-3 rounded-xl border border-line bg-ink-950/45 px-3.5 py-2.5 transition hover:border-line-strong"
+              className="flex items-center gap-3 rounded-lg border border-line bg-[var(--surface-sunken)] px-3.5 py-2.5 transition hover:border-line-strong"
             >
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-line bg-white/[0.03] text-slate-400">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-line bg-[var(--surface-sunken)] text-slate-400">
                 <MessageSquare className="h-3.5 w-3.5" />
               </span>
               <div className="min-w-0 flex-1">
-                <div className="truncate text-[13px] font-medium text-slate-200">{session.title}</div>
-                <div className="font-mono text-tiny text-slate-500">
+                <div className="truncate text-ui font-medium text-slate-200">{session.title}</div>
+                <div className="font-mono text-micro text-slate-500">
                   {formatDateTime(session.archived_at ?? session.updated_at)}
                 </div>
               </div>
@@ -1185,7 +1183,7 @@ function HealthTile({
   neutral?: boolean;
 }) {
   return (
-    <div className="rounded-xl border border-line bg-ink-950/45 px-3 py-2.5">
+    <div className="rounded-lg border border-line bg-[var(--surface-sunken)] px-3 py-2.5">
       <div className="flex items-center gap-2">
         <span
           className={cn(
@@ -1196,7 +1194,7 @@ function HealthTile({
         <span className="truncate text-micro text-slate-400">{label}</span>
       </div>
       <div
-        className="mt-1.5 truncate font-mono text-meta font-medium uppercase tracking-wide text-slate-100"
+        className="mt-1.5 truncate font-mono text-meta font-medium text-slate-100"
         title={value}
       >
         {value}

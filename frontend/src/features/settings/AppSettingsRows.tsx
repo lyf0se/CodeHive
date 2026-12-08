@@ -38,7 +38,7 @@ function SectionRow({
       )}
     >
       <div className="min-w-0 flex-1">
-        <div className="text-[13.5px] font-medium leading-[20px] text-slate-100">{title}</div>
+        <div className="text-ui font-medium leading-[20px] text-slate-100">{title}</div>
       </div>
       <div className="shrink-0">{children}</div>
     </div>
@@ -69,7 +69,7 @@ function Dropdown({
         data-testid={testId}
         onChange={(event) => onChange(event.target.value)}
         className={cn(
-          "h-8.5 cursor-pointer appearance-none rounded-lg border border-line bg-ink-950/75 pl-3 pr-8 text-[12.5px] text-slate-200 outline-none transition hover:border-line-strong focus:border-accent/55",
+          "h-8.5 cursor-pointer appearance-none rounded-lg border border-[var(--line-input)] bg-[var(--surface-input)] pl-3 pr-8 text-ui text-slate-200 outline-none transition-colors duration-150 hover:border-line-strong focus:border-accent/55",
           width,
         )}
       >
@@ -92,55 +92,60 @@ function Dropdown({
 
 /** 迷你 IDE 主题预览示意图，让主题切换所见即所得。 */
 function ThemePreviewArtwork({ mode }: { mode: ThemeMode }) {
-  if (mode === "light") {
+  // 三种模式共用同一套结构，只换配色变量，保证与真实界面一致。
+  const scheme =
+    mode === "light"
+      ? {
+          frame: "border-line bg-[#e9edf2]",
+          rail: "bg-[#f6f8fa]",
+          pane: "bg-[#ffffff]",
+          line1: "bg-[#121a26]/70",
+          line2: "bg-[#0b74c4]",
+          line3: "bg-[#5b6879]/40",
+        }
+      : mode === "dark"
+        ? {
+            frame: "border-line bg-[#06080c]",
+            rail: "bg-[#10141c]",
+            pane: "bg-[#161b25]",
+            line1: "bg-[#e6ebf2]/70",
+            line2: "bg-[#3ba7f0]",
+            line3: "bg-[#7d899c]/40",
+          }
+        : null;
+  if (!scheme) {
+    // 跟随系统：左浅右深
     return (
-      <div className="h-14 w-full overflow-hidden rounded-lg border border-slate-200 bg-white p-1.5 shadow-xs">
-        <div className="flex h-full gap-1">
-          <div className="w-4 rounded bg-slate-100 p-0.5 space-y-0.5">
-            <div className="h-1 w-2.5 rounded-full bg-sky-500/70" />
-            <div className="h-1 w-2 rounded-full bg-slate-300" />
-            <div className="h-1 w-2.5 rounded-full bg-slate-300" />
-          </div>
-          <div className="flex-1 rounded bg-slate-50 p-1 space-y-1">
-            <div className="h-1 w-10 rounded-full bg-slate-400" />
-            <div className="h-1 w-7 rounded-full bg-sky-500/70" />
-            <div className="h-1 w-12 rounded-full bg-slate-300" />
+      <div className="grid h-14 w-full grid-cols-2 overflow-hidden rounded-md border border-line">
+        <div className="flex gap-1 bg-[#e9edf2] p-1.5">
+          <div className="w-3 rounded-sm bg-[#f6f8fa]" />
+          <div className="flex-1 space-y-1 rounded-sm bg-[#ffffff] p-1">
+            <div className="h-1 w-6 rounded-full bg-[#121a26]/70" />
+            <div className="h-1 w-5 rounded-full bg-[#0b74c4]" />
           </div>
         </div>
-      </div>
-    );
-  }
-  if (mode === "dark") {
-    return (
-      <div className="h-14 w-full overflow-hidden rounded-lg border border-slate-800 bg-[#090c12] p-1.5">
-        <div className="flex h-full gap-1">
-          <div className="w-4 rounded bg-[#0e121a] p-0.5 space-y-0.5">
-            <div className="h-1 w-2.5 rounded-full bg-sky-400/80" />
-            <div className="h-1 w-2 rounded-full bg-slate-700" />
-            <div className="h-1 w-2.5 rounded-full bg-slate-700" />
-          </div>
-          <div className="flex-1 rounded bg-[#131823] p-1 space-y-1">
-            <div className="h-1 w-10 rounded-full bg-slate-500" />
-            <div className="h-1 w-7 rounded-full bg-sky-400/80" />
-            <div className="h-1 w-12 rounded-full bg-slate-700" />
+        <div className="flex gap-1 bg-[#06080c] p-1.5">
+          <div className="w-3 rounded-sm bg-[#10141c]" />
+          <div className="flex-1 space-y-1 rounded-sm bg-[#161b25] p-1">
+            <div className="h-1 w-6 rounded-full bg-[#e6ebf2]/70" />
+            <div className="h-1 w-5 rounded-full bg-[#3ba7f0]" />
           </div>
         </div>
       </div>
     );
   }
   return (
-    <div className="relative h-14 w-full overflow-hidden rounded-lg border border-line bg-[#090c12]">
-      <div className="grid h-full grid-cols-2">
-        <div className="bg-white p-1.5 space-y-1">
-          <div className="h-1 w-6 rounded-full bg-slate-400" />
-          <div className="h-1 w-4 rounded-full bg-sky-500/80" />
-          <div className="h-1 w-5 rounded-full bg-slate-300" />
-        </div>
-        <div className="bg-[#090c12] p-1.5 space-y-1">
-          <div className="h-1 w-6 rounded-full bg-slate-500" />
-          <div className="h-1 w-4 rounded-full bg-sky-400/80" />
-          <div className="h-1 w-5 rounded-full bg-slate-700" />
-        </div>
+    <div
+      className={cn(
+        "flex h-14 w-full gap-1 overflow-hidden rounded-md border p-1.5",
+        scheme.frame,
+      )}
+    >
+      <div className={cn("w-3 rounded-sm", scheme.rail)} />
+      <div className={cn("flex-1 space-y-1 rounded-sm p-1", scheme.pane)}>
+        <div className={cn("h-1 w-7 rounded-full", scheme.line1)} />
+        <div className={cn("h-1 w-9 rounded-full", scheme.line2)} />
+        <div className={cn("h-1 w-5 rounded-full", scheme.line3)} />
       </div>
     </div>
   );
@@ -188,7 +193,7 @@ export function AppSettingsRows() {
 
         <div className="border-t border-line/60">
           <div className="border-b border-line/60 py-4">
-            <div className="text-[13.5px] font-medium text-slate-100">{t("set.appearance")}</div>
+            <div className="text-ui font-medium text-slate-100">{t("set.appearance")}</div>
             <div className="mt-2.5 grid gap-2.5 sm:grid-cols-3">
               {THEME_CUBES.map(({ mode, icon: Icon }) => {
                 const active = themeMode === mode;
@@ -199,20 +204,20 @@ export function AppSettingsRows() {
                     onClick={() => setThemeMode(mode)}
                     aria-pressed={active}
                     className={cn(
-                      "group relative flex cursor-pointer flex-col gap-2.5 rounded-xl border p-3 text-left transition",
+                      "group relative flex cursor-pointer flex-col gap-2.5 rounded-lg border p-3 text-left transition",
                       active
                         ? "border-accent/55 bg-accent/[0.08] shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
-                        : "border-line bg-ink-950/35 hover:border-line-strong hover:bg-white/[0.03]",
+                        : "border-line bg-[var(--surface-sunken)] hover:border-line-strong hover:bg-[var(--surface-hover)]",
                     )}
                   >
                     <ThemePreviewArtwork mode={mode} />
                     <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-slate-200">
+                      <span className="inline-flex items-center gap-1.5 text-ui font-medium text-slate-200">
                         <Icon className={cn("h-3.5 w-3.5", active ? "text-accent" : "text-slate-400")} />
                         {t(`theme.${mode}`)}
                       </span>
                       {active ? (
-                        <span className="flex h-4 w-4 items-center justify-center rounded-full bg-accent text-ink-950">
+                        <span className="flex h-4 w-4 items-center justify-center rounded-full bg-[var(--accent-solid)] text-white">
                           <Check className="h-2.5 w-2.5" />
                         </span>
                       ) : null}
@@ -224,7 +229,7 @@ export function AppSettingsRows() {
           </div>
 
           <SectionRow title={t("set.typeScale")}>
-            <div className="inline-flex rounded-xl border border-line bg-ink-950/60 p-0.5">
+            <div className="inline-flex rounded-lg border border-line bg-[var(--surface-sunken)] p-0.5">
               {TYPE_SCALES.map((option) => {
                 const active = typeScale === option.value;
                 return (
@@ -235,9 +240,9 @@ export function AppSettingsRows() {
                     aria-pressed={active}
                     data-testid={`type-scale-option-${option.value}`}
                     className={cn(
-                      "cursor-pointer rounded-lg px-3 py-1 text-[12.5px] font-medium transition",
+                      "cursor-pointer rounded-md px-3 py-1 text-ui font-medium transition-colors duration-150",
                       active
-                        ? "bg-accent/18 text-accent-soft shadow-xs"
+                        ? "bg-[var(--surface-active)] text-slate-100"
                         : "text-slate-400 hover:text-slate-200",
                     )}
                   >
@@ -263,10 +268,10 @@ export function AppSettingsRows() {
                   data-testid="code-font-slider"
                   className="h-1.5 w-40 cursor-pointer accent-[var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-40"
                 />
-                <span className="w-12 text-right font-mono text-[12.5px] text-slate-300">
+                <span className="w-12 text-right font-mono text-ui text-slate-300">
                   {effectiveCodeFont}px
                 </span>
-                <label className="flex cursor-pointer items-center gap-1.5 text-[12.5px] text-slate-400">
+                <label className="flex cursor-pointer items-center gap-1.5 text-ui text-slate-400">
                   <input
                     type="checkbox"
                     checked={followCodeFont}
@@ -281,7 +286,7 @@ export function AppSettingsRows() {
               </div>
               <div
                 data-testid="code-font-preview"
-                className="w-[21rem] max-w-full rounded-xl border border-line bg-terminal px-3.5 py-2.5 font-mono text-slate-300 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
+                className="w-[21rem] max-w-full rounded-lg border border-line bg-terminal px-3.5 py-2.5 font-mono text-slate-300 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
                 style={{ fontSize: `${effectiveCodeFont}px`, lineHeight: 1.68 }}
               >
                 <span className="text-slate-600 select-none mr-3">1</span>
@@ -299,7 +304,7 @@ export function AppSettingsRows() {
                 options={fontOptions}
                 width="min-w-[4.5rem]"
               />
-              <span className="font-mono text-[12.5px] text-slate-500">px</span>
+              <span className="font-mono text-ui text-slate-500">px</span>
             </div>
           </SectionRow>
         </div>
@@ -368,7 +373,7 @@ export function AppSettingsRows() {
               onClick={() => prefs.setShowCodeWork(!prefs.showCodeWork)}
               className={cn(
                 "relative h-[22px] w-[38px] cursor-pointer rounded-full border transition",
-                prefs.showCodeWork ? "border-accent/60 bg-accent/85" : "border-line bg-white/[0.08]",
+                prefs.showCodeWork ? "border-accent/60 bg-accent/85" : "border-line bg-[var(--surface-active)]",
               )}
             >
               <span
@@ -423,7 +428,7 @@ export function AppSettingsRows() {
             <button
               type="button"
               onClick={() => useShortcutsDialog.getState().setOpen(true)}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-white/[0.04] px-3 py-1.5 text-[12.5px] font-medium text-slate-200 transition hover:border-accent/40 hover:bg-accent/[0.08] hover:text-accent-soft"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-[var(--surface-hover)] px-3 py-1.5 text-ui font-medium text-slate-200 transition hover:border-accent/40 hover:bg-accent/[0.08] hover:text-accent-soft"
             >
               <Keyboard className="h-3.5 w-3.5" />
               {t("set.editShortcuts")}

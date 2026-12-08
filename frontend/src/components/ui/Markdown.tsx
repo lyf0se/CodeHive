@@ -203,6 +203,41 @@ export const Markdown = memo(function Markdown({
     return () => observer.disconnect();
   }, []);
 
+  // 代码块横向溢出提示：AI 面板窄，长行代码必然超出容器，而滚动条在代码块
+  // 底部、常被输入区挡住。这里给溢出的代码块标 data-overflow，样式据此在右缘
+  // 显示渐隐边；滚到最右时撤掉，滚回去再显示。面板宽度变化时重新判定。
+  useEffect(() => {
+    const root = container.current;
+    if (!root) return;
+
+    const blocks = () => Array.from(root.querySelectorAll<HTMLElement>(".md-code-block"));
+    const sync = () => {
+      for (const block of blocks()) {
+        const pre = block.querySelector("pre");
+        if (!pre) continue;
+        const remaining = pre.scrollWidth - pre.clientWidth - pre.scrollLeft;
+        // 留 2px 容差，避免亚像素抖动导致渐隐边闪烁
+        block.dataset.overflow = remaining > 2 ? "true" : "false";
+      }
+    };
+
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(root);
+    for (const block of blocks()) {
+      const pre = block.querySelector("pre");
+      if (pre) pre.addEventListener("scroll", sync, { passive: true });
+    }
+    return () => {
+      observer.disconnect();
+      for (const block of blocks()) {
+        const pre = block.querySelector("pre");
+        if (pre) pre.removeEventListener("scroll", sync);
+      }
+    };
+    // streaming 期间内容在增长，每次渲染后都要重新判定
+  }, [content, streaming]);
+
   useEffect(() => {
     const root = container.current;
     // Wait for the answer to finish before drawing: partial mermaid source
@@ -327,11 +362,11 @@ export const Markdown = memo(function Markdown({
           role="dialog"
           aria-modal="true"
           aria-label={t("md.diagram")}
-          className="fixed inset-0 z-[80] flex flex-col bg-black/70 p-2 backdrop-blur-sm sm:p-6"
+          className="fixed inset-0 z-[80] flex flex-col bg-black/70 p-2 sm:p-6"
           onClick={() => setDiagram(null)}
         >
           <div
-            className="mx-auto flex h-full w-full max-w-[1400px] flex-col overflow-hidden rounded-xl border border-line bg-ink-950"
+            className="mx-auto flex h-full w-full max-w-[1400px] flex-col overflow-hidden rounded-lg border border-line bg-ink-950"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line px-3">
@@ -342,7 +377,7 @@ export const Markdown = memo(function Markdown({
                   onClick={() => zoomBy(-0.25)}
                   title={t("md.zoomOut")}
                   aria-label={t("md.zoomOut")}
-                  className="rounded p-1.5 text-slate-500 transition hover:bg-white/[0.05] hover:text-slate-200"
+                  className="rounded p-1.5 text-slate-500 transition hover:bg-[var(--surface-hover)] hover:text-slate-200"
                 >
                   <Minus className="h-3.5 w-3.5" />
                 </button>
@@ -354,7 +389,7 @@ export const Markdown = memo(function Markdown({
                   onClick={() => zoomBy(0.25)}
                   title={t("md.zoomIn")}
                   aria-label={t("md.zoomIn")}
-                  className="rounded p-1.5 text-slate-500 transition hover:bg-white/[0.05] hover:text-slate-200"
+                  className="rounded p-1.5 text-slate-500 transition hover:bg-[var(--surface-hover)] hover:text-slate-200"
                 >
                   <Plus className="h-3.5 w-3.5" />
                 </button>
@@ -363,7 +398,7 @@ export const Markdown = memo(function Markdown({
                   onClick={() => setZoom(1)}
                   title={t("md.resetZoom")}
                   aria-label={t("md.resetZoom")}
-                  className="rounded p-1.5 text-slate-500 transition hover:bg-white/[0.05] hover:text-slate-200"
+                  className="rounded p-1.5 text-slate-500 transition hover:bg-[var(--surface-hover)] hover:text-slate-200"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                 </button>
@@ -372,7 +407,7 @@ export const Markdown = memo(function Markdown({
                   onClick={() => setDiagram(null)}
                   title={t("common.close")}
                   aria-label={t("common.close")}
-                  className="ml-1 rounded p-1.5 text-slate-500 transition hover:bg-white/[0.05] hover:text-slate-200"
+                  className="ml-1 rounded p-1.5 text-slate-500 transition hover:bg-[var(--surface-hover)] hover:text-slate-200"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>

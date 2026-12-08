@@ -29,7 +29,7 @@ function Landing() {
 function NotFound() {
   const { t } = useI18n();
   return (
-    <div className="flex h-dvh flex-col items-center justify-center gap-3 bg-ink-950 text-center">
+    <div className="flex h-dvh flex-col items-center justify-center gap-3 bg-[var(--surface-sunken)] text-center">
       <div className="font-mono text-5xl font-semibold text-accent">404</div>
       <div className="text-sm text-slate-400">{t("app.notFound")}</div>
       <Button variant="secondary" onClick={() => window.location.assign("/")}>

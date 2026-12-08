@@ -79,7 +79,7 @@ export function ApprovalModeControl() {
           "flex h-6 items-center gap-1 rounded-md px-1.5 text-micro transition",
           mode === "full"
             ? "border border-amber/40 bg-amber/10 text-amber hover:bg-amber/15"
-            : "text-slate-500 hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-slate-200",
+            : "text-slate-500 hover:bg-[var(--surface-active)] hover:text-slate-200",
         )}
       >
         <Icon className="h-3 w-3 shrink-0" />
@@ -91,7 +91,7 @@ export function ApprovalModeControl() {
         <div
           role="menu"
           aria-label={t("chat.approvalMode")}
-          className="float-surface popover-enter absolute bottom-full left-0 z-30 mb-1.5 w-72 rounded-xl border border-line-strong p-1"
+          className="float-surface popover-enter absolute bottom-full left-0 z-30 mb-1.5 w-72 rounded-lg border border-line-strong p-1"
         >
           {APPROVAL_MODES.map((item) => {
             const Meta = MODE_ICONS[item.value];
@@ -104,7 +104,7 @@ export function ApprovalModeControl() {
                 role="menuitemradio"
                 aria-checked={selected}
                 onClick={() => choose(item.value)}
-                className="flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-white/[0.05]"
+                className="flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--surface-hover)]"
               >
                 <Meta
                   className={cn(
@@ -121,7 +121,7 @@ export function ApprovalModeControl() {
                   >
                     {t(item.labelKey)}
                   </span>
-                  <span className="mt-0.5 block text-tiny leading-snug text-slate-500">
+                  <span className="mt-0.5 block text-micro leading-snug text-slate-500">
                     {t(item.hintKey)}
                   </span>
                 </span>
@@ -129,7 +129,7 @@ export function ApprovalModeControl() {
                   <Check
                     className={cn(
                       "mt-0.5 h-3.5 w-3.5 shrink-0",
-                      danger ? "text-amber-400" : "text-accent",
+                      danger ? "text-amber" : "text-accent",
                     )}
                   />
                 ) : null}
@@ -145,7 +145,7 @@ export function ApprovalModeControl() {
         className="max-w-lg"
         title={
           <span className="flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 text-amber-400" />
+            <AlertTriangle className="h-4 w-4 text-amber" />
             {t("chat.approvalFullTitle")}
           </span>
         }
@@ -176,13 +176,13 @@ export function ApprovalModeControl() {
           <p className="text-meta leading-relaxed text-slate-400">
             {t("chat.approvalFullBody")}
           </p>
-          <div className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-white/[0.02]">
+          <div className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-[var(--surface-sunken)]">
             {FULL_SCOPE.map((item) => (
               <div key={item.titleKey} className="flex items-start gap-2.5 px-3 py-2.5">
                 <item.icon className="mt-0.5 h-4 w-4 shrink-0 text-accent/80" />
                 <div className="min-w-0">
                   <div className="text-micro text-slate-200">{t(item.titleKey)}</div>
-                  <div className="mt-0.5 text-tiny leading-snug text-slate-500">
+                  <div className="mt-0.5 text-micro leading-snug text-slate-500">
                     {t(item.hintKey)}
                   </div>
                 </div>

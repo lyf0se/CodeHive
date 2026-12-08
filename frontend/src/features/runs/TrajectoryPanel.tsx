@@ -27,20 +27,20 @@ const RUN_TONE: Record<string, string> = {
   running: "text-accent border-accent/25 bg-accent/10",
   completed: "text-mint border-mint/25 bg-mint/10",
   failed: "text-rose border-rose/25 bg-rose/10",
-  cancelled: "text-slate-400 border-line bg-white/5",
-  superseded: "text-slate-400 border-line bg-white/5",
+  cancelled: "text-slate-400 border-line bg-[var(--surface-hover)]",
+  superseded: "text-slate-400 border-line bg-[var(--surface-hover)]",
   needs_human: "text-amber border-amber/25 bg-amber/10",
 };
 
 /** 节点状态色调（trajectory_fold 的节点 status 取值）。 */
 const NODE_TONE: Record<string, string> = {
-  pending: "text-slate-400 border-line bg-white/5",
+  pending: "text-slate-400 border-line bg-[var(--surface-hover)]",
   running: "text-accent border-accent/25 bg-accent/10",
   completed: "text-mint border-mint/25 bg-mint/10",
   failed: "text-rose border-rose/25 bg-rose/10",
-  cancelled: "text-slate-400 border-line bg-white/5",
+  cancelled: "text-slate-400 border-line bg-[var(--surface-hover)]",
   blocked: "text-amber border-amber/25 bg-amber/10",
-  superseded: "text-slate-400 border-line bg-white/5",
+  superseded: "text-slate-400 border-line bg-[var(--surface-hover)]",
   needs_human: "text-amber border-amber/25 bg-amber/10",
 };
 
@@ -77,7 +77,7 @@ export function TrajectoryPanel({
             </Badge>
           ) : null}
         </div>
-        <span className="font-mono text-tiny text-slate-600">last_seq {lastSeq}</span>
+        <span className="font-mono text-micro text-slate-600">last_seq {lastSeq}</span>
       </div>
 
       {isLoading ? (
@@ -85,7 +85,7 @@ export function TrajectoryPanel({
           {[0, 1, 2].map((row) => (
             <div
               key={row}
-              className="h-6 animate-pulse rounded bg-white/[0.04]"
+              className="h-6 animate-pulse rounded bg-[var(--surface-hover)]"
               style={{ width: `${92 - row * 18}%` }}
             />
           ))}
@@ -100,7 +100,7 @@ export function TrajectoryPanel({
       ) : (
         <>
           {state?.run_id ? (
-            <div className="mt-2 font-mono text-tiny text-slate-600">
+            <div className="mt-2 font-mono text-micro text-slate-600">
               run {state.run_id}
             </div>
           ) : null}
@@ -157,11 +157,11 @@ export function TrajectoryPanel({
             <details className="group mt-3 border-t border-line pt-2">
               <summary className="flex cursor-pointer list-none items-center gap-1 font-mono text-micro text-slate-600 transition hover:text-slate-400">
                 settlement
-                <span className="ml-auto font-mono text-tiny text-slate-700">
+                <span className="ml-auto font-mono text-micro text-slate-700">
                   _seq {String(settlementSeq ?? "—")}
                 </span>
               </summary>
-              <pre className="mt-1.5 max-h-40 w-full max-w-full overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-ink-950/60 p-2.5 font-mono text-micro leading-relaxed text-slate-400">
+              <pre className="mt-1.5 max-h-40 w-full max-w-full overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-[var(--surface-sunken)] p-2.5 font-mono text-micro leading-relaxed text-slate-400">
                 {JSON.stringify(settlementSummary, null, 2)}
               </pre>
             </details>

@@ -40,7 +40,7 @@ export function ContextBreakdown({ stats }: { stats: ContextStats }) {
           {((stats.used / limit) * 100).toFixed(1)}%
         </span>
       </div>
-      <div className="flex h-2 overflow-hidden rounded-full bg-white/[0.06]">
+      <div className="flex h-2 overflow-hidden rounded-full bg-[var(--surface-active)]">
         {rows.map((row) => (
           <div
             key={row.key}
@@ -48,7 +48,7 @@ export function ContextBreakdown({ stats }: { stats: ContextStats }) {
             style={{ width: `${pct(row.tokens)}%`, backgroundColor: row.color }}
           />
         ))}
-        <div className="h-full flex-1 bg-white/[0.04]" />
+        <div className="h-full flex-1 bg-[var(--surface-hover)]" />
       </div>
       <div className="space-y-1">
         {rows.map((row) => (

@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
   Boxes,
-  Database,
   FolderGit2,
   HardDrive,
   Plus,
@@ -14,8 +13,6 @@ import {
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
-import { Logo } from "@/components/layout/Logo";
-import { Badge, StatusBadge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Input } from "@/components/ui/Field";
@@ -25,7 +22,7 @@ import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import type { Workspace } from "@/lib/types";
 import { useWorkspaceStore } from "@/store/workspace";
-import { languageLabel, timeAgo } from "@/lib/utils";
+import { cn, languageLabel, timeAgo } from "@/lib/utils";
 import { AddWorkspaceDialog } from "./AddWorkspaceDialog";
 
 /** 面向客户的项目指挥大厅：聚合代码库、索引就绪度与实时检索。 */
@@ -89,54 +86,49 @@ export default function WorkspacesPage() {
   });
 
   return (
-    <div className="workbench-dot-grid h-full overflow-y-auto">
-      <div className="mx-auto max-w-[1220px] space-y-5 p-5 sm:p-7">
-        {/* 指挥大厅顶部概览区 */}
-        <header className="panel relative overflow-hidden p-5 sm:p-6">
-          <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-accent/12 blur-3xl" />
-          <div className="relative flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex items-start gap-3.5">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent/[0.08]">
-                <Logo size={24} />
-              </div>
-              <div>
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h1 className="text-lg font-semibold tracking-tight text-slate-100">
-                    {t("ws.title")}
-                  </h1>
-                  <Badge tone="border-accent/25 bg-accent/10 text-accent-soft">
-                    CodeHive Studio
-                  </Badge>
-                </div>
-                <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-micro text-slate-400">
-                  <span>{items.length} 个项目</span>
-                  <span className="text-slate-700">·</span>
-                  <span className="text-mint">
-                    {indexed} {t("status.indexed")}
-                  </span>
-                  <span className="text-slate-700">·</span>
-                  <span>{languageCount} 种语言栈</span>
-                </div>
-              </div>
-            </div>
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-[1220px] space-y-6 px-6 py-7 sm:px-10 sm:py-9">
+        {/* 页面标题区：标题 + 一行事实 + 检索与主行动，不套卡片 */}
+        <header className="flex flex-col gap-4 border-b border-line pb-5 lg:flex-row lg:items-end lg:justify-between">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-[-0.025em] text-slate-100">
+              {t("ws.title")}
+            </h1>
+            <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-slate-500">
+              <span className="tabular-nums">{items.length} 个项目</span>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className={cn(
+                    "h-1.5 w-1.5 rounded-full",
+                    indexed > 0 ? "bg-mint" : "bg-slate-500",
+                  )}
+                />
+                <span className="tabular-nums">
+                  {indexed} {t("status.indexed")}
+                </span>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">{languageCount} 种语言栈</span>
+            </p>
+          </div>
 
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-              {items.length > 0 ? (
-                <div className="relative sm:w-64">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
-                  <Input
-                    value={searchQuery}
-                    onChange={(event) => setSearchQuery(event.target.value)}
-                    placeholder="按名称、路径或语言筛选…"
-                    className="h-8 pl-8 text-xs"
-                  />
-                </div>
-              ) : null}
-              <Button variant="primary" size="sm" className="h-8" onClick={() => setDialogOpen(true)}>
-                <Plus className="h-3.5 w-3.5" />
-                {t("ws.new")}
-              </Button>
-            </div>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            {items.length > 0 ? (
+              <div className="relative sm:w-64">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+                <Input
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  placeholder="按名称、路径或语言筛选…"
+                  className="pl-8"
+                />
+              </div>
+            ) : null}
+            <Button variant="primary" size="md" onClick={() => setDialogOpen(true)}>
+              <Plus className="h-3.5 w-3.5" />
+              {t("ws.new")}
+            </Button>
           </div>
         </header>
 
@@ -174,22 +166,24 @@ export default function WorkspacesPage() {
               return (
                 <article
                   key={workspace.id}
-                  className="panel group flex flex-col p-4 transition-all duration-200 hover:border-line-strong"
+                  className="group flex flex-col rounded-lg border border-line p-4 transition-colors duration-150 hover:border-line-strong"
                 >
                   <div className="flex items-start gap-3">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-line bg-white/[0.03] text-accent-soft transition group-hover:border-accent/30 group-hover:bg-accent/[0.08]">
+                    <span className="mt-0.5 shrink-0 text-slate-500">
                       {workspace.source_type === "git" ? (
                         <FolderGit2 className="h-4 w-4" />
                       ) : (
                         <HardDrive className="h-4 w-4" />
                       )}
-                    </div>
+                    </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <h2 className="truncate text-[13.5px] font-semibold tracking-tight text-slate-100">
+                        <h2 className="truncate text-ui font-semibold text-slate-100">
                           {workspace.name}
                         </h2>
-                        <StatusBadge status={indexedWorkspace ? workspace.status || "ready" : "none"} />
+                        {isActive ? (
+                          <span className="shrink-0 text-micro text-accent">当前</span>
+                        ) : null}
                       </div>
                       <div
                         className="mt-1 truncate font-mono text-micro text-slate-500"
@@ -200,62 +194,66 @@ export default function WorkspacesPage() {
                     </div>
                   </div>
 
-                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                    <Badge tone="border-accent/25 bg-accent/[0.08] text-accent-soft">
-                      {languageLabel(workspace.primary_language)}
-                    </Badge>
-                    {workspace.languages.slice(1, 4).map((language) => (
-                      <Badge key={language}>{language}</Badge>
-                    ))}
-                    {isActive ? (
-                      <Badge tone="border-mint/25 bg-mint/10 text-mint">当前</Badge>
-                    ) : null}
-                  </div>
-
                   {workspace.error_message ? (
-                    <div className="mt-2.5 rounded-lg border border-rose/25 bg-rose/[0.06] px-2.5 py-1.5 text-micro leading-relaxed text-rose/90">
+                    <div className="mt-2.5 text-micro leading-relaxed text-rose">
                       {workspace.error_message}
                     </div>
                   ) : null}
 
-                  <div className="mt-auto pt-3.5">
-                    <div className="flex items-center gap-2 border-t border-line pt-3 font-mono text-tiny text-slate-500">
-                      <Database className="h-3 w-3 shrink-0" />
-                      <span>{indexedWorkspace ? t("ws.indexReady") : t("ws.noIndex")}</span>
-                      <span>·</span>
-                      <span className="truncate">
-                        {timeAgo(workspace.last_opened_at ?? workspace.created_at)}
-                      </span>
-                      <div className="ml-auto flex items-center gap-1">
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          onClick={() => navigate(`/w/${workspace.id}/code`)}
-                        >
-                          {t("ws.open")}
-                          <ArrowRight className="h-3 w-3" />
-                        </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          title={t("topbar.reindex")}
-                          loading={isReindexing}
-                          onClick={() => reindex.mutate(workspace.id)}
-                        >
-                          <RefreshCw className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          title={t("ws.removeTitle")}
-                          className="text-slate-500 hover:text-rose"
-                          onClick={() => setPendingDelete(workspace)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
+                  {/* 一行事实：语言 · 索引状态 · 最近打开；次要动作只在悬浮时出现 */}
+                  <div className="mt-3 flex items-center gap-2 border-t border-line pt-3 text-micro text-slate-500">
+                    <span className="shrink-0">{languageLabel(workspace.primary_language)}</span>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      className={cn(
+                        "inline-flex shrink-0 items-center gap-1.5",
+                        indexedWorkspace && "text-mint",
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 rounded-full",
+                          indexedWorkspace ? "bg-mint" : "bg-slate-500",
+                        )}
+                      />
+                      {indexedWorkspace ? t("ws.indexReady") : t("ws.noIndex")}
+                    </span>
+                    <span className="truncate tabular-nums">
+                      {timeAgo(workspace.last_opened_at ?? workspace.created_at)}
+                    </span>
+                    <div className="ml-auto flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover:opacity-100">
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        title={t("topbar.reindex")}
+                        aria-label={t("topbar.reindex")}
+                        loading={isReindexing}
+                        onClick={() => reindex.mutate(workspace.id)}
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        title={t("ws.removeTitle")}
+                        aria-label={t("ws.removeTitle")}
+                        className="hover:text-rose"
+                        onClick={() => setPendingDelete(workspace)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
                     </div>
                   </div>
+
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="mt-3 w-full justify-center"
+                    onClick={() => navigate(`/w/${workspace.id}/code`)}
+                  >
+                    {t("ws.open")}
+                    <ArrowRight className="h-3 w-3" />
+                  </Button>
                 </article>
               );
             })}

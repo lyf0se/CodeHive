@@ -56,8 +56,8 @@ export function WorkspaceSwitcher({
         className={cn(
           "flex max-w-[240px] cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 text-ui font-medium text-slate-200 outline-none transition",
           open
-            ? "border-accent/45 bg-white/[0.05]"
-            : "border-transparent hover:border-line hover:bg-white/[0.03]",
+            ? "border-accent/45 bg-[var(--surface-hover)]"
+            : "border-transparent hover:border-line hover:bg-[var(--surface-hover)]",
         )}
       >
         <Folder className="h-3.5 w-3.5 shrink-0 text-accent/80" />
@@ -76,7 +76,7 @@ export function WorkspaceSwitcher({
         <div
           role="menu"
           aria-label={t("topbar.workspaceMenu")}
-          className="float-surface popover-enter absolute left-0 top-full z-50 mt-1.5 w-[320px] max-w-[calc(100vw-1rem)] overflow-hidden rounded-xl border border-line-strong"
+          className="float-surface popover-enter absolute left-0 top-full z-50 mt-1.5 w-[320px] max-w-[calc(100vw-1rem)] overflow-hidden rounded-lg border border-line-strong"
         >
           {current ? (
             <div className="border-b border-line px-3 py-2.5">
@@ -95,7 +95,7 @@ export function WorkspaceSwitcher({
                 {branch ? (
                   <div className="flex items-center gap-2">
                     <GitBranch className="h-3.5 w-3.5 shrink-0 text-slate-600" />
-                    <span className="min-w-0 truncate font-mono text-tiny">
+                    <span className="min-w-0 truncate font-mono text-micro">
                       {branch}
                     </span>
                   </div>
@@ -120,8 +120,8 @@ export function WorkspaceSwitcher({
                   className={cn(
                     "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-micro transition",
                     active
-                      ? "bg-white/[0.06] text-slate-100"
-                      : "text-slate-400 hover:bg-white/[0.05] hover:text-slate-200",
+                      ? "bg-[var(--surface-active)] text-slate-100"
+                      : "text-slate-400 hover:bg-[var(--surface-hover)] hover:text-slate-200",
                   )}
                 >
                   <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
@@ -145,7 +145,7 @@ export function WorkspaceSwitcher({
                 setOpen(false);
                 navigate("/workspaces");
               }}
-              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-micro text-slate-400 transition hover:bg-white/[0.05] hover:text-slate-200"
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-micro text-slate-400 transition hover:bg-[var(--surface-hover)] hover:text-slate-200"
             >
               <Settings2 className="h-3.5 w-3.5 shrink-0" />
               {t("ws.manage")}

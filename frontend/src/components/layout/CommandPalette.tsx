@@ -234,13 +234,13 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-start justify-center bg-black/55 px-4 pt-[12vh] backdrop-blur-sm"
+      className="fixed inset-0 z-[60] flex items-start justify-center bg-black/55 px-4 pt-[12vh]"
       onMouseDown={() => onOpenChange(false)}
     >
       <div
         role="dialog"
         aria-label={t("cmd.title")}
-        className="float-surface popover-enter relative w-full max-w-[560px] overflow-hidden rounded-2xl border border-line-strong"
+        className="float-surface popover-enter relative w-full max-w-[560px] overflow-hidden rounded-lg border border-line-strong"
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div className="flex items-center gap-2 border-b border-line px-3 py-2">
@@ -268,7 +268,7 @@ export function CommandPalette({
             placeholder={t("cmd.placeholder")}
             className="min-w-0 flex-1 bg-transparent text-ui text-slate-200 outline-none placeholder:text-slate-600"
           />
-          <span className="rounded border border-line bg-ink-950/60 px-1 py-0.5 font-mono text-tiny text-slate-600">
+          <span className="rounded border border-line bg-[var(--surface-sunken)] px-1 py-0.5 font-mono text-micro text-slate-600">
             Esc
           </span>
         </div>
@@ -292,20 +292,20 @@ export function CommandPalette({
                       "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition",
                       index === active
                         ? "bg-accent/10 text-accent-soft"
-                        : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200",
+                        : "text-slate-400 hover:bg-[var(--surface-hover)] hover:text-slate-200",
                     )}
                   >
                     <item.icon className="h-3.5 w-3.5 shrink-0" />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-meta">{item.label}</span>
                       {item.hint ? (
-                        <span className="block truncate font-mono text-tiny text-slate-600">
+                        <span className="block truncate font-mono text-micro text-slate-600">
                           {item.hint}
                         </span>
                       ) : null}
                     </span>
                     {item.shortcut ? (
-                      <span className="shrink-0 font-mono text-tiny text-slate-600">
+                      <span className="shrink-0 font-mono text-micro text-slate-600">
                         {item.shortcut}
                       </span>
                     ) : null}
@@ -318,7 +318,7 @@ export function CommandPalette({
           )}
         </div>
 
-        <div className="border-t border-line px-3 py-1.5 font-mono text-tiny text-slate-600">
+        <div className="border-t border-line px-3 py-1.5 font-mono text-micro text-slate-600">
           {t("cmd.hint")}
         </div>
       </div>
