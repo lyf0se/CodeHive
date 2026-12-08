@@ -25,18 +25,24 @@ from app.core.config import settings
 
 DEFAULT_WEB_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch"
 
-# 审计 #28：按请求原因选择物理模型的合法原因集合。
-ModelRouteReason = Literal["user", "tool_continuation", "retry", "compaction", "classify"]
+# 审计 #28：按请求原因选择物理模型的合法原因集合（与 schemas/ai.py 严格一致）。
+ModelRouteReason = Literal["user", "tool_continuation", "retry", "compaction"]
 MODEL_ROUTE_REASONS: frozenset[str] = frozenset(
-    {"user", "tool_continuation", "retry", "compaction", "classify"}
+    {"user", "tool_continuation", "retry", "compaction"}
 )
 
-# 路由状态常驻进程内存（不写 DB）：有界 LRU，按 conversation/run key 隔离。
+# 路由状态常驻进程内存（不写 DB）：单一有界 OrderedDict，按 conversation/run key 隔离。
 _MAX_ROUTE_STATE_KEYS = 512
 _route_state_lock = threading.Lock()
-_route_failures: OrderedDict[str, int] = OrderedDict()
-# 仅保存“是否已激活降级”布尔标记，避免缓存旧模型名并在配置刷新后覆盖新模型。
-_route_fallbacks: dict[str, bool] = {}
+
+
+@dataclass(slots=True)
+class _RouteState:
+    failures: int = 0
+    fallback_active: bool = False
+
+
+_route_states: OrderedDict[str, _RouteState] = OrderedDict()
 
 
 def normalize_web_fetch_url(raw_url: str | None) -> str:
@@ -388,7 +394,11 @@ class AIConfig:
         if self.web_fetch_api_key and self.web_fetch_api_key.strip():
             return self.web_fetch_api_key.strip()
         if settings.web_fetch_api_key and settings.web_fetch_api_key.strip():
-            return settings.web_fetch_api_key.strip()
+            resolved_wf = _resolve_env_setting(
+                settings.web_fetch_api_key.strip(), field="web_fetch.api_key"
+            )
+            if resolved_wf.strip():
+                return resolved_wf.strip()
         for env_name in ("WEB_FETCH_API_KEY", "DEEPSEEK_API_KEY"):
             env_val = os.environ.get(env_name, "").strip()
             if env_val:
@@ -577,11 +587,10 @@ def serialize_route_config(
 
 def _route_state_touch(key: str) -> None:
     """把 key 移到 LRU 末端并在超限时淘汰最久未用项。"""
-    if key in _route_failures:
-        _route_failures.move_to_end(key)
-    while len(_route_failures) > _MAX_ROUTE_STATE_KEYS:
-        oldest, _ = _route_failures.popitem(last=False)
-        _route_fallbacks.pop(oldest, None)
+    if key in _route_states:
+        _route_states.move_to_end(key)
+    while len(_route_states) > _MAX_ROUTE_STATE_KEYS:
+        _route_states.popitem(last=False)
 
 
 def route_state_snapshot(key: str) -> tuple[int, bool]:
@@ -589,10 +598,11 @@ def route_state_snapshot(key: str) -> tuple[int, bool]:
     if not key:
         return 0, False
     with _route_state_lock:
-        if key not in _route_failures and key not in _route_fallbacks:
+        state = _route_states.get(key)
+        if state is None:
             return 0, False
         _route_state_touch(key)
-        return _route_failures.get(key, 0), bool(_route_fallbacks.get(key, False))
+        return state.failures, state.fallback_active
 
 
 def record_route_failure(key: str, threshold: int = 1) -> None:
@@ -600,11 +610,14 @@ def record_route_failure(key: str, threshold: int = 1) -> None:
     if not key:
         return
     with _route_state_lock:
-        count = _route_failures.get(key, 0) + 1
-        _route_failures[key] = count
+        state = _route_states.get(key)
+        if state is None:
+            state = _RouteState()
+            _route_states[key] = state
+        state.failures += 1
+        if state.failures >= max(1, threshold):
+            state.fallback_active = True
         _route_state_touch(key)
-        if count >= max(1, threshold):
-            _route_fallbacks[key] = True
 
 
 def record_route_success(key: str) -> None:
@@ -612,8 +625,7 @@ def record_route_success(key: str) -> None:
     if not key:
         return
     with _route_state_lock:
-        _route_failures.pop(key, None)
-        _route_fallbacks.pop(key, None)
+        _route_states.pop(key, None)
 
 
 def consume_route_fallback(key: str) -> bool:
@@ -621,9 +633,11 @@ def consume_route_fallback(key: str) -> bool:
     if not key:
         return False
     with _route_state_lock:
-        active = bool(_route_fallbacks.get(key, False))
+        state = _route_states.get(key)
+        if state is None:
+            return False
         _route_state_touch(key)
-        return active
+        return state.fallback_active
 
 
 def activate_route_fallback(key: str, model: str = "") -> None:
@@ -632,16 +646,18 @@ def activate_route_fallback(key: str, model: str = "") -> None:
     if not key:
         return
     with _route_state_lock:
-        _route_fallbacks[key] = True
-        if key in _route_failures:
-            _route_state_touch(key)
+        state = _route_states.get(key)
+        if state is None:
+            state = _RouteState()
+            _route_states[key] = state
+        state.fallback_active = True
+        _route_state_touch(key)
 
 
 def reset_route_state() -> None:
     """清空全部进程内路由状态（供测试与配置刷新使用）。"""
     with _route_state_lock:
-        _route_failures.clear()
-        _route_fallbacks.clear()
+        _route_states.clear()
 
 
 def route_state_session_key(session_id: str) -> str:
@@ -665,8 +681,8 @@ def record_route_outcome(
 
     - 失败时仅可重试故障（429/5xx/传输超时等）计入连续失败；
     - 成功时 ``user`` / ``tool_continuation`` 清理会话降级状态；
-    - ``retry`` 在开启 ``upgrade_on_success`` 且成功完成时清理失败/降级状态，
-      使后续请求升级回主模型（支持从降级模型或局部失败中恢复）。
+    - ``retry`` 在开启 ``upgrade_on_success`` 且本次确实使用了降级模型或已有累计失败
+      /降级激活态时，于同一把锁内原子清理状态，使后续请求升级回主模型。
     """
     key = route_state_session_key(session_id)
     if not key:
@@ -680,8 +696,12 @@ def record_route_outcome(
     if normalized in {"user", "tool_continuation"}:
         record_route_success(key)
     elif normalized == "retry" and getattr(config, "upgrade_on_success", False):
-        if fallback_used or route_state_snapshot(key)[0] > 0:
-            record_route_success(key)
+        with _route_state_lock:
+            state = _route_states.get(key)
+            if fallback_used or (
+                state is not None and (state.failures > 0 or state.fallback_active)
+            ):
+                _route_states.pop(key, None)
 
 
 def _cached_live_model_ids(*, profile_id: str, provider: str) -> set[str]:
@@ -747,13 +767,20 @@ def _validate_route_target(config: "AIConfig", target: str) -> tuple[str, bool, 
             other_profile_models.add(profile.model)
         other_profile_models.update(m for m in profile.models if m)
 
+    if active_profile is not None and active_profile.models:
+        # 显式配置了封闭模型白名单的套餐仅允许命中自身模型，严禁混入全量 preset 或 provider 级 live 目录。
+        profile_allowed = {
+            m for m in (config.llm_model, active_profile.model, *active_profile.models) if m
+        }
+        if candidate in profile_allowed:
+            return candidate, True, ""
+        return "", False, "cross_profile"
+
     active_models: set[str] = set()
     if config.llm_model:
         active_models.add(config.llm_model)
-    if active_profile is not None:
-        if active_profile.model:
-            active_models.add(active_profile.model)
-        active_models.update(m for m in active_profile.models if m)
+    if active_profile is not None and active_profile.model:
+        active_models.add(active_profile.model)
 
     effective_provider = (
         active_profile.provider if active_profile is not None else active_provider
@@ -777,9 +804,6 @@ def _validate_route_target(config: "AIConfig", target: str) -> tuple[str, bool, 
     if candidate in active_models:
         return candidate, True, ""
 
-    # 当前套餐显式配置了可选模型列表，或已拉取到实机 /models 目录时，仅允许目录内模型。
-    if active_profile is not None and active_profile.models:
-        return "", False, "cross_profile"
     if candidate in other_profile_models:
         return "", False, "cross_profile"
     if live_models:
@@ -868,7 +892,10 @@ def resolve_route(
         if (key and failures >= threshold) or (fallback_active and failures == 0):
             fb_candidate = fallback_rules["retry"]
             resolved_fb, ok, rej_reason = _validate_route_target(config, fb_candidate)
-            if ok:
+            if ok and resolved_fb == selected:
+                rejected_models.append(fb_candidate)
+                rejection_reasons.append("self_loop")
+            elif ok:
                 selected = resolved_fb
                 activate_route_fallback(key)
                 fallback_used = True
@@ -1012,30 +1039,47 @@ def _infer_provider(base_url: str) -> str:
     return "custom"
 
 
+def _resolve_env_setting(value: str, *, field: str) -> str:
+    """对 .env 受信任来源配置项做受控间接引用解析（复用 core.config 规则）。"""
+    text = str(value or "")
+    if not text or ("$" not in text and not text.lstrip().startswith(("!", "\\!"))):
+        return text
+    from app.core.config import resolve_config_value
+
+    return str(resolve_config_value(text, field=field, allow_commands=None).value)
+
+
 def env_config() -> AIConfig:
-    llm_base = settings.llm_base_url.rstrip("/")
-    embedding_base = (
-        settings.openai_base_url.rstrip("/") if settings.embedding_provider != "hash" else ""
+    llm_base = _resolve_env_setting(settings.llm_base_url, field="llm.base_url").rstrip("/")
+    llm_key = _resolve_env_setting(settings.llm_api_key, field="llm.api_key").strip()
+    raw_emb_base = (
+        _resolve_env_setting(settings.openai_base_url, field="embedding.base_url")
+        if settings.embedding_provider != "hash"
+        else ""
     )
+    embedding_base = raw_emb_base.rstrip("/")
+    embedding_key = _resolve_env_setting(settings.openai_api_key, field="embedding.api_key").strip()
+    wf_url = _resolve_env_setting(settings.web_fetch_url, field="web_fetch.url")
+    wf_key = _resolve_env_setting(settings.web_fetch_api_key, field="web_fetch.api_key").strip()
     return AIConfig(
         llm_provider=_infer_provider(llm_base),
         llm_base_url=llm_base,
         llm_model=settings.llm_model,
-        llm_api_key=settings.llm_api_key,
+        llm_api_key=llm_key,
         llm_temperature=settings.llm_temperature,
         llm_max_tokens=settings.llm_max_tokens,
         embedding_provider=settings.embedding_provider,
         embedding_base_url=embedding_base,
         embedding_model=settings.embedding_model,
-        embedding_api_key=settings.openai_api_key,
+        embedding_api_key=embedding_key,
         embedding_dim=settings.embedding_dim,
         role_models=parse_role_models(settings.llm_role_models),
         model_route_rules=parse_model_route_rules(settings.llm_role_models),
         model_route_fallback=parse_model_route_fallback(settings.llm_role_models),
         model_route_fallback_threshold=parse_model_route_threshold(settings.llm_role_models),
         upgrade_on_success=parse_upgrade_on_success(settings.llm_role_models),
-        web_fetch_url=normalize_web_fetch_url(settings.web_fetch_url),
-        web_fetch_api_key=settings.web_fetch_api_key,
+        web_fetch_url=normalize_web_fetch_url(wf_url),
+        web_fetch_api_key=wf_key,
         llm_stream_idle_timeout_s=max(0.0, float(settings.llm_stream_idle_timeout_s or 0.0)),
         llm_custom_headers=parse_custom_headers(settings.llm_custom_headers),
         llm_provider_headers=parse_provider_headers(settings.llm_provider_headers),

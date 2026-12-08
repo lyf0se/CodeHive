@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
+import httpx
 import pytest
 
 from app.ai.gateway import LLMGateway
@@ -1203,3 +1204,278 @@ async def test_cache_warming_provider_fallback_for_legacy_inner_and_compaction_r
     assert captured_complete["role"] == "compaction"
     assert captured_complete["reason"] == "compaction"
     assert captured_complete["session_id"] == "comp-s"
+
+
+@pytest.mark.asyncio
+async def test_s4r2_routing_contracts_capabilities_env_replay_and_gateway(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S4R2-P0-4/5/6/7 + P1：默认能力回退、封闭套餐防预设击穿、自环拦截、4键路由、env解析、预热隔离与流失败语义。"""
+    from app.ai import http as ai_http, runtime
+    from app.ai.runtime import (
+        MODEL_ROUTE_REASONS,
+        LLMProfile,
+        activate_route_fallback,
+        env_config,
+        record_route_failure,
+        record_route_outcome,
+        reset_route_state,
+        resolve_route,
+        route_state_session_key,
+        route_state_snapshot,
+    )
+    from app.core.config import settings
+
+    reset_route_state()
+
+    # 1) S4R2-P0-4：未覆写 capabilities_for 的 ModelProvider 与 CacheWarmingProvider 默认返回 None
+    class BareProvider(ModelProvider):
+        async def stream(self, messages, **kwargs):
+            yield StreamEnd(message=AgentMessage.assistant(text="ok"), usage=Usage())
+
+    bare = BareProvider()
+    assert bare.capabilities_for("chat") is None
+    wrapped_bare = CacheWarmingProvider(
+        bare, conversation_id="bare-s", manager=SessionCacheManager("bare-s")
+    )
+    assert wrapped_bare.capabilities_for("chat") is None
+
+    # 2) S4R2-P0-6：MODEL_ROUTE_REASONS 统一为 4 键（不含 classify）
+    assert MODEL_ROUTE_REASONS == frozenset({"user", "tool_continuation", "retry", "compaction"})
+
+    # 3) S4R2-P0-5：active_profile.models 封闭白名单不被全量 preset 击穿，且拦截运行时 fallback == selected 自环
+    p_closed = LLMProfile(
+        id="p-ds-closed",
+        name="DeepSeek Closed",
+        provider="deepseek",
+        base_url="https://api.deepseek.com",
+        model="deepseek-chat",
+        models=("deepseek-chat",),
+    )
+    closed_cfg = _config(
+        llm_provider="deepseek",
+        llm_base_url="https://api.deepseek.com",
+        llm_model="deepseek-chat",
+        llm_profile_id="p-ds-closed",
+        llm_profiles=(p_closed,),
+        role_models={},
+        model_route_rules={"user": "deepseek-reasoner"},
+        model_route_fallback={"retry": "p-ds-closed::deepseek-chat"},
+    )
+    m_closed, meta_closed = resolve_route(
+        closed_cfg, role="chat", reason="user", session_id="closed-s"
+    )
+    assert m_closed == "deepseek-chat"
+    assert meta_closed["route_rejected"] is True
+    assert meta_closed["route_rejection_reason"] == "cross_profile"
+
+    # 运行时降级目标等于当前模型时不得激活降级也不得置 fallback_used=True
+    self_loop_cfg = replace(closed_cfg, model_route_rules={})
+    s_key = route_state_session_key("loop-s")
+    record_route_failure(s_key)
+    m_loop, meta_loop = resolve_route(
+        self_loop_cfg, role="chat", reason="retry", session_id="loop-s"
+    )
+    assert m_loop == "deepseek-chat"
+    assert meta_loop["fallback_used"] is False
+    assert meta_loop["route_rejected"] is True
+    assert meta_loop["route_rejection_reason"] == "self_loop"
+
+    # 4) S4R2-P0-7 / S4-P1-3：env_config() 与 effective_web_fetch_api_key 受控环境变量解析
+    monkeypatch.setenv("S4D_LLM_KEY", "sk-env-resolved-key")
+    monkeypatch.setenv("S4D_WF_KEY", "wf-env-resolved-key")
+    monkeypatch.setattr(settings, "llm_api_key", "$S4D_LLM_KEY")
+    monkeypatch.setattr(settings, "web_fetch_api_key", "$S4D_WF_KEY")
+    e_cfg = env_config()
+    assert e_cfg.llm_api_key == "sk-env-resolved-key"
+    assert e_cfg.web_fetch_api_key == "wf-env-resolved-key"
+    manual_cfg = replace(_config(), web_fetch_api_key="")
+    assert manual_cfg.effective_web_fetch_api_key == "wf-env-resolved-key"
+
+    # 5) 路由状态机有界容器淘汰 (> 512) 与单锁原子 upgrade_on_success
+    reset_route_state()
+    for i in range(600):
+        activate_route_fallback(route_state_session_key(f"evict-{i}"))
+    assert len(runtime._route_states) <= 512
+    assert route_state_snapshot(route_state_session_key("evict-0")) == (0, False)
+
+    up_cfg = _config(upgrade_on_success=True, model_route_fallback={"retry": "fb-m"})
+    up_key = route_state_session_key("up-atom")
+    activate_route_fallback(up_key)
+    record_route_outcome(
+        up_cfg, reason="retry", session_id="up-atom", success=True, fallback_used=False
+    )
+    assert route_state_snapshot(up_key) == (0, False)
+
+    # 6) StreamError 在 yield 前提前记录失败（消费端 break 仍被计入）
+    # + 后台预热 _replay 隔离 session_id 且直打原 model_override
+    sent_streams: list[dict[str, Any]] = []
+
+    class _StreamFakeResp:
+        def __init__(self, status_code: int, lines: list[str]) -> None:
+            self.status_code = status_code
+            self._lines = lines
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def aread(self) -> bytes:
+            return b""
+
+        async def aiter_lines(self):
+            for ln in self._lines:
+                yield ln
+
+    class _ReplayFakeClient:
+        def __init__(self) -> None:
+            self.call_idx = 0
+
+        def stream(self, method: str, url: str, headers=None, json=None):
+            sent_streams.append(dict(json or {}))
+            self.call_idx += 1
+            if self.call_idx == 1:
+                return _StreamFakeResp(
+                    200,
+                    [
+                        'data: {"error":{"type":"overloaded_error","message":"busy"}}',
+                    ],
+                )
+            return _StreamFakeResp(
+                200,
+                [
+                    'data: {"type":"message_start","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":10}}}',
+                    'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}',
+                    'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}',
+                    'data: {"type":"message_stop"}',
+                ],
+            )
+
+    fake_cli = _ReplayFakeClient()
+    monkeypatch.setattr(ai_http, "get_http_client", lambda: fake_cli)
+    monkeypatch.setattr("app.ai.stream.get_http_client", lambda: fake_cli)
+    monkeypatch.setattr("app.ai.gateway.get_http_client", lambda: fake_cli)
+
+    ant_cfg = _config(
+        llm_provider="anthropic",
+        llm_base_url="https://api.anthropic.com",
+        llm_model="claude-sonnet-4-5",
+        llm_protocol="anthropic",
+        role_models={"chat": "claude-sonnet-4-5"},
+        model_route_fallback={"retry": "claude-haiku-4-5"},
+    )
+    break_key = route_state_session_key("break-s")
+    async for ev in HttpModelProvider(ant_cfg).stream(
+        [LLMMessage(role="user", content="x")],
+        role="chat",
+        reason="retry",
+        session_id="break-s",
+    ):
+        if isinstance(ev, StreamError):
+            assert route_state_snapshot(break_key) == (1, True)
+            break
+
+    # _replay 使用 model_override 且传 session_id="" 不污染活跃会话路由状态
+    warm_mgr = SessionCacheManager("replay-iso")
+    recorded_warm: list[Any] = []
+    orig_rec = warm_mgr.record_request
+
+    def _cap(req: Any, usage: Any) -> None:
+        recorded_warm.append(req)
+        orig_rec(req, usage)
+
+    monkeypatch.setattr(warm_mgr, "record_request", _cap)
+    cw_provider = CacheWarmingProvider(
+        HttpModelProvider(ant_cfg),
+        conversation_id="replay-iso",
+        manager=warm_mgr,
+    )
+    _ = [
+        e
+        async for e in cw_provider.stream(
+            [LLMMessage(role="user", content="hi")],
+            role="chat",
+            reason="user",
+            session_id="replay-iso",
+        )
+    ]
+    assert len(recorded_warm) == 1
+    replay_key = route_state_session_key("replay-iso")
+    # 人为在活跃会话写失败态，再跑预热重放（若模拟失败）也不污染或清除该会话态，且请求直打记录时的模型
+    activate_route_fallback(replay_key)
+    replay_evs = [e async for e in recorded_warm[0].replay(recorded_warm[0], asyncio.Event())]
+    assert any(isinstance(e, StreamEnd) for e in replay_evs)
+    assert sent_streams[-1]["model"] == "claude-sonnet-4-5"
+    assert route_state_snapshot(replay_key) == (0, True)
+
+    # 7) gateway.stream 空流静默截断不清空降级态；stream_with_tools 回退走 reason="retry" 且不双倍累计失败
+    gw_cfg = _config(
+        llm_model="main-m",
+        model_route_fallback={"retry": "fb-m"},
+        model_route_fallback_threshold=2,
+    )
+    gw = LLMGateway(gw_cfg)
+    trunc_key = route_state_session_key("trunc-s")
+    activate_route_fallback(trunc_key)
+    monkeypatch.setattr(
+        "app.ai.gateway.get_http_client",
+        lambda: _StubGatewayClient(_StreamFakeResp(200, [])),
+    )
+    chunks = [
+        c
+        async for c in gw.stream(
+            [{"role": "user", "content": "hi"}],
+            role="chat",
+            reason="user",
+            session_id="trunc-s",
+        )
+    ]
+    assert chunks == []
+    assert route_state_snapshot(trunc_key) == (0, True)
+
+    # stream_with_tools 首块前遇 httpx.HTTPError 回退 complete_with_tools 且不双倍累加失败
+    fail_key = route_state_session_key("dedup-fail")
+
+    class _FailTwiceClient:
+        def stream(self, *args, **kwargs):
+            class _BrokenStream:
+                async def __aenter__(self):
+                    raise httpx.ConnectError("stream down")
+
+                async def __aexit__(self, *args):
+                    return False
+
+            return _BrokenStream()
+
+        async def post(self, *args, **kwargs):
+            return type("Resp", (), {"status_code": 503, "text": "busy", "json": lambda self: {}})()
+
+    monkeypatch.setattr("app.ai.gateway.get_http_client", lambda: _FailTwiceClient())
+    monkeypatch.setattr(gw, "complete_with_tools", gw.complete_with_tools)
+
+    async def _fake_post(_url, _headers, _payload):
+        return type("Resp", (), {"status_code": 503, "text": "busy"})()
+
+    monkeypatch.setattr("app.ai.gateway._post_chat", _fake_post)
+    with pytest.raises(Exception):
+        _ = [
+            ev
+            async for ev in gw.stream_with_tools(
+                [{"role": "user", "content": "hi"}],
+                tools=[],
+                role="chat",
+                reason="user",
+                session_id="dedup-fail",
+            )
+        ]
+    assert route_state_snapshot(fail_key) == (1, False)
+
+
+class _StubGatewayClient:
+    def __init__(self, resp: Any) -> None:
+        self._resp = resp
+
+    def stream(self, *args, **kwargs):
+        return self._resp
