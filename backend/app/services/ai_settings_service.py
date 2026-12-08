@@ -65,6 +65,7 @@ from app.ai.runtime import (
     set_config,
 )
 from app.core.config import (
+    _CONFIG_VAR_PATTERN,
     ConfigIssue,
     config_commands_enabled,
     resolve_config_data,
@@ -785,6 +786,7 @@ async def load_into_runtime(session: AsyncSession) -> AIConfig:
     config = await asyncio.to_thread(_promote_runtime_config, raw, trusted_source=(row is None))
     config = await _apply_model_directory(session, config)
     set_config(config)
+    reset_route_state()
     reset_embedder_cache()
     # 多 worker 场景下重载配置后必须清理本进程旧预热：旧 WarmRequest 闭包仍持有
     # 旧模型/旧凭据，否则会继续后台重放计费（S2-P1-3）。
@@ -910,8 +912,69 @@ def _validate_http_base_url_candidate(raw_value: str, *, allow_empty: bool) -> s
     return _validate_base_url(stripped, allow_empty=allow_empty)
 
 
+def _extract_env_var_names(raw: str) -> tuple[str, ...]:
+    """提取字符串中所有未转义的 $VAR / ${VAR} 环境变量名。"""
+    names: list[str] = []
+    for match in _CONFIG_VAR_PATTERN.finditer(raw):
+        if match.group("escaped") is not None:
+            continue
+        name = match.group("braced") or match.group("plain")
+        if name:
+            names.append(name)
+    return tuple(names)
+
+
+def _validate_http_api_key_env_binding(
+    raw_key: str | None,
+    *,
+    base_url: str,
+    preset: ProviderPreset | None,
+    label: str,
+    is_web_fetch: bool = False,
+) -> None:
+    """禁止通过 HTTP API 把预设/宿主环境变量绑定到非同源或自定义外部地址。"""
+    if raw_key is None:
+        return
+    stripped = raw_key.strip()
+    if not stripped or stripped.lstrip().startswith("!"):
+        return
+    var_names = _extract_env_var_names(stripped)
+    if not var_names:
+        return
+    for name in var_names:
+        if name.startswith("CODEHIVE_SECRET_"):
+            continue
+        if is_web_fetch:
+            default_host = (urlparse(DEFAULT_WEB_FETCH_URL).hostname or "").lower()
+            target_host = (urlparse(base_url).hostname or "").lower()
+            if (
+                name in {"WEB_FETCH_API_KEY", "DEEPSEEK_API_KEY"}
+                and default_host
+                and target_host == default_host
+            ):
+                continue
+            raise AppError(
+                400,
+                "env_key_host_mismatch",
+                f"{label} 环境变量引用 ${name} 仅允许绑定官方默认域名",
+            )
+        preset_env_keys = tuple(getattr(preset, "env_keys", ()) or ()) if preset is not None else ()
+        if (
+            preset is not None
+            and bool(preset.base_url)
+            and name in preset_env_keys
+            and (not base_url or _same_host_as_preset(base_url, preset))
+        ):
+            continue
+        raise AppError(
+            400,
+            "env_key_host_mismatch",
+            f"{label} 环境变量引用 ${name} 仅允许绑定匹配官方预设的同源端点",
+        )
+
+
 def _is_usable_http_api_key_change(raw_key: str | None) -> bool:
-    """判断请求显式提交的 api_key 是否真实有效（防 $DATABASE_URL / !cmd 绕过换址守卫）。"""
+    """判断请求显式提交的 api_key 是否为用户自带新明文密钥（$ENV 与 !cmd 绝不放行换址守卫）。"""
     if raw_key is None:
         return False
     stripped = raw_key.strip()
@@ -919,14 +982,8 @@ def _is_usable_http_api_key_change(raw_key: str | None) -> bool:
         return False
     if stripped.lstrip().startswith("!"):
         return False
-    if "$" in stripped:
-        resolution = resolve_config_value(
-            stripped,
-            field="api_key",
-            allow_commands=False,
-            allowed_env=_is_allowed_http_db_secret_env,
-        )
-        return not resolution.issues and bool(resolution.value.strip())
+    if _extract_env_var_names(stripped):
+        return False
     return True
 
 
@@ -993,6 +1050,7 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
         data.base_url if data.base_url is not None else fallback_base_url,
         allow_empty=False,
     )
+    _validate_http_api_key_env_binding(data.api_key, base_url=base_url, preset=preset, label="LLM")
     default_model = (
         existing_prof.model
         if existing_prof is not None
@@ -1296,6 +1354,9 @@ def _apply_embedding(config: AIConfig, data: EmbeddingConfigIn) -> AIConfig:
         data.base_url if data.base_url is not None else fallback_base,
         allow_empty=allow_empty,
     )
+    _validate_http_api_key_env_binding(
+        data.api_key, base_url=base_url, preset=preset, label="embedding"
+    )
     default_model = preset.default_model or (config.embedding_model if same_provider else "")
     model = (data.model or default_model or config.embedding_model).strip()
     if not model:
@@ -1343,6 +1404,9 @@ def _apply_web_fetch(config: AIConfig, data: WebFetchConfigIn) -> AIConfig:
         raw_url or DEFAULT_WEB_FETCH_URL, allow_empty=False
     )
     url = normalize_web_fetch_url(validated)
+    _validate_http_api_key_env_binding(
+        data.api_key, base_url=url, preset=None, label="web_fetch", is_web_fetch=True
+    )
     key = config.web_fetch_api_key if data.api_key is None else data.api_key.strip()
     _require_key_for_base_url_change(
         old_base_url=normalize_web_fetch_url(config.web_fetch_url),
@@ -1808,16 +1872,29 @@ def resolve_config_for_session(
     scoped_route_fallback = dict(getattr(base, "model_route_fallback", None) or {})
     if switched_scope:
         allowed_models = {hit.model_id}
+        has_closed_profile_models = bool(matched_prof is not None and matched_prof.models)
         if matched_prof is not None:
             if matched_prof.model:
                 allowed_models.add(matched_prof.model)
             allowed_models.update(m for m in matched_prof.models if m)
-        if preset is not None:
+        if preset is not None and not has_closed_profile_models:
             allowed_models.update(pm.id for pm in preset.models if pm.id)
-        scoped_role_models = {r: m for r, m in scoped_role_models.items() if m in allowed_models}
-        scoped_route_rules = {r: m for r, m in scoped_route_rules.items() if m in allowed_models}
+
+        def _target_allowed(raw_target: str) -> bool:
+            cand = str(raw_target or "").strip()
+            if not cand:
+                return False
+            if "::" in cand:
+                target_pid, bare_model = (part.strip() for part in cand.split("::", 1))
+                if target_pid != hit.profile_id:
+                    return False
+                return bare_model in allowed_models
+            return cand in allowed_models
+
+        scoped_role_models = {r: m for r, m in scoped_role_models.items() if _target_allowed(m)}
+        scoped_route_rules = {r: m for r, m in scoped_route_rules.items() if _target_allowed(m)}
         scoped_route_fallback = {
-            r: m for r, m in scoped_route_fallback.items() if m in allowed_models
+            r: m for r, m in scoped_route_fallback.items() if _target_allowed(m)
         }
 
     return replace(

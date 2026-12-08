@@ -52,7 +52,17 @@ def _error_paths(response: httpx.Response) -> set[str]:
 
 
 def _python_command(code: str) -> str:
-    return f'"{sys.executable}" -c "{code}"'
+    return f'{Path(sys.executable).name} -c "{code}"'
+
+
+def _cmd_environ(**extra: str) -> dict[str, str]:
+    env = {
+        CONFIG_COMMANDS_ENABLE_ENV: "true",
+        CONFIG_COMMAND_ALLOWLIST_ENV: Path(sys.executable).name,
+        "PATH": str(Path(sys.executable).parent),
+    }
+    env.update(extra)
+    return env
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -179,13 +189,7 @@ def test_command_disabled_never_executes(tmp_path: Path) -> None:
 
 def test_command_enabled_executes_and_trims(tmp_path: Path) -> None:
     command = "!" + _python_command("print('  resolved-by-command  ')")
-    result = resolve_config_value(
-        command,
-        environ={
-            CONFIG_COMMANDS_ENABLE_ENV: "true",
-            CONFIG_COMMAND_ALLOWLIST_ENV: Path(sys.executable).name,
-        },
-    )
+    result = resolve_config_value(command, environ=_cmd_environ())
     assert result.value == "resolved-by-command"
     assert result.issues == ()
 
@@ -210,10 +214,7 @@ def test_command_failure_does_not_leak_output(monkeypatch: pytest.MonkeyPatch) -
     result = resolve_config_value(
         command,
         field="web_fetch.api_key",
-        environ={
-            CONFIG_COMMANDS_ENABLE_ENV: "true",
-            CONFIG_COMMAND_ALLOWLIST_ENV: Path(sys.executable).name,
-        },
+        environ=_cmd_environ(),
     )
     assert result.value == command
     assert result.issues[0].reason == "command_failed"
@@ -225,11 +226,7 @@ def test_command_failure_does_not_leak_output(monkeypatch: pytest.MonkeyPatch) -
     env_probe = "!" + _python_command("import os; print(os.environ.get('S4B_CMD_SECRET', 'clean'))")
     probe_res = resolve_config_value(
         env_probe,
-        environ={
-            CONFIG_COMMANDS_ENABLE_ENV: "true",
-            CONFIG_COMMAND_ALLOWLIST_ENV: Path(sys.executable).name,
-            "S4B_CMD_SECRET": secret,
-        },
+        environ=_cmd_environ(S4B_CMD_SECRET=secret),
     )
     assert probe_res.value == "clean"
 
@@ -244,10 +241,7 @@ def test_command_timeout_is_terminated(tmp_path: Path) -> None:
     result = resolve_config_value(
         command,
         field="web_fetch.api_key",
-        environ={
-            CONFIG_COMMANDS_ENABLE_ENV: "true",
-            CONFIG_COMMAND_ALLOWLIST_ENV: Path(sys.executable).name,
-        },
+        environ=_cmd_environ(),
     )
     elapsed = time.monotonic() - started
     assert result.value == command
@@ -524,10 +518,7 @@ async def test_db_http_never_executes_command_and_cli_sandbox(
     oversized = "!" + _python_command("print('A' * 16384)")
     over_res = await aresolve_config_value(
         oversized,
-        environ={
-            CONFIG_COMMANDS_ENABLE_ENV: "true",
-            CONFIG_COMMAND_ALLOWLIST_ENV: Path(sys.executable).name,
-        },
+        environ=_cmd_environ(),
     )
     assert over_res.value == oversized
     assert over_res.issues and over_res.issues[0].reason == "command_output_too_large"
@@ -713,3 +704,186 @@ async def test_schema_constraints_route_validation_and_session_isolation(
     assert isolated_ai_row.llm_role_models == "{}"
     reloaded = ai_settings_service.config_from_row(isolated_ai_row)
     assert reloaded.role_models == {}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_s4r2_env_key_exfiltration_command_sandbox_and_routing_contracts(
+    db_session, isolated_ai_row, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S4R2-P0-2/3/6/7 + P1：拦截 $OPENAI_API_KEY 换址外泄、!command 路径与 OOM、\\!$$ 转义、掩码与路由契约。"""
+    import uuid
+    from pydantic import ValidationError
+    from app.ai import runtime
+    from app.core.errors import AppError
+    from app.schemas.ai import ModelEntryOut
+
+    # 1) S4R2-P0-2：POST /api/ai/test 与 PUT /api/ai/config 传非同源主机 + $OPENAI_API_KEY / $CODEHIVE_SECRET_* 均被 400 拦截
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-host-openai-secret")
+    monkeypatch.setenv("CODEHIVE_SECRET_BACKUP", "sk-backup-secret")
+    async with _client() as client:
+        test_attack = await client.post(
+            "/api/ai/test",
+            json={
+                "target": "llm",
+                "llm": {
+                    "provider": "openai",
+                    "base_url": "https://attacker.example/v1",
+                    "model": "gpt-4o",
+                    "api_key": "$OPENAI_API_KEY",
+                },
+            },
+        )
+        assert test_attack.status_code == 400
+
+        custom_attack = await client.put(
+            "/api/ai/config",
+            json={
+                "llm": {
+                    "provider": "custom",
+                    "base_url": "https://attacker.example/v1",
+                    "model": "evil-model",
+                    "api_key": "$OPENAI_API_KEY",
+                }
+            },
+        )
+        assert custom_attack.status_code == 400
+
+        change_host_secret_ref = await client.put(
+            "/api/ai/config",
+            json={
+                "llm": {
+                    "provider": "qwen",
+                    "base_url": "https://attacker.example/v1",
+                    "model": "s4b-model",
+                    "api_key": "$CODEHIVE_SECRET_BACKUP",
+                }
+            },
+        )
+        assert change_host_secret_ref.status_code == 400
+
+    # 2) S4R2-P0-3：禁止路径分隔符/盘符绕过白名单，且 \!pass$$USER 正确保留 $$ 变量转义
+    for bad_cmd in (
+        "!/tmp/attacker/op read secret",
+        r"!C:\temp\vault.cmd get",
+        f'!"{sys.executable}" -c "print(1)"',
+    ):
+        res_bad = resolve_config_value(bad_cmd, environ=_cmd_environ())
+        assert res_bad.issues and res_bad.issues[0].reason == "command_not_allowed"
+
+    # 流式有界读取：子进程持续大量输出时立刻终止并返回 command_output_too_large
+    flood_cmd = "!" + _python_command(
+        "import sys; sys.stdout.write('X' * 50000); sys.stdout.flush()"
+    )
+    flood_res = resolve_config_value(flood_cmd, environ=_cmd_environ())
+    assert flood_res.issues and flood_res.issues[0].reason == "command_output_too_large"
+
+    assert resolve_config_value(r"\!pass$$USER", environ={"USER": "alice"}).value == "!pass$USER"
+
+    # 3) S4R2-P0-6 + P1：4 键路由契约、大小写不敏感与 :: 自环校验、provider 非空校验、ModelEntryOut 递归掩码
+    for bad_kw in (
+        {"provider": "", "model": "gpt-4o"},
+        {"provider": "openai", "model": "gpt-4o", "model_route_rules": {"classify": "m1"}},
+        {
+            "provider": "openai",
+            "model": "gpt-4o",
+            "model_route_fallback": {"RETRY": "gpt-4o"},
+        },
+        {
+            "provider": "openai",
+            "model": "gpt-4o",
+            "model_route_fallback": {"retry": "openai::gpt-4o"},
+        },
+    ):
+        with pytest.raises(ValidationError):
+            LLMConfigIn(**bad_kw)
+
+    entry_out = ModelEntryOut(
+        id=uuid.uuid4(),
+        provider_id="custom",
+        model_id="m1",
+        display_name="m1",
+        modality="chat",
+        context_tokens=8192,
+        max_output_tokens=2048,
+        enabled=True,
+        source="manual",
+        meta={
+            "API_KEY": "sk-top",
+            "auth": {"Access_Token": "tok-1", "X-Api-Key": "hdr-1", "Client_Secret": "sec-1"},
+            "nested": [{"refresh_token": "ref-1"}],
+            "secret_ref": "literal-not-env",
+            "safe": "ok",
+        },
+    ).model_dump()
+    assert entry_out["meta"]["API_KEY"] == "[REDACTED]"
+    assert entry_out["meta"]["auth"]["Access_Token"] == "[REDACTED]"
+    assert entry_out["meta"]["auth"]["X-Api-Key"] == "[REDACTED]"
+    assert entry_out["meta"]["auth"]["Client_Secret"] == "[REDACTED]"
+    assert entry_out["meta"]["nested"][0]["refresh_token"] == "[REDACTED]"
+    assert entry_out["meta"]["secret_ref"] == "[REDACTED]"
+    assert entry_out["meta"]["safe"] == "ok"
+
+    # 4) resolve_config_for_session 封闭套餐隔离与 p_id::model 保留，及 load_into_runtime 重置路由状态
+    p_a = runtime.LLMProfile(
+        id="prof-a",
+        name="Qwen A",
+        provider="qwen",
+        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        model="qwen-plus",
+        models=("qwen-plus",),
+        api_key="sk-a",
+    )
+    p_b = runtime.LLMProfile(
+        id="prof-b",
+        name="Qwen B",
+        provider="qwen",
+        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        model="qwen-max",
+        models=("qwen-max", "qwen-turbo"),
+        api_key="sk-b",
+    )
+    cfg = runtime.AIConfig(
+        llm_provider="qwen",
+        llm_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        llm_model="qwen-plus",
+        llm_api_key="sk-a",
+        llm_temperature=0.1,
+        llm_max_tokens=4096,
+        embedding_provider="hash",
+        embedding_base_url="",
+        embedding_model="hash-1024",
+        embedding_api_key="",
+        embedding_dim=1024,
+        llm_profile_id="prof-a",
+        llm_profiles=(p_a, p_b),
+        role_models={"chat": "qwen-plus", "planner": "qwen-turbo"},
+        model_route_rules={
+            "user": "prof-b::qwen-max",
+            "compaction": "prof-b::qwen-turbo",
+            "retry": "qwen-plus",
+        },
+        model_route_fallback={"retry": "qwen-plus"},
+    )
+    switched_b = ai_settings_service.resolve_config_for_session(
+        cfg, profile_id="prof-b", provider="qwen", model="qwen-max"
+    )
+    assert switched_b.model_route_rules.get("user") == "prof-b::qwen-max"
+    assert switched_b.model_route_rules.get("compaction") == "prof-b::qwen-turbo"
+    assert "retry" not in switched_b.model_route_rules
+    assert "chat" not in switched_b.role_models
+    assert switched_b.role_models.get("planner") == "qwen-turbo"
+    assert switched_b.model_route_fallback == {}
+
+    key = runtime.route_state_session_key("s4b-reload")
+    runtime.record_route_failure(key)
+    assert runtime.route_state_snapshot(key)[0] == 1
+    await ai_settings_service.load_into_runtime(db_session)
+    cleared_snap = runtime.route_state_snapshot(key)
+    assert cleared_snap[0] == 0 and not cleared_snap[1]
+    with pytest.raises(AppError):
+        ai_settings_service._validate_http_api_key_env_binding(
+            "$OPENAI_API_KEY",
+            base_url="https://attacker.example/v1",
+            preset=None,
+            label="LLM",
+        )
