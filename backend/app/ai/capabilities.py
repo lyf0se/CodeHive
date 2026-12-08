@@ -82,14 +82,24 @@ _HIGH_OUTPUT_MODEL_RE = re.compile(
 )
 
 _PROMPT_CACHE_MODEL_RE = re.compile(
-    r"claude|anthropic|gpt-|deepseek|gemini|(?:^|[/:\-_])o[134](?:$|[/:\-_])",
+    r"claude|anthropic|gpt-|deepseek|gemini|nova-(?:pro|lite|premier|2)|(?:^|[/:\-_])o[134](?:$|[/:\-_])",
     re.IGNORECASE,
 )
 _PROMPT_CACHE_PROVIDERS = frozenset(
-    {"anthropic", "claude", "openai", "deepseek", "gemini", "google"}
+    {
+        "anthropic",
+        "claude",
+        "openai",
+        "deepseek",
+        "gemini",
+        "google",
+        "vertex",
+        "bedrock",
+        "azure",
+    }
 )
 _VISION_INPUT_MODEL_RE = re.compile(
-    r"vl|vision|4o|omni|gemini|claude|gpt-4\.1|gpt-5|kimi-k2\.5|glm-4\.6v|mimo|hy4flash|deepseek-v4",
+    r"vl|vision|4o|omni|gemini|claude|nova-(?:pro|lite|premier|2)|gpt-4\.1|gpt-5|kimi-k2\.5|glm-4\.6v|mimo|hy4flash|deepseek-v4",
     re.IGNORECASE,
 )
 
@@ -681,7 +691,8 @@ def _supports_parallel_tool_calls(model: str) -> bool:
 
 
 def _supports_prompt_cache(model: str, provider: str, protocol: str) -> bool:
-    if (protocol or "").strip().lower() == "anthropic":
+    norm_proto = (protocol or "").strip().lower()
+    if norm_proto in {"anthropic", "gemini", "vertex", "bedrock", "azure"}:
         return True
     prov = (provider or "").strip().lower()
     if any(token in prov for token in _PROMPT_CACHE_PROVIDERS):

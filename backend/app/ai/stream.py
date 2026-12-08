@@ -1295,6 +1295,7 @@ def build_wire_request(
                     payload["tool_choice"] = {"type": "any"}
                 else:
                     payload["tool_choice"] = {"type": "auto"}
+        payload.update(extra_body)
         if isinstance(constraint_extra.get("output_config"), dict) and isinstance(
             payload.get("output_config"), dict
         ):
@@ -1304,7 +1305,6 @@ def build_wire_request(
             }
         elif "output_config" in constraint_extra:
             payload["output_config"] = constraint_extra["output_config"]
-        payload.update(extra_body)
         headers = merge_headers(
             preset_headers,
             {"anthropic-version": _ANTHROPIC_VERSION, "content-type": "application/json"},
@@ -1370,9 +1370,9 @@ def build_wire_request(
             ]
             if tool_choice is not None and tool_choice != "auto":
                 payload["tool_choice"] = tool_choice
+        payload.update(extra_body)
         if "text" in constraint_extra:
             payload["text"] = constraint_extra["text"]
-        payload.update(extra_body)
         headers = merge_headers(
             preset_headers,
             {"content-type": "application/json"},
@@ -1432,15 +1432,20 @@ def build_wire_request(
     if effective_temp is not None:
         payload["temperature"] = effective_temp
     if max_tokens is not None:
-        payload[max_tokens_field] = max_tokens
+        effective_max_field = (
+            "max_completion_tokens"
+            if (proto == "azure" and capabilities is not None and capabilities.is_reasoning_model)
+            else max_tokens_field
+        )
+        payload[effective_max_field] = max_tokens
     if tools:
         payload["tools"] = list(tools)
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
+    payload.update(extra_body)
     for key in ("response_format", "grammar", "guided_regex"):
         if key in constraint_extra:
             payload[key] = constraint_extra[key]
-    payload.update(extra_body)
     if clamped_thinking != "off" and "enable_thinking" in payload:
         payload["enable_thinking"] = True
     headers = merge_headers(
@@ -1781,11 +1786,13 @@ class HttpModelProvider(ModelProvider):
                 thinking_level=thinking_level,
                 output_constraint=output_constraint,
             )
-        except AppError as exc:
+        except (AppError, ValueError) as exc:
+            err_text = exc.message if isinstance(exc, AppError) else str(exc)
+            err_status = exc.status_code if isinstance(exc, AppError) else 400
             yield StreamError(
-                error=exc.message,
+                error=err_text,
                 retryable=False,
-                status_code=exc.status_code,
+                status_code=err_status,
             )
             return
 

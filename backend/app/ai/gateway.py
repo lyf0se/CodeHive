@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+import struct
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Sequence
 
@@ -12,6 +13,10 @@ import httpx
 from app.ai.capabilities import ModelCapabilities, resolve_capabilities
 from app.ai.catalog import get_llm_provider
 from app.ai.credentials import CredentialProvider, resolve_credential_provider
+from app.ai.native_protocols import (
+    iter_aws_eventstream_chunks,
+    parse_bedrock_stream_chunk,
+)
 from app.ai.protocols import (
     WireRequest,
     build_request,
@@ -172,6 +177,16 @@ async def _post_chat(url: str, headers: dict[str, str], payload: dict[str, Any])
     )
 
 
+def _merge_nested_dicts(base: dict[str, Any], extra: Mapping[str, Any]) -> dict[str, Any]:
+    out = dict(base)
+    for key, val in extra.items():
+        if isinstance(val, Mapping) and isinstance(out.get(key), Mapping):
+            out[key] = _merge_nested_dicts(dict(out[key]), val)
+        else:
+            out[key] = val
+    return out
+
+
 class LLMGateway:
     """Thin OpenAI-compatible chat client (Qwen, DeepSeek, Kimi, GLM, Ollama, ...)."""
 
@@ -330,7 +345,7 @@ class LLMGateway:
         preset = get_llm_provider(self.config.llm_provider)
         extra_body = dict(preset.extra_body) if preset is not None else {}
         if extra:
-            extra_body.update(extra)
+            extra_body = _merge_nested_dicts(extra_body, extra)
         return build_request(
             self._protocol,
             base_url=config.llm_base_url,
@@ -604,27 +619,58 @@ class LLMGateway:
                         _upstream_error_detail(response.status_code, body, stream_model),
                         {"status": response.status_code, "body": body},
                     )
-                async for line in iter_sse_lines(response, idle_timeout_s=idle_timeout_s):
-                    if not line or not line.startswith("data:"):
-                        continue
-                    raw = line[5:].strip()
-                    if raw == "[DONE]":
-                        break
-                    for kind, value in parse_stream_event(protocol, raw):
-                        if kind == "content" and value:
-                            yield "content", value
-                        elif kind == "reasoning" and value:
-                            yield "reasoning", value
-                        elif kind == "error" and value:
-                            err_text = str(value)
-                            record_route_outcome(
-                                self.config,
-                                reason=reason,
-                                session_id=session_id,
-                                success=False,
-                                retryable=is_retryable_provider_error(err_text),
-                            )
-                            raise AppError(502, "llm_stream_error", err_text)
+                content_type = (response.headers.get("content-type") or "").lower()
+                if protocol == "bedrock" and "eventstream" in content_type:
+                    try:
+                        async for chunk in iter_aws_eventstream_chunks(
+                            response, idle_timeout_s=idle_timeout_s
+                        ):
+                            for kind, value in parse_bedrock_stream_chunk(chunk):
+                                if kind == "content" and value:
+                                    yield "content", value
+                                elif kind == "reasoning" and value:
+                                    yield "reasoning", value
+                                elif kind == "error" and value:
+                                    err_text = str(value)
+                                    record_route_outcome(
+                                        self.config,
+                                        reason=reason,
+                                        session_id=session_id,
+                                        success=False,
+                                        retryable=is_retryable_provider_error(err_text),
+                                    )
+                                    raise AppError(502, "llm_stream_error", err_text)
+                    except (ValueError, IndexError, struct.error) as exc:
+                        record_route_outcome(
+                            self.config,
+                            reason=reason,
+                            session_id=session_id,
+                            success=False,
+                            retryable=True,
+                        )
+                        raise AppError(502, "llm_stream_error", f"Bedrock 流解码失败: {exc}") from exc
+                else:
+                    async for line in iter_sse_lines(response, idle_timeout_s=idle_timeout_s):
+                        if not line or not line.startswith("data:"):
+                            continue
+                        raw = line[5:].strip()
+                        if raw == "[DONE]":
+                            break
+                        for kind, value in parse_stream_event(protocol, raw):
+                            if kind == "content" and value:
+                                yield "content", value
+                            elif kind == "reasoning" and value:
+                                yield "reasoning", value
+                            elif kind == "error" and value:
+                                err_text = str(value)
+                                record_route_outcome(
+                                    self.config,
+                                    reason=reason,
+                                    session_id=session_id,
+                                    success=False,
+                                    retryable=is_retryable_provider_error(err_text),
+                                )
+                                raise AppError(502, "llm_stream_error", err_text)
                 record_route_outcome(
                     self.config,
                     reason=reason,
@@ -820,13 +866,35 @@ class LLMGateway:
                         _upstream_error_detail(response.status_code, body, model),
                         {"status": response.status_code, "body": body},
                     )
-                async for line in iter_sse_lines(response, idle_timeout_s=idle_timeout_s):
-                    if not line or not line.startswith("data:"):
-                        continue
-                    raw = line[5:].strip()
-                    if raw == "[DONE]":
-                        break
-                    for kind, value in parse_stream_event(protocol, raw):
+                async def _event_pairs() -> AsyncIterator[tuple[str, Any]]:
+                    content_type = (response.headers.get("content-type") or "").lower()
+                    if protocol == "bedrock" and "eventstream" in content_type:
+                        try:
+                            async for chunk in iter_aws_eventstream_chunks(
+                                response, idle_timeout_s=idle_timeout_s
+                            ):
+                                for pair in parse_bedrock_stream_chunk(chunk):
+                                    yield pair
+                        except (ValueError, IndexError, struct.error) as exc:
+                            record_route_outcome(
+                                self.config,
+                                reason=reason,
+                                session_id=session_id,
+                                success=False,
+                                retryable=True,
+                            )
+                            raise AppError(502, "llm_stream_error", f"Bedrock 流解码失败: {exc}") from exc
+                        return
+                    async for line in iter_sse_lines(response, idle_timeout_s=idle_timeout_s):
+                        if not line or not line.startswith("data:"):
+                            continue
+                        raw = line[5:].strip()
+                        if raw == "[DONE]":
+                            break
+                        for pair in parse_stream_event(protocol, raw):
+                            yield pair
+
+                async for kind, value in _event_pairs():
                         if kind == "reasoning" and value:
                             reasoning_pieces.append(value)
                             yielded_any = True

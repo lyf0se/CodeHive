@@ -78,12 +78,23 @@ _GEMINI_UNSUPPORTED_SCHEMA_KEYS = frozenset(
         "$id",
         "$anchor",
         "$comment",
+        "$defs",
+        "$ref",
+        "definitions",
+        "const",
+        "default",
+        "title",
         "additionalProperties",
         "unevaluatedProperties",
         "exclusiveMinimum",
         "exclusiveMaximum",
     }
 )
+_OFFICIAL_BEDROCK_HOST_RE = re.compile(
+    r"^bedrock(?:-runtime|-fips)?[.-]([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?$"
+)
+MAX_AWS_EVENTSTREAM_FRAME_BYTES = 16 * 1024 * 1024
+MAX_AWS_EVENTSTREAM_HEADERS_BYTES = 128 * 1024
 
 
 def resolve_native_protocol_alias(value: str | None) -> str:
@@ -158,10 +169,77 @@ def _msg_tool_call_id(msg: Any) -> str:
     return str(getattr(msg, "tool_call_id", "") or "")
 
 
+def _validate_http_endpoint(raw_url: str, *, allow_empty_default: str = "") -> str:
+    """校验出站基础端点包含合法 ``http(s)://`` 协议与主机名，防止空或相对路径误拼接。"""
+    cleaned = str(raw_url or "").strip().rstrip("/")
+    if not cleaned:
+        if allow_empty_default:
+            return allow_empty_default
+        raise ValueError("端点 base_url 不能为空，请填写完整的 https:// URL")
+    parsed = urlsplit(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        raise ValueError(f"非法的 HTTP 端点 URL: {cleaned}")
+    return cleaned
+
+
+def _validate_model_segment(model: str) -> str:
+    """校验模型 ID 非空且不含路径穿越、控制字符、查询串或锚点字符。"""
+    cleaned = str(model or "").strip()
+    if not cleaned:
+        raise ValueError("model 不能为空")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError("model 包含非法控制字符")
+    if any(ch in cleaned for ch in ("?", "#", "\\")):
+        raise ValueError("model 不允许包含 ?, # 或反斜杠")
+    parts = [seg for seg in cleaned.split("/") if seg != ""]
+    if not parts or any(seg in {".", ".."} for seg in parts):
+        raise ValueError("model 不允许包含 . 或 .. 路径穿越片段")
+    return cleaned
+
+
+def is_official_aws_bedrock_endpoint(base_url: str) -> bool:
+    """严格判断端点是否为官方 AWS Bedrock（含中国区与 FIPS）HTTPS 主机。"""
+    parsed = urlsplit(str(base_url or "").strip())
+    if parsed.scheme.lower() != "https" or parsed.port not in (None, 443):
+        return False
+    host = (parsed.hostname or "").lower()
+    return bool(_OFFICIAL_BEDROCK_HOST_RE.fullmatch(host))
+
+
 def _msg_name(msg: Any) -> str:
     if isinstance(msg, Mapping):
-        return str(msg.get("name") or "")
-    return str(getattr(msg, "name", "") or "")
+        return str(msg.get("tool_name") or msg.get("name") or "")
+    return str(getattr(msg, "tool_name", "") or getattr(msg, "name", "") or "")
+
+
+def _msg_images(msg: Any) -> tuple[Any, ...]:
+    """统一提取普通消息图片 ``images`` 与工具结果图片 ``tool_images``。"""
+    out: list[Any] = []
+    for attr in ("images", "tool_images"):
+        raw = msg.get(attr) if isinstance(msg, Mapping) else getattr(msg, attr, None)
+        if isinstance(raw, (list, tuple)):
+            out.extend(raw)
+    return tuple(out)
+
+
+def _image_to_inline_data(img: Any) -> tuple[str, str] | None:
+    """提取 ``(mime_type, base64_data)``；不支持外链抓取，仅处理内联 base64/data URL。"""
+    if isinstance(img, Mapping):
+        data = str(img.get("data") or "").strip()
+        mime = str(img.get("mime_type") or img.get("media_type") or "image/png").strip()
+        if not data and isinstance(img.get("image_url"), Mapping):
+            url_val = str(img["image_url"].get("url") or "")
+            if url_val.startswith("data:") and ";base64," in url_val:
+                hdr, b64 = url_val.split(";base64,", 1)
+                return (hdr[5:] or "image/png"), b64
+        if data:
+            return mime or "image/png", data
+        return None
+    data = str(getattr(img, "data", "") or "").strip()
+    mime = str(getattr(img, "mime_type", "") or getattr(img, "media_type", "") or "image/png").strip()
+    if data:
+        return mime or "image/png", data
+    return None
 
 
 def _content_to_text(content: Any) -> str:
@@ -195,31 +273,69 @@ def _parse_json_args(raw_args: Any) -> dict[str, Any]:
     return {}
 
 
-def clean_schema_for_gemini(schema: Any) -> Any:
-    """递归剥离 Gemini API 不支持的 JSON Schema 关键字并展开可空类型数组。"""
+def clean_schema_for_gemini(
+    schema: Any,
+    *,
+    _depth: int = 0,
+    _seen: set[int] | None = None,
+) -> Any:
+    """递归剥离 Gemini API 不支持的 JSON Schema 关键字，防环与超深栈溢出。"""
+    if _depth > 32:
+        raise ValueError("JSON Schema 超出 Gemini 转换最大嵌套深度 (32)")
+    active_seen = _seen if _seen is not None else set()
     if isinstance(schema, list):
-        return [clean_schema_for_gemini(item) for item in schema]
+        return [
+            clean_schema_for_gemini(item, _depth=_depth + 1, _seen=active_seen) for item in schema
+        ]
     if not isinstance(schema, Mapping):
         return copy.deepcopy(schema)
 
-    out: dict[str, Any] = {}
-    for key, val in schema.items():
-        if key in _GEMINI_UNSUPPORTED_SCHEMA_KEYS:
-            continue
-        if key == "type" and isinstance(val, list):
-            non_null = [str(item) for item in val if item != "null"]
-            out["type"] = non_null[0] if non_null else "string"
-            if "null" in val:
-                out["nullable"] = True
-            continue
-        if key == "properties" and isinstance(val, Mapping):
-            out["properties"] = {str(k): clean_schema_for_gemini(v) for k, v in val.items()}
-            continue
-        if key in {"items", "prefixItems", "anyOf", "oneOf", "allOf"}:
-            out[key] = clean_schema_for_gemini(val)
-            continue
-        out[key] = clean_schema_for_gemini(val)
-    return out
+    node_id = id(schema)
+    if node_id in active_seen:
+        raise ValueError("cyclic JSON Schema is not supported for Gemini")
+    active_seen.add(node_id)
+    try:
+        out: dict[str, Any] = {}
+        for key, val in schema.items():
+            if key in _GEMINI_UNSUPPORTED_SCHEMA_KEYS:
+                if key == "const" and "enum" not in out:
+                    out["enum"] = [val]
+                continue
+            if key == "oneOf" and isinstance(val, list):
+                non_null = [
+                    b for b in val if not (isinstance(b, Mapping) and b.get("type") == "null")
+                ]
+                has_null = len(non_null) < len(val)
+                if len(non_null) == 1 and isinstance(non_null[0], Mapping):
+                    sub = clean_schema_for_gemini(non_null[0], _depth=_depth + 1, _seen=active_seen)
+                    if isinstance(sub, dict):
+                        if has_null:
+                            sub["nullable"] = True
+                        out.update(sub)
+                elif non_null:
+                    out["anyOf"] = [
+                        clean_schema_for_gemini(b, _depth=_depth + 1, _seen=active_seen)
+                        for b in non_null
+                    ]
+                    if has_null:
+                        out["nullable"] = True
+                continue
+            if key == "type" and isinstance(val, list):
+                non_null = [str(item) for item in val if item != "null"]
+                out["type"] = non_null[0] if non_null else "string"
+                if "null" in val:
+                    out["nullable"] = True
+                continue
+            if key == "properties" and isinstance(val, Mapping):
+                out["properties"] = {
+                    str(k): clean_schema_for_gemini(v, _depth=_depth + 1, _seen=active_seen)
+                    for k, v in val.items()
+                }
+                continue
+            out[key] = clean_schema_for_gemini(val, _depth=_depth + 1, _seen=active_seen)
+        return out
+    finally:
+        active_seen.discard(node_id)
 
 
 # ---------------------------------------------------------------------------
@@ -236,43 +352,43 @@ def build_gemini_url(
 ) -> str:
     """构造 Gemini / Vertex AI 请求端点 URL（密钥仅走请求头，绝不写入 URL）。"""
     action = "streamGenerateContent" if stream else "generateContent"
-    cleaned_model = (model or "").strip().lstrip("/")
-    raw = (base_url or "").strip().rstrip("/")
+    cleaned_model = _validate_model_segment((model or "").strip().lstrip("/"))
+    if cleaned_model.startswith("models/"):
+        cleaned_model = _validate_model_segment(cleaned_model[len("models/") :])
+    quoted_model = "/".join(quote(seg, safe="") for seg in cleaned_model.split("/"))
 
-    if not raw:
-        raw = DEFAULT_GEMINI_BASE_URL
+    if is_vertex:
+        raw = _validate_http_endpoint(base_url, allow_empty_default="")
+    else:
+        raw = _validate_http_endpoint(base_url, allow_empty_default=DEFAULT_GEMINI_BASE_URL)
+
+    parsed_base = urlsplit(raw)
+    base_path = parsed_base.path.rstrip("/")
 
     # 如果调用方已传入完整动作路径则原样保留（按需切换 stream/non-stream）。
-    if raw.endswith(":generateContent") or raw.endswith(":streamGenerateContent"):
-        prefix = raw.rsplit(":", 1)[0]
-        url = f"{prefix}:{action}"
-    elif "/models/" in raw and raw.split("/models/", 1)[1]:
-        # 例如 https://.../v1beta/models/gemini-2.5-pro
-        url = f"{raw}:{action}"
-    elif raw.endswith("/models"):
-        url = f"{raw}/{cleaned_model}:{action}"
+    if base_path.endswith(":generateContent") or base_path.endswith(":streamGenerateContent"):
+        prefix = base_path.rsplit(":", 1)[0]
+        final_path = f"{prefix}:{action}"
+    elif "/models/" in base_path and base_path.split("/models/", 1)[1]:
+        final_path = f"{base_path}:{action}"
+    elif base_path.endswith("/models"):
+        final_path = f"{base_path}/{quoted_model}:{action}"
     elif is_vertex:
-        if "/publishers/" in raw:
-            url = f"{raw}/models/{cleaned_model}:{action}"
+        if "/publishers/" in base_path:
+            final_path = f"{base_path}/models/{quoted_model}:{action}"
         else:
-            url = f"{raw}/publishers/google/models/{cleaned_model}:{action}"
+            final_path = f"{base_path}/publishers/google/models/{quoted_model}:{action}"
     else:
         # Gemini AI Studio：自动补齐 /v1beta（若用户已包含 /v1 或 /v1beta 则保留）
-        parsed = urlsplit(raw)
-        path = parsed.path.rstrip("/")
-        if re.search(r"/v1(?:beta\d*)?$", path):
-            url = f"{raw}/models/{cleaned_model}:{action}"
+        if re.search(r"/v1(?:beta\d*)?$", base_path):
+            final_path = f"{base_path}/models/{quoted_model}:{action}"
         else:
-            url = f"{raw}/v1beta/models/{cleaned_model}:{action}"
+            final_path = f"{base_path}/v1beta/models/{quoted_model}:{action}"
 
+    q_items = parse_qsl(parsed_base.query, keep_blank_values=True)
     if stream:
-        parsed = urlsplit(url)
-        q_items = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k != "alt"]
-        q_items.append(("alt", "sse"))
-        url = urlunsplit(
-            (parsed.scheme, parsed.netloc, parsed.path, urlencode(q_items), parsed.fragment)
-        )
-    return url
+        q_items = [(k, v) for k, v in q_items if k != "alt"] + [("alt", "sse")]
+    return urlunsplit((parsed_base.scheme, parsed_base.netloc, final_path, urlencode(q_items), ""))
 
 
 def _gemini_parts_from_content(content: Any) -> list[dict[str, Any]]:
@@ -361,19 +477,32 @@ def _build_gemini_contents(
                 resp_obj = parsed_out if isinstance(parsed_out, dict) else {"result": parsed_out}
             except json.JSONDecodeError:
                 resp_obj = {"result": raw_out}
-            _append(
-                "user",
-                [
-                    {
-                        "functionResponse": {
-                            "name": fn_name,
-                            "response": resp_obj,
-                        }
+            tool_parts: list[dict[str, Any]] = [
+                {
+                    "functionResponse": {
+                        "name": fn_name,
+                        "response": resp_obj,
                     }
-                ],
-            )
+                }
+            ]
+            for img in _msg_images(msg):
+                inline = _image_to_inline_data(img)
+                if inline is not None:
+                    tool_parts.append({"inlineData": {"mimeType": inline[0], "data": inline[1]}})
+            _append("user", tool_parts)
             continue
-        _append("user", _gemini_parts_from_content(_msg_content(msg)))
+        user_parts = _gemini_parts_from_content(_msg_content(msg))
+        img_parts: list[dict[str, Any]] = []
+        for img in _msg_images(msg):
+            inline = _image_to_inline_data(img)
+            if inline is not None:
+                img_parts.append({"inlineData": {"mimeType": inline[0], "data": inline[1]}})
+        if img_parts:
+            if user_parts == [{"text": " "}]:
+                user_parts = img_parts
+            else:
+                user_parts = [*user_parts, *img_parts]
+        _append("user", user_parts)
 
     if not contents:
         contents.append({"role": "user", "parts": [{"text": " "}]})
@@ -424,18 +553,34 @@ def build_gemini_wire(
     if gen_cfg:
         payload["generationConfig"] = gen_cfg
 
+    if extra_body:
+        extra = dict(extra_body)
+        if isinstance(extra.get("generationConfig"), Mapping) and isinstance(
+            payload.get("generationConfig"), dict
+        ):
+            extra_gc = dict(extra.pop("generationConfig"))
+            payload["generationConfig"] = {**extra_gc, **payload["generationConfig"]}
+        for k, v in extra.items():
+            if k not in payload:
+                payload[k] = v
+
     if tools:
-        decls = [
-            {
+        decls = []
+        for t in tools:
+            if not (isinstance(t, Mapping) and isinstance(t.get("function"), Mapping)):
+                continue
+            cleaned_params = clean_schema_for_gemini(
+                t["function"].get("parameters") or {"type": "object", "properties": {}}
+            )
+            decl_item: dict[str, Any] = {
                 "name": str(t["function"]["name"]),
                 "description": str(t["function"].get("description") or ""),
-                "parameters": clean_schema_for_gemini(
-                    t["function"].get("parameters") or {"type": "object", "properties": {}}
-                ),
             }
-            for t in tools
-            if isinstance(t, Mapping) and isinstance(t.get("function"), Mapping)
-        ]
+            if isinstance(cleaned_params, Mapping) and (
+                cleaned_params.get("properties") or cleaned_params.get("type") != "object"
+            ):
+                decl_item["parameters"] = cleaned_params
+            decls.append(decl_item)
         if decls:
             payload["tools"] = [{"functionDeclarations": decls}]
         if tool_choice is not None and tool_choice != "auto":
@@ -445,14 +590,6 @@ def build_gemini_wire(
             elif tool_choice == "required":
                 mode = "ANY"
             payload["toolConfig"] = {"functionCallingConfig": {"mode": mode}}
-
-    if extra_body:
-        extra = dict(extra_body)
-        if isinstance(extra.get("generationConfig"), Mapping) and isinstance(
-            payload.get("generationConfig"), dict
-        ):
-            payload["generationConfig"].update(dict(extra.pop("generationConfig")))
-        payload.update(extra)
 
     headers = merge_headers({"content-type": "application/json"}, custom_headers)
     static_key = str(api_key or "").strip()
@@ -479,6 +616,9 @@ def parse_gemini_stream_chunk(chunk: dict[str, Any]) -> list[tuple[str, Any]]:
     if isinstance(chunk.get("error"), Mapping):
         err = chunk["error"]
         return [("error", str(err.get("message") or err.get("status") or err))]
+    prompt_fb = chunk.get("promptFeedback")
+    if isinstance(prompt_fb, Mapping) and prompt_fb.get("blockReason"):
+        return [("error", f"Gemini prompt blocked: {prompt_fb['blockReason']}")]
 
     events: list[tuple[str, Any]] = []
     usage = chunk.get("usageMetadata")
@@ -539,6 +679,8 @@ def parse_gemini_stream_chunk(chunk: dict[str, Any]) -> list[tuple[str, Any]]:
 
 def parse_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
     """解析非流式 Gemini / Vertex 响应字典。"""
+    if isinstance(payload.get("promptFeedback"), Mapping) and payload["promptFeedback"].get("blockReason"):
+        raise ValueError(f"Gemini prompt blocked: {payload['promptFeedback']['blockReason']}")
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
     tool_calls: list[dict[str, Any]] = []
@@ -616,14 +758,22 @@ def sign_aws_sigv4(
     now_iso = amz_date or _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     date_stamp = now_iso[:8]
 
-    host_header = parsed.netloc
+    scheme = parsed.scheme.lower()
+    hostname = (parsed.hostname or "").lower()
+    if parsed.port is not None and not (
+        (scheme == "https" and parsed.port == 443) or (scheme == "http" and parsed.port == 80)
+    ):
+        host_header = f"{hostname}:{parsed.port}"
+    else:
+        host_header = hostname
     payload_hash = hashlib.sha256(body).hexdigest()
 
-    # 复制并清洗待签名请求头（移除旧 authorization / x-amz-date 等以免重复）
-    drop = {"authorization", "x-amz-date", "x-amz-content-sha256", "x-amz-security-token"}
+    # 先进行 ASCII 头安全清洗，保证参与 SigV4 签名的头值与真实 httpx 线缆字节完全一致。
+    cleaned_headers = ascii_safe_headers(dict(headers))
+    drop = {"authorization", "x-amz-date", "x-amz-content-sha256", "x-amz-security-token", "host"}
     signed_input: dict[str, str] = {
         k.lower(): " ".join(str(v).strip().split())
-        for k, v in headers.items()
+        for k, v in cleaned_headers.items()
         if k.lower() not in drop
     }
     signed_input["host"] = host_header
@@ -667,7 +817,7 @@ def sign_aws_sigv4(
     signing_key = _sigv4_signing_key(secret_key, date_stamp, region, service)
     signature = hmac.new(signing_key, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
 
-    out = dict(headers)
+    out = {k: v for k, v in cleaned_headers.items() if k.lower() not in drop}
     out["x-amz-date"] = now_iso
     out["x-amz-content-sha256"] = payload_hash
     if session_token:
@@ -686,7 +836,7 @@ def infer_bedrock_region(base_url: str, extra_headers: Mapping[str, str] | None 
             if k.lower() in {"x-aws-region", "x-bedrock-region"} and str(v).strip():
                 return str(v).strip()
     host = (urlsplit(base_url or "").hostname or "").lower()
-    m = re.search(r"bedrock-runtime[.-]([a-z0-9-]+)\.amazonaws\.com", host)
+    m = _OFFICIAL_BEDROCK_HOST_RE.fullmatch(host)
     if m:
         return m.group(1)
     env_region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or ""
@@ -697,13 +847,15 @@ def parse_bedrock_credentials(
     api_key: str,
     base_url: str,
     extra_headers: Mapping[str, str] | None = None,
+    *,
+    allow_env_fallback: bool = True,
 ) -> tuple[str, dict[str, str]]:
     """解析 Bedrock 凭证形态：返回 ``("sigv4"|"bearer"|"none", dict)``。
 
-    支持：
-    - ``AK:SK`` 或 ``AK:SK:SESSION_TOKEN``（纯文本静态 Key 形式）；
-    - ``AWS_ACCESS_KEY_ID`` + ``AWS_SECRET_ACCESS_KEY`` 环境变量（当 api_key 为空时）；
-    - Amazon Bedrock API Key（纯 Bearer token）。
+    安全红线：
+    - 仅官方 Bedrock 域名（``*.amazonaws.com(.cn)``）且显式允许回退时才读取宿主机 AWS 环境变量；
+    - 命中 ``AWS_ACCESS_KEY_ID`` 且存在配对 ``AWS_SECRET_ACCESS_KEY`` 时自动组装 SigV4，
+      绝不把裸 ``AKIA...`` 当作 ``Bearer`` 发往网络。
     """
     region = infer_bedrock_region(base_url, extra_headers)
     key = str(api_key or "").strip()
@@ -719,19 +871,26 @@ def parse_bedrock_credentials(
                     "region": region,
                 },
             )
-    if not key:
-        env_ak = os.environ.get("AWS_ACCESS_KEY_ID", "").strip()
-        env_sk = os.environ.get("AWS_SECRET_ACCESS_KEY", "").strip()
-        if env_ak and env_sk:
+    official = is_official_aws_bedrock_endpoint(base_url)
+    env_ak = os.environ.get("AWS_ACCESS_KEY_ID", "").strip()
+    env_sk = os.environ.get("AWS_SECRET_ACCESS_KEY", "").strip()
+    is_bare_ak = bool(re.fullmatch(r"(?:AKIA|ASIA)[0-9A-Z]{16}", key))
+    if (not key or is_bare_ak) and allow_env_fallback and official:
+        matched_ak = key if (is_bare_ak and (not env_ak or key == env_ak)) else ("" if key else env_ak)
+        if matched_ak and env_sk:
             return (
                 "sigv4",
                 {
-                    "access_key": env_ak,
+                    "access_key": matched_ak,
                     "secret_key": env_sk,
                     "session_token": os.environ.get("AWS_SESSION_TOKEN", "").strip(),
                     "region": region,
                 },
             )
+        if is_bare_ak:
+            return "none", {}
+        return "none", {}
+    if not key or is_bare_ak:
         return "none", {}
     return "bearer", {"token": key}
 
@@ -739,15 +898,35 @@ def parse_bedrock_credentials(
 def build_bedrock_url(base_url: str, model: str, *, stream: bool) -> str:
     """构造 AWS Bedrock Converse / ConverseStream URL。"""
     action = "converse-stream" if stream else "converse"
-    raw = (base_url or "").strip().rstrip("/")
-    if not raw:
-        raw = f"https://bedrock-runtime.{DEFAULT_BEDROCK_REGION}.amazonaws.com"
-    if raw.endswith("/converse") or raw.endswith("/converse-stream"):
-        return f"{raw.rsplit('/', 1)[0]}/{action}"
-    quoted_model = quote((model or "").strip(), safe="")
-    if "/model/" in raw and raw.split("/model/", 1)[1]:
-        return f"{raw}/{action}"
-    return f"{raw}/model/{quoted_model}/{action}"
+    default_url = f"https://bedrock-runtime.{DEFAULT_BEDROCK_REGION}.amazonaws.com"
+    raw = _validate_http_endpoint(base_url, allow_empty_default=default_url)
+    parsed = urlsplit(raw)
+    path = parsed.path.rstrip("/")
+    if path.endswith("/converse") or path.endswith("/converse-stream"):
+        final_path = f"{path.rsplit('/', 1)[0]}/{action}"
+    elif "/model/" in path and path.split("/model/", 1)[1]:
+        final_path = f"{path}/{action}"
+    else:
+        cleaned_model = _validate_model_segment(model)
+        quoted_model = quote(cleaned_model, safe="")
+        final_path = f"{path}/model/{quoted_model}/{action}"
+    return urlunsplit((parsed.scheme, parsed.netloc, final_path, parsed.query, ""))
+
+
+def _bedrock_image_blocks(msg: Any) -> list[dict[str, Any]]:
+    blocks: list[dict[str, Any]] = []
+    for img in _msg_images(msg):
+        inline = _image_to_inline_data(img)
+        if inline is None:
+            continue
+        mime, b64 = inline
+        fmt = mime.split("/", 1)[-1].lower()
+        if fmt == "jpg":
+            fmt = "jpeg"
+        if fmt not in {"png", "jpeg", "gif", "webp"}:
+            fmt = "png"
+        blocks.append({"image": {"format": fmt, "source": {"bytes": b64}}})
+    return blocks
 
 
 def _build_bedrock_messages(
@@ -797,23 +976,29 @@ def _build_bedrock_messages(
         if role == "tool":
             tc_id = _msg_tool_call_id(msg)
             raw_out = _content_to_text(_msg_content(msg))
-            _append(
-                "user",
-                [
-                    {
-                        "toolResult": {
-                            "toolUseId": tc_id or "tool_call",
-                            "content": [{"text": raw_out or " "}],
-                        }
-                    }
-                ],
+            is_err = bool(
+                msg.get("is_error") if isinstance(msg, Mapping) else getattr(msg, "is_error", False)
             )
+            tr_content: list[dict[str, Any]] = [{"text": raw_out or " "}, *_bedrock_image_blocks(msg)]
+            tool_res: dict[str, Any] = {
+                "toolUseId": tc_id or "tool_call",
+                "content": tr_content,
+            }
+            if is_err:
+                tool_res["status"] = "error"
+            _append("user", [{"toolResult": tool_res}])
             continue
         txt = _content_to_text(_msg_content(msg))
-        _append("user", [{"text": txt or " "}])
+        user_blocks: list[dict[str, Any]] = []
+        if txt:
+            user_blocks.append({"text": txt})
+        user_blocks.extend(_bedrock_image_blocks(msg))
+        _append("user", user_blocks or [{"text": " "}])
 
     if not converted:
         converted.append({"role": "user", "content": [{"text": " "}]})
+    elif converted[0]["role"] != "user":
+        converted.insert(0, {"role": "user", "content": [{"text": " "}]})
     return sys_blocks, converted
 
 
@@ -859,7 +1044,7 @@ def build_bedrock_wire(
     if inf_cfg:
         payload["inferenceConfig"] = inf_cfg
 
-    if tools:
+    if tools and tool_choice != "none":
         tool_specs = [
             {
                 "toolSpec": {
@@ -879,6 +1064,11 @@ def build_bedrock_wire(
                 tool_cfg["toolChoice"] = {"any": {}}
             elif tool_choice == "auto":
                 tool_cfg["toolChoice"] = {"auto": {}}
+            elif isinstance(tool_choice, Mapping):
+                fn_obj = tool_choice.get("function") if isinstance(tool_choice.get("function"), Mapping) else {}
+                chosen_name = str((fn_obj or {}).get("name") or tool_choice.get("name") or "").strip()
+                if chosen_name:
+                    tool_cfg["toolChoice"] = {"tool": {"name": chosen_name}}
             payload["toolConfig"] = tool_cfg
 
     if extra_body:
@@ -889,11 +1079,18 @@ def build_bedrock_wire(
 
     if auth_headers:
         headers = apply_auth_headers(_strip_auth_conflict_headers(headers), auth_headers)
+    elif auth_headers is not None and not str(api_key or "").strip():
+        # 显式传入 auth_headers={} 且无静态 api_key（例如 auth_type="none"）：严禁回退宿主 AWS 环境变量。
+        headers = _strip_auth_conflict_headers(headers)
     else:
-        mode, creds = parse_bedrock_credentials(api_key, base_url, headers)
-        if auth_headers is not None and mode != "sigv4":
-            headers = apply_auth_headers(_strip_auth_conflict_headers(headers), auth_headers)
-        elif mode == "bearer":
+        allow_env = (auth_headers is None) and is_official_aws_bedrock_endpoint(base_url)
+        mode, creds = parse_bedrock_credentials(
+            api_key,
+            base_url,
+            headers,
+            allow_env_fallback=allow_env or (bool(api_key) and is_official_aws_bedrock_endpoint(base_url)),
+        )
+        if mode == "bearer":
             headers = apply_auth_headers(
                 _strip_auth_conflict_headers(headers),
                 {"Authorization": f"Bearer {creds['token']}"},
@@ -914,82 +1111,112 @@ def build_bedrock_wire(
                 session_token=creds.get("session_token", ""),
             )
             return _finalize_pair(url, headers, cleaned_payload)
-        elif auth_headers is not None:
-            headers = apply_auth_headers(_strip_auth_conflict_headers(headers), auth_headers)
+        else:
+            headers = _strip_auth_conflict_headers(headers)
 
     return _finalize_pair(url, headers, payload)
 
 
-def decode_aws_eventstream_frames(raw_bytes: bytes) -> list[tuple[dict[str, str], bytes]]:
+def decode_aws_eventstream_frames(raw_bytes: bytes | bytearray) -> list[tuple[dict[str, str], bytes]]:
     """从完整或累积字节缓冲区解码 AWS EventStream 二进制帧，返回 ``[(headers, payload), ...]``。"""
     frames, _ = _consume_aws_eventstream_buffer(raw_bytes)
     return frames
 
 
-def _consume_aws_eventstream_buffer(buffer: bytes) -> tuple[list[tuple[dict[str, str], bytes]], bytes]:
-    """增量消费 AWS EventStream 缓冲区，返回 ``(已解出的帧列表, 剩余未完整字节)``。"""
+def _consume_aws_eventstream_buffer(
+    buffer: bytes | bytearray,
+) -> tuple[list[tuple[dict[str, str], bytes]], bytearray]:
+    """增量消费 AWS EventStream 缓冲区，先校验 prelude CRC 与帧上限再缓冲解包。"""
     frames: list[tuple[dict[str, str], bytes]] = []
     offset = 0
     length = len(buffer)
+    mv = memoryview(buffer)
 
     while offset + 12 <= length:
-        total_len, headers_len, prelude_crc = struct.unpack_from(">III", buffer, offset)
-        if total_len < 16 or headers_len > total_len - 16:
-            raise ValueError(f"非法的 AWS EventStream 帧长度: total={total_len}, headers={headers_len}")
+        total_len, headers_len, prelude_crc = struct.unpack_from(">III", mv, offset)
+        expected_prelude_crc = zlib.crc32(mv[offset : offset + 8]) & 0xFFFFFFFF
+        if prelude_crc != expected_prelude_crc:
+            raise ValueError("AWS EventStream prelude CRC 校验失败")
+        if (
+            total_len < 16
+            or total_len > MAX_AWS_EVENTSTREAM_FRAME_BYTES
+            or headers_len > MAX_AWS_EVENTSTREAM_HEADERS_BYTES
+            or headers_len > total_len - 16
+        ):
+            raise ValueError(
+                f"非法的 AWS EventStream 帧长度: total={total_len}, headers={headers_len}"
+            )
         if offset + total_len > length:
             break
 
-        expected_prelude_crc = zlib.crc32(buffer[offset : offset + 8]) & 0xFFFFFFFF
-        if prelude_crc != expected_prelude_crc:
-            raise ValueError("AWS EventStream prelude CRC 校验失败")
-
         msg_crc_offset = offset + total_len - 4
-        expected_msg_crc = zlib.crc32(buffer[offset:msg_crc_offset]) & 0xFFFFFFFF
-        (actual_msg_crc,) = struct.unpack_from(">I", buffer, msg_crc_offset)
+        expected_msg_crc = zlib.crc32(mv[offset:msg_crc_offset]) & 0xFFFFFFFF
+        (actual_msg_crc,) = struct.unpack_from(">I", mv, msg_crc_offset)
         if actual_msg_crc != expected_msg_crc:
             raise ValueError("AWS EventStream message CRC 校验失败")
 
         headers_start = offset + 12
         headers_end = headers_start + headers_len
-        hdr_buf = buffer[headers_start:headers_end]
+        hdr_buf = bytes(mv[headers_start:headers_end])
         parsed_headers: dict[str, str] = {}
         h_off = 0
-        while h_off < len(hdr_buf):
+        hdr_total = len(hdr_buf)
+        while h_off < hdr_total:
             name_len = hdr_buf[h_off]
             h_off += 1
+            if h_off + name_len + 1 > hdr_total:
+                raise ValueError("AWS EventStream header 名称越界")
             name = hdr_buf[h_off : h_off + name_len].decode("utf-8", "replace")
             h_off += name_len
             val_type = hdr_buf[h_off]
             h_off += 1
-            # 类型 7 为 UTF-8 字符串（2 字节大端长度）
-            if val_type == 7:
-                (val_len,) = struct.unpack_from(">H", hdr_buf, h_off)
-                h_off += 2
-                parsed_headers[name] = hdr_buf[h_off : h_off + val_len].decode("utf-8", "replace")
-                h_off += val_len
-            elif val_type == 6:
-                (val_len,) = struct.unpack_from(">H", hdr_buf, h_off)
-                h_off += 2 + val_len
-            elif val_type in {0, 1}:
+            if val_type in {0, 1}:
                 parsed_headers[name] = "true" if val_type == 0 else "false"
             elif val_type == 2:
+                if h_off + 1 > hdr_total:
+                    raise ValueError("AWS EventStream header byte 值越界")
                 h_off += 1
             elif val_type == 3:
+                if h_off + 2 > hdr_total:
+                    raise ValueError("AWS EventStream header short 值越界")
                 h_off += 2
             elif val_type == 4:
+                if h_off + 4 > hdr_total:
+                    raise ValueError("AWS EventStream header int 值越界")
                 h_off += 4
             elif val_type in {5, 8}:
+                if h_off + 8 > hdr_total:
+                    raise ValueError("AWS EventStream header long/timestamp 值越界")
                 h_off += 8
+            elif val_type == 6:
+                if h_off + 2 > hdr_total:
+                    raise ValueError("AWS EventStream header bytes 长度越界")
+                (val_len,) = struct.unpack_from(">H", hdr_buf, h_off)
+                h_off += 2
+                if h_off + val_len > hdr_total:
+                    raise ValueError("AWS EventStream header bytes 数据越界")
+                h_off += val_len
+            elif val_type == 7:
+                if h_off + 2 > hdr_total:
+                    raise ValueError("AWS EventStream header string 长度越界")
+                (val_len,) = struct.unpack_from(">H", hdr_buf, h_off)
+                h_off += 2
+                if h_off + val_len > hdr_total:
+                    raise ValueError("AWS EventStream header string 数据越界")
+                parsed_headers[name] = hdr_buf[h_off : h_off + val_len].decode("utf-8", "replace")
+                h_off += val_len
             elif val_type == 9:
+                if h_off + 16 > hdr_total:
+                    raise ValueError("AWS EventStream header uuid 值越界")
                 h_off += 16
             else:
-                break
+                raise ValueError(f"不支持的 AWS EventStream header 类型: {val_type}")
 
-        payload = buffer[headers_end:msg_crc_offset]
+        payload = bytes(mv[headers_end:msg_crc_offset])
         frames.append((parsed_headers, payload))
         offset += total_len
 
-    return frames, buffer[offset:]
+    return frames, bytearray(mv[offset:])
 
 
 def encode_aws_eventstream_frame(headers: Mapping[str, str], payload: bytes) -> bytes:
@@ -1021,7 +1248,7 @@ async def iter_aws_eventstream_chunks(
     """逐帧流式解码 AWS EventStream HTTP 响应并产出归一化字典。"""
     timeout = max(0.0, float(idle_timeout_s or 0.0))
     byte_iter = response.aiter_bytes()
-    buf = b""
+    buf = bytearray()
     try:
         while True:
             try:
@@ -1037,10 +1264,13 @@ async def iter_aws_eventstream_chunks(
                 ) from exc
             if not chunk:
                 continue
-            buf += chunk
+            buf.extend(chunk)
+            if len(buf) > MAX_AWS_EVENTSTREAM_FRAME_BYTES:
+                raise ValueError("AWS EventStream 缓冲帧超出 16 MiB 安全上限")
             frames, buf = _consume_aws_eventstream_buffer(buf)
             for frame_headers, frame_payload in frames:
-                ev_type = frame_headers.get(":event-type") or frame_headers.get(":exception-type") or ""
+                exc_type = frame_headers.get(":exception-type") or ""
+                ev_type = frame_headers.get(":event-type") or exc_type or ""
                 msg_type = frame_headers.get(":message-type") or "event"
                 if frame_payload:
                     try:
@@ -1051,18 +1281,18 @@ async def iter_aws_eventstream_chunks(
                     parsed = {}
                 if not isinstance(parsed, dict):
                     parsed = {"value": parsed}
-                if msg_type == "exception" or frame_headers.get(":exception-type"):
+                if msg_type == "exception" or exc_type:
+                    msg = str(parsed.get("message") or exc_type or "Bedrock exception")
                     yield {
-                        "error": str(
-                            parsed.get("message")
-                            or frame_headers.get(":exception-type")
-                            or "Bedrock exception"
-                        )
+                        "error": f"{exc_type}: {msg}" if exc_type and exc_type not in msg else msg,
+                        "exception_type": exc_type,
                     }
                 elif ev_type:
                     yield {ev_type: parsed}
                 else:
                     yield parsed
+        if len(buf) > 0:
+            raise ValueError("AWS EventStream 响应流在完整帧结束前被截断")
     finally:
         aclose = getattr(byte_iter, "aclose", None)
         if aclose is not None:
@@ -1204,7 +1434,7 @@ def build_azure_url(
     api_version: str = DEFAULT_AZURE_API_VERSION,
 ) -> str:
     """构造 Azure OpenAI Chat Completions 端点并补齐 ``api-version`` 查询参数。"""
-    raw = (base_url or "").strip().rstrip("/")
+    raw = _validate_http_endpoint(base_url, allow_empty_default="")
     parsed = urlsplit(raw)
     q_items = parse_qsl(parsed.query, keep_blank_values=True)
     has_ver = any(k == "api-version" and v for k, v in q_items)
@@ -1213,17 +1443,19 @@ def build_azure_url(
         q_items = [(k, v) for k, v in q_items if k != "api-version"] + [("api-version", ver)]
 
     path = parsed.path.rstrip("/")
-    quoted_model = quote((model or "").strip(), safe="")
+    cleaned_model = _validate_model_segment(model)
+    quoted_model = quote(cleaned_model, safe="")
     if path.endswith("/chat/completions"):
         final_path = path
     elif "/openai/deployments/" in path:
         final_path = f"{path}/chat/completions"
-    elif path.endswith("/openai"):
-        final_path = f"{path}/deployments/{quoted_model}/chat/completions"
+    elif path.endswith("/openai") or path.endswith("/openai/v1"):
+        base_openai = path[:-3] if path.endswith("/openai/v1") else path
+        final_path = f"{base_openai}/deployments/{quoted_model}/chat/completions"
     else:
         final_path = f"{path}/openai/deployments/{quoted_model}/chat/completions"
 
-    return urlunsplit((parsed.scheme, parsed.netloc, final_path, urlencode(q_items), parsed.fragment))
+    return urlunsplit((parsed.scheme, parsed.netloc, final_path, urlencode(q_items), ""))
 
 
 def build_azure_auth_headers(api_key: str) -> dict[str, str]:
@@ -1278,77 +1510,87 @@ async def consume_native_stream(
             if isinstance(parsed, dict):
                 yield parsed
 
-    async for chunk in _chunk_iterator():
-        if abort_event is not None and abort_event.is_set():
-            stop_reason = "aborted"
-            break
+    try:
+        async for chunk in _chunk_iterator():
+            if abort_event is not None and abort_event.is_set():
+                stop_reason = "aborted"
+                break
 
-        if chunk.get("modelVersion"):
-            resolved_model = str(chunk["modelVersion"])
+            if chunk.get("modelVersion"):
+                resolved_model = str(chunk["modelVersion"])
 
-        if proto in {"gemini", "vertex"}:
-            ev_list = parse_gemini_stream_chunk(chunk)
-        else:
-            ev_list = parse_bedrock_stream_chunk(chunk)
+            if proto in {"gemini", "vertex"}:
+                ev_list = parse_gemini_stream_chunk(chunk)
+            else:
+                ev_list = parse_bedrock_stream_chunk(chunk)
 
-        for kind, val in ev_list:
-            if kind == "error":
-                yield StreamError(error=str(val), retryable=False)
-                return
-            if kind == "reasoning":
-                piece = str(val)
-                thinking_parts.append(piece)
-                yield ThinkingDelta(delta=piece)
-            elif kind == "content":
-                piece = str(val)
-                text_parts.append(piece)
-                yield TextDelta(delta=piece)
-            elif kind == "finish_reason":
-                stop_reason = str(val).lower()
-            elif kind == "usage" and isinstance(val, dict):
-                usage = Usage(
-                    input_tokens=int(val.get("tokens_in") or usage.input_tokens),
-                    output_tokens=int(val.get("tokens_out") or usage.output_tokens),
-                    cache_read_tokens=int(val.get("cache_read_tokens") or usage.cache_read_tokens),
-                    cache_write_tokens=int(
-                        val.get("cache_write_tokens") or usage.cache_write_tokens
-                    ),
-                )
-            elif kind == "tool" and isinstance(val, dict):
-                if proto in {"gemini", "vertex"}:
-                    call_idx = len(tool_buffers)
-                    call_id = str(val.get("id") or f"call_{uuid.uuid4().hex[:10]}")
-                    call_name = str(val.get("name") or "")
-                    args_str = str(val.get("arguments") or "{}")
-                    tool_buffers[call_idx] = {
-                        "id": call_id,
-                        "name": call_name,
-                        "args": args_str,
-                    }
-                    yield ToolCallStart(id=call_id, name=call_name, index=call_idx)
-                    yield ToolCallDelta(id=call_id, arguments_delta=args_str, index=call_idx)
-                else:
-                    idx = int(val.get("index") or 0)
-                    buf = tool_buffers.setdefault(
-                        idx,
-                        {
-                            "id": str(val.get("id") or f"call_{uuid.uuid4().hex[:10]}"),
-                            "name": str(val.get("name") or ""),
-                            "args": "",
-                            "started": False,
-                        },
+            for kind, val in ev_list:
+                if kind == "error":
+                    from app.ai.stream import is_retryable_provider_error
+
+                    err_msg = str(val)
+                    retryable = is_retryable_provider_error(err_msg)
+                    yield StreamError(error=err_msg, retryable=retryable)
+                    return
+                if kind == "reasoning":
+                    piece = str(val)
+                    thinking_parts.append(piece)
+                    yield ThinkingDelta(delta=piece)
+                elif kind == "content":
+                    piece = str(val)
+                    text_parts.append(piece)
+                    yield TextDelta(delta=piece)
+                elif kind == "finish_reason":
+                    stop_reason = str(val).lower()
+                elif kind == "usage" and isinstance(val, dict):
+                    usage = Usage(
+                        input_tokens=int(val.get("tokens_in") or usage.input_tokens),
+                        output_tokens=int(val.get("tokens_out") or usage.output_tokens),
+                        cache_read_tokens=int(
+                            val.get("cache_read_tokens") or usage.cache_read_tokens
+                        ),
+                        cache_write_tokens=int(
+                            val.get("cache_write_tokens") or usage.cache_write_tokens
+                        ),
                     )
-                    if val.get("id"):
-                        buf["id"] = str(val["id"])
-                    if val.get("name"):
-                        buf["name"] = str(val["name"])
-                    if not buf.get("started") and buf["name"]:
-                        buf["started"] = True
-                        yield ToolCallStart(id=buf["id"], name=buf["name"], index=idx)
-                    if val.get("arguments"):
-                        piece = str(val["arguments"])
-                        buf["args"] += piece
-                        yield ToolCallDelta(id=buf["id"], arguments_delta=piece, index=idx)
+                elif kind == "tool" and isinstance(val, dict):
+                    if proto in {"gemini", "vertex"}:
+                        call_idx = len(tool_buffers)
+                        call_id = str(val.get("id") or f"call_{uuid.uuid4().hex[:10]}")
+                        call_name = str(val.get("name") or "")
+                        args_str = str(val.get("arguments") or "{}")
+                        tool_buffers[call_idx] = {
+                            "id": call_id,
+                            "name": call_name,
+                            "args": args_str,
+                        }
+                        yield ToolCallStart(id=call_id, name=call_name, index=call_idx)
+                        yield ToolCallDelta(id=call_id, arguments_delta=args_str, index=call_idx)
+                    else:
+                        idx = int(val.get("index") or 0)
+                        buf = tool_buffers.setdefault(
+                            idx,
+                            {
+                                "id": str(val.get("id") or f"call_{uuid.uuid4().hex[:10]}"),
+                                "name": str(val.get("name") or ""),
+                                "args": "",
+                                "started": False,
+                            },
+                        )
+                        if val.get("id"):
+                            buf["id"] = str(val["id"])
+                        if val.get("name"):
+                            buf["name"] = str(val["name"])
+                        if not buf.get("started") and buf["name"]:
+                            buf["started"] = True
+                            yield ToolCallStart(id=buf["id"], name=buf["name"], index=idx)
+                        if val.get("arguments"):
+                            piece = str(val["arguments"])
+                            buf["args"] += piece
+                            yield ToolCallDelta(id=buf["id"], arguments_delta=piece, index=idx)
+    except (ValueError, IndexError, struct.error) as exc:
+        yield StreamError(error=f"原生流解码失败: {exc}", retryable=True)
+        return
 
     tool_calls: list[ToolCallBlock] = []
     if tool_buffers:

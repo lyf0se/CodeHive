@@ -24,6 +24,7 @@ from app.agent.tools.base import (
     ToolRegistry,
     sanitize_tool_prompt_text,
 )
+from app.ai.native_protocols import resolve_native_protocol_alias
 from app.ai.types import AgentMessage, ImageBlock, LLMMessage, ThinkingBlock, ToolCallBlock
 
 _SAFE_CALL_ID_RE = re.compile(r"[^A-Za-z0-9_-]")
@@ -35,12 +36,17 @@ _PROTOCOL_ALIASES = {
     "openai_responses": "responses",
     "anthropic": "anthropic",
     "claude": "anthropic",
+    "gemini": "gemini",
+    "vertex": "vertex",
+    "bedrock": "bedrock",
+    "azure": "azure",
 }
 
 
 def _wire_protocol(raw: str | None) -> str:
-    """把协议别名归一化为三种 wire 协议；未知/缺失返回空串。"""
-    return _PROTOCOL_ALIASES.get(str(raw or "").strip().lower(), "")
+    """把协议别名归一化为标准协议；未知/缺失返回空串。"""
+    cleaned = resolve_native_protocol_alias(raw)
+    return _PROTOCOL_ALIASES.get(cleaned, "")
 
 
 def _filter_thinking_block(blk: ThinkingBlock, target_protocol: str) -> ThinkingBlock | None:
