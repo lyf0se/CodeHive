@@ -91,7 +91,7 @@ _GEMINI_UNSUPPORTED_SCHEMA_KEYS = frozenset(
     }
 )
 _OFFICIAL_BEDROCK_HOST_RE = re.compile(
-    r"^bedrock(?:-runtime|-fips)?[.-]([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?$"
+    r"^bedrock(?:-runtime)?(?:-fips)?\.([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.amazonaws\.com(?:\.cn)?$"
 )
 MAX_AWS_EVENTSTREAM_FRAME_BYTES = 16 * 1024 * 1024
 MAX_AWS_EVENTSTREAM_HEADERS_BYTES = 128 * 1024
@@ -356,8 +356,9 @@ def build_gemini_url(
     action = "streamGenerateContent" if stream else "generateContent"
     cleaned_model = _validate_model_segment((model or "").strip().lstrip("/"))
     if cleaned_model.startswith("models/"):
-        cleaned_model = _validate_model_segment(cleaned_model[len("models/") :])
-    quoted_model = "/".join(quote(seg, safe="") for seg in cleaned_model.split("/"))
+        cleaned_model = _validate_model_segment(cleaned_model.removeprefix("models/"))
+    # 整段编码模型名，禁止含 "/" 的模型名注入额外子路径段。
+    quoted_model = quote(cleaned_model, safe="")
 
     if is_vertex:
         raw = _validate_http_endpoint(base_url, allow_empty_default="")
@@ -515,6 +516,9 @@ def _build_gemini_contents(
 
     if not contents:
         contents.append({"role": "user", "parts": [{"text": " "}]})
+    elif contents[0].get("role") != "user":
+        # Gemini 要求对话首条必须为 user 角色；若历史以 model 开头则前置占位。
+        contents.insert(0, {"role": "user", "parts": [{"text": " "}]})
 
     return "\n\n".join(sys_parts), contents
 
@@ -624,7 +628,21 @@ def parse_gemini_stream_chunk(chunk: dict[str, Any]) -> list[tuple[str, Any]]:
     """解析单条 Gemini / Vertex SSE JSON chunk。"""
     if isinstance(chunk.get("error"), Mapping):
         err = chunk["error"]
-        return [("error", str(err.get("message") or err.get("status") or err))]
+        # 保留 code 与 status（如 429、RESOURCE_EXHAUSTED、503、UNAVAILABLE），避免下游重试判定丢失分类信号。
+        meta_parts = [
+            str(err.get(k)).strip()
+            for k in ("code", "status")
+            if err.get(k) not in (None, "") and str(err.get(k)).strip()
+        ]
+        msg = str(err.get("message") or "").strip()
+        prefix = f"[{'/'.join(meta_parts)}]" if meta_parts else ""
+        if prefix and msg:
+            err_text = f"{prefix} {msg}"
+        elif prefix or msg:
+            err_text = prefix or msg
+        else:
+            err_text = str(err)
+        return [("error", err_text)]
     prompt_fb = chunk.get("promptFeedback")
     if isinstance(prompt_fb, Mapping) and prompt_fb.get("blockReason"):
         return [("error", f"Gemini prompt blocked: {prompt_fb['blockReason']}")]
@@ -1338,7 +1356,8 @@ def parse_bedrock_stream_chunk(chunk: dict[str, Any]) -> list[tuple[str, Any]]:
     ):
         if isinstance(chunk.get(err_key), Mapping):
             err_obj = chunk[err_key]
-            return [("error", str(err_obj.get("message") or err_key))]
+            msg = str(err_obj.get("message") or "").strip()
+            return [("error", f"{err_key}: {msg}" if msg else err_key)]
 
     events: list[tuple[str, Any]] = []
 

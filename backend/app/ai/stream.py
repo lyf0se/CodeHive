@@ -203,6 +203,9 @@ _RETRYABLE_PROVIDER_PATTERNS = (
     re.compile(r"service.?unavailable", re.IGNORECASE),
     re.compile(r"server.?error", re.IGNORECASE),
     re.compile(r"internal.?error", re.IGNORECASE),
+    re.compile(r"internalServerException", re.IGNORECASE),
+    re.compile(r"modelStreamErrorException", re.IGNORECASE),
+    re.compile(r"resource_?exhausted", re.IGNORECASE),
     re.compile(r"provider.?returned.?(?:an.?)?error", re.IGNORECASE),
     # 兼容 JSON 原文与 _describe_stream_error 格式化后的裸 ``api_error`` 文案。
     re.compile(r'(?:"type"\s*:\s*"api_error"|(?<![a-z0-9_])api_error(?![a-z0-9_]))', re.IGNORECASE),

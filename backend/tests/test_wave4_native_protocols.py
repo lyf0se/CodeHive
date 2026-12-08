@@ -765,3 +765,196 @@ def test_multimodal_tool_name_pipeline_azure_o3_and_sigv4_port_normalization() -
         target_protocol="gemini",
     )
     assert len(out_llm) == 1 and "thought" in out_llm[0].reasoning_content
+
+
+def test_new_cloud_preset_models_pricing_per_1m_and_backward_compat() -> None:
+    """回归：4 个新云供应商预设共 8 个模型的 *_per_1m 定价解析准确且 *_per_token 优先。"""
+    from app.ai.capabilities import parse_model_pricing
+    from app.ai.catalog import get_llm_provider
+
+    expected = {
+        ("google_gemini", "gemini-2.5-pro"): (1.25e-6, 10.0e-6, 0.31e-6),
+        ("google_gemini", "gemini-2.5-flash"): (0.3e-6, 2.5e-6, 0.075e-6),
+        ("vertex_ai", "gemini-2.5-pro"): (1.25e-6, 10.0e-6, 0.31e-6),
+        ("vertex_ai", "gemini-2.5-flash"): (0.3e-6, 2.5e-6, 0.075e-6),
+        ("aws_bedrock", "anthropic.claude-sonnet-4-20250514-v1:0"): (3.0e-6, 15.0e-6, 0.3e-6),
+        ("aws_bedrock", "amazon.nova-pro-v1:0"): (0.8e-6, 3.2e-6, 0.2e-6),
+        ("azure_openai", "gpt-4o"): (2.5e-6, 10.0e-6, 1.25e-6),
+        ("azure_openai", "o3-mini"): (1.1e-6, 4.4e-6, 0.55e-6),
+    }
+    checked = 0
+    for pid in ("google_gemini", "vertex_ai", "aws_bedrock", "azure_openai"):
+        preset = get_llm_provider(pid)
+        assert preset is not None
+        for pm in preset.models:
+            parsed = parse_model_pricing(pm.pricing)
+            assert parsed is not None
+            exp_in, exp_out, exp_cr = expected[(pid, pm.id)]
+            assert parsed.input_per_token == pytest.approx(exp_in)
+            assert parsed.output_per_token == pytest.approx(exp_out)
+            assert parsed.cache_read_per_token == pytest.approx(exp_cr)
+            checked += 1
+    assert checked == 8
+
+    # *_per_token 优先于 *_per_1m，且阶梯定价同时支持 *_per_1m 键名。
+    mixed = parse_model_pricing(
+        {
+            "input_per_token": 2e-6,
+            "input_per_1m": 99.0,
+            "output_per_1m": 8.0,
+            "cache_write_per_1m": 4.0,
+            "cache_write_1h_per_1m": 6.0,
+            "tiers": [
+                {
+                    "input_tokens_above": 200_000,
+                    "input_per_1m": 5.0,
+                    "cache_write_1h_per_1m": 10.0,
+                }
+            ],
+        }
+    )
+    assert mixed is not None
+    assert mixed.input_per_token == pytest.approx(2e-6)
+    assert mixed.output_per_token == pytest.approx(8.0 / 1_000_000.0)
+    assert mixed.cache_write_per_token == pytest.approx(4.0 / 1_000_000.0)
+    assert mixed.cache_write_1h_per_token == pytest.approx(6.0 / 1_000_000.0)
+    assert len(mixed.tiers) == 1
+    assert mixed.tiers[0].input_per_token == pytest.approx(5.0 / 1_000_000.0)
+    assert mixed.tiers[0].cache_write_1h_per_token == pytest.approx(10.0 / 1_000_000.0)
+
+
+@pytest.mark.asyncio
+async def test_bedrock_official_fips_regex_and_gateway_none_auth_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """回归：Bedrock FIPS 正则放行官方端点并拒绝伪造主机；LLMGateway auth_type=none 不触发 SigV4。"""
+    from app.ai.gateway import LLMGateway
+    from app.ai.native_protocols import is_official_aws_bedrock_endpoint
+
+    assert is_official_aws_bedrock_endpoint("https://bedrock-runtime-fips.us-east-1.amazonaws.com")
+    assert is_official_aws_bedrock_endpoint("https://bedrock-runtime.cn-north-1.amazonaws.com.cn")
+    assert not is_official_aws_bedrock_endpoint("https://bedrock-runtime-evil.amazonaws.com")
+    assert not is_official_aws_bedrock_endpoint("https://bedrock-runtime.-us-east-1.amazonaws.com")
+    assert not is_official_aws_bedrock_endpoint("https://bedrock-runtime.us-east-1-.amazonaws.com")
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAIOSFODNN7EXAMPLE")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "session-secret-token")
+
+    cfg = replace(
+        _clean_ai_config(
+            llm_provider="aws_bedrock",
+            llm_protocol="bedrock",
+            llm_base_url="https://bedrock-runtime.us-east-1.amazonaws.com",
+            llm_model="amazon.nova-pro-v1:0",
+            llm_api_key="AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        ),
+        llm_auth_type="none",
+    )
+    gw = LLMGateway(cfg)
+    wire = gw._wire(
+        messages=[{"role": "user", "content": "hi"}],
+        model="amazon.nova-pro-v1:0",
+        temperature=0.0,
+        max_tokens=128,
+        stream=False,
+    )
+    assert not any(
+        k.lower() == "authorization" or k.lower().startswith("x-amz-") for k in wire.headers
+    )
+    _, prep_wire = await gw._prepare_wire(
+        messages=[{"role": "user", "content": "hi"}],
+        role=None,
+        temperature=0.0,
+        max_tokens=128,
+        stream=False,
+    )
+    assert not any(
+        k.lower() == "authorization" or k.lower().startswith("x-amz-") for k in prep_wire.headers
+    )
+
+
+def test_gemini_contents_first_user_and_url_single_segment_encoding() -> None:
+    """回归：Gemini 首条 assistant 自动前置 user 占位，且含 / 的模型名整段 URL 编码。"""
+    from app.ai.native_protocols import _build_gemini_contents, build_gemini_url
+
+    _, contents = _build_gemini_contents([{"role": "assistant", "content": "先说话的模型消息"}])
+    assert contents[0] == {"role": "user", "parts": [{"text": " "}]}
+    assert contents[1]["role"] == "model"
+
+    url_slash = build_gemini_url(
+        "https://generativelanguage.googleapis.com",
+        "gemini-2.5-pro/evil",
+        stream=False,
+    )
+    assert "/v1beta/models/gemini-2.5-pro%2Fevil:generateContent" in url_slash
+    assert "/evil:" not in url_slash
+
+    url_prefixed = build_gemini_url(
+        "https://generativelanguage.googleapis.com",
+        "models/gemini-2.5-pro",
+        stream=False,
+    )
+    assert url_prefixed.endswith("/v1beta/models/gemini-2.5-pro:generateContent")
+
+
+def test_sse_error_details_retryable_classification_and_terminal_guards() -> None:
+    """回归：Gemini/Bedrock SSE 错误保留分类标识、瞬态错误可重试、结束帧守卫准确识别。"""
+    from app.ai.gateway import _is_terminal_sse_payload
+    from app.ai.native_protocols import parse_bedrock_stream_chunk, parse_gemini_stream_chunk
+    from app.ai.stream import is_retryable_provider_error
+
+    gem_err_429 = parse_gemini_stream_chunk(
+        {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Rate limit"}}
+    )
+    assert gem_err_429[0][0] == "error"
+    assert "429" in gem_err_429[0][1] and "RESOURCE_EXHAUSTED" in gem_err_429[0][1]
+
+    gem_err_503 = parse_gemini_stream_chunk(
+        {"error": {"code": 503, "status": "UNAVAILABLE", "message": "Service busy"}}
+    )
+    assert "503" in gem_err_503[0][1] and "UNAVAILABLE" in gem_err_503[0][1]
+
+    br_err_internal = parse_bedrock_stream_chunk(
+        {"internalServerException": {"message": "upstream failure"}}
+    )
+    assert br_err_internal == [("error", "internalServerException: upstream failure")]
+
+    br_err_stream = parse_bedrock_stream_chunk(
+        {"modelStreamErrorException": {"message": "stream aborted"}}
+    )
+    assert br_err_stream == [("error", "modelStreamErrorException: stream aborted")]
+
+    assert is_retryable_provider_error("internalServerException: upstream failure") is True
+    assert is_retryable_provider_error("modelStreamErrorException: stream aborted") is True
+    assert is_retryable_provider_error("RESOURCE_EXHAUSTED") is True
+
+    # Gemini 与 Bedrock SSE 终止守卫：中间文本返回 False，真实终止帧返回 True。
+    assert (
+        _is_terminal_sse_payload(
+            "gemini",
+            json.dumps({"candidates": [{"content": {"parts": [{"text": "hello"}]}}]}),
+        )
+        is False
+    )
+    assert (
+        _is_terminal_sse_payload(
+            "gemini",
+            json.dumps({"candidates": [{"finishReason": "STOP"}]}),
+        )
+        is True
+    )
+    assert (
+        _is_terminal_sse_payload(
+            "bedrock",
+            json.dumps({"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": "hi"}}}),
+        )
+        is False
+    )
+    assert (
+        _is_terminal_sse_payload(
+            "bedrock",
+            json.dumps({"messageStop": {"stopReason": "end_turn"}}),
+        )
+        is True
+    )
