@@ -911,6 +911,7 @@ class LLMGateway:
                         _upstream_error_detail(response.status_code, body, model),
                         {"status": response.status_code, "body": body},
                     )
+
                 async def _event_pairs() -> AsyncIterator[tuple[str, Any]]:
                     nonlocal saw_terminal, failure_recorded
                     headers_obj = getattr(response, "headers", None)

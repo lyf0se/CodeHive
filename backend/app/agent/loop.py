@@ -648,6 +648,7 @@ async def run_agent_loop(
     route_reason = "user"
     pending_trigger_messages: list[AgentMessage] = []
     read_sem = asyncio.Semaphore(_DEFAULT_READ_CONCURRENCY)
+
     def _current_allowed() -> tuple[str, ...] | None:
         return _effective_allowed_tools(registry, allowed_tools)
 
