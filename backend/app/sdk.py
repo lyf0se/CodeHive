@@ -3,18 +3,27 @@
 提供不依赖 FastAPI Web 服务与 PostgreSQL 数据库的轻量无头代理入口：
 - ``CodeHiveSDK.run_prompt()``：执行完整多轮工具循环并返回聚合结果；
 - ``CodeHiveSDK.stream_prompt()``：异步产出可 JSON 序列化的生命周期事件字典；
-- ``CodeHiveSDK.list_tools()`` / ``reload_extensions()`` / ``abort()`` / ``reset_session()``。
+- ``CodeHiveSDK.list_tools()`` / ``reload_extensions()`` / ``abort()`` / ``reset_session()`` / ``aclose()``。
+
+安全边界：
+1. ``workspace_root`` 校验存在性、目录类型、非文件系统根目录及 ``workspace_roots`` 白名单；
+2. 未显式传参时默认继承 ``current_ai_config()``，切供应商时回填官方预设并严格校验证书与 ``http(s)://`` URL；
+3. ``GuardExtension`` / ``PlanTodoExtension`` / ``LoopGuardExtension`` 作为安全内核不可被 ``--no-extensions`` 卸载；
+4. 无头无 UI 桥接场景下交互请求快速失败（``approved=False``），严禁静默阻塞 300s；
+5. 会话重置与退出时清理读盘记录、会话审批与记忆召回缓存，并关闭 LSP 与共享 HTTP 客户端。
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.agent.agent import AgentRuntime
 from app.agent.events import (
@@ -32,33 +41,54 @@ from app.agent.events import (
 )
 from app.agent.extensions.api import Extension
 from app.agent.extensions.builtin import create_default_extensions
-from app.agent.extensions.ui_bridge import UIBridge
+from app.agent.extensions.builtin.approval import get_session_approvals
+from app.agent.extensions.builtin.guard_ext import GuardExtension, clear_read_records
+from app.agent.extensions.builtin.loop_guard_ext import LoopGuardExtension
+from app.agent.extensions.builtin.memory_ext import clear_path_recall_cache
+from app.agent.extensions.builtin.plan_todo_ext import PlanTodoExtension
+from app.agent.extensions.ui_bridge import InteractionKind, PendingRequest, UIBridge
 from app.agent.session.tree import SessionTree
 from app.agent.tools.base import ToolRegistry
 from app.agent.tools.core_tools import register_core_tools
+from app.agent.tools.lsp_client import get_lsp_manager
+from app.ai.catalog import get_llm_provider
+from app.ai.http import close_http_client
 from app.ai.protocols import normalize_protocol
 from app.ai.runtime import AIConfig
 from app.ai.stream import HttpModelProvider, ModelProvider
 from app.ai.types import TextDelta, ThinkingDelta
+from app.core.config import resolve_config_value, settings
+from app.core.security import redact_secrets, validate_workspace_path
+
+_VALID_APPROVAL_MODES = frozenset({"ask", "auto", "full"})
 
 
 @dataclass(slots=True)
 class SDKConfig:
-    """无头 SDK 运行配置。"""
+    """无头 SDK 运行配置（未显式传入的字段以 ``None`` 继承项目 ``.env``/运行时配置）。"""
 
     workspace_path: str | Path = "."
-    provider: str = "openai"
-    protocol: str = "openai"
-    model: str = "gpt-4o-mini"
-    base_url: str = ""
-    api_key: str = ""
-    thinking_level: str = "off"
+    provider: str | None = None
+    protocol: str | None = None
+    model: str | None = None
+    base_url: str | None = None
+    api_key: str | None = None
+    thinking_level: str | None = None
     approval_mode: str = "auto"
     max_turns: int = 16
     enable_extensions: bool = True
-    enable_codemode: bool = True
+    enable_codemode: bool = False
+    allow_system_prompt_override: bool = False
     system_prompt: str = ""
     user_extensions_dir: Path | None = None
+
+    def __post_init__(self) -> None:
+        if self.approval_mode not in _VALID_APPROVAL_MODES:
+            raise ValueError(
+                f"非法的 approval_mode：{self.approval_mode!r}（仅支持 ask / auto / full）"
+            )
+        if int(self.max_turns) < 1:
+            raise ValueError(f"max_turns 必须 >= 1，当前为 {self.max_turns!r}")
 
 
 @dataclass(slots=True)
@@ -86,26 +116,166 @@ class SDKRunResult:
         }
 
 
+class _HeadlessUIBridge(UIBridge):
+    """无头运行时交互桥接：无订阅回调时快速拒绝，有交互通道时正常挂起等待。"""
+
+    async def request(
+        self,
+        kind: InteractionKind,
+        payload: dict[str, Any],
+        *,
+        conversation_id: str = "",
+        workspace_id: str = "",
+        timeout_s: float = 300.0,
+        emitter: Any | None = None,
+    ) -> dict[str, Any] | None:
+        cid = str(conversation_id or "").strip()
+        with self._lock:
+            has_emitter = bool(
+                emitter is not None
+                or (cid and cid in self._emitters)
+                or self._emit_hook is not None
+            )
+        if not has_emitter:
+            # 无交互前端/RPC 客户端挂接时立刻快速失败，严禁静默阻塞 300s。
+            return {"approved": False, "answer": None, "reason": "headless_no_ui"}
+        return await super().request(
+            kind,
+            payload,
+            conversation_id=conversation_id,
+            workspace_id=workspace_id,
+            timeout_s=timeout_s,
+            emitter=emitter,
+        )
+
+
+def _validate_sdk_workspace(path: str | Path) -> Path:
+    raw = Path(path).expanduser()
+    if not raw.exists() or not raw.is_dir():
+        raise ValueError(f"工作区目录不存在或不是有效目录：{path}")
+    resolved = raw.resolve()
+    if resolved == resolved.parent:
+        raise ValueError(f"禁止将文件系统根目录用作工作区：{resolved}")
+
+    raw_roots = str(getattr(settings, "workspace_roots", "") or "").strip()
+    if raw_roots:
+        allowed_roots = [Path(r.strip()).expanduser() for r in raw_roots.split(";") if r.strip()]
+        if allowed_roots:
+            validate_workspace_path(resolved, allowed_roots)
+    return resolved
+
+
+def _resolve_field(value: str | None, *, field: str) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return resolve_config_value(text, field=field).value.strip()
+
+
+def _is_official_preset_host(base_url: str, preset_base_url: str) -> bool:
+    if not base_url.strip():
+        return True
+    if not preset_base_url.strip():
+        return False
+    host = (urlsplit(base_url).hostname or "").strip().lower().rstrip(".")
+    official = (urlsplit(preset_base_url).hostname or "").strip().lower().rstrip(".")
+    return bool(host and official and host == official)
+
+
 def _build_ai_config(cfg: SDKConfig) -> AIConfig:
     from app.ai.runtime import current as current_ai_config
 
-    return replace(
-        current_ai_config(),
-        llm_provider=cfg.provider or "openai",
-        llm_base_url=cfg.base_url or "",
-        llm_model=cfg.model or "gpt-4o-mini",
-        llm_api_key=cfg.api_key or "",
-        llm_protocol=normalize_protocol(cfg.protocol),
-        llm_thinking_level=cfg.thinking_level or "off",
-        llm_auth_type="api_key" if (cfg.api_key or "").strip() else "none",
-        llm_profile_id="",
-        llm_profiles=(),
-        llm_custom_headers={},
-        llm_provider_headers={},
-        role_models={},
-        model_route_rules={},
-        model_route_fallback={},
+    base_cfg = current_ai_config()
+    eff_provider = (
+        str(cfg.provider).strip()
+        if cfg.provider is not None and str(cfg.provider).strip()
+        else base_cfg.llm_provider
     )
+    switched = bool(
+        cfg.provider is not None
+        and str(cfg.provider).strip()
+        and str(cfg.provider).strip() != base_cfg.llm_provider
+    )
+    preset = get_llm_provider(eff_provider)
+
+    if cfg.protocol is not None and str(cfg.protocol).strip():
+        eff_protocol = normalize_protocol(cfg.protocol)
+    elif switched and preset is not None and preset.protocol:
+        eff_protocol = normalize_protocol(preset.protocol)
+    else:
+        eff_protocol = base_cfg.llm_protocol
+
+    if cfg.model is not None and str(cfg.model).strip():
+        eff_model = str(cfg.model).strip()
+    elif switched and preset is not None and preset.default_model:
+        eff_model = preset.default_model
+    else:
+        eff_model = base_cfg.llm_model
+
+    if cfg.base_url is not None:
+        eff_base_url = _resolve_field(cfg.base_url, field="base_url")
+    elif switched and preset is not None and preset.base_url:
+        eff_base_url = _resolve_field(preset.base_url, field="base_url")
+    else:
+        eff_base_url = _resolve_field(base_cfg.llm_base_url, field="base_url")
+
+    if eff_base_url:
+        parts = urlsplit(eff_base_url)
+        if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
+            raise ValueError(f"非法的上游 base_url：{eff_base_url!r}（仅支持 http:// 或 https://）")
+
+    if cfg.api_key is not None:
+        eff_api_key = _resolve_field(cfg.api_key, field="api_key")
+    else:
+        eff_api_key = "" if switched else _resolve_field(base_cfg.llm_api_key, field="api_key")
+        if (
+            not eff_api_key
+            and preset is not None
+            and preset.env_keys
+            and _is_official_preset_host(eff_base_url, preset.base_url)
+        ):
+            for env_name in preset.env_keys:
+                candidate = str(os.environ.get(env_name) or "").strip()
+                if candidate:
+                    eff_api_key = candidate
+                    break
+
+    if eff_api_key:
+        eff_auth_type = "api_key"
+    elif preset is not None and not preset.requires_key:
+        eff_auth_type = "none"
+    elif not switched and base_cfg.llm_auth_type in {"none", "oauth"}:
+        eff_auth_type = base_cfg.llm_auth_type
+    else:
+        eff_auth_type = "api_key"
+
+    eff_thinking = (
+        str(cfg.thinking_level).strip()
+        if cfg.thinking_level is not None and str(cfg.thinking_level).strip()
+        else base_cfg.llm_thinking_level
+    )
+
+    return replace(
+        base_cfg,
+        llm_provider=eff_provider,
+        llm_base_url=eff_base_url,
+        llm_model=eff_model,
+        llm_api_key=eff_api_key,
+        llm_protocol=eff_protocol,
+        llm_thinking_level=eff_thinking,
+        llm_auth_type=eff_auth_type,
+        llm_profile_id="" if switched or cfg.api_key is not None else base_cfg.llm_profile_id,
+        llm_profiles=() if switched or cfg.api_key is not None else base_cfg.llm_profiles,
+    )
+
+
+def _usage_dict(usage: Any) -> dict[str, int]:
+    return {
+        "input_tokens": int(getattr(usage, "input_tokens", 0) or 0),
+        "output_tokens": int(getattr(usage, "output_tokens", 0) or 0),
+        "cache_read_tokens": int(getattr(usage, "cache_read_tokens", 0) or 0),
+        "cache_write_tokens": int(getattr(usage, "cache_write_tokens", 0) or 0),
+    }
 
 
 def _serialize_agent_event(ev: AgentEvent) -> list[dict[str, Any]]:
@@ -126,10 +296,7 @@ def _serialize_agent_event(ev: AgentEvent) -> list[dict[str, Any]]:
                 "type": "message_end",
                 "text": ev.message.text_content(),
                 "stop_reason": ev.stop_reason,
-                "usage": {
-                    "input_tokens": ev.usage.input_tokens,
-                    "output_tokens": ev.usage.output_tokens,
-                },
+                "usage": _usage_dict(ev.usage),
             }
         ]
     if isinstance(ev, ToolExecutionStartEvent):
@@ -147,7 +314,7 @@ def _serialize_agent_event(ev: AgentEvent) -> list[dict[str, Any]]:
                 "type": "tool_update",
                 "id": ev.tool_call_id,
                 "name": ev.tool_name,
-                "partial_output": ev.partial_output,
+                "partial_output": redact_secrets(str(ev.partial_output)),
                 "stream": ev.stream,
             }
         ]
@@ -158,7 +325,7 @@ def _serialize_agent_event(ev: AgentEvent) -> list[dict[str, Any]]:
                 "id": ev.tool_call.id,
                 "name": ev.tool_call.name,
                 "is_error": bool(ev.result.is_error),
-                "content": ev.result.content,
+                "content": redact_secrets(str(ev.result.content)),
                 "duration_s": round(float(ev.duration_s), 4),
             }
         ]
@@ -167,23 +334,17 @@ def _serialize_agent_event(ev: AgentEvent) -> list[dict[str, Any]]:
             {
                 "type": "turn_end",
                 "turn_index": ev.turn_index,
-                "usage": {
-                    "input_tokens": ev.usage.input_tokens,
-                    "output_tokens": ev.usage.output_tokens,
-                },
+                "usage": _usage_dict(ev.usage),
             }
         ]
     if isinstance(ev, ErrorEvent):
-        return [{"type": "error", "error": ev.error}]
+        return [{"type": "error", "error": redact_secrets(str(ev.error))}]
     if isinstance(ev, AgentEndEvent):
         return [
             {
                 "type": "done",
                 "aborted": bool(ev.aborted),
-                "usage": {
-                    "input_tokens": ev.total_usage.input_tokens,
-                    "output_tokens": ev.total_usage.output_tokens,
-                },
+                "usage": _usage_dict(ev.total_usage),
             }
         ]
     return []
@@ -199,9 +360,10 @@ class CodeHiveSDK:
         model_provider: ModelProvider | None = None,
         registry: ToolRegistry | None = None,
         extra_extensions: Sequence[Extension] = (),
+        ui_bridge: UIBridge | None = None,
     ) -> None:
         self.config = config or SDKConfig()
-        self.workspace_root = Path(self.config.workspace_path).expanduser().resolve()
+        self.workspace_root = _validate_sdk_workspace(self.config.workspace_path)
         self.provider: ModelProvider = (
             model_provider
             if model_provider is not None
@@ -211,15 +373,17 @@ class CodeHiveSDK:
             registry if registry is not None else register_core_tools(ToolRegistry())
         )
         builtin_exts: list[Extension] = []
+        allow_codemode = bool(
+            self.config.enable_codemode and getattr(settings, "codemode_enabled", False)
+        )
         if self.config.enable_extensions:
             for ext in create_default_extensions():
-                if not self.config.enable_codemode and getattr(ext, "name", "") == "codemode":
+                if not allow_codemode and getattr(ext, "name", "") == "codemode":
                     continue
                 builtin_exts.append(ext)
-        elif self.config.enable_codemode:
-            from app.agent.extensions.builtin.codemode_ext import CodemodeExtension
-
-            builtin_exts.append(CodemodeExtension())
+        else:
+            # 即使传入 --no-extensions，Plan 只读门禁、Guard 读前锁/审批与 LoopGuard 熔断仍为必选安全内核。
+            builtin_exts.extend([PlanTodoExtension(), GuardExtension(), LoopGuardExtension()])
 
         all_exts = [*builtin_exts, *list(extra_extensions)]
         self.session = SessionTree(session_id=f"sdk_{uuid.uuid4().hex[:10]}")
@@ -232,28 +396,31 @@ class CodeHiveSDK:
             system_prompt=self.config.system_prompt,
             conversation_id=self.session.session_id,
             workspace_id="sdk",
-            ui_bridge=UIBridge(),
+            ui_bridge=ui_bridge or _HeadlessUIBridge(),
             max_rounds=max(1, int(self.config.max_turns)),
         )
         self._initialized = False
         self._dynamic_records: list[Any] = []
+        self._op_lock = asyncio.Lock()
 
     async def initialize(self) -> dict[str, Any]:
         """初始化运行时（含按配置加载用户及受信任项目动态扩展）。"""
-        if not self._initialized and self.config.enable_extensions:
-            from app.agent.extensions.loader import mount_dynamic_extensions
+        async with self._op_lock:
+            if not self._initialized and self.config.enable_extensions:
+                from app.agent.extensions.loader import mount_dynamic_extensions
 
-            self._dynamic_records = mount_dynamic_extensions(
-                self.runtime.extensions,
-                self.workspace_root,
-                user_dir=self.config.user_extensions_dir,
-            )
-        self._initialized = True
-        return {
-            "workspace": str(self.workspace_root),
-            "tools_count": len(self.registry.all_definitions()),
-            "extensions_loaded": list(self.runtime.extensions.loaded_names),
-        }
+                self._dynamic_records = await asyncio.to_thread(
+                    mount_dynamic_extensions,
+                    self.runtime.extensions,
+                    self.workspace_root,
+                    user_dir=self.config.user_extensions_dir,
+                )
+            self._initialized = True
+            return {
+                "workspace": str(self.workspace_root),
+                "tools_count": len(self.registry.all_definitions()),
+                "extensions_loaded": list(self.runtime.extensions.loaded_names),
+            }
 
     def list_tools(self) -> list[dict[str, Any]]:
         """列出当前已注册工具摘要。"""
@@ -269,19 +436,31 @@ class CodeHiveSDK:
         ]
 
     async def reload_extensions(self) -> dict[str, Any]:
-        """卸载并热重载动态扩展，返回最新加载状态。"""
-        self._dynamic_records = self.runtime.extensions.reload_dynamic(
-            self.workspace_root,
-            user_dir=self.config.user_extensions_dir,
-        )
-        return {
-            "extensions_loaded": list(self.runtime.extensions.loaded_names),
-            "dynamic_count": len(self._dynamic_records),
-            "tools_count": len(self.registry.all_definitions()),
-        }
+        """卸载并热重载动态扩展，返回最新加载状态（禁用扩展时拒绝）。"""
+        if not self.config.enable_extensions:
+            raise PermissionError("当前会话已禁用扩展（enable_extensions=False），禁止重载动态扩展")
+        async with self._op_lock:
+            self._dynamic_records = await asyncio.to_thread(
+                self.runtime.extensions.reload_dynamic,
+                self.workspace_root,
+                user_dir=self.config.user_extensions_dir,
+            )
+            return {
+                "extensions_loaded": list(self.runtime.extensions.loaded_names),
+                "dynamic_count": len(self._dynamic_records),
+                "tools_count": len(self.registry.all_definitions()),
+            }
+
+    def _clear_session_caches(self, session_id: str) -> None:
+        clear_read_records(session_id)
+        get_session_approvals().clear(session_id)
+        clear_path_recall_cache(session_id)
 
     def reset_session(self) -> None:
-        """清空会话消息树，开启全新上下文。"""
+        """中止活跃任务、清理全局会话状态并开启全新上下文。"""
+        self.abort()
+        old_id = self.session.session_id
+        self._clear_session_caches(old_id)
         self.session = SessionTree(session_id=f"sdk_{uuid.uuid4().hex[:10]}")
         self.runtime.session = self.session
         self.runtime.conversation_id = self.session.session_id
@@ -289,6 +468,19 @@ class CodeHiveSDK:
     def abort(self) -> None:
         """中止当前运行中的生成与工具循环。"""
         self.runtime.abort()
+
+    async def aclose(self) -> None:
+        """释放无头运行时全部资源（中止流、清空会话缓存、关闭工作区 LSP 与 HTTP 客户端）。"""
+        self.abort()
+        self._clear_session_caches(self.session.session_id)
+        try:
+            await get_lsp_manager().shutdown_workspace(self.workspace_root)
+        except Exception:
+            pass
+        try:
+            await close_http_client()
+        except Exception:
+            pass
 
     async def stream_prompt(
         self,
@@ -300,29 +492,35 @@ class CodeHiveSDK:
         if not self._initialized:
             await self.initialize()
 
-        prev_sys = self.runtime.system_prompt
-        if system_prompt is not None:
-            self.runtime.system_prompt = system_prompt
+        if system_prompt is not None and not self.config.allow_system_prompt_override:
+            raise PermissionError("服务端配置禁止外部覆写 system_prompt")
 
-        custom_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        async with self._op_lock:
+            prev_sys = self.runtime.system_prompt
+            if system_prompt is not None:
+                self.runtime.system_prompt = system_prompt
 
-        def _emit_custom(event_name: str, payload: dict[str, Any]) -> None:
-            custom_queue.put_nowait({"type": str(event_name), "payload": dict(payload or {})})
+            custom_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
 
-        try:
-            async for ev in self.runtime.prompt(
-                prompt,
-                approval_mode=self.config.approval_mode,
-                emit_event=_emit_custom,
-            ):
+            def _emit_custom(event_name: str, payload: dict[str, Any]) -> None:
+                custom_queue.put_nowait(
+                    {"type": str(event_name), "payload": dict(payload or {})}
+                )
+
+            try:
+                async for ev in self.runtime.prompt(
+                    prompt,
+                    approval_mode=self.config.approval_mode,
+                    emit_event=_emit_custom,
+                ):
+                    while not custom_queue.empty():
+                        yield custom_queue.get_nowait()
+                    for serialized in _serialize_agent_event(ev):
+                        yield serialized
                 while not custom_queue.empty():
                     yield custom_queue.get_nowait()
-                for serialized in _serialize_agent_event(ev):
-                    yield serialized
-            while not custom_queue.empty():
-                yield custom_queue.get_nowait()
-        finally:
-            self.runtime.system_prompt = prev_sys
+            finally:
+                self.runtime.system_prompt = prev_sys
 
     async def run_prompt(
         self,
@@ -335,7 +533,12 @@ class CodeHiveSDK:
         reasoning_chunks: list[str] = []
         final_message_text = ""
         tool_calls: list[dict[str, Any]] = []
-        usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0}
+        usage: dict[str, int] = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+        }
         errors: list[str] = []
         aborted = False
         events: list[dict[str, Any]] = []
@@ -360,13 +563,15 @@ class CodeHiveSDK:
                 if ev.get("text"):
                     final_message_text = str(ev["text"])
             elif etype == "error":
-                errors.append(str(ev.get("error") or "unknown error"))
+                errors.append(redact_secrets(str(ev.get("error") or "unknown error")))
             elif etype == "done":
                 aborted = bool(ev.get("aborted"))
                 if isinstance(ev.get("usage"), dict):
                     usage = {
                         "input_tokens": int(ev["usage"].get("input_tokens") or 0),
                         "output_tokens": int(ev["usage"].get("output_tokens") or 0),
+                        "cache_read_tokens": int(ev["usage"].get("cache_read_tokens") or 0),
+                        "cache_write_tokens": int(ev["usage"].get("cache_write_tokens") or 0),
                     }
 
         final_text = final_message_text or "".join(text_chunks)
@@ -384,4 +589,13 @@ class CodeHiveSDK:
 
 def serialize_ndjson_event(event: dict[str, Any]) -> str:
     """将单条事件字典编码为单行 JSON 字符串。"""
-    return json.dumps(event, ensure_ascii=False)
+    return json.dumps(event, ensure_ascii=False, default=str)
+
+
+__all__ = [
+    "CodeHiveSDK",
+    "PendingRequest",
+    "SDKConfig",
+    "SDKRunResult",
+    "serialize_ndjson_event",
+]
