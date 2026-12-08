@@ -438,3 +438,199 @@ async def test_packages_rest_api_and_slash_pkg_command(
     with pytest.raises(AppError) as ambig_exc:
         detect_source_type("plain-typo-without-prefix")
     assert ambig_exc.value.code == "ambiguous_package_source"
+
+
+async def test_package_hardening_symlinks_tar_npm_git_locks_and_sanitized_to_dict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """W34-P0-23 & 包管理安全收口：软链、tar 稀疏炸弹、npm 限额、403/404 顺序、锁统一与 path 脱敏。"""
+    import os
+    import threading
+
+    ws_root = tmp_path / "pkg_sec_ws"
+    ws_root.mkdir()
+    _mark_trusted(ws_root)
+    monkeypatch.setattr(settings, "packages_install_enabled", True)
+
+    # 1. user_packages_dir / project_packages_dir 不提前 resolve；.codehive 为软链时拒绝
+    assert pkg_mod.project_packages_dir(ws_root) == ws_root / ".codehive" / "packages"
+    user_pkg_dir = tmp_path / "uhome" / ".codehive" / "packages"
+    user_pkg_dir.parent.mkdir(parents=True)
+    monkeypatch.setattr(pkg_mod, "_is_link", lambda p: Path(p) == user_pkg_dir.parent)
+    with pytest.raises(AppError) as ulink_exc:
+        pkg_mod._scope_root(ws_root, "user", user_dir=user_pkg_dir)
+    assert ulink_exc.value.code == "unsafe_package_symlink"
+    assert pkg_mod.list_installed_packages(ws_root, user_dir=user_pkg_dir) == []
+    monkeypatch.undo()
+
+    # 2. InstalledPackage.to_dict() 对外脱敏 path（保留内部真实路径供加载使用）
+    monkeypatch.setattr(settings, "packages_install_enabled", True)
+    monkeypatch.setattr(settings, "packages_local_allow_roots", str(tmp_path))
+    local_pkg = tmp_path / "demo-pkg"
+    (local_pkg / "extensions").mkdir(parents=True)
+    (local_pkg / "extensions" / "p_ext.py").write_text(
+        "def setup(api):\n    pass\n", encoding="utf-8"
+    )
+    installed = await install_package(
+        ws_root, source=str(local_pkg), scope="project", user_dir=user_pkg_dir
+    )
+    assert str(ws_root) in installed.path
+    assert installed.to_dict()["path"] == "project:demo-pkg"
+    assert str(ws_root) not in installed.to_dict()["path"]
+
+    # 3. _safe_extract_tar_stream 拒绝负 size 与超大稀疏头/非普通文件成员总体积轰炸
+    # 直接构造 fake tar stream：用 tarfile mock member.size < 0 与目录声明超限
+    neg_member = tarfile.TarInfo(name="evil.txt")
+    neg_member.size = -1
+    monkeypatch.setattr(tarfile, "open", lambda *a, **kw: _FakeTar([neg_member]))
+    with pytest.raises(AppError) as neg_exc:
+        pkg_mod._safe_extract_tar_stream(io.BytesIO(b"x"), tmp_path / "out_neg")
+    assert neg_exc.value.code == "invalid_archive"
+
+    huge_dir1 = tarfile.TarInfo(name="d1")
+    huge_dir1.type = tarfile.DIRTYPE
+    huge_dir1.size = 1024
+    huge_dir2 = tarfile.TarInfo(name="d2")
+    huge_dir2.type = tarfile.DIRTYPE
+    huge_dir2.size = 1024
+    monkeypatch.setattr(pkg_mod, "MAX_ARCHIVE_FILE_BYTES", 2048)
+    monkeypatch.setattr(pkg_mod, "MAX_ARCHIVE_TOTAL_BYTES", 1500)
+    monkeypatch.setattr(tarfile, "open", lambda *a, **kw: _FakeTar([huge_dir1, huge_dir2]))
+    with pytest.raises(AppError) as sparse_exc:
+        pkg_mod._safe_extract_tar_stream(io.BytesIO(b"x"), tmp_path / "out_sparse")
+    assert sparse_exc.value.code == "archive_total_too_large"
+    monkeypatch.undo()
+    monkeypatch.setattr(settings, "packages_install_enabled", True)
+
+    # 4. _install_from_npm metadata 禁止 3xx 重定向且受 4 MiB 上限约束
+    redir_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(302, headers={"location": "https://evil.example/meta"})
+        )
+    )
+    try:
+        with pytest.raises(AppError) as redir_exc:
+            await install_package(
+                ws_root,
+                source="npm:@demo/redir@1.0.0",
+                scope="user",
+                confirm_trusted=True,
+                user_dir=user_pkg_dir,
+                http_client=redir_client,
+            )
+        assert redir_exc.value.code == "npm_metadata_failed"
+    finally:
+        await redir_client.aclose()
+
+    monkeypatch.setattr(pkg_mod, "MAX_NPM_METADATA_BYTES", 64)
+    big_meta_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(200, content=b"{" + b" " * 128 + b"}")
+        )
+    )
+    try:
+        with pytest.raises(AppError) as meta_big_exc:
+            await install_package(
+                ws_root,
+                source="npm:@demo/bigmeta@1.0.0",
+                scope="user",
+                confirm_trusted=True,
+                user_dir=user_pkg_dir,
+                http_client=big_meta_client,
+            )
+        assert meta_big_exc.value.code == "npm_metadata_too_large"
+    finally:
+        await big_meta_client.aclose()
+        monkeypatch.setattr(pkg_mod, "MAX_NPM_METADATA_BYTES", 4 * 1024 * 1024)
+
+    # 5. _validate_local_package_source 先 403 再 404，防止探测宿主机路径存在性
+    monkeypatch.setattr(settings, "packages_local_allow_roots", "")
+    outside_missing = tmp_path / "definitely_missing_outside_dir"
+    with pytest.raises(AppError) as esc_403:
+        pkg_mod._validate_local_package_source(str(outside_missing), ws_root)
+    assert esc_403.value.status_code == 403
+    with pytest.raises(AppError) as ws_404:
+        pkg_mod._validate_local_package_source(str(ws_root / "missing_inside_ws"), ws_root)
+    assert ws_404.value.status_code == 404
+
+    # 6. _copy_local_dir_safe 大小写无关跳过 .GIT / .SSH；_allowed_local_source_roots 支持 ;
+    src_case = tmp_path / "case_src"
+    (src_case / ".GIT").mkdir(parents=True)
+    (src_case / ".GIT" / "config").write_text("secret", encoding="utf-8")
+    (src_case / "ok.txt").write_text("hi", encoding="utf-8")
+    dest_case = tmp_path / "case_dest"
+    pkg_mod._copy_local_dir_safe(src_case, dest_case)
+    assert not (dest_case / ".GIT").exists()
+    assert (dest_case / "ok.txt").is_file()
+
+    monkeypatch.setattr(
+        settings,
+        "packages_local_allow_roots",
+        f"{tmp_path / 'a'};{tmp_path / 'b'}",
+    )
+    allowed_roots = pkg_mod._allowed_local_source_roots(ws_root)
+    assert (tmp_path / "a").resolve() in allowed_roots
+    assert (tmp_path / "b").resolve() in allowed_roots
+
+    # 7. _validate_public_https_url 正确读取 clone_private_allowlist_set
+    monkeypatch.setattr(settings, "clone_private_host_allowlist", "internal.git.corp")
+    assert (
+        pkg_mod._validate_public_https_url(
+            "https://internal.git.corp/org/repo.git",
+            error_code="invalid_git_url",
+            resolve_hosts=True,
+        )
+        == "https://internal.git.corp/org/repo.git"
+    )
+
+    # 8. _run_git_clone_sync 传参含安全禁令且清理只读 .git
+    captured_cmds: list[tuple[list[str], dict[str, str]]] = []
+
+    def _fake_git_run(cmd, **kwargs):
+        captured_cmds.append((list(cmd), dict(kwargs.get("env") or {})))
+        tdir = Path(cmd[-1])
+        (tdir / ".git").mkdir(parents=True, exist_ok=True)
+        (tdir / ".git" / "packed").write_text("x", encoding="utf-8")
+        (tdir / "README.md").write_text("ok", encoding="utf-8")
+        return type("Proc", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(pkg_mod.subprocess, "run", _fake_git_run)
+    git_dest = tmp_path / "git_clone_out"
+    git_dest.mkdir()
+    pkg_mod._run_git_clone_sync("https://example.com/a/b.git", git_dest)
+    git_cmd, git_env = captured_cmds[0]
+    assert "--single-branch" in git_cmd
+    assert "http.followRedirects=false" in git_cmd
+    assert "protocol.http.allow=never" in git_cmd
+    assert "protocol.ssh.allow=never" in git_cmd
+    assert "protocol.ext.allow=never" in git_cmd
+    assert "core.fsmonitor=false" in git_cmd
+    assert f"core.hooksPath={'NUL' if os.name == 'nt' else '/dev/null'}" in git_cmd
+    assert git_env.get("GIT_CONFIG_NOSYSTEM") == "1"
+    assert not (git_dest / ".git").exists()
+
+    # 9. install_package 与 remove_package 共享同一把按作用域/根目录分片的互斥锁
+    root = pkg_mod._scope_root(ws_root, "project", user_dir=user_pkg_dir)
+    l1 = pkg_mod._get_package_lock("project", root)
+    l2 = pkg_mod._get_package_lock("user", user_pkg_dir)
+    assert isinstance(l1, type(threading.Lock()))
+    assert l1 is pkg_mod._get_package_lock("project", root)
+    assert l1 is not l2
+
+
+class _FakeTar:
+    def __init__(self, members: list[tarfile.TarInfo]) -> None:
+        self._members = members
+
+    def __enter__(self) -> _FakeTar:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        pass
+
+    def __iter__(self):
+        return iter(self._members)
+
+    def extractfile(self, _member: tarfile.TarInfo):
+        return None

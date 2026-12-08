@@ -127,7 +127,35 @@ class SessionRun:
     active_user_message_id: str = ""
     tool_update_count: int = 0
     tool_update_bytes: int = 0
+    ui_slots: dict[str, dict[str, Any]] = field(default_factory=dict)
     created_at: float = field(default_factory=time.monotonic)
+
+
+def _apply_ui_slot_event(run: SessionRun, payload: dict[str, Any]) -> None:
+    """同步维护 SessionRun 内当前活跃的声明式 UI 槽位快照。"""
+    if not isinstance(payload, dict):
+        return
+    action = str(payload.get("action") or "").strip().lower()
+    area = str(payload.get("area") or "").strip().lower()
+    slot_id = str(payload.get("slot_id") or "").strip()
+    if not area or not slot_id:
+        slot = payload.get("slot")
+        if isinstance(slot, dict):
+            area = area or str(slot.get("area") or "").strip().lower()
+            slot_id = slot_id or str(slot.get("id") or "").strip()
+    if not area or not slot_id:
+        return
+    key = f"{area}:{slot_id}"
+    if action == "clear":
+        run.ui_slots.pop(key, None)
+        return
+    if action == "upsert":
+        slot = payload.get("slot")
+        if isinstance(slot, dict):
+            slot_copy = dict(slot)
+            slot_copy.setdefault("id", slot_id)
+            slot_copy.setdefault("area", area)
+            run.ui_slots[key] = slot_copy
 
 
 _RUNS: dict[str, SessionRun] = {}
@@ -137,10 +165,31 @@ _RUNS_LOCK = asyncio.Lock()
 
 async def _run_worker(run: SessionRun, prepared: PreparedChat) -> None:
     seq = 0
+    pending_direct_slots: list[dict[str, Any]] = []
+    ctx_stats = getattr(prepared, "context_stats", None)
+    if isinstance(ctx_stats, dict):
+        raw_direct = ctx_stats.pop("direct_ui_slots", None)
+        if isinstance(raw_direct, list):
+            pending_direct_slots = [dict(item) for item in raw_direct if isinstance(item, dict)]
+
+    def _emit_direct_slots() -> None:
+        nonlocal seq
+        if not pending_direct_slots:
+            return
+        for slot_payload in pending_direct_slots:
+            seq += 1
+            _apply_ui_slot_event(run, slot_payload)
+            slot_item = (seq, "ui_slot", slot_payload)
+            _append_event(run, slot_item)
+            _deliver(run.subscribers, slot_item)
+        pending_direct_slots.clear()
+
     try:
         async for event, payload in stream_chat_events(prepared, runtime=run.runtime):
             seq += 1
-            if event == "turn_start":
+            if event == "ui_slot":
+                _apply_ui_slot_event(run, payload)
+            elif event == "turn_start":
                 run.active_turn_start_seq = seq
                 user_msg_id = ""
                 raw_ids = payload.get("user_message_ids")
@@ -157,6 +206,9 @@ async def _run_worker(run: SessionRun, prepared: PreparedChat) -> None:
             item = (seq, event, payload)
             _append_event(run, item)
             _deliver(run.subscribers, item)
+            if event == "meta":
+                _emit_direct_slots()
+        _emit_direct_slots()
     except asyncio.CancelledError:
         logger.info("SessionRun %s cancelled by abort", run.conversation_id)
         run.error = "cancelled"
@@ -255,7 +307,32 @@ async def subscribe_run(
         except Exception:
             pending_ids = None
 
-        for seq, event, payload in list(run.events):
+        events_snapshot = list(run.events)
+        if last_event_id is not None and run.ui_slots:
+            replayed_slot_keys = {
+                f"{str(p.get('area') or '').strip().lower()}:{str(p.get('slot_id') or '').strip()}"
+                for s, e, p in events_snapshot
+                if s > last_seen and e == "ui_slot" and isinstance(p, dict)
+            }
+            for slot_key, slot_obj in list(run.ui_slots.items()):
+                if slot_key in replayed_slot_keys:
+                    continue
+                area = str(slot_obj.get("area") or "").strip().lower()
+                slot_id = str(slot_obj.get("id") or "").strip()
+                if not area or not slot_id:
+                    continue
+                yield (
+                    last_seen,
+                    "ui_slot",
+                    {
+                        "action": "upsert",
+                        "area": area,
+                        "slot_id": slot_id,
+                        "slot": dict(slot_obj),
+                    },
+                )
+
+        for seq, event, payload in events_snapshot:
             if seq > last_seen:
                 if (
                     event in {"approval", "question"}
@@ -293,6 +370,7 @@ def get_run_status(conversation_id: str) -> dict[str, Any]:
             "last_seq": 0,
             "active_turn_start_seq": 0,
             "active_user_message_id": "",
+            "ui_slots": [],
         }
     last_seq = run.events[-1][0] if run.events else 0
     return {
@@ -301,6 +379,7 @@ def get_run_status(conversation_id: str) -> dict[str, Any]:
         "last_seq": last_seq,
         "active_turn_start_seq": run.active_turn_start_seq,
         "active_user_message_id": run.active_user_message_id,
+        "ui_slots": [dict(slot) for slot in run.ui_slots.values()],
     }
 
 

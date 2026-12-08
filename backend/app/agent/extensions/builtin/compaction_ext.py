@@ -864,9 +864,15 @@ async def async_compact_messages_if_needed(
                         prev_summary = _previous_compaction_summary(ctx)
                     summarize_kwargs: dict[str, Any] = {}
                     try:
-                        if "session_id" in inspect.signature(compaction_mod.summarize).parameters:
+                        params = inspect.signature(compaction_mod.summarize).parameters
+                        accepts_kwargs = any(
+                            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                        )
+                        if "session_id" in params or accepts_kwargs:
                             summarize_kwargs["session_id"] = str(
-                                getattr(ctx, "conversation_id", "") or ""
+                                getattr(ctx, "conversation_id", "")
+                                or getattr(getattr(ctx, "session", None), "session_id", "")
+                                or ""
                             )
                     except (TypeError, ValueError):
                         pass

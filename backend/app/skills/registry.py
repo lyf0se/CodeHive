@@ -161,11 +161,22 @@ def _load_skill(skill_md: Path, source: str, *, root: Path | None = None) -> Ski
     )
 
 
+def _has_skill_root_symlink(root: Path) -> bool:
+    """在解析前检查技能根目录及其 `.codehive` / `.agents` / `packages` 祖先是否存在软链。"""
+    if _is_link(root) or _is_link(root.parent):
+        return True
+    packages_dir = root.parent.parent
+    if packages_dir.name == "packages":
+        if _is_link(packages_dir) or _is_link(packages_dir.parent):
+            return True
+    return False
+
+
 def discover_skills(workspace_root: Path) -> list[Skill]:
     """按名称去重，项目级覆盖用户级；对与内置命令同名的技能记录告警诊断。"""
     found: dict[str, Skill] = {}
     for root, source in _skill_roots(workspace_root):
-        if _is_link(root) or not root.is_dir():
+        if _has_skill_root_symlink(root) or not root.is_dir():
             continue
         try:
             resolved_root = root.resolve()

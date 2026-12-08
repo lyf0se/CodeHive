@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import os
 import re
 import shlex
 import uuid
@@ -550,6 +551,7 @@ async def prepare_chat(
 
     stripped = message_text.strip()
     direct_answer = ""
+    direct_ui_slots: list[dict[str, Any]] = []
     trust_root = Path(workspace.root_path).resolve()
     if stripped.lower().startswith("/skill:"):
         question, skill = parse_skill_command(message_text, Path(workspace.root_path))
@@ -620,7 +622,14 @@ async def prepare_chat(
         tokens: list[str] = ["list"]
         if pkg_args:
             try:
-                tokens = shlex.split(pkg_args) or ["list"]
+                raw_tokens = shlex.split(pkg_args, posix=(os.name != "nt"))
+                if os.name == "nt":
+                    tokens = [
+                        (t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in {"'", '"'} else t)
+                        for t in raw_tokens
+                    ] or ["list"]
+                else:
+                    tokens = raw_tokens or ["list"]
             except ValueError as exc:
                 parse_err = f"包命令参数引号不匹配：{exc}"
         if parse_err:
@@ -716,6 +725,7 @@ async def prepare_chat(
         plan_query = re.sub(r"^/(?:plan|计划)\s*", "", stripped).strip()
         question, skill = plan_query or "请针对当前工作区给出详细的可执行计划与方案文档。", None
     else:
+        matched_dyn = False
         if stripped.startswith("/"):
             cmd_token, _, cmd_args = stripped[1:].partition(" ")
             cmd_lower = cmd_token.strip().lower()
@@ -730,10 +740,14 @@ async def prepare_chat(
                     cmd_args.strip(),
                     workspace_id=str(workspace.id),
                     conversation_id=str(conversation.id),
+                    ui_events=direct_ui_slots,
                 )
                 if matched_dyn:
                     direct_answer = dyn_output
-        question, skill = parse_skill_command(message_text, Path(workspace.root_path))
+        if matched_dyn:
+            question, skill = stripped, None
+        else:
+            question, skill = parse_skill_command(message_text, Path(workspace.root_path))
 
     mentions = [] if direct_answer else load_mentions(root, extract_mentions(question))
     should_auto_retrieve = (
@@ -880,6 +894,11 @@ async def prepare_chat(
     conversation.context_stats = merged_stats
     await db.commit()
 
+    prepared_stats: dict[str, Any] = dict(merged_stats)
+    if direct_ui_slots:
+        # 仅在内存 PreparedChat 上透传本次快捷命令产出的 UI 槽位事件，不写入会话持久化统计。
+        prepared_stats["direct_ui_slots"] = direct_ui_slots
+
     from app.agent.extensions.builtin.mcp_skills_ext import allowed_tool_names
 
     allowed = (
@@ -922,7 +941,7 @@ async def prepare_chat(
         question=question,
         compacted=bool(conversation.summary),
         direct_answer=direct_answer,
-        context_stats=merged_stats,
+        context_stats=prepared_stats,
         changes_before=changes_before,
         approval_mode=payload.approval_mode,
         plan_mode=payload.plan_mode,

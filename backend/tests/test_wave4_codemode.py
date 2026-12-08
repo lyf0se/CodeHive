@@ -402,3 +402,177 @@ async def test_codemode_abort_pre_sandbox_redaction_and_fail_closed_ext(
     direct_res = await tool.execute({"code": "return 1"}, ctx)
     assert direct_res.is_error is True
     assert "_codemode_invoker" in direct_res.content
+
+
+@pytest.mark.parametrize(
+    "bad_script",
+    [
+        "match 1:\n    case int():\n        return 1",
+        "from json import *\nreturn 1",
+        "from json import _private\nreturn 1",
+        "from json import dumps as _d\nreturn 1",
+        "from json import dumps as eval\nreturn 1",
+        "import json as _j\nreturn 1",
+        "import json as eval\nreturn 1",
+        "return int.mro()",
+        "return e.tb_frame",
+        "return e.tb_next",
+        "return g.gi_yieldfrom",
+        "return c.cr_await",
+        "return a.ag_await",
+        "return f.f_trace",
+        "try:\n    return 1\nexcept CustomErr:\n    return 0",
+        "try:\n    return 1\nexcept json.JSONDecodeError:\n    return 0",
+        "try:\n    return 1\nexcept get_err():\n    return 0",
+        "try:\n    return 1\nexcept (ValueError, CustomErr):\n    return 0",
+    ],
+)
+def test_ast_sandbox_hardening_matchclass_imports_attrs_and_exception_whitelist(
+    bad_script: str,
+) -> None:
+    issues = validate_codemode_script(bad_script)
+    assert issues
+
+
+def test_ast_sandbox_allows_whitelisted_builtin_exceptions() -> None:
+    code = """
+try:
+    raise ValueError("bad")
+except (ValueError, TimeoutError, StopAsyncIteration):
+    return "handled"
+"""
+    assert validate_codemode_script(code) == []
+
+
+@pytest.mark.asyncio
+async def test_codemode_worker_globals_isolation_non_dict_wire_and_ro_concurrency(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+    import sys
+
+    from app.agent.tools.codemode import CodemodeToolsProxy, _WORKER_BOOTSTRAP
+
+    # 1. 验证 _WORKER_BOOTSTRAP 执行后，函数 __globals__ 中不存在 _os/_sys/_asyncio/_json 等模块引用
+    check_code = _WORKER_BOOTSTRAP.replace(
+        'entry = ns["__codemode_main__"]',
+        'entry = ns["__codemode_main__"]\n        '
+        "_g_keys = sorted(_safe_import.__globals__.keys())\n        "
+        "assert '_os' not in _safe_import.__globals__ and '_sys' not in _safe_import.__globals__\n        "
+        "assert '_asyncio' not in _safe_import.__globals__ and '_json' not in _safe_import.__globals__\n        "
+        "assert '_RPC_IN' not in _safe_import.__globals__ and '_RPC_OUT' not in _safe_import.__globals__\n        "
+        "assert set(_g_keys).issubset({'__name__', '__package__', '__builtins__'})",
+    )
+    proc = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", check_code],
+        input=json.dumps({"code": "async def __codemode_main__(tools, print):\n    return 42\n"})
+        + "\n",
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    done_msg = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert done_msg["ok"] is True and done_msg["result"] == 42
+
+    # 2. 验证宿主侧 CodemodeToolsProxy 对只读工具并发上限为 8
+    active = 0
+    max_active = 0
+
+    async def _ro_invoker(name: str, args: dict[str, Any]) -> ToolResultBlock:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0.03)
+        active -= 1
+        return ToolResultBlock(tool_call_id="ro", tool_name=name, content='{"ok": true}')
+
+    proxy = CodemodeToolsProxy(invoker=_ro_invoker, is_read_only=lambda _: True, max_calls=30)
+    await asyncio.gather(*(proxy.call("ping", i=i) for i in range(16)))
+    assert 1 < max_active <= 8
+
+    # 3. 验证宿主侧对子进程发送非 dict JSON 帧时安全拒绝并退出
+    async def _noop_invoker(name: str, args: dict[str, Any]) -> ToolResultBlock:
+        return ToolResultBlock(tool_call_id="n", tool_name=name, content="{}")
+
+    monkeypatch.setattr(
+        "app.agent.tools.codemode._WORKER_BOOTSTRAP",
+        "import sys; sys.stdout.write('[1, 2, 3]\\n'); sys.stdout.flush()",
+    )
+    bad_wire_res = await execute_codemode("return 1", invoker=_noop_invoker)
+    assert bad_wire_res["ok"] is False
+    assert "JSON 对象" in bad_wire_res["error"]
+
+
+@pytest.mark.asyncio
+async def test_codemode_respects_loop_allowed_tools_in_ctx_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "codemode_enabled", True)
+
+    async def _noop(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
+        return ToolExecutionResult.ok_json({"tool": "ok"})
+
+    reg = ToolRegistry()
+    for tname in ("allowed_ro", "forbidden_ro"):
+        reg.register(
+            ToolDefinition(
+                name=tname,
+                label=tname,
+                description=tname,
+                parameters={"type": "object", "properties": {}},
+                read_only=True,
+                execute=_noop,
+            )
+        )
+
+    class _ListToolsProvider(ModelProvider):
+        def __init__(self) -> None:
+            self.round = 0
+
+        async def stream(self, messages, **kwargs):
+            self.round += 1
+            yield StreamStart(model="mock")
+            if self.round == 1:
+                call = ToolCallBlock(
+                    id="c_list",
+                    name="run_codemode",
+                    arguments={"code": "return [t['name'] for t in tools.list()]"},
+                )
+                yield StreamEnd(
+                    message=AgentMessage(role="assistant", blocks=[call]),
+                    usage=Usage(input_tokens=5, output_tokens=5),
+                    stop_reason="tool_use",
+                    model="mock",
+                )
+            else:
+                yield StreamEnd(
+                    message=AgentMessage(role="assistant", blocks=[TextBlock(text="ok")]),
+                    usage=Usage(input_tokens=5, output_tokens=2),
+                    stop_reason="stop",
+                    model="mock",
+                )
+
+    runner = ExtensionRunner(reg, extensions=[CodemodeExtension()])
+    ctx = ExtensionContext(workspace_root=tmp_path, state={"_allowed_tools": ["sentinel"]})
+    events = [
+        ev
+        async for ev in run_agent_loop(
+            messages=[AgentMessage.user("list tools")],
+            provider=_ListToolsProvider(),
+            registry=reg,
+            extensions=runner,
+            ctx=ctx,
+            allowed_tools=["run_codemode", "allowed_ro"],
+        )
+    ]
+    tool_ends = [e for e in events if e.kind == "tool_execution_end"]
+    assert len(tool_ends) == 1
+    payload = json.loads(tool_ends[0].result.content)
+    assert payload["ok"] is True
+    assert payload["result"] == ["allowed_ro"]
+    # 循环结束后必须恢复原 ctx.state["_allowed_tools"]
+    assert ctx.state["_allowed_tools"] == ["sentinel"]
