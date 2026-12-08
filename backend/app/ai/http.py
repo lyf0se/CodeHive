@@ -34,6 +34,9 @@ DEFAULT_MAX_RETRY_DELAY_S = 60.0
 # 仅在同 authority 字符集内贪婪匹配至最后一个 ``@``，防止密码含未编码 ``@``
 # （如 ``user:p@ss@host``）时部分外泄，且不跨 ``/ ? # " ' < >`` 误吞后续内容。
 URL_USERINFO_RE = re.compile(r"(?<=://)[^/\s?#\"'<>]+@")
+_URL_QUERY_SECRET_RE = re.compile(
+    r"(?i)([?&](?:token|access_token|refresh_token|id_token|code|api_key|apikey|key|secret|password)=)[^&\s#\"'<>]+"
+)
 _VALID_PROXY_SCHEMES = frozenset({"http", "https", "socks5", "socks5h"})
 
 # Anthropic 1h 缓存断点对应的官方 beta 标记；第三方兼容代理可能因未知 beta 报错，
@@ -42,11 +45,12 @@ ANTHROPIC_EXTENDED_CACHE_TTL_BETA = "extended-cache-ttl-2025-04-11"
 
 
 def redact_url_credentials(value: Any) -> str:
-    """脱敏文本中的 URL 账密（代理密码不得进入日志或错误消息）。
+    """脱敏文本中的 URL 账密与查询参数密钥（代理密码、?key= 等不得进入日志或错误消息）。
 
     security.redact_secrets 与 stream 的错误文案共用本函数，确保三方口径一致。
     """
-    return URL_USERINFO_RE.sub("***@", str(value))
+    masked = URL_USERINFO_RE.sub("***@", str(value))
+    return _URL_QUERY_SECRET_RE.sub(r"\1[REDACTED]", masked)
 
 
 def is_official_anthropic_endpoint(base_url: Any) -> bool:

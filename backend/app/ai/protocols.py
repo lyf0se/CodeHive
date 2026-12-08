@@ -313,7 +313,12 @@ def build_request(
         if effective_temperature is not None:
             payload["temperature"] = effective_temperature
         if max_tokens is not None:
-            payload["max_tokens"] = max_tokens
+            max_field = (
+                "max_completion_tokens"
+                if (capabilities is not None and capabilities.is_reasoning_model)
+                else "max_tokens"
+            )
+            payload[max_field] = max_tokens
         if tools:
             payload["tools"] = list(tools)
             if tool_choice is not None:

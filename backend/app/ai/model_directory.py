@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.catalog import LLM_PROVIDERS, get_llm_provider
 from app.ai.http import apply_auth_headers, get_http_client, redact_url_credentials
+from app.ai.native_protocols import resolve_native_protocol_alias
 from app.core.config import settings
 from app.core.errors import AppError
 from app.core.security import redact_secrets
@@ -190,11 +191,13 @@ def _parse_live_model_items(payload: Any) -> list[dict[str, Any]]:
             _positive_int(item.get("context_length"))
             or _positive_int(item.get("context_window"))
             or _positive_int(item.get("max_context_length"))
+            or _positive_int(item.get("inputTokenLimit"))
             or _positive_int(top_provider.get("context_length"))
         )
         max_out = (
             _positive_int(item.get("max_completion_tokens"))
             or _positive_int(item.get("max_output_tokens"))
+            or _positive_int(item.get("outputTokenLimit"))
             or _positive_int(item.get("max_tokens"))
             or _positive_int(top_provider.get("max_completion_tokens"))
         )
@@ -460,14 +463,10 @@ async def fetch_provider_models(
         .strip()
         .lower()
     )
-    eff_proto = (
-        (
-            protocol
-            or (getattr(matched_prof, "protocol", "") if matched_prof else "")
-            or (preset.protocol if preset else "openai")
-        )
-        .strip()
-        .lower()
+    eff_proto = resolve_native_protocol_alias(
+        protocol
+        or (getattr(matched_prof, "protocol", "") if matched_prof else "")
+        or (preset.protocol if preset else "openai")
     )
 
     # 显式传入的 key 优先；当鉴权为 none 时严禁加载或外泄任何 Key；
@@ -566,6 +565,35 @@ async def fetch_provider_models(
 
     resolved_base = _validate_base_url(resolved_base, allow_empty=False)
 
+    # Bedrock / Vertex / Azure 没有兼容 OpenAI GET /models 列表接口；
+    # 严禁将 Bedrock AK:SK 填入 Bearer 头外发，统一返回预设目录或提示手动填写。
+    if eff_proto in {"bedrock", "vertex", "azure"}:
+        builtin = list(preset.models) if preset is not None else []
+        return {
+            "provider_id": provider_id,
+            "base_url": resolved_base,
+            "models": [
+                {
+                    "model_id": model.id,
+                    "display_name": model.label,
+                    "known": True,
+                    "suggested_modality": model.modality
+                    if model.modality != "chat"
+                    else suggest_modality(model.id, provider_id),
+                    "suggested_context_tokens": model.context_tokens
+                    or suggest_context_tokens(model.id),
+                    "suggested_max_output_tokens": model.max_output_tokens
+                    or suggest_max_output_tokens(model.id),
+                    "prompt_cache_ttl_short_s": model.prompt_cache_ttl_short_s or None,
+                    "prompt_cache_ttl_long_s": model.prompt_cache_ttl_long_s or None,
+                }
+                for model in builtin
+            ],
+            "error": ""
+            if builtin
+            else f"{eff_proto} 协议暂不支持自动拉取远端模型列表，请手动填写模型或 Deployment ID。",
+        }
+
     headers: dict[str, str] = dict(preset.headers) if preset is not None else {}
     if eff_proto == "anthropic":
         headers["anthropic-version"] = "2023-06-01"
@@ -574,6 +602,9 @@ async def fetch_provider_models(
                 headers["Authorization"] = f"Bearer {resolved_key}"
             else:
                 headers["x-api-key"] = resolved_key
+    elif eff_proto == "gemini":
+        if resolved_key:
+            headers["x-goog-api-key"] = resolved_key
     elif resolved_key:
         headers["Authorization"] = f"Bearer {resolved_key}"
 
@@ -585,6 +616,13 @@ async def fetch_provider_models(
             else f"{resolved_base}/v1/models"
         )
         urls = [models_url]
+    elif eff_proto == "gemini":
+        gemini_models_url = (
+            f"{resolved_base}/models"
+            if re.search(r"/v1(?:beta\d*)?$", resolved_base)
+            else f"{resolved_base}/v1beta/models"
+        )
+        urls = [gemini_models_url]
     else:
         urls = [f"{resolved_base}/models"]
         if _is_ollama(resolved_base):
@@ -612,6 +650,8 @@ async def fetch_provider_models(
         models = []
         for entry in parsed_items:
             model_id = entry["model_id"]
+            if eff_proto == "gemini" and model_id.startswith("models/"):
+                model_id = model_id[len("models/") :]
             pm = preset_by_id.get(model_id)
             ctx = (
                 entry["context_tokens"]
@@ -1061,6 +1101,7 @@ def _entry_protocol(entry: AIModelEntry) -> str:
             protocol = str(preset.protocol).strip().lower()
     if not protocol:
         protocol = "openai"
+    protocol = resolve_native_protocol_alias(protocol)
     if protocol not in PROTOCOLS:
         raise AppError(
             400,

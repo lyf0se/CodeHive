@@ -1500,6 +1500,14 @@ function ProviderCard({
         </select>
         <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
       </div>
+      {draft.protocol === "vertex" || draft.protocol === "azure" || draft.protocol === "bedrock" || draft.protocol === "gemini" ? (
+        <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+          {draft.protocol === "gemini" && "端点填写 Gemini Base URL（自动走 x-goog-api-key，不写入 URL）。"}
+          {draft.protocol === "vertex" && "Vertex 必须填写区域端点 URL（Bearer OAuth/ADC 令牌）。"}
+          {draft.protocol === "bedrock" && "Bedrock 支持 ABSK Bearer 令牌或 AK:SK[:SESSION_TOKEN]（SigV4）。"}
+          {draft.protocol === "azure" && "Azure 需填写 https://<resource>.openai.azure.com 与 api-key。"}
+        </p>
+      ) : null}
     </div>
   );
 

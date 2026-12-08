@@ -30,8 +30,10 @@ from app.ai.credentials import (
     normalize_oauth_provider_id,
     oauth_ownership_matches,
 )
+from app.ai.http import redact_url_credentials
 from app.ai.model_directory import _same_host_as_preset, extract_authoritative_live_limits
 from app.ai.protocols import normalize_protocol
+from app.core.security import redact_secrets
 from app.ai.registry import ModelRegistry
 from app.ai.runtime import (
     DEFAULT_WEB_FETCH_URL,
@@ -1157,7 +1159,15 @@ def _apply_llm(config: AIConfig, data: LLMConfigIn) -> AIConfig:
                 oauth_refresher = persisted_refresher_stored
             oauth_provider = oauth_provider_stored
             oauth_base = oauth_base_stored
-    fallback_proto = existing_prof.protocol if existing_prof is not None else config.llm_protocol
+    fallback_proto = (
+        existing_prof.protocol
+        if existing_prof is not None
+        else (
+            preset.protocol
+            if (preset is not None and not same_provider_as_active)
+            else config.llm_protocol
+        )
+    )
     protocol = normalize_protocol(data.protocol or fallback_proto)
     role_models = (
         dict(config.role_models)
@@ -2295,16 +2305,17 @@ async def test_connection(payload: AITestRequest) -> AITestResult:
             target=payload.target,
             latency_ms=int((time.perf_counter() - started) * 1000),
             model=_test_model(config, payload.target),
-            detail=exc.message,
+            detail=redact_secrets(redact_url_credentials(exc.message))[:300],
         )
     except Exception as exc:  # network, auth, wrong model id
-        logger.warning("AI connection test failed: %s", exc)
+        safe_detail = redact_secrets(redact_url_credentials(str(exc)))[:300]
+        logger.warning("AI connection test failed: %s", safe_detail)
         return AITestResult(
             ok=False,
             target=payload.target,
             latency_ms=int((time.perf_counter() - started) * 1000),
             model=_test_model(config, payload.target),
-            detail=str(exc)[:300],
+            detail=safe_detail,
         )
 
 

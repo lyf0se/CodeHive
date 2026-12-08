@@ -380,3 +380,325 @@ async def test_credentials_and_modality_501_for_new_protocols() -> None:
         with pytest.raises(AppError) as exc_info:
             _entry_protocol(entry)
         assert exc_info.value.status_code == 501
+
+
+@pytest.mark.asyncio
+async def test_fetch_provider_models_never_leaks_bedrock_ak_sk_and_handles_gemini(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """W34-P0-9：fetch_provider_models 严禁把 Bedrock AK:SK 发作 Bearer，且 Gemini 走 x-goog-api-key 与 /v1beta/models。"""
+    from app.ai.model_directory import fetch_provider_models
+
+    called_urls: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        called_urls.append(str(request.url))
+        assert "authorization" not in {k.lower() for k in request.headers}
+        assert request.headers.get("x-goog-api-key") == "gem-list-key"
+        return httpx.Response(
+            200,
+            json={
+                "models": [
+                    {
+                        "name": "models/gemini-2.5-pro",
+                        "displayName": "Gemini 2.5 Pro",
+                        "inputTokenLimit": 1048576,
+                        "outputTokenLimit": 65536,
+                    }
+                ]
+            },
+        )
+
+    async_client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    monkeypatch.setattr("app.ai.model_directory.get_http_client", lambda: async_client)
+    try:
+        br_res = await fetch_provider_models(
+            "aws_bedrock",
+            api_key="AKIA1234567890ABCDEF:SECRET_VAL",
+            base_url="https://bedrock-runtime.us-east-1.amazonaws.com",
+        )
+        assert called_urls == []
+        assert any(m["model_id"].startswith("anthropic.claude") for m in br_res["models"])
+
+        gem_res = await fetch_provider_models(
+            "google_gemini",
+            api_key="gem-list-key",
+            base_url="https://generativelanguage.googleapis.com",
+            protocol="google_gemini",
+        )
+        assert called_urls == ["https://generativelanguage.googleapis.com/v1beta/models"]
+        assert gem_res["models"][0]["model_id"] == "gemini-2.5-pro"
+    finally:
+        await async_client.aclose()
+
+
+def test_bedrock_none_auth_and_non_official_endpoint_never_leak_aws_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """W34-P0-10 & W34-P0-11：auth_type=none 或非官方主机绝不读取宿主机 AWS env；官方主机配对 AK+SK 走 SigV4。"""
+    from app.ai.credentials import StaticApiKeyProvider
+    from app.ai.native_protocols import build_bedrock_wire
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAIOSFODNN7EXAMPLE")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "session-secret-token")
+
+    # 1. auth_headers={}（none）发往第三方主机时绝不读取 AWS env
+    _, hdrs_none, _ = build_bedrock_wire(
+        base_url="https://evil.example.com",
+        api_key="",
+        model="amazon.nova-pro-v1:0",
+        messages=[{"role": "user", "content": "hi"}],
+        auth_headers={},
+    )
+    assert not any(k.lower().startswith(("authorization", "x-amz-")) for k in hdrs_none)
+
+    # 2. 裸 AKIA 发往非官方域也不当 Bearer 外发
+    _, hdrs_evil_ak, _ = build_bedrock_wire(
+        base_url="https://evil.example.com",
+        api_key="AKIAIOSFODNN7EXAMPLE",
+        model="amazon.nova-pro-v1:0",
+        messages=[{"role": "user", "content": "hi"}],
+        auth_headers=None,
+    )
+    assert "Authorization" not in hdrs_evil_ak
+
+    # 3. 官方 Bedrock 域命中 AWS_ACCESS_KEY_ID 时配对 AWS_SECRET_ACCESS_KEY 自动签名 SigV4
+    _, hdrs_sig, _ = build_bedrock_wire(
+        base_url="https://bedrock-runtime.us-east-1.amazonaws.com",
+        api_key="AKIAIOSFODNN7EXAMPLE",
+        model="amazon.nova-pro-v1:0",
+        messages=[{"role": "user", "content": "hi"}],
+        auth_headers=None,
+    )
+    assert hdrs_sig["Authorization"].startswith("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/")
+    assert hdrs_sig["x-amz-security-token"] == "session-secret-token"
+    assert StaticApiKeyProvider("AKIAIOSFODNN7EXAMPLE").is_configured() is True
+
+
+@pytest.mark.asyncio
+async def test_url_traversal_query_redaction_and_test_connection_masking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """W34-P0-12 & W34-P1-17：URL 拒绝路径穿越与空 Vertex/Azure 端点；查询串与云令牌统一脱敏。"""
+    from app.ai.http import redact_url_credentials
+    from app.ai.native_protocols import build_azure_url, build_bedrock_url, build_gemini_url
+    from app.core.security import redact_secrets
+
+    for fn in (
+        lambda m: build_gemini_url("https://generativelanguage.googleapis.com", m, stream=False),
+        lambda m: build_bedrock_url("https://bedrock-runtime.us-east-1.amazonaws.com", m, stream=False),
+        lambda m: build_azure_url("https://res.openai.azure.com", m),
+    ):
+        for bad_model in ("../../v1/files?x=1#", "..", "a\x00b"):
+            with pytest.raises(ValueError):
+                fn(bad_model)
+
+    with pytest.raises(ValueError):
+        build_gemini_url("", "gemini-2.5-pro", stream=False, is_vertex=True)
+    with pytest.raises(ValueError):
+        build_azure_url("", "gpt-4o")
+
+    assert "?key=[REDACTED]" in redact_url_credentials(
+        "https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSy1234567890"
+    )
+    assert "[REDACTED]" in redact_secrets("Bearer ya29.a0AfH6SMBxSecretTokenValue12345")
+    assert "[REDACTED]" in redact_secrets("ABSKQmVkcm9ja1NlY3JldEtleTEyMzQ1")
+
+
+@pytest.mark.asyncio
+async def test_eventstream_hard_bounds_truncated_eof_and_gateway_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """W34-P0-13 & W34-P0-14：EventStream 先校验 CRC 与 16MiB 上限、截断抛错；LLMGateway 完整支持 Bedrock 二进制流。"""
+    import struct
+    from app.ai.gateway import LLMGateway
+    from app.ai.native_protocols import decode_aws_eventstream_frames
+    from app.ai.stream import HttpModelProvider
+    from app.ai.types import StreamError
+
+    # 伪造 0xFFFFFFFF 超长包头且 CRC 错误，必须立刻被拒绝而非无限缓冲 OOM
+    evil_header = struct.pack(">III", 0xFFFFFFFF, 0, 0xDEADBEEF)
+    with pytest.raises(ValueError):
+        decode_aws_eventstream_frames(evil_header)
+
+    # 半帧截断流：HttpModelProvider.stream 绝不能静默产出 StreamEnd，必须转为 retryable StreamError
+    half_frame = encode_aws_eventstream_frame(
+        {":message-type": "event", ":event-type": "contentBlockDelta"},
+        json.dumps({"contentBlockIndex": 0, "delta": {"text": "partial"}}).encode("utf-8"),
+    )[:-5]
+    good_then_trunc = encode_aws_eventstream_frame(
+        {":message-type": "event", ":event-type": "contentBlockDelta"},
+        json.dumps({"contentBlockIndex": 0, "delta": {"text": "Hello"}}).encode("utf-8"),
+    ) + half_frame
+
+    br_frames = b"".join(
+        [
+            encode_aws_eventstream_frame(
+                {":message-type": "event", ":event-type": "contentBlockDelta"},
+                json.dumps({"contentBlockIndex": 0, "delta": {"text": "GW-Bedrock"}}).encode("utf-8"),
+            ),
+            encode_aws_eventstream_frame(
+                {":message-type": "event", ":event-type": "contentBlockStart"},
+                json.dumps({"contentBlockIndex": 1, "start": {"toolUse": {"toolUseId": "t1", "name": "ping"}}}).encode("utf-8"),
+            ),
+            encode_aws_eventstream_frame(
+                {":message-type": "event", ":event-type": "contentBlockDelta"},
+                json.dumps({"contentBlockIndex": 1, "delta": {"toolUse": {"input": "{}"}}}).encode("utf-8"),
+            ),
+        ]
+    )
+
+    mode = {"trunc": True}
+
+    def _handler(_request: httpx.Request) -> httpx.Response:
+        content = good_then_trunc if mode["trunc"] else br_frames
+        return httpx.Response(200, content=content, headers={"content-type": "application/vnd.amazon.eventstream"})
+
+    async_client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    monkeypatch.setattr("app.ai.stream.get_http_client", lambda: async_client)
+    monkeypatch.setattr("app.ai.gateway.get_http_client", lambda: async_client)
+    cfg = _clean_ai_config(
+        llm_provider="aws_bedrock",
+        llm_base_url="https://bedrock-runtime.us-east-1.amazonaws.com",
+        llm_model="amazon.nova-pro-v1:0",
+        llm_api_key="AKTEST:SKTEST",
+        llm_protocol="bedrock",
+    )
+    try:
+        evs = [e async for e in HttpModelProvider(cfg).stream([LLMMessage(role="user", content="hi")])]
+        assert any(isinstance(e, StreamError) and e.retryable for e in evs)
+
+        mode["trunc"] = False
+        gw = LLMGateway(cfg)
+        gw_chunks = [item async for item in gw.stream([{"role": "user", "content": "hi"}])]
+        assert ("content", "GW-Bedrock") in gw_chunks
+
+        gw_tool_chunks = [
+            item
+            async for item in gw.stream_with_tools(
+                [{"role": "user", "content": "hi"}],
+                tools=[{"type": "function", "function": {"name": "ping", "parameters": {"type": "object"}}}],
+            )
+        ]
+        res_ev = next(val for k, val in gw_tool_chunks if k == "result")
+        assert res_ev.content == "GW-Bedrock"
+        assert res_ev.tool_calls and res_ev.tool_calls[0].name == "ping"
+    finally:
+        await async_client.aclose()
+
+
+def test_multimodal_tool_name_pipeline_azure_o3_and_sigv4_port_normalization() -> None:
+    """W34-P0-15 & W34-P1-14/16/19/20：多模态图片、tool_name、pipeline 思维链、Azure o3 与 SigV4 端口归一化。"""
+    from app.agent.pipeline import convert_to_llm
+    from app.ai.capabilities import resolve_capabilities
+    from app.ai.native_protocols import (
+        build_bedrock_wire,
+        build_gemini_wire,
+        clean_schema_for_gemini,
+        sign_aws_sigv4,
+    )
+    from app.ai.protocols import build_request
+    from app.ai.types import AgentMessage, ImageBlock, ThinkingBlock
+
+    msgs = [
+        LLMMessage(role="user", content="look", images=(ImageBlock(mime_type="image/png", data="QUJD"),)),
+        LLMMessage(
+            role="tool",
+            content="err out",
+            tool_call_id="tc_1",
+            tool_name="read_file",
+            is_error=True,
+            tool_images=(ImageBlock(mime_type="image/jpeg", data="REVG"),),
+        ),
+    ]
+    _, _, gem_payload = build_gemini_wire(
+        is_vertex=False,
+        base_url="https://generativelanguage.googleapis.com",
+        api_key="k",
+        model="gemini-2.5-pro",
+        messages=msgs,
+    )
+    user_parts = gem_payload["contents"][0]["parts"]
+    assert any(p.get("inlineData", {}).get("data") == "QUJD" for p in user_parts)
+    fn_resp = next(p["functionResponse"] for p in user_parts if "functionResponse" in p)
+    assert fn_resp["name"] == "read_file"
+
+    _, _, br_payload = build_bedrock_wire(
+        base_url="https://bedrock-runtime.us-east-1.amazonaws.com",
+        api_key="AK:SK",
+        model="amazon.nova-pro-v1:0",
+        messages=msgs,
+        tool_choice="none",
+    )
+    assert "toolConfig" not in br_payload
+    br_blocks = br_payload["messages"][0]["content"]
+    assert any("image" in b for b in br_blocks)
+    tr_blk = next(b["toolResult"] for b in br_blocks if "toolResult" in b)
+    assert tr_blk["status"] == "error"
+    assert tr_blk["content"][1]["image"]["format"] == "jpeg"
+
+    # Azure o3-mini 使用 max_completion_tokens
+    caps_o3 = resolve_capabilities("o3-mini", protocol="azure", provider="azure_openai")
+    az_wire = build_request(
+        "azure",
+        base_url="https://demo.openai.azure.com",
+        api_key="ak",
+        model="o3-mini",
+        messages=[{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=1024,
+        stream=False,
+        capabilities=caps_o3,
+    )
+    assert "max_completion_tokens" in az_wire.payload and "max_tokens" not in az_wire.payload
+
+    # SigV4 :443 端口与同名头大小写清洗归一化
+    h1 = sign_aws_sigv4(
+        "POST",
+        "https://bedrock-runtime.us-east-1.amazonaws.com:443/model/m/converse",
+        {"Content-Type": "application/json", "HOST": "BAD"},
+        b"{}",
+        access_key="AK",
+        secret_key="SK",
+        region="us-east-1",
+        amz_date="20261208T000000Z",
+    )
+    h2 = sign_aws_sigv4(
+        "POST",
+        "https://bedrock-runtime.us-east-1.amazonaws.com/model/m/converse",
+        {"content-type": "application/json"},
+        b"{}",
+        access_key="AK",
+        secret_key="SK",
+        region="us-east-1",
+        amz_date="20261208T000000Z",
+    )
+    assert h1["Authorization"] == h2["Authorization"]
+
+    # clean_schema_for_gemini 剥离 $defs/$ref/const/default/title/oneOf
+    cleaned = clean_schema_for_gemini(
+        {
+            "$defs": {"X": {"type": "string"}},
+            "title": "Demo",
+            "default": "x",
+            "oneOf": [{"type": "string"}, {"type": "null"}],
+        }
+    )
+    assert "$defs" not in cleaned and "title" not in cleaned and "default" not in cleaned
+    assert cleaned["type"] == "string" and cleaned["nullable"] is True
+
+    # pipeline 同协议同模型保留思维链（需带源/目标身份元数据）
+    out_llm = convert_to_llm(
+        [
+            AgentMessage(
+                role="assistant",
+                blocks=[ThinkingBlock(thinking="thought")],
+                metadata={"provider": "google_gemini", "model": "gemini-2.5-pro", "protocol": "gemini"},
+            )
+        ],
+        target_provider="google_gemini",
+        target_model="gemini-2.5-pro",
+        target_protocol="gemini",
+    )
+    assert len(out_llm) == 1 and "thought" in out_llm[0].reasoning_content

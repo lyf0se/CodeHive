@@ -20,7 +20,9 @@ SECRET_PATTERNS = [
         r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)"
     ),
     re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    re.compile(r"\bABSK[A-Za-z0-9+/=_-]{16,}"),
     re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
+    re.compile(r"\bya29\.[0-9A-Za-z._-]{16,}"),
     re.compile(r"\b(?:gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"),
     # 覆盖 OpenAI (sk-proj-/sk-svcacct-)、Anthropic (sk-ant-)、OpenRouter (sk-or-v1-) 等密钥
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),

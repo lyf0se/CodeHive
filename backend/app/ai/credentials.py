@@ -8,13 +8,17 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import re
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from app.ai.native_protocols import resolve_native_protocol_alias
 from app.core.errors import AppError
+
+_BARE_AWS_ACCESS_KEY_RE = re.compile(r"^(?:AKIA|ASIA)[0-9A-Z]{16}$")
 
 if TYPE_CHECKING:
     from app.ai.runtime import AIConfig
@@ -130,16 +134,19 @@ class StaticApiKeyProvider(CredentialProvider):
                 return {self._header_name: f"{self._prefix}{self._api_key}"}
             return {self._header_name: self._api_key}
 
-        proto = (protocol or "").strip().lower()
+        proto = resolve_native_protocol_alias(protocol)
         if proto == "anthropic":
             return {"x-api-key": self._api_key}
         if proto == "gemini":
             return {"x-goog-api-key": self._api_key}
         if proto == "azure":
             return {"api-key": self._api_key}
-        if proto == "bedrock" and ":" in self._api_key and not self._api_key.startswith("ABSK"):
-            # AK:SK[:SESSION_TOKEN] 静态 IAM 凭证交由 Bedrock SigV4 签名器签名
-            return {}
+        if proto == "bedrock":
+            if (":" in self._api_key and not self._api_key.startswith("ABSK")) or (
+                _BARE_AWS_ACCESS_KEY_RE.fullmatch(self._api_key)
+            ):
+                # AK:SK[:SESSION_TOKEN] 或裸 AWS_ACCESS_KEY_ID 绝不当 Bearer 明文发出，统一交由 Bedrock 签名链路处理。
+                return {}
         return {"Authorization": f"{self._prefix}{self._api_key}"}
 
 
