@@ -958,3 +958,97 @@ def test_sse_error_details_retryable_classification_and_terminal_guards() -> Non
         )
         is True
     )
+
+
+@pytest.mark.asyncio
+async def test_gateway_bedrock_eventstream_requires_terminal_frame_before_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """回归：Bedrock EventStream 0 帧或无 messageStop 提前断流不得置 saw_terminal 误清失败计数。"""
+    from app.ai import gateway as gw_mod
+    from app.ai.gateway import LLMGateway
+
+    partial_bin = encode_aws_eventstream_frame(
+        {":message-type": "event", ":event-type": "contentBlockDelta"},
+        json.dumps({"contentBlockIndex": 0, "delta": {"text": "partial"}}).encode("utf-8"),
+    )
+
+    def _make_client(payload_bytes: bytes) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(
+                    200,
+                    content=payload_bytes,
+                    headers={"content-type": "application/vnd.amazon.eventstream"},
+                )
+            )
+        )
+
+    outcomes: list[tuple[bool, bool]] = []
+    monkeypatch.setattr(
+        gw_mod,
+        "record_route_outcome",
+        lambda _cfg, *, reason, session_id, success, retryable=False, fallback_used=False: (
+            outcomes.append((success, retryable))
+        ),
+    )
+
+    cfg = _clean_ai_config(
+        llm_provider="aws_bedrock",
+        llm_protocol="bedrock",
+        llm_base_url="https://bedrock-runtime.us-east-1.amazonaws.com",
+        llm_model="amazon.nova-pro-v1:0",
+        llm_api_key="AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    )
+
+    for raw_bytes in (b"", partial_bin):
+        client = _make_client(raw_bytes)
+        monkeypatch.setattr(gw_mod, "get_http_client", lambda c=client: c)
+        try:
+            gw = LLMGateway(cfg)
+            async for _ in gw.stream(
+                [{"role": "user", "content": "hi"}],
+                reason="user",
+                session_id="s-bedrock-term",
+            ):
+                pass
+            async for _ in gw.stream_with_tools(
+                [{"role": "user", "content": "hi"}],
+                tools=[
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "ping",
+                            "description": "ping",
+                            "parameters": {"type": "object", "properties": {}},
+                        },
+                    }
+                ],
+                reason="user",
+                session_id="s-bedrock-term",
+            ):
+                pass
+        finally:
+            await client.aclose()
+
+    assert outcomes == []
+
+    # 含 messageStop 时才应记录 success=True
+    complete_bin = partial_bin + encode_aws_eventstream_frame(
+        {":message-type": "event", ":event-type": "messageStop"},
+        json.dumps({"stopReason": "end_turn"}).encode("utf-8"),
+    )
+    ok_client = _make_client(complete_bin)
+    monkeypatch.setattr(gw_mod, "get_http_client", lambda c=ok_client: c)
+    try:
+        gw = LLMGateway(cfg)
+        async for _ in gw.stream(
+            [{"role": "user", "content": "hi"}],
+            reason="user",
+            session_id="s-bedrock-term",
+        ):
+            pass
+    finally:
+        await ok_client.aclose()
+
+    assert outcomes == [(True, False)]

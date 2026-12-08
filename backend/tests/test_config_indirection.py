@@ -790,8 +790,18 @@ async def test_s4r2_env_key_exfiltration_command_sandbox_and_routing_contracts(
         },
         {
             "provider": "openai",
+            "model": "GPT-4o",
+            "model_route_fallback": {"retry": "gpt-4o"},
+        },
+        {
+            "provider": "openai",
             "model": "gpt-4o",
             "model_route_fallback": {"retry": "openai::gpt-4o"},
+        },
+        {
+            "provider": "openai",
+            "model": "gpt-4o",
+            "model_route_fallback": {"retry": "p1::GPT-4O"},
         },
     ):
         with pytest.raises(ValidationError):

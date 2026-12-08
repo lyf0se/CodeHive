@@ -59,8 +59,32 @@ class _ThreadedStdinReader:
         self._thread = threading.Thread(target=self._read_loop, daemon=True)
         self._thread.start()
 
+    def _try_put_eof_nowait(self) -> None:
+        try:
+            self._queue.put_nowait(None)
+        except asyncio.QueueFull:
+            pass
+
     def _put_item(self, item: bytes | BaseException | None) -> None:
         if self._loop.is_closed():
+            return
+        if item is None:
+            # EOF 哨兵绝不能因短暂队列拥塞而被静默丢弃，否则消费端会永久等待。
+            while not self._loop.is_closed():
+                if self._stop_event.is_set():
+                    try:
+                        self._loop.call_soon_threadsafe(self._try_put_eof_nowait)
+                    except RuntimeError:
+                        pass
+                    return
+                fut = None
+                try:
+                    fut = asyncio.run_coroutine_threadsafe(self._queue.put(None), self._loop)
+                    fut.result(timeout=1.0)
+                    return
+                except Exception:
+                    if fut is not None:
+                        fut.cancel()
             return
         fut = None
         try:
@@ -206,20 +230,36 @@ class _ThreadedStdoutWriter:
             self._cond.notify_all()
         return len(text)
 
-    def _wait_below_high_water(self) -> None:
+    def _wait_below_high_water(self, timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + max(0.1, float(timeout))
         with self._cond:
-            while len(self._buf) >= self._high_water and not self._closed and self._error is None:
-                self._cond.wait(timeout=0.5)
+            while (
+                len(self._buf) >= self._high_water
+                and not self._closed
+                and not self._closing
+                and self._error is None
+            ):
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    err = BrokenPipeError("stdout writer backpressure timeout")
+                    self._error = err
+                    self._closing = True
+                    self._cond.notify_all()
+                    raise err
+                self._cond.wait(timeout=min(0.5, rem))
 
     async def drain(self) -> None:
         with self._cond:
             if self._error is not None:
                 raise self._error
             need_wait = (
-                len(self._buf) >= self._high_water and not self._closed and self._error is None
+                len(self._buf) >= self._high_water
+                and not self._closed
+                and not self._closing
+                and self._error is None
             )
         if need_wait:
-            await asyncio.to_thread(self._wait_below_high_water)
+            await asyncio.to_thread(self._wait_below_high_water, 5.0)
         with self._cond:
             if self._error is not None:
                 raise self._error

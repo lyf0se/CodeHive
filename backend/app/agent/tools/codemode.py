@@ -102,6 +102,33 @@ FORBIDDEN_ATTRS: frozenset[str] = frozenset(
         "mro",
         "tb_frame",
         "tb_next",
+        "get_loop",
+        "subprocess_exec",
+        "subprocess_shell",
+        "create_connection",
+        "create_server",
+        "create_datagram_endpoint",
+        "create_unix_connection",
+        "create_unix_server",
+        "connect_read_pipe",
+        "connect_write_pipe",
+        "sock_connect",
+        "sock_recv",
+        "sock_sendall",
+        "sock_accept",
+        "getaddrinfo",
+        "getnameinfo",
+        "run_in_executor",
+        "set_default_executor",
+        "add_reader",
+        "add_writer",
+        "sendfile",
+        "start_tls",
+        "call_soon",
+        "call_later",
+        "call_at",
+        "create_task",
+        "create_future",
         "format",
         "format_map",
         "sys",
@@ -466,8 +493,12 @@ def _bootstrap():
             _RPC_OUT.flush()
 
     def _build_safe_modules():
+        # 封装 gather 为纯协程函数，避免返回绑定真实运行循环的 Future（防止 .get_loop() 逃逸）。
+        async def _safe_gather(*aws, return_exceptions=False):
+            return await _asyncio_gather(*aws, return_exceptions=return_exceptions)
+
         _safe_asyncio = _NS(
-            gather=_asyncio.gather,
+            gather=_safe_gather,
             sleep=_asyncio.sleep,
             wait_for=_asyncio.wait_for,
             Lock=_asyncio.Lock,

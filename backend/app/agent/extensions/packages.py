@@ -96,33 +96,49 @@ def _get_package_lock(scope: PackageScope, root: Path) -> threading.Lock:
 
 
 def _try_acquire_unless_cancelled(
-    lock: threading.Lock, cancelled: threading.Event, holder: list[bool]
+    lock: threading.Lock,
+    cancelled: threading.Event,
+    state_lock: threading.Lock,
+    holder: list[bool],
 ) -> bool:
-    if cancelled.is_set():
-        return False
+    with state_lock:
+        if cancelled.is_set():
+            return False
     if not lock.acquire(timeout=0.05):
         return False
-    if cancelled.is_set():
-        lock.release()
-        return False
-    holder[0] = True
-    return True
+    with state_lock:
+        if cancelled.is_set():
+            lock.release()
+            return False
+        holder[0] = True
+        return True
 
 
 @asynccontextmanager
 async def _acquire_package_lock_async(lock: threading.Lock) -> AsyncIterator[None]:
     """在异步协程中安全获取共享线程互斥锁，支持取消而不泄漏锁。"""
     cancelled = threading.Event()
+    state_lock = threading.Lock()
     holder = [False]
     try:
-        while not holder[0]:
-            await asyncio.to_thread(_try_acquire_unless_cancelled, lock, cancelled, holder)
+        while True:
+            with state_lock:
+                if holder[0]:
+                    break
+            await asyncio.to_thread(
+                _try_acquire_unless_cancelled, lock, cancelled, state_lock, holder
+            )
         yield
     except BaseException:
-        cancelled.set()
+        with state_lock:
+            cancelled.set()
         raise
     finally:
-        if holder[0]:
+        with state_lock:
+            acquired = holder[0]
+            if acquired:
+                holder[0] = False
+        if acquired:
             lock.release()
 
 

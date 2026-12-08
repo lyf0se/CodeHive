@@ -280,12 +280,7 @@ def _build_ai_config(cfg: SDKConfig) -> AIConfig:
             if (switched or cross_origin_override)
             else _resolve_field(base_cfg.llm_api_key, field="api_key")
         )
-        if (
-            not eff_api_key
-            and preset is not None
-            and preset.env_keys
-            and _is_official_preset_host(eff_base_url, preset.base_url)
-        ):
+        if not eff_api_key and preset is not None and preset.env_keys and same_as_official_preset:
             for env_name in preset.env_keys:
                 candidate = str(os.environ.get(env_name) or "").strip()
                 if candidate:

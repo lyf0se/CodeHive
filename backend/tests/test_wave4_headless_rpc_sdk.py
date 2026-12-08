@@ -1228,3 +1228,107 @@ async def test_sdk_env_inheritance_api_key_env_and_cross_origin_base_url_isolati
         assert init_on["result"]["capabilities"]["codemode"] is True
     finally:
         await sdk_cm_on.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stdout_writer_backpressure_timeout_closing_and_env_key_port_guard(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """回归：_ThreadedStdoutWriter.drain 背压超时与 close 立即唤醒，及非默认端口不读取 preset env_keys。"""
+    import io
+    import threading
+    import time
+
+    from app.ai import runtime as ai_runtime
+    from app.cli import _ThreadedStdinReader, _ThreadedStdoutWriter
+
+    # 1. 阻塞型 stream 填满 high_water=128 后，drain() 必须按超时抛 BrokenPipeError 而非永久死锁。
+    write_entered = threading.Event()
+    release_stream = threading.Event()
+
+    class _BlockedStream:
+        def write(self, data: str) -> int:
+            write_entered.set()
+            release_stream.wait(timeout=3.0)
+            return len(data)
+
+        def flush(self) -> None:
+            pass
+
+    writer = _ThreadedStdoutWriter(_BlockedStream(), max_queue=256)
+    try:
+        writer.write("first\n")
+        assert write_entered.wait(timeout=2.0)
+        for i in range(130):
+            writer.write(f"line-{i}\n")
+        t0 = time.monotonic()
+        with pytest.raises(BrokenPipeError, match="backpressure timeout"):
+            await asyncio.to_thread(writer._wait_below_high_water, 0.2)
+        assert time.monotonic() - t0 < 1.5
+    finally:
+        release_stream.set()
+        writer.close(timeout=2.0)
+
+    # 2. close() 置位 _closing 时正在等待背压的 _wait_below_high_water 必须立刻退出。
+    write_entered2 = threading.Event()
+    release_stream2 = threading.Event()
+
+    class _BlockedStream2:
+        def write(self, data: str) -> int:
+            write_entered2.set()
+            release_stream2.wait(timeout=3.0)
+            return len(data)
+
+        def flush(self) -> None:
+            pass
+
+    writer2 = _ThreadedStdoutWriter(_BlockedStream2(), max_queue=256)
+    try:
+        writer2.write("first\n")
+        assert write_entered2.wait(timeout=2.0)
+        for i in range(130):
+            writer2.write(f"line-{i}\n")
+        wait_task = asyncio.create_task(writer2.drain())
+        await asyncio.sleep(0.05)
+        with writer2._cond:
+            writer2._closing = True
+            writer2._cond.notify_all()
+        await asyncio.wait_for(wait_task, timeout=1.0)
+    finally:
+        release_stream2.set()
+        writer2.close(timeout=2.0)
+
+    # 3. _ThreadedStdinReader._put_item 对 None EOF 哨兵在队列短暂满载恢复后仍确保送达。
+    reader_box = _ThreadedStdinReader(io.BytesIO(b""), loop=asyncio.get_running_loop())
+    await asyncio.to_thread(reader_box._thread.join, 1.0)
+    while not reader_box._queue.empty():
+        reader_box._queue.get_nowait()
+    reader_box._stop_event.clear()
+    for _i in range(64):
+        reader_box._queue.put_nowait(b"x\n")
+
+    async def _drain_one_later() -> None:
+        await asyncio.sleep(0.1)
+        reader_box._queue.get_nowait()
+
+    drainer = asyncio.create_task(_drain_one_later())
+    await asyncio.to_thread(reader_box._put_item, None)
+    await drainer
+    items = []
+    while not reader_box._queue.empty():
+        items.append(reader_box._queue.get_nowait())
+    assert items[-1] is None
+
+    # 4. 非默认端口官方域名（如 https://api.openai.com:8443/v1）不得回填环境 OPENAI_API_KEY。
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-should-not-leak-on-nondefault-port")
+    base_cfg = ai_runtime.env_config()
+    monkeypatch.setattr(ai_runtime, "current", lambda: base_cfg)
+    port_cfg = _build_ai_config(
+        SDKConfig(
+            workspace_path=tmp_path,
+            provider="openai",
+            base_url="https://api.openai.com:8443/v1",
+        )
+    )
+    assert port_cfg.llm_api_key == ""

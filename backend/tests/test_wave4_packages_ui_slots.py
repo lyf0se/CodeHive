@@ -618,6 +618,21 @@ async def test_package_hardening_symlinks_tar_npm_git_locks_and_sanitized_to_dic
     assert l1 is pkg_mod._get_package_lock("project", root)
     assert l1 is not l2
 
+    # 10. _acquire_package_lock_async 在等待期间被取消后绝不泄漏底层 threading.Lock
+    import asyncio
+
+    shared_lock = threading.Lock()
+    shared_lock.acquire()
+    task = asyncio.create_task(pkg_mod._acquire_package_lock_async(shared_lock).__aenter__())
+    await asyncio.sleep(0.08)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    shared_lock.release()
+    # 立即再次尝试加锁应立即可得，无泄漏锁死
+    assert shared_lock.acquire(timeout=0.5) is True
+    shared_lock.release()
+
 
 class _FakeTar:
     def __init__(self, members: list[tarfile.TarInfo]) -> None:

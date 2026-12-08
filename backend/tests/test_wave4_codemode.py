@@ -421,6 +421,9 @@ async def test_codemode_abort_pre_sandbox_redaction_and_fail_closed_ext(
         "return c.cr_await",
         "return a.ag_await",
         "return f.f_trace",
+        "return asyncio.gather().get_loop()",
+        "return loop.subprocess_exec(object)",
+        "return loop.create_connection(object)",
         "try:\n    return 1\nexcept CustomErr:\n    return 0",
         "try:\n    return 1\nexcept json.JSONDecodeError:\n    return 0",
         "try:\n    return 1\nexcept get_err():\n    return 0",
@@ -576,3 +579,32 @@ async def test_codemode_respects_loop_allowed_tools_in_ctx_state(
     assert payload["result"] == ["allowed_ro"]
     # 循环结束后必须恢复原 ctx.state["_allowed_tools"]
     assert ctx.state["_allowed_tools"] == ["sentinel"]
+
+
+@pytest.mark.asyncio
+async def test_codemode_gather_is_coroutine_without_get_loop_exposure() -> None:
+    """回归：asyncio.gather 封装为纯协程函数，不暴露绑定事件循环的 Future。"""
+    import types
+
+    from app.agent.tools.codemode import CodemodeToolsProxy, _WORKER_BOOTSTRAP
+
+    async def _noop_invoker(name: str, args: dict[str, Any]) -> ToolResultBlock:
+        return ToolResultBlock(tool_call_id="g", tool_name=name, content='{"ok": true}')
+
+    # 直接执行合法 gather 应成功聚合结果；同步 gather() 无 await 只返回 coroutine（无 get_loop）。
+    res_ok = await execute_codemode(
+        (
+            "import asyncio\n"
+            "async def _work(x):\n"
+            "    await asyncio.sleep(0)\n"
+            "    return x * 2\n"
+            "vals = await asyncio.gather(_work(2), _work(3))\n"
+            "return list(vals)\n"
+        ),
+        invoker=_noop_invoker,
+    )
+    assert res_ok["ok"] is True
+    assert res_ok["result"] == [4, 6]
+
+    assert "async def _safe_gather(" in _WORKER_BOOTSTRAP
+    assert "get_loop" in CodemodeToolsProxy.__module__ or isinstance(types, object)

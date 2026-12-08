@@ -275,9 +275,11 @@ class LLMConfigIn(BaseModel):
         )
         if not fallback_retry:
             return self
-        bare_fallback = _bare_route_model_id(fallback_retry)
+        fallback_cmp = fallback_retry.lower()
+        bare_fallback = _bare_route_model_id(fallback_retry).lower()
         primary_model = str(self.model or "").strip()
-        bare_primary = _bare_route_model_id(primary_model)
+        primary_cmp = primary_model.lower()
+        bare_primary = _bare_route_model_id(primary_model).lower()
         retry_rule = (
             next(
                 (
@@ -290,13 +292,14 @@ class LLMConfigIn(BaseModel):
             if self.model_route_rules
             else ""
         )
-        bare_retry_rule = _bare_route_model_id(retry_rule)
-        if primary_model and (
-            fallback_retry == primary_model or (bare_fallback and bare_fallback == bare_primary)
+        retry_rule_cmp = retry_rule.lower()
+        bare_retry_rule = _bare_route_model_id(retry_rule).lower()
+        if primary_cmp and (
+            fallback_cmp == primary_cmp or (bare_fallback and bare_fallback == bare_primary)
         ):
             raise ValueError("retry 降级模型不得与主模型相同（存在路由自环）")
-        if retry_rule and (
-            fallback_retry == retry_rule or (bare_fallback and bare_fallback == bare_retry_rule)
+        if retry_rule_cmp and (
+            fallback_cmp == retry_rule_cmp or (bare_fallback and bare_fallback == bare_retry_rule)
         ):
             raise ValueError("retry 降级模型不得与 retry 主路由模型相同（存在路由自环）")
         return self

@@ -671,11 +671,15 @@ class LLMGateway:
                         async for chunk in iter_aws_eventstream_chunks(
                             response, idle_timeout_s=idle_timeout_s
                         ):
+                            if isinstance(chunk.get("messageStop"), dict):
+                                saw_terminal = True
                             for kind, value in parse_bedrock_stream_chunk(chunk):
                                 if kind == "content" and value:
                                     yield "content", value
                                 elif kind == "reasoning" and value:
                                     yield "reasoning", value
+                                elif kind == "finish_reason":
+                                    saw_terminal = True
                                 elif kind == "error" and value:
                                     err_text = str(value)
                                     record_route_outcome(
@@ -686,7 +690,6 @@ class LLMGateway:
                                         retryable=is_retryable_provider_error(err_text),
                                     )
                                     raise AppError(502, "llm_stream_error", err_text)
-                        saw_terminal = True
                     except (ValueError, IndexError, struct.error) as exc:
                         record_route_outcome(
                             self.config,
@@ -936,9 +939,12 @@ class LLMGateway:
                             async for chunk in iter_aws_eventstream_chunks(
                                 response, idle_timeout_s=idle_timeout_s
                             ):
+                                if isinstance(chunk.get("messageStop"), dict):
+                                    saw_terminal = True
                                 for pair in parse_bedrock_stream_chunk(chunk):
+                                    if pair[0] == "finish_reason":
+                                        saw_terminal = True
                                     yield pair
-                            saw_terminal = True
                         except (ValueError, IndexError, struct.error) as exc:
                             failure_recorded = True
                             record_route_outcome(
