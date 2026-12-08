@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from app.agent.session.store import (
     HEADER_TYPE,
     HEADER_VERSION,
@@ -310,3 +312,75 @@ def test_clear_label_tombstone_overrides_legacy_metadata_and_v4_header_preserved
     v4_store = JsonlSessionStore(v4_path, session_id="conv-v4")
     assert v4_store.current_header()["version"] == 4
     assert v4_store.current_header()["future_flag"] == "keep-me"
+
+
+def test_header_v3_replace_retry_whitespace_normalization_and_first_created_at(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """S4R2 P1：os.replace 遇到 Windows PermissionError 时退避重试，归一化空白字段并保留首节点 created_at。"""
+    from app.agent.session import store as store_mod
+    from app.ai.types import AgentMessage
+
+    # 1) os.replace 短退避重试
+    calls = 0
+    real_replace = store_mod.os.replace
+
+    def flaky_replace(src, dst) -> None:
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            raise PermissionError("transient av handle")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(store_mod.os, "replace", flaky_replace)
+    monkeypatch.setattr(store_mod.time, "sleep", lambda _s: None)
+    retry_file = tmp_path / "retry.jsonl"
+    retry_file.write_text(
+        '{"id":"e1","parent_id":null,"seq":1,"kind":"message","created_at":1234.5,"payload":{"role":"user","content":"hi"}}\n',
+        encoding="utf-8",
+    )
+    retry_store = JsonlSessionStore(
+        retry_file,
+        session_id="s-retry",
+        conversation_id="c-retry",
+        workspace_id="ws-retry",
+    )
+    retry_store.append_message(AgentMessage.assistant(text="ok"))
+    assert calls == 3
+    # 无头旧文件升级 v3 时应保留首节点原始 created_at
+    assert retry_store.current_header()["created_at"] == pytest.approx(1234.5)
+
+    # 2) 纯空白 workspace_id 应归一化而不触发无限重写
+    ws_file = tmp_path / "whitespace.jsonl"
+    ws_file.write_text(
+        json.dumps(
+            {
+                "type": "session_header",
+                "version": 3,
+                "session_id": "  ",
+                "conversation_id": "\t",
+                "workspace_id": "   ",
+                "created_at": 1700000000.0,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    ws_store = JsonlSessionStore(
+        ws_file,
+        session_id="s-ws",
+        conversation_id="c-ws",
+        workspace_id="ws-clean",
+    )
+    ws_store.append_message(AgentMessage.user("ping"))
+    hdr = ws_store.current_header()
+    assert hdr["session_id"] == "s-ws"
+    assert hdr["conversation_id"] == "c-ws"
+    assert hdr["workspace_id"] == "ws-clean"
+    reopened = JsonlSessionStore(
+        ws_file,
+        session_id="s-ws",
+        conversation_id="c-ws",
+        workspace_id="ws-clean",
+    )
+    assert reopened._header_needs_rewrite is False

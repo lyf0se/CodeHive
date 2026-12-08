@@ -76,6 +76,19 @@ def default_session_file(session_id: str, *, workspace_root: Path | None = None)
     return Path(settings.data_dir).resolve() / "sessions" / f"{safe_id}.jsonl"
 
 
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    """Windows 下杀软或并发读句柄可能短暂锁定目标文件，PermissionError 时短退避重试。"""
+    delays = (0.02, 0.04, 0.06, 0.08, 0.1)
+    for attempt in range(len(delays) + 1):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt >= len(delays):
+                raise
+            time.sleep(delays[attempt])
+
+
 class JsonlSessionStore:
     """Append-Only JSONL 会话存储，支持崩溃恢复、树状分支与并发写保护。"""
 
@@ -141,20 +154,19 @@ class JsonlSessionStore:
         if created_at_value <= 0:
             created_at_value = first_entry_created_at or self._default_created_at()
         built: dict[str, Any] = dict(source) if raw_version > HEADER_VERSION else {}
+        src_session_id = str(source.get("session_id") or "").strip()
+        src_conv_id = str(source.get("conversation_id") or "").strip()
+        src_ws_id = str(source.get("workspace_id") or "").strip()
         built.update(
             {
                 "type": HEADER_TYPE,
                 # 已知版本最高到 3；未来版本保留原版本号与未知字段，避免只读端降级丢字段。
                 "version": max(raw_version, HEADER_VERSION),
-                "session_id": str(source.get("session_id") or self.session_id),
-                "conversation_id": str(
-                    source.get("conversation_id")
-                    or self._provided_conversation_id
-                    or self.session_id
+                "session_id": src_session_id or self.session_id,
+                "conversation_id": (
+                    src_conv_id or self._provided_conversation_id or self.session_id
                 ),
-                "workspace_id": str(
-                    source.get("workspace_id") or self._provided_workspace_id or ""
-                ),
+                "workspace_id": src_ws_id or self._provided_workspace_id or "",
                 "created_at": created_at_value,
             }
         )
@@ -311,7 +323,7 @@ class JsonlSessionStore:
                             out_fp.write(_sanitize_utf8_text(clean_line) + "\n")
                 out_fp.flush()
                 os.fsync(out_fp.fileno())
-            os.replace(temp_path, self.path)
+            _replace_with_retry(temp_path, self.path)
         finally:
             if temp_path.exists():
                 try:
@@ -341,8 +353,11 @@ class JsonlSessionStore:
             self._header_persisted = True
             self._header_needs_rewrite = False
             return
+        first_entry_created_at = self.tree._entries[0].created_at if self.tree._entries else None
         if disk_header is not None:
-            self._header = self._build_header(disk_header, first_entry_created_at=None)
+            self._header = self._build_header(
+                disk_header, first_entry_created_at=first_entry_created_at
+            )
         self._rewrite_with_header_v3()
 
     # ------------------------------------------------------------------

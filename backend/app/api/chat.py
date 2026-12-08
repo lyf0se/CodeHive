@@ -353,6 +353,10 @@ async def set_node_label_route(
     from app.core.errors import ConflictError
     from app.services.chat.tree import RUNNING_CONFLICT_MESSAGE, _conversation_branch_lock
 
+    # 先校验工作区与会话归属再抢锁/判 409，防止跨工作区探测运行态。
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    await chat_service._conversation_for_workspace(db, workspace.id, conversation_id)
+
     conv_key = str(conversation_id)
     async with _conversation_branch_lock(conversation_id):
         if bridge_session_runner.conversation_in_flight(conv_key):
@@ -382,6 +386,9 @@ async def clear_node_label_route(
     from app.agent.bridge import session_runner as bridge_session_runner
     from app.core.errors import ConflictError
     from app.services.chat.tree import RUNNING_CONFLICT_MESSAGE, _conversation_branch_lock
+
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    await chat_service._conversation_for_workspace(db, workspace.id, conversation_id)
 
     conv_key = str(conversation_id)
     async with _conversation_branch_lock(conversation_id):
@@ -416,6 +423,9 @@ async def create_session_info_route(
     from app.agent.bridge import session_runner as bridge_session_runner
     from app.core.errors import ConflictError
     from app.services.chat.tree import RUNNING_CONFLICT_MESSAGE, _conversation_branch_lock
+
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    await chat_service._conversation_for_workspace(db, workspace.id, conversation_id)
 
     conv_key = str(conversation_id)
     async with _conversation_branch_lock(conversation_id):
@@ -637,8 +647,11 @@ async def export_conversation_route(
     filename = _safe_export_filename(conversation_id, fmt)
     headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
     if fmt == "html":
+        from app.services.chat.extras import HTML_EXPORT_CSP
+
         headers["X-Content-Type-Options"] = "nosniff"
         headers["Cache-Control"] = "no-store"
+        headers["Content-Security-Policy"] = HTML_EXPORT_CSP
     return Response(
         content=content,
         media_type=f"{media_type}; charset=utf-8",
