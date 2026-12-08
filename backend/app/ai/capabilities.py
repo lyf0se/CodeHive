@@ -233,6 +233,20 @@ def _string_tuple(raw: Any) -> tuple[str, ...]:
     return tuple(dict.fromkeys(str(item).strip() for item in raw if str(item or "").strip()))
 
 
+def _extract_token_price(
+    raw: Mapping[str, Any],
+    *direct_keys: str,
+    per_1m_key: str,
+) -> float | None:
+    """优先提取每 token 单价键，缺失时回退 ``*_per_1m`` 并换算为每 token 单价。"""
+    for key in direct_keys:
+        val = _non_negative_float(raw.get(key))
+        if val is not None:
+            return val
+    per_1m = _non_negative_float(raw.get(per_1m_key))
+    return per_1m / 1_000_000.0 if per_1m is not None else None
+
+
 def _parse_pricing_tiers(
     raw: Any,
     *,
@@ -258,30 +272,40 @@ def _parse_pricing_tiers(
         )
         if threshold <= 0:
             continue
-        inp = _first_non_none(
-            _non_negative_float(item.get("input_per_token")),
-            _non_negative_float(item.get("input")),
-            _non_negative_float(item.get("prompt")),
+        inp = _extract_token_price(
+            item,
+            "input_per_token",
+            "input",
+            "prompt",
+            per_1m_key="input_per_1m",
         )
-        out = _first_non_none(
-            _non_negative_float(item.get("output_per_token")),
-            _non_negative_float(item.get("output")),
-            _non_negative_float(item.get("completion")),
+        out = _extract_token_price(
+            item,
+            "output_per_token",
+            "output",
+            "completion",
+            per_1m_key="output_per_1m",
         )
-        cr = _first_non_none(
-            _non_negative_float(item.get("cache_read_per_token")),
-            _non_negative_float(item.get("cache_read")),
-            _non_negative_float(item.get("input_cache_read")),
+        cr = _extract_token_price(
+            item,
+            "cache_read_per_token",
+            "cache_read",
+            "input_cache_read",
+            per_1m_key="cache_read_per_1m",
         )
-        cw = _first_non_none(
-            _non_negative_float(item.get("cache_write_per_token")),
-            _non_negative_float(item.get("cache_write")),
-            _non_negative_float(item.get("input_cache_write")),
+        cw = _extract_token_price(
+            item,
+            "cache_write_per_token",
+            "cache_write",
+            "input_cache_write",
+            per_1m_key="cache_write_per_1m",
         )
-        cw_1h = _first_non_none(
-            _non_negative_float(item.get("cache_write_1h_per_token")),
-            _non_negative_float(item.get("input_cache_write_1h")),
-            _non_negative_float(item.get("cache_write_1h")),
+        cw_1h = _extract_token_price(
+            item,
+            "cache_write_1h_per_token",
+            "input_cache_write_1h",
+            "cache_write_1h",
+            per_1m_key="cache_write_1h_per_1m",
         )
         tiers.append(
             PricingTier(
@@ -298,7 +322,7 @@ def _parse_pricing_tiers(
 
 
 def parse_model_pricing(raw: Mapping[str, Any] | ModelPricing | None) -> ModelPricing | None:
-    """兼容 OpenRouter/网关 `prompt`/`completion` 或标准 `input_per_token` 计费字典。
+    """兼容 OpenRouter/网关 `prompt`/`completion`、标准 `*_per_token` 与 `*_per_1m` 计费字典。
 
     除基础四项线性单价外，还支持 ``tiers`` 阶梯、``cache_write_1h_per_token``
     与 ``service_tier_multipliers``；缺失这些新字段时行为与旧版完全一致。
@@ -310,25 +334,33 @@ def parse_model_pricing(raw: Mapping[str, Any] | ModelPricing | None) -> ModelPr
         return raw
     if not isinstance(raw, Mapping):
         return None
-    inp = _first_non_none(
-        _non_negative_float(raw.get("input_per_token")),
-        _non_negative_float(raw.get("input")),
-        _non_negative_float(raw.get("prompt")),
+    inp = _extract_token_price(
+        raw,
+        "input_per_token",
+        "input",
+        "prompt",
+        per_1m_key="input_per_1m",
     )
-    out = _first_non_none(
-        _non_negative_float(raw.get("output_per_token")),
-        _non_negative_float(raw.get("output")),
-        _non_negative_float(raw.get("completion")),
+    out = _extract_token_price(
+        raw,
+        "output_per_token",
+        "output",
+        "completion",
+        per_1m_key="output_per_1m",
     )
-    cr = _first_non_none(
-        _non_negative_float(raw.get("cache_read_per_token")),
-        _non_negative_float(raw.get("cache_read")),
-        _non_negative_float(raw.get("input_cache_read")),
+    cr = _extract_token_price(
+        raw,
+        "cache_read_per_token",
+        "cache_read",
+        "input_cache_read",
+        per_1m_key="cache_read_per_1m",
     )
-    cw = _first_non_none(
-        _non_negative_float(raw.get("cache_write_per_token")),
-        _non_negative_float(raw.get("cache_write")),
-        _non_negative_float(raw.get("input_cache_write")),
+    cw = _extract_token_price(
+        raw,
+        "cache_write_per_token",
+        "cache_write",
+        "input_cache_write",
+        per_1m_key="cache_write_per_1m",
     )
     base_inp = float(inp if inp is not None else 0.0)
     base_out = float(out if out is not None else 0.0)
@@ -341,10 +373,12 @@ def parse_model_pricing(raw: Mapping[str, Any] | ModelPricing | None) -> ModelPr
     )
     if inp is None and out is None and cr is None and cw is None and not tiers:
         return None
-    cw_1h = _first_non_none(
-        _non_negative_float(raw.get("cache_write_1h_per_token")),
-        _non_negative_float(raw.get("input_cache_write_1h")),
-        _non_negative_float(raw.get("cache_write_1h")),
+    cw_1h = _extract_token_price(
+        raw,
+        "cache_write_1h_per_token",
+        "input_cache_write_1h",
+        "cache_write_1h",
+        per_1m_key="cache_write_1h_per_1m",
     )
     return ModelPricing(
         input_per_token=base_inp,

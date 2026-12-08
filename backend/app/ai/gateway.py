@@ -76,6 +76,13 @@ def _is_terminal_sse_payload(protocol: str, raw: str) -> bool:
         return False
     if protocol == "responses":
         return payload.get("type") in {"response.completed", "response.incomplete"}
+    if protocol in {"gemini", "vertex"}:
+        candidates = payload.get("candidates")
+        if isinstance(candidates, list) and candidates:
+            return any(isinstance(c, dict) and bool(c.get("finishReason")) for c in candidates)
+        return False
+    if protocol == "bedrock":
+        return isinstance(payload.get("messageStop"), dict)
     choices = payload.get("choices")
     if isinstance(choices, list) and choices:
         first = choices[0]
@@ -373,10 +380,16 @@ class LLMGateway:
         extra_body = dict(preset.extra_body) if preset is not None else {}
         if extra:
             extra_body = _merge_nested_dicts(extra_body, extra)
+        auth_type = str(getattr(config, "llm_auth_type", "api_key") or "api_key").strip().lower()
+        effective_api_key = config.llm_api_key if auth_type == "api_key" else ""
+        # 当鉴权模式不是 api_key（如 none/oauth）时，显式传入空鉴权头字典以阻断 Bedrock 宿主环境变量回退。
+        resolved_auth = auth_headers
+        if resolved_auth is None and auth_type != "api_key":
+            resolved_auth = {}
         return build_request(
             self._protocol,
             base_url=config.llm_base_url,
-            api_key=config.llm_api_key,
+            api_key=effective_api_key,
             model=model,
             messages=messages,
             temperature=temperature,
@@ -385,7 +398,7 @@ class LLMGateway:
             tools=tools,
             tool_choice=tool_choice,
             extra_body=extra_body,
-            auth_headers=auth_headers,
+            auth_headers=resolved_auth,
             custom_headers=resolve_custom_headers(config),
             cache_retention=str(getattr(config, "llm_cache_retention", "short") or "short"),
             capabilities=capabilities,
