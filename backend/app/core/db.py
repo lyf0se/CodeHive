@@ -1,10 +1,18 @@
 from __future__ import annotations
 
 import logging
+import os
+import sys
 from collections.abc import AsyncIterator
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
 
@@ -15,13 +23,33 @@ class Base(DeclarativeBase):
     pass
 
 
-engine = create_async_engine(
-    settings.database_url,
-    echo=False,
-    pool_pre_ping=True,
-    pool_size=5,
-    max_overflow=10,
-)
+def _use_null_pool() -> bool:
+    """pytest 环境下混用多种事件循环作用域，启用 NullPool 避免跨 loop 复用旧连接。"""
+    return (
+        os.environ.get("CODEHIVE_DB_NULLPOOL") == "1"
+        or "pytest" in sys.modules
+        or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    )
+
+
+def _create_engine() -> AsyncEngine:
+    """按运行环境创建异步数据库引擎（测试用 NullPool，生产用连接池）。"""
+    if _use_null_pool():
+        return create_async_engine(
+            settings.database_url,
+            echo=False,
+            poolclass=NullPool,
+        )
+    return create_async_engine(
+        settings.database_url,
+        echo=False,
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=10,
+    )
+
+
+engine = _create_engine()
 
 SessionLocal = async_sessionmaker(
     bind=engine,
