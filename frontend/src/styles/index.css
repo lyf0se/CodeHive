@@ -1242,10 +1242,15 @@ body {
   will-change: transform;
 }
 
+/*
+ * Monaco 背景兜底：与 CodeViewer 里定义的主题色保持一致（--color-terminal）。
+ * 用 !important 是为了盖过 Monaco 内联样式；改这里等于改编辑器底色，
+ * 两处必须同步，否则编辑器会与周围界面出现色差。
+ */
 .monaco-editor,
 .monaco-editor-background,
 .monaco-editor .margin {
-  background-color: var(--color-ink-950) !important;
+  background-color: var(--color-terminal) !important;
 }
 
 .monaco-editor .cursors-layer > .cursor {

@@ -243,8 +243,8 @@ export function CommandPalette({
         className="float-surface popover-enter relative w-full max-w-[560px] overflow-hidden rounded-lg border border-line-strong"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <div className="flex items-center gap-2 border-b border-line px-3 py-2">
-          <Search className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+        <div className="flex items-center gap-2 border-b border-line px-3 py-2.5">
+          <Search className="h-4 w-4 shrink-0 text-accent" />
           <input
             ref={inputRef}
             value={query}
@@ -266,9 +266,9 @@ export function CommandPalette({
               }
             }}
             placeholder={t("cmd.placeholder")}
-            className="min-w-0 flex-1 bg-transparent text-ui text-slate-200 outline-none placeholder:text-slate-600"
+            className="min-w-0 flex-1 bg-transparent text-[14px] text-slate-200 outline-none placeholder:text-slate-600"
           />
-          <span className="rounded border border-line bg-[var(--surface-sunken)] px-1 py-0.5 font-mono text-micro text-slate-600">
+          <span className="shrink-0 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-micro text-slate-500">
             Esc
           </span>
         </div>
@@ -289,13 +289,26 @@ export function CommandPalette({
                     onMouseEnter={() => setActive(index)}
                     onClick={() => execute(item)}
                     className={cn(
-                      "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors",
+                      "relative flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors",
                       index === active
-                        ? "bg-accent/10 text-accent-soft"
+                        ? "bg-[var(--surface-selected)] text-slate-100"
                         : "text-slate-400 hover:bg-[var(--surface-hover)] hover:text-slate-200",
                     )}
                   >
-                    <item.icon className="h-3.5 w-3.5 shrink-0" />
+                    {/* 键盘/悬浮选中指示条：与文件树、设置页导航同一套语言 */}
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "pointer-events-none absolute inset-y-1.5 left-0 w-[2px] origin-center rounded-r-full bg-accent transition-transform duration-150",
+                        index === active ? "scale-y-100" : "scale-y-0",
+                      )}
+                    />
+                    <item.icon
+                      className={cn(
+                        "h-3.5 w-3.5 shrink-0 transition-colors duration-150",
+                        index === active && "text-accent",
+                      )}
+                    />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-meta">{item.label}</span>
                       {item.hint ? (

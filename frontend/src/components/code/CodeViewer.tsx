@@ -31,33 +31,47 @@ export interface CodeSelectionDraft {
   prompt?: string;
 }
 
+/*
+ * Monaco 主题与全局「石墨 + 琥珀」保持一致。
+ * 编辑器占屏面积最大，底色和强调色必须与周围界面同色温，
+ * 否则代码区会像一块贴上去的异色补丁。
+ *
+ * 语法色分工（避免与琥珀强调色抢注意力）：
+ *   琥珀  —— 类型名、当前行号、光标、选区（与全局强调色同色）
+ *   绿    —— 字符串
+ *   蓝    —— 数字（冷色，与暖色形成区分）
+ *   红    —— 关键字
+ *   紫    —— 函数名
+ *   灰    —— 注释、变量
+ */
 function defineThemes(instance: typeof monaco) {
   instance.editor.defineTheme(CODEHIVE_THEME_DARK, {
     base: "vs-dark",
     inherit: true,
     rules: [
-      { token: "comment", foreground: "64748b", fontStyle: "italic" },
-      { token: "keyword", foreground: "fb7185" },
-      { token: "string", foreground: "7dd3fc" },
-      { token: "number", foreground: "38bdf8" },
-      { token: "type", foreground: "fbbf24" },
-      { token: "function", foreground: "c4b5fd" },
-      { token: "variable", foreground: "e2e8f0" },
+      { token: "comment", foreground: "6b6b72", fontStyle: "italic" },
+      { token: "keyword", foreground: "f2667a" },
+      { token: "string", foreground: "6fcf97" },
+      { token: "number", foreground: "7fb4e8" },
+      { token: "type", foreground: "e8a33d" },
+      { token: "function", foreground: "b39dfa" },
+      { token: "variable", foreground: "dcdce0" },
     ],
     colors: {
-      "editor.background": "#090c12",
-      "editor.foreground": "#e2e8f0",
-      "editor.lineHighlightBackground": "#111622",
-      "editorLineNumber.foreground": "#475569",
-      "editorLineNumber.activeForeground": "#38bdf8",
-      "editor.selectionBackground": "#0ea5e938",
-      "editor.inactiveSelectionBackground": "#0ea5e91e",
-      "editorCursor.foreground": "#38bdf8",
-      "editorIndentGuide.background1": "#19202e",
-      "editorIndentGuide.activeBackground1": "#2a3447",
-      "editorWidget.background": "#131823",
-      "editorWidget.border": "#2a3447",
-      "scrollbarSlider.background": "#47556970",
+      // 与 --surface-sunken / --color-terminal 同色，石墨底不带蓝色倾向
+      "editor.background": "#0d0d0e",
+      "editor.foreground": "#dcdce0",
+      "editor.lineHighlightBackground": "#161618",
+      "editorLineNumber.foreground": "#4a4a50",
+      "editorLineNumber.activeForeground": "#e8a33d",
+      "editor.selectionBackground": "#e8a33d38",
+      "editor.inactiveSelectionBackground": "#e8a33d1e",
+      "editorCursor.foreground": "#e8a33d",
+      "editorIndentGuide.background1": "#1c1c1e",
+      "editorIndentGuide.activeBackground1": "#2e2e31",
+      "editorWidget.background": "#18181a",
+      "editorWidget.border": "#2e2e31",
+      "scrollbarSlider.background": "#ffffff24",
     },
   });
 
@@ -65,28 +79,29 @@ function defineThemes(instance: typeof monaco) {
     base: "vs",
     inherit: true,
     rules: [
-      { token: "comment", foreground: "64748b", fontStyle: "italic" },
-      { token: "keyword", foreground: "e11d48" },
-      { token: "string", foreground: "0369a1" },
-      { token: "number", foreground: "0284c7" },
-      { token: "type", foreground: "b45309" },
-      { token: "function", foreground: "7c3aed" },
-      { token: "variable", foreground: "1e293b" },
+      { token: "comment", foreground: "8a877e", fontStyle: "italic" },
+      { token: "keyword", foreground: "c2254a" },
+      { token: "string", foreground: "0f7a52" },
+      { token: "number", foreground: "1d5fa8" },
+      { token: "type", foreground: "9a5f0c" },
+      { token: "function", foreground: "6a3fd6" },
+      { token: "variable", foreground: "2c2a23" },
     ],
     colors: {
-      "editor.background": "#ffffff",
-      "editor.foreground": "#1e293b",
-      "editor.lineHighlightBackground": "#f8fafc",
-      "editorLineNumber.foreground": "#94a3b8",
-      "editorLineNumber.activeForeground": "#0284c7",
-      "editor.selectionBackground": "#bae6fd",
-      "editor.inactiveSelectionBackground": "#e0f2fe",
-      "editorCursor.foreground": "#0284c7",
-      "editorIndentGuide.background1": "#e2e8f0",
-      "editorIndentGuide.activeBackground1": "#cbd5e1",
+      // 与 --color-terminal 浅色同色
+      "editor.background": "#faf9f7",
+      "editor.foreground": "#2c2a23",
+      "editor.lineHighlightBackground": "#f1f0ec",
+      "editorLineNumber.foreground": "#a09d94",
+      "editorLineNumber.activeForeground": "#9a5f0c",
+      "editor.selectionBackground": "#e8a33d45",
+      "editor.inactiveSelectionBackground": "#e8a33d22",
+      "editorCursor.foreground": "#9a5f0c",
+      "editorIndentGuide.background1": "#e7e5e0",
+      "editorIndentGuide.activeBackground1": "#d2cfc8",
       "editorWidget.background": "#ffffff",
-      "editorWidget.border": "#cbd5e1",
-      "scrollbarSlider.background": "#94a3b866",
+      "editorWidget.border": "#d2cfc8",
+      "scrollbarSlider.background": "#14120e2e",
     },
   });
 }

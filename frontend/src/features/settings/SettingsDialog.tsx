@@ -192,7 +192,13 @@ export function SettingsDialog({
     <div
       className={cn(
         "flex flex-col gap-0 md:flex-row",
-        standalone ? "h-full min-h-0" : "h-[min(76vh,680px)]",
+        /*
+         * 高度必须小于 Modal 的 body 容器上限（max-h-[70vh]），否则子容器比父容器高，
+         * 父级的 overflow-hidden 会把底部截掉，内容区永远滚不到最后一行。
+         * 原来写的是 76vh，比父级的 70vh 高出 6vh，正是底部被截断的原因。
+         * standalone 模式（设置页作为独立路由）没有 Modal 外壳，用满高。
+         */
+        standalone ? "h-full min-h-0" : "h-[min(70vh,680px)]",
       )}
     >
       {/* 左侧分组导航（独立滚动容器）—— 用凹陷色，与内容区拉开一个色阶 */}

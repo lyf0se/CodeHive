@@ -194,7 +194,7 @@ export function BottomPanel({
 
   return (
     <section
-      className="flex min-h-0 shrink-0 flex-col overflow-hidden bg-[var(--surface-raised)]"
+      className="flex min-h-0 shrink-0 flex-col overflow-hidden bg-[var(--surface-sunken)]"
       style={{ height: "var(--panel-h, 220px)" }}
     >
       {/* 标题栏与会话标签合并为一行：终端名 + 会话切换 + 操作，省掉一层 32px 高的工具条。 */}
@@ -208,12 +208,20 @@ export function BottomPanel({
                 <div
                   key={session.id}
                   className={cn(
-                    "group flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-micro transition-colors duration-150",
+                    "group relative flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-micro transition-colors duration-150",
                     isActive
-                      ? "bg-[var(--surface-active)] text-slate-200"
+                      ? "bg-[var(--surface-selected)] text-slate-100"
                       : "text-slate-500 hover:text-slate-300",
                   )}
                 >
+                  {/* 激活指示条：与文件树、命令面板同一套语言 */}
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "pointer-events-none absolute inset-x-1 bottom-0 h-[2px] origin-center rounded-full bg-accent transition-transform duration-150",
+                      isActive ? "scale-x-100" : "scale-x-0",
+                    )}
+                  />
                   <button
                     type="button"
                     onClick={() => setActive(workspaceId, session.id)}

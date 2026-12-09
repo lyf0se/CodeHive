@@ -85,10 +85,15 @@ export function SearchDialog({
                 );
                 onOpenChange(false);
               }}
-              className="group w-full rounded-lg border border-transparent px-3 py-2.5 text-left transition-colors hover:border-line hover:bg-[var(--surface-hover)]"
+              className="group relative w-full rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-[var(--surface-hover)]"
             >
+              {/* 悬浮指示条：与文件树、命令面板同一套语言 */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-2 left-0 w-[2px] origin-center scale-y-0 rounded-r-full bg-accent transition-transform duration-150 group-hover:scale-y-100"
+              />
               <div className="flex items-center gap-2">
-                <span className="truncate font-mono text-meta text-accent-soft">
+                <span className="truncate font-mono text-meta text-accent">
                   {hit.path}:{hit.start_line}-{hit.end_line}
                 </span>
                 {hit.symbol_name ? (
