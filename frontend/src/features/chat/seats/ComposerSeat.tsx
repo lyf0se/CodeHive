@@ -29,7 +29,9 @@ import {
   Search,
   Sparkles,
   Square,
+  SquareCode,
   SquareSlash,
+  Timer,
   X,
 } from "lucide-react";
 
@@ -244,6 +246,9 @@ export function ComposerSeat({
   const { t } = useI18n();
   const [deleteArmed, setDeleteArmed] = useState(false);
   const deleteArmedTimeoutRef = useRef<number | null>(null);
+  const modeChipRef = useRef<HTMLSpanElement | null>(null);
+  const [modeChipWidth, setModeChipWidth] = useState(0);
+  const [composerScrollTop, setComposerScrollTop] = useState(0);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelSearch, setModelSearch] = useState("");
   const [modelCursor, setModelCursor] = useState(0);
@@ -753,6 +758,35 @@ export function ComposerSeat({
     return () => window.removeEventListener("keydown", onKey);
   }, [previewAtt]);
 
+  // 测量首行内联标签宽度，用于 textarea 第一行 text-indent 避让，后续行回到最左对齐。
+  useLayoutEffect(() => {
+    const el = modeChipRef.current;
+    if (!activeMode || !el) {
+      setModeChipWidth(0);
+      return;
+    }
+    const updateWidth = () => {
+      const measured = el.getBoundingClientRect().width || el.offsetWidth;
+      setModeChipWidth(measured > 0 ? Math.ceil(measured) : 0);
+    };
+    updateWidth();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [activeMode, deleteArmed]);
+
+  // 根据输入内容（含首行 text-indent 换行后高度）自动撑高输入框，避免多行内容被裁切出小滚动条。
+  useLayoutEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 56), 192);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > 192 ? "auto" : "hidden";
+    setComposerScrollTop(el.scrollTop);
+  }, [input, activeMode, modeChipWidth, composerRef]);
+
   // 点击外部或按 Escape 时关闭「+」添加上下文弹层
   useEffect(() => {
     if (!addContextOpen) return;
@@ -1009,7 +1043,7 @@ export function ComposerSeat({
           </div>
         ) : null}
         <div
-          className="relative flex min-h-[56px] w-full flex-wrap items-start gap-x-1.5 gap-y-1 p-1 cursor-text"
+          className="relative min-h-[56px] w-full overflow-hidden p-1 cursor-text"
           onClick={(e) => {
             if (e.target !== composerRef.current) {
               composerRef.current?.focus();
@@ -1018,24 +1052,26 @@ export function ComposerSeat({
         >
           {activeMode ? (
             <span
+              ref={modeChipRef}
               data-testid="composer-mode-chip"
+              style={{
+                transform: composerScrollTop ? `translateY(-${composerScrollTop}px)` : undefined,
+              }}
               className={cn(
-                "inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-0.5 font-mono text-micro select-none transition mt-0.5",
+                "pointer-events-none absolute left-2 top-1.5 z-10 inline-flex items-center gap-1 text-ui leading-relaxed font-medium select-none transition-colors",
                 deleteArmed
-                  ? "border border-rose/60 bg-rose/20 text-rose dark:text-rose ring-1 ring-rose/30 scale-95"
-                  : activeMode.type === "plan"
-                    ? "border border-accent/40 bg-accent/15 text-accent font-medium"
-                    : activeMode.type === "goal"
-                      ? "border border-amber/40 bg-amber/15 text-amber font-medium"
-                      : "border border-violet/40 bg-violet/15 text-violet font-medium",
+                  ? "rounded bg-rose/15 px-1 text-rose ring-1 ring-rose/40"
+                  : activeMode.type === "goal"
+                    ? "text-amber"
+                    : "text-accent",
               )}
             >
               {activeMode.type === "plan" ? (
-                <ListTodo className="h-3 w-3" />
+                <ListTodo className="h-3.5 w-3.5 shrink-0" />
               ) : activeMode.type === "goal" ? (
-                <Clock3 className="h-3 w-3" />
+                <Timer className="h-3.5 w-3.5 shrink-0" />
               ) : (
-                <Sparkles className="h-3 w-3" />
+                <SquareCode className="h-3.5 w-3.5 shrink-0" />
               )}
               <span>
                 {activeMode.type === "plan"
@@ -1049,6 +1085,11 @@ export function ComposerSeat({
           <textarea
             ref={composerRef}
             value={input}
+            style={{
+              textIndent:
+                activeMode && modeChipWidth > 0 ? `${modeChipWidth + 6}px` : undefined,
+            }}
+            onScroll={(event) => setComposerScrollTop(event.currentTarget.scrollTop)}
             onChange={(event) => {
               if (deleteArmed) setDeleteArmed(false);
               onInputChange(
@@ -1185,12 +1226,7 @@ export function ComposerSeat({
                       ? `针对 /${activeMode.name} 技能提出具体需求...`
                       : t("chat.composerPlaceholder")
             }
-            className={cn(
-              "flex-1 min-w-[120px] resize-none border-0 bg-transparent px-1 py-0.5 text-ui leading-relaxed outline-none shadow-none",
-              "text-slate-200 placeholder:text-slate-500",
-              "focus:outline-none focus:ring-0 focus:border-transparent",
-              activeMode ? "min-h-[28px]" : "min-h-[56px]",
-            )}
+            className="block min-h-[56px] w-full resize-none border-0 bg-transparent px-1 py-0.5 text-ui leading-relaxed text-slate-200 outline-none shadow-none placeholder:text-slate-500 focus:border-transparent focus:outline-none focus:ring-0"
           />
         </div>
         <div ref={modelPickerRef} className="relative mt-1.5 flex items-center justify-between gap-2">

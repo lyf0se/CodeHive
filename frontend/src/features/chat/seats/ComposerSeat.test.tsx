@@ -158,6 +158,52 @@ describe("ComposerSeat", () => {
     expect(onClearMode).toHaveBeenCalledTimes(1);
   });
 
+  it("激活技能标签时输入框保持全宽，并按标签宽度设置首行 text-indent 避让", () => {
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.testid === "composer-mode-chip") {
+          return {
+            width: 96,
+            height: 22,
+            top: 0,
+            left: 0,
+            bottom: 22,
+            right: 96,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          } as DOMRect;
+        }
+        return {
+          width: 0,
+          height: 0,
+          top: 0,
+          left: 0,
+          bottom: 0,
+          right: 0,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      });
+
+    try {
+      renderSeat({
+        activeMode: { type: "skill", name: "orca-cli" },
+        input: "继续输入需求",
+      });
+
+      const chip = screen.getByTestId("composer-mode-chip");
+      expect(chip).toHaveTextContent("orca-cli");
+      const textarea = screen.getByRole("textbox");
+      expect(textarea).toHaveClass("w-full");
+      expect(textarea.style.textIndent).toBe("102px");
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
   it("运行中无字显示暂停按钮，点击走 onStop；有字显示排队与插话按钮，Ctrl+Enter 走 onInterject", async () => {
     const user = userEvent.setup();
     const onStop = vi.fn();
