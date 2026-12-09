@@ -776,15 +776,7 @@ export const MessageRow = memo(function MessageRow({
 
   return (
 
-    <div className="flex gap-2.5">
-
-      <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/12 shadow-[inset_0_1px_0_0_var(--surface-highlight)]">
-
-        <Bot className="h-3.5 w-3.5 text-accent" />
-
-      </div>
-
-      <div className="min-w-0 flex-1">
+    <div className="min-w-0">
 
         {message.agentRunId ? (
 
@@ -1592,8 +1584,6 @@ export const MessageRow = memo(function MessageRow({
             {t("chat.regenerate")}
           </button>
         ) : null}
-
-      </div>
 
     </div>
 
