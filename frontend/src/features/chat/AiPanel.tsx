@@ -5,12 +5,13 @@ import {
   History,
   Plus,
   Settings2,
-  Sparkles,
   X,
 } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
+
+import { AgentAvatar } from "@/components/layout/AgentAvatar";
 
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -1165,11 +1166,7 @@ export function AiPanel({
       aria-label={t("panel.assistant")}
     >
       <PaneHeader
-        icon={
-          <span className="flex h-5 w-5 items-center justify-center rounded-md border border-accent/25 bg-accent/12">
-            <Sparkles className="h-3 w-3 text-accent" />
-          </span>
-        }
+        icon={<AgentAvatar size={20} />}
         title={workspaceName ?? t("panel.assistant")}
         titleClassName="text-slate-100 font-semibold"
         actions={

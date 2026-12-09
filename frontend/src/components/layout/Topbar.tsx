@@ -14,11 +14,10 @@ import {
   Search,
   ShieldCheck,
   Sliders,
-  Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { Logo } from "@/components/layout/Logo";
+import { AgentAvatar } from "@/components/layout/AgentAvatar";
 import { WorkspaceSwitcher } from "@/components/layout/WorkspaceSwitcher";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
@@ -130,7 +129,7 @@ export function Topbar({
         </button>
 
         <div className="hidden items-center gap-2 sm:flex">
-          <Logo size={20} />
+          <AgentAvatar size={22} />
           <span className="hidden text-[14px] font-semibold tracking-[-0.02em] text-slate-100 md:inline">
             CodeHive
           </span>
@@ -392,7 +391,7 @@ export function Topbar({
               : "text-slate-300 hover:bg-[var(--surface-hover)] hover:text-slate-100",
           )}
         >
-          <Sparkles className="h-3.5 w-3.5 text-accent" />
+          <AgentAvatar size={16} />
           <span className="hidden sm:inline">AI 助手</span>
         </button>
       </div>
