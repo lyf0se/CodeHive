@@ -200,7 +200,7 @@
 
 ## 五、全栈复审二次收口归档（2026-12-02 · R1–R3 / H1–H8 / 剩余 P2 与遗漏子项）
 
-> 严格对照 [全栈审计复审与收口清单.md](file:///d:/Develop/Code%20project/agent_develop/CodeHive/docs/reviews/%E5%85%A8%E6%A0%88%E5%AE%A1%E8%AE%A1%E5%A4%8D%E5%AE%A1%E4%B8%8E%E6%94%B6%E5%8F%A3%E6%B8%85%E5%8D%95.md)，对全部新引入回归（R1–R3）、高危遗留（H1–H8）、2 项未修 P2 与 16 处前后端遗漏子项彻底收口，并保持数据库零 DDL 变更与既有一切正确行为不受损。
+> 严格对照 [全栈审计复审与收口清单.md](reviews/全栈审计复审与收口清单.md)，对全部新引入回归（R1–R3）、高危遗留（H1–H8）、2 项未修 P2 与 16 处前后端遗漏子项彻底收口，并保持数据库零 DDL 变更与既有一切正确行为不受损。
 
 - [x] **第一优先级回归清零（R1–R3）**：[ModelDirectorySection.tsx](file:///d:/Develop/Code%20project/agent_develop/CodeHive/frontend/src/features/settings/ModelDirectorySection.tsx) 修复 `Esc` 反提交与 `Enter`+`blur` 双提交；[AiSettingsPanel.tsx](file:///d:/Develop/Code%20project/agent_develop/CodeHive/frontend/src/features/settings/AiSettingsPanel.tsx) 引入 `customMode` 防输入命中预设卸载表单并修复首次自定义 `profile_name` 落盘；[model_directory.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/ai/model_directory.py) 阻断副套餐借用主套餐密钥；[patch.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/kb/patch.py) 与 [kb_tools_ext.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/extensions/builtin/kb_tools_ext.py) 修复多 hunk 空分隔行误判、纯 `+` hunk 误覆写整文件与 CRLF 保留。
 - [x] **并发、安全与扩展防线加固（H1–H3）**：[session_runner.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/bridge/session_runner.py)（含门面 [session_runner.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/services/chat/session_runner.py)）与 [chat.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/api/chat.py) 引入 `reserve_conversation_run` 原子占位统一拦截 `chat/stream` 并发与 `approve-plan` 冲突；[execution.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/sandbox/execution.py)/[core_tools.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/tools/core_tools.py)/[approval.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/extensions/builtin/approval.py) 补齐 `CommandRiskLevel.DANGEROUS` 拦截（P2 #13）、`cmd` 单引号/PowerShell 引号绕过及无前缀带时间戳补丁提取；[__init__.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/extensions/builtin/__init__.py)/[guard_ext.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/extensions/builtin/guard_ext.py)/[loop.py](file:///d:/Develop/Code%20project/agent_develop/CodeHive/backend/app/agent/loop.py) 调整扩展优先级并绑定 `call.id` 严格回收放行标记。
@@ -250,7 +250,7 @@
 
 ### 6.5 二轮终审缺陷收口同步（2026-12-02）
 
-- [全栈审计复审与收口清单.md](file:///d:/Develop/Code%20project/agent_develop/CodeHive/docs/reviews/全栈审计复审与收口清单.md) 第零章识别的 **F1–F9** 与 **L1–L7** 共 16 项已全部修复并通过带库全量校验（后端 `ruff` 0 错、`alembic check` 零 DDL 变更、`pytest` 0 失败；前端 `typecheck` 0 错、`vitest` 38 文件 188 用例全过、`vite build` 35.58s 成功），与本演进清单相关的关键基础约束同步固化：
+- [全栈审计复审与收口清单.md](reviews/全栈审计复审与收口清单.md) 第零章识别的 **F1–F9** 与 **L1–L7** 共 16 项已全部修复并通过带库全量校验（后端 `ruff` 0 错、`alembic check` 零 DDL 变更、`pytest` 0 失败；前端 `typecheck` 0 错、`vitest` 38 文件 188 用例全过、`vite build` 35.58s 成功），与本演进清单相关的关键基础约束同步固化：
   - **上下文与缓存稳定**：Anthropic `thinking` 块合并顺序保护与 `cache_control` 非 thinking 块落点、压缩冷却期持续执行工具观察折叠、单交接单不重复套娃；
   - **会话树与并发运行时**：`JsonlSessionStore.branch(None)` 根节点游标精确回放、多轮 `turn_start(user_message_ids)` 跟踪、并发只读工具批次通过 `ContextVar` 与 `set[str]` 隔离授权上下文；
   - **Worktree 与安全隔离**：Worktree 记忆与子代理信任根统一对齐主仓 `trust_root`、`apply_patch` Star Patch 与壳包装器/Windows 引号注入加固、副套餐密钥严格隔离。

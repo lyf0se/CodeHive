@@ -1,309 +1,242 @@
-# CodeHive
+<div align="center">
+  <img src="frontend/src/assets/agent-mascot-3d.png" alt="CodeHive Agent" width="112" />
+  <h1>CodeHive</h1>
+  <p><strong>基于多智能体与代码知识库的 Local-First 软件研发协同智能平台</strong></p>
+  <p>
+    <a href="#核心能力">核心能力</a> ·
+    <a href="#系统架构与目录">系统架构</a> ·
+    <a href="#快速开始">快速开始</a> ·
+    <a href="#模型与环境配置">模型配置</a> ·
+    <a href="#测试与评测">测试与评测</a> ·
+    <a href="#文档导航">文档导航</a>
+  </p>
+</div>
 
-> 基于多智能体与代码知识库的软件研发协同智能平台
+---
 
-CodeHive 是一个 **local-first** 的研发协同平台：接入本地项目或克隆公共仓库，构建 Python / Java 代码知识库，由多智能体完成代码问答、影响分析、修改建议与沙箱测试，全过程可追踪、可审批。
+CodeHive 面向真实工程代码库，提供**本地目录接入与公开 Git 仓库克隆 → Python / Java AST 知识库构建 → 可控 Coding Agent 问答、影响分析与改码验证 → 沙箱测试与全链路可观测**的研发闭环。所有结论优先锚定真实源码 `file:line`，写盘与高风险命令均受信任门、权限预设与 Checkpoint 保护。
 
 ## 核心能力
 
-- **工作区接入**：浏览本地目录、注册工作区、克隆公开 Git 仓库（HTTPS only）
-- **代码知识库**：tree-sitter AST 解析、符号图、函数级切块、pgvector 检索（默认纯向量，可选混合 / 重排序）
-- **Code Explorer**：文件树 + Monaco + 符号 / 引用面板，引用可跳转
-- **带引用问答**：所有结论落到 `file:line`
-- **多智能体与极简运行时**：Coding Agent 运行时内核借鉴了 Pi 的极简事件循环、树状会话与扩展架构设计（纯 Python 内嵌实现），结合本地沙箱与代码知识库完成研发闭环
-- **沙箱验证**：pytest / mvn test，真实退出码与输出（subprocess / Docker 两种模式）
-- **人工审批**：计划审批；diff 审批在 Phase 2 接入
-- **可观测**：Agent Trace、索引统计、运行耗时与引用
-- **多供应商模型**：通义千问 / DeepSeek / Kimi / GLM / OpenAI / 硅基流动 / Ollama / 自定义兼容接口，前端可切换并测试连接
-- **中英双语界面**：跟随浏览器语言，顶栏一键切换，选择保存在本机
+### 1. 研发工作台与代码探索
+- **工作区接入**：支持浏览本机磁盘并配合信任白名单接入本地目录（含空目录），或克隆公开 Git 仓库（HTTPS + 私网 DNS/SSRF 防护）。
+- **Code Explorer**：懒加载文件树（合入索引状态标记）、Monaco 编辑器、符号大纲与引用跳转、并排/内联 Diff 审查、Git Worktree 隔离管理与底部多标签终端。
+- **「石墨 + 琥珀」工作台**：自适应系统深浅双主题（`石墨暗色` / `暖米白浅色`），支持三档字号排版密度与中英双语一键切换。
 
-## 技术栈
+### 2. 代码知识库与混合检索
+- **AST 与代码图谱**：基于 `tree-sitter` 解析 Python / Java 语法结构，产出函数/方法级语义切块、符号定义与三态关系图谱（`resolved` / `ambiguous` / `unresolved`）。
+- **检索与重排**：基于 PostgreSQL 16 + `pgvector` HNSW 索引，支持纯向量（`vector`）、混合（`hybrid`）与关键词（`keyword`）检索及可选重排序（DashScope / SiliconFlow 等 OpenAI 兼容 `/rerank`）。
+- **影响分析与证据校验**：沿符号图有界遍历定位上下游影响面及推荐测试集合；回答引用的代码片段与路径在落库展示前进行真实存在性校验。
+
+### 3. 三层极简 Coding Agent 内核
+- **清晰分层内核**：后端重构为 `app/ai`（多协议网关与模型目录）+ `app/agent`（事件循环、工具管线、扩展与沙箱）+ `app/memory`（分层记忆），无额外消息队列中间件，进程内全异步运行。
+- **全过程透明与可回溯**：
+  - **DSH 轨迹视图（Trajectory）**：展示每轮请求、模型推理、工具调用参数/结果与耗时统计；
+  - **树状会话与无损编辑**：支持查看分支树、一键分支/无损回溯到任意消息节点并保留历史快照，支持异常中断后的状态恢复；
+  - **多模态与斜杠生态**：支持截图粘贴/拖拽/选图输入、`/goal` / `/compact` / `/plan` / `/export` 与 `@文件` 上下文注入，兼容 `.codehive/skills` / `.agents/skills`（含 YAML 多行描述解析）、MCP 服务器与动态扩展热重载。
+- **只读子代理与测试自愈**：主 Agent 按需委派只读子代理检索代码与 LSP 诊断，结合临时副本 / Worktree 测试运行器完成修复闭环。
+
+### 4. 上下文工程与分层记忆
+- **静态前缀缓存与压缩**：分离稳定系统前缀与动态上下文，结合上下文水位线触发跨轮摘要压缩与历史折叠。
+- **Core + Archival 记忆**：工作区 `.codehive/memory.md` 常驻核心记忆，PostgreSQL 结构化存储跨会话归档记忆，支持自动提取、检索与定时反思整理。
+
+### 5. 多供应商模型与安全治理
+- **统一模型目录**：内置通义千问、DeepSeek、Kimi、GLM、OpenAI、硅基流动、Ollama 及自定义 OpenAI/Anthropic 兼容端点；支持前端热刷新、思考强度切换（`off` ~ `max`）及视觉模型识别。
+- **执行安全矩阵**：包含路径防逃逸、符号链接拦截、仓库执行配置信任门（`.codehive` 下的 Hooks/MCP/Skills 默认隔离直至人工授予信任）、`请求批准 / 帮我批准 / 完全访问` 三级权限控制，以及写前文件 Checkpoint 回滚与 `subprocess` / `Docker` 双模式测试沙箱。
+
+---
+
+## 系统架构与目录
+
+### 技术栈
+
+| 层级 | 核心技术 |
+|---|---|
+| **前端** | React 19 · TypeScript · Vite · Tailwind CSS v4 · Monaco Editor · Recharts · Zustand · TanStack Query |
+| **后端** | Python 3.12 · FastAPI · SQLAlchemy 2（Async）· Alembic · tree-sitter · Pillow · PyYAML |
+| **存储与向量** | PostgreSQL 16 + pgvector（HNSW 索引） |
+| **沙箱与运行** | 本机受控 `subprocess` / 预热 Python 3.12 & Java 17 Docker 沙箱 |
+
+### 分层架构
 
 ```text
-前端   React 19 · TypeScript · Vite · Tailwind v4 · Monaco · React Flow
-后端   Python 3.12 · FastAPI · SQLAlchemy 2 · tree-sitter
-存储   PostgreSQL 16 + pgvector
-沙箱   Docker（Python / Java）
-模型   OpenAI 兼容网关（DeepSeek / Qwen / Ollama）
+┌──────────────────────────────────────────────────────────────────────────┐
+│ Browser（localhost:5173）                                                │
+│ React 19 · TypeScript · Tailwind v4 · Monaco · Recharts                 │
+└────────────────────────────────────┬─────────────────────────────────────┘
+                                     │ REST / JSON + SSE
+┌────────────────────────────────────▼─────────────────────────────────────┐
+│ FastAPI（localhost:8000）                                                │
+│                                                                          │
+│  API 层      workspaces / fs / index / files / chat / skills / tests     │
+│  Service 层  workspace · git · index · chat/* · checkpoint · worktree    │
+│  KB 层       tree-sitter（Python/Java）· chunking · graph · retrieval    │
+│  Agent 层    loop · tools · extensions · compaction · session · sandbox  │
+│  Memory 层   core memory.md · archival pgvector · extract · reflect      │
+│  AI 层       multi-protocol gateway · model_directory · credentials      │
+└───────────┬────────────────────────┬───────────────────────┬─────────────┘
+            │                        │                       │
+┌───────────▼──────────┐  ┌──────────▼─────────┐  ┌──────────▼─────────────┐
+│ PostgreSQL 16        │  │ Local Workspaces / │  │ Docker Sandbox         │
+│ + pgvector（5433）   │  │ Git Worktrees      │  │ （python / java 镜像） │
+└──────────────────────┘  └────────────────────┘  └────────────────────────┘
 ```
+
+### 仓库结构
+
+```text
+CodeHive/
+├── backend/            FastAPI 后端（api / services / kb / agent / memory / ai / skills / mcp）
+├── frontend/           React + TypeScript 工作台（Code Explorer / AI 侧栏 / 轨迹 / 设置）
+├── sandbox/            Python / Java 离线测试沙箱镜像定义
+├── benchmarks/         A/B/D/E/F/G 检索与 Agent 评测集、运行器与结果汇总
+├── examples/           带对照测试的示例仓库（sample-python / sample-java）
+├── docs/               核心设计文档（根级 6 份中文文档 + archive/ 归档）
+├── scripts/            一键启动、端到端验证与沙箱构建脚本
+└── docker-compose.yml  PostgreSQL 16 + pgvector 服务编排
+```
+
+---
 
 ## 快速开始
 
-一键启动 Postgres、后端与前端：
+### 一键启动（推荐）
+
+脚本会自动检查并初始化 `.env`、同步依赖、拉起 PostgreSQL 容器（映射至宿主 `5433` 端口避免与本机服务冲突），并在后端与前端就绪后自动打开 <http://127.0.0.1:5173>：
 
 ```bash
 bash scripts/start-all.sh
 ```
 
-脚本会自动创建 `.env`、在缺少依赖时安装，启动 Postgres（Docker），等待后端与前端
-就绪后打开 <http://localhost:5173>；`Ctrl+C` 会停止本次启动的后端与前端。
-
 常用参数：
 
 ```bash
-bash scripts/start-all.sh --no-open     # 不自动打开浏览器
-bash scripts/start-all.sh --install     # 强制 uv sync + npm install
-bash scripts/start-all.sh --no-docker   # 使用已有数据库，不启动 compose
-BACKEND_PORT=8001 FRONTEND_PORT=5174 bash scripts/start-all.sh   # 自定义端口
+bash scripts/start-all.sh --no-open                        # 不自动打开浏览器
+bash scripts/start-all.sh --install                        # 强制同步前后端依赖
+bash scripts/start-all.sh --no-docker                      # 复用已有 PostgreSQL 实例
+BACKEND_PORT=8001 FRONTEND_PORT=5174 bash scripts/start-all.sh  # 自定义端口
 ```
 
-首次启动后，在 Workspaces 页面选择 `examples/sample-python` 或 `examples/sample-java`，
-即可体验完整流程。健康检查：<http://127.0.0.1:8000/api/health>
+首次启动后，可在工作台直接选择内置示例 `examples/sample-python` 或 `examples/sample-java` 体验完整检索、对话与测试链路。后端健康检查：<http://127.0.0.1:8000/api/health>。
 
-## 模型配置
-
-模型配置有两种方式，**Settings → AI 模型** 里保存的配置优先于 `.env`：
-
-1. 打开任意工作区的 Settings，选择「对话模型」「向量模型」与可选的「重排序模型」的供应商，
-   填入 API Key，先点「测试连接」再保存。
-2. 或者直接编辑根目录 `.env`：
+### 手动启动
 
 ```bash
-LLM_BASE_URL=https://maas.qianwenaiapi.com/compatible-mode/v1
-LLM_API_KEY=sk-...
-LLM_MODEL=qwen3.7-plus
-EMBEDDING_PROVIDER=qwen
-EMBEDDING_MODEL=qwen3.7-text-embedding
-EMBEDDING_DIM=1024
-```
-
-说明：
-
-- 对话与向量都走 OpenAI 兼容协议，任何 `/chat/completions`、`/embeddings` 端点都能接入；Ollama 不需要 Key。
-- 需要按角色分模型时，在 `.env` 设置 `LLM_ROLE_MODELS`（JSON）；未列出的角色使用 `LLM_MODEL`。
-  例如 `{"planner":"qwen3.7-plus","coder":"qwen3.7-plus","reviewer":"qwen3.7-plus"}`。
-  Settings → AI 模型 会只读展示当前映射。
-- 向量列按 `EMBEDDING_DIM` 建表（默认 1024）。换成非 1024 维的模型需要重建数据库表并重新索引。
-- 更换向量模型后要在 Settings 里点「重建索引」，否则检索仍使用旧快照的向量。
-- 未配置 Key 时系统自动回退到启发式回答与哈希向量，功能可演示但结论质量有限。
-- 重排序只在 Settings 里配置并打开开关后生效，Key 留空时复用对话模型的 Key。
-  **千问 MaaS 聚合网关没有 `/rerank` 端点**，重排序必须选 DashScope 原生地址
-  （`https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank`）
-  或硅基流动的 OpenAI 兼容 `/rerank`。重排失败会自动降级为原顺序，不会中断检索。
-
-### 手动启动（不使用一键脚本时）
-
-```bash
+# 1. 启动 PostgreSQL 16 + pgvector
 docker compose up -d postgres
 
+# 2. 启动后端（启动时自动执行 alembic upgrade head）
 cd backend
 uv sync
 uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
-cd frontend
+# 3. 启动前端
+cd ../frontend
 npm install
 npm run dev
 ```
 
-### 测试与 CI
-
-```bash
-cd backend && uv run pytest -q                 # 后端测试
-cd frontend && npm run typecheck && npm run test && npm run test:e2e && npm run build
-python scripts/verify_all.py                   # 端到端检查，需要后端与数据库在运行
-```
-
-GitHub Actions（`.github/workflows/ci.yml`）在 push / PR 时跑后端 pytest 与前端
-typecheck、Vitest、Playwright、构建；CI 自带 pgvector 服务容器，不需要本地环境。
-Vitest 覆盖 Markdown 安全渲染、弹窗、SCM 面板和上下文用量；Playwright 在真实浏览器里
-跑工作台、设置、AI 面板与历史（API 用 route mock，不依赖后端）。
-
-### 容器化部署（可选）
+### 容器化整套部署（可选）
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.app.yml up -d --build
 ```
 
-- 前端：http://localhost:8080（nginx 反代 `/api` 到 backend，SSE 不缓冲）
-- 后端：http://localhost:8000
-- 工作区根目录挂载在容器内 `/workspaces`；`examples/` 只读挂载
-- 需要在容器里接入本地项目时，往 `docker-compose.app.yml` 增加 bind mount
+- 前端入口：<http://localhost:8080>（Nginx 反代 `/api` 且关闭 SSE 缓冲）
+- 后端端口：<http://localhost:8000>
+- 如需接入更多宿主目录，可在 `docker-compose.app.yml` 中追加 bind mount。
 
-### API Token（可选）
+---
 
-默认不需要登录。要把服务暴露到局域网/容器时，在根目录 `.env` 里设置：
+## 模型与环境配置
 
-```env
-API_TOKEN=一串足够长的随机字符串
-```
+### 1. 通过前端界面配置（推荐，优先级高于 `.env`）
+打开任意工作区右下角或左侧边栏的 **设置 → 模型与服务**：
+- 选择或新增对话模型套餐、配置向量模型（Embedding）与可选重排序模型（Rerank）；
+- 支持一键「测试连接」后持久化，支持在输入框左下角直接热刷新模型并切换思考强度。
 
-之后所有 `/api` 请求需要带 `Authorization: Bearer <token>` 或 `X-API-Token`（`/api/health`
-与文档除外）。浏览器令牌存在 localStorage，可在「设置 → 通用 → API Token」填写；
-没有令牌时接口返回 401，前端会弹窗要求输入。
-
-### 数据库迁移（Alembic）
-
-```bash
-cd backend
-uv run alembic upgrade head        # 手动升级到最新结构
-uv run alembic revision --autogenerate -m "改动说明"
-```
-
-后端启动时会自动执行 `alembic upgrade head`：空库直接建全套；已有库按 `alembic_version`
-升级；没有版本号的老库会先 stamp 基线（缺少 `messages.steps` 时还会补后续迁移）。
-基线包含 pgvector 扩展与 HNSW 索引；HNSW 由原生 SQL 创建，`alembic check` 会通过
-`include_object` 跳过它。
-
-### 添加工作区
-
-1. 点击 “Connect workspace”
-2. 选择 “本地项目”，浏览 `WORKSPACE_ROOTS` 下的目录；或选择 “克隆 Git 仓库”
-3. 接入后自动排队索引
-4. 打开 Code Explorer / AI Workspace / Agent Runs / Test Lab
-
-`WORKSPACE_ROOTS` 是后端允许浏览的根目录白名单，仓库内的 `examples/` 会自动加入。
-
-## 跑实验
-
-评测流水线在 `benchmarks/`，只依赖 Python 标准库，通过运行中的后端 HTTP API 执行；
-指标定义、数据集格式与首轮结果见 [docs/评测与证据.md](docs/评测与证据.md) 第 12 节。
-
-前置条件：
-
-1. PostgreSQL（5433）与后端（127.0.0.1:8000）已启动；
-2. 目标工作区已注册，且索引状态为 `completed`；
-3. 向量模型已配置（Settings → AI 模型，或 `.env`），可用
-   `curl http://127.0.0.1:8000/api/ai/config` 检查。
-
-A：检索与代码定位（`vector` / `hybrid` / `keyword` 三种模式，默认 `vector`）：
-
-```bash
-python benchmarks/runner.py retrieval --variant vector --label 2026-10-28-A-vector-demo --final
-```
-
-```bash
-python benchmarks/runner.py retrieval --workspace examples/sample-java --variant hybrid --label 2026-10-28-A-hybrid-single-demo
-```
-
-A + 重排序（需要先在 Settings → AI 模型 → 重排序模型 里配置并打开开关）：
-
-```bash
-python benchmarks/runner.py retrieval --variant vector --rerank --label 2026-10-28-A-vector-rerank-demo --final
-```
-
-`--workspace` 可以省略，runner 会按 `benchmarks/datasets/retrieval.json` 里的
-`workspace` 字段自动解析多个工作区（默认 30 题覆盖 sample-python / sample-java / CodeHive 自身）；
-`--top-k` 默认 10。向量召回的 SQL 只按 cosine distance 排序（保住 HNSW
-top-k 索引扫描），同分结果在 Python 侧按 `md5(chunk.content)` 稳定排序——
-这个并列键与文件路径无关，重复运行结果一致，也不会把 `app/` 排在 `tests/`
-前面而抬高指标。
-`--final` 会把该 run 在 `benchmarks/results/summary.csv` 里标为论文口径（默认 `audit`）。
-
-论文口径的 label 是 `2026-10-28-A-{vector,hybrid,keyword}-v02`、
-`2026-10-28-A-vector-rerank-v02` 与 `2026-10-28-E-analysis-python-tiebreak`，
-见 docs/09 第 12.5、13 节；复跑请换新 label，避免覆盖已有结果。
-
-E：端到端分析任务：
-
-```bash
-# E v0.3：真实改码任务，三臂对照（auto 自动批准 plan/diff，跑完自动还原工作区）
-python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json --agent-mode single --label 2026-10-29-E-single-demo --final
-python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json --agent-mode multi --reviewer off --label 2026-10-29-E-multi-noreview-demo --final
-python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json --agent-mode multi --reviewer on --label 2026-10-29-E-multi-demo --final
-python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json --agent-mode supervisor --label 2026-10-29-E-supervisor-demo --final
-```
-
-`--approve auto|manual` 控制是否自动批准 plan / diff gate；`--reviewer on|off` 对应
-AB-3 的「有/无 Reviewer」两臂；`--agent-mode supervisor` 走主 Agent + 按需委派子 Agent
-的工具调用循环（工具调用 / 委派次数会写进结果 CSV）。agent 实验只允许 `examples/*`，runner 会拒绝仓库根；
-每题开始与结束都会检查并还原工作区。
-
-跑完后在同目录 `agent_review.csv` 里按 [benchmarks/rubrics/agent_rubric.md](benchmarks/rubrics/agent_rubric.md)
-打分（四个维度，分数不能留空），再运行：
-
-```bash
-python benchmarks/score.py benchmarks/results/2026-10-28-E-multi-demo
-```
-
-分数没填完会直接报错；`--review` 可以指向另一份已填好的 CSV，方便先做副本演练。
-
-产物：
-
-- `benchmarks/results/<run_label>/`：逐题 / 逐任务明细、汇总 CSV 与可直接贴进论文的 Markdown；
-- `benchmarks/results/summary.csv`：跨 run 汇总，按 `(suite, run_label)` 覆盖；
-- `benchmark_runs` 表新增一行（suite=`A`/`E`），记录 `run_label`、`index_job_id`、模型与指标。
-
-## 目录结构
-
-```text
-CodeHive/
-├── backend/        FastAPI 后端
-├── frontend/       React 前端
-├── sandbox/        Python / Java 沙箱镜像
-├── benchmarks/     评测数据集与结果
-├── examples/       示例项目
-├── docs/           设计文档（从 文档索引.md 开始读）
-├── scripts/        启动 / 初始化脚本
-└── docker-compose.yml
-```
-
-## 配置
-
-复制 `.env.example` 为 `.env`，按需修改：
+### 2. 通过根目录 `.env` 配置
+复制 `.env.example` 为 `.env` 后按需修改：
 
 ```env
 DATABASE_URL=postgresql+asyncpg://codehive:codehive@localhost:5433/codehive
-WORKSPACE_ROOTS=D:/Develop;D:/Code;D:/Projects
+WORKSPACE_ROOTS=D:/Develop;D:/Projects   # 允许访问的工作区根目录，留空时支持通过弹窗管理信任根目录
 WORKSPACE_MODE=local
-EMBEDDING_PROVIDER=hash
-LLM_API_KEY=
+WORKSPACE_EXEC_CONFIG=deny               # 仓库内置 hooks/mcp/skills 默认隔离，trusted 后放行
+
+LLM_BASE_URL=https://api.deepseek.com/v1
+LLM_API_KEY=sk-...
+LLM_MODEL=deepseek-chat
+EMBEDDING_PROVIDER=hash                  # 离线开发默认 hash，正式语义检索可切 openai/qwen 等
+EMBEDDING_DIM=1024                       # 更换非 1024 维模型需重建表并重新索引
+
+MEMORY_V2_ENABLED=true
+MEMORY_AUTO_EXTRACT_ENABLED=true
+SANDBOX_MODE=subprocess                  # 本地默认 subprocess；隔离演示可设为 docker
+API_TOKEN=                               # 暴露至局域网时务必设置强随机 Token
 ```
 
-> Compose 将 PostgreSQL 映射到 **5433**，避免和本机已有服务冲突。
+> 说明：更换向量模型后请在设置中执行「重建索引」；若开启 `API_TOKEN`，前端会在遇到 `401` 时弹窗引导输入并在本机保存凭证。
 
-`EMBEDDING_PROVIDER=hash` 是开发用的确定性向量，不需要网络；正式评测切 `openai` 并配置 `bge-m3`。
+---
 
-`MEMORY_V2_ENABLED` / `MEMORY_AUTO_EXTRACT_ENABLED` 控制分层记忆；默认开启，
-出问题可关闭回退到纯 `memory.md`。
+## 测试与评测
 
-## 文档
+### 自动化测试与构建
 
-从 [docs/文档索引.md](docs/文档索引.md) 开始。全部文档只有 6 份中文名文件（含索引）：
+```bash
+# 后端单元测试
+cd backend && uv run pytest -q
 
-- [系统设计说明](docs/系统设计.md)：产品定位、总体架构、工作区与执行根、代码知识库、Coding Agent、上下文工程、分层记忆、Harness v2、执行安全、前端、数据模型、API、配置与边界
-- [评测与证据](docs/评测与证据.md)：评测方案 + E 组 Rubric 人工抽查
-- [交付、计划与答辩](docs/交付与答辩.md)：开发路线、风险清单、剩余工作、答辩脚本、演示检查清单
-- [开发与运维日志](docs/开发日志.md)
-- [外部调研](docs/外部调研.md)：ThinkRail 工作台、Superpowers 方法论、代码图谱借鉴、DSH 架构对齐
+# 前端类型检查、单测、E2E、代码规范与生产构建
+cd frontend && npm run typecheck && npm run test && npm run test:e2e && npm run lint && npm run build
 
-Harness v2 的切片实现与验证记录（原 `docs/26–32`）已移出工作区，仅保留在 git 历史中；其中 H4–H7 未接线内核（GraphCompiler/RunEngine/Assembly/Benchmark v2）也已从代码中裁剪。需要追溯时用 `git log --all -- docs/32-harness-v2-completion-audit.md` 找回。
+# 全链路端到端校验（需后端与数据库已运行）
+python scripts/verify_all.py
+```
 
-## 示例项目
+### 内置示例仓库
 
-| 项目 | 语言 | 内容 | 测试 |
+| 示例目录 | 语言 | 内容 | 自带测试 |
 |---|---|---|---|
-| `examples/sample-python` | Python 3.11+ | 订单服务、折扣策略、内存仓储 | `pytest`（14 passed） |
-| `examples/sample-java` | Java 17+ | 订单服务、接口 / 实现、JUnit 5 | `mvn test`（13 passed） |
+| `examples/sample-python` | Python 3.11+ | 订单服务、折扣策略与内存仓储 | `pytest`（14 passed） |
+| `examples/sample-java` | Java 17+ | 订单服务、接口/实现与 JUnit 5 | `mvn test`（13 passed） |
 
-两个示例都刻意保留了一个并发 ID 缺陷和一个库存补偿缺陷，用于演示影响分析。
+两个示例仓库中均保留了受控缺陷，用于演示符号图影响分析与多步修复流程。
 
-## 当前状态
+### 实验评测（`benchmarks/`）
 
-已实现：工作区接入（本地 / Git 克隆）、Python / Java AST 索引、符号图与三态关系解析、
-检索（默认纯向量，可切混合 / 关键词）与可选的 DashScope / BGE 重排序、带引用问答、
-**强单 Agent + 只读子代理**（explore_code / LSP / 测试 / 失败自愈）、读前锁与四级编辑容错、
-**写前 Checkpoint 与 diff 审批**（未审批不落盘）、**测试生成**（为符号生成 pytest / JUnit
-测试并在临时副本里执行）、**影响分析与受影响测试推荐**（沿符号图有界遍历，返回上下游与未解析边）、
-**上下文工程**（静态前缀、记忆注入、55%/75% 水位线、跨轮压缩、子代理卸载）、
-Harness v2 的 Ledger / Projection / ToolPipeline 能力、
-A/B/D/E/F/G 评测流水线（`benchmarks/`）、完整前端工作台
-（Workspaces / Code Explorer / AI 侧栏 / Run Detail / Metrics / Settings）。
-界面提供 GitHub 风格的深色 / 浅色双主题，默认跟随系统外观，可在顶栏按钮或
-Settings → Appearance 中切换。
+`benchmarks/` 仅依赖 Python 标准库调用后端 API 复现检索与改码对照实验（详尽口径与数据见 [docs/评测与证据.md](docs/评测与证据.md)）：
 
-沙箱的 subprocess 与 Docker 两种模式均已验证：Python 示例 14 passed，Java 示例
-13 passed（Docker 内离线 Maven，复用预热命名卷）。本地开发默认 subprocess；答辩前在
-`.env` 设 `SANDBOX_MODE=docker` 即可切换到隔离模式。
+```bash
+# A 组：检索对比（vector / hybrid / keyword，可选 --rerank）
+python benchmarks/runner.py retrieval --variant vector --label 2026-10-28-A-vector-demo --final
 
-实验（16 道真实改码任务，四臂）：单 Agent 0.75、固定流水线无 Reviewer 0.9375、
-固定流水线带 Reviewer 0.875、supervisor 0.8125；supervisor 的 tokens 是单 Agent 的
-3.9 倍。结论是「固定分工足够、自适应委派当前不划算」，详见 `docs/评测与证据.md`
-第 16 节，包括负面结果与失败分类。
+# E 组：真实改码任务对比（single / multi / supervisor，跑完自动还原示例工作区）
+python benchmarks/runner.py agent --tasks benchmarks/datasets/agent_tasks.json --agent-mode multi --reviewer off --label 2026-10-29-E-multi-noreview-demo --final
+```
 
-Harness v2 的切片记录与完成度审计（原 `docs/26–32`）已移出工作区；H4–H7 未接线内核（GraphCompiler/RunEngine/Assembly/Benchmark v2）已从代码裁剪，保留的是契约、Ledger/Projection、ToolPipeline、Sandbox 与只读 API。原审计中的 23/23 退出条件属于历史口径。Coding Agent 与上下文工程见 [系统设计说明](docs/系统设计.md)。
+在 16 道真实改码任务四臂对照实验中：单 Agent 为 `0.75`、固定流水线无 Reviewer 为 `0.9375`、固定流水线带 Reviewer 为 `0.875`、`supervisor` 模式为 `0.8125`（Token 消耗约为单 Agent 的 3.9 倍），验证了**确定性流水线 + 受控只读子代理**在工程性价比上的优势。
 
-尚未实现：主链路没有已知的 v1 阻断项；明确边界包括 ZIP 工作区上传、全量 ToolPipeline 收编、多 worker 审批/命令幂等等（类型化 DAG 执行器已裁剪），详见 [系统设计说明 §14](docs/系统设计.md#14-已知边界与规划)。
+---
 
-## 许可
+## 文档导航
 
-毕设项目，暂未指定开源许可证。
+从 [docs/文档索引.md](docs/文档索引.md) 开始阅读。`docs/` 根目录精简保留 6 份核心中文文档，阶段演进与审计清单归档于 `docs/archive/`：
+
+| 文档 | 说明 |
+|---|---|
+| [docs/文档索引.md](docs/文档索引.md) | 文档总地图、模块当前状态与最新前后端代码导航 |
+| [docs/系统设计.md](docs/系统设计.md) | 核心系统设计说明：总体架构、代码知识库、Agent 内核、上下文与记忆、安全模型、API 与边界 |
+| [docs/评测与证据.md](docs/评测与证据.md) | 评测数据集定义、实验结果汇总与 Rubric 人工抽查清单 |
+| [docs/交付与答辩.md](docs/交付与答辩.md) | 开发路线、风险评估、剩余边界与答辩演示脚本/检查清单 |
+| [docs/开发日志.md](docs/开发日志.md) | 开发与运维过程中典型问题、根因及修复记录 |
+| [docs/外部调研.md](docs/外部调研.md) | ThinkRail、Superpowers、代码图谱及 DSH 架构借鉴分析 |
+| [docs/archive/README.md](docs/archive/README.md) | 已收口的演进清单、重构基线与全栈安全审计归档 |
+
+---
+
+## 已知边界与许可
+
+- **已知边界**：详见 [docs/系统设计.md §14](docs/系统设计.md#14-已知边界与规划) 与 [docs/交付与答辩.md](docs/交付与答辩.md)（如 ZIP 上传工作区未开放、多语言 AST 当前重点支持 Python 与 Java 等）。
+- **许可说明**：毕业设计 / 研究型工程项目，暂未指定开源许可证。
