@@ -4,7 +4,6 @@ import {
   Download,
   ImagePlus,
   ListTodo,
-  MessageSquareShare,
   Paperclip,
   ShieldCheck,
   Sparkles,
@@ -33,24 +32,35 @@ export type AddMenuAction =
   | "export"
   | "context";
 
+type MenuScope = "plus" | "slash";
+
+interface AddMenuItemDef {
+  id: AddMenuAction;
+  labelKey: string;
+  hintKey: string;
+  icon: typeof Paperclip;
+  /** 限定出现的触发入口；缺省表示 `+` 与 `/` 均展示。 */
+  scopes?: readonly MenuScope[];
+}
+
 export const GROUPS: {
   labelKey: string;
-  items: { id: AddMenuAction; labelKey: string; hintKey: string; icon: typeof Paperclip }[];
+  items: AddMenuItemDef[];
 }[] = [
   {
     labelKey: "chat.add.group.add",
     items: [
       { id: "file", labelKey: "chat.add.file", hintKey: "chat.add.fileHint", icon: Paperclip },
-      { id: "image", labelKey: "chat.add.image", hintKey: "chat.add.imageHint", icon: ImagePlus },
+      {
+        id: "image",
+        labelKey: "chat.add.image",
+        hintKey: "chat.add.imageHint",
+        icon: ImagePlus,
+        scopes: ["plus"],
+      },
       { id: "plan", labelKey: "chat.add.plan", hintKey: "chat.add.planHint", icon: ListTodo },
       { id: "goal", labelKey: "chat.add.goal", hintKey: "chat.add.goalHint", icon: Target },
       { id: "todos", labelKey: "chat.add.todos", hintKey: "chat.add.todosHint", icon: ListTodo },
-      {
-        id: "feedback",
-        labelKey: "chat.add.feedback",
-        hintKey: "chat.add.feedbackHint",
-        icon: MessageSquareShare,
-      },
     ],
   },
   {
@@ -126,6 +136,7 @@ export function getVisibleMenuItems(
 
   for (const group of groups) {
     for (const item of group.items) {
+      if (item.scopes && !item.scopes.includes(scope)) continue;
       const name = COMMAND_NAMES[item.id];
       const match =
         !needle ||
@@ -221,6 +232,7 @@ export function AddMenu({
     .map((group) => ({
       ...group,
       items: group.items.filter((item) => {
+        if (item.scopes && !item.scopes.includes(scope)) return false;
         if (!needle) return true;
         const name = COMMAND_NAMES[item.id];
         return name.includes(needle) || t(item.labelKey).toLowerCase().includes(needle);
@@ -286,7 +298,10 @@ export function AddMenu({
                 <span className="shrink-0 font-mono text-micro text-slate-500">
                   /{COMMAND_NAMES[item.id]}
                 </span>
-                <span className="ml-auto min-w-0 pl-3 text-right text-micro leading-snug text-slate-500">
+                <span
+                  title={t(item.hintKey)}
+                  className="ml-auto min-w-0 truncate pl-3 text-right text-micro text-slate-500"
+                >
                   {t(item.hintKey)}
                 </span>
               </button>
@@ -325,7 +340,10 @@ export function AddMenu({
                 <span className={cn("shrink-0 text-ui", isSelected ? "font-medium text-slate-100" : "text-slate-300")}>
                   /{skill.name}
                 </span>
-                <span className="ml-auto min-w-0 pl-3 text-right text-micro leading-snug text-slate-500">
+                <span
+                  title={skill.description ?? ""}
+                  className="ml-auto min-w-0 truncate pl-3 text-right text-micro text-slate-500"
+                >
                   {skill.description ?? ""}
                 </span>
               </button>

@@ -47,6 +47,11 @@ import { ConversationTrajectoryView } from "./trajectory/ConversationTrajectoryV
 const NEW_DRAFT_KEY = "__new__";
 const CHAT_READ_KEY = "codehive-chat-read";
 
+/** 选中斜杠命令或技能胶囊后，清掉输入框开头残留的 `/xxx` 触发词。 */
+export function stripLeadingSlash(value: string): string {
+  return value.replace(/^\/[\w-]*\s?/, "");
+}
+
 function readReadMap(): Record<string, string> {
   if (typeof window === "undefined") return {};
   try {
@@ -148,18 +153,21 @@ export function AiPanel({
   // 选中菜单项或斜杠命令项：激活对应胶囊模式（无需常驻多余按钮）
   const insertCommand = (action: AddMenuAction) => {
     if (action === "plan") {
+      setInput((prev) => stripLeadingSlash(prev));
       setMenu(null);
       setComposerMode({ type: "plan" });
       requestAnimationFrame(() => composerRef.current?.focus());
       return;
     }
     if (action === "goal") {
+      setInput((prev) => stripLeadingSlash(prev));
       setMenu(null);
       setComposerMode({ type: "goal" });
       requestAnimationFrame(() => composerRef.current?.focus());
       return;
     }
     if (action === "todos") {
+      setInput((prev) => stripLeadingSlash(prev));
       setMenu(null);
       setPlanOpen((v) => !v);
       return;
@@ -282,7 +290,10 @@ export function AiPanel({
       return;
     }
     if (action === "file") {
-      setInput((prev) => (prev ? (prev.endsWith(" ") ? `${prev}@` : `${prev} @`) : "@"));
+      setInput((prev) => {
+        const cleaned = stripLeadingSlash(prev);
+        return cleaned ? (cleaned.endsWith(" ") ? `${cleaned}@` : `${cleaned} @`) : "@";
+      });
       setMenu({ kind: "file", query: "" });
       requestAnimationFrame(() => {
         const el = composerRef.current;
@@ -1063,6 +1074,7 @@ export function AiPanel({
   };
 
   const pickSkill = (name: string) => {
+    setInput((prev) => stripLeadingSlash(prev));
     setMenu(null);
     setComposerMode({ type: "skill", name });
     requestAnimationFrame(() => composerRef.current?.focus());
