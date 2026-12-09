@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 MAX_SKILL_CHARS = 20_000
 MAX_SKILL_FILE_BYTES = 256 * 1024
 _SPLIT_RE = re.compile(r"[,\s]+")
+_BLOCK_SCALAR_RE = re.compile(r"^[>|][+-]?\d*$")
+_LIST_ITEM_RE = re.compile(r"^\s*-\s+(.+)$")
 SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 RESERVED_BUILTIN_COMMANDS = frozenset(
     {"plan", "计划", "memory", "remember", "pkg", "reload", "skill"}
@@ -86,40 +88,131 @@ def _skill_roots(workspace_root: Path) -> list[tuple[Path, str]]:
     return roots
 
 
-def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
-    cleaned_text = text.lstrip("\ufeff")
-    if not cleaned_text.startswith("---"):
-        return {}, cleaned_text
-    lines = cleaned_text.splitlines()
+def _parse_frontmatter_yaml(frontmatter_text: str) -> dict[str, str] | None:
+    """优先使用 PyYAML 解析标准 frontmatter，失败时交由兜底解析器处理。"""
+    if not frontmatter_text.strip():
+        return {}
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except ImportError:
+        return None
+    try:
+        loaded = yaml.safe_load(frontmatter_text)
+    except yaml.YAMLError:
+        return None
+    if loaded is None:
+        return {}
+    if not isinstance(loaded, dict):
+        return None
+    meta: dict[str, str] = {}
+    for key, val in loaded.items():
+        norm_key = str(key).strip()
+        if not norm_key or val is None or isinstance(val, dict):
+            continue
+        if isinstance(val, str):
+            meta[norm_key] = val.strip()
+        elif isinstance(val, list):
+            parts = [str(item).strip() for item in val if item is not None and str(item).strip()]
+            meta[norm_key] = ", ".join(parts)
+        elif isinstance(val, (bool, int, float)):
+            meta[norm_key] = str(val)
+    return meta
+
+
+def _fold_block_lines(raw_lines: list[str], *, folded: bool) -> str:
+    """去除公共缩进，按 YAML 折叠（`>`）或字面（`|`）模式拼接块标量文本。"""
+    non_empty_indents = [len(line) - len(line.lstrip()) for line in raw_lines if line.strip()]
+    min_indent = min(non_empty_indents, default=0)
+    normalized = [line[min_indent:] if line.strip() else "" for line in raw_lines]
+    while normalized and not normalized[0]:
+        normalized.pop(0)
+    while normalized and not normalized[-1]:
+        normalized.pop()
+    if not normalized:
+        return ""
+    if not folded:
+        return "\n".join(normalized).strip()
+
+    paragraphs: list[str] = []
+    current: list[str] = []
+    for line in normalized:
+        if not line.strip():
+            if current:
+                paragraphs.append(" ".join(current))
+                current = []
+        else:
+            current.append(line.strip())
+    if current:
+        paragraphs.append(" ".join(current))
+    return "\n".join(paragraphs).strip()
+
+
+def _parse_frontmatter_fallback(frontmatter_lines: list[str]) -> dict[str, str]:
+    """当 PyYAML 遇到非标准语法报错时的增强兜底解析器（支持块标量与顶层键值）。"""
     meta: dict[str, str] = {}
     list_items: dict[str, list[str]] = {}
     last_key: str | None = None
+    index = 0
+    total = len(frontmatter_lines)
+    while index < total:
+        line = frontmatter_lines[index]
+        if last_key is not None:
+            list_match = _LIST_ITEM_RE.match(line)
+            if list_match:
+                item_val = list_match.group(1).strip().strip('"').strip("'")
+                if item_val:
+                    list_items.setdefault(last_key, []).append(item_val)
+                index += 1
+                continue
+        if line and not line[0].isspace() and ":" in line:
+            key, raw_value = line.split(":", 1)
+            norm_key = key.strip()
+            val_trimmed = raw_value.strip()
+            if _BLOCK_SCALAR_RE.match(val_trimmed):
+                block_lines: list[str] = []
+                next_idx = index + 1
+                while next_idx < total:
+                    sub = frontmatter_lines[next_idx]
+                    if not sub.strip() or sub[0].isspace():
+                        block_lines.append(sub)
+                        next_idx += 1
+                    else:
+                        break
+                meta[norm_key] = _fold_block_lines(
+                    block_lines, folded=val_trimmed.startswith(">")
+                )
+                last_key = None
+                index = next_idx
+                continue
+            last_key = norm_key
+            meta[norm_key] = val_trimmed.strip('"').strip("'")
+        elif line.strip() and not line[0].isspace():
+            last_key = None
+        index += 1
+    for key, vals in list_items.items():
+        if vals:
+            existing = meta.get(key, "").strip()
+            joined = ", ".join(vals)
+            meta[key] = f"{existing}, {joined}".strip(", ") if existing else joined
+    return meta
+
+
+def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
+    cleaned_text = text.lstrip("\ufeff")
+    lines = cleaned_text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}, cleaned_text
     end = None
     for index in range(1, len(lines)):
-        line = lines[index]
-        if line.strip() == "---":
+        if lines[index].strip() == "---":
             end = index
             break
-        if last_key is not None and re.match(r"^\s*-\s+(.+)$", line):
-            item_val = re.match(r"^\s*-\s+(.+)$", line).group(1).strip().strip('"').strip("'")  # type: ignore[union-attr]
-            if item_val:
-                list_items.setdefault(last_key, []).append(item_val)
-            continue
-        if ":" in line:
-            key, value = line.split(":", 1)
-            norm_key = key.strip()
-            last_key = norm_key
-            norm_val = value.strip().strip('"').strip("'")
-            meta[norm_key] = norm_val
-        elif line.strip():
-            last_key = None
-    for k, vals in list_items.items():
-        if vals:
-            existing = meta.get(k, "").strip()
-            joined = ", ".join(vals)
-            meta[k] = f"{existing}, {joined}".strip(", ") if existing else joined
     if end is None:
         return {}, cleaned_text
+    fm_lines = lines[1:end]
+    meta = _parse_frontmatter_yaml("\n".join(fm_lines))
+    if meta is None:
+        meta = _parse_frontmatter_fallback(fm_lines)
     return meta, "\n".join(lines[end + 1 :]).strip()
 
 

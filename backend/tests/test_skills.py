@@ -16,6 +16,8 @@ from app.skills.commands import (
     substitute_arguments,
 )
 from app.skills.registry import (
+    _parse_frontmatter,
+    _parse_frontmatter_fallback,
     delete_project_skill,
     discover_skills,
     find_skill,
@@ -211,3 +213,84 @@ def test_delete_project_skill_removes_directory(tmp_path: Path) -> None:
 def test_delete_project_skill_rejects_bad_name(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         delete_project_skill(tmp_path, "../escape")
+
+
+def test_discovers_yaml_block_scalar_and_nested_metadata_descriptions(tmp_path: Path) -> None:
+    """支持 `>` / `>-` / `|` / `|-` 多行块标量及嵌套 metadata，不再截断为 `>`。"""
+    skills_dir = tmp_path / ".codehive" / "skills"
+    (skills_dir / "agent-reach").mkdir(parents=True)
+    (skills_dir / "agent-reach" / "SKILL.md").write_text(
+        "---\n"
+        "name: agent-reach\n"
+        "description: >\n"
+        "  只读读取各平台内容：搜索、读帖、看评论。\n"
+        "  Use when 用户贴出链接。\n"
+        "metadata:\n"
+        "  homepage: https://example.com\n"
+        '  version: "1.6.1"\n'
+        "---\n\n"
+        "# Body\n",
+        encoding="utf-8",
+    )
+    (skills_dir / "orca-cli").mkdir(parents=True)
+    (skills_dir / "orca-cli" / "SKILL.md").write_text(
+        "---\n"
+        "name: orca-cli\n"
+        "description: >-\n"
+        "  Operate Orca-managed worktrees,\n"
+        "  terminals, and browser.\n"
+        "---\n\n"
+        "# Body\n",
+        encoding="utf-8",
+    )
+    (skills_dir / "literal-skill").mkdir(parents=True)
+    (skills_dir / "literal-skill" / "SKILL.md").write_text(
+        "---\n"
+        "name: literal-skill\n"
+        "description: |-\n"
+        "  第一行\n"
+        "  第二行\n"
+        "allowed-tools:\n"
+        "  - Read\n"
+        "  - Grep\n"
+        "---\n\n"
+        "# Body\n",
+        encoding="utf-8",
+    )
+
+    found = {
+        skill.name: skill for skill in discover_skills(tmp_path) if skill.source == "project"
+    }
+    assert found["agent-reach"].description == "只读读取各平台内容：搜索、读帖、看评论。 Use when 用户贴出链接。"
+    assert found["orca-cli"].description == "Operate Orca-managed worktrees, terminals, and browser."
+    assert found["literal-skill"].description == "第一行\n第二行"
+    assert found["literal-skill"].allowed_tools == ["Read", "Grep"]
+
+
+def test_parse_frontmatter_fallback_handles_unquoted_colon_and_block_scalars() -> None:
+    """含未转义冒号导致 YAML 报错时，兜底解析器仍能正确解析键值与 `>-` 多行描述。"""
+    raw = (
+        "---\n"
+        "name: bad-yaml-skill\n"
+        "description: >-\n"
+        "  第一段：带英文冒号: 也能解析。\n"
+        "  继续同一段。\n"
+        "note: 含有: 未引号冒号\n"
+        "metadata:\n"
+        "  note: nested should not override\n"
+        "allowed-tools:\n"
+        "  - Read\n"
+        "  - Grep\n"
+        "---\n\n"
+        "正文内容\n"
+    )
+    meta, body = _parse_frontmatter(raw)
+    assert meta["name"] == "bad-yaml-skill"
+    assert meta["description"] == "第一段：带英文冒号: 也能解析。 继续同一段。"
+    assert meta["note"] == "含有: 未引号冒号"
+    assert "Read" in meta["allowed-tools"] and "Grep" in meta["allowed-tools"]
+    assert body == "正文内容"
+
+    fallback_meta = _parse_frontmatter_fallback(raw.splitlines()[1:-2])
+    assert fallback_meta["description"] == "第一段：带英文冒号: 也能解析。 继续同一段。"
+    assert fallback_meta["note"] == "含有: 未引号冒号"
