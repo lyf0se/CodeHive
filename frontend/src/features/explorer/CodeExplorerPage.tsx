@@ -673,8 +673,8 @@ export default function CodeExplorerPage() {
                   <ArrowUpRight className="h-4 w-4 shrink-0 text-accent transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                 </button>
 
-                {/* 快捷入口：一行键位提示，用分隔符区隔，不占卡片 */}
-                <div className="mt-4 flex flex-wrap items-center gap-x-1 gap-y-2">
+                {/* 快捷入口：基于容器宽度三列等分铺满整行（窄屏自动回落单列），与主行动卡片左右对齐 */}
+                <div className="mt-4 grid grid-cols-1 gap-2 @[560px]:grid-cols-3">
                   {[
                     {
                       icon: FolderOpen,
@@ -699,11 +699,15 @@ export default function CodeExplorerPage() {
                       key={item.label}
                       type="button"
                       onClick={item.onClick}
-                      className="pressable flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-[var(--surface-hover)] hover:text-slate-200"
+                      className="pressable group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-line/80 bg-[var(--surface-panel)] px-3 py-2 text-left transition-colors duration-150 hover:border-line hover:bg-[var(--surface-hover)] hover:text-slate-200"
                     >
-                      <item.icon className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                      <span className="text-meta text-slate-400">{item.label}</span>
-                      <span className="shrink-0 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-micro text-slate-500">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <item.icon className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-colors duration-150 group-hover:text-slate-300" />
+                        <span className="truncate text-meta text-slate-400 group-hover:text-slate-200">
+                          {item.label}
+                        </span>
+                      </span>
+                      <span className="shrink-0 rounded border border-line bg-[var(--surface-raised)] px-1.5 py-0.5 font-mono text-micro text-slate-500">
                         {item.keys}
                       </span>
                     </button>
