@@ -10,6 +10,7 @@ import {
   Workflow,
 } from "lucide-react";
 
+import agentMascot3d from "@/assets/agent-mascot-3d.png";
 import { useI18n } from "@/i18n";
 import type { Citation } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -101,14 +102,16 @@ export function MessageList({
         !interaction ? (
           <div className="flex h-full flex-col justify-center gap-8">
             {/*
-              工作区身份：与主区同一套杂志式排版 —— 琥珀实底图标是唯一的
-              重量级元素，标题收紧字距，状态事实用小号等宽字排在下方。
+              工作区身份：透明底 3D 琥珀金工蜂智能体作为右侧面板视觉主角，
+              标题收紧字距，状态事实用小号等宽字排在下方。
             */}
             <div>
-              <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent text-[var(--accent-on-solid)]">
-                <Sparkles className="h-4 w-4" />
-              </span>
-              <div className="mt-4 truncate text-[20px] leading-[1.2] font-semibold tracking-[-0.025em] text-slate-100">
+              <img
+                src={agentMascot3d}
+                alt="CodeHive Agent"
+                className="h-14 w-14 select-none object-contain drop-shadow-[0_6px_14px_rgba(154,95,12,0.18)]"
+              />
+              <div className="mt-3 truncate text-[20px] leading-[1.2] font-semibold tracking-[-0.025em] text-slate-100">
                 {home.workspaceName ?? t("panel.assistant")}
               </div>
               <div className="mt-1 truncate text-meta text-slate-500">

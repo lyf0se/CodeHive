@@ -13,7 +13,6 @@ import {
   RefreshCw,
   Save,
   Send,
-  Sparkles,
   Terminal,
   Trash2,
   X,
@@ -22,6 +21,7 @@ import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { useWorkspaceContext } from "@/app/context";
+import { AgentAvatar } from "@/components/layout/AgentAvatar";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Markdown } from "@/components/ui/Markdown";
@@ -659,8 +659,8 @@ export default function CodeExplorerPage() {
                   onClick={() => openAi?.()}
                   className="group lift-on-hover flex w-full cursor-pointer items-center gap-4 rounded-xl border border-accent/25 bg-[var(--surface-selected)] px-5 py-4 text-left hover:border-accent/45 hover:bg-[var(--surface-selected-hover)]"
                 >
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent text-[var(--accent-on-solid)]">
-                    <Sparkles className="h-[18px] w-[18px]" />
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-[var(--surface-raised)] shadow-[0_2px_8px_-3px_rgba(0,0,0,0.12)]">
+                    <AgentAvatar size={36} />
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block text-[14px] font-semibold tracking-[-0.01em] text-slate-100">
