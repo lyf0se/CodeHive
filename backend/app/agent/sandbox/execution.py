@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Literal, Sequence
 
 from app.core.config import settings
+from app.core.sandbox_settings import get_effective_sandbox_mode
 from app.core.security import (
     PathEscapeError,
     find_sensitive_read_argument,
@@ -844,7 +845,7 @@ class ExecutionService:
         docker_provider: SandboxProvider | None = None,
         subprocess_provider: SandboxProvider | None = None,
     ) -> None:
-        self._mode = (sandbox_mode or settings.sandbox_mode or "subprocess").lower()
+        self._explicit_mode = sandbox_mode.strip().lower() if sandbox_mode else None
         self._docker = docker_provider or DockerSandbox(
             docker_bin="docker",
             image=settings.sandbox_python_image,
@@ -853,7 +854,17 @@ class ExecutionService:
 
     @property
     def sandbox_mode(self) -> str:
-        return self._mode
+        if self._explicit_mode is not None:
+            return self._explicit_mode
+        return get_effective_sandbox_mode()
+
+    @property
+    def _mode(self) -> str:
+        return self.sandbox_mode
+
+    def probe_docker(self) -> SandboxAvailability:
+        """探测宿主机 Docker 沙箱实时可用性（不依赖当前是否激活 Docker 模式）。"""
+        return self._docker.availability()
 
     def probe(self, *, workspace_root: Path | str | None = None) -> SandboxAvailability:
         """探测沙箱可用性；未信任工作区始终按 Docker 强隔离需求返回探测结果。"""
@@ -861,7 +872,7 @@ class ExecutionService:
             trust_root = Path(workspace_root).expanduser().resolve()
             if not is_repo_exec_config_trusted(trust_root):
                 return self._docker.availability()
-        if self._mode == "docker":
+        if self.sandbox_mode == "docker":
             return self._docker.availability()
         return self._subprocess.availability()
 
@@ -881,7 +892,7 @@ class ExecutionService:
             return "docker", "require_isolation"
         if req.sandbox_mode_override == "docker":
             return "docker", "override_docker"
-        if self._mode == "docker" and req.sandbox_mode_override != "subprocess":
+        if self.sandbox_mode == "docker" and req.sandbox_mode_override != "subprocess":
             return "docker", "sandbox_mode_docker"
         return "subprocess", None
 

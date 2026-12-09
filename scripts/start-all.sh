@@ -79,21 +79,34 @@ is_windows() {
   [ "${OS:-}" = "Windows_NT" ]
 }
 
-stop_pid() {
-  local pid="$1" winpid=""
+stop_service() {
+  local pid="$1" port="${2:-}" winpid="" port_pids=""
   [ -n "$pid" ] || return 0
-  kill -0 "$pid" 2>/dev/null || return 0
-  if is_windows && command -v taskkill >/dev/null 2>&1; then
-    # Git Bash 的 $! 是 MSYS PID，taskkill 需要 Windows PID；用 ps -W 映射后整棵树杀掉。
-    winpid="$(ps -W 2>/dev/null | awk -v p="$pid" '$1 == p { print $4; exit }')"
-    if [ -n "$winpid" ]; then
-      taskkill //PID "$winpid" //T //F >/dev/null 2>&1 || true
+
+  if kill -0 "$pid" 2>/dev/null; then
+    if is_windows && command -v taskkill >/dev/null 2>&1; then
+      # Git Bash 的 $! 是 MSYS PID，taskkill 需要 Windows PID；用 ps -W 映射后整棵树杀掉。
+      winpid="$(ps -W 2>/dev/null | awk -v p="$pid" '$1 == p { print $4; exit }' || true)"
+      if [ -n "$winpid" ]; then
+        taskkill //PID "$winpid" //T //F >/dev/null 2>&1 || true
+      fi
+      kill "$pid" 2>/dev/null || true
+    else
+      kill "$pid" 2>/dev/null || true
+      sleep 1
+      kill -9 "$pid" 2>/dev/null || true
     fi
-    kill "$pid" 2>/dev/null || true
-  else
-    kill "$pid" 2>/dev/null || true
-    sleep 1
-    kill -9 "$pid" 2>/dev/null || true
+  fi
+
+  # Windows 下子 Shell 启动的 python/node 可能脱离 MSYS PID 树，按本次独占的监听端口做兜底清理。
+  if [ -n "$port" ] && is_windows && command -v powershell.exe >/dev/null 2>&1; then
+    port_pids="$(
+      powershell.exe -NoProfile -Command "Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique" 2>/dev/null \
+        | tr -d '\r' || true
+    )"
+    for p in $port_pids; do
+      [ -n "$p" ] && taskkill //PID "$p" //T //F >/dev/null 2>&1 || true
+    done
   fi
 }
 
@@ -106,11 +119,11 @@ cleanup() {
   fi
   if [ -n "$FRONTEND_PID" ]; then
     info "停止前端（pid=$FRONTEND_PID）"
-    stop_pid "$FRONTEND_PID"
+    stop_service "$FRONTEND_PID" "$FRONTEND_PORT"
   fi
   if [ -n "$BACKEND_PID" ]; then
     info "停止后端（pid=$BACKEND_PID）"
-    stop_pid "$BACKEND_PID"
+    stop_service "$BACKEND_PID" "$BACKEND_PORT"
   fi
 }
 trap cleanup EXIT INT TERM
@@ -123,7 +136,23 @@ find_venv_python() {
   fi
 }
 
-# 检查 URL 是否就绪；need_db=1 时额外要求 /api/health 的 database=up。
+# 检查本机端口是否已被监听占用。
+port_in_use() {
+  local port="$1"
+  "$PYTHON" - "$port" <<'PY' >/dev/null 2>&1
+import socket
+import sys
+
+port = int(sys.argv[1])
+try:
+    with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+        raise SystemExit(0)
+except OSError:
+    raise SystemExit(1)
+PY
+}
+
+# 检查 URL 是否就绪；绕过系统/环境变量代理，避免代理拦截 127.0.0.1 探活。
 check_url() {
   local url="$1" need_db="${2:-0}"
   "$PYTHON" - "$url" "$need_db" <<'PY' >/dev/null 2>&1
@@ -132,8 +161,9 @@ import sys
 import urllib.request
 
 url, need_db = sys.argv[1], sys.argv[2] == "1"
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 try:
-    with urllib.request.urlopen(url, timeout=2) as response:
+    with opener.open(url, timeout=2) as response:
         if response.status >= 400:
             raise SystemExit(1)
         if need_db and json.load(response).get("database") != "up":
@@ -147,11 +177,15 @@ PY
 }
 
 wait_for() {
-  local label="$1" url="$2" need_db="$3" timeout="$4"
+  local label="$1" url="$2" need_db="$3" timeout="$4" pid="${5:-}"
   local i
   for ((i = 1; i <= timeout; i++)); do
     if check_url "$url" "$need_db"; then
       return 0
+    fi
+    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+      warn "$label 进程已提前退出（pid=$pid）"
+      return 1
     fi
     sleep 1
   done
@@ -235,6 +269,10 @@ fi
 # 4. 后端
 if check_url "$HEALTH_URL" 1; then
   info "后端已在 ${BACKEND_URL} 运行，复用"
+elif check_url "$HEALTH_URL" 0; then
+  die "检测到 ${BACKEND_URL} 已有后端在运行，但数据库连接未就绪（database != up）。请先停止旧后端或检查 Postgres / DATABASE_URL。"
+elif port_in_use "$BACKEND_PORT"; then
+  die "端口 ${BACKEND_PORT} 已被其他进程占用，请释放端口或通过 BACKEND_PORT=... 指定其他端口。"
 else
   info "启动后端：${BACKEND_URL}"
   (
@@ -242,7 +280,7 @@ else
     exec "$PYTHON" -m uvicorn app.main:app --reload --host 127.0.0.1 --port "$BACKEND_PORT"
   ) >"$LOG_DIR/backend.log" 2>&1 &
   BACKEND_PID=$!
-  if ! wait_for "后端" "$HEALTH_URL" 1 180; then
+  if ! wait_for "后端" "$HEALTH_URL" 1 180 "$BACKEND_PID"; then
     warn "后端最后 40 行日志："
     tail -n 40 "$LOG_DIR/backend.log" >&2 || true
     die "后端启动失败"
@@ -253,15 +291,18 @@ fi
 # 5. 前端
 if check_url "$FRONTEND_URL/" 0; then
   info "前端已在 ${FRONTEND_URL} 运行，复用"
+elif port_in_use "$FRONTEND_PORT"; then
+  die "端口 ${FRONTEND_PORT} 已被其他进程占用，请释放端口或通过 FRONTEND_PORT=... 指定其他端口。"
 else
   command -v npm >/dev/null 2>&1 || die "未找到 npm，请安装 Node.js 20+"
   info "启动前端：${FRONTEND_URL}"
   (
     cd frontend
-    exec npm run dev -- --host 127.0.0.1 --port "$FRONTEND_PORT" --strictPort
+    exec env BACKEND_PORT="$BACKEND_PORT" VITE_BACKEND_URL="$BACKEND_URL" \
+      npm run dev -- --host 127.0.0.1 --port "$FRONTEND_PORT" --strictPort
   ) >"$LOG_DIR/frontend.log" 2>&1 &
   FRONTEND_PID=$!
-  if ! wait_for "前端" "$FRONTEND_URL/" 0 120; then
+  if ! wait_for "前端" "$FRONTEND_URL/" 0 120 "$FRONTEND_PID"; then
     warn "前端最后 40 行日志："
     tail -n 40 "$LOG_DIR/frontend.log" >&2 || true
     die "前端启动失败"

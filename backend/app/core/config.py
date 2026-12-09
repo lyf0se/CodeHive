@@ -599,17 +599,10 @@ class Settings(BaseSettings):
 
     @property
     def workspace_root_paths(self) -> list[Path]:
-        paths: list[Path] = []
-        for raw in self.workspace_roots.split(";"):
-            value = raw.strip()
-            if value:
-                paths.append(Path(value).expanduser())
+        # 延迟导入避免与 trusted_roots 产生循环依赖，统一合并 .env、本地信任根与内置示例目录。
+        from app.core.trusted_roots import list_allowed_root_paths
 
-        # Ship the bundled examples as an always-available demo root.
-        examples = Path(__file__).resolve().parents[3] / "examples"
-        if examples.is_dir() and examples not in paths:
-            paths.append(examples)
-        return paths
+        return list_allowed_root_paths()
 
     @property
     def supported_language_list(self) -> list[str]:

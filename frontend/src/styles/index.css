@@ -147,7 +147,13 @@
   --workbench-bg: #e9edf2;
   --surface-highlight: rgba(255, 255, 255, 0.9);
   --surface-raised: #ffffff;
-  --surface-sunken: #e3e8ee;
+  /*
+    凹陷面（列表、代码块、分段控件的底槽）：浅色下只比面板略深一档。
+    原来 #e3e8ee 是灰蓝，放在白色面板上整块发灰、显脏；
+    改为 #f4f6f9，层次靠 1px 描边建立而不是靠压暗底色。
+    真正的输入控件用 --surface-input（纯白 + 更深描边），不受此项影响。
+  */
+  --surface-sunken: #f4f6f9;
   /* 输入控件专用底色：浅色下用纯白——灰蓝底（#e3e8ee）放在白色面板上会显脏，
      改为白底 + 稍深的描边来区分「可输入」，不再靠压暗底色。 */
   --surface-input: #ffffff;

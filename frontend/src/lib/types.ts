@@ -806,6 +806,8 @@ export interface ImpactResult {
 export interface FsRoot {
   path: string;
   label: string;
+  source?: "env" | "trusted" | "builtin";
+  removable?: boolean;
 }
 
 export interface FsEntry {
@@ -822,6 +824,9 @@ export interface FsList {
   parent: string | null;
   entries: FsEntry[];
   truncated: boolean;
+  trusted?: boolean;
+  can_browse_all?: boolean;
+  is_fs_root?: boolean;
 }
 
 export interface Overview {
@@ -946,4 +951,15 @@ export interface ExtensionUiSlotEvent {
   area: ExtensionUiSlotArea;
   slot_id: string;
   slot?: ExtensionUiSlot;
+}
+
+export interface SandboxStatus {
+  mode: "subprocess" | "docker" | string;
+  full: boolean;
+  enforcement: string;
+  reason: string;
+  warning: string | null;
+  can_switch?: boolean;
+  docker_available?: boolean;
+  docker_reason?: string;
 }

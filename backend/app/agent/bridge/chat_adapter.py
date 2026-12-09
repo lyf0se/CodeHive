@@ -619,6 +619,7 @@ async def _persist_turn_assistant(
     *,
     follow_up_triggers: Sequence[AgentMessage] = (),
     target_asst_entry_id: str = "",
+    existing_message_id: uuid.UUID | None = None,
     turn_tokens_in: int = 0,
     turn_tokens_out: int = 0,
     turn_cache_read_tokens: int = 0,
@@ -663,6 +664,7 @@ async def _persist_turn_assistant(
             steps=steps,
             todos=todos,
             changed_files=changed_files,
+            existing_message_id=existing_message_id,
         )
         # 若后续 follow_up 用户消息先行写入 Postgres，将其时间戳推进到上一轮助手回复之后保证排序正确。
         if follow_up_triggers and hasattr(session, "get") and hasattr(session, "commit"):
@@ -735,6 +737,7 @@ async def _persist_partial_answer(
     turn_cost_usd: float = 0.0,
     runtime: AgentRuntime | None = None,
     target_entry_id: str = "",
+    existing_message_id: uuid.UUID | None = None,
 ) -> None:
     if already_persisted or not prepared.conversation_id:
         return
@@ -768,6 +771,7 @@ async def _persist_partial_answer(
                 # 消息行只落本轮增量；会话累计统计用 prepared 的完整口径单独更新，
                 # 避免中途取消后 context_stats 停留在上一轮（R4-P1-5）。
                 context_stats=dict(prepared.context_stats) if prepared.context_stats else None,
+                existing_message_id=existing_message_id,
             )
         _attach_persisted_answer(
             prepared,
@@ -780,6 +784,111 @@ async def _persist_partial_answer(
         )
     except Exception:
         logger.warning("persist partial answer failed", exc_info=True)
+
+
+_DRAFT_CHECKPOINT_INTERVAL_S = 2.0
+
+
+def _compose_live_steps(
+    steps: Sequence[dict[str, Any]],
+    round_thinking_chunks: Sequence[str],
+    round_thinking_start: float | None,
+    round_seq: int,
+    *,
+    mark_interrupted: bool = False,
+) -> list[dict[str, Any]]:
+    """拼装运行期快照步骤：保留已完成/运行中步骤，并捕获尚未结算的思考文本。"""
+    snapshot = [
+        (
+            {**item, "status": "error"}
+            if mark_interrupted and item.get("status") == "running"
+            else dict(item)
+        )
+        for item in steps
+    ]
+    thinking_text = "".join(round_thinking_chunks)
+    if thinking_text.strip():
+        dur = round(
+            max(0.01, time.perf_counter() - (round_thinking_start or time.perf_counter())),
+            2,
+        )
+        snapshot.append(
+            {
+                "id": f"think-{round_seq}",
+                "tool": "thinking",
+                "kind": "reasoning",
+                "text": thinking_text,
+                "status": "error" if mark_interrupted else "running",
+                "duration_s": dur,
+            }
+        )
+    return snapshot
+
+
+async def _checkpoint_draft_assistant(
+    prepared: PreparedChat,
+    runtime: AgentRuntime | None,
+    draft_message_id: uuid.UUID | None,
+    content: str,
+    live_steps: list[dict[str, Any]],
+    todos: list[dict[str, Any]],
+    tool_citations: list[dict[str, Any]],
+    *,
+    turn_tokens_in: int = 0,
+    turn_tokens_out: int = 0,
+    turn_cache_read_tokens: int = 0,
+    turn_cache_write_tokens: int = 0,
+    turn_cost_usd: float = 0.0,
+) -> uuid.UUID | None:
+    """运行期增量落库草稿助手消息，确保刷新或异常中断时不丢失思考与工具步骤。"""
+    if not prepared.conversation_id:
+        return draft_message_id
+    clean = sanitize_model_text(content)
+    if not clean.strip() and not live_steps and not todos:
+        return draft_message_id
+
+    citations = _merge_chat_citations(prepared.citations, tool_citations)
+    partial_stats = _turn_usage_stats(
+        tokens_in=turn_tokens_in,
+        tokens_out=turn_tokens_out,
+        cache_read_tokens=turn_cache_read_tokens,
+        cache_write_tokens=turn_cache_write_tokens,
+        cost_usd=turn_cost_usd,
+    )
+    try:
+        async with SessionLocal() as session:
+            saved = await _save_assistant_db(
+                session,
+                prepared.conversation_id,
+                clean,
+                citations,
+                partial_stats,
+                steps=live_steps,
+                todos=todos,
+                changed_files=[],
+                context_stats=dict(prepared.context_stats) if prepared.context_stats else None,
+                existing_message_id=draft_message_id,
+            )
+        saved_id = getattr(saved, "id", None)
+        if saved_id is None:
+            return draft_message_id
+        # 仅首次创建草稿时向 JSONL 会话树写入一条轻量草稿关联，确保分支视图即时可见且不污染上下文。
+        if runtime is not None:
+            store = getattr(runtime, "session_store", None)
+            user_id = str(getattr(prepared, "user_message_id", "") or "")
+            if (
+                store is not None
+                and not _session_has_db_message(store, str(saved_id))
+                and (not user_id or _session_has_db_message(store, user_id))
+            ):
+                runtime._append_entry(
+                    "custom",
+                    {"type": "db_draft_link", "message_id": str(saved_id)},
+                )
+        return saved_id
+    except Exception:
+        logger.debug("checkpoint draft assistant failed", exc_info=True)
+        return draft_message_id
 
 
 async def stream_chat_events(
@@ -859,6 +968,8 @@ async def stream_chat_events(
     todos: list[dict[str, Any]] = [dict(t) for t in (prepared.initial_todos or [])]
     turn_checkpoint_id = ""
     persisted = False
+    draft_message_id: uuid.UUID | None = None
+    last_checkpoint_at = 0.0
     last_turn_asst_entry_id = ""
     turn_tokens_in = 0
     turn_tokens_out = 0
@@ -922,6 +1033,30 @@ async def stream_chat_events(
         round_text_chunks: list[str] = []
         last_tool_round_text = ""
 
+        async def _flush_draft(*, force: bool = False) -> None:
+            nonlocal draft_message_id, last_checkpoint_at
+            now = time.monotonic()
+            if not force and (now - last_checkpoint_at) < _DRAFT_CHECKPOINT_INTERVAL_S:
+                return
+            live_steps = _compose_live_steps(
+                steps, round_thinking_chunks, round_thinking_start, round_seq
+            )
+            draft_message_id = await _checkpoint_draft_assistant(
+                prepared,
+                active_runtime if not prepared.direct_answer and active_provider.configured else None,
+                draft_message_id,
+                content,
+                live_steps,
+                todos,
+                tool_citations,
+                turn_tokens_in=turn_tokens_in,
+                turn_tokens_out=turn_tokens_out,
+                turn_cache_read_tokens=turn_cache_read_tokens,
+                turn_cache_write_tokens=turn_cache_write_tokens,
+                turn_cost_usd=turn_cost_usd,
+            )
+            last_checkpoint_at = time.monotonic()
+
         try:
             while True:
                 kind, payload_obj = await merged_queue.get()
@@ -984,6 +1119,7 @@ async def stream_chat_events(
                                 turn_checkpoint_id,
                                 follow_up_triggers=user_follow_ups,
                                 target_asst_entry_id=last_turn_asst_entry_id,
+                                existing_message_id=draft_message_id,
                                 turn_tokens_in=turn_tokens_in,
                                 turn_tokens_out=turn_tokens_out,
                                 turn_cache_read_tokens=turn_cache_read_tokens,
@@ -1014,6 +1150,8 @@ async def stream_chat_events(
                         tool_citations = []
                         turn_checkpoint_id = ""
                         persisted = False
+                        draft_message_id = None
+                        last_checkpoint_at = 0.0
                         round_seq = 0
                         round_thinking_chunks.clear()
                         round_thinking_start = None
@@ -1041,10 +1179,12 @@ async def stream_chat_events(
                             round_thinking_start = time.perf_counter()
                         round_thinking_chunks.append(se.delta)
                         yield "part", {"kind": "reasoning", "text": se.delta}
+                        await _flush_draft(force=False)
                     elif isinstance(se, TextDelta) and se.delta:
                         round_text_chunks.append(se.delta)
                         content += se.delta
                         yield "delta", {"text": se.delta}
+                        await _flush_draft(force=False)
                 elif isinstance(ev, MessageEndEvent):
                     if round_thinking_chunks:
                         think_dur = round(
@@ -1153,6 +1293,7 @@ async def stream_chat_events(
                     cache_snapshot = cache_stats_for(str(prepared.conversation_id))
                     if cache_snapshot:
                         stats.update(cache_snapshot)
+                    await _flush_draft(force=True)
                 elif isinstance(ev, ToolExecutionStartEvent):
                     step_item = {
                         "id": ev.tool_call.id,
@@ -1162,6 +1303,7 @@ async def stream_chat_events(
                     }
                     steps.append(step_item)
                     yield "step", dict(step_item)
+                    await _flush_draft(force=True)
                 elif isinstance(ev, ToolExecutionUpdateEvent):
                     # 工具执行期实时输出（bash / run_tests，约 100ms 节流）。
                     # SSE 契约：事件名 tool_update，字段：
@@ -1227,6 +1369,7 @@ async def stream_chat_events(
                                     existing[key] = ev.result.details[key]
                             break
                     yield "step", step_payload
+                    await _flush_draft(force=True)
                 elif isinstance(ev, (ToolsAddedEvent, ToolsRemovedEvent)):
                     # 将直通工具增删事件纳入 tracker，保持声明版本与元数据单调一致，避免后续重复推送。
                     merged_by_name = {item.name: item for item in declaration_tracker.snapshot()}
@@ -1338,11 +1481,18 @@ async def stream_chat_events(
                 content = last_assistant_text or last_tool_round_text
         except asyncio.CancelledError:
             producer_task.cancel()
+            interrupted_steps = _compose_live_steps(
+                steps,
+                round_thinking_chunks,
+                round_thinking_start,
+                round_seq,
+                mark_interrupted=True,
+            )
             await asyncio.shield(
                 _persist_partial_answer(
                     prepared,
                     content,
-                    steps,
+                    interrupted_steps,
                     persisted,
                     turn_tokens_in=turn_tokens_in,
                     turn_tokens_out=turn_tokens_out,
@@ -1355,6 +1505,7 @@ async def stream_chat_events(
                         else None
                     ),
                     target_entry_id=last_turn_asst_entry_id,
+                    existing_message_id=draft_message_id,
                 )
             )
             raise
@@ -1388,6 +1539,7 @@ async def stream_chat_events(
             tool_citations,
             turn_checkpoint_id,
             target_asst_entry_id=last_turn_asst_entry_id,
+            existing_message_id=draft_message_id,
             turn_tokens_in=turn_tokens_in,
             turn_tokens_out=turn_tokens_out,
             turn_cache_read_tokens=turn_cache_read_tokens,

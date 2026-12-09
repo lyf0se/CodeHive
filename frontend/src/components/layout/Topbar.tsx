@@ -1,23 +1,32 @@
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  Check,
+  Container,
+  Cpu,
   GitBranch,
+  Lock,
   Menu,
   PanelBottom,
   PanelLeft,
   Presentation,
+  RefreshCw,
   Search,
   ShieldCheck,
+  Sliders,
   Sparkles,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import { Logo } from "@/components/layout/Logo";
 import { WorkspaceSwitcher } from "@/components/layout/WorkspaceSwitcher";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
-import type { Workspace } from "@/lib/types";
+import type { SandboxStatus, Workspace } from "@/lib/types";
 import { altShortcut, cn, shiftShortcut } from "@/lib/utils";
 import { usePresentationStore } from "@/store/presentation";
+import { useSettingsStore } from "@/store/settings";
 
 /**
  * 顶部工作台导航条：单行紧凑布局。
@@ -50,8 +59,12 @@ export function Topbar({
   onTogglePanel: () => void;
 }) {
   const { t } = useI18n();
+  const queryClient = useQueryClient();
   const presentation = usePresentationStore((state) => state.enabled);
   const togglePresentation = usePresentationStore((state) => state.toggle);
+  const openSettings = useSettingsStore((state) => state.openSettings);
+  const [sandboxMenuOpen, setSandboxMenuOpen] = useState(false);
+  const sandboxPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const git = useQuery({
     queryKey: ["git", current?.id],
@@ -65,6 +78,40 @@ export function Topbar({
     queryFn: () => api.sandboxStatus(),
     staleTime: 30_000,
   });
+
+  const switchSandboxMode = useMutation({
+    mutationFn: (mode: "subprocess" | "docker") => api.setSandboxMode(mode),
+    onSuccess: (next: SandboxStatus) => {
+      queryClient.setQueryData(["sandbox-status"], next);
+      toast.success(
+        next.mode === "docker" ? t("sandbox.switchedDocker") : t("sandbox.switchedHost"),
+      );
+    },
+    onError: (err: Error) => {
+      toast.error(t("sandbox.switchFailed"), { description: err.message });
+    },
+  });
+
+  useEffect(() => {
+    if (!sandboxMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (
+        sandboxPopoverRef.current &&
+        !sandboxPopoverRef.current.contains(event.target as Node)
+      ) {
+        setSandboxMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSandboxMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [sandboxMenuOpen]);
 
   // 图标开关：未激活时用次要文字色，激活时用主文字色 + 底色，不靠描边区分。
   const toggleClass = (active: boolean) =>
@@ -150,28 +197,164 @@ export function Topbar({
         </button>
 
         {sandbox.data ? (
-          <span
-            data-testid="sandbox-badge"
-            className={cn(
-              "hidden items-center gap-1.5 px-1.5 text-micro md:flex",
-              sandbox.data.mode === "docker" && sandbox.data.full
-                ? "text-mint"
-                : "text-amber",
-            )}
-            title={sandbox.data.warning || "Docker 容器隔离沙箱"}
-          >
-            {sandbox.data.mode === "docker" && sandbox.data.full ? (
-              <>
-                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-                <span>Docker 隔离</span>
-              </>
-            ) : (
-              <>
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                <span>宿主机 (非隔离)</span>
-              </>
-            )}
-          </span>
+          <div ref={sandboxPopoverRef} className="relative hidden md:block">
+            <button
+              type="button"
+              data-testid="sandbox-badge"
+              aria-expanded={sandboxMenuOpen}
+              onClick={() => setSandboxMenuOpen((prev) => !prev)}
+              className={cn(
+                "flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-micro transition-colors duration-150 hover:bg-[var(--surface-hover)]",
+                sandbox.data.mode === "docker" && sandbox.data.full
+                  ? "text-mint"
+                  : "text-amber",
+              )}
+              title={sandbox.data.warning || t("sandbox.dockerLabel")}
+            >
+              {sandbox.data.mode === "docker" && sandbox.data.full ? (
+                <>
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t("sandbox.dockerLabel")}</span>
+                </>
+              ) : sandbox.data.mode === "docker" ? (
+                <>
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t("sandbox.dockerUnavailableLabel")}</span>
+                </>
+              ) : (
+                <>
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t("sandbox.hostLabel")}</span>
+                </>
+              )}
+            </button>
+
+            {sandboxMenuOpen ? (
+              <div
+                role="dialog"
+                aria-label={t("sandbox.sectionTitle")}
+                className="absolute right-0 top-9 z-50 w-72 rounded-xl border border-line-strong bg-ink-850 p-3 shadow-[var(--shadow-panel)]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="mono-label">{t("sandbox.sectionTitle")}</span>
+                  <button
+                    type="button"
+                    disabled={sandbox.isFetching}
+                    onClick={() => void sandbox.refetch()}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-micro text-slate-400 transition hover:bg-[var(--surface-hover)] hover:text-slate-100 disabled:opacity-50"
+                  >
+                    <RefreshCw className={cn("h-3 w-3", sandbox.isFetching && "animate-spin")} />
+                    {t("sandbox.recheck")}
+                  </button>
+                </div>
+
+                {sandbox.data.can_switch === false ? (
+                  <p className="mt-2 flex items-center gap-1.5 rounded-lg border border-amber/30 bg-amber/[0.07] px-2.5 py-2 text-micro text-amber">
+                    <Lock className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t("sandbox.serverLocked")}</span>
+                  </p>
+                ) : null}
+
+                <div className="mt-2.5 space-y-1.5">
+                  {(
+                    [
+                      {
+                        mode: "subprocess" as const,
+                        icon: Cpu,
+                        title: t("sandbox.hostLabel"),
+                        desc: t("sandbox.hostDesc"),
+                      },
+                      {
+                        mode: "docker" as const,
+                        icon: Container,
+                        title: t("sandbox.dockerLabel"),
+                        desc: t("sandbox.dockerDesc"),
+                      },
+                    ] as const
+                  ).map((item) => {
+                    const selected =
+                      (sandbox.data?.mode === "docker" ? "docker" : "subprocess") === item.mode;
+                    const Icon = item.icon;
+                    return (
+                      <button
+                        key={item.mode}
+                        type="button"
+                        aria-pressed={selected}
+                        disabled={
+                          sandbox.data?.can_switch === false || switchSandboxMode.isPending
+                        }
+                        onClick={() => {
+                          if (!selected) switchSandboxMode.mutate(item.mode);
+                        }}
+                        className={cn(
+                          "flex w-full cursor-pointer items-start gap-2.5 rounded-lg border px-2.5 py-2 text-left transition disabled:cursor-not-allowed disabled:opacity-60",
+                          selected
+                            ? "border-accent/50 bg-accent/[0.1]"
+                            : "border-line bg-[var(--surface-sunken)] hover:border-line-strong",
+                        )}
+                      >
+                        <Icon
+                          className={cn(
+                            "mt-0.5 h-3.5 w-3.5 shrink-0",
+                            selected ? "text-accent-soft" : "text-slate-400",
+                          )}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-meta font-medium text-slate-100">
+                              {item.title}
+                            </span>
+                            {selected ? (
+                              <Check className="h-3 w-3 shrink-0 text-accent-soft" />
+                            ) : null}
+                          </div>
+                          <p className="mt-0.5 line-clamp-2 text-micro leading-snug text-slate-400">
+                            {item.desc}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div
+                  className={cn(
+                    "mt-2.5 flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-micro",
+                    sandbox.data.docker_available ?? (sandbox.data.mode === "docker" && sandbox.data.full)
+                      ? "border-mint/25 bg-mint/[0.06] text-mint"
+                      : "border-amber/25 bg-amber/[0.06] text-amber",
+                  )}
+                >
+                  {sandbox.data.docker_available ?? (sandbox.data.mode === "docker" && sandbox.data.full) ? (
+                    <ShieldCheck className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="h-3 w-3 shrink-0" />
+                  )}
+                  <span className="min-w-0 flex-1 break-all">
+                    {sandbox.data.docker_available ?? (sandbox.data.mode === "docker" && sandbox.data.full)
+                      ? t("sandbox.dockerReady")
+                      : t("sandbox.dockerNotReady", {
+                          reason: sandbox.data.docker_reason || sandbox.data.reason || "unknown",
+                        })}
+                  </span>
+                </div>
+
+                {current ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSandboxMenuOpen(false);
+                      openSettings("security");
+                    }}
+                    className="mt-2 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-line bg-[var(--surface-sunken)] px-2.5 py-1.5 text-micro text-slate-300 transition hover:border-line-strong hover:text-slate-100"
+                  >
+                    <Sliders className="h-3 w-3" />
+                    {t("sandbox.openSecuritySettings")}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         ) : null}
 
         <div className="flex items-center gap-0.5">

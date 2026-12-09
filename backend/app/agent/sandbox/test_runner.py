@@ -21,7 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from app.core.config import get_settings, settings
+from app.core.config import settings
+from app.core.sandbox_settings import get_effective_sandbox_mode
 from app.core.security import is_repo_exec_config_trusted
 from app.agent.sandbox.sandbox import (
     SandboxUnavailableError,
@@ -450,7 +451,7 @@ def get_runner(workspace_root: Path | str | None = None) -> SandboxRunner:
     等价于执行仓库代码，因此必须与 hooks/mcp/skills 共用同一道信任门：
     deny 且无签名标记时 fail-closed，不再默认跑在宿主进程里。
     """
-    mode = get_settings().sandbox_mode.lower()
+    mode = get_effective_sandbox_mode()
     if mode == "docker":
         probe = probe_sandbox()
         if not probe.full:

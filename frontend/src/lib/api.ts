@@ -45,6 +45,7 @@ import type {
   UsageSummary,
   Reference,
   RepoMap,
+  SandboxStatus,
   SearchHit,
   Skill,
   SkillDetail,
@@ -797,11 +798,24 @@ export const api = {
   oauthStatus: () => request<OAuthStatus>("/ai/oauth/status"),
 
   fsRoots: () => request<FsRoot[]>("/fs/roots"),
-  fsList: (path?: string) => request<FsList>(`/fs/list${query({ path })}`),
+  addFsRoot: (path: string) =>
+    request<FsRoot>("/fs/roots", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  removeFsRoot: (path: string) =>
+    request<void>(`/fs/roots${query({ path })}`, { method: "DELETE" }),
+  fsList: (path?: string, scope?: "roots" | "all") =>
+    request<FsList>(`/fs/list${query({ path, scope })}`),
 
   listWorkspaces: () => request<Workspace[]>("/workspaces"),
   getWorkspace: (id: string) => request<Workspace>(`/workspaces/${id}`),
-  createLocalWorkspace: (body: { path: string; name?: string }) =>
+  createLocalWorkspace: (body: {
+    path: string;
+    name?: string;
+    trust_root?: boolean;
+    trust_parent?: boolean;
+  }) =>
     request<Workspace>("/workspaces/local", {
       method: "POST",
       body: JSON.stringify(body),
@@ -1364,14 +1378,12 @@ export const api = {
     request<UsageSummary>(`/metrics/usage${query({ workspace_id: workspaceId, days })}`),
   overview: (workspaceId?: string) =>
     request<Overview>(`/metrics/overview${query({ workspace_id: workspaceId })}`),
-  sandboxStatus: () =>
-    request<{
-      mode: string;
-      full: boolean;
-      enforcement: string;
-      reason: string;
-      warning: string | null;
-    }>("/sandbox/status"),
+  sandboxStatus: () => request<SandboxStatus>("/sandbox/status"),
+  setSandboxMode: (mode: "subprocess" | "docker") =>
+    request<SandboxStatus>("/sandbox/mode", {
+      method: "PUT",
+      body: JSON.stringify({ mode }),
+    }),
 
   restoreCheckpoint: (
     workspaceId: string,

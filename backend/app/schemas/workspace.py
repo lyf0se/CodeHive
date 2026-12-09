@@ -11,6 +11,8 @@ from app.core.security import validate_git_url
 class WorkspaceLocalCreate(BaseModel):
     path: str = Field(min_length=1, max_length=4096)
     name: str | None = Field(default=None, max_length=120)
+    trust_root: bool = False
+    trust_parent: bool = False
 
 
 class WorkspaceCloneCreate(BaseModel):

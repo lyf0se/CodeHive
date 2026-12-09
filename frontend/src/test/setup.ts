@@ -4,6 +4,7 @@ import { afterEach } from "vitest";
 
 afterEach(() => {
   cleanup();
+  window.sessionStorage.clear();
 });
 
 // jsdom 缺少这些浏览器 API，组件（主题、Radix、滚动）会用到。

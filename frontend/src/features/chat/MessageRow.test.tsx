@@ -91,4 +91,36 @@ describe("MessageRow 多模态图片展示", () => {
     expect(screen.getByText("沙箱测试")).toBeInTheDocument();
     expect(screen.getByText("Docker")).toBeInTheDocument();
   });
+
+  it("中断的助手消息完整保留已思考步骤且不渲染「继续生成」按钮", async () => {
+    const user = userEvent.setup();
+    render(
+      <MessageRow
+        message={{
+          id: "msg-interrupted-1",
+          role: "assistant",
+          content: "",
+          steps: [
+            {
+              id: "think-0",
+              tool: "thinking",
+              kind: "reasoning",
+              status: "error",
+              text: "已经思考了一半的内容",
+            },
+          ],
+        }}
+        onCitation={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenRun={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/已中断/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "继续生成" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "展开 / 收起步骤" }));
+    await user.click(screen.getByRole("button", { name: /思考/ }));
+    expect(screen.getByText(/已经思考了一半的内容/)).toBeInTheDocument();
+  });
 });

@@ -78,13 +78,20 @@ function readLayout(): LayoutState {
   }
 }
 
+/**
+ * 竖向分隔条：拖动调整左右两栏宽度。
+ *
+ * 视觉上只有 1px（就是两栏之间的描边，不占留白），
+ * 但命中区是 9px 宽的透明条 —— 1px 宽几乎点不中，也没法预览「这里能拖」。
+ * 鼠标放上去时中间浮现一个胶囊形握把，拖拽时握把加粗并保持高亮。
+ */
 function Splitter({ onDrag }: { onDrag: (client: number) => void }) {
   const [dragging, setDragging] = useState(false);
-  // 分隔条是 1px 描边本身：静止时不可见，悬浮/拖拽时才显形，避免多出一列留白。
   return (
     <div
       role="separator"
       aria-orientation="vertical"
+      aria-label="调整左右栏宽度"
       onPointerDown={(event) => {
         setDragging(true);
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -94,21 +101,40 @@ function Splitter({ onDrag }: { onDrag: (client: number) => void }) {
       onPointerMove={(event) => {
         if (event.buttons === 1) onDrag(event.clientX);
       }}
-      className={
-        dragging
-          ? "w-px shrink-0 cursor-col-resize bg-accent transition-colors duration-150"
-          : "w-px shrink-0 cursor-col-resize bg-line transition-colors duration-150 hover:bg-accent"
-      }
-    />
+      className="group/split relative z-10 -mx-1 w-[9px] shrink-0 cursor-col-resize"
+    >
+      {/* 1px 描边本体 */}
+      <span
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 transition-colors duration-150",
+          dragging ? "bg-accent" : "bg-line group-hover/split:bg-accent/60",
+        )}
+      />
+      {/*
+        握把：悬停或拖拽时浮现，明确提示这里可以拖。
+        5px 宽 + 一圈半透明光环 —— 3px 的细线在浅色背景下几乎看不见，
+        达不到提示的作用。
+      */}
+      <span
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none absolute left-1/2 top-1/2 w-[5px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent ring-4 ring-accent/20 transition-[opacity,height] duration-150",
+          dragging ? "h-14 opacity-100" : "h-9 opacity-0 group-hover/split:opacity-100",
+        )}
+      />
+    </div>
   );
 }
 
+/** 横向分隔条：拖动调整上下两栏高度。命中区 9px，逻辑与竖向一致。 */
 function HorizontalSplitter({ onDrag }: { onDrag: (clientY: number) => void }) {
   const [dragging, setDragging] = useState(false);
   return (
     <div
       role="separator"
       aria-orientation="horizontal"
+      aria-label="调整上下栏高度"
       onPointerDown={(event) => {
         setDragging(true);
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -118,12 +144,23 @@ function HorizontalSplitter({ onDrag }: { onDrag: (clientY: number) => void }) {
       onPointerMove={(event) => {
         if (event.buttons === 1) onDrag(event.clientY);
       }}
-      className={
-        dragging
-          ? "h-px shrink-0 cursor-row-resize bg-accent transition-colors duration-150"
-          : "h-px shrink-0 cursor-row-resize bg-line transition-colors duration-150 hover:bg-accent"
-      }
-    />
+      className="group/split relative z-10 -my-1 h-[9px] shrink-0 cursor-row-resize"
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none absolute inset-x-0 top-1/2 h-px -translate-y-1/2 transition-colors duration-150",
+          dragging ? "bg-accent" : "bg-line group-hover/split:bg-accent/60",
+        )}
+      />
+      <span
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none absolute left-1/2 top-1/2 h-[5px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent ring-4 ring-accent/20 transition-[opacity,width] duration-150",
+          dragging ? "w-14 opacity-100" : "w-9 opacity-0 group-hover/split:opacity-100",
+        )}
+      />
+    </div>
   );
 }
 

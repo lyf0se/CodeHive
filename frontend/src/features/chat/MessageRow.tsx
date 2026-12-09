@@ -534,7 +534,15 @@ export const MessageRow = memo(function MessageRow({
     const errorSteps = toolSteps.filter((s) => s.status === "error");
     const activeStep = [...steps].reverse().find((s) => s.status === "running");
 
-    const isInterrupted = !streaming && Boolean(message.failed || message.content?.includes("连接中断") || steps.some((s) => s.status === "running"));
+    const hasInterruptedStep = steps.some(
+      (s) =>
+        s.status === "running" ||
+        (s.status === "error" &&
+          (s.kind === "reasoning" || s.tool === "thinking" || !message.content.trim())),
+    );
+    const isInterrupted =
+      !streaming &&
+      Boolean(message.failed || message.content?.includes("连接中断") || hasInterruptedStep);
     const isRunning = Boolean(streaming && (steps.some((s) => s.status === "running") || !message.content));
 
     return {
@@ -1471,23 +1479,14 @@ export const MessageRow = memo(function MessageRow({
 
 
         {onRegenerate ? (
-
           <button
-
             type="button"
-
             onClick={onRegenerate}
-
             className="mt-2 inline-flex items-center gap-1 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 text-micro text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
-
           >
-
             <RefreshCw className="h-2.5 w-2.5" />
-
             {t("chat.regenerate")}
-
           </button>
-
         ) : null}
 
       </div>

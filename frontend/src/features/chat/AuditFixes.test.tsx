@@ -390,6 +390,26 @@ describe("全栈代码审查回归 · 前端核心 P0/P1/P2 修复验证", () =>
       trusted: false,
       global_allow: true,
     });
+    vi.spyOn(api, "sandboxStatus").mockResolvedValue({
+      mode: "subprocess",
+      full: false,
+      enforcement: "partial",
+      reason: "subprocess mode",
+      warning: "宿主机模式",
+      can_switch: true,
+      docker_available: false,
+      docker_reason: "docker unavailable",
+    });
+    vi.spyOn(api, "fsRoots").mockResolvedValue([]);
+    vi.spyOn(api, "fsList").mockResolvedValue({
+      path: "",
+      parent: null,
+      entries: [],
+      truncated: false,
+      trusted: false,
+      can_browse_all: true,
+      is_fs_root: false,
+    });
 
     render(<SecuritySection workspaceId="ws-sec" />, { wrapper: createWrapper() });
     const toggle = await screen.findByRole("switch");

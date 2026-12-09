@@ -23,6 +23,7 @@ from app.core.security import (
     trust_marker_content,
     validate_workspace_path,
 )
+from app.core.trusted_roots import add_trusted_root, is_filesystem_root, is_local_mode
 from app.kb.registry import detect_languages
 from app.models.chat import Conversation
 from app.models.enums import WorkspaceSource, WorkspaceStatus
@@ -96,18 +97,12 @@ async def open_worktree(
     if existing is not None:
         return existing
     languages = await asyncio.to_thread(scan_languages, target)
-    if not languages:
-        raise AppError(
-            400,
-            "unsupported_workspace",
-            "no supported Python or Java source files found in this folder",
-        )
     workspace = Workspace(
         name=f"{parent.name} · {target.name}"[:120],
         root_path=str(target),
         source_type=WorkspaceSource.LOCAL.value,
         status=WorkspaceStatus.READY.value,
-        primary_language=max(languages, key=languages.get),
+        primary_language=max(languages, key=languages.get) if languages else None,
         languages=sorted(languages, key=languages.get, reverse=True),
         last_opened_at=datetime.now(timezone.utc),
     )
@@ -119,27 +114,46 @@ async def open_worktree(
 
 async def create_local(db: AsyncSession, payload: WorkspaceLocalCreate) -> Workspace:
     try:
-        root = validate_workspace_path(payload.path, settings.workspace_root_paths)
-    except (PathEscapeError, ValueError, FileNotFoundError) as exc:
+        resolved = Path(payload.path).expanduser().resolve(strict=True)
+    except (OSError, ValueError) as exc:
+        raise AppError(400, "invalid_workspace_path", f"目录不存在或无法访问：{exc}") from exc
+    if not resolved.is_dir():
+        raise AppError(400, "invalid_workspace_path", "所选路径不是有效目录")
+    if is_filesystem_root(resolved):
+        raise AppError(400, "invalid_workspace_path", "不能将磁盘或文件系统根目录直接作为工作区")
+
+    try:
+        root = validate_workspace_path(resolved, settings.workspace_root_paths)
+    except PathEscapeError as exc:
+        if is_local_mode() and payload.trust_root:
+            target_root = (
+                resolved.parent
+                if payload.trust_parent and not is_filesystem_root(resolved.parent)
+                else resolved
+            )
+            add_trusted_root(target_root)
+            root = validate_workspace_path(resolved, settings.workspace_root_paths)
+        else:
+            raise AppError(
+                403,
+                "untrusted_workspace_root",
+                f"目录尚未加入信任根目录：{resolved}",
+            ) from exc
+    except (ValueError, FileNotFoundError) as exc:
         raise AppError(400, "invalid_workspace_path", str(exc)) from exc
 
     existing = await db.scalar(select(Workspace).where(Workspace.root_path == str(root)))
     if existing is not None:
         raise ConflictError("workspace_exists", f"workspace already registered: {existing.name}")
 
+    # 允许空目录或非 Python/Java 项目直接接入，与 Git 克隆分支保持一致。
     languages = await asyncio.to_thread(scan_languages, root)
-    if not languages:
-        raise AppError(
-            400,
-            "unsupported_workspace",
-            "no supported Python or Java source files found in this folder",
-        )
     workspace = Workspace(
         name=payload.name or root.name,
         root_path=str(root),
         source_type=WorkspaceSource.LOCAL.value,
         status=WorkspaceStatus.READY.value,
-        primary_language=max(languages, key=languages.get),
+        primary_language=max(languages, key=languages.get) if languages else None,
         languages=sorted(languages, key=languages.get, reverse=True),
         last_opened_at=datetime.now(timezone.utc),
     )

@@ -158,6 +158,7 @@ async def _save_assistant(
     changed_files: list[dict[str, str]] | None = None,
     *,
     context_stats: dict[str, Any] | None = None,
+    existing_message_id: uuid.UUID | None = None,
 ) -> Message:
     stats_dict = dict(stats or {})
     msg_tokens_in = int(stats_dict.pop("turn_tokens_in", stats_dict.get("tokens_in", 0)) or 0)
@@ -190,21 +191,37 @@ async def _save_assistant(
         ),
         6,
     )
-    assistant_message = Message(
-        conversation_id=conversation_id,
-        role=MessageRole.ASSISTANT.value,
-        content=content,
-        citations=[citation.model_dump() for citation in citations],
-        steps=steps or [],
-        todos=todos or [],
-        changed_files=changed_files or [],
-        tokens_in=msg_tokens_in,
-        tokens_out=msg_tokens_out,
-        cache_read_tokens=msg_cache_read,
-        cache_write_tokens=msg_cache_write,
-        cost_usd=msg_cost_usd,
-    )
-    db.add(assistant_message)
+    assistant_message: Message | None = None
+    if existing_message_id is not None:
+        candidate = await db.get(Message, existing_message_id)
+        if candidate is not None and candidate.conversation_id == conversation_id:
+            candidate.content = content
+            candidate.citations = [citation.model_dump() for citation in citations]
+            candidate.steps = steps or []
+            candidate.todos = todos or []
+            candidate.changed_files = changed_files or []
+            candidate.tokens_in = msg_tokens_in
+            candidate.tokens_out = msg_tokens_out
+            candidate.cache_read_tokens = msg_cache_read
+            candidate.cache_write_tokens = msg_cache_write
+            candidate.cost_usd = msg_cost_usd
+            assistant_message = candidate
+    if assistant_message is None:
+        assistant_message = Message(
+            conversation_id=conversation_id,
+            role=MessageRole.ASSISTANT.value,
+            content=content,
+            citations=[citation.model_dump() for citation in citations],
+            steps=steps or [],
+            todos=todos or [],
+            changed_files=changed_files or [],
+            tokens_in=msg_tokens_in,
+            tokens_out=msg_tokens_out,
+            cache_read_tokens=msg_cache_read,
+            cache_write_tokens=msg_cache_write,
+            cost_usd=msg_cost_usd,
+        )
+        db.add(assistant_message)
     conversation = await db.get(Conversation, conversation_id)
     if conversation is not None:
         conversation.updated_at = datetime.now(timezone.utc)
@@ -680,7 +697,7 @@ def _entry_db_message_id(entry: SessionEntry) -> uuid.UUID | None:
     if entry.kind == "message":
         meta = raw.get("metadata")
         raw_id = str(meta.get("message_id") or "") if isinstance(meta, dict) else ""
-    elif entry.kind == "custom" and raw.get("type") == "db_message_link":
+    elif entry.kind == "custom" and raw.get("type") in {"db_message_link", "db_draft_link"}:
         raw_id = str(raw.get("message_id") or "")
     else:
         return None
@@ -753,12 +770,23 @@ def _branch_item_key(conversation_id: uuid.UUID, item: tuple[str, Any]) -> str:
     return str(_branch_summary_message_id(conversation_id, value.id))
 
 
-def _message_out(item: Message, run: AgentRun | None) -> MessageOut:
+def _message_out(
+    item: Message,
+    run: AgentRun | None,
+    *,
+    normalize_running_steps: bool = False,
+) -> MessageOut:
     """把 DB 消息行转换为 API 输出（分页与分支过滤共用）。"""
     changed = _run_changed_files(run) if run is not None else []
     if not changed:
         changed = _changed_files_out(item.changed_files)
     att_list, clean_steps = extract_attachments_from_steps(item.steps)
+    if normalize_running_steps and clean_steps:
+        # 后台运行已不在时，草稿残留的 running 步骤归一化为 error，避免刷新后永远转圈。
+        clean_steps = [
+            {**step, "status": "error"} if step.get("status") == "running" else step
+            for step in clean_steps
+        ]
     return MessageOut(
         id=item.id,
         role=item.role,
@@ -848,6 +876,9 @@ async def _list_branch_messages(
                     await db.execute(select(AgentRun).where(AgentRun.id.in_(run_ids)))
                 ).scalars()
             }
+    from app.agent.bridge.session_runner import has_active_run
+
+    normalize_steps = not has_active_run(str(conversation_id))
     result: list[MessageOut] = []
     for kind, value in page:
         if kind == "summary":
@@ -857,7 +888,13 @@ async def _list_branch_messages(
         if row is None:
             # 分支路径引用的 DB 消息已被删除（如旧版编辑清理），跳过而不是报错。
             continue
-        result.append(_message_out(row, runs.get(row.agent_run_id) if row.agent_run_id else None))
+        result.append(
+            _message_out(
+                row,
+                runs.get(row.agent_run_id) if row.agent_run_id else None,
+                normalize_running_steps=normalize_steps,
+            )
+        )
     return result
 
 
@@ -1114,7 +1151,14 @@ async def list_messages(
                 await db.execute(select(AgentRun).where(AgentRun.id.in_(run_ids)))
             ).scalars()
         }
+    from app.agent.bridge.session_runner import has_active_run
+
+    normalize_steps = not has_active_run(str(conversation_id))
     return [
-        _message_out(item, runs.get(item.agent_run_id) if item.agent_run_id else None)
+        _message_out(
+            item,
+            runs.get(item.agent_run_id) if item.agent_run_id else None,
+            normalize_running_steps=normalize_steps,
+        )
         for item in rows
     ]

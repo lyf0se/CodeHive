@@ -5,6 +5,8 @@ import { toast } from "sonner";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { SandboxModeSection } from "./SandboxModeSection";
+import { TrustedRootsSection } from "./TrustedRootsSection";
 
 const GUARDRAILS = [
   {
@@ -109,6 +111,10 @@ export function SecuritySection({ workspaceId }: { workspaceId: string }) {
           </div>
         </div>
       </section>
+
+      <SandboxModeSection />
+
+      <TrustedRootsSection />
 
       {/* 内置三层安全防线说明 */}
       <section className="grid gap-3 md:grid-cols-3">

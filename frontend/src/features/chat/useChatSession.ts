@@ -47,6 +47,36 @@ export type ChatInteraction =
 
 /** CR-18：消息分页页大小（首屏与"加载更早"共用）。 */
 const MESSAGE_PAGE_SIZE = 50;
+
+function lastConversationStorageKey(workspaceId: string): string {
+  return `codehive:last-conversation:${workspaceId}`;
+}
+
+function readLastConversation(workspaceId?: string): string | null {
+  if (!workspaceId) return null;
+  try {
+    return window.sessionStorage.getItem(lastConversationStorageKey(workspaceId));
+  } catch {
+    return null;
+  }
+}
+
+function writeLastConversation(workspaceId: string, conversationId: string): void {
+  try {
+    window.sessionStorage.setItem(lastConversationStorageKey(workspaceId), conversationId);
+  } catch {
+    /* private mode */
+  }
+}
+
+function clearLastConversation(workspaceId?: string): void {
+  if (!workspaceId) return;
+  try {
+    window.sessionStorage.removeItem(lastConversationStorageKey(workspaceId));
+  } catch {
+    /* private mode */
+  }
+}
 import {
   consumePendingConversation,
   OPEN_CONVERSATION_EVENT,
@@ -314,10 +344,17 @@ export function useChatSession(
   const bubbleIdAliasRef = useRef<Map<string, string>>(new Map());
   // 新会话第一轮结束时，把 __new__ 队列迁到真实会话 id，避免排队消息丢失。
   const migrateQueueRef = useRef(false);
+  // 记录已经执行过刷新恢复的工作区 ID，避免在组件重渲染或新建会话后重复回拉。
+  const restoredWorkspaceRef = useRef<string | null>(null);
 
   useEffect(() => {
     writeQueues(queuedByKey);
   }, [queuedByKey]);
+
+  useEffect(() => {
+    if (!workspaceId || !conversationId) return;
+    writeLastConversation(workspaceId, conversationId);
+  }, [workspaceId, conversationId]);
 
   useEffect(() => {
     if (!conversationId || !workspaceId || !migrateQueueRef.current) return;
@@ -357,13 +394,17 @@ export function useChatSession(
     enabled: Boolean(workspaceId),
   });
 
+  const detachStream = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setUiSlots({ status: {}, widget: {}, footer: {} });
+  };
+
   const abort = () => {
     if (workspaceId && conversationId) {
       void api.abortConversation(workspaceId, conversationId).catch(() => {});
     }
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setUiSlots({ status: {}, widget: {}, footer: {} });
+    detachStream();
   };
 
   const stopAll = () => {
@@ -581,7 +622,11 @@ export function useChatSession(
         lastEventIdRef.current = id;
       },
       onMeta: (meta) => {
+        if (!isLiveStream()) return;
         setConversationId(meta.conversation_id);
+        if (workspaceId && meta.conversation_id) {
+          void queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
+        }
         if (meta.injection_warnings?.length) {
           patch({ injection: meta.injection_warnings });
         }
@@ -590,14 +635,17 @@ export function useChatSession(
         }
       },
       onApproval: (approval) => {
+        if (!isLiveStream()) return;
         if (resolvedInteractionIdsRef.current.has(approval.id)) return;
         setInteraction({ kind: "approval", data: approval });
       },
       onQuestion: (question) => {
+        if (!isLiveStream()) return;
         if (resolvedInteractionIdsRef.current.has(question.id)) return;
         setInteraction({ kind: "question", data: question });
       },
       onStep: (step) => {
+        if (!isLiveStream()) return;
         const targetId = currentAssistantId;
         setMessages((prev) =>
           prev.map((item) => {
@@ -683,8 +731,12 @@ export function useChatSession(
           }),
         );
       },
-      onTodo: (items) => patch({ todos: items }),
+      onTodo: (items) => {
+        if (!isLiveStream()) return;
+        patch({ todos: items });
+      },
       onDelta: (piece) => {
+        if (!isLiveStream()) return;
         const targetId = currentAssistantId;
         setMessages((prev) =>
           prev.map((item) =>
@@ -693,6 +745,7 @@ export function useChatSession(
         );
       },
       onPart: (part) => {
+        if (!isLiveStream()) return;
         const targetId = currentAssistantId;
         setMessages((prev) =>
           prev.map((item) => {
@@ -778,6 +831,7 @@ export function useChatSession(
         });
       },
       onReasoning: (piece) => {
+        if (!isLiveStream()) return;
         const targetId = currentAssistantId;
         setMessages((prev) =>
           prev.map((item) =>
@@ -903,10 +957,13 @@ export function useChatSession(
       targetUserIdx >= 0
         ? initialMessages[targetUserIdx + 1]
         : initialMessages[initialMessages.length - 1];
+    const hasDraftBubble = Boolean(
+      targetUserIdx >= 0 && candidate && candidate.role === "assistant",
+    );
     const reusePlaceholder = Boolean(
       candidate &&
         candidate.role === "assistant" &&
-        (candidate.streaming || !candidate.content.trim()),
+        (hasDraftBubble || candidate.streaming || !candidate.content.trim()),
     );
     const assistantId = reusePlaceholder ? candidate!.id : crypto.randomUUID();
     if (!reusePlaceholder) {
@@ -929,10 +986,21 @@ export function useChatSession(
         }
         return [...prev, placeholder];
       });
-    } else if (!candidate!.streaming) {
+    } else {
+      // 命中实时落库草稿时先重置为纯净流式起点再重放增量，避免文本与步骤重复拼接。
       setMessages((prev) =>
         prev.map((item) =>
-          item.id === assistantId ? { ...item, streaming: true } : item,
+          item.id === assistantId
+            ? {
+                ...item,
+                content: hasDraftBubble ? "" : item.content,
+                steps: hasDraftBubble ? [] : item.steps,
+                reasoning: hasDraftBubble ? undefined : item.reasoning,
+                todos: hasDraftBubble ? undefined : item.todos,
+                streaming: true,
+                failed: false,
+              }
+            : item,
         ),
       );
     }
@@ -947,12 +1015,18 @@ export function useChatSession(
   };
 
   const startNewSession = () => {
+    const prevConversationId = conversationId;
+    if (workspaceId) {
+      restoredWorkspaceRef.current = workspaceId;
+      clearLastConversation(workspaceId);
+    }
     sessionEpochRef.current += 1;
     streamTokenRef.current += 1;
     turnStartBubbleByUserMsgIdRef.current.clear();
     bubbleIdAliasRef.current.clear();
     migrateQueueRef.current = false;
-    abort();
+    // 切换新建会话时只断开前端 SSE 订阅，让后台运行的会话继续执行并落库。
+    detachStream();
     lastEventIdRef.current = null;
     resolvedInteractionIdsRef.current.clear();
     setMessages([]);
@@ -971,6 +1045,9 @@ export function useChatSession(
     setMessages((prev) =>
       prev.map((item) => (item.toolStreams ? { ...item, toolStreams: undefined } : item)),
     );
+    if (workspaceId && prevConversationId) {
+      void queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
+    }
   };
 
   const openConversation = async (id: string): Promise<boolean> => {
@@ -993,7 +1070,7 @@ export function useChatSession(
     bubbleIdAliasRef.current.clear();
     resolvedInteractionIdsRef.current.clear();
     migrateQueueRef.current = false;
-    abort();
+    detachStream();
     lastEventIdRef.current = null;
     setQueuePaused(false);
     setLoadingEarlier(false);
@@ -1056,6 +1133,9 @@ export function useChatSession(
       return true;
     } catch (error) {
       if (epoch !== sessionEpochRef.current) return false;
+      if (readLastConversation(workspaceId) === id) {
+        clearLastConversation(workspaceId);
+      }
       toast.error(t("chat.historyFailed"), {
         description: error instanceof Error ? error.message : undefined,
       });
@@ -1099,7 +1179,16 @@ export function useChatSession(
   useEffect(() => {
     if (!workspaceId || pending) return;
     const pendingId = consumePendingConversation(workspaceId);
-    if (pendingId) void openConversation(pendingId);
+    if (pendingId) {
+      restoredWorkspaceRef.current = workspaceId;
+      void openConversation(pendingId);
+    } else if (restoredWorkspaceRef.current !== workspaceId && conversationId === null) {
+      restoredWorkspaceRef.current = workspaceId;
+      const savedId = readLastConversation(workspaceId);
+      if (savedId) {
+        void openConversation(savedId);
+      }
+    }
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<PendingConversation>).detail;
       if (
@@ -1236,6 +1325,8 @@ export function useChatSession(
   ) => {
     const outgoingAttachments = options.attachments ?? [];
     if ((!text && outgoingAttachments.length === 0) || pending || !workspaceId) return;
+    // 发起新发送时推进会话代次，防止尚未返回的异步恢复请求反过来覆盖刚发出的消息。
+    sessionEpochRef.current += 1;
     if (conversationId === null) migrateQueueRef.current = true;
     // 新一轮对话流序号从 1 重新开始，必须清空上一轮残留的 lastEventId。
     lastEventIdRef.current = null;
