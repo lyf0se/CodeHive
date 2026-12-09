@@ -55,7 +55,7 @@ class PreparedChat:
     # 本次请求的访问权限，决定 MCP 工具与危险技能命令是否弹窗。
     approval_mode: str = "ask"
     plan_mode: bool = False
-    changed_files: list[dict[str, str]] = field(default_factory=list)
+    changed_files: list[dict[str, Any]] = field(default_factory=list)
     # 第 2 刀：EvidencePack 接入检索链路；默认 None，旧调用点零改动。
     evidence_pack: Any | None = None
     # Phase 3：本轮增量写前检查点 ID（首写工具放行时懒创建，整轮可回滚）。
@@ -94,6 +94,8 @@ def _changed_files_out(values: Any) -> list[ChangedFileOut]:
                     path=str(item["path"]).strip(),
                     status=str(item.get("status") or "M"),
                     old_path=str(item.get("old_path") or ""),
+                    additions=int(item.get("additions") or 0),
+                    deletions=int(item.get("deletions") or 0),
                 )
             )
     return result

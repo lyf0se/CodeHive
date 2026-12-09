@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import logging
 import os
 import re
 import shutil
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,29 @@ WORKTREE_BRANCH_PREFIX = "codehive/"
 # 一轮对话只做两次轻量状态快照；超大仓库截断，避免拖慢回答。
 SNAPSHOT_MAX_FILES = 2000
 TURN_CHANGED_FILES_LIMIT = 50
+# 非 Git 工作区快照遍历时跳过的目录与文本精确 diff 内存预算
+_NON_GIT_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".codehive",
+        "node_modules",
+        "__pycache__",
+        ".venv",
+        "venv",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        "dist",
+        "build",
+        ".next",
+        ".turbo",
+        "target",
+        ".idea",
+        ".vscode",
+    }
+)
+_FS_DIFF_MAX_FILE_BYTES = 128 * 1024
+_FS_DIFF_TOTAL_BUDGET_BYTES = 4 * 1024 * 1024
 
 # 仓库自带 git 配置里的 hooks / fsmonitor 都可能指向仓库内脚本：克隆一个恶意
 # 仓库后执行 `git status`/`commit` 就会在宿主跑它的代码（审计发现 12）。
@@ -418,10 +442,21 @@ class WorktreeFile:
 
 
 @dataclass(slots=True)
+class FsFileSnapshot:
+    """非 Git 目录中单个文件的轻量状态与文本行快照。"""
+
+    mtime_ns: int
+    size: int
+    line_count: int
+    lines: tuple[str, ...] | None = None
+
+
+@dataclass(slots=True)
 class WorktreeSnapshot:
     available: bool
     head: str
     files: dict[str, WorktreeFile]
+    fs_files: dict[str, FsFileSnapshot] | None = field(default=None)
 
 
 def _snapshot_entry(root: Path, path: str, status: str, old_path: str = "") -> WorktreeFile:
@@ -430,6 +465,71 @@ def _snapshot_entry(root: Path, path: str, status: str, old_path: str = "") -> W
         return WorktreeFile(status, old_path, stat.st_mtime_ns, stat.st_size)
     except OSError:
         return WorktreeFile(status, old_path, 0, 0)
+
+
+def _scan_fs_snapshot(root: Path) -> dict[str, FsFileSnapshot]:
+    """扫描普通工作区目录文件状态，供非 Git 目录逐轮 diff 使用。"""
+    snapshots: dict[str, FsFileSnapshot] = {}
+    if not root.is_dir():
+        return snapshots
+    budget_used = 0
+    for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if d not in _NON_GIT_SKIP_DIRS)
+        cur_dir = Path(dirpath)
+        for filename in sorted(filenames):
+            file_path = cur_dir / filename
+            try:
+                rel = file_path.relative_to(root).as_posix()
+                stat = file_path.stat()
+            except (ValueError, OSError):
+                continue
+            size = int(stat.st_size)
+            line_count = 0
+            cached_lines: tuple[str, ...] | None = None
+            if size <= _FS_DIFF_MAX_FILE_BYTES:
+                try:
+                    raw = file_path.read_bytes()
+                except OSError:
+                    raw = b""
+                if raw and not is_binary_bytes(raw):
+                    raw_lines = raw.decode("utf-8", "replace").splitlines()
+                    line_count = len(raw_lines)
+                    if budget_used + len(raw) <= _FS_DIFF_TOTAL_BUDGET_BYTES:
+                        cached_lines = tuple(raw_lines)
+                        budget_used += len(raw)
+            else:
+                line_count = _count_lines(file_path)
+            snapshots[rel] = FsFileSnapshot(
+                mtime_ns=int(stat.st_mtime_ns),
+                size=size,
+                line_count=line_count,
+                lines=cached_lines,
+            )
+            if len(snapshots) >= SNAPSHOT_MAX_FILES:
+                return snapshots
+    return snapshots
+
+
+def _line_diff_counts(
+    old_lines: tuple[str, ...] | None,
+    new_lines: tuple[str, ...] | None,
+    old_count: int,
+    new_count: int,
+) -> tuple[int, int]:
+    """计算两版文本的行级增删数；缺少文本行缓存时按总行数变化兜底。"""
+    if old_lines is not None and new_lines is not None:
+        additions = 0
+        deletions = 0
+        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_lines, new_lines).get_opcodes():
+            if tag == "insert":
+                additions += j2 - j1
+            elif tag == "delete":
+                deletions += i2 - i1
+            elif tag == "replace":
+                deletions += i2 - i1
+                additions += j2 - j1
+        return additions, deletions
+    return max(0, new_count - old_count), max(0, old_count - new_count)
 
 
 def _parse_worktree_status(root: Path, stdout: str) -> dict[str, WorktreeFile]:
@@ -460,9 +560,10 @@ def _parse_worktree_status(root: Path, stdout: str) -> dict[str, WorktreeFile]:
 
 
 async def worktree_snapshot(root: Path) -> WorktreeSnapshot:
-    """记录工作区未提交文件与 HEAD，供逐轮 changed_files 对比。"""
+    """记录工作区未提交文件与 HEAD；非 Git 目录补充文件系统快照以支持逐轮变更展示。"""
     if not (root / ".git").exists():
-        return WorktreeSnapshot(False, "", {})
+        fs_files = await asyncio.to_thread(_scan_fs_snapshot, root)
+        return WorktreeSnapshot(False, "", {}, fs_files=fs_files)
     try:
         status_result, head_result = await asyncio.gather(
             _run_git(
@@ -472,10 +573,12 @@ async def worktree_snapshot(root: Path) -> WorktreeSnapshot:
             _run_git(["rev-parse", "HEAD"], cwd=root),
         )
     except AppError:
-        return WorktreeSnapshot(False, "", {})
+        fs_files = await asyncio.to_thread(_scan_fs_snapshot, root)
+        return WorktreeSnapshot(False, "", {}, fs_files=fs_files)
     code, stdout, _ = status_result
     if code != 0:
-        return WorktreeSnapshot(False, "", {})
+        fs_files = await asyncio.to_thread(_scan_fs_snapshot, root)
+        return WorktreeSnapshot(False, "", {}, fs_files=fs_files)
     head_code, head_out, _ = head_result
     return WorktreeSnapshot(
         True,
@@ -512,19 +615,64 @@ async def changes_since(
     before: WorktreeSnapshot | None,
     after: WorktreeSnapshot | None = None,
     limit: int = TURN_CHANGED_FILES_LIMIT,
-) -> list[dict[str, str]]:
-    """列出 ``before`` 之后新增、修改或删除的文件。
-
-    没有可用基线时返回空列表，避免把整棵脏工作区冒充成“本轮改动”。
-    文件在此前就已是未提交状态、本轮又没有再改动的，不计入。
-    """
-    if before is None or not before.available:
+) -> list[dict[str, Any]]:
+    """列出 ``before`` 之后新增、修改或删除的文件及行增删统计（兼容 Git 与普通目录）。"""
+    if before is None:
         return []
+
+    if not before.available:
+        if before.fs_files is None:
+            return []
+        current_fs = (
+            after.fs_files
+            if (after is not None and after.fs_files is not None)
+            else await asyncio.to_thread(_scan_fs_snapshot, root)
+        )
+        fs_changed: list[dict[str, Any]] = []
+        for path, cur in current_fs.items():
+            prev = before.fs_files.get(path)
+            if prev is None:
+                fs_changed.append(
+                    {
+                        "path": path,
+                        "status": "A",
+                        "old_path": "",
+                        "additions": cur.line_count,
+                        "deletions": 0,
+                    }
+                )
+            elif prev.mtime_ns != cur.mtime_ns or prev.size != cur.size:
+                additions, deletions = _line_diff_counts(
+                    prev.lines, cur.lines, prev.line_count, cur.line_count
+                )
+                fs_changed.append(
+                    {
+                        "path": path,
+                        "status": "M",
+                        "old_path": "",
+                        "additions": additions,
+                        "deletions": deletions,
+                    }
+                )
+        for path, prev in before.fs_files.items():
+            if path not in current_fs:
+                fs_changed.append(
+                    {
+                        "path": path,
+                        "status": "D",
+                        "old_path": "",
+                        "additions": 0,
+                        "deletions": prev.line_count,
+                    }
+                )
+        fs_changed.sort(key=lambda item: item["path"])
+        return fs_changed[: max(1, limit)]
+
     current = after if after is not None else await worktree_snapshot(root)
     if not current.available:
         return []
 
-    changed: dict[str, dict[str, str]] = {}
+    changed: dict[str, dict[str, Any]] = {}
     for path, state in current.files.items():
         norm_p = path.replace("\\", "/")
         while norm_p.startswith("./"):
@@ -546,7 +694,22 @@ async def changes_since(
     if before.head and current.head and before.head != current.head:
         # 本轮里有命令/技能提交了改动：工作区快照看不到，补一次提交区间 diff。
         for item in await _committed_changes(root, before.head, current.head):
-            changed.setdefault(item["path"], item)
+            changed.setdefault(item["path"], dict(item))
+
+    if changed:
+        base_ref = before.head or "HEAD"
+        counts = await _diff_numstat(root, base_ref) if current.head else {}
+        for item in changed.values():
+            path = item["path"]
+            if path in counts:
+                additions, deletions = counts[path]
+            elif item["status"] in {"??", "A"}:
+                additions, deletions = _count_lines(root / path), 0
+            else:
+                additions, deletions = 0, 0
+            item["additions"] = additions
+            item["deletions"] = deletions
+
     return sorted(changed.values(), key=lambda item: item["path"])[: max(1, limit)]
 
 

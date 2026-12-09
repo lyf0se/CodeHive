@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useLocaleStore } from "@/i18n";
+import { UI_PREFS_DEFAULTS, useUiPrefs } from "@/store/uiPrefs";
 import { MessageRow } from "./MessageRow";
 
 vi.mock("@/lib/auth", () => ({
@@ -13,6 +14,7 @@ vi.mock("@/lib/auth", () => ({
 describe("MessageRow 多模态图片展示", () => {
   beforeEach(() => {
     useLocaleStore.setState({ locale: "zh" });
+    useUiPrefs.setState(UI_PREFS_DEFAULTS);
   });
 
   it("在用户消息气泡中渲染上传的图片缩略图并支持点击全屏预览与关闭", async () => {
@@ -131,5 +133,80 @@ describe("MessageRow 多模态图片展示", () => {
     expect(screen.getByText("Host")).toBeInTheDocument();
     expect(screen.getByText("沙箱测试")).toBeInTheDocument();
     expect(screen.getByText("Docker")).toBeInTheDocument();
+  });
+
+  it("渲染图2风格可折叠「N 个文件已更改」卡片，展示目录与增删行数并响应审查与折叠", async () => {
+    const user = userEvent.setup();
+    const onOpenFile = vi.fn();
+
+    const message = {
+      id: "msg-changes-card-1",
+      role: "assistant" as const,
+      content: "已完成文件预览修复与测试。",
+      changedFiles: [
+        {
+          path: "backend/tests/test_workspace_image_preview.py",
+          status: "A",
+          additions: 134,
+          deletions: 0,
+        },
+        {
+          path: "frontend/src/features/explorer/CodeExplorerPage.imagePreview.test.tsx",
+          status: "A",
+          additions: 145,
+          deletions: 0,
+        },
+      ],
+    };
+
+    const { rerender } = render(
+      <MessageRow
+        message={message}
+        onCitation={vi.fn()}
+        onOpenFile={onOpenFile}
+        onOpenRun={vi.fn()}
+      />,
+    );
+
+    const card = screen.getByTestId("turn-changes");
+    expect(card).toHaveTextContent("2 个文件已更改");
+    expect(screen.getByTestId("turn-changes-totals")).toHaveTextContent("+279");
+    expect(screen.getByTestId("turn-changes-totals")).toHaveTextContent("-0");
+
+    const list = screen.getByTestId("turn-changes-list");
+    expect(list).toHaveTextContent("test_workspace_image_preview.py");
+    expect(list).toHaveTextContent("backend/tests");
+    expect(list).toHaveTextContent("+134");
+    expect(list).toHaveTextContent("CodeExplorerPage.imagePreview.test.tsx");
+    expect(list).toHaveTextContent("frontend/src/features/explorer");
+    expect(list).toHaveTextContent("+145");
+
+    await user.click(screen.getByTestId("turn-changes-review-btn"));
+    expect(onOpenFile).toHaveBeenCalledWith("backend/tests/test_workspace_image_preview.py");
+
+    await user.click(
+      screen.getByRole("button", { name: /CodeExplorerPage\.imagePreview\.test\.tsx/ }),
+    );
+    expect(onOpenFile).toHaveBeenLastCalledWith(
+      "frontend/src/features/explorer/CodeExplorerPage.imagePreview.test.tsx",
+    );
+
+    // 折叠后列表隐藏，再次点击恢复展开
+    await user.click(screen.getByTestId("turn-changes-toggle"));
+    expect(screen.queryByTestId("turn-changes-list")).toBeNull();
+    await user.click(screen.getByTestId("turn-changes-toggle"));
+    expect(screen.getByTestId("turn-changes-list")).toBeInTheDocument();
+
+    // 关闭「显示代码工作视图」开关后整张卡片隐藏
+    useUiPrefs.setState({ showCodeWork: false });
+    rerender(
+      <MessageRow
+        message={message}
+        onCitation={vi.fn()}
+        onOpenFile={onOpenFile}
+        onOpenRun={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("turn-changes")).toBeNull();
   });
 });

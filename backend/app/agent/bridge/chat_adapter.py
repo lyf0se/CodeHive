@@ -628,7 +628,7 @@ async def _persist_turn_assistant(
     """落库单个 Turn 的助手回答、绑定 SessionTree 的 DB ID 关联并对齐 follow_up 用户消息时间。"""
     clean_content = sanitize_model_text(content)
     citations = _merge_chat_citations(prepared.citations, tool_citations)
-    changed_files: list[dict[str, str]] = []
+    changed_files: list[dict[str, Any]] = []
     rewritten: list[Any] = []
     unverified_refs: list[str] = []
 
@@ -712,7 +712,7 @@ async def _persist_turn_assistant(
     return message, done_payload
 
 
-async def _collect_changed_files_safe(prepared: PreparedChat) -> list[dict[str, str]]:
+async def _collect_changed_files_safe(prepared: PreparedChat) -> list[dict[str, Any]]:
     if not prepared.root or prepared.changes_before is None:
         return []
     try:

@@ -132,6 +132,8 @@ def _run_changed_files(run: AgentRun) -> list[ChangedFileOut]:
                     path=item["path"],
                     status=item.get("status") or "M",
                     old_path=item.get("old_path") or "",
+                    additions=int(item.get("additions") or 0),
+                    deletions=int(item.get("deletions") or 0),
                 )
                 for item in changes
             ]
@@ -155,7 +157,7 @@ async def _save_assistant(
     stats: dict[str, int] | None = None,
     steps: list[dict[str, Any]] | None = None,
     todos: list[dict[str, Any]] | None = None,
-    changed_files: list[dict[str, str]] | None = None,
+    changed_files: list[dict[str, Any]] | None = None,
     *,
     context_stats: dict[str, Any] | None = None,
 ) -> Message:
