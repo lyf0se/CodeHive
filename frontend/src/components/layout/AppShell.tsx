@@ -1,7 +1,7 @@
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
-import { Outlet, useLocation, useMatch, useNavigate } from "react-router-dom";
+import { Outlet, useLocation, useMatch } from "react-router-dom";
 
 import { ActivityBar, type SideView } from "@/components/layout/ActivityBar";
 import { AppShellSkeleton } from "@/components/layout/AppShellSkeleton";
@@ -174,7 +174,6 @@ export function AppShell() {
   const [commandOpen, setCommandOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [layout, setLayout] = useState<LayoutState>(readLayout);
-  const [reviewMode, setReviewMode] = useState(false);
   // 窄屏（< lg）没有并排空间放侧栏：常驻侧栏会把主区压成一条窄缝。
   // 这里只影响渲染，不改写 layout.sideOpen，桌面端记住的偏好保持不变。
   const [narrow, setNarrow] = useState(
@@ -187,9 +186,6 @@ export function AppShell() {
     query.addEventListener("change", sync);
     return () => query.removeEventListener("change", sync);
   }, []);
-  const focusRestoreRef = useRef<LayoutState | null>(null);
-  const focusReturnRef = useRef<string | null>(null);
-  const navigate = useNavigate();
   const activePath = new URLSearchParams(location.search).get("path") ?? undefined;
   const setCurrentWorkspace = useWorkspaceStore((state) => state.setCurrentWorkspace);
   const chatDraft = useChatDraftStore((state) => state.draft);
@@ -314,55 +310,6 @@ export function AppShell() {
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, [current]);
-
-  /** 评审布局：隐藏侧栏/底栏，放大 AI 面板，并把主区切到改动文件的 Diff。 */
-  const enterReview = () => {
-    if (!current) return;
-    focusRestoreRef.current = layout;
-    focusReturnRef.current = `${location.pathname}${location.search}`;
-    setReviewMode(true);
-    setLayout((value) => ({
-      ...value,
-      sideOpen: false,
-      panelOpen: false,
-      aiOpen: true,
-      aiWidth: Math.min(Math.max(value.aiWidth, 520), 560),
-    }));
-    const changes = git.data?.available ? git.data.changes : [];
-    const target =
-      changes.find((change) => change.path === activePath)?.path ??
-      changes[0]?.path ??
-      activePath;
-    if (target) {
-      navigate(`/w/${current.id}/code?path=${encodeURIComponent(target)}&diff=1`);
-    }
-  };
-
-  const exitReview = () => {
-    setReviewMode(false);
-    if (focusRestoreRef.current) {
-      setLayout(focusRestoreRef.current);
-      focusRestoreRef.current = null;
-    }
-    if (focusReturnRef.current) {
-      navigate(focusReturnRef.current);
-      focusReturnRef.current = null;
-    }
-  };
-
-  useEffect(() => {
-    if (!reviewMode) return;
-    const handler = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (document.querySelector('[role="dialog"]')) return;
-      exitReview();
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-    // 刻意只依赖 reviewMode：handler 只在评审模式开启时注册，
-    // exitReview 的闭包内容由当前渲染保证最新（事件每次触发时读取）。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reviewMode]);
 
   if (workspaces.isLoading) {
     return <AppShellSkeleton />;
@@ -491,8 +438,6 @@ export function AppShell() {
                   hasIndex={Boolean(current.active_index_job_id)}
                   width={narrow ? Math.min(window.innerWidth, 420) : layout.aiWidth}
                   open={layout.aiOpen}
-                  reviewMode={reviewMode}
-                  onToggleReview={reviewMode ? exitReview : enterReview}
                   onClose={() => setLayout((value) => ({ ...value, aiOpen: false }))}
                 />
                 </div>

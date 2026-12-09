@@ -409,6 +409,7 @@ async def prepare_chat(
     from app.ai.runtime import current as current_ai_config
     from app.services.ai_settings_service import resolve_config_for_session
 
+    is_new_conversation = payload.conversation_id is None
     conversation = await _conversation_for(db, workspace, payload)
     pre_stats = dict(getattr(conversation, "context_stats", None) or {})
     pre_session_model = (
@@ -958,4 +959,6 @@ async def prepare_chat(
         model_id=session_model_id,
         is_edit_or_regenerate=is_edit_or_regenerate,
         has_session_tree_history=has_session_tree_history,
+        is_new_conversation=is_new_conversation,
+        initial_title=conversation.title,
     )

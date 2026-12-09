@@ -26,6 +26,7 @@ describe("HistorySeat", () => {
     const onQueryChange = vi.fn();
     const onSwitchTab = vi.fn();
     const onArchive = vi.fn();
+    const onDelete = vi.fn();
     const onLoadMore = vi.fn();
     render(
       <HistorySeat
@@ -36,6 +37,7 @@ describe("HistorySeat", () => {
         onSwitchTab={onSwitchTab}
         onRename={vi.fn()}
         onArchive={onArchive}
+        onDelete={onDelete}
         archivePending={false}
         canLoadMore
         onLoadMore={onLoadMore}
@@ -52,6 +54,9 @@ describe("HistorySeat", () => {
 
     await user.click(screen.getByRole("button", { name: "归档" }));
     expect(onArchive).toHaveBeenCalledWith("c1");
+
+    await user.click(screen.getByRole("button", { name: "永久删除" }));
+    expect(onDelete).toHaveBeenCalledWith(conversations[0]);
 
     await user.click(screen.getByText("加载更多"));
     expect(onLoadMore).toHaveBeenCalledTimes(1);

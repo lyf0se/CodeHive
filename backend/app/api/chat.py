@@ -729,10 +729,11 @@ async def purge_archived(
 async def delete_conversation(
     workspace_id: uuid.UUID,
     conversation_id: uuid.UUID,
+    force: bool = False,
     db: AsyncSession = Depends(get_db),
 ) -> None:
     await workspace_service.get_workspace(db, workspace_id)
-    await chat_service.delete_conversation(db, workspace_id, conversation_id)
+    await chat_service.delete_conversation(db, workspace_id, conversation_id, force=force)
 
 
 @router.get("/conversations/{conversation_id}/context", response_model=ContextStatsOut)

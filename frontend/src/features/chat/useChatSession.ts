@@ -634,6 +634,19 @@ export function useChatSession(
           patch({ skill: meta.skill });
         }
       },
+      onTitleUpdated: (payload) => {
+        const targetId = payload.conversation_id;
+        const nextTitle = payload.title.trim();
+        if (!workspaceId || !targetId || !nextTitle) return;
+        queryClient.setQueriesData<Conversation[]>(
+          { queryKey: ["conversations", workspaceId] },
+          (prev) =>
+            prev?.map((item) =>
+              item.id === targetId ? { ...item, title: nextTitle } : item,
+            ),
+        );
+        void queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
+      },
       onApproval: (approval) => {
         if (!isLiveStream()) return;
         if (resolvedInteractionIdsRef.current.has(approval.id)) return;

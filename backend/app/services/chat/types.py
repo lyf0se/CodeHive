@@ -77,6 +77,9 @@ class PreparedChat:
     # 会话树状态标识：编辑或重新生成时用于触发 Append-Only 无损分支。
     is_edit_or_regenerate: bool = False
     has_session_tree_history: bool = False
+    # 新建会话首轮由 LLM 异步提炼简洁标题，并用 initial_title 做 CAS 防覆盖校验
+    is_new_conversation: bool = False
+    initial_title: str = ""
 
 
 def _changed_file_paths(files: list[dict[str, str]]) -> list[str]:

@@ -406,10 +406,14 @@ async def _cleanup_conversation_artifacts(conv_id_str: str, ws_root: Path | None
 
 
 async def delete_conversation(
-    db: AsyncSession, workspace_id: uuid.UUID, conversation_id: uuid.UUID
+    db: AsyncSession,
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    *,
+    force: bool = False,
 ) -> None:
     conversation = await _conversation_for_workspace(db, workspace_id, conversation_id)
-    if conversation.archived_at is None:
+    if not force and conversation.archived_at is None:
         raise ConflictError(
             "conversation_not_archived", "archive the conversation before deleting it"
         )

@@ -14,6 +14,7 @@ import asyncio
 import inspect
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Sequence
@@ -33,7 +34,7 @@ from app.ai.capabilities import calculate_usage_cost
 from app.ai.runtime import current as current_ai_config
 from app.ai.stream import HttpModelProvider, ModelProvider
 from app.services.ai_settings_service import resolve_config_for_session
-from app.ai.types import AgentMessage, TextDelta, ThinkingDelta
+from app.ai.types import AgentMessage, LLMMessage, TextDelta, ThinkingDelta
 from app.agent.agent import AgentRuntime
 from app.agent.cache import CacheWarmingProvider, cache_stats_for, get_cache_manager
 from app.agent.extensions.instructions import apply_system_prompt_layers
@@ -891,6 +892,134 @@ async def _checkpoint_draft_assistant(
         return draft_message_id
 
 
+_TITLE_SYSTEM_PROMPT = (
+    "你是会话标题生成器。请根据用户的第一条消息，提炼一个简洁清晰的标题"
+    "（与用户语言一致，中文不超过 16 字，英文不超过 6 词）。"
+    "只输出标题纯文本，不要加引号、书名号、句号、编号或任何解释。"
+)
+_TITLE_PREFIX_RE = re.compile(r"^(?:(?:标题|title)\s*[:：]|[#*\-•>]+\s*)", re.IGNORECASE)
+_TITLE_QUOTE_PAIRS = (
+    ('"', '"'),
+    ("'", "'"),
+    ("“", "”"),
+    ("‘", "’"),
+    ("「", "」"),
+    ("『", "』"),
+    ("《", "》"),
+    ("【", "】"),
+)
+_BACKGROUND_TITLE_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _sanitize_generated_title(raw: str, *, max_len: int = 32) -> str:
+    """清洗模型生成的标题：取首行、剥去前缀/引号/句末标点并限制长度。"""
+    text = ""
+    for line in str(raw or "").replace("\r\n", "\n").split("\n"):
+        candidate = line.strip()
+        if candidate:
+            text = candidate
+            break
+    if not text:
+        return ""
+    while True:
+        stripped = _TITLE_PREFIX_RE.sub("", text).strip()
+        if stripped == text:
+            break
+        text = stripped
+    changed = True
+    while changed:
+        changed = False
+        no_punct = text.rstrip("。.!?！？；;:：,，").strip()
+        if no_punct != text:
+            text = no_punct
+            changed = True
+        if len(text) >= 2:
+            for left, right in _TITLE_QUOTE_PAIRS:
+                if text.startswith(left) and text.endswith(right):
+                    text = text[len(left) : len(text) - len(right)].strip()
+                    changed = True
+                    break
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return ""
+    if len(text) > max_len:
+        text = text[:max_len].strip()
+    return text
+
+
+async def _generate_conversation_title(
+    provider: ModelProvider,
+    user_message: str,
+    *,
+    session_id: str = "",
+) -> str:
+    """调用当前模型静默提炼一句简洁的会话标题；失败或超时返回空串。"""
+    cleaned_input = (user_message or "").strip()
+    if not cleaned_input or not getattr(provider, "configured", False):
+        return ""
+
+    async def _collect() -> str:
+        parts: list[str] = []
+        async for ev in provider.stream(
+            [LLMMessage(role="user", content=cleaned_input[:800])],
+            system_prompt=_TITLE_SYSTEM_PROMPT,
+            tools=None,
+            tool_choice=None,
+            temperature=0.2,
+            max_tokens=48,
+            thinking_level="off",
+            reason="conversation_title",
+            session_id=session_id,
+        ):
+            if isinstance(ev, TextDelta) and ev.delta:
+                parts.append(ev.delta)
+            elif getattr(ev, "error", None):
+                return ""
+        return "".join(parts)
+
+    try:
+        raw = await asyncio.wait_for(_collect(), timeout=15.0)
+    except Exception:
+        logger.debug("generate conversation title failed", exc_info=True)
+        return ""
+    return _sanitize_generated_title(raw)
+
+
+async def _maybe_update_conversation_title(
+    prepared: PreparedChat,
+    provider: ModelProvider,
+) -> str | None:
+    """新会话首轮并发生成标题并做 CAS 防覆盖落库（不覆盖用户手动重命名）。"""
+    if not getattr(prepared, "is_new_conversation", False) or not prepared.conversation_id:
+        return None
+    question = (getattr(prepared, "question", "") or "").strip()
+    if not question:
+        return None
+    new_title = await _generate_conversation_title(
+        provider,
+        question,
+        session_id=str(prepared.conversation_id),
+    )
+    initial_title = getattr(prepared, "initial_title", "") or ""
+    if not new_title or new_title == initial_title:
+        return None
+    try:
+        from app.models.chat import Conversation
+
+        async with SessionLocal() as session:
+            conv = await session.get(Conversation, prepared.conversation_id)
+            if conv is None:
+                return None
+            if initial_title and conv.title != initial_title:
+                return None
+            conv.title = new_title
+            await session.commit()
+        return new_title
+    except Exception:
+        logger.debug("persist generated conversation title failed", exc_info=True)
+        return None
+
+
 async def stream_chat_events(
     prepared: PreparedChat,
     *,
@@ -963,6 +1092,20 @@ async def stream_chat_events(
         },
     )
 
+    title_task: asyncio.Task[str | None] | None = None
+    title_emitted = False
+    if (
+        getattr(prepared, "is_new_conversation", False)
+        and active_provider.configured
+        and (getattr(prepared, "question", "") or "").strip()
+        and not content
+    ):
+        title_task = asyncio.create_task(
+            _maybe_update_conversation_title(prepared, active_provider)
+        )
+        _BACKGROUND_TITLE_TASKS.add(title_task)
+        title_task.add_done_callback(_BACKGROUND_TITLE_TASKS.discard)
+
     steps: list[dict[str, Any]] = []
     tool_citations: list[dict[str, Any]] = []
     todos: list[dict[str, Any]] = [dict(t) for t in (prepared.initial_todos or [])]
@@ -1027,6 +1170,29 @@ async def stream_chat_events(
                 merged_queue.put_nowait(("done", exc))
 
         producer_task = asyncio.create_task(_producer())
+        if title_task is not None:
+            def _push_title_event(done_task: asyncio.Task[str | None]) -> None:
+                if done_task.cancelled():
+                    return
+                try:
+                    generated = done_task.result()
+                except BaseException:
+                    return
+                if generated:
+                    merged_queue.put_nowait(
+                        (
+                            "custom",
+                            (
+                                "title_updated",
+                                {
+                                    "conversation_id": str(prepared.conversation_id),
+                                    "title": generated,
+                                },
+                            ),
+                        )
+                    )
+
+            title_task.add_done_callback(_push_title_event)
         round_seq = 0
         round_thinking_chunks: list[str] = []
         round_thinking_start: float | None = None
@@ -1069,6 +1235,10 @@ async def stream_chat_events(
                     custom_name, custom_payload = payload_obj
                     if custom_name == "todo" and isinstance(custom_payload.get("items"), list):
                         todos = list(custom_payload["items"])
+                    if custom_name == "title_updated":
+                        if title_emitted:
+                            continue
+                        title_emitted = True
                     yield custom_name, custom_payload
                     continue
 
@@ -1552,6 +1722,29 @@ async def stream_chat_events(
         logger.exception("could not persist assistant message")
         yield "error", {"message": "回答已生成，但保存失败。"}
         return
+
+    if title_task is not None and not title_emitted:
+        generated_title: str | None = None
+        if title_task.done():
+            if not title_task.cancelled():
+                try:
+                    generated_title = title_task.result()
+                except BaseException:
+                    generated_title = None
+        else:
+            try:
+                generated_title = await asyncio.wait_for(asyncio.shield(title_task), timeout=1.5)
+            except (asyncio.TimeoutError, BaseException):
+                generated_title = None
+        if generated_title:
+            title_emitted = True
+            yield (
+                "title_updated",
+                {
+                    "conversation_id": str(prepared.conversation_id),
+                    "title": generated_title,
+                },
+            )
 
     yield "persisted", {"message_id": str(message.id)}
     yield ("done", done_payload)

@@ -1,4 +1,4 @@
-import { Archive, Pencil } from "lucide-react";
+import { Archive, Pencil, Trash2 } from "lucide-react";
 
 import { Input } from "@/components/ui/Field";
 import { useI18n } from "@/i18n";
@@ -20,7 +20,9 @@ export function HistorySeat({
   onSwitchTab,
   onRename,
   onArchive,
+  onDelete,
   archivePending,
+  deletePending = false,
   canLoadMore,
   onLoadMore,
 }: {
@@ -31,7 +33,9 @@ export function HistorySeat({
   onSwitchTab: (id: string) => void;
   onRename: (item: Conversation) => void;
   onArchive: (id: string) => void;
+  onDelete?: (item: Conversation) => void;
   archivePending: boolean;
+  deletePending?: boolean;
   canLoadMore: boolean;
   onLoadMore: () => void;
 }) {
@@ -82,10 +86,25 @@ export function HistorySeat({
               aria-label={t("chat.archive")}
               disabled={archivePending}
               onClick={() => onArchive(item.id)}
-              className="mr-1 rounded p-1 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100 disabled:opacity-40"
+              className={cn(
+                "rounded p-1 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100 disabled:opacity-40",
+                !onDelete && "mr-1",
+              )}
             >
               <Archive className="h-3 w-3" />
             </button>
+            {onDelete ? (
+              <button
+                type="button"
+                title={t("chat.deleteSession")}
+                aria-label={t("chat.deleteSession")}
+                disabled={deletePending}
+                onClick={() => onDelete(item)}
+                className="mr-1 cursor-pointer rounded p-1 text-slate-600 opacity-0 transition hover:text-rose group-hover:opacity-100 disabled:opacity-40"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            ) : null}
           </div>
         ))
       ) : (

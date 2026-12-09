@@ -10,7 +10,6 @@ import {
   Menu,
   PanelBottom,
   PanelLeft,
-  Presentation,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -24,8 +23,7 @@ import { WorkspaceSwitcher } from "@/components/layout/WorkspaceSwitcher";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import type { SandboxStatus, Workspace } from "@/lib/types";
-import { altShortcut, cn, shiftShortcut } from "@/lib/utils";
-import { usePresentationStore } from "@/store/presentation";
+import { cn, shiftShortcut } from "@/lib/utils";
 import { useSettingsStore } from "@/store/settings";
 
 /**
@@ -60,8 +58,6 @@ export function Topbar({
 }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const presentation = usePresentationStore((state) => state.enabled);
-  const togglePresentation = usePresentationStore((state) => state.toggle);
   const openSettings = useSettingsStore((state) => state.openSettings);
   const [sandboxMenuOpen, setSandboxMenuOpen] = useState(false);
   const sandboxPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -358,18 +354,6 @@ export function Topbar({
         ) : null}
 
         <div className="flex items-center gap-0.5">
-          <button
-            type="button"
-            onClick={togglePresentation}
-            title={t("topbar.presentationHint", {
-              shortcut: altShortcut("P"),
-            })}
-            aria-label={t("topbar.presentation")}
-            aria-pressed={presentation}
-            className={toggleClass(presentation)}
-          >
-            <Presentation className="h-4 w-4" />
-          </button>
           <button
             type="button"
             onClick={onToggleSide}

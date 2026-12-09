@@ -289,6 +289,8 @@ export interface ConversationBranchSwitchResult {
 
 export interface ChatStreamHandlers {
   onMeta?: (payload: ChatStreamMeta) => void;
+  /** 首轮由 LLM 异步提炼出简洁会话标题时实时推送。 */
+  onTitleUpdated?: (payload: { conversation_id: string; title: string }) => void;
   onApproval?: (payload: ChatApproval) => void;
   onQuestion?: (payload: ChatQuestion) => void;
   onStep?: (step: ChatStep) => void;
@@ -502,7 +504,12 @@ export async function _consumeChatStreamResponse(
     // turn_done / turn_start 也必须使用 data，否则 finalizeAssistantMessage(null) 会抛 TypeError。
     const data = payload ?? {};
     if (event === "meta") handlers.onMeta?.(data as unknown as ChatStreamMeta);
-    else if (event === "approval") handlers.onApproval?.(data as unknown as ChatApproval);
+    else if (event === "title_updated") {
+      handlers.onTitleUpdated?.({
+        conversation_id: String(data.conversation_id ?? ""),
+        title: String(data.title ?? ""),
+      });
+    } else if (event === "approval") handlers.onApproval?.(data as unknown as ChatApproval);
     else if (event === "question") handlers.onQuestion?.(data as unknown as ChatQuestion);
     else if (event === "step") handlers.onStep?.(data as unknown as ChatStep);
     else if (event === "tool_update") {
@@ -1315,10 +1322,13 @@ export const api = {
       `/workspaces/${id}/conversations/archived?older_than_days=${olderThanDays}`,
       { method: "DELETE" },
     ),
-  deleteConversation: (id: string, conversationId: string) =>
-    request<void>(`/workspaces/${id}/conversations/${conversationId}`, {
-      method: "DELETE",
-    }),
+  deleteConversation: (id: string, conversationId: string, force = false) =>
+    request<void>(
+      `/workspaces/${id}/conversations/${conversationId}${force ? "?force=true" : ""}`,
+      {
+        method: "DELETE",
+      },
+    ),
   contextStats: (id: string, conversationId: string) =>
     request<ContextStats>(
       `/workspaces/${id}/conversations/${conversationId}/context`,

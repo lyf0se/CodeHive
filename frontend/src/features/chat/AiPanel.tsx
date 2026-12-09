@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
-  Columns2,
   GitBranch,
   History,
   Plus,
@@ -71,8 +70,6 @@ export function AiPanel({
   hasIndex,
   width,
   open,
-  reviewMode,
-  onToggleReview,
   onClose,
 }: {
   workspaceId: string;
@@ -80,8 +77,8 @@ export function AiPanel({
   hasIndex: boolean;
   width: number;
   open: boolean;
-  reviewMode: boolean;
-  onToggleReview: () => void;
+  reviewMode?: boolean;
+  onToggleReview?: () => void;
   onClose: () => void;
 }) {
   const { t } = useI18n();
@@ -111,6 +108,7 @@ export function AiPanel({
   const [contextOpen, setContextOpen] = useState(false);
   const [skillDetail, setSkillDetail] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Conversation | null>(null);
   const [promptDialog, setPromptDialog] = useState<"goal" | "feedback" | null>(null);
   const planMode = usePlanModeStore((state) => state.enabled);
 
@@ -813,6 +811,22 @@ export function AiPanel({
       toast.error(t("chat.archiveFailed"), { description: error.message }),
   });
 
+  const deleteSession = useMutation({
+    mutationFn: (id: string) => api.deleteConversation(workspaceId, id, true),
+    onSuccess: (_data, id) => {
+      toast.success(t("chat.deleted"));
+      setDeleteTarget(null);
+      setOpenTabs((tabs) => tabs.filter((tab) => tab.id !== id));
+      if (id === conversationId) {
+        setTreeOpen(false);
+        startNewSession();
+      }
+      queryClient.invalidateQueries({ queryKey: ["conversations", workspaceId] });
+    },
+    onError: (error: Error) =>
+      toast.error(t("chat.deleteFailed"), { description: error.message }),
+  });
+
   const forkSession = useMutation({
     mutationFn: (id: string) => api.forkConversation(workspaceId, id),
     onSuccess: (forked) => {
@@ -1155,15 +1169,6 @@ export function AiPanel({
               <Activity className="h-3.5 w-3.5" />
             </PaneHeaderButton>
             <PaneHeaderButton
-              label={t(reviewMode ? "chat.reviewExit" : "chat.reviewEnter")}
-              ariaLabel={t("chat.review")}
-              onClick={onToggleReview}
-              pressed={reviewMode}
-            >
-              <Columns2 className="h-3.5 w-3.5" />
-            </PaneHeaderButton>
-            <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
-            <PaneHeaderButton
               label={t("chat.tree.title")}
               onClick={() => {
                 if (!conversationId) {
@@ -1260,7 +1265,9 @@ export function AiPanel({
             setRenameTitle(item.title);
           }}
           onArchive={(id) => archiveSession.mutate(id)}
+          onDelete={(item) => setDeleteTarget(item)}
           archivePending={archiveSession.isPending}
+          deletePending={deleteSession.isPending}
           canLoadMore={(conversations.data?.length ?? 0) >= conversationLimit}
           onLoadMore={loadMoreConversations}
         />
@@ -1582,6 +1589,39 @@ export function AiPanel({
             }
           }}
         />
+      </Modal>
+
+      <Modal
+        open={Boolean(deleteTarget)}
+        onOpenChange={(value) => {
+          if (!value && !deleteSession.isPending) setDeleteTarget(null);
+        }}
+        title={t("chat.deleteConfirmTitle")}
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              disabled={deleteSession.isPending}
+              onClick={() => setDeleteTarget(null)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="danger"
+              loading={deleteSession.isPending}
+              disabled={!deleteTarget}
+              onClick={() => {
+                if (deleteTarget) deleteSession.mutate(deleteTarget.id);
+              }}
+            >
+              {t("chat.deleteSession")}
+            </Button>
+          </>
+        }
+      >
+        <p className="text-ui leading-relaxed text-slate-300">
+          {t("chat.deleteConfirmBody", { title: deleteTarget?.title ?? "" })}
+        </p>
       </Modal>
     </aside>
   );
