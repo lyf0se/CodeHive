@@ -331,3 +331,85 @@ def test_builtin_skills_discover_globally_and_allow_project_override(
     assert len(overridden) == 1
     assert overridden[0].source == "project"
     assert overridden[0].description == "项目定制代码审查"
+
+
+def test_builtin_skills_allowed_tools_resolve_cleanly_against_registry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """内置技能的描述、正文与 allowed-tools 白名单必须完整有效且无失效工具名。"""
+    from app.agent.extensions.builtin.mcp_skills_ext import allowed_tool_names
+    from app.core import security
+    from app.services.chat.tools import BUILTIN_NAMES
+
+    monkeypatch.setattr(security, "is_repo_exec_config_trusted", lambda _root: True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "empty-home"))
+
+    ws_empty = tmp_path / "empty-ws"
+    ws_empty.mkdir()
+    skills = {
+        skill.name: skill for skill in discover_skills(ws_empty) if skill.source == "builtin"
+    }
+
+    expected_names = {
+        "code-review",
+        "impact-analysis",
+        "test-generation",
+        "systematic-debugging",
+        "git-summary",
+    }
+    assert expected_names == set(skills.keys())
+
+    available = set(BUILTIN_NAMES)
+    resolved_by_name: dict[str, set[str]] = {}
+    for name, skill in skills.items():
+        assert skill.description.strip(), f"{name} 缺少 description"
+        assert skill.body.strip(), f"{name} 缺少正文"
+        assert skill.allowed_tools, f"{name} 缺少 allowed-tools"
+        resolved = allowed_tool_names(skill.allowed_tools, BUILTIN_NAMES)
+        assert len(resolved) == len(skill.allowed_tools), (
+            f"{name} 存在无法解析或重复的 allowed-tools: {skill.allowed_tools} -> {resolved}"
+        )
+        assert set(resolved).issubset(available)
+        resolved_by_name[name] = set(resolved)
+
+    assert {
+        "read_file",
+        "edit_file",
+        "apply_patch",
+        "explore_code",
+        "lsp_references",
+        "run_tests",
+        "bash",
+    }.issubset(resolved_by_name["systematic-debugging"])
+    assert {
+        "read_file",
+        "write_file",
+        "edit_file",
+        "find_affected_tests",
+        "run_tests",
+        "bash",
+    }.issubset(resolved_by_name["test-generation"])
+
+    write_tools = {"write_file", "edit_file", "apply_patch"}
+    assert {
+        "read_file",
+        "explore_code",
+        "lsp_definition",
+        "lsp_references",
+        "find_affected_tests",
+    }.issubset(resolved_by_name["impact-analysis"])
+    assert resolved_by_name["impact-analysis"].isdisjoint(write_tools | {"bash"})
+
+    assert {
+        "read_file",
+        "explore_code",
+        "lsp_references",
+        "find_affected_tests",
+        "bash",
+    }.issubset(resolved_by_name["code-review"])
+    assert resolved_by_name["code-review"].isdisjoint(write_tools)
+
+    assert skills["git-summary"].declares("Bash") is True
+    assert resolved_by_name["git-summary"].isdisjoint(write_tools)
+
