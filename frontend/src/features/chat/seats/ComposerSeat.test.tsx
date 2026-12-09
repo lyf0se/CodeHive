@@ -486,7 +486,21 @@ describe("ComposerSeat", () => {
     const refreshBtn = screen.getByTestId("composer-model-refresh-btn");
     expect(refreshBtn.parentElement).not.toHaveTextContent(/2$/);
 
-    // 当前激活模型默认展开内联思考强度选择，可直接切换为 high
+    // 默认不再内联展开思考强度块，行内仅弱化展示当前思考深度
+    expect(
+      screen.queryByTestId("composer-thinking-submenu"),
+    ).toBeNull();
+    expect(
+      screen.getByTestId("picker-thinking-inline-p-ds-deepseek-reasoner"),
+    ).toHaveTextContent("Medium");
+
+    // 点击当前激活模型右侧 > 按钮弹出侧边「思考深度」子菜单，并切换为 high
+    await user.click(screen.getByTestId("picker-thinking-toggle-p-ds-deepseek-reasoner"));
+    const submenu = screen.getByTestId("composer-thinking-submenu");
+    expect(submenu).toHaveTextContent("思考深度");
+    expect(
+      screen.getByTestId("picker-thinking-p-ds-deepseek-reasoner-medium"),
+    ).toHaveAttribute("aria-checked", "true");
     await user.click(screen.getByTestId("picker-thinking-p-ds-deepseek-reasoner-high"));
     expect(onSelectModelThinkingLevel).toHaveBeenCalledWith(
       "p-ds",
@@ -495,20 +509,24 @@ describe("ComposerSeat", () => {
       "high",
       true,
     );
+    expect(screen.queryByTestId("composer-model-picker-popover")).toBeNull();
 
-    // 非推理模型 deepseek-chat 仅支持 off，不再展示多余的思考强度调节按钮；
-    // 点击另一个推理模型 claude-sonnet-4-5 的思考徽标，就地展开并独立配置为 low（不切换激活模型）
+    // 重新打开弹窗：非推理模型 deepseek-chat 无 > 按钮；
+    // 悬停推理模型 claude-sonnet-4-5 打开侧边子菜单，选择 low 后一步切换模型与思考深度
+    await user.click(screen.getByTestId("composer-model-picker-trigger"));
     expect(screen.queryByTestId("picker-thinking-toggle-p-ds-deepseek-chat")).toBeNull();
-    await user.click(screen.getByTestId("picker-thinking-toggle-p-anth-claude-sonnet-4-5"));
+    await user.hover(screen.getByTestId("picker-row-p-anth-claude-sonnet-4-5"));
+    expect(screen.getByTestId("composer-thinking-submenu")).toBeInTheDocument();
     await user.click(screen.getByTestId("picker-thinking-p-anth-claude-sonnet-4-5-low"));
-    expect(onSelectModelThinkingLevel).toHaveBeenLastCalledWith(
+    expect(onSelectModel).toHaveBeenCalledWith(
       "p-anth",
       "anthropic",
       "claude-sonnet-4-5",
       "low",
-      false,
     );
 
+    // 重新打开验证刷新与搜索键盘切换
+    await user.click(screen.getByTestId("composer-model-picker-trigger"));
     await user.click(screen.getByTestId("composer-model-refresh-btn"));
     expect(onRefreshModels).toHaveBeenCalledTimes(1);
 
@@ -518,7 +536,12 @@ describe("ComposerSeat", () => {
     expect(screen.getByTestId("picker-model-p-anth-claude-sonnet-4-5")).toBeInTheDocument();
 
     await user.keyboard("{Enter}");
-    expect(onSelectModel).toHaveBeenCalledWith("p-anth", "anthropic", "claude-sonnet-4-5", "low");
+    expect(onSelectModel).toHaveBeenLastCalledWith(
+      "p-anth",
+      "anthropic",
+      "claude-sonnet-4-5",
+      "low",
+    );
   });
 
   it("支持默认隐藏 visible_in_picker=false 模型并在管理显示模式中切换显隐", async () => {
@@ -760,7 +783,20 @@ describe("ComposerSeat", () => {
       screen.queryByTestId("picker-thinking-toggle-local-gateway-workbuddy/hy4flash-free"),
     ).toBeNull();
 
-    // deepseek-v4.1-flash 默认展开：仅显示 Off / Low / High / Max，没有 Medium
+    // 悬停单档锁定模型不弹出侧边子菜单
+    await user.hover(
+      screen.getByTestId("picker-row-local-gateway-workbuddy/hy4flash-free"),
+    );
+    expect(screen.queryByTestId("composer-thinking-submenu")).toBeNull();
+
+    // 悬停 deepseek-v4.1-flash 弹出侧边子菜单：仅显示 Off / Low / High / Max，没有 Medium
+    await user.hover(
+      screen.getByTestId("picker-row-local-gateway-workbuddy/deepseek-v4.1-flash"),
+    );
+    expect(screen.getByTestId("composer-thinking-submenu")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("picker-thinking-local-gateway-workbuddy/deepseek-v4.1-flash-high"),
+    ).toHaveAttribute("aria-checked", "true");
     expect(
       screen.getByTestId("picker-thinking-local-gateway-workbuddy/deepseek-v4.1-flash-max"),
     ).toHaveTextContent("Max");
