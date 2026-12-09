@@ -25,7 +25,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Literal, Sequence
 
 from app.core.config import settings
@@ -33,6 +33,7 @@ from app.core.security import (
     PathEscapeError,
     find_sensitive_read_argument,
     is_repo_exec_config_trusted,
+    is_sensitive_relative_path,
     redact_secrets,
 )
 from app.agent.sandbox.sandbox import (
@@ -201,6 +202,68 @@ _UV_RUN_VALUE_FLAGS = frozenset(
 )
 _VERSION_PROBE_TOOLS = frozenset({"node", "uv", "npm"})
 _PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
+
+# auto 模式下允许放在管道下游的只读文本查看与过滤命令白名单。
+# 凡是执行器（sh/bash/pwsh/python/node/iex/xargs）或写文件命令（tee）一律不入白名单。
+_SAFE_PIPE_CONSUMERS = frozenset(
+    {
+        "head",
+        "tail",
+        "cat",
+        "wc",
+        "grep",
+        "egrep",
+        "fgrep",
+        "rg",
+        "sort",
+        "uniq",
+        "cut",
+        "tr",
+        "nl",
+        "fmt",
+        "fold",
+        "column",
+        "less",
+        "more",
+        "jq",
+        "rev",
+        "tac",
+        "comm",
+        "diff",
+        "strings",
+        "findstr",
+        "find",
+        # PowerShell 常见只读查看/过滤 cmdlet（含别名）
+        "select-object",
+        "select",
+        "select-string",
+        "sls",
+        "where-object",
+        "where",
+        "measure-object",
+        "measure",
+        "sort-object",
+        "format-table",
+        "ft",
+        "format-list",
+        "fl",
+        "out-string",
+        "group-object",
+        "group",
+    }
+)
+_GIT_DESTRUCTIVE_RESET_FLAGS = frozenset({"--hard", "--merge", "--keep"})
+_HARMLESS_NULL_SINKS = frozenset({"/dev/null", "nul", "$null"})
+_WINDOWS_RESERVED_DEVICE_NAMES = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "clock$",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
 
 
 # 输出块回调：(stream, chunk)，stream 为 "stdout" / "stderr"。
@@ -651,6 +714,481 @@ def classify_command(
     if _has_unquoted_shell_operators(subprocess.list2cmdline(argv), shell=shell):
         return CommandRiskLevel.DANGEROUS
     return _classify_argv(argv)
+
+
+def _shell_quote_rules(shell: str | None) -> tuple[bool, bool]:
+    """返回 `(single_quote_safe, backslash_escapes_dquote)` 跨 Shell 引用语义配置。"""
+    eff_shell = (shell or "").strip().lower()
+    is_posix_shell = eff_shell in {"sh", "bash", "zsh", "dash", "ksh", "git_bash"}
+    single_quote_safe = eff_shell not in {"cmd", "cmd.exe"} and (
+        bool(eff_shell) or not _is_windows()
+    )
+    backslash_escapes_dquote = is_posix_shell or (not eff_shell and not _is_windows())
+    return single_quote_safe, backslash_escapes_dquote
+
+
+def _is_safe_soft_git_reset(argv: Sequence[str]) -> bool:
+    """仅当命令为不带 `--hard` / `--merge` / `--keep` 的 `git reset` 时返回 True。"""
+    if not argv or _executable_name(argv[0]) != "git":
+        return False
+    subcmd: str | None = None
+    sub_args: list[str] = []
+    skip_next = False
+    for index, token in enumerate(argv[1:]):
+        if skip_next:
+            skip_next = False
+            continue
+        if token in _GIT_GLOBAL_VALUE_FLAGS:
+            skip_next = True
+            continue
+        if token.startswith("-"):
+            continue
+        subcmd = token.lower()
+        sub_args = list(argv[index + 2 :])
+        break
+    if subcmd != "reset":
+        return False
+    for arg in sub_args:
+        low = arg.lower()
+        if low in _GIT_DESTRUCTIVE_RESET_FLAGS or low.startswith(("--hard=", "--merge=", "--keep=")):
+            return False
+    return True
+
+
+def _is_safe_workspace_redirect_target(raw_target: str, *, single_quote_safe: bool) -> bool:
+    """校验重定向目标为无害空设备或工作区内安全的非敏感相对路径。"""
+    cleaned = raw_target.strip()
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1]:
+        if cleaned[0] == '"' or (cleaned[0] == "'" and single_quote_safe):
+            cleaned = cleaned[1:-1].strip()
+    if not cleaned:
+        return False
+    if cleaned.lower() in _HARMLESS_NULL_SINKS:
+        return True
+    if any(ch in cleaned for ch in ("\x00", "\n", "\r", "$", "%", "*", "?", "{", "}", "~", '"')):
+        return False
+    if single_quote_safe and "'" in cleaned:
+        return False
+    if cleaned.startswith(("/", "\\")):
+        return False
+    win = PureWindowsPath(cleaned)
+    if win.drive or win.root or win.is_absolute():
+        return False
+    parts = [p for p in cleaned.replace("\\", "/").split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        return False
+    leaf_stem = parts[-1].split(".", 1)[0].lower()
+    if parts[-1].lower() in _WINDOWS_RESERVED_DEVICE_NAMES or leaf_stem in _WINDOWS_RESERVED_DEVICE_NAMES:
+        return False
+    norm = "/".join(parts)
+    if is_sensitive_relative_path(norm):
+        return False
+    return True
+
+
+def _consume_redirect_target(
+    text: str, start: int, *, single_quote_safe: bool, backslash_escapes_dquote: bool
+) -> tuple[str, int] | None:
+    """从重定向符号之后读取目标路径 token（支持带引号路径），失败返回 None。"""
+    n = len(text)
+    idx = start
+    while idx < n and text[idx] in (" ", "\t"):
+        idx += 1
+    if idx >= n:
+        return None
+
+    quote: str | None = None
+    buf: list[str] = []
+    while idx < n:
+        ch = text[idx]
+        if quote == "'":
+            buf.append(ch)
+            if ch == "'":
+                quote = None
+            idx += 1
+            continue
+        if quote == '"':
+            if (
+                backslash_escapes_dquote
+                and ch == "\\"
+                and idx + 1 < n
+                and text[idx + 1] in ("\\", '"', "$", "`")
+            ):
+                buf.append(text[idx : idx + 2])
+                idx += 2
+                continue
+            if ch == "`" or (ch == "$" and idx + 1 < n and text[idx + 1] == "("):
+                return None
+            buf.append(ch)
+            if ch == '"':
+                quote = None
+            idx += 1
+            continue
+
+        if ch in (" ", "\t"):
+            break
+        if ch in ("<", ">", "|", ";", "&", "`", "\n", "\r") or (
+            ch == "$" and idx + 1 < n and text[idx + 1] == "("
+        ):
+            return None
+        if ch == '"' or (ch == "'" and single_quote_safe):
+            quote = ch
+            buf.append(ch)
+            idx += 1
+            continue
+        buf.append(ch)
+        idx += 1
+
+    if quote is not None:
+        return None
+    token = "".join(buf).strip()
+    return (token, idx) if token else None
+
+
+def _strip_safe_redirections(segment: str, *, shell: str | None) -> str | None:
+    """校验并剥除段内的安全流合并及工作区内输出重定向；含危险重定向则返回 None。"""
+    single_quote_safe, backslash_escapes_dquote = _shell_quote_rules(shell)
+    quote: str | None = None
+    out: list[str] = []
+    i = 0
+    n = len(segment)
+
+    while i < n:
+        ch = segment[i]
+        if quote == "'":
+            out.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if (
+                backslash_escapes_dquote
+                and ch == "\\"
+                and i + 1 < n
+                and segment[i + 1] in ("\\", '"', "$", "`")
+            ):
+                out.append(segment[i : i + 2])
+                i += 2
+                continue
+            if ch == "`" or (ch == "$" and i + 1 < n and segment[i + 1] == "("):
+                return None
+            out.append(ch)
+            if ch == '"':
+                quote = None
+            i += 1
+            continue
+
+        if ch == '"':
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "'" and single_quote_safe:
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch in ("<", "`", "\n", "\r") or (ch == "$" and i + 1 < n and segment[i + 1] == "("):
+            return None
+
+        at_token_start = i == 0 or segment[i - 1] in (" ", "\t")
+
+        # 识别 `2>&1` / `1>&2`（仅允许流合并到 stdout/stderr）
+        if at_token_start and segment[i : i + 4] in ("2>&1", "1>&2"):
+            end = i + 4
+            if end == n or segment[end] in (" ", "\t"):
+                out.append(" ")
+                i = end
+                continue
+            return None
+
+        # 识别带前缀的重定向：`1>` / `2>` / `1>>` / `2>>` / `&>` / `&>>` / `*>` / `*>>`
+        if at_token_start and ch in ("1", "2", "&", "*") and i + 1 < n and segment[i + 1] == ">":
+            op_len = 3 if segment[i + 1 : i + 3] == ">>" else 2
+            consumed = _consume_redirect_target(
+                segment,
+                i + op_len,
+                single_quote_safe=single_quote_safe,
+                backslash_escapes_dquote=backslash_escapes_dquote,
+            )
+            if consumed is None:
+                return None
+            target, next_idx = consumed
+            if not _is_safe_workspace_redirect_target(
+                target, single_quote_safe=single_quote_safe
+            ):
+                return None
+            out.append(" ")
+            i = next_idx
+            continue
+
+        # 未知数字文件描述符重定向（如 `3>`）或孤立 `&` 一律拦截
+        if at_token_start and ch.isdigit() and i + 1 < n and segment[i + 1] == ">":
+            return None
+        if ch == "&":
+            return None
+
+        if ch == ">":
+            if segment[i : i + 3] in (">&1", ">&2"):
+                end = i + 3
+                if end == n or segment[end] in (" ", "\t"):
+                    out.append(" ")
+                    i = end
+                    continue
+                return None
+            if i + 1 < n and segment[i + 1] == "&":
+                return None
+            op_len = 2 if i + 1 < n and segment[i + 1] == ">" else 1
+            consumed = _consume_redirect_target(
+                segment,
+                i + op_len,
+                single_quote_safe=single_quote_safe,
+                backslash_escapes_dquote=backslash_escapes_dquote,
+            )
+            if consumed is None:
+                return None
+            target, next_idx = consumed
+            if not _is_safe_workspace_redirect_target(
+                target, single_quote_safe=single_quote_safe
+            ):
+                return None
+            out.append(" ")
+            i = next_idx
+            continue
+
+        out.append(ch)
+        i += 1
+
+    if quote is not None:
+        return None
+    cleaned = "".join(out).strip()
+    return cleaned or None
+
+
+def _split_safe_compound(command: str, *, shell: str | None) -> list[list[str]] | None:
+    """按跨 Shell 引号规则拆分为 `[流水线 -> [段]]`；含未保护高危操作符时返回 None。"""
+    single_quote_safe, backslash_escapes_dquote = _shell_quote_rules(shell)
+    quote: str | None = None
+    pipelines: list[list[str]] = []
+    cur_pipeline: list[str] = []
+    buf: list[str] = []
+    i = 0
+    n = len(command)
+
+    def _flush_segment() -> bool:
+        seg = "".join(buf).strip()
+        buf.clear()
+        if not seg:
+            return False
+        cur_pipeline.append(seg)
+        return True
+
+    def _flush_pipeline() -> bool:
+        if not _flush_segment():
+            return False
+        pipelines.append(list(cur_pipeline))
+        cur_pipeline.clear()
+        return True
+
+    while i < n:
+        ch = command[i]
+        if quote == "'":
+            buf.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if (
+                backslash_escapes_dquote
+                and ch == "\\"
+                and i + 1 < n
+                and command[i + 1] in ("\\", '"', "$", "`")
+            ):
+                buf.append(command[i : i + 2])
+                i += 2
+                continue
+            if ch == "`" or (ch == "$" and i + 1 < n and command[i + 1] == "("):
+                return None
+            buf.append(ch)
+            if ch == '"':
+                quote = None
+            i += 1
+            continue
+
+        if ch == '"':
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "'" and single_quote_safe:
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+
+        if ch in ("<", "`", "\n", "\r") or (ch == "$" and i + 1 < n and command[i + 1] == "("):
+            return None
+
+        two = command[i : i + 2]
+        if two in ("&&", "||"):
+            if not _flush_pipeline():
+                return None
+            i += 2
+            continue
+        if ch == ";":
+            if not _flush_pipeline():
+                return None
+            i += 1
+            continue
+        if ch == "|":
+            if not _flush_segment():
+                return None
+            i += 1
+            continue
+        if ch == "&":
+            # 仅允许紧跟在 `>` 后的 fd 合并（2>&1）以及 `&>` 合并重定向，其余孤立 `&` 一律拦截
+            is_fd_dup = i >= 1 and command[i - 1] == ">"
+            is_merge_redir = (
+                i + 1 < n
+                and command[i + 1] == ">"
+                and (i == 0 or command[i - 1] in (" ", "\t"))
+            )
+            if not (is_fd_dup or is_merge_redir):
+                return None
+
+        buf.append(ch)
+        i += 1
+
+    if quote is not None:
+        return None
+    if not _flush_pipeline():
+        return None
+    return pipelines
+
+
+def _unwrap_shell_wrapper_for_auto(argv: Sequence[str]) -> tuple[str, str | None] | None:
+    """把单层 `pwsh -Command ...` / `sh -c ...` / `cmd /c ...` 列表拆包为内层字符串。"""
+    if not argv:
+        return None
+    exe = _executable_name(argv[0])
+    if exe not in _SHELL_WRAPPERS:
+        return None
+    args = list(argv[1:])
+    lowered = [arg.lower() for arg in args]
+
+    if exe in {"powershell", "pwsh"}:
+        skip_next = False
+        for idx, raw_flag in enumerate(lowered):
+            if skip_next:
+                skip_next = False
+                continue
+            flag = "-" + raw_flag[1:] if raw_flag.startswith("/") else raw_flag
+            if flag in _PS_ENC_FLAGS or flag in _PS_FILE_FLAGS:
+                return None
+            if flag in _PS_CMD_FLAGS:
+                inner = " ".join(str(a) for a in args[idx + 1 :]).strip()
+                return (inner, exe) if inner else None
+            if flag in _PS_VALUE_FLAGS:
+                skip_next = True
+                continue
+            if flag.startswith("-"):
+                continue
+            inner = " ".join(str(a) for a in args[idx:]).strip()
+            return (inner, exe) if inner else None
+        return None
+
+    if exe in {"cmd", "cmd.exe"}:
+        for idx, flag in enumerate(lowered):
+            if flag in {"/c", "/k", "-c", "-k"}:
+                inner = " ".join(str(a) for a in args[idx + 1 :]).strip()
+                return (inner, "cmd") if inner else None
+            if flag.startswith(("/c:", "/k:", "-c:", "-k:")):
+                inner = " ".join([str(args[idx])[3:], *(str(a) for a in args[idx + 1 :])]).strip()
+                return (inner, "cmd") if inner else None
+        return None
+
+    if any(flag in {"-encodedcommand", "-enc"} for flag in lowered):
+        return None
+    for idx, flag in enumerate(lowered):
+        if flag == "--":
+            break
+        is_c_flag = flag in {"-c", "-command", "--command"} or (
+            flag.startswith("-") and not flag.startswith("--") and "c" in flag[1:]
+        )
+        if is_c_flag and idx + 1 < len(args):
+            cmd_idx = idx + 1
+            if lowered[cmd_idx] == "--" and cmd_idx + 1 < len(args):
+                cmd_idx += 1
+            if cmd_idx != len(args) - 1:
+                return None
+            inner = str(args[cmd_idx]).strip()
+            return (inner, exe) if inner else None
+    return None
+
+
+def is_auto_approvable_command(
+    command: Sequence[str] | str,
+    *,
+    shell: str | None = None,
+) -> bool:
+    """判断命令在 `auto`（帮我批准）模式下是否可免弹窗安全放行。
+
+    保持 `classify_command` 严格分级与执行层底线不变，额外放行：
+    1. 每段均非高危的安全链式命令（`&&` / `||` / `;`）；
+    2. 无害流合并（`2>&1`）与工作区内安全相对路径输出重定向；
+    3. 下游为只读查看/过滤工具白名单的管道（`|`）；
+    4. 不含 `--hard` / `--merge` / `--keep` 的软 `git reset`。
+    删除命令（`rm`/`del`/`Remove-Item`）、`git push`/`clean`/`checkout --`、命令替换等仍强制拦截。
+    """
+    if isinstance(command, str):
+        cmd_str = command.strip()
+        if not cmd_str:
+            return True
+        if classify_command(cmd_str, shell=shell) != CommandRiskLevel.DANGEROUS:
+            return True
+    else:
+        argv = [str(arg) for arg in command]
+        if not argv:
+            return True
+        if classify_command(argv, shell=shell) != CommandRiskLevel.DANGEROUS:
+            return True
+        unwrapped = _unwrap_shell_wrapper_for_auto(argv)
+        if unwrapped is not None:
+            inner_cmd, inner_shell = unwrapped
+            return is_auto_approvable_command(inner_cmd, shell=inner_shell or shell)
+        if any("\n" in arg or "\r" in arg for arg in argv):
+            return False
+        cmd_str = subprocess.list2cmdline(argv) if (shell == "cmd" or _is_windows()) else shlex.join(argv)
+
+    if is_dangerous_command(cmd_str):
+        return False
+
+    pipelines = _split_safe_compound(cmd_str, shell=shell)
+    if not pipelines:
+        return False
+
+    single_quote_safe, _ = _shell_quote_rules(shell)
+    for pipeline in pipelines:
+        for seg_idx, raw_seg in enumerate(pipeline):
+            clean_seg = _strip_safe_redirections(raw_seg, shell=shell)
+            if not clean_seg:
+                return False
+            try:
+                seg_argv = normalize_command(clean_seg, shell=shell)
+            except ValueError:
+                return False
+            # 在 cmd / 未开启单引号语义的环境中，若残留未配对单引号或异常拼接（如 `'&& calc'`），保守拦截
+            if not single_quote_safe and any(tok.startswith("'") or tok.endswith("'") for tok in seg_argv):
+                return False
+            if not _is_safe_soft_git_reset(seg_argv):
+                if _classify_argv(seg_argv) == CommandRiskLevel.DANGEROUS:
+                    return False
+            if seg_idx >= 1 and _executable_name(seg_argv[0]) not in _SAFE_PIPE_CONSUMERS:
+                return False
+
+    return True
 
 
 def _truncate_stream(text: str, limit: int, log_path: str | None) -> str:

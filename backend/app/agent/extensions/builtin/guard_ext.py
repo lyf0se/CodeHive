@@ -21,7 +21,11 @@ from app.agent.extensions.api import (
     ToolCallDecision,
     ToolResultPatch,
 )
-from app.agent.sandbox.execution import CommandRiskLevel, classify_command
+from app.agent.sandbox.execution import (
+    CommandRiskLevel,
+    classify_command,
+    is_auto_approvable_command,
+)
 from app.ai.types import AgentMessage, ToolCallBlock, ToolResultBlock
 from app.core.security import PathEscapeError, resolve_within
 from app.services import checkpoint_service
@@ -97,6 +101,18 @@ def _resolve_existing_file(root: Path, rel_path: str) -> tuple[Path, str] | None
         return None
     rel = target.relative_to(root.resolve()).as_posix()
     return target, rel
+
+
+def _grant_approved_dangerous_once(ctx: ExtensionContext, call: ToolCallBlock) -> None:
+    """为当前命令调用签发绑定 `call.id:call.name` 的单次执行放行令牌。"""
+    token = f"{call.id}:{call.name}"
+    existing = ctx.state.get("approved_dangerous_once")
+    if isinstance(existing, set):
+        existing.add(token)
+    elif isinstance(existing, str) and existing:
+        ctx.state["approved_dangerous_once"] = {existing, token}
+    else:
+        ctx.state["approved_dangerous_once"] = {token}
 
 
 class GuardExtension(Extension):
@@ -206,14 +222,23 @@ class GuardExtension(Extension):
                         registry.allow_for_session(session_key, call.name, call.arguments)
                     # 用户明确批准的命令在本次工具调用（绑定 call.id + call.name）期间免于二次硬拦截
                     if call.name in {"bash", "run_command", "pwsh", "run_tests"}:
-                        token = f"{call.id}:{call.name}"
-                        existing = ctx.state.get("approved_dangerous_once")
-                        if isinstance(existing, set):
-                            existing.add(token)
-                        elif isinstance(existing, str) and existing:
-                            ctx.state["approved_dangerous_once"] = {existing, token}
-                        else:
-                            ctx.state["approved_dangerous_once"] = {token}
+                        _grant_approved_dangerous_once(ctx, call)
+            elif (
+                str(ctx.approval_mode or "ask").strip().lower() == "auto"
+                and call.name in {"bash", "run_command", "pwsh", "run_tests"}
+                and call.arguments.get("command") is not None
+                and classify_command(
+                    call.arguments.get("command"),
+                    shell=call.arguments.get("shell"),
+                )
+                == CommandRiskLevel.DANGEROUS
+                and is_auto_approvable_command(
+                    call.arguments.get("command"),
+                    shell=call.arguments.get("shell"),
+                )
+            ):
+                # auto 模式已判定可免弹窗放行的安全复合命令/软 reset，签发单次令牌避免执行层二次拦死
+                _grant_approved_dangerous_once(ctx, call)
 
             # 3. 写前自动懒创建轮次 Checkpoint
             if call.name in {"write_file", "edit_file", "apply_patch"}:
