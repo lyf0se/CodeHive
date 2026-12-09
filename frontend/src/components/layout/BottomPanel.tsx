@@ -336,7 +336,7 @@ export function BottomPanel({
               }
               autoComplete="off"
               spellCheck={false}
-              className="ml-1 min-w-[8rem] flex-1 bg-transparent font-mono text-code text-slate-200 placeholder:text-slate-500 focus:outline-none disabled:opacity-60"
+              className="ml-1 min-w-[8rem] flex-1 bg-transparent font-mono text-code text-slate-200 placeholder:text-slate-500 focus:outline-none focus-visible:shadow-none disabled:opacity-60"
             />
             {active.running ? (
               <button

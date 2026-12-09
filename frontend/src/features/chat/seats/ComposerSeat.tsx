@@ -1227,7 +1227,7 @@ export function ComposerSeat({
                       ? `针对 /${activeMode.name} 技能提出具体需求...`
                       : t("chat.composerPlaceholder")
             }
-            className="block min-h-[56px] w-full resize-none border-0 bg-transparent px-1 py-0.5 text-ui leading-relaxed text-slate-200 outline-none shadow-none placeholder:text-slate-500 focus:border-transparent focus:outline-none focus:ring-0"
+            className="block min-h-[56px] w-full resize-none border-0 bg-transparent px-1 py-0.5 text-ui leading-relaxed text-slate-200 outline-none shadow-none placeholder:text-slate-500 focus:border-transparent focus:outline-none focus:ring-0 focus-visible:shadow-none"
           />
         </div>
         <div ref={modelPickerRef} className="relative mt-1.5 flex items-center justify-between gap-2">

@@ -266,7 +266,7 @@ export function CommandPalette({
               }
             }}
             placeholder={t("cmd.placeholder")}
-            className="min-w-0 flex-1 bg-transparent text-[14px] text-slate-200 outline-none placeholder:text-slate-600"
+            className="min-w-0 flex-1 bg-transparent text-[14px] text-slate-200 outline-none placeholder:text-slate-600 focus-visible:shadow-none"
           />
           <span className="shrink-0 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-micro text-slate-500">
             Esc
