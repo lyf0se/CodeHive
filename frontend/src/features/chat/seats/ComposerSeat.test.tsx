@@ -897,7 +897,7 @@ describe("ComposerSeat", () => {
     const addMenu = screen.getByTestId("composer-add-context-menu");
     expect(addMenu).toHaveTextContent("添加上下文");
     expect(addMenu).toHaveTextContent("文件");
-    expect(addMenu).toHaveTextContent("提及文件");
+    expect(addMenu).toHaveTextContent("提及");
     expect(addMenu).toHaveTextContent("操作");
 
     // 1) 点击「文件」触发资源管理器并关闭弹层
@@ -909,9 +909,9 @@ describe("ComposerSeat", () => {
     expect(screen.queryByTestId("composer-add-context-menu")).toBeNull();
     clickSpy.mockRestore();
 
-    // 2) 再次打开点击「提及文件」插入 @ 文件引用
+    // 2) 再次打开点击「提及」插入 @ 文件引用
     await user.click(addBtn);
-    await user.click(screen.getByRole("button", { name: "提及文件" }));
+    await user.click(screen.getByRole("button", { name: "提及" }));
     expect(onInsertCommand).toHaveBeenCalledWith("file");
     expect(screen.queryByTestId("composer-add-context-menu")).toBeNull();
 
