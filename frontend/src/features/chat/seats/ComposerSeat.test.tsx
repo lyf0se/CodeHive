@@ -896,14 +896,14 @@ describe("ComposerSeat", () => {
 
     const addMenu = screen.getByTestId("composer-add-context-menu");
     expect(addMenu).toHaveTextContent("添加上下文");
-    expect(addMenu).toHaveTextContent("图片");
+    expect(addMenu).toHaveTextContent("文件");
     expect(addMenu).toHaveTextContent("提及文件");
     expect(addMenu).toHaveTextContent("操作");
 
-    // 1) 点击「图片」触发资源管理器并关闭弹层
+    // 1) 点击「文件」触发资源管理器并关闭弹层
     const fileInput = screen.getByTestId("composer-image-input") as HTMLInputElement;
     const clickSpy = vi.spyOn(fileInput, "click").mockImplementation(() => {});
-    await user.click(screen.getByRole("button", { name: "图片" }));
+    await user.click(screen.getByRole("button", { name: "文件" }));
     expect(clickSpy).toHaveBeenCalledTimes(1);
     expect(setMenu).toHaveBeenCalledWith(null);
     expect(screen.queryByTestId("composer-add-context-menu")).toBeNull();
