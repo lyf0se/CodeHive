@@ -12,20 +12,28 @@ beforeEach(() => {
 });
 
 describe("AddMenu & 斜杠命令优化", () => {
-  it("斜杠菜单不含 image 与 feedback；加号菜单保留 image 且不含 feedback", () => {
+  it("斜杠菜单仅含 plan/goal/compact/export 与技能；加号菜单仅含 file/image/plan/goal", () => {
     const slashItems = getVisibleMenuItems(
       "slash",
       "",
       [{ name: "ui-ux-pro-max", description: "很长的技能描述" }],
       (key) => key,
     );
-    expect(slashItems.some((item) => item.name === "image")).toBe(false);
-    expect(slashItems.some((item) => item.name === "feedback")).toBe(false);
-    expect(slashItems.some((item) => item.name === "ui-ux-pro-max")).toBe(true);
+    expect(slashItems.map((item) => item.name)).toEqual([
+      "plan",
+      "goal",
+      "compact",
+      "export",
+      "ui-ux-pro-max",
+    ]);
 
     const plusItems = getVisibleMenuItems("plus", "", [], (key) => key);
-    expect(plusItems.some((item) => item.name === "image")).toBe(true);
-    expect(plusItems.some((item) => item.name === "feedback")).toBe(false);
+    expect(plusItems.map((item) => item.name)).toEqual([
+      "file",
+      "image",
+      "plan",
+      "goal",
+    ]);
   });
 
   it("技能描述单行截断省略（truncate），并用 title 保留完整说明", async () => {
@@ -46,8 +54,13 @@ describe("AddMenu & 斜杠命令优化", () => {
       />,
     );
 
+    expect(screen.queryByText("/file")).toBeNull();
     expect(screen.queryByText("/image")).toBeNull();
     expect(screen.queryByText("/feedback")).toBeNull();
+    expect(screen.queryByText("/todos")).toBeNull();
+    expect(screen.queryByText("/permission")).toBeNull();
+    expect(screen.queryByText("/model")).toBeNull();
+    expect(screen.queryByText("/context")).toBeNull();
 
     const descEl = screen.getByText(longDesc);
     expect(descEl).toHaveClass("truncate");

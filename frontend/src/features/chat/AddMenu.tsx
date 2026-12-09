@@ -1,11 +1,9 @@
 import {
-  Boxes,
   CircleDot,
   Download,
   ImagePlus,
   ListTodo,
   Paperclip,
-  ShieldCheck,
   Sparkles,
   Target,
 } from "lucide-react";
@@ -17,7 +15,8 @@ import { cn } from "@/lib/utils";
 
 /**
  * 输入框「+」菜单与「/」指令菜单：
- * 分「添加」「指令」「上下文」三组，加号只显示添加与指令，斜杠展示全部及技能。
+ * - 加号（plus）：仅保留常用附件与运行模式（file、image、plan、goal）
+ * - 斜杠（slash）：仅保留对话指令（plan、goal、compact、export）及技能列表
  */
 export type AddMenuAction =
   | "file"
@@ -32,60 +31,38 @@ export type AddMenuAction =
   | "export"
   | "context";
 
-type MenuScope = "plus" | "slash";
-
 interface AddMenuItemDef {
   id: AddMenuAction;
   labelKey: string;
   hintKey: string;
   icon: typeof Paperclip;
-  /** 限定出现的触发入口；缺省表示 `+` 与 `/` 均展示。 */
-  scopes?: readonly MenuScope[];
 }
 
-export const GROUPS: {
+interface AddMenuGroupDef {
   labelKey: string;
   items: AddMenuItemDef[];
-}[] = [
+}
+
+export const PLUS_GROUPS: AddMenuGroupDef[] = [
   {
     labelKey: "chat.add.group.add",
     items: [
       { id: "file", labelKey: "chat.add.file", hintKey: "chat.add.fileHint", icon: Paperclip },
-      {
-        id: "image",
-        labelKey: "chat.add.image",
-        hintKey: "chat.add.imageHint",
-        icon: ImagePlus,
-        scopes: ["plus"],
-      },
+      { id: "image", labelKey: "chat.add.image", hintKey: "chat.add.imageHint", icon: ImagePlus },
       { id: "plan", labelKey: "chat.add.plan", hintKey: "chat.add.planHint", icon: ListTodo },
       { id: "goal", labelKey: "chat.add.goal", hintKey: "chat.add.goalHint", icon: Target },
-      { id: "todos", labelKey: "chat.add.todos", hintKey: "chat.add.todosHint", icon: ListTodo },
     ],
   },
+];
+
+export const SLASH_GROUPS: AddMenuGroupDef[] = [
   {
     labelKey: "chat.add.group.commands",
     items: [
+      { id: "plan", labelKey: "chat.add.plan", hintKey: "chat.add.planHint", icon: ListTodo },
+      { id: "goal", labelKey: "chat.add.goal", hintKey: "chat.add.goalHint", icon: Target },
       { id: "compact", labelKey: "chat.add.compact", hintKey: "chat.add.compactHint", icon: CircleDot },
-      {
-        id: "permission",
-        labelKey: "chat.add.permission",
-        hintKey: "chat.add.permissionHint",
-        icon: ShieldCheck,
-      },
-      { id: "model", labelKey: "chat.add.model", hintKey: "chat.add.modelHint", icon: Sparkles },
       { id: "export", labelKey: "chat.add.export", hintKey: "chat.add.exportHint", icon: Download },
-    ],
-  },
-  {
-    labelKey: "chat.add.group.context",
-    items: [
-      {
-        id: "context",
-        labelKey: "chat.add.context",
-        hintKey: "chat.add.contextHint",
-        icon: Boxes,
-      },
     ],
   },
 ];
@@ -127,16 +104,12 @@ export function getVisibleMenuItems(
   t: (key: string) => string,
 ): MenuItem[] {
   const needle = query.trim().toLowerCase();
-  const groups =
-    scope === "plus"
-      ? GROUPS.filter((group) => group.labelKey !== "chat.add.group.context")
-      : GROUPS;
+  const groups = scope === "plus" ? PLUS_GROUPS : SLASH_GROUPS;
 
   const items: MenuItem[] = [];
 
   for (const group of groups) {
     for (const item of group.items) {
-      if (item.scopes && !item.scopes.includes(scope)) continue;
       const name = COMMAND_NAMES[item.id];
       const match =
         !needle ||
@@ -187,7 +160,7 @@ export function AddMenu({
   open: boolean;
   /** 斜杠命令的过滤词（`/comp` 只留 compact）。 */
   query?: string;
-  /** 加号只显示「添加 / 指令」；斜杠显示全部（含上下文与技能）。 */
+  /** 加号显示常用附件与运行模式；斜杠显示精简对话指令及技能。 */
   scope?: "plus" | "slash";
   /** 技能列表。 */
   skills?: { name: string; description?: string }[];
@@ -223,16 +196,12 @@ export function AddMenu({
   if (!open) return null;
 
   const needle = query.trim().toLowerCase();
-  const groups =
-    scope === "plus"
-      ? GROUPS.filter((group) => group.labelKey !== "chat.add.group.context")
-      : GROUPS;
+  const groups = scope === "plus" ? PLUS_GROUPS : SLASH_GROUPS;
 
   const visibleGroups = groups
     .map((group) => ({
       ...group,
       items: group.items.filter((item) => {
-        if (item.scopes && !item.scopes.includes(scope)) return false;
         if (!needle) return true;
         const name = COMMAND_NAMES[item.id];
         return name.includes(needle) || t(item.labelKey).toLowerCase().includes(needle);
