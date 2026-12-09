@@ -195,13 +195,13 @@ export function SettingsDialog({
         standalone ? "h-full min-h-0" : "h-[min(76vh,680px)]",
       )}
     >
-      {/* 左侧分组导航（独立滚动容器） */}
+      {/* 左侧分组导航（独立滚动容器）—— 用凹陷色，与内容区拉开一个色阶 */}
       <nav
         data-testid="settings-nav"
-        className="flex shrink-0 gap-1 overflow-x-auto overscroll-contain border-b border-line bg-[var(--surface-hover)] p-2.5 md:h-full md:w-[188px] md:min-h-0 md:flex-col md:overflow-x-visible md:overflow-y-auto md:border-b-0 md:border-r md:p-3"
+        className="flex shrink-0 gap-1 overflow-x-auto overscroll-contain border-b border-line bg-[var(--surface-sunken)] p-2.5 md:h-full md:w-[188px] md:min-h-0 md:flex-col md:overflow-x-visible md:overflow-y-auto md:border-b-0 md:border-r md:p-3"
       >
-        <div className="mb-3 hidden items-center gap-2 px-2.5 py-1 md:flex">
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-accent/12 text-accent">
+        <div className="mb-4 hidden items-center gap-2.5 px-2.5 py-1 md:flex">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent text-[var(--accent-on-solid)]">
             <FolderGit2 className="h-3.5 w-3.5" />
           </span>
           <div className="min-w-0 flex-1">
@@ -214,10 +214,10 @@ export function SettingsDialog({
           </div>
         </div>
 
-        <div className="flex gap-1 md:flex-col md:gap-3">
+        <div className="flex gap-1 md:flex-col md:gap-4">
           {NAV_GROUPS.map((group) => (
             <div key={group.groupLabel} className="flex gap-1 md:flex-col md:gap-0.5">
-              <div className="hidden px-2.5 pb-1 pt-1 font-mono text-micro text-slate-500 md:block">
+              <div className="hidden px-2.5 pb-1.5 font-mono text-micro text-slate-600 md:block">
                 {group.groupLabel}
               </div>
               {group.items.map((item) => {
@@ -231,17 +231,27 @@ export function SettingsDialog({
                     className={cn(
                       "relative flex shrink-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-ui transition-colors",
                       activeItem
-                        ? "bg-accent/12 font-medium text-accent-soft"
+                        ? "bg-[var(--surface-selected)] font-medium text-slate-100"
                         : "text-slate-400 hover:bg-[var(--surface-hover)] hover:text-slate-200",
                     )}
                   >
-                    {activeItem ? (
-                      <span
-                        aria-hidden="true"
-                        className="absolute left-0 top-2 bottom-2 hidden w-0.5 rounded-r-full bg-accent md:block"
-                      />
-                    ) : null}
-                    <item.icon className="h-3.5 w-3.5 shrink-0" />
+                    {/*
+                      激活指示条：始终渲染，用 scaleY 过渡显隐（与文件树同一套语言）。
+                      旧写法只在激活时挂载，出现与消失是瞬间跳变。
+                    */}
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "pointer-events-none absolute inset-y-1.5 left-0 hidden w-[2px] origin-center rounded-r-full bg-accent transition-transform duration-150 md:block",
+                        activeItem ? "scale-y-100" : "scale-y-0",
+                      )}
+                    />
+                    <item.icon
+                      className={cn(
+                        "h-3.5 w-3.5 shrink-0 transition-colors duration-150",
+                        activeItem && "text-accent",
+                      )}
+                    />
                     <span>{t(item.labelKey)}</span>
                   </button>
                 );

@@ -99,23 +99,22 @@ export function MessageList({
         {messages.length === 0 &&
         storedInteractions.length === 0 &&
         !interaction ? (
-          <div className="flex h-full flex-col justify-center gap-6">
-            {/* 工作区身份：一行标题 + 一行状态事实，不套卡片、不加底纹与光斑 */}
+          <div className="flex h-full flex-col justify-center gap-8">
+            {/*
+              工作区身份：与主区同一套杂志式排版 —— 琥珀实底图标是唯一的
+              重量级元素，标题收紧字距，状态事实用小号等宽字排在下方。
+            */}
             <div>
-              <div className="flex items-center gap-2.5">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-accent/12 text-accent">
-                  <Sparkles className="h-4 w-4" />
-                </span>
-                <div className="min-w-0">
-                  <div className="truncate text-ui font-semibold text-slate-100">
-                    {home.workspaceName ?? t("panel.assistant")}
-                  </div>
-                  <div className="mt-0.5 truncate text-micro text-slate-500">
-                    {t("chat.homeTagline")}
-                  </div>
-                </div>
+              <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent text-[var(--accent-on-solid)]">
+                <Sparkles className="h-4 w-4" />
+              </span>
+              <div className="mt-4 truncate text-[20px] leading-[1.2] font-semibold tracking-[-0.025em] text-slate-100">
+                {home.workspaceName ?? t("panel.assistant")}
               </div>
-              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-micro text-slate-500">
+              <div className="mt-1 truncate text-meta text-slate-500">
+                {t("chat.homeTagline")}
+              </div>
+              <div className="mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-micro text-slate-500">
                 {home.branch ? (
                   <span className="inline-flex min-w-0 items-center gap-1 font-mono">
                     <GitBranch className="h-3 w-3 shrink-0" />
@@ -140,12 +139,16 @@ export function MessageList({
               </div>
             </div>
 
+            {/*
+              推荐问题：无框编号列表，与主区「从这里开始」同一套语言。
+              序号用等宽数字，悬浮时整行左移并亮起序号。
+            */}
             <div>
-              <div className="mb-2 text-micro font-semibold text-slate-500">
+              <div className="mb-1 text-micro font-medium tracking-[0.02em] text-slate-500">
                 {t("chat.suggested")}
               </div>
-              <div className="divide-y divide-line border-y border-line">
-                {home.suggestions.map((suggestion) => {
+              <div>
+                {home.suggestions.map((suggestion, index) => {
                   const Icon = SUGGESTION_ICONS[suggestion.icon];
                   return (
                     <button
@@ -159,13 +162,16 @@ export function MessageList({
                         void home.onSend(suggestion.text);
                       }}
                       disabled={pending}
-                      className="group flex w-full cursor-pointer items-center gap-2.5 px-1 py-2.5 text-left transition-colors duration-150 hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+                      className="group flex w-full cursor-pointer items-baseline gap-3 border-b border-line py-3 text-left transition-colors duration-150 last:border-b-0 hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-40"
                     >
-                      <Icon className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-colors duration-150 group-hover:text-accent" />
-                      <span className="min-w-0 flex-1 text-meta leading-snug text-slate-300 transition-colors duration-150 group-hover:text-slate-100">
+                      <span className="w-4 shrink-0 font-mono text-micro text-slate-600 transition-colors duration-150 group-hover:text-accent">
+                        {String(index + 1).padStart(2, "0")}
+                      </span>
+                      <Icon className="h-3.5 w-3.5 shrink-0 self-center text-slate-500 transition-colors duration-150 group-hover:text-accent" />
+                      <span className="min-w-0 flex-1 text-meta leading-snug text-slate-300 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-slate-100">
                         {suggestion.text}
                       </span>
-                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent" />
+                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0 self-center text-slate-600 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent" />
                     </button>
                   );
                 })}

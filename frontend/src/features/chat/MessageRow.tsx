@@ -679,9 +679,13 @@ export const MessageRow = memo(function MessageRow({
 
         {hasContent ? (
           <div className="flex w-full items-center justify-end">
+            {/*
+              用户气泡：琥珀调的实底气泡，与助手回复（无气泡的正文）形成明确的主客体区分。
+              圆角用不对称处理 —— 右上角收紧，像对话气泡的「尖角」朝向自己。
+            */}
             <div
               data-testid="user-message-bubble"
-              className="max-w-[85%] rounded-2xl border border-line/80 bg-[var(--surface-raised)] px-4 py-2.5 text-left shadow-[0_1px_3px_rgba(15,23,42,0.06)]"
+              className="max-w-[85%] rounded-2xl rounded-tr-md border border-accent/20 bg-[var(--surface-selected)] px-4 py-2.5 text-left"
             >
               <div className="whitespace-pre-wrap break-words text-ui leading-relaxed text-slate-100">
                 {message.content}

@@ -906,7 +906,8 @@ export function ComposerSeat({
           }
         }}
         className={cn(
-          "relative rounded-lg border bg-[var(--surface-input)] p-2 transition-[border-color,box-shadow] duration-150 focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/15",
+          // 凹陷底 + 内阴影做出「输入槽」的物理质感；聚焦时琥珀描边亮起
+          "relative rounded-lg border bg-[var(--surface-input)] p-2 shadow-[inset_0_1px_2px_rgba(0,0,0,0.25)] transition-[border-color,box-shadow] duration-150 focus-within:border-accent/55 focus-within:ring-2 focus-within:ring-accent/12",
           dragOver ? "border-accent ring-2 ring-accent/25" : "border-[var(--line-input)]",
         )}
       >
