@@ -28,7 +28,6 @@ import { interactionsFor, useChatInteractions } from "@/store/chatInteractions";
 import { useSendBehavior } from "@/store/sendBehavior";
 import { useSettingsStore } from "@/store/settings";
 import { getVisibleMenuItems, type AddMenuAction } from "./AddMenu";
-import { useIsolationModeStore } from "@/store/isolationMode";
 import { usePlanModeStore } from "@/store/planMode";
 import { useApprovalMode } from "@/store/approvalMode";
 import { buildChatSuggestions } from "./chatSuggestions";
@@ -114,8 +113,6 @@ export function AiPanel({
   const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null);
   const [promptDialog, setPromptDialog] = useState<"goal" | "feedback" | null>(null);
   const planMode = usePlanModeStore((state) => state.enabled);
-  const requireIsolation = useIsolationModeStore((state) => state.enabled);
-  const toggleIsolation = useIsolationModeStore((state) => state.toggle);
 
   type ComposerMode =
     | { type: "plan" }
@@ -1396,8 +1393,6 @@ export function AiPanel({
         onSendPlain={handleSend}
         onInterject={() => void interject()}
         onStop={stop}
-        requireIsolation={requireIsolation}
-        onToggleIsolation={toggleIsolation}
         promptDialog={promptDialog}
         onPromptDialogChange={setPromptDialog}
         onSubmitPrompt={submitPrompt}

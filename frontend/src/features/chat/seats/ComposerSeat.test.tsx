@@ -230,101 +230,19 @@ describe("ComposerSeat", () => {
     expect(onInterject).toHaveBeenCalledTimes(2);
   });
 
-  it("强隔离开关（requireIsolation）严格通过 props 控制显隐、状态与切换回调", async () => {
-    const user = userEvent.setup();
-    const onToggleIsolation = vi.fn();
+  it("不再在输入框底栏渲染重复的容器强隔离开关，访问权限选择器置于发送按钮旁", () => {
+    renderSeat({
+      requireIsolation: true,
+      onToggleIsolation: vi.fn(),
+    });
 
-    // 未传入 onToggleIsolation 时不渲染
-    const { rerender } = renderSeat();
     expect(screen.queryByTestId("isolation-toggle")).toBeNull();
+    expect(screen.queryByRole("button", { name: "容器强隔离" })).toBeNull();
 
-    // 传入后按 requireIsolation 渲染 aria-pressed，点击调用 onToggleIsolation
-    rerender(
-      <ComposerSeat
-        input=""
-        composerRef={{ current: null }}
-        onInputChange={vi.fn()}
-        pending={false}
-        hasIndex
-        hasConversation={false}
-        sendBehavior="queue"
-        queued={[]}
-        removeQueued={vi.fn()}
-        menu={null}
-        setMenu={vi.fn()}
-        menuIndex={0}
-        setMenuIndex={vi.fn()}
-        menuListRef={{ current: null }}
-        menuOptions={[]}
-        menuTotal={0}
-        addMenuSkills={[]}
-        onInsertCommand={vi.fn()}
-        onPickSkill={vi.fn()}
-        onPickFile={vi.fn()}
-        onOpenSkillDetail={vi.fn()}
-        onSend={vi.fn()}
-        onSendPlain={vi.fn()}
-        onInterject={vi.fn()}
-        onStop={vi.fn()}
-        requireIsolation={false}
-        onToggleIsolation={onToggleIsolation}
-        promptDialog={null}
-        onPromptDialogChange={vi.fn()}
-        onSubmitPrompt={vi.fn()}
-        usedPct={0}
-        modelLabel={undefined}
-        onOpenContext={vi.fn()}
-        onOpenModelSettings={vi.fn()}
-      />,
-    );
-
-    const btn = screen.getByRole("button", { name: "容器强隔离" });
-    expect(btn).toHaveAttribute("aria-pressed", "false");
-    await user.click(btn);
-    expect(onToggleIsolation).toHaveBeenCalledTimes(1);
-
-    rerender(
-      <ComposerSeat
-        input=""
-        composerRef={{ current: null }}
-        onInputChange={vi.fn()}
-        pending={false}
-        hasIndex
-        hasConversation={false}
-        sendBehavior="queue"
-        queued={[]}
-        removeQueued={vi.fn()}
-        menu={null}
-        setMenu={vi.fn()}
-        menuIndex={0}
-        setMenuIndex={vi.fn()}
-        menuListRef={{ current: null }}
-        menuOptions={[]}
-        menuTotal={0}
-        addMenuSkills={[]}
-        onInsertCommand={vi.fn()}
-        onPickSkill={vi.fn()}
-        onPickFile={vi.fn()}
-        onOpenSkillDetail={vi.fn()}
-        onSend={vi.fn()}
-        onSendPlain={vi.fn()}
-        onInterject={vi.fn()}
-        onStop={vi.fn()}
-        requireIsolation={true}
-        onToggleIsolation={onToggleIsolation}
-        promptDialog={null}
-        onPromptDialogChange={vi.fn()}
-        onSubmitPrompt={vi.fn()}
-        usedPct={0}
-        modelLabel={undefined}
-        onOpenContext={vi.fn()}
-        onOpenModelSettings={vi.fn()}
-      />,
-    );
-    expect(screen.getByRole("button", { name: "容器强隔离" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    const approvalBtn = screen.getByRole("button", { name: "访问权限" });
+    const sendBtn = screen.getByRole("button", { name: "发送" });
+    expect(approvalBtn).toBeInTheDocument();
+    expect(approvalBtn.parentElement?.parentElement).toBe(sendBtn.parentElement);
   });
 
   it("命令面板模型选择器移除多余组计数，并在下拉框内支持按模型独立选择思考强度", async () => {

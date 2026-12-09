@@ -37,7 +37,12 @@ const FULL_SCOPE = [
 ];
 
 /** 输入框里的访问权限选择；“完全访问”必须经过一次确认弹窗才生效。 */
-export function ApprovalModeControl() {
+export function ApprovalModeControl({
+  align = "right",
+}: {
+  /** 弹出菜单相对触发按钮的水平对齐方向（置于右侧发送按钮旁时默认右对齐防溢出）。 */
+  align?: "left" | "right";
+} = {}) {
   const { t } = useI18n();
   const mode = useApprovalMode((state) => state.mode);
   const setMode = useApprovalMode((state) => state.setMode);
@@ -76,10 +81,10 @@ export function ApprovalModeControl() {
         title={t("chat.approvalMode")}
         onClick={() => setOpen((value) => !value)}
         className={cn(
-          "flex h-6 items-center gap-1 rounded-md px-1.5 text-micro transition",
+          "flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-micro transition-colors duration-150",
           mode === "full"
             ? "border border-amber/40 bg-amber/10 text-amber hover:bg-amber/15"
-            : "text-slate-500 hover:bg-[var(--surface-active)] hover:text-slate-200",
+            : "text-slate-400 hover:bg-[var(--surface-active)] hover:text-slate-200",
         )}
       >
         <Icon className="h-3 w-3 shrink-0" />
@@ -91,7 +96,10 @@ export function ApprovalModeControl() {
         <div
           role="menu"
           aria-label={t("chat.approvalMode")}
-          className="float-surface popover-enter absolute bottom-full left-0 z-30 mb-1.5 w-72 rounded-lg border border-line-strong p-1"
+          className={cn(
+            "float-surface popover-enter absolute bottom-full z-30 mb-1.5 w-72 max-w-[calc(100vw-1.5rem)] rounded-lg border border-line-strong p-1",
+            align === "right" ? "right-0" : "left-0",
+          )}
         >
           {APPROVAL_MODES.map((item) => {
             const Meta = MODE_ICONS[item.value];

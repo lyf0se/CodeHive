@@ -17,7 +17,6 @@ import {
   ChevronDown,
   ChevronRight,
   Clock3,
-  Container,
   FileCode2,
   Info,
   ListTodo,
@@ -128,8 +127,6 @@ export function ComposerSeat({
   onInterject,
   onStop,
   runPending = false,
-  requireIsolation = false,
-  onToggleIsolation,
   promptDialog,
   onPromptDialogChange,
   onSubmitPrompt,
@@ -1638,6 +1635,7 @@ export function ComposerSeat({
             >
               <ContextRing pct={hasConversation ? usedPct : 0} size={12} />
             </button>
+            <ApprovalModeControl align="right" />
             {pending ? (
               !input.trim() ? (
                 <button
@@ -1692,28 +1690,6 @@ export function ComposerSeat({
             )}
           </div>
         </div>
-      </div>
-      <div className="mt-1.5 flex items-center justify-between gap-2 px-1">
-        <ApprovalModeControl />
-        {onToggleIsolation ? (
-          <button
-            type="button"
-            onClick={onToggleIsolation}
-            aria-pressed={Boolean(requireIsolation)}
-            aria-label={t("chat.isolationToggle")}
-            title={requireIsolation ? t("chat.isolationOn") : t("chat.isolationOff")}
-            data-testid="isolation-toggle"
-            className={cn(
-              "flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-micro transition-colors duration-150",
-              requireIsolation
-                ? "bg-accent/12 text-accent"
-                : "text-slate-500 hover:bg-[var(--surface-active)] hover:text-slate-200",
-            )}
-          >
-            <Container className="h-3 w-3 shrink-0" />
-            <span className="truncate">{t("chat.isolationToggle")}</span>
-          </button>
-        ) : null}
       </div>
       {previewAtt ? (
         <div
