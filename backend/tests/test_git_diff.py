@@ -169,10 +169,16 @@ async def test_changes_since_reports_files_touched_during_a_turn(repo: Path) -> 
 
     changed = await git_service.changes_since(repo, before)
 
-    by_path = {item["path"]: item["status"] for item in changed}
-    assert by_path["a.py"] == "M"
-    assert by_path["b.py"] == "??"
-    assert by_path["doomed.py"] == "D"
+    by_path = {item["path"]: item for item in changed}
+    assert by_path["a.py"]["status"] == "M"
+    assert by_path["a.py"]["additions"] >= 1
+    assert by_path["a.py"]["deletions"] >= 1
+    assert by_path["b.py"]["status"] == "??"
+    assert by_path["b.py"]["additions"] == 1
+    assert by_path["b.py"]["deletions"] == 0
+    assert by_path["doomed.py"]["status"] == "D"
+    assert by_path["doomed.py"]["additions"] == 0
+    assert by_path["doomed.py"]["deletions"] == 1
 
 
 @pytest.mark.asyncio
@@ -224,3 +230,39 @@ async def test_worktree_snapshot_handles_non_git_folders(tmp_path: Path) -> None
     snapshot = await git_service.worktree_snapshot(folder)
 
     assert snapshot.available is False
+
+
+@pytest.mark.asyncio
+async def test_changes_since_tracks_non_git_folder_add_modify_delete_and_line_counts(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "plain-workspace"
+    folder.mkdir()
+    (folder / "keep.py").write_text("line1\nline2\n", encoding="utf-8")
+    (folder / "remove_me.txt").write_text("old1\nold2\nold3\n", encoding="utf-8")
+    (folder / "untouched.svg").write_text("<svg/>\n", encoding="utf-8")
+
+    before = await git_service.worktree_snapshot(folder)
+    assert before.available is False
+
+    # 本轮：修改 keep.py (+2 -1)、新增 preview.html (+3 -0)、删除 remove_me.txt (+0 -3)，
+    # 同时写入并删除临时脚本 _tmp.py，不应出现在最终变更列表中。
+    (folder / "keep.py").write_text("line1\nline2-edited\nline3\n", encoding="utf-8")
+    (folder / "preview.html").write_text("<html>\n<body>hi</body>\n</html>\n", encoding="utf-8")
+    (folder / "remove_me.txt").unlink()
+    (folder / "_tmp.py").write_text("print('temp')\n", encoding="utf-8")
+    (folder / "_tmp.py").unlink()
+
+    changed = await git_service.changes_since(folder, before)
+    by_path = {item["path"]: item for item in changed}
+
+    assert set(by_path) == {"keep.py", "preview.html", "remove_me.txt"}
+    assert by_path["keep.py"]["status"] == "M"
+    assert by_path["keep.py"]["additions"] == 2
+    assert by_path["keep.py"]["deletions"] == 1
+    assert by_path["preview.html"]["status"] == "A"
+    assert by_path["preview.html"]["additions"] == 3
+    assert by_path["preview.html"]["deletions"] == 0
+    assert by_path["remove_me.txt"]["status"] == "D"
+    assert by_path["remove_me.txt"]["additions"] == 0
+    assert by_path["remove_me.txt"]["deletions"] == 3

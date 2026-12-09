@@ -86,6 +86,8 @@ class ChangedFileOut(BaseModel):
     path: str
     status: str = "M"
     old_path: str = ""
+    additions: int = 0
+    deletions: int = 0
 
 
 class InterjectRequest(BaseModel):

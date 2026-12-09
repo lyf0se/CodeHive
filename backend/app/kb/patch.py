@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from app.core.security import PathEscapeError, resolve_within
 
@@ -93,38 +94,62 @@ def _display_path(value: str) -> str:
     return pure.as_posix()
 
 
-def diff_file_changes(diff: str) -> list[dict[str, str]]:
-    """从 unified diff 提取文件与状态，供运行消息的 changed_files 展示。
+def diff_file_changes(diff: str) -> list[dict[str, Any]]:
+    """从 unified diff 提取文件、状态与增删行数，供运行消息的 changed_files 展示。
 
     与 ``parse_unified_diff`` 不同，这里允许删除/重命名头，只做展示，
     不参与应用；越界路径直接丢弃。
     """
-    changes: dict[str, dict[str, str]] = {}
+    changes: dict[str, dict[str, Any]] = {}
     old_path = ""
     old_null = False
+    current_entry: dict[str, Any] | None = None
+    in_hunk = False
     for line in strip_code_fence(diff).splitlines():
+        if line.startswith("diff --git "):
+            in_hunk = False
+            current_entry = None
+            continue
         if line.startswith("--- "):
+            in_hunk = False
+            current_entry = None
             old_path = _diff_header_path(line)
             old_null = old_path == "/dev/null"
             continue
-        if not line.startswith("+++ "):
+        if line.startswith("+++ "):
+            in_hunk = False
+            new_path = _diff_header_path(line)
+            if new_path == "/dev/null":
+                status, path, previous = "D", old_path, ""
+            elif old_null:
+                status, path, previous = "A", new_path, ""
+            else:
+                status, path, previous = "M", new_path, old_path
+            path = _display_path(path)
+            if not path:
+                current_entry = None
+                continue
+            previous = _display_path(previous)
+            entry: dict[str, Any] = {
+                "path": path,
+                "status": status,
+                "old_path": "" if previous == path else previous,
+                "additions": 0,
+                "deletions": 0,
+            }
+            changes[path] = entry
+            current_entry = entry
             continue
-        new_path = _diff_header_path(line)
-        if new_path == "/dev/null":
-            status, path, previous = "D", old_path, ""
-        elif old_null:
-            status, path, previous = "A", new_path, ""
-        else:
-            status, path, previous = "M", new_path, old_path
-        path = _display_path(path)
-        if not path:
+        if line.startswith("@@ ") and current_entry is not None:
+            in_hunk = True
             continue
-        previous = _display_path(previous)
-        changes[path] = {
-            "path": path,
-            "status": status,
-            "old_path": "" if previous == path else previous,
-        }
+        if in_hunk and current_entry is not None:
+            if line.startswith("+"):
+                current_entry["additions"] += 1
+            elif line.startswith("-"):
+                current_entry["deletions"] += 1
+            elif not line.startswith((" ", "\\")) and line != "":
+                in_hunk = False
     return list(changes.values())
 
 

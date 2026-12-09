@@ -236,6 +236,8 @@ export interface ChangedFile {
   path: string;
   status: string;
   old_path?: string;
+  additions?: number;
+  deletions?: number;
 }
 
 export interface ChatResponse {

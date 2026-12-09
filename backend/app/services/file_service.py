@@ -30,6 +30,18 @@ from app.schemas.file import (
 )
 
 MAX_EDITOR_CHARS = 400_000
+MAX_RAW_IMAGE_BYTES = 20 * 1024 * 1024
+PREVIEWABLE_IMAGE_MIMES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".bmp": "image/bmp",
+    ".avif": "image/avif",
+}
 
 
 def _guard(workspace: Workspace, relative: str) -> Path:
@@ -81,8 +93,16 @@ def _list_children(
         if counter[0] >= max_entries:
             break
         relative = str(Path(entry.path).relative_to(root)).replace(os.sep, "/")
-        if should_ignore_path(relative, is_dir=entry.is_dir()):
-            continue
+        if entry.is_dir():
+            if should_ignore_path(relative, is_dir=True):
+                continue
+        else:
+            suffix = Path(entry.name).suffix.lower()
+            is_previewable_image = suffix in PREVIEWABLE_IMAGE_MIMES and not is_sensitive_relative_path(
+                relative
+            )
+            if not is_previewable_image and should_ignore_path(relative, is_dir=False):
+                continue
         node = _node_for(Path(entry.path), relative)
         counter[0] += 1
         if entry.is_dir() and depth > 0:
@@ -112,6 +132,23 @@ async def build_tree(
     )
     node.children = _list_children(base, root, max(depth, 0), [0], max_entries)
     return node
+
+
+async def resolve_raw_image(workspace: Workspace, relative: str) -> tuple[Path, str]:
+    """解析并返回可预览图片的磁盘路径与 MIME 类型（受路径逃逸与体积限制保护）。"""
+    path = _guard(workspace, relative)
+    if not path.is_file():
+        raise NotFoundError("file_not_found", f"file not found: {relative}")
+    mime_type = PREVIEWABLE_IMAGE_MIMES.get(path.suffix.lower())
+    if not mime_type:
+        raise AppError(400, "unsupported_preview_type", "仅支持预览常见图片与 SVG 文件")
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise AppError(400, "file_unreadable", str(exc)) from exc
+    if size > MAX_RAW_IMAGE_BYTES:
+        raise AppError(413, "file_too_large", "图片体积超过 20MB 预览上限")
+    return path, mime_type
 
 
 async def read_file(workspace: Workspace, relative: str) -> FileContent:

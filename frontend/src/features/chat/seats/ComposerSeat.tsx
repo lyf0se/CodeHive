@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -8,9 +9,11 @@ import {
   type RefObject,
   type SetStateAction,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   ArrowUp,
+  Check,
   ChevronDown,
   ChevronRight,
   Clock3,
@@ -18,6 +21,7 @@ import {
   Eye,
   EyeOff,
   FileCode2,
+  Info,
   ListTodo,
   Loader2,
   Lock,
@@ -60,42 +64,10 @@ function formatContextWindowBadge(tokens?: number): string {
   return `${Math.round(tokens / 1000)}K`;
 }
 
-/** 思考强度的档位顺序：从弱到强，用于绘制递进式强度条。 */
-const THINKING_ORDER: ThinkingLevel[] = [
-  "off",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-];
-
-/**
- * 思考强度条：四段递进的竖条，当前档位及以下点亮。
- * 一眼能看出强弱，不必读文字；比「Off / Low / High / Max」四个文字按钮
- * 更省空间，也更容易扫读。
- */
-function ThinkingMeter({ level }: { level: ThinkingLevel }) {
-  const rank = THINKING_ORDER.indexOf(level);
-  const total = 4;
-  // 把 7 个档位映射到 4 段：off 不点亮，其余按顺序递增
-  const lit = rank <= 0 ? 0 : Math.min(total, Math.ceil((rank / (THINKING_ORDER.length - 1)) * total));
-  return (
-    <span className="flex h-3 items-end gap-0.5" aria-hidden="true">
-      {Array.from({ length: total }).map((_, i) => (
-        <span
-          key={i}
-          className={cn(
-            "w-1 rounded-full",
-            i < lit ? "bg-accent" : "bg-[var(--surface-active)]",
-          )}
-          style={{ height: `${5 + i * 2.5}px` }}
-        />
-      ))}
-    </span>
-  );
-}
+/** 思考深度侧边子菜单卡片宽度与视口边距常量 */
+const THINKING_SUBMENU_WIDTH = 176;
+const THINKING_SUBMENU_GAP = 6;
+const THINKING_SUBMENU_PAD = 8;
 
 function thinkingLevelLabelKey(level: ThinkingLevel): string {
   switch (level) {
@@ -289,13 +261,45 @@ export function ComposerSeat({
   const [modelSearch, setModelSearch] = useState("");
   const [modelCursor, setModelCursor] = useState(0);
   const [managingVisibility, setManagingVisibility] = useState(false);
-  const [expandedThinkingKey, setExpandedThinkingKey] = useState<string | null>(null);
+  const [submenuKey, setSubmenuKey] = useState<string | null>(null);
+  const [submenuPos, setSubmenuPos] = useState<{
+    top: number;
+    left: number;
+    side: "left" | "right";
+  } | null>(null);
   const [thinkingOverrides, setThinkingOverrides] = useState<Record<string, ThinkingLevel>>({});
   const [dragOver, setDragOver] = useState(false);
   const [previewAtt, setPreviewAtt] = useState<{ src: string; name: string } | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const modelPickerRef = useRef<HTMLDivElement | null>(null);
+  const modelPopoverRef = useRef<HTMLDivElement | null>(null);
+  const modelListScrollRef = useRef<HTMLDivElement | null>(null);
+  const thinkingSubmenuRef = useRef<HTMLDivElement | null>(null);
+  const modelRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const submenuCloseTimerRef = useRef<number | null>(null);
   const modelSearchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const cancelSubmenuClose = useCallback(() => {
+    if (submenuCloseTimerRef.current !== null) {
+      window.clearTimeout(submenuCloseTimerRef.current);
+      submenuCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const closeSubmenuNow = useCallback(() => {
+    cancelSubmenuClose();
+    setSubmenuKey(null);
+    setSubmenuPos(null);
+  }, [cancelSubmenuClose]);
+
+  const scheduleSubmenuClose = useCallback(() => {
+    cancelSubmenuClose();
+    submenuCloseTimerRef.current = window.setTimeout(() => {
+      submenuCloseTimerRef.current = null;
+      setSubmenuKey(null);
+      setSubmenuPos(null);
+    }, 150);
+  }, [cancelSubmenuClose]);
 
   useEffect(() => {
     setThinkingOverrides({});
@@ -306,6 +310,9 @@ export function ComposerSeat({
       if (deleteArmedTimeoutRef.current) {
         window.clearTimeout(deleteArmedTimeoutRef.current);
       }
+      if (submenuCloseTimerRef.current !== null) {
+        window.clearTimeout(submenuCloseTimerRef.current);
+      }
     };
   }, []);
 
@@ -314,7 +321,7 @@ export function ComposerSeat({
       setModelSearch("");
       setModelCursor(0);
       setManagingVisibility(false);
-      setExpandedThinkingKey(null);
+      closeSubmenuNow();
       return;
     }
     const focusTimer = window.setTimeout(() => {
@@ -324,6 +331,7 @@ export function ComposerSeat({
       const target = event.target as HTMLElement | null;
       if (!target) return;
       if (modelPickerRef.current?.contains(target)) return;
+      if (thinkingSubmenuRef.current?.contains(target)) return;
       setModelPickerOpen(false);
     };
     window.addEventListener("mousedown", onPointerDown);
@@ -331,7 +339,7 @@ export function ComposerSeat({
       window.clearTimeout(focusTimer);
       window.removeEventListener("mousedown", onPointerDown);
     };
-  }, [modelPickerOpen]);
+  }, [modelPickerOpen, closeSubmenuNow]);
 
   const effectiveGroups = useMemo<RegisteredProviderGroupView[]>(() => {
     if (registryGroups && registryGroups.length > 0) {
@@ -495,8 +503,9 @@ export function ComposerSeat({
     onSelectThinkingLevel,
   ]);
 
-  const resolveOptionThinking = useCallback(
-    (group: RegisteredProviderGroupView, model: RegisteredModelView): ThinkingLevel => {
+  /** 解析模型真实支持的思考深度列表与当前有效档位 */
+  const resolveModelThinkingMeta = useCallback(
+    (group: RegisteredProviderGroupView, model: RegisteredModelView) => {
       const modelKey = `${group.profile_id}::${model.model_id}`;
       const isProfileActive =
         Boolean(group.active) || (Boolean(activeProfileId) && group.profile_id === activeProfileId);
@@ -509,22 +518,147 @@ export function ComposerSeat({
             : ["off"];
       const rawModelThinking: ThinkingLevel =
         thinkingOverrides[modelKey] ?? (isCurrent ? activeThinking : model.thinking_level ?? "off");
-      return modelLevels.includes(rawModelThinking) ? rawModelThinking : (modelLevels[0] ?? "off");
+      const effectiveModelThinking: ThinkingLevel = modelLevels.includes(rawModelThinking)
+        ? rawModelThinking
+        : (modelLevels[0] ?? "off");
+      const hasAdjustableThinking = modelLevels.length > 1;
+      const isFixedReasoning =
+        modelLevels.length === 1 &&
+        (modelLevels[0] !== "off" || Boolean(model.is_reasoning));
+      return {
+        modelKey,
+        isCurrent,
+        modelLevels,
+        effectiveModelThinking,
+        hasAdjustableThinking,
+        isFixedReasoning,
+      };
     },
     [thinkingOverrides, activeProfileId, modelLabel, activeThinking],
   );
 
+  const computeSubmenuPosition = useCallback(
+    (targetKey: string, levelsCount = 4) => {
+      const popoverEl = modelPopoverRef.current;
+      const rowEl = modelRowRefs.current[targetKey];
+      if (!popoverEl || !rowEl) return null;
+
+      const popoverRect = popoverEl.getBoundingClientRect();
+      const rowRect = rowEl.getBoundingClientRect();
+      const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
+      const vh = typeof window !== "undefined" ? window.innerHeight : 768;
+
+      const rightSpace = vw - popoverRect.right;
+      const leftSpace = popoverRect.left;
+      const needed = THINKING_SUBMENU_WIDTH + THINKING_SUBMENU_GAP + THINKING_SUBMENU_PAD;
+
+      let side: "left" | "right" = "right";
+      let left = popoverRect.right + THINKING_SUBMENU_GAP;
+      if (rightSpace >= needed) {
+        side = "right";
+        left = popoverRect.right + THINKING_SUBMENU_GAP;
+      } else if (leftSpace >= needed) {
+        side = "left";
+        left = popoverRect.left - THINKING_SUBMENU_GAP - THINKING_SUBMENU_WIDTH;
+      } else {
+        side = rightSpace >= leftSpace ? "right" : "left";
+        left = Math.max(
+          THINKING_SUBMENU_PAD,
+          Math.min(vw - THINKING_SUBMENU_WIDTH - THINKING_SUBMENU_PAD, popoverRect.right + THINKING_SUBMENU_GAP),
+        );
+      }
+
+      const measuredHeight =
+        thinkingSubmenuRef.current?.getBoundingClientRect().height || 42 + levelsCount * 34;
+      const rawTop = rowRect.top - 8;
+      const maxTop = Math.max(THINKING_SUBMENU_PAD, vh - measuredHeight - THINKING_SUBMENU_PAD);
+      const top = Math.max(THINKING_SUBMENU_PAD, Math.min(maxTop, rawTop));
+
+      return { top, left, side };
+    },
+    [],
+  );
+
+  const openSubmenu = useCallback(
+    (targetKey: string, levelsCount = 4) => {
+      cancelSubmenuClose();
+      setSubmenuKey(targetKey);
+      const pos = computeSubmenuPosition(targetKey, levelsCount);
+      if (pos) setSubmenuPos(pos);
+    },
+    [cancelSubmenuClose, computeSubmenuPosition],
+  );
+
+  const activeSubmenuOption = useMemo(() => {
+    if (!submenuKey || managingVisibility) return null;
+    for (const opt of flatOptions) {
+      const meta = resolveModelThinkingMeta(opt.group, opt.model);
+      if (meta.modelKey === submenuKey && meta.hasAdjustableThinking) {
+        return { ...opt, ...meta };
+      }
+    }
+    return null;
+  }, [submenuKey, managingVisibility, flatOptions, resolveModelThinkingMeta]);
+
+  useEffect(() => {
+    if (managingVisibility) {
+      closeSubmenuNow();
+    }
+  }, [managingVisibility, closeSubmenuNow]);
+
+  useEffect(() => {
+    closeSubmenuNow();
+  }, [modelSearch, closeSubmenuNow]);
+
+  useLayoutEffect(() => {
+    if (!modelPickerOpen || !activeSubmenuOption) return;
+    const pos = computeSubmenuPosition(
+      activeSubmenuOption.modelKey,
+      activeSubmenuOption.modelLevels.length,
+    );
+    if (pos) setSubmenuPos(pos);
+  }, [modelPickerOpen, activeSubmenuOption, computeSubmenuPosition]);
+
+  useEffect(() => {
+    if (!modelPickerOpen || !activeSubmenuOption) return;
+    const syncPosition = () => {
+      const listEl = modelListScrollRef.current;
+      const rowEl = modelRowRefs.current[activeSubmenuOption.modelKey];
+      if (listEl && rowEl) {
+        const listRect = listEl.getBoundingClientRect();
+        const rowRect = rowEl.getBoundingClientRect();
+        // 锚点行滚出可视列表范围时收起侧边子菜单，防止浮层脱节
+        if (
+          listRect.height > 0 &&
+          rowRect.height > 0 &&
+          (rowRect.bottom <= listRect.top || rowRect.top >= listRect.bottom)
+        ) {
+          closeSubmenuNow();
+          return;
+        }
+      }
+      const pos = computeSubmenuPosition(
+        activeSubmenuOption.modelKey,
+        activeSubmenuOption.modelLevels.length,
+      );
+      if (pos) setSubmenuPos(pos);
+    };
+    window.addEventListener("resize", syncPosition);
+    return () => window.removeEventListener("resize", syncPosition);
+  }, [modelPickerOpen, activeSubmenuOption, computeSubmenuPosition, closeSubmenuNow]);
+
   const pickModelOption = useCallback(
     (group: RegisteredProviderGroupView, model: RegisteredModelView) => {
+      closeSubmenuNow();
       setModelPickerOpen(false);
       if (onSelectModel) {
-        const nextThinking = resolveOptionThinking(group, model);
-        onSelectModel(group.profile_id, group.provider, model.model_id, nextThinking);
+        const { effectiveModelThinking } = resolveModelThinkingMeta(group, model);
+        onSelectModel(group.profile_id, group.provider, model.model_id, effectiveModelThinking);
       } else {
         onOpenModelSettings();
       }
     },
-    [onSelectModel, onOpenModelSettings, resolveOptionThinking],
+    [onSelectModel, onOpenModelSettings, resolveModelThinkingMeta, closeSubmenuNow],
   );
 
   // 下拉框打开期间统一在 window 捕获键盘操作，确保焦点在搜索框或列表内都能稳定响应。
@@ -534,6 +668,7 @@ export function ComposerSeat({
       if (event.isComposing) return;
       if (event.key === "Escape") {
         event.preventDefault();
+        closeSubmenuNow();
         setModelPickerOpen(false);
         return;
       }
@@ -545,12 +680,35 @@ export function ComposerSeat({
       }
       if (event.key === "ArrowDown" && flatOptions.length > 0) {
         event.preventDefault();
+        closeSubmenuNow();
         setModelCursor((idx) => (idx + 1) % flatOptions.length);
         return;
       }
       if (event.key === "ArrowUp" && flatOptions.length > 0) {
         event.preventDefault();
+        closeSubmenuNow();
         setModelCursor((idx) => (idx - 1 + flatOptions.length) % flatOptions.length);
+        return;
+      }
+      if (event.key === "ArrowRight" && !managingVisibility && flatOptions.length > 0) {
+        const searchEl = modelSearchInputRef.current;
+        const atInputEnd =
+          !searchEl ||
+          document.activeElement !== searchEl ||
+          searchEl.selectionStart === searchEl.value.length;
+        const currentOpt = flatOptions[modelCursor];
+        if (atInputEnd && currentOpt) {
+          const meta = resolveModelThinkingMeta(currentOpt.group, currentOpt.model);
+          if (meta.hasAdjustableThinking) {
+            event.preventDefault();
+            openSubmenu(meta.modelKey, meta.modelLevels.length);
+          }
+        }
+        return;
+      }
+      if (event.key === "ArrowLeft" && submenuKey) {
+        event.preventDefault();
+        closeSubmenuNow();
         return;
       }
       if (event.key === "Enter" && flatOptions.length > 0) {
@@ -569,7 +727,18 @@ export function ComposerSeat({
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [modelPickerOpen, flatOptions, modelCursor, pickModelOption, cycleActiveThinkingLevel]);
+  }, [
+    modelPickerOpen,
+    flatOptions,
+    modelCursor,
+    managingVisibility,
+    submenuKey,
+    pickModelOption,
+    cycleActiveThinkingLevel,
+    resolveModelThinkingMeta,
+    openSubmenu,
+    closeSubmenuNow,
+  ]);
   useEffect(() => {
     if (!previewAtt) return;
     const onKey = (event: KeyboardEvent) => {
@@ -1090,12 +1259,13 @@ export function ComposerSeat({
 
           {modelPickerOpen ? (
             <div
+              ref={modelPopoverRef}
               data-testid="composer-model-picker-popover"
               className="float-surface popover-enter absolute inset-x-0 bottom-full z-30 mb-2 overflow-hidden rounded-xl border border-line-strong"
             >
-                  <div className="space-y-2 border-b border-line px-3 py-2.5">
+                  <div className="space-y-2 border-b border-line px-3 py-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="min-w-0 truncate text-ui font-semibold text-slate-200">
+                      <span className="min-w-0 truncate text-ui font-medium text-slate-300">
                         {t("chat.modelSelectTitle")}
                       </span>
                       <div className="flex shrink-0 items-center gap-1">
@@ -1151,7 +1321,7 @@ export function ComposerSeat({
                         value={modelSearch}
                         onChange={(event) => setModelSearch(event.target.value)}
                         placeholder={t("chat.modelSearchPlaceholder")}
-                        className="h-8 w-full rounded-md border border-[var(--line-input)] bg-[var(--surface-input)] pl-7 pr-7 text-ui text-slate-200 placeholder:text-slate-500 outline-none transition-[border-color] duration-150 focus:border-accent/60"
+                        className="h-7 w-full rounded-md border border-[var(--line-input)] bg-[var(--surface-input)] pl-7 pr-7 text-ui text-slate-200 placeholder:text-slate-500 outline-none transition-[border-color] duration-150 focus:border-accent/60"
                         spellCheck={false}
                       />
                       {modelSearch ? (
@@ -1167,18 +1337,40 @@ export function ComposerSeat({
                     </div>
                   </div>
 
-                  <div className="max-h-80 overflow-y-auto px-1.5 py-2">
+                  <div
+                    ref={modelListScrollRef}
+                    onScroll={() => {
+                      if (!activeSubmenuOption) return;
+                      const listEl = modelListScrollRef.current;
+                      const rowEl = modelRowRefs.current[activeSubmenuOption.modelKey];
+                      if (listEl && rowEl) {
+                        const listRect = listEl.getBoundingClientRect();
+                        const rowRect = rowEl.getBoundingClientRect();
+                        if (
+                          listRect.height > 0 &&
+                          rowRect.height > 0 &&
+                          (rowRect.bottom <= listRect.top || rowRect.top >= listRect.bottom)
+                        ) {
+                          closeSubmenuNow();
+                          return;
+                        }
+                      }
+                      const pos = computeSubmenuPosition(
+                        activeSubmenuOption.modelKey,
+                        activeSubmenuOption.modelLevels.length,
+                      );
+                      if (pos) setSubmenuPos(pos);
+                    }}
+                    className="max-h-80 overflow-y-auto px-1.5 py-1.5"
+                  >
                     {filteredGroups.length > 0 ? (
                       filteredGroups.map((group) => {
-                        const isProfileActive = activeProfileId
-                          ? group.profile_id === activeProfileId
-                          : group.active;
                         const groupVisible =
                           !group.hidden_in_picker &&
                           group.models.some((m) => m.visible_in_picker !== false);
                         return (
                           <div key={group.profile_id} className="mb-2 last:mb-0">
-                            {/* 分组标题：供应商名 + 协议，协议用弱化色文字而非描边徽章 */}
+                            {/* 分组标题：供应商名 + 协议，保持轻量低噪音 */}
                             <div className="flex items-center gap-2 px-2 pb-1">
                               <span
                                 className={cn(
@@ -1189,7 +1381,6 @@ export function ComposerSeat({
                               <span className="truncate text-micro font-medium text-slate-300">
                                 {group.name}
                               </span>
-                              {/* 协议与来源：无边框，只用颜色区分，与模型行的标记风格统一 */}
                               <span className="font-mono text-micro text-slate-500">
                                 {group.protocol || "openai"}
                               </span>
@@ -1243,7 +1434,7 @@ export function ComposerSeat({
                               </div>
                             </div>
 
-                            <div className="mt-0.5 space-y-1">
+                            <div className="mt-0.5 space-y-0.5">
                               {group.models.map((model) => {
                                 const flatIdx = flatOptions.findIndex(
                                   (opt) =>
@@ -1251,246 +1442,182 @@ export function ComposerSeat({
                                     opt.model.model_id === model.model_id,
                                 );
                                 const isFocused = flatIdx === modelCursor && flatIdx >= 0;
-                                const isCurrent =
-                                  isProfileActive && model.model_id === modelLabel;
                                 const ctxBadge = formatContextWindowBadge(model.context_window);
                                 const isModelHidden = model.visible_in_picker === false;
-                                const modelKey = `${group.profile_id}::${model.model_id}`;
-                                const modelLevels: ThinkingLevel[] =
-                                  model.supported_thinking_levels &&
-                                  model.supported_thinking_levels.length > 0
-                                    ? model.supported_thinking_levels
-                                    : model.is_reasoning
-                                      ? ["off", "minimal", "low", "medium", "high"]
-                                      : ["off"];
-                                const rawModelThinking: ThinkingLevel =
-                                  thinkingOverrides[modelKey] ??
-                                  (isCurrent ? activeThinking : model.thinking_level ?? "off");
-                                const effectiveModelThinking: ThinkingLevel = modelLevels.includes(
-                                  rawModelThinking,
-                                )
-                                  ? rawModelThinking
-                                  : (modelLevels[0] ?? "off");
-                                const hasAdjustableThinking = modelLevels.length > 1;
-                                const isFixedReasoning =
-                                  modelLevels.length === 1 &&
-                                  (modelLevels[0] !== "off" || Boolean(model.is_reasoning));
-                                const isThinkingExpanded =
-                                  hasAdjustableThinking &&
+                                const {
+                                  modelKey,
+                                  isCurrent,
+                                  modelLevels,
+                                  effectiveModelThinking,
+                                  hasAdjustableThinking,
+                                  isFixedReasoning,
+                                } = resolveModelThinkingMeta(group, model);
+                                const isSubmenuOpen =
                                   !managingVisibility &&
-                                  (expandedThinkingKey !== null
-                                    ? expandedThinkingKey === modelKey
-                                    : isCurrent);
+                                  hasAdjustableThinking &&
+                                  submenuKey === modelKey;
                                 return (
                                   <div
                                     key={`${group.profile_id}-${model.model_id}`}
+                                    ref={(el) => {
+                                      modelRowRefs.current[modelKey] = el;
+                                    }}
+                                    data-testid={`picker-row-${group.profile_id}-${model.model_id}`}
+                                    onMouseEnter={() => {
+                                      if (flatIdx >= 0) setModelCursor(flatIdx);
+                                      if (hasAdjustableThinking && !managingVisibility) {
+                                        openSubmenu(modelKey, modelLevels.length);
+                                      } else {
+                                        closeSubmenuNow();
+                                      }
+                                    }}
+                                    onMouseLeave={() => {
+                                      if (hasAdjustableThinking && !managingVisibility) {
+                                        scheduleSubmenuClose();
+                                      }
+                                    }}
                                     className={cn(
-                                      "rounded-md transition",
+                                      "flex items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors duration-150",
                                       isModelHidden && "opacity-50",
-                                      isCurrent
-                                        ? "bg-accent/[0.08]"
-                                        : isThinkingExpanded
-                                          ? "bg-[var(--surface-hover)]"
+                                      isSubmenuOpen
+                                        ? "bg-[var(--surface-hover)]"
+                                        : isCurrent
+                                          ? "bg-accent/[0.08]"
                                           : isFocused
                                             ? "bg-[var(--surface-active)]"
                                             : "hover:bg-[var(--surface-hover)]",
                                     )}
                                   >
-                                    <div className="flex items-center gap-1 px-1.5 py-1">
-                                      <button
-                                        type="button"
-                                        data-testid={`picker-model-${group.profile_id}-${model.model_id}`}
-                                        onMouseEnter={() => {
-                                          if (flatIdx >= 0) setModelCursor(flatIdx);
-                                        }}
-                                        onClick={() => pickModelOption(group, model)}
-                                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded px-1 py-1 text-left transition-colors duration-150"
-                                      >
-                                        {/* 当前模型用强调色圆点标记，不用整行描边 */}
+                                    <button
+                                      type="button"
+                                      data-testid={`picker-model-${group.profile_id}-${model.model_id}`}
+                                      onClick={() => pickModelOption(group, model)}
+                                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+                                    >
+                                      <Sparkles
+                                        className={cn(
+                                          "h-3.5 w-3.5 shrink-0",
+                                          isCurrent || model.is_reasoning
+                                            ? "text-accent"
+                                            : "text-slate-400",
+                                        )}
+                                      />
+                                      <span className="flex min-w-0 flex-1 items-baseline gap-2">
                                         <span
                                           className={cn(
-                                            "h-1.5 w-1.5 shrink-0 rounded-full",
-                                            isCurrent ? "bg-accent" : "bg-transparent",
-                                          )}
-                                          aria-hidden="true"
-                                        />
-                                        <span
-                                          className={cn(
-                                            "min-w-0 flex-1 font-mono text-meta leading-snug break-words",
+                                            "truncate font-mono text-meta leading-snug",
                                             isCurrent ? "font-medium text-accent" : "text-slate-200",
                                           )}
                                         >
                                           {model.model_id}
                                         </span>
-                                        {/* 能力标记：无边框，只用颜色区分，视觉噪音降到最低 */}
-                                        {model.supports_vision ? (
+                                        {!managingVisibility && hasAdjustableThinking ? (
                                           <span
-                                            data-testid={`picker-vision-${group.profile_id}-${model.model_id}`}
-                                            title={t("ai.capVision")}
-                                            className="shrink-0 text-micro text-accent-soft"
+                                            data-testid={`picker-thinking-inline-${group.profile_id}-${model.model_id}`}
+                                            className="shrink-0 text-micro text-slate-400"
                                           >
-                                            {t("ai.capVision")}
+                                            {t(thinkingLevelLabelKey(effectiveModelThinking))}
+                                          </span>
+                                        ) : !managingVisibility && isFixedReasoning ? (
+                                          <span
+                                            data-testid={`picker-thinking-fixed-${group.profile_id}-${model.model_id}`}
+                                            title={t("chat.thinkingFixedTooltip", {
+                                              level: t(
+                                                thinkingLevelLabelKey(effectiveModelThinking),
+                                              ),
+                                            })}
+                                            className="inline-flex shrink-0 items-center gap-1 text-micro text-slate-400"
+                                          >
+                                            <span>
+                                              {t(thinkingLevelLabelKey(effectiveModelThinking))}
+                                            </span>
+                                            <Lock className="h-2.5 w-2.5 shrink-0" />
                                           </span>
                                         ) : null}
-                                        {ctxBadge ? (
-                                          <span className="shrink-0 tabular-nums text-micro text-slate-500">
-                                            {ctxBadge}
-                                          </span>
-                                        ) : null}
-                                      </button>
-
-                                      {managingVisibility && onToggleModelVisibility ? (
-                                        <button
-                                          type="button"
-                                          data-testid={`picker-toggle-visible-${group.profile_id}-${model.model_id}`}
-                                          disabled={updatingVisibility}
-                                          onClick={() =>
-                                            onToggleModelVisibility(
-                                              group.profile_id,
-                                              model.model_id,
-                                              isModelHidden,
-                                            )
-                                          }
-                                          title={
-                                            isModelHidden
-                                              ? t("ai.modelHiddenInChat")
-                                              : t("ai.modelVisibleInChat")
-                                          }
-                                          className={cn(
-                                            "shrink-0 rounded-md border p-1 transition disabled:opacity-50",
-                                            isModelHidden
-                                              ? "border-amber/30 bg-amber/10 text-amber hover:border-accent/40 hover:text-accent"
-                                              : "border-line/70 bg-[var(--surface-sunken)] text-slate-300 hover:border-accent/40 hover:text-accent",
-                                          )}
+                                      </span>
+                                      {model.supports_vision ? (
+                                        <span
+                                          data-testid={`picker-vision-${group.profile_id}-${model.model_id}`}
+                                          title={t("ai.capVision")}
+                                          className="shrink-0 text-micro text-accent-soft"
                                         >
-                                          {isModelHidden ? (
-                                            <EyeOff className="h-3 w-3" />
-                                          ) : (
-                                            <Eye className="h-3 w-3" />
-                                          )}
-                                        </button>
-                                      ) : hasAdjustableThinking ? (
+                                          {t("ai.capVision")}
+                                        </span>
+                                      ) : null}
+                                      {ctxBadge ? (
+                                        <span className="shrink-0 tabular-nums text-micro text-slate-500">
+                                          {ctxBadge}
+                                        </span>
+                                      ) : null}
+                                    </button>
+
+                                    {managingVisibility && onToggleModelVisibility ? (
+                                      <button
+                                        type="button"
+                                        data-testid={`picker-toggle-visible-${group.profile_id}-${model.model_id}`}
+                                        disabled={updatingVisibility}
+                                        onClick={() =>
+                                          onToggleModelVisibility(
+                                            group.profile_id,
+                                            model.model_id,
+                                            isModelHidden,
+                                          )
+                                        }
+                                        title={
+                                          isModelHidden
+                                            ? t("ai.modelHiddenInChat")
+                                            : t("ai.modelVisibleInChat")
+                                        }
+                                        className={cn(
+                                          "shrink-0 rounded-md border p-1 transition disabled:opacity-50",
+                                          isModelHidden
+                                            ? "border-amber/30 bg-amber/10 text-amber hover:border-accent/40 hover:text-accent"
+                                            : "border-line/70 bg-[var(--surface-sunken)] text-slate-300 hover:border-accent/40 hover:text-accent",
+                                        )}
+                                      >
+                                        {isModelHidden ? (
+                                          <EyeOff className="h-3 w-3" />
+                                        ) : (
+                                          <Eye className="h-3 w-3" />
+                                        )}
+                                      </button>
+                                    ) : hasAdjustableThinking ? (
+                                      <div className="flex shrink-0 items-center gap-1">
+                                        {isCurrent ? (
+                                          <Check
+                                            data-testid={`picker-current-check-${group.profile_id}-${model.model_id}`}
+                                            className="h-3.5 w-3.5 shrink-0 text-accent"
+                                            aria-hidden="true"
+                                          />
+                                        ) : null}
                                         <button
                                           type="button"
                                           data-testid={`picker-thinking-toggle-${group.profile_id}-${model.model_id}`}
                                           onClick={(event) => {
                                             event.stopPropagation();
-                                            setExpandedThinkingKey(
-                                              isThinkingExpanded ? "__none__" : modelKey,
-                                            );
+                                            openSubmenu(modelKey, modelLevels.length);
                                           }}
-                                          aria-expanded={isThinkingExpanded}
+                                          aria-expanded={isSubmenuOpen}
+                                          aria-haspopup="menu"
                                           title={t("chat.thinkingTooltip", {
                                             level: t(thinkingLevelLabelKey(effectiveModelThinking)),
                                           })}
                                           className={cn(
-                                            "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 transition-colors duration-150",
-                                            effectiveModelThinking !== "off"
-                                              ? "text-slate-200 hover:bg-[var(--surface-hover)]"
-                                              : "text-slate-500 hover:bg-[var(--surface-hover)] hover:text-slate-300",
+                                            "inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors duration-150",
+                                            isSubmenuOpen
+                                              ? "bg-[var(--surface-active)] text-slate-100"
+                                              : "text-slate-400 hover:bg-[var(--surface-active)] hover:text-slate-200",
                                           )}
                                         >
-                                          <ThinkingMeter level={effectiveModelThinking} />
-                                          <span className="w-9 text-right text-micro">
-                                            {t(thinkingLevelLabelKey(effectiveModelThinking))}
-                                          </span>
+                                          <ChevronRight className="h-3.5 w-3.5" />
                                         </button>
-                                      ) : isFixedReasoning ? (
-                                        <span
-                                          data-testid={`picker-thinking-fixed-${group.profile_id}-${model.model_id}`}
-                                          title={t("chat.thinkingFixedTooltip", {
-                                            level: t(thinkingLevelLabelKey(effectiveModelThinking)),
-                                          })}
-                                          className="inline-flex shrink-0 items-center gap-1.5 px-1.5 py-1 text-micro text-slate-400"
-                                        >
-                                          <ThinkingMeter level={effectiveModelThinking} />
-                                          <span className="w-9 text-right">
-                                            {t(thinkingLevelLabelKey(effectiveModelThinking))}
-                                          </span>
-                                          <Lock className="h-2.5 w-2.5 shrink-0" />
-                                        </span>
-                                      ) : null}
-                                    </div>
-
-                                    {isThinkingExpanded ? (
-                                      <div className="border-t border-line/60 px-2.5 py-2">
-                                        <div className="mb-1.5 flex items-center gap-1.5 text-micro text-slate-400">
-                                          <span>思考强度</span>
-                                          {model.is_reasoning ? (
-                                            <span className="text-accent">{t("ai.capReasoning")}</span>
-                                          ) : null}
-                                        </div>
-                                        {/*
-                                          强度选择：每档一段刻度，刻度高度随档位递增，
-                                          选中档高亮。不必读文字就能看出强弱顺序。
-                                        */}
-                                        <div className="flex items-stretch gap-1">
-                                          {modelLevels.map((lvl, lvlIdx) => {
-                                            const selected = effectiveModelThinking === lvl;
-                                            return (
-                                              <button
-                                                key={lvl}
-                                                type="button"
-                                                data-testid={`picker-thinking-${group.profile_id}-${model.model_id}-${lvl}`}
-                                                onClick={(event) => {
-                                                  event.stopPropagation();
-                                                  setThinkingOverrides((prev) => ({
-                                                    ...prev,
-                                                    [modelKey]: lvl,
-                                                  }));
-                                                  if (onSelectModelThinkingLevel) {
-                                                    onSelectModelThinkingLevel(
-                                                      group.profile_id,
-                                                      group.provider,
-                                                      model.model_id,
-                                                      lvl,
-                                                      isCurrent,
-                                                    );
-                                                  } else if (isCurrent && onSelectThinkingLevel) {
-                                                    onSelectThinkingLevel(lvl);
-                                                  }
-                                                }}
-                                                aria-pressed={selected}
-                                                className={cn(
-                                                  "group/lvl flex flex-1 cursor-pointer flex-col items-center gap-1.5 rounded-md px-1 py-1.5 transition-colors duration-150",
-                                                  selected
-                                                    ? "bg-accent/12"
-                                                    : "hover:bg-[var(--surface-hover)]",
-                                                )}
-                                              >
-                                                <span className="flex h-3 w-full items-end justify-center gap-0.5">
-                                                  {Array.from({ length: modelLevels.length }).map((_, i) => (
-                                                    <span
-                                                      key={i}
-                                                      className={cn(
-                                                        "w-1 rounded-full transition-colors duration-150",
-                                                        i <= lvlIdx
-                                                          ? selected
-                                                            ? "bg-accent"
-                                                            : "bg-slate-500 group-hover/lvl:bg-slate-400"
-                                                          : "bg-[var(--surface-active)]",
-                                                      )}
-                                                      style={{
-                                                        height: `${4 + (i * 8) / Math.max(1, modelLevels.length - 1)}px`,
-                                                      }}
-                                                    />
-                                                  ))}
-                                                </span>
-                                                <span
-                                                  className={cn(
-                                                    "text-micro",
-                                                    selected
-                                                      ? "font-medium text-accent"
-                                                      : "text-slate-500 group-hover/lvl:text-slate-300",
-                                                  )}
-                                                >
-                                                  {t(thinkingLevelLabelKey(lvl))}
-                                                </span>
-                                              </button>
-                                            );
-                                          })}
-                                        </div>
                                       </div>
+                                    ) : isCurrent ? (
+                                      <Check
+                                        data-testid={`picker-current-check-${group.profile_id}-${model.model_id}`}
+                                        className="h-3.5 w-3.5 shrink-0 text-accent"
+                                        aria-hidden="true"
+                                      />
                                     ) : null}
                                   </div>
                                 );
@@ -1527,6 +1654,7 @@ export function ComposerSeat({
                       type="button"
                       data-testid="composer-open-model-settings"
                       onClick={() => {
+                        closeSubmenuNow();
                         setModelPickerOpen(false);
                         onOpenModelSettings();
                       }}
@@ -1538,6 +1666,112 @@ export function ComposerSeat({
                   </div>
             </div>
           ) : null}
+
+          {modelPickerOpen &&
+          !managingVisibility &&
+          activeSubmenuOption &&
+          submenuPos &&
+          typeof document !== "undefined"
+            ? createPortal(
+                <div
+                  ref={thinkingSubmenuRef}
+                  data-testid="composer-thinking-submenu"
+                  role="menu"
+                  aria-label={t("chat.thinkingDepthTitle")}
+                  onMouseEnter={cancelSubmenuClose}
+                  onMouseLeave={scheduleSubmenuClose}
+                  style={{ top: `${submenuPos.top}px`, left: `${submenuPos.left}px` }}
+                  className="float-surface popover-enter fixed z-50 w-[176px] rounded-xl border border-line-strong p-1.5"
+                >
+                  {/* 透明鼠标过渡桥：防止斜向或水平跨过主/子菜单缝隙时误关闭 */}
+                  <div
+                    aria-hidden="true"
+                    className={cn(
+                      "absolute inset-y-0 w-3",
+                      submenuPos.side === "right" ? "-left-3" : "-right-3",
+                    )}
+                  />
+                  <div className="flex items-center justify-between px-2.5 py-1.5">
+                    <span className="text-micro font-medium text-slate-400">
+                      {t("chat.thinkingDepthTitle")}
+                    </span>
+                    <span
+                      title={t("chat.thinkingDepthHint")}
+                      aria-label={t("chat.thinkingDepthHint")}
+                      className="inline-flex text-slate-400 hover:text-slate-200"
+                    >
+                      <Info className="h-3.5 w-3.5" />
+                    </span>
+                  </div>
+                  <div className="mt-0.5 space-y-0.5">
+                    {activeSubmenuOption.modelLevels.map((lvl) => {
+                      const {
+                        group,
+                        model,
+                        modelKey,
+                        isCurrent,
+                        effectiveModelThinking,
+                      } = activeSubmenuOption;
+                      const selected = effectiveModelThinking === lvl;
+                      return (
+                        <button
+                          key={lvl}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={selected}
+                          aria-pressed={selected}
+                          data-testid={`picker-thinking-${group.profile_id}-${model.model_id}-${lvl}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setThinkingOverrides((prev) => ({
+                              ...prev,
+                              [modelKey]: lvl,
+                            }));
+                            if (isCurrent) {
+                              if (onSelectModelThinkingLevel) {
+                                onSelectModelThinkingLevel(
+                                  group.profile_id,
+                                  group.provider,
+                                  model.model_id,
+                                  lvl,
+                                  true,
+                                );
+                              } else {
+                                onSelectThinkingLevel?.(lvl);
+                              }
+                            } else if (onSelectModel) {
+                              onSelectModel(group.profile_id, group.provider, model.model_id, lvl);
+                            } else {
+                              onSelectModelThinkingLevel?.(
+                                group.profile_id,
+                                group.provider,
+                                model.model_id,
+                                lvl,
+                                false,
+                              );
+                            }
+                            closeSubmenuNow();
+                            setModelPickerOpen(false);
+                          }}
+                          className={cn(
+                            "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-meta transition-colors duration-150",
+                            selected
+                              ? "font-medium text-slate-100 hover:bg-[var(--surface-hover)]"
+                              : "text-slate-300 hover:bg-[var(--surface-hover)] hover:text-slate-100",
+                          )}
+                        >
+                          <span>{t(thinkingLevelLabelKey(lvl))}</span>
+                          {selected ? (
+                            <Check className="h-3.5 w-3.5 shrink-0 text-slate-200" aria-hidden="true" />
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>,
+                document.body,
+              )
+            : null}
 
           <div className="flex shrink-0 items-center gap-1.5">
             <button

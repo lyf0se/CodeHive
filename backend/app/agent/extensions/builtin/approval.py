@@ -21,7 +21,11 @@ from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import Any, Literal
 
-from app.agent.sandbox.execution import CommandRiskLevel, classify_command
+from app.agent.sandbox.execution import (
+    CommandRiskLevel,
+    classify_command,
+    is_auto_approvable_command,
+)
 from app.kb.patch import strip_code_fence
 
 ApprovalScope = Literal["command_prefix", "write_dir", "tool"]
@@ -524,6 +528,8 @@ def builtin_approval_required(
         if risk == CommandRiskLevel.READ_ONLY:
             return False
         if risk == CommandRiskLevel.DANGEROUS:
+            if mode == "auto" and is_auto_approvable_command(cmd, shell=args.get("shell")):
+                return False
             return True
         return mode == "ask"
 

@@ -29,7 +29,6 @@ import {
   Sparkles,
   Terminal,
   Undo2,
-  User,
   Workflow,
   Wrench,
   X,
@@ -56,17 +55,27 @@ import type { UiMessage } from "./useChatSession";
 
 
 function changedFileTone(status: string) {
-
   const code = status[0] ?? "M";
-
   if (status === "??" || code === "A") return "text-mint";
-
   if (code === "D") return "text-rose";
-
   if (code === "R" || code === "C") return "text-accent-soft";
-
   return "text-amber";
+}
 
+function splitDisplayPath(filePath: string): { name: string; dir: string } {
+  const norm = filePath.replace(/\\/g, "/");
+  const idx = norm.lastIndexOf("/");
+  if (idx < 0) return { name: norm, dir: "" };
+  return { name: norm.slice(idx + 1), dir: norm.slice(0, idx) };
+}
+
+function fileExtensionTone(filePath: string, status: string): string {
+  if ((status[0] ?? "M") === "D") return "text-rose";
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith(".py")) return "text-mint";
+  if (/\.(tsx?|jsx?|mjs|cjs)$/.test(lower)) return "text-accent";
+  if (/\.(html?|svg|css|scss)$/.test(lower)) return "text-amber";
+  return "text-slate-400";
 }
 
 
@@ -364,6 +373,7 @@ export const MessageRow = memo(function MessageRow({
 
   const [userToggled, setUserToggled] = useState<Map<string, boolean>>(new Map());
   const [diffOpenSteps, setDiffOpenSteps] = useState<Set<string>>(new Set());
+  const [changesOpen, setChangesOpen] = useState(true);
   const [restoringCheckpointId, setRestoringCheckpointId] = useState<string | null>(null);
 
   const toggleStepDiff = (stepId: string) => {
@@ -616,56 +626,27 @@ export const MessageRow = memo(function MessageRow({
   }, [previewImg]);
 
   if (message.role === "user") {
+    const hasAttachments = Boolean(message.attachments && message.attachments.length > 0);
+    const hasContent = Boolean(message.content);
+    const editButton = onEdit ? (
+      <button
+        type="button"
+        onClick={onEdit}
+        title={t("chat.editMessage")}
+        aria-label={t("chat.editMessage")}
+        className="shrink-0 cursor-pointer rounded-md p-1 text-slate-500 opacity-0 transition hover:bg-[var(--surface-active)] hover:text-slate-100 group-hover:opacity-100 focus-visible:opacity-100"
+      >
+        <Pencil className="h-3.5 w-3.5" />
+      </button>
+    ) : null;
 
     return (
-
-      <div className="group">
-
-        <div
-
-          data-testid="user-message"
-
-          className="rounded-lg border border-accent/20 border-l-2 border-l-accent bg-accent/[0.07] px-3 py-2.5 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
-
-        >
-
-          <div className="mb-1 flex items-center gap-1.5">
-
-            <User className="h-3 w-3 shrink-0 text-accent-soft" />
-
-            <span className="font-mono text-micro font-medium text-accent-soft">
-
-              {t("chat.you")}
-
-            </span>
-
-            {onEdit ? (
-
-              <button
-
-                type="button"
-
-                onClick={onEdit}
-
-                title={t("chat.editMessage")}
-
-                aria-label={t("chat.editMessage")}
-
-                className="ml-auto cursor-pointer rounded-md p-0.5 text-slate-500 opacity-0 transition hover:bg-[var(--surface-active)] hover:text-slate-100 group-hover:opacity-100"
-
-              >
-
-                <Pencil className="h-3 w-3" />
-
-              </button>
-
-            ) : null}
-
-          </div>
-
-          {message.attachments && message.attachments.length > 0 ? (
-            <div className="mb-2 flex flex-wrap gap-2">
-              {message.attachments.map((att) => {
+      <div className="group flex flex-col items-end gap-2" data-testid="user-message">
+        {hasAttachments ? (
+          <div className="flex w-full items-center justify-end gap-1.5">
+            {!hasContent ? editButton : null}
+            <div className="flex max-w-[85%] flex-wrap items-center justify-end gap-2">
+              {message.attachments!.map((att) => {
                 const imgSrc = att.preview_url || chatAttachmentSrc(att.url);
                 return (
                   <button
@@ -673,28 +654,35 @@ export const MessageRow = memo(function MessageRow({
                     type="button"
                     data-testid="message-attachment-img-btn"
                     onClick={() => setPreviewImg({ src: imgSrc, name: att.name })}
-                    className="group/img relative overflow-hidden rounded-lg border border-line/80 bg-[var(--surface-hover)] transition hover:border-accent/60"
+                    className="group/img relative overflow-hidden rounded-xl border border-line/80 bg-[var(--surface-raised)] shadow-[0_1px_3px_rgba(15,23,42,0.06)] transition hover:border-accent/50"
                     title={att.name}
                   >
                     <img
                       data-testid="message-attachment-img"
                       src={imgSrc}
                       alt={att.name}
-                      className="max-h-36 max-w-[180px] object-cover transition group-hover/img:scale-[1.02]"
+                      className="block max-h-36 max-w-[180px] object-cover transition group-hover/img:scale-[1.02]"
                     />
                   </button>
                 );
               })}
             </div>
-          ) : null}
+          </div>
+        ) : null}
 
-          {message.content ? (
-            <div className="whitespace-pre-wrap text-ui leading-relaxed text-slate-100">
-              {message.content}
+        {hasContent ? (
+          <div className="flex w-full items-center justify-end gap-1.5">
+            {editButton}
+            <div
+              data-testid="user-message-bubble"
+              className="max-w-[85%] rounded-2xl border border-line/80 bg-[var(--surface-raised)] px-4 py-2.5 text-left shadow-[0_1px_3px_rgba(15,23,42,0.06)]"
+            >
+              <div className="whitespace-pre-wrap break-words text-ui leading-relaxed text-slate-100">
+                {message.content}
+              </div>
             </div>
-          ) : null}
-
-        </div>
+          </div>
+        ) : null}
 
         {previewImg ? (
           <div
@@ -719,11 +707,8 @@ export const MessageRow = memo(function MessageRow({
             />
           </div>
         ) : null}
-
       </div>
-
     );
-
   }
 
 
@@ -1294,94 +1279,152 @@ export const MessageRow = memo(function MessageRow({
 
 
 
-        {showCodeWork && message.changedFiles?.length ? (
+        {showCodeWork && message.changedFiles?.length ? (() => {
+          const changedFiles = message.changedFiles;
+          const hasLineStats = changedFiles.some(
+            (file) =>
+              typeof file.additions === "number" || typeof file.deletions === "number",
+          );
+          const totalAdditions = changedFiles.reduce(
+            (sum, file) => sum + (file.additions ?? 0),
+            0,
+          );
+          const totalDeletions = changedFiles.reduce(
+            (sum, file) => sum + (file.deletions ?? 0),
+            0,
+          );
+          const canReview = Boolean(
+            (message.agentRunId && onOpenRun) || (!message.agentRunId && onOpenFile),
+          );
+          const firstFile = changedFiles[0];
+          const openChangedTarget = (filePath: string) => {
+            if (message.agentRunId && onOpenRun) {
+              onOpenRun(message.agentRunId);
+            } else {
+              onOpenFile?.(filePath);
+            }
+          };
 
-          <div
-
-            data-testid="turn-changes"
-
-            className="mt-2.5 rounded-lg border border-line bg-[var(--surface-sunken)] px-2.5 py-2 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
-
-          >
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-
-              <div className="flex items-center gap-1 font-mono text-micro text-slate-500">
-
-                <FileDiff className="h-2.5 w-2.5" />
-
-                {t("chat.turnChanges")}
-
-              </div>
-
-              {undoTurnButton}
-
-            </div>
-
-            <div className="mt-1 flex flex-wrap gap-1">
-
-              {message.changedFiles.map((file) => (
-
+          return (
+            <div
+              data-testid="turn-changes"
+              className="mt-3 overflow-hidden rounded-xl border border-line bg-[var(--surface-raised)] shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+            >
+              <div
+                className={cn(
+                  "flex flex-wrap items-center justify-between gap-2 bg-[var(--surface-sunken)]/70 px-3 py-2",
+                  changesOpen && "border-b border-line/70",
+                )}
+              >
                 <button
-
-                  key={`${file.path}-${file.status}`}
-
                   type="button"
-
-                  onClick={() => {
-
-                    if (message.agentRunId && onOpenRun) {
-
-                      onOpenRun(message.agentRunId);
-
-                    } else {
-
-                      onOpenFile?.(file.path);
-
-                    }
-
-                  }}
-
-                  disabled={message.agentRunId ? !onOpenRun : !onOpenFile}
-
-                  title={
-
-                    message.agentRunId
-
-                      ? t("chat.openRunDiff")
-
-                      : t("chat.openDiff")
-
-                  }
-
-                  className="inline-flex max-w-full items-center gap-1 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-micro transition hover:border-accent/30 disabled:cursor-default"
-
+                  data-testid="turn-changes-toggle"
+                  data-expanded={changesOpen}
+                  onClick={() => setChangesOpen((open) => !open)}
+                  className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-meta font-medium text-slate-200 transition hover:text-slate-50"
                 >
-
-                  <span className={cn("shrink-0", changedFileTone(file.status))}>
-
-                    {file.status}
-
+                  <span className="truncate">
+                    {t("chat.turnChangesCount", { count: changedFiles.length })}
                   </span>
-
-                  <span className="max-w-[220px] truncate text-slate-400">
-
-                    {file.path}
-
-                  </span>
-
+                  {hasLineStats ? (
+                    <span
+                      data-testid="turn-changes-totals"
+                      className="flex shrink-0 items-center gap-1 font-mono text-meta font-medium tabular-nums"
+                    >
+                      <span className="text-mint">+{totalAdditions}</span>
+                      <span className="text-rose">-{totalDeletions}</span>
+                    </span>
+                  ) : null}
+                  <ChevronDown
+                    className={cn(
+                      "h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-150",
+                      !changesOpen && "-rotate-90",
+                    )}
+                  />
                 </button>
 
-              ))}
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {undoTurnButton}
+                  {canReview && firstFile ? (
+                    <button
+                      type="button"
+                      data-testid="turn-changes-review-btn"
+                      onClick={() => openChangedTarget(firstFile.path)}
+                      title={
+                        message.agentRunId
+                          ? t("chat.openRunDiff")
+                          : t("chat.openDiff")
+                      }
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-[var(--surface-raised)] px-2.5 py-1 text-micro font-medium text-slate-200 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition hover:border-line-strong hover:bg-[var(--surface-hover)]"
+                    >
+                      <FileDiff className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <span>{t("chat.reviewChanges")}</span>
+                    </button>
+                  ) : null}
+                </div>
+              </div>
 
+              {changesOpen ? (
+                <div data-testid="turn-changes-list" className="divide-y divide-line/40 py-0.5">
+                  {changedFiles.map((file) => {
+                    const { name, dir } = splitDisplayPath(file.path);
+                    const hasFileStats =
+                      hasLineStats ||
+                      typeof file.additions === "number" ||
+                      typeof file.deletions === "number";
+                    return (
+                      <button
+                        key={`${file.path}-${file.status}`}
+                        type="button"
+                        onClick={() => openChangedTarget(file.path)}
+                        disabled={!canReview}
+                        title={
+                          message.agentRunId
+                            ? t("chat.openRunDiff")
+                            : t("chat.openDiff")
+                        }
+                        className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left transition hover:bg-[var(--surface-hover)] disabled:cursor-default disabled:hover:bg-transparent"
+                      >
+                        <FileCode2
+                          className={cn(
+                            "h-3.5 w-3.5 shrink-0",
+                            fileExtensionTone(file.path, file.status),
+                          )}
+                        />
+                        <span className="shrink-0 text-meta font-medium text-slate-100">
+                          {name}
+                        </span>
+                        {dir ? (
+                          <span className="min-w-0 flex-1 truncate font-mono text-micro text-slate-500">
+                            {dir}
+                          </span>
+                        ) : (
+                          <span className="flex-1" />
+                        )}
+                        {hasFileStats ? (
+                          <span className="flex shrink-0 items-center gap-1.5 font-mono text-micro tabular-nums">
+                            <span className="text-mint">+{file.additions ?? 0}</span>
+                            <span className="text-rose">-{file.deletions ?? 0}</span>
+                          </span>
+                        ) : (
+                          <span
+                            className={cn(
+                              "shrink-0 font-mono text-micro",
+                              changedFileTone(file.status),
+                            )}
+                          >
+                            {file.status}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
             </div>
-
-          </div>
-
-        ) : undoTurnButton ? (
-
+          );
+        })() : undoTurnButton ? (
           <div className="mt-2 flex items-center">{undoTurnButton}</div>
-
         ) : null}
 
 

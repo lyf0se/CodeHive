@@ -33,7 +33,9 @@ def provided_token(request: Request) -> str:
     header_token = request.headers.get("X-API-Token", "").strip()
     if header_token:
         return header_token
-    if request.method == "GET" and "/chat/attachments/" in request.url.path:
+    if request.method == "GET" and (
+        "/chat/attachments/" in request.url.path or request.url.path.endswith("/file/raw")
+    ):
         return request.query_params.get("token", "").strip()
     return ""
 

@@ -68,6 +68,12 @@ export function chatAttachmentSrc(url: string): string {
   return `${url}${sep}token=${encodeURIComponent(token)}`;
 }
 
+/** 拼接工作区原始图片/SVG 预览地址，供 `<img>` 安全加载并附带可选 API Token。 */
+export function workspaceFileRawUrl(workspaceId: string, path: string, rev?: number): string {
+  const base = `${API_BASE}/workspaces/${workspaceId}/file/raw${query({ path, v: rev })}`;
+  return chatAttachmentSrc(base);
+}
+
 export interface ChatStreamMeta {
   conversation_id: string;
   citations: Citation[];
