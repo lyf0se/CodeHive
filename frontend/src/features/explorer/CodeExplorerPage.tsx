@@ -8,7 +8,9 @@ import {
   Command,
   Copy,
   FolderOpen,
+  Image as ImageIcon,
   MessageSquare,
+  RefreshCw,
   Save,
   Send,
   Sparkles,
@@ -26,7 +28,7 @@ import { Markdown } from "@/components/ui/Markdown";
 import { PaneHeader, PaneHeaderButton } from "@/components/ui/PaneHeader";
 import { PageLoading } from "@/components/ui/Spinner";
 import { useI18n } from "@/i18n";
-import { api } from "@/lib/api";
+import { api, workspaceFileRawUrl } from "@/lib/api";
 import { cn, formatBytes, languageForPath, languageLabel, shiftShortcut, shortcut } from "@/lib/utils";
 import { useChatDraftStore } from "@/store/chatDraft";
 import { commentsFor, useDiffComments, type DiffComment } from "@/store/diffComments";
@@ -34,6 +36,16 @@ import { useDiffPreferences, type DiffLayout } from "@/store/diff";
 import { useTabsStore } from "@/store/tabs";
 
 const EMPTY_TABS: string[] = [];
+
+const SVG_EXT_RE = /\.svg$/i;
+const RASTER_IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|ico|bmp|avif)$/i;
+const IMAGE_ZOOM_OPTIONS: Array<{ value: "fit" | number; labelKey?: string; label?: string }> = [
+  { value: "fit", labelKey: "ex.imageFit" },
+  { value: 50, label: "50%" },
+  { value: 100, label: "100%" },
+  { value: 150, label: "150%" },
+  { value: 200, label: "200%" },
+];
 
 const DIFF_LAYOUTS: { value: DiffLayout; labelKey: string }[] = [
   { value: "split", labelKey: "scm.diffSplit" },
@@ -63,13 +75,22 @@ export default function CodeExplorerPage() {
   const diffMode = params.get("diff") === "1";
   const baseParam = params.get("base") ?? "";
   const isDoc = /\.(md|mdx)$/i.test(path);
+  const isSvg = SVG_EXT_RE.test(path);
+  const isRasterImage = RASTER_IMAGE_EXT_RE.test(path);
+  const isImage = isSvg || isRasterImage;
   const isContextDoc = [
     "AGENT.md",
     ".codehive/AGENT.md",
     ".codehive/memory.md",
   ].includes(path);
   const docMode = isDoc && params.get("view") !== "source";
+  const imagePreviewMode = isSvg ? params.get("view") !== "source" : isRasterImage;
   const setDocMode = (mode: "doc" | "source") => {
+    const next = new URLSearchParams(params);
+    next.set("view", mode);
+    setParams(next);
+  };
+  const setImageViewMode = (mode: "preview" | "source") => {
     const next = new URLSearchParams(params);
     next.set("view", mode);
     setParams(next);
@@ -93,41 +114,79 @@ export default function CodeExplorerPage() {
   );
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
+  const [imageBg, setImageBg] = useState<"checker" | "light" | "dark">("checker");
+  const [imageZoom, setImageZoom] = useState<"fit" | number>("fit");
+  const [imageRev, setImageRev] = useState(0);
+  const [imageSize, setImageSize] = useState<{ width: number; height: number } | null>(null);
+  const [imageLoadError, setImageLoadError] = useState(false);
+  const [svgBlobUrl, setSvgBlobUrl] = useState<string | null>(null);
 
   useEffect(() => {
     setDraft(null);
+    setImageSize(null);
+    setImageLoadError(false);
   }, [path, diffMode]);
 
   useEffect(() => {
     setCommentsOpen(false);
   }, [path, diffMode]);
 
-  useEffect(() => {
-    // diff 是临时视图，不写进编辑器标签页。
-    if (workspaceId && path && !diffMode) openTab(workspaceId, path);
-  }, [workspaceId, path, diffMode, openTab]);
-
-  const file = useQuery({
-    queryKey: ["file", workspaceId, path],
-    queryFn: () => api.file(workspaceId!, path),
-    enabled: Boolean(workspaceId && path) && !diffMode,
-    retry: false,
-  });
-
-  const diff = useQuery({
-    queryKey: ["git-diff", workspaceId, path, baseParam],
-    queryFn: () => api.gitDiff(workspaceId!, path, baseParam || undefined),
-    enabled: Boolean(workspaceId && path) && diffMode,
-    retry: false,
-  });
-
-  // 与顶栏、侧栏共享 Git 状态缓存，用于在启动台和源码头快捷跳转 Diff。
+  // 与顶栏、侧栏共享 Git 状态缓存，用于在启动台和源码头快捷跳转 Diff，并在非 Git 仓库自动回退普通打开。
   const git = useQuery({
     queryKey: ["git", workspaceId],
     queryFn: () => api.gitStatus(workspaceId!),
     enabled: Boolean(workspaceId),
     staleTime: 15_000,
   });
+
+  const diff = useQuery({
+    queryKey: ["git-diff", workspaceId, path, baseParam],
+    queryFn: () => api.gitDiff(workspaceId!, path, baseParam || undefined),
+    enabled: Boolean(workspaceId && path) && diffMode && !isRasterImage && git.data?.available !== false,
+    retry: false,
+  });
+
+  // 非 Git 工作区或光栅图片即使链接携带 &diff=1，也自动降级为正常文件/图片预览视图。
+  const effectiveDiffMode =
+    diffMode &&
+    !isRasterImage &&
+    git.data?.available !== false &&
+    (!diff.data || diff.data.available);
+
+  useEffect(() => {
+    // diff 是临时视图，不写进编辑器标签页；已降级为正常视图时允许写入标签页。
+    if (workspaceId && path && !effectiveDiffMode) openTab(workspaceId, path);
+  }, [workspaceId, path, effectiveDiffMode, openTab]);
+
+  const file = useQuery({
+    queryKey: ["file", workspaceId, path],
+    queryFn: () => api.file(workspaceId!, path),
+    enabled: Boolean(workspaceId && path) && !effectiveDiffMode && !isRasterImage,
+    retry: false,
+  });
+
+  const svgSource = isSvg ? (draft ?? file.data?.content ?? "") : "";
+  useEffect(() => {
+    if (!isSvg || !svgSource || typeof URL.createObjectURL !== "function") {
+      setSvgBlobUrl(null);
+      return;
+    }
+    const blobUrl = URL.createObjectURL(
+      new Blob([svgSource], { type: "image/svg+xml;charset=utf-8" }),
+    );
+    setSvgBlobUrl(blobUrl);
+    return () => {
+      URL.revokeObjectURL(blobUrl);
+    };
+  }, [isSvg, svgSource]);
+
+  const previewImageUrl = useMemo(() => {
+    if (!workspaceId || !path || !isImage) return "";
+    if (isSvg) {
+      return svgBlobUrl || workspaceFileRawUrl(workspaceId, path, imageRev);
+    }
+    return workspaceFileRawUrl(workspaceId, path, imageRev);
+  }, [workspaceId, path, isImage, isSvg, svgBlobUrl, imageRev]);
 
   const gitChanges = useMemo(
     () => (git.data?.available ? git.data.changes : []),
@@ -159,7 +218,7 @@ export default function CodeExplorerPage() {
         (event.metaKey || event.ctrlKey) &&
         event.key.toLowerCase() === "s" &&
         dirty &&
-        !diffMode
+        !effectiveDiffMode
       ) {
         event.preventDefault();
         save.mutate();
@@ -167,7 +226,7 @@ export default function CodeExplorerPage() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [dirty, diffMode, save]);
+  }, [dirty, effectiveDiffMode, save]);
 
   const openFile = (nextPath: string, nextLine?: number) => {
     setParams(nextLine ? { path: nextPath, line: String(nextLine) } : { path: nextPath });
@@ -242,7 +301,7 @@ export default function CodeExplorerPage() {
       {tabs.length > 0 ? (
         <div className="flex h-9 shrink-0 items-stretch overflow-x-auto border-b border-line">
           {tabs.map((tabPath) => {
-            const active = tabPath === path && !diffMode;
+            const active = tabPath === path && !effectiveDiffMode;
             const tabDirty = tabPath === path && dirty;
             return (
               <div
@@ -314,7 +373,7 @@ export default function CodeExplorerPage() {
         }
         actions={
           <div className="flex items-center gap-1.5">
-          {diffMode ? (
+          {effectiveDiffMode ? (
             <>
               <span className="text-micro text-slate-500">
                 {baseParam
@@ -381,10 +440,14 @@ export default function CodeExplorerPage() {
                 <Copy className="h-3.5 w-3.5" />
               </Button>
             </>
-          ) : file.data ? (
+          ) : file.data || isRasterImage ? (
             <>
               <span className="text-micro text-slate-500">
-                {languageLabel(file.data.language)}
+                {isImage
+                  ? isSvg
+                    ? "SVG"
+                    : path.split(".").pop()?.toUpperCase() || t("ex.imagePreview")
+                  : languageLabel(file.data?.language)}
                 {isDoc ? ` · ${t(isContextDoc ? "docs.inContext" : "docs.project")}` : ""}
               </span>
               {isDoc ? (
@@ -417,14 +480,110 @@ export default function CodeExplorerPage() {
                   </button>
                 </div>
               ) : null}
-              <span
-                className="hidden text-micro tabular-nums text-slate-500 sm:inline"
-                data-presentation-hide
-              >
-                {t("common.lines", { count: file.data.line_count })} ·{" "}
-                {formatBytes(file.data.size_bytes)}
-              </span>
-              {dirty ? (
+              {isSvg ? (
+                <div className="flex items-center rounded-md bg-[var(--surface-sunken)] p-0.5 text-micro">
+                  <button
+                    type="button"
+                    aria-pressed={imagePreviewMode}
+                    onClick={() => setImageViewMode("preview")}
+                    className={cn(
+                      "cursor-pointer rounded px-2 py-0.5 transition-colors duration-150",
+                      imagePreviewMode
+                        ? "bg-[var(--surface-active)] text-slate-100"
+                        : "text-slate-500 hover:text-slate-300",
+                    )}
+                  >
+                    {t("docs.preview")}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={!imagePreviewMode}
+                    onClick={() => setImageViewMode("source")}
+                    className={cn(
+                      "cursor-pointer rounded px-2 py-0.5 transition-colors duration-150",
+                      !imagePreviewMode
+                        ? "bg-[var(--surface-active)] text-slate-100"
+                        : "text-slate-500 hover:text-slate-300",
+                    )}
+                  >
+                    {t("docs.source")}
+                  </button>
+                </div>
+              ) : null}
+              {isImage && imagePreviewMode ? (
+                <>
+                  <div className="hidden items-center rounded-md bg-[var(--surface-sunken)] p-0.5 text-micro sm:flex">
+                    {(
+                      [
+                        { key: "checker", labelKey: "ex.imageBgChecker" },
+                        { key: "light", labelKey: "ex.imageBgLight" },
+                        { key: "dark", labelKey: "ex.imageBgDark" },
+                      ] as const
+                    ).map((bg) => (
+                      <button
+                        key={bg.key}
+                        type="button"
+                        aria-pressed={imageBg === bg.key}
+                        onClick={() => setImageBg(bg.key)}
+                        className={cn(
+                          "cursor-pointer rounded px-2 py-0.5 transition-colors duration-150",
+                          imageBg === bg.key
+                            ? "bg-[var(--surface-active)] text-slate-100"
+                            : "text-slate-500 hover:text-slate-300",
+                        )}
+                      >
+                        {t(bg.labelKey)}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="hidden items-center rounded-md bg-[var(--surface-sunken)] p-0.5 text-micro md:flex">
+                    {IMAGE_ZOOM_OPTIONS.map((zoomOpt) => (
+                      <button
+                        key={String(zoomOpt.value)}
+                        type="button"
+                        aria-pressed={imageZoom === zoomOpt.value}
+                        onClick={() => setImageZoom(zoomOpt.value)}
+                        className={cn(
+                          "cursor-pointer rounded px-2 py-0.5 tabular-nums transition-colors duration-150",
+                          imageZoom === zoomOpt.value
+                            ? "bg-[var(--surface-active)] text-slate-100"
+                            : "text-slate-500 hover:text-slate-300",
+                        )}
+                      >
+                        {zoomOpt.labelKey ? t(zoomOpt.labelKey) : zoomOpt.label}
+                      </button>
+                    ))}
+                  </div>
+                  {imageSize ? (
+                    <span className="hidden font-mono text-micro tabular-nums text-slate-500 lg:inline">
+                      {imageSize.width} × {imageSize.height}
+                    </span>
+                  ) : null}
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    title={t("ex.imageRefresh")}
+                    onClick={() => {
+                      setImageLoadError(false);
+                      setImageSize(null);
+                      setImageRev((value) => value + 1);
+                      if (isSvg) void file.refetch();
+                    }}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  </Button>
+                </>
+              ) : null}
+              {file.data ? (
+                <span
+                  className="hidden text-micro tabular-nums text-slate-500 sm:inline"
+                  data-presentation-hide
+                >
+                  {t("common.lines", { count: file.data.line_count })} ·{" "}
+                  {formatBytes(file.data.size_bytes)}
+                </span>
+              ) : null}
+              {dirty && !isRasterImage ? (
                 <Button
                   size="sm"
                   variant="primary"
@@ -436,7 +595,7 @@ export default function CodeExplorerPage() {
                   {t("ex.save")}
                 </Button>
               ) : null}
-              {currentHasChange ? (
+              {currentHasChange && !isRasterImage ? (
                 <Button
                   size="sm"
                   variant="ghost"
@@ -654,7 +813,7 @@ export default function CodeExplorerPage() {
               ) : null}
             </div>
           </div>
-        ) : diffMode ? (
+        ) : effectiveDiffMode ? (
           diff.isLoading ? (
             <PageLoading label={t("scm.loadingDiff")} />
           ) : diff.isError ? (
@@ -690,6 +849,85 @@ export default function CodeExplorerPage() {
                 onAskAI={setChatDraft}
               />
             </Suspense>
+          )
+        ) : isImage && imagePreviewMode ? (
+          isSvg && file.isLoading ? (
+            <PageLoading label={t("ex.loadingSource")} />
+          ) : isSvg && file.isError ? (
+            <div className="flex h-full items-center justify-center p-6">
+              <EmptyState
+                icon={Braces}
+                title={t("ex.unreadable")}
+                description={(file.error as Error).message}
+              />
+            </div>
+          ) : imageLoadError ? (
+            <div className="flex h-full items-center justify-center p-6">
+              <EmptyState
+                icon={ImageIcon}
+                title={t("ex.imageLoadFailed")}
+                action={
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setImageLoadError(false);
+                      setImageRev((value) => value + 1);
+                    }}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {t("ex.imageRetry")}
+                  </Button>
+                }
+              />
+            </div>
+          ) : (
+            <div
+              data-testid="image-preview-canvas"
+              className={cn(
+                "flex h-full w-full items-center justify-center overflow-auto p-6",
+                imageBg === "light" && "bg-white",
+                imageBg === "dark" && "bg-[#0d1117]",
+              )}
+              style={
+                imageBg === "checker"
+                  ? {
+                      backgroundImage:
+                        "repeating-conic-gradient(#1f2430 0% 25%, #161a23 0% 50%)",
+                      backgroundSize: "16px 16px",
+                    }
+                  : undefined
+              }
+            >
+              <img
+                key={`${path}-${imageRev}`}
+                src={previewImageUrl}
+                alt={path}
+                onLoad={(event) => {
+                  setImageLoadError(false);
+                  const img = event.currentTarget;
+                  if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                    setImageSize({ width: img.naturalWidth, height: img.naturalHeight });
+                  }
+                }}
+                onError={() => setImageLoadError(true)}
+                className={cn(
+                  "rounded border border-line/40 shadow-sm transition-all duration-150",
+                  imageZoom === "fit" && "max-h-full max-w-full object-contain",
+                )}
+                style={
+                  imageZoom === "fit"
+                    ? undefined
+                    : {
+                        width: imageSize
+                          ? `${Math.round((imageSize.width * imageZoom) / 100)}px`
+                          : `${imageZoom}%`,
+                        maxWidth: "none",
+                        maxHeight: "none",
+                      }
+                }
+              />
+            </div>
           )
         ) : file.isLoading ? (
           <PageLoading label={t("ex.loadingSource")} />
@@ -728,7 +966,7 @@ export default function CodeExplorerPage() {
           </Suspense>
         )}
 
-        {commentsOpen && diffMode ? (
+        {commentsOpen && effectiveDiffMode ? (
         <aside className="float-surface absolute inset-y-0 right-0 z-30 flex w-[320px] flex-col border-l border-line-strong">
           <PaneHeader
             icon={<MessageSquare className="h-3.5 w-3.5 text-accent" />}

@@ -1236,8 +1236,12 @@ export function AiPanel({
           servers={runtimeServers}
           onOpenChange={(change) => {
             setStatusOpen(false);
+            const isPreviewImage = /\.(svg|png|jpe?g|gif|webp|ico|bmp|avif)$/i.test(change.path);
+            const useDiff = Boolean(git.data?.available) && !isPreviewImage;
             navigate(
-              `/w/${workspaceId}/code?path=${encodeURIComponent(change.path)}&diff=1`,
+              useDiff
+                ? `/w/${workspaceId}/code?path=${encodeURIComponent(change.path)}&diff=1`
+                : `/w/${workspaceId}/code?path=${encodeURIComponent(change.path)}`,
             );
           }}
           onOpenTests={() => {
@@ -1332,11 +1336,15 @@ export function AiPanel({
           setEditText(message.content);
         }}
         onRegenerate={() => void regenerate()}
-        onOpenFile={(path) =>
+        onOpenFile={(path) => {
+          const isPreviewImage = /\.(svg|png|jpe?g|gif|webp|ico|bmp|avif)$/i.test(path);
+          const useDiff = Boolean(git.data?.available) && !isPreviewImage;
           navigate(
-            `/w/${workspaceId}/code?path=${encodeURIComponent(path)}&diff=1`,
-          )
-        }
+            useDiff
+              ? `/w/${workspaceId}/code?path=${encodeURIComponent(path)}&diff=1`
+              : `/w/${workspaceId}/code?path=${encodeURIComponent(path)}`,
+          );
+        }}
         onOpenRun={(runId) => navigate(`/w/${workspaceId}/runs/${runId}`)}
         home={{
           workspaceName,

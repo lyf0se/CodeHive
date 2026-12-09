@@ -4,6 +4,7 @@ import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
@@ -50,6 +51,25 @@ async def file_content(
 ) -> FileContent:
     workspace = await workspace_service.get_workspace(db, workspace_id)
     return await file_service.read_file(workspace, path)
+
+
+@router.get("/file/raw")
+async def file_raw_image(
+    workspace_id: uuid.UUID,
+    path: str,
+    db: AsyncSession = Depends(get_db),
+) -> FileResponse:
+    """读取工作区内的原始图片/SVG 字节流，供代码浏览区直接预览。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    file_path, mime_type = await file_service.resolve_raw_image(workspace, path)
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+    }
+    if mime_type == "image/svg+xml":
+        # 禁止直接访问原始 SVG URL 时执行内嵌脚本，保证同源安全。
+        headers["Content-Security-Policy"] = "sandbox"
+    return FileResponse(file_path, media_type=mime_type, headers=headers)
 
 
 @router.put("/file", response_model=FileContent)
