@@ -51,10 +51,8 @@ describe("PlanStrip", () => {
 });
 
 describe("StatusPopover", () => {
-  it("shows changes and runtime, and opens a changed file", async () => {
+  it("仅展示运行轨迹（子智能体与工具），不再渲染工作区改动区块", () => {
     useLocaleStore.setState({ locale: "zh" });
-    const user = userEvent.setup();
-    const onOpen = vi.fn();
     const change = { status: "M", path: "src/app.ts" };
     const step: ChatStep = {
       id: "s1",
@@ -70,13 +68,13 @@ describe("StatusPopover", () => {
         steps={[step]}
         tests={[]}
         servers={[]}
-        onOpenChange={onOpen}
+        onOpenChange={vi.fn()}
         onOpenTests={vi.fn()}
       />,
     );
 
     expect(screen.getByText("coder · 实现登录")).toBeInTheDocument();
-    await user.click(screen.getByTitle("M · src/app.ts"));
-    expect(onOpen).toHaveBeenCalledWith(change);
+    expect(screen.queryByText(/工作区改动/)).toBeNull();
+    expect(screen.queryByTitle("M · src/app.ts")).toBeNull();
   });
 });

@@ -4,7 +4,6 @@ import {
   Boxes,
   ChevronDown,
   ChevronRight,
-  FileDiff,
   ListChecks,
   Loader2,
   Terminal,
@@ -201,65 +200,21 @@ function summarizeRuntime(
   };
 }
 
-function ChangeChips({
-  changes,
-  onOpen,
-  limit = 30,
-}: {
-  changes: GitChange[];
-  onOpen: (change: GitChange) => void;
-  limit?: number;
-}) {
-  return (
-    <div className="flex flex-wrap gap-1">
-      {changes.slice(0, limit).map((change) => {
-        const status = change.status.trim() || "??";
-        const tone = status.includes("D")
-          ? "text-rose"
-          : status.includes("A") || status === "??"
-            ? "text-mint"
-            : "text-amber";
-        return (
-          <button
-            key={`${change.status}-${change.path}`}
-            type="button"
-            title={`${status} · ${change.path}`}
-            onClick={() => onOpen(change)}
-            className="inline-flex max-w-full items-center gap-1 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-micro text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
-          >
-            <span className={cn("shrink-0", tone)}>{status}</span>
-            <span className="truncate">{change.path}</span>
-          </button>
-        );
-      })}
-      {changes.length > limit ? (
-        <span className="shrink-0 px-1 py-0.5 font-mono text-micro text-slate-600">
-          +{changes.length - limit}
-        </span>
-      ) : null}
-    </div>
-  );
-}
-
 /**
- * AI 面板标题栏“状态”按钮打开的卡片：工作区改动与运行上下文。
- * 两段默认展开，分别可折叠；文件 chip 点击直接打开 diff。
+ * AI 面板标题栏“状态”按钮打开的卡片：运行上下文（子智能体、命令/测试、MCP 与工具轨迹）。
  */
 export function StatusPopover({
-  changes,
-  branch,
   steps,
   tests,
   servers,
-  onOpenChange,
   onOpenTests,
 }: {
-  changes: GitChange[];
+  changes?: GitChange[];
   branch?: string;
   steps: ChatStep[];
   tests: TestRun[];
   servers: MCPServer[];
-  onOpenChange: (change: GitChange) => void;
+  onOpenChange?: (change: GitChange) => void;
   onOpenTests: () => void;
 }) {
   const { t } = useI18n();
@@ -269,10 +224,7 @@ export function StatusPopover({
     runtime.activityCount > 0 ||
     runtime.mcpServers.length > 0 ||
     runtime.toolNames.length > 0;
-  // 有数据才默认展开：空态区块展开只会占掉面板上方三分之一的高度，
-  // 把对话内容挤下去，而它此时只说了一句「没有」。
-  const [changesOpen, setChangesOpen] = useState(changes.length > 0);
-  const [runtimeOpen, setRuntimeOpen] = useState(hasRuntime);
+  const [runtimeOpen, setRuntimeOpen] = useState(true);
 
   return (
     <div
@@ -280,43 +232,6 @@ export function StatusPopover({
       className="float-surface popover-enter absolute inset-x-2 top-9 z-20 max-h-[min(60vh,400px)] overflow-y-auto rounded-lg border border-line-strong p-1.5"
     >
       <section className="rounded-lg border border-line bg-[var(--surface-sunken)]">
-        <button
-          type="button"
-          aria-expanded={changesOpen}
-          aria-label={t("chat.workspaceChanges", { count: changes.length })}
-          onClick={() => setChangesOpen((value) => !value)}
-          className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
-        >
-          <FileDiff className="h-3.5 w-3.5 shrink-0 text-amber" />
-          <span className="text-micro font-medium text-slate-200">
-            {t("chat.workspaceChanges", { count: changes.length })}
-          </span>
-          {branch ? (
-            <span className="ml-auto min-w-0 truncate font-mono text-micro text-slate-500">
-              {branch}
-            </span>
-          ) : null}
-          <ChevronDown
-            className={cn(
-              "h-3 w-3 shrink-0 text-slate-500 transition-transform",
-              !changesOpen && "-rotate-90",
-            )}
-          />
-        </button>
-        {changesOpen ? (
-          <div className="border-t border-line p-1.5">
-            {changes.length ? (
-              <ChangeChips changes={changes} onOpen={onOpenChange} />
-            ) : (
-              <p className="px-1 py-1 text-micro text-slate-500">
-                {t("chat.noChanges")}
-              </p>
-            )}
-          </div>
-        ) : null}
-      </section>
-
-      <section className="mt-1.5 rounded-lg border border-line bg-[var(--surface-sunken)]">
         <button
           type="button"
           aria-expanded={runtimeOpen}
