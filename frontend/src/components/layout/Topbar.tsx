@@ -161,20 +161,20 @@ export function Topbar({
         ) : null}
       </div>
 
-      {/* 中区：全局命令面板检索条 */}
+      {/* 中区：全局命令面板检索条 —— 做成「物理按键」质感：凹陷底 + 内阴影，悬浮时描边亮起 */}
       <div className="hidden flex-1 justify-center px-2 lg:flex">
         <button
           type="button"
           onClick={onCommand}
           title={`${t("topbar.commandSearch")} (${shiftShortcut("P")})`}
           aria-label={t("topbar.commandSearch")}
-          className="flex h-7 w-full max-w-[400px] cursor-pointer items-center gap-2 rounded-md border border-line bg-[var(--surface-sunken)] px-2.5 text-micro text-slate-400 transition-colors duration-150 hover:border-line-strong hover:text-slate-200"
+          className="flex h-7 w-full max-w-[400px] cursor-pointer items-center gap-2 rounded-md border border-line bg-[var(--surface-input)] px-2.5 text-micro text-slate-400 shadow-[inset_0_1px_2px_rgba(0,0,0,0.25)] transition-colors duration-150 hover:border-line-strong hover:text-slate-200"
         >
           <Search className="h-3.5 w-3.5 shrink-0 text-slate-500" />
           <span className="min-w-0 flex-1 truncate text-left">
             {t("topbar.commandSearch")}
           </span>
-          <span className="shrink-0 font-mono text-micro text-slate-500">
+          <span className="shrink-0 rounded border border-line px-1 font-mono text-micro text-slate-500">
             {shiftShortcut("P")}
           </span>
         </button>
@@ -386,9 +386,9 @@ export function Topbar({
           aria-label={t("topbar.toggleAi")}
           aria-pressed={aiOpen}
           className={cn(
-            "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-ui font-medium transition-colors duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40",
+            "pressable inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-ui font-medium disabled:cursor-not-allowed disabled:opacity-40",
             aiOpen
-              ? "bg-accent/15 text-accent-soft"
+              ? "bg-[var(--surface-selected)] text-accent-soft"
               : "text-slate-300 hover:bg-[var(--surface-hover)] hover:text-slate-100",
           )}
         >

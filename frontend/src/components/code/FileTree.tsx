@@ -181,7 +181,7 @@ function TreeEntry({
         className={cn(
           "group relative flex w-full cursor-pointer items-center gap-1.5 py-[5px] pr-2 text-left text-ui transition-colors duration-150 scroll-list-item",
           active
-            ? "bg-[var(--surface-selected)] font-medium text-accent-soft"
+            ? "bg-[var(--surface-selected)] font-medium text-slate-100"
             : "text-slate-400 hover:bg-[var(--surface-hover)] hover:text-slate-200",
         )}
         style={{ paddingLeft: `${8 + level * 13}px` }}
@@ -195,7 +195,7 @@ function TreeEntry({
         <span
           aria-hidden="true"
           className={cn(
-            "pointer-events-none absolute inset-y-1 left-0 w-0.5 origin-center rounded-r-full bg-accent transition-transform duration-150",
+            "pointer-events-none absolute inset-y-0 left-0 w-[2px] origin-center bg-accent transition-transform duration-150",
             active ? "scale-y-100" : "scale-y-0",
           )}
         />

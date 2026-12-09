@@ -217,7 +217,7 @@ export function AppSettingsRows() {
                         {t(`theme.${mode}`)}
                       </span>
                       {active ? (
-                        <span className="flex h-4 w-4 items-center justify-center rounded-full bg-[var(--accent-solid)] text-white">
+                        <span className="flex h-4 w-4 items-center justify-center rounded-full bg-[var(--accent-solid)] text-[var(--accent-on-solid)]">
                           <Check className="h-2.5 w-2.5" />
                         </span>
                       ) : null}

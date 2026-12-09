@@ -17,7 +17,7 @@ type Size = "sm" | "md" | "icon";
  */
 const variants: Record<Variant, string> = {
   primary:
-    "bg-[var(--accent-solid)] text-white hover:bg-[var(--accent-solid-hover)] border border-transparent font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]",
+    "bg-[var(--accent-solid)] text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] border border-transparent font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]",
   secondary:
     "bg-[var(--surface-raised)] text-slate-200 border border-line hover:border-line-strong hover:bg-[var(--surface-hover)]",
   ghost: "text-slate-400 hover:text-slate-100 hover:bg-[var(--surface-hover)]",

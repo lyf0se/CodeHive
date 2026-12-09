@@ -617,60 +617,64 @@ export default function CodeExplorerPage() {
 
       <div className="relative min-h-0 flex-1">
         {!path ? (
-          <div className="@container h-full overflow-y-auto px-6 py-7 sm:px-10 sm:py-9">
-            <div className="mx-auto w-full max-w-[1080px]">
-              {/* 工作区标题区：名称 + 一行状态事实，不套卡片 */}
-              <header className="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5">
-                <div className="min-w-0">
-                  <h1 className="text-2xl font-semibold tracking-[-0.025em] text-slate-100">
-                    {workspace?.name ?? t("ex.openFile")}
-                  </h1>
-                  <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-slate-500">
-                    <span>{languageLabel(workspace?.primary_language)}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span
-                        className={cn(
-                          "h-1.5 w-1.5 rounded-full",
-                          workspace?.active_index_job_id ? "bg-mint" : "bg-amber",
-                        )}
-                      />
-                      {workspace?.active_index_job_id ? t("ws.indexReady") : t("ws.noIndex")}
-                    </span>
-                    {git.data?.available && git.data.branch ? (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono">{git.data.branch}</span>
-                      </>
-                    ) : null}
-                  </p>
-                </div>
-                <p className="text-meta text-slate-500">{t("ex.selectFile")}</p>
+          <div className="@container scroll-list h-full px-6 py-7 sm:px-12 sm:py-11">
+            <div className="mx-auto w-full max-w-[1000px]">
+              {/*
+                工作区标题区：杂志式排版 —— 大字号标题 + 极紧字距，
+                状态事实用小号等宽字排在标题下方，右侧留白不填内容。
+                不套卡片：标题本身就是层级，不需要边框来证明。
+              */}
+              <header className="border-b border-line pb-7">
+                <h1 className="text-[34px] leading-[1.1] font-semibold tracking-[-0.035em] text-slate-100">
+                  {workspace?.name ?? t("ex.openFile")}
+                </h1>
+                <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-slate-500">
+                  <span>{languageLabel(workspace?.primary_language)}</span>
+                  <span aria-hidden="true" className="text-slate-700">/</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 rounded-full",
+                        workspace?.active_index_job_id ? "bg-mint" : "bg-amber",
+                      )}
+                    />
+                    {workspace?.active_index_job_id ? t("ws.indexReady") : t("ws.noIndex")}
+                  </span>
+                  {git.data?.available && git.data.branch ? (
+                    <>
+                      <span aria-hidden="true" className="text-slate-700">/</span>
+                      <span className="font-mono">{git.data.branch}</span>
+                    </>
+                  ) : null}
+                </p>
               </header>
 
-              {/* 动作区：一个主行动 + 三条键盘快捷入口 */}
-              <section className="mt-6">
+              {/*
+                动作区：主行动做成一张实底卡片（唯一的「重量级」元素），
+                快捷入口退成一行轻量的键位提示 —— 主次分明，不再是三格等宽模板。
+              */}
+              <section className="mt-8">
                 <button
                   type="button"
                   onClick={() => openAi?.()}
-                  className="group lift-on-hover flex w-full cursor-pointer items-center gap-3.5 rounded-lg border border-accent/30 bg-accent/[0.07] px-4 py-3.5 text-left hover:border-accent/50 hover:bg-accent/[0.11]"
+                  className="group lift-on-hover flex w-full cursor-pointer items-center gap-4 rounded-xl border border-accent/25 bg-[var(--surface-selected)] px-5 py-4 text-left hover:border-accent/45 hover:bg-[var(--surface-selected-hover)]"
                 >
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-accent/15 text-accent">
-                    <Sparkles className="h-4 w-4" />
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent text-[var(--accent-on-solid)]">
+                    <Sparkles className="h-[18px] w-[18px]" />
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block text-ui font-semibold text-slate-100">
+                    <span className="block text-[14px] font-semibold tracking-[-0.01em] text-slate-100">
                       唤醒 AI 研发助手
                     </span>
-                    <span className="mt-0.5 block text-meta text-slate-400">
+                    <span className="mt-1 block text-meta text-slate-400">
                       描述目标，智能体在当前代码库内检索、修改并验证
                     </span>
                   </span>
                   <ArrowUpRight className="h-4 w-4 shrink-0 text-accent transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                 </button>
 
-                {/* 快捷入口：容器查询按主区实际宽度换行，不受窗口宽度影响（AI 面板打开后主区会变窄） */}
-                <div className="mt-2 grid gap-2 @[560px]:grid-cols-2 @[820px]:grid-cols-3">
+                {/* 快捷入口：一行键位提示，用分隔符区隔，不占卡片 */}
+                <div className="mt-4 flex flex-wrap items-center gap-x-1 gap-y-2">
                   {[
                     {
                       icon: FolderOpen,
@@ -695,13 +699,11 @@ export default function CodeExplorerPage() {
                       key={item.label}
                       type="button"
                       onClick={item.onClick}
-                      className="lift-on-hover flex cursor-pointer items-center gap-2.5 rounded-lg border border-line px-3 py-2.5 text-left hover:bg-[var(--surface-hover)]"
+                      className="pressable flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-[var(--surface-hover)] hover:text-slate-200"
                     >
-                      <item.icon className="h-4 w-4 shrink-0 text-slate-500" />
-                      <span className="min-w-0 flex-1 truncate text-ui text-slate-300">
-                        {item.label}
-                      </span>
-                      <span className="shrink-0 font-mono text-micro text-slate-500">
+                      <item.icon className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                      <span className="text-meta text-slate-400">{item.label}</span>
+                      <span className="shrink-0 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-micro text-slate-500">
                         {item.keys}
                       </span>
                     </button>
@@ -768,11 +770,17 @@ export default function CodeExplorerPage() {
                 </section>
               ) : null}
 
-              {/* 空态：既没有未提交改动也没有提交记录时，给出可立即执行的三件事 */}
+              {/*
+                空态引导：无框编号列表。
+                序号用等宽数字，标题与说明左对齐，悬浮时整行左移 2px 并亮起序号 ——
+                比套一层卡片边框克制得多，也更像「仪器面板上的步骤说明」。
+              */}
               {!gitChanges.length && !(git.data?.available && git.data.commits.length > 0) ? (
-                <section className="mt-8">
-                  <h2 className="text-ui font-semibold text-slate-200">从这里开始</h2>
-                  <ul className="panel mt-2 divide-y divide-line overflow-hidden">
+                <section className="mt-10">
+                  <h2 className="text-micro font-medium tracking-[0.02em] text-slate-500">
+                    从这里开始
+                  </h2>
+                  <ul className="mt-3">
                     {[
                       {
                         title: "在左侧文件树打开一个源文件",
@@ -789,22 +797,25 @@ export default function CodeExplorerPage() {
                         detail: "输出会留在底部面板，可随时折叠",
                         action: () => togglePanel?.(),
                       },
-                    ].map((item) => (
-                      <li key={item.title}>
+                    ].map((item, index) => (
+                      <li key={item.title} className="border-b border-line last:border-b-0">
                         <button
                           type="button"
                           onClick={item.action}
-                          className="group flex w-full cursor-pointer items-center gap-3 px-3 py-2.5 text-left transition-colors duration-150 hover:bg-[var(--surface-hover)]"
+                          className="group flex w-full cursor-pointer items-baseline gap-4 py-3.5 text-left transition-colors duration-150 hover:bg-[var(--surface-hover)]"
                         >
+                          <span className="w-5 shrink-0 font-mono text-micro text-slate-600 transition-colors duration-150 group-hover:text-accent">
+                            {String(index + 1).padStart(2, "0")}
+                          </span>
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate text-ui text-slate-200">
+                            <span className="block truncate text-ui text-slate-200 transition-transform duration-150 group-hover:translate-x-0.5">
                               {item.title}
                             </span>
                             <span className="mt-0.5 block truncate text-micro text-slate-500">
                               {item.detail}
                             </span>
                           </span>
-                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform duration-150 group-hover:translate-x-0.5" />
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 self-center text-slate-600 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-slate-400" />
                         </button>
                       </li>
                     ))}

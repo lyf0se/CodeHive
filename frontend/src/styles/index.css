@@ -43,27 +43,35 @@
  */
 @theme {
   /*
+   * 「石墨」色阶：去掉蓝色倾向的纯中性灰，靠明度而非色相建立层级。
+   * 蓝黑底配天蓝强调色是 SaaS 的通用配色，没有性格；
+   * 中性石墨更像高端硬件的机身，暖色强调在其上像指示灯一样醒目。
+   *
    * ink 台阶与 :root 里的语义槽一一对应（深色基准，浅色在下方覆盖）：
    *   ink-950 = 画布   ink-900 = 面板   ink-850 = 抬升面
    *   ink-800 = 激活底  ink-750 = 悬浮底  ink-700 = 强分隔
    */
-  --color-ink-950: #07090e;
-  --color-ink-900: #121722;
-  --color-ink-850: #1a2030;
-  --color-ink-800: #222a3a;
-  --color-ink-750: #2a3346;
-  --color-ink-700: #364054;
-  --color-ink-600: #4d586d;
-  /* 终端与代码输出底面：暗色深邃，浅色保持柔和中性灰底。 */
-  --color-terminal: #07090e;
-  --color-line: rgba(148, 163, 184, 0.16);
-  --color-line-strong: rgba(148, 163, 184, 0.3);
-  --color-accent: #3ba7f0;
-  --color-accent-soft: #7cc4f8;
-  --color-mint: #2fbf8f;
-  --color-amber: #f0a92c;
-  --color-rose: #f2647c;
-  --color-violet: #9d86f5;
+  --color-ink-950: #0a0a0b;
+  --color-ink-900: #141415;
+  --color-ink-850: #1c1c1e;
+  --color-ink-800: #252527;
+  --color-ink-750: #2e2e31;
+  --color-ink-700: #3b3b3f;
+  --color-ink-600: #55555a;
+  /* 终端与代码输出底面：比画布更深一档 */
+  --color-terminal: #070708;
+  --color-line: rgba(255, 255, 255, 0.08);
+  --color-line-strong: rgba(255, 255, 255, 0.16);
+  /*
+   * 强调色：琥珀金。暖色在石墨底上对比强烈且不刺眼，
+   * 与「警告」语义色（已移到橙色区间）保持足够色相距离。
+   */
+  --color-accent: #e8a33d;
+  --color-accent-soft: #f3c478;
+  --color-mint: #4cc38a;
+  --color-amber: #f08a4b;
+  --color-rose: #f2667a;
+  --color-violet: #a78bfa;
   --font-sans: "Inter Variable", "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono: "JetBrains Mono Variable", "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
   /* 语义化字号阶梯：界面正文 / 辅助信息 / 紧凑标签；代码单独一档。 */
@@ -75,7 +83,7 @@
 }
 
 /*
- * 默认深色（曜石）。index.html 内联脚本在首屏绘制前写入 data-theme，
+ * 默认深色「石墨」。index.html 内联脚本在首屏绘制前写入 data-theme，
  * 因此这里只需要给出深色基准，浅色在下方覆盖。
  */
 :root {
@@ -83,74 +91,74 @@
   --sidebar-width: 244px;
 
   /*
-   * 画布与表面 —— 四级景深台阶。
-   *
-   * 改造前顶栏、侧栏、状态栏、面板全是同一个 #10141c，全屏只有两个色阶，
-   * 所有区域贴在同一个平面上，层级只能靠 1px 细线勉强区分。
-   * 现在按「离用户由远到近」分四级：
+   * 画布与表面 —— 四级景深台阶，按「离用户由远到近」排列：
    *   --workbench-bg   画布（最远，最暗）：导航轨、拖拽缝隙
    *   --surface-sunken 凹陷面：侧栏、输入槽、代码底面
    *   --surface-panel  面板：顶栏、状态栏
    *   --surface-raised 抬升面（最近，最亮）：主区内容、卡片、弹层
-   * 每一级之间至少差 6 个色阶，靠明度就能读出前后关系，不依赖描边。
+   * 每一级之间差 8 个色阶左右，靠明度就能读出前后关系，不依赖描边。
    */
-  --workbench-bg: #07090e;
-  --surface-sunken: #0c1017;
-  --surface-panel: #121722;
-  --surface-raised: #1a2030;
-  --surface-highlight: rgba(255, 255, 255, 0.045);
+  --workbench-bg: #0a0a0b;
+  --surface-sunken: #111112;
+  --surface-panel: #18181a;
+  --surface-raised: #202022;
+  --surface-highlight: rgba(255, 255, 255, 0.05);
   /* 输入控件专用底色：比面板深一档，凹陷感清楚 */
-  --surface-input: #0a0e15;
+  --surface-input: #0d0d0e;
   --surface-hover: rgba(255, 255, 255, 0.06);
   --surface-active: rgba(255, 255, 255, 0.1);
 
   /* 文字四级：主文 / 次要 / 弱化 / 极弱（极弱仅用于分隔符与占位） */
-  --text: #e8edf5;
-  --text-2: #b2bccb;
-  --text-3: #8f9bad;
-  --text-4: #7d899c;
-  --muted: #8f9bad;
+  --text: #ededef;
+  --text-2: #b8b8bd;
+  --text-3: #8e8e94;
+  --text-4: #76767c;
+  --muted: #8e8e94;
 
   /* 描边 */
-  --line: rgba(148, 163, 184, 0.15);
-  --line-strong: rgba(148, 163, 184, 0.28);
-  --line-input: rgba(148, 163, 184, 0.22);
+  /* 描边：中性白，不用蓝色倾向的 slate */
+  --line: rgba(255, 255, 255, 0.085);
+  --line-strong: rgba(255, 255, 255, 0.17);
+  --line-input: rgba(255, 255, 255, 0.13);
 
-  /* 主按钮底色：深色下强调色本身偏亮，白字对比度不足（实测 2.63:1），
-     所以主按钮用独立的深一档蓝，白字可读；浅色下与强调色一致。 */
-  --accent-solid: #1d6fb8;
-  --accent-solid-hover: #2379c6;
+  /*
+   * 主按钮底色：琥珀是暖亮色，配白字对比度只有 2.1:1（不合格），
+   * 所以主按钮用琥珀底 + 深色字（--accent-on-solid），对比度约 9:1。
+   */
+  --accent-solid: #e8a33d;
+  --accent-solid-hover: #f2b357;
+  --accent-on-solid: #1a1204;
 
   /* 阴影：只给浮层用，面板不投影 */
-  --shadow-float: 0 18px 48px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(148, 163, 184, 0.14);
-  --shadow-composer: 0 10px 28px -14px rgba(0, 0, 0, 0.7);
-  --shadow-panel: 0 28px 80px -24px rgba(0, 0, 0, 0.85);
+  --shadow-float: 0 18px 48px -12px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --shadow-composer: 0 10px 28px -14px rgba(0, 0, 0, 0.75);
+  --shadow-panel: 0 28px 80px -24px rgba(0, 0, 0, 0.9);
   --shadow-accent: 0 0 0 1px color-mix(in srgb, var(--color-accent) 30%, transparent);
 
   /* 图表 */
-  --grid-line: rgba(148, 163, 184, 0.045);
-  --dot-grid: rgba(148, 163, 184, 0.1);
-  --chart-grid: rgba(148, 163, 184, 0.1);
-  --chart-cursor: rgba(148, 163, 184, 0.06);
-  --chart-tick: #7d899c;
-  --chart-tooltip: #161b25;
-  --chart-border: #313a4c;
-  --scrollbar: rgba(148, 163, 184, 0.2);
-  --scrollbar-hover: rgba(148, 163, 184, 0.4);
+  --grid-line: rgba(255, 255, 255, 0.035);
+  --dot-grid: rgba(255, 255, 255, 0.07);
+  --chart-grid: rgba(255, 255, 255, 0.08);
+  --chart-cursor: rgba(255, 255, 255, 0.05);
+  --chart-tick: #76767c;
+  --chart-tooltip: #1c1c1e;
+  --chart-border: #3b3b3f;
+  --scrollbar: rgba(255, 255, 255, 0.14);
+  --scrollbar-hover: rgba(255, 255, 255, 0.3);
 
   /* Tailwind 灰阶重映射：深色下 500 及以上全部是可读文字色，避免「灰字看不清」 */
   --color-slate-50: #ffffff;
-  --color-slate-100: #e6ebf2;
-  --color-slate-200: #c6cfdc;
-  --color-slate-300: #aab4c3;
-  --color-slate-400: #8d99ac;
-  --color-slate-500: #7d899c;
-  --color-slate-600: #7d899c;
-  --color-slate-700: #68748a;
-  --color-slate-800: #313a4c;
-  --color-slate-900: #1d2330;
-  --color-cyan-300: #7cc4f8;
-  --color-cyan-400: #3ba7f0;
+  --color-slate-100: #ededef;
+  --color-slate-200: #d2d2d6;
+  --color-slate-300: #b8b8bd;
+  --color-slate-400: #8e8e94;
+  --color-slate-500: #76767c;
+  --color-slate-600: #76767c;
+  --color-slate-700: #5f5f65;
+  --color-slate-800: #3b3b3f;
+  --color-slate-900: #252527;
+  --color-cyan-300: #f3c478;
+  --color-cyan-400: #e8a33d;
 
   /* 动效 */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
@@ -165,107 +173,114 @@
   --dur-spring: 320ms;
 
   /* 焦点环：全站统一的键盘导航指示，2px 描边 + 2px 留白，不依赖各组件自己写 */
-  --ring-focus: 0 0 0 2px var(--workbench-bg), 0 0 0 4px color-mix(in srgb, var(--color-accent) 55%, transparent);
+  --ring-focus: 0 0 0 2px var(--workbench-bg), 0 0 0 4px color-mix(in srgb, var(--color-accent) 60%, transparent);
 
   /* 悬浮态描边：卡片与列表项在悬浮时用，比 line-strong 更亮一档 */
-  --line-hover: rgba(148, 163, 184, 0.24);
+  --line-hover: rgba(255, 255, 255, 0.2);
 
   /* 交互底色：悬浮/按下/选中的统一语义槽，组件不再各写 rgba */
-  --surface-selected: color-mix(in srgb, var(--color-accent) 12%, transparent);
-  --surface-selected-hover: color-mix(in srgb, var(--color-accent) 17%, transparent);
+  --surface-selected: color-mix(in srgb, var(--color-accent) 13%, transparent);
+  --surface-selected-hover: color-mix(in srgb, var(--color-accent) 18%, transparent);
 
-  /* 主区顶部环境光：深色下是极淡的蓝，浅色下是极淡的白 */
-  --ambient-glow: rgba(59, 167, 240, 0.05);
+  /* 主区顶部环境光：深色下是极淡的琥珀，呼应强调色 */
+  --ambient-glow: rgba(232, 163, 61, 0.045);
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
   /*
-   * 浅色「冷瓷」四级台阶：与深色同一套语义槽，方向相反 ——
+   * 浅色「暖瓷」四级台阶：与深色同一套语义槽，方向相反 ——
    * 画布最暗、抬升面最亮，读起来同样是「主区最近、导航轨最远」。
+   * 用中性暖灰而非冷灰蓝，与琥珀强调色同处一个色温。
    */
-  --workbench-bg: #dfe5ec;
-  --surface-sunken: #eef1f5;
-  --surface-panel: #f5f7fa;
+  --workbench-bg: #e4e2de;
+  --surface-sunken: #efeeeb;
+  --surface-panel: #f6f5f3;
   --surface-raised: #ffffff;
   --surface-highlight: rgba(255, 255, 255, 0.9);
   /* 输入控件专用底色：浅色下用纯白 + 稍深的描边区分「可输入」 */
   --surface-input: #ffffff;
-  --surface-hover: rgba(15, 23, 42, 0.045);
-  --surface-active: rgba(15, 23, 42, 0.075);
+  --surface-hover: rgba(20, 18, 14, 0.045);
+  --surface-active: rgba(20, 18, 14, 0.075);
 
-  --text: #121a26;
-  --text-2: #3d4a5c;
-  --text-3: #56626f;
-  --text-4: #6b7888;
-  --muted: #56626f;
+  --text: #16150f;
+  --text-2: #45433b;
+  --text-3: #6a6860;
+  --text-4: #8a877e;
+  --muted: #6a6860;
 
-  --line: #d3dae3;
-  --line-strong: #b8c2cf;
+  --line: #dcdad4;
+  --line-strong: #c4c1b9;
   /* 输入控件描边：比普通分隔线深一档，白底输入框靠它立住边界 */
-  --line-input: #c2cbd7;
+  --line-input: #cdcac2;
 
-  --accent-solid: #0b74c4;
-  --accent-solid-hover: #0a69b3;
+  /* 浅色下琥珀底配深字，对比度约 8:1 */
+  --accent-solid: #e8a33d;
+  --accent-solid-hover: #dc952e;
+  --accent-on-solid: #1a1204;
 
-  --shadow-float: 0 18px 44px -14px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(15, 23, 42, 0.07);
-  --shadow-composer: 0 8px 24px -14px rgba(15, 23, 42, 0.16);
-  --shadow-panel: 0 24px 64px -24px rgba(15, 23, 42, 0.26);
+  --shadow-float: 0 18px 44px -14px rgba(20, 18, 14, 0.2), 0 0 0 1px rgba(20, 18, 14, 0.06);
+  --shadow-composer: 0 8px 24px -14px rgba(20, 18, 14, 0.14);
+  --shadow-panel: 0 24px 64px -24px rgba(20, 18, 14, 0.24);
   --shadow-accent: 0 0 0 1px color-mix(in srgb, var(--color-accent) 30%, transparent);
 
   /* 浅色下的 ink 台阶：与上面的语义槽一一对应 */
-  --color-ink-950: #dfe5ec;
-  --color-ink-900: #f5f7fa;
+  --color-ink-950: #e4e2de;
+  --color-ink-900: #f6f5f3;
   --color-ink-850: #ffffff;
-  --color-ink-800: #eef1f5;
-  --color-ink-750: #e3e8ee;
-  --color-ink-700: #cbd4de;
-  --color-ink-600: #9aa7b6;
-  --color-terminal: #f8fafc;
-  --color-line: #d3dae3;
-  --color-line-strong: #b8c2cf;
-  --color-accent: #0b74c4;
-  --color-accent-soft: #0a5f9f;
-  --color-mint: #07704f;
-  --color-amber: #a15c00;
-  --color-rose: #c8254a;
+  --color-ink-800: #efeeeb;
+  --color-ink-750: #e7e5e0;
+  --color-ink-700: #d2cfc8;
+  --color-ink-600: #a09d94;
+  --color-terminal: #faf9f7;
+  --color-line: #dcdad4;
+  --color-line-strong: #c4c1b9;
+  /*
+   * 浅色下强调色用压深的琥珀：亮琥珀（#e8a33d）配白底对比度只有 2.2:1，
+   * 不能直接用作文字色；#9a5f0c 配白底约 5.1:1，可读。
+   * 填充色仍用亮琥珀（--accent-solid），由 --accent-on-solid 保证文字对比度。
+   */
+  --color-accent: #9a5f0c;
+  --color-accent-soft: #7d4c08;
+  --color-mint: #0f7a52;
+  --color-amber: #b8500f;
+  --color-rose: #c2254a;
   --color-violet: #6a3fd6;
   /*
    * 浅色下不反转 --color-white：Tailwind v4 的 text-white 同样引用这个变量，
-   * 反转后「强调色底 + 白字」会变成蓝底深字（实测对比度 3.6:1，不合格）。
-   * 浅色的微灰层次改由语义槽 --surface-hover / --surface-active 承担，
-   * 组件里的 bg-white/[0.0x] 已逐步替换为这些语义类。
+   * 反转后「强调色底 + 白字」会变成琥珀底深字（对比度不足）。
+   * 浅色的微灰层次改由语义槽 --surface-hover / --surface-active 承担。
    */
-  --color-slate-50: #0f172a;
-  --color-slate-100: #121a26;
-  --color-slate-200: #263245;
-  --color-slate-300: #3d4a5c;
-  --color-slate-400: #5b6879;
-  --color-slate-500: #5b6879;
-  --color-slate-600: #56626f;
-  --color-slate-700: #6b7888;
-  --color-slate-800: #b8c2cf;
-  --color-slate-900: #d3dae3;
-  --color-cyan-300: #0a5f9f;
-  --color-cyan-400: #0b74c4;
+  --color-slate-50: #0c0b08;
+  --color-slate-100: #16150f;
+  --color-slate-200: #2c2a23;
+  --color-slate-300: #45433b;
+  --color-slate-400: #6a6860;
+  --color-slate-500: #6a6860;
+  --color-slate-600: #5d5b54;
+  --color-slate-700: #8a877e;
+  --color-slate-800: #c4c1b9;
+  --color-slate-900: #dcdad4;
+  --color-cyan-300: #7d4c08;
+  --color-cyan-400: #9a5f0c;
 
-  --grid-line: rgba(15, 23, 42, 0.05);
-  --dot-grid: rgba(15, 23, 42, 0.085);
-  --chart-grid: rgba(15, 23, 42, 0.09);
-  --chart-cursor: rgba(15, 23, 42, 0.045);
-  --chart-tick: #5b6879;
+  --grid-line: rgba(20, 18, 14, 0.045);
+  --dot-grid: rgba(20, 18, 14, 0.08);
+  --chart-grid: rgba(20, 18, 14, 0.085);
+  --chart-cursor: rgba(20, 18, 14, 0.04);
+  --chart-tick: #6a6860;
   --chart-tooltip: #ffffff;
-  --chart-border: #d3dae3;
-  --scrollbar: rgba(15, 23, 42, 0.2);
-  --scrollbar-hover: rgba(15, 23, 42, 0.36);
+  --chart-border: #dcdad4;
+  --scrollbar: rgba(20, 18, 14, 0.18);
+  --scrollbar-hover: rgba(20, 18, 14, 0.34);
 
   --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
   --dur-spring: 320ms;
-  --ring-focus: 0 0 0 2px var(--workbench-bg), 0 0 0 4px color-mix(in srgb, var(--color-accent) 50%, transparent);
-  --line-hover: rgba(15, 23, 42, 0.16);
-  --surface-selected: color-mix(in srgb, var(--color-accent) 10%, transparent);
+  --ring-focus: 0 0 0 2px var(--workbench-bg), 0 0 0 4px color-mix(in srgb, var(--color-accent) 55%, transparent);
+  --line-hover: rgba(20, 18, 14, 0.18);
+  --surface-selected: color-mix(in srgb, var(--color-accent) 11%, transparent);
   --surface-selected-hover: color-mix(in srgb, var(--color-accent) 15%, transparent);
-  --ambient-glow: rgba(11, 116, 196, 0.045);
+  --ambient-glow: rgba(232, 163, 61, 0.06);
 }
 
 /* Type scale presets. The default tokens are "standard"; compact is smaller
@@ -408,6 +423,15 @@ body {
   background-color: var(--workbench-bg);
   color: var(--text);
   font-family: var(--font-sans);
+  /*
+   * OpenType 特性：这是「字体细节」与「默认渲染」之间最明显的分界线。
+   *   cv11  单层 a（Inter 默认 a 是双层，换成单层更干净、更现代）
+   *   ss01  开放式数字 6/9（不带尾巴的版本，界面里更清爽）
+   *   ss03  几何化的 0（无斜杠，与等宽数字搭配更统一）
+   *   calt  上下文替代：字母与数字混排时自动调整间距（1lI 1 不会挤在一起）
+   *   zero  零带斜杠：只在代码/路径这类需要区分 0 与 O 的场景单独开启
+   */
+  font-feature-settings: "cv11", "ss01", "ss03", "calt";
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;

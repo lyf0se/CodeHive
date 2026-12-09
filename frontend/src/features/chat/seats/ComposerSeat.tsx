@@ -1756,7 +1756,7 @@ export function ComposerSeat({
                   onClick={onStop}
                   title={t("chat.stop")}
                   aria-label={t("chat.stop")}
-                  className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-solid)] text-white transition-[background-color,transform] duration-150 hover:bg-[var(--accent-solid-hover)] active:scale-95"
+                  className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-solid)] text-[var(--accent-on-solid)] transition-[background-color,transform] duration-150 hover:bg-[var(--accent-solid-hover)] active:scale-95"
                 >
                   <Square className="h-3 w-3 fill-current" />
                 </button>
@@ -1778,7 +1778,7 @@ export function ComposerSeat({
                     onClick={onSend}
                     title={t("chat.queueAction")}
                     aria-label={t("chat.queueAction")}
-                    className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-solid)] text-white transition-[background-color,transform] duration-150 hover:bg-[var(--accent-solid-hover)] active:scale-95"
+                    className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-solid)] text-[var(--accent-on-solid)] transition-[background-color,transform] duration-150 hover:bg-[var(--accent-solid-hover)] active:scale-95"
                   >
                     <ArrowUp className="h-3.5 w-3.5" />
                   </button>
@@ -1796,7 +1796,7 @@ export function ComposerSeat({
                 }
                 title={t("chat.send")}
                 aria-label={t("chat.send")}
-                className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-solid)] text-white transition-[background-color,transform,opacity] duration-150 hover:bg-[var(--accent-solid-hover)] active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+                className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-solid)] text-[var(--accent-on-solid)] transition-[background-color,transform,opacity] duration-150 hover:bg-[var(--accent-solid-hover)] active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <ArrowUp className="h-3.5 w-3.5" />
               </button>
