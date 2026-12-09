@@ -29,7 +29,6 @@ import {
   Sparkles,
   Terminal,
   Undo2,
-  User,
   Workflow,
   Wrench,
   X,
@@ -608,56 +607,27 @@ export const MessageRow = memo(function MessageRow({
   }, [previewImg]);
 
   if (message.role === "user") {
+    const hasAttachments = Boolean(message.attachments && message.attachments.length > 0);
+    const hasContent = Boolean(message.content);
+    const editButton = onEdit ? (
+      <button
+        type="button"
+        onClick={onEdit}
+        title={t("chat.editMessage")}
+        aria-label={t("chat.editMessage")}
+        className="shrink-0 cursor-pointer rounded-md p-1 text-slate-500 opacity-0 transition hover:bg-[var(--surface-active)] hover:text-slate-100 group-hover:opacity-100 focus-visible:opacity-100"
+      >
+        <Pencil className="h-3.5 w-3.5" />
+      </button>
+    ) : null;
 
     return (
-
-      <div className="group">
-
-        <div
-
-          data-testid="user-message"
-
-          className="rounded-lg border border-accent/20 border-l-2 border-l-accent bg-accent/[0.07] px-3 py-2.5 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
-
-        >
-
-          <div className="mb-1 flex items-center gap-1.5">
-
-            <User className="h-3 w-3 shrink-0 text-accent-soft" />
-
-            <span className="font-mono text-micro font-medium text-accent-soft">
-
-              {t("chat.you")}
-
-            </span>
-
-            {onEdit ? (
-
-              <button
-
-                type="button"
-
-                onClick={onEdit}
-
-                title={t("chat.editMessage")}
-
-                aria-label={t("chat.editMessage")}
-
-                className="ml-auto cursor-pointer rounded-md p-0.5 text-slate-500 opacity-0 transition hover:bg-[var(--surface-active)] hover:text-slate-100 group-hover:opacity-100"
-
-              >
-
-                <Pencil className="h-3 w-3" />
-
-              </button>
-
-            ) : null}
-
-          </div>
-
-          {message.attachments && message.attachments.length > 0 ? (
-            <div className="mb-2 flex flex-wrap gap-2">
-              {message.attachments.map((att) => {
+      <div className="group flex flex-col items-end gap-2" data-testid="user-message">
+        {hasAttachments ? (
+          <div className="flex w-full items-center justify-end gap-1.5">
+            {!hasContent ? editButton : null}
+            <div className="flex max-w-[85%] flex-wrap items-center justify-end gap-2">
+              {message.attachments!.map((att) => {
                 const imgSrc = att.preview_url || chatAttachmentSrc(att.url);
                 return (
                   <button
@@ -665,28 +635,35 @@ export const MessageRow = memo(function MessageRow({
                     type="button"
                     data-testid="message-attachment-img-btn"
                     onClick={() => setPreviewImg({ src: imgSrc, name: att.name })}
-                    className="group/img relative overflow-hidden rounded-lg border border-line/80 bg-[var(--surface-hover)] transition hover:border-accent/60"
+                    className="group/img relative overflow-hidden rounded-xl border border-line/80 bg-[var(--surface-raised)] shadow-[0_1px_3px_rgba(15,23,42,0.06)] transition hover:border-accent/50"
                     title={att.name}
                   >
                     <img
                       data-testid="message-attachment-img"
                       src={imgSrc}
                       alt={att.name}
-                      className="max-h-36 max-w-[180px] object-cover transition group-hover/img:scale-[1.02]"
+                      className="block max-h-36 max-w-[180px] object-cover transition group-hover/img:scale-[1.02]"
                     />
                   </button>
                 );
               })}
             </div>
-          ) : null}
+          </div>
+        ) : null}
 
-          {message.content ? (
-            <div className="whitespace-pre-wrap text-ui leading-relaxed text-slate-100">
-              {message.content}
+        {hasContent ? (
+          <div className="flex w-full items-center justify-end gap-1.5">
+            {editButton}
+            <div
+              data-testid="user-message-bubble"
+              className="max-w-[85%] rounded-2xl border border-line/80 bg-[var(--surface-raised)] px-4 py-2.5 text-left shadow-[0_1px_3px_rgba(15,23,42,0.06)]"
+            >
+              <div className="whitespace-pre-wrap break-words text-ui leading-relaxed text-slate-100">
+                {message.content}
+              </div>
             </div>
-          ) : null}
-
-        </div>
+          </div>
+        ) : null}
 
         {previewImg ? (
           <div
@@ -711,11 +688,8 @@ export const MessageRow = memo(function MessageRow({
             />
           </div>
         ) : null}
-
       </div>
-
     );
-
   }
 
 
