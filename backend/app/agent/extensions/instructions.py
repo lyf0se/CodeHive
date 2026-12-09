@@ -72,6 +72,8 @@ CANDIDATE_NAMES: tuple[str, ...] = (
     "claude.md",
     "agent.md",
 )
+
+
 @dataclass(slots=True)
 class InstructionFile:
     text: str

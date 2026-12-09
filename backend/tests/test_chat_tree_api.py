@@ -1611,7 +1611,9 @@ async def test_tree_nodes_expose_message_id_and_is_tool_turn(
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.get(f"/api/workspaces/{workspace.id}/conversations/{conversation.id}/tree")
+        resp = await client.get(
+            f"/api/workspaces/{workspace.id}/conversations/{conversation.id}/tree"
+        )
         assert resp.status_code == 200
         by_id = {node["id"]: node for node in resp.json()["nodes"]}
         assert by_id[e_u1.id]["message_id"] == str(u1.id)

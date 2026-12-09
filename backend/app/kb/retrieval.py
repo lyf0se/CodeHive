@@ -306,4 +306,3 @@ def pack_context(hits: Sequence[RetrievedChunk], max_tokens: int = MAX_CONTEXT_T
         blocks.append(block)
         used += cost
     return "\n\n".join(blocks)
-

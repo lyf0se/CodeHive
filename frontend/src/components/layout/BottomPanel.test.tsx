@@ -28,7 +28,7 @@ function renderPanel() {
   render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <BottomPanel workspaceId="ws-1" height={240} onClose={onClose} />
+        <BottomPanel workspaceId="ws-1" onClose={onClose} />
       </QueryClientProvider>
     </MemoryRouter>,
   );

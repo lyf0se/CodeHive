@@ -29,11 +29,9 @@ function promptFor(session: ConsoleSession | undefined): string {
 
 export function BottomPanel({
   workspaceId,
-  height,
   onClose,
 }: {
   workspaceId: string;
-  height: number;
   onClose: () => void;
 }) {
   const { t } = useI18n();

@@ -44,17 +44,23 @@ class _StubTitleProvider(ModelProvider):
 
 
 def test_sanitize_generated_title_strips_prefixes_quotes_and_truncates() -> None:
-    assert _sanitize_generated_title("  标题：《绘制鹈鹕骑车 SVG》。\n其它说明") == "绘制鹈鹕骑车 SVG"
+    assert (
+        _sanitize_generated_title("  标题：《绘制鹈鹕骑车 SVG》。\n其它说明") == "绘制鹈鹕骑车 SVG"
+    )
     assert _sanitize_generated_title('Title: "Fix login timeout bug"!') == "Fix login timeout bug"
-    assert _sanitize_generated_title("##   - 排查   数据库连接池   问题；") == "排查 数据库连接池 问题"
+    assert (
+        _sanitize_generated_title("##   - 排查   数据库连接池   问题；") == "排查 数据库连接池 问题"
+    )
     assert _sanitize_generated_title("   ") == ""
-    long_title = _sanitize_generated_title("这是一个非常长的测试标题用来验证超过三十二个字符以后会自动被截断处理")
+    long_title = _sanitize_generated_title(
+        "这是一个非常长的测试标题用来验证超过三十二个字符以后会自动被截断处理"
+    )
     assert len(long_title) <= 32
 
 
 @async_mark
 async def test_generate_conversation_title_and_graceful_fallback() -> None:
-    provider = _StubTitleProvider('「绘制鹈鹕骑行 SVG」\n')
+    provider = _StubTitleProvider("「绘制鹈鹕骑行 SVG」\n")
     title = await _generate_conversation_title(
         provider,
         "用 SVG 画一个游戏手柄骑着自行车，自行车骑着一只在天上飞的鹈鹕，尽可能画得细致。",

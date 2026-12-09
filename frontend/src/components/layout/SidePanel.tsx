@@ -30,11 +30,9 @@ import { cn } from "@/lib/utils";
 export function SidePanel({
   workspace,
   view,
-  width,
 }: {
   workspace?: Workspace;
   view: SideView;
-  width: number;
 }) {
   const { t } = useI18n();
   const navigate = useNavigate();

@@ -98,8 +98,8 @@ def _list_children(
                 continue
         else:
             suffix = Path(entry.name).suffix.lower()
-            is_previewable_image = suffix in PREVIEWABLE_IMAGE_MIMES and not is_sensitive_relative_path(
-                relative
+            is_previewable_image = (
+                suffix in PREVIEWABLE_IMAGE_MIMES and not is_sensitive_relative_path(relative)
             )
             if not is_previewable_image and should_ignore_path(relative, is_dir=False):
                 continue

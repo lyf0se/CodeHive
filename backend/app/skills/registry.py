@@ -187,9 +187,7 @@ def _parse_frontmatter_fallback(frontmatter_lines: list[str]) -> dict[str, str]:
                         next_idx += 1
                     else:
                         break
-                meta[norm_key] = _fold_block_lines(
-                    block_lines, folded=val_trimmed.startswith(">")
-                )
+                meta[norm_key] = _fold_block_lines(block_lines, folded=val_trimmed.startswith(">"))
                 last_key = None
                 index = next_idx
                 continue
@@ -276,7 +274,6 @@ def _skill_from_bytes(raw: bytes, source: str, skill_md: Path) -> Skill | None:
         _PARSED_SKILLS.clear()
     _PARSED_SKILLS[key] = skill
     return skill
-
 
 
 def _has_skill_root_symlink(root: Path) -> bool:

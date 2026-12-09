@@ -192,7 +192,9 @@ def _build_subtool_entries(
         seen_tool_names.add(sub_name)
         sub_status_raw = str(raw_sub.get("status") or "done").lower()
         sub_is_error = sub_status_raw == "error" or bool(raw_sub.get("is_error"))
-        sub_status = "error" if sub_is_error else ("running" if sub_status_raw == "running" else "completed")
+        sub_status = (
+            "error" if sub_is_error else ("running" if sub_status_raw == "running" else "completed")
+        )
         sub_args = raw_sub.get("args")
         sub_output = raw_sub.get("output") or raw_sub.get("summary")
         sub_dur_s = raw_sub.get("duration_s")
@@ -211,7 +213,9 @@ def _build_subtool_entries(
                 status=sub_status,  # type: ignore[arg-type]
                 label=sub_name,
                 args_preview=_compact_json_preview(sub_args),
-                output_preview=_format_tool_output_preview(sub_output, str(raw_sub.get("summary") or "")),
+                output_preview=_format_tool_output_preview(
+                    sub_output, str(raw_sub.get("summary") or "")
+                ),
                 input_detail=sub_args,
                 output_detail=_clip_detail(str(sub_output)) if sub_output is not None else None,
                 tool_name=sub_name,
@@ -395,8 +399,10 @@ def _project_branch_entries(
             meta.get("usage"),
             cost_usd=float(linked_db_msg.cost_usd or 0.0) if linked_db_msg is not None else 0.0,
         )
-        if usage is None and linked_db_msg is not None and (
-            linked_db_msg.tokens_in or linked_db_msg.tokens_out
+        if (
+            usage is None
+            and linked_db_msg is not None
+            and (linked_db_msg.tokens_in or linked_db_msg.tokens_out)
         ):
             usage = TraceUsageOut(
                 input_tokens=int(linked_db_msg.tokens_in or 0),
@@ -462,7 +468,9 @@ def _project_branch_entries(
                 if isinstance(raw_dur_s, (int, float)):
                     tool_dur_ms = max(0, int(round(float(raw_dur_s) * 1000)))
                 elif res_entry.created_at >= entry.created_at:
-                    tool_dur_ms = max(0, int(round((res_entry.created_at - entry.created_at) * 1000)))
+                    tool_dur_ms = max(
+                        0, int(round((res_entry.created_at - entry.created_at) * 1000))
+                    )
 
                 res_started_ms = _parse_int_ms(details.get("started_at_ms"))
                 if res_started_ms is None:
@@ -719,9 +727,7 @@ async def conversation_trace(
 
     raw_stats = dict(getattr(conversation, "context_stats", None) or {})
     session_model = (
-        raw_stats.get("session_model")
-        if isinstance(raw_stats.get("session_model"), dict)
-        else {}
+        raw_stats.get("session_model") if isinstance(raw_stats.get("session_model"), dict) else {}
     )
     conv_model = str(session_model.get("model") or "").strip() or None
     conv_provider = str(session_model.get("provider") or "").strip() or None
@@ -740,8 +746,7 @@ async def conversation_trace(
         entries, seen_tools = _project_db_fallback_entries(db_rows)
 
     indexed_entries = [
-        entry.model_copy(update={"index": idx})
-        for idx, entry in enumerate(entries, start=1)
+        entry.model_copy(update={"index": idx}) for idx, entry in enumerate(entries, start=1)
     ]
 
     return ConversationTraceOut(

@@ -1662,9 +1662,7 @@ async def run_agent_loop(
                         tr_details = dict(res.details or {})
                         tr_details.setdefault("duration_s", round(duration_s, 3))
                         tr_details.setdefault("completed_at_ms", tr_completed_ms)
-                        tr_details.setdefault(
-                            "started_at_ms", max(0, tr_completed_ms - tr_dur_ms)
-                        )
+                        tr_details.setdefault("started_at_ms", max(0, tr_completed_ms - tr_dur_ms))
                         tr_msg = AgentMessage.tool_result(
                             tool_call_id=res.tool_call_id,
                             tool_name=res.tool_name,

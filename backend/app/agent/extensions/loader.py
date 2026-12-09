@@ -456,7 +456,9 @@ def scan_dynamic_extension_records(
             )
             if reject_reason or not trusted:
                 records.append(
-                    _rejected_record(source, ext_name, disp_path, reject_reason or "", trusted=trusted)
+                    _rejected_record(
+                        source, ext_name, disp_path, reject_reason or "", trusted=trusted
+                    )
                 )
                 continue
             try:
@@ -526,7 +528,9 @@ def load_dynamic_extensions(
             )
             if reject_reason or not trusted:
                 records.append(
-                    _rejected_record(source, ext_name, disp_path, reject_reason or "", trusted=trusted)
+                    _rejected_record(
+                        source, ext_name, disp_path, reject_reason or "", trusted=trusted
+                    )
                 )
                 continue
 

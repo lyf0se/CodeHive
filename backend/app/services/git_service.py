@@ -520,7 +520,9 @@ def _line_diff_counts(
     if old_lines is not None and new_lines is not None:
         additions = 0
         deletions = 0
-        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_lines, new_lines).get_opcodes():
+        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
+            None, old_lines, new_lines
+        ).get_opcodes():
             if tag == "insert":
                 additions += j2 - j1
             elif tag == "delete":

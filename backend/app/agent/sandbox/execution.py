@@ -751,7 +751,9 @@ def _is_safe_soft_git_reset(argv: Sequence[str]) -> bool:
         return False
     for arg in sub_args:
         low = arg.lower()
-        if low in _GIT_DESTRUCTIVE_RESET_FLAGS or low.startswith(("--hard=", "--merge=", "--keep=")):
+        if low in _GIT_DESTRUCTIVE_RESET_FLAGS or low.startswith(
+            ("--hard=", "--merge=", "--keep=")
+        ):
             return False
     return True
 
@@ -779,7 +781,10 @@ def _is_safe_workspace_redirect_target(raw_target: str, *, single_quote_safe: bo
     if not parts or any(p == ".." for p in parts):
         return False
     leaf_stem = parts[-1].split(".", 1)[0].lower()
-    if parts[-1].lower() in _WINDOWS_RESERVED_DEVICE_NAMES or leaf_stem in _WINDOWS_RESERVED_DEVICE_NAMES:
+    if (
+        parts[-1].lower() in _WINDOWS_RESERVED_DEVICE_NAMES
+        or leaf_stem in _WINDOWS_RESERVED_DEVICE_NAMES
+    ):
         return False
     norm = "/".join(parts)
     if is_sensitive_relative_path(norm):
@@ -919,9 +924,7 @@ def _strip_safe_redirections(segment: str, *, shell: str | None) -> str | None:
             if consumed is None:
                 return None
             target, next_idx = consumed
-            if not _is_safe_workspace_redirect_target(
-                target, single_quote_safe=single_quote_safe
-            ):
+            if not _is_safe_workspace_redirect_target(target, single_quote_safe=single_quote_safe):
                 return None
             out.append(" ")
             i = next_idx
@@ -953,9 +956,7 @@ def _strip_safe_redirections(segment: str, *, shell: str | None) -> str | None:
             if consumed is None:
                 return None
             target, next_idx = consumed
-            if not _is_safe_workspace_redirect_target(
-                target, single_quote_safe=single_quote_safe
-            ):
+            if not _is_safe_workspace_redirect_target(target, single_quote_safe=single_quote_safe):
                 return None
             out.append(" ")
             i = next_idx
@@ -1040,9 +1041,7 @@ def _split_safe_compound(command: str, *, shell: str | None) -> list[list[str]] 
             # 仅允许紧跟在 `>` 后的 fd 合并（2>&1）以及 `&>` 合并重定向，其余孤立 `&` 一律拦截
             is_fd_dup = i >= 1 and command[i - 1] == ">"
             is_merge_redir = (
-                i + 1 < n
-                and command[i + 1] == ">"
-                and (i == 0 or command[i - 1] in (" ", "\t"))
+                i + 1 < n and command[i + 1] == ">" and (i == 0 or command[i - 1] in (" ", "\t"))
             )
             if not (is_fd_dup or is_merge_redir):
                 return None
@@ -1149,7 +1148,9 @@ def is_auto_approvable_command(
             return is_auto_approvable_command(inner_cmd, shell=inner_shell or shell)
         if any("\n" in arg or "\r" in arg for arg in argv):
             return False
-        cmd_str = subprocess.list2cmdline(argv) if (shell == "cmd" or _is_windows()) else shlex.join(argv)
+        cmd_str = (
+            subprocess.list2cmdline(argv) if (shell == "cmd" or _is_windows()) else shlex.join(argv)
+        )
 
     if is_dangerous_command(cmd_str):
         return False
@@ -1169,7 +1170,9 @@ def is_auto_approvable_command(
             except ValueError:
                 return False
             # 在 cmd / 未开启单引号语义的环境中，若残留未配对单引号或异常拼接（如 `'&& calc'`），保守拦截
-            if not single_quote_safe and any(tok.startswith("'") or tok.endswith("'") for tok in seg_argv):
+            if not single_quote_safe and any(
+                tok.startswith("'") or tok.endswith("'") for tok in seg_argv
+            ):
                 return False
             if not _is_safe_soft_git_reset(seg_argv):
                 if _classify_argv(seg_argv) == CommandRiskLevel.DANGEROUS:

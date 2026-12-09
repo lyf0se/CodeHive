@@ -49,6 +49,7 @@ class CitationCheck:
     valid: list[CodeRef] = field(default_factory=list)
     unverified: list[str] = field(default_factory=list)
 
+
 def extract_refs(text: str) -> list[CodeRef]:
     """抽出回答里的 ``path:line`` / ``path:start-end`` 引用（去重）。"""
     refs: list[CodeRef] = []

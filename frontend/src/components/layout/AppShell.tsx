@@ -489,7 +489,6 @@ export function AppShell() {
             <SidePanel
               workspace={current}
               view={layout.view}
-              width={layout.sideWidth}
             />
             <Splitter
               dragging={sideDrag.dragging}
@@ -542,7 +541,6 @@ export function AppShell() {
                   />
                   <BottomPanel
                     workspaceId={current.id}
-                    height={layout.panelHeight}
                     onClose={() => setLayout((value) => ({ ...value, panelOpen: false }))}
                   />
                 </>
@@ -643,7 +641,6 @@ export function AppShell() {
             <SidePanel
               workspace={current}
               view={layout.view}
-              width={280}
             />
           </div>
         </div>

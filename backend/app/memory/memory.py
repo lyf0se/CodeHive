@@ -397,4 +397,3 @@ async def consolidate_all(
         "project": await consolidate(root, gateway, force=force),
         "global": await consolidate_global(gateway, force=force),
     }
-

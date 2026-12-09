@@ -258,11 +258,14 @@ def test_discovers_yaml_block_scalar_and_nested_metadata_descriptions(tmp_path: 
         encoding="utf-8",
     )
 
-    found = {
-        skill.name: skill for skill in discover_skills(tmp_path) if skill.source == "project"
-    }
-    assert found["agent-reach"].description == "只读读取各平台内容：搜索、读帖、看评论。 Use when 用户贴出链接。"
-    assert found["orca-cli"].description == "Operate Orca-managed worktrees, terminals, and browser."
+    found = {skill.name: skill for skill in discover_skills(tmp_path) if skill.source == "project"}
+    assert (
+        found["agent-reach"].description
+        == "只读读取各平台内容：搜索、读帖、看评论。 Use when 用户贴出链接。"
+    )
+    assert (
+        found["orca-cli"].description == "Operate Orca-managed worktrees, terminals, and browser."
+    )
     assert found["literal-skill"].description == "第一行\n第二行"
     assert found["literal-skill"].allowed_tools == ["Read", "Grep"]
 

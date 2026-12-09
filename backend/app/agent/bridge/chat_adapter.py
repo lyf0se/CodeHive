@@ -1171,6 +1171,7 @@ async def stream_chat_events(
 
         producer_task = asyncio.create_task(_producer())
         if title_task is not None:
+
             def _push_title_event(done_task: asyncio.Task[str | None]) -> None:
                 if done_task.cancelled():
                     return
@@ -1209,7 +1210,9 @@ async def stream_chat_events(
             )
             draft_message_id = await _checkpoint_draft_assistant(
                 prepared,
-                active_runtime if not prepared.direct_answer and active_provider.configured else None,
+                active_runtime
+                if not prepared.direct_answer and active_provider.configured
+                else None,
                 draft_message_id,
                 content,
                 live_steps,

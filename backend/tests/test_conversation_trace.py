@@ -19,7 +19,9 @@ from app.services.chat.trace import conversation_trace
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
-async def _make_conversation(db_session, workspace_id: uuid.UUID, title: str = "轨迹测试") -> Conversation:
+async def _make_conversation(
+    db_session, workspace_id: uuid.UUID, title: str = "轨迹测试"
+) -> Conversation:
     conv = Conversation(workspace_id=workspace_id, title=title)
     db_session.add(conv)
     await db_session.commit()
@@ -38,7 +40,11 @@ async def test_trace_projects_jsonl_branch_with_timing_usage_and_schemas(
 
     user_msg = AgentMessage.user(
         "还是延迟",
-        images=[ImageBlock(mime_type="image/png", data="base64==", name="shot.png", attachment_id="att-1")],
+        images=[
+            ImageBlock(
+                mime_type="image/png", data="base64==", name="shot.png", attachment_id="att-1"
+            )
+        ],
     )
     store.append_message(user_msg)
     store.append_message(AgentMessage.reminder("Time sampled while preparing turn 1"))

@@ -47,13 +47,17 @@ def _args(**kwargs) -> str:
         (
             "auto",
             "run_command",
-            _args(command="cd /workspace && python3 -c \"import xml.etree.ElementTree as ET; print('ok')\""),
+            _args(
+                command="cd /workspace && python3 -c \"import xml.etree.ElementTree as ET; print('ok')\""
+            ),
             False,
         ),
         (
             "auto",
             "run_command",
-            _args(command="Set-Location frontend; npm run typecheck; npm run lint", shell="powershell"),
+            _args(
+                command="Set-Location frontend; npm run typecheck; npm run lint", shell="powershell"
+            ),
             False,
         ),
         ("auto", "run_command", _args(command="pytest -v 2>&1 | tail -n 30"), False),
@@ -153,7 +157,9 @@ async def test_guard_auto_mode_grants_once_for_safe_compound_and_prompts_on_dang
                 allow_dangerous=approved_once,
             )
         )
-        return ToolExecutionResult.ok_json({"ok": res.ok, "stdout": res.stdout, "stderr": res.stderr})
+        return ToolExecutionResult.ok_json(
+            {"ok": res.ok, "stdout": res.stdout, "stderr": res.stderr}
+        )
 
     registry.register(
         ToolDefinition(
