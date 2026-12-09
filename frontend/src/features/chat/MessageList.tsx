@@ -105,19 +105,19 @@ export function MessageList({
               工作区身份：透明底 3D 琥珀金工蜂智能体作为右侧面板视觉主角，
               标题收紧字距，状态事实用小号等宽字排在下方。
             */}
-            <div>
+            <div className="flex flex-col items-center text-center">
               <img
                 src={agentMascot3d}
                 alt="CodeHive Agent"
                 className="h-14 w-14 select-none object-contain drop-shadow-[0_6px_14px_rgba(154,95,12,0.18)]"
               />
-              <div className="mt-3 truncate text-[20px] leading-[1.2] font-semibold tracking-[-0.025em] text-slate-100">
+              <div className="mt-3 max-w-full truncate text-[20px] leading-[1.2] font-semibold tracking-[-0.025em] text-slate-100">
                 {home.workspaceName ?? t("panel.assistant")}
               </div>
-              <div className="mt-1 truncate text-meta text-slate-500">
+              <div className="mt-1 max-w-full truncate text-meta text-slate-500">
                 {t("chat.homeTagline")}
               </div>
-              <div className="mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-micro text-slate-500">
+              <div className="mt-3.5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-micro text-slate-500">
                 {home.branch ? (
                   <span className="inline-flex min-w-0 items-center gap-1 font-mono">
                     <GitBranch className="h-3 w-3 shrink-0" />
@@ -165,16 +165,16 @@ export function MessageList({
                         void home.onSend(suggestion.text);
                       }}
                       disabled={pending}
-                      className="group flex w-full cursor-pointer items-baseline gap-3 border-b border-line py-3 text-left transition-colors duration-150 last:border-b-0 hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+                      className="group flex w-full cursor-pointer items-center gap-3 border-b border-line py-3 text-left transition-colors duration-150 last:border-b-0 hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <span className="w-4 shrink-0 font-mono text-micro text-slate-600 transition-colors duration-150 group-hover:text-accent">
                         {String(index + 1).padStart(2, "0")}
                       </span>
-                      <Icon className="h-3.5 w-3.5 shrink-0 self-center text-slate-500 transition-colors duration-150 group-hover:text-accent" />
+                      <Icon className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-colors duration-150 group-hover:text-accent" />
                       <span className="min-w-0 flex-1 text-meta leading-snug text-slate-300 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-slate-100">
                         {suggestion.text}
                       </span>
-                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0 self-center text-slate-600 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent" />
+                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-slate-600 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent" />
                     </button>
                   );
                 })}
