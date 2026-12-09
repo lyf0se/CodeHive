@@ -69,17 +69,21 @@ describe("MessageRow 多模态图片展示", () => {
     expect(screen.queryByTestId("image-lightbox-overlay")).toBeNull();
   });
 
-  it("用户消息不渲染头像和「你」标签，且编辑按钮可触发回调", async () => {
+  it("用户消息不渲染头像和「你」标签，气泡下方展示复制、无损回溯与编辑操作栏", async () => {
     const user = userEvent.setup();
     const onEdit = vi.fn();
+    const onRewind = vi.fn();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     render(
       <MessageRow
         message={{
           id: "msg-user-edit-1",
           role: "user",
           content: "帮我优化这段代码",
+          createdAt: new Date(Date.now() - 3 * 60_000).toISOString(),
         }}
         onEdit={onEdit}
+        onRewind={onRewind}
         onCitation={vi.fn()}
         onOpenFile={vi.fn()}
         onOpenRun={vi.fn()}
@@ -89,8 +93,16 @@ describe("MessageRow 多模态图片展示", () => {
     expect(screen.queryByText("你")).toBeNull();
     expect(screen.getByTestId("user-message-bubble")).toHaveTextContent("帮我优化这段代码");
 
-    const editBtn = screen.getByRole("button", { name: "编辑消息" });
-    await user.click(editBtn);
+    const actionsBar = screen.getByTestId("user-message-actions");
+    expect(actionsBar).toHaveTextContent("3 分钟前");
+
+    await user.click(screen.getByRole("button", { name: "复制消息" }));
+    expect(writeText).toHaveBeenCalledWith("帮我优化这段代码");
+
+    await user.click(screen.getByRole("button", { name: "无损回溯到此轮（保留原分支）" }));
+    expect(onRewind).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "编辑消息" }));
     expect(onEdit).toHaveBeenCalledTimes(1);
   });
 

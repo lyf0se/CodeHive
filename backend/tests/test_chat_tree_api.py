@@ -1579,3 +1579,43 @@ async def test_fork_conversation_preserves_real_db_message_link_on_switched_and_
     )
     rows_b = await list_messages(db_session, workspace.id, fork_b.id)
     assert [row.content for row in rows_b] == ["问题1", "回答1"]
+
+
+async def test_tree_nodes_expose_message_id_and_is_tool_turn(
+    db_session, workspace, tmp_path
+) -> None:
+    """`/tree` 需返回关联的 DB message_id 与纯工具调用助手步标记 `is_tool_turn`。"""
+    from app.ai.types import ToolCallBlock
+
+    conversation = await _conversation(db_session, workspace.id)
+    u1, a1 = await _seed_db_messages(
+        db_session,
+        conversation,
+        [("user", "分析入口"), ("assistant", "分析完成")],
+    )
+    store = _open_store(tmp_path, conversation.id)
+    e_u1 = store.append_message(AgentMessage.user("分析入口", metadata={"message_id": str(u1.id)}))
+    e_tool = store.append_message(
+        AgentMessage.assistant(
+            tool_calls=[ToolCallBlock(id="c1", name="read_file", arguments={"path": "main.py"})]
+        )
+    )
+    store.append_message(
+        AgentMessage.tool_result(tool_call_id="c1", tool_name="read_file", content="ok")
+    )
+    e_final = store.append_message(AgentMessage.assistant(text="分析完成"))
+    store.append(
+        "custom",
+        {"type": "db_message_link", "entry_id": e_final.id, "message_id": str(a1.id)},
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.get(f"/api/workspaces/{workspace.id}/conversations/{conversation.id}/tree")
+        assert resp.status_code == 200
+        by_id = {node["id"]: node for node in resp.json()["nodes"]}
+        assert by_id[e_u1.id]["message_id"] == str(u1.id)
+        assert by_id[e_u1.id]["is_tool_turn"] is False
+        assert by_id[e_tool.id]["is_tool_turn"] is True
+        assert by_id[e_final.id]["message_id"] == str(a1.id)
+        assert by_id[e_final.id]["is_tool_turn"] is False

@@ -88,10 +88,12 @@ class SessionInfoRequest(BaseModel):
 
 
 class TreeEntryV3Out(TreeEntryOut):
-    """在既有树节点契约上补充 label 与 session_info（向后兼容新增字段）。"""
+    """在既有树节点契约上补充 label、session_info、message_id 与 is_tool_turn（向后兼容新增字段）。"""
 
     label: str = ""
     session_info: dict[str, str] | None = None
+    message_id: str | None = None
+    is_tool_turn: bool = False
 
 
 class ConversationTreeV3Out(BaseModel):

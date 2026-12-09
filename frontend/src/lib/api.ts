@@ -274,6 +274,12 @@ export interface ConversationTreeNode {
   /** 节点内容预览，前端负责截断展示。 */
   preview: string;
   created_at: number;
+  label?: string;
+  session_info?: { title?: string; description?: string } | null;
+  /** 关联的 DB 消息 ID（用于用户消息无损回溯定位节点）。 */
+  message_id?: string | null;
+  /** 是否为仅有工具调用而无正文的中间助手步。 */
+  is_tool_turn?: boolean;
 }
 
 export interface ConversationTree {

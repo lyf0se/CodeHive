@@ -10,6 +10,7 @@ import { api, ApiError, type ConversationTreeNode } from "@/lib/api";
 import {
   ConversationTreePanel,
   buildConversationTreeRows,
+  resolveEffectiveActiveId,
 } from "./ConversationTreePanel";
 
 function makeNodes(): ConversationTreeNode[] {
@@ -116,14 +117,50 @@ function deferred<T>() {
 }
 
 describe("buildConversationTreeRows", () => {
-  it("按 parent_id 还原先序树并计算缩进层级", () => {
+  it("按 parent_id 还原先序树：线性连续不缩进，仅分叉点递增缩进层级", () => {
     const rows = buildConversationTreeRows(makeNodes());
     expect(rows.map((row) => [row.node.id, row.depth])).toEqual([
       ["root", 0],
       ["a1", 1],
-      ["deep", 2],
+      ["deep", 1],
       ["a2", 1],
     ]);
+  });
+
+  it("过滤内部噪音节点与纯工具调用步，重连后代并解析最近可见活跃祖先", () => {
+    const raw: ConversationTreeNode[] = [
+      { id: "u1", parent_id: null, kind: "message", role: "user", preview: "用户提问", created_at: 1 },
+      { id: "mc", parent_id: "u1", kind: "model_change", role: null, preview: "m4", created_at: 2 },
+      { id: "tc", parent_id: "mc", kind: "thinking_level_change", role: null, preview: "high", created_at: 3 },
+      { id: "draft", parent_id: "tc", kind: "custom", role: null, preview: "db_draft_link", created_at: 4 },
+      {
+        id: "a_tool",
+        parent_id: "draft",
+        kind: "message",
+        role: "assistant",
+        preview: "read_file",
+        created_at: 5,
+        is_tool_turn: true,
+      },
+      { id: "tr", parent_id: "a_tool", kind: "message", role: "tool_result", preview: "", created_at: 6 },
+      {
+        id: "a_final",
+        parent_id: "tr",
+        kind: "message",
+        role: "assistant",
+        preview: "最终总结",
+        created_at: 7,
+        is_tool_turn: false,
+      },
+      { id: "link", parent_id: "a_final", kind: "custom", role: null, preview: "db_message_link", created_at: 8 },
+    ];
+    const rows = buildConversationTreeRows(raw);
+    expect(rows.map((r) => [r.node.id, r.depth])).toEqual([
+      ["u1", 0],
+      ["a_final", 0],
+    ]);
+    expect(resolveEffectiveActiveId(raw, "link")).toBe("a_final");
+    expect(resolveEffectiveActiveId(raw, "tr")).toBe("u1");
   });
 
   it("父节点缺失的孤儿节点提升为根，不丢节点", () => {
@@ -143,7 +180,7 @@ describe("buildConversationTreeRows", () => {
 });
 
 describe("ConversationTreePanel", () => {
-  it("渲染树形缩进、kind/role 与截断预览，并高亮活动节点", async () => {
+  it("渲染净化后的树形分叉缩进、中文角色标签与截断预览，并高亮活动节点", async () => {
     vi.spyOn(api, "getConversationTree").mockResolvedValue({
       active_entry_id: "a1",
       nodes: makeNodes(),
@@ -155,13 +192,13 @@ describe("ConversationTreePanel", () => {
     expect(items.map((item) => item.getAttribute("data-depth"))).toEqual([
       "0",
       "1",
-      "2",
+      "1",
       "1",
     ]);
-    // 缩进通过按钮 padding-left 递增体现。
+    // 分叉节点缩进通过按钮 padding-left 递增体现。
     expect(
       Number.parseInt(
-        items[2].querySelector("button")?.style.paddingLeft ?? "0",
+        items[1].querySelector("button")?.style.paddingLeft ?? "0",
         10,
       ),
     ).toBeGreaterThan(
@@ -173,9 +210,10 @@ describe("ConversationTreePanel", () => {
 
     expect(screen.getByText("根节点问题")).toBeInTheDocument();
     expect(screen.getByText("深层摘要")).toBeInTheDocument();
-    expect(screen.getByText(/branch_summary/)).toBeInTheDocument();
-    expect(screen.getByText(/compaction/)).toBeInTheDocument();
-    expect(screen.getByText(/message · assistant/)).toBeInTheDocument();
+    expect(screen.getByText("分支摘要")).toBeInTheDocument();
+    expect(screen.getByText("压缩")).toBeInTheDocument();
+    expect(screen.getByText("助手")).toBeInTheDocument();
+    expect(screen.getByText("用户")).toBeInTheDocument();
 
     const active = items.find(
       (item) => item.getAttribute("data-active") === "true",

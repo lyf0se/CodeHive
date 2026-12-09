@@ -9,29 +9,108 @@ import { useI18n } from "@/i18n";
 import { api, ApiError, type ConversationTreeNode } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-/** 扁平节点还原后的树行：depth 决定缩进，供渲染与测试断言。 */
+/** 扁平节点还原后的树行：depth 只在出现分支时递增，避免线性长对话向右无限缩进。 */
 export interface ConversationTreeRow {
   node: ConversationTreeNode;
   depth: number;
+  isBranchRoot?: boolean;
 }
 
 type Translate = (key: string, vars?: Record<string, string | number>) => string;
 
+/** 判断节点是否属于面向用户展示的有效对话分支节点（过滤内部链路与纯工具调用步）。 */
+export function isVisibleTreeNode(node: ConversationTreeNode): boolean {
+  if (node.kind === "compaction" || node.kind === "branch_summary") {
+    return true;
+  }
+  if (node.kind !== "message") {
+    return false;
+  }
+  if (node.role === "user") {
+    return true;
+  }
+  if (node.role === "assistant") {
+    return !node.is_tool_turn;
+  }
+  return false;
+}
+
+/** 将可能指向被过滤内部叶子节点的 active_entry_id 向上解析为最近一个可见节点 ID。 */
+export function resolveEffectiveActiveId(
+  nodes: ConversationTreeNode[],
+  activeEntryId: string | null,
+): string | null {
+  if (!activeEntryId) return null;
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const visited = new Set<string>();
+  let cursor: string | null = activeEntryId;
+  while (cursor && !visited.has(cursor)) {
+    visited.add(cursor);
+    const current = byId.get(cursor);
+    if (!current) return null;
+    if (isVisibleTreeNode(current)) return current.id;
+    cursor = current.parent_id;
+  }
+  return null;
+}
+
+function visibleRoleBadge(
+  node: ConversationTreeNode,
+  t: Translate,
+): { label: string; className: string } {
+  if (node.kind === "compaction") {
+    return {
+      label: t("chat.tree.roleCompaction"),
+      className: "border-line bg-[var(--surface-hover)] text-slate-400",
+    };
+  }
+  if (node.kind === "branch_summary") {
+    return {
+      label: t("chat.tree.roleBranchSummary"),
+      className: "border-amber/30 bg-amber/10 text-amber",
+    };
+  }
+  if (node.role === "user") {
+    return {
+      label: t("chat.tree.roleUser"),
+      className: "border-accent/30 bg-accent/10 text-accent-soft",
+    };
+  }
+  return {
+    label: t("chat.tree.roleAssistant"),
+    className: "border-violet/30 bg-violet/10 text-violet",
+  };
+}
+
 /**
- * 把后端返回的扁平 nodes 按 parent_id 还原成先序树行。
- *
- * - 同级按 created_at 升序，时间相同用 id 兜底，保证渲染稳定；
- * - 父节点缺失的孤儿节点提升为根，避免数据不全时丢节点；
- * - 环形数据用 visited 防御，剩余节点兜底追加为根。
+ * 净化并还原分支树：
+ * 1. 过滤底层噪音节点（db_draft_link/tool_result/model_change/纯工具中间步）；
+ * 2. 将保留节点的子节点无损挂回最近可见祖先；
+ * 3. 采用 Git log 式分支缩进：线性连续节点保持同一缩进，仅父节点存在 >=2 个可见子节点时才向右分叉缩进。
  */
 export function buildConversationTreeRows(
   nodes: ConversationTreeNode[],
 ): ConversationTreeRow[] {
   const byId = new Map(nodes.map((node) => [node.id, node]));
+  const visibleNodes = nodes.filter(isVisibleTreeNode);
+  const visibleSet = new Set(visibleNodes.map((node) => node.id));
+
+  const findVisibleParent = (node: ConversationTreeNode): string | null => {
+    const visited = new Set<string>([node.id]);
+    let cursor = node.parent_id;
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor);
+      if (visibleSet.has(cursor)) return cursor;
+      const ancestor = byId.get(cursor);
+      if (!ancestor) return null;
+      cursor = ancestor.parent_id;
+    }
+    return null;
+  };
+
   const children = new Map<string | null, ConversationTreeNode[]>();
-  for (const node of nodes) {
-    const parent =
-      node.parent_id !== null && byId.has(node.parent_id) ? node.parent_id : null;
+  for (const node of visibleNodes) {
+    const parent = findVisibleParent(node);
     const bucket = children.get(parent) ?? [];
     bucket.push(node);
     children.set(parent, bucket);
@@ -44,18 +123,25 @@ export function buildConversationTreeRows(
 
   const rows: ConversationTreeRow[] = [];
   const visited = new Set<string>();
-  const walk = (parent: string | null, depth: number) => {
-    for (const node of children.get(parent) ?? []) {
-      if (visited.has(node.id)) continue;
-      visited.add(node.id);
-      rows.push({ node, depth });
-      walk(node.id, depth + 1);
+  const walk = (node: ConversationTreeNode, depth: number, isBranchRoot: boolean) => {
+    if (visited.has(node.id)) return;
+    visited.add(node.id);
+    rows.push({ node, depth, isBranchRoot });
+    const kids = children.get(node.id) ?? [];
+    const branched = kids.length > 1;
+    const nextDepth = branched ? depth + 1 : depth;
+    for (const child of kids) {
+      walk(child, nextDepth, branched);
     }
   };
-  walk(null, 0);
+  const roots = children.get(null) ?? [];
+  const rootBranched = roots.length > 1;
+  for (const rootNode of roots) {
+    walk(rootNode, 0, rootBranched);
+  }
 
-  // 兜底：环形或自引用导致未访问的节点仍然展示出来。
-  for (const node of nodes) {
+  // 兜底：环形或异常孤立可见节点仍然展示。
+  for (const node of visibleNodes) {
     if (visited.has(node.id)) continue;
     visited.add(node.id);
     rows.push({ node, depth: 0 });
@@ -125,11 +211,15 @@ export function ConversationTreePanel({
     retry: false,
   });
 
+  const rawNodes = useMemo(() => treeQuery.data?.nodes ?? [], [treeQuery.data]);
   const rows = useMemo(
-    () => buildConversationTreeRows(treeQuery.data?.nodes ?? []),
-    [treeQuery.data],
+    () => buildConversationTreeRows(rawNodes),
+    [rawNodes],
   );
-  const activeId = treeQuery.data?.active_entry_id ?? null;
+  const activeId = useMemo(
+    () => resolveEffectiveActiveId(rawNodes, treeQuery.data?.active_entry_id ?? null),
+    [rawNodes, treeQuery.data?.active_entry_id],
+  );
 
   const switchMutation = useMutation({
     mutationFn: (input: { entryId: string; summary: boolean }) =>
@@ -262,9 +352,10 @@ export function ConversationTreePanel({
             {t("chat.tree.empty")}
           </p>
         ) : (
-          <ul role="tree" aria-label={t("chat.tree.title")}>
-            {rows.map(({ node, depth }) => {
+          <ul role="tree" aria-label={t("chat.tree.title")} className="space-y-0.5">
+            {rows.map(({ node, depth, isBranchRoot }) => {
               const isActive = node.id === activeId;
+              const badge = visibleRoleBadge(node, t);
               return (
                 <li
                   key={node.id}
@@ -280,13 +371,15 @@ export function ConversationTreePanel({
                       <span
                         aria-hidden="true"
                         className="pointer-events-none absolute bottom-0 top-0 w-px bg-line"
-                        style={{ left: (depth - 1) * 16 + 9 }}
+                        style={{ left: (depth - 1) * 14 + 9 }}
                       />
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none absolute h-px w-2 bg-line"
-                        style={{ left: (depth - 1) * 16 + 9, top: "50%" }}
-                      />
+                      {isBranchRoot ? (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute h-px w-2 bg-line"
+                          style={{ left: (depth - 1) * 14 + 9, top: "50%" }}
+                        />
+                      ) : null}
                     </>
                   ) : null}
                   <button
@@ -294,27 +387,38 @@ export function ConversationTreePanel({
                     disabled={disabled}
                     onClick={() => selectNode(node)}
                     title={node.preview}
-                    style={{ paddingLeft: 8 + depth * 16 }}
+                    style={{ paddingLeft: 8 + depth * 14 }}
                     className={cn(
                       "group flex w-full min-w-0 items-center gap-1.5 rounded-md py-1 pr-1.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45 disabled:cursor-not-allowed disabled:opacity-50",
                       isActive
                         ? "bg-accent/10 text-accent-soft"
-                        : "text-slate-400 hover:bg-[var(--surface-hover)] hover:text-slate-200",
+                        : "text-slate-300 hover:bg-[var(--surface-hover)] hover:text-slate-100",
                     )}
                   >
                     <span
                       aria-hidden="true"
                       className={cn(
-                        "h-1.5 w-1.5 shrink-0 rounded-full bg-current",
-                        isActive ? "opacity-100" : "opacity-40",
+                        "h-1.5 w-1.5 shrink-0 rounded-full",
+                        node.role === "user"
+                          ? "bg-accent"
+                          : node.kind === "branch_summary"
+                            ? "bg-amber"
+                            : node.kind === "compaction"
+                              ? "bg-slate-400"
+                              : "bg-violet",
+                        isActive ? "opacity-100 ring-2 ring-accent/30" : "opacity-70",
                       )}
                     />
                     <span className="min-w-0 flex-1 truncate text-meta">
                       {node.preview || t("chat.tree.noPreview")}
                     </span>
-                    <span className="shrink-0 font-mono text-micro text-slate-600">
-                      {node.kind}
-                      {node.role ? ` · ${node.role}` : ""}
+                    <span
+                      className={cn(
+                        "shrink-0 rounded border px-1.5 py-0 text-[10px] leading-[16px]",
+                        badge.className,
+                      )}
+                    >
+                      {badge.label}
                     </span>
                   </button>
                 </li>
@@ -359,8 +463,7 @@ export function ConversationTreePanel({
               {target?.preview || t("chat.tree.noPreview")}
             </div>
             <div className="mt-1 font-mono text-micro text-slate-500">
-              {target?.kind}
-              {target?.role ? ` · ${target.role}` : ""}
+              {target ? visibleRoleBadge(target, t).label : ""}
             </div>
           </div>
           <label className="flex cursor-pointer items-start gap-2 text-xs text-slate-300">

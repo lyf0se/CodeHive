@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/Button";
 import { Input, Textarea } from "@/components/ui/Field";
 import { Modal } from "@/components/ui/Modal";
 import { PaneHeader, PaneHeaderButton } from "@/components/ui/PaneHeader";
-import { api } from "@/lib/api";
+import { api, type ConversationTreeNode } from "@/lib/api";
 import { useI18n } from "@/i18n";
 import type { Citation, Conversation, ThinkingLevel } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -33,7 +33,7 @@ import { buildChatSuggestions } from "./chatSuggestions";
 import { AutoRetryHint } from "./AutoRetryHint";
 import { CompactionHint } from "./CompactionHint";
 import { ContextBreakdown } from "./ContextBreakdown";
-import { ConversationTreePanel } from "./ConversationTreePanel";
+import { ConversationTreePanel, isVisibleTreeNode } from "./ConversationTreePanel";
 import { ExtensionSlots } from "./ExtensionSlots";
 import { PlanStrip, latestTodos } from "./TurnContext";
 import { WorktreeBar } from "./WorktreeBar";
@@ -362,6 +362,13 @@ export function AiPanel({
   const [renameTitle, setRenameTitle] = useState("");
   const [editTarget, setEditTarget] = useState<UiMessage | null>(null);
   const [editText, setEditText] = useState("");
+  const [rewindTarget, setRewindTarget] = useState<{
+    message: UiMessage;
+    targetEntryId: string;
+    fillComposer: boolean;
+  } | null>(null);
+  const [rewindSummary, setRewindSummary] = useState(false);
+  const [rewindPending, setRewindPending] = useState(false);
   const {
     messages,
     input,
@@ -465,6 +472,7 @@ export function AiPanel({
     // 切工作区后旧会话已失效，会话树与轨迹视图一并收起。
     setTreeOpen(false);
     setTrajectoryOpen(false);
+    setRewindTarget(null);
   }, [workspaceId]);
 
   const prevDraftKeyRef = useRef(draftKey);
@@ -1315,6 +1323,63 @@ export function AiPanel({
               setEditTarget(message);
               setEditText(message.content);
             }}
+            onRewind={(message) => {
+              if (
+                pending ||
+                treeSwitchingRef.current ||
+                !conversationId ||
+                typeof api.getConversationTree !== "function"
+              ) {
+                return;
+              }
+              const currentConvId = conversationId;
+              const currentSessionKey = `${workspaceId}:${currentConvId}`;
+              void api
+                .getConversationTree(workspaceId, currentConvId)
+                .then((tree) => {
+                  if (sessionKeyRef.current !== currentSessionKey) return;
+                  const nodes = tree.nodes ?? [];
+                  const byId = new Map<string, ConversationTreeNode>(
+                    nodes.map((n) => [n.id, n]),
+                  );
+                  const previewHead = message.content.trim().slice(0, 60);
+                  const matched =
+                    nodes.find((n) => n.message_id === message.id) ??
+                    nodes.find(
+                      (n) =>
+                        n.kind === "message" &&
+                        n.role === "user" &&
+                        Boolean(previewHead) &&
+                        n.preview.includes(previewHead),
+                    );
+                  if (!matched) {
+                    toast.info(t("chat.rewindNoNode"));
+                    return;
+                  }
+                  let cursor: string | null = matched.parent_id;
+                  const visited = new Set<string>([matched.id]);
+                  let visibleParent: ConversationTreeNode | null = null;
+                  while (cursor && !visited.has(cursor)) {
+                    visited.add(cursor);
+                    const node = byId.get(cursor);
+                    if (!node) break;
+                    if (isVisibleTreeNode(node)) {
+                      visibleParent = node;
+                      break;
+                    }
+                    cursor = node.parent_id;
+                  }
+                  setRewindSummary(false);
+                  setRewindTarget({
+                    message,
+                    targetEntryId: visibleParent ? visibleParent.id : matched.id,
+                    fillComposer: Boolean(visibleParent),
+                  });
+                })
+                .catch(() => {
+                  toast.info(t("chat.rewindNoNode"));
+                });
+            }}
             onRegenerate={() => void regenerate()}
             onOpenFile={(path) => {
               const isPreviewImage = /\.(svg|png|jpe?g|gif|webp|ico|bmp|avif)$/i.test(path);
@@ -1571,6 +1636,98 @@ export function AiPanel({
             }
           }}
         />
+      </Modal>
+
+      <Modal
+        open={Boolean(rewindTarget)}
+        onOpenChange={(value) => {
+          if (!value && !rewindPending) setRewindTarget(null);
+        }}
+        title={t("chat.rewindConfirmTitle")}
+        description={t("chat.rewindConfirmDesc")}
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              disabled={rewindPending}
+              onClick={() => setRewindTarget(null)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              loading={rewindPending}
+              disabled={!rewindTarget || pending}
+              onClick={() => {
+                if (!rewindTarget || !conversationId || rewindPending) return;
+                const snapshot = rewindTarget;
+                const targetConv = conversationId;
+                const startKey = `${workspaceId}:${targetConv}`;
+                setRewindPending(true);
+                setTreeSwitching(true);
+                void api
+                  .switchConversationBranch(
+                    workspaceId,
+                    targetConv,
+                    snapshot.targetEntryId,
+                    rewindSummary,
+                  )
+                  .then(async (result) => {
+                    if (sessionKeyRef.current !== startKey) return;
+                    setRewindTarget(null);
+                    setRewindSummary(false);
+                    await queryClient.invalidateQueries({
+                      queryKey: ["conversation-tree", workspaceId, targetConv],
+                    });
+                    await queryClient.invalidateQueries({
+                      queryKey: ["context", workspaceId, targetConv],
+                    });
+                    await queryClient.invalidateQueries({
+                      queryKey: ["conversation-trace", workspaceId, targetConv],
+                    });
+                    await openConversation(result.conversation_id || targetConv);
+                    if (snapshot.fillComposer && snapshot.message.content.trim()) {
+                      setInput(snapshot.message.content);
+                      requestAnimationFrame(() => composerRef.current?.focus());
+                    }
+                    toast.success(t("chat.rewindSuccess"));
+                  })
+                  .catch((error: unknown) => {
+                    const msg = error instanceof Error ? error.message : String(error);
+                    toast.error(t("chat.tree.switchFailed", { message: msg }));
+                  })
+                  .finally(() => {
+                    setRewindPending(false);
+                    setTreeSwitching(false);
+                  });
+              }}
+            >
+              {t("chat.rewindConfirmAction")}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <div className="rounded-lg border border-line bg-[var(--surface-sunken)] px-3 py-2 text-xs text-slate-200">
+            <div className="line-clamp-3 whitespace-pre-wrap">
+              {rewindTarget?.message.content || t("chat.tree.noPreview")}
+            </div>
+          </div>
+          <label className="flex cursor-pointer items-start gap-2 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={rewindSummary}
+              onChange={(event) => setRewindSummary(event.target.checked)}
+              className="mt-0.5 accent-[var(--color-accent)]"
+            />
+            <span>
+              <span className="block">{t("chat.tree.summaryToggle")}</span>
+              <span className="mt-0.5 block text-micro text-slate-500">
+                {t("chat.tree.summaryHint")}
+              </span>
+            </span>
+          </label>
+        </div>
       </Modal>
 
       <Modal

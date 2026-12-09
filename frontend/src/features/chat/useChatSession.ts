@@ -213,6 +213,7 @@ export interface UiMessage {
   runStatus?: string;
   /** 推理模型的思考过程（流式累积；持久化版本在 steps 里的 thinking 步骤）。 */
   reasoning?: string;
+  createdAt?: string;
   failed?: boolean;
   streaming?: boolean;
 }
@@ -234,6 +235,7 @@ function toUiMessage(item: ChatMessage): UiMessage {
     turnCheckpointId: fallbackCheckpointId ?? undefined,
     agentRunId: item.agent_run_id ?? undefined,
     runStatus: item.run_status ?? undefined,
+    createdAt: item.created_at,
   };
 }
 
@@ -1373,6 +1375,7 @@ export function useChatSession(
           id: crypto.randomUUID(),
           role: "user",
           content: text,
+          createdAt: new Date().toISOString(),
           ...(outgoingAttachments.length ? { attachments: outgoingAttachments } : {}),
         },
         placeholder,
@@ -1502,6 +1505,7 @@ export function useChatSession(
               id: result.message_id,
               role: "user",
               content: text,
+              createdAt: new Date().toISOString(),
             };
             const targetBubbleId = turnStartBubbleByUserMsgIdRef.current.get(
               result.message_id,
@@ -1560,6 +1564,7 @@ export function useChatSession(
           id: result.message_id,
           role: "user",
           content: text,
+          createdAt: new Date().toISOString(),
         };
         const streamingIndex = prev.findIndex((item) => item.streaming);
         if (streamingIndex === -1) return [...prev, record];

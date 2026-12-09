@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock3,
+  Copy,
   Crosshair,
   Database,
   FileCode2,
@@ -329,6 +330,8 @@ export const MessageRow = memo(function MessageRow({
 
   onEdit,
 
+  onRewind,
+
   onOpenFile,
 
   onOpenRun,
@@ -350,6 +353,8 @@ export const MessageRow = memo(function MessageRow({
 
   onEdit?: () => void;
 
+  onRewind?: () => void;
+
   onOpenFile?: (path: string) => void;
 
   onOpenRun?: (runId: string) => void;
@@ -363,7 +368,8 @@ export const MessageRow = memo(function MessageRow({
   canApprovePlan?: boolean;
 }) {
 
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const [userCopied, setUserCopied] = useState(false);
 
   const workSteps = useUiPrefs((state) => state.workSteps);
 
@@ -628,23 +634,24 @@ export const MessageRow = memo(function MessageRow({
   if (message.role === "user") {
     const hasAttachments = Boolean(message.attachments && message.attachments.length > 0);
     const hasContent = Boolean(message.content);
-    const editButton = onEdit ? (
-      <button
-        type="button"
-        onClick={onEdit}
-        title={t("chat.editMessage")}
-        aria-label={t("chat.editMessage")}
-        className="shrink-0 cursor-pointer rounded-md p-1 text-slate-500 opacity-0 transition hover:bg-[var(--surface-active)] hover:text-slate-100 group-hover:opacity-100 focus-visible:opacity-100"
-      >
-        <Pencil className="h-3.5 w-3.5" />
-      </button>
-    ) : null;
+    const timeLabel = (() => {
+      if (!message.createdAt) return null;
+      const ms = Date.parse(message.createdAt);
+      if (!Number.isFinite(ms)) return null;
+      const diffMin = Math.max(0, Math.floor((Date.now() - ms) / 60_000));
+      if (diffMin < 1) return locale === "zh" ? "刚刚" : "Just now";
+      if (diffMin < 60) return locale === "zh" ? `${diffMin} 分钟前` : `${diffMin}m ago`;
+      const diffHour = Math.floor(diffMin / 60);
+      if (diffHour < 24) return locale === "zh" ? `${diffHour} 小时前` : `${diffHour}h ago`;
+      const diffDay = Math.floor(diffHour / 24);
+      return locale === "zh" ? `${diffDay} 天前` : `${diffDay}d ago`;
+    })();
+    const showActionBar = Boolean(timeLabel || hasContent || onRewind || onEdit);
 
     return (
-      <div className="group flex flex-col items-end gap-2" data-testid="user-message">
+      <div className="group flex flex-col items-end gap-1.5" data-testid="user-message">
         {hasAttachments ? (
           <div className="flex w-full items-center justify-end gap-1.5">
-            {!hasContent ? editButton : null}
             <div className="flex max-w-[85%] flex-wrap items-center justify-end gap-2">
               {message.attachments!.map((att) => {
                 const imgSrc = att.preview_url || chatAttachmentSrc(att.url);
@@ -671,8 +678,7 @@ export const MessageRow = memo(function MessageRow({
         ) : null}
 
         {hasContent ? (
-          <div className="flex w-full items-center justify-end gap-1.5">
-            {editButton}
+          <div className="flex w-full items-center justify-end">
             <div
               data-testid="user-message-bubble"
               className="max-w-[85%] rounded-2xl border border-line/80 bg-[var(--surface-raised)] px-4 py-2.5 text-left shadow-[0_1px_3px_rgba(15,23,42,0.06)]"
@@ -681,6 +687,61 @@ export const MessageRow = memo(function MessageRow({
                 {message.content}
               </div>
             </div>
+          </div>
+        ) : null}
+
+        {showActionBar ? (
+          <div
+            data-testid="user-message-actions"
+            className="flex items-center justify-end gap-1.5 pr-1 text-micro text-slate-500"
+          >
+            {timeLabel ? (
+              <span title={message.createdAt} className="select-none tabular-nums">
+                {timeLabel}
+              </span>
+            ) : null}
+            {hasContent ? (
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(message.content).then(() => {
+                    setUserCopied(true);
+                    window.setTimeout(() => setUserCopied(false), 1500);
+                  });
+                }}
+                title={userCopied ? t("chat.copiedMessage") : t("chat.copyMessage")}
+                aria-label={t("chat.copyMessage")}
+                className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-slate-500 transition hover:bg-[var(--surface-active)] hover:text-slate-100"
+              >
+                {userCopied ? (
+                  <Check className="h-3 w-3 text-mint" />
+                ) : (
+                  <Copy className="h-3 w-3" />
+                )}
+              </button>
+            ) : null}
+            {onRewind ? (
+              <button
+                type="button"
+                onClick={onRewind}
+                title={t("chat.rewindToHere")}
+                aria-label={t("chat.rewindToHere")}
+                className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-slate-500 transition hover:bg-[var(--surface-active)] hover:text-slate-100"
+              >
+                <Undo2 className="h-3 w-3" />
+              </button>
+            ) : null}
+            {onEdit ? (
+              <button
+                type="button"
+                onClick={onEdit}
+                title={t("chat.editMessage")}
+                aria-label={t("chat.editMessage")}
+                className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-slate-500 transition hover:bg-[var(--surface-active)] hover:text-slate-100"
+              >
+                <Pencil className="h-3 w-3" />
+              </button>
+            ) : null}
           </div>
         ) : null}
 

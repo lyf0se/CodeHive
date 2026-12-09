@@ -26,7 +26,11 @@ from app.core.errors import AppError, ConflictError, NotFoundError
 from app.core.security import redact_secrets
 from app.models.chat import Conversation
 from app.models.workspace import Workspace
-from app.services.chat.persist import _conversation_for_workspace
+from app.services.chat.persist import (
+    _conversation_for_workspace,
+    _db_message_links,
+    _entry_db_message_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +158,19 @@ async def _load_store(
     )
 
 
+def _entry_is_tool_turn(entry: SessionEntry) -> bool:
+    """判断节点是否为仅发起工具调用、无可见回答正文的中间助手步。"""
+    if entry.kind != "message":
+        return False
+    raw_message = entry.payload.get("message")
+    if not isinstance(raw_message, dict):
+        return False
+    message = deserialize_message(raw_message)
+    if message.role != "assistant":
+        return False
+    return bool(message.tool_calls()) and not message.text_content().strip()
+
+
 async def conversation_tree(
     db: AsyncSession,
     workspace_id: uuid.UUID,
@@ -161,6 +178,7 @@ async def conversation_tree(
 ) -> dict[str, object]:
     """返回整棵会话树的扁平节点列表与当前活跃节点（单次读盘含 label 与 session_info）。"""
     store = await _load_store(db, workspace_id, conversation_id)
+    links = _db_message_links(store)
     nodes = []
     for entry in store.tree.entries:
         session_info: dict[str, str] | None = None
@@ -169,6 +187,9 @@ async def conversation_tree(
                 "title": str(entry.payload.get("title") or ""),
                 "description": str(entry.payload.get("description") or ""),
             }
+        message_id = _entry_db_message_id(entry)
+        if message_id is None and entry.kind == "message":
+            message_id = links.get(entry.id)
         nodes.append(
             {
                 "id": entry.id,
@@ -179,6 +200,8 @@ async def conversation_tree(
                 "created_at": entry.created_at,
                 "label": store.tree.label_for(entry),
                 "session_info": session_info,
+                "message_id": str(message_id) if message_id is not None else None,
+                "is_tool_turn": _entry_is_tool_turn(entry),
             }
         )
     return {"active_entry_id": store.tree.leaf_id, "nodes": nodes}

@@ -45,6 +45,7 @@ export function MessageList({
   onLoadEarlier,
   onCitation,
   onEdit,
+  onRewind,
   onRegenerate,
   onOpenFile,
   onOpenRun,
@@ -73,6 +74,7 @@ export function MessageList({
   onLoadEarlier?: () => void;
   onCitation: (citation: Citation) => void;
   onEdit: (message: UiMessage) => void;
+  onRewind?: (message: UiMessage) => void;
   onRegenerate: () => void;
   onOpenFile: (path: string) => void;
   onOpenRun: (runId: string) => void;
@@ -208,6 +210,15 @@ export function MessageList({
                   onEdit={
                     message.role === "user" && !pending
                       ? () => onEdit(message)
+                      : undefined
+                  }
+                  onRewind={
+                    message.role === "user" &&
+                    !pending &&
+                    onRewind &&
+                    conversationId &&
+                    !message.id.startsWith("local-")
+                      ? () => onRewind(message)
                       : undefined
                   }
                   onRegenerate={isLastAssistant ? onRegenerate : undefined}

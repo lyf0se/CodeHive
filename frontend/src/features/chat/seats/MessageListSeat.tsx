@@ -30,6 +30,7 @@ export function MessageListSeat({
   onLoadEarlier,
   onCitation,
   onEdit,
+  onRewind,
   onRegenerate,
   onOpenFile,
   onOpenRun,
@@ -61,6 +62,7 @@ export function MessageListSeat({
   onLoadEarlier?: () => void;
   onCitation: (citation: Citation) => void;
   onEdit: (message: UiMessage) => void;
+  onRewind?: (message: UiMessage) => void;
   onRegenerate: () => void;
   onOpenFile: (path: string) => void;
   onOpenRun: (runId: string) => void;
@@ -93,6 +95,7 @@ export function MessageListSeat({
         workspaceId={workspaceId}
         conversationId={conversationId}
         onEdit={onEdit}
+        onRewind={onRewind}
         onRegenerate={onRegenerate}
         onOpenFile={onOpenFile}
         onOpenRun={onOpenRun}
