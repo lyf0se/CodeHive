@@ -12,7 +12,7 @@ beforeEach(() => {
 });
 
 describe("AddMenu & 斜杠命令优化", () => {
-  it("斜杠菜单仅含 plan/goal/compact/export 与技能；加号菜单仅含 file/image/plan/goal", () => {
+  it("斜杠菜单仅含 plan/goal/compact/export 与技能，且不含其他冗余项", () => {
     const slashItems = getVisibleMenuItems(
       "slash",
       "",
@@ -25,14 +25,6 @@ describe("AddMenu & 斜杠命令优化", () => {
       "compact",
       "export",
       "ui-ux-pro-max",
-    ]);
-
-    const plusItems = getVisibleMenuItems("plus", "", [], (key) => key);
-    expect(plusItems.map((item) => item.name)).toEqual([
-      "file",
-      "image",
-      "plan",
-      "goal",
     ]);
   });
 

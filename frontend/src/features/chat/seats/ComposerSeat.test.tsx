@@ -843,8 +843,9 @@ describe("ComposerSeat", () => {
     const onAddImages = vi.fn();
     const onRemoveAttachment = vi.fn();
     const onSendPlain = vi.fn();
+    const setMenu = vi.fn();
 
-    const { rerender } = render(
+    const { rerender, container } = render(
       <ComposerSeat
         input=""
         composerRef={{ current: null }}
@@ -856,7 +857,7 @@ describe("ComposerSeat", () => {
         queued={[]}
         removeQueued={vi.fn()}
         menu={null}
-        setMenu={vi.fn()}
+        setMenu={setMenu}
         menuIndex={0}
         setMenuIndex={vi.fn()}
         menuListRef={{ current: null }}
@@ -887,52 +888,20 @@ describe("ComposerSeat", () => {
 
     expect(screen.queryByTestId("composer-upload-image-btn")).toBeNull();
 
-    // 验证 + 号触发器存在，且加号菜单包含「图片」选项
-    const addBtn = screen.getByRole("button", { name: "添加内容或执行指令" });
+    // 点击 + 号按钮应直接拉起文件选择器（不弹出菜单）
+    const addBtn = screen.getByRole("button", {
+      name: "上传图片（支持粘贴或拖拽 PNG/JPEG/WEBP/GIF）",
+    });
     expect(addBtn).toBeInTheDocument();
-    rerender(
-      <ComposerSeat
-        input=""
-        composerRef={{ current: null }}
-        onInputChange={vi.fn()}
-        pending={false}
-        hasIndex
-        hasConversation
-        sendBehavior="queue"
-        queued={[]}
-        removeQueued={vi.fn()}
-        menu={{ kind: "command", query: "", scope: "plus" }}
-        setMenu={vi.fn()}
-        menuIndex={0}
-        setMenuIndex={vi.fn()}
-        menuListRef={{ current: null }}
-        menuOptions={[]}
-        menuTotal={0}
-        addMenuSkills={[]}
-        onInsertCommand={vi.fn()}
-        onPickSkill={vi.fn()}
-        onPickFile={vi.fn()}
-        onOpenSkillDetail={vi.fn()}
-        onSend={onSendPlain}
-        onSendPlain={onSendPlain}
-        onInterject={vi.fn()}
-        onStop={vi.fn()}
-        promptDialog={null}
-        onPromptDialogChange={vi.fn()}
-        onSubmitPrompt={vi.fn()}
-        usedPct={0}
-        modelLabel="workbuddy/deepseek-v4.1-flash"
-        supportsVision={true}
-        attachments={[]}
-        onAddImages={onAddImages}
-        onRemoveAttachment={onRemoveAttachment}
-        onOpenContext={vi.fn()}
-        onOpenModelSettings={vi.fn()}
-      />,
-    );
-    expect(screen.getByText("图片")).toBeInTheDocument();
 
     const fileInput = screen.getByTestId("composer-image-input") as HTMLInputElement;
+    const clickSpy = vi.spyOn(fileInput, "click").mockImplementation(() => {});
+    await user.click(addBtn);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(setMenu).toHaveBeenCalledWith(null);
+    expect(container.querySelector("[data-command-menu]")).toBeNull();
+    clickSpy.mockRestore();
+
     const pngFile = new File(["fake-png"], "demo.png", { type: "image/png" });
     await user.upload(fileInput, pngFile);
     expect(onAddImages).toHaveBeenCalledTimes(1);

@@ -83,7 +83,7 @@ function thinkingLevelLabelKey(level: ThinkingLevel): string {
 export type ComposerMenu = {
   kind: "skill" | "file" | "command";
   query: string;
-  scope?: "plus" | "slash";
+  scope?: "slash";
 };
 
 /**
@@ -857,7 +857,7 @@ export function ComposerSeat({
           <AddMenu
             open
             query={menu.query}
-            scope={menu.scope ?? "slash"}
+            scope="slash"
             skills={addMenuSkills}
             selectedIndex={menuIndex}
             onClose={() => setMenu(null)}
@@ -1174,18 +1174,11 @@ export function ComposerSeat({
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <button
               type="button"
-              data-command-trigger
-              onClick={() => {
-                setMenu((current) =>
-                  current?.kind === "command"
-                    ? null
-                    : { kind: "command", query: "", scope: "plus" },
-                );
-                composerRef.current?.focus();
-              }}
-              title={t("chat.addMenu")}
-              aria-label={t("chat.addMenu")}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-[var(--surface-active)] hover:text-slate-200"
+              onClick={() => triggerUploadImage()}
+              disabled={!onAddImages}
+              title={t("chat.uploadImage")}
+              aria-label={t("chat.uploadImage")}
+              className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition hover:bg-[var(--surface-active)] hover:text-slate-200 disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Plus className="h-4 w-4" />
             </button>
