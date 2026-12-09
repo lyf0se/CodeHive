@@ -80,12 +80,7 @@ export function ApprovalModeControl({
         aria-label={t("chat.approvalMode")}
         title={t("chat.approvalMode")}
         onClick={() => setOpen((value) => !value)}
-        className={cn(
-          "flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-micro transition-colors duration-150",
-          mode === "full"
-            ? "border border-amber/40 bg-amber/10 text-amber hover:bg-amber/15"
-            : "text-slate-400 hover:bg-[var(--surface-active)] hover:text-slate-200",
-        )}
+        className="flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-micro text-slate-400 transition-colors duration-150 hover:bg-[var(--surface-active)] hover:text-slate-200"
       >
         <Icon className="h-3 w-3 shrink-0" />
         <span className="max-w-[92px] truncate">{t(current.labelKey)}</span>
@@ -104,7 +99,6 @@ export function ApprovalModeControl({
           {APPROVAL_MODES.map((item) => {
             const Meta = MODE_ICONS[item.value];
             const selected = item.value === mode;
-            const danger = item.value === "full";
             return (
               <button
                 key={item.value}
@@ -114,19 +108,9 @@ export function ApprovalModeControl({
                 onClick={() => choose(item.value)}
                 className="flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--surface-hover)]"
               >
-                <Meta
-                  className={cn(
-                    "mt-0.5 h-3.5 w-3.5 shrink-0",
-                    danger ? "text-amber" : "text-slate-500",
-                  )}
-                />
+                <Meta className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500" />
                 <span className="min-w-0 flex-1">
-                  <span
-                    className={cn(
-                      "block text-micro",
-                      danger ? "text-amber" : "text-slate-200",
-                    )}
-                  >
+                  <span className="block text-micro text-slate-200">
                     {t(item.labelKey)}
                   </span>
                   <span className="mt-0.5 block text-micro leading-snug text-slate-500">
@@ -134,12 +118,7 @@ export function ApprovalModeControl({
                   </span>
                 </span>
                 {selected ? (
-                  <Check
-                    className={cn(
-                      "mt-0.5 h-3.5 w-3.5 shrink-0",
-                      danger ? "text-amber" : "text-accent",
-                    )}
-                  />
+                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-300" />
                 ) : null}
               </button>
             );
