@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowLeft,
   Brain,
   Check,
   ChevronDown,
@@ -9,12 +10,10 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
-  Globe,
   KeyRound,
   Layers,
   Plus,
   RefreshCw,
-  RotateCcw,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -43,9 +42,8 @@ import { ModelDirectorySection } from "./ModelDirectorySection";
 import { OAuthLoginSection } from "./OAuthLoginSection";
 
 type Kind = "llm" | "embedding";
-type RoleTab = Kind | "web_fetch";
+type LlmView = "list" | "editor";
 
-const DEFAULT_WEB_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch";
 const REASONING_MODEL_RE =
   /(reasoner|deepseek-r1|\bo1\b|\bo3\b|\bo4\b|qwq|qwen3|claude-(?:3-7|3\.7|4|sonnet-4|opus-4|haiku-4)|gemini-2\.5|thinking|spark-x|kimi-k2|glm-(?:4\.7|5)|mimo-v2|ring-2)/i;
 
@@ -116,11 +114,6 @@ function providerAvatarTone(id: string): string {
   return "border-line-strong bg-[var(--surface-hover)] text-slate-300";
 }
 
-interface WebFetchDraft {
-  url: string;
-  apiKey: string;
-}
-
 interface RoleModelsDraft {
   subagent: string;
   compaction: string;
@@ -147,7 +140,7 @@ interface Draft {
   apiKey: string;
   temperature: string;
   maxTokens: string;
-  /** wire 协议：openai | responses | anthropic（仅 LLM 角色使用）。 */
+  /** wire 协议：openai | responses | anthropic 等（仅 LLM 角色使用）。 */
   protocol: string;
   /** 鉴权方式：api_key | oauth | none（仅 LLM 角色使用）。 */
   authType: LLMAuthType;
@@ -331,26 +324,69 @@ function localize(t: (key: string) => string, key: string, fallback: string): st
   return value === key ? fallback : value;
 }
 
+/** 统一的密钥输入与明文/掩码切换组件，避免各鉴权表单重复代码。 */
+function SecretInput({
+  label,
+  hint,
+  value,
+  placeholder,
+  showSecret,
+  onToggleShow,
+  showAriaLabel,
+  onChange,
+}: {
+  label: string;
+  hint?: string;
+  value: string;
+  placeholder: string;
+  showSecret: boolean;
+  onToggleShow: () => void;
+  showAriaLabel: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div>
+      <Label hint={hint}>{label}</Label>
+      <div className="relative">
+        <Input
+          type={showSecret ? "text" : "password"}
+          aria-label={label}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          placeholder={placeholder}
+          className="h-9 pr-9 font-mono text-ui"
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <button
+          type="button"
+          onClick={onToggleShow}
+          aria-label={showAriaLabel}
+          className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition-colors hover:text-slate-200"
+        >
+          {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /**
- * AI 模型与引擎配置工作台：
- * 顶部以 3 张一体化能力角色卡统领（对话大模型 / 代码向量 / 网页抓取），
- * 下方针对 LLM 呈现「套餐组合栈 + 4 分区引擎工作室」双栏结构。
+ * AI 模型与服务配置工作台：
+ * 顶部以 1 行精简分段切换「对话模型 / 向量模型」并携带上下文动作，
+ * 「对话模型」采用全宽主从式（方案总览列表 ↔ 全宽编辑视图 + 吸底保存栏），
+ * 消除旧版双窄栏挤压与嵌套卡片，并去除网页抓取设置页（后端已免费直连可用）。
  */
 export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
   const closeSettings = useSettingsStore((state) => state.closeSettings);
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const queryClient = useQueryClient();
   const [llm, setLlm] = useState<Draft | null>(null);
   const [embedding, setEmbedding] = useState<Draft | null>(null);
-  const [webFetch, setWebFetch] = useState<WebFetchDraft>({
-    url: DEFAULT_WEB_FETCH_URL,
-    apiKey: "",
-  });
-  const [showWebFetchKey, setShowWebFetchKey] = useState(false);
-  const webFetchInitializedRef = useRef(false);
   const [embeddingDirty, setEmbeddingDirty] = useState(false);
-  const [results, setResults] = useState<Partial<Record<RoleTab, AITestResult>>>({});
-  const [role, setRole] = useState<RoleTab>("llm");
+  const [results, setResults] = useState<Partial<Record<Kind, AITestResult>>>({});
+  const [role, setRole] = useState<Kind>("llm");
+  const [llmView, setLlmView] = useState<LlmView>("list");
 
   const config = useQuery({ queryKey: ["ai-config"], queryFn: api.aiConfig });
   const registryQuery = useQuery({
@@ -370,13 +406,6 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
     if (!config.data) return;
     setLlm((value) => value ?? draftFrom(config.data, "llm"));
     setEmbedding((value) => value ?? draftFrom(config.data, "embedding"));
-    if (!webFetchInitializedRef.current) {
-      webFetchInitializedRef.current = true;
-      setWebFetch({
-        url: config.data.web_fetch?.url || DEFAULT_WEB_FETCH_URL,
-        apiKey: "",
-      });
-    }
   }, [config.data]);
 
   const save = useMutation({
@@ -421,22 +450,17 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
           model: embedding.model,
           api_key: embedding.apiKey ? embedding.apiKey : undefined,
         },
-        web_fetch: {
-          url: webFetch.url.trim() || DEFAULT_WEB_FETCH_URL,
-          api_key: webFetch.apiKey ? webFetch.apiKey : undefined,
-        },
       });
     },
     onSuccess: (data) => {
       setLlm(draftFrom(data, "llm"));
       setEmbedding(draftFrom(data, "embedding"));
-      setWebFetch({
-        url: data.web_fetch?.url || DEFAULT_WEB_FETCH_URL,
-        apiKey: "",
-      });
       queryClient.setQueryData(["ai-config"], data);
       queryClient.invalidateQueries({ queryKey: ["ai-registry"] });
       queryClient.invalidateQueries({ queryKey: ["health"] });
+      if (role === "llm" && data.llm_profiles && data.llm_profiles.length > 0) {
+        setLlmView("list");
+      }
       toast.success(t("ai.saved"));
     },
     onError: (error: Error) => toast.error(t("ai.saveFailed"), { description: error.message }),
@@ -495,16 +519,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
   );
 
   const test = useMutation({
-    mutationFn: (kind: RoleTab) => {
-      if (kind === "web_fetch") {
-        return api.testAIConfig({
-          target: "web_fetch",
-          web_fetch: {
-            url: webFetch.url.trim() || DEFAULT_WEB_FETCH_URL,
-            api_key: webFetch.apiKey ? webFetch.apiKey : undefined,
-          },
-        });
-      }
+    mutationFn: (kind: Kind) => {
       const draft = kind === "llm" ? llm : embedding;
       if (!draft) throw new Error("not ready");
       const apiKey =
@@ -555,16 +570,15 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
   if (config.isLoading || !catalog || !llm || !embedding) {
     return (
       <section className="panel space-y-3 p-5">
-        <div className="skeleton h-5 w-40 rounded-md" />
-        <div className="grid gap-3 md:grid-cols-3">
-          <div className="skeleton h-20 rounded-lg" />
-          <div className="skeleton h-20 rounded-lg" />
-          <div className="skeleton h-20 rounded-lg" />
-        </div>
-        <div className="skeleton h-64 rounded-lg" />
+        <div className="skeleton h-9 w-64 rounded-lg" />
+        <div className="skeleton h-24 rounded-xl" />
+        <div className="skeleton h-56 rounded-xl" />
       </section>
     );
   }
+
+  const hasSavedProfiles = (catalog.llm_profiles?.length ?? 0) > 0;
+  const effectiveLlmView: LlmView = hasSavedProfiles ? llmView : "editor";
 
   const applyProvider = (kind: Kind, providerId: string) => {
     const preset = providerOf(catalog, kind, providerId);
@@ -642,6 +656,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
 
   const handleStartAddPlan = () => {
     setRole("llm");
+    setLlmView("editor");
     const existingProviders = new Set((catalog.llm_profiles ?? []).map((p) => p.provider));
     const candidatePreset =
       catalog.catalog.llm.find((p) => !p.custom && !existingProviders.has(p.id)) ??
@@ -683,6 +698,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
 
   const handleStartImportEnvGroup = (group: RegisteredProviderGroupView) => {
     setRole("llm");
+    setLlmView("editor");
     const firstModel = group.models[0]?.model_id ?? "";
     const modelIds = dedupeModels(
       firstModel,
@@ -692,7 +708,9 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
       profileId: `plan-${group.provider}-${Date.now().toString(36).slice(-4)}`,
       profileName: group.name,
       isNewProfile: true,
-      customMode: !providerOf(catalog, "llm", group.provider) || Boolean(providerOf(catalog, "llm", group.provider)?.custom),
+      customMode:
+        !providerOf(catalog, "llm", group.provider) ||
+        Boolean(providerOf(catalog, "llm", group.provider)?.custom),
       savedKeySet: false,
       savedKeyHint: null,
       provider: group.provider,
@@ -712,651 +730,604 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
     setResults((prev) => ({ ...prev, llm: undefined }));
   };
 
-  // 保存 / 取消操作组，统一放入底部操作条右侧。
-  const formActions = (
-    <>
-      <Button variant="secondary" size="sm" className="text-ui" onClick={() => closeSettings()}>
-        {t("common.cancel")}
-      </Button>
-      <Button
-        variant="primary"
-        size="sm"
-        className="text-ui"
-        onClick={() => save.mutate()}
-        loading={save.isPending}
-      >
-        <Check className="h-3.5 w-3.5" />
-        {t("ai.save")}
-      </Button>
-    </>
-  );
+  const handleBackToList = () => {
+    setLlm(draftFrom(catalog, "llm"));
+    setResults((prev) => ({ ...prev, llm: undefined }));
+    setLlmView("list");
+  };
 
   const llmPreset = providerOf(catalog, "llm", llm.provider);
-  const embeddingPreset = providerOf(catalog, "embedding", embedding.provider);
+  const envGroups = (registryQuery.data?.groups ?? []).filter((g) => g.source === "env");
+  const backLabel = locale === "en" ? "Back to plans" : "返回方案列表";
 
-  const roleCards: {
-    kind: RoleTab;
+  const tabs: {
+    kind: Kind;
     label: string;
-    subtitle: string;
     detail: string;
-    custom: boolean;
     ok: boolean;
     icon: typeof Cpu;
   }[] = [
     {
       kind: "llm",
       label: t("ai.llm"),
-      subtitle: localize(t, `prov.${llm.provider}.label`, llmPreset?.label ?? llm.provider),
       detail: llm.model || "—",
-      custom: llmPreset?.custom ?? false,
       ok: Boolean(catalog.llm.configured),
       icon: Cpu,
     },
     {
       kind: "embedding",
       label: t("ai.embedding"),
-      subtitle: localize(
-        t,
-        `prov.${embedding.provider}.label`,
-        embeddingPreset?.label ?? embedding.provider,
-      ),
-      detail: `${embedding.model || "—"} · ${catalog.embedding.dim}d`,
-      custom: embeddingPreset?.custom ?? false,
+      detail: embedding.model || "—",
       ok: Boolean(catalog.embedding.configured),
       icon: Database,
     },
-    {
-      kind: "web_fetch",
-      label: t("ai.webFetch"),
-      subtitle: "DeepSeek Fetch API",
-      detail: webFetch.url.trim() || DEFAULT_WEB_FETCH_URL,
-      custom: (webFetch.url.trim() || DEFAULT_WEB_FETCH_URL) !== DEFAULT_WEB_FETCH_URL,
-      ok: Boolean(catalog.web_fetch?.configured),
-      icon: Globe,
-    },
   ];
 
-  /** 删除或复位自定义供应商配置。 */
-  const onDeleteCustom = (kind: RoleTab) => {
-    if (kind === "web_fetch") {
-      setWebFetch((prev) => ({ ...prev, url: DEFAULT_WEB_FETCH_URL }));
-      return;
-    }
-    const preset = catalog.catalog[kind].find((provider) => !provider.custom);
-    if (preset) applyProvider(kind, preset.id);
+  const renderActionBar = (kind: Kind) => {
+    const result = results[kind];
+    const testing = test.isPending && test.variables === kind;
+    const onCancel = kind === "llm" && hasSavedProfiles ? handleBackToList : () => closeSettings();
+    return (
+      <div className="mt-3 flex shrink-0 flex-wrap items-center gap-2 border-t border-line pt-3">
+        <Button
+          size="sm"
+          variant="secondary"
+          className="text-ui"
+          onClick={() => test.mutate(kind)}
+          loading={testing}
+        >
+          <Wifi className="h-3.5 w-3.5" />
+          {testing ? t("ai.testing") : t("ai.test")}
+        </Button>
+        {result ? (
+          <span
+            className={cn(
+              "inline-flex min-w-0 max-w-full items-center gap-1.5 truncate rounded-md border px-2.5 py-1 font-mono text-meta",
+              result.ok
+                ? "border-mint/30 bg-mint/10 text-mint"
+                : "border-rose/30 bg-rose/10 text-rose",
+            )}
+            title={result.detail}
+          >
+            {result.ok ? (
+              <Check className="h-3 w-3 shrink-0" />
+            ) : (
+              <X className="h-3 w-3 shrink-0" />
+            )}
+            <span className="truncate">
+              {result.ok
+                ? t("ai.testOk", { ms: result.latency_ms, detail: result.detail })
+                : `${t("ai.testFailed")} · ${result.detail}`}
+            </span>
+          </span>
+        ) : null}
+        <span className="ml-auto flex items-center gap-2">
+          <Button variant="secondary" size="sm" className="text-ui" onClick={onCancel}>
+            {t("common.cancel")}
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            className="text-ui"
+            onClick={() => save.mutate()}
+            loading={save.isPending}
+          >
+            <Check className="h-3.5 w-3.5" />
+            {t("ai.save")}
+          </Button>
+        </span>
+      </div>
+    );
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4">
-      {/* 3 张能力角色卡：切换「对话模型 / 向量模型 / 网页抓取」。固定在顶部，不随内容滚动 */}
-      <section className="shrink-0">
-        <div className="grid gap-2.5 md:grid-cols-3">
-          {roleCards.map((item) => {
+    <div className="flex h-full min-h-0 flex-col gap-3.5">
+      {/* 顶部单行分段导航 + 上下文操作区（释放完整主空间给配置内容） */}
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-line pb-3">
+        <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-line bg-[var(--surface-sunken)] p-1">
+          {tabs.map((item) => {
             const active = role === item.kind;
             const Icon = item.icon;
             return (
-              <div key={item.kind} className="relative">
-                <button
-                  type="button"
-                  onClick={() => setRole(item.kind)}
-                  aria-label={item.label}
-                  aria-pressed={active}
+              <button
+                key={item.kind}
+                type="button"
+                onClick={() => setRole(item.kind)}
+                aria-label={item.label}
+                aria-pressed={active}
+                className={cn(
+                  "flex cursor-pointer items-center gap-2 rounded-lg px-3 py-1.5 text-left transition-colors duration-150",
+                  active
+                    ? "bg-[var(--surface-raised)] text-slate-100 shadow-xs"
+                    : "text-slate-400 hover:bg-[var(--surface-hover)] hover:text-slate-200",
+                )}
+              >
+                <Icon className={cn("h-3.5 w-3.5 shrink-0", active ? "text-accent" : "text-slate-500")} />
+                <span className="text-ui font-medium">{item.label}</span>
+                <span
                   className={cn(
-                    "group relative flex h-full w-full cursor-pointer flex-col items-start rounded-lg border p-3.5 text-left transition-[color,background-color,border-color,transform,opacity] duration-150",
-                    active
-                      ? "border-accent/55 bg-accent/[0.08] shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
-                      : "border-line bg-[var(--surface-sunken)] hover:border-line-strong hover:bg-[var(--surface-hover)]",
+                    "hidden max-w-[160px] truncate rounded border border-line/70 bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-micro sm:inline-block",
+                    active ? "text-slate-300" : "text-slate-500",
                   )}
                 >
-                  {active ? (
-                    <span
-                      aria-hidden="true"
-                      className="absolute inset-x-3 top-0 h-[2px] rounded-b-full bg-accent"
+                  {item.detail}
+                </span>
+                <span
+                  className={cn(
+                    "h-1.5 w-1.5 shrink-0 rounded-full",
+                    item.ok ? "bg-mint" : "bg-amber",
+                  )}
+                  title={item.ok ? t("common.configured") : t("common.notConfigured")}
+                />
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {role === "llm" ? (
+            effectiveLlmView === "list" ? (
+              <Button
+                variant="primary"
+                size="sm"
+                className="h-8 px-3 text-meta"
+                data-testid="add-llm-plan-btn"
+                onClick={handleStartAddPlan}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {t("ai.addPlan")}
+              </Button>
+            ) : hasSavedProfiles ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="h-8 px-3 text-meta"
+                data-testid="llm-back-to-list-btn"
+                onClick={handleBackToList}
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                {backLabel}
+              </Button>
+            ) : null
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-[var(--surface-sunken)] px-2.5 py-1 font-mono text-micro text-slate-400">
+              <Database className="h-3 w-3 text-accent" />
+              {t("ai.dims", { dim: catalog.embedding.dim })}
+            </span>
+          )}
+        </div>
+      </header>
+
+      {/* 主工作区 */}
+      <div data-testid="ai-role-workspace" className="min-h-0 flex-1">
+        {role === "llm" ? (
+          effectiveLlmView === "list" ? (
+            <LlmPlanListView
+              catalog={catalog}
+              envGroups={envGroups}
+              hiddenPickerSet={hiddenPickerSet}
+              registryGroups={registryQuery.data?.groups}
+              switching={switchPlan.isPending}
+              deleting={deletePlan.isPending}
+              togglingPicker={togglePickerVisibility.isPending}
+              onUsePlan={(prof) => switchPlan.mutate(prof)}
+              onEditPlan={(prof) => {
+                setLlm(draftFromProfile(catalog, prof));
+                setResults((prev) => ({ ...prev, llm: undefined }));
+                setLlmView("editor");
+              }}
+              onDeletePlan={(profileId) => deletePlan.mutate(profileId)}
+              onTogglePicker={(body) => togglePickerVisibility.mutate(body)}
+              onImportEnvGroup={handleStartImportEnvGroup}
+            />
+          ) : (
+            <div data-testid="llm-editor-view" className="flex h-full min-h-0 flex-col">
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1">
+                <ProviderCard
+                  kind="llm"
+                  title={t("ai.llm")}
+                  draft={llm}
+                  preset={llmPreset}
+                  providers={catalog.catalog.llm}
+                  onChange={setLlm}
+                  onProvider={(id) => applyProvider("llm", id)}
+                  registryGroups={registryQuery.data?.groups}
+                  keySet={
+                    llm.isNewProfile
+                      ? false
+                      : (llm.savedKeySet ?? catalog.llm.api_key_set)
+                  }
+                  keyHint={
+                    llm.isNewProfile
+                      ? null
+                      : (llm.savedKeyHint !== undefined
+                          ? llm.savedKeyHint
+                          : catalog.llm.api_key_hint)
+                  }
+                >
+                  {llmPreset ? (
+                    <ModelDirectorySection
+                      embedded
+                      provider={llmPreset}
+                      baseUrl={llm.baseUrl}
+                      apiKey={llm.apiKey}
+                      profileId={llm.profileId}
+                      protocol={llm.protocol}
+                      authType={llm.authType}
+                      activeModel={llm.model}
+                      onPickActive={(modelId) =>
+                        setLlm({
+                          ...llm,
+                          model: modelId,
+                          models: dedupeModels(modelId, llm.models),
+                          ...(isReasoningModelId(modelId)
+                            ? {}
+                            : { thinkingLevel: "off" as ThinkingLevel, thinkingLevelDirty: true }),
+                        })
+                      }
                     />
                   ) : null}
-                  <div className="flex w-full items-center gap-2">
-                    <span
-                      className={cn(
-                        "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors",
-                        active
-                          ? "border-accent/35 bg-accent/15 text-accent"
-                          : "border-line bg-[var(--surface-sunken)] text-slate-400 group-hover:text-slate-200",
-                      )}
-                    >
-                      <Icon className="h-3.5 w-3.5" />
+                </ProviderCard>
+              </div>
+              {renderActionBar("llm")}
+            </div>
+          )
+        ) : (
+          <div className="flex h-full min-h-0 flex-col">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain pr-1">
+              <ProviderCard
+                kind="embedding"
+                title={t("ai.embedding")}
+                draft={embedding}
+                preset={providerOf(catalog, "embedding", embedding.provider)}
+                providers={catalog.catalog.embedding}
+                onChange={(value) => {
+                  setEmbedding(value);
+                  setEmbeddingDirty(true);
+                }}
+                onProvider={(id) => applyProvider("embedding", id)}
+                keySet={catalog.embedding.api_key_set}
+                keyHint={catalog.embedding.api_key_hint}
+                extra={
+                  <div className="flex items-center gap-2 rounded-lg border border-line bg-[var(--surface-sunken)] px-3 py-2 text-meta text-slate-400">
+                    <Database className="h-3.5 w-3.5 shrink-0 text-accent" />
+                    <span className="font-mono text-slate-200">
+                      {t("ai.dims", { dim: catalog.embedding.dim })}
                     </span>
-                    <span className="min-w-0 flex-1 truncate text-ui font-semibold text-slate-100">
-                      {item.label}
-                    </span>
+                  </div>
+                }
+              />
+            </div>
+
+            {embeddingDirty && workspaceId ? (
+              <div className="panel mt-3 flex shrink-0 items-center justify-between gap-3 px-4 py-2.5">
+                <span className="text-meta text-slate-300">
+                  向量引擎已更改，建议重建代码索引以保持检索一致
+                </span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => reindex.mutate()}
+                  loading={reindex.isPending}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  {t("ai.reindex")}
+                </Button>
+              </div>
+            ) : null}
+
+            {renderActionBar("embedding")}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 对话模型方案总览视图：全宽卡片式展示已配置方案与环境变量自动发现。 */
+function LlmPlanListView({
+  catalog,
+  envGroups,
+  hiddenPickerSet,
+  registryGroups,
+  switching,
+  deleting,
+  togglingPicker,
+  onUsePlan,
+  onEditPlan,
+  onDeletePlan,
+  onTogglePicker,
+  onImportEnvGroup,
+}: {
+  catalog: AIConfig;
+  envGroups: RegisteredProviderGroupView[];
+  hiddenPickerSet: Set<string>;
+  registryGroups?: RegisteredProviderGroupView[];
+  switching: boolean;
+  deleting: boolean;
+  togglingPicker: boolean;
+  onUsePlan: (prof: LLMProfileView) => void;
+  onEditPlan: (prof: LLMProfileView) => void;
+  onDeletePlan: (profileId: string) => void;
+  onTogglePicker: (body: { profile_id: string; model_id?: string | null; visible: boolean }) => void;
+  onImportEnvGroup: (group: RegisteredProviderGroupView) => void;
+}) {
+  const { t, locale } = useI18n();
+  const profiles = catalog.llm_profiles ?? [];
+
+  return (
+    <div
+      data-testid="llm-plan-list"
+      className="h-full space-y-5 overflow-y-auto overscroll-contain pb-4 pr-1"
+    >
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-ui font-semibold text-slate-100">{t("ai.plansTitle")}</span>
+            <span className="rounded-md border border-line bg-[var(--surface-sunken)] px-2 py-0.5 font-mono text-micro text-slate-400">
+              {t("ai.planCount", { count: profiles.length })}
+            </span>
+          </div>
+          <span className="text-micro text-slate-500">
+            {locale === "en"
+              ? "Click a model pill to switch active model; click the eye icon to toggle chat picker visibility."
+              : "点击模型即可切换当前对话默认模型；点击右侧眼睛可控制是否在聊天选择框显示"}
+          </span>
+        </div>
+
+        <div className="space-y-2.5">
+          {profiles.map((prof) => {
+            const profModels =
+              prof.models && prof.models.length > 0 ? prof.models : [prof.model];
+            const profThinking = normalizeThinkingLevel(prof.thinking_level);
+            const preset = catalog.catalog.llm.find((item) => item.id === prof.provider);
+            const providerLabel = localize(
+              t,
+              `prov.${prof.provider}.label`,
+              preset?.label ?? prof.provider,
+            );
+            return (
+              <div
+                key={prof.id}
+                data-testid={`llm-plan-row-${prof.id}`}
+                className={cn(
+                  "rounded-xl border px-4 py-3.5 transition-colors",
+                  prof.active
+                    ? "border-accent/45 bg-accent/[0.04]"
+                    : "border-line bg-[var(--surface-sunken)] hover:border-line-strong",
+                )}
+              >
+                {/* 顶行：方案状态、标题、元信息与操作按钮 */}
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <span
                       className={cn(
                         "h-2 w-2 shrink-0 rounded-full",
-                        item.ok ? "bg-mint" : "bg-amber",
-                        item.custom && "mr-6",
+                        prof.configured ? "bg-mint" : "bg-amber",
                       )}
-                      title={item.ok ? t("common.configured") : t("common.notConfigured")}
+                      title={prof.configured ? t("common.configured") : t("common.notConfigured")}
                     />
-                  </div>
-                  <div className="mt-2.5 flex w-full items-center gap-1.5">
-                    <span className="truncate text-meta font-medium text-slate-300">
-                      {item.subtitle}
+                    <span className="text-[14px] font-semibold text-slate-100">{prof.name}</span>
+                    {prof.active ? (
+                      <span className="rounded-md border border-accent/35 bg-accent/15 px-2 py-0.5 font-mono text-micro font-medium text-accent-soft">
+                        {t("ai.planActive")}
+                      </span>
+                    ) : null}
+                    <span className="rounded border border-line bg-[var(--surface-raised)] px-1.5 py-0.5 font-mono text-micro text-slate-400">
+                      {providerLabel}
                     </span>
-                    {item.custom ? (
-                      <span className="shrink-0 rounded border border-line bg-[var(--surface-hover)] px-1 py-0.5 font-mono text-micro text-slate-400">
-                        {t("ai.customTag")}
+                    <span className="rounded border border-line bg-[var(--surface-raised)] px-1.5 py-0.5 font-mono text-micro text-slate-400">
+                      {prof.protocol || "openai"}
+                    </span>
+                    {profThinking !== "off" ? (
+                      <span className="inline-flex items-center gap-1 rounded border border-line bg-[var(--surface-raised)] px-1.5 py-0.5 font-mono text-micro text-slate-300">
+                        <Brain className="h-3 w-3 text-accent" />
+                        {t(thinkingLabelKey(profThinking))}
+                      </span>
+                    ) : null}
+                    {prof.api_key_hint ? (
+                      <span className="font-mono text-micro text-slate-500">
+                        {prof.api_key_hint}
                       </span>
                     ) : null}
                   </div>
-                  <div className="mt-0.5 w-full truncate font-mono text-micro text-slate-500">
-                    {item.detail}
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {!prof.active ? (
+                      <button
+                        type="button"
+                        data-testid={`use-plan-${prof.id}`}
+                        onClick={() => onUsePlan(prof)}
+                        disabled={switching}
+                        className="cursor-pointer rounded-lg border border-accent/40 bg-accent/10 px-2.5 py-1 text-meta font-medium text-accent transition-colors hover:bg-accent/20 disabled:opacity-50"
+                      >
+                        {t("ai.planUse")}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      data-testid={`edit-plan-${prof.id}`}
+                      onClick={() => onEditPlan(prof)}
+                      className="cursor-pointer rounded-lg border border-line bg-[var(--surface-raised)] px-2.5 py-1 text-meta text-slate-200 transition-colors hover:border-line-strong hover:bg-[var(--surface-hover)]"
+                    >
+                      {t("common.edit")}
+                    </button>
+                    {profiles.length > 1 && !prof.active ? (
+                      <button
+                        type="button"
+                        data-testid={`delete-plan-${prof.id}`}
+                        onClick={() => onDeletePlan(prof.id)}
+                        disabled={deleting}
+                        className="cursor-pointer rounded-lg px-2.5 py-1 text-meta text-rose/85 transition-colors hover:bg-rose/10 hover:text-rose disabled:opacity-50"
+                      >
+                        {t("common.delete")}
+                      </button>
+                    ) : null}
                   </div>
-                </button>
-                {item.custom ? (
-                  <button
-                    type="button"
-                    onClick={() => onDeleteCustom(item.kind)}
-                    title={t("common.delete")}
-                    aria-label={`${t("common.delete")} ${item.label}`}
-                    className="absolute right-2.5 top-2.5 cursor-pointer rounded-md p-1 text-slate-500 transition-colors duration-150 hover:bg-rose/10 hover:text-rose"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                  </button>
-                ) : null}
+                </div>
+
+                {/* 下行：全宽展示完整模型列表，不再强行截断 */}
+                <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line/60 pt-2.5">
+                  {profModels.map((mId) => {
+                    const regGroup = registryGroups?.find((g) => g.profile_id === prof.id);
+                    const regModel = regGroup?.models.find((m) => m.model_id === mId);
+                    const isHidden =
+                      regModel?.visible_in_picker === false ||
+                      hiddenPickerSet.has(`${prof.id}::${mId}`) ||
+                      hiddenPickerSet.has(`${prof.id}::*`);
+                    const modelIsReasoning =
+                      regModel?.is_reasoning ?? isReasoningModelId(mId);
+                    const isCurrentPrimary = prof.active && mId === catalog.llm.model;
+                    return (
+                      <span
+                        key={mId}
+                        className={cn(
+                          "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-meta transition-colors",
+                          isHidden && "opacity-55",
+                          isCurrentPrimary
+                            ? "border-accent/50 bg-accent/15 font-medium text-accent-soft"
+                            : "border-line bg-[var(--surface-raised)] text-slate-300 hover:border-line-strong",
+                        )}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onUsePlan({ ...prof, model: mId })}
+                          disabled={switching || isCurrentPrimary}
+                          title={isCurrentPrimary ? t("ai.planActive") : t("ai.dirUseAsChat")}
+                          className={cn(
+                            "inline-flex items-center gap-1.5 text-left",
+                            isCurrentPrimary ? "cursor-default" : "cursor-pointer",
+                          )}
+                        >
+                          <span className={cn(isHidden && "line-through")}>{mId}</span>
+                          {modelIsReasoning ? (
+                            <Brain className="h-3 w-3 shrink-0 text-accent/80" />
+                          ) : null}
+                          {isCurrentPrimary ? <Check className="h-3 w-3 shrink-0 text-accent" /> : null}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`toggle-model-visible-${prof.id}-${mId}`}
+                          disabled={togglingPicker}
+                          onClick={() =>
+                            onTogglePicker({
+                              profile_id: prof.id,
+                              model_id: mId,
+                              visible: isHidden,
+                            })
+                          }
+                          title={
+                            isHidden ? t("ai.modelHiddenInChat") : t("ai.modelVisibleInChat")
+                          }
+                          className={cn(
+                            "cursor-pointer rounded p-0.5 transition-colors hover:text-accent disabled:opacity-50",
+                            isHidden ? "text-amber" : "text-slate-500",
+                          )}
+                        >
+                          {isHidden ? (
+                            <EyeOff className="h-3 w-3" />
+                          ) : (
+                            <Eye className="h-3 w-3" />
+                          )}
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
               </div>
             );
           })}
         </div>
       </section>
 
-      {/* 角色工作区：占满剩余高度，自身不滚动 */}
-      <div className="min-h-0 flex-1">
-        {role === "llm" ? (
-          <div className="grid h-full min-h-0 gap-6 lg:grid-cols-[240px_minmax(0,1fr)]">
-            {/*
-              左栏：套餐组合栈 + 环境变量发现。
-              独立滚动：滚动右侧表单时左侧套餐列表始终可见，随时切换套餐。
-              不套卡片，视觉权重低于右栏。
-            */}
-            <aside
-              data-testid="llm-workbench-sidebar"
-              className="min-h-0 space-y-3 overflow-y-auto overscroll-contain pb-4 lg:pr-1"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-ui font-semibold text-slate-100">
-                      {t("ai.plansTitle")}
-                    </span>
-                    <span className="shrink-0 rounded-md border border-line bg-[var(--surface-hover)] px-1.5 py-0.5 font-mono text-micro text-slate-400">
-                      {t("ai.planCount", { count: catalog.llm_profiles?.length ?? 0 })}
-                    </span>
-                  </div>
-                </div>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  className="h-7 shrink-0 px-2.5 text-meta"
-                  data-testid="add-llm-plan-btn"
-                  onClick={handleStartAddPlan}
+      {envGroups.length > 0 ? (
+        <section
+          data-testid="env-discovered-providers"
+          className="space-y-2.5 border-t border-line/70 pt-4"
+        >
+          <div className="mono-label text-micro">{t("ai.envDiscoveredTitle")}</div>
+          <div className="space-y-2">
+            {envGroups.map((group) => {
+              const groupHidden =
+                Boolean(group.hidden_in_picker) ||
+                hiddenPickerSet.has(`${group.profile_id}::*`);
+              return (
+                <div
+                  key={group.profile_id}
+                  className={cn(
+                    "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-mint/35 bg-mint/[0.03] px-4 py-2.5",
+                    groupHidden && "opacity-60",
+                  )}
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                  {t("ai.addPlan")}
-                </Button>
-              </div>
-
-              {catalog.llm_profiles && catalog.llm_profiles.length > 0 ? (
-                <div className="space-y-2">
-                  {catalog.llm_profiles.map((prof) => {
-                    const isEditing = !llm.isNewProfile && llm.profileId === prof.id;
-                    const profModels =
-                      prof.models && prof.models.length > 0 ? prof.models : [prof.model];
-                    const profThinking = normalizeThinkingLevel(prof.thinking_level);
-                    return (
-                      <div
-                        key={prof.id}
-                        data-testid={`llm-plan-row-${prof.id}`}
-                        className={cn(
-                          "relative overflow-hidden rounded-lg border px-3 py-2.5 transition-colors",
-                          isEditing
-                            ? "border-accent/55 bg-accent/[0.07]"
-                            : prof.active
-                              ? "border-mint/35 bg-mint/[0.03]"
-                              : "border-line bg-[var(--surface-sunken)] hover:border-line-strong",
-                        )}
-                      >
-                        {isEditing ? (
-                          <span
-                            aria-hidden="true"
-                            className="absolute inset-y-2 left-0 w-0.5 rounded-r-full bg-accent"
-                          />
-                        ) : null}
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={cn(
-                              "h-2 w-2 shrink-0 rounded-full",
-                              prof.configured ? "bg-mint" : "bg-amber",
-                            )}
-                            title={prof.configured ? t("common.configured") : t("common.notConfigured")}
-                          />
-                          <span className="min-w-0 flex-1 truncate text-ui font-semibold text-slate-100">
-                            {prof.name}
-                          </span>
-                          {prof.active ? (
-                            <span className="shrink-0 rounded-md border border-accent/35 bg-accent/15 px-1.5 py-0.5 font-mono text-micro font-medium text-accent-soft">
-                              {t("ai.planActive")}
-                            </span>
-                          ) : null}
-                        </div>
-
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1 font-mono text-micro text-slate-400">
-                          <span className="rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5">
-                            {prof.protocol || "openai"}
-                          </span>
-                          <span className="rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5">
-                            {t("ai.modelsCount", { count: profModels.length })}
-                          </span>
-                          {profThinking !== "off" ? (
-                            <span className="inline-flex items-center gap-0.5 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 text-slate-400">
-                              <Brain className="h-2.5 w-2.5" />
-                              {t(thinkingLabelKey(profThinking))}
-                            </span>
-                          ) : null}
-                          {prof.api_key_hint ? (
-                            <span className="ml-auto truncate text-slate-500">
-                              {prof.api_key_hint}
-                            </span>
-                          ) : null}
-                        </div>
-
-                        <div className="mt-2 flex flex-wrap items-center gap-1">
-                          {profModels.map((mId) => {
-                            const regGroup = registryQuery.data?.groups.find(
-                              (g) => g.profile_id === prof.id,
-                            );
-                            const regModel = regGroup?.models.find((m) => m.model_id === mId);
-                            const isHidden =
-                              regModel?.visible_in_picker === false ||
-                              hiddenPickerSet.has(`${prof.id}::${mId}`) ||
-                              hiddenPickerSet.has(`${prof.id}::*`);
-                            const modelIsReasoning =
-                              regModel?.is_reasoning ?? isReasoningModelId(mId);
-                            return (
-                              <span
-                                key={mId}
-                                className={cn(
-                                  "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-micro",
-                                  isHidden && "opacity-50",
-                                  prof.active && mId === catalog.llm.model
-                                    ? "border-accent/40 bg-accent/12 text-accent-soft"
-                                    : "border-line/80 bg-[var(--surface-sunken)] text-slate-400",
-                                )}
-                              >
-                                <span className={cn("max-w-[132px] truncate", isHidden && "line-through")}>
-                                  {mId}
-                                </span>
-                                {modelIsReasoning ? (
-                                  <Brain className="h-2.5 w-2.5 shrink-0 text-accent/80" />
-                                ) : null}
-                                <button
-                                  type="button"
-                                  data-testid={`toggle-model-visible-${prof.id}-${mId}`}
-                                  disabled={togglePickerVisibility.isPending}
-                                  onClick={() =>
-                                    togglePickerVisibility.mutate({
-                                      profile_id: prof.id,
-                                      model_id: mId,
-                                      visible: isHidden,
-                                    })
-                                  }
-                                  title={
-                                    isHidden
-                                      ? t("ai.modelHiddenInChat")
-                                      : t("ai.modelVisibleInChat")
-                                  }
-                                  className={cn(
-                                    "cursor-pointer rounded p-0.5 transition-colors hover:text-accent disabled:opacity-50",
-                                    isHidden ? "text-amber" : "text-slate-500",
-                                  )}
-                                >
-                                  {isHidden ? (
-                                    <EyeOff className="h-2.5 w-2.5" />
-                                  ) : (
-                                    <Eye className="h-2.5 w-2.5" />
-                                  )}
-                                </button>
-                              </span>
-                            );
-                          })}
-                        </div>
-
-                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-line/60 pt-2">
-                          {!prof.active ? (
-                            <button
-                              type="button"
-                              data-testid={`use-plan-${prof.id}`}
-                              onClick={() => switchPlan.mutate(prof)}
-                              disabled={switchPlan.isPending}
-                              className="cursor-pointer rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 text-meta font-medium text-accent transition-colors hover:bg-accent/20"
-                            >
-                              {t("ai.planUse")}
-                            </button>
-                          ) : null}
-                          <button
-                            type="button"
-                            data-testid={`edit-plan-${prof.id}`}
-                            onClick={() => {
-                              setLlm(draftFromProfile(catalog, prof));
-                              setResults((prev) => ({ ...prev, llm: undefined }));
-                            }}
-                            className={cn(
-                              "cursor-pointer rounded-md border px-2 py-0.5 text-meta transition-colors",
-                              isEditing
-                                ? "border-accent/50 bg-accent/15 text-accent-soft"
-                                : "border-line bg-[var(--surface-hover)] text-slate-300 hover:border-line-strong hover:text-slate-100",
-                            )}
-                          >
-                            {t("common.edit")}
-                          </button>
-                          {catalog.llm_profiles!.length > 1 && !prof.active ? (
-                            <button
-                              type="button"
-                              data-testid={`delete-plan-${prof.id}`}
-                              onClick={() => deletePlan.mutate(prof.id)}
-                              disabled={deletePlan.isPending}
-                              className="ml-auto cursor-pointer rounded-md px-1.5 py-0.5 text-meta text-rose/80 transition-colors hover:bg-rose/10 hover:text-rose"
-                            >
-                              {t("common.delete")}
-                            </button>
-                          ) : null}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : null}
-
-              {(() => {
-                const envGroups = (registryQuery.data?.groups ?? []).filter(
-                  (g) => g.source === "env",
-                );
-                if (envGroups.length === 0) return null;
-                return (
-                  <div
-                    data-testid="env-discovered-providers"
-                    className="space-y-2 border-t border-line/70 pt-3"
-                  >
-                    <div className="mono-label text-micro">
-                      {t("ai.envDiscoveredTitle")}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="h-2 w-2 shrink-0 rounded-full bg-mint" />
+                      <span className="text-ui font-medium text-slate-200">{group.name}</span>
+                      <span className="rounded border border-mint/30 bg-mint/10 px-1.5 py-0.5 font-mono text-micro text-mint">
+                        {t("ai.envSourceBadge")}
+                      </span>
+                      <span className="truncate font-mono text-micro text-slate-400">
+                        {group.models.map((m) => m.model_id).slice(0, 4).join(" · ")}
+                      </span>
                     </div>
-                    {envGroups.map((group) => {
-                      const groupHidden =
-                        Boolean(group.hidden_in_picker) ||
-                        hiddenPickerSet.has(`${group.profile_id}::*`);
-                      return (
-                        <div
-                          key={group.profile_id}
-                          className={cn(
-                            "flex items-center justify-between gap-2 rounded-lg border border-dashed border-mint/30 bg-mint/[0.03] px-2.5 py-2",
-                            groupHidden && "opacity-60",
-                          )}
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-mint" />
-                              <span className="truncate text-meta font-medium text-slate-200">
-                                {group.name}
-                              </span>
-                              <span className="rounded border border-mint/30 bg-mint/10 px-1 py-0.5 font-mono text-micro text-mint">
-                                {t("ai.envSourceBadge")}
-                              </span>
-                            </div>
-                            <div className="mt-0.5 truncate font-mono text-micro text-slate-500">
-                              {group.models.map((m) => m.model_id).slice(0, 2).join(", ")}
-                            </div>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1">
-                            <button
-                              type="button"
-                              data-testid={`toggle-env-visible-${group.profile_id}`}
-                              disabled={togglePickerVisibility.isPending}
-                              onClick={() =>
-                                togglePickerVisibility.mutate({
-                                  profile_id: group.profile_id,
-                                  model_id: null,
-                                  visible: groupHidden,
-                                })
-                              }
-                              title={t("ai.envToggleVisible")}
-                              className={cn(
-                                "cursor-pointer rounded-md border p-1 transition-colors disabled:opacity-50",
-                                groupHidden
-                                  ? "border-amber/30 bg-amber/10 text-amber hover:border-accent/40 hover:text-accent"
-                                  : "border-line bg-[var(--surface-hover)] text-slate-300 hover:border-accent/40 hover:text-accent",
-                              )}
-                            >
-                              {groupHidden ? (
-                                <EyeOff className="h-3 w-3" />
-                              ) : (
-                                <Eye className="h-3 w-3" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleStartImportEnvGroup(group)}
-                              className="shrink-0 cursor-pointer rounded-md border border-line bg-[var(--surface-hover)] px-2 py-1 text-micro font-medium text-slate-200 transition-colors hover:border-accent/40 hover:text-accent"
-                            >
-                              {t("ai.envImportPlan")}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
                   </div>
-                );
-              })()}
-            </aside>
-
-            {/* 右栏：4 分区 Provider 配置工作室。独立滚动，与左栏互不影响 */}
-            <div className="min-h-0 min-w-0 overflow-y-auto overscroll-contain pb-6 lg:pr-1">
-              <ProviderCard
-                kind="llm"
-                title={t("ai.llm")}
-                draft={llm}
-                preset={llmPreset}
-                providers={catalog.catalog.llm}
-                result={results.llm}
-                testing={test.isPending && test.variables === "llm"}
-                onChange={setLlm}
-                onProvider={(id) => applyProvider("llm", id)}
-                onTest={() => test.mutate("llm")}
-                registryGroups={registryQuery.data?.groups}
-                actions={formActions}
-                keySet={
-                  llm.isNewProfile
-                    ? false
-                    : (llm.savedKeySet ?? catalog.llm.api_key_set)
-                }
-                keyHint={
-                  llm.isNewProfile
-                    ? null
-                    : (llm.savedKeyHint !== undefined ? llm.savedKeyHint : catalog.llm.api_key_hint)
-                }
-              >
-                {llmPreset ? (
-                  <ModelDirectorySection
-                    embedded
-                    provider={llmPreset}
-                    baseUrl={llm.baseUrl}
-                    apiKey={llm.apiKey}
-                    profileId={llm.profileId}
-                    protocol={llm.protocol}
-                    authType={llm.authType}
-                    activeModel={llm.model}
-                    onPickActive={(modelId) =>
-                      setLlm({
-                        ...llm,
-                        model: modelId,
-                        models: dedupeModels(modelId, llm.models),
-                        ...(isReasoningModelId(modelId)
-                          ? {}
-                          : { thinkingLevel: "off" as ThinkingLevel, thinkingLevelDirty: true }),
-                      })
-                    }
-                  />
-                ) : null}
-              </ProviderCard>
-            </div>
-          </div>
-        ) : null}
-
-        {role === "embedding" ? (
-          <ProviderCard
-            kind="embedding"
-            title={t("ai.embedding")}
-            draft={embedding}
-            preset={providerOf(catalog, "embedding", embedding.provider)}
-            providers={catalog.catalog.embedding}
-            result={results.embedding}
-            testing={test.isPending && test.variables === "embedding"}
-            onChange={(value) => {
-              setEmbedding(value);
-              setEmbeddingDirty(true);
-            }}
-            onProvider={(id) => applyProvider("embedding", id)}
-            onTest={() => test.mutate("embedding")}
-            actions={formActions}
-            keySet={catalog.embedding.api_key_set}
-            keyHint={catalog.embedding.api_key_hint}
-            extra={
-              <div className="flex items-center gap-2 rounded-lg border border-line bg-[var(--surface-sunken)] px-3 py-2 text-meta text-slate-400">
-                <Database className="h-3.5 w-3.5 shrink-0 text-accent" />
-                <span className="font-mono text-slate-200">{t("ai.dims", { dim: catalog.embedding.dim })}</span>
-              </div>
-            }
-          />
-        ) : null}
-
-        {role === "web_fetch" ? (
-          <section className="panel space-y-4 p-5">
-            <div className="flex items-center gap-3">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/10 text-accent">
-                <Globe className="h-4 w-4" />
-              </span>
-              <div className="text-[14px] font-semibold text-slate-100">{t("ai.webFetch")}</div>
-            </div>
-
-            <div className="grid gap-4 rounded-lg border border-line bg-[var(--surface-sunken)] p-4 md:grid-cols-2">
-              <div>
-                <Label>{t("ai.webFetchUrl")}</Label>
-                <Input
-                  data-testid="web-fetch-url-input"
-                  value={webFetch.url}
-                  onChange={(e) => {
-                    setWebFetch({ ...webFetch, url: e.target.value });
-                    setResults((prev) => ({ ...prev, web_fetch: undefined }));
-                  }}
-                  placeholder={DEFAULT_WEB_FETCH_URL}
-                  className="font-mono"
-                />
-              </div>
-
-              <div>
-                <Label>{t("ai.apiKey")}</Label>
-                <div className="relative">
-                  <Input
-                    type={showWebFetchKey ? "text" : "password"}
-                    data-testid="web-fetch-key-input"
-                    value={webFetch.apiKey}
-                    onChange={(e) => {
-                      setWebFetch({ ...webFetch, apiKey: e.target.value });
-                      setResults((prev) => ({ ...prev, web_fetch: undefined }));
-                    }}
-                    placeholder={
-                      catalog.web_fetch?.api_key_set && catalog.web_fetch?.api_key_hint
-                        ? t("ai.keySaved", { hint: catalog.web_fetch.api_key_hint })
-                        : t("ai.webFetchKeyPlaceholder")
-                    }
-                    className="pr-9 font-mono"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowWebFetchKey((v) => !v)}
-                    aria-label={showWebFetchKey ? t("ai.hideSecret") : t("ai.showSecret")}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition-colors hover:text-slate-200"
-                  >
-                    {showWebFetchKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  data-testid="web-fetch-test-btn"
-                  onClick={() => test.mutate("web_fetch")}
-                  loading={test.isPending && test.variables === "web_fetch"}
-                >
-                  <Wifi className="h-3.5 w-3.5" />
-                  {t("ai.test")}
-                </Button>
-                {results.web_fetch ? (
-                  <span
-                    className={cn(
-                      "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-meta",
-                      results.web_fetch.ok
-                        ? "border-mint/30 bg-mint/10 text-mint"
-                        : "border-rose/30 bg-rose/10 text-rose",
-                    )}
-                  >
-                    {results.web_fetch.ok ? <Check className="h-3 w-3" /> : <X className="h-3 w-3" />}
-                    {results.web_fetch.ok
-                      ? t("ai.testOk", {
-                          ms: results.web_fetch.latency_ms,
-                          detail: results.web_fetch.detail,
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid={`toggle-env-visible-${group.profile_id}`}
+                      disabled={togglingPicker}
+                      onClick={() =>
+                        onTogglePicker({
+                          profile_id: group.profile_id,
+                          model_id: null,
+                          visible: groupHidden,
                         })
-                      : `${t("ai.testFailed")}: ${results.web_fetch.detail}`}
-                  </span>
-                ) : null}
-              </div>
-              <div className="flex items-center gap-2">{formActions}</div>
-            </div>
-          </section>
-        ) : null}
-      </div>
-
-      {embeddingDirty && workspaceId ? (
-        <div className="panel flex items-center justify-between gap-3 px-4 py-3">
-          <span className="text-meta text-slate-300">向量引擎已更改，建议重建代码索引以保持检索一致</span>
-          <Button variant="secondary" size="sm" onClick={() => reindex.mutate()} loading={reindex.isPending}>
-            <RefreshCw className="h-3.5 w-3.5" />
-            {t("ai.reindex")}
-          </Button>
-        </div>
+                      }
+                      title={t("ai.envToggleVisible")}
+                      className={cn(
+                        "cursor-pointer rounded-lg border p-1.5 transition-colors disabled:opacity-50",
+                        groupHidden
+                          ? "border-amber/30 bg-amber/10 text-amber hover:border-accent/40 hover:text-accent"
+                          : "border-line bg-[var(--surface-raised)] text-slate-300 hover:border-accent/40 hover:text-accent",
+                      )}
+                    >
+                      {groupHidden ? (
+                        <EyeOff className="h-3.5 w-3.5" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onImportEnvGroup(group)}
+                      className="cursor-pointer rounded-lg border border-line bg-[var(--surface-raised)] px-3 py-1 text-meta font-medium text-slate-200 transition-colors hover:border-accent/40 hover:text-accent"
+                    >
+                      {t("ai.envImportPlan")}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       ) : null}
     </div>
   );
 }
 
-/** 供应商配置工作室：分为供应商画廊、模型矩阵、身份鉴权与高级抽屉 4 大结构区。 */
+/** 供应商配置表单（扁平全宽分区：供应商/端点、模型矩阵、鉴权、高级参数）。 */
 function ProviderCard({
   kind,
   title,
   draft,
   preset,
   providers,
-  result,
-  testing,
   onChange,
   onProvider,
-  onTest,
   keySet,
   keyHint,
   extra,
   children,
-  actions,
   registryGroups,
 }: {
   kind: Kind;
@@ -1364,22 +1335,17 @@ function ProviderCard({
   draft: Draft;
   preset?: AIProvider;
   providers: AIProvider[];
-  result?: AITestResult;
-  testing: boolean;
   onChange: (draft: Draft) => void;
   onProvider: (id: string) => void;
-  onTest: () => void;
   keySet: boolean;
   keyHint: string | null;
   extra?: React.ReactNode;
   children?: React.ReactNode;
-  actions?: React.ReactNode;
   registryGroups?: RegisteredProviderGroupView[];
 }) {
   const { t } = useI18n();
   const qc = useQueryClient();
   const isCustom = Boolean(draft.customMode) || !preset || Boolean(preset.custom);
-  // 非 LLM 角色沿用预设 requires_key；LLM 角色由鉴权方式选择器决定是否显示密钥框。
   const showKey = isCustom ? true : (preset?.requires_key ?? true);
 
   const [customOpen, setCustomOpen] = useState(false);
@@ -1489,7 +1455,10 @@ function ProviderCard({
         </select>
         <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
       </div>
-      {draft.protocol === "vertex" || draft.protocol === "azure" || draft.protocol === "bedrock" || draft.protocol === "gemini" ? (
+      {draft.protocol === "vertex" ||
+      draft.protocol === "azure" ||
+      draft.protocol === "bedrock" ||
+      draft.protocol === "gemini" ? (
         <p className="mt-1 text-micro leading-relaxed text-slate-400">
           {draft.protocol === "gemini" && "端点填写 Gemini Base URL（自动走 x-goog-api-key，不写入 URL）。"}
           {draft.protocol === "vertex" && "Vertex 必须填写区域端点 URL（Bearer OAuth/ADC 令牌）。"}
@@ -1501,23 +1470,21 @@ function ProviderCard({
   );
 
   return (
-    <div className="panel space-y-4 p-4 sm:p-5">
-      {/* 头部状态条与模式分段开关 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
+    <div className="space-y-4">
+      {/* 顶部编辑标题与预设/自定义分段开关 */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="sr-only">{title}</span>
         {kind === "llm" ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-lg border border-accent/35 bg-accent/10 px-2.5 py-1 font-mono text-meta font-medium text-accent-soft">
-              <Sparkles className="h-3 w-3" />
-              {draft.isNewProfile
-                ? t("ai.planNewBadge")
-                : t("ai.planEditingBadge", {
-                    name:
-                      draft.profileName ||
-                      localize(t, `prov.${draft.provider}.label`, preset?.label ?? draft.provider),
-                  })}
-            </span>
-          </div>
+          <span className="inline-flex items-center gap-1.5 rounded-lg border border-accent/35 bg-accent/10 px-2.5 py-1 font-mono text-meta font-medium text-accent-soft">
+            <Sparkles className="h-3 w-3" />
+            {draft.isNewProfile
+              ? t("ai.planNewBadge")
+              : t("ai.planEditingBadge", {
+                  name:
+                    draft.profileName ||
+                    localize(t, `prov.${draft.provider}.label`, preset?.label ?? draft.provider),
+                })}
+          </span>
         ) : (
           <span className="text-ui font-semibold text-slate-100">{title}</span>
         )}
@@ -1580,15 +1547,17 @@ function ProviderCard({
         </div>
       </div>
 
-      {/* 分区 1：自定义接入或供应商画廊 */}
+      {/* 分区 1：自定义接入或供应商画廊（全宽下三列清爽排列） */}
       {isCustom ? (
-        <div className="space-y-3 rounded-lg border border-line bg-[var(--surface-sunken)] p-4">
+        <div className="space-y-3 rounded-xl border border-line bg-[var(--surface-sunken)] p-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <Label>{t("ai.providerId")}</Label>
               <Input
                 value={draft.provider}
-                onChange={(event) => onChange({ ...draft, provider: event.target.value, customMode: true })}
+                onChange={(event) =>
+                  onChange({ ...draft, provider: event.target.value, customMode: true })
+                }
                 placeholder="acme-gateway"
                 className="h-9 font-mono text-ui"
                 spellCheck={false}
@@ -1604,49 +1573,47 @@ function ProviderCard({
               />
             </div>
           </div>
-          <div>
-            <Label>{t("ai.baseUrl")}</Label>
-            <Input
-              value={draft.baseUrl}
-              onChange={(event) => onChange({ ...draft, baseUrl: event.target.value })}
-              placeholder="https://gateway.example/v1"
-              className="h-9 font-mono text-ui"
-              spellCheck={false}
-            />
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
             <div>
-              <Label>{t("ai.model")}</Label>
+              <Label>{t("ai.baseUrl")}</Label>
               <Input
-                aria-label={t("ai.model")}
-                value={draft.model}
-                onChange={(event) => {
-                  const nextModel = event.target.value;
-                  const nextIsReasoning =
-                    liveModels.find((m) => m.model_id === nextModel)?.is_reasoning ??
-                    isReasoningModelId(nextModel);
-                  onChange({
-                    ...draft,
-                    model: nextModel,
-                    ...(!nextIsReasoning && draft.thinkingLevel !== "off"
-                      ? { thinkingLevel: "off" as ThinkingLevel, thinkingLevelDirty: true }
-                      : {}),
-                  });
-                }}
-                placeholder={t("ai.modelPlaceholder")}
+                value={draft.baseUrl}
+                onChange={(event) => onChange({ ...draft, baseUrl: event.target.value })}
+                placeholder="https://gateway.example/v1"
                 className="h-9 font-mono text-ui"
                 spellCheck={false}
               />
             </div>
             {protocolSelect}
           </div>
+          <div>
+            <Label>{t("ai.model")}</Label>
+            <Input
+              aria-label={t("ai.model")}
+              value={draft.model}
+              onChange={(event) => {
+                const nextModel = event.target.value;
+                const nextIsReasoning =
+                  liveModels.find((m) => m.model_id === nextModel)?.is_reasoning ??
+                  isReasoningModelId(nextModel);
+                onChange({
+                  ...draft,
+                  model: nextModel,
+                  ...(!nextIsReasoning && draft.thinkingLevel !== "off"
+                    ? { thinkingLevel: "off" as ThinkingLevel, thinkingLevelDirty: true }
+                    : {}),
+                });
+              }}
+              placeholder={t("ai.modelPlaceholder")}
+              className="h-9 font-mono text-ui"
+              spellCheck={false}
+            />
+          </div>
         </div>
       ) : null}
 
-      <div className={cn("rounded-lg border border-line bg-[var(--surface-sunken)] p-4", isCustom && "hidden")}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Label className="mb-0">{t("ai.provider")}</Label>
-        </div>
+      <div className={cn("rounded-xl border border-line bg-[var(--surface-sunken)] p-4", isCustom && "hidden")}>
+        <Label className="mb-0">{t("ai.provider")}</Label>
         {kind === "llm" ? (
           <>
             <div className="mt-2.5 flex flex-wrap items-center gap-2">
@@ -1679,7 +1646,7 @@ function ProviderCard({
                   </button>
                 ))}
               </div>
-              <div className="relative min-w-[160px] flex-1">
+              <div className="relative min-w-[180px] flex-1">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                 <input
                   type="text"
@@ -1707,7 +1674,7 @@ function ProviderCard({
               role="group"
               aria-label={t("ai.providerGridLabel")}
               data-testid="llm-provider-grid"
-              className="mt-2.5 grid max-h-60 grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2"
+              className="mt-2.5 grid max-h-56 grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2 md:grid-cols-3"
             >
               {providers
                 .filter((p) => {
@@ -1741,15 +1708,15 @@ function ProviderCard({
                       aria-pressed={selected}
                       onClick={() => onProvider(provider.id)}
                       className={cn(
-                        "flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors",
+                        "flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors",
                         selected
                           ? "border-accent/55 bg-accent/12 text-slate-100 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
-                          : "border-line bg-[var(--surface-sunken)] text-slate-300 hover:border-line-strong hover:bg-[var(--surface-hover)]",
+                          : "border-line bg-[var(--surface-raised)] text-slate-300 hover:border-line-strong hover:bg-[var(--surface-hover)]",
                       )}
                     >
                       <span
                         className={cn(
-                          "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border font-mono text-xs font-semibold",
+                          "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border font-mono text-xs font-semibold",
                           providerAvatarTone(provider.id),
                         )}
                       >
@@ -1810,21 +1777,84 @@ function ProviderCard({
 
       {/* 分区 2：套餐命名、模型矩阵与思考深度 */}
       {kind === "llm" ? (
-        <div className="space-y-4 rounded-lg border border-line bg-[var(--surface-sunken)] p-4">
-          <div>
-            <Label>{t("ai.planName")}</Label>
-            <Input
-              data-testid="llm-plan-name-input"
-              value={draft.profileName ?? ""}
-              onChange={(event) =>
-                onChange({ ...draft, profileName: event.target.value })
-              }
-              placeholder={t("ai.planNamePlaceholder")}
-              className="h-9 text-ui"
-            />
+        <div className="space-y-4 rounded-xl border border-line bg-[var(--surface-sunken)] p-4">
+          <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_auto]">
+            <div>
+              <Label>{t("ai.planName")}</Label>
+              <Input
+                data-testid="llm-plan-name-input"
+                value={draft.profileName ?? ""}
+                onChange={(event) => onChange({ ...draft, profileName: event.target.value })}
+                placeholder={t("ai.planNamePlaceholder")}
+                className="h-9 text-ui"
+              />
+            </div>
+
+            <div data-testid="llm-thinking-level-group">
+              <Label>{t("ai.thinkingLevel")}</Label>
+              {(() => {
+                const liveMatch = liveModels.find((m) => m.model_id === draft.model);
+                const liveLevels = buildThinkingLevelsFromRaw(liveMatch?.reasoning_levels);
+                const regGroup = (registryGroups ?? []).find(
+                  (g) => g.profile_id === (draft.profileId || draft.provider),
+                );
+                const regModel = regGroup?.models.find((m) => m.model_id === draft.model);
+                const regLevels =
+                  regModel?.supported_thinking_levels && regModel.supported_thinking_levels.length > 0
+                    ? regModel.supported_thinking_levels
+                    : null;
+                const isReasoning =
+                  liveMatch?.is_reasoning ??
+                  regModel?.is_reasoning ??
+                  isReasoningModelId(draft.model);
+                const availableLevels: ThinkingLevel[] =
+                  liveLevels ??
+                  regLevels ??
+                  (isReasoning ? ["off", "minimal", "low", "medium", "high"] : ["off"]);
+                const effectiveSelected = availableLevels.includes(draft.thinkingLevel)
+                  ? draft.thinkingLevel
+                  : (availableLevels[0] ?? "off");
+                return (
+                  <div
+                    role="group"
+                    aria-label={t("ai.thinkingLevel")}
+                    className="inline-flex flex-wrap gap-1 rounded-lg border border-line bg-[var(--surface-raised)] p-0.5"
+                  >
+                    {availableLevels.map((lvl) => {
+                      const active = effectiveSelected === lvl;
+                      return (
+                        <button
+                          key={lvl}
+                          type="button"
+                          data-testid={`thinking-level-${lvl}`}
+                          aria-pressed={active}
+                          disabled={availableLevels.length <= 1}
+                          onClick={() =>
+                            onChange({
+                              ...draft,
+                              thinkingLevel: lvl,
+                              thinkingLevelDirty: true,
+                            })
+                          }
+                          className={cn(
+                            "rounded-md px-2.5 py-1 text-meta font-medium transition-colors",
+                            availableLevels.length > 1 ? "cursor-pointer" : "cursor-default",
+                            active
+                              ? "bg-accent/18 text-accent-soft shadow-xs"
+                              : "text-slate-500 hover:text-slate-200",
+                          )}
+                        >
+                          {t(thinkingLabelKey(lvl))}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </div>
           </div>
 
-          <div>
+          <div className="border-t border-line/60 pt-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Label className="mb-0">{t("ai.planModels")}</Label>
               <button
@@ -1832,7 +1862,7 @@ function ProviderCard({
                 data-testid="llm-plan-fetch-models-btn"
                 disabled={liveFetching}
                 onClick={() => void fetchLivePlanModels()}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-[var(--surface-hover)] px-2.5 py-1 font-mono text-micro font-medium text-slate-200 transition-colors hover:border-accent/45 hover:text-accent disabled:opacity-50"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-[var(--surface-raised)] px-2.5 py-1 font-mono text-micro font-medium text-slate-200 transition-colors hover:border-accent/45 hover:text-accent disabled:opacity-50"
               >
                 <RefreshCw className={cn("h-3 w-3", liveFetching && "animate-spin text-accent")} />
                 <span>{liveFetching ? t("ai.liveFetchingBtn") : t("ai.liveFetchBtn")}</span>
@@ -1850,7 +1880,7 @@ function ProviderCard({
                       "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-meta transition-colors",
                       isPrimary
                         ? "border-accent/55 bg-accent/15 font-medium text-accent-soft shadow-[var(--shadow-accent)]"
-                        : "border-line bg-[var(--surface-hover)] text-slate-300 hover:border-line-strong",
+                        : "border-line bg-[var(--surface-raised)] text-slate-300 hover:border-line-strong",
                     )}
                   >
                     <button
@@ -1869,7 +1899,7 @@ function ProviderCard({
                         });
                       }}
                       title={t("ai.dirUseAsChat")}
-                      className="inline-flex cursor-pointer items-center gap-1 truncate"
+                      className="inline-flex cursor-pointer items-center gap-1"
                     >
                       <span>{mId}</span>
                       {reasoning ? (
@@ -1913,7 +1943,7 @@ function ProviderCard({
                         "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-meta transition-colors",
                         included
                           ? "border-accent/40 bg-accent/10 text-accent-soft"
-                          : "border-line bg-[var(--surface-sunken)] text-slate-400 hover:border-line-strong hover:text-slate-200",
+                          : "border-line bg-[var(--surface-raised)] text-slate-400 hover:border-line-strong hover:text-slate-200",
                       )}
                     >
                       <span>
@@ -1960,7 +1990,7 @@ function ProviderCard({
                           "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-micro transition-colors",
                           included
                             ? "border-accent/45 bg-accent/15 text-accent-soft"
-                            : "border-line bg-[var(--surface-sunken)] text-slate-300 hover:border-line-strong",
+                            : "border-line bg-[var(--surface-raised)] text-slate-300 hover:border-line-strong",
                         )}
                       >
                         <span>
@@ -2014,209 +2044,103 @@ function ProviderCard({
               </Button>
             </div>
           </div>
-
-          <div data-testid="llm-thinking-level-group" className="border-t border-line/60 pt-3">
-            <Label>{t("ai.thinkingLevel")}</Label>
-            {(() => {
-              const liveMatch = liveModels.find((m) => m.model_id === draft.model);
-              const liveLevels = buildThinkingLevelsFromRaw(liveMatch?.reasoning_levels);
-              const regGroup = (registryGroups ?? []).find(
-                (g) => g.profile_id === (draft.profileId || draft.provider),
-              );
-              const regModel = regGroup?.models.find((m) => m.model_id === draft.model);
-              const regLevels =
-                regModel?.supported_thinking_levels && regModel.supported_thinking_levels.length > 0
-                  ? regModel.supported_thinking_levels
-                  : null;
-              const isReasoning =
-                liveMatch?.is_reasoning ??
-                regModel?.is_reasoning ??
-                isReasoningModelId(draft.model);
-              const availableLevels: ThinkingLevel[] =
-                liveLevels ??
-                regLevels ??
-                (isReasoning ? ["off", "minimal", "low", "medium", "high"] : ["off"]);
-              const effectiveSelected = availableLevels.includes(draft.thinkingLevel)
-                ? draft.thinkingLevel
-                : (availableLevels[0] ?? "off");
-              return (
-                <div
-                  role="group"
-                  aria-label={t("ai.thinkingLevel")}
-                  className="mt-1 inline-flex flex-wrap gap-1 rounded-lg border border-line bg-[var(--surface-hover)] p-1"
-                >
-                  {availableLevels.map((lvl) => {
-                    const active = effectiveSelected === lvl;
-                    return (
-                      <button
-                        key={lvl}
-                        type="button"
-                        data-testid={`thinking-level-${lvl}`}
-                        aria-pressed={active}
-                        disabled={availableLevels.length <= 1}
-                        onClick={() =>
-                          onChange({
-                            ...draft,
-                            thinkingLevel: lvl,
-                            thinkingLevelDirty: true,
-                          })
-                        }
-                        className={cn(
-                          "rounded-lg px-3 py-1.5 text-meta font-medium transition-colors",
-                          availableLevels.length > 1 ? "cursor-pointer" : "cursor-default",
-                          active
-                            ? "bg-accent/18 text-accent-soft shadow-xs"
-                            : "text-slate-500 hover:text-slate-200",
-                        )}
-                      >
-                        {t(thinkingLabelKey(lvl))}
-                      </button>
-                    );
-                  })}
-                </div>
-              );
-            })()}
-          </div>
         </div>
       ) : null}
 
       {/* 分区 3：身份鉴权与安全凭据 */}
-      <div className="space-y-3 rounded-lg border border-line bg-[var(--surface-sunken)] p-4">
-        <div className="flex items-center gap-2 text-meta font-semibold text-slate-200">
-          <KeyRound className="h-3.5 w-3.5 text-accent" />
-          <span>{t("ai.authType")}</span>
-        </div>
-
-        {kind === "llm" ? (
-          <div
-            role="group"
-            aria-label={t("ai.authType")}
-            className="inline-flex flex-wrap rounded-lg border border-line bg-[var(--surface-hover)] p-0.5"
-          >
-            {(
-              [
-                { value: "api_key", label: t("ai.authApiKey") },
-                { value: "oauth", label: t("ai.authOauth") },
-                { value: "none", label: t("ai.authNone") },
-              ] as const
-            ).map((item) => {
-              const active = draft.authType === item.value;
-              return (
-                <button
-                  key={item.value}
-                  type="button"
-                  onClick={() => onChange({ ...draft, authType: item.value })}
-                  aria-pressed={active}
-                  data-testid={`auth-type-${item.value}`}
-                  className={cn(
-                    "cursor-pointer rounded-md px-3 py-1 text-ui font-medium transition-colors",
-                    active
-                      ? "bg-[var(--surface-active)] text-slate-100"
-                      : "text-slate-500 hover:text-slate-300",
-                  )}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
+      <div className="space-y-3 rounded-xl border border-line bg-[var(--surface-sunken)] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-meta font-semibold text-slate-200">
+            <KeyRound className="h-3.5 w-3.5 text-accent" />
+            <span>{t("ai.authType")}</span>
           </div>
-        ) : null}
+
+          {kind === "llm" ? (
+            <div
+              role="group"
+              aria-label={t("ai.authType")}
+              className="inline-flex flex-wrap rounded-lg border border-line bg-[var(--surface-raised)] p-0.5"
+            >
+              {(
+                [
+                  { value: "api_key", label: t("ai.authApiKey") },
+                  { value: "oauth", label: t("ai.authOauth") },
+                  { value: "none", label: t("ai.authNone") },
+                ] as const
+              ).map((item) => {
+                const active = draft.authType === item.value;
+                return (
+                  <button
+                    key={item.value}
+                    type="button"
+                    onClick={() => onChange({ ...draft, authType: item.value })}
+                    aria-pressed={active}
+                    data-testid={`auth-type-${item.value}`}
+                    className={cn(
+                      "cursor-pointer rounded-md px-3 py-1 text-meta font-medium transition-colors",
+                      active
+                        ? "bg-[var(--surface-active)] text-slate-100"
+                        : "text-slate-500 hover:text-slate-300",
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
 
         {kind === "llm" ? (
           draft.authType === "none" ? null : draft.authType === "oauth" ? (
             <div className="space-y-3">
-              <div>
-                <Label hint={keySet && keyHint ? t("ai.keySaved", { hint: keyHint }) : undefined}>
-                  {t("ai.oauthToken")}
-                </Label>
-                <div className="relative">
-                  <Input
-                    type={showSecret ? "text" : "password"}
-                    aria-label={t("ai.oauthToken")}
-                    value={draft.apiKey}
-                    onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
-                    placeholder={keySet ? "••••••••" : t("ai.oauthTokenPlaceholder")}
-                    className="h-9 pr-9 font-mono text-ui"
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowSecret((v) => !v)}
-                    aria-label={showSecret ? t("ai.hideToken") : t("ai.showToken")}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition-colors hover:text-slate-200"
-                  >
-                    {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                  </button>
-                </div>
-              </div>
+              <SecretInput
+                label={t("ai.oauthToken")}
+                hint={keySet && keyHint ? t("ai.keySaved", { hint: keyHint }) : undefined}
+                value={draft.apiKey}
+                placeholder={keySet ? "••••••••" : t("ai.oauthTokenPlaceholder")}
+                showSecret={showSecret}
+                onToggleShow={() => setShowSecret((v) => !v)}
+                showAriaLabel={showSecret ? t("ai.hideToken") : t("ai.showToken")}
+                onChange={(value) => onChange({ ...draft, apiKey: value })}
+              />
               <OAuthLoginSection preferredProvider={draft.provider} />
             </div>
           ) : (
-            <div>
-              <Label hint={keySet && keyHint ? t("ai.keySaved", { hint: keyHint }) : undefined}>
-                {t("ai.apiKey")}
-              </Label>
-              <div className="relative">
-                <Input
-                  type={showSecret ? "text" : "password"}
-                  aria-label={t("ai.apiKey")}
-                  value={draft.apiKey}
-                  onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
-                  placeholder={
-                    keySet
-                      ? "••••••••"
-                      : envHint
-                        ? t("ai.keyEnvPlaceholderNamed", { env: envHint })
-                        : t("ai.keyEnvPlaceholder")
-                  }
-                  className="h-9 pr-9 font-mono text-ui"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowSecret((v) => !v)}
-                  aria-label={showSecret ? t("ai.hideSecret") : t("ai.showSecret")}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition-colors hover:text-slate-200"
-                >
-                  {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                </button>
-              </div>
-            </div>
+            <SecretInput
+              label={t("ai.apiKey")}
+              hint={keySet && keyHint ? t("ai.keySaved", { hint: keyHint }) : undefined}
+              value={draft.apiKey}
+              placeholder={
+                keySet
+                  ? "••••••••"
+                  : envHint
+                    ? t("ai.keyEnvPlaceholderNamed", { env: envHint })
+                    : t("ai.keyEnvPlaceholder")
+              }
+              showSecret={showSecret}
+              onToggleShow={() => setShowSecret((v) => !v)}
+              showAriaLabel={showSecret ? t("ai.hideSecret") : t("ai.showSecret")}
+              onChange={(value) => onChange({ ...draft, apiKey: value })}
+            />
           )
         ) : showKey ? (
-          <div>
-            <Label hint={keySet && keyHint ? t("ai.keySaved", { hint: keyHint }) : undefined}>
-              {t("ai.apiKey")}
-            </Label>
-            <div className="relative">
-              <Input
-                type={showSecret ? "text" : "password"}
-                aria-label={t("ai.apiKey")}
-                value={draft.apiKey}
-                onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
-                placeholder={
-                  keySet
-                    ? "••••••••"
-                    : envHint
-                      ? t("ai.keyEnvPlaceholderNamed", { env: envHint })
-                      : t("ai.keyEnvPlaceholder")
-                }
-                className="h-9 pr-9 font-mono text-ui"
-                autoComplete="off"
-                spellCheck={false}
-              />
-              <button
-                type="button"
-                onClick={() => setShowSecret((v) => !v)}
-                aria-label={showSecret ? t("ai.hideSecret") : t("ai.showSecret")}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition-colors hover:text-slate-200"
-              >
-                {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              </button>
-            </div>
-          </div>
+          <SecretInput
+            label={t("ai.apiKey")}
+            hint={keySet && keyHint ? t("ai.keySaved", { hint: keyHint }) : undefined}
+            value={draft.apiKey}
+            placeholder={
+              keySet
+                ? "••••••••"
+                : envHint
+                  ? t("ai.keyEnvPlaceholderNamed", { env: envHint })
+                  : t("ai.keyEnvPlaceholder")
+            }
+            showSecret={showSecret}
+            onToggleShow={() => setShowSecret((v) => !v)}
+            showAriaLabel={showSecret ? t("ai.hideSecret") : t("ai.showSecret")}
+            onChange={(value) => onChange({ ...draft, apiKey: value })}
+          />
         ) : null}
       </div>
 
@@ -2224,7 +2148,7 @@ function ProviderCard({
       <div className="space-y-2.5">
         <div
           className={cn(
-            "overflow-hidden rounded-lg border border-line bg-[var(--surface-sunken)]",
+            "overflow-hidden rounded-xl border border-line bg-[var(--surface-sunken)]",
             isCustom && kind !== "llm" && "hidden",
           )}
         >
@@ -2232,7 +2156,7 @@ function ProviderCard({
             type="button"
             onClick={() => setCustomOpen((value) => !value)}
             aria-expanded={customOpen}
-            className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2.5 text-left text-ui font-medium text-slate-300 transition-colors hover:bg-[var(--surface-hover)] hover:text-slate-100"
+            className="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-ui font-medium text-slate-300 transition-colors hover:bg-[var(--surface-hover)] hover:text-slate-100"
           >
             <SlidersHorizontal className="h-3.5 w-3.5 text-accent/80" />
             <span className="flex-1">{t("ai.customSettings")}</span>
@@ -2244,9 +2168,9 @@ function ProviderCard({
             />
           </button>
           {customOpen ? (
-            <div className="space-y-3 border-t border-line/70 bg-[var(--surface-sunken)] px-4 py-3">
+            <div className="space-y-3 border-t border-line/70 px-4 py-3">
               {!isCustom ? (
-                <>
+                <div className="grid gap-3 sm:grid-cols-2">
                   {kind === "llm" ? protocolSelect : null}
                   <div>
                     <Label>{t("ai.baseUrl")}</Label>
@@ -2259,14 +2183,14 @@ function ProviderCard({
                       spellCheck={false}
                     />
                   </div>
-                </>
+                </div>
               ) : null}
               {kind === "llm" ? (
                 <div className={cn("space-y-2", !isCustom && "border-t border-line/60 pt-3")}>
                   <div>
                     <Label>{t("ai.thinkingBudgets")}</Label>
                   </div>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-6">
                     {THINKING_BUDGET_LEVELS.map((lvl) => (
                       <div key={lvl}>
                         <span className="mb-1 block font-mono text-micro text-slate-400">
@@ -2303,12 +2227,12 @@ function ProviderCard({
         </div>
 
         {kind === "llm" ? (
-          <div className="overflow-hidden rounded-lg border border-line bg-[var(--surface-sunken)]">
+          <div className="overflow-hidden rounded-xl border border-line bg-[var(--surface-sunken)]">
             <button
               type="button"
               onClick={() => setRoleModelsOpen((value) => !value)}
               aria-expanded={roleModelsOpen}
-              className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2.5 text-left text-ui font-medium text-slate-300 transition-colors hover:bg-[var(--surface-hover)] hover:text-slate-100"
+              className="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-ui font-medium text-slate-300 transition-colors hover:bg-[var(--surface-hover)] hover:text-slate-100"
             >
               <Layers className="h-3.5 w-3.5 text-accent/80" />
               <span className="flex-1">{t("ai.roleModelsTitle")}</span>
@@ -2320,7 +2244,7 @@ function ProviderCard({
               />
             </button>
             {roleModelsOpen ? (
-              <div className="space-y-3 border-t border-line/70 bg-[var(--surface-sunken)] px-4 py-3">
+              <div className="space-y-3 border-t border-line/70 px-4 py-3">
                 <div className="grid gap-3 sm:grid-cols-3">
                   {ROLE_MODEL_FIELDS.map((field) => (
                     <div key={field.key}>
@@ -2352,39 +2276,6 @@ function ProviderCard({
       </div>
 
       {extra}
-
-      {/* 底部操作条：连通性测试 + 状态结果 + 保存/取消 */}
-      <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3.5">
-        <Button
-          size="sm"
-          variant="secondary"
-          className="text-ui"
-          onClick={onTest}
-          loading={testing}
-        >
-          <Wifi className="h-3.5 w-3.5" />
-          {testing ? t("ai.testing") : t("ai.test")}
-        </Button>
-        {result ? (
-          <span
-            className={cn(
-              "inline-flex min-w-0 items-center gap-1.5 truncate rounded-md border px-2.5 py-1 font-mono text-meta",
-              result.ok
-                ? "border-mint/30 bg-mint/10 text-mint"
-                : "border-rose/30 bg-rose/10 text-rose",
-            )}
-            title={result.detail}
-          >
-            {result.ok ? <Check className="h-3 w-3 shrink-0" /> : <X className="h-3 w-3 shrink-0" />}
-            <span className="truncate">
-              {result.ok
-                ? t("ai.testOk", { ms: result.latency_ms, detail: result.detail })
-                : `${t("ai.testFailed")} · ${result.detail}`}
-            </span>
-          </span>
-        ) : null}
-        {actions ? <span className="ml-auto flex items-center gap-2">{actions}</span> : null}
-      </div>
     </div>
   );
 }

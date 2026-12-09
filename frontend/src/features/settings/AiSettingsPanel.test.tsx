@@ -306,8 +306,7 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
     });
   }, 15_000);
 
-  it("支持切换到网页抓取 (web_fetch) 标签页配置自定义 API 地址与密钥并测试/保存", async () => {
-    const user = userEvent.setup();
+  it("不再在模型与服务设置页渲染网页抓取 (web_fetch) 标签页与配置卡片", async () => {
     const initial = {
       ...makeConfig(),
       web_fetch: {
@@ -318,52 +317,14 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
       },
     };
     mockedAiConfig.mockResolvedValue(initial);
-    mockedTestAiConfig.mockResolvedValue({
-      ok: true,
-      target: "web_fetch",
-      latency_ms: 42,
-      model: "web_fetch",
-      detail: "网页搜索与抓取 · 5929 chars",
-    });
-    mockedUpdateAiConfig.mockResolvedValue(initial);
 
     renderPanel();
 
-    const tabBtn = await screen.findByRole("button", { name: "网页抓取 (web_fetch)" });
-    await user.click(tabBtn);
-
-    const urlInput = screen.getByTestId("web-fetch-url-input");
-    const keyInput = screen.getByTestId("web-fetch-key-input");
-    expect(urlInput).toHaveValue("https://api.deepseek.com/v1/tools/fetch");
-    expect(keyInput).toHaveAttribute("placeholder", "已保存 ••••c117，留空保持不变");
-
-    await user.clear(urlInput);
-    await user.type(urlInput, "https://api.deepseek.com/v1/tools/fetch");
-    await user.type(keyInput, "sk-custom-fetch-key");
-
-    await user.click(screen.getByTestId("web-fetch-test-btn"));
-    await waitFor(() => {
-      expect(mockedTestAiConfig).toHaveBeenCalledWith({
-        target: "web_fetch",
-        web_fetch: {
-          url: "https://api.deepseek.com/v1/tools/fetch",
-          api_key: "sk-custom-fetch-key",
-        },
-      });
-    });
-    expect(await screen.findByText(/网页搜索与抓取 · 5929 chars/)).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "保存" }));
-    await waitFor(() => {
-      expect(mockedUpdateAiConfig).toHaveBeenCalledWith(
-        expect.objectContaining({
-          web_fetch: {
-            url: "https://api.deepseek.com/v1/tools/fetch",
-            api_key: "sk-custom-fetch-key",
-          },
-        }),
-      );
-    });
+    expect(await screen.findByRole("button", { name: /对话模型/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /向量模型/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /网页抓取/ })).toBeNull();
+    expect(screen.queryByTestId("web-fetch-url-input")).toBeNull();
+    expect(screen.queryByTestId("web-fetch-key-input")).toBeNull();
   });
 
   it("支持多套餐展示、一键切换套餐、新增套餐与添加套餐内模型", async () => {
@@ -416,7 +377,9 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
 
     renderPanel();
 
-    expect(await screen.findByTestId("llm-plan-row-plan-spark")).toBeInTheDocument();
+    // 首次渲染处于全宽套餐列表视图
+    expect(await screen.findByTestId("llm-plan-list")).toBeInTheDocument();
+    expect(screen.getByTestId("llm-plan-row-plan-spark")).toBeInTheDocument();
     expect(screen.getByTestId("llm-plan-row-plan-ollama")).toBeInTheDocument();
 
     // 点击第二个套餐的「切换使用」按钮
@@ -431,8 +394,11 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
       });
     });
 
-    // 点击「新增套餐」按钮并添加自定义模型 ID
+    // 点击「新增套餐」进入全宽编辑视图并添加自定义模型 ID，保存后自动回到列表视图
     await user.click(screen.getByTestId("add-llm-plan-btn"));
+    expect(await screen.findByTestId("llm-editor-view")).toBeInTheDocument();
+    expect(screen.getByTestId("llm-back-to-list-btn")).toBeInTheDocument();
+
     const planNameInput = screen.getByTestId("llm-plan-name-input");
     await user.clear(planNameInput);
     await user.type(planNameInput, "我的新套餐");
@@ -452,9 +418,10 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
         }),
       );
     });
+    expect(await screen.findByTestId("llm-plan-list")).toBeInTheDocument();
   });
 
-  it("双栏工作台展示视觉化 Provider 卡片，选择思考强度 high 后保存透传 thinking_level，切换非推理供应商自动重置为 off", async () => {
+  it("全宽编辑视图展示视觉化 Provider 卡片，选择思考强度 high 后保存透传 thinking_level，切换非推理供应商自动重置为 off", async () => {
     const user = userEvent.setup();
     const initial = makeConfig({ model: "o3-mini" });
     mockedAiConfig.mockResolvedValue(initial);
@@ -462,7 +429,7 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
 
     renderPanel();
 
-    expect(await screen.findByTestId("llm-workbench-sidebar")).toBeInTheDocument();
+    expect(await screen.findByTestId("llm-editor-view")).toBeInTheDocument();
     expect(screen.getByTestId("llm-provider-grid")).toBeInTheDocument();
 
     await user.click(screen.getByTestId("thinking-level-high"));
@@ -554,6 +521,7 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
 
     renderPanel();
 
+    await user.click(await screen.findByTestId("edit-plan-plan-openai"));
     await user.click(await screen.findByTestId("llm-plan-fetch-models-btn"));
     await waitFor(() => {
       expect(mockedFetchModels).toHaveBeenCalledWith(
@@ -622,7 +590,6 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
     expect(
       await screen.findByTestId("toggle-model-visible-local-gateway-workbuddy/deepseek-v4.1-flash"),
     ).toBeInTheDocument();
-    expect(screen.queryByTestId("provider-cat-local")).toBeNull();
 
     await user.click(
       screen.getByTestId("toggle-model-visible-local-gateway-workbuddy/deepseek-v4.1-flash"),
@@ -634,6 +601,11 @@ describe("AiSettingsPanel · 鉴权方式、线协议与按角色模型路由", 
         visible: false,
       });
     });
+
+    await user.click(screen.getByTestId("edit-plan-local-gateway"));
+    expect(screen.queryByTestId("provider-cat-local")).toBeNull();
+    await user.click(screen.getByTestId("llm-back-to-list-btn"));
+    expect(await screen.findByTestId("llm-plan-list")).toBeInTheDocument();
   });
 
   it("支持在高级抽屉中配置自定义思考预算并保存透传 thinking_budgets", async () => {
