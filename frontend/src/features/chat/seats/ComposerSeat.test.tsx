@@ -477,19 +477,19 @@ describe("ComposerSeat", () => {
 
     await user.click(screen.getByTestId("composer-model-picker-trigger"));
     const popover = screen.getByTestId("composer-model-picker-popover");
-    expect(popover).toHaveTextContent("200K");
     expect(popover).toHaveTextContent("ENV");
     expect(popover).toHaveTextContent("LIVE");
     expect(popover).not.toHaveTextContent(/↑↓|Shift\+Tab/);
 
-    // 验证「刷新模型」旁边不再有多余组数 2
-    const refreshBtn = screen.getByTestId("composer-model-refresh-btn");
-    expect(refreshBtn.parentElement).not.toHaveTextContent(/2$/);
+    // 收窄极简模式：打开即自动热刷新一次，且不再显示管理/刷新/配置套餐按钮，模型<=6时不显示搜索框
+    expect(onRefreshModels).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("composer-model-manage-visibility-btn")).toBeNull();
+    expect(screen.queryByTestId("composer-model-refresh-btn")).toBeNull();
+    expect(screen.queryByTestId("composer-open-model-settings")).toBeNull();
+    expect(screen.queryByTestId("composer-model-search")).toBeNull();
 
     // 默认不再内联展开思考强度块，行内仅弱化展示当前思考深度
-    expect(
-      screen.queryByTestId("composer-thinking-submenu"),
-    ).toBeNull();
+    expect(screen.queryByTestId("composer-thinking-submenu")).toBeNull();
     expect(
       screen.getByTestId("picker-thinking-inline-p-ds-deepseek-reasoner"),
     ).toHaveTextContent("Medium");
@@ -511,9 +511,10 @@ describe("ComposerSeat", () => {
     );
     expect(screen.queryByTestId("composer-model-picker-popover")).toBeNull();
 
-    // 重新打开弹窗：非推理模型 deepseek-chat 无 > 按钮；
-    // 悬停推理模型 claude-sonnet-4-5 打开侧边子菜单，选择 low 后一步切换模型与思考深度
+    // 15 秒冷却内重新打开不重复触发自动热刷新；
+    // 非推理模型 deepseek-chat 无 > 按钮；悬停推理模型 claude-sonnet-4-5 打开侧边子菜单并一步切换
     await user.click(screen.getByTestId("composer-model-picker-trigger"));
+    expect(onRefreshModels).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("picker-thinking-toggle-p-ds-deepseek-chat")).toBeNull();
     await user.hover(screen.getByTestId("picker-row-p-anth-claude-sonnet-4-5"));
     expect(screen.getByTestId("composer-thinking-submenu")).toBeInTheDocument();
@@ -524,29 +525,33 @@ describe("ComposerSeat", () => {
       "claude-sonnet-4-5",
       "low",
     );
-
-    // 重新打开验证刷新与搜索键盘切换
-    await user.click(screen.getByTestId("composer-model-picker-trigger"));
-    await user.click(screen.getByTestId("composer-model-refresh-btn"));
-    expect(onRefreshModels).toHaveBeenCalledTimes(1);
-
-    const searchInput = screen.getByTestId("composer-model-search");
-    await user.type(searchInput, "sonnet");
-    expect(screen.queryByTestId("picker-model-p-ds-deepseek-chat")).toBeNull();
-    expect(screen.getByTestId("picker-model-p-anth-claude-sonnet-4-5")).toBeInTheDocument();
-
-    await user.keyboard("{Enter}");
-    expect(onSelectModel).toHaveBeenLastCalledWith(
-      "p-anth",
-      "anthropic",
-      "claude-sonnet-4-5",
-      "low",
-    );
   });
 
-  it("支持默认隐藏 visible_in_picker=false 模型并在管理显示模式中切换显隐", async () => {
+  it("支持默认隐藏 visible_in_picker=false 模型，且模型数量超过 6 个时自动展示搜索框", async () => {
     const user = userEvent.setup();
-    const onToggleModelVisibility = vi.fn();
+    const onSelectModel = vi.fn();
+
+    const makeExtraModel = (idx: number) => ({
+      profile_id: "local-gateway",
+      profile_name: "本地网关 (3425)",
+      provider: "custom",
+      model_id: `workbuddy/extra-model-${idx}`,
+      label: `Extra-${idx}`,
+      base_url: "http://127.0.0.1:3425/v1",
+      protocol: "openai",
+      auth_type: "api_key" as const,
+      source: "profile" as const,
+      configured: true,
+      active: false,
+      api_key_hint: "ma••ie",
+      thinking_level: "off" as const,
+      context_window: 128000,
+      max_output_tokens: 8192,
+      is_reasoning: false,
+      supports_prompt_cache: false,
+      supported_thinking_levels: ["off" as const],
+      visible_in_picker: true,
+    });
 
     render(
       <ComposerSeat
@@ -581,8 +586,7 @@ describe("ComposerSeat", () => {
         usedPct={0}
         modelLabel="workbuddy/hy4flash-free"
         activeProfileId="local-gateway"
-        onSelectModel={vi.fn()}
-        onToggleModelVisibility={onToggleModelVisibility}
+        onSelectModel={onSelectModel}
         registryGroups={[
           {
             profile_id: "local-gateway",
@@ -641,6 +645,12 @@ describe("ComposerSeat", () => {
                 supported_thinking_levels: ["off", "low", "medium", "high"],
                 visible_in_picker: false,
               },
+              makeExtraModel(1),
+              makeExtraModel(2),
+              makeExtraModel(3),
+              makeExtraModel(4),
+              makeExtraModel(5),
+              makeExtraModel(6),
             ],
           },
         ]}
@@ -657,18 +667,20 @@ describe("ComposerSeat", () => {
       screen.queryByTestId("picker-model-local-gateway-workbuddy/deepseek-v4.1-flash"),
     ).toBeNull();
 
-    await user.click(screen.getByTestId("composer-model-manage-visibility-btn"));
+    // 可见模型数 7 > 6：自动展示搜索框并可过滤后回车切换
+    const searchInput = screen.getByTestId("composer-model-search");
+    await user.type(searchInput, "extra-model-4");
+    expect(screen.queryByTestId("picker-model-local-gateway-workbuddy/hy4flash-free")).toBeNull();
     expect(
-      screen.getByTestId("picker-model-local-gateway-workbuddy/deepseek-v4.1-flash"),
+      screen.getByTestId("picker-model-local-gateway-workbuddy/extra-model-4"),
     ).toBeInTheDocument();
 
-    await user.click(
-      screen.getByTestId("picker-toggle-visible-local-gateway-workbuddy/deepseek-v4.1-flash"),
-    );
-    expect(onToggleModelVisibility).toHaveBeenCalledWith(
+    await user.keyboard("{Enter}");
+    expect(onSelectModel).toHaveBeenCalledWith(
       "local-gateway",
-      "workbuddy/deepseek-v4.1-flash",
-      true,
+      "custom",
+      "workbuddy/extra-model-4",
+      "off",
     );
   });
 

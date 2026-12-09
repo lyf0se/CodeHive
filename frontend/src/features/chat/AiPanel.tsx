@@ -588,23 +588,19 @@ export function AiPanel({
     onError: (error: Error) => toast.error(error.message),
   });
   const refreshRegistry = useMutation({
-    mutationFn: () => api.refreshAiRegistry({ force: true }),
-    onSuccess: (data) => {
+    mutationFn: (_opts?: { silent?: boolean }) => api.refreshAiRegistry({ force: true }),
+    onSuccess: (data, variables) => {
       queryClient.setQueryData(["ai-registry"], data);
       queryClient.invalidateQueries({ queryKey: ["ai-config"] });
-      toast.success(t("chat.modelRefreshed"));
+      if (!variables?.silent) {
+        toast.success(t("chat.modelRefreshed"));
+      }
     },
-    onError: (error: Error) => toast.error(error.message),
-  });
-
-  const togglePickerVisibility = useMutation({
-    mutationFn: (body: { profile_id: string; model_id?: string | null; visible: boolean }) =>
-      api.updatePickerVisibility(body),
-    onSuccess: (data) => {
-      queryClient.setQueryData(["ai-registry"], data);
-      queryClient.invalidateQueries({ queryKey: ["ai-config"] });
+    onError: (error: Error, variables) => {
+      if (!variables?.silent) {
+        toast.error(error.message);
+      }
     },
-    onError: (error: Error) => toast.error(error.message),
   });
   const switchConversationModel = useMutation({
     mutationFn: ({
@@ -1481,16 +1477,8 @@ export function AiPanel({
             silent: true,
           });
         }}
-        onRefreshModels={() => refreshRegistry.mutate()}
+        onRefreshModels={() => refreshRegistry.mutate({ silent: true })}
         refreshingModels={refreshRegistry.isPending}
-        onToggleModelVisibility={(profileId, modelId, visible) =>
-          togglePickerVisibility.mutate({
-            profile_id: profileId,
-            model_id: modelId,
-            visible,
-          })
-        }
-        updatingVisibility={togglePickerVisibility.isPending}
         onOpenContext={() => setContextOpen(true)}
         onOpenModelSettings={() => openSettings("ai")}
       />

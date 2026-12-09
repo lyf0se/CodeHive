@@ -18,8 +18,6 @@ import {
   ChevronRight,
   Clock3,
   Container,
-  Eye,
-  EyeOff,
   FileCode2,
   Info,
   ListTodo,
@@ -27,9 +25,7 @@ import {
   Lock,
   MessageSquarePlus,
   Plus,
-  RefreshCw,
   Search,
-  Settings2,
   Sparkles,
   Square,
   X,
@@ -55,19 +51,12 @@ import { PromptDialog } from "../PromptDialog";
 const COMPOSER_REASONING_RE =
   /(reasoner|deepseek-r1|\bo1\b|\bo3\b|\bo4\b|qwq|qwen3|claude-(?:3-7|3\.7|4|sonnet-4|opus-4|haiku-4)|gemini-2\.5|thinking|spark-x|kimi-k2|glm-(?:4\.7|5)|mimo-v2|ring-2)/i;
 
-function formatContextWindowBadge(tokens?: number): string {
-  if (!tokens || tokens <= 0) return "";
-  if (tokens >= 1_000_000) {
-    const m = tokens / 1_000_000;
-    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
-  }
-  return `${Math.round(tokens / 1000)}K`;
-}
-
-/** 思考深度侧边子菜单卡片宽度与视口边距常量 */
-const THINKING_SUBMENU_WIDTH = 176;
+/** 思考深度侧边子菜单宽度、打开热刷新冷却时间与搜索框显示阈值 */
+const THINKING_SUBMENU_WIDTH = 148;
 const THINKING_SUBMENU_GAP = 6;
 const THINKING_SUBMENU_PAD = 8;
+const AUTO_REFRESH_COOLDOWN_MS = 15_000;
+const MODEL_SEARCH_THRESHOLD = 6;
 
 function thinkingLevelLabelKey(level: ThinkingLevel): string {
   switch (level) {
@@ -156,8 +145,6 @@ export function ComposerSeat({
   onSelectModelThinkingLevel,
   onRefreshModels,
   refreshingModels = false,
-  onToggleModelVisibility,
-  updatingVisibility = false,
   onOpenContext,
   onOpenModelSettings,
   activeMode,
@@ -260,7 +247,6 @@ export function ComposerSeat({
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelSearch, setModelSearch] = useState("");
   const [modelCursor, setModelCursor] = useState(0);
-  const [managingVisibility, setManagingVisibility] = useState(false);
   const [submenuKey, setSubmenuKey] = useState<string | null>(null);
   const [submenuPos, setSubmenuPos] = useState<{
     top: number;
@@ -278,6 +264,11 @@ export function ComposerSeat({
   const modelRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const submenuCloseTimerRef = useRef<number | null>(null);
   const modelSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const lastAutoRefreshAtRef = useRef<number>(0);
+  const onRefreshModelsRef = useRef(onRefreshModels);
+  const refreshingModelsRef = useRef(refreshingModels);
+  onRefreshModelsRef.current = onRefreshModels;
+  refreshingModelsRef.current = refreshingModels;
 
   const cancelSubmenuClose = useCallback(() => {
     if (submenuCloseTimerRef.current !== null) {
@@ -320,9 +311,16 @@ export function ComposerSeat({
     if (!modelPickerOpen) {
       setModelSearch("");
       setModelCursor(0);
-      setManagingVisibility(false);
       closeSubmenuNow();
       return;
+    }
+    if (
+      onRefreshModelsRef.current &&
+      !refreshingModelsRef.current &&
+      Date.now() - lastAutoRefreshAtRef.current >= AUTO_REFRESH_COOLDOWN_MS
+    ) {
+      lastAutoRefreshAtRef.current = Date.now();
+      onRefreshModelsRef.current();
     }
     const focusTimer = window.setTimeout(() => {
       modelSearchInputRef.current?.focus();
@@ -411,12 +409,24 @@ export function ComposerSeat({
     [effectiveGroups],
   );
 
+  const visibleModelCount = useMemo(
+    () =>
+      effectiveGroups.reduce(
+        (sum, group) =>
+          sum + group.models.filter((model) => model.visible_in_picker !== false).length,
+        0,
+      ),
+    [effectiveGroups],
+  );
+
+  const showModelSearch = visibleModelCount > MODEL_SEARCH_THRESHOLD || modelSearch.trim().length > 0;
+
   const filteredGroups = useMemo(() => {
     const tokens = modelSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return effectiveGroups
       .map((group) => {
         const models = group.models.filter((model) => {
-          if (!managingVisibility && model.visible_in_picker === false) {
+          if (model.visible_in_picker === false) {
             return false;
           }
           if (tokens.length === 0) return true;
@@ -427,7 +437,7 @@ export function ComposerSeat({
         return { ...group, models };
       })
       .filter((group) => group.models.length > 0);
-  }, [effectiveGroups, modelSearch, managingVisibility]);
+  }, [effectiveGroups, modelSearch]);
 
   const flatOptions = useMemo(
     () =>
@@ -590,7 +600,7 @@ export function ComposerSeat({
   );
 
   const activeSubmenuOption = useMemo(() => {
-    if (!submenuKey || managingVisibility) return null;
+    if (!submenuKey) return null;
     for (const opt of flatOptions) {
       const meta = resolveModelThinkingMeta(opt.group, opt.model);
       if (meta.modelKey === submenuKey && meta.hasAdjustableThinking) {
@@ -598,13 +608,7 @@ export function ComposerSeat({
       }
     }
     return null;
-  }, [submenuKey, managingVisibility, flatOptions, resolveModelThinkingMeta]);
-
-  useEffect(() => {
-    if (managingVisibility) {
-      closeSubmenuNow();
-    }
-  }, [managingVisibility, closeSubmenuNow]);
+  }, [submenuKey, flatOptions, resolveModelThinkingMeta]);
 
   useEffect(() => {
     closeSubmenuNow();
@@ -690,7 +694,7 @@ export function ComposerSeat({
         setModelCursor((idx) => (idx - 1 + flatOptions.length) % flatOptions.length);
         return;
       }
-      if (event.key === "ArrowRight" && !managingVisibility && flatOptions.length > 0) {
+      if (event.key === "ArrowRight" && flatOptions.length > 0) {
         const searchEl = modelSearchInputRef.current;
         const atInputEnd =
           !searchEl ||
@@ -731,7 +735,6 @@ export function ComposerSeat({
     modelPickerOpen,
     flatOptions,
     modelCursor,
-    managingVisibility,
     submenuKey,
     pickModelOption,
     cycleActiveThinkingLevel,
@@ -1261,80 +1264,46 @@ export function ComposerSeat({
             <div
               ref={modelPopoverRef}
               data-testid="composer-model-picker-popover"
-              className="float-surface popover-enter absolute inset-x-0 bottom-full z-30 mb-2 overflow-hidden rounded-xl border border-line-strong"
+              className="float-surface popover-enter absolute left-0 bottom-full z-30 mb-2 w-[252px] max-w-[calc(100vw-1rem)] overflow-hidden rounded-xl border border-line-strong"
             >
-                  <div className="space-y-2 border-b border-line px-3 py-2">
+                  <div className="border-b border-line px-2.5 py-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="min-w-0 truncate text-ui font-medium text-slate-300">
+                      <span className="min-w-0 truncate text-meta font-medium text-slate-300">
                         {t("chat.modelSelectTitle")}
                       </span>
-                      <div className="flex shrink-0 items-center gap-1">
-                        {onToggleModelVisibility ? (
+                      {refreshingModels ? (
+                        <Loader2
+                          data-testid="composer-model-refreshing-spinner"
+                          aria-label={t("chat.modelRefreshing")}
+                          className="h-3 w-3 shrink-0 animate-spin text-slate-400"
+                        />
+                      ) : null}
+                    </div>
+                    {showModelSearch ? (
+                      <div className="relative mt-2 flex items-center">
+                        <Search className="pointer-events-none absolute left-2 h-3 w-3 text-slate-500" />
+                        <input
+                          ref={modelSearchInputRef}
+                          type="text"
+                          data-testid="composer-model-search"
+                          value={modelSearch}
+                          onChange={(event) => setModelSearch(event.target.value)}
+                          placeholder={t("chat.modelSearchPlaceholder")}
+                          className="h-7 w-full rounded-md border border-[var(--line-input)] bg-[var(--surface-input)] pl-6 pr-6 text-micro text-slate-200 placeholder:text-slate-500 outline-none transition-[border-color] duration-150 focus:border-accent/60"
+                          spellCheck={false}
+                        />
+                        {modelSearch ? (
                           <button
                             type="button"
-                            data-testid="composer-model-manage-visibility-btn"
-                            onClick={() => setManagingVisibility((prev) => !prev)}
-                            title={t("chat.modelToggleVisible")}
-                            className={cn(
-                              "inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1 text-micro transition-colors duration-150",
-                              managingVisibility
-                                ? "bg-accent/12 text-accent"
-                                : "text-slate-400 hover:bg-[var(--surface-hover)] hover:text-slate-200",
-                            )}
+                            onClick={() => setModelSearch("")}
+                            aria-label={t("common.clear")}
+                            className="absolute right-1.5 rounded p-0.5 text-slate-500 hover:text-slate-200"
                           >
-                            <Eye className="h-2.5 w-2.5 shrink-0" />
-                            <span>
-                              {managingVisibility
-                                ? t("chat.modelManageDone")
-                                : t("chat.modelManageVisibility")}
-                            </span>
-                          </button>
-                        ) : null}
-                        {onRefreshModels ? (
-                          <button
-                            type="button"
-                            data-testid="composer-model-refresh-btn"
-                            onClick={onRefreshModels}
-                            disabled={refreshingModels}
-                            title={t("chat.modelRefresh")}
-                            className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1 text-micro text-slate-400 transition-colors duration-150 hover:bg-[var(--surface-hover)] hover:text-slate-200 disabled:opacity-50"
-                          >
-                            <RefreshCw
-                              className={cn(
-                                "h-2.5 w-2.5 shrink-0",
-                                refreshingModels && "animate-spin text-accent",
-                              )}
-                            />
-                            <span>
-                              {refreshingModels ? t("chat.modelRefreshing") : t("chat.modelRefresh")}
-                            </span>
+                            <X className="h-3 w-3" />
                           </button>
                         ) : null}
                       </div>
-                    </div>
-                    <div className="relative flex items-center">
-                      <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-500" />
-                      <input
-                        ref={modelSearchInputRef}
-                        type="text"
-                        data-testid="composer-model-search"
-                        value={modelSearch}
-                        onChange={(event) => setModelSearch(event.target.value)}
-                        placeholder={t("chat.modelSearchPlaceholder")}
-                        className="h-7 w-full rounded-md border border-[var(--line-input)] bg-[var(--surface-input)] pl-7 pr-7 text-ui text-slate-200 placeholder:text-slate-500 outline-none transition-[border-color] duration-150 focus:border-accent/60"
-                        spellCheck={false}
-                      />
-                      {modelSearch ? (
-                        <button
-                          type="button"
-                          onClick={() => setModelSearch("")}
-                          aria-label={t("common.clear")}
-                          className="absolute right-1.5 rounded p-0.5 text-slate-500 hover:text-slate-200"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      ) : null}
-                    </div>
+                    ) : null}
                   </div>
 
                   <div
@@ -1361,80 +1330,35 @@ export function ComposerSeat({
                       );
                       if (pos) setSubmenuPos(pos);
                     }}
-                    className="max-h-80 overflow-y-auto px-1.5 py-1.5"
+                    className="max-h-72 overflow-y-auto px-1.5 py-1.5"
                   >
                     {filteredGroups.length > 0 ? (
-                      filteredGroups.map((group) => {
-                        const groupVisible =
-                          !group.hidden_in_picker &&
-                          group.models.some((m) => m.visible_in_picker !== false);
-                        return (
-                          <div key={group.profile_id} className="mb-2 last:mb-0">
-                            {/* 分组标题：供应商名 + 协议，保持轻量低噪音 */}
-                            <div className="flex items-center gap-2 px-2 pb-1">
+                      filteredGroups.map((group) => (
+                          <div key={group.profile_id} className="mb-1.5 last:mb-0">
+                            {/* 分组标题：仅保留状态点、分组名及简短来源标识 */}
+                            <div className="flex items-center gap-1.5 px-2 pb-1">
                               <span
                                 className={cn(
                                   "h-1.5 w-1.5 shrink-0 rounded-full",
                                   group.configured ? "bg-mint" : "bg-amber",
                                 )}
                               />
-                              <span className="truncate text-micro font-medium text-slate-300">
+                              <span className="truncate text-micro font-medium text-slate-400">
                                 {group.name}
                               </span>
-                              <span className="font-mono text-micro text-slate-500">
-                                {group.protocol || "openai"}
-                              </span>
                               {group.source === "env" ? (
-                                <span className="font-mono text-micro text-mint">
+                                <span className="shrink-0 font-mono text-micro text-mint">
                                   {t("ai.envSourceBadge")}
                                 </span>
                               ) : null}
                               {group.live_synced ? (
-                                <span className="font-mono text-micro text-accent">
+                                <span className="shrink-0 font-mono text-micro text-accent">
                                   {t("chat.modelLiveBadge")}
                                 </span>
                               ) : null}
-                              <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                                {group.api_key_hint ? (
-                                  <span className="font-mono text-micro text-slate-500">
-                                    {group.api_key_hint}
-                                  </span>
-                                ) : null}
-                                {managingVisibility && onToggleModelVisibility ? (
-                                  <button
-                                    type="button"
-                                    data-testid={`picker-toggle-group-${group.profile_id}`}
-                                    disabled={updatingVisibility}
-                                    onClick={() =>
-                                      onToggleModelVisibility(
-                                        group.profile_id,
-                                        null,
-                                        !groupVisible,
-                                      )
-                                    }
-                                    title={
-                                      groupVisible
-                                        ? t("ai.modelVisibleInChat")
-                                        : t("ai.modelHiddenInChat")
-                                    }
-                                    className={cn(
-                                      "inline-flex items-center rounded border px-1 py-0.5 transition disabled:opacity-50",
-                                      groupVisible
-                                        ? "border-line/80 bg-[var(--surface-hover)] text-slate-300 hover:border-accent/40 hover:text-accent"
-                                        : "border-amber/30 bg-amber/10 text-amber hover:border-accent/40 hover:text-accent",
-                                    )}
-                                  >
-                                    {groupVisible ? (
-                                      <Eye className="h-2.5 w-2.5" />
-                                    ) : (
-                                      <EyeOff className="h-2.5 w-2.5" />
-                                    )}
-                                  </button>
-                                ) : null}
-                              </div>
                             </div>
 
-                            <div className="mt-0.5 space-y-0.5">
+                            <div className="space-y-0.5">
                               {group.models.map((model) => {
                                 const flatIdx = flatOptions.findIndex(
                                   (opt) =>
@@ -1442,8 +1366,6 @@ export function ComposerSeat({
                                     opt.model.model_id === model.model_id,
                                 );
                                 const isFocused = flatIdx === modelCursor && flatIdx >= 0;
-                                const ctxBadge = formatContextWindowBadge(model.context_window);
-                                const isModelHidden = model.visible_in_picker === false;
                                 const {
                                   modelKey,
                                   isCurrent,
@@ -1453,9 +1375,7 @@ export function ComposerSeat({
                                   isFixedReasoning,
                                 } = resolveModelThinkingMeta(group, model);
                                 const isSubmenuOpen =
-                                  !managingVisibility &&
-                                  hasAdjustableThinking &&
-                                  submenuKey === modelKey;
+                                  hasAdjustableThinking && submenuKey === modelKey;
                                 return (
                                   <div
                                     key={`${group.profile_id}-${model.model_id}`}
@@ -1465,20 +1385,19 @@ export function ComposerSeat({
                                     data-testid={`picker-row-${group.profile_id}-${model.model_id}`}
                                     onMouseEnter={() => {
                                       if (flatIdx >= 0) setModelCursor(flatIdx);
-                                      if (hasAdjustableThinking && !managingVisibility) {
+                                      if (hasAdjustableThinking) {
                                         openSubmenu(modelKey, modelLevels.length);
                                       } else {
                                         closeSubmenuNow();
                                       }
                                     }}
                                     onMouseLeave={() => {
-                                      if (hasAdjustableThinking && !managingVisibility) {
+                                      if (hasAdjustableThinking) {
                                         scheduleSubmenuClose();
                                       }
                                     }}
                                     className={cn(
-                                      "flex items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors duration-150",
-                                      isModelHidden && "opacity-50",
+                                      "flex items-center gap-1 rounded-lg px-1.5 py-1 transition-colors duration-150",
                                       isSubmenuOpen
                                         ? "bg-[var(--surface-hover)]"
                                         : isCurrent
@@ -1492,101 +1411,65 @@ export function ComposerSeat({
                                       type="button"
                                       data-testid={`picker-model-${group.profile_id}-${model.model_id}`}
                                       onClick={() => pickModelOption(group, model)}
-                                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+                                      title={model.model_id}
+                                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
                                     >
                                       <Sparkles
                                         className={cn(
-                                          "h-3.5 w-3.5 shrink-0",
+                                          "h-3 w-3 shrink-0",
                                           isCurrent || model.is_reasoning
                                             ? "text-accent"
                                             : "text-slate-400",
                                         )}
                                       />
-                                      <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                                      <span
+                                        className={cn(
+                                          "min-w-0 flex-1 truncate font-mono text-micro leading-snug",
+                                          isCurrent ? "font-medium text-accent" : "text-slate-200",
+                                        )}
+                                      >
+                                        {model.model_id}
+                                      </span>
+                                      {hasAdjustableThinking ? (
                                         <span
-                                          className={cn(
-                                            "truncate font-mono text-meta leading-snug",
-                                            isCurrent ? "font-medium text-accent" : "text-slate-200",
-                                          )}
+                                          data-testid={`picker-thinking-inline-${group.profile_id}-${model.model_id}`}
+                                          className="shrink-0 text-micro text-slate-400"
                                         >
-                                          {model.model_id}
+                                          {t(thinkingLevelLabelKey(effectiveModelThinking))}
                                         </span>
-                                        {!managingVisibility && hasAdjustableThinking ? (
-                                          <span
-                                            data-testid={`picker-thinking-inline-${group.profile_id}-${model.model_id}`}
-                                            className="shrink-0 text-micro text-slate-400"
-                                          >
+                                      ) : isFixedReasoning ? (
+                                        <span
+                                          data-testid={`picker-thinking-fixed-${group.profile_id}-${model.model_id}`}
+                                          title={t("chat.thinkingFixedTooltip", {
+                                            level: t(
+                                              thinkingLevelLabelKey(effectiveModelThinking),
+                                            ),
+                                          })}
+                                          className="inline-flex shrink-0 items-center gap-0.5 text-micro text-slate-400"
+                                        >
+                                          <span>
                                             {t(thinkingLevelLabelKey(effectiveModelThinking))}
                                           </span>
-                                        ) : !managingVisibility && isFixedReasoning ? (
-                                          <span
-                                            data-testid={`picker-thinking-fixed-${group.profile_id}-${model.model_id}`}
-                                            title={t("chat.thinkingFixedTooltip", {
-                                              level: t(
-                                                thinkingLevelLabelKey(effectiveModelThinking),
-                                              ),
-                                            })}
-                                            className="inline-flex shrink-0 items-center gap-1 text-micro text-slate-400"
-                                          >
-                                            <span>
-                                              {t(thinkingLevelLabelKey(effectiveModelThinking))}
-                                            </span>
-                                            <Lock className="h-2.5 w-2.5 shrink-0" />
-                                          </span>
-                                        ) : null}
-                                      </span>
+                                          <Lock className="h-2.5 w-2.5 shrink-0" />
+                                        </span>
+                                      ) : null}
                                       {model.supports_vision ? (
                                         <span
                                           data-testid={`picker-vision-${group.profile_id}-${model.model_id}`}
                                           title={t("ai.capVision")}
-                                          className="shrink-0 text-micro text-accent-soft"
+                                          className="sr-only"
                                         >
                                           {t("ai.capVision")}
                                         </span>
                                       ) : null}
-                                      {ctxBadge ? (
-                                        <span className="shrink-0 tabular-nums text-micro text-slate-500">
-                                          {ctxBadge}
-                                        </span>
-                                      ) : null}
                                     </button>
 
-                                    {managingVisibility && onToggleModelVisibility ? (
-                                      <button
-                                        type="button"
-                                        data-testid={`picker-toggle-visible-${group.profile_id}-${model.model_id}`}
-                                        disabled={updatingVisibility}
-                                        onClick={() =>
-                                          onToggleModelVisibility(
-                                            group.profile_id,
-                                            model.model_id,
-                                            isModelHidden,
-                                          )
-                                        }
-                                        title={
-                                          isModelHidden
-                                            ? t("ai.modelHiddenInChat")
-                                            : t("ai.modelVisibleInChat")
-                                        }
-                                        className={cn(
-                                          "shrink-0 rounded-md border p-1 transition disabled:opacity-50",
-                                          isModelHidden
-                                            ? "border-amber/30 bg-amber/10 text-amber hover:border-accent/40 hover:text-accent"
-                                            : "border-line/70 bg-[var(--surface-sunken)] text-slate-300 hover:border-accent/40 hover:text-accent",
-                                        )}
-                                      >
-                                        {isModelHidden ? (
-                                          <EyeOff className="h-3 w-3" />
-                                        ) : (
-                                          <Eye className="h-3 w-3" />
-                                        )}
-                                      </button>
-                                    ) : hasAdjustableThinking ? (
-                                      <div className="flex shrink-0 items-center gap-1">
+                                    {hasAdjustableThinking ? (
+                                      <div className="flex shrink-0 items-center gap-0.5">
                                         {isCurrent ? (
                                           <Check
                                             data-testid={`picker-current-check-${group.profile_id}-${model.model_id}`}
-                                            className="h-3.5 w-3.5 shrink-0 text-accent"
+                                            className="h-3 w-3 shrink-0 text-accent"
                                             aria-hidden="true"
                                           />
                                         ) : null}
@@ -1603,7 +1486,7 @@ export function ComposerSeat({
                                             level: t(thinkingLevelLabelKey(effectiveModelThinking)),
                                           })}
                                           className={cn(
-                                            "inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors duration-150",
+                                            "inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-md transition-colors duration-150",
                                             isSubmenuOpen
                                               ? "bg-[var(--surface-active)] text-slate-100"
                                               : "text-slate-400 hover:bg-[var(--surface-active)] hover:text-slate-200",
@@ -1615,7 +1498,7 @@ export function ComposerSeat({
                                     ) : isCurrent ? (
                                       <Check
                                         data-testid={`picker-current-check-${group.profile_id}-${model.model_id}`}
-                                        className="h-3.5 w-3.5 shrink-0 text-accent"
+                                        className="h-3 w-3 shrink-0 text-accent"
                                         aria-hidden="true"
                                       />
                                     ) : null}
@@ -1624,51 +1507,21 @@ export function ComposerSeat({
                               })}
                             </div>
                           </div>
-                        );
-                      })
+                      ))
                     ) : (
-                      <div className="px-2.5 py-3 text-center text-micro text-slate-500 space-y-1.5">
-                        <div>
-                          {modelSearch.trim()
-                            ? t("chat.modelNoMatch")
-                            : hasAnyHiddenModel
-                              ? t("chat.modelHiddenHint")
-                              : t("chat.modelEmpty")}
-                        </div>
-                        {!modelSearch.trim() && hasAnyHiddenModel && onToggleModelVisibility ? (
-                          <button
-                            type="button"
-                            onClick={() => setManagingVisibility(true)}
-                            className="inline-flex items-center gap-1 rounded-md border border-accent/35 bg-accent/10 px-2 py-0.5 text-micro text-accent transition hover:bg-accent/20"
-                          >
-                            <Eye className="h-3 w-3" />
-                            <span>{t("chat.modelManageVisibility")}</span>
-                          </button>
-                        ) : null}
+                      <div className="px-2.5 py-3 text-center text-micro text-slate-500">
+                        {modelSearch.trim()
+                          ? t("chat.modelNoMatch")
+                          : hasAnyHiddenModel
+                            ? t("chat.modelHiddenHint")
+                            : t("chat.modelEmpty")}
                       </div>
                     )}
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 border-t border-line/70 bg-[var(--surface-sunken)] p-1.5">
-                    <button
-                      type="button"
-                      data-testid="composer-open-model-settings"
-                      onClick={() => {
-                        closeSubmenuNow();
-                        setModelPickerOpen(false);
-                        onOpenModelSettings();
-                      }}
-                      className="flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-left text-micro text-slate-300 transition hover:bg-[var(--surface-active)] hover:text-slate-100"
-                    >
-                      <Settings2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                      <span>{t("chat.modelManagePlans")}</span>
-                    </button>
                   </div>
             </div>
           ) : null}
 
           {modelPickerOpen &&
-          !managingVisibility &&
           activeSubmenuOption &&
           submenuPos &&
           typeof document !== "undefined"
@@ -1681,7 +1534,7 @@ export function ComposerSeat({
                   onMouseEnter={cancelSubmenuClose}
                   onMouseLeave={scheduleSubmenuClose}
                   style={{ top: `${submenuPos.top}px`, left: `${submenuPos.left}px` }}
-                  className="float-surface popover-enter fixed z-50 w-[176px] rounded-xl border border-line-strong p-1.5"
+                  className="float-surface popover-enter fixed z-50 w-[148px] rounded-xl border border-line-strong p-1.5"
                 >
                   {/* 透明鼠标过渡桥：防止斜向或水平跨过主/子菜单缝隙时误关闭 */}
                   <div
