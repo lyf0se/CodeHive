@@ -22,6 +22,7 @@ from app.schemas.chat import (
 from app.services.chat.attachments import extract_attachments_from_steps
 from app.services.chat.persist import (
     _conversation_for_workspace,
+    clip_preview,
     _db_message_links,
     _entry_db_message_id,
     _load_session_store,
@@ -35,10 +36,7 @@ _PREVIEW_MAX_CHARS = 240
 
 def _clip_line(text: Any, limit: int = _PREVIEW_MAX_CHARS) -> str:
     """将任意文本压缩成单行预览，超长附带省略号。"""
-    cleaned = " ".join(str(text or "").split())
-    if len(cleaned) <= limit:
-        return cleaned
-    return cleaned[: max(0, limit - 1)] + "…"
+    return clip_preview(text, limit)
 
 
 def _clip_detail(text: str | None, limit: int = _MAX_OUTPUT_CHARS) -> str | None:

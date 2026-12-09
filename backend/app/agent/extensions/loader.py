@@ -410,6 +410,30 @@ def _resolve_scan_roots(
     return resolved_root, raw_user_ext, dirs_to_scan
 
 
+def _rejected_record(
+    source: str, ext_name: str, disp_path: str, reason: str, *, trusted: bool
+) -> ExtensionRecord:
+    """构造扫描阶段的拒绝记录：候选本身非法，或项目级扩展未获执行信任。
+
+    ``reason`` 非空时优先按「候选非法」报错（与原两处调用方的判断顺序一致）。
+    """
+    if reason:
+        return ExtensionRecord(
+            name=ext_name,
+            path=disp_path,
+            source=source,
+            status="error",
+            error=redact_secrets(reason)[:400],
+        )
+    return ExtensionRecord(
+        name=ext_name,
+        path=disp_path,
+        source=source,
+        status="blocked_untrusted",
+        error="当前工作区尚未授予执行配置信任，已拒绝加载项目级动态扩展。",
+    )
+
+
 def scan_dynamic_extension_records(
     trust_root: Path,
     *,
@@ -430,26 +454,9 @@ def scan_dynamic_extension_records(
             disp_path = _sanitize_display_path(
                 entry_path, trust_root=resolved_root, user_dir=resolved_user_ext
             )
-            if reject_reason:
+            if reject_reason or not trusted:
                 records.append(
-                    ExtensionRecord(
-                        name=ext_name,
-                        path=disp_path,
-                        source=source,
-                        status="error",
-                        error=redact_secrets(reject_reason)[:400],
-                    )
-                )
-                continue
-            if not trusted:
-                records.append(
-                    ExtensionRecord(
-                        name=ext_name,
-                        path=disp_path,
-                        source=source,
-                        status="blocked_untrusted",
-                        error="当前工作区尚未授予执行配置信任，已拒绝加载项目级动态扩展。",
-                    )
+                    _rejected_record(source, ext_name, disp_path, reject_reason or "", trusted=trusted)
                 )
                 continue
             try:
@@ -517,26 +524,9 @@ def load_dynamic_extensions(
             disp_path = _sanitize_display_path(
                 entry_path, trust_root=resolved_root, user_dir=resolved_user_ext
             )
-            if reject_reason:
+            if reject_reason or not trusted:
                 records.append(
-                    ExtensionRecord(
-                        name=ext_name,
-                        path=disp_path,
-                        source=source,
-                        status="error",
-                        error=redact_secrets(reject_reason)[:400],
-                    )
-                )
-                continue
-            if not trusted:
-                records.append(
-                    ExtensionRecord(
-                        name=ext_name,
-                        path=disp_path,
-                        source=source,
-                        status="blocked_untrusted",
-                        error="当前工作区尚未授予执行配置信任，已拒绝加载项目级动态扩展。",
-                    )
+                    _rejected_record(source, ext_name, disp_path, reject_reason or "", trusted=trusted)
                 )
                 continue
 

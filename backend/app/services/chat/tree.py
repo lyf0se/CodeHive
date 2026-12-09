@@ -28,6 +28,7 @@ from app.models.chat import Conversation
 from app.models.workspace import Workspace
 from app.services.chat.persist import (
     _conversation_for_workspace,
+    clip_preview,
     _db_message_links,
     _entry_db_message_id,
 )
@@ -79,10 +80,7 @@ RUNNING_CONFLICT_MESSAGE = "当前会话正在生成回答，请先中断或等�
 
 def _truncate(text: str, limit: int = PREVIEW_MAX_CHARS) -> str:
     """按字符截断预览文本，超长时保留 ``…`` 标记。"""
-    cleaned = " ".join(str(text or "").split())
-    if len(cleaned) <= limit:
-        return cleaned
-    return cleaned[: max(0, limit - 1)] + "…"
+    return clip_preview(text, limit)
 
 
 def _truncate_preserving_lines(text: str, limit: int) -> str:

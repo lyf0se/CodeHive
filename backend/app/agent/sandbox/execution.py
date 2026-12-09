@@ -787,6 +787,39 @@ def _is_safe_workspace_redirect_target(raw_target: str, *, single_quote_safe: bo
     return True
 
 
+def _scan_quoted(
+    text: str,
+    idx: int,
+    quote: str,
+    buf: list[str],
+    *,
+    backslash_escapes_dquote: bool,
+) -> tuple[int, str | None] | None:
+    """处理 ``text[idx]`` 处的引号内字符，返回 ``(新下标, 新 quote)``。
+
+    ``None`` 表示引号内出现命令替换（`` ` `` 或 ``$(``），调用方必须拒绝整条命令。
+    引号内字符一律原样写入 ``buf``（含引号本身），与三处调用方的原实现一致。
+    """
+    n = len(text)
+    ch = text[idx]
+    if quote == "'":
+        buf.append(ch)
+        return idx + 1, (None if ch == "'" else "'")
+    # quote == '"'
+    if (
+        backslash_escapes_dquote
+        and ch == "\\"
+        and idx + 1 < n
+        and text[idx + 1] in ("\\", '"', "$", "`")
+    ):
+        buf.append(text[idx : idx + 2])
+        return idx + 2, '"'
+    if ch == "`" or (ch == "$" and idx + 1 < n and text[idx + 1] == "("):
+        return None
+    buf.append(ch)
+    return idx + 1, (None if ch == '"' else '"')
+
+
 def _consume_redirect_target(
     text: str, start: int, *, single_quote_safe: bool, backslash_escapes_dquote: bool
 ) -> tuple[str, int] | None:
@@ -802,28 +835,13 @@ def _consume_redirect_target(
     buf: list[str] = []
     while idx < n:
         ch = text[idx]
-        if quote == "'":
-            buf.append(ch)
-            if ch == "'":
-                quote = None
-            idx += 1
-            continue
-        if quote == '"':
-            if (
-                backslash_escapes_dquote
-                and ch == "\\"
-                and idx + 1 < n
-                and text[idx + 1] in ("\\", '"', "$", "`")
-            ):
-                buf.append(text[idx : idx + 2])
-                idx += 2
-                continue
-            if ch == "`" or (ch == "$" and idx + 1 < n and text[idx + 1] == "("):
+        if quote is not None:
+            scanned = _scan_quoted(
+                text, idx, quote, buf, backslash_escapes_dquote=backslash_escapes_dquote
+            )
+            if scanned is None:
                 return None
-            buf.append(ch)
-            if ch == '"':
-                quote = None
-            idx += 1
+            idx, quote = scanned
             continue
 
         if ch in (" ", "\t"):
@@ -856,28 +874,13 @@ def _strip_safe_redirections(segment: str, *, shell: str | None) -> str | None:
 
     while i < n:
         ch = segment[i]
-        if quote == "'":
-            out.append(ch)
-            if ch == "'":
-                quote = None
-            i += 1
-            continue
-        if quote == '"':
-            if (
-                backslash_escapes_dquote
-                and ch == "\\"
-                and i + 1 < n
-                and segment[i + 1] in ("\\", '"', "$", "`")
-            ):
-                out.append(segment[i : i + 2])
-                i += 2
-                continue
-            if ch == "`" or (ch == "$" and i + 1 < n and segment[i + 1] == "("):
+        if quote is not None:
+            scanned = _scan_quoted(
+                segment, i, quote, out, backslash_escapes_dquote=backslash_escapes_dquote
+            )
+            if scanned is None:
                 return None
-            out.append(ch)
-            if ch == '"':
-                quote = None
-            i += 1
+            i, quote = scanned
             continue
 
         if ch == '"':
@@ -994,28 +997,13 @@ def _split_safe_compound(command: str, *, shell: str | None) -> list[list[str]] 
 
     while i < n:
         ch = command[i]
-        if quote == "'":
-            buf.append(ch)
-            if ch == "'":
-                quote = None
-            i += 1
-            continue
-        if quote == '"':
-            if (
-                backslash_escapes_dquote
-                and ch == "\\"
-                and i + 1 < n
-                and command[i + 1] in ("\\", '"', "$", "`")
-            ):
-                buf.append(command[i : i + 2])
-                i += 2
-                continue
-            if ch == "`" or (ch == "$" and i + 1 < n and command[i + 1] == "("):
+        if quote is not None:
+            scanned = _scan_quoted(
+                command, i, quote, buf, backslash_escapes_dquote=backslash_escapes_dquote
+            )
+            if scanned is None:
                 return None
-            buf.append(ch)
-            if ch == '"':
-                quote = None
-            i += 1
+            i, quote = scanned
             continue
 
         if ch == '"':

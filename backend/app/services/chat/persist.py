@@ -1204,3 +1204,11 @@ async def list_messages(
         )
         for item in rows
     ]
+
+
+def clip_preview(text: Any, limit: int) -> str:
+    """把任意文本压成单行预览，超长时保留 ``…`` 标记（会话树与轨迹投影共用）。"""
+    cleaned = " ".join(str(text or "").split())
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: max(0, limit - 1)] + "…"

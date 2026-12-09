@@ -16,6 +16,7 @@ import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy import select
@@ -328,6 +329,25 @@ def _load_export_store(conversation_id: uuid.UUID, workspace: Workspace | None) 
         return None
 
 
+def _walk_up_to(
+    start_id: str | None, by_id: dict[str, Any], accept: Callable[[Any], bool]
+) -> str | None:
+    """沿父链向上找到第一个满足 ``accept`` 的节点；遇到环或断链返回 None。"""
+    cursor = start_id
+    visited: set[str] = set()
+    while cursor:
+        if cursor in visited:
+            return None
+        visited.add(cursor)
+        candidate = by_id.get(cursor)
+        if candidate is None:
+            return None
+        if accept(candidate):
+            return candidate.id
+        cursor = candidate.parent_id
+    return None
+
+
 def _build_export_nodes(store: Any) -> list[dict[str, Any]]:
     """把会话树投影成导出导航节点（压缩 db_message_link 等内部父链，准确高亮游标）。"""
     if store is None:
@@ -336,19 +356,7 @@ def _build_export_nodes(store: Any) -> list[dict[str, Any]]:
     by_id = {entry.id: entry for entry in entries}
 
     def nearest_visible_id(start_id: str | None) -> str | None:
-        cursor = start_id
-        visited: set[str] = set()
-        while cursor:
-            if cursor in visited:
-                return None
-            visited.add(cursor)
-            candidate = by_id.get(cursor)
-            if candidate is None:
-                return None
-            if candidate.kind in _HTML_TREE_KINDS:
-                return candidate.id
-            cursor = candidate.parent_id
-        return None
+        return _walk_up_to(start_id, by_id, lambda e: e.kind in _HTML_TREE_KINDS)
 
     active_ids = {entry.id for entry in store.tree.get_branch() if entry.kind in _HTML_TREE_KINDS}
     links = _db_message_links(store)
@@ -359,19 +367,7 @@ def _build_export_nodes(store: Any) -> list[dict[str, Any]]:
     kept_ids = {entry.id for entry in visible_entries}
 
     def nearest_kept_visible_id(start_id: str | None) -> str | None:
-        cursor = start_id
-        visited: set[str] = set()
-        while cursor:
-            if cursor in visited:
-                return None
-            visited.add(cursor)
-            candidate = by_id.get(cursor)
-            if candidate is None:
-                return None
-            if candidate.id in kept_ids:
-                return candidate.id
-            cursor = candidate.parent_id
-        return None
+        return _walk_up_to(start_id, by_id, lambda e: e.id in kept_ids)
 
     nodes: list[dict[str, Any]] = []
     for entry in visible_entries:

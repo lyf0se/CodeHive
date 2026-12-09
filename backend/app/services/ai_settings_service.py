@@ -527,6 +527,42 @@ def _indirect(
     return resolution.value
 
 
+def _resolve_endpoint(
+    raw_value: str,
+    field: str,
+    issues: list[ConfigIssue],
+    *,
+    trusted_source: bool,
+    cache: dict[tuple[str, bool, str], str],
+    allow_empty: bool = True,
+    default: str = "",
+) -> str:
+    """展开 endpoint 类配置值（``$VAR`` / ``!command``）并对结果重做 URL 安全校验。
+
+    未发生展开时原样返回（不触发校验）；展开后为空且允许为空时返回 ``default``。
+    """
+    expanded = _indirect(
+        raw_value,
+        field,
+        issues,
+        trusted_source=trusted_source,
+        endpoint_only=True,
+        cache=cache,
+    )
+    if expanded == raw_value:
+        return raw_value
+    return (
+        _validate_resolved_url(
+            raw_value,
+            expanded,
+            field=field,
+            allow_empty=allow_empty,
+            issues=issues,
+        )
+        or default
+    )
+
+
 def _validate_resolved_url(
     raw_value: str,
     resolved_value: str,
@@ -574,47 +610,23 @@ def resolve_runtime_config(
         )
 
     raw_llm_base = config.llm_base_url
-    expanded_llm_base = _indirect(
+    resolved_llm_base = _resolve_endpoint(
         raw_llm_base,
         "llm.base_url",
         issues,
         trusted_source=trusted_source,
-        endpoint_only=True,
         cache=cache,
-    )
-    resolved_llm_base = (
-        _validate_resolved_url(
-            raw_llm_base,
-            expanded_llm_base,
-            field="llm.base_url",
-            allow_empty=True,
-            issues=issues,
-        )
-        if expanded_llm_base != raw_llm_base
-        else raw_llm_base
     )
 
     llm_profiles = []
     for index, profile in enumerate(config.llm_profiles):
         raw_prof_base = profile.base_url
-        exp_prof_base = _indirect(
+        valid_prof_base = _resolve_endpoint(
             raw_prof_base,
             f"llm_profiles[{index}].base_url",
             issues,
             trusted_source=trusted_source,
-            endpoint_only=True,
             cache=cache,
-        )
-        valid_prof_base = (
-            _validate_resolved_url(
-                raw_prof_base,
-                exp_prof_base,
-                field=f"llm_profiles[{index}].base_url",
-                allow_empty=True,
-                issues=issues,
-            )
-            if exp_prof_base != raw_prof_base
-            else raw_prof_base
         )
         prof_env_key = _env_api_key(profile.provider, "llm")
         if (profile.auth_type or "api_key").strip().lower() != "api_key" or (
@@ -666,46 +678,23 @@ def resolve_runtime_config(
         )
 
     raw_emb_base = config.embedding_base_url
-    exp_emb_base = _indirect(
+    valid_emb_base = _resolve_endpoint(
         raw_emb_base,
         "embedding.base_url",
         issues,
         trusted_source=trusted_source,
-        endpoint_only=True,
         cache=cache,
-    )
-    valid_emb_base = (
-        _validate_resolved_url(
-            raw_emb_base,
-            exp_emb_base,
-            field="embedding.base_url",
-            allow_empty=True,
-            issues=issues,
-        )
-        if exp_emb_base != raw_emb_base
-        else raw_emb_base
     )
 
     raw_wf_url = config.web_fetch_url
-    exp_wf_url = _indirect(
+    valid_wf_url = _resolve_endpoint(
         raw_wf_url,
         "web_fetch.url",
         issues,
         trusted_source=trusted_source,
-        endpoint_only=True,
         cache=cache,
-    )
-    valid_wf_url = (
-        _validate_resolved_url(
-            raw_wf_url,
-            exp_wf_url,
-            field="web_fetch.url",
-            allow_empty=False,
-            issues=issues,
-        )
-        or DEFAULT_WEB_FETCH_URL
-        if exp_wf_url != raw_wf_url
-        else raw_wf_url
+        allow_empty=False,
+        default=DEFAULT_WEB_FETCH_URL,
     )
 
     resolved = replace(

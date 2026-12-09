@@ -1055,6 +1055,18 @@ async def run_agent_loop(
 
     yield AgentStartEvent(session_id=session_id)
 
+    async def _emit_turn_close() -> AsyncIterator[AgentEvent]:
+        """回合收尾：触发 turn_end 扩展钩子并产出 TurnEndEvent。"""
+        if extensions is not None and ctx is not None:
+            await extensions.emit_turn_end(turn_messages, ctx)
+        yield TurnEndEvent(turn_index=turn_index, usage=turn_usage, messages=turn_messages)
+
+    async def _finish_and_stop(*, aborted: bool) -> AsyncIterator[AgentEvent]:
+        """回合收尾后终止整个 agent（等价于原先的「三件套 + return」）。"""
+        async for event in _emit_turn_close():
+            yield event
+        yield AgentEndEvent(total_usage=total_usage, aborted=aborted)
+
     try:
         while True:
             if abort_event is not None and abort_event.is_set():
@@ -1110,12 +1122,8 @@ async def run_agent_loop(
                 if abort_event is not None and abort_event.is_set():
                     for event in _resolve_pending_auto_retry("aborted"):
                         yield event
-                    if extensions is not None and ctx is not None:
-                        await extensions.emit_turn_end(turn_messages, ctx)
-                    yield TurnEndEvent(
-                        turn_index=turn_index, usage=turn_usage, messages=turn_messages
-                    )
-                    yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                    async for event in _finish_and_stop(aborted=True):
+                        yield event
                     return
 
                 # 每轮开始前先吸纳暂存的 steering 插话
@@ -1186,12 +1194,8 @@ async def run_agent_loop(
                     if abort_event is not None and abort_event.is_set():
                         for event in _resolve_pending_auto_retry("aborted"):
                             yield event
-                        if extensions is not None and ctx is not None:
-                            await extensions.emit_turn_end(turn_messages, ctx)
-                        yield TurnEndEvent(
-                            turn_index=turn_index, usage=turn_usage, messages=turn_messages
-                        )
-                        yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                        async for event in _finish_and_stop(aborted=True):
+                            yield event
                         return
                     overflow_error = is_context_overflow_error(
                         stream_err.error, stream_err.status_code
@@ -1214,14 +1218,8 @@ async def run_agent_loop(
                                     "max_rounds": rounds_limit,
                                 },
                             )
-                            if extensions is not None and ctx is not None:
-                                await extensions.emit_turn_end(turn_messages, ctx)
-                            yield TurnEndEvent(
-                                turn_index=turn_index,
-                                usage=turn_usage,
-                                messages=turn_messages,
-                            )
-                            yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                            async for event in _finish_and_stop(aborted=False):
+                                yield event
                             return
                         # 溢出错误发生在响应开始前：记录失败尝试（append-only 原文保留），
                         # 从模型投影中剔除，再强制压缩并重试一次。
@@ -1272,28 +1270,16 @@ async def run_agent_loop(
                                     "max_rounds": rounds_limit,
                                 },
                             )
-                            if extensions is not None and ctx is not None:
-                                await extensions.emit_turn_end(turn_messages, ctx)
-                            yield TurnEndEvent(
-                                turn_index=turn_index,
-                                usage=turn_usage,
-                                messages=turn_messages,
-                            )
-                            yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                            async for event in _finish_and_stop(aborted=False):
+                                yield event
                             return
                         async for retry_event in _schedule_auto_retry(
                             stream_err.error, stream_err.retry_after_s
                         ):
                             yield retry_event
                         if last_auto_retry_outcome == "aborted":
-                            if extensions is not None and ctx is not None:
-                                await extensions.emit_turn_end(turn_messages, ctx)
-                            yield TurnEndEvent(
-                                turn_index=turn_index,
-                                usage=turn_usage,
-                                messages=turn_messages,
-                            )
-                            yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                            async for event in _finish_and_stop(aborted=True):
+                                yield event
                             return
                         if last_auto_retry_outcome == "retrying":
                             route_reason = "retry"
@@ -1309,12 +1295,8 @@ async def run_agent_loop(
                             "retryable": retryable_error,
                         },
                     )
-                    if extensions is not None and ctx is not None:
-                        await extensions.emit_turn_end(turn_messages, ctx)
-                    yield TurnEndEvent(
-                        turn_index=turn_index, usage=turn_usage, messages=turn_messages
-                    )
-                    yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                    async for event in _finish_and_stop(aborted=False):
+                        yield event
                     return
 
                 if stream_end is None:
@@ -1323,12 +1305,8 @@ async def run_agent_loop(
                     if abort_event is not None and abort_event.is_set():
                         for event in _resolve_pending_auto_retry("aborted"):
                             yield event
-                        if extensions is not None and ctx is not None:
-                            await extensions.emit_turn_end(turn_messages, ctx)
-                        yield TurnEndEvent(
-                            turn_index=turn_index, usage=turn_usage, messages=turn_messages
-                        )
-                        yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                        async for event in _finish_and_stop(aborted=True):
+                            yield event
                         return
                     if round_idx >= rounds_limit:
                         for event in _resolve_pending_auto_retry("failed", stream_drop_reason):
@@ -1340,26 +1318,14 @@ async def run_agent_loop(
                             ),
                             details={"max_rounds": rounds_limit},
                         )
-                        if extensions is not None and ctx is not None:
-                            await extensions.emit_turn_end(turn_messages, ctx)
-                        yield TurnEndEvent(
-                            turn_index=turn_index,
-                            usage=turn_usage,
-                            messages=turn_messages,
-                        )
-                        yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                        async for event in _finish_and_stop(aborted=False):
+                            yield event
                         return
                     async for retry_event in _schedule_auto_retry(stream_drop_reason):
                         yield retry_event
                     if last_auto_retry_outcome == "aborted":
-                        if extensions is not None and ctx is not None:
-                            await extensions.emit_turn_end(turn_messages, ctx)
-                        yield TurnEndEvent(
-                            turn_index=turn_index,
-                            usage=turn_usage,
-                            messages=turn_messages,
-                        )
-                        yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                        async for event in _finish_and_stop(aborted=True):
+                            yield event
                         return
                     if last_auto_retry_outcome == "retrying":
                         route_reason = "retry"
@@ -1367,12 +1333,8 @@ async def run_agent_loop(
                     for event in _resolve_pending_auto_retry("failed", stream_drop_reason):
                         yield event
                     yield ErrorEvent(error=stream_drop_reason)
-                    if extensions is not None and ctx is not None:
-                        await extensions.emit_turn_end(turn_messages, ctx)
-                    yield TurnEndEvent(
-                        turn_index=turn_index, usage=turn_usage, messages=turn_messages
-                    )
-                    yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                    async for event in _finish_and_stop(aborted=False):
+                        yield event
                     return
 
                 assistant_msg = stream_end.message
@@ -1418,12 +1380,8 @@ async def run_agent_loop(
                     if abort_event is not None and abort_event.is_set():
                         for event in _resolve_pending_auto_retry("aborted"):
                             yield event
-                        if extensions is not None and ctx is not None:
-                            await extensions.emit_turn_end(turn_messages, ctx)
-                        yield TurnEndEvent(
-                            turn_index=turn_index, usage=turn_usage, messages=turn_messages
-                        )
-                        yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                        async for event in _finish_and_stop(aborted=True):
+                            yield event
                         return
                     if round_idx >= rounds_limit:
                         for event in _resolve_pending_auto_retry("failed", provider_error_reason):
@@ -1438,26 +1396,14 @@ async def run_agent_loop(
                                 "max_rounds": rounds_limit,
                             },
                         )
-                        if extensions is not None and ctx is not None:
-                            await extensions.emit_turn_end(turn_messages, ctx)
-                        yield TurnEndEvent(
-                            turn_index=turn_index,
-                            usage=turn_usage,
-                            messages=turn_messages,
-                        )
-                        yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                        async for event in _finish_and_stop(aborted=False):
+                            yield event
                         return
                     async for retry_event in _schedule_auto_retry(provider_error_reason):
                         yield retry_event
                     if last_auto_retry_outcome == "aborted":
-                        if extensions is not None and ctx is not None:
-                            await extensions.emit_turn_end(turn_messages, ctx)
-                        yield TurnEndEvent(
-                            turn_index=turn_index,
-                            usage=turn_usage,
-                            messages=turn_messages,
-                        )
-                        yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                        async for event in _finish_and_stop(aborted=True):
+                            yield event
                         return
                     if last_auto_retry_outcome == "retrying":
                         route_reason = "retry"
@@ -1468,12 +1414,8 @@ async def run_agent_loop(
                         error=provider_error_reason,
                         details={"stop_reason": "error"},
                     )
-                    if extensions is not None and ctx is not None:
-                        await extensions.emit_turn_end(turn_messages, ctx)
-                    yield TurnEndEvent(
-                        turn_index=turn_index, usage=turn_usage, messages=turn_messages
-                    )
-                    yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                    async for event in _finish_and_stop(aborted=False):
+                        yield event
                     return
 
                 # 请求返回：成功则结算自动重试并重置预算，被用户中止则标记 aborted。
@@ -1536,14 +1478,8 @@ async def run_agent_loop(
                                         "max_rounds": rounds_limit,
                                     },
                                 )
-                                if extensions is not None and ctx is not None:
-                                    await extensions.emit_turn_end(turn_messages, ctx)
-                                yield TurnEndEvent(
-                                    turn_index=turn_index,
-                                    usage=turn_usage,
-                                    messages=turn_messages,
-                                )
-                                yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                                async for event in _finish_and_stop(aborted=False):
+                                    yield event
                                 return
                             route_reason = "tool_continuation"
                             continue
@@ -1561,12 +1497,8 @@ async def run_agent_loop(
                                 "recovery_reason": recovery_reason,
                             },
                         )
-                        if extensions is not None and ctx is not None:
-                            await extensions.emit_turn_end(turn_messages, ctx)
-                        yield TurnEndEvent(
-                            turn_index=turn_index, usage=turn_usage, messages=turn_messages
-                        )
-                        yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                        async for event in _finish_and_stop(aborted=False):
+                            yield event
                         return
                     if round_idx >= rounds_limit:
                         # 最后一轮无法真正发起重试：明确报错，避免空转的压缩/重试事件。
@@ -1602,14 +1534,8 @@ async def run_agent_loop(
                                 "max_rounds": rounds_limit,
                             },
                         )
-                        if extensions is not None and ctx is not None:
-                            await extensions.emit_turn_end(turn_messages, ctx)
-                        yield TurnEndEvent(
-                            turn_index=turn_index,
-                            usage=turn_usage,
-                            messages=turn_messages,
-                        )
-                        yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                        async for event in _finish_and_stop(aborted=False):
+                            yield event
                         return
                     _overflow_recovery_attempted = True
                     _omit_failed_attempt(assistant_msg)
@@ -1640,12 +1566,8 @@ async def run_agent_loop(
                 if stream_end.stop_reason == "aborted" or (
                     abort_event is not None and abort_event.is_set()
                 ):
-                    if extensions is not None and ctx is not None:
-                        await extensions.emit_turn_end(turn_messages, ctx)
-                    yield TurnEndEvent(
-                        turn_index=turn_index, usage=turn_usage, messages=turn_messages
-                    )
-                    yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                    async for event in _finish_and_stop(aborted=True):
+                        yield event
                     return
 
                 if is_length_stop(stream_end.stop_reason) and calls:
@@ -1664,14 +1586,8 @@ async def run_agent_loop(
                                 "max_rounds": rounds_limit,
                             },
                         )
-                        if extensions is not None and ctx is not None:
-                            await extensions.emit_turn_end(turn_messages, ctx)
-                        yield TurnEndEvent(
-                            turn_index=turn_index,
-                            usage=turn_usage,
-                            messages=turn_messages,
-                        )
-                        yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                        async for event in _finish_and_stop(aborted=False):
+                            yield event
                         return
                     route_reason = "tool_continuation"
                     continue
@@ -1696,12 +1612,8 @@ async def run_agent_loop(
 
                 for batch_idx, (is_ro_batch, batch_calls) in enumerate(batches):
                     if abort_event is not None and abort_event.is_set():
-                        if extensions is not None and ctx is not None:
-                            await extensions.emit_turn_end(turn_messages, ctx)
-                        yield TurnEndEvent(
-                            turn_index=turn_index, usage=turn_usage, messages=turn_messages
-                        )
-                        yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                        async for event in _finish_and_stop(aborted=True):
+                            yield event
                         return
 
                     for c in batch_calls:
@@ -1817,12 +1729,8 @@ async def run_agent_loop(
                 # 到达最大轮次且仍以工具调用结束（或末轮刚收到 steering）：用 tool_choice="none" 强制汇总最终答复
                 if round_idx == rounds_limit:
                     if abort_event is not None and abort_event.is_set():
-                        if extensions is not None and ctx is not None:
-                            await extensions.emit_turn_end(turn_messages, ctx)
-                        yield TurnEndEvent(
-                            turn_index=turn_index, usage=turn_usage, messages=turn_messages
-                        )
-                        yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                        async for event in _finish_and_stop(aborted=True):
+                            yield event
                         return
                     if calls:
                         nudge_msg = AgentMessage.reminder(
@@ -1874,43 +1782,27 @@ async def run_agent_loop(
                             force_err = ev
                     if force_err is not None:
                         if abort_event is not None and abort_event.is_set():
-                            if extensions is not None and ctx is not None:
-                                await extensions.emit_turn_end(turn_messages, ctx)
-                            yield TurnEndEvent(
-                                turn_index=turn_index, usage=turn_usage, messages=turn_messages
-                            )
-                            yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                            async for event in _finish_and_stop(aborted=True):
+                                yield event
                             return
                         yield ErrorEvent(
                             error=force_err.error,
                             details={"status_code": force_err.status_code},
                         )
-                        if extensions is not None and ctx is not None:
-                            await extensions.emit_turn_end(turn_messages, ctx)
-                        yield TurnEndEvent(
-                            turn_index=turn_index, usage=turn_usage, messages=turn_messages
-                        )
-                        yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                        async for event in _finish_and_stop(aborted=False):
+                            yield event
                         return
                     if force_end is None:
                         # S1-R5：中断优先于断流错误——中断瞬间末轮强汇总断流时
                         # 必须以 aborted=True 收口，不得误发 ErrorEvent 与
                         # AgentEndEvent(aborted=False)。
                         if abort_event is not None and abort_event.is_set():
-                            if extensions is not None and ctx is not None:
-                                await extensions.emit_turn_end(turn_messages, ctx)
-                            yield TurnEndEvent(
-                                turn_index=turn_index, usage=turn_usage, messages=turn_messages
-                            )
-                            yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                            async for event in _finish_and_stop(aborted=True):
+                                yield event
                             return
                         yield ErrorEvent(error="model stream ended without completion event")
-                        if extensions is not None and ctx is not None:
-                            await extensions.emit_turn_end(turn_messages, ctx)
-                        yield TurnEndEvent(
-                            turn_index=turn_index, usage=turn_usage, messages=turn_messages
-                        )
-                        yield AgentEndEvent(total_usage=total_usage, aborted=False)
+                        async for event in _finish_and_stop(aborted=False):
+                            yield event
                         return
                     turn_usage = turn_usage + force_end.usage
                     total_usage = total_usage + force_end.usage
@@ -1924,17 +1816,12 @@ async def run_agent_loop(
                     if force_end.stop_reason == "aborted" or (
                         abort_event is not None and abort_event.is_set()
                     ):
-                        if extensions is not None and ctx is not None:
-                            await extensions.emit_turn_end(turn_messages, ctx)
-                        yield TurnEndEvent(
-                            turn_index=turn_index, usage=turn_usage, messages=turn_messages
-                        )
-                        yield AgentEndEvent(total_usage=total_usage, aborted=True)
+                        async for event in _finish_and_stop(aborted=True):
+                            yield event
                         return
 
-            if extensions is not None and ctx is not None:
-                await extensions.emit_turn_end(turn_messages, ctx)
-            yield TurnEndEvent(turn_index=turn_index, usage=turn_usage, messages=turn_messages)
+            async for event in _emit_turn_close():
+                yield event
 
             # 外层循环：finishTurn 决定 end/continue；默认按 follow_up 队列是否为空判断。
             next_follow_ups = _drain_follow()
