@@ -323,7 +323,9 @@ def test_builtin_skills_discover_globally_and_allow_project_override(
     assert expected_builtins.issubset(builtin_found.keys())
     for name in expected_builtins:
         assert builtin_found[name].source == "builtin"
-        assert _skill_display_path(builtin_found[name], ws_empty) == f"builtin:skills/{name}/SKILL.md"
+        assert (
+            _skill_display_path(builtin_found[name], ws_empty) == f"builtin:skills/{name}/SKILL.md"
+        )
 
     # 同名项目技能覆盖内置技能（不重复出现）
     _write_skill(ws_empty, "code-review", "项目定制代码审查", "Custom checklist")
@@ -347,9 +349,7 @@ def test_builtin_skills_allowed_tools_resolve_cleanly_against_registry(
 
     ws_empty = tmp_path / "empty-ws"
     ws_empty.mkdir()
-    skills = {
-        skill.name: skill for skill in discover_skills(ws_empty) if skill.source == "builtin"
-    }
+    skills = {skill.name: skill for skill in discover_skills(ws_empty) if skill.source == "builtin"}
 
     expected_names = {
         "code-review",
@@ -412,4 +412,3 @@ def test_builtin_skills_allowed_tools_resolve_cleanly_against_registry(
 
     assert skills["git-summary"].declares("Bash") is True
     assert resolved_by_name["git-summary"].isdisjoint(write_tools)
-

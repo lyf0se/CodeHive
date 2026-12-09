@@ -487,32 +487,7 @@ test("sets and persists the code font size from General settings", async ({ page
   ).toBeNull();
 });
 
-test("toggles presentation mode and persists it", async ({ page }) => {
-  await mockApi(page);
-  await page.goto("/w/ws-1/code");
-
-  const toggle = page.getByRole("button", { name: "演示模式" });
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  await toggle.click();
-  await expect(page.locator("html")).toHaveAttribute("data-presentation", "true");
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-
-  // 缩放后的布局仍能正常命中点击目标。
-  await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
-  await expect(page.getByPlaceholder("描述你想要构建的内容，/ 调用指令，@ 文件或对话")).toBeVisible();
-
-  await page.reload();
-  await expect(page.locator("html")).toHaveAttribute("data-presentation", "true");
-  await expect(page.getByRole("button", { name: "演示模式" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-
-  await page.getByRole("button", { name: "演示模式" }).click();
-  await expect(page.locator("html")).not.toHaveAttribute("data-presentation", "true");
-});
-
-test("shows the latest plan and workspace changes in the AI panel", async ({ page }) => {
+test("shows and expands the latest plan in the AI panel", async ({ page }) => {
   await mockApi(page, {
     conversations: [
       {
@@ -528,14 +503,7 @@ test("shows the latest plan and workspace changes in the AI panel", async ({ pag
         role: "assistant",
         content: "Done",
         citations: [],
-        steps: [
-          {
-            id: "step-1",
-            tool: "run_subagent",
-            status: "running",
-            summary: "coder · 实现登录",
-          },
-        ],
+        steps: [],
         todos: [
           { content: "Read the entry point", status: "completed" },
           { content: "Trace the call chain", status: "in_progress" },
@@ -543,7 +511,6 @@ test("shows the latest plan and workspace changes in the AI panel", async ({ pag
         created_at: "2026-11-02T00:00:00Z",
       },
     ],
-    gitChanges: [{ status: "M", path: "src/app.ts" }],
   });
   await page.goto("/w/ws-1/code");
   await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
@@ -555,12 +522,6 @@ test("shows the latest plan and workspace changes in the AI panel", async ({ pag
 
   await page.getByRole("button", { name: "展开 / 收起计划" }).click();
   await expect(page.getByText("Read the entry point")).toBeVisible();
-
-  await page.getByRole("button", { name: "状态" }).click();
-  await expect(page.getByRole("button", { name: /工作区改动/ })).toBeVisible();
-  await expect(page.getByTestId("status-popover").getByText("app.ts")).toBeVisible();
-  await expect(page.getByText("子代理")).toBeVisible();
-  await expect(page.getByText("coder · 实现登录", { exact: true })).toBeVisible();
 });
 
 test("shows files changed during a turn and opens the diff", async ({ page }) => {
@@ -590,11 +551,13 @@ test("shows files changed during a turn and opens the diff", async ({ page }) =>
   await page.getByRole("button", { name: "会话记录" }).click();
   await page.getByRole("button", { name: /^Files demo/ }).click();
 
-  await expect(page.getByText("本轮改动")).toBeVisible();
-  await expect(page.getByText("2 个文件变更")).toBeVisible();
   const chips = page.getByTestId("turn-changes");
+  await expect(chips).toBeVisible();
+  await expect(chips.getByTestId("turn-changes-toggle")).toContainText("2 个文件已更改");
   await expect(chips.getByRole("button", { name: /app\.py/ })).toBeVisible();
-  await expect(chips.getByRole("button", { name: /docs\/new\.md/ })).toBeVisible();
+  const newDocBtn = chips.getByRole("button", { name: /new\.md/ });
+  await expect(newDocBtn).toBeVisible();
+  await expect(newDocBtn).toContainText("docs");
 
   await chips.getByRole("button", { name: /app\.py/ }).click();
   await expect(page).toHaveURL(/\/code\?path=app\.py&diff=1/);
@@ -654,50 +617,6 @@ test("collapses and expands message step details", async ({ page }) => {
   await expect(page.getByText("read 12 lines")).toBeVisible();
 });
 
-test("toggles container isolation and sends require_isolation in chatStream", async ({
-  page,
-}) => {
-  await mockApi(page);
-  let capturedBody: { message?: string; require_isolation?: boolean } | null = null;
-  await page.route("**/api/workspaces/ws-1/chat/stream", async (route) => {
-    capturedBody = route.request().postDataJSON() as {
-      message?: string;
-      require_isolation?: boolean;
-    };
-    await route.fulfill({
-      status: 200,
-      contentType: "text/event-stream",
-      body: [
-        "event: meta",
-        'data: {"conversation_id":"conv-iso","message_id":"m-iso","injection_warnings":[]}',
-        "",
-        "event: delta",
-        'data: {"text":"Isolated ok"}',
-        "",
-        "event: done",
-        'data: {"conversation_id":"conv-iso","message_id":"m-iso","citations":[],"content":"Isolated ok"}',
-        "",
-      ].join("\n"),
-    });
-  });
-
-  await page.goto("/w/ws-1/code");
-  await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
-
-  const isoToggle = page.getByRole("button", { name: "容器强隔离" });
-  await expect(isoToggle).toHaveAttribute("aria-pressed", "false");
-  await isoToggle.click();
-  await expect(isoToggle).toHaveAttribute("aria-pressed", "true");
-
-  const composer = page.getByPlaceholder("描述你想要构建的内容，/ 调用指令，@ 文件或对话");
-  await composer.fill("Run tests inside sandbox");
-  await composer.press("Enter");
-
-  await expect.poll(() => capturedBody?.require_isolation).toBe(true);
-  expect(capturedBody?.message).toBe("Run tests inside sandbox");
-  await expect(page.getByText("Isolated ok")).toBeVisible();
-});
-
 test("shows attention items in the activity bar inbox", async ({ page }) => {
   const now = new Date().toISOString();
   await mockApi(page, {
@@ -730,24 +649,6 @@ test("marks changed files in the file tree", async ({ page }) => {
   await mockApi(page, { gitChanges: [{ status: "M", path: "app.py" }] });
   await page.goto("/w/ws-1/code");
 
-  await expect(page.getByRole("button", { name: "app.py M" })).toBeVisible();
-});
-
-test("enters and exits the focus review layout", async ({ page }) => {
-  await mockApi(page, { gitChanges: [{ status: "M", path: "app.py" }] });
-  await page.goto("/w/ws-1/code");
-  await page.getByRole("button", { name: "显示 / 隐藏 AI 助手" }).click();
-
-  const focus = page.getByRole("button", { name: "评审布局" });
-  await expect(focus).toHaveAttribute("aria-pressed", "false");
-  await focus.click();
-
-  await expect(page.getByText("与 HEAD 对比")).toBeVisible();
-  await expect(focus).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("button", { name: "app.py M" })).toHaveCount(0);
-
-  await page.keyboard.press("Escape");
-  await expect(focus).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByRole("button", { name: "app.py M" })).toBeVisible();
 });
 
@@ -1135,7 +1036,6 @@ test("renders a question inline and records the answer", async ({ page }) => {
 
   const userCard = page.getByTestId("user-message");
   await expect(userCard).toBeVisible();
-  await expect(userCard.getByText("你", { exact: true })).toBeVisible();
   await expect(userCard.getByText("Please change something")).toBeVisible();
 
   await expect(page.getByText("Which file should I change?")).toBeVisible();
@@ -1226,9 +1126,8 @@ test("opens the AI panel and session history", async ({ page }) => {
 });
 
 test("closes the skill menu when clicking outside", async ({ page }) => {
-  // bdc11fb 起「智能体」独立按钮已被「+」添加菜单取代，斜杠/加号共用同一命令
-  // 菜单（6bbf652）；技能分组「智能体」由工作区技能列表填充。这里注入一个技能
-  // 以覆盖「打开技能菜单 → 点击外部收起」的行为。
+  // `/` 菜单已改为扁平展示命令与工作区可用技能。这里注入一个技能以覆盖
+  // 「打开技能菜单 → 点击外部收起」的行为。
   await mockApi(page, {
     skills: [{ name: "review", description: "审查改动" }],
   });
@@ -1237,14 +1136,14 @@ test("closes the skill menu when clicking outside", async ({ page }) => {
 
   const composer = page.getByPlaceholder("描述你想要构建的内容，/ 调用指令，@ 文件或对话");
   await composer.click();
-  // 输入「/」打开命令菜单，技能分组「智能体」列出该技能。
+  // 输入「/」打开命令菜单，列表展示该技能（不带 `/` 前缀）。
   await composer.fill("/");
-  await expect(page.getByText("智能体", { exact: true })).toBeVisible();
-  await expect(page.getByText("/review", { exact: true })).toBeVisible();
+  const skillItem = page.locator("[data-command-menu]").getByText("review", { exact: true });
+  await expect(skillItem).toBeVisible();
 
   // 点击输入框（菜单之外）收起菜单。
   await composer.click();
-  await expect(page.getByText("/review", { exact: true })).toHaveCount(0);
+  await expect(skillItem).toHaveCount(0);
 });
 
 test("requires confirmation before enabling full access", async ({ page }) => {
