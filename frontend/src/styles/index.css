@@ -467,13 +467,21 @@ body {
   color: var(--text);
 }
 
-/*
- * 键盘焦点环：全站统一，只在键盘导航时出现（鼠标点击不出现）。
- * 写在基础层，各组件不需要各自维护 ring-* 类。
- */
-:focus-visible {
-  outline: none;
-  box-shadow: var(--ring-focus);
+@layer base {
+  /*
+   * 键盘焦点环：写在 @layer base 中，确保组件层的 focus-visible:shadow-none
+   * 与 focus:ring-* 等工具类正常覆盖；文本输入类控件鼠标点击也会命中 :focus-visible，
+   * 故排除在重阴影焦点环之外（由自身容器或 Field.tsx 独立表达聚焦态）。
+   */
+  :focus-visible:not(input:not([type="checkbox"]):not([type="radio"]):not([type="range"])):not(textarea):not([contenteditable="true"]) {
+    outline: none;
+    box-shadow: var(--ring-focus);
+  }
+
+  input:focus-visible,
+  textarea:focus-visible {
+    outline: none;
+  }
 }
 
 /* 滚动条：默认极淡，悬浮时加深；轨道透明不占视觉重量 */
