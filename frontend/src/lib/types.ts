@@ -965,3 +965,70 @@ export interface SandboxStatus {
   docker_available?: boolean;
   docker_reason?: string;
 }
+
+export type TraceEntryKind =
+  | "system"
+  | "user"
+  | "context"
+  | "compacted"
+  | "message"
+  | "tool"
+  | "subtool";
+
+export interface TraceAttachment {
+  id: string;
+  name: string;
+  mime_type: string;
+  size_bytes?: number | null;
+}
+
+export interface TraceUsage {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  reasoning_tokens: number;
+  cost_usd: number;
+}
+
+export interface TraceToolSchema {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface TraceEntry {
+  id: string;
+  index: number;
+  turn: number | null;
+  step: number;
+  kind: TraceEntryKind;
+  status: "completed" | "running" | "error";
+  label: string;
+  args_preview: string;
+  output_preview: string;
+  input_detail?: unknown;
+  output_detail?: string | null;
+  thinking?: string | null;
+  tool_name?: string | null;
+  tool_call_id?: string | null;
+  parent_id?: string | null;
+  is_error: boolean;
+  started_at_ms?: number | null;
+  duration_ms?: number | null;
+  ttft_ms?: number | null;
+  decoding_ms?: number | null;
+  usage?: TraceUsage | null;
+  model?: string | null;
+  provider?: string | null;
+  attachments?: TraceAttachment[];
+  request_index?: number | null;
+}
+
+export interface ConversationTrace {
+  conversation_id: string;
+  model?: string | null;
+  provider?: string | null;
+  entries: TraceEntry[];
+  tool_schemas: Record<string, TraceToolSchema>;
+}

@@ -35,14 +35,14 @@ import { CompactionHint } from "./CompactionHint";
 import { ContextBreakdown } from "./ContextBreakdown";
 import { ConversationTreePanel } from "./ConversationTreePanel";
 import { ExtensionSlots } from "./ExtensionSlots";
-import { PlanStrip, latestSteps, latestTodos } from "./TurnContext";
+import { PlanStrip, latestTodos } from "./TurnContext";
 import { WorktreeBar } from "./WorktreeBar";
 import { useChatSession, type UiMessage } from "./useChatSession";
 import { ComposerSeat, type ComposerMenu } from "./seats/ComposerSeat";
 import { HistorySeat } from "./seats/HistorySeat";
 import { MessageListSeat } from "./seats/MessageListSeat";
 import { SessionTabsSeat } from "./seats/SessionTabsSeat";
-import { StatusSeat } from "./seats/StatusSeat";
+import { ConversationTrajectoryView } from "./trajectory/ConversationTrajectoryView";
 
 const NEW_DRAFT_KEY = "__new__";
 const CHAT_READ_KEY = "codehive-chat-read";
@@ -425,9 +425,8 @@ export function AiPanel({
 
   const [answer, setAnswer] = useState("");
   const [planOpen, setPlanOpen] = useState(false);
-  const [statusOpen, setStatusOpen] = useState(false);
+  const [trajectoryOpen, setTrajectoryOpen] = useState(false);
   const plan = useMemo(() => latestTodos(messages), [messages]);
-  const runtimeSteps = useMemo(() => latestSteps(messages), [messages]);
   const [openTabs, setOpenTabs] = useState<{ id: string; title: string }[]>([]);
   const draftsRef = useRef<Record<string, string>>({});
   const scrollPositionsRef = useRef<Record<string, number>>({});
@@ -463,8 +462,9 @@ export function AiPanel({
     setOpenTabs([]);
     draftsRef.current = {};
     scrollPositionsRef.current = {};
-    // 切工作区后旧会话已失效，会话树入口一并收起。
+    // 切工作区后旧会话已失效，会话树与轨迹视图一并收起。
     setTreeOpen(false);
+    setTrajectoryOpen(false);
   }, [workspaceId]);
 
   const prevDraftKeyRef = useRef(draftKey);
@@ -716,12 +716,6 @@ export function AiPanel({
     queryFn: () => api.listTests(workspaceId),
     enabled: open,
   });
-  const mcpServers = useQuery({
-    queryKey: ["mcp", workspaceId],
-    queryFn: () => api.mcpServers(workspaceId),
-    enabled: open,
-    staleTime: 60_000,
-  });
   // 查询当前会话的 Worktree 隔离状态；兼容未 mock 该方法的历史单测。
   const worktreeQuery = useQuery({
     queryKey: ["conversation-worktree", workspaceId, conversationId],
@@ -777,7 +771,6 @@ export function AiPanel({
     () => (Array.isArray(liveTests.data) ? liveTests.data : []),
     [liveTests.data],
   );
-  const runtimeServers = Array.isArray(mcpServers.data) ? mcpServers.data : [];
   const suggestions = useMemo(
     () =>
       buildChatSuggestions({
@@ -1162,9 +1155,9 @@ export function AiPanel({
         actions={
           <>
             <PaneHeaderButton
-              label={t("chat.statusTitle")}
-              onClick={() => setStatusOpen((value) => !value)}
-              pressed={statusOpen}
+              label={t("chat.trajectoryTitle")}
+              onClick={() => setTrajectoryOpen((value) => !value)}
+              pressed={trajectoryOpen}
             >
               <Activity className="h-3.5 w-3.5" />
             </PaneHeaderButton>
@@ -1225,31 +1218,6 @@ export function AiPanel({
         />
       ) : null}
 
-      {statusOpen ? (
-        <StatusSeat
-          changes={workspaceChanges}
-          branch={git.data?.branch}
-          steps={runtimeSteps}
-          tests={runtimeTests}
-          servers={runtimeServers}
-          onOpenChange={(change) => {
-            setStatusOpen(false);
-            const isPreviewImage = /\.(svg|png|jpe?g|gif|webp|ico|bmp|avif)$/i.test(change.path);
-            const useDiff = Boolean(git.data?.available) && !isPreviewImage;
-            navigate(
-              useDiff
-                ? `/w/${workspaceId}/code?path=${encodeURIComponent(change.path)}&diff=1`
-                : `/w/${workspaceId}/code?path=${encodeURIComponent(change.path)}`,
-            );
-          }}
-          onOpenTests={() => {
-            setStatusOpen(false);
-            navigate(`/w/${workspaceId}/code`);
-          }}
-          onDismiss={() => setStatusOpen(false)}
-        />
-      ) : null}
-
       {historyOpen ? (
         <HistorySeat
           query={conversationQuery}
@@ -1286,205 +1254,219 @@ export function AiPanel({
         />
       ) : null}
 
-      {conversationId && typeof api.enableConversationWorktree === "function" ? (
-        <WorktreeBar
-          workspaceId={workspaceId}
-          conversationId={conversationId}
-          status={worktreeQuery.data}
-          disabled={pending}
-          onStatusChanged={handleWorktreeStatusChanged}
-        />
-      ) : null}
+      {trajectoryOpen ? (
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <ConversationTrajectoryView
+            workspaceId={workspaceId}
+            conversationId={conversationId}
+            messages={messages}
+            pending={pending}
+            onSwitchToChat={() => setTrajectoryOpen(false)}
+          />
+        </div>
+      ) : (
+        <>
+          {conversationId && typeof api.enableConversationWorktree === "function" ? (
+            <WorktreeBar
+              workspaceId={workspaceId}
+              conversationId={conversationId}
+              status={worktreeQuery.data}
+              disabled={pending}
+              onStatusChanged={handleWorktreeStatusChanged}
+            />
+          ) : null}
 
-      <PlanStrip
-        todos={plan.todos}
-        open={planOpen}
-        onToggle={() => setPlanOpen((value) => !value)}
-      />
-      <ExtensionSlots area="status" slots={uiSlots?.status} />
-      <CompactionHint compaction={compaction} />
-      <AutoRetryHint autoRetry={autoRetry} />
-      <MessageListSeat
-        scrollerRef={scrollerRef}
-        onScroll={handleScroll}
-        messages={messages}
-        storedInteractions={storedInteractions}
-        interaction={interaction}
-        answer={answer}
-        setAnswer={setAnswer}
-        onResolve={resolveInteraction}
-        pending={pending}
-        hideTodosIndex={plan.index}
-        hasEarlier={hasEarlier}
-        loadingEarlier={loadingEarlier}
-        onLoadEarlier={() => void loadEarlier()}
-        onCitation={openCitation}
-        workspaceId={workspaceId}
-        conversationId={conversationId ?? undefined}
-        canApprovePlan={planMode && !pending}
-        onProceedPlan={(planText) => void approvePlan(planText)}
-        onRestoreCheckpoint={() => {
-          void queryClient.invalidateQueries({ queryKey: ["git", workspaceId] });
-          if (conversationId) {
-            void queryClient.invalidateQueries({
-              queryKey: ["conversation-worktree", workspaceId, conversationId],
-            });
-          }
-        }}
-        onEdit={(message) => {
-          setEditTarget(message);
-          setEditText(message.content);
-        }}
-        onRegenerate={() => void regenerate()}
-        onOpenFile={(path) => {
-          const isPreviewImage = /\.(svg|png|jpe?g|gif|webp|ico|bmp|avif)$/i.test(path);
-          const useDiff = Boolean(git.data?.available) && !isPreviewImage;
-          navigate(
-            useDiff
-              ? `/w/${workspaceId}/code?path=${encodeURIComponent(path)}&diff=1`
-              : `/w/${workspaceId}/code?path=${encodeURIComponent(path)}`,
-          );
-        }}
-        onOpenRun={(runId) => navigate(`/w/${workspaceId}/runs/${runId}`)}
-        home={{
-          workspaceName,
-          hasIndex,
-          branch: git.data?.available ? git.data.branch : undefined,
-          changesCount: workspaceChanges.length,
-          suggestions,
-          onOpenConversation: async (id) => {
-            await openConversation(id);
-          },
-          onSend: (...args: Parameters<typeof send>) => {
-            // 空态建议卡片的发送同样受分支切换在途态阻断。
-            if (treeSwitchingRef.current) return Promise.resolve();
-            return send(...args);
-          },
-        }}
-      />
+          <PlanStrip
+            todos={plan.todos}
+            open={planOpen}
+            onToggle={() => setPlanOpen((value) => !value)}
+          />
+          <ExtensionSlots area="status" slots={uiSlots?.status} />
+          <CompactionHint compaction={compaction} />
+          <AutoRetryHint autoRetry={autoRetry} />
+          <MessageListSeat
+            scrollerRef={scrollerRef}
+            onScroll={handleScroll}
+            messages={messages}
+            storedInteractions={storedInteractions}
+            interaction={interaction}
+            answer={answer}
+            setAnswer={setAnswer}
+            onResolve={resolveInteraction}
+            pending={pending}
+            hideTodosIndex={plan.index}
+            hasEarlier={hasEarlier}
+            loadingEarlier={loadingEarlier}
+            onLoadEarlier={() => void loadEarlier()}
+            onCitation={openCitation}
+            workspaceId={workspaceId}
+            conversationId={conversationId ?? undefined}
+            canApprovePlan={planMode && !pending}
+            onProceedPlan={(planText) => void approvePlan(planText)}
+            onRestoreCheckpoint={() => {
+              void queryClient.invalidateQueries({ queryKey: ["git", workspaceId] });
+              if (conversationId) {
+                void queryClient.invalidateQueries({
+                  queryKey: ["conversation-worktree", workspaceId, conversationId],
+                });
+              }
+            }}
+            onEdit={(message) => {
+              setEditTarget(message);
+              setEditText(message.content);
+            }}
+            onRegenerate={() => void regenerate()}
+            onOpenFile={(path) => {
+              const isPreviewImage = /\.(svg|png|jpe?g|gif|webp|ico|bmp|avif)$/i.test(path);
+              const useDiff = Boolean(git.data?.available) && !isPreviewImage;
+              navigate(
+                useDiff
+                  ? `/w/${workspaceId}/code?path=${encodeURIComponent(path)}&diff=1`
+                  : `/w/${workspaceId}/code?path=${encodeURIComponent(path)}`,
+              );
+            }}
+            onOpenRun={(runId) => navigate(`/w/${workspaceId}/runs/${runId}`)}
+            home={{
+              workspaceName,
+              hasIndex,
+              branch: git.data?.available ? git.data.branch : undefined,
+              changesCount: workspaceChanges.length,
+              suggestions,
+              onOpenConversation: async (id) => {
+                await openConversation(id);
+              },
+              onSend: (...args: Parameters<typeof send>) => {
+                // 空态建议卡片的发送同样受分支切换在途态阻断。
+                if (treeSwitchingRef.current) return Promise.resolve();
+                return send(...args);
+              },
+            }}
+          />
 
-      <ExtensionSlots area="widget" slots={uiSlots?.widget} />
+          <ExtensionSlots area="widget" slots={uiSlots?.widget} />
 
-      <ComposerSeat
-        input={input}
-        composerRef={composerRef}
-        onInputChange={handleComposerChange}
-        attachments={attachments}
-        uploadingAttachments={uploadingAttachments}
-        onAddImages={(files) => void addImageFiles(files)}
-        onRemoveAttachment={removeAttachment}
-        supportsVision={effectiveSupportsVision}
-        pending={pending}
-        hasIndex={hasIndex}
-        conversationId={conversationId}
-        hasConversation={Boolean(conversationId)}
-        sendBehavior={sendBehavior}
-        queued={queued}
-        removeQueued={removeQueued}
-        menu={menu}
-        setMenu={setMenu}
-        menuIndex={menuIndex}
-        setMenuIndex={setMenuIndex}
-        menuListRef={menuListRef}
-        menuOptions={menuOptions}
-        menuTotal={menuTotal}
-        addMenuSkills={(skills.data ?? []).map((item) => ({
-          name: item.name,
-          description: item.description,
-        }))}
-        onInsertCommand={insertCommand}
-        onPickSkill={pickSkill}
-        onPickFile={pickFile}
-        onOpenSkillDetail={(name) => setSkillDetail(name)}
-        onSend={handleSend}
-        onSendPlain={handleSend}
-        onInterject={() => void interject()}
-        onStop={stop}
-        promptDialog={promptDialog}
-        onPromptDialogChange={setPromptDialog}
-        onSubmitPrompt={submitPrompt}
-        activeMode={composerMode}
-        onClearMode={handleClearMode}
-        usedPct={usedPct}
-        modelLabel={effectiveModelLabel}
-        activeProfileId={effectiveProfileId}
-        llmProfiles={aiConfig.data?.llm_profiles ?? []}
-        registryGroups={aiRegistry.data?.groups}
-        thinkingLevel={effectiveThinkingLevel}
-        supportedThinkingLevels={effectiveSupportedThinkingLevels}
-        onSelectModel={(profileId, provider, modelId, nextThinking) => {
-          if (conversationId && typeof api.updateConversationModel === "function") {
-            switchConversationModel.mutate({
-              targetConversationId: conversationId,
-              profileId,
-              provider,
-              modelId,
-              thinkingLevel: nextThinking,
-            });
-            return;
-          }
-          switchChatModel.mutate({
-            profileId,
-            provider,
-            modelId,
-            thinkingLevel: nextThinking,
-          });
-        }}
-        onSelectThinkingLevel={(level) => {
-          if (
-            conversationId &&
-            typeof api.updateConversationModel === "function" &&
-            effectiveModelLabel
-          ) {
-            switchConversationModel.mutate({
-              targetConversationId: conversationId,
-              profileId: effectiveProfileId ?? "",
-              provider: effectiveProvider ?? "",
-              modelId: effectiveModelLabel,
-              thinkingLevel: level,
-              silent: true,
-            });
-            return;
-          }
-          switchChatModel.mutate({
-            profileId: aiConfig.data?.llm?.profile_id ?? "",
-            provider: aiConfig.data?.llm?.provider ?? "",
-            modelId: aiConfig.data?.llm?.model ?? "",
-            thinkingLevel: level,
-            silent: true,
-          });
-        }}
-        onSelectModelThinkingLevel={(profileId, provider, modelId, level, isActive) => {
-          if (
-            isActive &&
-            conversationId &&
-            typeof api.updateConversationModel === "function"
-          ) {
-            switchConversationModel.mutate({
-              targetConversationId: conversationId,
-              profileId,
-              provider,
-              modelId,
-              thinkingLevel: level,
-              silent: true,
-            });
-            return;
-          }
-          switchChatModel.mutate({
-            profileId,
-            provider,
-            modelId,
-            thinkingLevel: level,
-            activate: isActive,
-            silent: true,
-          });
-        }}
-        onRefreshModels={() => refreshRegistry.mutate({ silent: true })}
-        refreshingModels={refreshRegistry.isPending}
-        onOpenContext={() => setContextOpen(true)}
-        onOpenModelSettings={() => openSettings("ai")}
-      />
-      <ExtensionSlots area="footer" slots={uiSlots?.footer} />
+          <ComposerSeat
+            input={input}
+            composerRef={composerRef}
+            onInputChange={handleComposerChange}
+            attachments={attachments}
+            uploadingAttachments={uploadingAttachments}
+            onAddImages={(files) => void addImageFiles(files)}
+            onRemoveAttachment={removeAttachment}
+            supportsVision={effectiveSupportsVision}
+            pending={pending}
+            hasIndex={hasIndex}
+            conversationId={conversationId}
+            hasConversation={Boolean(conversationId)}
+            sendBehavior={sendBehavior}
+            queued={queued}
+            removeQueued={removeQueued}
+            menu={menu}
+            setMenu={setMenu}
+            menuIndex={menuIndex}
+            setMenuIndex={setMenuIndex}
+            menuListRef={menuListRef}
+            menuOptions={menuOptions}
+            menuTotal={menuTotal}
+            addMenuSkills={(skills.data ?? []).map((item) => ({
+              name: item.name,
+              description: item.description,
+            }))}
+            onInsertCommand={insertCommand}
+            onPickSkill={pickSkill}
+            onPickFile={pickFile}
+            onOpenSkillDetail={(name) => setSkillDetail(name)}
+            onSend={handleSend}
+            onSendPlain={handleSend}
+            onInterject={() => void interject()}
+            onStop={stop}
+            promptDialog={promptDialog}
+            onPromptDialogChange={setPromptDialog}
+            onSubmitPrompt={submitPrompt}
+            activeMode={composerMode}
+            onClearMode={handleClearMode}
+            usedPct={usedPct}
+            modelLabel={effectiveModelLabel}
+            activeProfileId={effectiveProfileId}
+            llmProfiles={aiConfig.data?.llm_profiles ?? []}
+            registryGroups={aiRegistry.data?.groups}
+            thinkingLevel={effectiveThinkingLevel}
+            supportedThinkingLevels={effectiveSupportedThinkingLevels}
+            onSelectModel={(profileId, provider, modelId, nextThinking) => {
+              if (conversationId && typeof api.updateConversationModel === "function") {
+                switchConversationModel.mutate({
+                  targetConversationId: conversationId,
+                  profileId,
+                  provider,
+                  modelId,
+                  thinkingLevel: nextThinking,
+                });
+                return;
+              }
+              switchChatModel.mutate({
+                profileId,
+                provider,
+                modelId,
+                thinkingLevel: nextThinking,
+              });
+            }}
+            onSelectThinkingLevel={(level) => {
+              if (
+                conversationId &&
+                typeof api.updateConversationModel === "function" &&
+                effectiveModelLabel
+              ) {
+                switchConversationModel.mutate({
+                  targetConversationId: conversationId,
+                  profileId: effectiveProfileId ?? "",
+                  provider: effectiveProvider ?? "",
+                  modelId: effectiveModelLabel,
+                  thinkingLevel: level,
+                  silent: true,
+                });
+                return;
+              }
+              switchChatModel.mutate({
+                profileId: aiConfig.data?.llm?.profile_id ?? "",
+                provider: aiConfig.data?.llm?.provider ?? "",
+                modelId: aiConfig.data?.llm?.model ?? "",
+                thinkingLevel: level,
+                silent: true,
+              });
+            }}
+            onSelectModelThinkingLevel={(profileId, provider, modelId, level, isActive) => {
+              if (
+                isActive &&
+                conversationId &&
+                typeof api.updateConversationModel === "function"
+              ) {
+                switchConversationModel.mutate({
+                  targetConversationId: conversationId,
+                  profileId,
+                  provider,
+                  modelId,
+                  thinkingLevel: level,
+                  silent: true,
+                });
+                return;
+              }
+              switchChatModel.mutate({
+                profileId,
+                provider,
+                modelId,
+                thinkingLevel: level,
+                activate: isActive,
+                silent: true,
+              });
+            }}
+            onRefreshModels={() => refreshRegistry.mutate({ silent: true })}
+            refreshingModels={refreshRegistry.isPending}
+            onOpenContext={() => setContextOpen(true)}
+            onOpenModelSettings={() => openSettings("ai")}
+          />
+          <ExtensionSlots area="footer" slots={uiSlots?.footer} />
+        </>
+      )}
 
       <Modal
         open={contextOpen}

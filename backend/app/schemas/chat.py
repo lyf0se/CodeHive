@@ -225,3 +225,71 @@ class BranchOut(BaseModel):
     conversation_id: uuid.UUID
     entry_id: str
     summary_added: bool = False
+
+
+class TraceAttachmentOut(BaseModel):
+    """轨迹记录附带的图片或文件摘要。"""
+
+    id: str = ""
+    name: str = ""
+    mime_type: str = ""
+    size_bytes: int | None = None
+
+
+class TraceUsageOut(BaseModel):
+    """轨迹中单步模型请求的 Token 用量。"""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    reasoning_tokens: int = 0
+    cost_usd: float = 0.0
+
+
+class TraceToolSchemaOut(BaseModel):
+    """工具声明摘要，用于轨迹检查器 Schema 标签页展示。"""
+
+    name: str
+    description: str = ""
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+
+class TraceEntryOut(BaseModel):
+    """按轮次/步骤组织的单条运行轨迹记录。"""
+
+    id: str
+    index: int
+    turn: int | None = None
+    step: int = 0
+    kind: Literal["system", "user", "context", "compacted", "message", "tool", "subtool"]
+    status: Literal["completed", "running", "error"] = "completed"
+    label: str = ""
+    args_preview: str = ""
+    output_preview: str = ""
+    input_detail: Any = None
+    output_detail: str | None = None
+    thinking: str | None = None
+    tool_name: str | None = None
+    tool_call_id: str | None = None
+    parent_id: str | None = None
+    is_error: bool = False
+    started_at_ms: int | None = None
+    duration_ms: int | None = None
+    ttft_ms: int | None = None
+    decoding_ms: int | None = None
+    usage: TraceUsageOut | None = None
+    model: str | None = None
+    provider: str | None = None
+    attachments: list[TraceAttachmentOut] = Field(default_factory=list)
+    request_index: int | None = None
+
+
+class ConversationTraceOut(BaseModel):
+    """会话完整运行轨迹与工具 Schema 字典。"""
+
+    conversation_id: uuid.UUID
+    model: str | None = None
+    provider: str | None = None
+    entries: list[TraceEntryOut] = Field(default_factory=list)
+    tool_schemas: dict[str, TraceToolSchemaOut] = Field(default_factory=dict)

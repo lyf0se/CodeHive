@@ -47,6 +47,7 @@ from .chat.prepare import (
     prepare_chat,
 )
 from .chat.stream import stream_answer
+from .chat.trace import conversation_trace
 from .chat.tree import conversation_tree, switch_conversation_branch
 from .chat.tools import (
     CORE_TOOL_NAMES,
@@ -99,6 +100,7 @@ __all__ = [
     "answer_question",
     "compact_conversation",
     "conversation_context",
+    "conversation_trace",
     "conversation_tree",
     "default_chat_registry",
     "delete_conversation",

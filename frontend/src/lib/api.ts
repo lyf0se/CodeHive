@@ -19,6 +19,7 @@ import type {
   Conversation,
   ConsoleDone,
   ConsoleInfo,
+  ConversationTrace,
   FileContent,
   FileEntry,
   FileNode,
@@ -1332,6 +1333,11 @@ export const api = {
   contextStats: (id: string, conversationId: string) =>
     request<ContextStats>(
       `/workspaces/${id}/conversations/${conversationId}/context`,
+    ),
+  /** 查询按轮次与步骤组织的会话完整运行轨迹（含耗时与工具 Schema）。 */
+  conversationTrace: (id: string, conversationId: string) =>
+    request<ConversationTrace>(
+      `/workspaces/${id}/conversations/${conversationId}/trace`,
     ),
   messages: (
     id: string,

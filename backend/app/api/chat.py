@@ -33,6 +33,7 @@ from app.schemas.chat import (
     ContextStatsOut,
     ConversationModelUpdate,
     ConversationOut,
+    ConversationTraceOut,
     ConversationUpdate,
     InterjectRequest,
     MessageOut,
@@ -744,6 +745,17 @@ async def conversation_context(
 ) -> ContextStatsOut:
     await workspace_service.get_workspace(db, workspace_id)
     return await chat_service.conversation_context(db, workspace_id, conversation_id)
+
+
+@router.get("/conversations/{conversation_id}/trace", response_model=ConversationTraceOut)
+async def conversation_trace_route(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> ConversationTraceOut:
+    """返回按轮次/步骤组织的会话运行轨迹、耗时与工具 Schema。"""
+    await workspace_service.get_workspace(db, workspace_id)
+    return await chat_service.conversation_trace(db, workspace_id, conversation_id)
 
 
 @router.get(

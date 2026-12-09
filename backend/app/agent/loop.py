@@ -1166,6 +1166,8 @@ async def run_agent_loop(
 
                 stream_end: StreamEnd | None = None
                 stream_err: StreamError | None = None
+                llm_started_at_ms = int(time.time() * 1000)
+                llm_first_token_at_ms: int | None = None
 
                 async for ev in _call_provider_stream(
                     provider,
@@ -1180,6 +1182,8 @@ async def run_agent_loop(
                     round_index=turn_index,
                 ):
                     if isinstance(ev, (ThinkingDelta, TextDelta)):
+                        if llm_first_token_at_ms is None:
+                            llm_first_token_at_ms = int(time.time() * 1000)
                         yield MessageUpdateEvent(stream_event=ev)
                     elif isinstance(ev, StreamEnd):
                         stream_end = ev
@@ -1381,6 +1385,39 @@ async def run_agent_loop(
                     return
 
                 assistant_msg = stream_end.message
+                completed_at_ms = int(time.time() * 1000)
+                asst_meta = dict(assistant_msg.metadata or {})
+                asst_meta.setdefault("provider", round_provider)
+                asst_meta.setdefault("model", round_model)
+                asst_meta.setdefault("started_at_ms", llm_started_at_ms)
+                asst_meta.setdefault("completed_at_ms", completed_at_ms)
+                asst_meta.setdefault("duration_ms", max(0, completed_at_ms - llm_started_at_ms))
+                if llm_first_token_at_ms is not None:
+                    asst_meta.setdefault("first_token_at_ms", llm_first_token_at_ms)
+                    asst_meta.setdefault(
+                        "ttft_ms", max(0, llm_first_token_at_ms - llm_started_at_ms)
+                    )
+                    asst_meta.setdefault(
+                        "decoding_ms", max(0, completed_at_ms - llm_first_token_at_ms)
+                    )
+                if any(
+                    (
+                        stream_end.usage.input_tokens,
+                        stream_end.usage.output_tokens,
+                        stream_end.usage.cache_read_tokens,
+                        stream_end.usage.cache_write_tokens,
+                    )
+                ):
+                    asst_meta.setdefault(
+                        "usage",
+                        {
+                            "input_tokens": stream_end.usage.input_tokens,
+                            "output_tokens": stream_end.usage.output_tokens,
+                            "cache_read_tokens": stream_end.usage.cache_read_tokens,
+                            "cache_write_tokens": stream_end.usage.cache_write_tokens,
+                        },
+                    )
+                assistant_msg.metadata = asst_meta
                 turn_usage = turn_usage + stream_end.usage
                 total_usage = total_usage + stream_end.usage
 
@@ -1717,12 +1754,20 @@ async def run_agent_loop(
                             batch_task.cancel()
 
                     for c, (res, duration_s) in zip(batch_calls, outcomes, strict=True):
+                        tr_completed_ms = int(time.time() * 1000)
+                        tr_dur_ms = max(0, int(round(duration_s * 1000)))
+                        tr_details = dict(res.details or {})
+                        tr_details.setdefault("duration_s", round(duration_s, 3))
+                        tr_details.setdefault("completed_at_ms", tr_completed_ms)
+                        tr_details.setdefault(
+                            "started_at_ms", max(0, tr_completed_ms - tr_dur_ms)
+                        )
                         tr_msg = AgentMessage.tool_result(
                             tool_call_id=res.tool_call_id,
                             tool_name=res.tool_name,
                             content=res.content,
                             is_error=res.is_error,
-                            details=res.details,
+                            details=tr_details,
                             # W2-P0-1：必须把工具产出的多模态图片一并写回会话，
                             # 否则 read_file 等工具的图片在模型与 SessionTree 两处同时丢失。
                             images=res.images,

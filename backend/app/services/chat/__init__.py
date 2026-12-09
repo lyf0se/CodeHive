@@ -15,6 +15,7 @@ from .persist import (
 )
 from .prepare import prepare_chat
 from .stream import stream_answer
+from .trace import conversation_trace
 from .tree import conversation_tree, switch_conversation_branch
 from .types import (
     HISTORY_ITEM_CHARS,
@@ -30,6 +31,7 @@ __all__ = [
     "PreparedChat",
     "answer_question",
     "conversation_context",
+    "conversation_trace",
     "conversation_tree",
     "delete_conversation",
     "interject",
