@@ -555,15 +555,6 @@ async def _execute_tool_batch(
     return results
 
 
-def _drain_queue(queue: deque[AgentMessage] | None) -> list[AgentMessage]:
-    if not queue:
-        return []
-    items: list[AgentMessage] = []
-    while queue:
-        items.append(queue.popleft())
-    return items
-
-
 def _call_provider_stream(
     provider: ModelProvider,
     llm_messages: Sequence[LLMMessage],

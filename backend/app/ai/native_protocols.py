@@ -55,8 +55,6 @@ from app.ai.types import (
     Usage,
 )
 
-NATIVE_PROTOCOLS = frozenset({"gemini", "vertex", "bedrock", "azure"})
-
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com"
 DEFAULT_BEDROCK_REGION = "us-east-1"
 DEFAULT_AZURE_API_VERSION = "2024-10-21"

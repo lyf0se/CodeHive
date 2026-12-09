@@ -420,27 +420,6 @@ async def aresolve_config_value(
     )
 
 
-async def aresolve_config_data(
-    data: Any,
-    *,
-    field: str = "",
-    environ: Mapping[str, str] | None = None,
-    allow_commands: bool | None = None,
-    command_timeout: float = CONFIG_COMMAND_TIMEOUT_SECONDS,
-    allowed_env: Callable[[str], bool] | Collection[str] | None = None,
-) -> ConfigResolution:
-    """异步递归解析包装，避免阻塞 FastAPI 事件循环。"""
-    return await asyncio.to_thread(
-        resolve_config_data,
-        data,
-        field=field,
-        environ=environ,
-        allow_commands=allow_commands,
-        command_timeout=command_timeout,
-        allowed_env=allowed_env,
-    )
-
-
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=(".env", "../.env"),
@@ -603,12 +582,6 @@ class Settings(BaseSettings):
         from app.core.trusted_roots import list_allowed_root_paths
 
         return list_allowed_root_paths()
-
-    @property
-    def supported_language_list(self) -> list[str]:
-        return [
-            item.strip().lower() for item in self.supported_languages.split(",") if item.strip()
-        ]
 
     @property
     def cors_origin_list(self) -> list[str]:

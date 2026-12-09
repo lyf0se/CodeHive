@@ -57,9 +57,10 @@ from app.ai.http import (
 from app.ai.runtime import (
     AIConfig,
     current as current_ai_config,
+    model_for_config,
     pin_route,
     record_route_outcome,
-    resolve_route,
+    route_for_config,
 )
 from app.core.errors import AppError
 
@@ -498,12 +499,6 @@ def parse_tool_call_arguments(raw: str) -> tuple[dict[str, Any], str]:
     if not isinstance(parsed, dict):
         return {}, f"Tool arguments must be a JSON object\n\nReceived arguments:\n{raw}"
     return parsed, ""
-
-
-def _safe_parse_json_args(raw: str) -> dict[str, Any]:
-    """兼容旧调用：只取解析结果，错误由 ``parse_tool_call_arguments`` 消费。"""
-    arguments, _error = parse_tool_call_arguments(raw)
-    return arguments
 
 
 def _extract_xml_tool_calls(text: str) -> tuple[str, list[ToolCallBlock]]:
@@ -1585,14 +1580,13 @@ class HttpModelProvider(ModelProvider):
         round_index: int = 0,
     ) -> str:
         """解析角色/请求原因对应的物理模型（旧签名保持不变）。"""
-        model, _metadata = resolve_route(
+        return model_for_config(
             self.config,
-            role=role,
+            role,
             reason=reason,
             session_id=session_id,
             round_index=round_index,
         )
-        return model
 
     def route_for(
         self,
@@ -1603,9 +1597,9 @@ class HttpModelProvider(ModelProvider):
         round_index: int = 0,
     ) -> tuple[str, dict[str, Any]]:
         """解析模型并返回路由元数据 ``(model, metadata)``。"""
-        return resolve_route(
+        return route_for_config(
             self.config,
-            role=role,
+            role,
             reason=reason,
             session_id=session_id,
             round_index=round_index,

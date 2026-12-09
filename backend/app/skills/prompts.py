@@ -9,8 +9,6 @@
 from __future__ import annotations
 
 import logging
-import os
-import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,6 +24,7 @@ from app.core.security import (
     IGNORED_SUFFIXES,
     PathEscapeError,
     is_binary_bytes,
+    is_link as _is_link,
     is_sensitive_relative_path,
     resolve_within,
 )
@@ -54,18 +53,6 @@ def _prompt_roots(workspace_root: Path) -> list[tuple[Path, str]]:
         roots.append((workspace_root / ".codehive" / "prompts", "project"))
     roots.append((Path.home() / ".codehive" / "prompts", "user"))
     return roots
-
-
-def _is_link(path: Path) -> bool:
-    """识别 symlink 与 Windows junction（后者 is_symlink() 为 False）。"""
-    if path.is_symlink():
-        return True
-    if os.name == "nt":
-        try:
-            return bool(path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-        except (OSError, AttributeError):
-            return False
-    return False
 
 
 def _is_sensitive_name(name: str) -> bool:

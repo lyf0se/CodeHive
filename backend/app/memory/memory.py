@@ -12,7 +12,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -399,22 +398,3 @@ async def consolidate_all(
         "global": await consolidate_global(gateway, force=force),
     }
 
-
-def schedule_consolidation(root: Path) -> None:
-    """回答结束后调用；不阻塞响应，失败只记日志。"""
-    if not (needs_consolidation(root) or needs_global_consolidation()):
-        return
-    gateway = LLMGateway()
-    if not gateway.configured:
-        return
-
-    async def run() -> None:
-        try:
-            await consolidate_all(root, gateway)
-        except Exception:
-            logger.warning("memory consolidation failed", exc_info=True)
-
-    try:
-        asyncio.create_task(run())
-    except RuntimeError:
-        logger.debug("no running loop for memory consolidation")

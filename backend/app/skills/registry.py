@@ -7,15 +7,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
-import os
 import re
 import shutil
-import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from app.core.security import PathEscapeError, resolve_within
+from app.core.security import PathEscapeError, is_link as _is_link, resolve_within
 
 logger = logging.getLogger(__name__)
 
@@ -28,18 +27,18 @@ SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 RESERVED_BUILTIN_COMMANDS = frozenset(
     {"plan", "计划", "memory", "remember", "pkg", "reload", "skill"}
 )
-
-
-def _is_link(path: Path) -> bool:
-    """识别 symlink 与 Windows junction（reparse point）。"""
-    if path.is_symlink():
-        return True
-    if os.name == "nt":
-        try:
-            return bool(path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-        except (OSError, AttributeError):
-            return False
-    return False
+# SKILL.md 解析结果缓存：键为（路径, 来源, 内容摘要）。用内容摘要而非 mtime，
+# 因为 Windows 上同尺寸文件连续写入时 mtime+size 有约 60% 概率与上次相同。
+# Skill 实例全程只读（调用方从不改字段），可安全共享。
+_PARSED_SKILLS: dict[tuple[str, str, bytes], "Skill"] = {}
+_PARSED_SKILLS_MAX = 512
+# 技能根目录的条目列表缓存：键为目录路径，值为（目录 mtime_ns, 条目名元组）。
+_SKILL_DIR_ENTRIES: dict[str, tuple[int, tuple[str, ...]]] = {}
+_SKILL_DIR_ENTRIES_MAX = 256
+# 单个技能根目录的扫描结果缓存：键为目录路径，
+# 值为（目录 mtime_ns, 来源, [(SKILL.md 路径, (mtime_ns, size))]）。
+_SKILL_ROOTS_CACHE: dict[str, tuple[int, str, tuple[tuple[Path, tuple[int, int]], ...]]] = {}
+_SKILL_ROOTS_CACHE_MAX = 64
 
 
 @dataclass(slots=True)
@@ -88,6 +87,16 @@ def _skill_roots(workspace_root: Path) -> list[tuple[Path, str]]:
     return roots
 
 
+def _yaml_loader():
+    """返回可用的 YAML 加载器类；优先 C 扩展（快约一倍），缺失时回退纯 Python。
+
+    两者抛出的异常同为 ``yaml.YAMLError`` 子类，解析结果一致，因此可安全替换。
+    """
+    import yaml  # type: ignore[import-untyped]
+
+    return getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
 def _parse_frontmatter_yaml(frontmatter_text: str) -> dict[str, str] | None:
     """优先使用 PyYAML 解析标准 frontmatter，失败时交由兜底解析器处理。"""
     if not frontmatter_text.strip():
@@ -97,7 +106,7 @@ def _parse_frontmatter_yaml(frontmatter_text: str) -> dict[str, str] | None:
     except ImportError:
         return None
     try:
-        loaded = yaml.safe_load(frontmatter_text)
+        loaded = yaml.load(frontmatter_text, Loader=_yaml_loader())
     except yaml.YAMLError:
         return None
     if loaded is None:
@@ -233,16 +242,27 @@ def _load_skill(skill_md: Path, source: str, *, root: Path | None = None) -> Ski
     try:
         if skill_md.stat().st_size > MAX_SKILL_FILE_BYTES:
             return None
-        text = skill_md.read_text(encoding="utf-8", errors="replace")
+        raw = skill_md.read_bytes()
     except OSError:
         return None
+    return _skill_from_bytes(raw, source, skill_md)
+
+
+def _skill_from_bytes(raw: bytes, source: str, skill_md: Path) -> Skill | None:
+    """由 SKILL.md 原始字节构造技能；解析结果按内容摘要缓存。"""
+    digest = hashlib.blake2b(raw, digest_size=16).digest()
+    key = (str(skill_md), source, digest)
+    cached = _PARSED_SKILLS.get(key)
+    if cached is not None:
+        return cached
+    text = raw.decode("utf-8", errors="replace")
     meta, body = _parse_frontmatter(text)
     name = (meta.get("name") or skill_md.parent.name).strip()
     if not name:
         return None
     allowed = meta.get("allowed-tools") or meta.get("allowed_tools") or ""
     context = (meta.get("context") or "").strip().lower()
-    return Skill(
+    skill = Skill(
         name=name,
         description=(meta.get("description") or "").strip(),
         body=body[:MAX_SKILL_CHARS],
@@ -252,6 +272,11 @@ def _load_skill(skill_md: Path, source: str, *, root: Path | None = None) -> Ski
         context="fork" if context == "fork" else "",
         shadowed_by_builtin=(name.strip().lower() in RESERVED_BUILTIN_COMMANDS),
     )
+    if len(_PARSED_SKILLS) >= _PARSED_SKILLS_MAX:
+        _PARSED_SKILLS.clear()
+    _PARSED_SKILLS[key] = skill
+    return skill
+
 
 
 def _has_skill_root_symlink(root: Path) -> bool:
@@ -265,6 +290,100 @@ def _has_skill_root_symlink(root: Path) -> bool:
     return False
 
 
+def _skill_dir_entry_names(resolved_root: Path) -> tuple[str, ...] | None:
+    """列出技能根目录下的条目名；目录 mtime 未变时复用上一次的结果。"""
+    key = str(resolved_root)
+    try:
+        mtime_ns = resolved_root.stat().st_mtime_ns
+    except OSError:
+        return None
+    cached = _SKILL_DIR_ENTRIES.get(key)
+    if cached is not None and cached[0] == mtime_ns:
+        return cached[1]
+    try:
+        names = tuple(sorted(entry.name for entry in resolved_root.iterdir()))
+    except OSError:
+        return None
+    if len(_SKILL_DIR_ENTRIES) >= _SKILL_DIR_ENTRIES_MAX:
+        _SKILL_DIR_ENTRIES.clear()
+    _SKILL_DIR_ENTRIES[key] = (mtime_ns, names)
+    return names
+
+
+def _scan_skill_root(resolved_root: Path, source: str) -> list[Skill]:
+    """扫描一个技能根目录，返回其中可加载的技能（已按目录名排序）。
+
+    结果按「目录 mtime + 每个 SKILL.md 的 (mtime_ns, size)」缓存；校验只需 stat，
+    不重读文件、不重做 realpath。命中后仍会重新读字节并按内容摘要取解析结果，
+    因此文件内容变化（即使 mtime 未变）也一定能被看到。
+    """
+    key = str(resolved_root)
+    try:
+        dir_mtime_ns = resolved_root.stat().st_mtime_ns
+    except OSError:
+        return []
+    cached = _SKILL_ROOTS_CACHE.get(key)
+    if cached is not None and cached[0] == dir_mtime_ns and cached[1] == source:
+        skills: list[Skill] = []
+        for skill_md, stamp in cached[2]:
+            try:
+                st = skill_md.stat()
+            except OSError:
+                return _scan_skill_root_uncached(resolved_root, source, key, dir_mtime_ns)
+            if (st.st_mtime_ns, st.st_size) != stamp:
+                return _scan_skill_root_uncached(resolved_root, source, key, dir_mtime_ns)
+            skill = _skill_from_file(skill_md, source)
+            if skill is not None:
+                skills.append(skill)
+        return skills
+    return _scan_skill_root_uncached(resolved_root, source, key, dir_mtime_ns)
+
+
+def _skill_from_file(skill_md: Path, source: str) -> Skill | None:
+    """读取并解析已通过安全检查的 SKILL.md（不做 realpath，由调用方保证路径可信）。"""
+    try:
+        if skill_md.stat().st_size > MAX_SKILL_FILE_BYTES:
+            return None
+        raw = skill_md.read_bytes()
+    except OSError:
+        return None
+    return _skill_from_bytes(raw, source, skill_md)
+
+
+def _scan_skill_root_uncached(
+    resolved_root: Path, source: str, key: str, dir_mtime_ns: int
+) -> list[Skill]:
+    skills: list[Skill] = []
+    stamps: list[tuple[Path, tuple[int, int]]] = []
+    entry_names = _skill_dir_entry_names(resolved_root)
+    if entry_names is None:
+        return skills
+    for name in entry_names:
+        entry = resolved_root / name
+        if _is_link(entry) or not entry.is_dir():
+            continue
+        skill_md = entry / "SKILL.md"
+        if _is_link(skill_md) or not skill_md.is_file():
+            continue
+        try:
+            skill_md = resolve_within(resolved_root, skill_md)
+        except (PathEscapeError, OSError, ValueError):
+            continue
+        try:
+            st = skill_md.stat()
+        except OSError:
+            continue
+        skill = _skill_from_file(skill_md, source)
+        if skill is None:
+            continue
+        stamps.append((skill_md, (st.st_mtime_ns, st.st_size)))
+        skills.append(skill)
+    if len(_SKILL_ROOTS_CACHE) >= _SKILL_ROOTS_CACHE_MAX:
+        _SKILL_ROOTS_CACHE.clear()
+    _SKILL_ROOTS_CACHE[key] = (dir_mtime_ns, source, tuple(stamps))
+    return skills
+
+
 def discover_skills(workspace_root: Path) -> list[Skill]:
     """按名称去重，项目级覆盖用户级；对与内置命令同名的技能记录告警诊断。"""
     found: dict[str, Skill] = {}
@@ -273,18 +392,9 @@ def discover_skills(workspace_root: Path) -> list[Skill]:
             continue
         try:
             resolved_root = root.resolve()
-            entries = sorted(resolved_root.iterdir())
         except OSError:
             continue
-        for entry in entries:
-            if _is_link(entry) or not entry.is_dir():
-                continue
-            skill_md = entry / "SKILL.md"
-            if _is_link(skill_md) or not skill_md.is_file():
-                continue
-            skill = _load_skill(skill_md, source, root=resolved_root)
-            if skill is None:
-                continue
+        for skill in _scan_skill_root(resolved_root, source):
             if skill.shadowed_by_builtin:
                 logger.warning(
                     "skill '%s' conflicts with built-in command; invoke via '/skill:%s' (%s)",

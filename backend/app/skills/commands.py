@@ -197,10 +197,6 @@ def strip_commands(body: str) -> str:
     )
 
 
-def fill_command(body: str, index: int, text: str) -> str:
-    return body.replace(f"<<skill-command:{index}>>", text, 1)
-
-
 def is_dangerous_command(command: str) -> bool:
     return any(pattern.search(command) for pattern in DANGEROUS_PATTERNS)
 

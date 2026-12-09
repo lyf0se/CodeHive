@@ -156,8 +156,11 @@ def _derive_server_name(bin_name_or_path: str) -> str:
     return stem or "lsp"
 
 
-def _candidate_server_paths(workspace_root: Path, bin_name: str) -> list[Path]:
-    """生成工作区 `.venv` 与 `node_modules/.bin` 中的候选可执行文件路径。"""
+def candidate_local_bin_paths(workspace_root: Path, bin_name: str) -> list[Path]:
+    """按优先级生成工作区 `.venv` 与 `node_modules/.bin` 中的候选可执行文件路径。
+
+    诊断工具（ruff / eslint）与 LSP 语言服务器共用同一套查找顺序。
+    """
     venv_scripts = workspace_root / ".venv" / "Scripts"
     venv_bin = workspace_root / ".venv" / "bin"
     node_bin = workspace_root / "node_modules" / ".bin"
@@ -215,7 +218,7 @@ def resolve_server_command(
     for bin_name, extra_args in candidates:
         resolved_bin: str | None = None
         if trusted:
-            for candidate in _candidate_server_paths(resolved_root, bin_name):
+            for candidate in candidate_local_bin_paths(resolved_root, bin_name):
                 if candidate.is_file():
                     resolved_bin = str(candidate)
                     break

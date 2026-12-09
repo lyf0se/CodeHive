@@ -1752,26 +1752,6 @@ class ReadOnlyView:
             raise IsADirectoryError(f"path is a directory: {relative_path!r}")
         return target.read_text(encoding="utf-8")
 
-    def list_files(self, pattern: str = "**/*") -> list[str]:
-        """按 glob 列出文件；越界 symlink 被跳过，不跟随到 root 之外。"""
-        normalized = _normalize_relative(pattern)
-        found: list[str] = []
-        for candidate in self._root.glob(normalized):
-            try:
-                resolved = candidate.resolve()
-            except OSError:
-                continue
-            if resolved != self._root and self._root not in resolved.parents:
-                continue
-            if not resolved.is_file():
-                continue
-            try:
-                relative = candidate.relative_to(self._root).as_posix()
-            except ValueError:
-                continue
-            found.append(relative)
-        return sorted(dict.fromkeys(found))
-
     def exists(self, relative_path: str) -> bool:
         return _resolve_in_root(self._root, relative_path).exists()
 
@@ -2173,10 +2153,6 @@ class ApplyGate:
     @property
     def workspace_root(self) -> Path:
         return self._workspace_root
-
-    @property
-    def last_failure(self) -> ApplyFailureReport | None:
-        return self._last_failure
 
     def apply(
         self,

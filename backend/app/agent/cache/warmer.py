@@ -189,10 +189,6 @@ class SessionCacheManager:
             "decision": self._last_decision,
         }
 
-    @property
-    def last_decision(self) -> CacheWarmingDecision | None:
-        return self._last_decision
-
     # ------------------------------------------------------------------
     # 真实请求记录：归因 + 重新调度
     # ------------------------------------------------------------------

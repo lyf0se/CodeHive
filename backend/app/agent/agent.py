@@ -160,33 +160,6 @@ class AgentRuntime:
         self._abort_event.set()
         self.ui.cancel_conversation(self.conversation_id)
 
-    def set_turn_overrides(
-        self,
-        *,
-        model: str = "",
-        thinking_level: str | None = None,
-        context_window_tokens: int | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> None:
-        """登记下一轮生效的 Provider / 模型 / 思考级别 / 上下文热切参数。
-
-        与 abort 共存：abort 后调用不会改变当前已中断的 Turn，仅在后续运行时生效。
-        """
-        overrides: dict[str, Any] = {}
-        if model.strip():
-            overrides["model"] = model.strip()
-        if thinking_level is not None:
-            overrides["thinking_level"] = thinking_level.strip() if thinking_level else None
-        if context_window_tokens is not None:
-            overrides["context_window_tokens"] = context_window_tokens
-        if metadata:
-            overrides["metadata"] = dict(metadata)
-        if overrides:
-            self._pending_turn_overrides = {
-                **(self._pending_turn_overrides or {}),
-                **overrides,
-            }
-
     def _apply_pending_turn_overrides(self, config: TurnConfig) -> TurnConfig:
         """消费暂存的轮间热切参数；返回更新后的配置。"""
         pending = self._pending_turn_overrides

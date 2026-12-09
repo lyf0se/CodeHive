@@ -34,8 +34,6 @@
 
 from __future__ import annotations
 
-import os
-import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -44,6 +42,7 @@ from app.core.security import (
     IGNORED_SUFFIXES,
     PathEscapeError,
     is_binary_bytes,
+    is_link as _is_link,
     is_repo_exec_config_trusted,
     is_sensitive_relative_path,
     redact_secrets,
@@ -73,11 +72,6 @@ CANDIDATE_NAMES: tuple[str, ...] = (
     "claude.md",
     "agent.md",
 )
-# 兼容旧代码的别名。
-OVERRIDE_NAME = "AGENT.override.md"
-DEFAULT_NAME = "AGENT.md"
-
-
 @dataclass(slots=True)
 class InstructionFile:
     text: str
@@ -110,18 +104,6 @@ class SystemPromptLayers:
 
     system: InstructionFile | None = None
     append: InstructionFile | None = None
-
-
-def _is_link(path: Path) -> bool:
-    """识别 symlink 与 Windows junction（后者 is_symlink() 为 False）。"""
-    if path.is_symlink():
-        return True
-    if os.name == "nt":
-        try:
-            return bool(path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-        except (OSError, AttributeError):
-            return False
-    return False
 
 
 def _read(path: Path, scope: str, *, root: Path | None = None) -> InstructionFile | None:

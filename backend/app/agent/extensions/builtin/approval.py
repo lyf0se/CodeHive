@@ -457,11 +457,6 @@ def get_session_approvals() -> SessionApprovalRegistry:
     return _SESSION_APPROVALS
 
 
-def clear_session_approvals(conversation_id: str | None = None) -> None:
-    """清理指定会话（或全部）的同类放行审批缓存。"""
-    _SESSION_APPROVALS.clear(conversation_id)
-
-
 def tool_is_read_only(name: str) -> bool:
     """启发式判断外部/MCP 工具名是否属于只读操作。"""
     short = name.split("__")[-1].lower()

@@ -205,13 +205,6 @@ class TreeEntryOut(BaseModel):
     created_at: float
 
 
-class ConversationTreeOut(BaseModel):
-    """整棵会话树的扁平节点列表与当前活跃节点。"""
-
-    active_entry_id: str | None = None
-    nodes: list[TreeEntryOut] = Field(default_factory=list)
-
-
 class BranchRequest(BaseModel):
     """切换到会话树中指定分支节点的请求载荷。"""
 

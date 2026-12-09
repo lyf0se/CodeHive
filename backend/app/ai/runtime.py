@@ -17,7 +17,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import urlparse
 
 from app.ai.catalog import LLM_PROVIDERS, get_embedding_provider, get_llm_provider
@@ -25,8 +25,6 @@ from app.core.config import settings
 
 DEFAULT_WEB_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch"
 
-# 审计 #28：按请求原因选择物理模型的合法原因集合（与 schemas/ai.py 严格一致）。
-ModelRouteReason = Literal["user", "tool_continuation", "retry", "compaction"]
 MODEL_ROUTE_REASONS: frozenset[str] = frozenset(
     {"user", "tool_continuation", "retry", "compaction"}
 )
@@ -628,18 +626,6 @@ def record_route_success(key: str) -> None:
         _route_states.pop(key, None)
 
 
-def consume_route_fallback(key: str) -> bool:
-    """读取当前会话是否已激活降级标记；空键始终返回 False。"""
-    if not key:
-        return False
-    with _route_state_lock:
-        state = _route_states.get(key)
-        if state is None:
-            return False
-        _route_state_touch(key)
-        return state.fallback_active
-
-
 def activate_route_fallback(key: str, model: str = "") -> None:
     """标记当前会话已处于降级状态（仅记布尔位，不缓存模型名以免覆盖新配置）。"""
     del model  # 兼容旧位置/关键字参数；模型始终按当前配置动态解析。
@@ -833,6 +819,46 @@ def _validate_route_target(config: "AIConfig", target: str) -> tuple[str, bool, 
             return "", False, "cross_provider"
 
     return candidate, True, ""
+
+
+def route_for_config(
+    config: "AIConfig",
+    role: str | None = None,
+    *,
+    reason: str | None = None,
+    session_id: str = "",
+    round_index: int = 0,
+) -> tuple[str, dict[str, Any]]:
+    """解析模型并返回路由元数据 ``(model, metadata)``。
+
+    ``LLMGateway`` 与 ``HttpModelProvider`` 的 ``route_for`` / ``model_for`` 共用本实现。
+    """
+    return resolve_route(
+        config,
+        role=role,
+        reason=reason,
+        session_id=session_id,
+        round_index=round_index,
+    )
+
+
+def model_for_config(
+    config: "AIConfig",
+    role: str | None = None,
+    *,
+    reason: str | None = None,
+    session_id: str = "",
+    round_index: int = 0,
+) -> str:
+    """解析角色/请求原因对应的物理模型（旧签名保持不变）。"""
+    model, _metadata = route_for_config(
+        config,
+        role,
+        reason=reason,
+        session_id=session_id,
+        round_index=round_index,
+    )
+    return model
 
 
 def resolve_route(

@@ -139,10 +139,6 @@ class GitIgnoreMatcher:
             if rule is not None:
                 self._rules.append(rule)
 
-    @property
-    def has_rules(self) -> bool:
-        return bool(self._rules)
-
     def is_ignored(self, rel_posix: str, *, is_dir: bool = False) -> bool:
         """判断相对工作区根的 POSIX 路径是否应被忽略。"""
         if not self._rules:

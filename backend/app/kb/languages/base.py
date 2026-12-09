@@ -18,6 +18,3 @@ class LanguagePlugin(ABC):
 
     def is_test_file(self, path: str) -> bool:
         return False
-
-    def detect(self, path: str) -> bool:
-        return path.endswith(self.extensions)

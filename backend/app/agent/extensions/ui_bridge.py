@@ -40,9 +40,6 @@ class UIBridge:
         self._emit_hook: Callable[[PendingRequest], Awaitable[None]] | None = None
         self._emitters: dict[str, Callable[[PendingRequest], Awaitable[None]]] = {}
 
-    def set_emitter(self, emitter: Callable[[PendingRequest], Awaitable[None]] | None) -> None:
-        self._emit_hook = emitter
-
     def register_emitter(
         self,
         conversation_id: str,

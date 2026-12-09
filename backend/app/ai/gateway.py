@@ -34,9 +34,10 @@ from app.ai.http import (
 from app.ai.runtime import (
     AIConfig,
     current,
+    model_for_config,
     pin_route,
     record_route_outcome,
-    resolve_route,
+    route_for_config,
 )
 from app.ai.stream import is_retryable_provider_error
 from app.ai.structured_output import (
@@ -251,14 +252,13 @@ class LLMGateway:
         round_index: int = 0,
     ) -> str:
         """解析角色/请求原因对应的物理模型（旧签名保持不变）。"""
-        model, _metadata = resolve_route(
+        return model_for_config(
             self.config,
-            role=role,
+            role,
             reason=reason,
             session_id=session_id,
             round_index=round_index,
         )
-        return model
 
     def route_for(
         self,
@@ -269,14 +269,13 @@ class LLMGateway:
         round_index: int = 0,
     ) -> tuple[str, dict[str, Any]]:
         """解析模型并返回路由元数据 ``(model, metadata)``。"""
-        model, metadata = resolve_route(
+        return route_for_config(
             self.config,
-            role=role,
+            role,
             reason=reason,
             session_id=session_id,
             round_index=round_index,
         )
-        return model, metadata
 
     def capabilities_for(
         self, role: str | None = None, *, model: str | None = None

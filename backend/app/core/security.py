@@ -6,6 +6,7 @@ import ipaddress
 import os
 import re
 import socket
+import stat
 from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
@@ -121,6 +122,21 @@ IGNORED_FILENAMES = {
 
 class PathEscapeError(ValueError):
     pass
+
+
+def is_link(path: Path) -> bool:
+    """识别 symlink 与 Windows junction（后者 ``is_symlink()`` 为 False）。
+
+    全项目唯一实现：技能/提示词/指令/包/项目设置五处曾各自复制同一份逻辑。
+    """
+    if path.is_symlink():
+        return True
+    if os.name == "nt":
+        try:
+            return bool(path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        except (OSError, AttributeError):
+            return False
+    return False
 
 
 def resolve_within(root: Path, relative: str | Path) -> Path:

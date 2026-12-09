@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import shutil
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -608,22 +609,27 @@ async def _conversation_for_workspace(
     return conversation
 
 
-async def interject(
+async def _inject_user_message(
     db: AsyncSession,
     workspace: Workspace,
     conversation_id: uuid.UUID,
     text: str,
+    *,
+    inject: Callable[[str, str, str], bool],
+    empty_message: str,
+    conflict_message: str,
 ) -> Message:
-    """把用户插话加入运行中的工具循环，并作为 user 消息落库。"""
+    """向活跃会话注入一条用户消息并落库；``inject`` 返回 False 表示没有可注入的运行。
+
+    ``interject``（插话）与 ``follow_up``（排队续发）共用本实现，差异只在错误文案与注入函数。
+    """
     text = text.strip()
     if not text:
-        raise AppError(400, "empty_message", "插话内容不能为空")
+        raise AppError(400, "empty_message", empty_message)
     conversation = await _conversation_for_workspace(db, workspace.id, conversation_id)
-    from app.agent.bridge.session_runner import steer_run
-
     msg_id = uuid.uuid4()
-    if not steer_run(str(conversation.id), text, message_id=str(msg_id)):
-        raise ConflictError("no_active_stream", "当前没有可插话的回答")
+    if not inject(str(conversation.id), text, str(msg_id)):
+        raise ConflictError("no_active_stream", conflict_message)
     message = Message(
         id=msg_id,
         conversation_id=conversation.id,
@@ -639,6 +645,26 @@ async def interject(
     await db.commit()
     await db.refresh(message)
     return message
+
+
+async def interject(
+    db: AsyncSession,
+    workspace: Workspace,
+    conversation_id: uuid.UUID,
+    text: str,
+) -> Message:
+    """把用户插话加入运行中的工具循环，并作为 user 消息落库。"""
+    from app.agent.bridge.session_runner import steer_run
+
+    return await _inject_user_message(
+        db,
+        workspace,
+        conversation_id,
+        text,
+        inject=lambda conv_id, body, msg_id: steer_run(conv_id, body, message_id=msg_id),
+        empty_message="插话内容不能为空",
+        conflict_message="当前没有可插话的回答",
+    )
 
 
 async def follow_up(
@@ -648,48 +674,58 @@ async def follow_up(
     text: str,
 ) -> Message:
     """把后续指令加入活跃会话的 follow_up 队列，当前轮次完成后自动续跑，并先行落库 user 消息。"""
-    text = text.strip()
-    if not text:
-        raise AppError(400, "empty_message", "消息内容不能为空")
-    conversation = await _conversation_for_workspace(db, workspace.id, conversation_id)
     from app.agent.bridge.session_runner import follow_up_run
 
-    msg_id = uuid.uuid4()
-    if not follow_up_run(str(conversation.id), text, message_id=str(msg_id)):
-        raise ConflictError("no_active_stream", "当前没有可排队续发的回答")
-    message = Message(
-        id=msg_id,
-        conversation_id=conversation.id,
-        role=MessageRole.USER.value,
-        content=text,
-        citations=[],
-        steps=[],
-        todos=[],
-        changed_files=[],
+    return await _inject_user_message(
+        db,
+        workspace,
+        conversation_id,
+        text,
+        inject=lambda conv_id, body, msg_id: follow_up_run(conv_id, body, message_id=msg_id),
+        empty_message="消息内容不能为空",
+        conflict_message="当前没有可排队续发的回答",
     )
-    db.add(message)
-    conversation.updated_at = datetime.now(timezone.utc)
-    await db.commit()
-    await db.refresh(message)
-    return message
 
 
 _BRANCH_SUMMARY_PREFIX = "分支切换背景摘要：\n"
+
+# 只读会话树缓存：键为 JSONL 路径，值为（mtime_ns, size, store）。
+# 只读调用方（列消息、取分支、轨迹）不修改树，可共享同一实例；文件被追加或
+# 重写后 (mtime_ns, size) 变化即失效。写入方一律直接构造 JsonlSessionStore，
+# 不经过这里，因此缓存不会与写入状态脱节。
+_SESSION_STORE_CACHE: dict[str, tuple[int, int, JsonlSessionStore]] = {}
+_SESSION_STORE_CACHE_MAX = 128
 
 
 def _load_session_store(
     conversation_id: uuid.UUID, workspace_root: str | Path | None
 ) -> JsonlSessionStore | None:
-    """加载会话 JSONL 树；文件不存在或不可读时返回 ``None``（走 DB 全量回退）。"""
+    """加载会话 JSONL 树；文件不存在或不可读时返回 ``None``（走 DB 全量回退）。
+
+    同一文件在未变化时复用上一次解析出的内存树：长会话每次列消息都重解析整份
+    JSONL 是这三个只读接口的主要开销（400 条消息约 20ms）。
+    """
     if not workspace_root:
         return None
     try:
         path = default_session_file(
             str(conversation_id), workspace_root=Path(workspace_root).resolve()
         )
-        if not path.is_file() or path.stat().st_size <= 0:
+        st = path.stat()
+        if not path.is_file() or st.st_size <= 0:
             return None
-        return JsonlSessionStore(path, session_id=str(conversation_id))
+        key = str(path)
+        stamp = (st.st_mtime_ns, st.st_size)
+        cached = _SESSION_STORE_CACHE.get(key)
+        if cached is not None and (cached[0], cached[1]) == stamp:
+            return cached[2]
+        store = JsonlSessionStore(path, session_id=str(conversation_id))
+        if len(_SESSION_STORE_CACHE) >= _SESSION_STORE_CACHE_MAX:
+            _SESSION_STORE_CACHE.clear()
+        _SESSION_STORE_CACHE[key] = (stamp[0], stamp[1], store)
+        return store
+    except FileNotFoundError:
+        return None
     except Exception:
         logger.warning("could not load session tree for %s", conversation_id, exc_info=True)
         return None

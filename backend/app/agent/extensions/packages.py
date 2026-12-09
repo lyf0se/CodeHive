@@ -44,6 +44,7 @@ from app.core.errors import AppError
 from app.core.security import (
     PathEscapeError,
     assert_public_clone_host,
+    is_link as _is_link,
     is_repo_exec_config_trusted,
     resolve_within,
     validate_git_url,
@@ -156,18 +157,6 @@ def _rmtree_force(path: Path) -> None:
         shutil.rmtree(path, onexc=_handle_readonly)
     else:
         shutil.rmtree(path, onerror=_handle_readonly)
-
-
-def _is_link(path: Path) -> bool:
-    """识别 symlink 与 Windows junction（reparse point）。"""
-    if path.is_symlink():
-        return True
-    if os.name == "nt":
-        try:
-            return bool(path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-        except (OSError, AttributeError):
-            return False
-    return False
 
 
 def _ensure_no_symlink_components(path: Path, *, stop_at: Path | None = None) -> None:

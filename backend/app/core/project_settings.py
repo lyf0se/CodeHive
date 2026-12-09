@@ -15,14 +15,17 @@
 from __future__ import annotations
 
 import json
-import os
-import stat
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from app.core.security import PathEscapeError, is_repo_exec_config_trusted, resolve_within
+from app.core.security import (
+    PathEscapeError,
+    is_link as _is_link,
+    is_repo_exec_config_trusted,
+    resolve_within,
+)
 
 SETTINGS_NAME = "settings.json"
 CONFIG_DIR_NAME = ".codehive"
@@ -55,18 +58,6 @@ class LayeredSettings:
 
 def global_settings_path() -> Path:
     return Path.home() / CONFIG_DIR_NAME / SETTINGS_NAME
-
-
-def _is_link(path: Path) -> bool:
-    """识别 symlink 与 Windows junction（后者 is_symlink() 为 False）。"""
-    if path.is_symlink():
-        return True
-    if os.name == "nt":
-        try:
-            return bool(path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-        except (OSError, AttributeError):
-            return False
-    return False
 
 
 def project_settings_path(root: str | Path) -> Path:

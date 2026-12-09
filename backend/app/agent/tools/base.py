@@ -7,7 +7,7 @@ import json
 import re
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -391,36 +391,6 @@ class ToolRegistry:
                 self._activated.add(name)
                 activated.append(name)
         return sorted(activated)
-
-    def deactivate_tools(self, names: Sequence[str]) -> list[str]:
-        """取消指定延迟工具的激活状态，返回实际退回延迟态的工具名。"""
-        deactivated: list[str] = []
-        for raw_name in names:
-            name = str(raw_name or "").strip()
-            if name in self._activated:
-                self._activated.discard(name)
-                deactivated.append(name)
-        return sorted(deactivated)
-
-    def auto_defer_if_needed(
-        self,
-        threshold: int,
-        *,
-        pinned_names: Sequence[str] = (),
-    ) -> list[str]:
-        """当已注册工具数超过阈值时，将未锁定的非核心工具标记为延迟加载。"""
-        if len(self._tools) <= max(1, int(threshold)):
-            return []
-        pinned = set(pinned_names) | {"tool_search"}
-        deferred_now: list[str] = []
-        for name in sorted(self._tools):
-            tool = self._tools[name]
-            if name in pinned or tool.deferred:
-                continue
-            self._tools[name] = replace(tool, deferred=True)
-            self._activated.discard(name)
-            deferred_now.append(name)
-        return deferred_now
 
     def effective_names(
         self,

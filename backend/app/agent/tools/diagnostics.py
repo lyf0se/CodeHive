@@ -13,13 +13,12 @@ import ast
 import asyncio
 import json
 import logging
-import os
 import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from app.agent.tools.lsp_client import get_lsp_manager
+from app.agent.tools.lsp_client import candidate_local_bin_paths, get_lsp_manager
 from app.core.config import settings
 from app.core.security import is_repo_exec_config_trusted
 from app.agent.sandbox.execution import build_execution_env
@@ -57,36 +56,6 @@ def _infer_workspace_root(file_path: Path) -> Path:
     return Path.cwd().resolve()
 
 
-def _candidate_tool_paths(workspace_root: Path, tool_name: str) -> list[Path]:
-    """按优先级生成工作区本地虚拟环境与前端依赖中的可执行文件候选路径。"""
-    venv_scripts = workspace_root / ".venv" / "Scripts"
-    venv_bin = workspace_root / ".venv" / "bin"
-    node_bin = workspace_root / "node_modules" / ".bin"
-    candidates: list[Path] = [
-        venv_scripts / f"{tool_name}.exe",
-        venv_scripts / f"{tool_name}.cmd",
-        venv_scripts / tool_name,
-        venv_bin / tool_name,
-    ]
-    if os.name == "nt":
-        candidates.extend(
-            [
-                node_bin / f"{tool_name}.cmd",
-                node_bin / f"{tool_name}.exe",
-                node_bin / tool_name,
-            ]
-        )
-    else:
-        candidates.extend(
-            [
-                node_bin / tool_name,
-                node_bin / f"{tool_name}.cmd",
-                node_bin / f"{tool_name}.exe",
-            ]
-        )
-    return candidates
-
-
 def resolve_diagnostic_tool(
     tool_name: str,
     *,
@@ -110,7 +79,7 @@ def resolve_diagnostic_tool(
 
     resolved: str | None = None
     if trusted:
-        for candidate in _candidate_tool_paths(workspace_root, tool_name):
+        for candidate in candidate_local_bin_paths(workspace_root, tool_name):
             if candidate.is_file():
                 resolved = str(candidate)
                 break
