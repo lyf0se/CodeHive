@@ -414,7 +414,8 @@ class AIConfig:
 
     @property
     def web_fetch_configured(self) -> bool:
-        return bool(self.effective_web_fetch_url and self.effective_web_fetch_api_key)
+        # 内置免费直连 + Jina Reader 零配置可用，无需强依赖付费 API Key。
+        return True
 
     @property
     def llm_requires_key(self) -> bool:

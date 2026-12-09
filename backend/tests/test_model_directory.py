@@ -596,3 +596,22 @@ async def test_live_cache_disk_persistence_vision_and_pricing(monkeypatch, tmp_p
     assert restored[0]["model_id"] == "vision/pro-1"
     assert restored[0]["pricing"]["output_per_token"] == pytest.approx(6.0)
     model_directory.clear_live_models_cache(clear_disk=True)
+
+
+def test_public_config_hides_dev_only_embedding_providers() -> None:
+    """面向前端公开的向量目录默认隐藏 local/hash 调试项，仍兼容显式激活回显。"""
+    from dataclasses import replace
+
+    from app.services.ai_settings_service import view_of
+
+    normal_cfg = replace(env_config(), embedding_provider="qwen-dashscope")
+    normal_ids = {item.id for item in view_of(normal_cfg).catalog["embedding"]}
+    assert "qwen-dashscope" in normal_ids
+    assert "ollama" in normal_ids
+    assert "local" not in normal_ids
+    assert "hash" not in normal_ids
+
+    hash_cfg = replace(env_config(), embedding_provider="hash")
+    hash_ids = {item.id for item in view_of(hash_cfg).catalog["embedding"]}
+    assert "hash" in hash_ids
+    assert "local" not in hash_ids

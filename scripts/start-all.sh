@@ -275,9 +275,22 @@ elif port_in_use "$BACKEND_PORT"; then
   die "端口 ${BACKEND_PORT} 已被其他进程占用，请释放端口或通过 BACKEND_PORT=... 指定其他端口。"
 else
   info "启动后端：${BACKEND_URL}"
+  reload_flag=""
+  # Windows 下 uvicorn --reload 会强制使用 SelectorEventLoop，导致 asyncio 子进程
+  # （git/索引/沙箱/终端）抛出 NotImplementedError；默认关闭，可用 BACKEND_RELOAD=1 覆写。
+  if [ "${BACKEND_RELOAD:-}" = "1" ]; then
+    reload_flag="--reload"
+  elif [ "${BACKEND_RELOAD:-}" = "0" ]; then
+    reload_flag=""
+  else
+    case "${OSTYPE:-}" in
+      msys*|cygwin*|win32*) reload_flag="" ;;
+      *) reload_flag="--reload" ;;
+    esac
+  fi
   (
     cd backend
-    exec "$PYTHON" -m uvicorn app.main:app --reload --host 127.0.0.1 --port "$BACKEND_PORT"
+    exec "$PYTHON" -m uvicorn app.main:app $reload_flag --host 127.0.0.1 --port "$BACKEND_PORT"
   ) >"$LOG_DIR/backend.log" 2>&1 &
   BACKEND_PID=$!
   if ! wait_for "后端" "$HEALTH_URL" 1 180 "$BACKEND_PID"; then

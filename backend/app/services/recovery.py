@@ -15,10 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.agent import AgentRun
 from app.models.enums import IndexStatus, RunStatus
 from app.models.index import IndexJob
+from app.models.workspace import Workspace
 
 
 async def recover_interrupted(db: AsyncSession) -> tuple[int, int]:
-    """把遗留的 RUNNING run / index job 标记为 FAILED；返回 (runs, jobs) 数量。"""
+    """把遗留的 RUNNING run / index job 标记为 FAILED 并复位索引中工作区状态；返回 (runs, jobs) 数量。"""
     now = datetime.now(timezone.utc)
     runs_result = await db.execute(
         update(AgentRun)
@@ -34,5 +35,6 @@ async def recover_interrupted(db: AsyncSession) -> tuple[int, int]:
             error_message="interrupted by restart",
         )
     )
+    await db.execute(update(Workspace).where(Workspace.status == "indexing").values(status="ready"))
     await db.commit()
     return runs_result.rowcount or 0, jobs_result.rowcount or 0

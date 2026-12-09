@@ -283,6 +283,9 @@ async def run_index_job(job_id: uuid.UUID) -> None:
             await db.commit()
             return
 
+        # 提前缓存标量 id：若 _index_workspace 失败并执行 db.rollback()，
+        # ORM 实例属性会被标记为过期，后续直接访问 workspace.id 会触发 MissingGreenlet。
+        workspace_id = workspace.id
         job.status = IndexStatus.RUNNING.value
         job.started_at = _now()
         job.stats = {**(job.stats or {}), "phase": "scanning"}
@@ -297,10 +300,10 @@ async def run_index_job(job_id: uuid.UUID) -> None:
             failed = await db.get(IndexJob, job_id)
             if failed is not None:
                 failed.status = IndexStatus.FAILED.value
-                failed.error_message = str(exc)[:4000]
+                failed.error_message = (str(exc) or exc.__class__.__name__)[:4000]
                 failed.finished_at = _now()
                 failed.stats = {**(failed.stats or {}), "phase": "failed"}
-            reloaded = await db.get(Workspace, workspace.id)
+            reloaded = await db.get(Workspace, workspace_id)
             if reloaded is not None:
                 reloaded.status = "ready"
             await db.commit()

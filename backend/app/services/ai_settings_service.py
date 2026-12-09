@@ -95,6 +95,10 @@ from app.schemas.ai import (
 
 logger = logging.getLogger(__name__)
 
+# `local` 依赖未默认安装的 sentence-transformers，`hash` 仅用于单测/离线开发，
+# 面向前端设置下拉框默认隐藏（保留底层实现及当前已激活项的兼容回显）。
+_HIDDEN_EMBEDDING_CATALOG_IDS = frozenset({"local", "hash"})
+
 
 def reset_cache_managers_safely() -> None:
     """配置更新/清除后清空全部会话缓存预热，避免旧凭据/旧模型继续后台计费。
@@ -2276,7 +2280,12 @@ def view_of(config: AIConfig) -> AIConfigView:
         ),
         catalog={
             "llm": [_provider_view(item) for item in LLM_PROVIDERS],
-            "embedding": [_provider_view(item) for item in EMBEDDING_PROVIDERS],
+            "embedding": [
+                _provider_view(item)
+                for item in EMBEDDING_PROVIDERS
+                if item.id not in _HIDDEN_EMBEDDING_CATALOG_IDS
+                or item.id == config.embedding_provider
+            ],
         },
     )
 

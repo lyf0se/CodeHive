@@ -266,3 +266,21 @@ async def test_changes_since_tracks_non_git_folder_add_modify_delete_and_line_co
     assert by_path["remove_me.txt"]["status"] == "D"
     assert by_path["remove_me.txt"]["additions"] == 0
     assert by_path["remove_me.txt"]["deletions"] == 3
+
+
+@pytest.mark.asyncio
+async def test_run_git_falls_back_to_sync_on_not_implemented_error(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows SelectorEventLoop 下 create_subprocess_exec 抛 NotImplementedError 时自动回退同步 git。"""
+    import asyncio
+
+    async def _raise_not_implemented(*_args, **_kwargs):
+        raise NotImplementedError
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _raise_not_implemented)
+    sha = await git_service.current_commit(repo)
+
+    assert sha is not None
+    assert len(sha) == 40

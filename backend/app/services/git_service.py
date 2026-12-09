@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -65,6 +66,30 @@ _GIT_SAFETY_ARGS = (
 )
 
 
+def _run_git_sync(
+    command: list[str], cwd: Path | None, environment: dict[str, str]
+) -> tuple[int, str, str]:
+    """同步执行 git（当 Windows SelectorEventLoop 不支持异步子进程时兜底）。"""
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=str(cwd) if cwd else None,
+            capture_output=True,
+            env=environment,
+            timeout=CLONE_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise AppError(500, "git_missing", "git is not installed or not on PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise AppError(504, "git_timeout", "git operation timed out") from exc
+    return (
+        completed.returncode or 0,
+        completed.stdout.decode("utf-8", "replace"),
+        completed.stderr.decode("utf-8", "replace"),
+    )
+
+
 async def _run_git(args: list[str], cwd: Path | None = None) -> tuple[int, str, str]:
     # 复用统一脱敏（丢弃 *KEY*/*TOKEN*/*SECRET*/*PASSWORD* 等），避免 DB 口令
     # 与供应商密钥进入仓库可控的 git 子进程。
@@ -72,11 +97,10 @@ async def _run_git(args: list[str], cwd: Path | None = None) -> tuple[int, str, 
     environment["GIT_TERMINAL_PROMPT"] = "0"
     environment["GIT_CONFIG_NOSYSTEM"] = "1"
     environment["GIT_OPTIONAL_LOCKS"] = "0"
+    command = ["git", *_GIT_SAFETY_ARGS, *args]
     try:
         process = await asyncio.create_subprocess_exec(
-            "git",
-            *_GIT_SAFETY_ARGS,
-            *args,
+            *command,
             cwd=str(cwd) if cwd else None,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -84,6 +108,10 @@ async def _run_git(args: list[str], cwd: Path | None = None) -> tuple[int, str, 
         )
     except FileNotFoundError as exc:
         raise AppError(500, "git_missing", "git is not installed or not on PATH") from exc
+    except NotImplementedError:
+        # Windows 若以 SelectorEventLoop 启动（如 uvicorn --reload），create_subprocess_exec
+        # 会抛出 NotImplementedError，此处自动降级到工作线程同步调用 git。
+        return await asyncio.to_thread(_run_git_sync, command, cwd, environment)
     try:
         stdout, stderr = await asyncio.wait_for(
             process.communicate(), timeout=CLONE_TIMEOUT_SECONDS
