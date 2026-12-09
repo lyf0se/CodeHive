@@ -655,6 +655,7 @@ body {
 }
 
 .modal-content {
+  transform: translate(-50%, -50%);
   animation: modal-in var(--dur-spring) var(--ease-spring) both;
 }
 
@@ -736,12 +737,18 @@ body {
   .enter-rise,
   .enter-fade,
   .enter-stagger > *,
-  .modal-content,
   .modal-overlay,
   .value-tick {
     animation: none !important;
     opacity: 1 !important;
     transform: none !important;
+  }
+
+  /* 模态框依靠 translate(-50%, -50%) 居中，减弱动画时只取消动画但保留居中位移 */
+  .modal-content {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: translate(-50%, -50%) !important;
   }
 
   .lift-on-hover:hover {
