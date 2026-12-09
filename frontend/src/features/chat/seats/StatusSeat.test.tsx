@@ -1,5 +1,4 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useLocaleStore } from "@/i18n";
@@ -11,8 +10,7 @@ beforeEach(() => {
 });
 
 describe("StatusSeat", () => {
-  it("渲染工作区改动 chip，点击回调 onOpenChange；点遮罩回调 onDismiss", async () => {
-    const user = userEvent.setup();
+  it("渲染运行轨迹浮层，点遮罩回调 onDismiss；不再渲染工作区改动区块", () => {
     const change = { status: "M", path: "src/app.ts" };
     const onOpenChange = vi.fn();
     const onDismiss = vi.fn();
@@ -29,9 +27,10 @@ describe("StatusSeat", () => {
       />,
     );
 
-    expect(screen.getByText("main")).toBeInTheDocument();
-    await user.click(screen.getByTitle("M · src/app.ts"));
-    expect(onOpenChange).toHaveBeenCalledWith(change);
+    // 工作区改动区块已从浮层移除（见 1a6d86f），seat 只透传运行轨迹。
+    expect(screen.getByTestId("status-popover")).toBeInTheDocument();
+    expect(screen.queryByText("main")).toBeNull();
+    expect(screen.queryByTitle("M · src/app.ts")).toBeNull();
 
     // 遮罩是 seat 的第一个子元素（与迁移前 AiPanel 里的内联 div 一致）。
     fireEvent.click(container.firstElementChild!);

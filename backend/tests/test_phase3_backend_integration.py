@@ -219,6 +219,7 @@ def _stub_chat_adapter_db(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any
         steps: Any = None,
         todos: Any = None,
         changed_files: Any = None,
+        existing_message_id: uuid.UUID | None = None,
     ) -> Any:
         saved_records.append(
             {"conversation_id": conversation_id, "content": content, "todos": list(todos or [])}
@@ -873,6 +874,7 @@ async def test_prepare_chat_resolves_bound_execution_root(
     conversation = SimpleNamespace(
         id=conv_id,
         workspace_id=ws_id,
+        title="新会话",
         summary="",
         summary_count=0,
         context_stats={},

@@ -211,6 +211,7 @@ async def test_prepare_chat_unit_static_prefix_and_auto_retrieve_without_db(
     conversation = SimpleNamespace(
         id=uuid.uuid4(),
         workspace_id=workspace.id,
+        title="新会话",
         summary="",
         summary_count=0,
         context_stats={},

@@ -520,6 +520,7 @@ async def test_chat_request_require_isolation_propagates_to_docker_execution(
     conversation = SimpleNamespace(
         id=conv_id,
         workspace_id=ws_id,
+        title="新会话",
         summary="",
         summary_count=0,
         context_stats={},

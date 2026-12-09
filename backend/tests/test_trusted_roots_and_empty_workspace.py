@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import uuid
 from pathlib import Path
 
@@ -47,7 +48,12 @@ def test_trusted_roots_crud_dedup_and_readonly_guards(
     assert added.removable is True
     assert added.path == user_dir.resolve()
 
-    add_trusted_root(str(user_dir).upper())
+    # 大小写去重依赖 os.path.normcase，仅在大小写不敏感的系统（Windows）上生效；
+    # Linux 区分大小写，转大写后的路径并不存在，不能直接传入。
+    if os.path.normcase("A") != "A":
+        add_trusted_root(str(user_dir).upper())
+    else:
+        add_trusted_root(user_dir)
     assert len(load_trusted_roots()) == 1
     assert is_path_trusted(user_dir) is True
 

@@ -384,8 +384,7 @@ describe("全栈代码审查回归 · 前端核心 P0/P1/P2 修复验证", () =>
     expect(result.current.messages[1].content).toContain("turn1 answer");
   });
 
-  it("P2 #18 & P1 #10a：SecuritySection 全局允许禁用开关，ComposerSeat /ima 选择图片清除前缀", async () => {
-    const user = userEvent.setup();
+  it("P2 #18 & P1 #10a：SecuritySection 全局允许禁用开关，ComposerSeat 斜杠菜单不再含 image", async () => {
     vi.spyOn(api, "execTrust").mockResolvedValue({
       trusted: false,
       global_allow: true,
@@ -458,9 +457,12 @@ describe("全栈代码审查回归 · 前端核心 P0/P1/P2 修复验证", () =>
       { wrapper: createWrapper() },
     );
 
-    const imgOpt = await screen.findByText("/image");
-    await user.click(imgOpt);
-    expect(onInputChange).toHaveBeenCalledWith("", 0);
+    // 斜杠菜单已精简（见 563397a）：image 仅保留在加号菜单，输入 /ima 不再弹出图片命令。
+    await waitFor(() => {
+      expect(screen.queryByText("image")).toBeNull();
+    });
+    expect(screen.queryByText("/image")).toBeNull();
+    expect(onInputChange).not.toHaveBeenCalled();
     expect(useConsoleStore.getState().byWorkspace).toBeDefined();
   });
 
@@ -664,8 +666,7 @@ describe("全栈代码审查回归 · 前端核心 P0/P1/P2 修复验证", () =>
     });
   });
 
-  it("L6 回归：ComposerSeat 输入 /image 帮我看图 时点选上传图片保留正文前缀后的提示词", async () => {
-    const user = userEvent.setup();
+  it("L6 回归：ComposerSeat 输入 /image 帮我看图 时斜杠菜单不再提供图片命令，正文保持原样", async () => {
     const onInputChange = vi.fn();
 
     render(
@@ -710,8 +711,11 @@ describe("全栈代码审查回归 · 前端核心 P0/P1/P2 修复验证", () =>
       { wrapper: createWrapper() },
     );
 
-    const imgOpt = await screen.findByText("/image");
-    await user.click(imgOpt);
-    expect(onInputChange).toHaveBeenCalledWith("帮我看图", 4);
+    // 斜杠菜单已不含 image（见 563397a），query=image 匹配不到任何命令，
+    // 因此不会再出现可点击的图片项，也不会改写输入框正文。
+    await waitFor(() => {
+      expect(screen.queryByText("image")).toBeNull();
+    });
+    expect(onInputChange).not.toHaveBeenCalled();
   });
 });
