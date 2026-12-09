@@ -102,7 +102,7 @@ function SymbolOutline({
         <button
           key={symbol.id}
           onClick={() => onSelect(symbol)}
-          className="group w-full rounded-lg px-2.5 py-2 text-left transition hover:bg-[var(--surface-hover)]"
+          className="group w-full rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--surface-hover)]"
         >
           <div className="flex items-center gap-2">
             <span
@@ -154,7 +154,7 @@ function ImpactPanel({
               type="button"
               onClick={() => setDepth(value)}
               className={cn(
-                "rounded border px-1.5 py-0.5 font-mono text-micro transition",
+                "rounded border px-1.5 py-0.5 font-mono text-micro transition-colors",
                 depth === value
                   ? "border-accent/40 bg-accent/[0.08] text-accent-soft"
                   : "border-line text-slate-500 hover:text-slate-300",
@@ -178,7 +178,7 @@ function ImpactPanel({
               key={node.symbol_id}
               type="button"
               onClick={() => onOpen(node.path, node.start_line)}
-              className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-[var(--surface-hover)]"
+              className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-[var(--surface-hover)]"
             >
               <span
                 className={cn(

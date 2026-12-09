@@ -77,7 +77,8 @@ export function MessageListSeat({
     <div
       ref={scrollerRef}
       onScroll={onScroll}
-      className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+      // scroll-list 把滚动放进独立合成层；overflow-y-auto 保留（现有测试断言依赖这个类名）。
+      className="scroll-list min-h-0 flex-1 overflow-y-auto px-3 py-3"
     >
       <MessageList
         messages={messages}

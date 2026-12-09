@@ -96,8 +96,8 @@ function ThemePreviewArtwork({ mode }: { mode: ThemeMode }) {
   const scheme =
     mode === "light"
       ? {
-          frame: "border-line bg-[#e9edf2]",
-          rail: "bg-[#f6f8fa]",
+          frame: "border-line bg-[#dfe5ec]",
+          rail: "bg-[#eef1f5]",
           pane: "bg-[#ffffff]",
           line1: "bg-[#121a26]/70",
           line2: "bg-[#0b74c4]",
@@ -105,9 +105,9 @@ function ThemePreviewArtwork({ mode }: { mode: ThemeMode }) {
         }
       : mode === "dark"
         ? {
-            frame: "border-line bg-[#06080c]",
-            rail: "bg-[#10141c]",
-            pane: "bg-[#161b25]",
+            frame: "border-line bg-[#07090e]",
+            rail: "bg-[#121722]",
+            pane: "bg-[#1a2030]",
             line1: "bg-[#e6ebf2]/70",
             line2: "bg-[#3ba7f0]",
             line3: "bg-[#7d899c]/40",
@@ -117,16 +117,16 @@ function ThemePreviewArtwork({ mode }: { mode: ThemeMode }) {
     // 跟随系统：左浅右深
     return (
       <div className="grid h-14 w-full grid-cols-2 overflow-hidden rounded-md border border-line">
-        <div className="flex gap-1 bg-[#e9edf2] p-1.5">
-          <div className="w-3 rounded-sm bg-[#f6f8fa]" />
+        <div className="flex gap-1 bg-[#dfe5ec] p-1.5">
+          <div className="w-3 rounded-sm bg-[#eef1f5]" />
           <div className="flex-1 space-y-1 rounded-sm bg-[#ffffff] p-1">
             <div className="h-1 w-6 rounded-full bg-[#121a26]/70" />
             <div className="h-1 w-5 rounded-full bg-[#0b74c4]" />
           </div>
         </div>
-        <div className="flex gap-1 bg-[#06080c] p-1.5">
-          <div className="w-3 rounded-sm bg-[#10141c]" />
-          <div className="flex-1 space-y-1 rounded-sm bg-[#161b25] p-1">
+        <div className="flex gap-1 bg-[#07090e] p-1.5">
+          <div className="w-3 rounded-sm bg-[#121722]" />
+          <div className="flex-1 space-y-1 rounded-sm bg-[#1a2030] p-1">
             <div className="h-1 w-6 rounded-full bg-[#e6ebf2]/70" />
             <div className="h-1 w-5 rounded-full bg-[#3ba7f0]" />
           </div>
@@ -204,7 +204,7 @@ export function AppSettingsRows() {
                     onClick={() => setThemeMode(mode)}
                     aria-pressed={active}
                     className={cn(
-                      "group relative flex cursor-pointer flex-col gap-2.5 rounded-lg border p-3 text-left transition",
+                      "group relative flex cursor-pointer flex-col gap-2.5 rounded-lg border p-3 text-left transition-colors",
                       active
                         ? "border-accent/55 bg-accent/[0.08] shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
                         : "border-line bg-[var(--surface-sunken)] hover:border-line-strong hover:bg-[var(--surface-hover)]",
@@ -372,13 +372,13 @@ export function AppSettingsRows() {
               aria-checked={prefs.showCodeWork}
               onClick={() => prefs.setShowCodeWork(!prefs.showCodeWork)}
               className={cn(
-                "relative h-[22px] w-[38px] cursor-pointer rounded-full border transition",
+                "relative h-[22px] w-[38px] cursor-pointer rounded-full border transition-colors",
                 prefs.showCodeWork ? "border-accent/60 bg-accent/85" : "border-line bg-[var(--surface-active)]",
               )}
             >
               <span
                 className={cn(
-                  "absolute top-[2px] h-4 w-4 rounded-full bg-white shadow transition",
+                  "absolute top-[2px] h-4 w-4 rounded-full bg-white shadow transition-colors",
                   prefs.showCodeWork ? "left-[18px]" : "left-[2px]",
                 )}
               />
@@ -428,7 +428,7 @@ export function AppSettingsRows() {
             <button
               type="button"
               onClick={() => useShortcutsDialog.getState().setOpen(true)}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-[var(--surface-hover)] px-3 py-1.5 text-ui font-medium text-slate-200 transition hover:border-accent/40 hover:bg-accent/[0.08] hover:text-accent-soft"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-[var(--surface-hover)] px-3 py-1.5 text-ui font-medium text-slate-200 transition-colors hover:border-accent/40 hover:bg-accent/[0.08] hover:text-accent-soft"
             >
               <Keyboard className="h-3.5 w-3.5" />
               {t("set.editShortcuts")}

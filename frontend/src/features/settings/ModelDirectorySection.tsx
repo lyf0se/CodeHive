@@ -315,7 +315,7 @@ export function ModelDirectorySection({
           <button
             type="button"
             onClick={() => setSelected(nextSelectionFor(filteredPreview, selected))}
-            className="shrink-0 cursor-pointer rounded-md border border-line bg-[var(--surface-sunken)] px-2.5 py-1 text-micro font-medium text-slate-300 transition hover:border-accent/40 hover:text-accent"
+            className="shrink-0 cursor-pointer rounded-md border border-line bg-[var(--surface-sunken)] px-2.5 py-1 text-micro font-medium text-slate-300 transition-colors hover:border-accent/40 hover:text-accent"
           >
             {filteredPreview.length && filteredPreview.every((item) => selected.has(item.model_id))
               ? t("ai.dirSelectNone")
@@ -335,7 +335,7 @@ export function ModelDirectorySection({
                 <label
                   key={item.model_id}
                   className={cn(
-                    "flex cursor-pointer items-center gap-2.5 px-4 py-2 transition",
+                    "flex cursor-pointer items-center gap-2.5 px-4 py-2 transition-colors",
                     checked ? "bg-accent/[0.05]" : "hover:bg-[var(--surface-hover)]",
                   )}
                 >
@@ -374,7 +374,7 @@ export function ModelDirectorySection({
             <div
               key={entry.id}
               className={cn(
-                "overflow-hidden rounded-lg border transition",
+                "overflow-hidden rounded-lg border transition-colors",
                 isActive
                   ? "border-accent/45 bg-accent/[0.05]"
                   : "border-line bg-[var(--surface-sunken)] hover:border-line-strong",
@@ -406,7 +406,7 @@ export function ModelDirectorySection({
                     onClick={() => onPickActive(entry.model_id)}
                     title={t("ai.dirUseAsChat")}
                     className={cn(
-                      "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-micro font-medium transition",
+                      "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-micro font-medium transition-colors",
                       isActive
                         ? "border-accent/40 bg-accent/15 text-accent-soft"
                         : "border-line bg-[var(--surface-sunken)] text-slate-400 hover:border-line-strong hover:text-slate-100",
@@ -418,7 +418,7 @@ export function ModelDirectorySection({
                   <button
                     type="button"
                     onClick={() => setExpanded(open ? null : entry.id)}
-                    className="cursor-pointer rounded-md p-1.5 text-slate-400 transition hover:bg-[var(--surface-active)] hover:text-slate-100"
+                    className="cursor-pointer rounded-md p-1.5 text-slate-400 transition-colors hover:bg-[var(--surface-active)] hover:text-slate-100"
                     aria-label={t("ai.dirExpand")}
                   >
                     <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-180")} />
@@ -426,7 +426,7 @@ export function ModelDirectorySection({
                   <button
                     type="button"
                     onClick={() => remove.mutate(entry.id)}
-                    className="cursor-pointer rounded-md p-1.5 text-slate-500 transition hover:bg-rose/10 hover:text-rose"
+                    className="cursor-pointer rounded-md p-1.5 text-slate-500 transition-colors hover:bg-rose/10 hover:text-rose"
                     aria-label={t("common.delete")}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -505,7 +505,7 @@ export function ModelDirectorySection({
                 setFetching(true);
                 fetchModels.mutate();
               }}
-              className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-[var(--surface-hover)] px-3 py-1.5 text-meta font-medium text-slate-200 transition hover:border-accent/40 hover:text-accent"
+              className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-[var(--surface-hover)] px-3 py-1.5 text-meta font-medium text-slate-200 transition-colors hover:border-accent/40 hover:text-accent"
             >
               <Plus className="h-3.5 w-3.5" />
               {t("ai.dirAddModel")}
@@ -521,7 +521,7 @@ export function ModelDirectorySection({
             setFetching(true);
             fetchModels.mutate();
           }}
-          className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-[var(--surface-sunken)] px-3 py-1.5 text-meta font-medium text-slate-300 transition hover:border-accent/40 hover:text-accent"
+          className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-[var(--surface-sunken)] px-3 py-1.5 text-meta font-medium text-slate-300 transition-colors hover:border-accent/40 hover:text-accent"
         >
           <Plus className="h-3.5 w-3.5" />
           {t("ai.dirAddModel")}

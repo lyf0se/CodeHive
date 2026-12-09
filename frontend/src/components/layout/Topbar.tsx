@@ -117,7 +117,7 @@ export function Topbar({
     );
 
   return (
-    <header className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-line bg-ink-900 px-3">
+    <header className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-line bg-[var(--surface-panel)] px-3 shadow-[inset_0_-1px_0_0_var(--surface-highlight)]">
       {/* 左区：品牌徽标 + 工作区切换 + Git 分支 */}
       <div className="flex min-w-0 items-center gap-1.5">
         <button
@@ -237,7 +237,7 @@ export function Topbar({
                     type="button"
                     disabled={sandbox.isFetching}
                     onClick={() => void sandbox.refetch()}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-micro text-slate-400 transition hover:bg-[var(--surface-hover)] hover:text-slate-100 disabled:opacity-50"
+                    className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-micro text-slate-400 transition-colors hover:bg-[var(--surface-hover)] hover:text-slate-100 disabled:opacity-50"
                   >
                     <RefreshCw className={cn("h-3 w-3", sandbox.isFetching && "animate-spin")} />
                     {t("sandbox.recheck")}
@@ -283,7 +283,7 @@ export function Topbar({
                           if (!selected) switchSandboxMode.mutate(item.mode);
                         }}
                         className={cn(
-                          "flex w-full cursor-pointer items-start gap-2.5 rounded-lg border px-2.5 py-2 text-left transition disabled:cursor-not-allowed disabled:opacity-60",
+                          "flex w-full cursor-pointer items-start gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60",
                           selected
                             ? "border-accent/50 bg-accent/[0.1]"
                             : "border-line bg-[var(--surface-sunken)] hover:border-line-strong",
@@ -342,7 +342,7 @@ export function Topbar({
                       setSandboxMenuOpen(false);
                       openSettings("security");
                     }}
-                    className="mt-2 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-line bg-[var(--surface-sunken)] px-2.5 py-1.5 text-micro text-slate-300 transition hover:border-line-strong hover:text-slate-100"
+                    className="mt-2 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-line bg-[var(--surface-sunken)] px-2.5 py-1.5 text-micro text-slate-300 transition-colors hover:border-line-strong hover:text-slate-100"
                   >
                     <Sliders className="h-3 w-3" />
                     {t("sandbox.openSecuritySettings")}

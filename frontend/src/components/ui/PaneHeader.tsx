@@ -39,7 +39,8 @@ export function PaneHeader({
   return (
     <div
       className={cn(
-        "flex h-9 shrink-0 items-center gap-2 border-b border-line px-2.5",
+        // 标题栏用面板色 + 底部 1px 高光：与内容区拉开一个色阶，成为明确的分界
+        "flex h-9 shrink-0 items-center gap-2 border-b border-line bg-[var(--surface-panel)] px-2.5 shadow-[inset_0_-1px_0_0_var(--surface-highlight)]",
         className,
       )}
     >
@@ -125,7 +126,7 @@ export function PaneHeaderButton({
       aria-label={ariaLabel ?? label}
       aria-pressed={pressed}
       className={cn(
-        "inline-flex h-7 w-7 cursor-pointer items-center justify-center gap-1 rounded-md transition-colors duration-150 active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45",
+        "inline-flex h-7 w-7 cursor-pointer items-center justify-center gap-1 rounded-md transition-colors duration-150 active:scale-[0.95]",
         pressed
           ? "bg-accent/15 text-accent-soft"
           : "text-slate-500 hover:bg-[var(--surface-hover)] hover:text-slate-200",

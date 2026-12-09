@@ -89,7 +89,7 @@ export function SecuritySection({ workspaceId }: { workspaceId: string }) {
                 disabled={loading || globalAllow}
                 onClick={() => setTrust.mutate(!localTrusted)}
                 className={cn(
-                  "relative h-5 w-9 shrink-0 cursor-pointer rounded-full transition disabled:cursor-not-allowed",
+                  "relative h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:cursor-not-allowed",
                   localTrusted ? "bg-accent/85" : "bg-slate-600/60",
                   loading && "opacity-60",
                 )}

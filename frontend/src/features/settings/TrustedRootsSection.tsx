@@ -117,7 +117,7 @@ export function TrustedRootsSection() {
                   aria-label={t("set.rootRemoveAction", { path: root.path })}
                   disabled={removeRoot.isPending}
                   onClick={() => removeRoot.mutate(root.path)}
-                  className="cursor-pointer rounded-md p-1.5 text-slate-400 transition hover:bg-rose/10 hover:text-rose disabled:cursor-not-allowed disabled:opacity-40"
+                  className="cursor-pointer rounded-md p-1.5 text-slate-400 transition-colors hover:bg-rose/10 hover:text-rose disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>

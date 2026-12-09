@@ -307,7 +307,7 @@ export function ConversationTreePanel({
           title={t("chat.tree.refresh")}
           aria-label={t("chat.tree.refresh")}
           onClick={() => void treeQuery.refetch()}
-          className="rounded-md p-1 text-slate-500 transition hover:bg-[var(--surface-active)] hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45"
+          className="rounded-md p-1 text-slate-500 transition-colors hover:bg-[var(--surface-active)] hover:text-slate-200"
         >
           <RefreshCw
             className={cn("h-3 w-3", treeQuery.isFetching && "animate-spin")}
@@ -318,7 +318,7 @@ export function ConversationTreePanel({
           title={t("chat.tree.close")}
           aria-label={t("chat.tree.close")}
           onClick={onClose}
-          className="rounded-md p-1 text-slate-500 transition hover:bg-[var(--surface-active)] hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45"
+          className="rounded-md p-1 text-slate-500 transition-colors hover:bg-[var(--surface-active)] hover:text-slate-200"
         >
           <X className="h-3 w-3" />
         </button>
@@ -389,7 +389,7 @@ export function ConversationTreePanel({
                     title={node.preview}
                     style={{ paddingLeft: 8 + depth * 14 }}
                     className={cn(
-                      "group flex w-full min-w-0 items-center gap-1.5 rounded-md py-1 pr-1.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45 disabled:cursor-not-allowed disabled:opacity-50",
+                      "group flex w-full min-w-0 items-center gap-1.5 rounded-md py-1 pr-1.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50",
                       isActive
                         ? "bg-accent/10 text-accent-soft"
                         : "text-slate-300 hover:bg-[var(--surface-hover)] hover:text-slate-100",

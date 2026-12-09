@@ -42,13 +42,18 @@
  *  --color-ink-700  强分隔与禁用态
  */
 @theme {
-  --color-ink-950: #0a0d13;
-  --color-ink-900: #10141c;
-  --color-ink-850: #161b25;
-  --color-ink-800: #1d2330;
-  --color-ink-750: #252c3b;
-  --color-ink-700: #313a4c;
-  --color-ink-600: #4a556a;
+  /*
+   * ink 台阶与 :root 里的语义槽一一对应（深色基准，浅色在下方覆盖）：
+   *   ink-950 = 画布   ink-900 = 面板   ink-850 = 抬升面
+   *   ink-800 = 激活底  ink-750 = 悬浮底  ink-700 = 强分隔
+   */
+  --color-ink-950: #07090e;
+  --color-ink-900: #121722;
+  --color-ink-850: #1a2030;
+  --color-ink-800: #222a3a;
+  --color-ink-750: #2a3346;
+  --color-ink-700: #364054;
+  --color-ink-600: #4d586d;
   /* 终端与代码输出底面：暗色深邃，浅色保持柔和中性灰底。 */
   --color-terminal: #07090e;
   --color-line: rgba(148, 163, 184, 0.16);
@@ -77,26 +82,38 @@
   color-scheme: dark;
   --sidebar-width: 244px;
 
-  /* 画布与表面 */
-  --workbench-bg: #06080c;
-  --surface-highlight: rgba(255, 255, 255, 0.04);
-  --surface-raised: #161b25;
-  --surface-sunken: #0a0d13;
-  /* 输入控件专用底色：深色下与 sunken 相同（比面板深一档，凹陷感清楚） */
-  --surface-input: #0a0d13;
-  --surface-hover: rgba(255, 255, 255, 0.055);
-  --surface-active: rgba(255, 255, 255, 0.09);
+  /*
+   * 画布与表面 —— 四级景深台阶。
+   *
+   * 改造前顶栏、侧栏、状态栏、面板全是同一个 #10141c，全屏只有两个色阶，
+   * 所有区域贴在同一个平面上，层级只能靠 1px 细线勉强区分。
+   * 现在按「离用户由远到近」分四级：
+   *   --workbench-bg   画布（最远，最暗）：导航轨、拖拽缝隙
+   *   --surface-sunken 凹陷面：侧栏、输入槽、代码底面
+   *   --surface-panel  面板：顶栏、状态栏
+   *   --surface-raised 抬升面（最近，最亮）：主区内容、卡片、弹层
+   * 每一级之间至少差 6 个色阶，靠明度就能读出前后关系，不依赖描边。
+   */
+  --workbench-bg: #07090e;
+  --surface-sunken: #0c1017;
+  --surface-panel: #121722;
+  --surface-raised: #1a2030;
+  --surface-highlight: rgba(255, 255, 255, 0.045);
+  /* 输入控件专用底色：比面板深一档，凹陷感清楚 */
+  --surface-input: #0a0e15;
+  --surface-hover: rgba(255, 255, 255, 0.06);
+  --surface-active: rgba(255, 255, 255, 0.1);
 
   /* 文字四级：主文 / 次要 / 弱化 / 极弱（极弱仅用于分隔符与占位） */
-  --text: #e6ebf2;
-  --text-2: #aab4c3;
-  --text-3: #8d99ac;
+  --text: #e8edf5;
+  --text-2: #b2bccb;
+  --text-3: #8f9bad;
   --text-4: #7d899c;
-  --muted: #8d99ac;
+  --muted: #8f9bad;
 
   /* 描边 */
-  --line: rgba(148, 163, 184, 0.16);
-  --line-strong: rgba(148, 163, 184, 0.3);
+  --line: rgba(148, 163, 184, 0.15);
+  --line-strong: rgba(148, 163, 184, 0.28);
   --line-input: rgba(148, 163, 184, 0.22);
 
   /* 主按钮底色：深色下强调色本身偏亮，白字对比度不足（实测 2.63:1），
@@ -140,22 +157,39 @@
   --dur-fast: 120ms;
   --dur-base: 160ms;
   --dur-slow: 220ms;
+  /*
+   * 弹簧缓动：用于面板展开、卡片入场这类需要「有重量感」的位移。
+   * 起步快、尾段长距离减速，视觉上像被吸附到位而不是匀速滑停。
+   */
+  --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-spring: 320ms;
+
+  /* 焦点环：全站统一的键盘导航指示，2px 描边 + 2px 留白，不依赖各组件自己写 */
+  --ring-focus: 0 0 0 2px var(--workbench-bg), 0 0 0 4px color-mix(in srgb, var(--color-accent) 55%, transparent);
+
+  /* 悬浮态描边：卡片与列表项在悬浮时用，比 line-strong 更亮一档 */
+  --line-hover: rgba(148, 163, 184, 0.24);
+
+  /* 交互底色：悬浮/按下/选中的统一语义槽，组件不再各写 rgba */
+  --surface-selected: color-mix(in srgb, var(--color-accent) 12%, transparent);
+  --surface-selected-hover: color-mix(in srgb, var(--color-accent) 17%, transparent);
+
+  /* 主区顶部环境光：深色下是极淡的蓝，浅色下是极淡的白 */
+  --ambient-glow: rgba(59, 167, 240, 0.05);
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --workbench-bg: #e9edf2;
-  --surface-highlight: rgba(255, 255, 255, 0.9);
-  --surface-raised: #ffffff;
   /*
-    凹陷面（列表、代码块、分段控件的底槽）：浅色下只比面板略深一档。
-    原来 #e3e8ee 是灰蓝，放在白色面板上整块发灰、显脏；
-    改为 #f4f6f9，层次靠 1px 描边建立而不是靠压暗底色。
-    真正的输入控件用 --surface-input（纯白 + 更深描边），不受此项影响。
-  */
-  --surface-sunken: #f4f6f9;
-  /* 输入控件专用底色：浅色下用纯白——灰蓝底（#e3e8ee）放在白色面板上会显脏，
-     改为白底 + 稍深的描边来区分「可输入」，不再靠压暗底色。 */
+   * 浅色「冷瓷」四级台阶：与深色同一套语义槽，方向相反 ——
+   * 画布最暗、抬升面最亮，读起来同样是「主区最近、导航轨最远」。
+   */
+  --workbench-bg: #dfe5ec;
+  --surface-sunken: #eef1f5;
+  --surface-panel: #f5f7fa;
+  --surface-raised: #ffffff;
+  --surface-highlight: rgba(255, 255, 255, 0.9);
+  /* 输入控件专用底色：浅色下用纯白 + 稍深的描边区分「可输入」 */
   --surface-input: #ffffff;
   --surface-hover: rgba(15, 23, 42, 0.045);
   --surface-active: rgba(15, 23, 42, 0.075);
@@ -179,11 +213,11 @@
   --shadow-panel: 0 24px 64px -24px rgba(15, 23, 42, 0.26);
   --shadow-accent: 0 0 0 1px color-mix(in srgb, var(--color-accent) 30%, transparent);
 
-  /* 浅色「冷瓷」四级台阶：画布最暗，抬升面最亮，输入槽比画布再深一档 */
-  --color-ink-950: #e3e8ee;
-  --color-ink-900: #f6f8fa;
+  /* 浅色下的 ink 台阶：与上面的语义槽一一对应 */
+  --color-ink-950: #dfe5ec;
+  --color-ink-900: #f5f7fa;
   --color-ink-850: #ffffff;
-  --color-ink-800: #eef2f6;
+  --color-ink-800: #eef1f5;
   --color-ink-750: #e3e8ee;
   --color-ink-700: #cbd4de;
   --color-ink-600: #9aa7b6;
@@ -224,6 +258,14 @@
   --chart-border: #d3dae3;
   --scrollbar: rgba(15, 23, 42, 0.2);
   --scrollbar-hover: rgba(15, 23, 42, 0.36);
+
+  --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-spring: 320ms;
+  --ring-focus: 0 0 0 2px var(--workbench-bg), 0 0 0 4px color-mix(in srgb, var(--color-accent) 50%, transparent);
+  --line-hover: rgba(15, 23, 42, 0.16);
+  --surface-selected: color-mix(in srgb, var(--color-accent) 10%, transparent);
+  --surface-selected-hover: color-mix(in srgb, var(--color-accent) 15%, transparent);
+  --ambient-glow: rgba(11, 116, 196, 0.045);
 }
 
 /* Type scale presets. The default tokens are "standard"; compact is smaller
@@ -351,6 +393,8 @@
 
 html {
   font-size: var(--root-font-size, 16px);
+  /* 阻止移动端横屏时的橡皮筋回弹，避免整页被拖动露出底色 */
+  overscroll-behavior: none;
 }
 
 html,
@@ -365,9 +409,33 @@ body {
   color: var(--text);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
   overflow: hidden;
-  transition: background-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out);
+  overscroll-behavior: none;
+}
+
+/*
+ * 主题切换：store 切换前给根节点打上 data-theme-switching，
+ * 这里把全页的过渡与动画全部关掉，切换就是一次瞬时重绘。
+ * 不这样做的话，几百个 transition 会同时开始跑颜色渐变，
+ * 主线程连续多帧做样式重算，切换会明显卡一下。
+ */
+:root[data-theme-switching] *,
+:root[data-theme-switching] *::before,
+:root[data-theme-switching] *::after {
+  transition: none !important;
+  animation: none !important;
+}
+
+/*
+ * 支持 View Transition 的浏览器：整页旧态截图与新态做一次交叉淡入，
+ * 过渡在合成层完成，页面本身只重算一次样式。store 里调用 startViewTransition。
+ */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 240ms;
+  animation-timing-function: var(--ease-out);
 }
 
 ::selection {
@@ -375,9 +443,19 @@ body {
   color: var(--text);
 }
 
+/*
+ * 键盘焦点环：全站统一，只在键盘导航时出现（鼠标点击不出现）。
+ * 写在基础层，各组件不需要各自维护 ring-* 类。
+ */
+:focus-visible {
+  outline: none;
+  box-shadow: var(--ring-focus);
+}
+
+/* 滚动条：默认极淡，悬浮时加深；轨道透明不占视觉重量 */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
@@ -386,11 +464,46 @@ body {
 
 ::-webkit-scrollbar-thumb {
   background: var(--scrollbar);
+  border: 2px solid transparent;
+  background-clip: content-box;
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-hover);
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/*
+ * 循环动画的合成层提示。
+ * animate-spin / animate-pulse 是无限循环的 transform / opacity 动画，
+ * 浏览器默认仍会为每一帧重绘所在图层；显式提升为独立合成层后，
+ * 动画只在 GPU 上合成，不再牵连父级区域重绘。
+ * 只给循环动画加 will-change：一次性动画加它反而会多占一层显存。
+ */
+.animate-spin,
+.animate-pulse {
+  will-change: transform, opacity;
+}
+
+/*
+ * 长列表滚动容器：内容超出视口时跳过屏外元素的渲染与布局。
+ * contain-intrinsic-size 给屏外元素一个估算高度，避免滚动条长度跳动。
+ * 用法：给 overflow-y-auto 的列表容器加 .scroll-list。
+ */
+@utility scroll-list {
+  overflow-y: auto;
+  /* 滚动本身在独立合成层完成，不牵连外层面板重绘 */
+  will-change: scroll-position;
+}
+
+@utility scroll-list-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 28px;
 }
 
 /* 面板：纯色底 + 1px 描边 + 顶部 1px 高光。不用渐变与毛玻璃。 */
@@ -399,12 +512,31 @@ body {
   border: 1px solid var(--color-line);
   background: var(--color-ink-900);
   box-shadow: inset 0 1px 0 0 var(--surface-highlight);
+  /*
+   * 面板内容变化时浏览器默认会重绘整个圆角区域；
+   * 显式声明 containment 让布局与绘制的影响范围限制在面板内部，
+   * 面板外的区域（侧栏、状态栏）不会被牵连重绘。
+   */
+  contain: layout paint style;
 }
 
 /* 工作区空态底纹：极淡点阵，只在主区空白处出现 */
 @utility workbench-dot-grid {
   background-image: radial-gradient(var(--dot-grid) 1px, transparent 1px);
   background-size: 22px 22px;
+}
+
+/*
+ * 主区环境光：顶部一圈极淡的径向光晕，向下衰减到 0。
+ * 作用是给空白主区一个「光源在上方」的景深，避免整块死白/死黑。
+ * 渐变是静态背景图，只在首次绘制时计算一次，滚动与交互时没有额外开销。
+ */
+@utility workbench-ambient {
+  background-image: radial-gradient(
+    120% 60% at 50% 0%,
+    var(--ambient-glow) 0%,
+    transparent 70%
+  );
 }
 
 /* 浮层：弹层、命令面板、下拉菜单专用 */
@@ -428,14 +560,175 @@ body {
   animation: popover-in 150ms var(--ease-out);
 }
 
+/*
+ * 浮层内容入场：只驱动 transform / opacity，由合成层完成，不触发布局。
+ * 用法：给新挂载的浮层内容加 .enter-rise，它自己带 animation-fill-mode: both，
+ * 动画结束后停在终态，不需要 JS 移除类名。
+ */
+@keyframes enter-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes enter-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.enter-rise {
+  animation: enter-rise var(--dur-base) var(--ease-spring) both;
+}
+
+.enter-fade {
+  animation: enter-fade var(--dur-base) var(--ease-out) both;
+}
+
+/*
+ * 列表项错峰入场：每项比前一项晚 18ms，上限 8 级（超过就不再延迟）。
+ * 延迟用 CSS 变量传入，避免为每一项单独生成 keyframes。
+ */
+.enter-stagger > * {
+  animation: enter-rise var(--dur-spring) var(--ease-spring) both;
+  animation-delay: calc(min(var(--stagger-index, 0), 8) * 18ms);
+}
+
+/*
+ * 模态框：遮罩淡入 + 内容带轻微缩放升起。
+ * Radix 的 Overlay / Content 分别用 .modal-overlay / .modal-content。
+ */
+@keyframes overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -48%) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+.modal-overlay {
+  animation: overlay-in var(--dur-base) var(--ease-out) both;
+}
+
+.modal-content {
+  animation: modal-in var(--dur-spring) var(--ease-spring) both;
+}
+
+/*
+ * 悬浮卡片：只用 transform 抬升 + 描边提亮，不动 box-shadow
+ * （box-shadow 变化要重绘整块区域，是 hover 卡顿的常见来源）。
+ */
+@utility lift-on-hover {
+  transition:
+    transform var(--dur-base) var(--ease-out),
+    border-color var(--dur-base) var(--ease-out),
+    background-color var(--dur-base) var(--ease-out);
+
+  &:hover {
+    transform: translateY(-1px);
+    border-color: var(--line-hover);
+  }
+
+  &:active {
+    transform: translateY(0);
+  }
+}
+
+/* 可点击元素的按压反馈：统一的 0.97 缩放，只动 transform */
+@utility pressable {
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+
+  &:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+}
+
+/*
+ * 面板骨架屏：把脉动换成位移扫光。
+ * transform 动画走合成层，脉动（opacity 之外还带动子元素重绘）在长列表里更贵。
+ */
+@keyframes skeleton-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/* 数字变化时的轻微上浮入场：统计卡刷新时用 */
+@keyframes value-tick {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.value-tick {
+  animation: value-tick var(--dur-base) var(--ease-spring) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
     transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
     scroll-behavior: auto !important;
+  }
+
+  /* 入场动画的终态必须是「完全可见」，不能停在半透明或位移中 */
+  .enter-rise,
+  .enter-fade,
+  .enter-stagger > *,
+  .modal-content,
+  .modal-overlay,
+  .value-tick {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .lift-on-hover:hover {
+    transform: none !important;
+  }
+
+  /* 无限循环的装饰性动画直接停掉 */
+  .live-dot,
+  .skeleton::after,
+  .stream-progress-bar::after {
+    animation: none !important;
   }
 }
 
@@ -894,8 +1187,14 @@ body {
   }
 }
 
+/*
+ * 实时状态点：呼吸光圈。
+ * box-shadow 动画会重绘，但状态点只有几个且面积极小，代价可以接受；
+ * 给它单独提升为合成层，避免牵连父级重绘。
+ */
 .live-dot {
   animation: pulse-ring 2.2s infinite;
+  will-change: box-shadow;
 }
 
 .skeleton {
@@ -915,7 +1214,8 @@ body {
     color-mix(in srgb, var(--muted) 14%, transparent),
     transparent
   );
-  animation: shimmer 1.7s infinite;
+  animation: skeleton-sweep 1.5s var(--ease-out) infinite;
+  will-change: transform;
 }
 
 .monaco-editor,

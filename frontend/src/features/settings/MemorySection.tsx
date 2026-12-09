@@ -46,7 +46,7 @@ const SCOPE_OPTIONS: MemoryScope[] = ["project", "global"];
 const IMPORTANCE_OPTIONS = [1, 2, 3, 4, 5];
 const PAGE_SIZE = 20;
 const selectClass =
-  "h-8 w-full cursor-pointer rounded-lg border border-line bg-[var(--surface-sunken)] px-2.5 text-meta text-slate-200 outline-none transition hover:border-line-strong focus:border-accent/55";
+  "h-8 w-full cursor-pointer rounded-lg border border-line bg-[var(--surface-sunken)] px-2.5 text-meta text-slate-200 outline-none transition-colors hover:border-line-strong focus:border-accent/55";
 
 const KIND_TONES: Record<MemoryKind, string> = {
   preference: "border-violet/30 bg-violet/10 text-violet",
@@ -357,7 +357,7 @@ export function MemorySection({ workspaceId }: { workspaceId: string }) {
                   type="button"
                   onClick={() => setSelectedId(entry.id)}
                   className={cn(
-                    "relative flex w-full cursor-pointer flex-col gap-1 rounded-lg border px-3 py-2.5 text-left transition",
+                    "relative flex w-full cursor-pointer flex-col gap-1 rounded-lg border px-3 py-2.5 text-left transition-colors",
                     active
                       ? "border-accent/45 bg-accent/[0.08]"
                       : "border-transparent bg-[var(--surface-sunken)] hover:border-line hover:bg-[var(--surface-hover)]",

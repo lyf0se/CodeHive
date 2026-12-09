@@ -653,7 +653,7 @@ export default function CodeExplorerPage() {
                 <button
                   type="button"
                   onClick={() => openAi?.()}
-                  className="group flex w-full cursor-pointer items-center gap-3.5 rounded-lg border border-accent/30 bg-accent/[0.07] px-4 py-3.5 text-left transition-colors duration-150 hover:border-accent/50 hover:bg-accent/[0.11]"
+                  className="group lift-on-hover flex w-full cursor-pointer items-center gap-3.5 rounded-lg border border-accent/30 bg-accent/[0.07] px-4 py-3.5 text-left hover:border-accent/50 hover:bg-accent/[0.11]"
                 >
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-accent/15 text-accent">
                     <Sparkles className="h-4 w-4" />
@@ -695,7 +695,7 @@ export default function CodeExplorerPage() {
                       key={item.label}
                       type="button"
                       onClick={item.onClick}
-                      className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-line px-3 py-2.5 text-left transition-colors duration-150 hover:border-line-strong hover:bg-[var(--surface-hover)]"
+                      className="lift-on-hover flex cursor-pointer items-center gap-2.5 rounded-lg border border-line px-3 py-2.5 text-left hover:bg-[var(--surface-hover)]"
                     >
                       <item.icon className="h-4 w-4 shrink-0 text-slate-500" />
                       <span className="min-w-0 flex-1 truncate text-ui text-slate-300">
@@ -718,13 +718,13 @@ export default function CodeExplorerPage() {
                     </h2>
                     <span className="text-micro text-slate-500">点击进入 Diff 审查</span>
                   </div>
-                  <ul className="mt-2 divide-y divide-line border-y border-line">
+                  <ul className="panel mt-2 divide-y divide-line overflow-hidden">
                     {gitChanges.slice(0, 8).map((change) => (
                       <li key={`${change.status}-${change.path}`}>
                         <button
                           type="button"
                           onClick={() => setParams({ path: change.path, diff: "1" })}
-                          className="flex w-full cursor-pointer items-center gap-3 px-1 py-2 text-left transition-colors duration-150 hover:bg-[var(--surface-hover)]"
+                          className="flex w-full cursor-pointer items-center gap-3 px-3 py-2 text-left transition-colors duration-150 hover:bg-[var(--surface-hover)]"
                         >
                           <span
                             className={cn(
@@ -752,11 +752,11 @@ export default function CodeExplorerPage() {
               {git.data?.available && git.data.commits.length > 0 ? (
                 <section className="mt-8">
                   <h2 className="text-ui font-semibold text-slate-200">最近提交</h2>
-                  <ul className="mt-2 divide-y divide-line border-y border-line">
+                  <ul className="panel mt-2 divide-y divide-line overflow-hidden">
                     {git.data.commits.slice(0, 6).map((commit) => (
                       <li
                         key={commit.sha}
-                        className="flex items-center gap-3 px-1 py-2 text-micro"
+                        className="flex items-center gap-3 px-3 py-2 text-micro"
                       >
                         <span className="shrink-0 font-mono text-slate-500">{commit.sha}</span>
                         <span className="min-w-0 flex-1 truncate text-slate-300">
@@ -772,7 +772,7 @@ export default function CodeExplorerPage() {
               {!gitChanges.length && !(git.data?.available && git.data.commits.length > 0) ? (
                 <section className="mt-8">
                   <h2 className="text-ui font-semibold text-slate-200">从这里开始</h2>
-                  <ul className="mt-2 divide-y divide-line border-y border-line">
+                  <ul className="panel mt-2 divide-y divide-line overflow-hidden">
                     {[
                       {
                         title: "在左侧文件树打开一个源文件",
@@ -794,7 +794,7 @@ export default function CodeExplorerPage() {
                         <button
                           type="button"
                           onClick={item.action}
-                          className="flex w-full cursor-pointer items-center gap-3 px-1 py-2.5 text-left transition-colors duration-150 hover:bg-[var(--surface-hover)]"
+                          className="group flex w-full cursor-pointer items-center gap-3 px-3 py-2.5 text-left transition-colors duration-150 hover:bg-[var(--surface-hover)]"
                         >
                           <span className="min-w-0 flex-1">
                             <span className="block truncate text-ui text-slate-200">
@@ -804,7 +804,7 @@ export default function CodeExplorerPage() {
                               {item.detail}
                             </span>
                           </span>
-                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform duration-150 group-hover:translate-x-0.5" />
                         </button>
                       </li>
                     ))}
@@ -912,7 +912,7 @@ export default function CodeExplorerPage() {
                 }}
                 onError={() => setImageLoadError(true)}
                 className={cn(
-                  "rounded border border-line/40 shadow-sm transition-all duration-150",
+                  "rounded border border-line/40 shadow-sm transition-colors duration-150",
                   imageZoom === "fit" && "max-h-full max-w-full object-contain",
                 )}
                 style={

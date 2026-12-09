@@ -311,7 +311,7 @@ export default function MetricsPage() {
               <span className="mono-label">{t("me.recentRuns")}</span>
               <Link
                 to={`/w/${workspace.id}/runs`}
-                className="text-micro text-slate-500 transition hover:text-accent"
+                className="text-micro text-slate-500 transition-colors hover:text-accent"
               >
                 {t("common.viewAll")} →
               </Link>
@@ -321,7 +321,7 @@ export default function MetricsPage() {
                 <Link
                   key={run.id}
                   to={`/w/${workspace.id}/runs/${run.id}`}
-                  className="flex items-center gap-3 px-4 py-3 transition hover:bg-[var(--surface-hover)]"
+                  className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-[var(--surface-hover)]"
                 >
                   <StatusBadge status={run.status} />
                   <span className="min-w-0 flex-1 truncate text-ui text-slate-300">

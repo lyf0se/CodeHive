@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
 import { Outlet, useLocation, useMatch } from "react-router-dom";
@@ -79,27 +79,92 @@ function readLayout(): LayoutState {
 }
 
 /**
+ * 拖拽期间把宽度写进 CSS 变量（--side-w / --ai-w / --panel-h），
+ * 面板用 `width: var(--side-w)` 读取，拖拽时不再经过 React 渲染。
+ *
+ * 旧实现每个 pointermove 都 setLayout：整棵 AppShell 重渲染、localStorage 写一次、
+ * 再派发一个 resize 事件（Monaco 的 automaticLayout 会跟着重排），一次拖拽能掉到十几帧。
+ * 现在 pointermove 只记账，rAF 里最多每帧写一次样式；React 状态与 localStorage
+ * 留到松手时提交一次。
+ */
+function useDragWidth(
+  apply: (client: number) => void,
+  onCommit: (client: number) => void,
+): { dragging: boolean; start: (client: number) => void; move: (client: number) => void; end: () => void } {
+  const [dragging, setDragging] = useState(false);
+  const pendingRef = useRef<number | null>(null);
+  const latestRef = useRef(0);
+  const rafRef = useRef<number | null>(null);
+
+  const start = useCallback((client: number) => {
+    latestRef.current = client;
+    pendingRef.current = null;
+    setDragging(true);
+  }, []);
+
+  const move = useCallback(
+    (client: number) => {
+      latestRef.current = client;
+      if (rafRef.current !== null) return;
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        apply(latestRef.current);
+      });
+    },
+    [apply],
+  );
+
+  const end = useCallback(() => {
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    setDragging(false);
+    // 指针可能停在最后一次 rAF 之后的坐标上，松手时按最终位置补一次。
+    onCommit(latestRef.current);
+  }, [onCommit]);
+
+  useEffect(
+    () => () => {
+      if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+    },
+    [],
+  );
+
+  return { dragging, start, move, end };
+}
+
+/**
  * 竖向分隔条：拖动调整左右两栏宽度。
  *
  * 视觉上只有 1px（就是两栏之间的描边，不占留白），
  * 但命中区是 9px 宽的透明条 —— 1px 宽几乎点不中，也没法预览「这里能拖」。
  * 鼠标放上去时中间浮现一个胶囊形握把，拖拽时握把加粗并保持高亮。
  */
-function Splitter({ onDrag }: { onDrag: (client: number) => void }) {
-  const [dragging, setDragging] = useState(false);
+function Splitter({
+  dragging,
+  onStart,
+  onMove,
+  onEnd,
+}: {
+  dragging: boolean;
+  onStart: (client: number) => void;
+  onMove: (client: number) => void;
+  onEnd: () => void;
+}) {
   return (
     <div
       role="separator"
       aria-orientation="vertical"
       aria-label="调整左右栏宽度"
       onPointerDown={(event) => {
-        setDragging(true);
+        onStart(event.clientX);
         event.currentTarget.setPointerCapture(event.pointerId);
       }}
-      onPointerUp={() => setDragging(false)}
-      onPointerCancel={() => setDragging(false)}
+      onPointerUp={onEnd}
+      onPointerCancel={onEnd}
       onPointerMove={(event) => {
-        if (event.buttons === 1) onDrag(event.clientX);
+        if (event.buttons === 1) onMove(event.clientX);
       }}
       className="group/split relative z-10 -mx-1 w-[9px] shrink-0 cursor-col-resize"
     >
@@ -128,21 +193,30 @@ function Splitter({ onDrag }: { onDrag: (client: number) => void }) {
 }
 
 /** 横向分隔条：拖动调整上下两栏高度。命中区 9px，逻辑与竖向一致。 */
-function HorizontalSplitter({ onDrag }: { onDrag: (clientY: number) => void }) {
-  const [dragging, setDragging] = useState(false);
+function HorizontalSplitter({
+  dragging,
+  onStart,
+  onMove,
+  onEnd,
+}: {
+  dragging: boolean;
+  onStart: (client: number) => void;
+  onMove: (client: number) => void;
+  onEnd: () => void;
+}) {
   return (
     <div
       role="separator"
       aria-orientation="horizontal"
       aria-label="调整上下栏高度"
       onPointerDown={(event) => {
-        setDragging(true);
+        onStart(event.clientY);
         event.currentTarget.setPointerCapture(event.pointerId);
       }}
-      onPointerUp={() => setDragging(false)}
-      onPointerCancel={() => setDragging(false)}
+      onPointerUp={onEnd}
+      onPointerCancel={onEnd}
       onPointerMove={(event) => {
-        if (event.buttons === 1) onDrag(event.clientY);
+        if (event.buttons === 1) onMove(event.clientY);
       }}
       className="group/split relative z-10 -my-1 h-[9px] shrink-0 cursor-row-resize"
     >
@@ -220,6 +294,65 @@ export function AppShell() {
     setLayout((value) => (value.aiOpen ? value : { ...value, aiOpen: true }));
   }, [chatDraft]);
 
+  // 布局尺寸同时写进 CSS 变量：面板用 var(--side-w) 等读取，
+  // 拖拽时改的是变量而不是 React state（见 useDragWidth）。
+  const shellRef = useRef<HTMLDivElement>(null);
+
+  const sideDrag = useDragWidth(
+    useCallback((clientX: number) => {
+      shellRef.current?.style.setProperty("--side-w", `${Math.min(Math.max(clientX - 56, 200), 520)}px`);
+    }, []),
+    useCallback((clientX: number) => {
+      setLayout((value) => ({
+        ...value,
+        sideWidth: Math.min(Math.max(clientX - 56, 200), 520),
+      }));
+    }, []),
+  );
+  const aiDrag = useDragWidth(
+    useCallback((clientX: number) => {
+      shellRef.current?.style.setProperty(
+        "--ai-w",
+        `${Math.min(Math.max(window.innerWidth - clientX, MIN_AI_WIDTH), MAX_AI_WIDTH)}px`,
+      );
+    }, []),
+    useCallback((clientX: number) => {
+      setLayout((value) => ({
+        ...value,
+        aiWidth: Math.min(Math.max(window.innerWidth - clientX, MIN_AI_WIDTH), MAX_AI_WIDTH),
+      }));
+    }, []),
+  );
+  const panelDrag = useDragWidth(
+    useCallback((clientY: number) => {
+      shellRef.current?.style.setProperty(
+        "--panel-h",
+        `${Math.min(Math.max(window.innerHeight - clientY - 24, 120), 520)}px`,
+      );
+    }, []),
+    useCallback((clientY: number) => {
+      setLayout((value) => ({
+        ...value,
+        panelHeight: Math.min(Math.max(window.innerHeight - clientY - 24, 120), 520),
+      }));
+    }, []),
+  );
+
+  // 状态提交后把最终值同步回 CSS 变量（拖拽中变量已由 rAF 写入，这里只是兜底对齐）。
+  useLayoutEffect(() => {
+    const node = shellRef.current;
+    if (!node) return;
+    node.style.setProperty("--side-w", `${layout.sideWidth}px`);
+    node.style.setProperty("--ai-w", `${layout.aiWidth}px`);
+    node.style.setProperty("--panel-h", `${layout.panelHeight}px`);
+  }, [layout.sideWidth, layout.aiWidth, layout.panelHeight]);
+
+  // 拖拽中暂停 resize 派发：Monaco 的 automaticLayout 每帧重排会让拖拽掉帧，
+  // 松手后的那一次提交才通知画布类组件重新适配。
+  const dragging = sideDrag.dragging || aiDrag.dragging || panelDrag.dragging;
+  const draggingRef = useRef(false);
+  draggingRef.current = dragging;
+
   useEffect(() => {
     try {
       window.localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
@@ -227,6 +360,7 @@ export function AppShell() {
       /* private mode */
     }
     // 侧栏/面板开合会改变编辑区宽度；通知画布类组件（React Flow、Monaco）重新适配。
+    if (draggingRef.current) return;
     window.dispatchEvent(new Event("resize"));
   }, [layout]);
 
@@ -322,7 +456,10 @@ export function AppShell() {
   };
 
   return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-[var(--workbench-bg)]">
+    <div
+      ref={shellRef}
+      className="flex h-dvh flex-col overflow-hidden bg-[var(--workbench-bg)]"
+    >
       <Topbar
         current={current}
         workspaces={workspaces.data ?? []}
@@ -355,19 +492,17 @@ export function AppShell() {
               width={layout.sideWidth}
             />
             <Splitter
-              onDrag={(clientX) =>
-                setLayout((value) => ({
-                  ...value,
-                  sideWidth: Math.min(Math.max(clientX - 56, 200), 520),
-                }))
-              }
+              dragging={sideDrag.dragging}
+              onStart={sideDrag.start}
+              onMove={sideDrag.move}
+              onEnd={sideDrag.end}
             />
           </>
         ) : null}
 
         <div className="flex min-w-0 flex-1">
             <div className="flex min-w-0 flex-1 flex-col">
-              <main className="relative min-h-0 flex-1 overflow-hidden bg-[var(--surface-raised)]">
+              <main className="workbench-ambient relative min-h-0 flex-1 overflow-hidden bg-[var(--surface-raised)]">
                 {missing ? (
                   <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
                     <AlertTriangle className="h-8 w-8 text-amber" />
@@ -400,12 +535,10 @@ export function AppShell() {
               {layout.panelOpen && current ? (
                 <>
                   <HorizontalSplitter
-                    onDrag={(clientY) =>
-                      setLayout((value) => ({
-                        ...value,
-                        panelHeight: Math.min(Math.max(window.innerHeight - clientY - 24, 120), 520),
-                      }))
-                    }
+                    dragging={panelDrag.dragging}
+                    onStart={panelDrag.start}
+                    onMove={panelDrag.move}
+                    onEnd={panelDrag.end}
                   />
                   <BottomPanel
                     workspaceId={current.id}
@@ -420,18 +553,21 @@ export function AppShell() {
               <>
                 {layout.aiOpen && !narrow ? (
                   <Splitter
-                    onDrag={(clientX) =>
-                      setLayout((value) => ({
-                        ...value,
-                        aiWidth: Math.min(
-                          Math.max(window.innerWidth - clientX, MIN_AI_WIDTH),
-                          MAX_AI_WIDTH,
-                        ),
-                      }))
-                    }
+                    dragging={aiDrag.dragging}
+                    onStart={aiDrag.start}
+                    onMove={aiDrag.move}
+                    onEnd={aiDrag.end}
                   />
                 ) : null}
-                <div className={cn(narrow && layout.aiOpen ? "fixed inset-0 z-40 flex" : "contents")}>
+                <div
+                  className={cn(narrow && layout.aiOpen ? "fixed inset-0 z-40 flex" : "contents")}
+                  // 窄屏下 AI 面板是全屏浮层，宽度由视口决定，不继承桌面拖拽变量。
+                  style={
+                    narrow
+                      ? ({ "--ai-w": `${Math.min(window.innerWidth, 420)}px` } as React.CSSProperties)
+                      : undefined
+                  }
+                >
                 <AiPanel
                   workspaceId={current.id}
                   workspaceName={current.name}

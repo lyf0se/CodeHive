@@ -7,6 +7,9 @@ import { cn } from "@/lib/utils";
 /**
  * 统一浮层弹窗：纯色抬升面 + 1px 描边 + 单层阴影。
  * 遮罩只压暗背景，不做毛玻璃（模糊会让下层文字与浮层文字互相干扰）。
+ *
+ * 入场动画由 .modal-overlay / .modal-content 提供，只驱动 transform / opacity，
+ * 由合成层完成；prefers-reduced-motion 下自动降级为直接显示。
  */
 export function Modal({
   open,
@@ -30,10 +33,10 @@ export function Modal({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/55" />
+        <Dialog.Overlay className="modal-overlay fixed inset-0 z-50 bg-black/55" />
         <Dialog.Content
           className={cn(
-            "fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] max-w-xl -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-xl border border-line-strong bg-ink-850 shadow-[var(--shadow-panel)] outline-none",
+            "modal-content fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] max-w-xl overflow-hidden rounded-xl border border-line-strong bg-ink-850 shadow-[var(--shadow-panel)] outline-none",
             className,
           )}
         >
@@ -48,7 +51,7 @@ export function Modal({
                 </Dialog.Description>
               ) : null}
             </div>
-            <Dialog.Close className="cursor-pointer rounded-md p-1.5 text-slate-500 transition-colors duration-150 hover:bg-[var(--surface-hover)] hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
+            <Dialog.Close className="cursor-pointer rounded-md p-1.5 text-slate-500 transition-colors duration-150 hover:bg-[var(--surface-hover)] hover:text-slate-200">
               <X className="h-4 w-4" />
             </Dialog.Close>
           </div>

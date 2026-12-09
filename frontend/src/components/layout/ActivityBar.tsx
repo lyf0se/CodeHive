@@ -61,14 +61,15 @@ export function ActivityBar({
 
   const itemClass = (active: boolean) =>
     cn(
-      "relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-md transition-colors duration-150 hover:bg-[var(--surface-hover)] hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45",
+      "relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-md transition-colors duration-150 hover:bg-[var(--surface-hover)] hover:text-slate-100",
       active ? "text-slate-100" : "text-slate-500",
     );
 
   return (
     <nav
       aria-label={t("nav.explorer")}
-      className="flex w-11 shrink-0 flex-col items-center gap-1 border-r border-line py-2"
+      // 导航轨用画布色（最远一级），与侧栏面板拉开一个色阶
+      className="flex w-11 shrink-0 flex-col items-center gap-1 border-r border-line bg-[var(--workbench-bg)] py-2"
     >
       {VIEWS.map((item) => {
         const active = activeView === item.view && sideOpen;
@@ -82,12 +83,17 @@ export function ActivityBar({
             onClick={() => handle(item.view, item.path)}
             className={itemClass(active)}
           >
-            {active ? (
-              <span
-                aria-hidden="true"
-                className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r-full bg-accent"
-              />
-            ) : null}
+            {/*
+              激活指示条：始终渲染，用 scaleY 过渡显隐（transform 走合成层）。
+              旧写法只在激活时挂载，出现与消失都是瞬间跳变。
+            */}
+            <span
+              aria-hidden="true"
+              className={cn(
+                "pointer-events-none absolute left-0 top-2 bottom-2 w-0.5 origin-center rounded-r-full bg-accent transition-transform duration-150",
+                active ? "scale-y-100" : "scale-y-0",
+              )}
+            />
             <item.icon className="h-[18px] w-[18px]" />
           </button>
         );
@@ -110,12 +116,13 @@ export function ActivityBar({
             }}
             className={cn(itemClass(active), !workspaceId && "cursor-not-allowed opacity-40")}
           >
-            {active ? (
-              <span
-                aria-hidden="true"
-                className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r-full bg-accent"
-              />
-            ) : null}
+            <span
+              aria-hidden="true"
+              className={cn(
+                "pointer-events-none absolute left-0 top-2 bottom-2 w-0.5 origin-center rounded-r-full bg-accent transition-transform duration-150",
+                active ? "scale-y-100" : "scale-y-0",
+              )}
+            />
             <item.icon className="h-[18px] w-[18px]" />
           </button>
         );

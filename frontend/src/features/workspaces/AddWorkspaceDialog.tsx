@@ -234,7 +234,7 @@ export function AddWorkspaceDialog({
                   setError(null);
                 }}
                 className={cn(
-                  "flex cursor-pointer items-center justify-center gap-1.5 rounded-lg py-1.5 text-ui font-medium transition",
+                  "flex cursor-pointer items-center justify-center gap-1.5 rounded-lg py-1.5 text-ui font-medium transition-colors",
                   tab === item.key
                     ? "bg-accent/15 text-accent-soft shadow-xs"
                     : "text-slate-400 hover:text-slate-200",
@@ -254,7 +254,7 @@ export function AddWorkspaceDialog({
                   aria-label="上一级目录"
                   disabled={!canNavigateUp}
                   onClick={handleGoUp}
-                  className="cursor-pointer rounded-md p-1 text-slate-400 transition hover:bg-[var(--surface-active)] hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-30"
+                  className="cursor-pointer rounded-md p-1 text-slate-400 transition-colors hover:bg-[var(--surface-active)] hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-30"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                 </button>
@@ -312,7 +312,7 @@ export function AddWorkspaceDialog({
                           setError(null);
                           setBrowsePath(entry.path);
                         }}
-                        className="group flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left transition hover:bg-[var(--surface-hover)]"
+                        className="group flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-[var(--surface-hover)]"
                       >
                         {browsePath === "" ? (
                           <HardDrive className="h-3.5 w-3.5 text-slate-500" />
@@ -323,7 +323,7 @@ export function AddWorkspaceDialog({
                           {entry.name}
                         </span>
                         {entry.has_children ? (
-                          <ChevronRight className="h-3.5 w-3.5 text-slate-700 transition group-hover:text-slate-400" />
+                          <ChevronRight className="h-3.5 w-3.5 text-slate-700 transition-colors group-hover:text-slate-400" />
                         ) : null}
                       </button>
                     ))}
@@ -390,7 +390,7 @@ export function AddWorkspaceDialog({
                     key={example.url}
                     type="button"
                     onClick={() => setGitUrl(example.url)}
-                    className="cursor-pointer rounded-lg border border-line bg-[var(--surface-sunken)] px-2.5 py-1 font-mono text-micro text-slate-400 transition hover:border-accent/40 hover:text-accent-soft"
+                    className="cursor-pointer rounded-lg border border-line bg-[var(--surface-sunken)] px-2.5 py-1 font-mono text-micro text-slate-400 transition-colors hover:border-accent/40 hover:text-accent-soft"
                   >
                     {example.label}
                   </button>
@@ -460,7 +460,7 @@ export function AddWorkspaceDialog({
           </div>
           <p className="text-meta leading-relaxed text-slate-400">{t("dialog.trustScopeNote")}</p>
           {canTrustParent && parent ? (
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-line bg-[var(--surface-sunken)] px-3 py-2.5 text-meta text-slate-300 transition hover:border-line-strong">
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-line bg-[var(--surface-sunken)] px-3 py-2.5 text-meta text-slate-300 transition-colors hover:border-line-strong">
               <input
                 type="checkbox"
                 checked={trustParent}

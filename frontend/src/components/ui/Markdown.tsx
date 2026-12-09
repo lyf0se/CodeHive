@@ -377,7 +377,7 @@ export const Markdown = memo(function Markdown({
                   onClick={() => zoomBy(-0.25)}
                   title={t("md.zoomOut")}
                   aria-label={t("md.zoomOut")}
-                  className="rounded p-1.5 text-slate-500 transition hover:bg-[var(--surface-hover)] hover:text-slate-200"
+                  className="rounded p-1.5 text-slate-500 transition-colors hover:bg-[var(--surface-hover)] hover:text-slate-200"
                 >
                   <Minus className="h-3.5 w-3.5" />
                 </button>
@@ -389,7 +389,7 @@ export const Markdown = memo(function Markdown({
                   onClick={() => zoomBy(0.25)}
                   title={t("md.zoomIn")}
                   aria-label={t("md.zoomIn")}
-                  className="rounded p-1.5 text-slate-500 transition hover:bg-[var(--surface-hover)] hover:text-slate-200"
+                  className="rounded p-1.5 text-slate-500 transition-colors hover:bg-[var(--surface-hover)] hover:text-slate-200"
                 >
                   <Plus className="h-3.5 w-3.5" />
                 </button>
@@ -398,7 +398,7 @@ export const Markdown = memo(function Markdown({
                   onClick={() => setZoom(1)}
                   title={t("md.resetZoom")}
                   aria-label={t("md.resetZoom")}
-                  className="rounded p-1.5 text-slate-500 transition hover:bg-[var(--surface-hover)] hover:text-slate-200"
+                  className="rounded p-1.5 text-slate-500 transition-colors hover:bg-[var(--surface-hover)] hover:text-slate-200"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                 </button>
@@ -407,7 +407,7 @@ export const Markdown = memo(function Markdown({
                   onClick={() => setDiagram(null)}
                   title={t("common.close")}
                   aria-label={t("common.close")}
-                  className="ml-1 rounded p-1.5 text-slate-500 transition hover:bg-[var(--surface-hover)] hover:text-slate-200"
+                  className="ml-1 rounded p-1.5 text-slate-500 transition-colors hover:bg-[var(--surface-hover)] hover:text-slate-200"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>

@@ -95,7 +95,7 @@ export function QuickOpenDialog({
               onMouseEnter={() => setActive(index)}
               onClick={() => choose(item.path)}
               className={cn(
-                "flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition",
+                "flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors",
                 index === active ? "bg-accent/[0.08] text-accent-soft" : "text-slate-300 hover:bg-[var(--surface-hover)]",
               )}
             >

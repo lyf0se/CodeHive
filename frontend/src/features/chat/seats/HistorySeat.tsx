@@ -55,7 +55,7 @@ export function HistorySeat({
           <div
             key={item.id}
             className={cn(
-              "group flex items-center gap-1 rounded-md transition",
+              "group flex items-center gap-1 rounded-md transition-colors",
               conversationId === item.id
                 ? "bg-accent/10 text-accent-soft"
                 : "text-slate-400 hover:bg-[var(--surface-hover)] hover:text-slate-200",
@@ -76,7 +76,7 @@ export function HistorySeat({
               title={t("chat.rename")}
               aria-label={t("chat.rename")}
               onClick={() => onRename(item)}
-              className="rounded p-1 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100"
+              className="rounded p-1 text-slate-600 opacity-0 transition-colors hover:text-slate-200 group-hover:opacity-100"
             >
               <Pencil className="h-3 w-3" />
             </button>
@@ -87,7 +87,7 @@ export function HistorySeat({
               disabled={archivePending}
               onClick={() => onArchive(item.id)}
               className={cn(
-                "rounded p-1 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100 disabled:opacity-40",
+                "rounded p-1 text-slate-600 opacity-0 transition-colors hover:text-slate-200 group-hover:opacity-100 disabled:opacity-40",
                 !onDelete && "mr-1",
               )}
             >
@@ -100,7 +100,7 @@ export function HistorySeat({
                 aria-label={t("chat.deleteSession")}
                 disabled={deletePending}
                 onClick={() => onDelete(item)}
-                className="mr-1 cursor-pointer rounded p-1 text-slate-600 opacity-0 transition hover:text-rose group-hover:opacity-100 disabled:opacity-40"
+                className="mr-1 cursor-pointer rounded p-1 text-slate-600 opacity-0 transition-colors hover:text-rose group-hover:opacity-100 disabled:opacity-40"
               >
                 <Trash2 className="h-3 w-3" />
               </button>
@@ -116,7 +116,7 @@ export function HistorySeat({
         <button
           type="button"
           onClick={onLoadMore}
-          className="w-full rounded-md px-2 py-1.5 text-center text-micro text-slate-500 transition hover:bg-[var(--surface-hover)]"
+          className="w-full rounded-md px-2 py-1.5 text-center text-micro text-slate-500 transition-colors hover:bg-[var(--surface-hover)]"
         >
           {t("chat.loadMore")}
         </button>

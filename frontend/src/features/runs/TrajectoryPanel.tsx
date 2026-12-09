@@ -155,7 +155,7 @@ export function TrajectoryPanel({
 
           {settlementSummary && Object.keys(settlementSummary).length ? (
             <details className="group mt-3 border-t border-line pt-2">
-              <summary className="flex cursor-pointer list-none items-center gap-1 font-mono text-micro text-slate-600 transition hover:text-slate-400">
+              <summary className="flex cursor-pointer list-none items-center gap-1 font-mono text-micro text-slate-600 transition-colors hover:text-slate-400">
                 settlement
                 <span className="ml-auto font-mono text-micro text-slate-700">
                   _seq {String(settlementSeq ?? "—")}

@@ -78,7 +78,7 @@ export function PlanStrip({
         onClick={onToggle}
         aria-expanded={open}
         aria-label={t("chat.planToggle")}
-        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left transition hover:bg-[var(--surface-hover)]"
+        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)]"
       >
         <ListChecks className="h-3 w-3 shrink-0 text-accent" />
         <span className="font-mono text-micro text-slate-500">
@@ -334,7 +334,7 @@ export function StatusPopover({
                     key={test.id}
                     type="button"
                     onClick={onOpenTests}
-                    className="flex w-full items-center gap-1.5 rounded text-left text-micro text-slate-300 transition hover:text-accent-soft"
+                    className="flex w-full items-center gap-1.5 rounded text-left text-micro text-slate-300 transition-colors hover:text-accent-soft"
                   >
                     {test.status === "running" ? (
                       <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-accent" />

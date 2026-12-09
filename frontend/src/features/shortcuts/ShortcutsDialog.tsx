@@ -139,7 +139,7 @@ export function ShortcutsDialog({
               <div
                 key={command.id}
                 className={cn(
-                  "group flex items-center gap-2.5 border-b border-line/60 px-4 py-2.5 transition last:border-b-0",
+                  "group flex items-center gap-2.5 border-b border-line/60 px-4 py-2.5 transition-colors last:border-b-0",
                   isEditing ? "bg-accent/[0.08]" : "hover:bg-[var(--surface-hover)]",
                 )}
               >
@@ -160,7 +160,7 @@ export function ShortcutsDialog({
                       }}
                       title={t("set.shortcutEdit")}
                       aria-label={`${t("set.shortcutEdit")} ${t(command.labelKey)}`}
-                      className="cursor-pointer rounded-md p-1 text-slate-500 opacity-0 transition hover:bg-[var(--surface-active)] hover:text-slate-100 group-hover:opacity-100"
+                      className="cursor-pointer rounded-md p-1 text-slate-500 opacity-0 transition-colors hover:bg-[var(--surface-active)] hover:text-slate-100 group-hover:opacity-100"
                     >
                       <Pencil className="h-3 w-3" />
                     </button>

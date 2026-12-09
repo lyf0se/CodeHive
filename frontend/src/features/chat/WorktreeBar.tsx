@@ -321,7 +321,7 @@ export function WorktreeBar({
             onClick={() => setErrorText(null)}
             aria-label={t("chat.worktreeDismissError")}
             title={t("chat.worktreeDismissError")}
-            className="shrink-0 rounded p-0.5 text-rose/75 transition hover:bg-white/10 hover:text-rose"
+            className="shrink-0 rounded p-0.5 text-rose/75 transition-colors hover:bg-white/10 hover:text-rose"
           >
             <X className="h-3 w-3" />
           </button>

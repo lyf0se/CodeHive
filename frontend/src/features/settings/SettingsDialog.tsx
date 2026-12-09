@@ -229,7 +229,7 @@ export function SettingsDialog({
                     onClick={() => setSection(item.key)}
                     aria-current={activeItem ? "page" : undefined}
                     className={cn(
-                      "relative flex shrink-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-ui transition",
+                      "relative flex shrink-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-ui transition-colors",
                       activeItem
                         ? "bg-accent/12 font-medium text-accent-soft"
                         : "text-slate-400 hover:bg-[var(--surface-hover)] hover:text-slate-200",
@@ -254,7 +254,7 @@ export function SettingsDialog({
           <button
             type="button"
             onClick={closeSettings}
-            className="mt-auto hidden cursor-pointer rounded-lg px-2.5 py-1.5 text-left text-meta text-slate-500 transition hover:bg-[var(--surface-hover)] hover:text-slate-200 md:block"
+            className="mt-auto hidden cursor-pointer rounded-lg px-2.5 py-1.5 text-left text-meta text-slate-500 transition-colors hover:bg-[var(--surface-hover)] hover:text-slate-200 md:block"
           >
             {t("common.close")}
           </button>
@@ -766,7 +766,7 @@ function SkillsSection({
                   type="button"
                   onClick={() => setDetailTab(tab)}
                   className={cn(
-                    "cursor-pointer rounded-md px-2.5 py-1 text-micro transition",
+                    "cursor-pointer rounded-md px-2.5 py-1 text-micro transition-colors",
                     detailTab === tab
                       ? "bg-accent/15 font-medium text-accent-soft"
                       : "text-slate-400 hover:text-slate-200",
@@ -827,7 +827,7 @@ function SkillsSection({
                 <button
                   type="button"
                   onClick={() => copyPath(detail.data.path)}
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-micro text-slate-300 transition hover:bg-[var(--surface-active)] hover:text-slate-100"
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-micro text-slate-300 transition-colors hover:bg-[var(--surface-active)] hover:text-slate-100"
                 >
                   {copiedPath ? <Check className="h-3 w-3 text-mint" /> : <Copy className="h-3 w-3" />}
                   {copiedPath ? t("common.copied") : t("common.copy")}
@@ -977,7 +977,7 @@ function SkillsSection({
               type="button"
               onClick={() => setSourceFilter(tab.key)}
               className={cn(
-                "cursor-pointer rounded-md px-2.5 py-1 text-micro transition",
+                "cursor-pointer rounded-md px-2.5 py-1 text-micro transition-colors",
                 sourceFilter === tab.key
                   ? "bg-accent/15 font-medium text-accent-soft"
                   : "text-slate-400 hover:text-slate-200",
@@ -1055,7 +1055,7 @@ function SkillsSection({
                 key={skill.name}
                 type="button"
                 onClick={() => openDetail(skill.name)}
-                className="group flex flex-col justify-between rounded-lg border border-line bg-[var(--surface-hover)] p-4 text-left transition hover:border-accent/40 hover:bg-ink-900"
+                className="group flex flex-col justify-between rounded-lg border border-line bg-[var(--surface-hover)] p-4 text-left transition-colors hover:border-accent/40 hover:bg-ink-900"
               >
                 <div>
                   <div className="flex items-center justify-between gap-2">
@@ -1085,7 +1085,7 @@ function SkillsSection({
 
                 <div className="mt-3 flex items-center justify-between border-t border-line/60 pt-2.5 text-micro text-slate-500">
                   <span>{isProject ? "项目可编辑" : "只读"}</span>
-                  <span className="inline-flex items-center gap-1 font-mono text-slate-400 transition group-hover:text-accent-soft">
+                  <span className="inline-flex items-center gap-1 font-mono text-slate-400 transition-colors group-hover:text-accent-soft">
                     查看详情
                     <ArrowUpRight className="h-3 w-3 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                   </span>
@@ -1133,7 +1133,7 @@ function SessionsSection({
           {sessions.map((session) => (
             <div
               key={session.id}
-              className="flex items-center gap-3 rounded-lg border border-line bg-[var(--surface-sunken)] px-3.5 py-2.5 transition hover:border-line-strong"
+              className="flex items-center gap-3 rounded-lg border border-line bg-[var(--surface-sunken)] px-3.5 py-2.5 transition-colors hover:border-line-strong"
             >
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-line bg-[var(--surface-sunken)] text-slate-400">
                 <MessageSquare className="h-3.5 w-3.5" />

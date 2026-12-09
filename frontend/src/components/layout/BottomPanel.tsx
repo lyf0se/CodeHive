@@ -195,7 +195,7 @@ export function BottomPanel({
   return (
     <section
       className="flex min-h-0 shrink-0 flex-col overflow-hidden bg-[var(--surface-raised)]"
-      style={{ height }}
+      style={{ height: "var(--panel-h, 220px)" }}
     >
       {/* 标题栏与会话标签合并为一行：终端名 + 会话切换 + 操作，省掉一层 32px 高的工具条。 */}
       <PaneHeader

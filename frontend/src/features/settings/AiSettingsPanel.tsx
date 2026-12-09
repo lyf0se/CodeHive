@@ -817,7 +817,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                   <div className="flex w-full items-center gap-2">
                     <span
                       className={cn(
-                        "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition",
+                        "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors",
                         active
                           ? "border-accent/35 bg-accent/15 text-accent"
                           : "border-line bg-[var(--surface-sunken)] text-slate-400 group-hover:text-slate-200",
@@ -916,7 +916,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                         key={prof.id}
                         data-testid={`llm-plan-row-${prof.id}`}
                         className={cn(
-                          "relative overflow-hidden rounded-lg border px-3 py-2.5 transition",
+                          "relative overflow-hidden rounded-lg border px-3 py-2.5 transition-colors",
                           isEditing
                             ? "border-accent/55 bg-accent/[0.07]"
                             : prof.active
@@ -1014,7 +1014,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                                       : t("ai.modelVisibleInChat")
                                   }
                                   className={cn(
-                                    "cursor-pointer rounded p-0.5 transition hover:text-accent disabled:opacity-50",
+                                    "cursor-pointer rounded p-0.5 transition-colors hover:text-accent disabled:opacity-50",
                                     isHidden ? "text-amber" : "text-slate-500",
                                   )}
                                 >
@@ -1036,7 +1036,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                               data-testid={`use-plan-${prof.id}`}
                               onClick={() => switchPlan.mutate(prof)}
                               disabled={switchPlan.isPending}
-                              className="cursor-pointer rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 text-meta font-medium text-accent transition hover:bg-accent/20"
+                              className="cursor-pointer rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 text-meta font-medium text-accent transition-colors hover:bg-accent/20"
                             >
                               {t("ai.planUse")}
                             </button>
@@ -1049,7 +1049,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                               setResults((prev) => ({ ...prev, llm: undefined }));
                             }}
                             className={cn(
-                              "cursor-pointer rounded-md border px-2 py-0.5 text-meta transition",
+                              "cursor-pointer rounded-md border px-2 py-0.5 text-meta transition-colors",
                               isEditing
                                 ? "border-accent/50 bg-accent/15 text-accent-soft"
                                 : "border-line bg-[var(--surface-hover)] text-slate-300 hover:border-line-strong hover:text-slate-100",
@@ -1063,7 +1063,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                               data-testid={`delete-plan-${prof.id}`}
                               onClick={() => deletePlan.mutate(prof.id)}
                               disabled={deletePlan.isPending}
-                              className="ml-auto cursor-pointer rounded-md px-1.5 py-0.5 text-meta text-rose/80 transition hover:bg-rose/10 hover:text-rose"
+                              className="ml-auto cursor-pointer rounded-md px-1.5 py-0.5 text-meta text-rose/80 transition-colors hover:bg-rose/10 hover:text-rose"
                             >
                               {t("common.delete")}
                             </button>
@@ -1128,7 +1128,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                               }
                               title={t("ai.envToggleVisible")}
                               className={cn(
-                                "cursor-pointer rounded-md border p-1 transition disabled:opacity-50",
+                                "cursor-pointer rounded-md border p-1 transition-colors disabled:opacity-50",
                                 groupHidden
                                   ? "border-amber/30 bg-amber/10 text-amber hover:border-accent/40 hover:text-accent"
                                   : "border-line bg-[var(--surface-hover)] text-slate-300 hover:border-accent/40 hover:text-accent",
@@ -1143,7 +1143,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                             <button
                               type="button"
                               onClick={() => handleStartImportEnvGroup(group)}
-                              className="shrink-0 cursor-pointer rounded-md border border-line bg-[var(--surface-hover)] px-2 py-1 text-micro font-medium text-slate-200 transition hover:border-accent/40 hover:text-accent"
+                              className="shrink-0 cursor-pointer rounded-md border border-line bg-[var(--surface-hover)] px-2 py-1 text-micro font-medium text-slate-200 transition-colors hover:border-accent/40 hover:text-accent"
                             >
                               {t("ai.envImportPlan")}
                             </button>
@@ -1282,7 +1282,7 @@ export function AiSettingsPanel({ workspaceId }: { workspaceId?: string }) {
                     type="button"
                     onClick={() => setShowWebFetchKey((v) => !v)}
                     aria-label={showWebFetchKey ? t("ai.hideSecret") : t("ai.showSecret")}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition hover:text-slate-200"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition-colors hover:text-slate-200"
                   >
                     {showWebFetchKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                   </button>
@@ -1477,7 +1477,7 @@ function ProviderCard({
           data-testid="llm-protocol-select"
           value={draft.protocol}
           onChange={(event) => onChange({ ...draft, protocol: event.target.value })}
-          className="h-9 w-full appearance-none rounded-lg border border-[var(--line-input)] bg-[var(--surface-input)] pl-3 pr-8 text-ui text-slate-200 outline-none transition hover:border-[var(--line-input)]-strong focus:border-accent/55"
+          className="h-9 w-full appearance-none rounded-lg border border-[var(--line-input)] bg-[var(--surface-input)] pl-3 pr-8 text-ui text-slate-200 outline-none transition-colors hover:border-[var(--line-input)]-strong focus:border-accent/55"
         >
           <option value="openai" className="bg-ink-850">OpenAI Chat Completions</option>
           <option value="responses" className="bg-ink-850">OpenAI Responses</option>
@@ -1553,7 +1553,7 @@ function ProviderCard({
                     }}
                     aria-pressed={active}
                     className={cn(
-                      "cursor-pointer rounded-md px-3 py-1 text-meta font-medium transition",
+                      "cursor-pointer rounded-md px-3 py-1 text-meta font-medium transition-colors",
                       active
                         ? "bg-[var(--surface-active)] text-slate-100 shadow-xs"
                         : "text-slate-500 hover:text-slate-300",
@@ -1571,7 +1571,7 @@ function ProviderCard({
               href={preset.docs_url}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-lg border border-line bg-[var(--surface-sunken)] px-2.5 py-1 font-mono text-micro text-slate-400 transition hover:border-accent/40 hover:text-accent-soft"
+              className="inline-flex items-center gap-1 rounded-lg border border-line bg-[var(--surface-sunken)] px-2.5 py-1 font-mono text-micro text-slate-400 transition-colors hover:border-accent/40 hover:text-accent-soft"
             >
               {t("ai.docs")}
               <ExternalLink className="h-3 w-3" />
@@ -1669,7 +1669,7 @@ function ProviderCard({
                     data-testid={`provider-cat-${cat.id}`}
                     onClick={() => setProviderCategory(cat.id)}
                     className={cn(
-                      "cursor-pointer rounded-md px-2.5 py-1 text-meta font-medium transition",
+                      "cursor-pointer rounded-md px-2.5 py-1 text-meta font-medium transition-colors",
                       providerCategory === cat.id
                         ? "bg-[var(--surface-active)] text-slate-100"
                         : "text-slate-500 hover:text-slate-300",
@@ -1687,7 +1687,7 @@ function ProviderCard({
                   value={providerQuery}
                   onChange={(event) => setProviderQuery(event.target.value)}
                   placeholder={t("ai.providerSearchPlaceholder")}
-                  className="h-8 w-full rounded-lg border border-[var(--line-input)] bg-[var(--surface-input)] pl-8 pr-7 text-meta text-slate-200 placeholder:text-slate-500 outline-none transition focus:border-accent/50"
+                  className="h-8 w-full rounded-lg border border-[var(--line-input)] bg-[var(--surface-input)] pl-8 pr-7 text-meta text-slate-200 placeholder:text-slate-500 outline-none transition-colors focus:border-accent/50"
                   spellCheck={false}
                 />
                 {providerQuery ? (
@@ -1741,7 +1741,7 @@ function ProviderCard({
                       aria-pressed={selected}
                       onClick={() => onProvider(provider.id)}
                       className={cn(
-                        "flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2.5 text-left transition",
+                        "flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors",
                         selected
                           ? "border-accent/55 bg-accent/12 text-slate-100 shadow-[inset_0_1px_0_0_var(--surface-highlight)]"
                           : "border-line bg-[var(--surface-sunken)] text-slate-300 hover:border-line-strong hover:bg-[var(--surface-hover)]",
@@ -1795,7 +1795,7 @@ function ProviderCard({
               aria-label={t("ai.provider")}
               value={draft.provider}
               onChange={(event) => onProvider(event.target.value)}
-              className="h-9 w-full appearance-none rounded-lg border border-[var(--line-input)] bg-[var(--surface-input)] pl-3 pr-8 text-ui text-slate-200 outline-none transition hover:border-[var(--line-input)]-strong focus:border-accent/55"
+              className="h-9 w-full appearance-none rounded-lg border border-[var(--line-input)] bg-[var(--surface-input)] pl-3 pr-8 text-ui text-slate-200 outline-none transition-colors hover:border-[var(--line-input)]-strong focus:border-accent/55"
             >
               {providers.map((provider) => (
                 <option key={provider.id} value={provider.id} className="bg-ink-850">
@@ -1832,7 +1832,7 @@ function ProviderCard({
                 data-testid="llm-plan-fetch-models-btn"
                 disabled={liveFetching}
                 onClick={() => void fetchLivePlanModels()}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-[var(--surface-hover)] px-2.5 py-1 font-mono text-micro font-medium text-slate-200 transition hover:border-accent/45 hover:text-accent disabled:opacity-50"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-[var(--surface-hover)] px-2.5 py-1 font-mono text-micro font-medium text-slate-200 transition-colors hover:border-accent/45 hover:text-accent disabled:opacity-50"
               >
                 <RefreshCw className={cn("h-3 w-3", liveFetching && "animate-spin text-accent")} />
                 <span>{liveFetching ? t("ai.liveFetchingBtn") : t("ai.liveFetchBtn")}</span>
@@ -1847,7 +1847,7 @@ function ProviderCard({
                   <span
                     key={mId}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-meta transition",
+                      "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-meta transition-colors",
                       isPrimary
                         ? "border-accent/55 bg-accent/15 font-medium text-accent-soft shadow-[var(--shadow-accent)]"
                         : "border-line bg-[var(--surface-hover)] text-slate-300 hover:border-line-strong",
@@ -1884,7 +1884,7 @@ function ProviderCard({
                       <button
                         type="button"
                         onClick={() => removeModelFromPlan(mId)}
-                        className="ml-0.5 cursor-pointer rounded p-0.5 text-slate-500 transition hover:bg-[var(--surface-active)] hover:text-rose"
+                        className="ml-0.5 cursor-pointer rounded p-0.5 text-slate-500 transition-colors hover:bg-[var(--surface-active)] hover:text-rose"
                         aria-label={t("common.remove")}
                       >
                         <X className="h-3 w-3" />
@@ -1910,7 +1910,7 @@ function ProviderCard({
                         else addModelToPlan(pm.id);
                       }}
                       className={cn(
-                        "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-meta transition",
+                        "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-meta transition-colors",
                         included
                           ? "border-accent/40 bg-accent/10 text-accent-soft"
                           : "border-line bg-[var(--surface-sunken)] text-slate-400 hover:border-line-strong hover:text-slate-200",
@@ -1957,7 +1957,7 @@ function ProviderCard({
                           else addModelToPlan(lm.model_id);
                         }}
                         className={cn(
-                          "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-micro transition",
+                          "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-micro transition-colors",
                           included
                             ? "border-accent/45 bg-accent/15 text-accent-soft"
                             : "border-line bg-[var(--surface-sunken)] text-slate-300 hover:border-line-strong",
@@ -2062,7 +2062,7 @@ function ProviderCard({
                           })
                         }
                         className={cn(
-                          "rounded-lg px-3 py-1.5 text-meta font-medium transition",
+                          "rounded-lg px-3 py-1.5 text-meta font-medium transition-colors",
                           availableLevels.length > 1 ? "cursor-pointer" : "cursor-default",
                           active
                             ? "bg-accent/18 text-accent-soft shadow-xs"
@@ -2109,7 +2109,7 @@ function ProviderCard({
                   aria-pressed={active}
                   data-testid={`auth-type-${item.value}`}
                   className={cn(
-                    "cursor-pointer rounded-md px-3 py-1 text-ui font-medium transition",
+                    "cursor-pointer rounded-md px-3 py-1 text-ui font-medium transition-colors",
                     active
                       ? "bg-[var(--surface-active)] text-slate-100"
                       : "text-slate-500 hover:text-slate-300",
@@ -2144,7 +2144,7 @@ function ProviderCard({
                     type="button"
                     onClick={() => setShowSecret((v) => !v)}
                     aria-label={showSecret ? t("ai.hideToken") : t("ai.showToken")}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition hover:text-slate-200"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition-colors hover:text-slate-200"
                   >
                     {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                   </button>
@@ -2178,7 +2178,7 @@ function ProviderCard({
                   type="button"
                   onClick={() => setShowSecret((v) => !v)}
                   aria-label={showSecret ? t("ai.hideSecret") : t("ai.showSecret")}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition hover:text-slate-200"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition-colors hover:text-slate-200"
                 >
                   {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                 </button>
@@ -2211,7 +2211,7 @@ function ProviderCard({
                 type="button"
                 onClick={() => setShowSecret((v) => !v)}
                 aria-label={showSecret ? t("ai.hideSecret") : t("ai.showSecret")}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition hover:text-slate-200"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-slate-500 transition-colors hover:text-slate-200"
               >
                 {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
               </button>
@@ -2232,7 +2232,7 @@ function ProviderCard({
             type="button"
             onClick={() => setCustomOpen((value) => !value)}
             aria-expanded={customOpen}
-            className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2.5 text-left text-ui font-medium text-slate-300 transition hover:bg-[var(--surface-hover)] hover:text-slate-100"
+            className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2.5 text-left text-ui font-medium text-slate-300 transition-colors hover:bg-[var(--surface-hover)] hover:text-slate-100"
           >
             <SlidersHorizontal className="h-3.5 w-3.5 text-accent/80" />
             <span className="flex-1">{t("ai.customSettings")}</span>
@@ -2308,7 +2308,7 @@ function ProviderCard({
               type="button"
               onClick={() => setRoleModelsOpen((value) => !value)}
               aria-expanded={roleModelsOpen}
-              className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2.5 text-left text-ui font-medium text-slate-300 transition hover:bg-[var(--surface-hover)] hover:text-slate-100"
+              className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2.5 text-left text-ui font-medium text-slate-300 transition-colors hover:bg-[var(--surface-hover)] hover:text-slate-100"
             >
               <Layers className="h-3.5 w-3.5 text-accent/80" />
               <span className="flex-1">{t("ai.roleModelsTitle")}</span>

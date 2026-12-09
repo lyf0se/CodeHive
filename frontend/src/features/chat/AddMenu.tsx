@@ -207,7 +207,7 @@ export function AddMenu({
     <div
       ref={panelRef}
       data-command-menu
-      className="absolute bottom-full left-0 right-0 z-40 mb-2 max-h-[min(60vh,24rem)] overflow-y-auto rounded-xl border border-line-strong bg-[var(--surface-raised)] py-1.5 shadow-[0_12px_36px_-12px_rgba(0,0,0,0.28)] backdrop-blur"
+      className="absolute bottom-full left-0 right-0 z-40 mb-2 max-h-[min(60vh,24rem)] overflow-y-auto rounded-xl border border-line-strong bg-[var(--surface-raised)] py-1.5 shadow-[0_12px_36px_-12px_rgba(0,0,0,0.28)]"
     >
       {visibleGroups.map((group, groupIndex) => (
         <div

@@ -841,12 +841,12 @@ export function ComposerSeat({
                   type="button"
                   data-testid={`composer-attachment-preview-${att.id}`}
                   onClick={() => setPreviewAtt({ src: imgSrc, name: att.name })}
-                  className="h-full w-full cursor-pointer overflow-hidden rounded-lg border border-line bg-[var(--surface-hover)] transition hover:border-accent/60"
+                  className="h-full w-full cursor-pointer overflow-hidden rounded-lg border border-line bg-[var(--surface-hover)] transition-colors hover:border-accent/60"
                 >
                   <img
                     src={imgSrc}
                     alt={att.name}
-                    className="h-full w-full object-cover transition group-hover:scale-105"
+                    className="h-full w-full object-cover transition-colors group-hover:scale-105"
                   />
                 </button>
                 {onRemoveAttachment ? (
@@ -856,7 +856,7 @@ export function ComposerSeat({
                     onClick={() => onRemoveAttachment(att.id)}
                     aria-label={t("chat.removeImage")}
                     title={t("chat.removeImage")}
-                    className="absolute -right-1 -top-1 flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border border-ink-950 bg-black/80 text-white opacity-95 transition hover:bg-rose"
+                    className="absolute -right-1 -top-1 flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border border-ink-950 bg-black/80 text-white opacity-95 transition-colors hover:bg-rose"
                   >
                     <X className="h-2.5 w-2.5" />
                   </button>
@@ -944,7 +944,7 @@ export function ComposerSeat({
                     <div
                       key={skill.name}
                       className={cn(
-                        "flex items-center rounded-md transition hover:bg-[var(--surface-hover)]",
+                        "flex items-center rounded-md transition-colors hover:bg-[var(--surface-hover)]",
                         index === menuIndex && "bg-[var(--surface-active)]",
                       )}
                     >
@@ -971,7 +971,7 @@ export function ComposerSeat({
                             onOpenSkillDetail(skill.name);
                             setMenu(null);
                           }}
-                          className="mr-1 rounded p-0.5 text-slate-600 transition hover:text-slate-200"
+                          className="mr-1 rounded p-0.5 text-slate-600 transition-colors hover:text-slate-200"
                         >
                           <ChevronRight className="h-3 w-3" />
                         </button>
@@ -987,7 +987,7 @@ export function ComposerSeat({
                     data-menu-index={index}
                     onClick={() => onPickFile(file.path)}
                     className={cn(
-                      "flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-[var(--surface-hover)]",
+                      "flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-[var(--surface-hover)]",
                       index === menuIndex && "bg-[var(--surface-active)]",
                     )}
                   >
@@ -1029,7 +1029,7 @@ export function ComposerSeat({
                   onClick={() => removeQueued(item.id)}
                   aria-label={t("chat.removeQueued")}
                   title={t("chat.removeQueued")}
-                  className="rounded p-0.5 text-slate-600 transition hover:text-slate-300"
+                  className="rounded p-0.5 text-slate-600 transition-colors hover:text-slate-300"
                 >
                   <X className="h-2.5 w-2.5" />
                 </button>
@@ -1246,7 +1246,7 @@ export function ComposerSeat({
                 aria-label={t("chat.addContext.title")}
                 aria-expanded={addContextOpen}
                 className={cn(
-                  "flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg transition",
+                  "flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors",
                   addContextOpen
                     ? "bg-[var(--surface-active)] text-slate-100"
                     : "text-slate-500 hover:bg-[var(--surface-active)] hover:text-slate-200",
@@ -1257,7 +1257,7 @@ export function ComposerSeat({
               {addContextOpen ? (
                 <div
                   data-testid="composer-add-context-menu"
-                  className="absolute bottom-full left-0 z-40 mb-2 w-44 rounded-xl border border-line-strong bg-[var(--surface-raised)] p-1.5 shadow-[0_12px_36px_-12px_rgba(0,0,0,0.28)] backdrop-blur"
+                  className="absolute bottom-full left-0 z-40 mb-2 w-44 rounded-xl border border-line-strong bg-[var(--surface-raised)] p-1.5 shadow-[0_12px_36px_-12px_rgba(0,0,0,0.28)]"
                 >
                   <div className="px-2.5 pb-1 pt-1 text-micro text-slate-500">
                     {t("chat.addContext.title")}
@@ -1744,7 +1744,7 @@ export function ComposerSeat({
                 hasConversation ? `${usedPct.toFixed(1)}%` : "—"
               }`}
               aria-label={t("chat.contextTitle")}
-              className="hidden shrink-0 items-center rounded p-0.5 transition hover:bg-[var(--surface-active)] sm:inline-flex"
+              className="hidden shrink-0 items-center rounded p-0.5 transition-colors hover:bg-[var(--surface-active)] sm:inline-flex"
             >
               <ContextRing pct={hasConversation ? usedPct : 0} size={12} />
             </button>
@@ -1768,7 +1768,7 @@ export function ComposerSeat({
                       onClick={() => void onInterject()}
                       title={t("chat.interjectHint")}
                       aria-label={t("chat.interjectAction")}
-                      className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-line text-slate-400 transition hover:border-line-strong hover:bg-[var(--surface-hover)] hover:text-slate-100 active:scale-95"
+                      className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-line text-slate-400 transition-colors hover:border-line-strong hover:bg-[var(--surface-hover)] hover:text-slate-100 active:scale-95"
                     >
                       <MessageSquarePlus className="h-3.5 w-3.5" />
                     </button>

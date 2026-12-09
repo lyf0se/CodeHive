@@ -54,7 +54,7 @@ export function WorkspaceSwitcher({
         aria-label={t("topbar.workspaceMenu")}
         onClick={() => setOpen((value) => !value)}
         className={cn(
-          "flex max-w-[240px] cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 text-ui font-medium text-slate-200 outline-none transition",
+          "flex max-w-[240px] cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 text-ui font-medium text-slate-200 outline-none transition-colors",
           open
             ? "border-accent/45 bg-[var(--surface-hover)]"
             : "border-transparent hover:border-line hover:bg-[var(--surface-hover)]",
@@ -66,7 +66,7 @@ export function WorkspaceSwitcher({
         </span>
         <ChevronDown
           className={cn(
-            "h-3 w-3 shrink-0 text-slate-500 transition",
+            "h-3 w-3 shrink-0 text-slate-500 transition-colors",
             open && "rotate-180",
           )}
         />
@@ -118,7 +118,7 @@ export function WorkspaceSwitcher({
                   aria-checked={active}
                   onClick={() => pick(workspace)}
                   className={cn(
-                    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-micro transition",
+                    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-micro transition-colors",
                     active
                       ? "bg-[var(--surface-active)] text-slate-100"
                       : "text-slate-400 hover:bg-[var(--surface-hover)] hover:text-slate-200",
@@ -145,7 +145,7 @@ export function WorkspaceSwitcher({
                 setOpen(false);
                 navigate("/workspaces");
               }}
-              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-micro text-slate-400 transition hover:bg-[var(--surface-hover)] hover:text-slate-200"
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-micro text-slate-400 transition-colors hover:bg-[var(--surface-hover)] hover:text-slate-200"
             >
               <Settings2 className="h-3.5 w-3.5 shrink-0" />
               {t("ws.manage")}

@@ -17,7 +17,7 @@ type Size = "sm" | "md" | "icon";
  */
 const variants: Record<Variant, string> = {
   primary:
-    "bg-[var(--accent-solid)] text-white hover:bg-[var(--accent-solid-hover)] border border-transparent font-semibold",
+    "bg-[var(--accent-solid)] text-white hover:bg-[var(--accent-solid-hover)] border border-transparent font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]",
   secondary:
     "bg-[var(--surface-raised)] text-slate-200 border border-line hover:border-line-strong hover:bg-[var(--surface-hover)]",
   ghost: "text-slate-400 hover:text-slate-100 hover:bg-[var(--surface-hover)]",
@@ -40,7 +40,7 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 /**
  * 统一动作按钮：过渡只驱动颜色与 transform（不写 transition-all），
- * 按压回弹用 transform，焦点环只出现在键盘导航时。
+ * 按压回弹用 transform，焦点环由基础层的 :focus-visible 统一提供。
  */
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
   ({ className, variant = "secondary", size = "md", loading, children, disabled, ...props }, ref) => (
@@ -48,7 +48,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
       ref={ref}
       disabled={disabled || loading}
       className={cn(
-        "inline-flex cursor-pointer items-center justify-center whitespace-nowrap transition-[color,background-color,border-color,transform,filter] duration-150 outline-none active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-45 disabled:active:scale-100",
+        "pressable inline-flex cursor-pointer items-center justify-center whitespace-nowrap outline-none disabled:cursor-not-allowed disabled:opacity-45",
         variants[variant],
         sizes[size],
         className,

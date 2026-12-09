@@ -64,7 +64,7 @@ function Row({
     <button
       type="button"
       onClick={onClick}
-      className="group flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-[var(--surface-hover)]"
+      className="group flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)]"
     >
       <span className={cn("mt-1 h-1.5 w-1.5 shrink-0 rounded-full", tone)} />
       <span className="min-w-0 flex-1">
@@ -75,7 +75,7 @@ function Row({
           {meta}
         </span>
       </span>
-      <ChevronRight className="mt-1 h-3 w-3 shrink-0 text-slate-700 transition group-hover:text-accent" />
+      <ChevronRight className="mt-1 h-3 w-3 shrink-0 text-slate-700 transition-colors group-hover:text-accent" />
     </button>
   );
 }
@@ -151,7 +151,7 @@ export function AttentionInbox({ workspaceId }: { workspaceId?: string }) {
         aria-expanded={open}
         aria-haspopup="dialog"
         className={cn(
-          "relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition hover:bg-[var(--surface-active)] hover:text-slate-100",
+          "relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-[var(--surface-active)] hover:text-slate-100",
           open && "bg-accent/12 text-accent-soft",
         )}
       >
@@ -179,13 +179,13 @@ export function AttentionInbox({ workspaceId }: { workspaceId?: string }) {
               type="button"
               onClick={() => setOpen(false)}
               aria-label={t("common.close")}
-              className="ml-auto rounded p-0.5 text-slate-600 transition hover:text-slate-200"
+              className="ml-auto rounded p-0.5 text-slate-600 transition-colors hover:text-slate-200"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="scroll-list min-h-0 flex-1">
             {total === 0 ? (
               <div className="flex flex-col items-center gap-1.5 px-4 py-8 text-center">
                 <CheckCircle2 className="h-5 w-5 text-mint" />

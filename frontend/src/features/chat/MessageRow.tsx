@@ -280,7 +280,7 @@ const ThinkingStepRow = memo(function ThinkingStepRow({
         type="button"
         onClick={onToggle}
         aria-expanded={expanded}
-        className="group/think inline-flex max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-meta text-slate-500 transition hover:bg-[var(--surface-hover)] hover:text-slate-300"
+        className="group/think inline-flex max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-meta text-slate-500 transition-colors hover:bg-[var(--surface-hover)] hover:text-slate-300"
       >
         <Brain
           className={cn(
@@ -442,7 +442,7 @@ export const MessageRow = memo(function MessageRow({
       type="button"
       disabled={restoringCheckpointId === resolvedTurnCheckpointId}
       onClick={() => void handleRestore(resolvedTurnCheckpointId!)}
-      className="inline-flex items-center gap-1 rounded border border-rose/35 bg-rose/10 px-2 py-0.5 font-mono text-micro text-rose transition hover:bg-rose/20 disabled:opacity-50"
+      className="inline-flex items-center gap-1 rounded border border-rose/35 bg-rose/10 px-2 py-0.5 font-mono text-micro text-rose transition-colors hover:bg-rose/20 disabled:opacity-50"
       title={t("chat.undoTurnChanges")}
     >
       <Undo2 className="h-2.5 w-2.5" />
@@ -661,14 +661,14 @@ export const MessageRow = memo(function MessageRow({
                     type="button"
                     data-testid="message-attachment-img-btn"
                     onClick={() => setPreviewImg({ src: imgSrc, name: att.name })}
-                    className="group/img relative overflow-hidden rounded-xl border border-line/80 bg-[var(--surface-raised)] shadow-[0_1px_3px_rgba(15,23,42,0.06)] transition hover:border-accent/50"
+                    className="group/img relative overflow-hidden rounded-xl border border-line/80 bg-[var(--surface-raised)] shadow-[0_1px_3px_rgba(15,23,42,0.06)] transition-colors hover:border-accent/50"
                     title={att.name}
                   >
                     <img
                       data-testid="message-attachment-img"
                       src={imgSrc}
                       alt={att.name}
-                      className="block max-h-36 max-w-[180px] object-cover transition group-hover/img:scale-[1.02]"
+                      className="block max-h-36 max-w-[180px] object-cover transition-colors group-hover/img:scale-[1.02]"
                     />
                   </button>
                 );
@@ -711,7 +711,7 @@ export const MessageRow = memo(function MessageRow({
                 }}
                 title={userCopied ? t("chat.copiedMessage") : t("chat.copyMessage")}
                 aria-label={t("chat.copyMessage")}
-                className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-slate-500 transition hover:bg-[var(--surface-active)] hover:text-slate-100"
+                className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-slate-500 transition-colors hover:bg-[var(--surface-active)] hover:text-slate-100"
               >
                 {userCopied ? (
                   <Check className="h-3 w-3 text-mint" />
@@ -726,7 +726,7 @@ export const MessageRow = memo(function MessageRow({
                 onClick={onRewind}
                 title={t("chat.rewindToHere")}
                 aria-label={t("chat.rewindToHere")}
-                className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-slate-500 transition hover:bg-[var(--surface-active)] hover:text-slate-100"
+                className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-slate-500 transition-colors hover:bg-[var(--surface-active)] hover:text-slate-100"
               >
                 <Undo2 className="h-3 w-3" />
               </button>
@@ -737,7 +737,7 @@ export const MessageRow = memo(function MessageRow({
                 onClick={onEdit}
                 title={t("chat.editMessage")}
                 aria-label={t("chat.editMessage")}
-                className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-slate-500 transition hover:bg-[var(--surface-active)] hover:text-slate-100"
+                className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-slate-500 transition-colors hover:bg-[var(--surface-active)] hover:text-slate-100"
               >
                 <Pencil className="h-3 w-3" />
               </button>
@@ -756,7 +756,7 @@ export const MessageRow = memo(function MessageRow({
               data-testid="image-lightbox-close"
               aria-label={t("chat.imagePreviewClose")}
               onClick={() => setPreviewImg(null)}
-              className="absolute right-5 top-5 flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white transition hover:bg-white/20"
+              className="absolute right-5 top-5 flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20"
             >
               <X className="h-5 w-5" />
             </button>
@@ -800,7 +800,7 @@ export const MessageRow = memo(function MessageRow({
 
                 onClick={() => onOpenRun(message.agentRunId!)}
 
-                className="ml-auto inline-flex items-center gap-0.5 text-micro text-slate-500 transition hover:text-accent-soft"
+                className="ml-auto inline-flex items-center gap-0.5 text-micro text-slate-500 transition-colors hover:text-accent-soft"
 
               >
 
@@ -826,7 +826,7 @@ export const MessageRow = memo(function MessageRow({
               onClick={toggleProcess}
               aria-expanded={isProcessOpen}
               aria-label={t("chat.toggleSteps")}
-              className="group/proc inline-flex max-w-full items-center gap-1.5 rounded-md py-0.5 pr-1.5 text-left text-meta text-slate-500 transition hover:text-slate-200"
+              className="group/proc inline-flex max-w-full items-center gap-1.5 rounded-md py-0.5 pr-1.5 text-left text-meta text-slate-500 transition-colors hover:text-slate-200"
             >
               {processData.isRunning ? (
                 <Loader2 className="h-3 w-3 shrink-0 animate-spin text-accent" />
@@ -938,7 +938,7 @@ export const MessageRow = memo(function MessageRow({
                         onClick={toggleToolDetail}
                         aria-expanded={detailExpanded}
                         className={cn(
-                          "group/tool flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition",
+                          "group/tool flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors",
                           isError
                             ? "bg-rose/[0.06] hover:bg-rose/[0.1]"
                             : isRunning
@@ -1015,7 +1015,7 @@ export const MessageRow = memo(function MessageRow({
                               <button
                                 type="button"
                                 onClick={() => onOpenFile(stepPath)}
-                                className="inline-flex max-w-[260px] truncate rounded border border-line bg-ink-900 px-1.5 py-0.5 text-slate-300 transition hover:border-accent/40 hover:text-accent-soft"
+                                className="inline-flex max-w-[260px] truncate rounded border border-line bg-ink-900 px-1.5 py-0.5 text-slate-300 transition-colors hover:border-accent/40 hover:text-accent-soft"
                               >
                                 打开 {stepPath}
                               </button>
@@ -1050,7 +1050,7 @@ export const MessageRow = memo(function MessageRow({
                                 <button
                                   type="button"
                                   onClick={() => toggleStepDiff(step.id)}
-                                  className="inline-flex items-center gap-1 rounded border border-line bg-ink-900 px-1.5 py-0.5 font-mono text-micro text-slate-300 transition hover:border-accent/40 hover:text-accent-soft"
+                                  className="inline-flex items-center gap-1 rounded border border-line bg-ink-900 px-1.5 py-0.5 font-mono text-micro text-slate-300 transition-colors hover:border-accent/40 hover:text-accent-soft"
                                 >
                                   <FileDiff className="h-3 w-3 text-accent-soft" />
                                   <span>{diffOpenSteps.has(step.id) ? "收起改动" : "查看内联改动"}</span>
@@ -1061,7 +1061,7 @@ export const MessageRow = memo(function MessageRow({
                                   type="button"
                                   disabled={restoringCheckpointId === step.checkpoint_id}
                                   onClick={() => void handleRestore(step.checkpoint_id!)}
-                                  className="inline-flex items-center gap-1 rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-micro text-accent-soft transition hover:bg-accent/20 disabled:opacity-50"
+                                  className="inline-flex items-center gap-1 rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-micro text-accent-soft transition-colors hover:bg-accent/20 disabled:opacity-50"
                                   title="一键将工作区文件回滚至该步骤执行前的快照"
                                 >
                                   <Undo2 className="h-2.5 w-2.5" />
@@ -1276,7 +1276,7 @@ export const MessageRow = memo(function MessageRow({
 
                   onClick={() => onProceedPlan(message.content)}
 
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-meta font-semibold text-white transition hover:bg-accent-soft active:scale-[0.98]"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-meta font-semibold text-white transition-colors hover:bg-accent-soft active:scale-[0.98]"
 
                 >
 
@@ -1312,7 +1312,7 @@ export const MessageRow = memo(function MessageRow({
 
                 title={t("chat.sources")}
 
-                className="inline-flex max-w-full items-center gap-1 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-micro text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
+                className="inline-flex max-w-full items-center gap-1 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-micro text-slate-500 transition-colors hover:border-accent/30 hover:text-accent-soft"
 
               >
 
@@ -1374,7 +1374,7 @@ export const MessageRow = memo(function MessageRow({
                   data-testid="turn-changes-toggle"
                   data-expanded={changesOpen}
                   onClick={() => setChangesOpen((open) => !open)}
-                  className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-meta font-medium text-slate-200 transition hover:text-slate-50"
+                  className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-meta font-medium text-slate-200 transition-colors hover:text-slate-50"
                 >
                   <span className="truncate">
                     {t("chat.turnChangesCount", { count: changedFiles.length })}
@@ -1408,7 +1408,7 @@ export const MessageRow = memo(function MessageRow({
                           ? t("chat.openRunDiff")
                           : t("chat.openDiff")
                       }
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-[var(--surface-raised)] px-2.5 py-1 text-micro font-medium text-slate-200 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition hover:border-line-strong hover:bg-[var(--surface-hover)]"
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-[var(--surface-raised)] px-2.5 py-1 text-micro font-medium text-slate-200 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-colors hover:border-line-strong hover:bg-[var(--surface-hover)]"
                     >
                       <FileDiff className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                       <span>{t("chat.reviewChanges")}</span>
@@ -1436,7 +1436,7 @@ export const MessageRow = memo(function MessageRow({
                             ? t("chat.openRunDiff")
                             : t("chat.openDiff")
                         }
-                        className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left transition hover:bg-[var(--surface-hover)] disabled:cursor-default disabled:hover:bg-transparent"
+                        className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)] disabled:cursor-default disabled:hover:bg-transparent"
                       >
                         <FileCode2
                           className={cn(
@@ -1578,7 +1578,7 @@ export const MessageRow = memo(function MessageRow({
           <button
             type="button"
             onClick={onRegenerate}
-            className="mt-2 inline-flex items-center gap-1 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 text-micro text-slate-500 transition hover:border-accent/30 hover:text-accent-soft"
+            className="mt-2 inline-flex items-center gap-1 rounded border border-line bg-[var(--surface-sunken)] px-1.5 py-0.5 text-micro text-slate-500 transition-colors hover:border-accent/30 hover:text-accent-soft"
           >
             <RefreshCw className="h-2.5 w-2.5" />
             {t("chat.regenerate")}

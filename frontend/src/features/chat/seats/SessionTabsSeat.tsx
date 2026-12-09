@@ -44,7 +44,7 @@ export function SessionTabsSeat({
           <div
             key={tab.id}
             className={cn(
-              "group relative flex max-w-[175px] shrink-0 items-center border-r border-line px-2.5 text-meta transition",
+              "group relative flex max-w-[175px] shrink-0 items-center border-r border-line px-2.5 text-meta transition-colors",
               active
                 ? "bg-accent/[0.08] font-medium text-accent-soft"
                 : "text-slate-500 hover:bg-[var(--surface-hover)] hover:text-slate-300",
@@ -77,7 +77,7 @@ export function SessionTabsSeat({
               title={t("chat.tabClose")}
               aria-label={t("chat.tabClose")}
               className={cn(
-                "ml-0.5 shrink-0 rounded p-0.5 text-slate-600 opacity-0 transition hover:text-slate-200 group-hover:opacity-100 disabled:opacity-30",
+                "ml-0.5 shrink-0 rounded p-0.5 text-slate-600 opacity-0 transition-colors hover:text-slate-200 group-hover:opacity-100 disabled:opacity-30",
                 active && "opacity-100",
               )}
             >
@@ -91,7 +91,7 @@ export function SessionTabsSeat({
         onClick={onNewSession}
         title={t("chat.newSession")}
         aria-label={t("chat.newSession")}
-        className="flex w-8 shrink-0 items-center justify-center text-slate-600 transition hover:text-slate-200"
+        className="flex w-8 shrink-0 items-center justify-center text-slate-600 transition-colors hover:text-slate-200"
       >
         <Plus className="h-3.5 w-3.5" />
       </button>

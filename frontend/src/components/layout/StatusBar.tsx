@@ -54,7 +54,7 @@ export function StatusBar({
     );
 
   return (
-    <footer className="flex h-6 shrink-0 items-center justify-between gap-3 border-t border-line bg-ink-900 px-3 text-micro text-slate-500 select-none">
+    <footer className="flex h-6 shrink-0 items-center justify-between gap-3 border-t border-line bg-[var(--surface-panel)] px-3 text-micro text-slate-500 select-none shadow-[inset_0_1px_0_0_var(--surface-highlight)]">
       <div className="flex min-w-0 items-center gap-1">
         <span className="inline-flex items-center gap-1.5 px-1.5 text-slate-400">
           <span

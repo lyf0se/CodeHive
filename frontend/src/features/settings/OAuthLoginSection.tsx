@@ -600,7 +600,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
               type="button"
               data-testid="oauth-copy-code-btn"
               onClick={() => void copyToClipboard(device.start.user_code)}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-line bg-[var(--surface-hover)] px-2 py-1 text-micro text-slate-300 transition hover:border-accent/40 hover:text-accent"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-line bg-[var(--surface-hover)] px-2 py-1 text-micro text-slate-300 transition-colors hover:border-accent/40 hover:text-accent"
             >
               <Copy className="h-3 w-3" />
               {t("common.copy")}
@@ -614,7 +614,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
               type="button"
               data-testid="oauth-copy-uri-btn"
               onClick={() => void copyToClipboard(device.start.verification_uri)}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-line bg-[var(--surface-hover)] px-2 py-0.5 text-micro text-slate-300 transition hover:border-accent/40 hover:text-accent"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-line bg-[var(--surface-hover)] px-2 py-0.5 text-micro text-slate-300 transition-colors hover:border-accent/40 hover:text-accent"
             >
               <Copy className="h-2.5 w-2.5" />
               {t("common.copy")}
@@ -625,7 +625,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
                 href={verificationUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-meta font-medium text-accent transition hover:text-accent-soft"
+                className="inline-flex items-center gap-1 text-meta font-medium text-accent transition-colors hover:text-accent-soft"
               >
                 {t("ai.oauthVerificationLink")}
                 <ExternalLink className="h-3 w-3" />
@@ -773,7 +773,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
               href={authorizeUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-meta font-medium text-accent transition hover:text-accent-soft"
+              className="inline-flex items-center gap-1 text-meta font-medium text-accent transition-colors hover:text-accent-soft"
             >
               {t("ai.oauthPkceOpenAuthorize")}
               <ExternalLink className="h-3 w-3" />
@@ -932,7 +932,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
             onClick={() => void statusQuery.refetch()}
             title={t("common.refresh")}
             aria-label={t("common.refresh")}
-            className="cursor-pointer rounded p-0.5 text-slate-500 transition hover:text-accent"
+            className="cursor-pointer rounded p-0.5 text-slate-500 transition-colors hover:text-accent"
           >
             <RefreshCw className={cn("h-3 w-3", statusQuery.isFetching && "animate-spin")} />
           </button>
@@ -1029,7 +1029,7 @@ export function OAuthLoginSection({ preferredProvider }: { preferredProvider?: s
                 }
                 onClick={() => selectProvider(provider)}
                 className={cn(
-                  "flex cursor-pointer flex-col items-start gap-1 rounded-lg border px-3 py-2 text-left transition",
+                  "flex cursor-pointer flex-col items-start gap-1 rounded-lg border px-3 py-2 text-left transition-colors",
                   active
                     ? "border-accent/55 bg-accent/12 text-slate-100"
                     : "border-line bg-[var(--surface-sunken)] text-slate-300 hover:border-line-strong hover:bg-[var(--surface-hover)]",

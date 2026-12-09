@@ -31,14 +31,57 @@ export function resolveTheme(mode: ThemeMode): ResolvedTheme {
   return mode === "system" ? systemTheme() : mode;
 }
 
-export function applyTheme(theme: ResolvedTheme) {
-  if (typeof document === "undefined") return;
-  const root = document.documentElement;
+/**
+ * 切换主题时不能让全页元素各自跑颜色过渡：几百个 transition-colors 同时开始，
+ * 主线程要连续多帧做样式重算，切换会明显卡一下。
+ *
+ * 这里有两条路径：
+ *  - 支持 View Transition 的浏览器：整页旧态截图与新态做一次合成层交叉淡入，
+ *    过渡由 GPU 完成，页面本身只重算一次样式；
+ *  - 其余情况：先给根节点打上 data-theme-switching（CSS 里关掉所有过渡），
+ *    切换完成后的下一帧再撤掉，切换就是一次瞬时重绘。
+ */
+function commitTheme(root: HTMLElement, theme: ResolvedTheme) {
   root.dataset.theme = theme;
   root.style.colorScheme = theme;
   document
     .querySelector('meta[name="theme-color"]')
     ?.setAttribute("content", theme === "dark" ? "#090c12" : "#ffffff");
+}
+
+export function applyTheme(theme: ResolvedTheme) {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  const changed = root.dataset.theme !== theme;
+  if (!changed) {
+    commitTheme(root, theme);
+    return;
+  }
+
+  const reduced =
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const doc = document as Document & {
+    startViewTransition?: (callback: () => void) => { finished: Promise<void> };
+  };
+
+  if (!reduced && typeof doc.startViewTransition === "function") {
+    try {
+      doc.startViewTransition(() => commitTheme(root, theme));
+      return;
+    } catch {
+      // 个别环境（无头浏览器、被策略禁用）会抛错，退回瞬时切换。
+    }
+  }
+
+  root.dataset.themeSwitching = "true";
+  commitTheme(root, theme);
+  // 两帧后再撤：等浏览器完成这次无过渡的重绘，避免撤掉时把过渡补回来。
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => {
+      delete root.dataset.themeSwitching;
+    });
+  });
 }
 
 interface ThemeState {

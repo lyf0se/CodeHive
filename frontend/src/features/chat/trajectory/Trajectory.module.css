@@ -12,6 +12,11 @@
   font-family: var(--font-sans);
 }
 
+/*
+ * 全屏遮罩：底色已有 72% 不透明度，4px 模糊在视觉上几乎看不出差别，
+ * 却要让浏览器对整个视口做一次模糊合成（内容滚动或动画时每帧都要重算）。
+ * 去掉模糊，只保留压暗。
+ */
 .fullscreenBackdrop {
   position: fixed;
   inset: 0;
@@ -19,7 +24,6 @@
   display: flex;
   padding: 16px;
   background: rgba(6, 8, 12, 0.72);
-  backdrop-filter: blur(4px);
 }
 
 .fullscreenFrame {

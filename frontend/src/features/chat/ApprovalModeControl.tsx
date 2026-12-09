@@ -106,7 +106,7 @@ export function ApprovalModeControl({
                 role="menuitemradio"
                 aria-checked={selected}
                 onClick={() => choose(item.value)}
-                className="flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--surface-hover)]"
+                className="flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)]"
               >
                 <Meta className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500" />
                 <span className="min-w-0 flex-1">

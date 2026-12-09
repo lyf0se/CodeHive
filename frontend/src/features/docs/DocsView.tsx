@@ -67,7 +67,7 @@ export function DocsView({ workspaceId }: { workspaceId: string }) {
             key={item.path}
             type="button"
             onClick={() => open(item.path)}
-            className="group mb-0.5 flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left transition hover:bg-[var(--surface-hover)]"
+            className="group mb-0.5 flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)]"
           >
             <FileText className="h-3.5 w-3.5 shrink-0 text-slate-500" />
             <span className="min-w-0 flex-1">

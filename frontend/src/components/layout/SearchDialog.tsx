@@ -85,7 +85,7 @@ export function SearchDialog({
                 );
                 onOpenChange(false);
               }}
-              className="group w-full rounded-lg border border-transparent px-3 py-2.5 text-left transition hover:border-line hover:bg-[var(--surface-hover)]"
+              className="group w-full rounded-lg border border-transparent px-3 py-2.5 text-left transition-colors hover:border-line hover:bg-[var(--surface-hover)]"
             >
               <div className="flex items-center gap-2">
                 <span className="truncate font-mono text-meta text-accent-soft">
@@ -99,7 +99,7 @@ export function SearchDialog({
                 <span className="ml-auto shrink-0 font-mono text-micro text-slate-600">
                   {hit.score.toFixed(3)}
                 </span>
-                <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-600 transition group-hover:translate-x-0.5 group-hover:text-accent" />
+                <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-600 transition-colors group-hover:translate-x-0.5 group-hover:text-accent" />
               </div>
               <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-meta leading-relaxed text-slate-500">
                 {hit.preview}

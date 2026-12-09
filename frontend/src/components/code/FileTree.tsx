@@ -179,24 +179,30 @@ function TreeEntry({
       <button
         onClick={() => (isDir ? setOpen((value) => !value) : onOpen(node.path))}
         className={cn(
-          "group relative flex w-full cursor-pointer items-center gap-1.5 py-[5px] pr-2 text-left text-ui transition-colors",
+          "group relative flex w-full cursor-pointer items-center gap-1.5 py-[5px] pr-2 text-left text-ui transition-colors duration-150 scroll-list-item",
           active
-            ? "bg-accent/[0.11] font-medium text-accent-soft"
+            ? "bg-[var(--surface-selected)] font-medium text-accent-soft"
             : "text-slate-400 hover:bg-[var(--surface-hover)] hover:text-slate-200",
         )}
         style={{ paddingLeft: `${8 + level * 13}px` }}
         title={node.path}
       >
-        {active ? (
-          <span
-            aria-hidden="true"
-            className="absolute inset-y-1 left-0 w-0.5 rounded-r-full bg-accent"
-          />
-        ) : null}
+        {/*
+          激活指示条：始终渲染，用 scaleY 做显隐过渡。
+          旧写法只在激活时挂载，指示条出现/消失是瞬间跳变；
+          transform 过渡走合成层，不触发布局。
+        */}
+        <span
+          aria-hidden="true"
+          className={cn(
+            "pointer-events-none absolute inset-y-1 left-0 w-0.5 origin-center rounded-r-full bg-accent transition-transform duration-150",
+            active ? "scale-y-100" : "scale-y-0",
+          )}
+        />
         {isDir ? (
           <ChevronRight
             className={cn(
-              "h-3 w-3 shrink-0 text-slate-500 transition-transform",
+              "h-3 w-3 shrink-0 text-slate-500 transition-transform duration-150",
               open && "rotate-90",
             )}
           />

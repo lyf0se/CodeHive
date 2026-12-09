@@ -212,7 +212,7 @@ export function InlineInteraction({
             key={option}
             type="button"
             onClick={() => void onResolve({ answer: option })}
-            className="w-full rounded-md border border-line bg-[var(--surface-sunken)] px-2 py-1.5 text-left text-meta text-slate-300 transition hover:border-accent/30 hover:text-slate-100"
+            className="w-full rounded-md border border-line bg-[var(--surface-sunken)] px-2 py-1.5 text-left text-meta text-slate-300 transition-colors hover:border-accent/30 hover:text-slate-100"
           >
             {option}
           </button>

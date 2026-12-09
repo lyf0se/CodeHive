@@ -60,8 +60,9 @@ export function SidePanel({
 
   return (
     <aside
-      className="flex min-h-0 shrink-0 flex-col overflow-hidden bg-ink-900"
-      style={{ width }}
+      // 侧栏用凹陷色：比顶栏（面板色）深一档、比导航轨（画布色）亮一档
+      className="flex min-h-0 shrink-0 flex-col overflow-hidden bg-[var(--surface-sunken)]"
+      style={{ width: "var(--side-w, 260px)" }}
     >
       <PaneHeader
         title={
@@ -103,7 +104,7 @@ export function SidePanel({
               onOpen={openFile}
             />
           ) : (
-            <div className="h-full overflow-y-auto py-1">
+            <div className="scroll-list h-full py-1">
               <FileTree workspaceId={workspaceId} activePath={activePath} onOpen={openFile} />
             </div>
           )
@@ -154,7 +155,7 @@ function SearchView({
           />
         </div>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto p-1">
+      <div className="scroll-list min-h-0 flex-1 p-1">
         {results.isFetching ? (
           <div className="flex items-center gap-2 px-2 py-3 text-micro text-slate-500">
             <Spinner className="h-3 w-3" /> {t("ex.retrieving")}
@@ -167,14 +168,14 @@ function SearchView({
             key={hit.chunk_id}
             type="button"
             onClick={() => onOpen(hit.path, hit.start_line)}
-            className="group mb-0.5 w-full rounded-md px-2 py-1.5 text-left transition hover:bg-[var(--surface-hover)]"
+            className="group mb-0.5 w-full rounded-md px-2 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)]"
           >
             <div className="flex items-center gap-1.5">
               <FileCode2 className="h-3 w-3 shrink-0 text-accent/60" />
               <span className="min-w-0 flex-1 truncate font-mono text-micro text-slate-300">
                 {hit.path}:{hit.start_line}
               </span>
-              <ChevronRight className="h-3 w-3 shrink-0 text-slate-500 opacity-0 transition group-hover:opacity-100" />
+              <ChevronRight className="h-3 w-3 shrink-0 text-slate-500 opacity-0 transition-colors group-hover:opacity-100" />
             </div>
             {hit.symbol_name ? (
               <div className="truncate font-mono text-micro text-slate-500">{hit.symbol_name}</div>
@@ -245,7 +246,7 @@ function ScmChangeRow({
         }
       }}
       title={t("scm.viewDiff")}
-      className="group mb-0.5 flex w-full cursor-pointer items-center gap-2 rounded-md py-1 pr-1.5 text-left transition hover:bg-[var(--surface-hover)]"
+      className="group mb-0.5 flex w-full cursor-pointer items-center gap-2 rounded-md py-1 pr-1.5 text-left transition-colors hover:bg-[var(--surface-hover)]"
       style={{ paddingLeft: `${6 + level * 12}px` }}
     >
       <span
@@ -283,7 +284,7 @@ function ScmChangeRow({
           onOpen(change.path);
         }}
         className={cn(
-          "shrink-0 rounded p-0.5 text-slate-500 opacity-0 transition hover:text-slate-200 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-0",
+          "shrink-0 rounded p-0.5 text-slate-500 opacity-0 transition-colors hover:text-slate-200 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-0",
           !additions && !deletions && "ml-auto",
         )}
       >
@@ -444,7 +445,7 @@ export function ScmView({
   const tree = buildChangeTree(data.changes);
 
   return (
-    <div className="h-full overflow-y-auto p-2">
+    <div className="scroll-list h-full p-2">
       <div className="flex items-center gap-1.5 px-1 pb-2 font-mono text-micro text-slate-400">
         <GitBranch className="h-3 w-3" />
         <span className="truncate">{data.branch || "—"}</span>
@@ -543,7 +544,7 @@ export function ScmView({
             onClick={() => setCreatingWorktree((value) => !value)}
             title={t("scm.worktreeNew")}
             aria-label={t("scm.worktreeNew")}
-            className="ml-auto rounded p-0.5 text-slate-500 transition hover:text-slate-200"
+            className="ml-auto rounded p-0.5 text-slate-500 transition-colors hover:text-slate-200"
           >
             <Plus className="h-3 w-3" />
           </button>
@@ -585,7 +586,7 @@ export function ScmView({
           worktrees.data.map((worktree: Worktree) => (
             <div
               key={worktree.path}
-              className="group flex items-start gap-1.5 rounded px-1 py-1 transition hover:bg-[var(--surface-hover)]"
+              className="group flex items-start gap-1.5 rounded px-1 py-1 transition-colors hover:bg-[var(--surface-hover)]"
             >
               <GitBranch className="mt-0.5 h-3 w-3 shrink-0 text-accent/60" />
               <div className="min-w-0 flex-1">
@@ -612,7 +613,7 @@ export function ScmView({
                   onClick={() => openWorktree.mutate(worktree)}
                   title={t("scm.worktreeOpen")}
                   aria-label={t("scm.worktreeOpen")}
-                  className="rounded p-0.5 text-slate-500 opacity-0 transition hover:text-accent-soft focus-visible:opacity-100 group-hover:opacity-100"
+                  className="rounded p-0.5 text-slate-500 opacity-0 transition-colors hover:text-accent-soft focus-visible:opacity-100 group-hover:opacity-100"
                 >
                   <FolderOpen className="h-3 w-3" />
                 </button>
@@ -622,7 +623,7 @@ export function ScmView({
                 onClick={() => void copyWorktreePath(worktree.path)}
                 title={t("scm.worktreeCopy")}
                 aria-label={t("scm.worktreeCopy")}
-                className="rounded p-0.5 text-slate-500 opacity-0 transition hover:text-slate-200 focus-visible:opacity-100 group-hover:opacity-100"
+                className="rounded p-0.5 text-slate-500 opacity-0 transition-colors hover:text-slate-200 focus-visible:opacity-100 group-hover:opacity-100"
               >
                 <Copy className="h-3 w-3" />
               </button>
@@ -641,7 +642,7 @@ export function ScmView({
                   }}
                   title={t("scm.worktreeRemove")}
                   aria-label={t("scm.worktreeRemove")}
-                  className="rounded p-0.5 text-slate-500 opacity-0 transition hover:text-rose focus-visible:opacity-100 group-hover:opacity-100"
+                  className="rounded p-0.5 text-slate-500 opacity-0 transition-colors hover:text-rose focus-visible:opacity-100 group-hover:opacity-100"
                 >
                   <Trash2 className="h-3 w-3" />
                 </button>

@@ -120,7 +120,7 @@ export function SandboxModeSection() {
                 if (!selected) switchMode.mutate(opt.mode);
               }}
               className={cn(
-                "flex cursor-pointer items-start gap-3 rounded-lg border p-3.5 text-left transition disabled:cursor-not-allowed disabled:opacity-60",
+                "flex cursor-pointer items-start gap-3 rounded-lg border p-3.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60",
                 selected
                   ? "border-accent/50 bg-accent/[0.09]"
                   : "border-line bg-[var(--surface-sunken)] hover:border-line-strong",
