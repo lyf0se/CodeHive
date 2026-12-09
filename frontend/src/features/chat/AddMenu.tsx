@@ -1,9 +1,9 @@
 import {
-  CircleDot,
+  ChevronsDownUp,
   Download,
   ListTodo,
-  Sparkles,
-  Target,
+  SquareCode,
+  Timer,
 } from "lucide-react";
 
 import { useEffect, useRef } from "react";
@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils";
 
 /**
  * 输入框「/」指令与技能菜单：
- * - 指令区保留常用对话指令（plan、goal、compact、export）
+ * - 指令区保留常用对话指令（goal、compact、plan、export）
  * - 技能区展示工作区及内置可用技能列表
  */
 export type AddMenuAction =
@@ -45,9 +45,9 @@ export const SLASH_GROUPS: AddMenuGroupDef[] = [
   {
     labelKey: "chat.add.group.commands",
     items: [
+      { id: "goal", labelKey: "chat.add.goal", hintKey: "chat.add.goalHint", icon: Timer },
+      { id: "compact", labelKey: "chat.add.compact", hintKey: "chat.add.compactHint", icon: ChevronsDownUp },
       { id: "plan", labelKey: "chat.add.plan", hintKey: "chat.add.planHint", icon: ListTodo },
-      { id: "goal", labelKey: "chat.add.goal", hintKey: "chat.add.goalHint", icon: Target },
-      { id: "compact", labelKey: "chat.add.compact", hintKey: "chat.add.compactHint", icon: CircleDot },
       { id: "export", labelKey: "chat.add.export", hintKey: "chat.add.exportHint", icon: Download },
     ],
   },
@@ -207,16 +207,13 @@ export function AddMenu({
     <div
       ref={panelRef}
       data-command-menu
-      className="absolute bottom-full left-0 z-40 mb-2 w-[26rem] max-w-[calc(100vw-2rem)] max-h-[min(60vh,28rem)] overflow-y-auto rounded-lg border border-line-strong bg-[var(--surface-raised)] shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)] backdrop-blur"
+      className="absolute bottom-full left-0 right-0 z-40 mb-2 max-h-[min(60vh,24rem)] overflow-y-auto rounded-xl border border-line-strong bg-[var(--surface-raised)] py-1.5 shadow-[0_12px_36px_-12px_rgba(0,0,0,0.28)] backdrop-blur"
     >
       {visibleGroups.map((group, groupIndex) => (
         <div
           key={group.labelKey}
-          className={cn("py-1.5", groupIndex > 0 && "border-t border-line/60")}
+          className={cn(groupIndex > 0 && "mt-1 border-t border-line/60 pt-1")}
         >
-          <div className="px-3 pb-1 pt-1 font-mono text-micro text-slate-500">
-            {t(group.labelKey)}
-          </div>
           {group.items.map((item) => {
             const Icon = item.icon;
             const currentIndex = globalIndexCounter++;
@@ -235,22 +232,19 @@ export function AddMenu({
                   }
                 }}
                 className={cn(
-                  "flex w-full items-center gap-2.5 px-3 py-1.5 text-left transition",
+                  "flex w-full cursor-pointer items-center gap-2.5 px-3 py-1.5 text-left transition-colors",
                   isSelected
-                    ? "bg-accent/12"
-                    : "hover:bg-[var(--surface-active)]",
+                    ? "bg-[var(--surface-active)]"
+                    : "hover:bg-[var(--surface-hover)]",
                 )}
               >
-                <Icon className={cn("h-3.5 w-3.5 shrink-0", isSelected ? "text-accent" : "text-slate-400")} />
-                <span className={cn("shrink-0 text-ui", isSelected ? "font-medium text-slate-100" : "text-slate-300")}>
-                  {t(item.labelKey)}
-                </span>
-                <span className="shrink-0 font-mono text-micro text-slate-500">
-                  /{COMMAND_NAMES[item.id]}
+                <Icon className={cn("h-4 w-4 shrink-0", isSelected ? "text-slate-100" : "text-slate-400")} />
+                <span className={cn("shrink-0 text-ui font-medium", isSelected ? "text-slate-100" : "text-slate-200")}>
+                  {COMMAND_NAMES[item.id]}
                 </span>
                 <span
                   title={t(item.hintKey)}
-                  className="ml-auto min-w-0 truncate pl-3 text-right text-micro text-slate-500"
+                  className="min-w-0 flex-1 truncate text-left text-meta text-slate-500"
                 >
                   {t(item.hintKey)}
                 </span>
@@ -261,10 +255,7 @@ export function AddMenu({
       ))}
 
       {scope === "slash" && matchedSkills.length && onSkill ? (
-        <div className={cn("py-1.5", visibleGroups.length > 0 && "border-t border-line/60")}>
-          <div className="px-3 pb-1 pt-1 font-mono text-micro text-slate-500">
-            {t("chat.skillMenu")}
-          </div>
+        <div className={cn(visibleGroups.length > 0 && "mt-1 border-t border-line/60 pt-1")}>
           {matchedSkills.map((skill) => {
             const currentIndex = globalIndexCounter++;
             const isSelected = scope === "slash" && currentIndex === selectedIndex;
@@ -280,19 +271,19 @@ export function AddMenu({
                   onClose();
                 }}
                 className={cn(
-                  "flex w-full items-center gap-2.5 px-3 py-1.5 text-left transition",
+                  "flex w-full cursor-pointer items-center gap-2.5 px-3 py-1.5 text-left transition-colors",
                   isSelected
-                    ? "bg-accent/12"
-                    : "hover:bg-[var(--surface-active)]",
+                    ? "bg-[var(--surface-active)]"
+                    : "hover:bg-[var(--surface-hover)]",
                 )}
               >
-                <Sparkles className={cn("h-3.5 w-3.5 shrink-0", isSelected ? "text-accent" : "text-slate-400")} />
-                <span className={cn("shrink-0 text-ui", isSelected ? "font-medium text-slate-100" : "text-slate-300")}>
-                  /{skill.name}
+                <SquareCode className={cn("h-4 w-4 shrink-0", isSelected ? "text-slate-100" : "text-slate-400")} />
+                <span className={cn("shrink-0 text-ui font-medium", isSelected ? "text-slate-100" : "text-slate-200")}>
+                  {skill.name}
                 </span>
                 <span
                   title={skill.description ?? ""}
-                  className="ml-auto min-w-0 truncate pl-3 text-right text-micro text-slate-500"
+                  className="min-w-0 flex-1 truncate text-left text-meta text-slate-500"
                 >
                   {skill.description ?? ""}
                 </span>

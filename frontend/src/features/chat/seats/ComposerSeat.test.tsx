@@ -843,9 +843,10 @@ describe("ComposerSeat", () => {
     const onAddImages = vi.fn();
     const onRemoveAttachment = vi.fn();
     const onSendPlain = vi.fn();
+    const onInsertCommand = vi.fn();
     const setMenu = vi.fn();
 
-    const { rerender, container } = render(
+    const { rerender } = render(
       <ComposerSeat
         input=""
         composerRef={{ current: null }}
@@ -864,7 +865,7 @@ describe("ComposerSeat", () => {
         menuOptions={[]}
         menuTotal={0}
         addMenuSkills={[]}
-        onInsertCommand={vi.fn()}
+        onInsertCommand={onInsertCommand}
         onPickSkill={vi.fn()}
         onPickFile={vi.fn()}
         onOpenSkillDetail={vi.fn()}
@@ -888,19 +889,37 @@ describe("ComposerSeat", () => {
 
     expect(screen.queryByTestId("composer-upload-image-btn")).toBeNull();
 
-    // 点击 + 号按钮应直接拉起文件选择器（不弹出菜单）
-    const addBtn = screen.getByRole("button", {
-      name: "上传图片（支持粘贴或拖拽 PNG/JPEG/WEBP/GIF）",
-    });
+    // 点击 + 号按钮应展开紧凑的「添加上下文」菜单
+    const addBtn = screen.getByRole("button", { name: "添加上下文" });
     expect(addBtn).toBeInTheDocument();
+    await user.click(addBtn);
 
+    const addMenu = screen.getByTestId("composer-add-context-menu");
+    expect(addMenu).toHaveTextContent("添加上下文");
+    expect(addMenu).toHaveTextContent("图片");
+    expect(addMenu).toHaveTextContent("提及文件");
+    expect(addMenu).toHaveTextContent("操作");
+
+    // 1) 点击「图片」触发资源管理器并关闭弹层
     const fileInput = screen.getByTestId("composer-image-input") as HTMLInputElement;
     const clickSpy = vi.spyOn(fileInput, "click").mockImplementation(() => {});
-    await user.click(addBtn);
+    await user.click(screen.getByRole("button", { name: "图片" }));
     expect(clickSpy).toHaveBeenCalledTimes(1);
     expect(setMenu).toHaveBeenCalledWith(null);
-    expect(container.querySelector("[data-command-menu]")).toBeNull();
+    expect(screen.queryByTestId("composer-add-context-menu")).toBeNull();
     clickSpy.mockRestore();
+
+    // 2) 再次打开点击「提及文件」插入 @ 文件引用
+    await user.click(addBtn);
+    await user.click(screen.getByRole("button", { name: "提及文件" }));
+    expect(onInsertCommand).toHaveBeenCalledWith("file");
+    expect(screen.queryByTestId("composer-add-context-menu")).toBeNull();
+
+    // 3) 再次打开点击「操作」切换到斜杠命令列表
+    await user.click(addBtn);
+    await user.click(screen.getByRole("button", { name: "操作" }));
+    expect(setMenu).toHaveBeenCalledWith({ kind: "command", query: "", scope: "slash" });
+    expect(screen.queryByTestId("composer-add-context-menu")).toBeNull();
 
     const pngFile = new File(["fake-png"], "demo.png", { type: "image/png" });
     await user.upload(fileInput, pngFile);

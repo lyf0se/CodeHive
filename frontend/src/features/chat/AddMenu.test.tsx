@@ -12,7 +12,7 @@ beforeEach(() => {
 });
 
 describe("AddMenu & 斜杠命令优化", () => {
-  it("斜杠菜单仅含 plan/goal/compact/export 与技能，且不含其他冗余项", () => {
+  it("斜杠菜单仅含 goal/compact/plan/export 与技能，且不含其他冗余项", () => {
     const slashItems = getVisibleMenuItems(
       "slash",
       "",
@@ -20,15 +20,15 @@ describe("AddMenu & 斜杠命令优化", () => {
       (key) => key,
     );
     expect(slashItems.map((item) => item.name)).toEqual([
-      "plan",
       "goal",
       "compact",
+      "plan",
       "export",
       "ui-ux-pro-max",
     ]);
   });
 
-  it("技能描述单行截断省略（truncate），并用 title 保留完整说明", async () => {
+  it("指令与技能行不带前导斜杠、单行左对齐省略（truncate），并用 title 保留完整说明", async () => {
     const user = userEvent.setup();
     const longDesc =
       "UI/UX design intelligence for web and mobile. Searchable local database with 50+ styles, 161 color palettes.";
@@ -53,12 +53,17 @@ describe("AddMenu & 斜杠命令优化", () => {
     expect(screen.queryByText("/permission")).toBeNull();
     expect(screen.queryByText("/model")).toBeNull();
     expect(screen.queryByText("/context")).toBeNull();
+    expect(screen.queryByText("/goal")).toBeNull();
+    expect(screen.queryByText("/ui-ux-pro-max")).toBeNull();
+
+    expect(screen.getByText("goal")).toBeInTheDocument();
+    expect(screen.getByText("ui-ux-pro-max")).toBeInTheDocument();
 
     const descEl = screen.getByText(longDesc);
-    expect(descEl).toHaveClass("truncate");
+    expect(descEl).toHaveClass("truncate", "text-left");
     expect(descEl).toHaveAttribute("title", longDesc);
 
-    await user.click(screen.getByRole("button", { name: /\/ui-ux-pro-max/ }));
+    await user.click(screen.getByRole("button", { name: /ui-ux-pro-max/ }));
     expect(onSkill).toHaveBeenCalledWith("ui-ux-pro-max");
     expect(onClose).toHaveBeenCalledTimes(1);
   });

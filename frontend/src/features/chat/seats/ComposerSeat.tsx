@@ -13,6 +13,7 @@ import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   ArrowUp,
+  AtSign,
   Check,
   ChevronDown,
   ChevronRight,
@@ -23,10 +24,12 @@ import {
   Loader2,
   Lock,
   MessageSquarePlus,
+  Paperclip,
   Plus,
   Search,
   Sparkles,
   Square,
+  SquareSlash,
   X,
 } from "lucide-react";
 
@@ -252,7 +255,9 @@ export function ComposerSeat({
   } | null>(null);
   const [thinkingOverrides, setThinkingOverrides] = useState<Record<string, ThinkingLevel>>({});
   const [dragOver, setDragOver] = useState(false);
+  const [addContextOpen, setAddContextOpen] = useState(false);
   const [previewAtt, setPreviewAtt] = useState<{ src: string; name: string } | null>(null);
+  const addContextRef = useRef<HTMLDivElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const modelPickerRef = useRef<HTMLDivElement | null>(null);
   const modelPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -748,6 +753,24 @@ export function ComposerSeat({
     return () => window.removeEventListener("keydown", onKey);
   }, [previewAtt]);
 
+  // 点击外部或按 Escape 时关闭「+」添加上下文弹层
+  useEffect(() => {
+    if (!addContextOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (addContextRef.current?.contains(event.target as Node)) return;
+      setAddContextOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setAddContextOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [addContextOpen]);
+
   const blockedByVision = attachments.length > 0 && supportsVision === false;
 
   const triggerUploadImage = () => {
@@ -1172,16 +1195,77 @@ export function ComposerSeat({
         </div>
         <div ref={modelPickerRef} className="relative mt-1.5 flex items-center justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => triggerUploadImage()}
-              disabled={!onAddImages}
-              title={t("chat.uploadImage")}
-              aria-label={t("chat.uploadImage")}
-              className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition hover:bg-[var(--surface-active)] hover:text-slate-200 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <Plus className="h-4 w-4" />
-            </button>
+            <div ref={addContextRef} className="relative">
+              <button
+                type="button"
+                data-testid="composer-add-context-trigger"
+                onClick={() => {
+                  setAddContextOpen((open) => {
+                    const next = !open;
+                    if (next) setMenu(null);
+                    return next;
+                  });
+                }}
+                title={t("chat.addContext.title")}
+                aria-label={t("chat.addContext.title")}
+                aria-expanded={addContextOpen}
+                className={cn(
+                  "flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg transition",
+                  addContextOpen
+                    ? "bg-[var(--surface-active)] text-slate-100"
+                    : "text-slate-500 hover:bg-[var(--surface-active)] hover:text-slate-200",
+                )}
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+              {addContextOpen ? (
+                <div
+                  data-testid="composer-add-context-menu"
+                  className="absolute bottom-full left-0 z-40 mb-2 w-44 rounded-xl border border-line-strong bg-[var(--surface-raised)] p-1.5 shadow-[0_12px_36px_-12px_rgba(0,0,0,0.28)] backdrop-blur"
+                >
+                  <div className="px-2.5 pb-1 pt-1 text-micro text-slate-500">
+                    {t("chat.addContext.title")}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!onAddImages}
+                    onClick={() => {
+                      setAddContextOpen(false);
+                      triggerUploadImage();
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-ui text-slate-200 transition-colors hover:bg-[var(--surface-active)] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Paperclip className="h-4 w-4 shrink-0 text-slate-400" />
+                    <span>{t("chat.addContext.image")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddContextOpen(false);
+                      onInsertCommand("file");
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-ui text-slate-200 transition-colors hover:bg-[var(--surface-active)] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <AtSign className="h-4 w-4 shrink-0 text-slate-400" />
+                    <span>{t("chat.addContext.mention")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-command-trigger
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      setAddContextOpen(false);
+                      setMenu({ kind: "command", query: "", scope: "slash" });
+                      composerRef.current?.focus();
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-ui text-slate-200 transition-colors hover:bg-[var(--surface-active)] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <SquareSlash className="h-4 w-4 shrink-0 text-slate-400" />
+                    <span>{t("chat.addContext.actions")}</span>
+                  </button>
+                </div>
+              ) : null}
+            </div>
             {onAddImages ? (
               <input
                 ref={imageInputRef}
