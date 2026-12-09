@@ -173,6 +173,16 @@ export function AiPanel({
       setPlanOpen((v) => !v);
       return;
     }
+    if (action === "remember") {
+      pickSkill("remember");
+      return;
+    }
+    if (action === "memory") {
+      setInput((prev) => stripLeadingSlash(prev));
+      setMenu(null);
+      void send("/memory");
+      return;
+    }
     if (action === "file") {
       // 保持 file 菜单开启并填充 @，不提前清空为 null
       onAddAction("file");

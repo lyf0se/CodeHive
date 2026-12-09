@@ -27,6 +27,7 @@ SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 RESERVED_BUILTIN_COMMANDS = frozenset(
     {"plan", "计划", "memory", "remember", "pkg", "reload", "skill"}
 )
+BUILTIN_SKILLS_DIR = Path(__file__).resolve().parent / "builtin"
 # SKILL.md 解析结果缓存：键为（路径, 来源, 内容摘要）。用内容摘要而非 mtime，
 # 因为 Windows 上同尺寸文件连续写入时 mtime+size 有约 60% 概率与上次相同。
 # Skill 实例全程只读（调用方从不改字段），可安全共享。
@@ -65,10 +66,10 @@ class Skill:
 
 
 def _skill_roots(workspace_root: Path) -> list[tuple[Path, str]]:
-    """项目级优先于用户级；同一级里 `.codehive` 优先于 `.agents`。
+    """四层优先级：工作区（project） > 用户（user） > 受信任扩展包 > 全局内置（builtin）。
 
     技能统一放在 `skills/<name>/SKILL.md`；AGENT.md 只用于约束模型的规则。
-    仓库级技能受信任门控制（审计发现 9）：deny 时只加载用户 home 下的技能；
+    仓库级技能受信任门控制（审计发现 9）：deny 时只加载用户 home 与系统内置技能；
     工作区被用户标记信任（.codehive/TRUSTED）后恢复加载。
     """
     from app.agent.extensions.packages import discover_package_skill_dirs
@@ -81,9 +82,10 @@ def _skill_roots(workspace_root: Path) -> list[tuple[Path, str]]:
         roots.append((workspace_root / ".agents" / "skills", "project"))
     roots.append((home / ".codehive" / "skills", "user"))
     roots.append((home / ".agents" / "skills", "user"))
-    # 已安装且受信任包内的技能作为补充来源放在末尾（同名不覆盖显式项目/用户技能）。
+    # 已安装且受信任包内的技能、系统全局内置技能作为补充来源放在末尾（同名不覆盖项目/用户技能）。
     for pkg_skill_dir, pkg_src in discover_package_skill_dirs(workspace_root):
         roots.append((pkg_skill_dir, pkg_src))
+    roots.append((BUILTIN_SKILLS_DIR, "builtin"))
     return roots
 
 

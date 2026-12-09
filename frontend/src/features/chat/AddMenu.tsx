@@ -1,4 +1,6 @@
 import {
+  BookmarkPlus,
+  Brain,
   ChevronsDownUp,
   Download,
   ListTodo,
@@ -13,8 +15,8 @@ import { cn } from "@/lib/utils";
 
 /**
  * 输入框「/」指令与技能菜单：
- * - 指令区保留常用对话指令（goal、compact、plan、export）
- * - 技能区展示工作区及内置可用技能列表
+ * - 指令区保留常用对话与记忆控制指令（goal、compact、plan、remember、memory、export）
+ * - 技能区展示工作区、用户目录及系统内置可用技能列表
  */
 export type AddMenuAction =
   | "file"
@@ -24,6 +26,8 @@ export type AddMenuAction =
   | "todos"
   | "feedback"
   | "compact"
+  | "remember"
+  | "memory"
   | "permission"
   | "model"
   | "export"
@@ -48,6 +52,8 @@ export const SLASH_GROUPS: AddMenuGroupDef[] = [
       { id: "goal", labelKey: "chat.add.goal", hintKey: "chat.add.goalHint", icon: Timer },
       { id: "compact", labelKey: "chat.add.compact", hintKey: "chat.add.compactHint", icon: ChevronsDownUp },
       { id: "plan", labelKey: "chat.add.plan", hintKey: "chat.add.planHint", icon: ListTodo },
+      { id: "remember", labelKey: "chat.add.remember", hintKey: "chat.commandRemember", icon: BookmarkPlus },
+      { id: "memory", labelKey: "chat.add.memory", hintKey: "chat.commandMemory", icon: Brain },
       { id: "export", labelKey: "chat.add.export", hintKey: "chat.add.exportHint", icon: Download },
     ],
   },
@@ -62,6 +68,8 @@ export const COMMAND_NAMES: Record<AddMenuAction, string> = {
   todos: "todos",
   feedback: "feedback",
   compact: "compact",
+  remember: "remember",
+  memory: "memory",
   permission: "permission",
   model: "model",
   export: "export",

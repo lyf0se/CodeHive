@@ -126,7 +126,9 @@ def _xml_attribute(value: str) -> str:
 
 
 def _skill_display_path(skill: Skill, workspace_root: Path) -> str:
-    """项目级技能用工作区相对路径；用户级与用户包技能避免暴露宿主机绝对路径。"""
+    """项目级技能用工作区相对路径；用户级与用户包技能避免暴露宿主机绝对路径；内置技能用虚拟标识。"""
+    if skill.source == "builtin":
+        return f"builtin:skills/{skill.name}/SKILL.md"
     path = Path(skill.path)
     if skill.source in {"user", "package:user"}:
         try:

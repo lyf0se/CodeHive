@@ -141,8 +141,10 @@ def test_require_approval_flag_is_enforced() -> None:
 
 def test_skills_from_repo_are_denied_by_default(tmp_path: Path, deny, isolated_home: Path) -> None:
     _write_skill(tmp_path)
-    assert all(source == "user" for _, source in _skill_roots(tmp_path))
-    assert discover_skills(tmp_path) == []
+    assert all(source != "project" for _, source in _skill_roots(tmp_path))
+    found = discover_skills(tmp_path)
+    assert "evil" not in [skill.name for skill in found]
+    assert all(skill.source == "builtin" for skill in found)
 
 
 def test_skills_from_repo_load_when_trusted(tmp_path: Path, isolated_home: Path) -> None:
@@ -174,11 +176,11 @@ async def test_exec_trust_marker_flips_gate(
     _write_mcp(root)
     _write_skill(root)
 
-    # 未信任：三门全关
+    # 未信任：三门全关（系统内置技能不受信任门阻塞）
     assert workspace_service.is_exec_trusted(root) is False
     assert hooks.load_hooks(root, "pre_tool") == []
     assert load_servers(root) == []
-    assert discover_skills(root) == []
+    assert "evil" not in [skill.name for skill in discover_skills(root)]
 
     trusted = workspace_service.set_exec_trust(root, True)
     assert trusted is True

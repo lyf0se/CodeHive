@@ -582,7 +582,7 @@ function SkillsSection({
   const queryClient = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
   const [view, setView] = useState<"gallery" | "detail" | "editor">("gallery");
-  const [sourceFilter, setSourceFilter] = useState<"all" | "project" | "user">("all");
+  const [sourceFilter, setSourceFilter] = useState<"all" | "project" | "user" | "builtin">("all");
   const [query, setQuery] = useState("");
   const [detailTab, setDetailTab] = useState<"preview" | "source">("preview");
   const [copiedPath, setCopiedPath] = useState(false);
@@ -724,6 +724,7 @@ function SkillsSection({
 
   const projectCount = skills.filter((item) => item.source === "project").length;
   const userCount = skills.filter((item) => item.source === "user").length;
+  const builtinCount = skills.filter((item) => item.source === "builtin").length;
   const q = query.trim().toLowerCase();
   const filteredSkills = skills.filter((skill) => {
     if (sourceFilter !== "all" && skill.source !== sourceFilter) return false;
@@ -987,6 +988,7 @@ function SkillsSection({
             { key: "all" as const, label: `全部 (${skills.length})` },
             { key: "project" as const, label: `项目 (${projectCount})` },
             { key: "user" as const, label: `用户 (${userCount})` },
+            { key: "builtin" as const, label: `内置 (${builtinCount})` },
           ].map((tab) => (
             <button
               key={tab.key}
@@ -1066,6 +1068,14 @@ function SkillsSection({
           {filteredSkills.map((skill) => {
             const desc = cleanSkillDesc(skill.description);
             const isProject = skill.source === "project";
+            const isBuiltin = skill.source === "builtin";
+            const sourceLabel = isProject
+              ? "项目"
+              : isBuiltin
+                ? "内置"
+                : skill.source === "user"
+                  ? "用户"
+                  : skill.source;
             return (
               <button
                 key={skill.name}
@@ -1086,7 +1096,7 @@ function SkillsSection({
                           : "border-line bg-[var(--surface-sunken)] text-slate-400",
                       )}
                     >
-                      {skill.source}
+                      {sourceLabel}
                     </span>
                   </div>
                   <p
@@ -1100,7 +1110,7 @@ function SkillsSection({
                 </div>
 
                 <div className="mt-3 flex items-center justify-between border-t border-line/60 pt-2.5 text-micro text-slate-500">
-                  <span>{isProject ? "项目可编辑" : "只读"}</span>
+                  <span>{isProject ? "项目可编辑" : isBuiltin ? "内置只读" : "只读"}</span>
                   <span className="inline-flex items-center gap-1 font-mono text-slate-400 transition-colors group-hover:text-accent-soft">
                     查看详情
                     <ArrowUpRight className="h-3 w-3 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />

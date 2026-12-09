@@ -297,3 +297,37 @@ def test_parse_frontmatter_fallback_handles_unquoted_colon_and_block_scalars() -
     fallback_meta = _parse_frontmatter_fallback(raw.splitlines()[1:-2])
     assert fallback_meta["description"] == "第一段：带英文冒号: 也能解析。 继续同一段。"
     assert fallback_meta["note"] == "含有: 未引号冒号"
+
+
+def test_builtin_skills_discover_globally_and_allow_project_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """任意空工作区都可发现全部 5 个系统内置技能，且同名项目级技能优先覆盖内置版本。"""
+    from app.core import security
+    from app.services.chat.prepare import _skill_display_path
+
+    monkeypatch.setattr(security, "is_repo_exec_config_trusted", lambda _root: True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "empty-home"))
+
+    ws_empty = tmp_path / "empty-ws"
+    ws_empty.mkdir()
+    builtin_found = {skill.name: skill for skill in discover_skills(ws_empty)}
+    expected_builtins = {
+        "code-review",
+        "impact-analysis",
+        "test-generation",
+        "systematic-debugging",
+        "git-summary",
+    }
+    assert expected_builtins.issubset(builtin_found.keys())
+    for name in expected_builtins:
+        assert builtin_found[name].source == "builtin"
+        assert _skill_display_path(builtin_found[name], ws_empty) == f"builtin:skills/{name}/SKILL.md"
+
+    # 同名项目技能覆盖内置技能（不重复出现）
+    _write_skill(ws_empty, "code-review", "项目定制代码审查", "Custom checklist")
+    overridden = [skill for skill in discover_skills(ws_empty) if skill.name == "code-review"]
+    assert len(overridden) == 1
+    assert overridden[0].source == "project"
+    assert overridden[0].description == "项目定制代码审查"

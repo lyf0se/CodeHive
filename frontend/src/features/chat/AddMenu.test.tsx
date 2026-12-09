@@ -12,7 +12,7 @@ beforeEach(() => {
 });
 
 describe("AddMenu & 斜杠命令优化", () => {
-  it("斜杠菜单仅含 goal/compact/plan/export 与技能，且不含其他冗余项", () => {
+  it("斜杠菜单仅含 goal/compact/plan/remember/memory/export 与技能，且不含其他冗余项", () => {
     const slashItems = getVisibleMenuItems(
       "slash",
       "",
@@ -23,6 +23,8 @@ describe("AddMenu & 斜杠命令优化", () => {
       "goal",
       "compact",
       "plan",
+      "remember",
+      "memory",
       "export",
       "ui-ux-pro-max",
     ]);
